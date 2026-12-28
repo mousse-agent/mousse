@@ -8,13 +8,15 @@ import { createSecretCodec } from '../../providers/secretCodec'
 import { SettingsStore } from '../../settings/SettingsStore'
 import type { CalendarIdentity, CalendarOwner, CalendarSettingsScope } from './calendarSettings'
 import type { GoogleCalendarOffer } from './calendarCatalogue'
+import { provisionGroupGoogleClient } from './googleCalendarClient'
 import { requireCalendarEndpoint } from './isolatedTools'
 
 /** The host must authenticate the managed catalogue and owner consent, including
  * the epoch and membership stay. Return a stable object until the grant ends.
  * No desktop registry, renderer settings or MCP discovery can supply this proof. */
-type Approval = Omit<CalendarSettingsScope, 'codec' | 'isolatedProfileRoot' | 'settings'> & {
+type Approval = Omit<CalendarSettingsScope, 'codec' | 'isolatedProfileRoot' | 'settings' | 'provisionGoogleClient'> & {
   google?: GoogleCalendarOffer
+  pickClient?(signal: AbortSignal): Promise<string | undefined>
 }
 export type CalendarApprovalSource = (identity: CalendarIdentity) => Approval | undefined
 
@@ -76,6 +78,17 @@ export function managedCalendarOwner(installation: string, profile: string, prof
       if (!safe()) return
       const scope: CalendarSettingsScope = {
         ...(grant.google && { google: grant.google, identity: { ...identity }, profileRoot: profile }),
+        ...(grant.google && grant.pickClient && {
+          async provisionGoogleClient(signal: AbortSignal) {
+            const current = () => !signal.aborted && scope.active(profileId, groupId, isolatedProfileId) &&
+              grant.google?.current() && codec.osProtected?.() === true && codec.canEncrypt()
+            if (!current()) return false
+            const json = await grant.pickClient?.(signal)
+            if (!json || !current()) return false
+            provisionGroupGoogleClient(root, codec, json)
+            return true
+          }
+        }),
         profileId, groupId, ownerId, isolatedProfileId, isolatedProfileRoot: root, codec,
         settings: new CalendarSettings(root, ids), lifetime: grant.lifetime,
         servers: structuredClone(grant.servers), catalogue: structuredClone(grant.catalogue),

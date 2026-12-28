@@ -98,7 +98,9 @@ function busyResult(result: unknown, id: string, window: Interval) {
   return { busy }
 }
 
-function eventResult(result: unknown, id: string, input: EventInput) {
+type MatchesPrimary = (email: string) => boolean
+
+function eventResult(result: unknown, id: string, input: EventInput, matchesPrimary?: MatchesPrimary) {
   const event = payload(result)
   const { organizer, start, end, attendees = [] } = event
   object(organizer)
@@ -106,7 +108,9 @@ function eventResult(result: unknown, id: string, input: EventInput) {
   object(end)
   requireValid(event.kind === 'calendar#event' && event.status === 'confirmed' &&
     typeof event.id === 'string' && /^[A-Za-z0-9_-]{1,256}$/.test(event.id) &&
-    organizer.email === id && event.summary === input.title &&
+    (id === 'primary'
+      ? organizer.self === true && typeof organizer.email === 'string' && matchesPrimary?.(organizer.email) === true
+      : organizer.email === id) && event.summary === input.title &&
     !('recurrence' in event) && !('recurringEventId' in event) && !event.attendeesOmitted &&
     !('date' in start) && !('date' in end) &&
     instant(start.dateTime) === input.start && instant(end.dateTime) === input.end &&
@@ -123,9 +127,11 @@ function eventResult(result: unknown, id: string, input: EventInput) {
  * the RPC reply to this invocation and checks the live grant on both sides.
  * Free/busy does not echo the window. Create has no idempotency key, so a
  * missing or rejected result after dispatch is uncertain and must not retry. */
-export function googleCalendarProjection(calendarId: string, proposal: CalendarCall): GoogleCalendarProjection {
-  requireValid(typeof calendarId === 'string' && calendarId.length <= 1024 &&
-    /^[^\s@/\\?#\p{C}]+@[^\s@/\\?#\p{C}]+$/u.test(calendarId))
+export function googleCalendarProjection(calendarId: string, proposal: CalendarCall,
+  matchesPrimary?: MatchesPrimary): GoogleCalendarProjection {
+  requireValid(calendarId === 'primary' ? typeof matchesPrimary === 'function' :
+    typeof calendarId === 'string' && calendarId.length <= 1024 &&
+      /^[^\s@/\\?#\p{C}]+@[^\s@/\\?#\p{C}]+$/u.test(calendarId))
   if (proposal.ability === 'create_event') {
     const { title, invitees } = proposal.input
     requireValid(typeof title === 'string' && title.length <= 1024 &&
@@ -147,6 +153,6 @@ export function googleCalendarProjection(calendarId: string, proposal: CalendarC
     name: 'gcal_create_event',
     arguments: { calendarId, summary: call.input.title, start, end, timeZone: 'UTC',
       attendees: [...call.input.invitees], sendUpdates: 'none' },
-    project: result => eventResult(result, calendarId, call.input)
+    project: result => eventResult(result, calendarId, call.input, matchesPrimary)
   }
 }

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { lstatSync, readFileSync, unlinkSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
-import { checkGoogleKey } from '../../../shared/extensions/accountKeys'
+import { checkGoogleKey, normalizeAccountEmail } from '../../../shared/extensions/accountKeys'
 import type { InstalledExtensionRecord } from '../../../shared/extensions/types'
 import { atomicWriteFileSync, fsyncDirectorySync } from '../../data/AtomicFs'
 import { ExtensionAccounts, GOOGLE_ENDPOINTS, parseAccountsSecret } from '../../extensions/extensionAccounts'
@@ -36,7 +36,8 @@ export interface GoogleCalendarSession {
   generation: string
   lifetime: AbortSignal
   current(): boolean
-  fetch(url: string, init: RequestInit): Promise<Response>
+  matchesPrimary(email: string): boolean
+  fetch(url: string, init: RequestInit, assertDispatchActive?: () => void): Promise<Response>
 }
 
 const extensionId = 'mousse.google-calendar'
@@ -61,7 +62,7 @@ class Attempt extends ExtensionSecrets {
   override takeAll(): string[] { return unavailable() }
 }
 
-type Saved = { binding: string; generation: string; token: string }
+type Saved = { binding: string; generation: string; token: string; email: string }
 
 export function googleCalendarGrant(scope: GoogleCalendarGrantScope) {
   const { identity, installationId, isolatedProfileId, codec, consentId, lifetime } = scope
@@ -74,14 +75,18 @@ export function googleCalendarGrant(scope: GoogleCalendarGrantScope) {
     record.version === '1.0.1' && record.manifest.version === record.version && record.status === 'ready' &&
     record.trustTier === 'official' && !record.revocation && /^[a-f0-9]{64}$/.test(record.sha256) &&
     Number.isSafeInteger(record.generation) && record.generation > 0)
-  const settings = record.manifest.contributes?.settings?.filter(s => s.kind === 'accounts')
-  const setting = settings?.[0]
-  const google = setting?.accounts?.google
-  requireGrant(settings?.length === 1 && setting && google && scopes.length && new Set(scopes).size === scopes.length &&
-    scopes.every(s => (s === busy || s === events) && google.scopes.includes(s)))
-  // Narrow this private copy to exactly the approved scopes.
-  google.scopes = scopes
-  const slot = setting.key
+  requireGrant(scopes.length && new Set(scopes).size === scopes.length &&
+    scopes.every(s => s === busy || s === events))
+  // The verified package establishes installation identity only. Adapt the
+  // owner's explicit Group scopes to the loopback helper's settings interface.
+  // This private copy never reaches the extension registry or its secret slots.
+  const slot = 'groupCalendar'
+  const adapter: InstalledExtensionRecord = {
+    ...record,
+    manifest: { ...record.manifest, contributes: { settings: [
+      { kind: 'accounts', key: slot, label: 'Group Calendar', accounts: { google: { scopes } } }
+    ] } }
+  }
   const key = checkGoogleKey({ keyJson: scope.groupDesktopKeyJson })
   requireGrant(key.ok)
   const { clientId, clientSecret } = key
@@ -99,7 +104,7 @@ export function googleCalendarGrant(scope: GoogleCalendarGrantScope) {
       info.isDirectory() && (process.platform === 'win32' || !(info.mode & 0o077)) &&
       canonicalPathSync(root) === root && !pathsOverlap(root, personal))
   }
-  function read(): Saved | undefined {
+  function stored(): Saved | undefined {
     const stat = lstatSync(path, { throwIfNoEntry: false })
     if (!stat) return
     requireGrant(stat.isFile() && stat.nlink === 1 && stat.size <= 65536)
@@ -108,8 +113,20 @@ export function googleCalendarGrant(scope: GoogleCalendarGrantScope) {
     requireGrant(plain)
     const saved: Saved = JSON.parse(plain)
     requireGrant(saved.binding === binding && typeof saved.generation === 'string' && saved.generation &&
+      typeof saved.email === 'string' && normalizeAccountEmail(saved.email) === saved.email &&
       typeof saved.token === 'string' && saved.token && saved.token.length <= 8192)
     return saved
+  }
+  function read(): { generation: string } | undefined {
+    try {
+      check(lifetime)
+      if (pending.has(path)) return
+      const saved = stored()
+      check(lifetime)
+      if (saved && !pending.has(path)) return { generation: saved.generation }
+    } catch {
+      return undefined
+    }
   }
   const post = (url: string, fields: Record<string, string>, signal: AbortSignal) =>
     scope.fetch(url, { method: 'POST', redirect: 'error', credentials: 'omit', cache: 'no-store',
@@ -120,7 +137,7 @@ export function googleCalendarGrant(scope: GoogleCalendarGrantScope) {
     sessions.delete(path)
     let saved: Saved | undefined
     try {
-      saved = read()
+      saved = stored()
     } finally {
       // Even a damaged grant or unavailable keyring must not restore access later.
       if (lstatSync(path, { throwIfNoEntry: false })?.isFile()) {
@@ -142,7 +159,7 @@ export function googleCalendarGrant(scope: GoogleCalendarGrantScope) {
     const attempt = new Attempt(root)
     const accounts = new ExtensionAccounts({
       secrets: attempt,
-      getRecord: id => id === extensionId ? record : undefined,
+      getRecord: id => id === extensionId ? adapter : undefined,
       isActive: () => { check(live); return true },
       askExtension: async () => unavailable(),
       changed: async () => undefined,
@@ -170,7 +187,7 @@ export function googleCalendarGrant(scope: GoogleCalendarGrantScope) {
         scopes.every(s => account.scopes.includes(s)) &&
         account.scopes.every(s => scopes.includes(s) || ['openid', 'email', 'https://www.googleapis.com/auth/userinfo.email'].includes(s)))
       const generation = randomUUID()
-      const plain = JSON.stringify({ binding, generation, token: account.refreshToken })
+      const plain = JSON.stringify({ binding, generation, token: account.refreshToken, email })
       const encrypted = codec.encrypt(plain)
       requireGrant(encrypted && encrypted.length && !encrypted.equals(Buffer.from(plain)) && codec.decrypt(encrypted) === plain)
       check(live)
@@ -211,9 +228,9 @@ export function googleCalendarGrant(scope: GoogleCalendarGrantScope) {
     const live = AbortSignal.any([controller.signal, lifetime])
     function credential(signal: AbortSignal) {
       check(signal)
-      const saved = read()
+      const saved = stored()
       requireGrant(saved && saved.generation === generation && !pending.has(path))
-      return saved.token
+      return saved
     }
     function current() {
       try {
@@ -233,7 +250,14 @@ export function googleCalendarGrant(scope: GoogleCalendarGrantScope) {
     }
     return {
       generation, installationId, lifetime: live, current,
-      async fetch(url, init) {
+      matchesPrimary(email) {
+        try {
+          return typeof email === 'string' && credential(live).email === email.toLowerCase()
+        } catch {
+          return false
+        }
+      },
+      async fetch(url, init, assertDispatchActive) {
         try {
           const signal = AbortSignal.any([live, ...(init.signal ? [init.signal] : []), AbortSignal.timeout(30000)])
           const body = init.body
@@ -244,7 +268,7 @@ export function googleCalendarGrant(scope: GoogleCalendarGrantScope) {
             requireGrant(id && scopes.includes(events) && url === api + 'calendars/' +
               encodeURIComponent(decodeURIComponent(id)) + '/events?sendUpdates=none')
           }
-          const token = credential(signal)
+          const { token } = credential(signal)
           const reply = await post(GOOGLE_ENDPOINTS.token, {
             grant_type: 'refresh_token', refresh_token: token, client_id: clientId, client_secret: clientSecret
           }, signal)
@@ -252,11 +276,12 @@ export function googleCalendarGrant(scope: GoogleCalendarGrantScope) {
           const access = await reply.json() as Record<string, unknown>
           requireGrant(typeof access.access_token === 'string' && /^[A-Za-z0-9._~+/-]+=*$/.test(access.access_token) &&
             typeof access.token_type === 'string' && access.token_type.toLowerCase() === 'bearer')
-          requireGrant(credential(signal) === token)
+          requireGrant(credential(signal).token === token)
+          assertDispatchActive?.()
           const response = await scope.fetch(url, { method: 'POST', body, signal, redirect: 'error',
             credentials: 'omit', cache: 'no-store',
             headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + access.access_token } })
-          requireGrant(credential(signal) === token)
+          requireGrant(credential(signal).token === token)
           return response
         } catch {
           return unavailable()
@@ -264,5 +289,5 @@ export function googleCalendarGrant(scope: GoogleCalendarGrantScope) {
       }
     }
   }
-  return { connect, revoke, session }
+  return { connect, revoke, session, read }
 }

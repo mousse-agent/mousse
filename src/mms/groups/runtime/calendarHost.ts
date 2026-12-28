@@ -8,7 +8,7 @@ import type { CalendarIdentity } from './calendarSettings'
 import type { GoogleCalendarOffer } from './calendarCatalogue'
 
 type Approval = NonNullable<ReturnType<CalendarApprovalSource>>
-type Installation = Omit<Approval, 'openExternal' | 'consumeOwnerAction' | 'revoke'> & {
+type Installation = Omit<Approval, 'openExternal' | 'consumeOwnerAction' | 'revoke' | 'pickClient'> & {
   google?: GoogleCalendarOffer
 }
 /** Authenticated installation projection only. This never accepts renderer or CLI configuration. */
@@ -22,6 +22,7 @@ type Action = {
   kind: 'connect' | 'disconnect'
   consumed?: { installationId: string; issuer: string; signal: AbortSignal }
   reserved?: boolean
+  picked?: boolean
   opened?: boolean
   ended: boolean
 }
@@ -80,7 +81,8 @@ async function browser(url: string) {
   }
 }
 
-export function daemonCalendarOwner(installations?: CalendarInstallations): CalendarApprovalSource {
+export function daemonCalendarOwner(installations?: CalendarInstallations,
+  picker?: (signal: AbortSignal) => Promise<string | undefined>): CalendarApprovalSource {
   const scopes = new WeakMap<Installation, Approval>()
   return identity => {
     const entry = installations?.({ ...identity })
@@ -91,6 +93,17 @@ export function daemonCalendarOwner(installations?: CalendarInstallations): Cale
     const { profileId, groupId, ownerId, isolatedProfileId } = entry
     const scope: Approval = {
       ...entry, active: (p, g, id) => entry.active(p, g, id), openExternal: browser,
+      pickClient: entry.google && picker ? async signal => {
+        const a = actions.getStore()
+        const google = entry.google
+        if (!google || !a?.consumed || !current(a) || !a.reserved || a.picked || a.opened ||
+            a.kind !== 'connect' || a.binding.profileId !== profileId || a.groupId !== groupId ||
+            a.consumed.installationId !== google.installationId || !google.current() || signal.aborted) return
+        a.picked = true
+        const live = AbortSignal.any([signal, google.lifetime, a.consumed.signal, a.connection.lifetime!])
+        const result = await picker(live)
+        if (!live.aborted && current(a) && google.current()) return result
+      } : undefined,
       consumeOwnerAction(kind, id, signal) {
         const a = actions.getStore()
         if (!a || !current(a) || signal.aborted || a.consumed || a.kind !== kind ||

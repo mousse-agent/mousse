@@ -79,7 +79,8 @@ it('keeps custom pins marketplace-only and invalidates a lease on expiry and ins
     expect(first.google?.current()).toBe(true)
     await accept()
     expect(read({ ...identity })).toBe(first)
-    const approval = daemonCalendarOwner(read)(identity)!
+    const picker = vi.fn(async () => 'synthetic client')
+    const approval = daemonCalendarOwner(read, picker)(identity)!
     const { installationId } = first.google!
     const consume = () => approval.consumeOwnerAction('connect', installationId, stop.signal)
     expect(consume()).toBe(false)
@@ -91,6 +92,23 @@ it('keeps custom pins marketplace-only and invalidates a lease on expiry and ins
       identity.groupId, toolId, async () => [consume(), consume()])
     expect(await click('another')).toEqual([false, false])
     expect(await click(tool)).toEqual([true, false])
+    const pick = () => approval.pickClient!(stop.signal)
+    expect(await pick()).toBeUndefined()
+    await calendarAction(connection, connection.binding!, 'connect', identity.groupId, tool, async () => {
+      expect(consume()).toBe(true)
+      expect(await pick()).toBeUndefined()
+      approval.revoke(installationId)
+      expect(await pick()).toBe('synthetic client')
+      expect(await pick()).toBeUndefined()
+    })
+    expect(picker).toHaveBeenCalledOnce()
+    const lost = new AbortController()
+    picker.mockImplementationOnce(async () => { lost.abort(); return 'late client' })
+    await calendarAction(connection, connection.binding!, 'connect', identity.groupId, tool, async () => {
+      expect(approval.consumeOwnerAction('connect', installationId, lost.signal)).toBe(true)
+      approval.revoke(installationId)
+      expect(await pick()).toBeUndefined()
+    })
     const changed = read({ ...identity, stay: 'new' })!
     expect(first.lifetime.aborted).toBe(true)
     expect(changed.isolatedProfileId).not.toBe(first.isolatedProfileId)
