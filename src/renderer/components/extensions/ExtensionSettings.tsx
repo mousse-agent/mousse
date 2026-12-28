@@ -79,7 +79,7 @@ function AccountsChoice({ name, accounts, chosen, onChoose }: { name: string; ac
     setPicked({ accounts: next })
     void onChoose(next).finally(() => { if (mine === latest.current) setPicked(null) })
   }
-  const value = !choice ? 'All accounts' : choice.length === 1 ? choice[0]! : `${choice.length} accounts`
+  const value = !choice ? 'All accounts' : choice.length === 1 ? '1 account' : `${choice.length} accounts`
   return <MenuButton label={`${name}: ${value}`} title={choice?.join(', ') || value} className="ui-select extension-accounts-choice" items={[
     { label: 'All accounts', box: true, checked: !choice, locked: !choice, lineAfter: accounts.length > 0, onSelect: () => choose(null) },
     ...accounts.map((email) => {

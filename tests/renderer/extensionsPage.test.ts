@@ -825,7 +825,7 @@ describe('An accounts setting', () => {
       expect(sent()).toEqual([])
 
       await pick(EMAILS[1]!)
-      expect([box('Garden')!.textContent, ticked()]).toEqual([EMAILS[1], [EMAILS[1]]])
+      expect([box('Garden')!.textContent, ticked()]).toEqual(['1 account', [EMAILS[1]]])
       await pick(EMAILS[1]!)
       expect(sent()).toHaveLength(1)
       expect(option(EMAILS[1]!).getAttribute('aria-disabled')).toBe('true')
@@ -844,7 +844,7 @@ describe('An accounts setting', () => {
       expect(sent()).toEqual([{ extensionId: 'acme.studio', kind: 'accounts', accounts: [EMAILS[2]] }])
       ;(window as unknown as { mousse: { extensions: ReturnType<typeof fakeExtensions> } }).mousse.extensions.setConnection.mockRejectedValueOnce(new Error('That account is not connected.'))
       await pick(EMAILS[0]!)
-      expect(box('Threads')!.textContent).toBe(EMAILS[2])
+      expect([box('Threads')!.textContent, box('Threads')!.title]).toEqual(['1 account', EMAILS[2]])
       expect(host.querySelector('[role="alert"]')!.textContent).toContain('not connected')
     })
 
@@ -866,7 +866,7 @@ describe('An accounts setting', () => {
       await limit('far@example.com')
       expect(box('Garden')!.textContent).toBe('0 accounts')
       await limit('far@example.com', EMAILS[1]!)
-      expect([box('Garden')!.textContent, box('Garden')!.title]).toEqual([EMAILS[1], EMAILS[1]])
+      expect([box('Garden')!.textContent, box('Garden')!.title]).toEqual(['1 account', EMAILS[1]])
       await click(box('Garden')!)
       expect(option(EMAILS[1]!).getAttribute('aria-disabled')).toBe('true')
       await pick(EMAILS[1]!)
