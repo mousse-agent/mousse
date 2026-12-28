@@ -2,7 +2,8 @@
 /**
  * Giving a bot's abilities to people, in the window. What is lost here is access given to somebody by mistake.
  * Inputs: a sheet changed by somebody else while it is open, an answer that was lost, a tool that changed, one ability
- * changed among several, a role that grew, and a person who may not change anything.
+ * changed among several, a role that grew, somebody chosen who left before it was saved, a service that offers only some
+ * of the changes, and a person who may not change anything.
  */
 import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -34,9 +35,10 @@ const ability = (name: string) => dialog()!.querySelector<HTMLElement>(`[role="r
 const saves = () => service.calls.filter((c) => c.method === 'groups.rights.save').map((c) => c.input as { opId: string; expectedVersion: number; abilities: { abilityId: string; to: unknown[] }[] })
 const given = (id: string) => service.rights.get('scout')!.abilities.find((a) => a.abilityId === id)!.to
 
-async function start(as: Person, sheet?: string) {
+async function start(as: Person, sheet?: string, without: readonly string[] = []) {
   const api = atlas()
   service = permissions(api, as)
+  service.offered = service.offered.filter((m) => !without.includes(m))
   await act(async () => {
     const id = 'rights-' + ++profile
     useGroupsStore.getState().activate(id)
@@ -241,4 +243,22 @@ it('adds one of the person’s own bots once, with only what was given, also whe
     mousseBotId: 'own', about: 'Finding trips and times that suit me.', privateAnswers: [],
     abilities: [{ abilityId: 'answer', to: [{ kind: 'everyone' }] }, { abilityId: 'free', to: [] }, { abilityId: 'event', to: [] }]
   })
+})
+
+it('makes a role without somebody who left while it was written', async () => {
+  await start('ana')
+  await until(() => expect(find('Edit Finance')).toBeTruthy())
+  await press('Edit Finance')
+  await act(async () => dialog()!.querySelector<HTMLElement>('[aria-label="Kim"]')!.click())
+  const view = useGroupsStore.getState().view!
+  await act(async () => root.render(createElement(GroupRoles, { view: { ...view, group: { ...view.group, members: view.group.members.filter((m) => m.memberId !== 'kim') } } })))
+  await press('Save')
+  await until(() => expect(dialog()).toBeNull())
+  expect(service.calls.findLast((c) => c.method === 'groups.roles.save')!.input).toMatchObject({ memberIds: ['leo', 'priya'] })
+})
+
+it('shows only the changes to a role that the service offers', async () => {
+  await start('ana', undefined, ['groups.roles.save'])
+  await until(() => expect(find('Delete Design')).toBeTruthy())
+  expect([find('Add role'), find('Edit Design')]).toEqual([undefined, undefined])
 })
