@@ -239,6 +239,20 @@
       "expiresAt": "2026-12-28T04:53:31.748Z"
     },
     {
+      "task": "groups-verified-owner-stream-7ba7",
+      "session": "pc-edd4ed-8aade5",
+      "machine": "pc-edd4ed",
+      "branch": "groups-verified-owner-stream-7ba7",
+      "paths": [
+        "src/mms/groups/approvals",
+        "src/mms/groups/requests",
+        "src/mms/groups/receipts",
+        "src/mms/groups/runtime/owner.ts"
+      ],
+      "claimedAt": "2026-12-28T02:53:43.141Z",
+      "expiresAt": "2026-12-28T04:53:43.141Z"
+    },
+    {
       "task": "paused-resume",
       "session": "pc-0db3bc-0be222",
       "machine": "pc-0db3bc",
