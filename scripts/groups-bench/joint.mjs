@@ -230,7 +230,7 @@ export async function createJointWorld({ up, needs, place, step, FaultProxy, che
   const { server, desktop, phone } = up
   const profile = () => randomBytes(16).toString('hex')
   const alias = 'groups-joint-0'
-  let minaFolder, phoneKey, group
+  let minaFolder, phoneKey, group, desktopGroupId
   await step('The server gets its keys and certificate, and waits for its creator', 'bench', async () => {
     server.pairCreator = true
     await server.prepare()
@@ -254,7 +254,7 @@ export async function createJointWorld({ up, needs, place, step, FaultProxy, che
     await desktop.enter()
     await desktop.makeServerGroup(GROUP, setup)
     group = await until('the server holds the new Group', 60_000, () => readGroups(server.data).find((one) => !before.has(one)))
-    await until('the desktop lists the Group', 60_000, async () => ((await desktop.request('groups.list', {})).groups ?? []).some((one) => one.name === GROUP) || undefined)
+    desktopGroupId = await until('the desktop lists the Group', 60_000, async () => (await desktop.request('groups.list', {})).groups?.find((one) => one.name === GROUP)?.groupId)
   })
   const made = { group, general: readGeneral(server.data, group) }
   const keys = {}
@@ -332,7 +332,7 @@ export async function createJointWorld({ up, needs, place, step, FaultProxy, che
       takeRight: lacking("taking a bot right away (groups.rights.save from the desktop): not in the bench yet"),
     },
   }
-  world.desktopSide = desktopSide({ desktop, place: world.place })
+  world.desktopSide = desktopSide({ desktop, place: { ...world.place, groupId: desktopGroupId } })
   world.offers = await readOffers({ checkout, desktop, member: up.b })
   return world
 }

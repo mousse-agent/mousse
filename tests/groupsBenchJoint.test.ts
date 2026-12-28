@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import { consentStandIn, GROUP_CONFIRMATION, SIMULATED } from '../scripts/groups-bench/consent.mjs'
 import { Desktop } from '../scripts/groups-bench/desktop.mjs'
+import { desktopSide } from '../scripts/groups-bench/joint-desktop.mjs'
 import { Server } from '../scripts/groups-bench/server.mjs'
 import { addressOf, pairPhone, setPhoneAccess, turnOnNetworking } from '../scripts/groups-bench/pairing.mjs'
 import { APPROVAL_CALLS, lacking, notOffered, ownerKeyOf, person, PHONE_ROUTES, PRIVATE_CALLS, readOffers, ROUTES_FILE, serverBots, serverPrivate, serverPrivateMessages, serverRoles } from '../scripts/groups-bench/joint.mjs'
@@ -21,6 +22,47 @@ const folder = () => {
   onTestFinished(() => rmSync(made, { recursive: true, force: true }))
   return made
 }
+
+describe('private readback through the desktop window', () => {
+  const place = { groupId: 'desktop-handle', channelId: 'channel' }
+  const conversation = { ...place, conversationId: 'conversation' }
+  const message = { messageId: 'first', text: 'hello' }
+  const page = { ...place, messages: [{ ...message, memberId: 'sender' }] }
+  const read = (open: () => unknown) => desktopSide({
+    place,
+    desktop: {
+      async request(method: string, input: unknown) {
+        if (method === 'groups.private.list') {
+          expect(input).toEqual(place)
+          return { conversations: [conversation] }
+        }
+        expect(method).toBe('groups.private.open')
+        expect(input).toEqual({ groupId: place.groupId, conversationId: conversation.conversationId })
+        return open()
+      },
+    },
+  })
+
+  it('keeps the original message ID and recovers after a denied read', async () => {
+    let allowed = false
+    const side = read(() => {
+      if (!allowed) throw new Error('access_denied')
+      return page
+    })
+    await expect(side.conversations()).rejects.toThrow('access_denied')
+    allowed = true
+    expect(await side.conversations()).toStrictEqual([{ conversationId: 'conversation', messages: [message] }])
+  })
+
+  it.each([
+    { conversationId: 'conversation', page },
+    { ...page, groupId: 'other' },
+    { ...page, channelId: 'other' },
+    { ...page, messages: [{ text: 'hello' }] },
+  ])('refuses a stale or incomplete window reply %#', async (reply) => {
+    await expect(read(() => reply).conversations()).rejects.toThrow(/desktop/)
+  })
+})
 
 describe('the stand-in for the system confirmation', () => {
   it('cancels the Group confirmation unless a step armed it, and says it is simulated', () => {

@@ -60,12 +60,19 @@ export function desktopSide({ desktop, place }) {
     /** The channel's private conversations as the desktop's own Groups client has them: `[{ conversationId, messages: [{ messageId, text }] }]`. */
     async conversations() {
       const { groupId, channelId } = place
-      const { conversations = [] } = await desktop.request('groups.private.list', { groupId, channelId })
+      const { conversations } = await desktop.request('groups.private.list', { groupId, channelId })
+      if (!Array.isArray(conversations)) throw new Failed("the desktop did not return a private list")
       const out = []
       for (const one of conversations) {
+        if (one?.groupId !== groupId || one.channelId !== channelId || !one.conversationId) throw new Failed("the desktop's conversation did not match its channel")
         const answer = await desktop.request('groups.private.open', { groupId, conversationId: one.conversationId })
-        if (answer?.conversationId !== one.conversationId || !Array.isArray(answer?.page?.messages)) throw new Failed("the desktop's private page did not match its conversation")
-        out.push({ conversationId: one.conversationId, messages: answer.page.messages.map(({ messageId, text: said }) => ({ messageId, text: said })) })
+        // The window gets a GroupPage after the daemon verifies the native conversation envelope.
+        if (answer?.groupId !== groupId || answer.channelId !== channelId || !Array.isArray(answer.messages)) throw new Failed("the desktop's private page did not match its channel")
+        const messages = answer.messages.map(({ messageId, text: said }) => {
+          if (typeof messageId !== 'string' || !messageId || typeof said !== 'string') throw new Failed("the desktop returned an incomplete private message")
+          return { messageId, text: said }
+        })
+        out.push({ conversationId: one.conversationId, messages })
       }
       return out
     },
