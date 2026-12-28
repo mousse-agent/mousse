@@ -29,6 +29,8 @@ type State = {
   entries: ReadonlyMap<string, Entry>
   /** Grows when something was let go that is asked again as soon as its place may ask (`useGroupRead`, `when`). */
   turn: number
+  /** The open Group and channel for which one of the requests that go first failed. The other Groups wait for it no longer. */
+  failed?: object
 }
 export const useGroupPermissions = create<State>(() => ({ offered: new Set(), entries: new Map(), turn: 0 }))
 
@@ -81,7 +83,11 @@ export function goesFirst<T>(request: Promise<T>): Promise<T> {
     now.requests--
     room(now)
   }
-  request.then(over, over)
+  request.then(over, () => {
+    const { target } = useGroupsStore.getState()
+    if (now === ahead && target && get().failed !== target) set({ failed: target })
+    over()
+  })
   return request
 }
 
@@ -117,7 +123,7 @@ export function resetPermissions() {
   for (const key of [...retries.keys()]) forgetRetry(key)
   for (const listener of listeners) listener({})
   unanswered.clear()
-  set({ entries: new Map() })
+  set({ entries: new Map(), failed: undefined })
   // What is on screen asks as whoever this is now.
   readShown(() => true)
 }
@@ -270,17 +276,22 @@ export function useGroupRead<M extends GroupPermissionMethod>(method: M, input: 
 const never = () => () => {}
 /**
  * The messages come first. True once those of the Group on screen, as it is now, are there, or where none are shown:
- * in its settings. Until then nobody asks what works there.
+ * in its settings. Until then nobody asks what works there, or in another Group (`groupId`). Another one does not wait
+ * where none is open, or for one that can't be read now.
  */
 function useMessagesIn(groupId: string | undefined): boolean {
   const chat = useGroupsStore((s) => s.chat)
   const settings = useGroupsStore((s) => s.panel === 'group')
+  const open = useGroupsStore((s) => (s.target ?? s.view?.group)?.groupId)
+  const target = useGroupsStore((s) => s.target)
+  const unread = useGroupsStore((s) => !!s.channelError)
+  const failed = useGroupPermissions((s) => !!target && s.failed === target)
   const there = useSyncExternalStore(chat?.store.subscribe ?? never, () => {
     if (!chat) return true
     const { read, told } = chat.store.getState()
-    return read?.group.groupId === groupId && !(told?.groupId === groupId && BigInt(told!.revision) > BigInt(read!.group.revision))
+    return !!read && read.group.groupId === open && !(told?.groupId === open && BigInt(told.revision) > BigInt(read.group.revision))
   })
-  return there || settings
+  return there || settings || (open !== groupId && (open === undefined || unread || failed))
 }
 
 /**

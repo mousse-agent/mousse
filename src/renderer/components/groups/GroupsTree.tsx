@@ -6,7 +6,7 @@ import { useChatsStore } from '../../stores/chatsStore'
 import { openPendingGroup, standsFor, useGroupCreations } from '../../stores/groupCreations'
 import { canApprove, canCreate, offers, orderedChannels, unreachableWords, useGroupsStore } from '../../stores/groupsStore'
 import { DelayedLoader } from '../ui/DelayedLoader'
-import { usePrivateList } from '../../stores/groupPermissions'
+import { useGroupPermissions, useOffered, usePrivateList } from '../../stores/groupPermissions'
 import { GroupDeparture } from './GroupDeparture'
 import { GroupMenu } from './GroupMenu'
 import { NeedsYourOk } from './NeedsYourOk'
@@ -51,11 +51,13 @@ function navigate(event: KeyboardEvent<HTMLElement>) {
 }
 
 /**
- * Unread private messages, counted apart: the channel's own count leaves them out. A Group without private conversations
- * refuses once, and is not asked again.
+ * Unread private messages, counted apart: the channel's own count leaves them out. Each Group is asked once what works
+ * there, and only one with private conversations for them.
  */
 function PrivateUnread({ groupId, channelId }: { groupId: string; channelId?: string }) {
-  const { conversations } = usePrivateList(groupId, channelId, true)
+  const service = useGroupPermissions((s) => s.offered.has('groups.private.list'))
+  const offered = useOffered(service ? groupId : undefined)
+  const { conversations } = usePrivateList(groupId, channelId, offered('groups.private.list'))
   const unread = conversations?.reduce((sum, c) => sum + c.unread, 0) ?? 0
   return unread > 0 && (
     <small className="group-unread-private" aria-label={unread + ' unread private'} title="Unread private messages">
@@ -121,6 +123,8 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
         const bare = !group.channels.length
         const unfolded = !bare && (filtering || expanded.has(groupId))
         const Toggle = unfolded ? ChevronDown : ChevronRight
+        // Nothing private is asked of one that can't answer.
+        const answers = !bare && !discovered && !unreachable
         const unread = group.channels.reduce((sum, c) => sum + c.unread, 0)
         const waiting = !unreachable && canApprove(group) ? (requests.get(groupId)?.items.length ?? 0) : 0
         return (
@@ -140,7 +144,7 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
                 {bare ? <Hash size={14} /> : <Toggle size={14} />}
                 <span className="chat-list-name">{name}</span>
                 {unreachable && <span className="group-off">{unreachableWords(unreachable)}</span>}
-                {!unfolded && !bare && !unreachable && <PrivateUnread groupId={groupId} />}
+                {!unfolded && answers && <PrivateUnread groupId={groupId} />}
                 {!unfolded && unread > 0 && <small aria-label={unread + ' unread'}>{unread}</small>}
               </button>
               {waiting > 0 && (
@@ -182,7 +186,7 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
                             <WifiOff size={12} />
                           </span>
                         )}
-                        <PrivateUnread groupId={groupId} channelId={c.channelId} />
+                        {answers && <PrivateUnread groupId={groupId} channelId={c.channelId} />}
                         {c.unread > 0 && (
                           <small aria-label={c.unread + ' unread'}>{c.unread}</small>
                         )}
