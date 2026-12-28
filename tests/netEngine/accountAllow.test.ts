@@ -70,7 +70,10 @@ const settle = async () => {
 async function setup(replies: Record<string, Reply> = {}, waiting: Json[] = []) {
   const calls: string[] = []
   const port: AccountPort = {
-    give: (identity, access) => void calls.push(`give ${identity.slice(0, 4)} ${JSON.stringify(access)}`)
+    give: (identity, access) => {
+      calls.push(`give ${identity.slice(0, 4)} ${JSON.stringify(access)}`)
+      return () => void calls.push(`take back ${identity.slice(0, 4)}`)
+    }
   }
   const h = helper({
     'account.status': ACTIVE,

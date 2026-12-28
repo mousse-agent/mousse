@@ -204,8 +204,18 @@
     "digest": "8a2f4b220839e6ca",
     "security": "6f4539c345ae2836"
   },
+  "devices.answer": {
+    "version": 1,
+    "digest": "cd43a5916df65892",
+    "security": "6f4539c345ae2836"
+  },
+  "devices.ask": {
+    "version": 1,
+    "digest": "9428ee3bc1c0a50d",
+    "security": "6f4539c345ae2836"
+  },
   "devices.read": {
-    "version": 4,
+    "version": 5,
     "digest": "e1b2634dfa7c5469",
     "security": "2455464eaace895f"
   },

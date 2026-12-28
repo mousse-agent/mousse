@@ -68,8 +68,8 @@ const SETTING_TEXT: Record<string, string> = {
 
 /** What the account module asks of the rest of the daemon. */
 export interface AccountPort {
-  /** Saves what the phone `identity` may do before it is let in, under the id its row will take. */
-  give(identity: string, access: GivenAccess): void
+  /** Saves what the phone `identity` may do before it is let in, under the id its row will take. Answers what takes that back. */
+  give(identity: string, access: GivenAccess): () => void
   reset?(identity: string): void
   /** Whether `identity` is a computer this one is paired with by hand. */
   paired?(identity: string): boolean
@@ -186,8 +186,8 @@ export class EngineAccount {
   private cards = new Map<string, NetEngineAccountApproval>()
   /** Phones waiting for Allow here (`account.pending`), "Not now" ones included. */
   private waiting: NetEngineAccountApproval[] = []
-  /** Answers on their way, by request: a second window's answer is refused. */
-  private answering = new Set<string>()
+  /** Answers on their way, by request, each with what takes the mode it saved back: a second window's answer is refused. */
+  private answering = new Map<string, (() => void) | undefined>()
   /** Phones being unblocked now, by identity. */
   private unblocking = new Set<string>()
   /** Requests `approval.ended` closed in this helper's run: a start's stale pending list never shows them again. */
@@ -264,7 +264,8 @@ export class EngineAccount {
     return {
       account: {
         state: this.state,
-        phones: this.phones.map((phone) => ({ ...phone, name: this.phoneName(phone.id, phone.platform) })),
+        // One whose request is over waits no more, though the list read last still says so.
+        phones: this.phones.map(({ waiting, ...phone }) => ({ ...phone, ...(waiting && !this.over(waiting) ? { waiting } : {}), name: this.phoneName(phone.id, phone.platform) })),
         ...(computers.length ? { computers } : {}),
         ...(this.acceptShared !== undefined ? { acceptShared: this.acceptShared } : {}),
         ...(this.notices.length ? { notices: this.notices } : {})
@@ -280,6 +281,20 @@ export class EngineAccount {
   private shares(): boolean {
     if (this.sharedRefused || this.sharedAllow === 'unsupported') return false
     return this.helper?.features?.().includes(SHARED_ALLOW_FEATURE) === true
+  }
+
+  /** Whether a request can't be answered any more. After "Not now" its phone waits on. */
+  private over(request: string): boolean {
+    const ended = this.ended.get(request)
+    return !!ended && ended !== 'not_now'
+  }
+
+  /** The mode an answer on its way saved is taken back, once. */
+  private takeBack(request: string): void {
+    const undo = this.answering.get(request)
+    if (!undo) return
+    this.answering.set(request, undefined)
+    undo()
   }
 
   awaiting(identity: string): boolean {
@@ -298,7 +313,8 @@ export class EngineAccount {
   /**
    * The owner's answer on a phone's card: `allow` lets it in with `access`, saving that first under the id its
    * row will take, as an invitation's Allow does; `not_now` leaves it
-   * waiting (its row can open the card again); `block` blocks it here.
+   * waiting (its row can open the card again); `block` blocks it here. A refused answer changes nothing: the mode it
+   * saved is taken back.
    * `computers`, with `allow`: the other computers ticked under "Also allow on" (memberships), which let the phone in
    * once the helper's approval reaches them (account trust §16), with no mode picked: what it may do there is picked there; sent only to a helper that takes it.
    */
@@ -310,15 +326,15 @@ export class EngineAccount {
   ): Promise<void> {
     const helper = this.require()
     const card = this.cards.get(request) ?? this.waiting.find((item) => item.request === request)
-    if (!card) throw new NetError('bad_request', ANSWER_TEXT.no_request!, { details: { reason: 'no_request' } })
+    if (!card || this.over(request)) throw new NetError('bad_request', ANSWER_TEXT.no_request!, { details: { reason: 'no_request' } })
     if (this.answering.has(request))
       throw new NetError('bad_request', 'Answered already.', { details: { reason: 'answered' } })
-    this.answering.add(request)
+    this.answering.set(request, undefined)
     try {
       let fields: Json
       const shared = choice === 'allow' && !!computers?.length && this.shares()
       if (choice === 'allow') {
-        if (access) this.port?.give(card.identity, access)
+        if (access) this.answering.set(request, this.port?.give(card.identity, access))
         fields = { request, yes: true, role: GRANT_ROLE, ...(shared ? { computers } : {}) }
       } else {
         fields = choice === 'block' ? { request, yes: false, deny: true } : { request, yes: false }
@@ -343,6 +359,7 @@ export class EngineAccount {
         }
       } catch (error) {
         const code = helperCode(error)
+        if (code !== 'store_failed') this.takeBack(request)
         // Gone for good: its card goes. Done but not saved: it goes too, and the owner is told.
         if (code === 'stale' || code === 'no_request' || code === 'store_failed') this.cards.delete(request)
         if (choice === 'block' && code === 'store_failed') this.port?.reset?.(card.identity)
@@ -391,8 +408,7 @@ export class EngineAccount {
 
   /** Allow… on a waiting phone's row: its card shows again. */
   reopen(request: string): void {
-    const ended = this.ended.get(request)
-    const card = ended && ended !== 'not_now' ? undefined : this.waiting.find((item) => item.request === request)
+    const card = this.over(request) ? undefined : this.waiting.find((item) => item.request === request)
     if (!card) throw new NetError('bad_request', ANSWER_TEXT.no_request!, { details: { reason: 'no_request' } })
     this.cards.set(request, { ...card, opened: Date.now() })
     this.changed()
@@ -528,8 +544,7 @@ export class EngineAccount {
       void this.reread()
     } else if (event.ev === 'approval.asked_again' && typeof event.request === 'string') {
       const request = event.request
-      const ended = this.ended.get(request)
-      if (ended && ended !== 'not_now') return
+      if (this.over(request)) return
       // A phone repeats its request when its owner asks again; a computer dials again by itself, which asks nothing.
       if (this.computers.some((computer) => computer.identity === identityOfRequest(request))) return
       const card = this.cards.get(request) ?? this.waiting.find((item) => item.request === request)
@@ -539,15 +554,18 @@ export class EngineAccount {
       } else {
         const helper = this.helper
         void this.refresh().then(() => {
-          const ended = this.ended.get(request)
-          if (this.helper === helper && (!ended || ended === 'not_now') &&
+          if (this.helper === helper && !this.over(request) &&
               this.waiting.some((item) => item.request === request)) this.reopen(request)
         })
       }
     } else if (event.ev === 'approval.ended' && typeof event.request === 'string') {
       // allowed, denied, not_now or left: the card goes; a phone still waiting shows on its row.
       const card = this.cards.get(event.request) ?? this.waiting.find((item) => item.request === event.request)
-      if (event.reason === 'allowed' && typeof event.by === 'string' && event.by) this.allowedBy(event, card)
+      if (event.reason === 'allowed' && typeof event.by === 'string' && event.by) {
+        // An answer on its way here came too late: its mode is gone before the row is written.
+        this.takeBack(event.request)
+        this.allowedBy(event, card)
+      }
       if (event.reason === 'denied') {
         const identity = card?.identity || identityOfRequest(event.request)
         if (identity) this.port?.reset?.(identity)

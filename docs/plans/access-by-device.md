@@ -78,6 +78,7 @@ A thread that a thread on another computer started can ask that one for what it 
 ## 6. What the pages show
 
 - **Settings, Devices.** The devices on the Mousse ID in a row of their own, then the ones paired by hand. Each device has two cards: the left one says and changes what the device may do here, the right one what this computer may do there. Projects are ticked under Read-only. What a device did here is in its details.
+- **Another computer's Devices page** is that computer's own, for a device with Full there. Its requests are answered from it with the same question and buttons, for that computer alone.
 - **Pairing** asks for the mode, in the app and in `mousse-cli`.
 - **Lowering a device** says first what it ends: "Stops 2 turns and 1 schedule."
 - **Where work can run.** Computers this one can't start work on are greyed out, with the reason.

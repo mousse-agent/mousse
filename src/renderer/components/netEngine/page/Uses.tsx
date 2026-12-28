@@ -6,7 +6,7 @@ import { LEVEL_WORDS } from '../../../lib/access'
 import { useBotsStore } from '../../../stores/botsStore'
 import type { DeviceView } from './deviceView'
 import { askable, levelOnOld, levelThere } from '../../../lib/levelThere'
-import { usePage } from './pageApi'
+import { usePage, type PageCall } from './pageApi'
 import { Faces, Line, TextButton } from './parts'
 import { useAccessThere } from './useAccessThere'
 
@@ -33,8 +33,16 @@ function Level({ view, there }: { view: DeviceView; there: AccessThere }) {
   const { place } = page
   const label = place.node ? `${place.name}’s access` : 'Your access'
   const { name, node } = view
+  /** The request for `level` there, or without one to take it back. That computer makes it itself when this is its page from afar. */
+  const call = (level?: AskedLevel): PageCall =>
+    place.node
+      ? { method: 'devices.ask', params: { node: place.node, device: node, ...(level ? { level } : {}) } }
+      : level
+        ? { method: 'netEngine.access.ask', params: { node, level } }
+        : { method: 'netEngine.access.cancel', params: { node } }
+  const act = ({ method, params }: PageCall) => void page.act(method, params)
   const asked = there.ask.state !== 'none' && (
-    <Asked name={name} ask={there.ask} away={there.kind === 'offline'} onEnd={page.can('netEngine.access.cancel') ? () => void page.act('netEngine.access.cancel', { node }) : undefined} />
+    <Asked name={name} ask={there.ask} away={there.kind === 'offline'} onEnd={page.can(call().method) ? () => act(call()) : undefined} />
   )
   // What stands in the way of the pairing itself is said between the two cards.
   if (there.kind === 'unavailable' && there.why === 'link') return asked && <div className="dp-uses">{asked}</div>
@@ -49,7 +57,7 @@ function Level({ view, there }: { view: DeviceView; there: AccessThere }) {
       </div>
     )
   const level = levelThere(there)
-  const more = there.ask.state === 'none' && page.can('netEngine.access.ask') ? askable(there) : []
+  const more = there.ask.state === 'none' && page.can(call('full').method) ? askable(there) : []
   return (
     <div className="dp-uses">
       <Line label={label} title={`${name} decides this`}>
@@ -59,7 +67,7 @@ function Level({ view, there }: { view: DeviceView; there: AccessThere }) {
       {more.length > 0 && (
         <span className="dp-actions end">
           {more.map((wanted) => (
-            <AskFor key={wanted} level={wanted} disabled={page.busy} onAsk={() => void page.act('netEngine.access.ask', { node, level: wanted })} />
+            <AskFor key={wanted} level={wanted} disabled={page.busy} onAsk={() => act(call(wanted))} />
           ))}
         </span>
       )}

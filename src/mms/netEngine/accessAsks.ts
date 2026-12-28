@@ -148,6 +148,8 @@ export interface AskedRequest {
   /** The owner sees it (the Allow prompt). */
   shown?: true
   decision?: AccessDecision
+  /** A yes to it is being carried out: no other answer counts any more. */
+  giving?: boolean
   /** Its end while it is shown, else when it may be shown. */
   timer?: ReturnType<typeof setTimeout>
 }
@@ -219,10 +221,10 @@ export class AskedOf {
       request.shown && request.level ? [{ node, request: requestId(request), level: request.level }] : [])
   }
 
-  /** The request a prompt was shown for, while it waits for this owner. */
+  /** The request a prompt was shown for, while it waits for an answer. */
   open(node: NodeId, id: string): AskedRequest {
     const request = this.requests.get(node)
-    if (!request?.shown || requestId(request) !== id) throw new NetError('bad_request', 'That request has ended.')
+    if (!request?.shown || request.giving || requestId(request) !== id) throw new NetError('bad_request', 'That request has ended.')
     return request
   }
 
