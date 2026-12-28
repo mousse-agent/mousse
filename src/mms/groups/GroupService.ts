@@ -1206,6 +1206,20 @@ export class GroupService {
       else this.readers.permissionsChanged(groupId, value.what)
       return true
     }
+    if (value.ev === 'groups.changed' && value.reason === 'permissions' && value.what === 'features') {
+      const { groupId, watchId } = value
+      if (session !== this.session) return true
+      if (typeof groupId !== 'string' || !ID.test(groupId) ||
+          (watchId !== undefined && (typeof watchId !== 'string' || !/^[1-9]\d{0,19}$/.test(watchId))) ||
+          Object.keys(value).some(key => !['ev', 'reason', 'what', 'groupId', 'watchId'].includes(key)))
+        return false
+      const watch = this.watches.get(groupId)
+      if (!watch || watch.session !== session || (watchId !== undefined && watchId !== watch.watchId)) return true
+      watch.permissionEpoch = Symbol()
+      if (!watchId || !this.liveReaderWatch(watch)) this.readers.invalidate(groupId)
+      else this.readers.permissionsChanged(groupId, 'rights')
+      return true
+    }
     // Private changes never enter the ordinary Group broadcast, message cache or mention path.
     if (value.ev === 'groups.changed' && value.reason === 'permissions' && value.what === 'private') {
       if (session !== this.session) return true

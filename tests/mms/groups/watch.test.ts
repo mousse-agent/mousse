@@ -119,6 +119,26 @@ describe('groups.watch', () => {
     await groups.close()
   })
 
+  it('refreshes permissions on a features flip without killing the watch, and refuses extra keys', async () => {
+    const { child, groups } = await started()
+    const heard: unknown[] = []
+    groups.subscribePrivate((event) => heard.push(event))
+    const pending = groups.watch({ groupId, channelIds: [channelId] }, 'w1', vi.fn())
+    await tick()
+    child.receive({
+      re: child.requests.at(-1)!.id,
+      result: { groupId, channels: [{ channelId, head: '4' }], watchId: '1', revision: '5', private: true }
+    })
+    await pending
+    child.receive({ ev: 'groups.changed', reason: 'permissions', what: 'features', groupId, watchId: '1' })
+    expect(heard).toEqual([{ groupId, reason: 'permissions', what: 'rights' }])
+    expect(child.kill).not.toHaveBeenCalled()
+    child.receive({ ev: 'groups.changed', reason: 'permissions', what: 'features', groupId, watchId: '1', extra: true })
+    await tick()
+    expect(child.kill).toHaveBeenCalled()
+    await groups.close()
+  })
+
   it('forwards optional live mentions on message changes and rejects malformed mentions', async () => {
     const botA = 'b'.repeat(32)
     const botB = 'd'.repeat(32)
