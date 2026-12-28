@@ -1,9 +1,11 @@
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { GroupService } from '../GroupService'
 import type { GroupPermissionSource } from '../registerPermissions'
+import { privateMethods, privateRuntime } from './private'
 import { createRoleHandlers } from './roles'
+import { privateCapabilities } from './session'
 
-const methods = ['groups.roles.list', 'groups.roles.save', 'groups.roles.remove', 'groups.rights.read', 'groups.rights.save'] as const
+const roleMethods = ['groups.roles.list', 'groups.roles.save', 'groups.roles.remove', 'groups.rights.read', 'groups.rights.save'] as const
 
 export function groupPermissionSource(profile: (id: string) => Promise<GroupService>): GroupPermissionSource {
   async function service(id: string, signal?: AbortSignal) {
@@ -12,22 +14,46 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
     return groups
   }
   return {
-    methods,
-    // Stage 3 changes arrive on the existing Group revision watch.
-    subscribe: () => () => {},
+    methods: [...roleMethods, ...privateMethods],
+    subscribe(id, tell) {
+      // The window can close before its profile has finished opening.
+      let closed = false
+      let unsubscribe: (() => void) | undefined
+      void service(id).then(groups => {
+        if (closed) return
+        const stop = groups.subscribePrivate(({ groupId, what }) => {
+          if (!closed && what === 'private' && groups.profileId === id)
+            tell({ groupId, reason: 'permissions', what: 'private' })
+        })
+        if (closed) stop()
+        else unsubscribe = stop
+      }).catch(() => {
+        // A closed or replaced profile cannot supply notifications.
+      })
+      return () => {
+        if (closed) return
+        closed = true
+        unsubscribe?.()
+      }
+    },
     async available(id, signal) {
       const caps = await (await service(id, signal)).listed()
       if (signal?.aborted || !caps.includes('groups.features')) return []
       const roles = caps.includes('groups.roles') && caps.includes('groups.roles.list')
       const rights = caps.includes('groups.rights.answer') && caps.includes('groups.bots.reply.checked') && caps.includes('groups.rights.read')
-      return methods.filter(key => caps.includes(key) && (key.startsWith('groups.roles.') ? roles : rights))
+      const offered = roleMethods.filter(key => caps.includes(key) && (key.startsWith('groups.roles.') ? roles : rights))
+      return privateCapabilities(caps) ? [...offered, ...privateMethods] : offered
     },
     async resolve(id, groupId, signal) {
       if (!groupId) return {}
       const groups = await service(id, signal)
       const session = await groups.permissionSession(groupId, signal)
       if (!session?.still()) return {}
-      return createRoleHandlers({
+      // The profile offer alone never authorizes a private call. Bind each
+      // resolution to this Group's live proof, including reads after a wake.
+      const sealed = await groups.privateSession(groupId, signal).catch(() => undefined)
+      if (signal?.aborted || !session.still()) return {}
+      const roles = createRoleHandlers({
         groupId, ...session,
         async current(abort) {
           if (!session.still()) throw new DomainRpcError('unavailable', 'Group session ended')
@@ -39,6 +65,9 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
           return { revision: info.revision, botIds: info.bots.filter(bot => !bot.inactive).map(bot => bot.botId) }
         }
       })
+      if (!sealed || sealed.lifetime.aborted) return roles
+      const lifetime = signal ? AbortSignal.any([signal, sealed.lifetime]) : sealed.lifetime
+      return { ...roles, ...privateRuntime(groupId, lifetime, sealed.call) }
     }
   }
 }
