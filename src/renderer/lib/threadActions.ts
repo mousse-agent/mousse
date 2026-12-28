@@ -12,7 +12,7 @@ import { confirmNavigation } from '../services/navigationGuards'
 import { flushComposerDrafts, useAppStore, type ComposerDraftMove } from '../stores/appStore'
 import type { ThreadListTab } from '../stores/sidebarTabFollow'
 import { orderedThreadIds, threadAfterArchive } from './threadOrder'
-import { isUnmadeChat } from './newChats'
+import { isUnmadeChat, shownServiceThread } from './newChats'
 import { afterNextPaint } from './newChatSends'
 import { runWithToast } from './actionToast'
 import { showProjectInSidebar } from './sidebarReveal'
@@ -168,6 +168,13 @@ export async function selectOrSettle(threadId: string, opening: 'cached' | 'held
     throw error
   }
 }
+
+// The chat on screen is made: main selects it, whichever send, answer or list said so. An unmade one has nothing to select.
+useAppStore.subscribe((state, previous) => {
+  const id = state.activeThreadId
+  if (id && state.newChats !== previous.newChats && state.profileId === previous.profileId &&
+    isUnmadeChat(previous, id) && !isUnmadeChat(state, id)) void selectOrSettle(id).catch(() => undefined)
+})
 
 /**
  * Reads a thread whose transcript could not be read again (the chat's Retry), waiting for it as when it was opened.
@@ -490,9 +497,10 @@ export async function listProjectAndStartThread(project: Project): Promise<void>
   await createAndSelectProjectThread(project.id)
 }
 
-/** The open thread when it has a sidebar row (started); a draft has nothing to rename, pin or archive yet. */
+/** The open thread when it has a sidebar row (started) and is made; a draft has nothing to rename, pin or archive yet. */
 export function openStartedThread(): Thread | null {
-  const { activeThreadId, threads } = useAppStore.getState()
+  const { threads } = useAppStore.getState()
+  const activeThreadId = shownServiceThread(useAppStore.getState())
   const thread = activeThreadId ? threads.find((candidate) => candidate.id === activeThreadId) : undefined
   return thread && isThreadStarted(thread) ? thread : null
 }

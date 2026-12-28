@@ -697,6 +697,8 @@ it('starts A and B independently and keeps ordinary and Steer sends with A befor
   const create = vi.fn(async () => draft('thread-b'))
   window.mousse.threads.create = create
   window.mousse.threads.select = vi.fn(async () => undefined)
+  // The service shows a turn as it accepts its message, and says so when asked.
+  window.mousse.platformRequest.request = ((method: string) => method === 'orchestrator.sendAccepted' ? Promise.resolve({ accepted: true }) : new Promise(() => undefined)) as typeof window.mousse.platformRequest.request
 
   await send('First A')
   await act(async () => { await vi.waitFor(() => expect(sends).toHaveLength(1)) })

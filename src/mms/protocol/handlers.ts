@@ -16,7 +16,7 @@ import { MAX_OFFER_CHARS } from '../../shared/bots/personal/offers'
 import { isBotRef } from '../bots/marks/BotMarksStore'
 import { requestWorkScope } from '../execution/workScope'
 import { agentMessageWords } from '../../shared/agentMessageWords'
-import { expiryRefusal, isThreadExpired } from '../../shared/threadExpiry'
+import { expiresAtAfter, expiryRefusal, isThreadExpired, MAX_EXPIRY_MS, MIN_EXPIRY_MS } from '../../shared/threadExpiry'
 import { hideRefusal, type ThreadHide } from '../../shared/threadHide'
 import { MAX_GOAL_TEXT } from '../../shared/threadGoal'
 import { isRestoreReview, PROMPT_HISTORY_VIEW, promptHistoryOf, type RestoreReview } from '../../shared/promptHistory'
@@ -2419,11 +2419,12 @@ function fromLocalWindow(ctx: HandlerContext): boolean {
 /**
  * The thread a window's create request (`requestId`) already made, or undefined with the id it is to be made under. The
  * id follows from the request (`threadIdOfRequest`), so asking again after a lost answer makes no second thread. The
- * same request is one with the same place and from the same computer. Any other, and one whose thread was deleted, is refused.
+ * same request comes from the same computer and is for the same thread: `made`, what it is made with that its first
+ * message does not bring (`newChatPlace`). Any other, and one whose thread was deleted, is refused.
  */
-function threadOfRequest(ctx: HandlerContext, id: string, requestId: string, place: { projectId?: string; localOnly: boolean }): Thread | undefined {
+function threadOfRequest(ctx: HandlerContext, id: string, requestId: string, made: Record<string, unknown>): Thread | undefined {
   const { store } = ctx.mms.runEngine
-  const request = { by: ctx.askedBy ?? null, projectId: place.projectId ?? null, localOnly: place.localOnly }
+  const request = JSON.parse(JSON.stringify({ by: ctx.askedBy, ...made }))
   const receipt = store.getReceipt(requestId)
   const thread = ctx.mms.threads.getThread(id)
   if (receipt
@@ -2456,14 +2457,14 @@ async function createThread(ctx: HandlerContext, params: unknown, reservation?: 
   const incognito = asOptionalBoolean(p.incognito, 'incognito') === true
   if (incognito && (!fromLocalWindow(ctx) || reservation))
     throw new DomainRpcError('invalid_params', 'An incognito chat can only be started from a Mousse window on its own computer')
-  if (incognito && (projectId || answer || p.expiresAt !== undefined || p.baseBranch !== undefined || p.worktreeEnabled === true))
+  if (incognito && (projectId || answer || p.expiryMs !== undefined || p.baseBranch !== undefined || p.worktreeEnabled === true))
     throw new DomainRpcError('invalid_params', 'An incognito chat has no project, worktree, bot or expiry')
-  const expiresAt = asOptionalString(p.expiresAt, 64)
+  // Counted from now, when the chat is made.
+  const expiryMs = asOptionalBoundedInt(p.expiryMs, 'expiryMs', { min: MIN_EXPIRY_MS, max: MAX_EXPIRY_MS })
+  const expiresAt = expiryMs === undefined ? undefined : expiresAtAfter(expiryMs)
   const expiryStopsRun = asOptionalBoolean(p.expiryStopsRun, 'expiryStopsRun') === true
   // A chat made to send a message is listed at once, instead of when that message arrives.
   const started = asOptionalBoolean(p.started, 'started') === true
-  const expiryProblem = expiresAt === undefined ? undefined : expiryRefusal(expiresAt)
-  if (expiryProblem) throw new DomainRpcError('invalid_params', expiryProblem)
   const projectPath = projectId
     ? ctx.mms.projects.getProject(projectId)?.path
     : undefined
@@ -2501,7 +2502,7 @@ async function createThread(ctx: HandlerContext, params: unknown, reservation?: 
   const defaultMode = ctx.newThreadMode ?? (ctx.connection?.clientType === 'gui' && !ctx.connection.bridgeCaller && isPermissionMode(projectMode) ? projectMode : remembered.permissionMode)
   const mode = pickedMode ?? (defaultMode && (ctx.mms.harness?.fitPermissionMode(model?.instanceId, defaultMode, projectPath) ?? defaultMode))
   reservation?.check()
-  const madeBefore = requestId && requestedId && threadOfRequest(ctx, requestedId, requestId, { projectId, localOnly: localOnly || incognito })
+  const madeBefore = requestId && requestedId && threadOfRequest(ctx, requestedId, requestId, { projectId, localOnly, incognito, worktreeEnabled, baseBranch, expiryMs, expiryStopsRun })
   if (madeBefore) {
     const { threads, version } = ctx.mms.threads.listAllThreadsVersioned()
     return { thread: madeBefore, threads: listedThreadsFor(ctx, threads), version }

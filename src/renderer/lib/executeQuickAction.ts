@@ -3,7 +3,6 @@ import type { QuickAction } from './quickActions'
 import { useAppStore } from '../stores/appStore'
 import { composerThreadActions } from './composerThreadActions'
 import { composerCreatesThread, prepareComposerThread, SetupRefusedError, threadOnModel } from './createComposerThread'
-import { isUnmadeChat } from './newChats'
 import { normalizePermissionMode, type PermissionMode } from '../../shared/permissionMode'
 import { listingServes, type ModelOverride } from '../../shared/providerInstances'
 import type { SendExpectation, Thread } from '../../shared/types'
@@ -104,8 +103,8 @@ async function preparedThreadForSend(profileId: string, beforeSwitch?: (threadId
   const store = requireActiveProfile(profileId)
   const startId = store.activeThreadId
   const thread = store.threads.find((entry) => entry.id === startId)
-  // Its own first message makes it, and has not gone yet.
-  if (isUnmadeChat(store, startId)) throw new WorkspaceBusyError()
+  // Its own first message is still on its way, or to be sent again.
+  if (startId && store.newChats[startId]) throw new WorkspaceBusyError()
   if (!isNewEmptyThread(startId, thread, store.messages.length)) {
     if (!startId) return null
     // A thread made for its first message and still without one is bound like a new chat's first send

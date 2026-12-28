@@ -2,6 +2,7 @@ import type { NodeId } from '../../shared/net'
 import type { PermissionMode } from '../../shared/permissionMode'
 import type { ModelOverride } from '../../shared/providerInstances'
 import type { Thread } from '../../shared/types'
+import { expiresAtAfter } from '../../shared/threadExpiry'
 import { computerFailureKind } from '../../shared/bridge/computerErrors'
 import { showToast } from '../components/ui/Toast'
 import { UNKNOWN_COMPUTER_NAME, useComputersStore } from './computers'
@@ -84,8 +85,7 @@ export async function prepareComposerThread(deps: {
 }): Promise<Thread> {
   const { thread, workspace } = deps
   const enabled = Boolean(workspace.projectId && workspace.worktreeEnabled)
-  // The expiry counts from now, when the chat is created.
-  const expiresAt = workspace.expiryMs !== undefined ? new Date(Date.now() + workspace.expiryMs).toISOString() : undefined
+  const expiresAt = workspace.expiryMs !== undefined ? expiresAtAfter(workspace.expiryMs) : undefined
   // Another computer’s `threads.create` takes no expiry: it is set there right after (`threads.setExpiry`). The chat is
   // kept if that fails, so its message is still sent, and the person is told what expiry it has now, and why (an older
   // Mousse there says to update it). Its menu offers the expiry again.
@@ -107,7 +107,7 @@ export async function prepareComposerThread(deps: {
       ...(deps.requestId ? { requestId: deps.requestId } : {}),
       ...(deps.started ? { started: true } : {}),
       ...(workspace.localOnly ? { localOnly: true } : workspace.node ? { node: workspace.node } : {}),
-      ...(expiresAt && !workspace.node ? { expiresAt, ...(workspace.expiryStopsRun ? { expiryStopsRun: true } : {}) } : {}),
+      ...(expiresAt && !workspace.node ? { expiryMs: workspace.expiryMs, ...(workspace.expiryStopsRun ? { expiryStopsRun: true } : {}) } : {}),
       ...(baseBranch ? { baseBranch } : {}),
       ...(deps.shown?.model ? { model: deps.shown.model } : {}),
       ...(deps.shown?.permissionMode ? { permissionMode: deps.shown.permissionMode } : {}),

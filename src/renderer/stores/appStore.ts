@@ -669,8 +669,8 @@ export interface AppState {
    * Messages sent while the window was reconnecting, by request id, that wait to be sent again: shown in the transcript,
    * not in the composer, but saved with their thread's draft so a reload or a restart meanwhile puts them back there.
    */
-  sendsAwaitingReconnect: Record<string, { profileId: string; threadId: string | null; text: string }>
-  holdSendAwaitingReconnect: (id: string, profileId: string, threadId: string | null, text: string) => void
+  sendsAwaitingReconnect: Record<string, { profileId: string; threadId: string | null; text: string; references?: ChatReference[] }>
+  holdSendAwaitingReconnect: (id: string, profileId: string, threadId: string | null, text: string, references?: ChatReference[]) => void
   releaseSendAwaitingReconnect: (id: string) => void
   /** Durable rich references staged in each composer. */
   composerReferences: Record<string, ChatReference[]>
@@ -1228,7 +1228,11 @@ function savePersonalWorkspace(state: AppState): void {
           ? serializeBotPanels(state.botPanelById)
           : key === 'composerDrafts'
             ? draftsWithSendsAwaitingReconnect(state.profileId, state.composerDrafts, state.sendsAwaitingReconnect)
-            : state[key]
+            : key === 'composerReferences'
+              ? Object.values(state.sendsAwaitingReconnect).reduce((saved, { profileId, threadId, references }) => profileId === state.profileId && references?.length
+                ? { ...saved, [threadId ?? '__blank__']: [...references, ...saved[threadId ?? '__blank__'] ?? []] }
+                : saved, state.composerReferences)
+              : state[key]
     ]))
     // The panel fields at the top level belong to the thread on screen at the time of the write.
     const active = state.activeThreadId
@@ -1640,8 +1644,8 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     }
   }),
   sendsAwaitingReconnect: {},
-  holdSendAwaitingReconnect: (id, profileId, threadId, text) =>
-    set((s) => ({ sendsAwaitingReconnect: { ...s.sendsAwaitingReconnect, [id]: { profileId, threadId, text } } })),
+  holdSendAwaitingReconnect: (id, profileId, threadId, text, references) =>
+    set((s) => ({ sendsAwaitingReconnect: { ...s.sendsAwaitingReconnect, [id]: { profileId, threadId, text, references } } })),
   releaseSendAwaitingReconnect: (id) =>
     set((s) => {
       if (!(id in s.sendsAwaitingReconnect)) return s

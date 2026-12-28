@@ -1,3 +1,4 @@
+import type { ChatReference } from '../../shared/chatReferences'
 import type { NodeId } from '../../shared/net'
 import type { ModelOverride } from '../../shared/providerInstances'
 import type { PermissionMode } from '../../shared/permissionMode'
@@ -10,19 +11,25 @@ import { useAppStore } from '../stores/appStore'
 import { composerBaseBranch } from './createComposerThread'
 import { discardedChats, withNewChats, type NewChat } from './newChats'
 import type { ComposerWorkspace } from './newThread'
+import { stopThreadNow } from './stopThread'
 
 /** What was typed into the composer after `sent` was sent from it: kept, not cleared. */
 export function typedAfterSend(sent: string, now: string): string {
   return now.length > sent.length && now.startsWith(sent) ? now.slice(sent.length) : ''
 }
 
-/** Where a new chat is made: the same chat sent again to the same place is asked for as the same one. */
+/**
+ * What a new chat is made with that its message does not bring: sent again with the same, it is asked for as the same
+ * chat, else as another. The service compares the same (`threadOfRequest`).
+ */
 export function newChatPlace(workspace: ComposerWorkspace): string {
   const worktree = Boolean(workspace.projectId && workspace.worktreeEnabled)
-  return JSON.stringify([workspace.node, workspace.projectId, Boolean(workspace.localOnly), worktree, composerBaseBranch(workspace)])
+  return JSON.stringify([workspace.node, workspace.projectId, Boolean(workspace.localOnly), worktree, composerBaseBranch(workspace),
+    workspace.expiryMs, Boolean(workspace.expiryStopsRun)])
 }
 
-export interface NewChatIds { id: string; requestId: string }
+/** `asked`: the service was asked for it before (`NewChat.asked`). */
+export interface NewChatIds { id: string; requestId: string; asked?: true }
 
 async function newIds(): Promise<NewChatIds> {
   const requestId = crypto.randomUUID()
@@ -60,6 +67,7 @@ export function startedChat({ target, text, threads, workspace, model, permissio
   if ('reused' in target) return { thread: target.reused, made: true, sending }
   return {
     requestId: target.requestId,
+    ...(target.asked ? { asked: true } : {}),
     place: newChatPlace(workspace),
     sending,
     thread: {
@@ -121,7 +129,7 @@ export function forgetRequest(id: string): void {
 
 /** The chat's first message was taken, or is back in its box: the chat then shows again as it is without it. */
 export function firstMessageOver(id: string, taken: boolean): void {
-  if (taken) return changeNewChat(id, () => undefined, (listed) => listed && { ...listed, firstSendPending: undefined })
+  if (taken) return changeNewChat(id, () => undefined)
   changeNewChat(id, ({ sending: _sending, ...chat }) => chat.made ? undefined : chat, (listed, { thread }) => listed && {
     ...listed, name: thread.name, titleSource: thread.titleSource, startedAt: thread.startedAt, order: thread.order, permissionMode: thread.permissionMode
   })
@@ -133,6 +141,10 @@ type Turn = 'first' | 'after' | 'back'
 interface Waiting {
   /** Its words left for the service, which alone says now what became of them. */
   gone: boolean
+  /** A message of the chat before it was taken. */
+  after?: true
+  /** Stop was pressed after it left: it is stopped once the service has it, which may be after that Stop came there. */
+  stopped?: true
   settled: Promise<Turn>
   settle: (turn: Turn) => void
   giveBack: () => void
@@ -143,13 +155,13 @@ interface Waiting {
 /** The messages of each chat whose first one the service does not have yet, in the order they were sent. */
 const lines = new Map<string, Waiting[]>()
 
-function endLine(threadId: string, from: number, giveBack: boolean): void {
+function endLine(threadId: string, from: number, discard?: true): void {
   const line = lines.get(threadId) ?? []
   if (from) lines.set(threadId, line.slice(0, from))
   else lines.delete(threadId)
   // The last one first: each goes in front of what the box holds.
   for (const entry of line.slice(from).reverse()) {
-    if (giveBack) entry.giveBack()
+    if (!discard) entry.giveBack()
     entry.release()
     entry.settle('back')
   }
@@ -158,10 +170,11 @@ function endLine(threadId: string, from: number, giveBack: boolean): void {
 export interface PlaceInLine {
   /** Resolves when every message before this one was taken, or when it returned to the box. */
   turn: Promise<Turn>
-  /** It leaves for the service. */
-  go: () => void
+  /** It leaves for the service now; false when it is no longer to be sent (`over`). */
+  go: () => boolean
+  /** The service has it, so the next one may go. It can still refuse it (`back`): a Stop before its turn started. */
   taken: () => void
-  /** It does not go: it and every later one return to the chat's box, in their order. */
+  /** It was not sent, or was refused, also after it was taken: it returns to the chat's box, with every later one that waits. */
   back: () => void
   /** It is no longer to be sent: it returned to the box, or its chat was discarded or left with the profile. */
   over: () => boolean
@@ -169,13 +182,14 @@ export interface PlaceInLine {
 
 /**
  * Puts a message in its chat's line until the service has it: a service takes no other message before a chat's first.
- * Until it leaves, its words are saved with the chat's draft, where a restart puts them. `giveBack` puts them in the box.
+ * Until it leaves, its words are saved with the chat's draft, where a restart puts them. `giveBack` puts them in the box;
+ * after a change of profile only its files, as the words are in that saved draft.
  */
-export function lineUp(profileId: string, threadId: string, words: string, giveBack: () => void): PlaceInLine {
+export function lineUp(profileId: string, threadId: string, words: string, references: ChatReference[], giveBack: () => void): PlaceInLine {
   const line = lines.get(threadId) ?? []
   const held = crypto.randomUUID()
   const { holdSendAwaitingReconnect, releaseSendAwaitingReconnect } = useAppStore.getState()
-  holdSendAwaitingReconnect(held, profileId, threadId, words)
+  holdSendAwaitingReconnect(held, profileId, threadId, words, references)
   let settle!: (turn: Turn) => void
   const settled = new Promise<Turn>((resolve) => { settle = resolve })
   const entry: Waiting = { gone: false, settled, settle, giveBack, release: () => releaseSendAwaitingReconnect(held) }
@@ -185,8 +199,10 @@ export function lineUp(profileId: string, threadId: string, words: string, giveB
   return {
     turn: line.at(-1)?.settled ?? Promise.resolve('first'),
     go: () => {
+      if (place() === -1) return false
       entry.gone = true
       entry.release()
+      return true
     },
     taken: () => {
       if (place() === -1) return
@@ -194,9 +210,15 @@ export function lineUp(profileId: string, threadId: string, words: string, giveB
       const rest = lines.get(threadId)!.filter((other) => other !== entry)
       if (rest.length) lines.set(threadId, rest)
       else lines.delete(threadId)
+      if (rest[0]) rest[0].after = true
       settle('after')
+      if (entry.stopped) void stopThreadNow(threadId).catch(() => undefined)
     },
-    back: () => { if (place() !== -1) endLine(threadId, place(), true) },
+    back: () => {
+      if (place() !== -1) return endLine(threadId, place())
+      if (taken) giveBack()
+      taken = false
+    },
     over: () => !taken && place() === -1
   }
 }
@@ -211,16 +233,21 @@ export async function lineTaken(threadId: string): Promise<boolean> {
   return await lines.get(threadId)?.at(-1)?.settled !== 'back'
 }
 
-/** Stop before the service has the chat's message: what has not left yet returns to the box. Whether anything did. */
+/** Stop: what has not left yet returns to the box. Whether that is all, so that the service has nothing to stop. */
 export function stopLine(threadId: string): boolean {
-  const from = lines.get(threadId)?.findIndex((entry) => !entry.gone) ?? -1
-  if (from !== -1) endLine(threadId, from, true)
-  return from !== -1
+  const line = lines.get(threadId) ?? []
+  const from = line.findIndex((entry) => !entry.gone)
+  for (const entry of line) if (entry.gone) entry.stopped = true
+  if (from !== -1) endLine(threadId, from)
+  return from === 0 && !line[0]!.after
 }
 
 // What waited in the profile left is a draft there (`lineUp`), and never goes by itself.
 useAppStore.subscribe((state, previous) => {
-  if (state.profileId !== previous.profileId) for (const threadId of [...lines.keys()]) endLine(threadId, 0, false)
+  if (state.profileId !== previous.profileId) for (const threadId of [...lines.keys()]) {
+    stopLine(threadId)
+    endLine(threadId, 0, true)
+  }
 })
 
 /**
@@ -230,9 +257,9 @@ useAppStore.subscribe((state, previous) => {
 export function discardNewChat(threadId: string): void {
   const store = useAppStore.getState()
   const chat = store.newChats[threadId]
-  if (!chat || chat.made) return
+  if (!chat) return
   if (chat.asked) discardedChats.add(threadId)
-  endLine(threadId, 0, false)
+  endLine(threadId, 0, true)
   if (store.activeThreadId === threadId) {
     const { projectId, worktreeEnabled, node, localOnly } = chat.thread
     store.showComposerDraft(Symbol(), store.composerWorkspaceDrafts[threadId] ??

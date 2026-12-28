@@ -59,7 +59,7 @@ export function takeRemoteChat(draftId: string, workspace: Workspace, current: (
   early.delete(draftId)
   if (!entry?.ids || entry.key !== keyOf(workspace)) return undefined
   const listed = current(entry.ids.id)
-  return listed && (isThreadStarted(listed) || listed.archivedAt) ? undefined : { ...entry.ids, created: entry.created }
+  return listed && (isThreadStarted(listed) || listed.archivedAt) ? undefined : { ...entry.ids, asked: true, created: entry.created }
 }
 
 /** Forgets every early chat (tests). */

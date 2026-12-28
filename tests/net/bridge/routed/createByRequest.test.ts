@@ -7,10 +7,12 @@
  * computer, or whose chat was deleted or is in the trash; what is no window or no UUID; a create whose answer is lost on
  * the way; a computer without access, or too old; and a private chat, by what the other computer is sent.
  */
+import { execFileSync } from 'node:child_process'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { dispatchMethod } from '../../../../src/mms/protocol/handlers'
 import { threadIdOfRequest } from '../../../../src/shared/newThreadId'
 import type { Thread } from '../../../../src/shared/types'
+import { repo } from './routedFixture'
 import { cleanupAll, linked, scriptTurns, type ClientType } from './routerFixture'
 
 let t: Awaited<ReturnType<typeof linked>>
@@ -43,6 +45,20 @@ describe('a window’s create request', () => {
     const later = await make(requestId, from)
     expect([first, again, later].map(({ thread }) => thread.id)).toEqual(Array(3).fill(from === 'here' ? id : t.qualified(id)))
     expect(all()).toHaveLength(before + 1)
+  })
+
+  it('is refused for a chat made any other way: base branch, worktree, expiry and private are part of what it asks for', async () => {
+    const path = repo()
+    execFileSync('git', ['branch', 'next'], { cwd: path })
+    const project = t.owner.projects.openProject(path)
+    const asked = { projectId: project.id, worktreeEnabled: true, baseBranch: 'next', expiryMs: 3_600_000 }
+    const requestId = crypto.randomUUID()
+    const { thread } = await make(requestId, 'here', asked)
+    const before = all().length
+    for (const other of [{ worktreeEnabled: false, baseBranch: undefined }, { baseBranch: undefined }, { expiryMs: undefined }, { expiryMs: 86_400_000 }, { expiryStopsRun: true }, { localOnly: true }])
+      await expect(make(requestId, 'here', { ...asked, ...other })).rejects.toMatchObject(USED)
+    expect((await make(requestId, 'here', asked)).thread).toMatchObject({ id: thread.id, expiresAt: thread.expiresAt })
+    expect(all()).toHaveLength(before)
   })
 
   it('is refused for another place, from another computer, and once its chat was deleted, also from the trash', async () => {

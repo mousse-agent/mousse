@@ -47,6 +47,8 @@ let service: {
   before: { create?: () => unknown; send?: (content: string) => unknown }
   /** Runs once the service did it; what it throws is a lost answer. */
   after: { create?: () => unknown; send?: () => unknown }
+  /** Stop: ends the turn of each message that is still being set up, whose send is then refused. */
+  stop?: () => void
 }
 /** What another computer offers a new chat. */
 const COMPUTER = {
@@ -71,7 +73,7 @@ function stubBridge(): void {
   const sections: Record<string, unknown> = {
     settings: section('settings', {
       get: async () => ({ provider: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' }, permissions: { defaultMode: 'accept_edits' }, integrations: { skills: { enabledSkills: [] } } }),
-      getOptions: async () => ({ themes: [], accentColors: [], llmProviders: [], agentTypes: [] })
+      getOptions: async () => ({ themes: [], accentColors: [], llmProviders: [{ id: 'claude-subscription', instanceId: 'claude', label: 'Claude Code', models: [{ id: 'opus', label: 'Opus 5.5' }, { id: 'sonnet', label: 'Sonnet 5' }] }], agentTypes: [] })
     }),
     skills: section('skills', { list: async () => ({ skills: [] }) }),
     threads: section('threads', {
@@ -93,6 +95,11 @@ function stubBridge(): void {
         service.threads.set(id, thread)
         return { ok: true, thread }
       },
+      setModel: async (id: string, model: Thread['modelOverride']) => {
+        const thread = { ...service.threads.get(id)!, modelOverride: model, settingsRevision: (service.threads.get(id)!.settingsRevision ?? 0) + 1 }
+        service.threads.set(id, thread)
+        return thread
+      },
       archive: async (id: string) => { if (!service.threads.has(id)) throw new Error('Thread not found') },
       delete: async (id: string) => { service.threads.delete(id) },
       attachmentPath: async (file: File) => `/Downloads/${file.name}`,
@@ -102,9 +109,12 @@ function stubBridge(): void {
     queue: section('queue', { list: async () => [] }),
     orchestrator: section('orchestrator', {
       isTurnActive: async () => false,
-      sendToThread: async (threadId: string, request: { content: string; requestId: string }) => {
+      abort: async () => { service.stop?.(); return true },
+      sendToThread: async (threadId: string, request: { content: string; requestId: string; expect?: { settingsRevision?: number } }) => {
         await service.before.send?.(request.content)
         if (!service.threads.has(threadId)) throw Object.assign(new Error('Thread not found'), { code: 'thread_not_found' })
+        if (request.expect && request.expect.settingsRevision !== service.threads.get(threadId)!.settingsRevision)
+          throw Object.assign(new Error('The model changed.'), { code: 'thread_settings_changed' })
         // The same request again is the same message.
         if (!service.taken.some(({ requestId }) => requestId === request.requestId)) service.taken.push({ threadId, content: request.content, requestId: request.requestId })
         await service.after.send?.()
@@ -157,6 +167,31 @@ function hold(what: 'create' | 'send'): () => Promise<void> {
     await settle()
   }
 }
+
+/** Has the service take each message and set up its worktree, until a Stop or `fail` refuses it: no turn started. */
+function setUp(): { shown: (id: string) => Promise<void>; fail: (error: Error) => Promise<void> } {
+  let refuse: Array<(error: Error) => void> = []
+  const end = (error: Error) => { for (const each of refuse.splice(0)) each(error) }
+  service.after.send = () => new Promise((_resolve, reject) => { refuse = [...refuse, reject] })
+  service.stop = () => end(Object.assign(new Error('The thread was stopped before this message started.'), { code: 'thread_stopped' }))
+  return {
+    shown: async (id) => {
+      const store = await app()
+      await act(async () => store.getState().setTurnState({ threadId: id, phase: 'queued', turnId: 'r1', updatedAt: at }))
+      await settle()
+    },
+    fail: async (error) => { await act(async () => end(error)); await settle() }
+  }
+}
+const stop = async () => { await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label^="Stop"]')!.click() }); await settle() }
+async function attach(name: string): Promise<void> {
+  const file = new File(['%PDF'], name, { type: 'application/pdf' })
+  const paste = new Event('paste', { bubbles: true, cancelable: true })
+  Object.defineProperty(paste, 'clipboardData', { value: { items: [{ kind: 'file', type: file.type, getAsFile: () => file }], files: [file], types: [], getData: () => '' } })
+  await act(async () => { input().dispatchEvent(paste) })
+  await settle()
+}
+const selected = (id: string) => calls.filter(({ name, args }) => name === 'threads.select' && args[0] === id).length
 
 /** Opens the app on an empty new chat in the project, beside one other chat. */
 async function open(workspace: Record<string, unknown> = {}, projects = [project]) {
@@ -285,10 +320,31 @@ describe('Send in a new chat', () => {
     act(() => panelRoot.unmount())
   })
 
-  it('refuses a quick action for a chat that is not made yet', async () => {
-    const release = hold('create')
+  it.each([['made', 'create'], ['taken', 'send']] as const)('keeps a model picked before it is %s for the next message', async (_until, what) => {
+    const release = hold(what)
+    const store = await open()
+    await send('First')
+    await settle()
+    const id = store.getState().activeThreadId!
+    await act(async () => { host.querySelector<HTMLButtonElement>('.composer-model-btn')!.click() })
+    const row = [...document.querySelectorAll<HTMLElement>('.model-picker-row')].find((entry) => entry.textContent!.includes('Sonnet 5'))!
+    await act(async () => { row.querySelector<HTMLButtonElement>('.model-picker-row-main')!.click() })
+    await settle()
+    expect(calls.filter(({ name }) => name === 'threads.setModel')).toEqual([])
+    await release()
+    // The first goes on the model it was sent on; the chat is then on the picked one.
+    expect(service.taken).toEqual([expect.objectContaining({ threadId: id, content: 'First' })])
+    const [sent, picked] = calls.filter(({ name }) => ['orchestrator.sendToThread', 'threads.setModel'].includes(name))
+    expect(sent!.args[1]).toMatchObject({ expect: { model: { model: 'opus' } } })
+    expect(picked!.args).toEqual([id, expect.objectContaining({ model: 'sonnet' })])
+    expect(host.querySelector('.composer-model-btn')!.getAttribute('aria-label')).toBe('Model: Sonnet 5')
+  })
+
+  it.each([['made', 'create'], ['taken', 'send']] as const)('refuses a quick action until its own first message is %s', async (_until, what) => {
+    const release = hold(what)
     await open()
     await send('Plan the release notes')
+    await settle()
     const { threadForSend, WorkspaceBusyError } = await import('../../src/renderer/lib/executeQuickAction')
     await expect(threadForSend(PROFILE)).rejects.toBeInstanceOf(WorkspaceBusyError)
     await release()
@@ -326,11 +382,7 @@ describe('a message that cannot go', () => {
     let fail!: () => void
     service.before.create = () => new Promise((_resolve, reject) => { fail = () => reject(new Error('The service did not answer.')) })
     const store = await open()
-    const paste = new Event('paste', { bubbles: true, cancelable: true })
-    const report = new File(['%PDF'], 'report.pdf', { type: 'application/pdf' })
-    Object.defineProperty(paste, 'clipboardData', { value: { items: [{ kind: 'file', type: report.type, getAsFile: () => report }], files: [report], types: [], getData: () => '' } })
-    await act(async () => { input().dispatchEvent(paste) })
-    await settle()
+    await attach('report.pdf')
     await send('Sum this up')
     const id = store.getState().activeThreadId!
     expect(host.querySelector('.composer-frame, form')?.textContent ?? '').not.toContain('report.pdf')
@@ -365,6 +417,111 @@ describe('a message that cannot go', () => {
   })
 })
 
+describe('a message the service took and then did not run', () => {
+  it('is back in the box with its file after a Stop while its worktree is set up, and goes again as the first of that chat', async () => {
+    const setup = setUp()
+    const store = await open()
+    await attach('report.pdf')
+    await send('Sum this up')
+    await settle()
+    const id = store.getState().activeThreadId!
+    await setup.shown(id)
+    // The service has it: the next message may follow.
+    expect(store.getState().newChats).toEqual({})
+    await stop()
+    expect(input().value).toBe('Sum this up')
+    expect(host.textContent).toContain('report.pdf')
+    expect(store.getState().messages).toEqual([])
+    service.after = {}
+    await act(async () => store.getState().setTurnState({ threadId: id, phase: 'cancelled', turnId: 'r1', updatedAt: at }))
+    service.taken = []
+    await enter()
+    await settle()
+    expect(service.taken).toEqual([expect.objectContaining({ threadId: id, content: expect.stringContaining('report.pdf') })])
+    expect(calls.findLast(({ name }) => name === 'orchestrator.sendToThread')!.args[1]).toHaveProperty('expect')
+    expect(created()).toHaveLength(1)
+  })
+
+  it('is back in its own chat, with the reason, when another one is open by then', async () => {
+    const setup = setUp()
+    const store = await open()
+    await send('Sum this up')
+    await settle()
+    const id = store.getState().activeThreadId!
+    await setup.shown(id)
+    await act(async () => store.getState().switchToThread('other'))
+    await setup.fail(new Error('The disk is full.'))
+    expect(document.body.textContent).toContain('The disk is full.')
+    expect(input().value).toBe('')
+    expect(store.getState().composerDrafts[id]).toBe('Sum this up')
+  })
+})
+
+describe('Stop in a new chat', () => {
+  it('stops the message that left and takes back the one that waits, in one press', async () => {
+    // It left, and the service has not said yet that it took it.
+    setUp()
+    await open()
+    await send('First')
+    await settle()
+    await send('Second')
+    expect(calls.filter(({ name }) => name === 'orchestrator.sendToThread')).toHaveLength(1)
+    await stop()
+    expect(calls.filter(({ name }) => name === 'orchestrator.abort')).toHaveLength(1)
+    expect(input().value).toBe('First\n\nSecond')
+    expect(queued()).toEqual([])
+    expect(calls.filter(({ name }) => name === 'orchestrator.sendToThread')).toHaveLength(1)
+  })
+
+  it('stops the message that left also when Stop came to the service before it', async () => {
+    const setup = setUp()
+    const end = service.stop
+    // Nothing runs there yet.
+    service.stop = undefined
+    const release = hold('send')
+    const store = await open()
+    await send('First')
+    await settle()
+    const id = store.getState().activeThreadId!
+    await stop()
+    expect(input().value).toBe('')
+    service.stop = end
+    await release()
+    await setup.shown(id)
+    expect(input().value).toBe('First')
+    expect(store.getState().messages).toEqual([])
+  })
+
+  it('leaves the chat opened in main once it is made, so what its agent asks shows, however it was sent again', async () => {
+    const release = hold('create')
+    const store = await open()
+    await send('First')
+    const id = store.getState().activeThreadId!
+    await stop()
+    expect(selected(id)).toBe(0)
+    await release()
+    expect(selected(id)).toBe(1)
+    await enter()
+    await settle()
+    expect(service.taken).toEqual([expect.objectContaining({ threadId: id, content: 'First' })])
+  })
+
+  it('and Discard after it was sent again while the first create still runs leave nothing on the service', async () => {
+    const release = hold('create')
+    const store = await open()
+    await send('First')
+    const id = store.getState().activeThreadId!
+    await stop()
+    await enter()
+    await settle(1)
+    const { discardNewChat } = await import('../../src/renderer/lib/newChatSends')
+    await act(async () => discardNewChat(id))
+    await release()
+    expect([...service.threads.keys()]).toEqual(['other'])
+    expect(service.taken).toEqual([])
+  })
+})
+
 describe('an answer that is lost', () => {
   it('of the create: the words are back, and Send again makes no second chat and one message', async () => {
     service.after.create = lost
@@ -384,6 +541,30 @@ describe('an answer that is lost', () => {
     expect(input().value).toBe('')
   })
 
+  it.each([
+    ['Archive after', { expiryMs: 3_600_000 }, { expiryMs: 86_400_000 }],
+    ['stop at expiry', { expiryMs: 3_600_000 }, { expiryMs: 3_600_000, expiryStopsRun: true }],
+    ['Private', {}, { localOnly: true }],
+    ['the worktree', { worktreeEnabled: true }, { worktreeEnabled: false }],
+    ['its branch', { worktreeEnabled: true }, { worktreeEnabled: true, baseBranch: 'next' }]
+  ] as const)('of the create, and then %s is changed: Send makes the chat as it is now, and the one made before goes', async (_what, before, after) => {
+    service.after.create = lost
+    const store = await open(before)
+    await send('Plan the release notes')
+    await settle()
+    const first = store.getState().activeThreadId!
+    expect(service.threads.has(first)).toBe(true)
+    delete service.after.create
+    await act(async () => store.getState().setComposerWorkspaceDraft(first, { projectId: 'p1', worktreeEnabled: false, ...after }))
+    await enter()
+    await settle()
+    const id = store.getState().activeThreadId!
+    expect(created()).toHaveLength(2)
+    expect(created()[1]).toMatchObject(after)
+    expect([...service.threads.keys()].sort()).toEqual([id, 'other'].sort())
+    expect(service.taken).toEqual([expect.objectContaining({ threadId: id, content: 'Plan the release notes' })])
+  })
+
   it('of a chat made early on another computer: Send asks for that one, Send again uses it, and nothing asks about it before', async () => {
     const node = 'nod_0123456789abcdefghjkmnpqrs'
     service.after.create = lost
@@ -397,6 +578,8 @@ describe('an answer that is lost', () => {
     // That computer made it, and its list says so before the person sends again.
     await act(async () => store.getState().setThreads([other, { ...service.threads.get(id)!, node }]))
     await settle()
+    // It is on screen and made, whoever said so: main opens it.
+    expect(selected(id)).toBe(1)
     await enter()
     await settle()
     // Made early, asked for again by the Send: one request throughout.
@@ -480,6 +663,20 @@ describe('a chat not made yet', () => {
     expect(store.getState().activeThreadId).not.toBe(id)
   })
 
+  it('discarded from a menu opened before it was made, while its message still goes, is deleted all the same', async () => {
+    const release = hold('send')
+    const store = await open()
+    await send('First')
+    await settle()
+    const id = store.getState().activeThreadId!
+    expect(isUnmadeChat(store.getState(), id)).toBe(false)
+    const { discardNewChat } = await import('../../src/renderer/lib/newChatSends')
+    await act(async () => discardNewChat(id))
+    await release()
+    expect([...service.threads.keys()]).toEqual(['other'])
+    expect(rows()).toEqual(['other'])
+  })
+
   it('is a draft with its messages after the app quits, listed as before, and nothing goes by itself', async () => {
     hold('create')
     const store = await open()
@@ -516,14 +713,21 @@ describe('a chat not made yet', () => {
   it('is not sent to after the person went to another profile: its words wait in the first one', async () => {
     const release = hold('create')
     const store = await open()
+    await attach('report.pdf')
+    const reference = { id: 'ref-1', kind: 'thread' as const, title: 'Other chat', threadId: 'other' }
+    await act(async () => store.getState().addComposerReference(null, reference))
     await send('First')
     const id = store.getState().activeThreadId!
     await act(async () => store.getState().activateProfile('prf_other'))
     await release()
     expect(service.taken).toEqual([])
-    await act(async () => store.getState().activateProfile(PROFILE))
-    expect(store.getState().composerDrafts[id]).toBe('First')
+    expect(host.textContent).not.toContain('report.pdf')
+    await act(async () => { store.getState().activateProfile(PROFILE); store.getState().setThreads([other]); store.getState().switchToThread(id) })
     await settle()
+    expect(input().value).toBe('First')
+    // With what was attached to them.
+    expect(host.textContent).toContain('report.pdf')
+    expect(store.getState().composerReferences[id]).toEqual([expect.objectContaining({ title: 'Other chat' })])
     expect(service.taken).toEqual([])
   })
 
@@ -532,11 +736,26 @@ describe('a chat not made yet', () => {
     await open()
     await send('First')
     await send('Second')
-    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label^="Stop"]')!.click() })
-    await settle()
+    await stop()
     expect(input().value).toBe('First\n\nSecond')
+    // The service has nothing of it to stop.
+    expect(calls.filter(({ name }) => name === 'orchestrator.abort')).toEqual([])
     await release()
     expect(service.taken).toEqual([])
+  })
+
+  it('has no Pin, Archive, Rename or new title until it is made', async () => {
+    const release = hold('create')
+    const store = await open()
+    await send('Plan the release notes')
+    const id = store.getState().activeThreadId!
+    const { archiveOpenThread, openStartedThread, togglePinOpenThread } = await import('../../src/renderer/lib/threadActions')
+    expect(openStartedThread()).toBeNull()
+    await togglePinOpenThread()
+    await archiveOpenThread()
+    expect(calls.filter(({ name }) => ['threads.pin', 'threads.archive'].includes(name))).toEqual([])
+    await release()
+    expect(openStartedThread()?.id).toBe(id)
   })
 
   it('is asked for as private in its one create', async () => {

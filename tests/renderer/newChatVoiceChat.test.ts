@@ -198,6 +198,25 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+it('puts the words of a spoken first message back once when the service took it and a Stop came before its turn', async () => {
+  await open(null)
+  let refuse!: (error: Error) => void
+  window.mousse.orchestrator.sendToThread = (async (threadId: string) => {
+    sentTo.push(threadId)
+    return new Promise((_resolve, reject) => { refuse = reject })
+  }) as never
+  window.mousse.platformRequest.request = ((method: string) => method === 'orchestrator.sendAccepted' ? Promise.resolve({ accepted: true }) : new Promise(() => undefined)) as never
+  const store = await app()
+  await startVoice()
+  await say('plan the release notes')
+  await act(async () => store.getState().setTurnState({ threadId: made, phase: 'queued', turnId: 'r1', updatedAt: now }))
+  await settle()
+  await act(async () => refuse(Object.assign(new Error('The thread was stopped before this message started.'), { code: 'thread_stopped' })))
+  await settle()
+  expect(store.getState().composerDrafts[made]).toBe('plan the release notes')
+  expect(store.getState().messages).toEqual([])
+})
+
 describe('a spoken message with a part that could not be heard', () => {
   it('waits in the box of its chat, also when another chat shows by then, and Retry completes it there', async () => {
     await open(null)
