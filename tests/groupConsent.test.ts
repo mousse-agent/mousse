@@ -19,6 +19,8 @@ class FakeWindow extends EventEmitter {
   isDestroyed = () => this.gone
 }
 beforeEach(() => {
+  dialog.showMessageBox.mockReset()
+  prompt.mockReset()
   Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' })
   vi.useFakeTimers()
 })
@@ -49,4 +51,27 @@ it('never asks another way when the person did not confirm', async () => {
   prompt.mockRejectedValueOnce(new Error('canceled'))
   await expect(confirmGroupChange(new FakeWindow() as never)).resolves.toBe(false)
   expect(dialog.showMessageBox).not.toHaveBeenCalled()
+})
+
+it.each(['public', 'private'] as const)('shows the reviewed %s network and defaults to Cancel', async network => {
+  const window = new FakeWindow()
+  const server = { host: 'groups.example', fingerprint: '1'.repeat(64), network, expires: Date.now() + 60000 }
+  dialog.showMessageBox.mockResolvedValueOnce({ response: 0 })
+  await expect(confirmGroupChange(window as never, server)).resolves.toBe(false)
+  expect(dialog.showMessageBox).toHaveBeenCalledWith(window, expect.objectContaining({
+    defaultId: 0, cancelId: 0, buttons: ['Cancel', 'Trust server'],
+    detail: expect.stringContaining(network === 'private' ? 'private network' : 'public internet')
+  }))
+  expect(dialog.showMessageBox.mock.calls[0][1].detail).toContain(server.fingerprint)
+  expect(prompt).not.toHaveBeenCalled()
+})
+
+it('refuses a review that expires while the network confirmation is open', async () => {
+  const server = { host: 'groups.example', fingerprint: '1'.repeat(64), network: 'private' as const, expires: Date.now() + 100 }
+  dialog.showMessageBox.mockImplementationOnce(async () => {
+    vi.advanceTimersByTime(101)
+    return { response: 1 }
+  })
+  await expect(confirmGroupChange(new FakeWindow() as never, server)).resolves.toBe(false)
+  expect(prompt).not.toHaveBeenCalled()
 })
