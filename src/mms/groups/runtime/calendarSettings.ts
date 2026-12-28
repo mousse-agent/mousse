@@ -17,8 +17,6 @@ export const calendarMethods = [
 ] as const
 
 export interface CalendarSettingsScope extends CalendarSignInScope {
-  /** The verified current owner. End lifetime on any change of owner or membership stay. */
-  ownerId: string
   /** Stop workers and durably invalidate this installation's saved selections before
    * replacing or removing the account. Throw if either cannot be guaranteed. */
   revoke(installationId: string): void
