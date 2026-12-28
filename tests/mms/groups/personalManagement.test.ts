@@ -1,4 +1,6 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
+import { GroupService } from '../../../src/mms/groups/GroupService'
+import { groupPermissionSource } from '../../../src/mms/groups/runtime/source'
 import type { BotRights } from '../../../src/shared/groupPermissions'
 import { personalManagement, personalMethods, type PersonalManagementPort } from '../../../src/mms/groups/runtime/personalManagement'
 
@@ -10,6 +12,58 @@ const binding = { groupId, memberId, profileId: 'p', stay: 'current' }
 const owner = { ...binding, botId, current: true, kind: 'personal', ownerStay: binding.stay } as const
 const group = { ...binding, botId, current: true, kind: 'group' } as const
 const add = { groupId, channelId: 'd'.repeat(32), opId: 'add', mousseBotId: 'mine', about: '', skills: [], abilities: [] }
+
+function integration() {
+  const service = new GroupService('p', 'home', vi.fn())
+  const watch = new AbortController()
+  const session = {
+    rights: true, roles: false, ownerTools: false, privateEnabled: true,
+    methods: ['groups.rights.read', 'groups.rights.save'] as ('groups.rights.read' | 'groups.rights.save')[],
+    personal: [...personalMethods], still: () => !watch.signal.aborted, call: vi.fn()
+  }
+  vi.spyOn(service, 'permissionSession').mockResolvedValue(session)
+  vi.spyOn(service, 'privateSession').mockImplementation(async (_, signal) => ({
+    lifetime: signal ? AbortSignal.any([signal, watch.signal]) : watch.signal, call: vi.fn()
+  }))
+  vi.spyOn(service, 'requestSession').mockResolvedValue(undefined)
+  const source = groupPermissionSource(async () => service)
+  return { service, session, watch, resolve: () => source.resolve('p', groupId) }
+}
+
+it('binds bot admission to both Group offers and editing the admitted bot', async () => {
+  const { service, session, resolve } = integration()
+  const { port } = fixture()
+  expect((await resolve())['groups.personal.add']).toBeUndefined()
+  await service.bindPersonalOwner(port)
+  expect((await resolve())['groups.personal.add']).toBeTypeOf('function')
+  session.personal = ['groups.personal.list']
+  expect((await resolve())['groups.personal.add']).toBeUndefined()
+  session.personal = [...personalMethods]
+  session.methods = ['groups.rights.read']
+  const handlers = await resolve()
+  expect(handlers['groups.personal.add']).toBeUndefined()
+  expect(handlers['groups.rights.save']).toBeUndefined()
+  await expect(handlers['groups.rights.read']!(target)).resolves.toMatchObject({ personal: true })
+  await service.close()
+})
+
+it('invalidates captured handlers on owner replacement and watch loss', async () => {
+  const { service, watch, resolve } = integration()
+  const first = fixture()
+  const second = fixture()
+  const close = await service.bindPersonalOwner(first.port)
+  const old = await resolve()
+  await service.bindPersonalOwner(second.port)
+  close?.()
+  await expect(old['groups.personal.add']!(add)).rejects.toMatchObject({ code: 'cannot_check' })
+  const live = await resolve()
+  await expect(live['groups.personal.list']!({ groupId })).resolves.toHaveProperty('bots')
+  watch.abort()
+  await expect(live['groups.personal.add']!(add)).rejects.toMatchObject({ code: 'cannot_check' })
+  expect(service.personalOwner(groupId)).toBeUndefined()
+  expect([...first.writes, ...second.writes]).toEqual([])
+  await service.close()
+})
 
 function fixture() {
   const lifetime = new AbortController()

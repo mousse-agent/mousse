@@ -17,6 +17,7 @@ import { validPermissionInput } from './validation'
 import type { GroupAudience, GroupPermissionCalls, GroupPermissionEvent } from '../../shared/groupPermissions'
 import { DelegationWakes } from './runtime/wakes'
 import { calendarSettings, type CalendarSettingsScope } from './runtime/calendarSettings'
+import { personalMethods, type PersonalManagementPort } from './runtime/personalManagement'
 import { PrivateSessions, privateCapabilities, requestOps, type Dispatch, type PrivateOp } from './runtime/session'
 import { command, groupClientInstalled, groupServerLocalOnly, groupProfileProvisioned, Replies, spawnGroupClient, type GroupChild } from './pipe'
 import type { GroupMessageCache } from './messageCache'
@@ -644,6 +645,7 @@ type WatchFrom = Pick<GroupWatchReply, 'channels' | 'revision'>
 
 export class GroupService {
   private session?: Session
+  private readonly personalOwners = new Map<string, { port: PersonalManagementPort; close(): void }>()
   private readonly calendars = new Map<string, {
     settings: NonNullable<ReturnType<typeof calendarSettings>>
     still: () => boolean
@@ -651,8 +653,12 @@ export class GroupService {
   }>()
   private readonly readers = new PrivateSessions(groupId => {
     if (groupId === undefined) {
+      for (const owner of this.personalOwners.values()) owner.close()
       for (const entry of this.calendars.values()) entry.close()
-    } else this.calendars.get(groupId)?.close()
+    } else {
+      this.personalOwners.get(groupId)?.close()
+      this.calendars.get(groupId)?.close()
+    }
   })
   readonly delegationWakes: DelegationWakes
   private readonly watches = new Map<string, Watch>()
@@ -1576,6 +1582,42 @@ export class GroupService {
       !watch.leaving && !watch.renewing && !watch.replacing && !watch.notLive
   }
 
+  /** Bind the authenticated owner stream independently of calendar availability.
+   * A replacement must also revoke calls holding the previous port. */
+  async bindPersonalOwner(port: PersonalManagementPort) {
+    const { groupId, profileId, lifetime, memberId, stay } = port
+    if (profileId !== this.profileId || this.disposed || lifetime.aborted) return
+    const previous = this.personalOwners.get(groupId)
+    const reader = await this.privateSession(groupId, lifetime)
+    if (!reader || reader.lifetime.aborted || this.personalOwners.get(groupId) !== previous ||
+        port.profileId !== profileId || port.groupId !== groupId || port.memberId !== memberId ||
+        port.stay !== stay || port.lifetime !== lifetime) return
+    this.personalOwners.get(groupId)?.close()
+    const stop = new AbortController()
+    const close = () => {
+      reader.lifetime.removeEventListener('abort', close)
+      if (this.personalOwners.get(groupId)?.close === close) this.personalOwners.delete(groupId)
+      stop.abort()
+    }
+    const bound: PersonalManagementPort = {
+      get groupId() { return port.groupId },
+      get profileId() { return port.profileId },
+      get memberId() { return port.memberId },
+      get stay() { return port.stay === stay && port.memberId === memberId && port.lifetime === lifetime ? stay : '' },
+      get methods() { return port.methods },
+      lifetime: stop.signal, chat: port.chat, stream: port.stream,
+      classify: port.classify.bind(port), read: port.read.bind(port), save: port.save.bind(port)
+    }
+    this.personalOwners.set(groupId, { port: bound, close })
+    reader.lifetime.addEventListener('abort', close, { once: true })
+    if (reader.lifetime.aborted) close()
+    return close
+  }
+
+  personalOwner(groupId: string) {
+    return this.personalOwners.get(groupId)?.port
+  }
+
   /** Installed only by the local owner service. A Group offer cannot supply
    * providers, credentials or the authority to start an interactive login. */
   bindCalendarOwner(scope: CalendarSettingsScope) {
@@ -1733,7 +1775,8 @@ export class GroupService {
     // Handover risk can be known even without a live reader watch. This is
     // informational only. The separate private session authorizes each call.
     const privateEnabled = typeof reply.private === 'boolean' ? reply.private : undefined
-    return { methods, roles, rights, call, still, privateEnabled, ownerTools: enabled('ownerTools') }
+    return { methods, roles, rights, call, still, privateEnabled, ownerTools: enabled('ownerTools'),
+      personal: personalMethods.filter(enabled) }
   }
 
   /** Only a verified Group grant may authorize a reply, including after a restart. */

@@ -7,6 +7,7 @@ import { privateCapabilities } from './session'
 import { approvalMethods, approvalHandlers } from './nativeApprovals'
 import { requestMethods, nativeRequestHandlers } from './nativeRequests'
 import { calendarMethods } from './calendarSettings'
+import { personalManagement, personalMethods } from './personalManagement'
 
 const roleMethods = ['groups.roles.list', 'groups.roles.save', 'groups.roles.remove', 'groups.rights.read', 'groups.rights.save'] as const
 const validId = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value)
@@ -18,7 +19,7 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
     return groups
   }
   return {
-    methods: [...roleMethods, ...privateMethods, ...approvalMethods, ...requestMethods, ...calendarMethods],
+    methods: [...roleMethods, ...privateMethods, ...approvalMethods, ...requestMethods, ...calendarMethods, ...personalMethods],
     subscribe(id, tell) {
       // The window can close before its profile has finished opening.
       let closed = false
@@ -68,7 +69,7 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
       ]
       if (!privateCapabilities(caps)) return offered
       // private-v0 stores drafts on this device. Only an owner stream can offer sync.
-      return [...offered, ...privateMethods]
+      return [...offered, ...privateMethods, ...(rights ? personalMethods.filter(key => caps.includes(key)) : [])]
     },
     async resolve(id, groupId, signal) {
       const groups = await service(id, signal)
@@ -97,9 +98,33 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
           return { revision: info.revision, botIds: info.bots.filter(bot => !bot.inactive).map(bot => bot.botId) }
         }
       })
-      const scoped = requests && !requests.lifetime.aborted
+      let scoped = requests && !requests.lifetime.aborted
         ? { ...roles, ...nativeRequestHandlers(groupId, requests) }
         : roles
+      const personal = session.rights && sealed && !sealed.lifetime.aborted ? groups.personalOwner(groupId) : undefined
+      if (personal) {
+        scoped = personalManagement(id, groupId, personal, scoped)
+        for (const key of personalMethods) if (!session.personal.includes(key)) delete scoped[key]
+        for (const key of ['groups.rights.read', 'groups.rights.save'] as const)
+          if (!session.methods.includes(key)) delete scoped[key]
+        // A bot must remain manageable after admission.
+        if (!scoped['groups.personal.list'] || !scoped['groups.rights.read'] || !scoped['groups.rights.save'] ||
+            !personal.methods.includes('groups.rights.read') || !personal.methods.includes('groups.rights.save'))
+          delete scoped['groups.personal.add']
+      } else if (session.personal.length && scoped['groups.rights.save']) {
+        // Without an owner stream, only an explicitly ordinary bot may use
+        // the ordinary writer. Its reader rejects personal or unknown kinds.
+        const save = scoped['groups.rights.save']
+        const read = scoped['groups.rights.read']
+        if (!read) delete scoped['groups.rights.save']
+        else scoped['groups.rights.save'] = async (input, abort) => {
+          const edit = structuredClone(input)
+          const proof = await read({ groupId, botId: edit.botId }, abort)
+          if (proof.personal !== false || !proof.canEdit || !session.still() || abort?.aborted)
+            throw new DomainRpcError('cannot_check', 'Bot permissions could not be confirmed.')
+          return save(edit, abort)
+        }
+      }
       if (!sealed || sealed.lifetime.aborted) {
         return session.privateEnabled === undefined ? scoped : { ...scoped, privateEnabled: session.privateEnabled }
       }
