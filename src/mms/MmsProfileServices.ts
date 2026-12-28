@@ -178,6 +178,7 @@ import { fullDevices } from './netEngine/fullDevices'
 import { loginStartQuestion } from './netEngine/loginStart'
 import { GroupService } from './groups/GroupService'
 import { managedCalendarOwner } from './groups/runtime/managedCalendar'
+import { bindCalendarWorker } from './groups/runtime/calendarWorker'
 import { digest as groupChoiceDigest } from './groups/abilities/inputs'
 import { GroupResponders } from './groups/bots/GroupResponders'
 import { responderModels } from './groups/bots/responderModel'
@@ -1997,6 +1998,8 @@ export class MmsProfileServices {
       })
     })
     this.platform.onDispose(() => this.groups.close())
+    if (this.personalBots && opts?.groupCalendarOwner && opts.groupCalendarJobs)
+      this.platform.onDispose(bindCalendarWorker(this.groups, opts.groupCalendarJobs))
     if (this.personalBots) this.groups.setPersonalProfile({
       chat: this.personalBots.service,
       calendarOwner: opts?.groupCalendarOwner && managedCalendarOwner(
