@@ -3675,9 +3675,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /** The chat turn that started work `row`, whose recent chat the work is given (`BotWorkChat`); nothing for any other run. */
   private workChatOf(row: BotActivationRow): { chat?: BotWorkChat } {
-    const from = row.trigger.kind === 'work' ? this.store.activation(row.trigger.from) : undefined
+    if (row.trigger.kind !== 'work') return {}
+    const from = this.store.activation(row.trigger.from)
     if (from?.lane !== 'chat' || isGroupTurn(from)) return {}
-    return { chat: { turn: from.id, ...(this.ownWordsOf(from) === undefined ? { asked: this.readOwnerMessages(from.id) } : {}) } }
+    return { chat: { turn: from.id, ...(row.trigger.asked ? { asked: row.trigger.asked } : {}) } }
   }
 
   /** What the owner asked chat turn `row`, when it read that one message of theirs alone. */
@@ -4860,6 +4861,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         })
         this.clearChatDraft(row)
       })
+      // What it said it was doing is done.
+      if (sent?.handsOver && this.liveStatuses.delete(row.id)) this.publishActivity({ botId: row.botId, activationId: row.id, chip: this.liveChips.get(row.id)?.chip ?? null })
     } catch (error) {
       console.warn('a reply written before the owner\'s next message could not be kept', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
     }
@@ -4867,13 +4870,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * What a message of `row` that says `text` shows: its words, and the files its tools handed it and it links
-   * (`linkedFiles`). `handsOver`: it links files, and all of its files are there.
+   * (`linkedFiles`). `handsOver`: it links files, all of its files are there, and it shows no applet, which the turn
+   * publishes as it ends.
    */
   private withFiles(row: BotActivationRow, text: string): { text: string; files: ReturnType<typeof filesForMessage>; handsOver: boolean } {
     const waiting = this.store.waitingFiles(row.botId, row.id)
     const linked = text && !isGroupTurn(row) ? linkedFiles(text, this.filesFolder(row.botId), MAX_FILES_PER_MESSAGE - waiting.length) : { text, files: [] }
     const files = filesForMessage([...waiting, ...linked.files.filter((file) => !waiting.some((held) => held.path === file.path))])
-    return { text: linked.text, files, handsOver: linked.files.length > 0 && !files.missing.length }
+    return { text: linked.text, files, handsOver: linked.files.length > 0 && !files.missing.length && !text.includes('mousse-applet') }
   }
 
   /** Notices no longer offered to a notice turn's next step: read, or handed back unread. */
@@ -10831,8 +10835,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (outcome.earlier && row.lane === 'chat' && !unattendedChatTurn(row) && isOnlySilent(outcome.text)) outcome = { ...outcome, ...outcome.earlier }
     // Posted already, when the owner's next message came (`keepReplyBeforeSteer`): that message ended there, so only an
     // applet the turn made since is new in it.
-    const sent = outcome.messageId ? this.store.message(replyBeforeSteerId(row.id, outcome.messageId)) : undefined
-    if (sent) outcome = { ...outcome, text: outcome.text?.slice(sent.text.length).match(/^```mousse-applet$[\s\S]*/m)?.[0] ?? '' }
+    if (outcome.messageId && this.store.message(replyBeforeSteerId(row.id, outcome.messageId)))
+      outcome = { ...outcome, text: outcome.text?.match(/^```mousse-applet$[\s\S]*/m)?.[0] ?? '' }
     if (outcome.unanswered) this.cutReplies.set(row.id, dispatch.n)
     const key = `${row.id}:${dispatch.n}`
     // A failed turn's final message is the provider's error, never the bot's words: it is not a reply. The exception is a
@@ -15829,7 +15833,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // A retry from a later turn answers the new request.
     const source = managedAsk && read.length > 1 ? this.ownerAsks.messageFor(botId, managedAsk) : undefined
     const replyTo = source && read.includes(source) ? source : latest
-    const trigger: Extract<BotActivationTrigger, { kind: 'work' }> = { starter: setting.trigger.starter, kind: 'work', input: asked ? workRequestText(title, brief, this.ownWordsOf(setting)) : brief, title, ...(replyTo ? { replyTo } : {}), ...(managedAsk ? { managedAsk } : {}), from, ...(slot ? { slot } : {}) }
+    const words = this.ownWordsOf(setting)
+    const trigger: Extract<BotActivationTrigger, { kind: 'work' }> = { starter: setting.trigger.starter, kind: 'work', input: asked ? workRequestText(title, brief, words) : brief, title, ...(words === undefined ? { asked: read } : {}), ...(replyTo ? { replyTo } : {}), ...(managedAsk ? { managedAsk } : {}), from, ...(slot ? { slot } : {}) }
     if (input.worker && managedAsk && this.personalOwnerChat(setting)) trigger.worker = input.worker
     // A model the owner asked for this work alone is its own pick for good, kept on its activation; the work line names
     // it when it is not the row's.

@@ -76,25 +76,26 @@ describe('bot work through thread_create in the production registry', () => {
     const turn = await chat()
     const asked = async (args: Record<string, unknown>) => {
       const { workId } = await caller(turn)(args)
-      return (f.store.activation(workId)!.trigger as { input: string }).input
+      return f.store.activation(workId)!.trigger as { input: string; asked?: string[] }
     }
-    const alone = await asked({ title: 'Compare vacuums', brief: undefined })
+    const alone = (await asked({ title: 'Compare vacuums', brief: undefined })).input
     expect(alone.startsWith(`${turn.message.text}\n`)).toBe(true)
     expect(alone).toContain('Compare vacuums')
-    expect(await asked({ ask: turn.otherAsk, title: 'Second comparison', brief: 'Only cordless ones.' })).toContain('Only cordless ones.')
+    expect((await asked({ ask: turn.otherAsk, title: 'Second comparison', brief: 'Only cordless ones.' })).input).toContain('Only cordless ones.')
     const steer = turn.prepared.steer!
     steer.attached()
     const { message } = await f.bots.service.chatSend({ botId, text: 'Write a birthday card.', clientRequestId: randomUUID() })
     memory.append({ botId, activationId: message.activationId!, kind: 'owner_msg', lane: 'chat', who: 'owner', sourceKey: 'bm:' + message.id, text: message.text })
     steer.accepted(steer.take()!.token)
-    // One that has not reached the turn yet is not part of what it hands out.
+    // One that has not reached the turn yet is not part of what it hands out, now or once the turn reads it.
     await f.bots.service.chatSend({ botId, text: 'Separate: look up my train.', clientRequestId: randomUUID() })
     const pack = vi.spyOn(f.host.context!, 'runPreamble')
-    const one = await asked({ ask: undefined, title: 'Birthday card', brief: undefined })
+    const { input: one, asked: messages } = await asked({ ask: undefined, title: 'Birthday card', brief: undefined })
     expect(one).toContain('Birthday card')
     expect(one).not.toContain(turn.message.text)
     expect(one).not.toContain('Write a birthday card.')
-    expect(pack.mock.calls.at(-1)![0].chat).toEqual({ turn: message.activationId, asked: [message.id, turn.message.id] })
+    expect(messages).toEqual([message.id, turn.message.id])
+    expect(pack.mock.calls.at(-1)![0].chat).toEqual({ turn: message.activationId, asked: messages })
   })
 
   it('only the owner chat can request a private worker in either profile', async () => {

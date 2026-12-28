@@ -103,7 +103,7 @@ function withinChars(results: readonly string[], maxChars: number): string {
     const text = result.length > room ? `${result.slice(0, room - 1)}…` : result
     left -= text.length + gap.length
     return text
-  }).join(gap)
+  }).join(gap).slice(0, maxChars)
 }
 
 function isUnsafeHostname(hostname: string): boolean {
@@ -211,7 +211,7 @@ export class WebTools {
     const result = mcpResult(body)
     if (result?.isError) return result
     // Exa treats the size it is asked for as a hint and Parallel takes none, so both are cut here.
-    const results = !result ? [] : provider === 'exa' ? result.text.split(/\n+---\n+(?=Title: )/) : parallelResults(result.text, numResults)
+    const results = !result ? [] : provider === 'exa' ? result.text.split(/\n+---\n+(?=Title: [^\n]*\nURL: )/) : parallelResults(result.text, numResults)
     return { text: withinChars(results, maxChars) || 'No search results found. Please try a different query.' }
   }
 

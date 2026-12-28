@@ -1683,7 +1683,9 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   const wordsStart = !(beforeWords?.kind === 'message' && beforeWords.message.author === 'bot')
   const writing = replyPlace !== undefined && !wordsAbove
   // What the bot says it is doing now, beside its typing dots; nothing of Mousse's own.
-  const doing = useDoingLine(turn, botDoingLine({ status }))
+  // What it said before a reply it has posted is done, so the line starts anew under each.
+  const lastReply = useMemo(() => [...messages].reverse().find((message) => message.author === 'bot')?.id, [messages])
+  const doing = useDoingLine(turn && `${turn} ${lastReply}`, botDoingLine({ status }))
   // The turn's live bubble is drawn as the bot message it becomes, under the key its message takes over.
   const replyKeys = useReplyKeys(shown, turn, wordsAbove ? replyPlace?.messageId : undefined)
   // How many more things run beside the lead: "+2 more" in its bubble.
