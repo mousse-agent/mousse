@@ -3,6 +3,7 @@ import type { BotRights, GroupPermissionCalls, GroupRoles, RightHolder } from '.
 import { stableStringify } from '../../../shared/workflows/canonical'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import { canAskGroupBot, type Member, type Subject } from './decision'
+import { matches } from './provenance'
 
 type Role = { roleId: string; name: string; stays: string[] }
 type Bot = { botId: string; about: string; abilityVersion: number; to: Subject[] }
@@ -84,8 +85,12 @@ function roles(s: RightsState): GroupRoles {
 
 function rights(s: RightsState, botId: string): BotRights {
   const bot = botOf(s, botId)
+  const editor = canEdit(s)
+  const me = s.members.find(member => member.stay === s.myStay) ?? fail('access_denied')
+  const usable = bot.abilityVersion === 1 && matches(me, bot.to,
+    id => s.roles.some(role => role.roleId === id && role.stays.includes(me.stay)))
   const to: RightHolder[] = []
-  for (const subject of bot.to) {
+  for (const subject of editor ? bot.to : []) {
     if (subject === 'everyone') to.push({ kind: 'everyone' })
     else if ('role' in subject) {
       if (s.roles.some(r => r.roleId === subject.role)) to.push({ kind: 'role', roleId: subject.role })
@@ -94,10 +99,10 @@ function rights(s: RightsState, botId: string): BotRights {
     }
   }
   return {
-    groupId: s.groupId, botId, version: s.version, canEdit: canEdit(s), personal: false, about: bot.about,
+    groupId: s.groupId, botId, version: s.version, canEdit: editor, personal: false, about: bot.about,
     groupOwner: s.members.find(m => m.role === 'owner')?.memberId ?? fail('cannot_check'),
     skills: [], agreements: [],
-    abilities: [{
+    abilities: !editor && !usable ? [] : [{
       abilityId: 'answer', kind: 'answer', name: 'Answer questions', about: 'Answer a mention in the channel.',
       version: 1, to, ...(bot.abilityVersion === 1 ? {} : { paused: 'changed' as const })
     }]

@@ -10,6 +10,22 @@ const state = (): RightsState => ({
 })
 const change = { groupId: 'g', expectedVersion: 4, opId: 'op', roleId: 'design', name: 'Design', memberIds: ['kim'] }
 
+it('shows a member only usable abilities without disclosing other holders', async () => {
+  const current = state()
+  current.myStay = 'k2'
+  const unexpected = async (): Promise<never> => { throw Error('unexpected operation') }
+  const { methods } = new GroupRights({ read: async () => current, append: unexpected, question: unexpected, publish: unexpected })
+  const read = () => methods['groups.rights.read']({ groupId: 'g', botId: 'b' })
+  await expect(read()).resolves.toMatchObject({ canEdit: false, abilities: [] })
+  current.bots[0].to = [{ role: 'design' }]
+  current.roles[0].stays.push('k2')
+  await expect(read()).resolves.toMatchObject({ abilities: [{ abilityId: 'answer', to: [] }] })
+  current.roles[0].stays.pop()
+  await expect(read()).resolves.toMatchObject({ abilities: [] })
+  current.myStay = 'a'
+  await expect(read()).resolves.toMatchObject({ canEdit: true, abilities: [{ to: [{ roleId: 'design' }] }] })
+})
+
 it('binds the new grant to the present stay and recovers a lost save without restoring a departed member', async () => {
   const current = state()
   let writes = 0

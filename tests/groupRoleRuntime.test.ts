@@ -26,6 +26,15 @@ it('exposes just the verified methods and returns a read-only roster after demot
   await expect(handlers['groups.roles.list']!({ groupId })).resolves.toMatchObject({ canEdit: false, roles: [role] })
 })
 
+it('accepts an empty member projection and refuses to expose the full holder list after demotion', async () => {
+  const read = (abilities: unknown[], set = true) =>
+    runtime(async () => ({ ...rights, canEdit: false, set, abilities }))['groups.rights.read']!({ groupId, botId })
+  await expect(read([])).resolves.toMatchObject({ abilities: [], set: true })
+  await expect(read(rights.abilities)).rejects.toMatchObject({ code: 'cannot_check' })
+  await expect(read([], false)).rejects.toMatchObject({ code: 'cannot_check' })
+  await expect(read([{ ...rights.abilities[0], to: [] }])).resolves.toMatchObject({ abilities: [{ to: [] }] })
+})
+
 it('keeps legacy runners distinct from explicitly granting nobody, with catalogue version independent of revision', async () => {
   for (const set of [false, true]) {
     const handlers = runtime(async () => ({ ...rights, set, abilities: [{ ...rights.abilities[0], to: [] }] }), { roles: false })
