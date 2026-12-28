@@ -369,7 +369,7 @@ export function PrivatePanel({ chat, view, message }: { chat: ProfileChat; view:
   const { groupId } = view.group
   const { channelId } = view.channel
   const here = at?.groupId === groupId && at.channelId === channelId ? at : undefined
-  const { conversations, failed } = usePrivateList(groupId, channelId, !!here)
+  const { conversations, failed, behind } = usePrivateList(groupId, channelId, !!here)
   const [panel, setPanel] = useState<HTMLElement | null>(null)
   const seen = useSeen(panel)
   // Another channel closes it. Its words stay in their own box.
@@ -407,7 +407,7 @@ export function PrivatePanel({ chat, view, message }: { chat: ProfileChat; view:
       ) : here.under !== undefined && here.conversationId === undefined ? (
         <NewPrivate key={here.under} chat={chat} view={view} under={here.under} about={message(here.under)} />
       ) : conversation ? (
-        <Conversation key={conversation.conversationId} chat={chat} view={view} conversation={conversation} seen={seen} about={conversation.under === undefined ? undefined : message(conversation.under)} />
+        <Conversation key={conversation.conversationId} chat={chat} view={view} conversation={conversation} current={!failed && !behind} seen={seen} about={conversation.under === undefined ? undefined : message(conversation.under)} />
       ) : conversations || (failed && isRefusal(failed)) ? (
         <p className="group-private-none">{NOT_AVAILABLE}</p>
       ) : failed ? (
@@ -502,7 +502,8 @@ function NewPrivate({ chat, view, under, about }: { chat: ProfileChat; view: Gro
   )
 }
 
-function Conversation({ chat, view, conversation, seen, about }: { chat: ProfileChat; view: GroupView; conversation: PrivateConversation; seen: boolean; about?: GroupDisplayMessage }) {
+/** `current`: the list `conversation` is from is the newest there is. Its readers are named, and written to, only then. */
+function Conversation({ chat, view, conversation, current, seen, about }: { chat: ProfileChat; view: GroupView; conversation: PrivateConversation; current: boolean; seen: boolean; about?: GroupDisplayMessage }) {
   const { group, channel } = view
   const { groupId, myMemberId } = group
   const { conversationId } = conversation
@@ -513,12 +514,8 @@ function Conversation({ chat, view, conversation, seen, about }: { chat: Profile
   const offers = useOffered(groupId)
   // Reading marks as read.
   const { value: page, failed } = useGroupRead('groups.private.open', { groupId, conversationId }, seen)
-  const { value: now, failed: unchecked } = useGroupRead(
-    'groups.audience',
-    offers('groups.audience') ? { groupId, channelId: channel.channelId, conversationId } : undefined
-  )
   const away = useServerAway()
-  const audience = away ? undefined : offers('groups.audience') ? (unchecked || now?.unconfirmed ? undefined : (now ?? conversation.audience)) : conversation.audience
+  const audience = away || !current || conversation.audience.unconfirmed ? undefined : conversation.audience
   // Older pages read here. A newer page that does not join them is another history, or later words only: it stands alone.
   const [older, setOlder] = useState<GroupHistory>()
   const [reading, setReading] = useState(false)
@@ -573,7 +570,7 @@ function Conversation({ chat, view, conversation, seen, about }: { chat: Profile
         )}
       </div>
       {readers && audience && <ReaderRows audience={audience} me={myMemberId} />}
-      {people && audience && <AddReaders view={view} conversation={conversation} audience={audience} onDone={() => setPeople(false)} />}
+      {people && <AddReaders view={view} conversation={conversation} audience={audience} onDone={() => setPeople(false)} />}
       <About view={view} message={about} />
       {more && (
         <button type="button" className="settings-btn group-private-earlier" disabled={reading} onClick={() => void earlier()}>
@@ -636,12 +633,13 @@ function Conversation({ chat, view, conversation, seen, about }: { chat: Profile
 }
 
 /** Adds people to a private conversation. They read what comes after, and the bot stops using what came before. */
-function AddReaders({ view, conversation, audience, onDone }: { view: GroupView; conversation: PrivateConversation; audience: GroupAudience; onDone(): void }) {
+function AddReaders({ view, conversation, audience, onDone }: { view: GroupView; conversation: PrivateConversation; audience?: GroupAudience; onDone(): void }) {
   const [to, setTo] = useState(NOBODY)
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState('')
   const { groupId, conversationId, channelId } = conversation
   async function add() {
+    if (!audience) return
     setBusy(true)
     setProblem('')
     const answer = await changePermissions('groups.private.people', conversationId, { groupId, conversationId, ...to, audienceVersion: audience.version })
@@ -652,7 +650,9 @@ function AddReaders({ view, conversation, audience, onDone }: { view: GroupView;
     if ('done' in answer) return onDone()
     setProblem(answer.refused === 'readers_changed' ? 'The readers changed. Check them and add again.' : refusedWords(answer.refused))
   }
-  const there = { memberIds: audience.readers.map((r) => r.memberId), botIds: audience.bots.map((b) => b.botId) }
+  // Whoever is in it already is not offered. While the readers are checked again the choice stays, and nobody is added.
+  const { readers, bots } = conversation.audience
+  const there = { memberIds: readers.map((r) => r.memberId), botIds: bots.map((b) => b.botId) }
   return (
     <div className="group-private-add" data-channel={channelId}>
       <PrivatePeople view={view} to={to} mentioned={[]} there={there} disabled={busy} onChange={setTo} open />
@@ -661,7 +661,7 @@ function AddReaders({ view, conversation, audience, onDone }: { view: GroupView;
         <button type="button" className="settings-btn" disabled={busy} onClick={onDone}>
           Cancel
         </button>
-        <button type="button" className="settings-btn ui-btn-primary" disabled={busy || !(to.memberIds.length + to.botIds.length)} onClick={() => void add()}>
+        <button type="button" className="settings-btn ui-btn-primary" disabled={busy || !audience || !(to.memberIds.length + to.botIds.length)} onClick={() => void add()}>
           Add
         </button>
       </span>

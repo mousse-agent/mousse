@@ -19,8 +19,11 @@ type Input<M extends GroupPermissionMethod> = GroupPermissionCalls[M][0]
 type Output<M extends GroupPermissionMethod> = GroupPermissionCalls[M][1]
 export type PermissionCall = <M extends GroupPermissionMethod>(method: M, input: Input<M>) => Promise<Output<M>>
 
-/** `failed`: the last read did, by its code. What was read before then no longer counts as current. */
-export type PermissionRead<M extends GroupPermissionMethod> = { value?: Output<M>; failed?: string }
+/**
+ * `failed`: the last read did, by its code. What was read before then no longer counts as current. `behind`: who can read
+ * may have changed since, and the newer answer is not here yet.
+ */
+export type PermissionRead<M extends GroupPermissionMethod> = { value?: Output<M>; failed?: string; behind?: true }
 
 type Entry = PermissionRead<GroupPermissionMethod> & { method: GroupPermissionMethod; input: Record<string, unknown> }
 type State = {
@@ -160,6 +163,7 @@ export function onPermissionsForgotten(listener: (what: Forgotten) => void) {
 /** The service says that something changed: it is read again where it is on screen, and forgotten elsewhere. */
 export function permissionsChanged({ groupId, what }: Pick<GroupPermissionEvent, 'groupId' | 'what'>) {
   const methods = new Set<string>(ABOUT[what])
+  if (what === 'audience') readersChanged(groupId)
   refreshPermissions((e) => methods.has(e.method) && (e.input.groupId === undefined || e.input.groupId === groupId))
 }
 /**
@@ -171,8 +175,15 @@ export function permissionsMissed(groupId: string, away = false) {
   // Who can read is not said again before it was asked again. What works in a Group does not change with its people.
   const old = (e: Pick<Entry, 'method' | 'input'>) => about(e) && (away ? !KEPT.has(e.method) : e.method === 'groups.audience')
   letGo(old)
+  readersChanged(groupId)
   set((s) => ({ turn: s.turn + 1 }))
   refreshPermissions((e) => about(e) && !old(e) && e.method !== 'groups.features')
+}
+/** The private conversations stay on screen while they are read again. The readers named with them don't count until then. */
+function readersChanged(groupId: string) {
+  const key = keyOf('groups.private.list', { groupId })
+  const entry = get().entries.get(key)
+  if (entry) set((s) => ({ entries: new Map(s.entries).set(key, { ...entry, behind: true }) }))
 }
 function refreshPermissions(about: (entry: Pick<Entry, 'method' | 'input'>) => boolean) {
   letGo((entry, key) => about(entry) && !shown.has(key))
@@ -270,7 +281,7 @@ export function useGroupRead<M extends GroupPermissionMethod>(method: M, input: 
       if (when) tally(asking, key, -1)
     }
   }, [key, ask, when, turn])
-  return { value: entry?.value, failed: entry?.failed, reload: ask }
+  return { value: entry?.value, failed: entry?.failed, behind: entry?.behind, reload: ask }
 }
 
 const never = () => () => {}
@@ -366,12 +377,12 @@ export function showPermission<M extends GroupPermissionMethod>(method: M, input
  * `on`: where they are offered.
  */
 export function usePrivateList(groupId: string | undefined, channelId: string | undefined, on: boolean) {
-  const { value, failed } = useGroupRead('groups.private.list', on && groupId !== undefined ? { groupId } : undefined)
+  const { value, failed, behind } = useGroupRead('groups.private.list', on && groupId !== undefined ? { groupId } : undefined)
   const conversations = useMemo(
     () => (channelId === undefined ? value?.conversations : value?.conversations.filter((c) => c.channelId === channelId)),
     [value, channelId]
   )
-  return { conversations, failed }
+  return { conversations, failed, behind }
 }
 
 const NO_CARDS: ApprovalCard[] = []
