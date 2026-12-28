@@ -161,13 +161,18 @@ export function botLookWords(look: KnownBotLook): string {
   return `${/^[aeiou]/.test(look.colour) ? 'an' : 'a'} ${look.colour} ${kind}${accessory} ${accessory ? 'and' : 'with'} ${eyes}`
 }
 
+/** The five public appearance fields used by Group bot lists. */
+export function wireBotLook(look: KnownBotLook): string {
+  return `v1|${look.colour}|${look.accessory}|${botKindOf(look)}|${botEyesOf(look)}|${botEyeColourOf(look)}`
+}
+
 /**
  * The look part of a face picture's key (`facePictureSync.ts` writes the whole key: this, then the view, size and art
  * version): the look as the face draws it. The service compares it with the bot's look to tell a picture of an older
  * look, without reading the picture.
  */
 export function faceLookKey(look: KnownBotLook): string {
-  return `v1|${look.colour}|${look.accessory}|${botKindOf(look)}|${botEyesOf(look)}|${botEyeColourOf(look)}|`
+  return wireBotLook(look) + '|'
 }
 
 /** Whether a face picture drawn from `key` shows `look`. */

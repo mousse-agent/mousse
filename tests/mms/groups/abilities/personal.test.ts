@@ -45,10 +45,11 @@ it('starts fresh, without a private profile, and binds named grants to this stay
   }])
 })
 
-it('projects only local names and refuses a deleted bot at commit even after a successful listing', async () => {
+it('projects only the local name and wire look and refuses a bot deleted after listing', async () => {
   const { snapshot } = fixture()
   const head = { ...snapshot, joined: [] }
-  const bots = [{ id: 'mine', name: 'Scout', description: 'private prompt', lastMessage: 'private chat' }]
+  const look = { colour: 'teal', accessory: 'glasses', kind: 'mousse', eyes: 'round', eyeColour: 'white', private: 'secret' }
+  const bots = [{ id: 'mine', name: 'Scout', look, description: 'private prompt', lastMessage: 'private chat' }]
   const store = personalBotStore({ list: () => ({ bots }) }, {
     async list() { return head },
     async admit(_, build) {
@@ -57,7 +58,9 @@ it('projects only local names and refuses a deleted bot at commit even after a s
       return { botId: 'new' }
     }
   })
-  expect((await store.list('team')).bots).toEqual([{ mousseBotId: 'mine', name: 'Scout', joined: false }])
+  expect((await new GroupPersonalBots(store).list({ groupId: 'team' })).bots).toEqual([
+    { mousseBotId: 'mine', name: 'Scout', joined: false, about: '', look: 'v1|teal|glasses|mousse|round|white' }
+  ])
   await expect(new GroupPersonalBots(store).add(choice)).rejects.toMatchObject({ code: 'not_available' })
 })
 
