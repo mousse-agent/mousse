@@ -251,12 +251,21 @@ export async function createJointWorld({ up, needs, place, step, FaultProxy, che
   return world
 }
 
+/** Every scenario starts here: the phone paired with the desktop through the fault proxy, with Full access. */
+export async function pairWithFull({ world, desktop, step, proxyFor }) {
+  await step('The phone pairs with the desktop through the fault proxy, with Full access', 'desktop record', async () => {
+    const { row, proxy } = await pairPhone({ desktop, phone: world.phone, proxyFor })
+    world.phoneDevice = row.device
+    world.links.computer = proxy
+  })
+}
+
 /**
- * The small scenario of what works today: pairing with Full access, the Group on the phone, a message each way read from
- * the server's own files, the simulated confirmation refusing and then letting through one Group change, and Full access
- * taken away and given back. `step` reports each part.
+ * The small scenario of what works today, after `pairWithFull`: the Group on the phone, a message each way read from the
+ * server's own files, the simulated confirmation refusing and then letting through one Group change, and Full access
+ * taken away and given back. `step` reports each part. Gives how many messages were written.
  */
-export async function pairAndTalk({ world, desktop, server, step, run, proxyFor }) {
+export async function pairAndTalk({ world, desktop, server, step, run }) {
   const { phone, place } = world
   const sent = []
   const record = () => readRecord(server.data, place.groupId, place.channelId)
@@ -266,11 +275,6 @@ export async function pairAndTalk({ world, desktop, server, step, run, proxyFor 
     return problems.length ? undefined : rows
   }).catch((error) => { throw new Failed(`${error.message}: ${differences(sent, record()).join('; ')}`) }))
 
-  await step('The phone pairs with the desktop through the fault proxy, with Full access', 'desktop record', async () => {
-    const { row, proxy } = await pairPhone({ desktop, phone, proxyFor })
-    world.phoneDevice = row.device
-    world.links.computer = proxy
-  })
   await step(`Jo opens #${place.channel} of ${place.group} on the phone`, 'phone screen', () => phone.openChannel(place.channel, place.group))
   const first = `Joint ${run} one from Jo`
   await step('Jo writes on the phone', 'phone screen', () => phone.write(first))

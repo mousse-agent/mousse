@@ -22,7 +22,8 @@ import { managedGroup, privateGroup } from './setup.mjs'
 /** A run that takes longer than this has hung somewhere no step noticed. */
 const LONGEST = 12 * 60_000
 
-async function prerequisites({ avd, managed }) {
+/** What a run with the apps needs, checked before anything starts. `managed`: also the debug helper and client. */
+export async function prerequisites({ avd, managed }) {
   const builds = preparedBuilds(managed ? [...ALWAYS, 'managed'] : ALWAYS)
   const sdk = findSdk()
   needKeyring()

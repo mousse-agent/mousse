@@ -10,6 +10,8 @@ import { Desktop } from '../scripts/groups-bench/desktop.mjs'
 import { addressOf, pairPhone, setPhoneAccess, turnOnNetworking } from '../scripts/groups-bench/pairing.mjs'
 import { APPROVAL_CALLS, lacking, notOffered, person, PHONE_ROUTES, PRIVATE_CALLS, readOffers, serverBots, serverPrivate, serverRoles } from '../scripts/groups-bench/joint.mjs'
 import { DatabaseSync } from 'node:sqlite'
+import { spawnSync } from 'node:child_process'
+import { BASIC, chosen, jointSummary, notOfferedYet, PHONE_HALF, phoneHalf, runScenarios, scenarioReport } from '../scripts/groups-bench/joint-run.mjs'
 import { mkdirSync, writeFileSync } from 'node:fs'
 
 const groupDialog = { type: 'question', message: GROUP_CONFIRMATION, buttons: ['Cancel', 'Confirm'], cancelId: 0, defaultId: 0, noLink: true }
@@ -309,5 +311,90 @@ describe('a member on their own client', () => {
     expect(await bea.privateConversations()).toEqual([{ conversationId: 'p1', messages: [{ text: 'Lunch at noon' }] }])
     expect(await bea.privateUnread()).toBe(2)
     expect(asked.slice(0, 2)).toEqual([['groups.private.list', { groupId: 'g1', channelId: 'c1' }], ['groups.private.open', { groupId: 'g1', conversationId: 'p1' }]])
+  })
+})
+
+describe('a joint run', () => {
+  const scenarios = [{ name: 'confirm', kind: 'bot', steps: [] }, { name: 'private-start', kind: 'private', steps: [] }]
+
+  it('runs pair-and-talk and every scenario, or only the one named', () => {
+    expect(chosen(scenarios)).toEqual([BASIC, 'confirm', 'private-start'])
+    expect(chosen(scenarios, 'private-start')).toEqual(['private-start'])
+    expect(chosen(scenarios, BASIC)).toEqual([BASIC])
+    expect(() => chosen(scenarios, 'nope')).toThrow(/--only takes pair-and-talk, confirm, private-start/)
+  })
+
+  it('needs the phone half of a mousse-client checkout', async () => {
+    await expect(phoneHalf(undefined)).rejects.toThrow(/--phone <mousse-client checkout>/)
+    await expect(phoneHalf(folder())).rejects.toThrow(/has no scripts\/joint-check\/steps.mjs, scripts\/joint-check\/fault-proxy.mjs/)
+  })
+
+  it('loads the phone half from that checkout', async () => {
+    const checkout = folder()
+    const files: Record<string, string> = {
+      [PHONE_HALF[0]]: "export const SCENARIOS = [{ name: 'confirm' }]; export const runScenario = () => 'ran'; export const SIMULATED = ['x']",
+      [PHONE_HALF[1]]: 'export class FaultProxy {}',
+      [PHONE_HALF[2]]: 'export const jointPhone = (Base) => class extends Base {}',
+    }
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(join(checkout, file, '..'), { recursive: true })
+      writeFileSync(join(checkout, file), text)
+    }
+    const half = await phoneHalf(checkout)
+    expect(half.SCENARIOS).toEqual([{ name: 'confirm' }])
+    expect(typeof half.FaultProxy).toBe('function')
+    expect(typeof half.jointPhone).toBe('function')
+  })
+
+  it('runs what is offered, names what is not, and never counts that as passed', async () => {
+    const ran: string[] = []
+    const half = {
+      SCENARIOS: [
+        { name: 'confirm', kind: 'bot', steps: [] },
+        { name: 'private-start', kind: 'private', steps: [] },
+        { name: 'breaks', kind: 'private', steps: [] },
+      ],
+      async runScenario(_: unknown, scenario: { name: string }) {
+        ran.push(scenario.name)
+        if (scenario.name === 'breaks') throw new Error('the server held 2 messages, not 1')
+      },
+    }
+    const report: any = { steps: [], unmet: [] }
+    const world = { offers: { routes: [], features: PRIVATE_CALLS } }
+    await expect(runScenarios({ names: ['confirm', 'private-start', 'breaks'], half, world, report, say: () => {} } as any)).rejects.toThrow(/1 scenario\(s\) failed: breaks \(the server held 2 messages, not 1\)/)
+    expect(ran).toEqual(['private-start', 'breaks'])
+    expect(report.scenarios.map((one: any) => [one.name, one.result])).toEqual([['confirm', 'not offered yet'], ['private-start', 'passed'], ['breaks', 'failed']])
+    expect(report.unmet).toEqual([notOfferedYet('confirm', report.scenarios[0].missing)])
+    expect(report.unmet[0].message).toContain('groups.phone.personal.add')
+  })
+
+  it('reports each step of a scenario and lets a failed one end only its scenario', async () => {
+    const report: any = { steps: [] }
+    const lines: string[] = []
+    const reporter = scenarioReport(report, (line: string) => lines.push(line))
+    expect(await reporter.step('one', 'phone screen', async () => 7)).toBe(7)
+    await expect(reporter.step('two', 'server record', async () => { throw new Error('missing') })).rejects.toThrow('missing')
+    expect(report.steps.map((one: any) => [one.name, one.ok, one.problem])).toEqual([['one', true, undefined], ['two', false, 'missing']])
+    expect(lines[1]).toMatch(/^FAIL .* two \[server record\]$/)
+  })
+
+  it('says how each scenario ended, and that one not offered yet keeps the run from passing', () => {
+    const lines = jointSummary({ result: 'failed', problem: 'see unmet', seconds: 1, server: 'private', messages: 2 }, [
+      { name: BASIC, result: 'passed' }, { name: 'confirm', result: 'not offered yet', missing: ['the desktop routes no groups.phone.personal.add'] },
+    ])
+    expect(lines).toEqual([
+      'FAILED: see unmet',
+      'PASSED          pair-and-talk',
+      'NOT OFFERED YET confirm: the desktop routes no groups.phone.personal.add',
+      'A scenario that is not offered yet was not run, and the run does not count as passed.',
+    ])
+  })
+
+  it('is a command of the bench, which refuses what it does not take with status 2', () => {
+    const bench = join(import.meta.dirname, '../scripts/groups-bench.mjs')
+    const help = spawnSync(process.execPath, [bench, '--help'], { encoding: 'utf8' })
+    expect(help.stdout).toContain('node scripts/groups-bench.mjs joint --phone <mousse-client checkout> [--only <scenario>]')
+    const wrong = spawnSync(process.execPath, [bench, 'joint', '--sends'], { encoding: 'utf8' })
+    expect(wrong.status).toBe(2)
   })
 })
