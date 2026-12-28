@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
-import { privateDraftMethods, privateRuntime } from '../../../src/mms/groups/runtime/private'
+import { privateDraftMethods, privateNativeMethods, privateRuntime } from '../../../src/mms/groups/runtime/private'
+import { PrivateSessions, type Dispatch } from '../../../src/mms/groups/runtime/session'
 import {
   privateHandlers,
   type ConfirmedGroup,
@@ -143,6 +144,41 @@ function native() {
     privateRuntime(channel.groupId, epoch.signal, async (method, input) => dispatch[method](input), ownerMethods)
   return { connect, dispatch, channels, row, epoch, edits, journal, page }
 }
+
+describe('private watch readiness', () => {
+  const methods = ['groups.features', 'groups.audience', ...privateNativeMethods]
+  const ready = { private: true, methods }
+
+  it.each([
+    { methods },
+    { methods, private: false },
+    { methods, private: 'true' },
+    { ...ready, partial: true },
+    { ...ready, groupId: id('c') },
+    { private: true, methods: methods.filter((method) => method !== 'groups.private.status') }
+  ])('withdraws access on an incomplete or unverified offer and requires a fresh session %#', async offer => {
+    const sessions = new PrivateSessions()
+    const open = (result: Record<string, unknown>) =>
+      sessions.open(channel.groupId, undefined, async () => result)
+    const previous = await open(ready)
+    expect(previous?.lifetime.aborted).toBe(false)
+    expect(await open(offer)).toBeUndefined()
+    expect(previous?.lifetime.aborted).toBe(true)
+    expect((await open(ready))?.lifetime.aborted).toBe(false)
+  })
+
+  it('does not let an old client failure revoke the replacement watch', async () => {
+    const sessions = new PrivateSessions()
+    let reject!: (error: Error) => void
+    const pending = new Promise<never>((_, fail) => { reject = fail })
+    const old = sessions.open(channel.groupId, undefined, () => pending)
+    sessions.invalidate(channel.groupId)
+    const current = await sessions.open(channel.groupId, undefined, async () => ready)
+    reject(new DomainRpcError('readers_changed', send.text))
+    await expect(old).rejects.toMatchObject({ code: 'cannot_check' })
+    expect(current?.lifetime.aborted).toBe(false)
+  })
+})
 
 describe('private native dispatch', () => {
   it('withholds an old watch’s delayed refusal and never retries it against the new watch', async () => {
