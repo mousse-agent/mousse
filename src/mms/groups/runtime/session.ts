@@ -8,8 +8,11 @@ const operations = [
   'groups.private.open', 'groups.private.history', 'groups.private.start', 'groups.private.send', 'groups.private.people'
 ] as const
 type Operation = typeof operations[number]
-export type PrivateOp = Operation | 'groups.features'
-type Dispatch = (op: PrivateOp, input: unknown, signal: AbortSignal) => Promise<Record<string, unknown> | null>
+export const requestOps = ['groups.requests.list', 'groups.requests.cancel', 'groups.requests.confirm', 'groups.requests.mine'] as const
+export const approvalOps = ['groups.approvals.list', 'groups.approvals.decide', 'groups.approvals.revise', 'groups.approvals.end'] as const
+type FilteredOp = typeof requestOps[number] | typeof approvalOps[number]
+export type PrivateOp = Operation | 'groups.features' | FilteredOp
+export type Dispatch = (op: PrivateOp, input: unknown, signal: AbortSignal) => Promise<Record<string, unknown> | null>
 type Listener = (event: GroupPermissionEvent) => void
 type Reader = { controller: AbortController; verified: boolean }
 
@@ -32,10 +35,62 @@ function allowed(op: Operation, input: unknown, groupId: string) {
   return validPermissionInput(op, input)
 }
 
+// Check the envelope and its binding here. The request and card adapters validate
+// all nested fields before projecting anything to a window.
+function filteredReply(op: FilteredOp, input: Record<string, unknown>, result: Record<string, unknown> | null) {
+  if (!result) return false
+  const keys = Object.keys(result)
+  if (op === 'groups.requests.list') {
+    const rows = result.requests
+    return keys.length === 1 && Array.isArray(rows) && rows.every(row =>
+      row && row.groupId === input.groupId && row.channelId === input.channelId &&
+      row.conversationId === input.conversationId && typeof row.requestId === 'string') &&
+      new Set(rows.map(row => row.requestId)).size === rows.length
+  }
+  if (op.startsWith('groups.requests.')) return keys.length === 0
+  if (op === 'groups.approvals.list')
+    return keys.length === 2 && Array.isArray(result.cards) && Array.isArray(result.agreements)
+  return typeof result.approvalId === 'string' && !!result.approvalId &&
+    (op === 'groups.approvals.revise' || result.approvalId === input.approvalId) &&
+    keys.every(key => [
+      'groupId', 'channelId', 'approvalId', 'conversationId', 'botId', 'botName', 'messageId', 'askerId',
+      'askerName', 'question', 'state', 'nothing', 'text', 'files', 'audience', 'digest', 'changed',
+      'expires', 'sentAs', 'until', 'canToday'
+    ].includes(key))
+}
+
+function filteredSession(methods: readonly FilteredOp[], lifetime: AbortSignal, dispatch: Dispatch,
+  revoke: () => void, groupId?: string) {
+  const granted = Object.freeze([...methods])
+  return {
+    lifetime, methods: granted,
+    async call(method: string, input: unknown, signal: AbortSignal) {
+      const op = granted.find(key => key === method)
+      if (!op || !validPermissionInput(op, input) ||
+          (groupId !== undefined && (!('groupId' in input) || input.groupId !== groupId))) refuse('access_denied')
+      const live = AbortSignal.any([lifetime, signal])
+      if (live.aborted) refuse()
+      const copy = structuredClone(input)
+      try {
+        const result = await dispatch(op, copy, live)
+        if (live.aborted || !filteredReply(op, copy, result)) refuse()
+        return result
+      } catch (error) {
+        if (!live.aborted && !(error instanceof DomainRpcError && ['busy', 'id_conflict', 'invalid_request'].includes(error.code)))
+          revoke()
+        throw error
+      }
+    }
+  }
+}
+
 /** One instance per profile. GroupService owns the native watch and checks its identity.
  * A fresh per-Group offer is required even when another window already holds the watch. */
 export class PrivateSessions {
   private readonly readers = new Map<string, Reader>()
+  private readonly requests = new Map<string, { controller: AbortController; methods?: readonly (typeof requestOps[number])[] }>()
+  private approvals?: AbortController
+  private approvalReader = false
   private readonly listeners = new Set<Listener>()
 
   subscribe(tell: Listener) {
@@ -44,6 +99,10 @@ export class PrivateSessions {
   }
 
   invalidate(groupId: string) {
+    this.invalidateRequests(groupId)
+    // A Group revision invalidates any in-flight profile snapshot, but the signed-in
+    // profile still receives future card wakes without an open Group.
+    this.invalidateApprovals(true)
     const reader = this.readers.get(groupId)
     if (!reader) return
     this.readers.delete(groupId)
@@ -74,7 +133,68 @@ export class PrivateSessions {
   }
 
   clear() {
+    this.invalidateApprovals()
+    for (const id of [...this.requests.keys()]) this.invalidateRequests(id)
     for (const id of [...this.readers.keys()]) this.invalidate(id)
+  }
+
+  private invalidateRequests(groupId: string) {
+    const reader = this.requests.get(groupId)
+    if (!reader) return
+    this.requests.delete(groupId)
+    reader.controller.abort()
+    if (reader.methods?.includes('groups.requests.list')) this.notify(groupId, undefined, undefined, 'requests')
+  }
+
+  private invalidateApprovals(keepSubscription = false) {
+    const controller = this.approvals
+    this.approvals = controller && keepSubscription ? new AbortController() : undefined
+    if (!keepSubscription) this.approvalReader = false
+    controller?.abort()
+  }
+
+  filteredChange(groupId: string, what: 'requests' | 'approvals') {
+    if (what === 'requests') return this.invalidateRequests(groupId)
+    if (!this.approvals) return
+    this.invalidateApprovals(true)
+    if (this.approvalReader) this.notify(groupId, undefined, undefined, 'approvals')
+  }
+
+  owner(caps: readonly string[], signal: AbortSignal | undefined, dispatch: Dispatch) {
+    const methods = approvalOps.filter(key => caps.includes(key))
+    if (!methods.length) return undefined
+    this.approvalReader = methods.includes('groups.approvals.list')
+    const controller = this.approvals ??= new AbortController()
+    const lifetime = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal
+    return filteredSession(methods, lifetime, dispatch, () => {
+      if (this.approvals === controller) this.invalidateApprovals()
+    })
+  }
+
+  async requested(groupId: string, caps: readonly string[], signal: AbortSignal | undefined, dispatch: Dispatch) {
+    const reader = this.requests.get(groupId) ?? { controller: new AbortController(), methods: undefined }
+    this.requests.set(groupId, reader)
+    const { controller } = reader
+    const lifetime = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal
+    const revoke = () => {
+      if (this.requests.get(groupId) === reader) this.invalidateRequests(groupId)
+    }
+    try {
+      const reply = await dispatch('groups.features', { groupId }, lifetime)
+      const offered = reply?.methods
+      if (lifetime.aborted || !Array.isArray(offered) || !offered.every(key => typeof key === 'string') ||
+          reply?.partial !== undefined || (reply?.groupId !== undefined && reply.groupId !== groupId)) refuse()
+      const methods = requestOps.filter(key => caps.includes(key) && offered.includes(key))
+      if (!methods.length || reader.methods?.some(key => !methods.includes(key))) {
+        revoke()
+        return undefined
+      }
+      reader.methods = methods
+      return filteredSession(methods, lifetime, dispatch, revoke, groupId)
+    } catch (error) {
+      if (!signal?.aborted) revoke()
+      throw error
+    }
   }
 
   /** Only called for the current profile's live watch. Re-fetch after a wake, never forward the frame. */

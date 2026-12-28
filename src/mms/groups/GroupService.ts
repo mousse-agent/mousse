@@ -15,7 +15,7 @@ import {
 import { DomainRpcError } from '../protocol/domainRegistry'
 import { validPermissionInput } from './validation'
 import type { GroupAudience, GroupPermissionCalls, GroupPermissionEvent } from '../../shared/groupPermissions'
-import { PrivateSessions, privateCapabilities, type PrivateOp } from './runtime/session'
+import { PrivateSessions, privateCapabilities, requestOps, type Dispatch, type PrivateOp } from './runtime/session'
 import { command, groupClientInstalled, groupServerLocalOnly, groupProfileProvisioned, Replies, spawnGroupClient, type GroupChild } from './pipe'
 import type { GroupMessageCache } from './messageCache'
 import type { UnsentMessages } from './unsentMessages'
@@ -1029,6 +1029,22 @@ export class GroupService {
 
   private pushed(session: Session, value: Record<string, unknown>): boolean {
     if (value.ev === 'groups.changed' && value.reason === 'permissions' &&
+        (value.what === 'requests' || value.what === 'approvals')) {
+      if (session !== this.session || session.over || this.disposed) return true
+      const { groupId, watchId, what } = value
+      if (typeof groupId !== 'string' || !ID.test(groupId)) return false
+      if (what === 'approvals') {
+        // A Group broadcast never establishes ownership. Only the profile stream can wake cards.
+        if (watchId === undefined) this.readers.filteredChange(groupId, what)
+      } else {
+        const watch = this.watches.get(groupId)
+        if (!watch || watch.session !== session || (watchId && watchId !== watch.watchId)) return true
+        if (!watchId || !this.liveReaderWatch(watch)) this.readers.invalidate(groupId)
+        else this.readers.filteredChange(groupId, what)
+      }
+      return true
+    }
+    if (value.ev === 'groups.changed' && value.reason === 'permissions' &&
         (value.what === 'rights' || value.what === 'roles')) {
       const { groupId, watchId } = value
       if (session !== this.session) return true
@@ -1524,24 +1540,51 @@ export class GroupService {
   }
 
   async privateSession(groupId: string, signal?: AbortSignal) {
-    if (!validPermissionInput('groups.features', { groupId })) throw failure('invalid_params')
+    const scope = await this.readerScope(groupId, signal, privateCapabilities)
+    if (scope) return this.readers.open(groupId, signal, scope.dispatch)
+    return undefined
+  }
+
+  async requestSession(groupId: string, signal?: AbortSignal) {
+    const scope = await this.readerScope(groupId, signal, caps =>
+      caps.includes('groups.features') && requestOps.some(key => caps.includes(key)))
+    if (scope) return this.readers.requested(groupId, scope.caps, signal, scope.dispatch)
+    return undefined
+  }
+
+  async approvalSession(signal?: AbortSignal) {
+    // This client's profile-local offer is independent of whichever Group a window shows.
+    const scope = await this.readerScope(undefined, signal, () => true)
+    if (scope) return this.readers.owner(scope.caps, signal, scope.dispatch)
+    return undefined
+  }
+
+  private async readerScope(groupId: string | undefined, signal: AbortSignal | undefined,
+    enabled: (caps: readonly string[]) => boolean) {
+    if (groupId !== undefined && !validPermissionInput('groups.features', { groupId })) throw failure('invalid_params')
     if (this.disposed || signal?.aborted) throw failure()
     const era = this.era
+    const generation = this.linkGeneration?.()
     for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait, signal)
     if (this.disposed || signal?.aborted || era !== this.era) throw failure()
     const session = this.connect()
-    const still = () => !this.disposed && !signal?.aborted && this.era === era && this.session === session && !session.over
+    const still = () => !this.disposed && !signal?.aborted && this.era === era && this.session === session &&
+      !session.over && generation === this.linkGeneration?.()
     const caps = await session.listed()
     if (!still()) throw failure()
-    if (!privateCapabilities(caps)) return undefined
-    const watch = this.watches.get(groupId)
-    if (!watch || watch.session !== session) return undefined
-    await watch.ready
-    if (!still() || watch !== this.watches.get(groupId) || !this.liveReaderWatch(watch)) return undefined
-    const { watchId, revision } = watch
-    return this.readers.open(groupId, signal, async (op, input, abort) => {
-      const live = () => still() && !abort.aborted && watch === this.watches.get(groupId) &&
+    if (!enabled(caps)) return undefined
+    let scoped = still
+    if (groupId !== undefined) {
+      const watch = this.watches.get(groupId)
+      if (!watch || watch.session !== session) return undefined
+      await watch.ready
+      const { watchId, revision } = watch
+      scoped = () => still() && watch === this.watches.get(groupId) &&
         this.liveReaderWatch(watch) && watch.watchId === watchId && watch.revision === revision
+      if (!scoped()) return undefined
+    }
+    const dispatch: Dispatch = async (op, input, abort) => {
+      const live = () => scoped() && !abort.aborted
       if (!live()) throw failure()
       for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait, abort)
       if (!live()) throw failure()
@@ -1552,13 +1595,14 @@ export class GroupService {
         // An absent receipt is distinct from failure to confirm an operation.
         const valid = (v: unknown): v is Record<string, unknown> | null =>
           (op === 'groups.private.status' && v === null) || (!!v && typeof v === 'object' && !Array.isArray(v))
-        const result = await this.passing(session, op, input, true, valid, { still: live })
+        const result = await this.passing(session, op, input, groupId !== undefined, valid, { still: live })
         if (!live()) throw failure()
         return result
       } finally {
         slots.active--
       }
-    })
+    }
+    return { caps, dispatch }
   }
 
   /** Bind the server's offer and subsequent operations to one Group on one client connection. */
