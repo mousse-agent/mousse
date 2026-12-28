@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import { GroupService } from '../../../src/mms/groups/GroupService'
+import { DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
 import { groupPermissionSource } from '../../../src/mms/groups/runtime/source'
 import type { BotRights } from '../../../src/shared/groupPermissions'
 import { personalManagement, personalMethods, type PersonalManagementPort, type PersonalRenewal } from '../../../src/mms/groups/runtime/personalManagement'
@@ -133,6 +134,40 @@ it('routes only a positively classified Group bot to ordinary rights and recover
   f.port.classify = async () => owner
   await expect(f.read()).resolves.toMatchObject({ personal: true })
   expect(f.ordinary()).toBe(1)
+})
+
+it('lets a Group bot\'s own save finish after it ended the session it was sent under, and no other', async () => {
+  const change = { ...target, expectedVersion: 1, rolesVersion: 1, opId: 'give', about: '', skills: [],
+    abilities: [{ abilityId: 'answer', version: 1, to: [{ kind: 'everyone' as const }] }] }
+  const saving = (answer: (f: ReturnType<typeof fixture>, caller?: AbortSignal) => Partial<BotRights>) => {
+    const f = fixture()
+    f.port.classify = async () => group
+    const sent: unknown[] = []
+    const handlers = personalManagement('p', groupId, f.port, {
+      'groups.rights.save': async (input, caller) => {
+        sent.push(input)
+        return { ...f.rights, personal: false, version: 2, ...answer(f, caller) }
+      }
+    })
+    return { f, sent, save: (caller?: AbortSignal) => handlers['groups.rights.save']!(change, caller) }
+  }
+  // Its own event comes before its answer. The Group's handler went on under a new session.
+  const own = saving(f => (f.lifetime.abort(), {}))
+  await expect(own.save()).resolves.toMatchObject({ personal: false, version: 2 })
+  expect(own.sent).toEqual([change])
+  // What the handler refuses is told as it is.
+  const stale = saving(() => { throw new DomainRpcError('stale_revision', 'changed') })
+  await expect(stale.save()).rejects.toMatchObject({ code: 'stale_revision' })
+  for (const wrong of [{ personal: true }, { botId: groupId }, { groupId: botId }])
+    await expect(saving(() => wrong).save()).rejects.toMatchObject({ code: 'cannot_check' })
+  const left = new AbortController()
+  await expect(saving(() => (left.abort(), {})).save(left.signal)).rejects.toMatchObject({ code: 'cannot_check' })
+  // A session that ended before the bot was classified sends nothing.
+  const ended = saving(() => ({}))
+  ended.f.port.classify = async () => (ended.f.lifetime.abort(), group)
+  await expect(ended.save()).rejects.toMatchObject({ code: 'cannot_check' })
+  expect(ended.sent).toEqual([])
+  expect(ended.f.writes).toEqual([])
 })
 
 it('withholds an owner response and blocks a save when the same member rejoins', async () => {
