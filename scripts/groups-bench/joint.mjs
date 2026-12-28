@@ -51,7 +51,7 @@ export const NEEDS = {
   'computer.decline': ['computer.decline'], 'computer.access': ['computer.setPhoneAccess'], 'computer.restart': ['computer.restart'],
   'computer.wait-deadline': ['computer.deadlineMs'], 'computer.runs': ['computer.runs'], 'computer.change-action': ['computer.changeAction'],
   'computer.wait-request-end': ['computer.requestEndsMs'], 'admin.remove': ['admin.removeMember'], 'admin.take-right': ['admin.takeRight'],
-  'server.bots': ['server.bots'], 'server.private': ['server.private'], 'server.requests': ['server.request'],
+  'server.bots': ['server.bots'], 'server.private': ['server.private', 'server.privateMessages'], 'server.requests': ['server.request'],
   'people.private': ['people.<who>.privateConversations', 'people.<who>.privateUnread'], 'people.send-private': ['people.<who>.privateSend'],
   'people.ask-bot': ['people.<who>.askBot'], 'people.requests': ['people.<who>.requests'], 'phone.system-check': ['phone.confirmSystem'],
 }
@@ -102,6 +102,12 @@ export function serverBots(data, group, channel, owner) {
 }
 
 /** The private conversations of the channel and the messages in them, counted in the server's own files. */
+/** Every private message of the channel as the server holds it, by its ID (lowercase hex), in order. */
+export function serverPrivateMessages(data, group, channel) {
+  return (query(data, group, 'SELECT lower(hex(m.id)) AS id FROM private_messages m JOIN private_conversations c ON c.id = m.conversation WHERE hex(c.channel) = ? ORDER BY m.conversation, m.seq', hexUpper(channel)) ?? [])
+    .map((row) => ({ messageId: row.id }))
+}
+
 export function serverPrivate(data, group, channel) {
   const conversations = query(data, group, 'SELECT count(*) AS n FROM private_conversations WHERE hex(channel) = ?', hexUpper(channel))?.[0]?.n ?? 0
   const messages = query(data, group, 'SELECT count(*) AS n FROM private_messages m JOIN private_conversations c ON c.id = m.conversation WHERE hex(c.channel) = ?', hexUpper(channel))?.[0]?.n ?? 0
@@ -293,6 +299,7 @@ export async function createJointWorld({ up, needs, place, step, FaultProxy, che
     server: {
       bots: ({ channelId }) => serverBots(server.data, group, channelId, made.ownerId).filter((bot) => bot.botId !== made.botId),
       private: ({ channelId }) => serverPrivate(server.data, group, channelId),
+      privateMessages: ({ channelId }) => serverPrivateMessages(server.data, group, channelId),
       request: lacking('the bench reads no request from the server yet, as no client offers requests'),
     },
     computer: {
