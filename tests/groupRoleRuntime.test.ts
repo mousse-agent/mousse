@@ -95,6 +95,15 @@ it('returns the current list after a committed creation races another change, wi
   expect(calls).toEqual(['groups.roles.save', 'groups.roles.list'])
 })
 
+it('discards the editor receipt when demotion overtakes a committed rights save', async () => {
+  const handlers = runtime(async method => method === 'groups.rights.save' ? rights : {
+    ...rights, version: 8, canEdit: false, abilities: []
+  }, { current: async () => ({ revision: '8', botIds: [botId] }) })
+  await expect(handlers['groups.rights.save']!(save)).resolves.toMatchObject({
+    version: 8, canEdit: false, abilities: []
+  })
+})
+
 it('keeps the original operation pending when the fresh projection is stale or missing', async () => {
   const calls: string[] = []
   const handlers = runtime(async method => {
