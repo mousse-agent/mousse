@@ -79,6 +79,20 @@ it('saves the one ability that was changed and leaves the others as they are', a
   expect([given('answer'), given('free_busy')]).toEqual([[{ kind: 'everyone' }], [{ kind: 'role', roleId: 'design' }]])
 })
 
+it('allows an explicit private grant to the owner without changing the ordinary holders', async () => {
+  await start('sam', 'scout')
+  await until(() => expect(ability('Answers from my private notes')).toBeTruthy())
+  expect(dialog()!.textContent).toContain('only you and the bot')
+  await press('Add a role or a person: Answers from my private notes')
+  await press('Sam (you)')
+  await press('Save')
+  await until(() => expect(dialog()).toBeNull())
+  expect(service.rights.get('scout')!.privateAnswers).toEqual([
+    { kind: 'person', memberId: 'priya' }, { kind: 'person', memberId: 'sam' }
+  ])
+  expect(given('answer')).toEqual([{ kind: 'everyone' }])
+})
+
 it('keeps the list in place until a press outside it is finished, so the press is not lost', async () => {
   await start('sam', 'scout')
   await until(() => expect(ability('Create events')).toBeTruthy())

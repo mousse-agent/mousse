@@ -176,7 +176,7 @@ export type BotRights = Group & {
   /** The skills it brings along, of those its owner has. */
   skills: { id: string; name: string; on: boolean }[]
   abilities: AbilityRight[]
-  /** Personal bots: who may ask for an answer from the owner's private notes. Every such answer needs an OK. */
+  /** Sharing an answer from private notes requires approval. A directly named owner alone with the bot can get a direct reply. */
   privateAnswers?: RightHolder[]
   /** Who reads every restricted answer because of their office. */
   groupOwner: string

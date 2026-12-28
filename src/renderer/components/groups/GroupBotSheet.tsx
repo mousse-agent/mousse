@@ -25,17 +25,19 @@ export const useBotSheet = create<{ at?: SheetAt }>(() => ({}))
 export const openBotSheet = (at: SheetAt | undefined) => useBotSheet.setState({ at })
 
 const ABOUT_MAX = 2000
+export const privateAnswerNotice = 'If you choose yourself by name, your bot can answer you directly when only you and the bot are in the conversation. Sharing with anyone else needs your OK.'
 const holderId = (h: RightHolder) => (h.kind === 'everyone' ? 'everyone' : h.kind === 'role' ? 'role:' + h.roleId : 'person:' + h.memberId)
 const holder = (id: string): RightHolder =>
   id.startsWith('role:') ? { kind: 'role', roleId: id.slice(5) } : { kind: 'person', memberId: id.slice(7) }
 
 /** Who may use one ability: only the owner, everyone, or the roles and people chosen. There are no exceptions to write. */
-function Holders({ view, roles, to, onChange, personal, disabled, none, label }: {
+function Holders({ view, roles, to, onChange, personal, includeSelf, disabled, none, label }: {
   view: GroupView
   roles: GroupRole[]
   to: RightHolder[]
   onChange(to: RightHolder[]): void
   personal: boolean
+  includeSelf?: boolean
   disabled: boolean
   /** What nobody chosen is called. */
   none: string
@@ -51,8 +53,10 @@ function Holders({ view, roles, to, onChange, personal, disabled, none, label }:
   const items: ChipItem[] = [
     ...roles.map((r) => ({ id: 'role:' + r.roleId, name: r.name, detail: names(r) || 'Nobody yet', leading: <span className="group-initial"><Users size={14} /></span> })),
     ...members
-      .filter((m) => m.memberId !== view.group.myMemberId || !personal)
-      .map((m) => ({ id: 'person:' + m.memberId, name: m.name, mark: marks.get(m.memberId), leading: <RosterAvatar name={m.name} /> }))
+      .filter((m) => m.memberId !== view.group.myMemberId || !personal || includeSelf)
+      .map((m) => ({ id: 'person:' + m.memberId,
+        name: includeSelf && m.memberId === view.group.myMemberId ? m.name + ' (you)' : m.name,
+        mark: marks.get(m.memberId), leading: <RosterAvatar name={m.name} /> }))
   ]
   const ids = chosen.map(holderId)
   // Somebody who left has no name to show, and nothing that was given to them.
@@ -441,8 +445,9 @@ function SheetForm({ view, form, rights, roles, disabled, onChange }: {
         {!form.abilities.length && <p>It has no abilities to give yet.</p>}
       </Question>
       {form.privateAnswers && (
-        <Question title="Who may ask for an answer from my private notes?" note="You see every such answer first, and nothing is sent without your OK.">
+        <Question title="Who may ask for an answer from my private notes?" note={privateAnswerNotice}>
           <Holders
+            includeSelf
             view={view}
             roles={roles}
             personal={personal}

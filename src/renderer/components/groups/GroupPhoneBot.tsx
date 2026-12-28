@@ -7,7 +7,7 @@ import { useGroupsStore, type GroupView } from '../../stores/groupsStore'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { BotFace } from '../bots/face/BotFace'
 import { parseWireBotLook } from './groupBotLooks'
-import { openBotSheet, Question, SheetFrame, useBotSheet } from './GroupBotSheet'
+import { openBotSheet, privateAnswerNotice, Question, SheetFrame, useBotSheet } from './GroupBotSheet'
 import { GroupFact } from './GroupPane'
 import { sameNames } from './sameNames'
 
@@ -283,7 +283,7 @@ function ReviewSheet({ view, review, reading, reload, onClose }: {
             <ChosenAbility key={ability.abilityId} ability={ability} chosen={input.abilities.find((a) => a.abilityId === ability.abilityId)} roles={listed.roles} group={group} />
           ))}
         </Question>
-        <Question title="Who may ask for an answer from my private notes" note="You see every such answer first, and nothing is sent without your OK.">
+        <Question title="Who may ask for an answer from my private notes" note={privateAnswerNotice}>
           <Chosen to={input.privateAnswers ?? []} none="Nobody" roles={listed.roles} group={group} />
         </Question>
       </>
