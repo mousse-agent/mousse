@@ -102,10 +102,13 @@ describe('joining on a private server this profile does not know', () => {
     await expect(join.confirm({ decision: 'trust', fingerprint })).resolves.toMatchObject({ state: 'failed', errorCode: 'not_confirmed' })
     expect(join.saved.known).toBe(false)
     declined = false
+    // The app's own prompt takes a review once: only a new one can be confirmed.
+    await expect(join.confirm({ decision: 'trust', fingerprint })).resolves.toMatchObject({ state: 'failed', errorCode: 'trust_failed' })
+    await expect(join.confirm({ decision: 'connect' })).resolves.toMatchObject({ state: 'trust' })
     await expect(join.confirm({ decision: 'trust', fingerprint })).resolves.toMatchObject({ state: 'ready' })
   })
 
-  it('sends a lost trust again as the same operation, and finds a server that was saved after all', async () => {
+  it('finds a server that was saved although the answer was lost, and asks nobody twice', async () => {
     const join = await joining({
       'groups.server.trust': (_, saved) => {
         saved.known = true
@@ -114,11 +117,9 @@ describe('joining on a private server this profile does not know', () => {
     })
     await join.confirm({ decision: 'connect' })
     await expect(join.confirm({ decision: 'trust', fingerprint })).rejects.toThrow('no answer')
-    await expect(join.confirm({ decision: 'trust', fingerprint })).rejects.toThrow('no answer')
-    const [first, second] = join.inputs('groups.server.trust')
-    expect(second).toEqual(first)
     await expect(join.confirm({ decision: 'connect' })).resolves.toMatchObject({ state: 'ready' })
     expect(join.inputs('groups.server.review')).toHaveLength(1)
+    expect(join.inputs('groups.server.trust')).toHaveLength(1)
   })
 
   it('has to review again once the review ran out', async () => {

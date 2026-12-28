@@ -30,7 +30,8 @@ function address(host: string): string | undefined {
 /**
  * Trusting the private server that one link names, when this profile doesn't know it. The link only names it: `review`
  * asks the server who it is and saves nothing, and what it answers must be what the link named. `trust` takes the
- * fingerprint the person was shown. Nothing else trusts a server: not the link, and not pairing.
+ * fingerprint the person was shown. Nothing else trusts a server: not the link, and not pairing. A review is good for one
+ * attempt: whatever became of it, the server is reviewed again, and one that was saved after all is known by then.
  */
 export function serverTrust(call: TrustCall, locator: string, named: { host: string; fingerprint: string }) {
   let reviewed: { candidateId: string; operationId: string; fingerprint: string } | undefined
@@ -49,18 +50,14 @@ export function serverTrust(call: TrustCall, locator: string, named: { host: str
       }
     },
     async trust(fingerprint: string): Promise<Prepared> {
-      const asked = reviewed
-      if (!asked || fingerprint !== asked.fingerprint) return failed('trust_failed')
-      const { candidateId, operationId } = asked
+      if (!reviewed || fingerprint !== reviewed.fingerprint) return failed('trust_failed')
+      const { candidateId, operationId } = reviewed
+      reviewed = undefined
       try {
-        // A lost answer is asked for again as the same operation.
         const { state } = await call('groups.server.trust', { operationId, candidateId, fingerprint })
         return state === 'trusted' ? { state: 'ready' } : failed('trust_failed')
       } catch (error) {
-        const answer = told(error)
-        // Declined or not reached: the same server can be asked about again. Otherwise it has to be reviewed again.
-        if (reviewed === asked && !['not_confirmed', 'unavailable'].includes(answer.errorCode)) reviewed = undefined
-        return answer
+        return told(error)
       }
     }
   }

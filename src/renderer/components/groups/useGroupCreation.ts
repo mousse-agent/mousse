@@ -1,4 +1,4 @@
-import { bounded, CONFIRM_MS, displayServerHost, trustRefused } from './groupReview'
+import { bounded, CONFIRM_MS, displayServerHost, TRUST_UNKNOWN, trustRefused } from './groupReview'
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { GroupCreateRequest, ReviewedServer, ServerCandidate } from '../../../shared/groups'
 import { createAfterSignIn, startGroup } from '../../stores/groupCreations'
@@ -67,7 +67,11 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
     try {
       await task(active)
     } catch {
-      if (active())
+      if (active() && step === 'trust') {
+        setAsked(undefined)
+        setStep('review')
+        setError(TRUST_UNKNOWN)
+      } else if (active())
         setError(
           step === 'link' || step === 'review'
             ? 'Could not verify this server. Check the link and try again.'
@@ -159,12 +163,11 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
       }
       if (result.state === 'failed') {
         const refused = candidate.trust === 'new' ? trustRefused(result.errorCode) : undefined
-        // Declined or not reached: the same server can be asked again. The setup code is still unused.
-        if (refused && (result.errorCode === 'not_confirmed' || result.errorCode === 'unavailable')) return setError(refused)
-        if (candidate.trust === 'new' && result.errorCode === 'expired') {
+        // The setup code is still unused, so the server can be asked again. Each review is good for one attempt.
+        if (refused && result.errorCode !== 'changed' && result.errorCode !== 'trust_failed') {
           setAsked(undefined)
           setStep('review')
-          return setError('That took too long. Connect to check the server again.')
+          return setError(refused)
         }
         // A finish already sent may still commit for up to 11 minutes: the client keeps the claim, and Connect
         // again resumes it. Anything else needs a new link or code.
