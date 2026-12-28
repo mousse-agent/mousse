@@ -267,16 +267,18 @@ export function permissions(api: ReturnType<typeof atlas>, me: Person, now = Dat
         const now = rights.get(change.botId)!
         if (change.expectedVersion !== now.version) throw coded('stale_revision')
         for (const { abilityId, scope, tools } of change.abilities) {
-          const live = now.abilities.find((a) => a.abilityId === abilityId)!.scope?.filter((s) => s.tool) ?? []
-          if (!live.length ? tools !== undefined : JSON.stringify(scope) !== JSON.stringify(tools?.map((t) => t.id))) throw coded('invalid_params')
-          if (tools?.some((t) => live.find((s) => s.id === t.id)?.tool!.digest !== t.digest)) throw coded('stale_revision')
+          const before = now.abilities.find((a) => a.abilityId === abilityId)!.scope
+          if (tools && !tools.every((t) => scope?.includes(t.id))) throw coded('invalid_params')
+          // Kept without a yes only what was chosen before.
+          if (tools && scope!.some((id) => !tools.some((t) => t.id === id) && !before?.find((s) => s.id === id)?.on)) throw coded('invalid_params')
+          if (tools?.some((t) => before?.find((s) => s.id === t.id)?.tool?.digest !== t.digest)) throw coded('stale_revision')
         }
         const next: BotRights = {
           ...now, version: now.version + 1, about: change.about,
           skills: now.skills.map((s) => ({ ...s, on: change.skills.includes(s.id) })),
           abilities: now.abilities.map(({ paused: _, ...a }) => {
-            const { to, scope, alone } = change.abilities.find((c) => c.abilityId === a.abilityId)!
-            return { ...a, to, ...(a.scope ? { scope: a.scope.map(({ tool, ...s }) => ({ ...s, on: !!scope?.includes(s.id), ...(tool ? { tool: { name: tool.name, account: tool.account, digest: tool.digest } } : {}) })) } : {}), ...(alone === undefined ? {} : { alone }) }
+            const { to, scope, alone, tools } = change.abilities.find((c) => c.abilityId === a.abilityId)!
+            return { ...a, to, ...(a.scope ? { scope: a.scope.map(({ tool, ...s }) => ({ ...s, on: !!scope?.includes(s.id), ...(tool ? { tool: { ...tool, changed: tool.changed && !tools?.some((t) => t.id === s.id) ? (true as const) : undefined } } : {}) })) } : {}), ...(alone === undefined ? {} : { alone }) }
           }),
           ...(change.privateAnswers ? { privateAnswers: change.privateAnswers } : {})
         }

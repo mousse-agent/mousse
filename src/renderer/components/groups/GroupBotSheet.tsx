@@ -92,24 +92,18 @@ function Holders({ view, roles, to, onChange, personal, disabled, none, label }:
 
 type Form = Pick<BotRights, 'about' | 'skills' | 'abilities' | 'privateAnswers'>
 const formOf = ({ about, skills, abilities, privateAnswers }: Form): Form => ({ about, skills, abilities, ...(privateAnswers ? { privateAnswers } : {}) })
-/**
- * As it is opened to be changed. What a tool does may have changed since its owner allowed it: that is not ticked any more,
- * so only a new tick allows it again, and saving something else never does.
- */
-const begin = (said: Form): Form => ({
-  ...formOf(said),
-  abilities: said.abilities.map((a) => (a.scope ? { ...a, scope: a.scope.map((s) => (s.tool?.changed ? { ...s, on: false } : s)) } : a))
-})
-/** Those that work through a tool set up for Group work. A yes to one names the tool exactly as it is shown. */
+/** Those that work through a tool set up for Group work. */
 const CALENDARS = new Set(['free_busy', 'calendar_details', 'create_event'])
-/** Why this can't be saved as it is: nothing is given that could not work, or was not seen. */
-function unfinished({ abilities }: Form): string | undefined {
-  for (const { abilityId, name, to, scope } of abilities) {
-    if (!scope) continue
-    if (CALENDARS.has(abilityId) && scope.some((s) => s.on && !s.tool)) return `A calendar chosen for “${name}” isn’t available now. Untick it to save, or wait until it is back.`
-    if (to.length && !scope.some((s) => s.on)) return `Choose what “${name}” covers.`
-  }
-  return undefined
+/**
+ * Why this can't be saved: somebody new would be given what covers nothing. Taking away is never held up, whatever else in
+ * the sheet doesn't work now.
+ */
+function unfinished({ abilities }: Form, said?: Form): string | undefined {
+  const empty = abilities.find(({ abilityId, to, scope }) => {
+    const before = said?.abilities.find((a) => a.abilityId === abilityId)?.to ?? []
+    return scope && !scope.some((s) => s.on) && to.some((h) => !before.some((b) => holderId(b) === holderId(h)))
+  })
+  return empty && `Choose what “${empty.name}” covers.`
 }
 /** Whether they say the same, whichever version of the Group each was read at. */
 const alike = (a: BotRights, b: BotRights) => JSON.stringify(formOf(a)) === JSON.stringify(formOf(b))
@@ -120,7 +114,10 @@ const changeOf = ({ about, skills, abilities, privateAnswers }: Form, personal: 
   abilities: abilities.map(({ abilityId, version, to, scope, alone }) => ({
     abilityId, version, to,
     ...(scope ? { scope: scope.filter((s) => s.on).map((s) => s.id) } : {}),
-    ...(scope && CALENDARS.has(abilityId) ? { tools: scope.flatMap((s) => (s.on && s.tool ? [{ id: s.id, digest: s.tool.digest }] : [])) } : {}),
+    // A yes names the tool exactly as it is shown. One that can't be used or changed is kept without a yes: it stays off.
+    ...(scope && CALENDARS.has(abilityId)
+      ? { tools: scope.flatMap((s) => (s.on && s.tool && !s.tool.changed ? [{ id: s.id, digest: s.tool.digest }] : [])) }
+      : {}),
     ...(alone === undefined ? {} : { alone })
   })),
   ...(privateAnswers ? { privateAnswers } : {})
@@ -157,7 +154,7 @@ function Question({ title, note, children }: { title: string; note?: ReactNode; 
 
 /**
  * What an ability covers, and through which tool. Choosing one gives it to nobody: that is chosen beside it. One that was
- * chosen and can't be used now stays in sight, to be taken off.
+ * chosen and can't be used now stays in sight and stays off. It holds up nothing else.
  */
 function Covers({ ability: { abilityId, name, to, scope, fields }, always, disabled, onChange }: {
   ability: AbilityRight
@@ -168,24 +165,35 @@ function Covers({ ability: { abilityId, name, to, scope, fields }, always, disab
 }) {
   if (!scope?.length || !(always || to.length || scope.some((s) => s.on))) return null
   const calendars = CALENDARS.has(abilityId)
+  /** A yes to one as it is shown now, also when it changed. */
+  const allow = (id: string) =>
+    onChange(scope.map((one) => (one.id === id ? { ...one, on: true, ...(one.tool ? { tool: { ...one.tool, changed: undefined } } : {}) } : one)))
   return (
     <div className="group-covers">
       <div className="group-ticks" role="group" aria-label={`What ${name} covers`}>
         {scope.map((s) => {
           const gone = calendars && !s.tool
           const from = s.tool && s.tool.name + (s.tool.account ? ` (${s.tool.account})` : '')
+          const changed = s.on && s.tool?.changed
           return (
-            <label key={s.id} data-gone={gone || undefined}>
+            <div key={s.id}>
+            <label data-gone={gone || undefined}>
               <Checkbox
                 checked={s.on}
                 disabled={disabled || (gone && !s.on)}
-                onChange={(e) => onChange(scope.map((one) => (one.id === s.id ? { ...one, on: e.target.checked } : one)))}
+                onChange={(e) => (e.target.checked ? allow(s.id) : onChange(scope.map((one) => (one.id === s.id ? { ...one, on: false } : one))))}
               />
               <span>
                 {s.name}
-                {(from || gone) && <small>{gone ? 'Not available now' : s.tool!.changed ? `${from}, changed since you allowed it` : from}</small>}
+                {(from || gone) && <small>{gone ? (s.on ? 'Not available now, so it is off' : 'Not available now') : changed ? `${from}, changed since you allowed it` : from}</small>}
               </span>
             </label>
+            {changed && (
+              <button type="button" className="group-approval-quiet" aria-label={`Allow ${s.name} again for ${name}`} disabled={disabled} onClick={() => allow(s.id)}>
+                Allow again
+              </button>
+            )}
+            </div>
           )
         })}
       </div>
@@ -252,7 +260,7 @@ function SheetForm({ view, form, rights, roles, disabled, onChange }: {
             />
             {a.paused && (
               <p className="group-ability-paused">
-                {a.scope?.some((s) => s.tool?.changed) ? 'A tool behind this has changed. Nobody can use it until you tick it again and save.' : 'What this gives has changed. Nobody can use it until you save this.'}
+                {a.scope?.some((s) => s.tool?.changed) ? 'A tool behind this has changed. It stays off until you allow it again.' : 'What this gives has changed. Nobody can use it until you save this.'}
               </p>
             )}
             <Covers ability={a} always={personal} disabled={disabled} onChange={(scope) => ability(a.abilityId, { scope })} />
@@ -407,8 +415,8 @@ function EditSheet({ view, botId, onClose }: { view: GroupView; botId: string; o
     if (!bot) onClose()
   }, [bot, onClose])
   if (!bot) return null
-  const form = edited?.form ?? (rights && begin(rights))
-  const missing = form && edited && !sent ? unfinished(form) : undefined
+  const form = edited?.form ?? (rights && formOf(rights))
+  const missing = form && edited && !sent ? unfinished(form, rights) : undefined
   // Another sheet meanwhile is shown before saving. Any change in the Group makes a newer version, also one that leaves
   // this sheet as it was: that is no reason to begin again.
   const outdated = !!edited && !!rights && !sent && !alike(edited.from, rights)
@@ -539,7 +547,7 @@ function AddSheet({ view, onClose }: { view: GroupView; onClose(): void }) {
   // One that was sent may count as joined already, before this window was told that it went through.
   const bots = value?.bots.filter((b) => !b.joined || b.mousseBotId === sent?.mousseBotId) ?? []
   const bot = bots.find((b) => b.mousseBotId === chosen)
-  const now = bot && (form ?? (value && { ...begin(value.template), about: bot.about }))
+  const now = bot && (form ?? (value && { ...formOf(value.template), about: bot.about }))
   const missing = now && !sent ? unfinished(now) : undefined
   async function add() {
     if (!now || !bot) return

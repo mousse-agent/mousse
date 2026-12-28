@@ -835,3 +835,8 @@
 .group-covers [data-gone] {
   color: var(--text-secondary);
 }
+.group-covers .group-ticks > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
