@@ -47,7 +47,7 @@ function setup() {
   const signed = { kind: 'run' as const, localBot: snapshot.localBot, request, fence, call, invitees: [] }
   const selection = { isolatedProfileId, resourceId: resource, installationId: pin.installationId,
     digest: revisionFromValue(pin) }
-  const envelope = structuredClone({ ...ids, signed, selection })
+  const envelope = structuredClone({ ...ids, signed, selection, expires: Date.now() + 60_000 })
   const epoch = new AbortController()
   const grant = new AbortController()
   const close = vi.fn(async () => {})
