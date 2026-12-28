@@ -7,6 +7,7 @@ import {
 } from '../../../src/mms/groups/private'
 import type { PrivateConversation } from '../../../src/shared/groupPermissions'
 import { privateDrafts, validDraftInput } from '../../../src/mms/groups/private/drafts'
+import { validPermissionInput } from '../../../src/mms/groups/validation'
 import type { PrivateDraftEdit } from '../../../src/shared/groupPrivateDrafts'
 
 const id = (digit: string) => digit.repeat(32)
@@ -236,6 +237,19 @@ describe('private desktop handlers', () => {
         proposed: { memberIds: [], botIds: [] }
       })
     ).rejects.toMatchObject({ code: 'not_available' })
+  })
+
+  it('lists the private conversations of all channels only when no channel is named', async () => {
+    const { handlers, group, row } = client()
+    const asked: (string | undefined)[] = []
+    group.list = (channelId) => (asked.push(channelId), [conversationId])
+    const { groupId } = channel
+    await expect(handlers['groups.private.list']({ groupId })).resolves.toEqual({ conversations: [row] })
+    // One from elsewhere is never shown in this channel.
+    await expect(handlers['groups.private.list']({ groupId, channelId: id('e') })).rejects.toMatchObject({ code: 'not_available' })
+    expect(asked).toEqual([undefined, id('e')])
+    expect(validPermissionInput('groups.private.list', { groupId })).toBe(true)
+    expect(validPermissionInput('groups.private.list', { groupId, channelId: '' })).toBe(false)
   })
 
   it('neither displays nor sends to unconfirmed readers, a different set, or a list missing the owner', async () => {

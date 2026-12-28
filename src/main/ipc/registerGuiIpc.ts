@@ -223,7 +223,7 @@ import { QuietTurnWatch } from '../mms/quietTurnWatch'
 import { ComputerWait } from '../mms/computerWait'
 import { RepeatedFailures, WindowConnectionWait } from '../mms/windowConnectionWait'
 import { GROUP_REPLY_PART, wholeGroupReply } from '../../shared/groupLargeReplies'
-import { GROUP_PERMISSION_METHODS, GROUP_CONSENT_METHODS } from '../../shared/groupPermissions'
+import { GROUP_PERMISSION_METHODS, GROUP_CONSENT_METHODS, needsSystemConsent } from '../../shared/groupPermissions'
 import { confirmGroupChange } from './groupConsent'
 import { waitsForComputer, type LocalOnlyRefusal } from '../../shared/bridge/computerErrors'
 import { createDevTurnEndDropper } from '../mms/devTurnEndDropper'
@@ -723,8 +723,9 @@ export function registerGuiIpc(
         if (GROUP_CONSENT_METHODS.has(method)) {
           const { capabilities } = await guiMms.request<{ capabilities: string[] }>('groups.capabilities', {})
           if (!capabilities.includes(method)) throw new PlatformRequestError('not_available', 'Group request unavailable')
-          if (!current() || !window.isFocused() || !(await confirmGroupChange(window)) || !current() || !window.isFocused())
-            throw new PlatformRequestError('access_denied', 'Group change was not confirmed')
+          const confirmed = window.isFocused() && (!needsSystemConsent(method, params) || (await confirmGroupChange(window) && window.isFocused()))
+          if (!current()) throw new PlatformRequestError('unavailable', 'Window changed')
+          if (!confirmed) throw new PlatformRequestError('not_confirmed', 'Group change was not confirmed')
         }
       }
       const botSend = method === 'bots.chat.send' ? params as Record<string, unknown> | undefined : undefined

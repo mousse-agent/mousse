@@ -242,7 +242,7 @@ const invoke = (channel: string, ...args: unknown[]): ReturnType<typeof ipcRende
 
 const platformRequest: PlatformRequestApi['request'] = async <T>(method: PlatformRequestMethod, params?: unknown): Promise<T> => {
   if (GROUP_CONSENT_METHODS.has(method) && !navigator.userActivation?.isActive)
-    throw { name: 'PlatformRequestError', code: 'access_denied', message: 'Confirm the change in Mousse.' }
+    throw { name: 'PlatformRequestError', code: 'not_confirmed', message: 'Confirm the change in Mousse.' }
   try {
     const response = await invoke('platform:request', { method, params }) as PlatformResponse<unknown>
     if (response?.ok) return response.value as T

@@ -40,6 +40,7 @@ export const CANT_CONFIRM = 'Can’t confirm yet. Try again to finish.'
 
 /** Why a change to a role, a right or a card was not made. */
 export function refusedWords(code: string): string {
+  if (code === 'not_confirmed') return 'This was not confirmed, so it was not sent.'
   if (code === 'stale_revision' || code === 'revision_conflict') return CHANGED_AT_ONCE
   if (code === 'cannot_check') return CANT_CHECK
   if (code === 'name_unavailable') return 'Choose another name.'

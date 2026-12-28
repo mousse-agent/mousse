@@ -338,3 +338,21 @@ it('shows a changed card before anything can be allowed', async () => {
   await until(() => expect(button('Allow Once')).toBeTruthy())
   expect(sent('groups.approvals.decide')).toMatchObject([{ digest: 'd1' }])
 })
+
+it('says that a card was not sent when the person does not confirm it, and leaves every choice open', async () => {
+  await start('sam')
+  await until(() => expect(button('Allow Once')).toBeTruthy())
+  service.fail.set('groups.approvals.decide', { code: 'not_confirmed' })
+  await press('Allow Once')
+  await until(() => expect(text()).toContain('This was not confirmed, so it was not sent.'))
+  expect(['Reject', 'Allow for Today', 'Allow Once'].map((name) => button(name)!.disabled)).toEqual([false, false, false])
+  // Once it may have gone out, a try that is not confirmed does not make that certain.
+  service.fail.set('groups.approvals.decide', { code: 'timeout' })
+  await press('Allow Once')
+  await until(() => expect(text()).toContain('Can’t confirm yet.'))
+  service.fail.set('groups.approvals.decide', { code: 'not_confirmed' })
+  await press('Allow Once')
+  await until(() => expect(button('Allow Once')!.disabled).toBe(false))
+  expect(text()).toContain('Can’t confirm yet.')
+  expect([button('Reject')!.disabled, button('Allow for Today')!.disabled]).toEqual([true, true])
+})
