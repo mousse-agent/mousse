@@ -7,8 +7,9 @@ import { join } from 'node:path'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import { consentStandIn, GROUP_CONFIRMATION, SIMULATED } from '../scripts/groups-bench/consent.mjs'
 import { Desktop } from '../scripts/groups-bench/desktop.mjs'
+import { Server } from '../scripts/groups-bench/server.mjs'
 import { addressOf, pairPhone, setPhoneAccess, turnOnNetworking } from '../scripts/groups-bench/pairing.mjs'
-import { APPROVAL_CALLS, lacking, notOffered, person, PHONE_ROUTES, PRIVATE_CALLS, readOffers, ROUTES_FILE, serverBots, serverPrivate, serverRoles } from '../scripts/groups-bench/joint.mjs'
+import { APPROVAL_CALLS, lacking, notOffered, ownerKeyOf, person, PHONE_ROUTES, PRIVATE_CALLS, readOffers, ROUTES_FILE, serverBots, serverPrivate, serverRoles } from '../scripts/groups-bench/joint.mjs'
 import { DatabaseSync } from 'node:sqlite'
 import { spawnSync } from 'node:child_process'
 import { BASIC, chosen, jointSummary, notOfferedYet, PHONE_HALF, phoneHalf, runScenarios, scenarioReport } from '../scripts/groups-bench/joint-run.mjs'
@@ -323,7 +324,9 @@ describe('a joint run', () => {
     expect(chosen(scenarios)).toEqual([BASIC, 'confirm', 'private-start'])
     expect(chosen(scenarios, 'private-start')).toEqual(['private-start'])
     expect(chosen(scenarios, BASIC)).toEqual([BASIC])
-    expect(() => chosen(scenarios, 'nope')).toThrow(/--only takes pair-and-talk, confirm, private-start/)
+    expect(chosen(scenarios, 'private-start, pair-and-talk,private-start')).toEqual(['private-start', BASIC])
+    expect(() => chosen(scenarios, 'nope')).toThrow(/--only takes one or more of pair-and-talk, confirm, private-start, separated by commas \(not nope\)/)
+    expect(() => chosen(scenarios, ' , ')).toThrow(/--only takes one or more/)
   })
 
   it('needs the phone half of a mousse-client checkout', async () => {
@@ -395,7 +398,7 @@ describe('a joint run', () => {
   it('is a command of the bench, which refuses what it does not take with status 2', () => {
     const bench = join(import.meta.dirname, '../scripts/groups-bench.mjs')
     const help = spawnSync(process.execPath, [bench, '--help'], { encoding: 'utf8' })
-    expect(help.stdout).toContain('node scripts/groups-bench.mjs joint --phone <mousse-client checkout> [--only <scenario>]')
+    expect(help.stdout).toContain('node scripts/groups-bench.mjs joint --phone <mousse-client checkout> [--only <scenario>[,<scenario>...]]')
     const wrong = spawnSync(process.execPath, [bench, 'joint', '--sends'], { encoding: 'utf8' })
     expect(wrong.status).toBe(2)
   })
@@ -407,4 +410,34 @@ it('takes the routes only an owner\'s phone gets from where the desktop declares
   writeFileSync(join(checkout, 'src/shared/bridge/phoneGroups.ts'), "export const PHONE_GROUP_METHODS = ['groups.phone.personal.list', 'groups.phone.personal.add', 'groups.phone.personal.status'] as const")
   const member = { place: async () => ({ groupId: 'g1' }), request: async () => ({ methods: [] }) }
   expect((await readOffers({ checkout, desktop: { request: async () => ({}) }, member })).routes).toEqual(PHONE_ROUTES)
+})
+
+describe('the Group made by the desktop app', () => {
+  it("reads the owner key Mina's client keeps for the Group it created, and nothing else", () => {
+    const client = folder()
+    const db = new DatabaseSync(join(client, 'client.sqlite'))
+    db.exec('CREATE TABLE creations (op_id TEXT, request TEXT, secret BLOB, state TEXT, destination TEXT, grp BLOB)')
+    const group = 'ab'.repeat(16)
+    db.prepare("INSERT INTO creations VALUES ('op1', '{}', ?, 'created', 'd', ?)").run(Buffer.alloc(32, 7), Buffer.from(group, 'hex'))
+    db.prepare("INSERT INTO creations VALUES ('op2', '{}', ?, 'new', 'd', NULL)").run(Buffer.alloc(32, 9))
+    db.close()
+    expect(ownerKeyOf(client, group)).toEqual(Buffer.alloc(32, 7))
+    expect(() => ownerKeyOf(client, 'cd'.repeat(16))).toThrow(/keeps no owner key/)
+  })
+
+  it('starts the server to pair with its creator by a setup link and code, and reads them', async () => {
+    const at = folder()
+    const server = new Server({ binary: '/bin/false', folder: at, log: () => {} }) as any
+    Object.assign(server, { address: '127.0.0.1:4433', pairCreator: true })
+    const command = await server.command()
+    expect(command.at(-1)).toBe('@' + join(at, 'creator'))
+    expect(command.slice(0, 3)).toEqual(['serve', join(at, 'data'), '127.0.0.1:4433'])
+    writeFileSync(join(at, 'creator.code'), 'mousse-spaces://setup/abc\n123456\n')
+    expect(await server.creatorCode(1000)).toEqual({ link: 'mousse-spaces://setup/abc', code: '123456' })
+  })
+
+  it('gives up when the server writes no setup code', async () => {
+    const server = new Server({ binary: '/bin/false', folder: folder(), log: () => {} }) as any
+    await expect(server.creatorCode(300)).rejects.toThrow(/setup link and code for its creator: not within/)
+  })
 })
