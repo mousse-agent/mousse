@@ -406,3 +406,43 @@ it('adds the people a role has now, each by name, and sends only their names on'
   await enter('Ask privately')
   await until(() => expect(sent('groups.private.start')).toMatchObject([{ memberIds: ['priya', 'sam'], botIds: [] }]))
 })
+
+it('names every bot and person an answer goes to, also where everyone reads it, and not the bot that answers', async () => {
+  const line = () => host.querySelector('.group-approval-readers p')!.textContent
+  const show = async (change: Partial<(typeof service.cards)[0]['audience']>) => {
+    Object.assign(service.cards[0]!.audience, change)
+    await act(async () => permissionsChanged({ groupId: 'atlas', what: 'approvals' }))
+  }
+  await start('sam')
+  await until(() => expect(line()).toBe('Who will read this: you, Priya and Ana (Group owner)'))
+  // Ledger is Kim's, who is a member there. Scout is the one that answers.
+  const both = [{ botId: 'scout', name: 'Scout' }, { botId: 'ledger', name: 'Ledger' }]
+  const kim = { memberId: 'kim', name: 'Kim', why: 'member' as const }
+  await show({ version: 2, bots: both, readers: [...service.cards[0]!.audience.readers, kim] })
+  await until(() => expect(line()).toBe('Who will read this: you, Priya, Kim, Ana (Group owner) and Ledger'))
+  // Fewer people: the bots that still get it stay named.
+  await press('Choose fewer')
+  await act(async () => [...host.querySelectorAll<HTMLElement>('.group-approval-fewer label')].find((l) => l.textContent === 'Kim')!.querySelector('input')!.click())
+  expect(line()).toBe('Who will read this: you, Priya, Ana (Group owner) and Ledger')
+  await press('Back')
+  await show({ version: 3, everyone: true, laterReadEarlier: true })
+  await until(() => expect(line()).toBe('Who will read this: everyone in the Group, Ledger and people who join later'))
+  // The service may leave the names out then, so there is no list to take somebody off.
+  expect(button('Choose fewer')).toBeUndefined()
+})
+
+it('allows nothing while nobody can say who would read it', async () => {
+  await start('sam')
+  await until(() => expect(button('Allow Once')).toBeTruthy())
+  service.cards[0]!.audience.unconfirmed = true
+  await act(async () => permissionsChanged({ groupId: 'atlas', what: 'approvals' }))
+  await until(() => expect(text()).toContain('Who will read this: Can’t check right now.'))
+  expect([button('Allow Once')!.disabled, button('Allow for Today')!.disabled, button('Reject')!.disabled]).toEqual([true, true, false])
+  delete service.cards[0]!.audience.unconfirmed
+  await act(async () => permissionsChanged({ groupId: 'atlas', what: 'approvals' }))
+  await until(() => expect(button('Allow Once')!.disabled).toBe(false))
+  // Somebody may be added while the server is away.
+  await act(async () => useGroupsStore.getState().chat!.store.setState({ live: 'reconnecting' }))
+  expect(text()).toContain('Who will read this: Can’t check right now.')
+  expect(button('Allow Once')!.disabled).toBe(true)
+})

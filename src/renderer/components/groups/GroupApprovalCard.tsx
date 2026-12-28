@@ -2,7 +2,8 @@ import { useId, useState } from 'react'
 import type { ApprovalCard, ApprovalDecision } from '../../../shared/groupPermissions'
 import { AlertTriangle, FileText, X } from '../../lib/icons'
 import { changePermissions, permissionsChanged, showCard } from '../../stores/groupPermissions'
-import { readerWords } from './readerWords'
+import { useServerAway } from './GroupAudience'
+import { willRead } from './readerWords'
 import { CANT_CONFIRM, refusedWords } from './groupNotices'
 
 const size = (bytes: number) =>
@@ -28,6 +29,7 @@ export function GroupApprovalCard({ card, me, botName }: { card: ApprovalCard; m
   const [editing, setEditing] = useState<string>()
   const [fewer, setFewer] = useState<string[]>()
   const title = useId()
+  const away = useServerAway()
   const { approvalId, digest, audience } = card
   const settled = (answer: Awaited<ReturnType<typeof changePermissions<'groups.approvals.decide' | 'groups.approvals.revise' | 'groups.approvals.end'>>>, what: typeof waiting) => {
     setBusy(false)
@@ -82,7 +84,10 @@ export function GroupApprovalCard({ card, me, botName }: { card: ApprovalCard; m
   if (card.state !== 'open' && card.state !== 'nothing' && card.state !== 'void') return null
 
   const off = (what: ApprovalDecision | 'revise') => busy || (waiting !== undefined && waiting !== what)
-  const removable = audience.readers.filter((r) => (r.why === 'chosen' || r.why === 'member') && r.memberId !== card.askerId)
+  // Names that may be old are not shown, and nothing goes to readers nobody can name.
+  const known = !audience.unconfirmed && !away
+  // Where everyone reads it, the service may leave the names out: there is nobody to take off a list.
+  const removable = !known || audience.everyone ? [] : audience.readers.filter((r) => (r.why === 'chosen' || r.why === 'member') && r.memberId !== card.askerId)
   const readers = fewer ? { ...audience, readers: audience.readers.filter((r) => !fewer.includes(r.memberId)) } : audience
   const nothing = card.state === 'nothing'
   return (
@@ -149,8 +154,7 @@ export function GroupApprovalCard({ card, me, botName }: { card: ApprovalCard; m
           )}
           <div className="group-approval-readers" data-changed={card.changed?.includes('readers') || undefined}>
             <p>
-              <strong>Who will read this:</strong> {readers.everyone ? 'everyone in the Group' : readerWords(readers, me, { bots: false })}
-              {audience.laterReadEarlier && ', and people who join later'}
+              <strong>Who will read this:</strong> {known ? willRead(readers, me, card.botId) : 'Can’t check right now.'}
             </p>
             {!!removable.length && !fewer && editing === undefined && (
               <button type="button" className="group-approval-quiet" disabled={off('revise')} onClick={() => setFewer([])}>
@@ -184,7 +188,7 @@ export function GroupApprovalCard({ card, me, botName }: { card: ApprovalCard; m
               <button
                 type="button"
                 className="settings-btn"
-                disabled={off('revise') || (editing !== undefined ? !editing.trim() || editing === card.text : !fewer?.length)}
+                disabled={off('revise') || (editing !== undefined ? !editing.trim() || editing === card.text : !known || !fewer?.length)}
                 onClick={() => void revise(editing !== undefined ? { text: editing } : { memberIds: readers.readers.map((r) => r.memberId) })}
               >
                 Make new card
@@ -212,13 +216,13 @@ export function GroupApprovalCard({ card, me, botName }: { card: ApprovalCard; m
                   type="button"
                   className="settings-btn"
                   title={`${botName} can repeat exactly this answer, in this conversation, until midnight`}
-                  disabled={off('today')}
+                  disabled={!known || off('today')}
                   onClick={() => void decide('today')}
                 >
                   Allow for Today
                 </button>
               )}
-              <button type="button" className="settings-btn ui-btn-primary" title="Sends exactly this, once" disabled={off('once')} onClick={() => void decide('once')}>
+              <button type="button" className="settings-btn ui-btn-primary" title="Sends exactly this, once" disabled={!known || off('once')} onClick={() => void decide('once')}>
                 Allow Once
               </button>
             </footer>
