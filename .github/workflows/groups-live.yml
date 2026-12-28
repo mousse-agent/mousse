@@ -25,7 +25,7 @@ on:
         type: string
         default: ''
   push:
-    branches: ['groups-live/**']
+    branches: ['groups-live/single-server']
 
 permissions:
   contents: read

@@ -1,0 +1,39 @@
+name: Groups probe
+on:
+  push:
+    branches: ['groups-live/probe']
+permissions:
+  contents: read
+concurrency:
+  group: groups-probe
+  cancel-in-progress: true
+jobs:
+  probe:
+    name: List probe ${{ matrix.spaces.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        spaces:
+          - { name: pinned, id: 5d48b920036f91d92110d0bf054124ba2111c575487d1335b84ec728386dce82 }
+          - { name: newest, id: 1739040440803780359e6083a000840f5d1cb03db31d2707e21a673dca844716 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24.20.0'
+      - name: Build client and server
+        env:
+          CARGO_INCREMENTAL: '0'
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+          CARGO_TARGET_DIR: ${{ runner.temp }}/spaces-target
+        run: |
+          echo '${{ matrix.spaces.id }}' > native/spaces-client/SPACES_COMMIT
+          node scripts/build-spaces-client.mjs --require
+          cd native/spaces-client/source/mousse-spaces
+          cargo build --release --locked --target x86_64-unknown-linux-gnu -p mousse-spaces
+      - run: node scripts/groups-bench/list-probe.mjs "$RUNNER_TEMP/spaces-target/x86_64-unknown-linux-gnu/release/mousse-spaces" native/spaces-client/target/package/mousse-spaces-client
