@@ -165,7 +165,7 @@ const ABOUT: Record<GroupPermissionEvent['what'], readonly GroupPermissionMethod
   roles: ['groups.roles.list', 'groups.rights.read', 'groups.personal.list', 'groups.private.preview', 'groups.approvals.list'],
   rights: ['groups.rights.read', 'groups.personal.list', 'groups.tools.list', 'groups.features', 'groups.requests.list', 'groups.approvals.list'],
   approvals: ['groups.approvals.list', 'groups.requests.list'],
-  phone: ['groups.phone.review.list']
+  phone: ['groups.phone.review.list', 'groups.features']
 }
 /**
  * What waits for this person from their phone is of every Group. It goes with access to any of them, or with a lost watch:

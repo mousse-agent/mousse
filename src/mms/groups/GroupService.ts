@@ -19,6 +19,7 @@ import { DelegationWakes } from './runtime/wakes'
 import { sameReader, type OwnerSession } from './runtime/ownerSession'
 import { calendarSettings, type CalendarSettingsScope } from './runtime/calendarSettings'
 import { personalMethods, type PersonalManagementPort } from './runtime/personalManagement'
+import { PhoneReviews } from './runtime/phoneReviews'
 import { PrivateSessions, privateCapabilities, publicationCapabilities, requestOps, type Dispatch, type PrivateOp, type PublicationOp } from './runtime/session'
 import { command, groupClientInstalled, groupServerLocalOnly, groupProfileProvisioned, Replies, spawnGroupClient, type GroupChild } from './pipe'
 import type { GroupMessageCache } from './messageCache'
@@ -648,6 +649,7 @@ type WatchFrom = Pick<GroupWatchReply, 'channels' | 'revision'>
 
 export class GroupService {
   private session?: Session
+  readonly phoneReviews = new PhoneReviews()
   private readonly personalOwners = new Map<string, { port: PersonalManagementPort; close(): void }>()
   private readonly calendars = new Map<string, {
     settings: NonNullable<ReturnType<typeof calendarSettings>>
@@ -1585,7 +1587,9 @@ export class GroupService {
   }
 
   subscribePrivate(tell: (event: GroupPermissionEvent) => void): () => void {
-    return this.readers.subscribe(tell)
+    const readers = this.readers.subscribe(tell)
+    const reviews = this.phoneReviews.subscribe(tell)
+    return () => { readers(); reviews() }
   }
 
   private liveReaderWatch(watch: Watch): boolean {
@@ -1908,6 +1912,7 @@ export class GroupService {
 
   async close(): Promise<void> {
     this.disposed = true
+    this.phoneReviews.clear()
     this.delegationWakes.invalidate()
     this.readers.clear()
     clearTimeout(this.reviving)
