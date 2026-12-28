@@ -83,7 +83,7 @@ describe('Groups hello negotiation', () => {
     await tick()
     child.receive({ re: 3, result: { methods: ['groups.rights.read'] } })
     const authority = await next
-    if (authority === 'legacy') throw new Error('missing checked session')
+    expect(authority.mode).toBe('checked')
     expect(authority.still()).toBe(true)
     await groups.retire()
     expect(authority.still()).toBe(false)
@@ -92,12 +92,12 @@ describe('Groups hello negotiation', () => {
     await groups.close()
   })
 
-  it('keeps legacy responders available on an older client without rights', async () => {
+  it('refuses to authorize replies on an older client without checked rights', async () => {
     const child = new Child()
     const groups = new GroupService('p', 'home', vi.fn(), () => child)
     const result = groups.responderRights(groupId)
     child.receive({ re: 1, result: { version: 2, capabilities: all } })
-    await expect(result).resolves.toBe('legacy')
+    await expect(result).rejects.toMatchObject({ code: 'cannot_check' })
     await groups.close()
   })
 
