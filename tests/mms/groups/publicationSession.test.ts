@@ -68,6 +68,21 @@ afterEach(async () => {
   await Promise.all(services.splice(0).map((service) => service.close()))
 })
 
+function owner() {
+  return {
+    profileId: 'profile',
+    groupId,
+    ownerId: 'owner',
+    epoch: 'login',
+    actor: { memberId: 'member', stay: 'stay' },
+    lifetime: new AbortController().signal,
+    now: Date.now,
+    call: async () => {
+      throw new Error('unexpected owner call')
+    }
+  }
+}
+
 function setup(caps = offer) {
   const child = Object.assign(new EventEmitter(), {
     stdout: new PassThrough(),
@@ -106,16 +121,72 @@ function setup(caps = offer) {
   return { groups, watch, state, receive, reply }
 }
 
+it('does not request an offer without a verified owner for this profile and Group', async () => {
+  const { groups, watch, reply } = setup()
+  await watch()
+  reply.mockClear()
+  for (const proof of [
+    undefined,
+    { ...owner(), profileId: 'other' },
+    { ...owner(), groupId: undefined },
+    { ...owner(), groupId: channelId },
+    { ...owner(), ownerId: '' },
+    { ...owner(), epoch: '' },
+    { ...owner(), lifetime: AbortSignal.abort() }
+  ])
+    expect(await groups.publicationSession(groupId, proof)).toBeUndefined()
+  expect(reply).not.toHaveBeenCalled()
+})
+
+it('binds the authenticated owner independently of the watch and ends with that login', async () => {
+  const { groups, watch, reply } = setup()
+  await watch()
+  const login = new AbortController()
+  const proof = { ...owner(), lifetime: login.signal }
+  const session = (await groups.publicationSession(groupId, proof))!
+  expect(session).toMatchObject({ profileId: 'profile', groupId, ownerId: 'owner', epoch: 'login' })
+  login.abort()
+  expect(session.lifetime.aborted).toBe(true)
+  reply.mockClear()
+  await expect(
+    session.call('groups.owner.publication.lookup', { groupId, opId }, signal)
+  ).rejects.toThrow()
+  expect(reply).not.toHaveBeenCalled()
+  expect((await groups.publicationSession(groupId, { ...owner(), epoch: 'again' }))?.epoch).toBe(
+    'again'
+  )
+})
+
+it.each(['ownerId', 'epoch', 'stay', 'lifetime'])(
+  'rejects a late receipt after replacing %s',
+  async (key) => {
+    const { groups, watch, state } = setup()
+    await watch()
+    const proof = owner()
+    const session = (await groups.publicationSession(groupId, proof))!
+    state.operation = () => {
+      if (key === 'stay') proof.actor.stay = 'another'
+      else if (key === 'lifetime') proof.lifetime = new AbortController().signal
+      else Object.assign(proof, { [key]: 'another' })
+      return { opId, commitment: commit.commitment }
+    }
+    await expect(
+      session.call('groups.owner.publication.lookup', { groupId, opId }, signal)
+    ).rejects.toThrow()
+    expect(session.lifetime.aborted).toBe(true)
+  }
+)
+
 it('requires a tagged live watch and all desktop hello capabilities without advertising them to windows', async () => {
   const { groups, watch, reply } = setup(offer.filter((m) => m !== 'groups.owner.journal.read'))
-  expect(await groups.publicationSession(groupId)).toBeUndefined()
+  expect(await groups.publicationSession(groupId, owner())).toBeUndefined()
   await watch()
-  expect(await groups.publicationSession(groupId)).toBeUndefined()
+  expect(await groups.publicationSession(groupId, owner())).toBeUndefined()
   expect(reply.mock.calls.map(([op]) => op)).not.toContain('groups.features')
   const legacy = setup()
   Object.assign(legacy.state, { ack: { groupId, channels: [{ channelId, head: '1' }] } })
   await legacy.watch()
-  expect(await legacy.groups.publicationSession(groupId)).toBeUndefined()
+  expect(await legacy.groups.publicationSession(groupId, owner())).toBeUndefined()
   expect((await legacy.groups.capabilities()).filter((m) => m.startsWith('groups.owner.'))).toEqual(
     []
   )
@@ -131,19 +202,19 @@ it.each([
   async (features) => {
     const { groups, watch, state } = setup()
     await watch()
-    const active = await groups.publicationSession(groupId)
+    const active = await groups.publicationSession(groupId, owner())
     state.features = features
-    expect(await groups.publicationSession(groupId)).toBeUndefined()
+    expect(await groups.publicationSession(groupId, owner())).toBeUndefined()
     expect(active?.lifetime.aborted).toBe(true)
     state.features = { methods: offer }
-    expect((await groups.publicationSession(groupId))?.lifetime.aborted).toBe(false)
+    expect((await groups.publicationSession(groupId, owner()))?.lifetime.aborted).toBe(false)
   }
 )
 
 it('passes the native sentinels and journal confirmations through the desktop adapter', async () => {
   const { groups, watch, state } = setup()
   await watch()
-  const session = await groups.publicationSession(groupId)
+  const session = await groups.publicationSession(groupId, owner())
   const { journal, transport } = nativePublication(fence, session!)
   const id = digest(['group-action', groupId, 'request'])
   state.operation = (op) => (op.endsWith('read') ? {} : { accepted: true })
@@ -162,7 +233,7 @@ it('passes the native sentinels and journal confirmations through the desktop ad
 it('recovers a lost sealed publication through the original operation without resending', async () => {
   const { groups, watch, state } = setup()
   await watch()
-  const session = (await groups.publicationSession(groupId))!
+  const session = (await groups.publicationSession(groupId, owner()))!
   const { transport } = nativePublication(fence, session)
   let writes = 0
   state.operation = (op, input) => {
@@ -181,7 +252,7 @@ it('recovers a lost sealed publication through the original operation without re
 it('keeps an older watch end separate and cancels a queued write on the current revision', async () => {
   const { groups, watch, state, receive, reply } = setup()
   await watch()
-  const session = (await groups.publicationSession(groupId))!
+  const session = (await groups.publicationSession(groupId, owner()))!
   receive({ ev: 'groups.changed', groupId, reason: 'ended', watchId: '99', error: 'access_denied' })
   expect(session.lifetime.aborted).toBe(false)
   state.operation = () => {
@@ -200,7 +271,7 @@ it('keeps an older watch end separate and cancels a queued write on the current 
 it('rejects cross-Group, changed-step and unrelated operations before they reach the client', async () => {
   const { groups, watch, reply } = setup()
   await watch()
-  const session = (await groups.publicationSession(groupId))!
+  const session = (await groups.publicationSession(groupId, owner()))!
   reply.mockClear()
   await expect(
     session.call('groups.owner.publication.lookup', { groupId: channelId, opId }, signal)
@@ -219,7 +290,7 @@ it('rejects cross-Group, changed-step and unrelated operations before they reach
 it('drops a late journal acknowledgement and revokes the publisher on a rights change', async () => {
   const { groups, watch, state, receive } = setup()
   await watch()
-  const session = (await groups.publicationSession(groupId))!
+  const session = (await groups.publicationSession(groupId, owner()))!
   state.operation = () => {
     receive({ ev: 'groups.changed', reason: 'permissions', what: 'rights', groupId, watchId: '1' })
     return { accepted: true }
@@ -240,8 +311,8 @@ it('never transfers a session to a new profile generation, a closed window, or a
   groups.setPassBroker(undefined, undefined, () => generation)
   await watch()
   const controller = new AbortController()
-  const first = (await groups.publicationSession(groupId, controller.signal))!
-  const second = (await groups.publicationSession(groupId))!
+  const first = (await groups.publicationSession(groupId, owner(), controller.signal))!
+  const second = (await groups.publicationSession(groupId, owner()))!
   controller.abort()
   expect(first.lifetime.aborted).toBe(true)
   expect(second.lifetime.aborted).toBe(false)
@@ -251,7 +322,7 @@ it('never transfers a session to a new profile generation, a closed window, or a
     second.call('groups.owner.publication.lookup', { groupId, opId }, signal)
   ).rejects.toThrow()
   expect(reply).not.toHaveBeenCalled()
-  const third = (await groups.publicationSession(groupId))!
+  const third = (await groups.publicationSession(groupId, owner()))!
   groups.forget('window')
   expect(third.lifetime.aborted).toBe(true)
 })

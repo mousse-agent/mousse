@@ -16,6 +16,7 @@ import { DomainRpcError } from '../protocol/domainRegistry'
 import { validPermissionInput } from './validation'
 import type { GroupAudience, GroupPermissionCalls, GroupPermissionEvent } from '../../shared/groupPermissions'
 import { DelegationWakes } from './runtime/wakes'
+import { sameReader, type OwnerSession } from './runtime/ownerSession'
 import { calendarSettings, type CalendarSettingsScope } from './runtime/calendarSettings'
 import { PrivateSessions, privateCapabilities, publicationCapabilities, requestOps, type Dispatch, type PrivateOp, type PublicationOp } from './runtime/session'
 import { command, groupClientInstalled, groupServerLocalOnly, groupProfileProvisioned, Replies, spawnGroupClient, type GroupChild } from './pipe'
@@ -1639,15 +1640,34 @@ export class GroupService {
     return undefined
   }
 
-  /** Local signed ability dispatch only. No hosted pass negotiation or automatic replay. */
-  async publicationSession(groupId: string, signal?: AbortSignal) {
+  /** Composition supplies the verified Group-scoped owner session. A live watch
+   * proves access to the Group, but cannot establish who owns the sealed stream. */
+  async publicationSession(groupId: string, owner: OwnerSession | undefined, signal?: AbortSignal) {
     const watch = this.watches.get(groupId)
     if (!this.profileId || signal?.aborted || !watch || !this.liveReaderWatch(watch)) return undefined
+    if (!owner || owner.profileId !== this.profileId || owner.groupId !== groupId ||
+        typeof owner.ownerId !== 'string' || !owner.ownerId.trim() ||
+        typeof owner.epoch !== 'string' || !owner.epoch.trim() ||
+        !(owner.lifetime instanceof AbortSignal) || owner.lifetime.aborted ||
+        typeof owner.call !== 'function' || typeof owner.now !== 'function' ||
+        (owner.actor && (!owner.actor.memberId || !owner.actor.stay))) return undefined
+    const { profileId, ownerId, epoch, lifetime, call, now } = owner
+    const pinned = { profileId, groupId, ownerId, epoch, lifetime, call, now, actor: structuredClone(owner.actor) }
+    const changed = new AbortController()
+    const active = AbortSignal.any([pinned.lifetime, changed.signal, ...(signal ? [signal] : [])])
+    const authenticated = () => {
+      if (active.aborted) return false
+      if (this.profileId === profileId && owner.lifetime === pinned.lifetime && sameReader(pinned, owner)) return true
+      changed.abort()
+      return false
+    }
     const { session, watchId, revision } = watch
-    const scope = await this.readerScope(groupId, signal, publicationCapabilities).catch(() => undefined)
+    const scope = await this.readerScope(groupId, active, publicationCapabilities, authenticated).catch(() => undefined)
     if (!scope || session !== this.session || watch !== this.watches.get(groupId) ||
-        watchId !== watch.watchId || revision !== watch.revision) return undefined
-    return this.readers.publication(groupId, signal, scope.local)
+        watchId !== watch.watchId || revision !== watch.revision || !authenticated()) return undefined
+    const publisher = await this.readers.publication(groupId, active, scope.local)
+    if (!publisher || publisher.lifetime.aborted || !authenticated()) return undefined
+    return Object.freeze({ profileId, groupId, ownerId, epoch, ...publisher })
   }
 
   async requestSession(groupId: string, signal?: AbortSignal) {
@@ -1665,7 +1685,7 @@ export class GroupService {
   }
 
   private async readerScope(groupId: string | undefined, signal: AbortSignal | undefined,
-    enabled: (caps: readonly string[]) => boolean) {
+    enabled: (caps: readonly string[]) => boolean, authenticated?: () => boolean) {
     if (groupId !== undefined && !validPermissionInput('groups.features', { groupId })) throw failure('invalid_params')
     if (this.disposed || signal?.aborted) throw failure()
     const era = this.era
@@ -1674,7 +1694,7 @@ export class GroupService {
     if (this.disposed || signal?.aborted || era !== this.era) throw failure()
     const session = this.connect()
     const still = () => !this.disposed && !signal?.aborted && this.era === era && this.session === session &&
-      !session.over && generation === this.linkGeneration?.()
+      !session.over && generation === this.linkGeneration?.() && (!authenticated || authenticated())
     const caps = await session.listed()
     if (!still()) throw failure()
     if (!enabled(caps)) return undefined
