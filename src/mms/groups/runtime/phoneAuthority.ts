@@ -81,6 +81,8 @@ export function phoneJournal(auth: Authority, call: JournalCall) {
     } catch (error) {
       auth.check()
       if (error instanceof DomainRpcError && error.code === 'not_available') unavailable()
+      if (error instanceof DomainRpcError && error.code === 'earlier_access')
+        throw new DomainRpcError('earlier_access', 'This request belongs to an earlier period of access.')
       if (verb === 'reserve' && error instanceof DomainRpcError && ['limit', 'id_conflict'].includes(error.code))
         throw new DomainRpcError(error.code, 'Could not queue that request.')
       return { state: 'unknown' }

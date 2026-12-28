@@ -111,6 +111,13 @@ it('reports proven earlier access without expiring or disclosing the old result'
     code: 'earlier_access', message: 'This request belongs to an earlier period of access.'
   })
   expect(call).toHaveBeenCalledTimes(1)
+  const journal = phoneJournal(auth, call)
+  await expect(journal.reserve('request', 'bot', 'e'.repeat(64))).rejects.toMatchObject({
+    code: 'earlier_access', message: 'This request belongs to an earlier period of access.'
+  })
+  await expect(journal.end('request', 'declined')).rejects.toMatchObject({
+    code: 'earlier_access', message: 'This request belongs to an earlier period of access.'
+  })
 })
 
 it('never expires on an uncertain read or a different authorization and never infers a refusal on write failure', async () => {
