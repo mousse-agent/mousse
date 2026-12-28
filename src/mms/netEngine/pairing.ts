@@ -3101,8 +3101,9 @@ export class EnginePairing {
         return false
       }
       // Without an answer nobody knows what the server did, or will do with a request on its way: the Remove goes on,
-      // and asks it again until it answers (`finishRemoval`).
-      if (code === undefined || UNANSWERED.has(code)) return true
+      // and asks it again until it answers (`finishRemoval`). So it does when this computer itself is off the Mousse ID
+      // by now, taken off by that device at the same moment: nothing links the two any more.
+      if (code === undefined || code === 'not_linked' || UNANSWERED.has(code)) return true
       mark(null)
       // What the account's list said of it meanwhile was not carried out.
       void this.reconcileGrants(helper, true).catch(() => undefined)

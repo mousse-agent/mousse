@@ -177,6 +177,14 @@ describe('Remove of a device of the Mousse ID', { timeout: 60_000 }, () => {
     })
   })
 
+  it('goes on when the other computer took this one off at the same moment', async () => {
+    const { desk, attic } = await linked('crossed', true)
+    const node = nodeOf(desk, attic)
+    desk.fake!.refuse(LEAVE, 'not_linked')
+    await remove(desk, node)
+    await eventually(() => expect(listed(desk)).toEqual([]))
+  })
+
   it('leaves a computer that signs in again Off here', async () => {
     const { desk, attic, account } = await linked('again', false)
     const node = nodeOf(desk, attic)
