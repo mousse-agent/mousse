@@ -87,7 +87,7 @@ function card(value: unknown): ApprovalCard {
   record(c, ['groupId', 'channelId', 'approvalId', 'botId', 'messageId', 'askerId', 'askerName', 'question',
     'state', 'text', 'files', 'audience', 'digest', 'expires', 'canToday'],
   ['conversationId', 'botName', 'nothing', 'changed', 'sentAs', 'until'])
-  requireValid(['open', 'nothing', 'sending', 'sent', 'today', 'ended', 'rejected'].includes(c.state) &&
+  requireValid(['open', 'nothing', 'void', 'sending', 'sent', 'today', 'ended', 'rejected'].includes(c.state) &&
     id(c.groupId) && id(c.channelId) && token(c.approvalId) && id(c.botId) && id(c.messageId) &&
     id(c.askerId) && name(c.askerName) && visible(c.question) && c.question.trim() &&
     typeof c.digest === 'string' && /^[a-f0-9]{64}$/.test(c.digest) && count(c.expires) && c.expires > 0 &&
@@ -178,7 +178,7 @@ export function approvalHandlers(session: Session): GroupPermissionHandlers {
           const c = card(value)
           requireValid(c.approvalId === input.approvalId && c.digest === input.digest)
           requireValid(input.decision === 'reject' ? c.state === 'rejected' :
-            input.decision === 'once' ? c.state === 'sent' : c.state === 'today' || c.state === 'ended')
+            c.state === 'void' || (input.decision === 'once' ? c.state === 'sent' : c.state === 'today' || c.state === 'ended'))
           return c
         })
         break

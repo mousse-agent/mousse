@@ -90,6 +90,23 @@ it('requires the original Today deadline on an ended receipt, even after midnigh
   await expect(end(input)).resolves.toMatchObject({ state: 'ended', until: 9 })
 })
 
+it('accepts a void card only on a once or today decide receipt with no sentAs, canToday or until', async () => {
+  const voided = { ...card(), state: 'void', canToday: false, expires: 10 }
+  let reply: unknown = voided
+  const handlers = approvalHandlers(session(async () => reply))
+  await expect(handlers['groups.approvals.decide']!(tap)).resolves.toMatchObject({ state: 'void' })
+  await expect(handlers['groups.approvals.decide']!({ ...tap, decision: 'today' })).resolves.toMatchObject({ state: 'void' })
+  await expect(handlers['groups.approvals.decide']!({ ...tap, decision: 'reject' })).rejects.toMatchObject({ code: 'cannot_check' })
+  await expect(handlers['groups.approvals.end']!({ approvalId, opId: 'end' })).rejects.toMatchObject({ code: 'cannot_check' })
+  await expect(handlers['groups.approvals.revise']!(edit)).rejects.toMatchObject({ code: 'cannot_check' })
+  for (const bad of [{ ...voided, sentAs: message.messageId }, { ...voided, canToday: true }, { ...voided, until: 9 }]) {
+    reply = bad
+    await expect(handlers['groups.approvals.decide']!(tap)).rejects.toMatchObject({ code: 'cannot_check' })
+  }
+  reply = { cards: [voided], agreements: [] }
+  await expect(handlers['groups.approvals.list']!({})).rejects.toMatchObject({ code: 'cannot_check' })
+})
+
 it('returns only active owner cards and drops a late error after profile access is revoked', async () => {
   const controller = new AbortController()
   const s = session(async method => {
