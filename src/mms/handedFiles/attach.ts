@@ -51,9 +51,9 @@ export function wantedFiles(args: Record<string, unknown>): Wanted[] {
 
 /**
  * Opens the file at `path`, reads its first bytes and keeps it in `threadDir`: its record, or why it can't be read.
- * `keeps` says by those bytes and its size whether it is copied; always without it.
+ * `keeps` says by those bytes and its size whether it is copied; always without it. `headBytes`: how many it reads.
  */
-export async function recordFile(path: string, name: string, threadDir: string | undefined, keeps?: (head: Buffer, size: number) => boolean): Promise<{ record: FileRecord; head: Buffer } | string> {
+export async function recordFile(path: string, name: string, threadDir: string | undefined, keeps?: (head: Buffer, size: number) => boolean, headBytes = HEAD_BYTES): Promise<{ record: FileRecord; head: Buffer } | string> {
   let handle: FileHandle
   let real: string
   try {
@@ -76,7 +76,7 @@ export async function recordFile(path: string, name: string, threadDir: string |
     const opened = await handle.stat()
     if (opened.isDirectory()) return 'That is a folder. Attach the files in it instead.'
     if (!opened.isFile()) return 'That is not a regular file.'
-    const head = Buffer.alloc(Math.min(HEAD_BYTES, opened.size))
+    const head = Buffer.alloc(Math.min(headBytes, opened.size))
     if (head.length) await handle.read(head, 0, head.length, 0)
     const copy = threadDir && (keeps?.(head, opened.size) ?? true) ? await keepShownFile(threadDir, handle, path, real) : undefined
     const { size, mtime } = copy?.was ?? opened

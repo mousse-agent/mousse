@@ -767,6 +767,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - The conversation no longer jumps in width when the side panel opens at another width than the last one.
 - With Thread details open, the conversation no longer jumps to the right as the side panel opens. It stays put until the panel reaches it.
 - A picture among a reply's words now stands on its own line, whole and with no words beside it. Badges and icons stay in their line.
+- A picture an agent shows in a thread now has its own shape as soon as you open the thread, with no grey bars around it.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

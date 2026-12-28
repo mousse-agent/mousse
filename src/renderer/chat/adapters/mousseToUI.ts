@@ -468,6 +468,8 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
       ...(msg.completedAt ? { completedAt: msg.completedAt } : {}),
       metadata: msg.responseMetadata ? { ...msg.responseMetadata } : undefined,
     } as unknown as UIMessage
+    // What the reply's pictures are, for their boxes (`ReplyPictures`).
+    if (msg.role === 'assistant' && msg.shownPictures?.length) base.metadata = { ...(base.metadata as object | undefined), shownPictures: msg.shownPictures }
 
     // A failed turn ends with Mousse's line carrying the error: it shows as the turn's error, where Retry is.
     if (msg.role === 'system' && msg.error) {

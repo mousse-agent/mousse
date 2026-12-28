@@ -6,6 +6,7 @@
  * - when the file goes or changes: by the same turn's next command, after the turn;
  * - which reply shows it: one before a tool call, the last one, one that was never streamed;
  * - who reads it: a window here, another computer, one that has Full no more, a window after the service started again;
+ * - what the reply says of it: its size, or none when its bytes say none;
  * - what is not kept: a file that is no picture, one too large, one in a folder of keys, one that is not there.
  */
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
@@ -16,7 +17,9 @@ import type { TurnInput, TurnResult, TurnSink } from '../../../../src/mms/harnes
 import { forgetResolvedSensitiveFolders } from '../../../../src/mms/files/sensitiveFolders'
 import { dispatchMethod } from '../../../../src/mms/protocol/handlers'
 import { testHarness } from '../../../../src/mms/run/testkit/harness'
+import { shownPicturesOf } from '../../../../src/shared/handedFiles'
 import { REPLY_IMAGE_MAX_BYTES } from '../../../../src/shared/replyImages'
+import type { ChatMessage } from '../../../../src/shared/types'
 import { allow } from '../../../access/modes'
 import { PI, ScriptedAdapter } from '../../../run/phase6Fixture'
 import { PI_TEST_CAPABILITIES } from '../../../support/piStub'
@@ -119,6 +122,24 @@ it('stays when the turn\'s next command deletes or rewrites it, here, on another
   const saved = await mms.threads.readMessage(id, replies()[0]!.id)
   // Both are copied at the same time, so either may be noted first.
   expect(saved?.shownPictures?.map((picture) => picture.name).sort()).toEqual(['gone.png', 'rewritten.png'])
+}, 60_000)
+
+it('says its size with the reply, to a window here and to another computer, also once the file is gone', async () => {
+  const { owner, mms, id, file, turn, replies } = await thread()
+  const head = Buffer.alloc(16)
+  head.write('\0\0\0\rIHDR', 'latin1')
+  head.writeUInt32BE(1200, 8)
+  head.writeUInt32BE(800, 12)
+  const [chart, odd] = [file('chart.png', Buffer.concat([png(''), head])), file('odd.png')]
+  await turn([{ say: `${show(chart)} and ![odd](<${odd}>)` }])
+  rmSync(chart)
+  const sizes = (messages: unknown) => (messages as ChatMessage[]).flatMap((message) => shownPicturesOf(message.shownPictures)).map(({ name, width, height }) => [name, width, height]).sort()
+  // Its bytes say no size: the picture is kept without one.
+  const expected = [['chart.png', 1200, 800], ['odd.png', undefined, undefined]]
+  expect(sizes(replies())).toEqual(expected)
+  const there = await owner.call('thread.snapshot', { threadId: id })
+  expect(there.ok && sizes((there.result as { messages: unknown }).messages)).toEqual(expected)
+  expect(sizes([await mms.threads.readMessage(id, replies()[0]!.id)])).toEqual(expected)
 }, 60_000)
 
 it('is read from another computer only while that has Full here', async () => {

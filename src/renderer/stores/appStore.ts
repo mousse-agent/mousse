@@ -300,7 +300,8 @@ export function sameMessageSnapshot(a: ChatMessage[], b: ChatMessage[]): boolean
       left.thinking?.content !== right.thinking?.content ||
       left.thinking?.status !== right.thinking?.status ||
       JSON.stringify(left.presentationParts) !== JSON.stringify(right.presentationParts) ||
-      JSON.stringify(left.handedFiles) !== JSON.stringify(right.handedFiles)
+      JSON.stringify(left.handedFiles) !== JSON.stringify(right.handedFiles) ||
+      JSON.stringify(left.shownPictures) !== JSON.stringify(right.shownPictures)
     ) {
       return false
     }
