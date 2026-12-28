@@ -468,6 +468,33 @@ it('adds nothing more once the bot that was refused is here already', async () =
   await until(() => expect(find('Add bot')?.disabled).toBe(true))
 })
 
+it.each([
+  ['pending', (channel: string) => `Travel planner was added, but it isn’t in #${channel} yet.`],
+  ['refused', (channel: string) => `Travel planner was added, but it couldn’t be put in #${channel}. You can add it there from the channel.`]
+] as const)('says the bot was added when channel placement is %s and offers only Close', async (placement, words) => {
+  await start('sam')
+  const view = useGroupsStore.getState().view!
+  const where = view.channel.name
+  await act(async () =>
+    linkPermissions((async (method: string, input: unknown) => {
+      const answer = await service.request(method, input)
+      if (method === 'groups.personal.add') return { ...(answer as object), placed: false, placement }
+      return answer
+    }) as never, service.offered)
+  )
+  await act(async () => (openBotSheet({ groupId: 'atlas', add: true }), root.render(createElement(GroupBotSheet, { view }))))
+  await until(() => expect(document.body.querySelector('[aria-label="Your bot"]')).toBeTruthy())
+  await act(async () => document.body.querySelector<HTMLElement>('[aria-label="Your bot"]')!.click())
+  await act(async () => document.body.querySelector<HTMLElement>('[role="option"]')!.click())
+  await press('Add Travel planner')
+  await until(() => expect(dialog()?.textContent).toContain(words(where)))
+  expect(dialog()!.textContent).not.toMatch(/failed|couldn’t add/i)
+  expect(find('Add Travel planner')).toBeUndefined()
+  expect(find('Try again')).toBeUndefined()
+  await press('Close')
+  await until(() => expect(dialog()).toBeNull())
+})
+
 const calendar = (id: string, change: Partial<AbilityResource>) => {
   const now = service.rights.get('scout')!
   service.rights.set('scout', { ...now, abilities: now.abilities.map((a) => (a.scope ? { ...a, scope: a.scope.map((s) => (s.id === id ? { ...s, ...change } : s)) } : a)) })
