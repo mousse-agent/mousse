@@ -172,24 +172,33 @@ export type TurnSegment =
   | { kind: "cards"; msgIndices: number[] };
 
 /**
- * A compaction row: Mousse's line about the context, drawn after the turn it follows. It is never the
- * agent's answer, so a `/compact` after a reply leaves that reply where it was.
+ * A compaction row: Mousse's line about the context. It is never the agent's answer, so a `/compact` after a reply
+ * leaves that reply where it was.
  */
 export function isCompactionRow(message: SettleTurnMessage): boolean {
   return (message.metadata as { compaction?: boolean } | undefined)?.compaction === true;
 }
 
 /**
- * A provider retry row: Mousse's line counting a turn's retries of a failed request. Like a compaction row it is
- * never the agent's answer, and it stays in place when the turn folds its activity.
+ * A compaction the agent made by itself in its turn, once it is over: part of the turn's work, it folds with it. One
+ * that runs, or that a person started (which can be hours after the answer), stays in view.
+ */
+export function isWorkCompaction(message: SettleTurnMessage): boolean {
+  const metadata = message.metadata as { compacting?: boolean; compactionManual?: boolean } | undefined;
+  return isCompactionRow(message) && !metadata?.compacting && !metadata?.compactionManual;
+}
+
+/**
+ * A provider retry row: Mousse's line counting a turn's retries of a failed request. It is never the agent's answer,
+ * and it stays in view when the turn folds its work.
  */
 export function isProviderRetryRow(message: SettleTurnMessage): boolean {
   return (message.metadata as { providerRetry?: unknown } | undefined)?.providerRetry != null;
 }
 
 /**
- * A model switch marker: Mousse's line naming the model that takes over, drawn where the turn starts. Like a
- * compaction row it is neither the answer nor a note, so a finished turn does not fold it into its activity.
+ * A model switch marker: Mousse's line naming the model that takes over, drawn where the turn starts. It is
+ * neither the answer nor work, so it stays in view when the turn folds its work.
  */
 function isHandoffMarker(message: SettleTurnMessage): boolean {
   return (message.metadata as { contextHandoff?: unknown } | undefined)?.contextHandoff != null;
@@ -229,7 +238,7 @@ export function turnAnswer(messages: SettleTurnMessage[]): { id: string; text: s
 
 /**
  * A finished turn as it reads once the work is done: its answer, the last reply row, comes last.
- * Activity after the answer moves above it. Reply rows before it (the agent's narration between
+ * Activity after the answer moves above it, with the compactions made before it. Reply rows before it (the agent's narration between
  * calls) stay where they were, as prose that splits the work into groups. Returns the order to draw
  * the messages in and each message's analysis; a turn with no reply text keeps its order.
  *
@@ -263,12 +272,14 @@ export function settleFinishedTurn(
   if (answer === -1) return { order, analyses };
   if (cutOff && order.some((index) => index > answer && analyses[index]!.toolsOnly)) return { order, analyses };
   const after = order.filter((index) => index > answer);
+  const lastWork = after.filter((index) => analyses[index]!.toolsOnly).at(-1) ?? answer;
+  const isWork = (index: number) => analyses[index]!.toolsOnly || (index < lastWork && isWorkCompaction(messages[index]!));
   return {
     order: [
       ...order.filter((index) => index < answer),
-      ...after.filter((index) => analyses[index]!.toolsOnly),
+      ...after.filter(isWork),
       answer,
-      ...after.filter((index) => !analyses[index]!.toolsOnly),
+      ...after.filter((index) => !isWork(index)),
     ],
     analyses,
   };
@@ -529,7 +540,7 @@ export function turnFoldParts(rows: ReadonlyArray<Pick<FoldRow, "steer">>): Arra
 
 /**
  * Which rows of a finished turn fold behind their part's line (see `turnFoldParts`): the work (thoughts, tool groups,
- * narration, settled subagent cards). Each part's last reply row stays below its line, whether it is the answer, a
+ * narration, settled subagent cards, the compactions the agent made). Each part's last reply row stays below its line, whether it is the answer, a
  * reply to a steered message or the last thing a stopped turn said: what was said to the person is never hidden. What
  * needs the person stays in view too: errors and failures the agent did not get past, questions, approvals, notices,
  * Mousse's own markers, steered messages, and subagent cards still running or failed without being continued (`keep`).

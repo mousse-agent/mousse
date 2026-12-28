@@ -54,6 +54,11 @@ export class AccessGate {
   revokeDevice: (moved: AccessMoved) => Promise<void> = async () => {}
   /** Whether `node` is a phone. */
   isPhone: (node: NodeId) => boolean = () => false
+  /**
+   * Whether `node` is being removed here: it may open and read nothing meanwhile, and is told to ask again, since it may
+   * stay. It keeps its mode, and what it started here goes on until the removal goes ahead.
+   */
+  held: (node: NodeId) => boolean = () => false
 
   constructor(
     private readonly options: {
@@ -86,6 +91,7 @@ export class AccessGate {
     if (own) throw new AccessRefused(own)
     const access = this.of(caller)
     if (caller.startedFrom?.length && refusal(access, name, network)) throw new AccessRefused('started_from')
+    if (!HANDSHAKE.has(name) && [caller.node, ...(caller.startedFrom ?? [])].some((node) => node && this.held(node))) throw new NetError('rate_limited')
     return access
   }
 

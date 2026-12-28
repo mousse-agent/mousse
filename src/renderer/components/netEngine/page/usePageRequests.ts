@@ -32,14 +32,17 @@ export function usePageRequests(reload: () => void): Pick<PageApi, 'busy' | 'act
   )
   const change = useCallback<PageApi['change']>(
     async (message, call, undo) => {
-      if ((await act(call.method, call.params)) === undefined) return false
-      showToast({
-        key: 'devices-change',
-        message,
-        ...(undo
-          ? { action: { label: 'Undo', run: () => void act(undo.method, undo.params) } }
-          : {})
-      })
+      const answer = await act(call.method, call.params)
+      if (answer === undefined) return false
+      const said = typeof message === 'string' ? message : message(answer)
+      if (said)
+        showToast({
+          key: 'devices-change',
+          message: said,
+          ...(undo
+            ? { action: { label: 'Undo', run: () => void act(undo.method, undo.params) } }
+            : {})
+        })
       return true
     },
     [act]

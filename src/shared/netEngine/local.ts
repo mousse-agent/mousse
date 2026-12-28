@@ -329,14 +329,11 @@ export interface NetEngineEnded {
 
 export interface NetEngineDevice {
   deviceKind?: 'phone'
-  /**
-   * Let in from this computer's Mousse ID account, not paired: Remove is not offered (the helper refuses it,
-   * `managed_by_account`); it is removed from the account in the dashboard.
-   */
+  /** Let in from this computer's Mousse ID account, not paired: Remove takes it off that (`account.device.remove`). */
   fromAccount?: true
   /** A two-way link authorized by the current Mousse ID account. */
   automaticComputer?: true
-  /** Paired by hand and on the Mousse ID too: Remove ends the pairing made by hand, and the account's link stays. */
+  /** Paired by hand and on the Mousse ID too: Remove ends both. */
   onAccount?: true
   phoneInvitation?: string
   /** This computer's id for the pairing (what the picker uses). */

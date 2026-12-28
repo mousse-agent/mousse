@@ -65,7 +65,7 @@ export interface RemoteDevice {
   otherChannel?: boolean
   update?: Pick<SelfUpdateReport, 'channel' | 'self'>
   lastSeenAt?: number
-  /** That computer can remove it: not a device its Mousse ID brought, which is unlinked from that. */
+  /** It can be removed from here: not a device on that computer's Mousse ID, which only its owner takes off that. */
   removable?: true
   /** Its pairing there; none for a device of the old networking. */
   link?: RemoteLink
