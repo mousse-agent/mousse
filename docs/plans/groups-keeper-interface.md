@@ -35,8 +35,7 @@ pub struct Entry {
     pub group: GroupId,
     pub op: OpId,
     pub author: DeviceId,
-    pub seen: Position,              // the position the author saw, with its hash
-    pub seen_hash: Hash,
+    pub seen: Seen,                  // the position and head the author saw, both signed
     pub body: Change,
     pub signature: Signature,        // the author's device, over everything above
 }
@@ -50,7 +49,7 @@ pub enum Change {
     GroupBotRight(Right),            // signed by the Group owner or an admin
     RightRevoked { right: RightId, version: u32 },
     PrivateConversation { id: ConversationId, readers: Vec<StayId>, version: u32 },
-    WriterFence { generation: u64, keeper: KeeperId },
+    Fence { generation: u64, writer: DeviceId },   // names the one device that writes next
 }
 ```
 
@@ -103,7 +102,8 @@ pub enum KeeperError { Stale { head: Hash, generation: u64 }, Fenced, Conflict /
 
 - **Durability.** `append` returns only after an fsync'd commit, in a different failure domain from the server (11.3). The SQLite implementation keeps one row per entry and a single `(stream, head, generation)` row, updated in the same transaction.
 - **`RolledBack`.** The keeper keeps a monotonic counter that has to be checked against at least one independent witness: a second keeper, or the most recent `HeadProof` a device holds. If the keeper's own head is older than a proof a device presents, the keeper stays closed (11.3, step 4).
-- **Start-up.** Every start of the server, including an ordinary reboot, calls `head` with a fresh nonce and refuses to serve until its stored head and generation match. A restored server with its memory finds `Fenced` or `Stale` and stays closed. That covers the "four-second lease" case in 11.6, because the server holds no lease of its own.
+- **Start-up.** Every start of the server, including an ordinary reboot, asks the keeper and an **independent witness** (another key over the same log, in another failure domain) for `head`, with a fresh nonce the server records. It opens only if both proofs equal its stored state, it is the writer the last fence named, and the nonce is the one it asked with (each answer is taken once). A restored server with its memory finds `Behind` or `Fenced` and stays closed. A server and keeper restored together from one old copy agree with each other, but not with the witness. Without a witness the server never opens.
+- **Serving.** Each release of restricted content needs another fresh keeper proof equal to the server's state, so a removal or fence confirmed meanwhile stops it until the server catches up.
 
 ## 5. Sealing after a fresh check (rule 2)
 
@@ -150,4 +150,4 @@ Focused first: no network, an in-memory keeper and a fake clock. Each refusal si
 | The sealed fixed-size slot for private order, or another way to hide it | Protocol review |
 | An always-on keeper, and the change to the availability promise (11.3) | Owner |
 | Where Plus runs the keeper, separately from the Group server | Plus |
-| The second witness against a rolled-back keeper | Protocol review |
+| What the independent witness is (a second keeper, or proofs devices hold), and how it gets every entry | Protocol review |
