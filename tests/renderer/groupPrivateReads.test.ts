@@ -390,15 +390,134 @@ it('starts a private conversation and adds somebody to it with what the first se
   await settle()
   await press('Add people to this conversation')
   await press('Kim')
+  await until(() => expect(host.querySelector<HTMLButtonElement>('.group-private-add .ui-btn-primary')?.disabled).toBe(false))
   await press('Add')
-  await until(() => expect(sent('groups.private.people')).toMatchObject([{ memberIds: ['kim'], audienceVersion: 1 }]))
+  await until(() => expect(sent('groups.private.people')).toMatchObject([{ memberIds: ['ana', 'kim', 'priya', 'sam'], botIds: ['scout'], audienceVersion: 1 }]))
   await settle()
   await until(() => expect(aside()).toContain('can read this'))
   await press('Add people to this conversation')
-  // Kim is in it now, and can't be chosen again.
+  // Its bots stay as they are, so none is offered. Kim is in it now, and can't be chosen again.
   await until(() => expect(document.body.querySelector('[role="checkbox"][aria-label="Leo"]')).toBeTruthy())
   expect(document.body.querySelector('[role="checkbox"][aria-label="Kim"]')).toBeNull()
+  const names = [...document.body.querySelectorAll('[role="checkbox"]')].map((box) => box.getAttribute('aria-label'))
+  const { bots } = useGroupsStore.getState().view!.group
+  expect(bots.length).toBeGreaterThan(1)
+  for (const bot of bots) expect(names).not.toContain(bot.name)
   onlyOffered()
+})
+
+it('keeps earlier readers and bots, previews the full set, rejects a stale audience, and retries a lost reply with the same opId', async () => {
+  await start(FIRST_SERVICE)
+  await openDesign()
+  await until(() => expect(host.querySelector('[aria-label="Private conversations"]')).toBeTruthy())
+  await press('Private')
+  await type('Ask privately', 'Can you check?')
+  await press('Add a bot or a person')
+  await press('Scout')
+  await press('Leo')
+  await until(() => {
+    const line = host.querySelector('.group-private-readers')?.textContent ?? ''
+    expect(line).toContain('Only you,')
+    expect(line).toContain('Scout')
+    expect(line).toContain('Leo')
+  })
+  await enter('Ask privately')
+  await until(() => expect(aside()).toContain('Can you check?'))
+  const convId = `p-${(sent('groups.private.start')[0]!.clientMessageId as string).slice(0, 8)}`
+  const fullSet = { memberIds: ['ana', 'kim', 'leo', 'priya', 'sam'], botIds: ['scout'] }
+
+  await settle()
+  await press('Add people to this conversation')
+  await press('Kim')
+  const addButton = () => host.querySelector<HTMLButtonElement>('.group-private-add .ui-btn-primary')!
+  await until(() => expect(addButton().disabled).toBe(false))
+  expect(sent('groups.private.preview').at(-1)).toEqual({ groupId: 'atlas', channelId: 'design', ...fullSet })
+
+  // Audience changed between preview and send: readers_changed, nothing modified.
+  service.held.get(convId)!.conversation.audience.version = 2
+  await press('Add')
+  await until(() => expect(aside()).toContain('The readers changed. Check them and add again.'))
+  expect(service.held.get(convId)!.conversation.audience.readers.map((r) => r.memberId)).toContain('leo')
+  expect(service.held.get(convId)!.conversation.audience.readers.map((r) => r.memberId)).not.toContain('kim')
+  expect(service.held.get(convId)!.conversation.audience.bots.map((b) => b.botId)).toEqual(['scout'])
+
+  // Wait for the refreshed audience (version 2) and preview, then lose the reply once and retry.
+  await until(() => expect(addButton().disabled).toBe(false))
+  await settle()
+  service.fail.set('groups.private.people', { code: 'timeout', lost: true })
+  await press('Add')
+  await until(() => expect(aside()).toContain('Can’t confirm yet. Try again to finish.'))
+  const firstTry = sent('groups.private.people').at(-1)!
+  expect(firstTry).toMatchObject({ ...fullSet, audienceVersion: 2 })
+  await press('Add')
+  await until(() => expect(host.querySelector('.group-private-add')).toBeNull())
+  const retry = sent('groups.private.people').at(-1)!
+  expect(retry).toEqual(firstTry)
+  expect(service.held.get(convId)!.conversation.audience.readers.map((r) => r.memberId).sort()).toEqual(fullSet.memberIds)
+  expect(service.held.get(convId)!.conversation.audience.bots.map((b) => b.botId)).toEqual(['scout'])
+  onlyOffered()
+})
+
+it.each<[string | undefined, number, boolean]>([
+  ['4', 1, true],
+  [undefined, 1, true],
+  ['8', 4, false]
+])('shows Earlier messages for a late reader only past floor %s and readsFrom', async (openFloor, openStart, canLoadMore) => {
+  await start(FIRST_SERVICE)
+  const msgs = Array.from({ length: 13 }, (_, i) => ({
+    messageId: 'late-' + (i + 5),
+    sequence: String(i + 5),
+    memberId: 'ana',
+    text: `Reply ${i + 5}`,
+    at: new Date().toISOString()
+  }))
+  const entry = service.held.get('p-prices')!
+  entry.messages = msgs
+  entry.conversation = {
+    ...entry.conversation,
+    head: '17',
+    count: msgs.length,
+    unread: 0,
+    readsFrom: { reason: 'added', at: '5' }
+  }
+  const historyCalls: unknown[] = []
+  const baseRequest = service.request.bind(service)
+  service.request = async (method, input) => {
+    if (method === 'groups.private.open' && (input as { conversationId?: string }).conversationId === 'p-prices') {
+      return {
+        groupId: 'atlas',
+        channelId: 'design',
+        head: '17',
+        ...(openFloor !== undefined ? { floor: openFloor } : {}),
+        messages: msgs.slice(openStart)
+      }
+    }
+    if (method === 'groups.private.history') {
+      historyCalls.push(input)
+      return {
+        groupId: 'atlas',
+        channelId: 'design',
+        head: '17',
+        ...(openFloor !== undefined ? { floor: openFloor } : {}),
+        messages: msgs.slice(0, 1)
+      }
+    }
+    return baseRequest(method, input)
+  }
+  await openDesign()
+  await render({ sidebar: true })
+  await act(async () => openPrivate(PLACE))
+  await until(() => expect(aside()).toContain(msgs[openStart]!.text))
+  if (!canLoadMore) {
+    expect(host.querySelector('.group-private-earlier')).toBeNull()
+    expect(historyCalls).toEqual([])
+    return
+  }
+  expect(host.querySelector('.group-private-earlier')).toBeTruthy()
+  await press('Earlier messages')
+  await until(() => expect(aside()).toContain('Reply 5'))
+  expect(historyCalls).toEqual([{ groupId: 'atlas', conversationId: 'p-prices', before: '6' }])
+  expect(host.querySelector('.group-private-earlier')).toBeNull()
 })
 
 it('keeps a card within reach while its answer is on its way, also when its message is not loaded', async () => {

@@ -335,7 +335,7 @@ export type GroupPermissionCalls = GroupDraftCalls & {
   'groups.tools.signIn': [Group & { toolId: string; attemptId: string }, GroupCalendarProvider]
   'groups.tools.cancel': [Group & { attemptId: string }, Record<string, never>]
   'groups.tools.remove': [Group & { toolId: string; opId: string }, Record<string, never>]
-  'groups.personal.add': [Channel & Omit<BotRightsChange, 'botId' | 'rolesVersion'> & { mousseBotId: string; snapshotId: string; opId: string }, { botId: string }]
+  'groups.personal.add': [Channel & Omit<BotRightsChange, 'botId' | 'rolesVersion'> & { mousseBotId: string; snapshotId: string; opId: string }, { botId: string; placed?: boolean; placement?: 'pending' | 'refused' }]
 
   /** For the windows of this computer alone, never routed: what waits here, of every Group, and what can't be told yet. */
   'groups.phone.review.list': [Record<string, never>, { requests: PhoneBotReview[] }]

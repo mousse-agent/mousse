@@ -203,3 +203,66 @@ it('rejects results that arrive after profile replacement, membership loss or re
   }
   await expect(f.service.add(choice)).rejects.toMatchObject({ code: 'cannot_check' })
 })
+
+it('accepts exact channel placement shapes on add and rejects contradictory ones', async () => {
+  for (const reply of [
+    { botId },
+    { botId, placed: true },
+    { botId, placed: false, placement: 'pending' },
+    { botId, placed: false, placement: 'refused' }
+  ]) {
+    const f = fixture()
+    const choice = await f.choice()
+    const original = f.session.call
+    f.session.call = async (method, params, signal) =>
+      method === 'groups.personal.add' ? reply : original(method, params, signal)
+    await expect(f.service.add(choice)).resolves.toEqual(reply)
+  }
+  for (const bad of [
+    { botId, placed: false },
+    { botId, placed: true, placement: 'pending' },
+    { botId, placed: true, placement: 'refused' },
+    { botId, placement: 'pending' },
+    { botId, placed: false, placement: 'other' },
+    { botId, placed: 'yes' },
+    { botId, placed: true, extra: 1 }
+  ]) {
+    const f = fixture()
+    const choice = await f.choice()
+    const original = f.session.call
+    f.session.call = async (method, params, signal) =>
+      method === 'groups.personal.add' ? bad : original(method, params, signal)
+    await expect(f.service.add(choice)).rejects.toMatchObject({ code: 'cannot_check' })
+  }
+})
+
+it('recovers a lost add reply from committed status carrying placed false and rejects contradictory status', async () => {
+  const f = fixture()
+  const choice = await f.choice()
+  const original = f.session.call
+  f.session.call = async (...args) => {
+    const value = await original(...args)
+    if (args[0] === 'groups.personal.add') throw Error('lost reply')
+    return value
+  }
+  await expect(f.service.add(choice)).rejects.toMatchObject({ code: 'cannot_check' })
+  f.session.choices = async () => { throw Error('must not rebuild') }
+  const retry = f.open()
+  f.session.lookup = async () => ({ state: 'committed', botId, placed: false, placement: 'pending' })
+  await expect(retry.add(choice)).resolves.toEqual({ botId, placed: false, placement: 'pending' })
+  f.session.lookup = async () => ({ state: 'committed', botId, placed: false, placement: 'refused' })
+  await expect(retry.add(choice)).resolves.toEqual({ botId, placed: false, placement: 'refused' })
+  f.session.lookup = async () => ({ state: 'committed', botId, placed: true })
+  await expect(retry.add(choice)).resolves.toEqual({ botId, placed: true })
+  f.session.lookup = async () => ({ state: 'committed', botId })
+  await expect(retry.add(choice)).resolves.toEqual({ botId })
+  for (const bad of [
+    { state: 'committed', botId, placed: false },
+    { state: 'committed', botId, placed: true, placement: 'pending' },
+    { state: 'committed', botId, placement: 'refused' }
+  ]) {
+    f.session.lookup = async () => bad as never
+    await expect(retry.add(choice)).rejects.toMatchObject({ code: 'cannot_check' })
+  }
+  expect(f.writes).toHaveLength(1)
+})

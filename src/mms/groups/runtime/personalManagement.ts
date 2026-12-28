@@ -4,6 +4,7 @@ import { GroupPersonalBots, personalBotStore, type PersonalOwnerStream } from '.
 import type { GroupPermissionHandlers } from '../registerPermissions'
 import { validPermissionInput } from '../validation'
 import { createPersonalRightsHandlers, type PersonalRightsPort } from './personalRights'
+import { readPlacement } from './nativePersonal'
 
 export const personalMethods = ['groups.personal.list', 'groups.personal.add'] as const
 type Rights = 'groups.rights.read' | 'groups.rights.save'
@@ -202,12 +203,13 @@ export function personalManagement(profileId: string, groupId: string, port: Per
   })
   if (methods.has('groups.personal.add')) handlers['groups.personal.add'] = (input, caller) => run(caller, async signal => {
     check(validPermissionInput('groups.personal.add', input) && input.groupId === groupId, 'invalid_params')
-    const { botId } = await bots('groups.personal.add', signal).add(input)
+    const result = await bots('groups.personal.add', signal).add(input)
+    const { botId } = result
     // The add has already returned a receipt. A failed disclosure check cannot
     // settle it as refused. Keep the operation ID for an exact journal retry.
     check(id(botId) && await classify(botId, signal).catch(() => undefined) === 'personal' &&
       port.methods.includes('groups.personal.add'))
-    return { botId }
+    return { botId, ...readPlacement(result) }
   })
   return handlers
 }
