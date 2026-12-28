@@ -409,6 +409,7 @@ const serverInputs = {
   'groups.create': exact({ ...op, target: exact({ serverHandle: handle }), name, displayName: name }),
   'groups.status': exact(deviceOp),
   'groups.devices': (v: unknown) =>
+    exact({ ...group, action: a => a === 'link' })(v) ||
     exact({ ...group, action: (a) => a === 'list' }, { cursor: id, revoked: flag })(v) ||
     exact({ ...edit, action: (a) => a === 'approve', requestId: id })(v) ||
     exact({ ...edit, action: (a) => a === 'revoke', deviceId: id })(v) ||
@@ -429,6 +430,7 @@ const serverOutputs = {
   'groups.create': creationState,
   'groups.status': (v: unknown) => creationState(v) || exact({ state: (s) => s === 'retry' })(v),
   'groups.devices': (v: unknown) =>
+    exact({ ...group, locator, expires: millis })(v) ||
     exact(
       {
         ...group,
@@ -758,6 +760,8 @@ function validServer(method: keyof GroupServerCalls, input: unknown, value: unkn
   if (method !== 'groups.devices') return true
   if ('operationId' in r && r.operationId !== i.operationId) return false
   switch (i.action) {
+    case 'link':
+      return 'locator' in r && r.groupId === i.groupId
     case 'list':
       return 'devices' in r && r.groupId === i.groupId && (!('next' in r) || r.next !== i.cursor)
     case 'approve':

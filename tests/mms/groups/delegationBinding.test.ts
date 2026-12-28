@@ -5,7 +5,8 @@ import { digest } from '../../../src/mms/groups/abilities/inputs'
 import { fenceFor } from '../../../src/mms/groups/abilities/execute'
 import { decide } from '../../../src/mms/groups/permissions/decision'
 import { revisionFromValue } from '../../../src/mms/integrations/revision'
-import { bindDelegation, type DelegationScope } from '../../../src/mms/groups/runtime/delegationBinding'
+import type { DelegationScope } from '../../../src/mms/groups/runtime/delegationBinding'
+import { bindCalendarWorker } from '../../../src/mms/groups/runtime/calendarWorker'
 import { DelegationWakes } from '../../../src/mms/groups/runtime/wakes'
 import { publicationMethods } from '../../../src/mms/groups/runtime/nativePublication'
 import { provisionIsolatedTools, type IsolatedTools } from '../../../src/mms/groups/runtime/isolatedTools'
@@ -94,21 +95,39 @@ function setup() {
   }
   const wakes = new DelegationWakes(profileId)
   const take = vi.fn(async () => structuredClone(envelope))
+  const offer = { ownerTools: true, rights: true, still: () => true }
+  const identity = { profileId, groupId: ids.groupId, nativeProfile: 'native', owner: 'sam',
+    memberId: 'sam', stay: 'stay', epoch: 'login' }
+  const owner = { ...scope.publication, now: Date.now, actor: { memberId: 'sam', stay: 'stay' } }
+  const worker = {
+    profileId, delegationWakes: wakes, permissionSession: async () => offer,
+    calendarWork: vi.fn(() => scope.tools), publicationSession: async () => scope.publication
+  } as unknown as Parameters<typeof bindCalendarWorker>[0]
   const run = async () => {
     let done!: () => void
     const finished = new Promise<void>(resolve => { done = resolve })
-    const unbind = bindDelegation(wakes, profileId, async (_, _group, _request, signal) => {
+    const unbind = bindCalendarWorker(worker, async (_, _group, _request, signal) => {
       signal.addEventListener('abort', done, { once: true })
-      return scope
+      return { ...scope, current: id => scope.current(id), identity, owner, bindings, selection: { calendar: resource, pin } }
     })
     envelope.wakeId = (take.mock.calls.length + 1).toString(16).padStart(32, '0')
     expect(wakes.accept({ ev: 'groups.wake', ...ids, wakeId: envelope.wakeId }, take, () => true)).toBe(true)
     await finished
     unbind()
   }
-  return { scope, grant, run, provision, native, dispatch, commits, oneShot, close, take, envelope,
+  return { scope, grant, run, provision, native, dispatch, commits, oneShot, close, take, envelope, offer, owner, worker,
     before(fn: () => void) { beforeDispatch = fn } }
 }
+
+it.each(['offer', 'stay'])('leaves the wake untouched after changing %s', async reason => {
+  const f = setup()
+  if (reason === 'offer') f.offer.ownerTools = false
+  else f.owner.actor.stay = 'new'
+  await f.run()
+  expect(f.worker.calendarWork).not.toHaveBeenCalled()
+  expect(f.take).not.toHaveBeenCalled()
+  expect(f.dispatch).not.toHaveBeenCalled()
+})
 
 it('recovers a failed sealed publication from the owner journal without repeating the effect', async () => {
   const f = setup()

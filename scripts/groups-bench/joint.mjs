@@ -1,0 +1,326 @@
+// The desktop half of the joint phone + computer check (docs/groups-bench.md, "The joint check"). The phone half, its
+// scenarios and drivers, is mousse-client's scripts/joint-check; `createJointWorld` gives the world those scenarios use.
+//
+// One plain Spaces server on loopback, with no recovery services. Mina has the desktop app and owns the Group. Jo has the
+// phone app; Bea and Cy have the native client (no app). The phone reaches the desktop and the server only through fault
+// proxies of its own. What the server holds is read from its own files, what the desktop allows from its own record, and
+// what Bea and Cy see from their own clients: never from a screen.
+//
+// A part that neither the apps nor the Group offer yet, or that the bench cannot do yet, is `lacking`: a scenario that
+// needs it is not run and ends as "not offered yet", with what is missing named. It never counts as passed.
+import { randomBytes } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { NativeDevice } from './device.mjs'
+import { Failed, until } from './lib.mjs'
+import { pairPhone, setPhoneAccess, turnOnNetworking } from './pairing.mjs'
+import { differences, readRecord } from './record.mjs'
+
+export const GROUP = 'Tide joint'
+export const CHANNEL = 'general'
+export const BOT = 'Helper'
+export const NAMES = { owner: 'Mina', phone: 'Jo', b: 'Bea', c: 'Cy' }
+
+/** The calls a phone's private conversation is made of (mousse-client src/ui/groups/privateClient.ts, PRIVATE_NATIVE). */
+export const PRIVATE_CALLS = ['groups.private.channels', 'groups.private.status', 'groups.private.preview', 'groups.private.list', 'groups.private.open', 'groups.private.history', 'groups.private.start', 'groups.private.send', 'groups.private.people']
+/** The calls of a bot's request and its owner's OK (mousse-client src/ui/groups/RequestLine.tsx). */
+export const APPROVAL_CALLS = ['groups.requests.list', 'groups.requests.confirm']
+/** The routes through which a phone asks its owner's computer to add a bot (mousse-client src/ui/groups/ownerComputer.ts). */
+export const PHONE_ROUTES = ['groups.phone.personal.list', 'groups.phone.personal.add', 'groups.phone.personal.status']
+/**
+ * Where the desktop declares the calls a phone may make of it: the routes every device has, and those offered only to the
+ * owner's own phone (`PHONE_GROUP_METHODS`). The first file that names a call counts.
+ */
+export const ROUTES_FILES = ['src/shared/bridge/phoneGroups.ts', 'src/shared/bridge/routed.ts']
+export const ROUTES_FILE = ROUTES_FILES.join(' or ')
+
+/** A part that is not there yet. Calling it fails; `notOffered` finds it before anything runs. */
+export function lacking(why) {
+  const part = async () => {
+    throw new Failed(`not offered yet: ${why}`)
+  }
+  part.lacking = why
+  return part
+}
+
+/** The world parts each action of the phone's scenarios uses, by path (`people.<who>` for the member it names). */
+export const NEEDS = {
+  'computer.requests': ['computer.requests'], 'computer.system-check': ['computer.answerSystemCheck'], 'computer.add': ['computer.pressAdd'],
+  'computer.decline': ['computer.decline'], 'computer.access': ['computer.setPhoneAccess'], 'computer.restart': ['computer.restart'],
+  'computer.wait-deadline': ['computer.deadlineMs'], 'computer.runs': ['computer.runs'], 'computer.change-action': ['computer.changeAction'],
+  'computer.wait-request-end': ['computer.requestEndsMs'], 'admin.remove': ['admin.removeMember'], 'admin.take-right': ['admin.takeRight'],
+  'server.bots': ['server.bots'], 'server.private': ['server.private'], 'server.requests': ['server.request'],
+  'people.private': ['people.<who>.privateConversations', 'people.<who>.privateUnread'], 'people.send-private': ['people.<who>.privateSend'],
+  'people.ask-bot': ['people.<who>.askBot'], 'people.requests': ['people.<who>.requests'], 'phone.system-check': ['phone.confirmSystem'],
+}
+
+const at = (world, path) => path.split('.').reduce((value, key) => value?.[key], world)
+
+/**
+ * What a scenario needs that is not offered: by the desktop (a route a paired phone may call), by the Group (its calls,
+ * as `groups.features` gives them to a member), or by the bench (a part of the world it cannot do yet). Empty: it can run.
+ */
+export function notOffered(scenario, { routes = [], features = [], featuresProblem } = {}, world = {}) {
+  const missing = []
+  const want = { bot: PHONE_ROUTES.map((call) => [call, routes.includes(call), `the desktop routes no ${call} for a paired phone (${ROUTES_FILE})`]),
+    private: PRIVATE_CALLS.map((call) => [call, features.includes(call), `the Group offers no ${call}`]),
+    approval: APPROVAL_CALLS.map((call) => [call, features.includes(call), `the Group offers no ${call}`]) }[scenario.kind ?? 'bot'] ?? []
+  for (const [, offered, why] of want) if (!offered) missing.push(why + (featuresProblem && !why.includes('desktop') ? ` (groups.features: ${featuresProblem})` : ''))
+  const parts = new Set((scenario.kind ?? 'bot') === 'bot' ? ['phoneAsOwner'] : [])
+  for (const [action, args = {}] of scenario.steps) for (const path of NEEDS[action] ?? []) parts.add(path.replace('<who>', args.who ?? ''))
+  for (const path of parts) {
+    const part = at(world, path)
+    if (part === undefined || part === null) missing.push(`the bench has no ${path}`)
+    else if (part.lacking) missing.push(`${path}: ${part.lacking}`)
+  }
+  return missing
+}
+
+/** The space's database, read alone, or undefined when a table it asks for is not there yet. */
+function query(data, group, sql, ...args) {
+  const db = new DatabaseSync(join(data, 'spaces', group, 'space.sqlite'), { readOnly: true })
+  try {
+    return db.prepare(sql).all(...args)
+  } catch (error) {
+    if (/no such table/.test(error.message)) return undefined
+    throw error
+  } finally {
+    db.close()
+  }
+}
+const hexUpper = (id) => id.toUpperCase()
+
+/** The person's active bots in the channel, from the server's own files: `[{ botId, name }]`. */
+export function serverBots(data, group, channel, owner) {
+  return (query(data, group, 'SELECT hex(b.id) AS id, b.name FROM active_bots b JOIN channel_bots c ON c.bot_id = b.id WHERE hex(c.channel_id) = ? AND hex(b.owner) = ?', hexUpper(channel), hexUpper(owner)) ?? [])
+    .map((row) => ({ botId: row.id.toLowerCase(), name: row.name }))
+}
+
+/** The private conversations of the channel and the messages in them, counted in the server's own files. */
+export function serverPrivate(data, group, channel) {
+  const conversations = query(data, group, 'SELECT count(*) AS n FROM private_conversations WHERE hex(channel) = ?', hexUpper(channel))?.[0]?.n ?? 0
+  const messages = query(data, group, 'SELECT count(*) AS n FROM private_messages m JOIN private_conversations c ON c.id = m.conversation WHERE hex(c.channel) = ?', hexUpper(channel))?.[0]?.n ?? 0
+  return { conversations, messages }
+}
+
+/** The names of the Group's roles, from the server's own files. */
+export const serverRoles = (data, group) => (query(data, group, 'SELECT name FROM roles ORDER BY name') ?? []).map((row) => row.name)
+
+/** A member on their own native client, used as the phone's scenarios use people (steps-private.mjs, steps-approval.mjs). */
+export function person(name, device) {
+  /** #general of the Group, as this client names it. */
+  const where = () => device.place()
+  return {
+    name, device,
+    async privateConversations() {
+      const { groupId, channelId } = await where()
+      const { conversations } = await device.request('groups.private.list', { groupId, channelId })
+      const out = []
+      for (const one of conversations) {
+        const { messages = [] } = await device.request('groups.private.open', { groupId, conversationId: one.conversationId })
+        out.push({ conversationId: one.conversationId, messages: messages.map((message) => ({ text: message.text })) })
+      }
+      return out
+    },
+    async privateUnread() {
+      const { groupId, channelId } = await where()
+      const { conversations } = await device.request('groups.private.list', { groupId, channelId })
+      return conversations.reduce((sum, one) => sum + (one.unread ?? 0), 0)
+    },
+    async privateSend({ conversationId, text }) {
+      const { groupId } = await where()
+      return device.request('groups.private.send', { groupId, conversationId, clientMessageId: randomBytes(16).toString('hex'), text, mentions: [] })
+    },
+    async askBot({ bot, text }) {
+      const place = await where()
+      const before = new Set(((await device.request('groups.requests.list', place)).requests ?? []).map((one) => one.requestId))
+      await device.send({ ...place, clientMessageId: randomBytes(16).toString('hex'), text, mentions: [bot] })
+      const asked = await until(`${name}'s request reaches the bot`, 60_000, async () => ((await device.request('groups.requests.list', place)).requests ?? []).find((one) => !before.has(one.requestId)))
+      return { requestId: asked.requestId }
+    },
+    async requests() {
+      return (await device.request('groups.requests.list', await where())).requests ?? []
+    },
+  }
+}
+
+/** What the desktop and the Group offer now: read from the desktop's routes, its own list, and a member's `groups.features`. */
+export async function readOffers({ checkout, desktop, member }) {
+  const declared = ROUTES_FILES.map((file) => join(checkout, file)).filter((file) => existsSync(file)).map((file) => readFileSync(file, 'utf8')).join('\n')
+  const routes = PHONE_ROUTES.filter((call) => declared.includes(`'${call}'`))
+  let features = []
+  let featuresProblem
+  try {
+    const place = await member.place()
+    features = (await member.request('groups.features', { groupId: place.groupId })).methods ?? []
+  } catch (error) {
+    featuresProblem = error.message
+  }
+  const desktopCalls = await desktop.request('groups.capabilities', {}).then((answer) => answer.capabilities ?? [], () => [])
+  return { routes, features, featuresProblem, desktopCalls }
+}
+
+/**
+ * Starts the server, the desktop app and the members' clients, makes the Group, starts the phone app and gives the world
+ * of the phone's scenarios. `up`: what the run started, which it takes down (server, desktop, phone, and here also `b`,
+ * `c` and the proxies). `FaultProxy`: mousse-client's (scripts/joint-check/fault-proxy.mjs).
+ */
+export async function createJointWorld({ up, needs, place, step, FaultProxy, checkout }) {
+  const { server, desktop, phone } = up
+  const profile = () => randomBytes(16).toString('hex')
+  const alias = 'groups-joint-0'
+  let minaFolder, phoneKey, made
+  await step('The server gets its keys and certificate', 'bench', () => server.prepare())
+  await Promise.all([
+    step('The desktop app makes its profile', 'bench', async () => void (minaFolder = await desktop.makeProfile())),
+    step('An emulator of its own starts, with the phone app', 'bench', async () => {
+      await phone.start()
+      await phone.install(needs.phone)
+      phoneKey = await phone.makeKey(needs.keys, alias)
+    }),
+  ])
+  const keys = {}
+  await step(`Mina makes the Group with Jo, Bea and Cy, and her bot ${BOT}`, 'server command line', async () => {
+    keys.owner = await server.keygen('mina.key')
+    made = await server.makeGroup({ name: GROUP, owner: NAMES.owner, ownerKey: 'mina.key', member: NAMES.phone, memberPublicKey: phoneKey })
+    const apply = async (...verb) => {
+      const revision = /revision (\d+)/.exec(await server.cli(server.data, 'mina.key', made.group, 'show'))?.[1]
+      return (await server.cli(server.data, 'mina.key', made.group, 'apply', await server.cli('op'), revision, ...verb)).split(' ')[0]
+    }
+    for (const who of ['b', 'c']) await apply('member', NAMES[who], (keys[who] = await server.keygen(`${who}.key`)))
+    await apply('bot', BOT, await server.keygen('bot.key'))
+    const shown = await server.cli(server.data, 'mina.key', made.group, 'show')
+    made.botId = new RegExp(`^bot ([0-9a-f]{32}) ${BOT} owner`, 'm').exec(shown)?.[1]
+    made.members = Object.fromEntries([...shown.matchAll(/^(?:owner|admin|member) ([0-9a-f]{32}) (.+)$/gm)].map(([, id, name]) => [name, id]))
+    if (!made.botId || Object.keys(made.members).length !== 4) throw new Failed('the server command line did not make the Group as asked')
+  })
+  const links = { computer: undefined, server: new FaultProxy({ target: { host: '127.0.0.1', port: server.port } }) }
+  up.links = links
+  await step('Everybody gets the way to the server; the phone through a fault proxy of its own', 'bench', async () => {
+    server.provision(minaFolder, { profileId: profile(), groups: [made.group], keys: { [made.group]: 'mina.key' } })
+    for (const who of ['b', 'c']) server.provision(place(who), { profileId: profile(), groups: [made.group], keys: { [made.group]: `${who}.key` } })
+    const { port } = await links.server.listen()
+    await phone.provision({ server, port, profileId: profile(), enrollments: [{ group: made.group, alias, publicKey: phoneKey }] })
+    await server.start()
+  })
+  const people = {}
+  await step('Bea and Cy open the Group on their own clients', 'native client', async () => {
+    for (const who of ['b', 'c']) {
+      up[who] = new NativeDevice({ binary: needs.client, folder: place(who) })
+      people[who] = person(NAMES[who], up[who])
+      await up[who].place()
+    }
+  })
+  await step('The desktop app starts, with networking on', 'desktop screen', async () => {
+    await desktop.start()
+    await desktop.enter()
+    await turnOnNetworking(desktop)
+  })
+
+  const status = await desktop.request('netEngine.status', {})
+  const world = {
+    phone, people, links,
+    place: { group: GROUP, groupId: made.group, channel: CHANNEL, channelId: made.general, bot: BOT, botId: made.botId, me: NAMES.phone, owner: NAMES.owner },
+    members: made.members,
+    // The desktop offers the personal bot routes only to a phone of the bot's owner (src/shared/bridge/phoneGroups.ts).
+    phoneAsOwner: lacking("the phone is Jo's own member, not a device of Mina, the bot's owner: the server's command line can add a member but not a device to one, and the phone app cannot ask to join as one"),
+    phoneKey,
+    server: {
+      bots: ({ channelId }) => serverBots(server.data, made.group, channelId, made.ownerId).filter((bot) => bot.botId !== made.botId),
+      private: ({ channelId }) => serverPrivate(server.data, made.group, channelId),
+      request: lacking('the bench reads no request from the server yet, as no client offers requests'),
+    },
+    computer: {
+      name: status.name ?? status.ownName ?? 'the desktop',
+      answerSystemCheck: (yes) => (yes ? desktop.armConsent() : desktop.disarmConsent()),
+      setPhoneAccess: (level) => setPhoneAccess({ desktop, device: world.phoneDevice, level }),
+      restart: async () => {
+        await desktop.stop()
+        await desktop.start()
+        await desktop.enter()
+      },
+      deadlineMs: 10 * 60_000,
+      requests: lacking("the desktop's sheet of a phone's requests: the bench does not read it yet"),
+      pressAdd: lacking("pressing Add on that sheet: the bench does not do it yet"),
+      decline: lacking("declining on that sheet: the bench does not do it yet"),
+      runs: lacking("how often the bot's action ran: the bench reads no owner journal of the desktop yet"),
+      changeAction: lacking("changing the bot's action before the OK: the bench has no way to yet"),
+    },
+    admin: {
+      removeMember: lacking("taking a member out: no client offers it at this commit, and the server's command line works only while the server is stopped"),
+      takeRight: lacking("taking a bot right away (groups.rights.save from the desktop): not in the bench yet"),
+    },
+  }
+  world.offers = await readOffers({ checkout, desktop, member: up.b })
+  return world
+}
+
+/** Every scenario starts here: the phone paired with the desktop through the fault proxy, with Full access. */
+export async function pairWithFull({ world, desktop, step, proxyFor }) {
+  await step('The phone pairs with the desktop through the fault proxy, with Full access', 'desktop record', async () => {
+    const { row, proxy } = await pairPhone({ desktop, phone: world.phone, proxyFor })
+    world.phoneDevice = row.device
+    world.links.computer = proxy
+  })
+}
+
+/**
+ * The small scenario of what works today, after `pairWithFull`: the Group on the phone, a message each way read from the
+ * server's own files, the simulated confirmation refusing and then letting through one Group change, and Full access
+ * taken away and given back. `step` reports each part. Gives how many messages were written.
+ */
+export async function pairAndTalk({ world, desktop, server, step, run }) {
+  const { phone, place } = world
+  const sent = []
+  const record = () => readRecord(server.data, place.groupId, place.channelId)
+  const holds = (what) => step(what, 'server record', () => until(what, 30_000, () => {
+    const rows = record()
+    const problems = differences(sent, rows)
+    return problems.length ? undefined : rows
+  }).catch((error) => { throw new Failed(`${error.message}: ${differences(sent, record()).join('; ')}`) }))
+
+  await step(`Jo opens #${place.channel} of ${place.group} on the phone`, 'phone screen', () => phone.openChannel(place.channel, place.group))
+  const first = `Joint ${run} one from Jo`
+  await step('Jo writes on the phone', 'phone screen', () => phone.write(first))
+  sent.push({ text: first, sender: NAMES.phone, device: world.phoneKey })
+  await holds("The server holds Jo's message once, signed by the phone's key")
+  await step('Mina reads it on the desktop', 'desktop screen', async () => {
+    await desktop.openChannel(place.group, place.channel)
+    await until('the desktop shows Jo\'s message', 30_000, async () => ((await desktop.transcript()) ?? []).some((row) => row.text === first && row.sender === NAMES.phone && row.visible) || undefined)
+  })
+  const second = `Joint ${run} two from Mina`
+  await step('Mina writes on the desktop', 'desktop screen', () => desktop.write(place.channel, second))
+  sent.push({ text: second, sender: NAMES.owner })
+  await holds("The server holds both, each once, in order")
+  await step('Jo reads it on the phone', 'phone screen', () => until('the phone shows Mina\'s message', 40_000, async () => {
+    await phone.reopenChannel(place.channel, place.group)
+    return ((await phone.transcript()) ?? []).some((row) => row.text === second && row.sender === NAMES.owner) || undefined
+  }))
+
+  // SIMULATED: the bench's stand-in answers the desktop's system confirmation (consent.mjs). It shows that the app asks it
+  // and obeys its answer, never that Touch ID or any OS check works.
+  const groups = await desktop.request('groups.list', {})
+  const groupId = (groups.groups ?? []).find((one) => one.name === place.group)?.groupId
+  const role = async () => {
+    const { version } = await desktop.request('groups.roles.list', { groupId })
+    return desktop.request('groups.roles.save', { groupId, opId: randomBytes(16).toString('hex'), expectedVersion: version, name: 'Joint readers', memberIds: [] })
+  }
+  await step('Without an armed confirmation the desktop refuses its own Group change, and the server has none (SIMULATED Cancel)', 'server record', async () => {
+    const said = await role().then(() => 'saved', (error) => String(error.message ?? error))
+    if (!/not_confirmed|not confirmed/i.test(said)) throw new Failed(`the desktop answered "${said}", not that it was not confirmed`)
+    if (serverRoles(server.data, place.groupId).includes('Joint readers')) throw new Failed('the server has the role all the same')
+  })
+  await step('With one armed confirmation it goes through, and the server has it (SIMULATED Confirm)', 'server record', async () => {
+    await desktop.armConsent()
+    await role()
+    await until('the server has the role', 30_000, () => serverRoles(server.data, place.groupId).includes('Joint readers') || undefined)
+    const answers = await desktop.consentAnswers()
+    if (answers.confirmed !== 1 || answers.cancelled !== 1 || answers.armed) throw new Failed(`the stand-in answered ${JSON.stringify(answers)}, not one Confirm and one Cancel`)
+  })
+  await step("Full access is taken away, then given back, as the desktop's own record says", 'desktop record', async () => {
+    await setPhoneAccess({ desktop, device: world.phoneDevice, level: 'read' })
+    await setPhoneAccess({ desktop, device: world.phoneDevice, level: 'full' })
+  })
+  return sent.length
+}

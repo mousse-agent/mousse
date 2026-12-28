@@ -34,13 +34,87 @@ async function render(
   useGroupsStore.setState({ online: true, reread: vi.fn(async () => undefined) })
   const host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
-  await act(async () => root!.render(createElement(GroupDevices, { view: { group, channel: {} } as never })))
+  await rerender(group)
 }
 async function rerender(group: { groupId: string; revision: string }) {
-  await act(async () => root!.render(createElement(GroupDevices, { view: { group, channel: {} } as never })))
+  await act(async () => root!.render(createElement(GroupDevices, {
+    view: { group: { ...group, myMemberId: listed().memberId }, channel: {} } as never
+  })))
 }
 const button = (label: string) =>
   [...document.body.querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent?.trim()) === label)!
+
+const privateList = { ...listed([]), server: '1'.repeat(64) }
+const link = { groupId, locator: 'mousse://device/example', expires: Date.now() + 60000 }
+const shown = () => document.querySelector<HTMLInputElement>('input[aria-label="Device link"]')?.value
+
+it('shows a private device link and refreshes the comparison code without approving it', async () => {
+  const calls: DevicesInput[] = []
+  await render(async input => {
+    calls.push(input)
+    if (input.action === 'link') return link
+    return calls.length === 1 ? privateList : { ...privateList, requests: listed().requests }
+  })
+  await act(async () => button('Add a device').click())
+  expect(shown()).toBe(link.locator)
+  await act(async () => button('Check requests').click())
+  expect(document.body.textContent).toContain('AB12 CD34')
+  expect(calls.map(c => c.action)).toEqual(['list', 'link', 'list'])
+})
+
+it('never restores an old comparison code when two refreshes finish in reverse order', async () => {
+  let finish!: (result: ReturnType<typeof listed>) => void
+  let reads = 0
+  await render(async input => {
+    if (input.action === 'link') return link
+    if (++reads === 2) return new Promise(resolve => { finish = resolve })
+    return privateList
+  })
+  await act(async () => button('Add a device').click())
+  await act(async () => button('Check requests').click())
+  await act(async () => button('Check requests').click())
+  await act(async () => finish(listed()))
+  expect(document.body.textContent).not.toContain('AB12 CD34')
+})
+
+it('discards an expired link, permits a fresh try and hides the new link at expiry', async () => {
+  vi.useFakeTimers()
+  try {
+    let tries = 0
+    await render(async input => input.action === 'link'
+      ? { ...link, expires: Date.now() + (tries++ === 0 ? -1 : 1000) } : privateList)
+    await act(async () => button('Add a device').click())
+    expect(shown()).toBeUndefined()
+    expect(document.querySelector('[role="alert"]')).toBeTruthy()
+    await act(async () => button('Add a device').click())
+    expect(shown()).toBe(link.locator)
+    act(() => { vi.advanceTimersByTime(1000) })
+    expect(shown()).toBeUndefined()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('hides the device list when it belongs to a different member', async () => {
+  await render(async () => ({ ...privateList, memberId: groupId }))
+  expect(button('Add a device')).toBeUndefined()
+})
+
+it('ignores late results after going offline', async () => {
+  let finish!: (result: typeof link) => void
+  await render(async input => input.action === 'link' ? new Promise(resolve => { finish = resolve }) : privateList)
+  await act(async () => button('Add a device').click())
+  await act(async () => useGroupsStore.setState({ online: false }))
+  await act(async () => finish(link))
+  expect(shown()).toBeUndefined()
+  await act(async () => useGroupsStore.setState({ online: true }))
+  expect(shown()).toBeUndefined()
+})
+
+it('never offers a link for a hosted list', async () => {
+  await render(async () => listed())
+  expect(button('Add a device')).toBeUndefined()
+})
 
 it('lists this member’s devices and a request with its comparison code', async () => {
   await render(async () => listed())

@@ -174,10 +174,12 @@ let offers: { instanceId: string; model: string; label: string }[]
 let running: GroupResponders[]
 
 const checked = async () => group.checked()
-const open = (rights: GroupRespondersDeps['rights'] | null = checked) => {
+const open = (rights: GroupRespondersDeps['rights'] | null = checked, personal?: GroupRespondersDeps['personal']) => {
   const responders = new GroupResponders({
     groups: group.service,
     rights: rights ?? undefined,
+    personal,
+    route: id => id === 'local' ? { instanceId: 'claude', model: 'small' } : undefined,
     root,
     profileId: 'p1',
     owner: () => account,
@@ -427,6 +429,43 @@ it.each(['split roster', 'older than the watch'])('holds a mention until access 
   group.mention(botId, ME, 'current')
   await settled()
   expect(group.texts()).toEqual(['answer to current'])
+})
+
+it('answers personal mentions only under both proofs and rechecks a sealed reply on recovery', async () => {
+  const botId = hex(404)
+  group.bots.set(botId, 'Helper')
+  group.help.botIds.push(botId)
+  let pin: string | undefined
+  const owner = async () => pin
+  const responders = open(checked, owner)
+  await responders.admitted({
+    ...place, botId, mousseBotId: 'local', opId: 'add', owner: 'owner', epoch: 'device',
+    admission: { owner: ME, name: 'Helper', about: 'Group text', skills: [{ id: 'one', text: 'Selected skill' }],
+      grants: [{ ability: 'answer', abilityVersion: 1, scope: [], to: ['everyone'], groupOwner: ME }] }
+  })
+  expect((await responders.list(place)).bots).toEqual([])
+  group.mention(botId, ANN, 'no owner proof')
+  await settled()
+  pin = 'original'
+  group.allowed = false
+  group.mention(botId, ANN, 'native denial')
+  await settled()
+  expect(requests).toEqual([])
+  group.allowed = true
+  group.before = op => { if (op === 'groups.bots.reply') throw no('unavailable') }
+  group.mention(botId, ANN, 'prior')
+  await settled()
+  expect(requests.map(r => r.settings.instructions)).toEqual(['Group text\nSelected skill'])
+  responders.stop()
+  pin = 'replacement'
+  group.before = () => undefined
+  open(checked, owner)
+  await settled()
+  group.mention(botId, ANN, 'fresh')
+  await settled()
+  expect(group.texts()).toEqual(['answer to fresh'])
+  expect(group.count('groups.rights.read')).toBe(0)
+  expect(requests.map(r => r.text)).toEqual(['prior', 'fresh'])
 })
 
 it('holds an old client’s mentions even with everyone saved, then checks explicit grants on recovery', async () => {

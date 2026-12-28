@@ -217,6 +217,41 @@ describe('New side chat', () => {
     expect(newSideChat).not.toHaveBeenCalled()
   })
 
+  it('gives a message taken and then stopped before its turn back to its own box, and keeps a model picked meanwhile for the next one', async () => {
+    let made!: () => void
+    let refuse!: (error: Error) => void
+    const setModel = vi.fn(async (id: string, modelOverride: unknown) => ({ ...thread(id, 'New chat', sideOf('parent')), modelOverride }))
+    window.mousse = bridge({
+      threads: { newSideChat, focus, setModel },
+      orchestrator: { getMessages, sendToThread, pendingQuestions: async () => [] },
+      queue: { list: listQueue },
+      settings: {
+        get: async () => ({ ...getDefaultSettings(), provider: { instanceId: 'codex', llmProvider: 'codex', model: 'first' } }),
+        getOptions: async () => ({ llmProviders: [{ id: 'codex', instanceId: 'codex', label: 'Codex', models: [{ id: 'first', label: 'First Model' }, { id: 'second', label: 'Second Model' }] }] })
+      },
+      platformRequest: { request: platformRequest }
+    }) as typeof window.mousse
+    newSideChat.mockImplementation(() => new Promise<void>((resolve) => { made = resolve }))
+    sendToThread.mockImplementation(() => new Promise((_resolve, reject) => { refuse = reject }))
+    platformRequest.mockImplementation((method) => method === 'orchestrator.sendAccepted' ? Promise.resolve({ accepted: true }) : never())
+    render()
+    await pressNew()
+    const id = shownId()
+    await typeIn(sideBox()!, 'Why this file?')
+    await enter(sideBox()!)
+    await vi.waitFor(() => expect(newSideChat).toHaveBeenCalledTimes(1))
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label^="Model:"]')!.click() })
+    await act(async () => { [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].find((option) => option.textContent?.includes('Second Model'))!.click() })
+    await act(async () => { made() })
+    await vi.waitFor(() => expect(sendToThread).toHaveBeenCalledTimes(1))
+    expect(setModel).not.toHaveBeenCalled()
+    await act(async () => useAppStore.setState({ turnStates: { [id]: { phase: 'queued', turnId: 'r1' } } as never }))
+    await vi.waitFor(() => expect(setModel).toHaveBeenCalledExactlyOnceWith(id, expect.objectContaining({ model: 'second' })))
+    expect(sideBox()!.value).toBe('')
+    await act(async () => refuse(Object.assign(new Error('The thread was stopped before this message started.'), { code: 'thread_stopped' })))
+    await vi.waitFor(() => expect(sideBox()!.value).toBe('Why this file?'))
+  })
+
   it('takes messages while the service is still making it: one chat, both messages, in order', async () => {
     let made!: () => void
     newSideChat.mockImplementation(() => new Promise<void>((resolve) => { made = resolve }))
@@ -244,7 +279,8 @@ describe('New side chat', () => {
     await act(async () => { made() })
     await vi.waitFor(() => expect(sendToThread).toHaveBeenCalledTimes(1))
     expect(sendToThread).toHaveBeenLastCalledWith(id, expect.objectContaining({ content: 'Why this file?', expect: expect.anything() }))
-    // The service takes the second only once the first is in.
+    // The service takes the second only once the first is in, which it says when asked.
+    platformRequest.mockImplementation((method) => method === 'orchestrator.sendAccepted' ? Promise.resolve({ accepted: true }) : never())
     await act(async () => useAppStore.setState({ turnStates: { [id]: { phase: 'streaming', turnId: 'r1' } } as never }))
     await vi.waitFor(() => expect(sendToThread).toHaveBeenCalledTimes(2))
     expect(sendToThread.mock.calls[1]![1]).toMatchObject({ content: 'And that one?' })

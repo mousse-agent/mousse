@@ -6,6 +6,7 @@ One command runs the real desktop app and the real Android app against one Space
 node scripts/groups-bench.mjs run            # a private server, both apps
 node scripts/groups-bench.mjs run --managed  # the managed server, whose address the phone app refuses
 node scripts/groups-bench.mjs run --sends    # messages and answers get lost on the way; also with --managed
+node scripts/groups-bench.mjs joint --phone ../mousse-client  # the phone paired with the desktop: see The joint check
 node scripts/groups-bench.mjs load           # no app: 5,000 native clients on one server, for half an hour
 ```
 
@@ -128,6 +129,74 @@ For a real run on the phone, the phone app needs a debug-only way to set those r
 It answers only the sign-in, the account, and what Groups need: list them, reserve one, say where one is and give a pass. A pass lasts two minutes, and most runs are over sooner. So a run shows a new pass after the server's restart, not the renewal of one that runs out. Everything else (relays, the device directory, mail, change events) gets "not found". It has no plan limits beyond fixed numbers, never renews the server's lease, does not stop or move a server, and holds everything in memory. So a run says that the apps and the server work with passes, not that Mousse Plus gives the right ones.
 
 The desktop app runs with debug builds of its networking helper and Groups client, from the same pinned commits. Only a debug build takes a Plus without a certificate and a root certificate of one's own. The helper keeps its made-up key as a plain file in the run's folder. Neither app is pointed at the real Mousse Plus. The desktop's networking helper is told only the stand-in's address, and the phone's page must hold that address before the bench starts the sign-in. Also, before the phone app is installed, Android is set to look names up only at a private DNS server that does not exist, and the bench checks that every network of the phone has taken this.
+
+## The joint check
+
+`joint` pairs the phone with the desktop and runs the phone's own joint scenarios, which live in mousse-client's
+`scripts/joint-check`, against one plain Spaces server. No recovery service (keeper or witness), no Mousse Plus and
+no account are used.
+
+```sh
+node scripts/groups-bench.mjs joint --phone ../mousse-client                    # pair-and-talk, then every scenario
+node scripts/groups-bench.mjs joint --phone ../mousse-client --only pair-and-talk
+```
+
+Mina has the desktop app and owns the Group `Tide joint`, with her bot `Helper`. Jo has the phone app. Bea and Cy have
+the native client, without an app around it.
+
+1. **Pairing.** This is real, through the desktop's own calls. `netEngine.invite` makes a Pair with IP invitation. The
+   phone types its address and code. `netEngine.approve` then gives Full access. The desktop app runs the debug
+   networking helper with Mousse Plus turned off (`MOUSSE_NET_PLUS_URL=off`). The phone reaches the desktop, and the
+   server too, only through fault proxies (mousse-client `scripts/joint-check/fault-proxy.mjs`), which can hold, drop
+   or cut what passes. The desktop's own record (`deviceAccess.list`) has to say Full.
+2. **`pair-and-talk`**, what works today:
+   - Jo opens the Group on the phone and writes, and Mina reads it on the desktop and answers. The server's files must
+     hold each message once, in order, under its sender.
+   - A Group change on the desktop (`groups.roles.save`) is refused while no confirmation is armed. It goes through once
+     one is armed, and the server's files say which.
+   - Full access is taken away and given back (`deviceAccess.set`), as the desktop's record says.
+3. **The phone's scenarios:** adding a bot of one's own, private conversations, a bot owner's OK. Each one runs only when
+   everything it uses is offered:
+   - by the desktop: the calls a phone may make of it, as `src/shared/bridge/phoneGroups.ts` or `src/shared/bridge/routed.ts` declare them at the tested commit. The personal bot routes are offered only to a phone of the bot's owner, so those scenarios also need Jo's phone to be Mina's device (see below);
+   - by the Group: `groups.features`, as Bea's client reads it;
+   - by the bench: a part of the world it can do.
+   A scenario that lacks one of these is not run. It ends as **not offered yet**, with each missing call or part named.
+   That never counts as passed: the run then ends with status 1, and `unmet` and `scenarios` in the report list them.
+
+### What is simulated
+
+| | In a joint run |
+| --- | --- |
+| The desktop's system confirmation of a Group change (Touch ID, or the dialog in `src/main/ipc/groupConsent.ts`) | **Simulated** in the bench's entry (`desktop-main.mjs`, `consent.mjs`). Cancel stays the answer. Confirm goes only to that dialog, only when a step armed it, and only once. Every answer is logged as `SIMULATED system confirmation (bench stand-in, not Touch ID)` and counted in `consent`. The app is unchanged and has no bypass. A pass is never evidence of real OS authentication |
+| The phone's own system check on an OK | Real on an emulator with a screen-lock PIN, which the phone half can set and type. Without one, the app approves by itself. The report says which applied (`phoneConfirmation`) |
+| The phone's device key | In the emulator's Keystore, which has no secure hardware behind it |
+| Pairing, the Group, the server, the members' clients | Real |
+
+### What it does not do yet
+
+- **Jo is a member of their own, not one of Mina's devices.** The server's command line can add a member but not a
+  device to one, and the phone app cannot ask to join as one. Adding a bot of one's own needs the phone to be the bot
+  owner's device, so those scenarios can't pass on this setup even once the routes are wired.
+- **Taking a member out** (`admin.removeMember`). No client offers it at the pinned commits, and the server's command
+  line works only while the server is stopped.
+- **Taking a bot right away** (`admin.takeRight`), how often a bot's action ran, and changing its card: the bench has none
+  of these yet.
+- The scenarios run one after the other on one phone, with no reset of the app between them.
+
+### Prepare and resources
+
+Everything in [Prepare](#prepare), plus the debug networking helper that pairs with the phone:
+
+```sh
+npm ci                                                # here, and in the mousse-client checkout
+node scripts/groups-bench.mjs prepare --phone ../mousse-client
+node scripts/groups-bench.mjs prepare --only managed
+```
+
+The mousse-client checkout must have `scripts/joint-check` and pin the same Spaces and Net commits as this one. A run
+needs the free space listed under Prepare. It takes about 8 GB of memory while the emulator, the desktop app, the server
+and two clients run together. `pair-and-talk` alone takes a few minutes. A run with every scenario has a limit of 50
+minutes, as two of them wait out a ten-minute deadline.
 
 ## Under load
 

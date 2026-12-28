@@ -14,6 +14,17 @@ const deviceId = 'd'.repeat(32)
 const requestId = 'e'.repeat(32)
 const all = [...GROUP_CHAT_METHODS, ...GROUP_EDIT_METHODS, ...GROUP_SERVER_METHODS]
 
+it('accepts only a device link for the requested Group and never treats it as an approval', () => {
+  const input = { action: 'link', groupId } as const
+  const result = { groupId, locator: 'mousse://device/example', expires: Date.now() + 60000 }
+  expect(validInput('groups.devices', input)).toBe(true)
+  expect(validInput('groups.devices', { ...input, memberId })).toBe(false)
+  expect(validReply('groups.devices', input, result)).toBe(true)
+  for (const wrong of [{ ...result, groupId: memberId }, { ...result, locator: 'bad link' },
+    { ...result, expires: -1 }, { ...result, secret: 'extra' }, { deviceId, revision: '1' }])
+    expect(validReply('groups.devices', input, wrong)).toBe(false)
+})
+
 class Child extends EventEmitter {
   requests: { id: number; op: string; input: unknown }[] = []
   stdin = new Writable({

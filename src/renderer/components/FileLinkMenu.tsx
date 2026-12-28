@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { FloatingPortal, FLOATING_LAYER_Z_INDEX } from '../lib/floatingLayer'
 import { isQualifiedId } from '../../shared/threadRef'
+import { linkFilesRoot } from '../hooks/useActiveProjectPath'
 import { useAppStore } from '../stores/appStore'
 import { isAbsolutePath, joinFolder, normalizeFolderPath } from '../utils/filesBrowse'
 import { ipcErrorLine } from '../lib/errorText'
@@ -23,7 +24,7 @@ export async function localLinkPath(path: string): Promise<string | null> {
     if (home) return joinFolder(home, path.slice(2))
   }
   if (isAbsolutePath(path)) return normalizeFolderPath(path)
-  const root = await window.mousse.app.getFilesRoot(threadId)
+  const root = await linkFilesRoot(threadId)
   return root ? joinFolder(root, path) : null
 }
 
