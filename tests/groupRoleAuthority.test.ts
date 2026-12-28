@@ -84,3 +84,56 @@ it('does not replay a lost save after its watch ends during status recovery', as
   await expect(createRoleHandlers(runtime)['groups.rights.save']!(edit)).rejects.toMatchObject({ code: 'cannot_check' })
   expect(writes).toBe(1)
 })
+
+// The server tells every watch of a change, also that of the person who made it, mostly before it answers them.
+it('confirms a save whose own event ended its binding, as the same operation under a new one', async () => {
+  for (const lost of [false, true]) {
+    let epoch = 0
+    const sent: unknown[] = []
+    const bound = (mine: number, currentRole: 'owner' | 'member' = 'owner'): RoleRuntime => ({
+      groupId, roles: true, rights: true, still: () => mine === epoch,
+      async call(method, input) {
+        if (method.startsWith('groups.rights.')) sent.push(input)
+        // The first two answers are each overtaken by an event: of the revision, and of the rights.
+        if (sent.length < 3) epoch++
+        if (lost && mine !== epoch) throw new DomainRpcError('unavailable', '')
+        return rights
+      },
+      current: async () => ({ revision: '7', botIds: [botId], role: currentRole }),
+      renew: async () => bound(epoch, currentRole)
+    })
+    await expect(createRoleHandlers(bound(0))['groups.rights.save']!(edit)).resolves.toMatchObject({ version: 7, abilities: [answer] })
+    expect(sent).toHaveLength(3)
+    expect(new Set(sent.map((input) => JSON.stringify(input))).size).toBe(1)
+    epoch = 0
+    sent.length = 0
+    // The event was that they are no admin any more: the save stays, and shows them nobody.
+    await expect(createRoleHandlers(bound(0, 'member'))['groups.rights.save']!(edit)).rejects.toMatchObject({ code: 'cannot_check' })
+  }
+})
+
+it('does not go on without the watch it began on, with a read, or without end', async () => {
+  const ended = (renew: RoleRuntime['renew']) => {
+    let live = true, calls = 0
+    const handlers = createRoleHandlers({
+      groupId, roles: true, rights: true, still: () => live, renew,
+      call: async () => (calls++, live = false, rights),
+      current: async () => ({ revision: '7', botIds: [botId], role: 'owner' as const })
+    })
+    return { handlers, calls: () => calls }
+  }
+  const gone = ended(async () => undefined)
+  await expect(gone.handlers['groups.rights.save']!(edit)).rejects.toMatchObject({ code: 'cannot_check' })
+  expect(gone.calls()).toBe(1)
+  let renewed = 0
+  const read = ended(async () => (renewed++, undefined))
+  await expect(read.handlers['groups.rights.read']!({ groupId, botId })).rejects.toMatchObject({ code: 'cannot_check' })
+  expect(renewed).toBe(0)
+  let again = 0
+  const never: RoleRuntime = {
+    groupId, roles: true, rights: true, still: () => false, renew: async () => (again++, never),
+    call: async () => rights, current: async () => ({ revision: '7', botIds: [botId], role: 'owner' })
+  }
+  await expect(createRoleHandlers(never)['groups.rights.save']!(edit)).rejects.toMatchObject({ code: 'cannot_check' })
+  expect(again).toBe(4)
+})
