@@ -150,8 +150,10 @@ it('confirms removing holders when native keeps an unpinned calendar as on: fals
   }
   // A pinned calendar returned as on: false must also be rejected.
   saved = false
+  snapshot.isolatedProfileId = 'isolated'
+  snapshot.calendars = [{ id: calId, name: 'Work', tools: { free_busy: { name: 'Work', digest: pin } } }]
   after = {
-    ...after,
+    ...after, isolatedProfileId: snapshot.isolatedProfileId, calendars: snapshot.calendars,
     rights: { ...after.rights, abilities: [{ ...after.rights.abilities[0],
       scope: [{ id: calId, name: 'Unavailable calendar', on: false, tool: { name: 'Unavailable calendar', digest: pin } }] }] }
   }
@@ -159,4 +161,5 @@ it('confirms removing holders when native keeps an unpinned calendar as on: fals
     ...removal,
     abilities: [{ abilityId: 'free_busy', version: 1, to: [], scope: [calId], tools: [{ id: calId, digest: pin }] }]
   })).rejects.toMatchObject({ code: 'cannot_check' })
+  expect(saved).toBe(true)
 })

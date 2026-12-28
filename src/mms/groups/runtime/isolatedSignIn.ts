@@ -72,7 +72,7 @@ function googleAccess(scope: SignInScope) {
   const lifetime = AbortSignal.any([scope.lifetime, google.lifetime, stop.signal])
   const snapshot = { ...identity }
   let digest: string | undefined
-  function check(signal: AbortSignal) {
+  const check = (signal: AbortSignal) => {
     requireCurrent(!signal.aborted && !lifetime.aborted && google.current() &&
       isDeepStrictEqual(scope.identity, snapshot) && scope.active(profileId, groupId, isolatedProfileId) &&
       !codec.plainAtRest && codec.osProtected?.() === true && codec.canEncrypt())

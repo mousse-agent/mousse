@@ -7,7 +7,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
 import { GroupService } from '../../../src/mms/groups/GroupService'
 import { privateNativeMethods } from '../../../src/mms/groups/runtime/private'
 import { groupClientInstalled, provisionHostedProfile } from '../../../src/mms/groups/pipe'
-import { GROUP_BOT_METHODS, GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS } from '../../../src/shared/groups'
+import { GROUP_BOT_METHODS, GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS, GROUP_TRUST_METHODS } from '../../../src/shared/groups'
 
 // Smoke check against the staged native build (`node scripts/build-spaces-client.mjs`). Skipped when it is absent.
 // The profile is provisioned offline only: hello loads it, and nothing connects to a server.
@@ -57,6 +57,16 @@ function provision(home: string, extraServerKey?: string) {
 }
 
 describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () => {
+  // Select the contract from the build stamp, never from the methods being tested.
+  const staged = () => readFileSync(join('native', 'spaces-client', 'target', 'package', 'SPACES_COMMIT'), 'utf8').trim()
+  const rolesOnly = '19eab8b332b115c8a59b0f87399c49644e29b43ecf4a7be3c394675e87f3fc9b'
+  const localOnly = '4eeefc63b4be9b4b0a221bf229c575149687c7e18eda29d62f90978eff766783'
+  const worker = [
+    'groups.owner.publication.lookup', 'groups.owner.publication.commit',
+    'groups.owner.receipts', 'groups.owner.receipts.record', 'groups.owner.current', 'groups.owner.verified',
+    'groups.wake.take', 'groups.wake.verified', 'groups.wake.open'
+  ]
+
   it('offers invitation and join actions to hosted-only profiles', async () => {
     const root = mkdtempSync(join(tmpdir(), 'spaces-hosted-'))
     const groups = new GroupService('hosted', root, vi.fn())
@@ -70,6 +80,11 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
         expect.arrayContaining(['groups.invite', 'groups.join.preview', 'groups.join', 'groups.join.status', 'groups.join.cancel'])
       )
       expect(caps).toContain('groups.open')
+      if (![rolesOnly, localOnly].includes(staged())) {
+        expect(caps).toEqual(expect.arrayContaining([...GROUP_SERVER_METHODS, ...GROUP_TRUST_METHODS]))
+        const listed = await groups.listed()
+        for (const op of worker) expect(listed).not.toContain(op)
+      }
       expect(await groups.listed()).toContain('groups.pass.supply')
     } finally {
       await groups.close()
@@ -82,6 +97,8 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
     const groups = new GroupService('smoke', home, vi.fn())
     try {
       const capabilities = await groups.capabilities()
+      const commit = staged()
+      const current = ![rolesOnly, localOnly].includes(commit)
       // `groups.watch`, the bot ops and the private-server ops too: this smoke profile has a private server.
       expect([...capabilities].sort()).toEqual(
         [
@@ -91,6 +108,7 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
           ...GROUP_EDIT_METHODS,
           ...GROUP_BOT_METHODS,
           ...GROUP_SERVER_METHODS,
+          ...(current ? GROUP_TRUST_METHODS : []),
           ...GROUP_TRANSFER_METHODS,
           'groups.watch',
           'groups.messages.meta',
@@ -105,16 +123,20 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
       // `groups.watch.mentions`, resumed watches and large requests and replies in parts, which MMS uses itself or does not forward yet, and what
       // was for personal bots answering in a Group, which is retired (they stay out of the window's list).
       const listed = await groups.listed()
-      // The earlier roles-only build is used for compatibility checks. Select
-      // the contract from its build stamp, never from the methods being tested.
-      const staged = readFileSync(join('native', 'spaces-client', 'target', 'package', 'SPACES_COMMIT'), 'utf8').trim()
-      const rolesOnly = staged === '19eab8b332b115c8a59b0f87399c49644e29b43ecf4a7be3c394675e87f3fc9b'
-      const privateOps = rolesOnly ? [] : privateNativeMethods
-      const ownerOps = rolesOnly ? [] : [
+      const privateOps = commit === rolesOnly ? [] : privateNativeMethods
+      const ownerOps = commit === rolesOnly ? [] : [
         'groups.owner.requests', 'groups.owner.commit', 'groups.owner.journal.read',
         'groups.owner.journal.append', 'groups.owner.tools.observe', 'groups.owner.session'
       ]
-      expect(listed).toHaveLength(67 + privateOps.length + ownerOps.length)
+      const internal = current ? [
+        ...worker, 'groups.owner.access', 'groups.owner.receipt', 'groups.servers.list', 'groups.servers.remove',
+        'groups.rights.agree', 'groups.receipts.list', 'groups.personal.list', 'groups.personal.add', 'groups.personal.status',
+        'groups.personal.phone.reserve', 'groups.personal.phone.confirm', 'groups.personal.phone.end',
+        'groups.personal.phone.expire', 'groups.personal.phone.status', 'groups.personal.phone.pending', 'groups.personal.phone.revoke',
+        'groups.requests.list', 'groups.requests.cancel', 'groups.requests.confirm', 'groups.requests.mine',
+        'groups.approvals.list', 'groups.approvals.decide', 'groups.approvals.revise', 'groups.approvals.end'
+      ] : []
+      expect(listed).toHaveLength(current ? 117 : 67 + privateOps.length + ownerOps.length)
       expect(new Set(listed).size).toBe(listed.length)
       expect(listed).toContain('groups.audience')
       expect(listed).toContain('groups.features')
@@ -123,6 +145,7 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
         [
           ...privateOps,
           ...ownerOps,
+          ...internal,
           'groups.roles',
           'groups.roles.list',
           'groups.roles.save',
