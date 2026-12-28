@@ -14,7 +14,12 @@ export interface RoleRuntime {
   /** The original binding may end even when a replacement has the same revision. */
   still?(): boolean
   call(method: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>
-  current(signal?: AbortSignal): Promise<{ revision: string; botIds: readonly string[] }>
+  current(signal?: AbortSignal): Promise<{
+    revision: string
+    botIds: readonly string[]
+    /** Required for a bound session to release an editor view. */
+    role?: 'owner' | 'admin' | 'member'
+  }>
 }
 
 function fail(code: string): never {
@@ -131,7 +136,17 @@ export function createRoleHandlers(runtime: RoleRuntime): GroupPermissionHandler
       const current = await runtime.current(signal)
       check()
       if ('botId' in result && !current.botIds.includes(result.botId)) fail('stale_revision')
-      if (current.revision === String(result.version)) return result
+      if (current.revision === String(result.version)) {
+        // Native receipts describe the writer at commit. The current Group role
+        // controls disclosure, even when the caller owns or runs this bot.
+        if (current.role === 'member') {
+          if (!('botId' in result)) return { ...result, canEdit: false }
+          if (result.canEdit) fail('cannot_check')
+        } else if (runtime.still && current.role !== 'owner' && current.role !== 'admin') {
+          fail('cannot_check')
+        }
+        return result
+      }
       if (!('opId' in copy) || BigInt(current.revision) <= BigInt(result.version)) fail('stale_revision')
 
       // A later change overtook the receipt. Read once, without repeating the write.

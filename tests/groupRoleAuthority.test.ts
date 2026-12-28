@@ -15,6 +15,40 @@ const rights = {
 }
 const edit = { groupId, botId, opId: 'save', expectedVersion: 6, about: '', skills: [], abilities: [answer] }
 
+it('keeps the directory readable but withholds editor results from a current member', async () => {
+  const runtime = {
+    groupId, roles: true, rights: true, still: () => true,
+    call: async (method: string) => method.startsWith('groups.roles.') ? directory : rights,
+    current: async () => ({ revision: '7', botIds: [botId], role: 'member' as const })
+  }
+  const handlers = createRoleHandlers(runtime)
+  await expect(handlers['groups.roles.list']!({ groupId })).resolves.toMatchObject({ canEdit: false, roles: [role] })
+  await expect(handlers['groups.rights.read']!({ groupId, botId })).rejects.toMatchObject({ code: 'cannot_check' })
+  await expect(handlers['groups.rights.save']!(edit)).rejects.toMatchObject({ code: 'cannot_check' })
+})
+
+it('checks current authority after matching a lost editor receipt', async () => {
+  for (const currentRole of ['owner', 'admin', 'member', undefined] as const) {
+    let lost = true
+    const handlers = createRoleHandlers({
+      groupId, roles: true, rights: true, still: () => true,
+      async call(method) {
+        if (lost) {
+          lost = false
+          throw new DomainRpcError('uncertain', '')
+        }
+        if (method === 'groups.commands.status') return { opId: edit.opId, state: 'committed', result: rights }
+        return rights
+      },
+      current: async () => ({ revision: '7', botIds: [botId], role: currentRole })
+    })
+    const result = handlers['groups.rights.save']!(edit)
+    if (currentRole === 'owner' || currentRole === 'admin')
+      await expect(result).resolves.toMatchObject({ abilities: [answer] })
+    else await expect(result).rejects.toMatchObject({ code: 'cannot_check' })
+  }
+})
+
 // A replacement can have the same revision and bot IDs as the original watch.
 it('drops late role and holder reads when the binding ends during the final check', async () => {
   for (const kind of ['roles', 'rights']) {
@@ -24,7 +58,7 @@ it('drops late role and holder reads when the binding ends during the final chec
       call: async () => kind === 'roles' ? directory : rights,
       current: async () => {
         live = false
-        return { revision: '7', botIds: [botId] }
+        return { revision: '7', botIds: [botId], role: 'admin' as const }
       }
     }
     const handlers = createRoleHandlers(runtime)
@@ -46,7 +80,7 @@ it('does not replay a lost save after its watch ends during status recovery', as
     return rights
   }
   const runtime = { groupId, roles: true, rights: true, call, still: () => live,
-    current: async () => ({ revision: '7', botIds: [botId] }) }
+    current: async () => ({ revision: '7', botIds: [botId], role: 'admin' as const }) }
   await expect(createRoleHandlers(runtime)['groups.rights.save']!(edit)).rejects.toMatchObject({ code: 'cannot_check' })
   expect(writes).toBe(1)
 })
