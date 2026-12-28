@@ -30,13 +30,15 @@ import type {
   TransferOfferResult,
   TransferStatusInput
 } from '../../shared/groups'
-import { forgetPermissions, goesFirst, linkPermissions, permissionsChanged, permissionsMissed, resetPermissions } from './groupPermissions'
+import { forgetAccount, forgetPermissions, goesFirst, linkPermissions, permissionsChanged, permissionsMissed, resetPermissions } from './groupPermissions'
+import { privateDraftChanged } from './privateDrafts'
 import { useGroupsStore, type GroupsState, type GroupView, summaryOf } from './groupsStore'
 import { afterRevision, otherGroups } from './otherGroups'
 import { passes, readRetry, type ReadRetry } from './groupReads'
 import {
-  afterSave, channelBots, draftText, editDraft, joinDrafts, MAX_MENTIONS, selectedIds, type GroupDraft, type GroupEdit
+  afterSave, channelBots, draftText, draftTo, editDraft, joinDrafts, lockDraft, MAX_MENTIONS, selectedIds, type GroupDraft, type GroupEdit
 } from '../components/groups/groupMentions'
+import type { PrivateWith } from '../../shared/groupPermissions'
 import { showToast } from '../components/ui/Toast'
 import { createGroupOutbox, nobodys, unsent, type ParkedMessages } from './groupOutbox'
 import { offersServers, serverCreation } from './serverGroupCreation'
@@ -58,6 +60,10 @@ const GAP_PAGES = 4
 const channelKey = (group: GroupSummary, channelId: string) =>
   JSON.stringify([group.groupId, channelId, group.myMemberId])
 const key = (view: GroupView) => channelKey(view.group, view.channel.channelId)
+/** The box of a private conversation in that channel, or of a new one under a message: a draft of its own. */
+const privateKey = (view: GroupView, place: string) => JSON.stringify([...(JSON.parse(key(view)) as string[]), place])
+/** The channel a draft belongs to, also of a private one. */
+const channelOf = (id: string) => JSON.stringify((JSON.parse(id) as string[]).slice(0, 3))
 const state = useGroupsStore.getState
 const offline = () => Object.assign(new Error(), { code: 'offline' })
 /** Whether this profile had Groups when they were last listed, so its window connects to them before Chats is opened. */
@@ -105,6 +111,8 @@ function conversation(
     notKept: new Map<string, NotKept>(),
     /** Whose Groups these are, while that is known. */
     owner: undefined as string | undefined,
+    /** Drafts of a Group shown are kept out of reach until the Groups were listed again. */
+    holding: false,
     /** The view whose messages its server gave last. A Group read again is another view, and its messages are read again. */
     read: undefined as GroupView | undefined,
     /** The newest revision told of the Group on screen: until its details are as new, they are not what it is now. */
@@ -364,7 +372,7 @@ function conversation(
   function holdDrafts() {
     unsure = true
     for (const [id, text] of store.getState().drafts) held.set(id, joinDrafts(held.get(id), text))
-    store.setState({ drafts: new Map(), owner: undefined })
+    store.setState({ drafts: new Map(), owner: undefined, holding: true })
     outbox.own(undefined)
     void goOn()
   }
@@ -408,18 +416,32 @@ function conversation(
       place = at && target ? { target, at } : undefined
     },
     restore,
-    edit(view: GroupView, text: string, edit?: GroupEdit) {
-      const id = key(view)
+    privateKey,
+    /** `place`: of a private conversation. Emptying a box leaves its lock as it is. */
+    edit(view: GroupView, text: string, edit?: GroupEdit, place?: string) {
+      const id = place === undefined ? key(view) : privateKey(view, place)
       if (
         !current(view) ||
-        (view.channel.adminsOnly && view.group.role === 'member')
+        (place === undefined && view.channel.adminsOnly && view.group.role === 'member')
       )
         return
+      const before = store.getState().drafts.get(id)
+      this.setDraft(id, text || draftTo(before) ? editDraft(view, before ?? '', text, edit) : '')
+      say(id)
+    },
+    /** `kept`: it comes from what is kept of this person's drafts, so there is nothing to keep. */
+    setDraft(id: string, draft: GroupDraft, kept = false) {
       const drafts = new Map(store.getState().drafts)
-      if (text) drafts.set(id, editDraft(view, drafts.get(id) ?? '', text, edit))
+      if (draft) drafts.set(id, draft)
       else drafts.delete(id)
       store.setState({ drafts })
-      say(id)
+      if (!kept) privateDraftChanged(id, draft)
+    },
+    /** Closes the lock of a box for these people and bots, or opens it. */
+    lock(view: GroupView, to: PrivateWith | undefined, place?: string) {
+      if (!current(view)) return
+      const id = place === undefined ? key(view) : privateKey(view, place)
+      this.setDraft(id, lockDraft(store.getState().drafts.get(id) ?? '', to))
     },
     /** Access or posting rights were lost. Without posting rights alone (`keepHistory`) the messages stay readable. */
     forgetDrafts(group?: GroupSummary, channelId?: string, keepHistory = false) {
@@ -448,6 +470,12 @@ function conversation(
           liveMentions.delete(k)
         }
       }
+      // What was written privately there goes with it. Losing only the right to post leaves it.
+      if (group && !keepHistory)
+        for (const id of [...drafts.keys()]) {
+          const [groupId, channel, , place] = JSON.parse(id) as string[]
+          if (place !== undefined && groupId === group.groupId && (!channelId || channel === channelId)) drafts.delete(id)
+        }
       store.setState({ drafts, history, liveMentions })
     },
     recordMentions(
@@ -512,6 +540,7 @@ function conversation(
       }
       const known = !unsure && owner === now
       if (owner !== now) {
+        forgetAccount()
         this.forgetDrafts()
         tried.clear()
         store.setState({ notKept: new Map() })
@@ -527,7 +556,7 @@ function conversation(
       if (!outbox.own(now))
         showToast({ key: 'groups.nobody', tone: 'attention', message: 'A Group message may not have been sent. Mousse could not tell who was signed in when it was written.' })
       unsure = false
-      store.setState({ owner })
+      store.setState({ owner, holding: held.size > 0 })
       if (!known) void goOn()
       return again
     },
@@ -542,18 +571,19 @@ function conversation(
       listedNow = allowed
       void goOn()
       const { drafts, history, liveMentions } = store.getState()
-      if (!drafts.size && !history.size && !liveMentions.size && !held.size) return
-      const kept = new Map([...drafts].filter(([id]) => allowed.has(id)))
+      if (!drafts.size && !history.size && !liveMentions.size && !held.size) return void store.setState({ holding: unsure })
+      const kept = new Map([...drafts].filter(([id]) => allowed.has(channelOf(id))))
       // A Group that is not listed can be back. One listed without the channel, or with another membership, says it is gone.
       // One without any channel says nothing: it is only offered, or cannot be read right now.
       const listed = new Set(groups.filter((g) => g.channels.length).map((g) => g.groupId))
       for (const [id, text] of drafts) if (!listed.has(JSON.parse(id)[0])) held.set(id, joinDrafts(held.get(id), text))
       for (const [id, text] of [...held]) {
-        if (!listed.has(JSON.parse(id)[0]) || (allowed.has(id) && unsure)) continue
+        if (!listed.has(JSON.parse(id)[0]) || (allowed.has(channelOf(id)) && unsure)) continue
         held.delete(id)
-        if (allowed.has(id)) kept.set(id, kept.has(id) ? joinDrafts(text, kept.get(id)!) : text)
+        if (allowed.has(channelOf(id))) kept.set(id, kept.has(id) ? joinDrafts(text, kept.get(id)!) : text)
       }
       store.setState({
+        holding: unsure,
         drafts: kept,
         history: new Map([...history].filter(([id]) => allowed.has(id))),
         liveMentions: new Map([...liveMentions].filter(([id]) => allowed.has(id)))
@@ -671,7 +701,8 @@ function conversation(
       // Pressed twice, or while the last one is still being saved.
       if (saving.has(id)) return
       const draft = store.getState().drafts.get(id) ?? text
-      if (draftText(draft) !== text) return
+      // Behind the lock: it goes to its own readers, never to the channel (`privateConversations`).
+      if (draftText(draft) !== text || draftTo(draft)) return
       const mentions = typeof draft === 'string' ? [] : [...selectedIds(draft, channelBots(view))].sort()
       if (mentions.length > MAX_MENTIONS) return
       const before = tried.get(id)?.input

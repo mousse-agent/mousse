@@ -63,11 +63,11 @@ const refs: Record<GroupPermissionMethod, MethodRefs> = {
   'groups.private.preview': { params: { bots: ['botIds[]'] }, result: audience },
   'groups.private.list': { result: {
     text: ['conversations[].last.text', 'conversations[].audience.readers[].name', 'conversations[].audience.bots[].name'],
-    bots: ['conversations[].last.botId', 'conversations[].audience.readers[].botId', 'conversations[].audience.bots[].botId']
+    bots: ['conversations[].last.botId', 'conversations[].repliers[].botId', 'conversations[].audience.readers[].botId', 'conversations[].audience.bots[].botId']
   } },
   'groups.private.start': { params: { text: ['text'], bots: ['botIds[]'] }, result: {
     text: ['conversation.last.text', 'conversation.audience.readers[].name', 'conversation.audience.bots[].name'],
-    bots: ['conversation.last.botId', 'conversation.audience.readers[].botId', 'conversation.audience.bots[].botId']
+    bots: ['conversation.last.botId', 'conversation.repliers[].botId', 'conversation.audience.readers[].botId', 'conversation.audience.bots[].botId']
   } },
   'groups.private.open': { result: messages },
   'groups.private.history': { result: messages },

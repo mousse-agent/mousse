@@ -170,3 +170,41 @@ it('never shares an answer between channels or Groups', async () => {
   expect(questions).toHaveLength(3)
   expect(host.textContent).toBe('atlas/design:1 atlas/design:1 atlas/general:2 other/general:3 ')
 })
+
+it('asks one question at a time, so many of them never fill the client', async () => {
+  let active = 0, most = 0
+  const kinds = ['groups.features', 'groups.audience', 'groups.roles.list', 'groups.private.list', 'groups.requests.list'] as const
+  permissions.linkPermissions((async () => {
+    most = Math.max(most, ++active)
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    active--
+    return {}
+  }) as never, kinds)
+  const One = ({ method }: { method: (typeof kinds)[number] }) => {
+    const { value } = permissions.useGroupRead(method, { groupId: 'atlas', channelId: 'design' } as never)
+    return createElement('i', null, value ? 'yes' : 'no')
+  }
+  await act(async () => root.render(kinds.map((method) => createElement(One, { key: method, method }))))
+  await act(() => vi.waitFor(() => expect(host.textContent).toBe('yes'.repeat(5))))
+  expect(most).toBe(1)
+})
+
+it('keeps the ID of a change that may have gone through when the person does not confirm the next try', async () => {
+  const sent: { opId: string }[] = []
+  let code: string | undefined
+  permissions.linkPermissions((async (_: string, input: { opId: string }) => {
+    if (code !== 'not_confirmed') sent.push(input)
+    if (code) throw Object.assign(new Error(), { code })
+    return {}
+  }) as never, ['groups.roles.remove'])
+  const remove = (roleId = 'design') => permissions.changePermissions('groups.roles.remove', 'role', { groupId: 'atlas', expectedVersion: 1, roleId })
+  code = 'timeout'
+  expect(await remove()).toEqual({ unknown: true })
+  code = 'not_confirmed'
+  expect(await remove()).toEqual({ refused: 'not_confirmed' })
+  expect(await remove('finance')).toEqual({ refused: 'not_confirmed' })
+  code = undefined
+  expect(await remove()).toEqual({ done: {} })
+  expect(sent).toHaveLength(2)
+  expect(sent[1]!.opId).toBe(sent[0]!.opId)
+})

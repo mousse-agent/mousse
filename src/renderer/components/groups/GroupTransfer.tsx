@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { PendingTransferOffer, TransferOfferResult } from '../../../shared/groups'
 import { useGroupsStore, type GroupView } from '../../stores/groupsStore'
+import { useOffered } from '../../stores/groupPermissions'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
 import { RosterAvatar } from './GroupEditors'
@@ -23,6 +24,8 @@ export function GroupTransfer({ view }: { view: GroupView }) {
   const [error, setError] = useState('')
   const groupId = group.groupId
   const isOwner = group.role === 'owner'
+  // The Group owner reads private conversations by office: whoever hands it over, or takes it, is told.
+  const privately = useOffered(groupId)('groups.private.list')
   const candidates = group.members.filter((m) => m.memberId !== group.myMemberId)
 
   const waitingOpId = active ? (active.state === 'offered' ? active.opId : null) : (frozen?.opId ?? null)
@@ -223,6 +226,12 @@ export function GroupTransfer({ view }: { view: GroupView }) {
             ) : (
               <>
                 <p>Choose the member who will become the owner of {group.name}. You will become an admin.</p>
+                {privately && (
+                  <p>
+                    The new owner reads every private conversation here from then on, and none from before. You stop, except
+                    in those you take part in. Bots of members wait until their owners agree.
+                  </p>
+                )}
                 <SettingsGroup>
                   {candidates.map((m) => (
                     <SettingsRow
@@ -313,6 +322,7 @@ export function GroupTransfer({ view }: { view: GroupView }) {
           />
         )
       })}
+      {privately && <p>As Group owner you read every private conversation here from then on. Their readers see your name.</p>}
       {error && <p role="alert">{error}</p>}
     </SettingsGroup>
   )

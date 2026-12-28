@@ -4,6 +4,8 @@ import type { ChannelInfo, GroupCapabilities, GroupInfo, GroupPage, GroupWatchEv
 export interface GroupAlert {
   groupId: string
   channelId: string
+  /** The private conversation it opens beside the channel. */
+  conversationId?: string
   title: string
   body: string
 }
@@ -12,7 +14,7 @@ const MAX_TEXT = 160
 const MAX_NAME = 60
 
 /** One line of another person's words: no control or direction characters, which could make a banner read as something else. */
-function line(text: string, max: number): string {
+export function line(text: string, max: number): string {
   const points = Array.from(text.replace(/\s+/g, ' ').replace(/[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, '').trim())
   return points.length > max ? `${points.slice(0, max - 1).join('').trimEnd()}…` : points.join('')
 }
