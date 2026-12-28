@@ -1,0 +1,80 @@
+import { expect, it, vi } from 'vitest'
+import { DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
+import { createPersonalRightsHandlers, type PersonalRightsSnapshot } from '../../../src/mms/groups/runtime/personalRights'
+
+const target = { groupId: 'a'.repeat(32), botId: 'b'.repeat(32) }
+const memberId = 'c'.repeat(32)
+function fixture() {
+  const controller = new AbortController()
+  const snapshot: PersonalRightsSnapshot = {
+    profileId: 'work', memberId, botOwnerId: memberId, current: true, calendars: [],
+    rights: {
+      ...target, personal: true, set: true, canEdit: true, version: 2, groupOwner: 'd'.repeat(32),
+      about: '', skills: [], agreements: [], privateAnswers: [{ kind: 'everyone' }],
+      abilities: [{ abilityId: 'answer', kind: 'answer', version: 1, name: 'Answer', about: '', to: [{ kind: 'everyone' }] }]
+    }
+  }
+  const save = vi.fn(async () => ({ version: ++snapshot.rights.version }))
+  const handlers = createPersonalRightsHandlers({
+    groupId: target.groupId, profileId: snapshot.profileId, lifetime: controller.signal,
+    read: async () => structuredClone(snapshot), save
+  })
+  const edit = {
+    ...target, expectedVersion: 2, about: '', skills: [], opId: 'edit-1',
+    privateAnswers: snapshot.rights.privateAnswers,
+    abilities: [{ abilityId: 'answer', version: 1, to: snapshot.rights.abilities[0].to }]
+  }
+  return { snapshot, controller, save, read: () => handlers['groups.rights.read']!(target),
+    write: () => handlers['groups.rights.save']!(edit) }
+}
+
+it.each([undefined, false])('does not turn old holder lists into grants with set=%s', async set => {
+  const { snapshot, read } = fixture()
+  snapshot.rights.set = set
+  await expect(read()).resolves.toMatchObject({ set: false, abilities: [{ to: [] }], privateAnswers: [] })
+})
+
+it('preserves explicit owner grants and reads the committed version back', async () => {
+  const { write } = fixture()
+  await expect(write()).resolves.toMatchObject({ version: 3, set: true, abilities: [{ to: [{ kind: 'everyone' }] }] })
+})
+
+it('keeps dormant calendar and skill choices in storage without preselecting them', async () => {
+  const { snapshot, read } = fixture()
+  snapshot.rights.set = false
+  snapshot.rights.skills.push({ id: 'hours', name: 'Hours', on: true })
+  snapshot.rights.abilities.push({
+    abilityId: 'create_event', kind: 'act', version: 1, name: 'Event', about: '', alone: true,
+    to: [{ kind: 'everyone' }], scope: [{ id: 'e'.repeat(64), name: 'Work', on: true }]
+  })
+  await expect(read()).resolves.toMatchObject({
+    skills: [{ on: false }], abilities: [{ to: [] }, { to: [], scope: [], alone: false }]
+  })
+  expect(snapshot.rights.abilities[1].scope?.[0].on).toBe(true)
+})
+
+it('does not confirm an edit when the new version has no explicit grant record', async () => {
+  const { snapshot, save, write } = fixture()
+  save.mockImplementationOnce(async () => {
+    delete snapshot.rights.set
+    return { version: ++snapshot.rights.version }
+  })
+  await expect(write()).rejects.toMatchObject({ code: 'cannot_check' })
+})
+
+it('keeps an owner change from falling through to a Group administrator', async () => {
+  const { snapshot, write, save } = fixture()
+  snapshot.botOwnerId = snapshot.rights.groupOwner
+  await expect(write()).rejects.toMatchObject({ code: 'access_denied' })
+  expect(save).not.toHaveBeenCalled()
+})
+
+it('withholds a conflict returned after the owner session ended', async () => {
+  const { controller, save, write } = fixture()
+  save.mockImplementationOnce(async () => {
+    controller.abort()
+    throw new DomainRpcError('id_conflict', 'Prior receipt')
+  })
+  await expect(write()).rejects.toMatchObject({ code: 'cannot_check' })
+  expect(save).toHaveBeenCalledOnce()
+})

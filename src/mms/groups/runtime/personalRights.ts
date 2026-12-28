@@ -100,16 +100,19 @@ function project(snapshot: PersonalRightsSnapshot, target: Read, profileId: stri
   requireValid(Array.isArray(calendars) && unique(calendars.map(c => c.id)) &&
     (!calendars.length || (typeof isolatedProfileId === 'string' && !!isolatedProfileId.trim() && isolatedProfileId !== profileId)))
   requireValid(Array.isArray(r.abilities) && unique(r.abilities.map(a => a.abilityId)))
+  // An old owner record may still contain preferences before the first grant.
+  // Preserve it in storage, but never preselect its holders or tools on save.
+  const granted = r.set === true
   const abilities = r.abilities.map((a): AbilityRight => {
     const { abilityId, version } = a
     requireValid(version === 1 && (a.paused === undefined || a.paused === 'changed'))
-    const to = holders(a.to)
+    const to = granted ? holders(a.to) : []
     if (abilityId === 'answer') {
       requireValid(a.kind === 'answer' && a.scope === undefined && a.alone === undefined && !a.paused)
       return { abilityId, version, to, kind: 'answer', name: 'Answer questions', about: 'Reply using the text and skills chosen here.' }
     }
     requireValid(abilityId === 'free_busy' || abilityId === 'create_event')
-    const choices = resources(abilityId, a.scope ?? [], calendars)
+    const choices = resources(abilityId, granted ? a.scope ?? [] : [], calendars)
     if (a.paused) choices.paused = 'changed'
     if (abilityId === 'free_busy') {
       requireValid(a.kind === 'read' && a.alone === undefined)
@@ -118,7 +121,7 @@ function project(snapshot: PersonalRightsSnapshot, target: Read, profileId: stri
         fields: { input: ['Calendar', 'Start', 'End'], output: ['Start', 'End', 'Free or busy'] } }
     }
     requireValid(a.kind === 'act' && (a.alone === undefined || typeof a.alone === 'boolean'))
-    return { abilityId, version, to, ...choices, kind: 'act', alone: a.alone === true, name: 'Create an event',
+    return { abilityId, version, to, ...choices, kind: 'act', alone: granted && a.alone === true, name: 'Create an event',
       about: 'Create a calendar event and return its ID.',
       fields: { input: ['Calendar', 'Start', 'End', 'Title', 'Invitees'], output: ['Event ID'] } }
   })
@@ -126,14 +129,14 @@ function project(snapshot: PersonalRightsSnapshot, target: Read, profileId: stri
     Array.isArray(r.agreements) && unique(r.agreements.map(a => a.agreementId)))
   return {
     groupId: target.groupId, botId: target.botId, version: r.version, groupOwner: r.groupOwner,
-    canEdit: true, personal: true, about: r.about, abilities, ...(r.set !== undefined && { set: r.set }),
-    ...(r.privateAnswers !== undefined && { privateAnswers: holders(r.privateAnswers) }),
+    canEdit: true, personal: true, about: r.about, abilities, set: granted,
+    ...(r.privateAnswers !== undefined && { privateAnswers: granted ? holders(r.privateAnswers) : [] }),
     skills: r.skills.map(({ id, name, on }) => {
       requireValid(token(id) && label(name) && typeof on === 'boolean')
-      return { id, name, on }
+      return { id, name, on: granted && on }
     }),
-    agreements: r.agreements.map(({ agreementId, memberId, roleId, kind, abilityIds }) => {
-      requireValid(token(agreementId) && id(memberId) && Array.isArray(abilityIds) && unique(abilityIds) &&
+    agreements: !granted ? [] : r.agreements.map(({ agreementId, memberId, roleId, kind, abilityIds }) => {
+      requireValid(token(agreementId) && id(memberId) && Array.isArray(abilityIds) && abilityIds.length > 0 && unique(abilityIds) &&
         abilityIds.every(token) && (kind === 'joined_role' ? !!roleId && id(roleId) : kind === 'new_group_owner' && roleId === undefined))
       return { agreementId, memberId, kind, abilityIds: [...abilityIds], ...(roleId && { roleId }) }
     })
@@ -199,7 +202,7 @@ export function createPersonalRightsHandlers(port: PersonalRightsPort): GroupPer
         memberId: snapshot.memberId, installation: snapshot.isolatedProfileId
       }
     } catch (error) {
-      if (error instanceof DomainRpcError && error.code === 'access_denied') requireValid(false, 'access_denied')
+      if (!signal.aborted && error instanceof DomainRpcError && error.code === 'access_denied') requireValid(false, 'access_denied')
       throw new DomainRpcError('cannot_check', 'Personal bot permissions could not be confirmed.')
     }
   }
@@ -226,7 +229,7 @@ export function createPersonalRightsHandlers(port: PersonalRightsPort): GroupPer
       try {
         receipt = await port.save(structuredClone(edit), signal)
       } catch (error) {
-        if (error instanceof DomainRpcError &&
+        if (!signal.aborted && error instanceof DomainRpcError &&
             ['access_denied', 'stale_revision', 'id_conflict', 'invalid_params', 'not_available'].includes(error.code))
           requireValid(false, error.code)
         throw new DomainRpcError('cannot_check', 'Personal bot permissions could not be confirmed.')
@@ -235,7 +238,7 @@ export function createPersonalRightsHandlers(port: PersonalRightsPort): GroupPer
         requireValid(Number.isSafeInteger(receipt.version) && receipt.version > edit.expectedVersion)
         const after = await read(target, signal)
         const approves = edit.abilities.some(a => a.tools?.length)
-        requireValid(!signal.aborted && after.memberId === before.memberId &&
+        requireValid(!signal.aborted && after.rights.set === true && after.memberId === before.memberId &&
           (!approves || after.installation === before.installation) && after.rights.groupOwner === before.rights.groupOwner &&
           after.rights.version === receipt.version)
         checkChoice(edit, after.rights, true)
