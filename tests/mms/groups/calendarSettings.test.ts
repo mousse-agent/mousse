@@ -8,6 +8,8 @@ import { calendarSettings, type CalendarSettingsScope } from '../../../src/mms/g
 import { mcpConfigRevision } from '../../../src/mms/integrations/mcp/connectionKey'
 import { authorizeMcpOAuth } from '../../../src/mms/integrations/mcp/McpOAuthProvider'
 import { GroupService } from '../../../src/mms/groups/GroupService'
+import { managedCalendarOwner } from '../../../src/mms/groups/runtime/managedCalendar'
+import * as codecs from '../../../src/mms/providers/secretCodec'
 import { admissionOps } from '../../../src/mms/groups/runtime/livePersonal'
 import { personalManagement } from '../../../src/mms/groups/runtime/personalManagement'
 
@@ -94,7 +96,20 @@ it('binds only watched owner choices, retains exact saved pins and invalidates o
   const memberId = '2'.repeat(32), botId = '3'.repeat(32)
   const identity = { groupId, ownerId: scope.ownerId, profileId: '4'.repeat(32),
     epoch: '5'.repeat(64), actor: { memberId, stay: memberId } }
-  const groups = new GroupService(scope.profileId, scope.isolatedProfileRoot, vi.fn(), () => undefined)
+  const profile = join(scope.isolatedProfileRoot, 'ordinary')
+  const groups = new GroupService(scope.profileId, profile, vi.fn(), () => undefined)
+  const binding = vi.spyOn(groups, 'bindCalendarOwner')
+  const codec = vi.spyOn(codecs, 'createSecretCodec').mockReturnValue({ ...scope.codec, plainAtRest: true })
+  const calendarOwner = managedCalendarOwner(scope.isolatedProfileRoot, profile, scope.profileId, () => scope)
+  const reader = { profileId: scope.profileId, groupId, nativeProfile: identity.profileId, owner: scope.ownerId,
+    epoch: identity.epoch, ...identity.actor }
+  expect(calendarOwner(reader)).toBeUndefined()
+  codec.mockReturnValue(scope.codec)
+  const managed = calendarOwner(reader)!
+  expect(managed.settings).not.toBe(scope.settings)
+  expect(managed.settings.get().integrations.mcp).toMatchObject({
+    enabledServers: ['managed'], enableForMainAgent: false, enableForAgents: { mousse: true }
+  })
   const session = { over: false }
   const saved: { id: string; digest: string }[] = []
   const native = async (op: string) => {
@@ -111,7 +126,7 @@ it('binds only watched owner choices, retains exact saved pins and invalidates o
     session, watchId: 'watch', revision: 1, windows: new Set([1])
   }]]) })
   groups.setPersonalProfile({
-    chat: { list: () => ({ bots: [] }) }, calendarOwner: () => scope,
+    chat: { list: () => ({ bots: [] }) }, calendarOwner,
     choices: async () => ({ skills: [], calendars: [], enabled: ['answer'] })
   })
   async function open(ownerTools = true) {
@@ -140,6 +155,16 @@ it('binds only watched owner choices, retains exact saved pins and invalidates o
   expect(resource).toMatchObject({ name: 'Work', on: false, tool: { name: 'availability' } })
   expect(resource.id).toMatch(/^[a-f0-9]{64}$/)
   saved.push({ id: resource.id, digest: resource.tool!.digest })
+  const login = binding.mock.results[0].value!.signIn
+  const [selection] = (await login.discover('managed', scope.lifetime))!
+  expect(selection.digest).toEqual(resource.tool!.digest)
+  const grants = { selected: () => selection.pin, assertCurrent() {}, pause() {} }
+  expect(groups.calendarWork({ ...reader, epoch: 'wrong' }, grants, selection)).toBeUndefined()
+  const work = groups.calendarWork(reader, grants, selection)!
+  expect(work.signIn).toBe(login)
+  expect(work.settings).toBe(managed.settings)
+  const transport = await work.signIn.session(work, work.approvals[0].server, work.approvals, work.lifetime)
+  expect(transport?.lifetime.aborted).toBe(false)
   expect((await read()).abilities[0].scope![0]).toEqual({ ...resource, on: true })
   listTools.mockResolvedValueOnce([{ ...descriptor, providerName: 'replaced' }])
   expect((await read()).abilities[0].paused).toBe('changed')
@@ -148,6 +173,8 @@ it('binds only watched owner choices, retains exact saved pins and invalidates o
   const late = expect(read()).rejects.toThrow()
   await started.promise
   await tools['groups.tools.remove']({ groupId, toolId, opId: 'remove' })
+  expect(work.lifetime.aborted).toBe(true)
+  expect(transport?.lifetime.aborted).toBe(true)
   finish.resolve()
   await late
   expect(scope.revoke).toHaveBeenCalledTimes(2)
@@ -155,6 +182,8 @@ it('binds only watched owner choices, retains exact saved pins and invalidates o
   expect((await removed()).abilities[0].paused).toBe('changed')
   await tools['groups.tools.signIn']({ groupId, toolId, attemptId: 'replacement' })
   const replacement = await open()
+  const stale = groups.calendarWork(reader, grants, selection)!
+  expect(await stale.signIn.session(stale, stale.approvals[0].server, stale.approvals, stale.lifetime)).toBeUndefined()
   const after = (await replacement()).abilities[0]
   expect(after.paused).toBe('changed')
   expect(after.scope![0].id).toEqual(resource.id)
