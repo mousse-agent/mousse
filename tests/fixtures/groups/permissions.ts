@@ -225,12 +225,16 @@ export function permissions(api: ReturnType<typeof atlas>, me: Person, now = Dat
         return receipt
       }
       case 'groups.private.people': {
-        const { conversationId, memberIds, botIds } = as('groups.private.people')
+        const { conversationId, memberIds, botIds, audienceVersion } = as('groups.private.people')
         const entry = mine(conversationId)
+        const currentBots = entry.conversation.audience.bots.map((b) => b.botId).sort()
+        if ([...botIds].sort().join(',') !== currentBots.join(',')) throw coded('unsupported')
+        if (audienceVersion !== entry.conversation.audience.version) throw coded('readers_changed')
         version++
-        const members = [...new Set([...entry.members, ...memberIds])]
+        const fixed = new Set([me, entry.conversation.startedBy, 'ana', ...currentBots.flatMap((id) => (id === 'scout' ? ['sam'] : []))])
+        const members = [...new Set([...memberIds, ...fixed])]
         entry.members = members
-        entry.conversation = { ...entry.conversation, audience: audience(members, [...entry.conversation.audience.bots.map((b) => b.botId), ...botIds]) }
+        entry.conversation = { ...entry.conversation, audience: audience(members, currentBots) }
         return entry.conversation.audience
       }
       case 'groups.private.drafts.list':
