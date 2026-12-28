@@ -80,7 +80,11 @@ function ownerRights(row: Record<string, unknown>, choices: Awaited<ReturnType<P
     check(!pins.size)
     return { ...ability, scope }
   })
-  return { ...row, skills, abilities } as BotRights
+  // Keep native runner details, including sealed skill text, out of the rights snapshot.
+  const { groupId, botId, version, set, about, privateAnswers, groupOwner, agreements } = row
+  return { groupId, botId, version, personal: true, canEdit: true, about, skills, abilities,
+    groupOwner, agreements, ...(set !== undefined && { set }),
+    ...(privateAnswers !== undefined && { privateAnswers }) } as BotRights
 }
 
 /** Compare native identities only with native identities. The desktop profile

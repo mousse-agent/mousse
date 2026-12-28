@@ -58,7 +58,7 @@ async function fixture(rights: Record<string, unknown> = {}) {
     const { reviewId, digest } = requests[0]!
     return () => reviews.handlers['groups.phone.review.confirm']({ groupId, reviewId, digest })
   }
-  return { send, queue, skill, identity, period, local, reviews, admitted }
+  return { send, queue, skill, identity, period, local, reviews, admitted, port }
 }
 
 it('keeps a committed desktop or phone admission when the responder has no model', async () => {
@@ -85,8 +85,11 @@ it('hides the committed result if the login changes while the responder starts',
 })
 
 it('labels verified selections locally and withholds skill text and other owners’ rights', async () => {
-  const { local } = await fixture()
+  const { local, port } = await fixture({ runner: { admission: { skills: [{ text: 'Sealed text' }] } } })
+  const snapshot = await port.read({ groupId, botId }, new AbortController().signal)
+  expect(snapshot.rights).not.toHaveProperty('runner')
   const result = await local['groups.rights.read']!({ groupId, botId })
+  expect(result).not.toHaveProperty('runner')
   expect(result.skills).toEqual([{ id: 'plan', on: true, name: 'Plan' }])
   expect(result.version).toBe(2)
   const other = await fixture({ canEdit: false })
