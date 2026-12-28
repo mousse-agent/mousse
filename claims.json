@@ -289,20 +289,6 @@
       ],
       "claimedAt": "2026-12-26T20:22:40.737Z",
       "expiresAt": "2026-12-27T04:22:40.737Z"
-    },
-    {
-      "task": "windows-arm64-nightly-update-feed",
-      "session": "pc-edd4ed-b83fed",
-      "machine": "pc-edd4ed",
-      "branch": "windows-arm64-nightly-update-feed",
-      "paths": [
-        ".github/workflows/package.yml",
-        ".github/workflows/nightly.yml",
-        "scripts/nightly-release-assets.mjs",
-        "src/main/updates/electronUpdaterAdapters.ts"
-      ],
-      "claimedAt": "2026-12-28T02:52:12.462Z",
-      "expiresAt": "2026-12-28T04:52:12.462Z"
     }
   ]
 }
