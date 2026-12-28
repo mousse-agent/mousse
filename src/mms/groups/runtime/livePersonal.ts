@@ -136,7 +136,7 @@ export async function livePersonal(live: Live, profile: PersonalProfile) {
     async call(method, input, signal) {
       check(method === 'groups.personal.list' || method === 'groups.personal.add')
       const result = await call(method, input as Record<string, unknown>, signal)
-      if (method === 'groups.personal.add' && hex(result.botId)) {
+      if (method === 'groups.personal.add' && hex(result.botId) && Object.keys(result).length === 1) {
         const { channelId, mousseBotId, opId, admission } = input as PersonalBinding
         await profile.admitted?.({ groupId, channelId, mousseBotId, opId, admission, botId: result.botId,
           memberId, epoch: initial.epoch, owner: initial.owner })

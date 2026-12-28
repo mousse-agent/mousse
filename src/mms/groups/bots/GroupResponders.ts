@@ -289,7 +289,7 @@ export class GroupResponders {
     if (!validPause(input)) throw refusal('invalid_params')
     this.mine(input.account)
     const run = this.runs.get(input.botId)
-    if (!run || !isAt(run.kept, input)) throw refusal('not_found')
+    if (!run || run.kept.personal || !isAt(run.kept, input)) throw refusal('not_found')
     const { botId, saves } = run.kept
     // What was asked before and is not done must not turn it on again.
     const over = [...(this.open.get(botId) ?? [])].map(([opId, request]): SavedAs => ({ opId, request, edit: true, over: true }))
@@ -894,7 +894,7 @@ export class GroupResponders {
   /** The bot chosen to follow this one up: another one of the same person, run here, in this channel. */
   private follower({ kept }: { kept: ResponderPlace & Pick<Kept, 'account' | 'followUp'> & { botId?: string } }, info?: GroupInfo): Run | undefined {
     const to = kept.followUp ? this.runs.get(kept.followUp) : undefined
-    if (!to || to.kept.botId === kept.botId || to.kept.account !== kept.account || !isAt(to.kept, kept)) return undefined
+    if (!to || to.kept.personal || to.kept.botId === kept.botId || to.kept.account !== kept.account || !isAt(to.kept, kept)) return undefined
     return !info || info.bots.some((bot) => bot.botId === to.kept.botId && bot.ownerMemberId === kept.memberId) ? to : undefined
   }
 }
