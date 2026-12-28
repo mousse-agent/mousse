@@ -24,7 +24,7 @@ export function GroupTransfer({ view }: { view: GroupView }) {
   const [error, setError] = useState('')
   const groupId = group.groupId
   const isOwner = group.role === 'owner'
-  // The Group owner reads private conversations by office: whoever hands it over, or takes it, is told.
+  // Only a Group that has private conversations now can lose them: whoever hands it over, or takes it, is told.
   const privately = useOffered(groupId)('groups.private.list')
   const candidates = group.members.filter((m) => m.memberId !== group.myMemberId)
 
@@ -228,8 +228,8 @@ export function GroupTransfer({ view }: { view: GroupView }) {
                 <p>Choose the member who will become the owner of {group.name}. You will become an admin.</p>
                 {privately && (
                   <p>
-                    The new owner reads every private conversation here from then on, and none from before. You stop, except
-                    in those you take part in. Bots of members wait until their owners agree.
+                    Changing owners stops private conversations in this Group. You won’t be able to open them or send new
+                    replies here.
                   </p>
                 )}
                 <SettingsGroup>
@@ -322,7 +322,12 @@ export function GroupTransfer({ view }: { view: GroupView }) {
           />
         )
       })}
-      {privately && <p>As Group owner you read every private conversation here from then on. Their readers see your name.</p>}
+      {privately && (
+        <p>
+          Changing owners stops private conversations in this Group. You won’t be able to open them or send new replies
+          here, and as the new owner you don’t get earlier private messages.
+        </p>
+      )}
       {error && <p role="alert">{error}</p>}
     </SettingsGroup>
   )
