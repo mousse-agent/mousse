@@ -14,7 +14,8 @@ import {
 } from '../../shared/groups'
 import { DomainRpcError } from '../protocol/domainRegistry'
 import { validPermissionInput } from './validation'
-import type { GroupAudience, GroupPermissionCalls } from '../../shared/groupPermissions'
+import type { GroupAudience, GroupPermissionCalls, GroupPermissionEvent } from '../../shared/groupPermissions'
+import { PrivateSessions, privateCapabilities, type PrivateOp } from './runtime/session'
 import { command, groupClientInstalled, groupServerLocalOnly, groupProfileProvisioned, Replies, spawnGroupClient, type GroupChild } from './pipe'
 import type { GroupMessageCache } from './messageCache'
 import type { UnsentMessages } from './unsentMessages'
@@ -30,6 +31,7 @@ const errors = new Set([
   'access_denied',
   'busy',
   'stale_revision',
+  'readers_changed',
   'cannot_check',
   'id_conflict',
   'limit',
@@ -199,7 +201,8 @@ function hello(value: unknown): value is { version: typeof PIPE_VERSION; capabil
   // Keep unknown operation names in the child's list. Windows get only the operations they can use.
   return (
     Array.isArray(caps) &&
-    caps.length <= 64 &&
+    // Private operations and proof capabilities share this bounded list with chat and roles.
+    caps.length <= 128 &&
     new Set(caps).size === caps.length &&
     caps.every((cap) => typeof cap === 'string' && cap.length <= 64 && /^groups(?:\.[a-z][a-z0-9_]*)+$/u.test(cap))
   )
@@ -301,7 +304,7 @@ class Session {
   }
 
   async call<T>(
-    method: GroupMethod | ManagedOp | 'groups.audience',
+    method: GroupMethod | ManagedOp | PrivateOp | 'groups.audience',
     input: unknown,
     requireChat: boolean,
     valid: (value: unknown) => value is T,
@@ -405,7 +408,7 @@ class Session {
   }
 
   private exchange<T>(
-    op: GroupMethod | ManagedOp | 'groups.audience' | 'hello' | typeof GROUP_WATCH | typeof GROUP_UNWATCH,
+    op: GroupMethod | ManagedOp | PrivateOp | 'groups.audience' | 'hello' | typeof GROUP_WATCH | typeof GROUP_UNWATCH,
     input: unknown,
     valid: (value: unknown) => value is T,
     hold?: Pending['hold']
@@ -639,6 +642,7 @@ type WatchFrom = Pick<GroupWatchReply, 'channels' | 'revision'>
 
 export class GroupService {
   private session?: Session
+  private readonly readers = new PrivateSessions()
   private readonly watches = new Map<string, Watch>()
   private readonly passQueues = new Map<Session, { chain: Promise<void>; pending: number }>()
   private readonly discoveredIds = new Set<string>()
@@ -717,6 +721,7 @@ export class GroupService {
    */
   async retire(): Promise<void> {
     this.era++
+    this.readers.clear()
     this.discoveredIds.clear()
     // An ending client tells the windows itself. An idle one keeps running, so they are told here.
     if (!this.slots.active && !this.watches.size) return this.changed()
@@ -897,7 +902,10 @@ export class GroupService {
             queueMicrotask(() => this.mayWorkNow(input.groupId))
           },
           (error: unknown) => {
-            if (this.watches.get(input.groupId) === created) this.watches.delete(input.groupId)
+            if (this.watches.get(input.groupId) === created) {
+              this.readers.invalidate(input.groupId)
+              this.watches.delete(input.groupId)
+            }
             throw error
           }
         )
@@ -950,6 +958,7 @@ export class GroupService {
 
   /** A change could not reach a window: every window of this profile reads its Groups again. */
   stale() {
+    this.readers.clear()
     this.changed('disconnect')
   }
 
@@ -987,6 +996,7 @@ export class GroupService {
   // keeps the watch until it ends it, and a later window reuses it.
   private release(groupId: string, watch: Watch) {
     if (watch.windows.size || watch.leaving) return
+    this.readers.invalidate(groupId)
     watch.leaving = new Promise<void>((resolve) => (watch.left = resolve))
     const finish = () => {
       if (this.watches.get(groupId) === watch) this.watches.delete(groupId)
@@ -1018,6 +1028,7 @@ export class GroupService {
   }
 
   private pushed(session: Session, value: Record<string, unknown>): boolean {
+    if (session === this.session && this.readers.pushed(value)) return true
     const parsed = watchEvent(value)
     if (!parsed) return false
     if (parsed === 'ignore') {
@@ -1029,6 +1040,8 @@ export class GroupService {
       return true
     }
     const { event: pushed, watchId } = parsed
+    if (session === this.session && (pushed.reason === 'revision' || pushed.reason === 'ended'))
+      this.readers.invalidate(pushed.groupId)
     const watch = this.watches.get(pushed.groupId)
     if (!watch || watch.session !== session) return true
     // The replaced watch ended, as asked, or by itself just before: the one that follows it says how the Group stands.
@@ -1091,6 +1104,7 @@ export class GroupService {
   }
 
   private acked(watch: Watch, ack: WatchAck) {
+    if (watch.revision !== undefined && watch.revision !== ack.revision) this.readers.invalidate(watch.input.groupId)
     watch.channels = ack.channels
     watch.revision = ack.revision
     watch.notLive = ack.notLive
@@ -1241,6 +1255,7 @@ export class GroupService {
         }, was)
       } catch (error) {
         if (this.watches.get(groupId) !== watch) return
+        this.readers.invalidate(groupId)
         this.watches.delete(groupId)
         watch.left?.()
         if (watch.windows.size && !watch.leaving) {
@@ -1255,6 +1270,7 @@ export class GroupService {
   }
 
   private ended(session: Session) {
+    if (this.session === session) this.readers.clear()
     this.passQueues.delete(session)
     for (const [groupId, watch] of [...this.watches]) {
       if (watch.session !== session) continue
@@ -1289,7 +1305,7 @@ export class GroupService {
    */
   private async passing<T>(
     session: Session,
-    op: GroupMethod | ManagedOp | 'groups.audience',
+    op: GroupMethod | ManagedOp | PrivateOp | 'groups.audience',
     input: unknown,
     requireChat: boolean,
     valid: (value: unknown) => value is T,
@@ -1306,6 +1322,9 @@ export class GroupService {
         return result
       } catch (error) {
         if (!(error instanceof Refused)) throw error
+        if (this.session === session && input && typeof input === 'object' && 'groupId' in input &&
+            typeof input.groupId === 'string' && ['access_denied', 'stale_revision', 'readers_changed', 'reset_required', 'trust_failed'].includes(error.code))
+          this.readers.invalidate(input.groupId)
         // Older clients reject the extra field. Only repeat this read, never drop the server from an add.
         if (deviceList && sent !== input && error.code === 'invalid_request') {
           sent = input
@@ -1325,7 +1344,10 @@ export class GroupService {
           } catch (refusal) {
             const { code: refusalCode, everyGroup } = (refusal ?? {}) as { code?: string; everyGroup?: boolean }
             if (!everyGroup && refusalCode !== 'stale_generation' && without(refusalCode)) continue
-            if (refusalCode && TERMINAL_DENIAL_CODES.has(refusalCode)) throw failure('access_denied')
+            if (refusalCode && TERMINAL_DENIAL_CODES.has(refusalCode)) {
+              if (this.session === session && event?.groupId) this.readers.invalidate(event.groupId)
+              throw failure('access_denied')
+            }
             if (refusalCode === 'stale_generation') throw failure('stale_generation')
             throw failure('pass_required')
           }
@@ -1468,6 +1490,42 @@ export class GroupService {
     return this.clientRequest(op, input, guard)
   }
 
+  subscribePrivate(tell: (event: GroupPermissionEvent) => void): () => void {
+    return this.readers.subscribe(tell)
+  }
+
+  async privateSession(groupId: string, signal?: AbortSignal) {
+    if (!validPermissionInput('groups.features', { groupId })) throw failure('invalid_params')
+    if (this.disposed || signal?.aborted) throw failure()
+    const era = this.era
+    for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait, signal)
+    if (this.disposed || signal?.aborted || era !== this.era) throw failure()
+    const session = this.connect()
+    const still = () => !this.disposed && !signal?.aborted && this.era === era && this.session === session && !session.over
+    const caps = await session.listed()
+    if (!still()) throw failure()
+    if (!privateCapabilities(caps)) return undefined
+    return this.readers.open(groupId, signal, async (op, input, abort) => {
+      const live = () => still() && !abort.aborted
+      if (!live()) throw failure()
+      for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait, abort)
+      if (!live()) throw failure()
+      const slots = this.slots
+      if (slots.active >= 8) throw failure('busy')
+      slots.active++
+      try {
+        // An absent receipt is distinct from failure to confirm an operation.
+        const valid = (v: unknown): v is Record<string, unknown> | null =>
+          (op === 'groups.private.status' && v === null) || (!!v && typeof v === 'object' && !Array.isArray(v))
+        const result = await this.passing(session, op, input, true, valid, { still: live })
+        if (!live()) throw failure()
+        return result
+      } finally {
+        slots.active--
+      }
+    })
+  }
+
   /** Bind the server's offer and subsequent operations to one Group on one client connection. */
   async permissionSession(groupId: string, signal?: AbortSignal) {
     if (!validPermissionInput('groups.features', { groupId })) throw failure('invalid_params')
@@ -1571,6 +1629,7 @@ export class GroupService {
 
   async close(): Promise<void> {
     this.disposed = true
+    this.readers.clear()
     clearTimeout(this.reviving)
     await this.session?.close()
   }
