@@ -1,0 +1,22 @@
+# On ci/groups-bench-tests only, never merged: the joint bench's own tests, before any long live run.
+name: Joint bench tests
+on:
+  push:
+    branches: [ci/groups-bench-tests]
+permissions:
+  contents: read
+concurrency:
+  group: groups-bench-tests
+  cancel-in-progress: true
+jobs:
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '24.20.0', cache: npm }
+      - run: npm ci
+      - run: npx vitest run $(git ls-files 'tests/groupsBench*.test.ts')
+      - if: always()
+        run: npx eslint scripts/groups-bench scripts/groups-bench.mjs $(git ls-files 'tests/groupsBench*.test.ts')
