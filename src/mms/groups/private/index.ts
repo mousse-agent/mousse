@@ -8,7 +8,7 @@ import type {
 import type { GroupDraftCalls, PrivateDraftEdit } from '../../../shared/groupPrivateDrafts'
 import type { GroupPage, GroupReceipt } from '../../../shared/groups'
 import { DomainRpcError } from '../../protocol/domainRegistry'
-import { validPermissionInput, validReply } from '../validation'
+import { validPermissionInput, validPrivateOpenReply, validReply } from '../validation'
 import { privateDrafts, validDraftInput } from './drafts'
 
 type Input<M extends keyof GroupPermissionCalls> = GroupPermissionCalls[M][0]
@@ -150,7 +150,9 @@ async function read(
     audienceVersion !== place.audience.version ||
     typeof excludedThrough !== 'string' ||
     !/^(0|[1-9]\d{0,18})$/.test(excludedThrough) ||
-    !validReply('before' in input ? 'groups.history' : 'groups.open', { ...input, ...channel }, page) ||
+    !('before' in input
+      ? validReply('groups.history', { ...input, ...channel }, page)
+      : validPrivateOpenReply({ ...input, ...channel }, page)) ||
     BigInt(page.floor ?? '0') < BigInt(excludedThrough) ||
     page.messages.some((message) => message.messageId === place.under)
   )

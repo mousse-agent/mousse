@@ -42,6 +42,7 @@ const errors = new Set([
   'readers_changed',
   'readers_not_ready',
   'approval_void',
+  'owner_changed',
   'cannot_check',
   'not_available',
   'earlier_access',
@@ -1208,6 +1209,20 @@ export class GroupService {
       else this.readers.permissionsChanged(groupId, value.what)
       return true
     }
+    if (value.ev === 'groups.changed' && value.reason === 'permissions' && value.what === 'features') {
+      const { groupId, watchId } = value
+      if (session !== this.session) return true
+      if (typeof groupId !== 'string' || !ID.test(groupId) ||
+          (watchId !== undefined && (typeof watchId !== 'string' || !/^[1-9]\d{0,19}$/.test(watchId))) ||
+          Object.keys(value).some(key => !['ev', 'reason', 'what', 'groupId', 'watchId'].includes(key)))
+        return false
+      const watch = this.watches.get(groupId)
+      if (!watch || watch.session !== session || (watchId !== undefined && watchId !== watch.watchId)) return true
+      watch.permissionEpoch = Symbol()
+      if (!watchId || !this.liveReaderWatch(watch)) this.readers.invalidate(groupId)
+      else this.readers.permissionsChanged(groupId, 'rights')
+      return true
+    }
     // Private changes never enter the ordinary Group broadcast, message cache or mention path.
     if (value.ev === 'groups.changed' && value.reason === 'permissions' && value.what === 'private') {
       if (session !== this.session) return true
@@ -1520,7 +1535,7 @@ export class GroupService {
       } catch (error) {
         if (!(error instanceof Refused)) throw error
         if (this.session === session && input && typeof input === 'object' && 'groupId' in input &&
-            typeof input.groupId === 'string' && ['access_denied', 'stale_revision', 'readers_changed', 'reset_required', 'trust_failed'].includes(error.code))
+            typeof input.groupId === 'string' && ['access_denied', 'stale_revision', 'readers_changed', 'owner_changed', 'reset_required', 'trust_failed'].includes(error.code))
           this.readers.invalidate(input.groupId)
         // Older clients reject the extra field. Only repeat this read, never drop the server from an add.
         if (deviceList && sent !== input && error.code === 'invalid_request') {

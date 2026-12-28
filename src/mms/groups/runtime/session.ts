@@ -350,7 +350,7 @@ export class PrivateSessions {
       } catch (error) {
         if (live.aborted) refuse()
         if (error instanceof DomainRpcError &&
-            ['cannot_check', 'access_denied', 'stale_revision', 'readers_changed', 'trust_failed',
+            ['cannot_check', 'access_denied', 'stale_revision', 'readers_changed', 'owner_changed', 'trust_failed',
               'reset_required', 'update_required', 'unsupported', 'pass_required', 'stale_generation'].includes(error.code)) revoke()
         throw error
       }

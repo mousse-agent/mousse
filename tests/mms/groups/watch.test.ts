@@ -119,6 +119,60 @@ describe('groups.watch', () => {
     await groups.close()
   })
 
+  it('refreshes permissions on a features flip without killing the watch, and refuses extra keys', async () => {
+    const { child, groups } = await started()
+    const heard: unknown[] = []
+    groups.subscribePrivate((event) => heard.push(event))
+    const pending = groups.watch({ groupId, channelIds: [channelId] }, 'w1', vi.fn())
+    await tick()
+    child.receive({
+      re: child.requests.at(-1)!.id,
+      result: { groupId, channels: [{ channelId, head: '4' }], watchId: '1', revision: '5', private: true }
+    })
+    await pending
+    child.receive({ ev: 'groups.changed', reason: 'permissions', what: 'features', groupId, watchId: '1' })
+    expect(heard).toEqual([{ groupId, reason: 'permissions', what: 'rights' }])
+    expect(child.kill).not.toHaveBeenCalled()
+    child.receive({ ev: 'groups.changed', reason: 'permissions', what: 'features', groupId, watchId: '1', extra: true })
+    await tick()
+    expect(child.kill).toHaveBeenCalled()
+    await groups.close()
+  })
+
+  it('revokes only the Group reader on owner_changed without killing the native session', async () => {
+    const privateMethods = [
+      'groups.private.channels',
+      'groups.private.list',
+      'groups.private.start',
+      'groups.private.open',
+      'groups.private.history',
+      'groups.private.send',
+      'groups.private.people',
+      'groups.private.preview',
+      'groups.private.status'
+    ]
+    const { child, groups } = await started([...pinned, 'groups.features', ...privateMethods])
+    const pendingWatch = groups.watch({ groupId, channelIds: [channelId] }, 'w1', vi.fn())
+    await tick()
+    child.receive({
+      re: child.requests.at(-1)!.id,
+      result: { groupId, channels: [{ channelId, head: '4' }], watchId: '1', revision: '5', private: true }
+    })
+    await pendingWatch
+    const pendingSession = groups.privateSession(groupId)
+    await tick()
+    child.receive({ re: child.requests.at(-1)!.id, result: { methods: privateMethods, private: true } })
+    const reader = (await pendingSession)!
+    expect(reader.lifetime.aborted).toBe(false)
+    const pendingCall = reader.call('groups.private.channels', { groupId }, new AbortController().signal)
+    await tick()
+    child.receive({ re: child.requests.at(-1)!.id, error: 'owner_changed' })
+    await expect(pendingCall).rejects.toMatchObject({ code: 'owner_changed' })
+    expect(reader.lifetime.aborted).toBe(true)
+    expect(child.kill).not.toHaveBeenCalled()
+    await groups.close()
+  })
+
   it('forwards optional live mentions on message changes and rejects malformed mentions', async () => {
     const botA = 'b'.repeat(32)
     const botB = 'd'.repeat(32)
