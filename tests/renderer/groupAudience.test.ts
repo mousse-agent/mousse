@@ -96,13 +96,13 @@ it('names nobody while the Group’s server is away, and asks again before it do
   link()
   await open()
   await waiting[0].answer(readers(1, YOU, SAM))
-  const live = createStore<{ live: string; read?: string }>(() => ({ live: 'on', read: 'here' }))
+  const live = createStore<{ live: string; read?: unknown }>(() => ({ live: 'on', read: useGroupsStore.getState().view }))
   const Line = () => {
     const audience = useChannelAudience(useGroupsStore((s) => s.view)!)
     return createElement('p', { className: 'chat-conversation-header' }, audience ? audience.readers.map((r) => r.name).join() : UNKNOWN)
   }
   await act(async () => {
-    useGroupsStore.setState({ chat: { store: live, key: () => 'here' } as never })
+    useGroupsStore.setState({ chat: { store: live } as never })
     root.render(createElement(Line))
   })
   expect(line()).toBe('Mina,Sam')
@@ -124,20 +124,24 @@ it('asks for the readers only once the messages of the channel are there', async
   await open()
   await act(async () => root.render(null))
   await act(async () => permissions.forgetPermissions('atlas'))
-  const chat = createStore<{ live: string; read?: string }>(() => ({ live: 'on' }))
+  const chat = createStore<{ live: string; read?: unknown; told?: object }>(() => ({ live: 'on' }))
   const Line = () => {
     const audience = useChannelAudience(useGroupsStore((s) => s.view)!)
     return createElement('p', { className: 'chat-conversation-header' }, audience ? audience.readers.map((r) => r.name).join() : UNKNOWN)
   }
   const asks = waiting.length
   await act(async () => {
-    useGroupsStore.setState({ chat: { store: chat, key: () => 'here' } as never })
+    useGroupsStore.setState({ chat: { store: chat } as never })
     root.render(createElement(Line))
   })
   // Another channel's messages are no answer for this one's.
-  await act(async () => chat.setState({ read: 'elsewhere' }))
+  const { view } = useGroupsStore.getState()
+  await act(async () => chat.setState({ read: { ...view } }))
   expect(waiting).toHaveLength(asks)
-  await act(async () => chat.setState({ read: 'here' }))
+  // Nor are its own, while the Group is known to be another one by now.
+  await act(async () => chat.setState({ read: view, told: { groupId: 'atlas', revision: String(BigInt(view!.group.revision) + 1n) } }))
+  expect(waiting).toHaveLength(asks)
+  await act(async () => chat.setState({ told: { groupId: 'atlas', revision: view!.group.revision } }))
   expect(waiting).toHaveLength(asks + 1)
   await waiting.at(-1)!.answer(readers(1, YOU, JO))
   expect(line()).toBe('Mina,Jo')

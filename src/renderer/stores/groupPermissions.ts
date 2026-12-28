@@ -27,8 +27,10 @@ type State = {
   /** What this profile's service has at all. Empty: an older one, or none is connected. */
   offered: ReadonlySet<string>
   entries: ReadonlyMap<string, Entry>
+  /** Grows when something was let go that is asked again as soon as its place may ask (`useGroupRead`, `when`). */
+  turn: number
 }
-export const useGroupPermissions = create<State>(() => ({ offered: new Set(), entries: new Map() }))
+export const useGroupPermissions = create<State>(() => ({ offered: new Set(), entries: new Map(), turn: 0 }))
 
 const get = useGroupPermissions.getState
 const set = useGroupPermissions.setState
@@ -139,9 +141,10 @@ export function permissionsChanged({ groupId, what }: Pick<GroupPermissionEvent,
 export function permissionsMissed(groupId: string, away = false) {
   const about = (e: Pick<Entry, 'input'>) => e.input.groupId === undefined || e.input.groupId === groupId
   // Who can read is not said again before it was asked again. What works in a Group does not change with its people.
-  const old = (e: Entry) => about(e) && (away ? !KEPT.has(e.method) : e.method === 'groups.audience')
-  set((s) => ({ entries: new Map([...s.entries].filter(([, e]) => !old(e))) }))
-  refreshPermissions((e) => about(e) && (away || e.method !== 'groups.features'))
+  const old = (e: Pick<Entry, 'method' | 'input'>) => about(e) && (away ? !KEPT.has(e.method) : e.method === 'groups.audience')
+  letGo(old)
+  set((s) => ({ turn: s.turn + 1 }))
+  refreshPermissions((e) => about(e) && !old(e) && e.method !== 'groups.features')
 }
 function refreshPermissions(about: (entry: Pick<Entry, 'method' | 'input'>) => boolean) {
   letGo((entry, key) => about(entry) && !shown.has(key))
@@ -207,6 +210,7 @@ export function useGroupRead<M extends GroupPermissionMethod>(method: M, input: 
   const offered = useGroupPermissions((s) => s.offered.has(method))
   const key = input && offered ? keyOf(method, input) : ''
   const entry = useGroupPermissions((s) => (key ? s.entries.get(key) : undefined)) as PermissionRead<M> | undefined
+  const turn = useGroupPermissions((s) => s.turn)
   const ask = useCallback(() => {
     if (!key) return
     const [, pairs] = JSON.parse(key) as [string, [string, unknown][]]
@@ -221,7 +225,7 @@ export function useGroupRead<M extends GroupPermissionMethod>(method: M, input: 
       if (left) shown.set(key, left)
       else shown.delete(key)
     }
-  }, [key, ask, when])
+  }, [key, ask, when, turn])
   return { value: entry?.value, failed: entry?.failed, reload: ask }
 }
 

@@ -105,8 +105,10 @@ function conversation(
     notKept: new Map<string, NotKept>(),
     /** Whose Groups these are, while that is known. */
     owner: undefined as string | undefined,
-    /** The channel whose messages its server gave last. */
-    read: undefined as string | undefined,
+    /** The view whose messages its server gave last. A Group read again is another view, and its messages are read again. */
+    read: undefined as GroupView | undefined,
+    /** The newest revision told of the Group on screen: until its details are as new, they are not what it is now. */
+    told: undefined as { groupId: string; revision: string } | undefined,
     revision: 0,
     // Live updates of the open Group: `reconnecting` after its watch failed or ended unexpectedly.
     // `full`: the client already watches as many Groups as it can.
@@ -629,7 +631,7 @@ function conversation(
       failing?.retry.stop()
       try {
         await this.readNew(view, latest)
-        if (current(view) && store.getState().read !== id) store.setState({ read: id })
+        if (current(view) && store.getState().read !== view) store.setState({ read: view })
       } catch (error) {
         if (!current(view)) throw error
         const retry = failing?.retry ?? readRetry(invalidate)
@@ -1046,6 +1048,7 @@ export function profileGroups(profile: string) {
         // the channel too, how far it was read elsewhere, and what an ownership offer came to.
         const missed = interrupted
         interrupted = false
+        if (missed && revision !== undefined) chat.store.setState({ told: { groupId: target, revision } })
         if (missed) permissionsMissed(target, true)
         // What could not be read on the way is read now.
         opening()
@@ -1225,7 +1228,10 @@ export function profileGroups(profile: string) {
     if (!current() || !watchable || state().chat !== chat) return
     if (event.reason === 'permissions') return permissionsChanged(event)
     // Who is in the Group or its channels decides who can read them.
-    if (event.reason === 'revision') permissionsMissed(event.groupId)
+    if (event.reason === 'revision') {
+      if (event.groupId === watching) chat.store.setState({ told: { groupId: event.groupId, revision: event.revision } })
+      permissionsMissed(event.groupId)
+    }
     if (event.reason === 'coverage') {
       noteCoverage(event.groupId, event.notLive)
       if (event.groupId !== watching || !covered) return
