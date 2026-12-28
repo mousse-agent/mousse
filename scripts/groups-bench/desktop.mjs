@@ -31,9 +31,10 @@ export class Desktop {
   /**
    * `home`: the run's own folder for this app. Nothing of the person's own Mousse is read or written. `managed`: the
    * debug builds of its networking helper and Groups client, for a managed server instead of a private one. `keyring`:
-   * the run's own (keyring.mjs). Without it the app finds none, as on a computer that has none.
+   * the run's own (keyring.mjs). Without it the app finds none, as on a computer that has none. `net`: `{ helper }`, the
+   * debug networking helper for pairing with the phone on a private server, with Mousse Plus turned off.
    */
-  constructor({ home, log, managed, keyring }) {
+  constructor({ home, log, managed, keyring, net }) {
     this.home = home
     this.managed = managed
     this.root = managed ? join(home, 'app') : root
@@ -53,12 +54,14 @@ export class Desktop {
       // The app must find no desktop session of the person's.
       DBUS_SESSION_BUS_ADDRESS: keyring?.address ?? 'disabled:',
       ...(!keyring && { GROUPS_BENCH_NO_KEYRING: '1' }),
-      ...(managed && {
-        MOUSSE_NET_HELPER: managed.helper,
+      ...((managed || net) && {
+        MOUSSE_NET_HELPER: (managed || net).helper,
         // The helper's key is a file in the run's folder: its keystore is not what is tested here.
         MOUSSE_NET_ENGINE_INSECURE_FILE_KEY: '1',
         MOUSSE_NET_QUIC: '0'
-      })
+      }),
+      // No Mousse Plus at all: pairing on loopback needs none, and the real one must never be asked.
+      ...(net && !managed && { MOUSSE_NET_PLUS_URL: 'off' })
     }
   }
 
@@ -128,16 +131,40 @@ export class Desktop {
   }
 
   /** One DevTools command to the window, through the pipe between the bench and its child (desktop-main.mjs). */
-  async send(method, params = {}) {
+  send(method, params = {}) {
+    return this.message({ method, params }, method)
+  }
+
+  async message(body, what) {
     if (!this.app?.child.connected) throw new Error('the desktop window is not open')
     const id = ++this.next
     const answer = new Promise((done) => this.waiting.set(id, done))
-    this.app.child.send({ id, method, params }, () => {})
+    this.app.child.send({ id, ...body }, () => {})
     const reply = await within(answer, 15_000)
     this.waiting.delete(id)
-    if (!reply) throw new Error(`the desktop window did not answer ${method}`)
-    if (reply.error) throw new Error(`${method}: ${reply.error}`)
+    if (!reply) throw new Error(`the desktop window did not answer ${what}`)
+    if (reply.error) throw new Error(`${what}: ${reply.error}`)
     return reply.result
+  }
+
+  /**
+   * SIMULATED: the next system confirmation of a Group change, and only that one, is answered with Confirm by the bench's
+   * stand-in (consent.mjs). Every other is Cancel. No OS check takes place.
+   */
+  armConsent() {
+    return this.message({ bench: 'consent.arm' }, 'consent.arm')
+  }
+  disarmConsent() {
+    return this.message({ bench: 'consent.disarm' }, 'consent.disarm')
+  }
+  /** How often the stand-in answered the Group confirmation with Confirm and with Cancel, and whether one is armed. */
+  consentAnswers() {
+    return this.message({ bench: 'consent.answers' }, 'consent.answers')
+  }
+
+  /** One request of the app's own, as its window makes it (`window.mousse.platformRequest`): no screen is read. */
+  request(method, params = {}) {
+    return this.js(`window.mousse.platformRequest.request(${JSON.stringify(method)}, ${JSON.stringify(params)})`)
   }
 
   async js(expression) {
