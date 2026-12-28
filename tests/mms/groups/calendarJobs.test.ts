@@ -90,6 +90,46 @@ it('never falls back to a wake or a signed route without verified policy state',
   expect(groups.calendarPin).not.toHaveBeenCalled()
 })
 
+it('accepts a signed free/busy pass without inventing action consent and stops after read revocation', async () => {
+  const { groups, owner, projection, pin, stop } = setup()
+  const { state, request } = projection.snapshot
+  const [pass] = request.steps
+  if (pass.kind !== 'pass') throw new Error('Missing test pass')
+  const ability = 'free_busy' as const
+  const call = { ability, resource, input: { start: 1, end: 10 } }
+  const input = digest(call)
+  state.rights[1].scope = [resource]
+  request.steps = [{ ...pass, ability, input,
+    confirmed: pass.confirmed!.map(proof => ({ ...proof, ability, input })) }]
+  const busyPin = { ...pin, kind: ability, providerName: 'calendar_busy', toolName: 'busy' }
+  const selection = { ...projection.selection, digest: revisionFromValue(busyPin) }
+  const signed = { ...projection.signed, call }
+  owner.call.mockImplementation(async () => structuredClone({ ...projection, signed, selection, confirmations: [] }))
+  const resolve = createCalendarJobs(async () => ({
+    groups: { ...groups, calendarPin: async () => ({ pin: busyPin, calendar: resource }) }
+  }))
+  const job = await resolve(profileId, groupId, requestId, stop.signal)
+  const current = await job!.work.current(requestId)
+  expect(job!.work.confirmations(current)).toEqual([])
+  expect(job!.bindings.selected(signed.fence, ability, resource)).toEqual(busyPin)
+  state.rights[1].scope = []
+  await expect(job!.work.current(requestId)).rejects.toThrow()
+  expect(job!.bindings.selected(signed.fence, ability, resource)).toBeUndefined()
+})
+
+it.each(['digest', 'installation', 'step'])('requires a complete native %s before pin lookup', async reason => {
+  const { projection, job, groups } = setup()
+  if (reason === 'digest') projection.selection.digest = 'partial'
+  if (reason === 'installation') projection.selection.installationId = ' '
+  if (reason === 'step') {
+    projection.snapshot.request.steps[0].id = 'short'
+    projection.signed.fence.step = 'short'
+    projection.confirmations[0].step = 'short'
+  }
+  expect(await job()).toBeUndefined()
+  expect(groups.calendarPin).not.toHaveBeenCalled()
+})
+
 it.each(['missing', 'duplicate', 'place', 'author', 'readers', 'broader', 'source'])(
   'rejects a partial signed question before tool discovery (%s)', async reason => {
     const { projection, job, groups } = setup()

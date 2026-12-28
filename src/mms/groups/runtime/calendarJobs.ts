@@ -108,6 +108,7 @@ function checkSnapshot(snapshot: Snapshot, identity: CalendarIdentity, requestId
   const use = { ability, resource, input: digest(signed.call), confirmed }
   let target = slip.bot
   for (const step of request.steps) {
+    requireJob(typeof step.id === 'string' && /^[0-9a-f]{64}$/.test(step.id))
     if (step.kind !== 'pass') continue
     requireJob(step.ability === ability && step.resource === resource && step.input === use.input &&
       (!step.confirmed || step.confirmed.every(coversJob)))
@@ -124,7 +125,8 @@ function checkSnapshot(snapshot: Snapshot, identity: CalendarIdentity, requestId
     requireJob(localBot === slip.bot && isDeepStrictEqual(call, signed.call) &&
       /^[0-9a-f]{64}$/.test(content) && steps.length > prefix &&
       isDeepStrictEqual(steps.slice(0, prefix), request.steps) &&
-      steps.slice(prefix).every(step => step.kind === 'pass' && step.ability === ability &&
+      steps.slice(prefix).every(step => step.kind === 'pass' && /^[0-9a-f]{64}$/.test(step.id) &&
+        step.ability === ability &&
         step.resource === resource && step.input === use.input &&
         (!step.confirmed || step.confirmed.every(coversJob))))
     const passed = execution(snapshot, signed)
@@ -195,9 +197,11 @@ function dispatch(projection: Projection, identity: CalendarIdentity, requestId:
   const { profileId, groupId, nativeProfile } = identity
   const { isolatedProfileId } = selection
   requireJob(projection.groupId === groupId && projection.requestId === requestId &&
-    Array.isArray(confirmations) && isolatedProfileId && isolatedProfileId !== profileId &&
-    isolatedProfileId !== nativeProfile && selection.installationId && selection.digest &&
-    selection.resourceId === signed.call.resource &&
+    Array.isArray(confirmations) && typeof isolatedProfileId === 'string' && isolatedProfileId.trim() &&
+    isolatedProfileId !== profileId && isolatedProfileId !== nativeProfile &&
+    typeof selection.installationId === 'string' && selection.installationId.trim() &&
+    typeof selection.digest === 'string' && /^[0-9a-f]{64}$/.test(selection.digest) &&
+    selection.resourceId === signed.call.resource && /^[0-9a-f]{64}$/.test(selection.resourceId) &&
     !Object.hasOwn(signed, 'profileId') && !Object.hasOwn(signed, 'isolatedProfileId') &&
     (signed.kind === 'run' || signed.kind === 'receive') &&
     isDeepStrictEqual(exactCall(signed.call), signed.call) &&
