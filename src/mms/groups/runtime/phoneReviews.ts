@@ -3,6 +3,7 @@ import type { GroupPermissionEvent, PhoneBotReview, PhoneBotState } from '../../
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import { digest } from '../abilities/inputs'
 import type { GroupPermissionHandlers } from '../registerPermissions'
+import { validPermissionInput } from '../validation'
 import type { phoneAuthority, phoneJournal } from './phoneAuthority'
 
 export const reviewMethods = ['groups.phone.review.list', 'groups.phone.review.confirm', 'groups.phone.review.end'] as const
@@ -62,7 +63,13 @@ export class PhoneReviews {
     const { auth, lifetime, journal } = local
     const sheet = structuredClone(original)
     const { groupId, mousseBotId } = sheet.input
-    if (groupId !== auth.groupId || lifetime.aborted) unavailable()
+    if (groupId !== auth.groupId || lifetime.aborted || Object.hasOwn(sheet.input, 'opId') ||
+        !validPermissionInput('groups.personal.add', { ...sheet.input, opId })) unavailable()
+    // A request may reserve a slot only when the local sheet covers the exact selection.
+    const selected = new Set(sheet.input.skills)
+    if (sheet.skills.length !== selected.size || sheet.skills.some(skill =>
+      !selected.delete(skill.id) || ![skill.name, skill.version, skill.text].every(
+        value => typeof value === 'string' && value.trim().length > 0))) unavailable()
     const hash = digest({ binding: auth.binding, opId, sheet })
     const result = await journal.reserve(opId, mousseBotId, hash)
     auth.check()

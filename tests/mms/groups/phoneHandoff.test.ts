@@ -26,6 +26,19 @@ function setup() {
   return { reviews, list, yes, end, watch, local, sheet, call, confirm }
 }
 
+it('queues nothing when the local review cannot account for every selected skill or the exact input', async () => {
+  const { reviews, sheet, local, list, call } = setup()
+  const skill = sheet.skills[0]!
+  for (const skills of [[], [skill, skill], [{ ...skill, id: 'other' }], [{ ...skill, version: '' }],
+    [{ ...skill, name: ' ' }], [{ ...skill, text: '' }]]) {
+    await expect(reviews.offer(local, 'one', { ...sheet, skills })).rejects.toMatchObject({ code: 'not_available' })
+  }
+  const changed = { ...input, opId: 'different' }
+  await expect(reviews.offer(local, 'one', { ...sheet, input: changed })).rejects.toMatchObject({ code: 'not_available' })
+  expect(call).not.toHaveBeenCalled()
+  expect((await list()).requests).toEqual([])
+})
+
 it('binds local consent to the reserved sheet and admits the original copy once', async () => {
   const { reviews, sheet, local, list, yes, confirm, call } = setup()
   await reviews.offer(local, 'one', sheet)
