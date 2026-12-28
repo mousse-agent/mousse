@@ -249,7 +249,8 @@ export function browserTools(host: AppToolHost): MousseTool[] {
       handler: (args, ctx) => run(async () => {
         const reason = args.reason
         if (typeof reason !== 'string') throw new AgentBrowserError('invalid', 'reason must be a short text request.')
-        const done = await browser().requestHuman(caller(ctx), tabIdOf(args.tabId), reason, ctx.signal)
+        const ask = () => browser().requestHuman(caller(ctx), tabIdOf(args.tabId), reason, ctx.signal)
+        const done = await (ctx.turn.bot?.waitsForOwner ? ctx.turn.bot.waitsForOwner(ask) : ask())
         const next = done.status === 'waiting_for_human'
           ? 'End your turn now. This work resumes once the person says it is done, and you must call browser_observe before acting.'
           : 'The person handed the tab back. Observe it before acting.'

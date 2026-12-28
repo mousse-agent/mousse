@@ -397,16 +397,6 @@ function NotSentLine({ onRetry }: { onRetry(): void }) {
 }
 
 /**
- * How long a bot's reply took: from the message it answers to the reply, when that message is loaded; undefined
- * otherwise.
- */
-export function workedMs(message: Pick<BotChatMessage, 'at'>, asked: Pick<BotChatMessage, 'at'> | undefined): number | undefined {
-  if (!asked) return undefined
-  const ms = Date.parse(message.at) - Date.parse(asked.at)
-  return Number.isFinite(ms) && ms >= 0 ? ms : undefined
-}
-
-/**
  * `starts`: the first message of its group, with the group's space above it (messageGroups.ts). `time`: shows its time
  * (the last of a run in one minute does). `marks`: what the bot's replies left on it.
  */
@@ -465,7 +455,7 @@ const sameBotMessage = (a: BotMessageProps, b: BotMessageProps) => a.message ===
 
 /**
  * `quote`: show the message this one answers (it is not the one right above). `starts`: the first of its group, with the group's space
- * above it. `time`: shows its time (the last of a run in one minute does). `asked`: the message it answers, when loaded (how long it took). `onApplet`: opens one of its applets beside
+ * above it. `time`: shows its time (the last of a run in one minute does). `asked`: the message it answers, when loaded. `onApplet`: opens one of its applets beside
  * the chat. `live`: the chat's turn, not posted yet: its typing dots, then its reply as it is written (`BotTurnBody`); its
  * message, once posted, is drawn in this same bubble (`useReplyKeys`, `useWorkBubble`). `follow`: keeps the chat's end
  * in view as the bubble grows, given the bubble's message so a tall one stops at its start.
@@ -574,8 +564,6 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
   const shownFiles = useMemo(() => previewFiles(media.files, message.attachments), [media.files, message.attachments])
   const lostChips = failed.size ? media.images.filter((image) => image.path && failed.has(image.path) && !image.chip) : []
   const pictures = shownImages.length > 0
-  // The steps behind one quiet line: "Worked for 32s" when it is known how long it took, else "Steps", never dropped.
-  const ms = workedMs(message, asked)
   // The owner's reaction: one per message, set, replaced or removed here; the bot is told on its next chat turn.
   const react = (emoji: string | null) => void store().react(bot.id, message.id, emoji)
   // After a pick the bar goes, and stays gone while the pointer stays on the message; the focus goes to the bubble.
@@ -634,7 +622,8 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
       {message.error && <BotErrorLine error={errorActionShown(bot, message.error.action) ? message.error : { ...message.error, action: undefined }} onAction={onAction} settled={settled} onRetry={away ? undefined : onRetry} />}
       {stepsOpen && <BotSteps botId={bot.id} chips={steps} commands={commands} />}
       {(hasSteps || time && (!message.action || message.action.status === 'open')) && <div className="bot-bubble-foot">
-        {hasSteps && <WorkedToggle ms={ms} open={stepsOpen} onToggle={() => setStepsOpen((open) => !open)} />}
+        {/* The steps behind one quiet line: "Worked for 32s" when the bot's computer knows how long, else "Steps". */}
+        {hasSteps && <WorkedToggle ms={message.workedMs} open={stepsOpen} onToggle={() => setStepsOpen((open) => !open)} />}
         {time && (!message.action || message.action.status === 'open') && <BubbleTime at={message.action?.askedAt ?? message.at} label={message.action?.status === 'open' ? 'Asked · ' : undefined} />}
       </div>}
       {message.reaction && <BotReactionBadge emoji={message.reaction} onRemove={() => { if (!away) react(null) }} />}

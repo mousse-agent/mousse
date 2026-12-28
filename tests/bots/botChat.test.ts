@@ -10,6 +10,8 @@ import { readdirSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BotEngine } from '../../src/mms/bots/activation/BotEngine'
+import { remoteBotMessage } from '../../src/mms/bridge/remote/RemoteBots'
+import { browserTools } from '../../src/mms/run/mcp/appTools/browser'
 import { botFixture, chatOf, createBot, finish, flush, runDispatch, start, type BotFixture } from './botFixture'
 
 let f: BotFixture
@@ -53,6 +55,87 @@ describe('bots.chat.prepare', () => {
     f.bots.service.chatPrepare(botId)
     expect(prepareThread).toHaveBeenCalledTimes(1)
     expect(() => f.bots.service.chatPrepare('bot-ffffffffffff')).toThrow(/No bot/)
+  })
+})
+
+// The time under a reply ("Worked for 12s") is what the bot worked for it, never how long after the owner's message it
+// came. Inputs: a wait between two turns of one activation (the first posted its own message, or nothing), a wait for the
+// owner inside a turn's call (one, two at once, a step in the turn's browser), and a message no turn wrote.
+describe('how long the bot worked for a reply', () => {
+  const HOUR = 3_600_000
+  const times = () => chatOf(f, botId).slice(-2).map((row) => [row.text, row.workedMs])
+
+  it('a reply hours after the message it answers says its own work, also in a chat on another device', async () => {
+    const asked = await send('Start a thread for my notes', 'worked-1')
+    const { id } = chatActivation()
+    const { payload, prepared } = await start(f, id)
+    f.clock.now += 20_000
+    prepared.authority.check(threadCall)
+    await finish(f, payload, 'interrupted', { text: 'May I use your threads?', outcome: { interruptedBy: 'bot_wall' } })
+    f.clock.now += 7 * HOUR
+    await f.bots.service.answer(botId, f.store.openAsks(botId)[0]!.id, 'allow')
+    await flush()
+    const next = await start(f, id, 2)
+    f.clock.now += 12_000
+    await finish(f, next.payload, 'completed', { text: 'Made it.' })
+    expect(times()).toEqual([['May I use your threads?', 20_000], ['Made it.', 12_000]])
+    const reply = chatOf(f, botId).at(-1)!
+    expect(reply.replyTo?.id).toBe(asked.id)
+    expect(remoteBotMessage(reply, botId).workedMs).toBe(12_000)
+    expect(chatOf(f, botId).find((row) => row.id === asked.id)).not.toHaveProperty('workedMs')
+  })
+
+  it('a turn cut off before it said anything counts with the one that went on, without the hours between them', async () => {
+    await send('Sort my notes', 'worked-2')
+    const { id } = chatActivation()
+    const { payload } = await start(f, id)
+    f.clock.now += 30_000
+    await finish(f, payload, 'interrupted', { outcome: { interruptedBy: 'daemon_restart' } })
+    f.bots.close()
+    f.clock.now += 7 * HOUR
+    f.bots = new BotEngine(f.host)
+    await f.bots.reconcileOnStartup()
+    const next = await start(f, id, 2)
+    f.clock.now += 12_000
+    await finish(f, next.payload, 'completed', { text: 'Sorted.' })
+    expect(times()).toEqual([['Sort my notes', undefined], ['Sorted.', 42_000]])
+  })
+
+  it.each([
+    ['one call', [[0, 50]]],
+    ['two calls at once', [[0, 40], [10, 50]]]
+  ])('a turn that waits for its owner in the middle leaves the wait out: %s', async (_what, waits) => {
+    await send('What is the weather?', 'worked-3')
+    const { payload, prepared } = await start(f, chatActivation().id)
+    f.clock.now += 5_000
+    const began = f.clock.now
+    const answers = new Map<number, () => void>()
+    const steps = waits.flatMap(([from, to], call) => [{ at: from!, call, asks: true }, { at: to!, call, asks: false }]).sort((a, b) => a.at - b.at)
+    for (const step of steps) {
+      f.clock.now = began + step.at * 60_000
+      if (step.asks) void prepared.authority.waitsForOwner!(() => new Promise<void>((resolve) => answers.set(step.call, resolve)))
+      else answers.get(step.call)!()
+      await flush()
+    }
+    f.clock.now += 4_000
+    await finish(f, payload, 'completed', { text: 'It rains.' })
+    expect(times().at(-1)).toEqual(['It rains.', 9_000])
+  })
+
+  it('a turn that waits for its owner to act in its browser leaves that out too', async () => {
+    await send('Book the table', 'worked-4')
+    const { payload, prepared } = await start(f, chatActivation().id)
+    f.clock.now += 5_000
+    const owner = Promise.withResolvers<{ tabId: string; status: 'resumed' }>()
+    const ask = browserTools({ browser: () => ({ requestHuman: () => owner.promise }) } as never).find((tool) => tool.name === 'browser_request_human')!
+    const asked = ask.handler({ reason: 'Tick the box' }, { caller: { threadId: payload.threadId, runId: payload.runId }, turn: { bot: prepared.authority }, signal: new AbortController().signal } as never)
+    await flush()
+    f.clock.now += HOUR
+    owner.resolve({ tabId: 'tab-1', status: 'resumed' })
+    expect((await asked).isError).toBeFalsy()
+    f.clock.now += 4_000
+    await finish(f, payload, 'completed', { text: 'Booked.' })
+    expect(times().at(-1)).toEqual(['Booked.', 9_000])
   })
 })
 
