@@ -167,7 +167,8 @@ describe('groups.watch', () => {
     const pendingCall = reader.call('groups.private.channels', { groupId }, new AbortController().signal)
     await tick()
     child.receive({ re: child.requests.at(-1)!.id, error: 'owner_changed' })
-    await expect(pendingCall).rejects.toMatchObject({ code: 'owner_changed' })
+    // The session ended with that answer, and an ended session never says more than this.
+    await expect(pendingCall).rejects.toMatchObject({ code: 'cannot_check' })
     expect(reader.lifetime.aborted).toBe(true)
     expect(child.kill).not.toHaveBeenCalled()
     await groups.close()
