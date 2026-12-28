@@ -15,7 +15,13 @@ export const phoneOps = ['groups.personal.phone.reserve', 'groups.personal.phone
   'groups.personal.phone.confirm', 'groups.personal.phone.revoke'] as const
 export type PersonalOp = typeof admissionOps[number] | typeof phoneOps[number] | 'groups.rights.read' | 'groups.rights.save'
 export type PersonalProfile = Pick<PersonalManagementPort, 'chat'> & Pick<NativePersonalSession, 'choices'> & {
+  admitted?(binding: PersonalBinding): Promise<void>
   calendarOwner?: CalendarOwner
+}
+export type PersonalBinding = {
+  groupId: string; channelId: string; botId: string; mousseBotId: string; opId: string
+  memberId: string; epoch: string; owner: string
+  admission: import('../abilities/personal').PersonalAdmission
 }
 export type PhonePeer = {
   caller: BridgeCaller
@@ -129,7 +135,13 @@ export async function livePersonal(live: Live, profile: PersonalProfile) {
     },
     async call(method, input, signal) {
       check(method === 'groups.personal.list' || method === 'groups.personal.add')
-      return call(method, input as Record<string, unknown>, signal)
+      const result = await call(method, input as Record<string, unknown>, signal)
+      if (method === 'groups.personal.add' && hex(result.botId)) {
+        const { channelId, mousseBotId, opId, admission } = input as PersonalBinding
+        await profile.admitted?.({ groupId, channelId, mousseBotId, opId, admission, botId: result.botId,
+          memberId, epoch: initial.epoch, owner: initial.owner })
+      }
+      return result
     },
     async lookup(key, signal) {
       const result = await call('groups.personal.status', key, signal)
@@ -209,9 +221,13 @@ export async function livePersonal(live: Live, profile: PersonalProfile) {
           groupId, opId, phoneIdentity: auth.deviceId, binding: auth.binding, add
         }, signal, authorized)
         auth.check()
+        if (result.state === 'added' && hex(result.botId)) await profile.admitted?.({
+          groupId, channelId: input.channelId, mousseBotId: input.mousseBotId, opId, admission,
+          botId: result.botId, memberId, epoch: initial.epoch, owner: initial.owner
+        })
         return phoneOutcome(result)
       }
     }, method, raw)
   }
-  return { port, phone }
+  return { port, phone, epoch: initial.epoch, owner: initial.owner }
 }

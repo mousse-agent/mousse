@@ -24,6 +24,8 @@ export interface GroupRespondersDeps {
   /** Whose Groups the client holds now (`ManagedHosted.groupsOwner`). Undefined while that can't be told. */
   owner: () => string | undefined
   models: ResponderModels
+  route?: (id: string) => Pick<ResponderSettings, 'instanceId' | 'model'> | undefined
+  personal?: (binding: NonNullable<Kept['personal']>, asker: string, signal: AbortSignal) => Promise<string | undefined>
   codec?: () => SecretCodec
   /** A missing proof holds work. Runner preferences never establish authority. */
   rights?: (groupId: string) => Authority | undefined | Promise<Authority | undefined>
@@ -161,6 +163,22 @@ export class GroupResponders {
     this.store = new ResponderStore(deps.root, deps.profileId, deps.codec ?? createSecretCodec)
   }
 
+  async admitted(personal: NonNullable<Kept['personal']>) {
+    const { groupId, channelId, memberId, botId, admission, mousseBotId } = personal
+    const { account } = this.mine()
+    if (this.runs.has(botId)) return
+    const route = this.deps.route?.(mousseBotId)
+    if (!route) throw refusal('cannot_check')
+    const opId = operation('personal', botId)
+    const bot: Bot = {
+      v: 1, profile: this.deps.profileId, account, groupId, channelId, memberId, botId, opId,
+      personal, name: admission.name, instructions: '', allowed: [memberId], ...route,
+      enrolled: true, expectedRevision: '0', enabled: true, saves: [{ opId, request: opId }]
+    }
+    this.keep(bot)
+    await this.adopt(bot).begun
+  }
+
   /** At startup, and after a link changed. */
   start(): void {
     this.release()
@@ -223,7 +241,7 @@ export class GroupResponders {
     if (!still()) throw refusal('unavailable')
     if (info.myMemberId !== at.memberId) throw refusal('access_denied')
     for (const run of known) if (this.current(run) && !info.bots.some((bot) => bot.botId === run.kept.botId)) this.forget(run)
-    const bots = [...this.runs.values()].filter((run) => isAt(run.kept, at)).map((run): Responder => {
+    const bots = [...this.runs.values()].filter((run) => !run.kept.personal && isAt(run.kept, at)).map((run): Responder => {
       const { botId, name, instructions, instanceId, model, allowed, everyone, followUp } = run.kept
       return {
         botId,
@@ -292,7 +310,7 @@ export class GroupResponders {
     if (!still()) throw refusal('unavailable')
     const { opId } = change
     const asked: SavedAs = { opId, request: requestOf(change), ...(change.botId ? { edit: true as const } : {}) }
-    const here = [...this.runs.values()].filter((run) => isAt(run.kept, change))
+    const here = [...this.runs.values()].filter((run) => !run.kept.personal && isAt(run.kept, change))
     const repeats = here.find((run) => savedBy(run.kept, opId))
     let made = change.botId ? here.find((run) => run.kept.botId === change.botId) : (repeats ?? here.find((run) => run.kept.unfinished && run.kept.name === change.name))
     if (change.botId && !made) throw refusal('not_found')
@@ -717,7 +735,25 @@ export class GroupResponders {
         const row = page.mentions.find(m => m.cursor === question.cursor)
         if (!row || row.channelId !== channelId || row.messageId !== messageId || row.memberId !== memberId ||
             row.truncated || createHash('sha256').update(row.text).digest('hex') !== hash) return
-        if (!row.allowed) return
+        if (row.allowed !== true) return
+        const { personal } = run.kept
+        if (personal) {
+          const route = () => {
+            const model = this.deps.route?.(personal.mousseBotId)
+            return model?.instanceId === run.kept.instanceId && model?.model === run.kept.model
+          }
+          if (!route()) return
+          const pin = await this.deps.personal?.(personal, memberId, run.over.signal)
+          if (!still()) continue
+          if (!pin || !route()) return
+          const grant = operation('personal', groupId, channelId, botId, messageId, memberId, access.info.revision, pin)
+          if (old && old.proof?.grant !== grant) return
+          return {
+            still: () => still() && route(), proof: { grant, textDigest: hash },
+            publish: (opId: string, text: string, current: () => boolean) =>
+              this.deps.groups.managed('groups.bots.reply', { groupId, botId, opId, channelId, text, replyTo: messageId }, { still: current })
+          }
+        }
         const rights = await authority.call('groups.rights.read', { groupId, botId }, run.over.signal)
         if (!still()) continue
         if (rights.groupId !== groupId || rights.botId !== botId || rights.personal !== false ||
@@ -732,6 +768,7 @@ export class GroupResponders {
             this.deps.groups.managed('groups.bots.reply', { groupId, botId, opId, channelId, text, replyTo: messageId }, { still: current })
         }
       }
+      if (run.kept.personal) return
       const permit = await authority.permit({ groupId, channelId, botId, hostId, memberId, messageId, textDigest: hash }, run.over.signal)
       this.mustLive(run)
       if (!still()) continue
@@ -787,7 +824,12 @@ export class GroupResponders {
     run.asking = { pending: current, stop }
     let reply = ''
     try {
-      reply = fitted(await untilStopped((async () => this.deps.models.reply(settingsOf(run.kept), text, signal))(), signal))
+      reply = fitted(await untilStopped((async () => this.deps.models.reply({
+        ...settingsOf(run.kept),
+        instructions: run.kept.personal
+          ? [run.kept.personal.admission.about, ...run.kept.personal.admission.skills.map(s => s.text)].join('\n')
+          : run.kept.instructions
+      }, text, signal))(), signal))
     } catch (error) {
       this.mustLive(run)
       if (!stop.signal.aborted) console.warn('[groups] a bot could not answer', { code: codeOf(error) ?? (error as Error)?.name })

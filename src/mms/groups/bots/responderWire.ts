@@ -75,6 +75,7 @@ export type Kept = Omit<ResponderChange, 'botId'> & {
   enabled: boolean
   /** Once enrolled, local settings can never authorize an answer again. */
   enrolled?: true
+  personal?: import('../runtime/livePersonal').PersonalBinding
   /** The last mention that is done with. Missing: mentions up to now are not answered (`prime`). */
   cursor?: string
   /** The mention being answered. */
@@ -89,7 +90,10 @@ export const validKept = (value: unknown): value is Kept =>
   shape(
     value,
     { ...place, ...settings, opId: token, expectedRevision: count, account: owner, v: (v) => v === 1, profile: (v) => typeof v === 'string', enabled: (v) => typeof v === 'boolean', saves: (v) => Array.isArray(v) && v.length >= 1 && v.every(savedAs) },
-    { botId: id, everyone, followUp: id, enrolled: (e) => e === true, unfinished: (v) => v === true, cursor: count, pending }
+    { botId: id, everyone, followUp: id, personal: p => shape(p, {
+      groupId: id, channelId: id, botId: id, memberId: id, mousseBotId: token, opId: token,
+      epoch: token, owner: token, admission: a => !!a && typeof a === 'object'
+    }), enrolled: (e) => e === true, unfinished: (v) => v === true, cursor: count, pending }
   ) && oneRule(value) && notItself(value)
 
 const strict = <T>(value: unknown, valid: boolean): T => {
