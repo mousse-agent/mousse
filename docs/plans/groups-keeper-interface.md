@@ -151,3 +151,30 @@ Focused first: no network, an in-memory keeper and a fake clock. Each refusal si
 | An always-on keeper, and the change to the availability promise (11.3) | Owner |
 | Where Plus runs the keeper, separately from the Group server | Plus |
 | What the independent witness is (a second keeper, or proofs devices hold), and how it gets every entry | Protocol review |
+
+## 9. The two-machine recovery proof
+
+This is the base plan's first proof (11.6, step 1), narrowed to what S1 needs. It is separate from app E2E: no apps, no accounts, no Plus, only synthetic records.
+
+**Isolation.** Two authorized test machines, A (Group server and its gate) and B (keeper). A third role, W (the independent witness), runs on B under a different key and data folder. That is a simulation of a third failure domain, and the report says so. Each run creates fresh data folders under a temporary directory, uses generated keys and made-up members, and deletes everything at the end. Nothing touches production state or a real Group. Binaries come from one CI build of a single commit (Linux x86_64 artifact and Windows artifact), checked by checksum; nothing is compiled on the test machines.
+
+**Runs.** Each run has a refusal case and, next to it, the allowed case it differs from.
+
+| # | Step | Expected |
+|---|---|---|
+| R1 | Confirm: append a member removal at the keeper, then stop A before it stores the receipt | A restarts, is `Behind`, catches up, opens; the removed member is out |
+| R2 | Restore A's folder from before the removal (with its memory), keeper current | A stays closed (`Behind`); after catch-up it opens without the member |
+| R3 | Restore A and the keeper together from before the removal; witness current | A stays closed: the witness disagrees |
+| R4 | Restore all three from the same old copy | A opens on old state. **Expected failure of the design**: recorded, and the reason an independent copy must be in another failure domain |
+| R5 | Stale writer: fence A for A′ while A keeps running and serving | A's next release is refused (fresh proof is ahead); A never reopens; A′ opens |
+| R6 | Removal during upload: a send authorized before a removal, committed after | Commit refused; resealed without the member, committed once |
+| R7 | Lost answers: drop the keeper's reply to an append and to a commit, then retry | One receipt each; a changed retry is `id_conflict` |
+| R8 | Power loss: kill B during an append (before and after its commit) | Either no receipt and nothing stored, or the receipt and the entry; never one without the other |
+
+**Pass.** Every expected line holds on two physical machines, with the packet captures and both data folders' row counts kept as evidence. R4 is reported as a known limit, not a pass.
+
+**Prerequisites (not met today).**
+1. A keeper service: `groups-log`'s SQLite keeper behind a small authenticated network endpoint (the wire format the protocol review fixes). Only an in-process crate exists.
+2. The server gate wired into `mousse-spaces` for restricted content. Today the gate is a library with tests.
+3. CI artifacts for the commit under test. mousse-spaces CI builds and tests but uploads no binaries.
+4. A decision on what W really is (section 8).
