@@ -121,6 +121,15 @@ export async function livePersonal(live: Live, profile: PersonalProfile) {
     check(allowed())
     try { return await live.send(op, input, signal, allowed) } finally { await verify(signal) }
   }
+  async function startResponder(binding: PersonalBinding, signal: AbortSignal) {
+    if (!profile.admitted) return
+    // Native admission has committed. A local runner failure leaves the bot
+    // silent, but cannot undo that commit or justify a second admission.
+    try { await profile.admitted(binding) } catch {
+      console.warn('[Groups] Could not start the admitted personal bot.')
+    }
+    await verify(signal)
+  }
   const stream = nativePersonal({
     profileId, memberId, stay, groupId, methods, lifetime, current,
     async choices(signal) {
@@ -138,8 +147,8 @@ export async function livePersonal(live: Live, profile: PersonalProfile) {
       const result = await call(method, input as Record<string, unknown>, signal)
       if (method === 'groups.personal.add' && hex(result.botId) && Object.keys(result).length === 1) {
         const { channelId, mousseBotId, opId, admission } = input as PersonalBinding
-        await profile.admitted?.({ groupId, channelId, mousseBotId, opId, admission, botId: result.botId,
-          memberId, epoch: initial.epoch, owner: initial.owner })
+        await startResponder({ groupId, channelId, mousseBotId, opId, admission, botId: result.botId,
+          memberId, epoch: initial.epoch, owner: initial.owner }, signal)
       }
       return result
     },
@@ -221,10 +230,11 @@ export async function livePersonal(live: Live, profile: PersonalProfile) {
           groupId, opId, phoneIdentity: auth.deviceId, binding: auth.binding, add
         }, signal, authorized)
         auth.check()
-        if (result.state === 'added' && hex(result.botId)) await profile.admitted?.({
+        if (result.state === 'added' && hex(result.botId)) await startResponder({
           groupId, channelId: input.channelId, mousseBotId: input.mousseBotId, opId, admission,
           botId: result.botId, memberId, epoch: initial.epoch, owner: initial.owner
-        })
+        }, signal)
+        auth.check()
         return phoneOutcome(result)
       }
     }, method, raw)

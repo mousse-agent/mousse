@@ -409,6 +409,7 @@ const serverInputs = {
   'groups.create': exact({ ...op, target: exact({ serverHandle: handle }), name, displayName: name }),
   'groups.status': exact(deviceOp),
   'groups.devices': (v: unknown) =>
+    exact({ ...group, action: a => a === 'link' })(v) ||
     exact({ ...group, action: (a) => a === 'list' }, { cursor: id, revoked: flag })(v) ||
     exact({ ...edit, action: (a) => a === 'approve', requestId: id })(v) ||
     exact({ ...edit, action: (a) => a === 'revoke', deviceId: id })(v) ||
@@ -429,6 +430,7 @@ const serverOutputs = {
   'groups.create': creationState,
   'groups.status': (v: unknown) => creationState(v) || exact({ state: (s) => s === 'retry' })(v),
   'groups.devices': (v: unknown) =>
+    exact({ ...group, locator, expires: millis })(v) ||
     exact(
       {
         ...group,
@@ -690,7 +692,8 @@ export const validWatchInput = exact({ ...group, channelIds: (v) => list(id)(v) 
 const watchTag = { watchId: (v: unknown) => typeof v === 'string' && /^[1-9]\d{0,19}$/.test(v) }
 const watchAck = exact(
   { ...group, channels: list(exact({ channelId: id, head: count }, { maxRead: count, floor: count }), 'channelId') },
-  { ...watchTag, revision: count, notLive: exact({ channelIds: (v) => list(id)(v) && (v as unknown[]).length > 0, reason: (v) => v === 'server_update' }) }
+  // `private`: this Group has private conversations on this watch. Whether one may be read is asked of each call anyway.
+  { ...watchTag, revision: count, private: (v) => v === true, notLive: exact({ channelIds: (v) => list(id)(v) && (v as unknown[]).length > 0, reason: (v) => v === 'server_update' }) }
 )
 /** The client's `groups.watch` reply: the same Group, and every channel asked for, covered or named as not live. */
 export function validWatchAck(input: GroupWatchInput, value: unknown): value is { groupId: string; channels: { channelId: string; head: string; maxRead?: string; floor?: string }[]; watchId?: string; revision?: string; notLive?: GroupNotLive } {
@@ -757,6 +760,8 @@ function validServer(method: keyof GroupServerCalls, input: unknown, value: unkn
   if (method !== 'groups.devices') return true
   if ('operationId' in r && r.operationId !== i.operationId) return false
   switch (i.action) {
+    case 'link':
+      return 'locator' in r && r.groupId === i.groupId
     case 'list':
       return 'devices' in r && r.groupId === i.groupId && (!('next' in r) || r.next !== i.cursor)
     case 'approve':

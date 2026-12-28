@@ -177,6 +177,7 @@ import { NetEngineService } from './netEngine/NetEngineService'
 import { fullDevices } from './netEngine/fullDevices'
 import { loginStartQuestion } from './netEngine/loginStart'
 import { GroupService } from './groups/GroupService'
+import { managedCalendarOwner } from './groups/runtime/managedCalendar'
 import { personalAnswer } from './groups/runtime/personalAnswer'
 import { digest as groupChoiceDigest } from './groups/abilities/inputs'
 import { GroupResponders } from './groups/bots/GroupResponders'
@@ -2000,13 +2001,8 @@ export class MmsProfileServices {
     if (this.personalBots) this.groups.setPersonalProfile({
       chat: this.personalBots.service,
       admitted: binding => this.groupResponders.admitted(binding),
-      calendarOwner: identity => {
-        if (identity.profileId !== this.profileId) return
-        const scope = opts?.groupCalendarOwner?.(identity)
-        if (scope && scope.settings !== this.settings &&
-            !pathsOverlap(canonicalPathSync(scope.isolatedProfileRoot), canonicalPathSync(this.homeDir)))
-          return scope
-      },
+      calendarOwner: opts?.groupCalendarOwner && managedCalendarOwner(
+        this.installationHome, this.homeDir, this.profileId, opts.groupCalendarOwner),
       choices: async signal => {
         const registry = await this.skillsRegistry.discover({ refresh: true })
         const skills = []
