@@ -35,7 +35,7 @@ export interface GroupWork {
   /** Local verification of the complete signed chain and source commitments, including revocation and replay. */
   current(requestId: string): Promise<Snapshot>
   /** Content-free receipt in the owner's stream. */
-  record(receipt: AbilityReceipt): void
+  record(receipt: AbilityReceipt): void | Promise<void>
 }
 
 export interface AnswerWork extends GroupWork {
@@ -72,7 +72,7 @@ export function fenceFor(snapshot: Snapshot, route: Route): Fence {
 export function record(work: GroupWork, snapshot: Snapshot, ability: string, result: AbilityReceipt['result']) {
   const { slip, steps } = snapshot.request
   const botIds = [slip.bot, ...steps.flatMap(step => step.kind === 'pass' ? [step.to] : [])]
-  work.record({ ...versions(snapshot), asker: slip.asker, botIds, ability, result })
+  return work.record({ ...versions(snapshot), asker: slip.asker, botIds, ability, result })
 }
 
 /** One operation per instance. A new snapshot can invalidate work, never silently retarget it. */
@@ -131,7 +131,7 @@ export async function answerGroup(work: AnswerWork, requestId: string, signal: A
         ? { do: 'use', ability: call.ability, resource: call.resource, input: digest(call) }
         : { do: 'read', item: question }))
       if (route.do !== 'go') {
-        if (route.do === 'refuse') record(work, snapshot, call?.ability ?? 'answer', 'refused')
+        if (route.do === 'refuse') await record(work, snapshot, call?.ability ?? 'answer', 'refused')
         return route
       }
       initial ??= digest(route)
@@ -141,7 +141,7 @@ export async function answerGroup(work: AnswerWork, requestId: string, signal: A
         source = sourceItem(snapshot, route, call)
         if (!source) return refused
         const events = await work.busy(fence, call.resource, { ...call.input }, signal)
-        record(work, snapshot, call.ability, 'read')
+        await record(work, snapshot, call.ability, 'read')
         slots = freeBusy(call.input, events)
       } else if (stage === 'model') {
         const { profile, question } = work.prompt(fence)

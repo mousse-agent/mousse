@@ -226,6 +226,8 @@ export type ServerTrust = 'known' | 'new' | 'changed'
 export type ChildJoinPreview =
   | { kind: 'standalone'; host: string; fingerprint: string; expires: number; trust?: ServerTrust }
   | { kind: 'managed'; expires: number }
+  /** A link for another device of a member, on a private server. */
+  | { kind: 'device'; host: string; fingerprint: string; expires: number; trust?: ServerTrust }
 export type ChannelEditInput = ChannelEdit
 export type PermissionsInput = Edit & Pick<GroupSummary, 'membersCanAddChannels' | 'membersCanInvite'>
 export type PendingDecision = Edit & { requestId: string; approve: boolean }
@@ -421,6 +423,8 @@ export type DevicesInput =
   | (Edit & { action: 'approve'; requestId: string })
   | (Edit & { action: 'revoke'; deviceId: string })
   | { action: 'add'; operationId: string; group: string; memberId: string; server?: string }
+  // On the new device, from a link. The same call again finishes it; one that ran out asks again, with another code.
+  | { action: 'add'; operationId: string; locator: string }
 export type DevicesResult =
   | (Group & { locator: string; expires: number })
   | DeviceList
@@ -562,7 +566,8 @@ export type JoinPreview = Readonly<
     expires: number
   } & (
     | { kind: 'managed' }
-    | { kind: 'standalone'; host: string; fingerprint: string; trust?: Exclude<ServerTrust, 'known'> }
+    // `device`: the link adds this computer to somebody who is in the Group. It is approved on their other device.
+    | { kind: 'standalone'; host: string; fingerprint: string; trust?: Exclude<ServerTrust, 'known'>; device?: true }
   )
 >
 
@@ -578,7 +583,7 @@ export type JoinResult = JoinBinding &
 
 /**
  * Optional applicant capability. Connect consumes a protected input and parses
- * only a member invitation, locally. No resolution, trust changes or contact
+ * only a member invitation or a private server's device link, locally. No resolution, trust changes or contact
  * until confirm. For a server that is `new`, `connect` only asks it who it is and
  * answers `trust`; nothing is saved before `decision: 'trust'`. Bind the opaque candidate to the complete reviewed destination
  * and Group. Never redirect. Sign-in is only for the configured managed route.

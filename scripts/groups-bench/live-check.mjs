@@ -39,9 +39,11 @@ async function check(name, act, { stops = false } = {}) {
     return true
   } catch (error) {
     results.push({ name, passed: false, why: error.message, ms: Date.now() - start })
-    console.log(`FAILED  ${name}\n        ${error.message}`)
+    console.log(`FAILED  ${name}\n        ${error.message}\n        on screen: ${await screen().catch(() => '?')}`)
     await picture('failed-' + results.length).catch(() => {})
     if (stops) throw error
+    // What this one left open is not the next one's fault.
+    if (await dialog().catch(() => '')) await desktop.click('Close', 3000).catch(() => {})
     return false
   }
 }
@@ -53,11 +55,21 @@ const server = new Server({ binary: resolve(option.server), folder: place('serve
 const desktop = new Desktop({ home: place('mina'), log: log('app') })
 const picture = (name) => desktop.picture(join(out, name + '.png'))
 const dialog = () => desktop.js(`document.querySelector('[role=dialog]')?.innerText.replace(/\\n+/g, ' / ') ?? ''`)
+const screen = () => desktop.js(`(() => {
+  const cut = (s) => (s.length > 600 ? s.slice(0, 600) + '…' : s)
+  const clean = (s) => (s ?? '').replace(/\\s+/g, ' ').trim()
+  const dlg = document.querySelector('[role=dialog]')
+  if (dlg) return 'dialog: ' + cut(clean(dlg.innerText))
+  const head = clean(document.querySelector('.group-conversation .chat-conversation-header')?.innerText)
+  const side = [...document.querySelectorAll('.group-details, .group-settings')].map((el) => (el.getAttribute('aria-label') ?? '') + ': ' + clean(el.innerText)).join(' | ')
+  const alert = [...document.querySelectorAll('[role=alert]')].filter((el) => el.checkVisibility()).map((el) => clean(el.innerText)).join(' | ')
+  return cut([head && 'header: ' + head, side, alert && 'alert: ' + alert].filter(Boolean).join(' || ') || clean(document.body?.innerText))
+})()`)
 
-/** Presses what has this role and name, with a real pointer. */
-async function press(role, name) {
+/** Presses what has this role and name (`inside` a container selector when more than one exists), with a real pointer. */
+async function press(role, name, inside = 'body') {
   const spot = `(() => {
-    const it = [...document.querySelectorAll('[role=${role}]')].filter((x) => { const n = x.getAttribute('aria-label') ?? x.textContent.trim(); return (n === ${JSON.stringify(name)} || n.startsWith(${JSON.stringify(name + ', ID')})) && x.checkVisibility() }).at(-1)
+    const it = [...document.querySelectorAll(${JSON.stringify(inside)})].flatMap((place) => [...place.querySelectorAll('[role=${role}]')]).filter((x) => { const n = x.getAttribute('aria-label') ?? x.innerText.trim(); return (n === ${JSON.stringify(name)} || n.startsWith(${JSON.stringify(name + ', ID')})) && x.checkVisibility() }).at(-1)
     if (!it || it.disabled) return null
     it.scrollIntoView({ block: 'nearest' })
     const r = it.getBoundingClientRect()
@@ -71,13 +83,16 @@ async function press(role, name) {
   await sleep(300)
 }
 /** A change that the system confirms (simulated), pressed once. It has to be over with that one press. */
-async function confirmed(button) {
+async function confirmed(button, { allowUnplaced = false } = {}) {
   await desktop.armConsent()
   await desktop.click(button)
-  await until(`"${button}" is confirmed on the first press`, 25_000, async () => {
+  return until(`"${button}" is confirmed on the first press`, 25_000, async () => {
     const now = await dialog()
     if (/Can’t confirm|could not|Nothing was/.test(now)) throw new Failed('the dialog says: ' + now)
-    return now ? undefined : true
+    if (allowUnplaced && /was added, but it (isn’t in|couldn’t be put in)/.test(now)) {
+      return /isn’t in/.test(now) ? 'pending' : 'refused'
+    }
+    return now ? undefined : 'closed'
   })
 }
 
@@ -150,7 +165,7 @@ try {
   })
 
   await check('a role is saved with one press, though its own event comes before its answer', async () => {
-    await desktop.click('Group settings for Harbour Bakery').catch(() => desktop.click('Group settings'))
+    await desktop.click('Group settings')
     await desktop.click('Roles')
     await desktop.click('Add role')
     await desktop.fill('Role name', 'Finance')
@@ -164,7 +179,7 @@ try {
     if (!(await desktop.has('What Ledger can do'))) await desktop.click('Channel info')
     await desktop.click('What Ledger can do')
     await until('the sheet is there', 20_000, async () => /Answer questions/.test(await dialog()) || undefined)
-    await press('radio', 'Choose')
+    await press('radio', 'Choose', '[role=radiogroup][aria-label="Answer questions"]')
     await desktop.click('Add a role or a person: Answer questions')
     await press('checkbox', 'Finance')
     await confirmed('Save')
@@ -177,7 +192,8 @@ try {
 
   const heads = () => as('sam', async ({ ask, group }) => JSON.stringify([group.channels.map((c) => [c.name, c.channelId]), group.revision, await ask('groups.open', { channelId: group.channels.find((c) => c.name === 'general').channelId }).then((p) => p.head)]))
   let before
-  await check('a private conversation is written and read back in the app (the client names each send)', async () => {
+  const privateMessageVisible = () => desktop.js(`[...document.querySelectorAll('.group-private article')].some((e) => e.innerText.includes(${JSON.stringify(SECRET)}))`)
+  const sent = await check('a private conversation is written and read back in the app (the client names each send)', async () => {
     before = await heads()
     await desktop.openChannel('Harbour Bakery', 'design')
     await desktop.click('Private')
@@ -192,12 +208,13 @@ try {
     await desktop.send('Input.insertText', { text: SECRET })
     await picture('4-private-draft')
     await desktop.press('Enter', 13)
-    await until('the words can be read in the conversation', 25_000, async () => (await desktop.js(`[...document.querySelectorAll('.group-private article')].some((e) => e.innerText.includes(${JSON.stringify(SECRET)}))`)) || undefined)
+    await until('the words can be read in the conversation', 25_000, async () => (await privateMessageVisible()) || undefined)
     await picture('5-private')
     return readers
   })
 
   await check('her own words are not new to her', async () => {
+    must(sent && await privateMessageVisible(), 'the sent private message must be visible before checking unread status')
     const unread = await desktop.js(`[...document.querySelectorAll('.groups-tree [aria-label*="unread"], .group-details [aria-label*="unread"]')].map((e) => e.getAttribute('aria-label')).join()`)
     must(!/private/i.test(unread), 'it says ' + unread)
   })
@@ -240,9 +257,10 @@ try {
     await press('option', 'Travel planner')
     await until('its choices are there', 20_000, async () => /Answer questions/.test(await dialog()) || undefined)
     await desktop.js(`document.querySelector('[role=radiogroup][aria-label="Answer questions"]').scrollIntoView({ block: 'center' })`)
-    await press('radio', 'Everyone')
+    await press('radio', 'Everyone', '[role=radiogroup][aria-label="Answer questions"]')
     await picture('7-own-bot')
-    await confirmed('Add Travel planner')
+    const outcome = await confirmed('Add Travel planner', { allowUnplaced: true })
+    if (outcome !== 'closed') await desktop.click('Close')
     await as('jo', async ({ ask }) => {
       const { bots } = await ask('groups.info')
       const mine = bots.filter((b) => b.name === 'Travel planner')
@@ -251,6 +269,7 @@ try {
       must(!canEdit && abilities.every((a) => !a.to.length), 'Jo is told ' + JSON.stringify(abilities))
     })
     await picture('8-own-bot-here')
+    return outcome === 'closed' ? undefined : `placement: ${outcome}`
   })
   const { confirmed: yes, cancelled } = await desktop.consentAnswers()
   console.log(`SIMULATED system confirmations: ${yes} confirmed, ${cancelled} cancelled`)
@@ -265,4 +284,4 @@ try {
 }
 const failed = results.filter((r) => !r.passed)
 console.log(failed.length ? `${failed.length} of ${results.length} failed` : `all ${results.length} passed`)
-process.exitCode = failed.length || !results.some((r) => r.name.startsWith('one of her own bots')) ? 1 : 0
+process.exit(failed.length || !results.some((r) => r.name.startsWith('one of her own bots')) ? 1 : 0)

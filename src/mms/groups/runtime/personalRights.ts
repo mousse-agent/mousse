@@ -175,15 +175,16 @@ function checkChoice(edit: Save, rights: BotRights, committed: boolean) {
       const pin = pins.find(p => p.id === key)
       const resource = ability.scope?.find(item => item.id === key)
       if (!pin) {
-        requireValid(resource?.on, committed ? 'cannot_check' : 'invalid_params')
-        if (committed) check(!resource.tool || resource.tool.changed === true || ability.paused === 'changed')
+        if (!committed) requireValid(resource?.on, 'invalid_params')
+        else if (resource?.on) check(!resource.tool || resource.tool.changed === true || ability.paused === 'changed')
         continue
       }
       check(resource?.tool?.digest === pin.digest && (!committed || !resource?.tool?.changed))
     }
     if (committed) {
       check(same(to, subjects(ability.to)) && !!choice.alone === !!ability.alone)
-      check(same(scope, (ability.scope ?? []).filter(item => item.on).map(item => item.id)))
+      const active = (ability.scope ?? []).filter(item => item.on).map(item => item.id)
+      check(active.every(item => scope.includes(item)) && pins.every(pin => active.includes(pin.id)))
     }
   }
 }
@@ -198,8 +199,8 @@ export function createPersonalRightsHandlers(port: PersonalRightsPort): GroupPer
       return {
         rights: project(snapshot, input, profileId),
         stored: new Map(snapshot.rights.abilities.flatMap(a =>
-          (a.scope ?? []).filter(item => item.on).map(item =>
-            [a.abilityId + ':' + item.id, item.tool?.digest] as const))),
+          (a.scope ?? []).map(item =>
+            [a.abilityId + ':' + item.id, { digest: item.tool?.digest, on: item.on }] as const))),
         rolesVersion: snapshot.rolesVersion, memberId: snapshot.memberId, installation: snapshot.isolatedProfileId
       }
     } catch (error) {
@@ -252,9 +253,11 @@ export function createPersonalRightsHandlers(port: PersonalRightsPort): GroupPer
           for (const id of ability.scope ?? []) {
             const key = ability.abilityId + ':' + id
             const approval = ability.tools?.find(pin => pin.id === id)
-            requireValid(after.stored.has(key) && (approval
-              ? after.stored.get(key) === approval.digest
-              : before.stored.has(key) && after.stored.get(key) === before.stored.get(key)))
+            // A missing live tool can pause an enabled grant in the UI. Check the stored flag itself.
+            const stored = after.stored.get(key)
+            requireValid(stored && stored.on === !!approval && (approval
+              ? stored.digest === approval.digest
+              : before.stored.has(key) && stored.digest === before.stored.get(key)?.digest))
           }
         }
         return after.rights

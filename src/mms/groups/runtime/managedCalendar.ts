@@ -7,12 +7,17 @@ import { canonicalPathSync, pathsOverlap } from '../../lifecycle/canonicalPath'
 import { createSecretCodec } from '../../providers/secretCodec'
 import { SettingsStore } from '../../settings/SettingsStore'
 import type { CalendarIdentity, CalendarOwner, CalendarSettingsScope } from './calendarSettings'
+import type { GoogleCalendarOffer } from './calendarCatalogue'
+import { provisionGroupGoogleClient } from './googleCalendarClient'
 import { requireCalendarEndpoint } from './isolatedTools'
 
 /** The host must authenticate the managed catalogue and owner consent, including
  * the epoch and membership stay. Return a stable object until the grant ends.
  * No desktop registry, renderer settings or MCP discovery can supply this proof. */
-type Approval = Omit<CalendarSettingsScope, 'codec' | 'isolatedProfileRoot' | 'settings'>
+type Approval = Omit<CalendarSettingsScope, 'codec' | 'isolatedProfileRoot' | 'settings' | 'provisionGoogleClient'> & {
+  google?: GoogleCalendarOffer
+  pickClient?(signal: AbortSignal): Promise<string | undefined>
+}
 export type CalendarApprovalSource = (identity: CalendarIdentity) => Approval | undefined
 
 // The manager reads only this in-memory allowlist. Never assemble settings from
@@ -43,9 +48,13 @@ export function managedCalendarOwner(installation: string, profile: string, prof
     try {
       const grant = resolve({ ...identity })
       if (!grant || grant.profileId !== profileId || grant.ownerId !== identity.owner ||
-          grant.groupId !== identity.groupId || grant.lifetime.aborted || !grant.catalogue.length ||
+          grant.groupId !== identity.groupId || grant.lifetime.aborted ||
           !grant.isolatedProfileId || [profileId, identity.nativeProfile].includes(grant.isolatedProfileId) ||
           !grant.active(profileId, grant.groupId, grant.isolatedProfileId)) return
+      if (grant.google) {
+        if (grant.catalogue.length || grant.servers.length || grant.google.isolatedProfileId !== grant.isolatedProfileId ||
+            grant.google.lifetime.aborted || !grant.google.current()) return
+      } else if (!grant.catalogue.length) return
       const key = revisionFromValue(identity)
       const existing = cache.get(grant)
       if (existing) return existing.key === key && !existing.scope.lifetime.aborted ? existing.scope : undefined
@@ -68,6 +77,18 @@ export function managedCalendarOwner(installation: string, profile: string, prof
       ensurePrivateDirectory(root)
       if (!safe()) return
       const scope: CalendarSettingsScope = {
+        ...(grant.google && { google: grant.google, identity: { ...identity }, profileRoot: profile }),
+        ...(grant.google && grant.pickClient && {
+          async provisionGoogleClient(signal: AbortSignal) {
+            const current = () => !signal.aborted && scope.active(profileId, groupId, isolatedProfileId) &&
+              grant.google?.current() && codec.osProtected?.() === true && codec.canEncrypt()
+            if (!current()) return false
+            const json = await grant.pickClient?.(signal)
+            if (!json || !current()) return false
+            provisionGroupGoogleClient(root, codec, json)
+            return true
+          }
+        }),
         profileId, groupId, ownerId, isolatedProfileId, isolatedProfileRoot: root, codec,
         settings: new CalendarSettings(root, ids), lifetime: grant.lifetime,
         servers: structuredClone(grant.servers), catalogue: structuredClone(grant.catalogue),

@@ -3,7 +3,7 @@ import type { HostedAdapter } from './hostedGroupCreation'
 import { serverTrust, type TrustCall } from './serverTrust'
 
 type JoinMethod = 'groups.join.preview' | 'groups.join' | 'groups.join.status' | 'groups.join.cancel'
-type Call = <M extends JoinMethod>(method: M, input: GroupCalls[M][0]) => Promise<GroupCalls[M][1]>
+type Call = <M extends JoinMethod | 'groups.devices' | 'groups.info'>(method: M, input: GroupCalls[M][0]) => Promise<GroupCalls[M][1]>
 export const CHAT_JOIN_METHODS: readonly JoinMethod[] = [
   'groups.join.preview',
   'groups.join',
@@ -53,10 +53,30 @@ export function chatGroupJoin(
   // Bind each local preview to its operation before parsing, so Back can retire even an unfinished preview.
   const candidates = new Map<
     string,
-    { candidateId: string; locator: string; managed: boolean; ready: boolean; changed?: boolean; server?: ReturnType<typeof serverTrust> }
+    { candidateId: string; locator: string; managed: boolean; ready: boolean; changed?: boolean; device?: boolean; server?: ReturnType<typeof serverTrust> }
   >()
   // Each submitted operation keeps the candidate it was bound to: status never trusts the caller's.
   const operations = new Map<string, string>()
+  // Those that add this computer to a member instead: the client finishes one by the same call, so its link is kept.
+  const devices = new Map<string, string>()
+  // It asks nothing of the Group's admins. The member approves it on their other device, by the code shown on both.
+  async function addDevice(operationId: string, candidateId: string, locator: string): Promise<JoinResult> {
+    const binding = { operationId, candidateId }
+    try {
+      const value = await call('groups.devices', { action: 'add', operationId, locator })
+      if (!('operationId' in value) || value.operationId !== operationId) throw fail()
+      if (value.state === 'pending') return { ...binding, state: 'pending', comparison: value.comparison, expires: value.expires }
+      const { groupId, myMemberId } = await call('groups.info', { groupId: value.groupId })
+      if (groupId !== value.groupId) throw fail()
+      devices.delete(operationId)
+      return { ...binding, state: 'joined', groupId, memberId: myMemberId }
+    } catch (error) {
+      const code = codeOf(error)
+      if (code !== 'existing' && code !== 'access_denied' && code !== 'trust_failed') throw error
+      devices.delete(operationId)
+      return { ...binding, state: 'failed', errorCode: code === 'trust_failed' ? code : 'device_' + code }
+    }
+  }
   // The child's answer for one operation, with the candidate the window bound to it.
   const result = (candidateId: string, value: GroupCalls['groups.join'][1]): JoinResult => {
     const binding = { operationId: value.operationId, candidateId }
@@ -117,7 +137,9 @@ export function chatGroupJoin(
         }
         const host = serverHost(preview.host)
         const { fingerprint } = preview
-        const shown = { candidateId, expires: preview.expires, kind: 'standalone' as const, host, fingerprint }
+        const device = preview.kind === 'device'
+        candidate.device = device
+        const shown = { candidateId, expires: preview.expires, kind: 'standalone' as const, host, fingerprint, ...(device && { device }) }
         // The link never makes a server known. A changed one is shown, and nothing leads on from it.
         if (preview.trust === 'changed') {
           candidate.changed = true
@@ -147,7 +169,7 @@ export function chatGroupJoin(
           const answer =
             decision === 'trust'
               ? await candidate.server.trust(input.fingerprint)
-              : known && known.kind === 'standalone' && known.trust === 'known'
+              : known && known.kind !== 'managed' && known.trust === 'known'
                 ? { state: 'ready' as const }
                 : await candidate.server.review()
           if (candidates.get(operationId) !== candidate) return refused
@@ -187,6 +209,11 @@ export function chatGroupJoin(
       if (bound !== undefined && bound !== candidateId) throw fail()
       operations.set(opId, candidateId)
       const { locator } = candidate
+      if (candidate.device) {
+        devices.set(opId, locator)
+        candidates.delete(opId)
+      }
+      if (devices.has(opId)) return addDevice(opId, candidateId, locator)
       try {
         return result(candidateId, await call('groups.join', { operationId: opId, locator, displayName }))
       } catch (error) {
@@ -201,6 +228,8 @@ export function chatGroupJoin(
     async 'groups.status'({ operationId, candidateId: asked }) {
       const candidateId = operations.get(operationId)
       if (!candidateId || candidateId !== asked) throw fail()
+      const link = devices.get(operationId)
+      if (link !== undefined) return addDevice(operationId, candidateId, link)
       try {
         return result(candidateId, await call('groups.join.status', { operationId }))
       } catch (error) {
@@ -215,6 +244,9 @@ export function chatGroupJoin(
         candidates.delete(operationId)
         return { state: 'cancelled', operationId }
       }
+      // Adding a device can't be withdrawn, and gives nothing before it is approved. It is not finished from here any more,
+      // and runs out by itself.
+      if (devices.delete(operationId)) return { state: 'cancelled', operationId }
       const value = await call('groups.join.cancel', { operationId })
       // An approval that committed first is not a withdrawal: let status report the join.
       if (value.state !== 'cancelled' && value.state !== 'retry') throw fail()

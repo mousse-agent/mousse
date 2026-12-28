@@ -35,6 +35,35 @@ class Child extends EventEmitter {
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 describe('Groups hello negotiation', () => {
+  it('requires the full worker offer in both hello and this Group, including after a grant changes', async () => {
+    const worker = ['groups.wake.take', 'groups.wake.verified', 'groups.wake.open', 'groups.owner.receipts.record']
+    for (const hello of [worker, worker.slice(0, -1)]) {
+      const child = new Child()
+      const groups = new GroupService('p', 'home', vi.fn(), () => child)
+      const ready = groups.listed()
+      await tick()
+      child.receive({ re: 1, result: { version: 2, capabilities: [...all, 'groups.features', ...hello] } })
+      await ready
+      for (const invalid of [{ partial: true }, { next: 'page' }, { groupId: 'f'.repeat(32) }]) {
+        const session = groups.permissionSession(groupId)
+        await tick()
+        const request = child.requests.at(-1)!
+        expect(request.op).toBe('groups.features')
+        child.receive({ re: request.id, result: { methods: worker, ...invalid } })
+        await expect(session).rejects.toMatchObject({ code: 'cannot_check' })
+      }
+      for (const methods of [worker, ...worker.map(op => worker.filter(key => key !== op)), worker]) {
+        const session = groups.permissionSession(groupId)
+        await tick()
+        const request = child.requests.at(-1)!
+        expect(request.op).toBe('groups.features')
+        child.receive({ re: request.id, result: { methods } })
+        expect((await session)?.calendarWorker).toBe(hello === worker && methods === worker)
+      }
+      await groups.close()
+    }
+  })
+
   it('requires both the native observation method and this Group’s explicit owner tools flag', async () => {
     const child = new Child()
     const groups = new GroupService('p', 'home', vi.fn(), () => child)
