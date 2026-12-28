@@ -4,7 +4,7 @@ import { DomainRpcError } from '../../protocol/domainRegistry'
 import {
   answerGroup, GroupPersonalBots, mcpCalendar, receiveAbility, runAbility,
   type AbilityWork, type AnswerWork, type CalendarBindings, type CalendarCall,
-  type PersonalBotStore, type ReturnedAbility
+  type PersonalBotStore, type ReturnedAbility, type Fence, type Snapshot
 } from '../abilities'
 import { reservations, type ActionJournal } from '../abilities/reservations'
 import { publication, type AbilityTransport } from '../abilities/publication'
@@ -31,8 +31,15 @@ export interface AbilityPorts {
   work: Pick<AnswerWork & AbilityWork, 'current' | 'record' | 'prompt' | 'confirmations'>
 }
 
+/** Additional constraints imposed by a signed dispatch, never a substitute for policy. */
+export interface DispatchBinding {
+  snapshot(current: Snapshot): void
+  destination(fence: Fence): void
+  action(digest: string): void
+}
+
 /** Construct only for verified Group work. No renderer entry point to run a tool or supply a prompt. */
-export function groupAbilities(ports: AbilityPorts) {
+export function groupAbilities(ports: AbilityPorts, binding?: DispatchBinding) {
   const { profileId, groupId, lifetime, work, harness, bindings, isolatedProfileId,
     personal: store, manager, journal, transport } = ports
   function check(group: string, signal: AbortSignal) {
@@ -67,38 +74,58 @@ export function groupAbilities(ports: AbilityPorts) {
     const calendar = mcpCalendar(manager, {
       selected: (fence, kind, resource) => {
         check(fence.group, signal)
+        binding?.destination(fence)
         return bindings.selected(fence, kind, resource)
       },
       assertCurrent(fence, kind, resource, pin) {
         check(fence.group, signal)
+        binding?.destination(fence)
         if (!isolatedProfileId || isolatedProfileId === profileId || pin.profileId !== isolatedProfileId)
           throw new Error('Calendar profile unavailable')
         bindings.assertCurrent(fence, kind, resource, pin)
       },
       pause: pin => bindings.pause(pin)
     })
+    const output = publication(transport, group => check(group, signal))
+    const actions = reservations({
+      async read(id) {
+        check(groupId, signal)
+        const row = await journal.read(id)
+        check(groupId, signal)
+        return row
+      },
+      async append(id, expected, next) {
+        check(groupId, signal)
+        const accepted = await journal.append(id, expected, next)
+        check(groupId, signal)
+        return accepted
+      }
+    })
     return {
       ...calendar,
-      ...publication(transport, group => check(group, signal)),
-      ...reservations({
-        async read(id) {
-          check(groupId, signal)
-          const row = await journal.read(id)
-          check(groupId, signal)
-          return row
-        },
-        async append(id, expected, next) {
-          check(groupId, signal)
-          const accepted = await journal.append(id, expected, next)
-          check(groupId, signal)
-          return accepted
-        }
-      }),
+      ...actions,
+      reserve(key) {
+        binding?.action(key.digest)
+        return actions.reserve(key)
+      },
+      publish(fence, result) {
+        binding?.destination(fence)
+        return output.publish(fence, result)
+      },
+      pass(fence, to, call, confirmed) {
+        binding?.destination(fence)
+        return output.pass(fence, to, call, confirmed)
+      },
+      deliver(fence, data, item) {
+        binding?.destination(fence)
+        return output.deliver(fence, data, item)
+      },
       async current(id) {
         check(groupId, signal)
         const snapshot = await work.current(id)
         check(snapshot.state.group, signal)
         check(snapshot.request.slip.group, signal)
+        binding?.snapshot(snapshot)
         return snapshot
       },
       prompt(fence) {
@@ -145,6 +172,7 @@ export function groupAbilities(ports: AbilityPorts) {
         },
         async open(fence) {
           check(fence.group, live)
+          binding?.destination(fence)
           const data = await response.open(fence)
           check(fence.group, live)
           return data
