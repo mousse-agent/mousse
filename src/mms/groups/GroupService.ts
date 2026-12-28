@@ -1595,7 +1595,10 @@ export class GroupService {
       if (!current()) throw failure()
       return result
     }
-    return { methods, roles, rights, call, still }
+    // Handover risk can be known even without a live reader watch. This is
+    // informational only. The separate private session authorizes each call.
+    const privateEnabled = typeof reply.private === 'boolean' ? reply.private : undefined
+    return { methods, roles, rights, call, still, privateEnabled }
   }
 
   /** Only a verified Group grant may authorize a reply, including after a restart. */

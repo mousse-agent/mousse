@@ -352,10 +352,9 @@ function notePrivate(groupId: string, features: Output<'groups.features'>) {
  */
 export function usePrivateHere(groupId: string): 'yes' | 'no' | 'unknown' {
   const { value } = useGroupRead('groups.features', { groupId }, useMessagesIn(groupId))
-  const asks = useGroupPermissions((s) => s.offered.has('groups.features'))
   if (value?.private !== undefined) return value.private ? 'yes' : 'no'
   if (value?.methods.includes(PRIVATE) || hadPrivate.has(groupId)) return 'yes'
-  return asks && !value ? 'unknown' : 'no'
+  return 'unknown'
 }
 
 /** `unknown`: no clear answer came. The same change sent again finishes it, and never does it twice. */

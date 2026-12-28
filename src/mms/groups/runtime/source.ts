@@ -80,7 +80,9 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
           return { revision: info.revision, botIds: info.bots.filter(bot => !bot.inactive).map(bot => bot.botId) }
         }
       })
-      if (!sealed || sealed.lifetime.aborted) return roles
+      if (!sealed || sealed.lifetime.aborted) {
+        return session.privateEnabled === undefined ? roles : { ...roles, privateEnabled: session.privateEnabled }
+      }
       const lifetime = signal ? AbortSignal.any([signal, sealed.lifetime]) : sealed.lifetime
       const handlers = privateRuntime(groupId, lifetime, sealed.call)
       return { ...roles, ...handlers }

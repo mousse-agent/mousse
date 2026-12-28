@@ -19,7 +19,7 @@ export type GroupPermissionHandlers = { [M in Method]?: Handler<M> }
 export interface GroupPermissionSource {
   methods: readonly Method[]
   available(profileId: string, signal?: AbortSignal): Promise<readonly Method[]>
-  resolve(profileId: string, groupId: string | undefined, signal?: AbortSignal): Promise<GroupPermissionHandlers>
+  resolve(profileId: string, groupId: string | undefined, signal?: AbortSignal): Promise<GroupPermissionHandlers & { privateEnabled?: boolean }>
   /** Verified updates for this reader alone, including their own cards regardless of which Group is open. */
   subscribe(profileId: string, tell: (event: GroupPermissionEvent) => void): () => void
 }
@@ -147,7 +147,7 @@ export function registerPermissions(
         const groupId = 'groupId' in params ? params.groupId : undefined
         const available = await availableMethods(source, profile, c.lifetime)
         check()
-        const handlers = available.length && source ? await source.resolve(profile, groupId, c.lifetime) : {}
+        const handlers = source && (available.length || method === 'groups.features') ? await source.resolve(profile, groupId, c.lifetime) : {}
         check()
         if (method === 'groups.features') {
           const methods = available.filter((key) => key !== 'groups.audience' && typeof handlers[key] === 'function')
@@ -158,7 +158,8 @@ export function registerPermissions(
             check()
             if (info.groupId === groupId) methods.push('groups.audience')
           }
-          return { methods }
+          const enabled = methods.includes('groups.private.list') || handlers.privateEnabled
+          return { methods, ...(typeof enabled === 'boolean' && { private: enabled }) }
         }
         const key = method as Method
         const call = handlers[key] as Handler<Method> | undefined
