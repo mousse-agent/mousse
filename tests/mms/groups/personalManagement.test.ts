@@ -305,6 +305,90 @@ it.each(['watch', 'login', 'stay', 'profile', 'methods', 'classification', 'role
   }
 )
 
+function addingAcrossEvent() {
+  const first = fixture()
+  const fresh = fixture()
+  const caller = new AbortController()
+  const watch = {}
+  const ownerKey = 'native-profile-and-login'
+  const next = { watch, ownerKey, port: fresh.port, still: () => !fresh.lifetime.signal.aborted }
+  const renewal: PersonalRenewal = { watch, ownerKey, still: () => !first.lifetime.signal.aborted, renew: async () => next }
+  const chat = { list: () => ({ bots: [{ id: 'mine', name: 'Scout', look: { colour: 'teal' as const, accessory: 'glasses' as const } }] }) }
+  first.port.chat = fresh.port.chat = chat
+  // The journal both sessions read: the operation, with what was chosen.
+  const journal = new Map<string, string>()
+  first.port.stream.admit = async (key, build) => {
+    build(first.catalogue)
+    first.writes.push(key.opId)
+    journal.set(key.opId, key.digest)
+    first.lifetime.abort()
+    throw new DomainRpcError('cannot_check', 'the session ended')
+  }
+  fresh.port.stream.admit = async (key, build) => {
+    if (journal.get(key.opId) === key.digest) return { botId, placed: true }
+    build(fresh.catalogue)
+    fresh.writes.push(key.opId)
+    return { botId }
+  }
+  const handlers = personalManagement('p', groupId, first.port, {}, renewal)
+  const write = async () => {
+    const { snapshotId } = await handlers['groups.personal.list']!({ groupId })
+    return handlers['groups.personal.add']!({ ...add, snapshotId }, caller.signal)
+  }
+  return { first, fresh, caller, renewal, next, journal, write }
+}
+
+it('confirms an added bot that ended its own session, and adds it once', async () => {
+  const { first, fresh, write } = addingAcrossEvent()
+  await expect(write()).resolves.toEqual({ botId, placed: true })
+  expect(first.writes).toEqual(['add'])
+  expect(fresh.writes).toEqual([])
+})
+
+it('looks an added bot up again when one more event ends that session too', async () => {
+  const { first, fresh, next, renewal, write } = addingAcrossEvent()
+  const transient = fixture()
+  transient.port.stream.admit = async () => {
+    transient.lifetime.abort()
+    throw Error('reader expired')
+  }
+  let attempts = 0
+  renewal.renew = async () => ++attempts === 1 ? { ...next, port: transient.port, still: () => !transient.lifetime.signal.aborted } : next
+  await expect(write()).resolves.toMatchObject({ botId })
+  expect([...first.writes, ...transient.writes, ...fresh.writes]).toEqual(['add'])
+})
+
+it.each(['journal', 'choices', 'watch', 'login', 'stay', 'methods', 'classification', 'caller', 'nothing'])(
+  'leaves an added bot unconfirmed, and never adds it again, when the next session has another %s',
+  async reason => {
+    const { first, fresh, next, caller, renewal, journal, write } = addingAcrossEvent()
+    const renew = renewal.renew
+    switch (reason) {
+      // The client does not know the operation as done, or knows it with other choices.
+      case 'journal': renewal.renew = async signal => { journal.clear(); return renew(signal) }; break
+      case 'choices': renewal.renew = async signal => { journal.set('add', 'f'.repeat(64)); return renew(signal) }; break
+      case 'watch': next.watch = {}; break
+      case 'login': next.ownerKey = 'different-login'; break
+      case 'stay': fresh.port.stay = 'joined-again'; break
+      case 'methods': fresh.port.methods = ['groups.rights.read']; break
+      case 'classification': fresh.port.classify = async () => group; break
+      case 'caller': renewal.renew = async signal => { caller.abort(); return renew(signal) }; break
+      case 'nothing': renewal.renew = async () => undefined
+    }
+    await expect(write()).rejects.toMatchObject({ code: 'cannot_check' })
+    expect(first.writes).toEqual(['add'])
+    expect(fresh.writes).toEqual([])
+  }
+)
+
+it('does not ask again about a bot that was refused while the session lasted', async () => {
+  const { first, renewal, write } = addingAcrossEvent()
+  first.port.stream.admit = async () => { throw new DomainRpcError('stale_revision', 'changed') }
+  const renew = vi.spyOn(renewal, 'renew')
+  await expect(write()).rejects.toMatchObject({ code: 'stale_revision' })
+  expect(renew).not.toHaveBeenCalled()
+})
+
 it('never renews a write that lost its receipt, even if the visible settings match', async () => {
   const { first, fresh, renewal, write } = savingAcrossEvent()
   const commit = first.port.save
