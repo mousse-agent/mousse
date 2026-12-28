@@ -5,6 +5,7 @@ import { isDefaultThreadName } from '../../shared/threadTitle'
 import { isQualifiedId, parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { cursorIndex } from '../../shared/pageCursor'
 import { errorText } from '../lib/errorText'
+import { makeOnce } from '../lib/newChatSends'
 import { workspacePendingKey } from '../lib/newThread'
 import { withTakenCopy } from '../lib/sentCopies'
 import { computerFailureKind } from '../../shared/bridge/computerErrors'
@@ -499,7 +500,8 @@ export function listedSideChats(state: SideChatView, parentThreadId: string): Th
  * Whether `parentThreadId` has a finished turn for a side chat to fork. Known for the open thread only; the service
  * refuses the fork of another.
  */
-export function canStartSideChat(state: Pick<AppState, 'activeThreadId' | 'messages' | 'turnStates'>, parentThreadId: string): boolean {
+export function canStartSideChat(state: Pick<AppState, 'activeThreadId' | 'messages' | 'turnStates' | 'newChats'>, parentThreadId: string): boolean {
+  if (state.newChats[parentThreadId]) return false
   if (state.activeThreadId !== parentThreadId) return true
   const asked = state.messages.filter((message) => message.role === 'user').length
   const phase = state.turnStates[parentThreadId]?.phase
@@ -564,23 +566,18 @@ export function pickForSideChat(sideChatId: string, picks: SideChatPicks & { mad
   if (parentId) changeTabs(parentId, ({ unlisted }) => ({ unlisted: { ...unlisted, [sideChatId]: { ...unlisted[sideChatId], ...picks } } }))
 }
 
-const making = new Map<string, Promise<void>>()
-
 /**
  * Makes a side chat shown here on its parent's computer, for its first message, with the settings its composer shows.
- * Nothing to do once it is made. Asked again while it is being made, or after an answer that never came, it is still one
- * side chat: its id is the request's.
+ * Nothing to do once it is made. Asked again, it is still one side chat (`makeOnce`): its id is the request's.
  */
 export function makeSideChat(sideChatId: string, picks: SideChatPicks): Promise<void> {
   const state = useAppStore.getState()
-  const underWay = making.get(sideChatId)
-  if (underWay || !isUnmadeSideChat(state, sideChatId)) return underWay ?? Promise.resolve()
-  pickForSideChat(sideChatId, picks)
-  const made = window.mousse.threads.newSideChat(parentOfUnlisted(state, sideChatId)!, sideChatId, picks)
-    .then(() => pickForSideChat(sideChatId, { made: true }))
-    .finally(() => making.delete(sideChatId))
-  making.set(sideChatId, made)
-  return made
+  if (!isUnmadeSideChat(state, sideChatId)) return Promise.resolve()
+  return makeOnce(sideChatId, async () => {
+    pickForSideChat(sideChatId, picks)
+    await window.mousse.threads.newSideChat(parentOfUnlisted(state, sideChatId)!, sideChatId, picks)
+    pickForSideChat(sideChatId, { made: true })
+  })
 }
 
 // A side chat the thread list has now is a listed one; a deleted thread's side chats went with it.

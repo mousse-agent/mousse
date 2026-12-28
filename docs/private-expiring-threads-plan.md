@@ -85,7 +85,7 @@ command tests.
 ## PR B: thread expiry
 
 ### Data and API
-- `expiresAt` / `expiryStopsRun` set at create (`threads.create`, gui/cli only) and by `threads.setExpiry
+- `expiryMs` (counted from the create) / `expiryStopsRun` at create (`threads.create`, gui/cli only), and `expiresAt` by `threads.setExpiry
   {threadId, expiresAt: string | null, stopsRun?: boolean}` (gui/cli, and routed for remote shared threads so a
   remote thread's expiry is set on the computer that owns it). Validation: future time, at most 365 days out.
 - Subagents follow their root: the sweeper deletes the root, and the trash already moves owned subagents with it.
