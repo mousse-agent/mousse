@@ -1,4 +1,4 @@
-import type { GroupMessageMark, ApprovalCard, BotRights, GroupAudience, GroupPermissionCalls, GroupPermissionMethod, GroupReader, GroupReplier, GroupRequest, GroupRoles, PendingAgreement, PrivateConversation } from '../../../src/shared/groupPermissions'
+import type { AbilityResource, GroupMessageMark, ApprovalCard, BotRights, GroupAudience, GroupPermissionCalls, GroupPermissionMethod, GroupReader, GroupReplier, GroupRequest, GroupRoles, PendingAgreement, PrivateConversation } from '../../../src/shared/groupPermissions'
 import { GROUP_PERMISSION_METHODS } from '../../../src/shared/groupPermissions'
 import type { PrivateDraft, PrivateDraftEdit } from '../../../src/shared/groupPrivateDrafts'
 import type { GroupPage } from '../../../src/shared/groups'
@@ -69,17 +69,23 @@ export function permissions(api: ReturnType<typeof atlas>, me: Person, now = Dat
     groupId: 'atlas', version: 4, canEdit: me === 'ana',
     roles: [{ roleId: 'design', name: 'Design', memberIds: ['priya', 'sam'] }, { roleId: 'finance', name: 'Finance', memberIds: ['leo', 'priya'] }]
   }
+  /** Two sign-ins of one tool, set up for Group work. */
+  const calendars = (on: boolean): AbilityResource[] => [
+    { id: 'cal-work', name: 'Work', on, tool: { name: 'Calendar', account: 'sam@bakery.example', digest: 'work-1' } },
+    { id: 'cal-family', name: 'Family', on: false, tool: { name: 'Calendar', account: 'sam@home.example', digest: 'family-1' } }
+  ]
   const rights = new Map<string, BotRights>([
     ['scout', {
       groupId: 'atlas', botId: 'scout', version: 7, personal: true, about: 'Finding a time with me, and questions about the design files.', groupOwner: 'ana', canEdit: me === 'sam',
       skills: [{ id: 'plan', name: 'Plan a meeting', on: true }, { id: 'review', name: 'Review a design', on: false }],
       abilities: [
         { abilityId: 'answer', name: 'Answer questions', about: 'From what is said in this Group', kind: 'answer', version: 1, to: [{ kind: 'everyone' }] },
-        { abilityId: 'free', name: 'See when I’m free', about: 'Start, end, free or busy. Never what it is', kind: 'read', version: 1, to: [{ kind: 'role', roleId: 'design' }], scope: [{ id: 'work', name: 'Work', on: true }, { id: 'family', name: 'Family', on: false }] },
-        { abilityId: 'event', name: 'Create events', about: 'Title, time and invited people', kind: 'act', version: 2, to: [], alone: false }
+        { abilityId: 'free_busy', name: 'See when I’m free', about: 'Start, end, free or busy. Never what it is', kind: 'read', version: 1, to: [{ kind: 'role', roleId: 'design' }], scope: calendars(true),
+          fields: { input: ['calendar', 'start', 'end'], output: ['start', 'end', 'free or busy'] } },
+        { abilityId: 'create_event', name: 'Create events', about: 'Title, time and invited people', kind: 'act', version: 2, to: [], alone: false }
       ],
       privateAnswers: [{ kind: 'person', memberId: 'priya' }],
-      agreements: me === 'sam' ? [{ agreementId: 'kim-design', kind: 'joined_role', memberId: 'kim', roleId: 'design', abilityIds: ['free'] }] : []
+      agreements: me === 'sam' ? [{ agreementId: 'kim-design', kind: 'joined_role', memberId: 'kim', roleId: 'design', abilityIds: ['free_busy'] }] : []
     }],
     ['ledger', {
       groupId: 'atlas', botId: 'ledger', version: 2, personal: false, about: 'Prices and orders.', groupOwner: 'ana', canEdit: me === 'ana', skills: [], agreements: [],
@@ -260,12 +266,17 @@ export function permissions(api: ReturnType<typeof atlas>, me: Person, now = Dat
         const change = as('groups.rights.save')
         const now = rights.get(change.botId)!
         if (change.expectedVersion !== now.version) throw coded('stale_revision')
+        for (const { abilityId, scope, tools } of change.abilities) {
+          const live = now.abilities.find((a) => a.abilityId === abilityId)!.scope?.filter((s) => s.tool) ?? []
+          if (!live.length ? tools !== undefined : JSON.stringify(scope) !== JSON.stringify(tools?.map((t) => t.id))) throw coded('invalid_params')
+          if (tools?.some((t) => live.find((s) => s.id === t.id)?.tool!.digest !== t.digest)) throw coded('stale_revision')
+        }
         const next: BotRights = {
           ...now, version: now.version + 1, about: change.about,
           skills: now.skills.map((s) => ({ ...s, on: change.skills.includes(s.id) })),
           abilities: now.abilities.map(({ paused: _, ...a }) => {
             const { to, scope, alone } = change.abilities.find((c) => c.abilityId === a.abilityId)!
-            return { ...a, to, ...(a.scope ? { scope: a.scope.map((s) => ({ ...s, on: !!scope?.includes(s.id) })) } : {}), ...(alone === undefined ? {} : { alone }) }
+            return { ...a, to, ...(a.scope ? { scope: a.scope.map(({ tool, ...s }) => ({ ...s, on: !!scope?.includes(s.id), ...(tool ? { tool: { name: tool.name, account: tool.account, digest: tool.digest } } : {}) })) } : {}), ...(alone === undefined ? {} : { alone }) }
           }),
           ...(change.privateAnswers ? { privateAnswers: change.privateAnswers } : {})
         }
@@ -286,7 +297,7 @@ export function permissions(api: ReturnType<typeof atlas>, me: Person, now = Dat
             { mousseBotId: 'own', name: 'Travel planner', look: 'v1|blue|none|mousse|pill|white', about: 'Finding trips and times that suit me.', joined: false },
             { mousseBotId: 'notes', name: 'Study notes', look: 'v1|coral|none|mouse|pill|black', about: '', joined: false }
           ],
-          template: { ...template, about: '', canEdit: true, agreements: [], abilities: template.abilities.map((a) => ({ ...a, to: [] })), privateAnswers: [] }
+          template: { ...template, about: '', canEdit: true, agreements: [], abilities: template.abilities.map((a) => ({ ...a, to: [], ...(a.scope ? { scope: calendars(false) } : {}) })), privateAnswers: [] }
         }
       }
       case 'groups.personal.add':
