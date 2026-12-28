@@ -11,6 +11,8 @@ export interface RoleRuntime {
   rights: boolean
   /** When native advertises individual operations, a read grant need not include edits. */
   methods?: readonly string[]
+  /** The original binding may end even when a replacement has the same revision. */
+  still?(): boolean
   call(method: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>
   current(signal?: AbortSignal): Promise<{ revision: string; botIds: readonly string[] }>
 }
@@ -103,6 +105,7 @@ export function createRoleHandlers(runtime: RoleRuntime): GroupPermissionHandler
     }
     function check() {
       if (signal?.aborted) fail('unavailable')
+      if (runtime.still && !runtime.still()) fail('cannot_check')
     }
     check()
     let reply: unknown
@@ -114,10 +117,10 @@ export function createRoleHandlers(runtime: RoleRuntime): GroupPermissionHandler
       check()
       const { opId } = copy
       const status = await runtime.call('groups.commands.status', { groupId, opId }, signal)
+      check()
       if (!fields(status, 'opId', 'state', 'result') || status.opId !== opId || status.state !== 'committed')
         fail('uncertain')
       // Status proves a commit but not which input. Only native can match the request digest.
-      check()
       reply = await runtime.call(method, params, signal)
     }
     check()
@@ -135,6 +138,7 @@ export function createRoleHandlers(runtime: RoleRuntime): GroupPermissionHandler
       const read = 'botId' in copy ? 'groups.rights.read' : 'groups.roles.list'
       if (runtime.methods && !runtime.methods.includes(read)) fail('cannot_check')
       const fresh = await request(read, 'botId' in copy ? { groupId, botId: copy.botId } : { groupId }, signal)
+      check()
       if (BigInt(fresh.version) < BigInt(current.revision)) fail('cannot_check')
       return fresh
     } catch (error) {
