@@ -240,6 +240,9 @@ const permissionInputs: Record<GroupPermissionMethod, Rule> = {
   'groups.tools.cancel': exact({ ...group, attemptId: token }),
   'groups.tools.remove': exact({ ...group, toolId: token, ...op }),
   'groups.personal.add': exact(admission, admissionOptions),
+  'groups.phone.review.list': exact({}),
+  'groups.phone.review.confirm': exact({ ...group, reviewId: id, digest }),
+  'groups.phone.review.end': exact({ ...group, reviewId: id }),
   'groups.approvals.list': exact({}),
   'groups.approvals.decide': exact({ ...approval, digest, decision: (v) => v === 'once' || v === 'today' || v === 'reject' }),
   'groups.approvals.revise': exact({ ...approval, digest }, {

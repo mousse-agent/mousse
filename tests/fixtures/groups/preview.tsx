@@ -18,6 +18,8 @@ import { useAppStore } from '../../../src/renderer/stores/appStore'
 import { useProfileGroups } from '../../../src/renderer/stores/profileGroups'
 import { atlas } from './atlas'
 import { responders } from './responders'
+import { GroupPhoneBot } from '../../../src/renderer/components/groups/GroupPhoneBot'
+import { phoneBotRequest } from './phoneBot'
 import { useGroupSection, type GroupSection } from '../../../src/renderer/components/groups/groupSection'
 import { atlasChat, posterChat, posterReplies } from './chat'
 import { ReplyWorkspace, sampleReplies } from './replies'
@@ -226,6 +228,13 @@ function SampleChat() {
   return null
 }
 
+/** `phone=1`: a bot chosen on this person's phone, to be confirmed here. The app has no such request yet. */
+function SamplePhoneBot() {
+  const view = useGroupsStore((s) => s.view)
+  if (!view || !params.has('phone')) return null
+  return <GroupPhoneBot view={view} request={phoneBotRequest(asked!, Date.now() + 9 * 60_000)} onDecline={async () => {}} onClose={() => {}} />
+}
+
 createRoot(document.getElementById('root')!).render(
   <div className="app" style={{ flexDirection: 'row', background: 'var(--surface-base)' }}>
     <div style={{ width: 264, overflow: 'auto', borderRight: '1px solid var(--ui-line)' }}>
@@ -234,6 +243,7 @@ createRoot(document.getElementById('root')!).render(
     {chat && <SampleChat />}
     {replies ? <ReplyWorkspace replies={replies} /> : <ChatWorkspace />}
     <ChatDialogsHost />
+    <SamplePhoneBot />
   </div>
 )
 
