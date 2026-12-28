@@ -79,7 +79,7 @@ function readers(value: GroupAudience): GroupAudience {
 }
 
 type Author = { memberId: string; botId?: string }
-type ListedConversation = PrivateConversation & { repliers?: Author[]; partial?: boolean }
+type ListedConversation = PrivateConversation & { floor: string; partial?: boolean }
 
 function authorKey({ memberId, botId }: Author) {
   check(id(memberId) && (botId === undefined || id(botId)))
@@ -97,7 +97,8 @@ function row(value: ListedConversation, groupId: string, channelId: string): Pri
   check(under === undefined || id(under))
   check(typeof head === 'string' && /^(0|[1-9]\d{0,18})$/.test(head))
   check(count(total) && count(unread) && unread <= total)
-  check(BigInt(total) <= BigInt(head) && BigInt(head) <= 0x7fffffffffffffffn)
+  check(typeof value.floor === 'string' && /^(0|[1-9]\d{0,18})$/.test(value.floor))
+  check(BigInt(total) + BigInt(value.floor) <= BigInt(head) && BigInt(head) <= 0x7fffffffffffffffn)
   check(value.partial === undefined || value.partial === false)
   // The sealed list counts visible messages only, excluding the channel parent. Keep its
   // first-visible order. Opening a conversation to reconstruct this would mark it read.
@@ -175,6 +176,9 @@ export function privateRuntime(
         new Set(channelIds).size === channelIds.length
     )
 
+    // Keep the reader's boundary inside this one request. A page cannot cross
+    // the boundary confirmed by the list, even when its own cursor is older.
+    const floors = new Map<string, string>()
     async function list(channelId: string) {
       check(channelIds.includes(channelId))
       const { conversations, partial, next } = await request<{
@@ -184,7 +188,13 @@ export function privateRuntime(
       }>('groups.private.list', { groupId, channelId })
       check(next === undefined)
       check(Array.isArray(conversations) && (partial === undefined || partial === false))
-      const rows = conversations.map((item) => row(item, groupId, channelId))
+      const rows = conversations.map((item) => {
+        const projected = row(item, groupId, channelId)
+        const previous = floors.get(projected.conversationId)
+        check(previous === undefined || previous === item.floor)
+        floors.set(projected.conversationId, item.floor)
+        return projected
+      })
       check(new Set(rows.map((item) => item.conversationId)).size === rows.length)
       return rows
     }
@@ -215,8 +225,16 @@ export function privateRuntime(
         check(channelIds.includes(input.channelId))
         return readers(await request<GroupAudience>('groups.private.preview', input))
       },
-      page(input) {
-        return request('before' in input ? 'groups.private.history' : 'groups.private.open', input)
+      async page(input) {
+        const floor = floors.get(input.conversationId)
+        check(floor !== undefined)
+        const result = await request<Awaited<ReturnType<ConfirmedGroup['page']>>>(
+          'before' in input ? 'groups.private.history' : 'groups.private.open', input
+        )
+        const pageFloor = result.page.floor ?? '0'
+        check(typeof pageFloor === 'string' && /^(0|[1-9]\d{0,18})$/.test(pageFloor))
+        check(BigInt(pageFloor) >= BigInt(floor))
+        return result
       },
       lookup(intent) {
         const opId = intent.kind === 'people' ? intent.input.opId : intent.input.clientMessageId
