@@ -374,6 +374,53 @@ describe('the retention floor', () => {
 })
 
 describe('Groups version 2 dispatch', () => {
+  it('only gives local windows the readers returned for this channel, and never widens the question', async () => {
+    const child = new Child()
+    const service = new GroupService('one', '', vi.fn(), () => child, () => true, () => true)
+    const domains = new DomainHandlerRegistry()
+    registerGroupMethods(domains, async () => service)
+    registerGroupCapabilities(domains, async () => service)
+    const place = { groupId, channelId }
+    const botId = '1'.repeat(32)
+    const reader = { memberId, name: 'Sam', role: 'member', because: ['botOwner'] }
+    const result = { ...place, revision: '7', open: false, readers: [reader], bots: [{ botId, ownerMemberId: memberId, name: 'Scout' }] }
+    const ask = (params: unknown = place, ctx = context()) => domains.dispatch(ctx, 'groups.audience', params)
+    for (const clientType of ['cli', 'bridge'] as const)
+      await expect(ask(place, context({ clientType }))).rejects.toMatchObject({ code: 'access_denied' })
+    for (const extra of [{ conversationId: inviteId }, { proposed: { memberIds: [], botIds: [] } }])
+      await expect(ask({ ...place, ...extra })).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(child.requests).toHaveLength(0)
+    const caps = domains.dispatch(context(), 'groups.capabilities', {})
+    await tick()
+    child.receive({ re: 1, result: { version: 2, capabilities: [...all, 'groups.audience', 'groups.private.send'] } })
+    await expect(caps).resolves.toEqual({ capabilities: [...all, 'groups.audience', 'groups.features'] })
+    const features = domains.dispatch(context(), 'groups.features', { groupId })
+    await tick()
+    child.receive({ re: 2, result: {
+      groupId, name: 'Atlas', myMemberId: memberId, revision: '7', role: 'member', retentionDays: 0,
+      membersCanAddChannels: false, membersCanInvite: false, members: [{ memberId, name: 'Sam', role: 'member' }],
+      channels: [{ channelId, name: 'general', isGeneral: true, unread: 0 }], bots: []
+    } })
+    await expect(features).resolves.toEqual({ methods: ['groups.audience'] })
+    const first = ask()
+    await tick()
+    child.receive({ re: 3, error: 'access_denied' })
+    await expect(first).rejects.toMatchObject({ code: 'access_denied' })
+    const next = ask()
+    await tick()
+    child.receive({ re: 4, result })
+    await expect(next).resolves.toEqual({
+      version: 7, everyone: false, laterReadEarlier: true,
+      readers: [{ memberId, name: 'Sam', why: 'bot_owner', botId }], bots: [{ botId, name: 'Scout' }]
+    })
+    for (const invalid of [{ revision: '9007199254740992' }, { channelId: inviteId }, { bots: [] }, { readers: [] }]) {
+      const pending = ask()
+      await tick()
+      child.receive({ re: child.requests.at(-1)!.id, result: { ...result, ...invalid } })
+      await expect(pending).rejects.toMatchObject({ code: 'cannot_check' })
+    }
+    await service.close()
+  })
   it('forwards a new method only from a local window, and reports the advertised list', async () => {
     const domains = new DomainHandlerRegistry()
     const service = new GroupService('one', '', vi.fn(), () => undefined, () => true, () => true)

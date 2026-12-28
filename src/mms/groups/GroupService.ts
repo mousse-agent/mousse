@@ -13,10 +13,11 @@ import {
   type GroupWatchReply
 } from '../../shared/groups'
 import { DomainRpcError } from '../protocol/domainRegistry'
+import type { GroupAudience, GroupPermissionCalls } from '../../shared/groupPermissions'
 import { command, groupClientInstalled, groupServerLocalOnly, groupProfileProvisioned, Replies, spawnGroupClient, type GroupChild } from './pipe'
 import type { GroupMessageCache } from './messageCache'
 import type { UnsentMessages } from './unsentMessages'
-import { chatMethods, methods, validCachedInput, validInput, validReply, validUnwatchReply, validWatchAck, validWatchInput, watchEvent } from './validation'
+import { chatMethods, methods, readChannelAudience, validAudienceInput, validCachedInput, validInput, validReply, validUnwatchReply, validWatchAck, validWatchInput, watchEvent } from './validation'
 
 export type { GroupWatchEvent } from '../../shared/groups'
 
@@ -27,6 +28,7 @@ const errors = new Set([
   'access_denied',
   'busy',
   'stale_revision',
+  'cannot_check',
   'id_conflict',
   'limit',
   'trust_failed',
@@ -286,11 +288,14 @@ class Session {
   async capabilities(): Promise<GroupCapability[]> {
     // Only operations MMS forwards reach a window.
     const caps = await this.listed()
-    return caps.filter((cap): cap is GroupCapability => forwarded.includes(cap as GroupCapability))
+    const visible = caps.filter((cap): cap is GroupCapability => forwarded.includes(cap as GroupCapability))
+    if (caps.includes('groups.audience') && chatMethods.every((m) => caps.includes(m)))
+      visible.push('groups.audience', 'groups.features')
+    return visible
   }
 
   async call<T>(
-    method: GroupMethod | ManagedOp,
+    method: GroupMethod | ManagedOp | 'groups.audience',
     input: unknown,
     requireChat: boolean,
     valid: (value: unknown) => value is T,
@@ -394,7 +399,7 @@ class Session {
   }
 
   private exchange<T>(
-    op: GroupMethod | ManagedOp | 'hello' | typeof GROUP_WATCH | typeof GROUP_UNWATCH,
+    op: GroupMethod | ManagedOp | 'groups.audience' | 'hello' | typeof GROUP_WATCH | typeof GROUP_UNWATCH,
     input: unknown,
     valid: (value: unknown) => value is T,
     hold?: Pending['hold']
@@ -1278,7 +1283,7 @@ export class GroupService {
    */
   private async passing<T>(
     session: Session,
-    op: GroupMethod | ManagedOp,
+    op: GroupMethod | ManagedOp | 'groups.audience',
     input: unknown,
     requireChat: boolean,
     valid: (value: unknown) => value is T,
@@ -1454,6 +1459,27 @@ export class GroupService {
 
   /** Internal operations for hosting and bot identities. Their inputs and results never reach a window. */
   async managed(op: ManagedOp, input: Record<string, unknown>, guard?: GroupSendGuard): Promise<Record<string, unknown>> {
+    return this.clientRequest(op, input, guard)
+  }
+
+  async audience(place: GroupPermissionCalls['groups.audience'][0], signal?: AbortSignal): Promise<GroupAudience> {
+    if (!validAudienceInput(place)) throw failure('invalid_params')
+    const input = { ...place }
+    const era = this.era
+    const watch = this.watches.get(input.groupId)
+    const still = () => !this.disposed && !signal?.aborted && era === this.era &&
+      (!watch || this.watches.get(input.groupId) === watch)
+    if (!still()) throw failure()
+    const reply = await this.clientRequest('groups.audience', input, { still })
+    if (!still()) throw failure()
+    const result = readChannelAudience(input, reply)
+    if (!result) throw failure('cannot_check')
+    const current = this.watches.get(input.groupId)?.revision
+    if (current && BigInt(current) > BigInt(result.version)) throw failure('stale_revision')
+    return result
+  }
+
+  private async clientRequest(op: ManagedOp | 'groups.audience', input: Record<string, unknown>, guard?: GroupSendGuard): Promise<Record<string, unknown>> {
     if (this.disposed) throw failure()
     // Supplying a pass or updating issuer keys is triggered by an already-active call inside passing(),
     // so gating it behind `this.slots.active >= 8` would starve the call waiting on it.
@@ -1479,7 +1505,9 @@ export class GroupService {
         if (clear) this.discoveredIds.clear()
         return result
       }
-      return await this.passing(session, op, input, false, valid, guard)
+      const result = await this.passing(session, op, input, op === 'groups.audience', valid, guard)
+      if (op === 'groups.audience' && session !== this.session) throw failure()
+      return result
     } finally {
       if (!internal) slots.active--
     }

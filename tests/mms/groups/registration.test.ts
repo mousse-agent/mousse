@@ -8,7 +8,8 @@ import { responderModels } from '../../../src/mms/groups/bots/responderModel'
 import type { OneShotRequest } from '../../../src/mms/harness/gateway'
 import { groupProfileProvisioned } from '../../../src/mms/groups/pipe'
 import { GroupService } from '../../../src/mms/groups/GroupService'
-import { registerGroupMethods } from '../../../src/mms/groups/registerMethods'
+import { registerGroupCapabilities, registerGroupMethods } from '../../../src/mms/groups/registerMethods'
+import type { GroupPermissionEvent } from '../../../src/shared/groupPermissions'
 import type { HostedGroups } from '../../../src/mms/groups/hosted/HostedGroups'
 import {
   DomainHandlerRegistry,
@@ -29,11 +30,67 @@ function context(overrides: Partial<DomainConnectionContext> = {}): HandlerConte
 }
 
 describe('Groups local dispatch', () => {
+  it('resolves only the authenticated profile and checks current permission again at dispatch', async () => {
+    const domains = new DomainHandlerRegistry()
+    const groupId = 'a'.repeat(32)
+    const save = vi.fn(async () => ({ groupId, version: 2, roles: [], canEdit: true }))
+    const approvals = vi.fn(async () => ({ cards: [], agreements: [] }))
+    const service = new GroupService('one', '', vi.fn(), () => undefined, () => true, () => true)
+    vi.spyOn(service, 'capabilities').mockResolvedValue([])
+    let allowed = true
+    const unsubscribe = vi.fn()
+    let tell!: (event: GroupPermissionEvent) => void
+    const source = {
+      subscribe(_profile: string, send: typeof tell) { tell = send; return unsubscribe },
+      methods: ['groups.roles.save', 'groups.approvals.list'] as const,
+      async available() { return this.methods },
+      async resolve(profile: string, group?: string) {
+        if (profile !== 'one' || !allowed) return {}
+        if (group === undefined) return { 'groups.approvals.list': approvals }
+        return group === groupId ? { 'groups.roles.save': save } : {}
+      }
+    }
+    registerGroupMethods(domains, async () => service, undefined, undefined, undefined, source)
+    registerGroupCapabilities(domains, async () => service, undefined, source)
+    const controller = new AbortController()
+    const events: unknown[] = []
+    const owner = context({ lifetime: controller.signal, emitConnectionEvent: async (_, data) => { events.push(data) } })
+    await expect(domains.dispatch(owner, 'groups.capabilities', {})).resolves.toEqual({
+      capabilities: ['groups.roles.save', 'groups.approvals.list', 'groups.features']
+    })
+    const event = { groupId, reason: 'permissions', what: 'approvals' } as const
+    tell({ ...event, conversationId: 'c'.repeat(32) })
+    controller.abort()
+    tell(event)
+    expect(events).toEqual([event])
+    expect(unsubscribe).toHaveBeenCalledOnce()
+    const input = { groupId, opId: 'new', name: 'Finance', expectedVersion: 1, memberIds: [] }
+    const change = (ctx = context(), p: unknown = input) => domains.dispatch(ctx, 'groups.roles.save', p)
+    await expect(change(context({ clientType: 'cli' }))).rejects.toMatchObject({ code: 'access_denied' })
+    for (const extra of [{ expectedVersion: -1 }, { consent: true }, { memberIds: [''] }])
+      await expect(change(context(), { ...input, ...extra })).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(domains.dispatch(context(), 'groups.approvals.list', { groupId })).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(domains.dispatch(context(), 'groups.approvals.list', {})).resolves.toEqual({ cards: [], agreements: [] })
+    const features = () => domains.dispatch(context(), 'groups.features', { groupId })
+    await expect(features()).resolves.toEqual({ methods: ['groups.roles.save'] })
+    allowed = false
+    await expect(change()).rejects.toMatchObject({ code: 'not_available' })
+    expect(save).not.toHaveBeenCalled()
+    await expect(features()).resolves.toEqual({ methods: [] })
+    allowed = true
+    await expect(change()).resolves.toMatchObject({ version: 2 })
+    const stale = context()
+    const pending = change(stale)
+    Object.assign(stale.connection!.binding!, { epoch: 2 })
+    await expect(pending).rejects.toMatchObject({ code: 'unavailable' })
+    expect(save).toHaveBeenCalledTimes(1)
+  })
   it('registers only the named calls and checks authority before resolution', async () => {
     const domains = new DomainHandlerRegistry()
     const resolve = vi.fn(async () => new GroupService('other', '', vi.fn(), () => undefined))
     registerGroupMethods(domains, resolve)
     expect([...domains.methods()].sort()).toEqual([
+      'groups.audience',
       'groups.bots.pending',
       'groups.bots.remove',
       'groups.channels.create',
@@ -47,6 +104,7 @@ describe('Groups local dispatch', () => {
       'groups.create',
       'groups.delete',
       'groups.devices',
+      'groups.features',
       'groups.history',
       'groups.info',
       'groups.invite',
