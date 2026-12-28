@@ -161,9 +161,15 @@ export async function runAbility(work: AbilityWork, requestId: string, signal: A
     }
     const fence = fenceFor(snapshot, route)
     if (to !== undefined) {
-      const confirmations = work.confirmations(snapshot).filter(c => c.do === 'pass' &&
-        c.request === requestId && c.step === fence.step && c.bot === to && c.input === digest(call))
-      await work.pass(fence, to, call, confirmations)
+      // A stale proof can name previous receivers. Send only the one the policy needs now.
+      const { ability, resource } = call
+      const input = digest(call)
+      const permits = (confirmed: readonly Confirmation[]) => decide(snapshot.state, snapshot.request,
+        { do: 'pass', to, ability, resource, input, confirmed }).do === 'go'
+      const required = !permits([])
+      const proof = required ? work.confirmations(snapshot).find(c => permits([c])) : undefined
+      if (required && !proof) return hold
+      await work.pass(fence, to, call, proof ? [proof] : [])
       return done
     }
     const source = sourceItem(snapshot, route, call)
@@ -202,7 +208,9 @@ export async function runAbility(work: AbilityWork, requestId: string, signal: A
     return done
   } catch {
     if (!attempted) return hold
-    record(work, attempted, 'create_event', 'unknown')
+    // Revocation can close the receipt stream while the provider is still executing.
+    // The pending reservation remains authoritative even without the diagnostic receipt.
+    try { record(work, attempted, 'create_event', 'unknown') } catch { /* owner stream unavailable */ }
     return { do: 'unknown' }
   }
 }

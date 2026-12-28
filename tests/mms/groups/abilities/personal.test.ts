@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { GroupPersonalBots, type PersonalCatalogue, type PersonalAdmission } from '../../../../src/mms/groups/abilities/personal'
+import { GroupPersonalBots, personalBotStore, type PersonalCatalogue, type PersonalAdmission } from '../../../../src/mms/groups/abilities/personal'
 
 const choice = {
   groupId: 'team', channelId: 'room', mousseBotId: 'mine', opId: 'operation',
@@ -43,6 +43,22 @@ it('starts fresh, without a private profile, and binds named grants to this stay
     groupOwner: 's2', to: [{ role: 'design' }, { person: 'pat', stay: 's2' }],
     agreed: [{ role: 'design', stay: 's2', joinId: 'j' }], scope: ['work']
   }])
+})
+
+it('projects only local names and refuses a deleted bot at commit even after a successful listing', async () => {
+  const { snapshot } = fixture()
+  const head = { ...snapshot, joined: [] }
+  const bots = [{ id: 'mine', name: 'Scout', description: 'private prompt', lastMessage: 'private chat' }]
+  const store = personalBotStore({ list: () => ({ bots }) }, {
+    async list() { return head },
+    async admit(_, build) {
+      bots.pop()
+      build(head)
+      return { botId: 'new' }
+    }
+  })
+  expect((await store.list('team')).bots).toEqual([{ mousseBotId: 'mine', name: 'Scout', joined: false }])
+  await expect(new GroupPersonalBots(store).add(choice)).rejects.toMatchObject({ code: 'not_available' })
 })
 
 it('binds the operation to the exact choices independent of object key order', async () => {
