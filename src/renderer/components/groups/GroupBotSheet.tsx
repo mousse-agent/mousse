@@ -13,7 +13,7 @@ import { Checkbox } from '../ui/Tick'
 import { ChipPicker, type ChipItem } from './ChipPicker'
 import { RosterAvatar } from './GroupEditors'
 import { GroupFact } from './GroupPane'
-import { CANT_CONFIRM, refusedWords } from './groupNotices'
+import { CANT_CONFIRM, CHANGED_AT_ONCE, GROUP_CHANGED, refusedWords } from './groupNotices'
 import { sameNames } from './sameNames'
 
 /** The bot whose sheet is open, or that one of this person's own is being added. */
@@ -27,7 +27,7 @@ const holder = (id: string): RightHolder =>
   id.startsWith('role:') ? { kind: 'role', roleId: id.slice(5) } : { kind: 'person', memberId: id.slice(7) }
 
 /** Who may use one ability: only the owner, everyone, or the roles and people chosen. There are no exceptions to write. */
-function Holders({ view, roles, to, onChange, personal, disabled, none, label }: {
+function Holders({ view, roles, to, onChange, personal, disabled, none, label, unset }: {
   view: GroupView
   roles: GroupRole[]
   to: RightHolder[]
@@ -37,11 +37,13 @@ function Holders({ view, roles, to, onChange, personal, disabled, none, label }:
   /** What nobody chosen is called. */
   none: string
   label: string
+  /** Nobody chose yet: nothing is shown as chosen. */
+  unset?: boolean
 }) {
   const everyone = to.some((h) => h.kind === 'everyone')
   const [choosing, setChoosing] = useState(false)
   const chosen = to.filter((h) => h.kind !== 'everyone')
-  const value = everyone ? 'everyone' : choosing || chosen.length ? 'choose' : 'none'
+  const value = everyone ? 'everyone' : choosing || chosen.length ? 'choose' : unset ? 'unset' : 'none'
   const { members } = view.group
   const marks = sameNames(members.map((m) => ({ id: m.memberId, name: m.name })))
   const names = (role: GroupRole) => role.memberIds.map((id) => members.find((m) => m.memberId === id)?.name).filter(Boolean).join(', ')
@@ -89,8 +91,11 @@ function Holders({ view, roles, to, onChange, personal, disabled, none, label }:
 
 type Form = Pick<BotRights, 'about' | 'skills' | 'abilities' | 'privateAnswers'>
 const formOf = ({ about, skills, abilities, privateAnswers }: Form): Form => ({ about, skills, abilities, ...(privateAnswers ? { privateAnswers } : {}) })
-const changeOf = ({ about, skills, abilities, privateAnswers }: Form): Omit<BotRightsChange, 'groupId' | 'botId'> => ({
-  about: about.trim(),
+/** Whether they say the same, whichever version of the Group each was read at. */
+const alike = (a: BotRights, b: BotRights) => JSON.stringify([formOf(a), a.set !== false]) === JSON.stringify([formOf(b), b.set !== false])
+const changeOf = ({ about, skills, abilities, privateAnswers }: Form, personal: boolean): Omit<BotRightsChange, 'groupId' | 'botId'> => ({
+  // A Group bot's words are not changed here, and go back as they were read.
+  about: personal ? about.trim() : about,
   skills: skills.filter((s) => s.on).map((s) => s.id),
   abilities: abilities.map(({ abilityId, version, to, scope, alone }) => ({
     abilityId, version, to,
@@ -115,19 +120,22 @@ function Question({ title, note, children }: { title: string; note?: ReactNode; 
 function SheetForm({ view, form, rights, roles, disabled, onChange }: {
   view: GroupView
   form: Form
-  rights: Pick<BotRights, 'personal' | 'groupOwner'>
+  /** `set: false` until something was chosen in this form too. */
+  rights: Pick<BotRights, 'personal' | 'groupOwner' | 'set'>
   roles: GroupRole[]
   disabled: boolean
   onChange(form: Form): void
 }) {
   const { personal } = rights
+  const unset = rights.set === false
   const { myMemberId, members } = view.group
   const owner = rights.groupOwner !== myMemberId && members.find((m) => m.memberId === rights.groupOwner)?.name
   const ability = (id: string, next: Partial<AbilityRight>) =>
     onChange({ ...form, abilities: form.abilities.map((a) => (a.abilityId === id ? { ...a, ...next } : a)) })
   return (
     <>
-      <Question title="What can it help with?" note={personal ? 'The Group sees this. Its instructions, memory and files stay with you.' : undefined}>
+      {!personal ? form.about && <p className="group-sheet-about">{form.about}</p> : (
+      <Question title="What can it help with?" note="The Group sees this. Its instructions, memory and files stay with you.">
         <textarea aria-label="What can it help with?" rows={2} maxLength={ABOUT_MAX} placeholder="e.g. Finding a time with me" value={form.about} disabled={disabled} onChange={(e) => onChange({ ...form, about: e.target.value })} />
         {!!form.skills.length && (
           <div className="group-ticks" role="group" aria-label="Skills it brings along">
@@ -144,9 +152,10 @@ function SheetForm({ view, form, rights, roles, disabled, onChange }: {
           </div>
         )}
       </Question>
+      )}
       <Question
         title="Who can use it?"
-        note={owner ? `Where it isn’t Everyone, ${owner} reads the answers too, as Group owner.` : undefined}
+        note={unset ? 'Whoever runs it chooses who can ask it, until you choose here.' : owner ? `Where it isn’t Everyone, ${owner} reads the answers too, as Group owner.` : undefined}
       >
         {form.abilities.map((a) => (
           <div key={a.abilityId} className="group-ability">
@@ -161,6 +170,7 @@ function SheetForm({ view, form, rights, roles, disabled, onChange }: {
               label={a.name}
               none={personal ? 'Only me' : 'Nobody'}
               to={a.to}
+              unset={unset}
               disabled={disabled}
               onChange={(to) => ability(a.abilityId, { to })}
             />
@@ -211,8 +221,14 @@ const RESULTS: Record<GroupReceiptLine['result'], string> = {
   read: 'Answered', done: 'Done', refused: 'Refused', unknown: 'May have gone through', sent_with_ok: 'Sent with your OK'
 }
 /** For somebody who can't change it: what it helps with, and what they can use. Who else can is not theirs to know. */
-function SheetToRead({ form, owner }: { form: Form; owner?: string }) {
+function SheetToRead({ form, owner, chooses }: {
+  form: Form
+  owner?: string
+  /** Who still decides elsewhere whether this person can ask it. */
+  chooses?: string
+}) {
   const usable = form.abilities.filter((a) => !a.paused)
+  if (chooses) return <p>{chooses} runs this bot and chooses who can ask it.</p>
   return (
     <>
       {form.about && <p className="group-sheet-about">{form.about}</p>}
@@ -302,7 +318,10 @@ function EditSheet({ view, botId, onClose }: { view: GroupView; botId: string; o
   const offers = useOffered(groupId)
   const { value: rights, failed, reload } = useGroupRead('groups.rights.read', { groupId, botId })
   const { value: listed } = useGroupRead('groups.roles.list', offers('groups.roles.list') ? { groupId } : undefined)
-  const [edited, setEdited] = useState<{ version: number; form: Form }>()
+  /** `from`: the sheet as it was when this was begun. */
+  const [edited, setEdited] = useState<{ from: BotRights; form: Form }>()
+  /** Sent, and never answered: it is finished first, exactly as it was sent. */
+  const [sent, setSent] = useState<Omit<BotRightsChange, 'groupId'> & { expectedVersion: number }>()
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState('')
   const [record, setRecord] = useState(false)
@@ -317,13 +336,16 @@ function EditSheet({ view, botId, onClose }: { view: GroupView; botId: string; o
   }, [bot, onClose])
   if (!bot) return null
   const form = edited?.form ?? (rights && formOf(rights))
-  // What is being changed was made for the version it was opened with. Another one meanwhile is shown before saving.
-  const outdated = !!edited && !!rights && edited.version !== rights.version
+  // Another sheet meanwhile is shown before saving. Any change in the Group makes a newer version, also one that leaves
+  // this sheet as it was: that is no reason to begin again.
+  const outdated = !!edited && !!rights && !sent && !alike(edited.from, rights)
   const canEdit = !!rights?.canEdit && offers('groups.rights.save')
   const settle = (answer: Changed<'groups.rights.save' | 'groups.rights.agree'>, saved: boolean) => {
     setBusy(false)
     if ('unknown' in answer) return setProblem(CANT_CONFIRM)
     if ('refused' in answer) {
+      if (answer.refused === 'not_confirmed') return setProblem(sent && saved ? CANT_CONFIRM : refusedWords(answer.refused))
+      if (saved) setSent(undefined)
       reload()
       return setProblem(refusedWords(answer.refused))
     }
@@ -331,13 +353,16 @@ function EditSheet({ view, botId, onClose }: { view: GroupView; botId: string; o
     permissionsChanged({ groupId, what: 'approvals' })
     if (saved) onClose()
     // Only the answer changed: what is being edited goes on from the version it made.
-    else setEdited((now) => now && { ...now, version: answer.done.version })
+    else setEdited((now) => now && { ...now, from: answer.done })
   }
   async function save() {
-    if (!edited) return onClose()
+    if (!form || !rights) return
+    const change = sent ?? { botId, expectedVersion: rights.version, ...changeOf(form, rights.personal) }
     setBusy(true)
     setProblem('')
-    settle(await changePermissions('groups.rights.save', botId, { groupId, botId, expectedVersion: edited.version, ...changeOf(edited.form) }), true)
+    const answer = await changePermissions('groups.rights.save', botId, { groupId, ...change })
+    if ('unknown' in answer) setSent(change)
+    settle(answer, true)
   }
   async function agree(agreementId: string, yes: boolean) {
     setBusy(true)
@@ -360,8 +385,8 @@ function EditSheet({ view, botId, onClose }: { view: GroupView; botId: string; o
             </button>
           )}
           {canEdit && (
-            <button type="button" className="settings-btn ui-btn-primary" disabled={busy || !online || outdated || (!edited && !rights?.abilities.some((a) => a.paused))} onClick={() => void save()}>
-              Save
+            <button type="button" className="settings-btn ui-btn-primary" disabled={busy || !online || outdated || (!edited && !sent && !rights?.abilities.some((a) => a.paused))} onClick={() => void save()}>
+              {sent ? 'Try again' : 'Save'}
             </button>
           )}
         </>
@@ -394,13 +419,16 @@ function EditSheet({ view, botId, onClose }: { view: GroupView; botId: string; o
             <SheetForm
               view={view}
               form={form}
-              rights={rights}
+              rights={edited ? { ...rights, set: true } : rights}
               roles={roles}
-              disabled={busy}
-              onChange={(next) => setEdited({ version: edited?.version ?? rights.version, form: next })}
+              disabled={busy || !!sent}
+              onChange={(next) => setEdited({ from: edited?.from ?? rights, form: next })}
             />
           ) : (
-            <SheetToRead form={form} owner={rights.personal && bot.ownerMemberId !== view.group.myMemberId ? view.group.members.find((m) => m.memberId === bot.ownerMemberId)?.name : undefined} />
+            <SheetToRead
+              form={form}
+              chooses={rights.set === false ? (view.group.members.find((m) => m.memberId === bot.ownerMemberId)?.name ?? 'Its owner') : undefined}
+              owner={rights.personal && bot.ownerMemberId !== view.group.myMemberId ? view.group.members.find((m) => m.memberId === bot.ownerMemberId)?.name : undefined} />
           )}
           {mayAudit && (
             <section className="group-sheet-part">
@@ -412,7 +440,7 @@ function EditSheet({ view, botId, onClose }: { view: GroupView; botId: string; o
           )}
           {(problem || outdated) && (
             <p ref={alert} role="alert">
-              {problem || 'Someone else changed this. Nothing was saved.'}
+              {problem === CHANGED_AT_ONCE && !outdated ? GROUP_CHANGED : problem || CHANGED_AT_ONCE}
             </p>
           )}
         </>
@@ -441,7 +469,7 @@ function AddSheet({ view, onClose }: { view: GroupView; onClose(): void }) {
     setBusy(true)
     setProblem('')
     const answer = await changePermissions('groups.personal.add', bot.mousseBotId, {
-      groupId, channelId: channel.channelId, mousseBotId: bot.mousseBotId, ...changeOf(now)
+      groupId, channelId: channel.channelId, mousseBotId: bot.mousseBotId, ...changeOf(now, true)
     })
     setBusy(false)
     if ('unknown' in answer) return setProblem(CANT_CONFIRM)
