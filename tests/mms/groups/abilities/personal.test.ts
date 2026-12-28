@@ -1,10 +1,11 @@
 import { expect, it } from 'vitest'
 import { GroupPersonalBots, personalBotStore, type PersonalCatalogue, type PersonalAdmission } from '../../../../src/mms/groups/abilities/personal'
 
+const pin = 'a'.repeat(64)
 const choice = {
   groupId: 'team', channelId: 'room', mousseBotId: 'mine', opId: 'operation',
   about: 'Manage meetings', skills: ['schedule'],
-  abilities: [{ abilityId: 'free_busy', version: 1, scope: ['work'],
+  abilities: [{ abilityId: 'free_busy', version: 1, scope: ['work'], tools: [{ id: 'work', digest: pin }],
     to: [{ kind: 'role' as const, roleId: 'design' }, { kind: 'person' as const, memberId: 'pat' }] }]
 }
 
@@ -14,7 +15,8 @@ function fixture() {
     current: true, groupId: 'team', owner: 's1', groupOwner: 's2',
     members: [{ memberId: 'sam', stay: 's1' }, { memberId: 'pat', stay: 's2' }],
     bots: [bot], roles: [{ id: 'design', joins: [{ role: 'design', stay: 's2', joinId: 'j' }] }],
-    enabled: ['answer', 'free_busy'], calendars: [{ id: 'work', name: 'Work' }],
+    enabled: ['answer', 'free_busy'], calendars: [{ id: 'work', name: 'Work',
+      tools: { free_busy: { name: 'Group calendar', digest: pin } } }],
     skills: [{ id: 'schedule', name: 'Time', text: 'Use UTC' }, { id: 'other', name: 'Other', text: 'SECRET' }]
   }
   const admitted: PersonalAdmission[] = []
@@ -41,8 +43,20 @@ it('starts fresh, without a private profile, and binds named grants to this stay
   expect(admitted[0].skills).toEqual([{ id: 'schedule', text: 'Use UTC' }])
   expect(admitted[0].grants).toMatchObject([{
     groupOwner: 's2', to: [{ role: 'design' }, { person: 'pat', stay: 's2' }],
-    agreed: [{ role: 'design', stay: 's2', joinId: 'j' }], scope: ['work']
+    agreed: [{ role: 'design', stay: 's2', joinId: 'j' }], scope: ['work'], tools: [{ id: 'work', digest: pin }]
   }])
+})
+
+it('does not admit a first calendar grant without a current owner approval', async () => {
+  const { service, admitted, snapshot } = fixture()
+  const edit = (tools: { id: string; digest: string }[]) =>
+    service.add({ ...choice, abilities: [{ ...choice.abilities[0], tools }] })
+  await expect(edit([])).rejects.toMatchObject({ code: 'not_available' })
+  await expect(edit([{ id: 'work', digest: 'b'.repeat(64) }])).rejects.toMatchObject({ code: 'stale_revision' })
+  snapshot.calendars = [{ id: 'work', name: 'Work' }]
+  expect((await service.list(choice)).template.abilities.map(a => a.abilityId)).toEqual(['answer'])
+  await expect(service.add(choice)).rejects.toMatchObject({ code: 'stale_revision' })
+  expect(admitted).toEqual([])
 })
 
 it('projects only the local name and wire look and refuses a bot deleted after listing', async () => {

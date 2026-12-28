@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { privateRuntime } from '../../../src/mms/groups/runtime/private'
+import { privateDraftMethods, privateRuntime } from '../../../src/mms/groups/runtime/private'
 import {
   privateHandlers,
   type ConfirmedGroup,
@@ -116,7 +116,7 @@ function native() {
     'groups.private.list': (input) => ({
       conversations:
         (input as typeof channel).channelId === channel.channelId
-          ? [{ ...row, last: { memberId, text: send.text } }]
+          ? [{ ...row, floor: '2', last: { memberId, text: send.text } }]
           : []
     }),
     'groups.private.open': page,
@@ -138,24 +138,44 @@ function native() {
     },
     'groups.private.drafts.list': () => ({ edits })
   }
-  const connect = () =>
-    privateRuntime(channel.groupId, epoch.signal, async (method, input) => dispatch[method](input))
+  const connect = (ownerMethods: readonly string[] = []) =>
+    privateRuntime(channel.groupId, epoch.signal, async (method, input) => dispatch[method](input), ownerMethods)
   return { connect, dispatch, channels, row, epoch, edits, journal, page }
 }
 
 describe('private native dispatch', () => {
+  it('does not infer sealed draft access from conversations or a save-only offer', () => {
+    const { connect } = native()
+    for (const offer of [[], ['groups.private.drafts.save']]) {
+      const session = connect(offer)
+      expect(session['groups.private.drafts.list']).toBeUndefined()
+      expect(session['groups.private.drafts.save']).toBeUndefined()
+    }
+  })
+
+  it('requires the complete decimal reader boundary, including zero', async () => {
+    const { connect, dispatch, row } = native()
+    const list = connect()['groups.private.list']
+    for (const floor of [undefined, 0, '00', '3']) {
+      dispatch['groups.private.list'] = () => ({ conversations: [{ ...row, floor }] })
+      await expect(list(channel)).rejects.toMatchObject({ code: 'cannot_check' })
+    }
+    dispatch['groups.private.list'] = () => ({ conversations: [{ ...row, floor: '0' }] })
+    await expect(list(channel)).resolves.toEqual({ conversations: [row] })
+  })
+
   it('keeps exact authorized totals and distinct people and bots, never the parent or author metadata', async () => {
     const { connect, dispatch, row, epoch } = native()
     const under = id('e')
     const botId = id('d')
     const repliers = [{ memberId, botId }, { memberId }]
     const answer = { ...row, under, count: 41, head: '65', repliers: [{ ...repliers[0], text: 'secret' }, { memberId }] }
-    dispatch['groups.private.list'] = () => ({ conversations: [answer] })
+    dispatch['groups.private.list'] = () => ({ conversations: [{ ...answer, floor: '24' }] })
     const list = connect()['groups.private.list']
     await expect(list(channel)).resolves.toEqual({ conversations: [{ ...answer, repliers }] })
     dispatch['groups.private.list'] = () => {
       epoch.abort()
-      return { conversations: [answer] }
+      return { conversations: [{ ...answer, floor: '24' }] }
     }
     await expect(list(channel)).rejects.toMatchObject({ code: 'cannot_check' })
   })
@@ -167,7 +187,7 @@ describe('private native dispatch', () => {
       { repliers: [{ memberId }, { memberId: ownerId }] },
       { count: 2, repliers: [{ memberId, botId: id('d') }, { memberId: ownerId, botId: id('d') }] }]) {
       dispatch['groups.private.list'] = () => ({
-        conversations: [{ ...row, under: id('e'), repliers: [{ memberId }], ...change }]
+        conversations: [{ ...row, floor: '0', under: id('e'), repliers: [{ memberId }], ...change }]
       })
       await expect(list(channel)).rejects.toMatchObject({ code: 'cannot_check' })
     }
@@ -194,7 +214,7 @@ describe('private native dispatch', () => {
 
   it('withholds drafts on revocation and never sends words to an unlisted channel or Group', async () => {
     const { connect, dispatch, epoch, edits } = native()
-    const save = connect()['groups.private.drafts.save']
+    const save = connect(privateDraftMethods)['groups.private.drafts.save']!
     for (const change of [{ channelId: id('f') }, { groupId: id('f') }])
       await expect(save({ ...first, ...change })).rejects.toMatchObject({ code: 'cannot_check' })
     expect(edits).toHaveLength(0)
@@ -207,7 +227,7 @@ describe('private native dispatch', () => {
 
   it('recovers sends and sealed drafts across reconnects, rejecting changed intent', async () => {
     const { connect, journal, edits } = native()
-    await expect(connect()['groups.private.drafts.save'](first)).resolves.toMatchObject({
+    await expect(connect(privateDraftMethods)['groups.private.drafts.save']!(first)).resolves.toMatchObject({
       drafts: [{ draft }]
     })
     expect(edits).toHaveLength(1)
