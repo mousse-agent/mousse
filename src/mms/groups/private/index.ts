@@ -8,7 +8,7 @@ import type {
 import type { GroupDraftCalls, PrivateDraftEdit } from '../../../shared/groupPrivateDrafts'
 import type { GroupPage, GroupReceipt } from '../../../shared/groups'
 import { DomainRpcError } from '../../protocol/domainRegistry'
-import { validReply } from '../validation'
+import { validPermissionInput, validReply } from '../validation'
 import { privateDrafts, validDraftInput } from './drafts'
 
 type Input<M extends keyof GroupPermissionCalls> = GroupPermissionCalls[M][0]
@@ -123,29 +123,47 @@ async function conversationFor(group: ConfirmedGroup, id: string, channelId?: st
   return visible(group, await group.conversation(id, channelId), id, channelId)
 }
 
-async function read(group: ConfirmedGroup, input: Read, signal: AbortSignal): Promise<GroupPage> {
+async function read(
+  method: 'groups.private.open' | 'groups.private.history',
+  group: ConfirmedGroup,
+  input: Read,
+  signal: AbortSignal
+): Promise<GroupPage> {
+  if (!validPermissionInput(method, input)) refuse()
   const place = await conversationFor(group, input.conversationId)
+  if (signal.aborted) refuse()
   const { conversationId, audienceVersion, excludedThrough, page } = await group.page(input, signal)
   const channel = { groupId: input.groupId, channelId: place.channelId }
   if (
+    signal.aborted ||
     conversationId !== input.conversationId ||
     audienceVersion !== place.audience.version ||
     typeof excludedThrough !== 'string' ||
     !/^(0|[1-9]\d{0,18})$/.test(excludedThrough) ||
-    !validReply(
-      'before' in input ? 'groups.history' : 'groups.open',
-      { ...input, ...channel },
-      page
-    ) ||
-    BigInt(page.floor ?? '0') < BigInt(excludedThrough)
+    !validReply('before' in input ? 'groups.history' : 'groups.open', { ...input, ...channel }, page) ||
+    BigInt(page.floor ?? '0') < BigInt(excludedThrough) ||
+    page.messages.some((message) => message.messageId === place.under)
   )
     refuse()
+  // An explicit forward cursor may return only the next bounded chunk. A foreground
+  // open without a cursor and an older page must describe the confirmed private head.
+  const head = BigInt(place.head)
+  const floor = BigInt(page.floor ?? '0')
+  if ('before' in input) {
+    const end = BigInt(input.before) - 1n
+    if (page.head !== place.head || end > head || (!page.messages.length && end > floor))
+      refuse()
+  } else if (input.after === undefined) {
+    if (page.head !== place.head) refuse()
+  } else if (
+    BigInt(page.head) > head ||
+    (!page.messages.length && BigInt(page.head) < head)
+  ) {
+    refuse()
+  }
   const latest = await conversationFor(group, conversationId, place.channelId)
-  if (
-    !isDeepStrictEqual(latest.audience, place.audience) ||
-    !isDeepStrictEqual(latest.readsFrom, place.readsFrom)
-  )
-    refuse()
+  // Opening can advance the read marker. Other changes invalidate this snapshot.
+  if (!isDeepStrictEqual({ ...latest, unread: place.unread }, place)) refuse()
   return page
 }
 
@@ -253,8 +271,12 @@ export function privateHandlers(
         visible(group, row, row.conversationId, input.channelId)
       )
     })),
-    'groups.private.open': bind(read),
-    'groups.private.history': bind(read),
+    'groups.private.open': bind((group, input, signal) =>
+      read('groups.private.open', group, input, signal)
+    ),
+    'groups.private.history': bind((group, input, signal) =>
+      read('groups.private.history', group, input, signal)
+    ),
     'groups.private.start': bind(async (group, input, signal) => {
       const result = await change(group, { kind: 'start', input }, signal)
       return { conversation: result.conversation, receipt: result.receipt! }

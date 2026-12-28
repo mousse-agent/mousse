@@ -3,15 +3,25 @@ import { DomainRpcError } from '../../protocol/domainRegistry'
 import { privateHandlers, type ConfirmedChange, type ConfirmedGroup } from '../private'
 import { validPermissionInput } from '../validation'
 
-export const privateMethods = [
-  'groups.audience',
+const conversationMethods = [
   'groups.private.preview',
   'groups.private.list',
   'groups.private.open',
   'groups.private.history',
   'groups.private.start',
   'groups.private.send',
-  'groups.private.people',
+  'groups.private.people'
+] as const
+
+// The private audience is projected locally. Channels and status are native prerequisites
+// and are never offered to a window.
+export const privateMethods = ['groups.audience', ...conversationMethods] as const
+export const privateNativeMethods = [
+  'groups.private.channels',
+  'groups.private.status',
+  ...conversationMethods
+] as const
+export const privateDraftMethods = [
   'groups.private.drafts.list',
   'groups.private.drafts.save'
 ] as const
@@ -68,8 +78,15 @@ function readers(value: GroupAudience): GroupAudience {
   }
 }
 
-function row(value: PrivateConversation & { repliers?: { memberId: string; botId?: string }[]; partial?: boolean },
-  groupId: string, channelId: string): PrivateConversation {
+type Author = { memberId: string; botId?: string }
+type ListedConversation = PrivateConversation & { repliers?: Author[]; partial?: boolean }
+
+function authorKey({ memberId, botId }: Author) {
+  check(id(memberId) && (botId === undefined || id(botId)))
+  return botId ? 'bot:' + botId : 'person:' + memberId
+}
+
+function row(value: ListedConversation, groupId: string, channelId: string): PrivateConversation {
   const { conversationId, startedBy, under, head, count: total, unread, readsFrom, last } = value
   check(
     value.groupId === groupId &&
@@ -80,22 +97,27 @@ function row(value: PrivateConversation & { repliers?: { memberId: string; botId
   check(under === undefined || id(under))
   check(typeof head === 'string' && /^(0|[1-9]\d{0,18})$/.test(head))
   check(count(total) && count(unread) && unread <= total)
+  check(BigInt(total) <= BigInt(head) && BigInt(head) <= 0x7fffffffffffffffn)
   check(value.partial === undefined || value.partial === false)
-  // Only the sealed list knows who actually replied. Neither the audience nor a page is a substitute.
+  // The sealed list counts visible messages only, excluding the channel parent. Keep its
+  // first-visible order. Opening a conversation to reconstruct this would mark it read.
+  if (under && total > 0) check(value.repliers !== undefined)
   const authors = new Set<string>()
   if (value.repliers !== undefined) {
     check(Array.isArray(value.repliers) && value.repliers.length <= total)
     check(total === 0 || value.repliers.length > 0)
   }
   const repliers = value.repliers?.map(({ memberId, botId }) => {
-    check(id(memberId) && (botId === undefined || id(botId)))
-    const key = botId ? 'bot:' + botId : 'person:' + memberId
+    const key = authorKey({ memberId, botId })
     check(!authors.has(key))
     authors.add(key)
     return botId ? { memberId, botId } : { memberId }
   })
   if (repliers) check(authors.size === repliers.length)
-  check(last === undefined || (id(last.memberId) && (last.botId === undefined || id(last.botId))))
+  if (last !== undefined) {
+    const key = authorKey(last)
+    check(total > 0 && (!repliers || authors.has(key)))
+  }
   check(
     readsFrom === undefined ||
       ((readsFrom.reason === 'added' || readsFrom.reason === 'new_owner') &&
@@ -124,8 +146,13 @@ function row(value: PrivateConversation & { repliers?: { memberId: string; botId
  * Group. The client seals before commit and rechecks access before delivery. Composition revokes
  * lifetime on a reader/key change or loss of confirmation. No data survives between requests.
  */
-export function privateRuntime(groupId: string, lifetime: AbortSignal, call: Dispatch) {
-  return privateHandlers(async (requested, caller) => {
+export function privateRuntime(
+  groupId: string,
+  lifetime: AbortSignal,
+  call: Dispatch,
+  verifiedOwnerMethods: readonly string[] = []
+) {
+  const handlers = privateHandlers(async (requested, caller) => {
     const signal = caller ? AbortSignal.any([lifetime, caller]) : lifetime
     check(requested === groupId && id(groupId))
     async function request<T>(method: string, input: unknown): Promise<T> {
@@ -150,10 +177,12 @@ export function privateRuntime(groupId: string, lifetime: AbortSignal, call: Dis
 
     async function list(channelId: string) {
       check(channelIds.includes(channelId))
-      const { conversations, partial } = await request<{ conversations: PrivateConversation[]; partial?: boolean }>(
-        'groups.private.list',
-        { groupId, channelId }
-      )
+      const { conversations, partial, next } = await request<{
+        conversations: ListedConversation[]
+        partial?: boolean
+        next?: unknown
+      }>('groups.private.list', { groupId, channelId })
+      check(next === undefined)
       check(Array.isArray(conversations) && (partial === undefined || partial === false))
       const rows = conversations.map((item) => row(item, groupId, channelId))
       check(new Set(rows.map((item) => item.conversationId)).size === rows.length)
@@ -210,4 +239,20 @@ export function privateRuntime(groupId: string, lifetime: AbortSignal, call: Dis
     }
     return group
   })
+  // A verified conversation session alone says nothing about the author's sealed stream.
+  // Recovery of a lost save also needs a verified read of that same stream.
+  const {
+    'groups.private.drafts.list': list,
+    'groups.private.drafts.save': save,
+    ...conversations
+  } = handlers
+  return {
+    ...conversations,
+    ...(verifiedOwnerMethods.includes('groups.private.drafts.list') && {
+      'groups.private.drafts.list': list,
+      ...(verifiedOwnerMethods.includes('groups.private.drafts.save') && {
+        'groups.private.drafts.save': save
+      })
+    })
+  }
 }
