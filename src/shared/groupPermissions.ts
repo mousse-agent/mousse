@@ -40,6 +40,8 @@ export type GroupAudience = {
 
 // ——— Private conversations ———
 
+/** As in a message. With `botId` it is that bot, and never its owner. */
+export type GroupReplier = { memberId: string; botId?: string }
 /** One this device can open. Nothing at all is said of any other, not even that there is one. */
 export type PrivateConversation = Channel & {
   conversationId: string
@@ -47,10 +49,18 @@ export type PrivateConversation = Channel & {
   under?: string
   startedBy: string
   audience: GroupAudience
-  /** Its own numbering and counts. */
+  /**
+   * Its own numbering and counts. `count`: exactly the messages in it that this person can read now. The channel's message
+   * it hangs under is not one of them.
+   */
   head: string
   count: number
   unread: number
+  /**
+   * Who wrote those messages, each person and bot once, in the order of their first one.
+   * Absent: not known, and then nothing is said of the replies at all.
+   */
+  repliers?: GroupReplier[]
   /** The last words, for the row that opens it. */
   last?: { memberId: string; botId?: string; text: string; at?: string }
   /** From when on this person reads it: added later, or a new Group owner. */
@@ -121,6 +131,15 @@ export type GroupRoles = Group & { version: number; roles: GroupRole[]; canEdit:
 
 /** Who may use one ability. No one listed means only the owner (or, for a Group bot, nobody yet). */
 export type RightHolder = { kind: 'everyone' } | { kind: 'role'; roleId: string } | { kind: 'person'; memberId: string }
+/** Owner-local resource identity includes the isolated installation. A saved
+ * selection remains visible when its tool becomes unavailable. */
+export type AbilityResource = {
+  id: string
+  name: string
+  on: boolean
+  /** Owner only. The digest binds the live configuration and both tool schemas. */
+  tool?: { name: string; account?: string; digest: string; changed?: true }
+}
 export type AbilityRight = {
   abilityId: string
   /** What it is called and what comes out, from Mousse's own catalogue. */
@@ -130,7 +149,9 @@ export type AbilityRight = {
   version: number
   to: RightHolder[]
   /** What it covers, such as calendars or folders: those chosen, of those there are. */
-  scope?: { id: string; name: string; on: boolean }[]
+  scope?: AbilityResource[]
+  /** Fixed labels from Mousse's catalogue, never supplied by a tool. */
+  fields?: { input: string[]; output: string[] }
   /** For `act`: it may run without a yes when only the asker's own words shaped it. */
   alone?: boolean
   /** Its tool changed: nobody can use it until its owner looked at it. */
@@ -148,14 +169,14 @@ export type BotRights = Group & {
   botId: string
   version: number
   personal: boolean
-  /** False until a Group bot's legacy answer list has been replaced. Absent means set. */
+  /** False: nothing was granted yet. That is the same as granted to nobody: no other list ever stands in for it. */
   set?: boolean
   /** The words the Group sees: what it can help with. */
   about: string
   /** The skills it brings along, of those its owner has. */
   skills: { id: string; name: string; on: boolean }[]
   abilities: AbilityRight[]
-  /** Personal bots: who may ask for an answer from the owner's private notes. Every such answer needs an OK. */
+  /** Sharing an answer from private notes requires approval. A directly named owner alone with the bot can get a direct reply. */
   privateAnswers?: RightHolder[]
   /** Who reads every restricted answer because of their office. */
   groupOwner: string
@@ -164,14 +185,61 @@ export type BotRights = Group & {
   canEdit: boolean
 }
 export type BotRightsChange = Group & {
+  /** Personal edits use the exact roles.list revision shown for consent. */
+  rolesVersion?: number
   botId: string
   about: string
   skills: string[]
-  abilities: { abilityId: string; version: number; to: RightHolder[]; scope?: string[]; alone?: boolean }[]
+  abilities: {
+    abilityId: string
+    version: number
+    to: RightHolder[]
+    scope?: string[]
+    /**
+     * Owner-local yes for each calendar in `scope`. One in `scope` without a digest is kept as it was and not allowed
+     * anew: it must have been chosen before, and stays off while its tool is gone or changed. Nothing else waits for it.
+     */
+    tools?: { id: string; digest: string }[]
+    alone?: boolean
+  }[]
   privateAnswers?: RightHolder[]
 }
 /** One of this person's own bots, and whether it can join. */
-export type JoinableBot = { mousseBotId: string; name: string; look?: string; about: string; joined: boolean }
+export type JoinableBot = { mousseBotId: string; name: string; /** As in `groups.info`. */ look?: string; about: string; joined: boolean }
+/**
+ * What became of adding one of this person's own bots from their phone (docs/plans/groups-phone-admission.md). `refused`:
+ * nothing was added and nothing will be, which is kept for good. `unknown`: that can't be said now.
+ */
+export type PhoneBotState =
+  | { state: 'confirm_on_computer' | 'adding' | 'unknown' }
+  | { state: 'added'; botId: string }
+  | { state: 'refused'; code: 'not_confirmed' | 'stale_revision' | 'id_conflict' | 'expired' | 'not_available' | 'cannot_check' }
+/** One request from this person's phone, to be looked at in a window of this computer. */
+export type PhoneBotReview = Group & {
+  /** New each time it is handed to the windows. After a lost watch or lost access the one before is gone, and answers nothing. */
+  reviewId: string
+  /** The phone, as this computer knows it. Never a name the request brought along. */
+  phone: string
+  /** Of the bot, for the list of what waits. */
+  botName: string
+  /** Ten minutes after the first request. After it only the service can say what became of it. */
+  expires: number
+  /** Covers the phone, `input` and `skills`, exactly as they are here. The yes names it. */
+  digest: string
+  /** What was chosen on the phone, unchanged. */
+  input: Omit<GroupPermissionCalls['groups.personal.add'][0], 'opId'>
+  /** Those of `input.skills`, as this computer has them and the bot would get them. */
+  skills: { id: string; name: string; version: string; text: string }[]
+  now: PhoneBotState
+}
+
+/** One approved installation in this owner's isolated Group profile. */
+export type GroupCalendarProvider = {
+  toolId: string
+  name: string
+  state: 'ready' | 'needs_sign_in' | 'unreachable' | 'no_calendar'
+  account?: string
+}
 
 // ——— The approval card. For the bot's owner alone ———
 
@@ -179,6 +247,8 @@ export type ApprovalCard = Channel & {
   approvalId: string
   conversationId?: string
   botId: string
+  /** For the list of what waits, which is shown without the Group being open. */
+  botName?: string
   /** The question, its asker and its place. */
   messageId: string
   askerId: string
@@ -219,7 +289,14 @@ export type GroupReceiptLine = {
 
 export type GroupPermissionCalls = GroupDraftCalls & {
   /** What works in this Group now, for this person. Anything missing or not proven is absent, and is then not offered. */
-  'groups.features': [Group, { methods: GroupPermissionMethod[] }]
+  'groups.features': [Group, {
+    methods: GroupPermissionMethod[]
+    /**
+     * Whether this Group has private conversations, also while they can't be used now: with the watch lost, `methods` leaves
+     * them out and this stays true. False: it never had them, or they were stopped. Absent: not known.
+     */
+    private?: boolean
+  }]
 
   /**
    * Of a channel, or of a private conversation in it. `proposed`: who would read this channel (or, with `new`, a new
@@ -253,8 +330,19 @@ export type GroupPermissionCalls = GroupDraftCalls & {
   'groups.rights.save': [BotRightsChange & Change, BotRights]
   'groups.rights.agree': [Group & Change & { botId: string; agreementId: string; yes: boolean }, BotRights]
 
-  'groups.personal.list': [Group, { bots: JoinableBot[]; template: Omit<BotRights, 'botId' | 'version'> }]
-  'groups.personal.add': [Channel & Omit<BotRightsChange, 'botId'> & { mousseBotId: string; opId: string }, { botId: string }]
+  'groups.personal.list': [Group, { snapshotId: string; rolesVersion: number; bots: JoinableBot[]; template: Omit<BotRights, 'botId' | 'version'> }]
+  'groups.tools.list': [Group, { providers: GroupCalendarProvider[] }]
+  'groups.tools.signIn': [Group & { toolId: string; attemptId: string }, GroupCalendarProvider]
+  'groups.tools.cancel': [Group & { attemptId: string }, Record<string, never>]
+  'groups.tools.remove': [Group & { toolId: string; opId: string }, Record<string, never>]
+  'groups.personal.add': [Channel & Omit<BotRightsChange, 'botId' | 'rolesVersion'> & { mousseBotId: string; snapshotId: string; opId: string }, { botId: string; placed?: boolean; placement?: 'pending' | 'refused' }]
+
+  /** For the windows of this computer alone, never routed: what waits here, of every Group, and what can't be told yet. */
+  'groups.phone.review.list': [Record<string, never>, { requests: PhoneBotReview[] }]
+  /** The yes to exactly what `digest` covers. The service adds its own copy of it, and only while this `reviewId` holds. */
+  'groups.phone.review.confirm': [Group & { reviewId: string; digest: string }, PhoneBotState]
+  /** A no, or a system check that was not passed. `refused` only once it is kept for good; an add that was first wins. */
+  'groups.phone.review.end': [Group & { reviewId: string }, PhoneBotState]
 
   'groups.approvals.list': [Record<string, never>, { cards: ApprovalCard[]; agreements: PendingAgreement[] }]
   'groups.approvals.decide': [{ approvalId: string; opId: string; digest: string; decision: ApprovalDecision }, ApprovalCard]
@@ -275,16 +363,20 @@ export const GROUP_PERMISSION_METHODS = [
   'groups.roles.list', 'groups.roles.save', 'groups.roles.remove',
   'groups.rights.read', 'groups.rights.save', 'groups.rights.agree',
   'groups.personal.list', 'groups.personal.add',
+  'groups.phone.review.list', 'groups.phone.review.confirm', 'groups.phone.review.end',
+  'groups.tools.list', 'groups.tools.signIn', 'groups.tools.cancel', 'groups.tools.remove',
   'groups.approvals.list', 'groups.approvals.decide', 'groups.approvals.revise', 'groups.approvals.end',
   'groups.receipts.list'
 ] as const satisfies readonly GroupPermissionMethod[]
 
 /** Only a direct action in the local app may authorize these changes. */
 export const GROUP_CONSENT_METHODS: ReadonlySet<string> = new Set([
+  'groups.server.trust',
   'groups.roles.save', 'groups.roles.remove', 'groups.rights.save', 'groups.rights.agree',
-  'groups.personal.add', 'groups.approvals.decide', 'groups.approvals.revise', 'groups.approvals.end',
-  'groups.requests.confirm', 'groups.requests.mine'
-] satisfies GroupPermissionMethod[])
+  'groups.personal.add', 'groups.phone.review.confirm', 'groups.approvals.decide', 'groups.approvals.revise', 'groups.approvals.end',
+  'groups.requests.confirm', 'groups.requests.mine',
+  'groups.tools.signIn', 'groups.tools.remove'
+] satisfies (GroupPermissionMethod | 'groups.server.trust')[])
 
 /**
  * Whether one of these changes needs the system's own check (Touch ID, Windows Hello) beside the press in Mousse. A plain
@@ -301,7 +393,7 @@ export function needsSystemConsent(method: string, params: unknown): boolean {
 /** Pushed to the windows of the people it is for, on the `groups.watch` channel. It says what to read again, nothing more. */
 export type GroupPermissionEvent = Group & {
   reason: 'permissions'
-  what: 'audience' | 'private' | 'requests' | 'roles' | 'rights' | 'approvals'
+  what: 'audience' | 'private' | 'requests' | 'roles' | 'rights' | 'approvals' | 'phone'
   /** Where, when it is about one place this person can read. */
   channelId?: string
   conversationId?: string
@@ -317,6 +409,6 @@ export type GroupMessageMark = {
 
 /**
  * Refusals a window has words for, beside those of every Group request. `not_confirmed`: the person did not confirm it
- * with the system, so it was never sent.
+ * with the system, so it was never sent. `readers_not_ready`: somebody chosen has no device yet that could open it.
  */
-export type GroupPermissionCode = 'not_confirmed' | 'readers_changed' | 'stale_revision' | 'not_available' | 'cannot_check' | 'approval_void' | 'expired'
+export type GroupPermissionCode = 'not_confirmed' | 'readers_changed' | 'readers_not_ready' | 'stale_revision' | 'not_available' | 'cannot_check' | 'approval_void' | 'expired'

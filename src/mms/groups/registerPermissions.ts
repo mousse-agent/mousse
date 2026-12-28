@@ -6,6 +6,7 @@ import { DomainRpcError, type DomainConnectionContext, type DomainHandlerRegistr
 import type { GroupService } from './GroupService'
 import type { LargeReplies } from './largeReplies'
 import { validPermissionInput } from './validation'
+import { calendarAction } from './runtime/calendarHost'
 
 type Method = Exclude<GroupPermissionMethod, 'groups.features'>
 type Input<M extends GroupPermissionMethod> = GroupPermissionCalls[M][0]
@@ -19,7 +20,7 @@ export type GroupPermissionHandlers = { [M in Method]?: Handler<M> }
 export interface GroupPermissionSource {
   methods: readonly Method[]
   available(profileId: string, signal?: AbortSignal): Promise<readonly Method[]>
-  resolve(profileId: string, groupId: string | undefined, signal?: AbortSignal): Promise<GroupPermissionHandlers>
+  resolve(profileId: string, groupId: string | undefined, signal?: AbortSignal): Promise<GroupPermissionHandlers & { privateEnabled?: boolean }>
   /** Verified updates for this reader alone, including their own cards regardless of which Group is open. */
   subscribe(profileId: string, tell: (event: GroupPermissionEvent) => void): () => void
 }
@@ -34,6 +35,7 @@ export function permissionEvents(source: GroupPermissionSource) {
     if (!signal || signal.aborted || !connection.emitConnectionEvent || live.has(signal)) return
     const unsubscribe = source.subscribe(binding.profileId, ({ groupId, what, channelId, conversationId }) => {
       if (signal.aborted || connection.binding?.epoch !== binding.epoch || connection.binding.profileId !== binding.profileId) return
+      if (what === 'phone' && (connection.clientType !== 'gui' || connection.bridgeCaller)) return
       const event: GroupPermissionEvent = {
         groupId, reason: 'permissions', what,
         ...(isId(channelId) ? { channelId } : {}),
@@ -52,7 +54,10 @@ export function permissionEvents(source: GroupPermissionSource) {
 const audience = { bots: ['readers[].botId', 'bots[].botId'], text: ['readers[].name', 'bots[].name'] }
 const messages = { text: ['messages[].text', 'messages[].mark.earlierTo'], bots: ['messages[].botId'] }
 const roles = { text: ['roles[].name'] }
-const rights = { bots: ['botId'], text: ['about', 'skills[].name', 'abilities[].name', 'abilities[].about', 'abilities[].scope[].name'] }
+const rights = { bots: ['botId'], text: [
+  'about', 'skills[].name', 'abilities[].name', 'abilities[].about', 'abilities[].scope[].name',
+  'abilities[].scope[].tool.name', 'abilities[].scope[].tool.account'
+] }
 const card = { bots: ['botId', 'audience.bots[].botId', 'audience.readers[].botId'], text: [
   'askerName', 'question', 'text', 'files[].name', 'audience.readers[].name', 'audience.bots[].name'
 ] }
@@ -63,11 +68,11 @@ const refs: Record<GroupPermissionMethod, MethodRefs> = {
   'groups.private.preview': { params: { bots: ['botIds[]'] }, result: audience },
   'groups.private.list': { result: {
     text: ['conversations[].last.text', 'conversations[].audience.readers[].name', 'conversations[].audience.bots[].name'],
-    bots: ['conversations[].last.botId', 'conversations[].audience.readers[].botId', 'conversations[].audience.bots[].botId']
+    bots: ['conversations[].last.botId', 'conversations[].repliers[].botId', 'conversations[].audience.readers[].botId', 'conversations[].audience.bots[].botId']
   } },
   'groups.private.start': { params: { text: ['text'], bots: ['botIds[]'] }, result: {
     text: ['conversation.last.text', 'conversation.audience.readers[].name', 'conversation.audience.bots[].name'],
-    bots: ['conversation.last.botId', 'conversation.audience.readers[].botId', 'conversation.audience.bots[].botId']
+    bots: ['conversation.last.botId', 'conversation.repliers[].botId', 'conversation.audience.readers[].botId', 'conversation.audience.bots[].botId']
   } },
   'groups.private.open': { result: messages },
   'groups.private.history': { result: messages },
@@ -88,10 +93,20 @@ const refs: Record<GroupPermissionMethod, MethodRefs> = {
   'groups.rights.read': { params: { bots: ['botId'] }, result: rights },
   'groups.rights.save': { params: { bots: ['botId'], text: ['about'] }, result: rights },
   'groups.rights.agree': { params: { bots: ['botId'] }, result: rights },
+  'groups.tools.list': { result: { text: ['providers[].name', 'providers[].account'] } },
+  'groups.tools.signIn': { result: { text: ['name', 'account'] } },
+  'groups.tools.cancel': 'none',
+  'groups.tools.remove': 'none',
   'groups.personal.list': { result: { bots: ['bots[].mousseBotId'], text: [
     'bots[].name', 'bots[].about', ...rights.text.map((field) => 'template.' + field)
   ] } },
   'groups.personal.add': { params: { text: ['about'], bots: ['mousseBotId'] }, result: { bots: ['botId'] } },
+  'groups.phone.review.list': { result: {
+    bots: ['requests[].input.mousseBotId', 'requests[].now.botId'],
+    text: ['requests[].phone', 'requests[].botName', 'requests[].input.about', 'requests[].skills[].name', 'requests[].skills[].text']
+  } },
+  'groups.phone.review.confirm': { result: { bots: ['botId'] } },
+  'groups.phone.review.end': { result: { bots: ['botId'] } },
   'groups.approvals.list': { result: {
     bots: ['agreements[].botId', ...card.bots.map((field) => 'cards[].' + field)],
     text: card.text.map((field) => 'cards[].' + field)
@@ -147,10 +162,15 @@ export function registerPermissions(
         const groupId = 'groupId' in params ? params.groupId : undefined
         const available = await availableMethods(source, profile, c.lifetime)
         check()
-        const handlers = available.length && source ? await source.resolve(profile, groupId, c.lifetime) : {}
+        const handlers = source && (available.length || method === 'groups.features') ? await source.resolve(profile, groupId, c.lifetime) : {}
         check()
         if (method === 'groups.features') {
-          const methods = available.filter((key) => key !== 'groups.audience' && typeof handlers[key] === 'function')
+          // Resolving the verified owner can create the first calendar binding.
+          // Recheck its profile offer before returning it on this first request.
+          const offered = handlers['groups.tools.list'] && !available.includes('groups.tools.list')
+            ? await availableMethods(source, profile, c.lifetime) : available
+          check()
+          const methods = offered.filter((key) => key !== 'groups.audience' && typeof handlers[key] === 'function')
           const caps = await groups.capabilities(c.lifetime)
           check()
           if (caps.includes('groups.audience')) {
@@ -158,17 +178,27 @@ export function registerPermissions(
             check()
             if (info.groupId === groupId) methods.push('groups.audience')
           }
-          return { methods }
+          const enabled = methods.includes('groups.private.list') || handlers.privateEnabled
+          return { methods, ...(typeof enabled === 'boolean' && { private: enabled }) }
         }
         const key = method as Method
         const call = handlers[key] as Handler<Method> | undefined
         if (!available.includes(key) || !call) throw new DomainRpcError('not_available', 'Group request unavailable')
-        const result = await call(params as Input<Method>, c.lifetime)
+        const invoke = () => call(params as Input<Method>, c.lifetime)
+        const result = (method === 'groups.tools.signIn' || method === 'groups.tools.remove') &&
+          groupId && 'toolId' in params
+          ? await calendarAction(c, binding, method === 'groups.tools.signIn' ? 'connect' : 'disconnect',
+            groupId, params.toolId, invoke)
+          : await invoke()
         check()
         // A Group can revoke access while the window stays open. The connection's part cache
         // cannot recheck that permission, so these responses must fit a single envelope.
-        if (JSON.stringify(result).length > GROUP_REPLY_PART_SIZE)
+        if (JSON.stringify(result).length > GROUP_REPLY_PART_SIZE) {
+          // A write may already have committed. Keep the original ID for recovery.
+          if ('opId' in params || 'clientMessageId' in params)
+            throw new DomainRpcError('cannot_check', 'Group change receipt too large')
           throw new DomainRpcError('limit', 'Group reply too large')
+        }
         return result
       }
     })

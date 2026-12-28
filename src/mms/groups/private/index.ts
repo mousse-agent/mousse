@@ -8,7 +8,7 @@ import type {
 import type { GroupDraftCalls, PrivateDraftEdit } from '../../../shared/groupPrivateDrafts'
 import type { GroupPage, GroupReceipt } from '../../../shared/groups'
 import { DomainRpcError } from '../../protocol/domainRegistry'
-import { validReply } from '../validation'
+import { validPermissionInput, validPrivateOpenReply, validReply } from '../validation'
 import { privateDrafts, validDraftInput } from './drafts'
 
 type Input<M extends keyof GroupPermissionCalls> = GroupPermissionCalls[M][0]
@@ -26,7 +26,7 @@ export type ConfirmedChange = {
 
 /**
  * Local, profile-bound groups-client only. Never obtain this from a server reply or a window.
- * The shared client verifies the signed logs and keeper, filters delivery before sync, and invalidates
+ * The shared client verifies the Group's signed authority, filters delivery before sync, and invalidates
  * lifetime on loss of confirmation, access changes or profile retirement. No channel fallback.
  */
 export interface ConfirmedGroup {
@@ -34,10 +34,10 @@ export interface ConfirmedGroup {
   memberId: string
   ownerId: string
   lifetime: AbortSignal
-  preview(input: Input<'groups.private.preview'>): GroupAudience
+  preview(input: Input<'groups.private.preview'>): Promise<GroupAudience>
   /** Those this reader can open now, in one channel or in all of the Group's that they can read. */
-  list(channelId?: string): string[]
-  conversation(id: string): PrivateConversation | undefined
+  list(channelId?: string): Promise<PrivateConversation[]>
+  conversation(id: string, channelId?: string): Promise<PrivateConversation | undefined>
   page(
     input: Read,
     signal: AbortSignal
@@ -102,8 +102,12 @@ function audience(
   return value
 }
 
-function visible(group: ConfirmedGroup, id: string, channelId?: string): PrivateConversation {
-  const place = group.conversation(id)
+function visible(
+  group: ConfirmedGroup,
+  place: PrivateConversation | undefined,
+  id: string,
+  channelId?: string
+): PrivateConversation {
   if (
     !place ||
     place.groupId !== group.groupId ||
@@ -115,27 +119,70 @@ function visible(group: ConfirmedGroup, id: string, channelId?: string): Private
   return place
 }
 
-async function read(group: ConfirmedGroup, input: Read, signal: AbortSignal): Promise<GroupPage> {
-  const place = visible(group, input.conversationId)
-  const { conversationId, audienceVersion, excludedThrough, page } = await group.page(input, signal)
+async function conversationFor(group: ConfirmedGroup, id: string, channelId?: string) {
+  return visible(group, await group.conversation(id, channelId), id, channelId)
+}
+
+/**
+ * The sealed client names the send behind each message. A window is told that only of sends it asks about, and here it asks
+ * about none: it knows its own by their receipts.
+ */
+function withoutSendIds(page: GroupPage): GroupPage {
+  if (!Array.isArray(page?.messages)) refuse()
+  return { ...page, messages: page.messages.map(({ clientMessageId: _, ...message }) => message) }
+}
+
+async function read(
+  method: 'groups.private.open' | 'groups.private.history',
+  group: ConfirmedGroup,
+  input: Read,
+  signal: AbortSignal
+): Promise<GroupPage> {
+  if (!validPermissionInput(method, input)) refuse()
+  const place = await conversationFor(group, input.conversationId)
+  if (signal.aborted) refuse()
+  const { conversationId, audienceVersion, excludedThrough, page: raw } = await group.page(input, signal)
+  const page = withoutSendIds(raw)
   const channel = { groupId: input.groupId, channelId: place.channelId }
   if (
+    signal.aborted ||
     conversationId !== input.conversationId ||
     audienceVersion !== place.audience.version ||
+    typeof excludedThrough !== 'string' ||
     !/^(0|[1-9]\d{0,18})$/.test(excludedThrough) ||
-    !validReply(
-      'before' in input ? 'groups.history' : 'groups.open',
-      { ...input, ...channel },
-      page
-    ) ||
-    BigInt(page.floor ?? '0') < BigInt(excludedThrough)
+    !('before' in input
+      ? validReply('groups.history', { ...input, ...channel }, page)
+      : validPrivateOpenReply({ ...input, ...channel }, page)) ||
+    BigInt(page.floor ?? '0') < BigInt(excludedThrough) ||
+    page.messages.some((message) => message.messageId === place.under)
   )
     refuse()
+  // An explicit forward cursor may return only the next bounded chunk. A foreground
+  // open without a cursor and an older page must describe the confirmed private head.
+  const head = BigInt(place.head)
+  const floor = BigInt(page.floor ?? '0')
+  if ('before' in input) {
+    const end = BigInt(input.before) - 1n
+    if (page.head !== place.head || end > head || (!page.messages.length && end > floor))
+      refuse()
+  } else if (input.after === undefined) {
+    if (page.head !== place.head) refuse()
+  } else if (
+    BigInt(page.head) > head ||
+    (!page.messages.length && BigInt(page.head) < head)
+  ) {
+    refuse()
+  }
+  const latest = await conversationFor(group, conversationId, place.channelId)
+  // Opening can advance the read marker. Other changes invalidate this snapshot.
+  if (!isDeepStrictEqual({ ...latest, unread: place.unread }, place)) refuse()
   return page
 }
 
 async function change(group: ConfirmedGroup, intent: PrivateChange, signal: AbortSignal) {
-  if (intent.kind !== 'start') visible(group, intent.input.conversationId)
+  const current =
+    intent.kind === 'start' ? undefined : await conversationFor(group, intent.input.conversationId)
+  if (signal.aborted) refuse()
   const confirmed = await group.lookup(intent, signal)
   if (signal.aborted) refuse()
   let result = confirmed
@@ -145,10 +192,14 @@ async function change(group: ConfirmedGroup, intent: PrivateChange, signal: Abor
       const { groupId, channelId, under, memberIds, botIds } = intent.input
       readers = audience(
         group,
-        group.preview({ groupId, channelId, under, memberIds, botIds }),
+        await group.preview({ groupId, channelId, ...(under && { under }), memberIds, botIds }),
         intent.input
       )
-    } else readers = visible(group, intent.input.conversationId).audience
+    } else {
+      readers = (await conversationFor(group, intent.input.conversationId, current?.channelId))
+        .audience
+    }
+    if (signal.aborted) refuse()
     if (readers.version !== intent.input.audienceVersion) refuse('readers_changed')
     if (
       intent.kind !== 'people' &&
@@ -164,9 +215,14 @@ async function change(group: ConfirmedGroup, intent: PrivateChange, signal: Abor
       result = await group.lookup(intent, signal)
     }
   }
-  if (signal.aborted || !result || !isDeepStrictEqual(result.intent, intent)) refuse()
+  if (signal.aborted || !result) refuse()
+  if (!isDeepStrictEqual(result.intent, intent)) refuse('id_conflict')
   const { conversationId, receipt } = result
-  const conversation = visible(group, conversationId)
+  const conversation = await conversationFor(
+    group,
+    conversationId,
+    intent.kind === 'start' ? intent.input.channelId : current?.channelId
+  )
   if (
     intent.kind === 'start'
       ? conversation.channelId !== intent.input.channelId ||
@@ -206,7 +262,7 @@ export function privateHandlers(
         // Native errors may contain input, keys or details about a conversation the caller cannot open.
         if (
           error instanceof DomainRpcError &&
-          ['readers_changed', 'stale_revision', 'not_available'].includes(error.code)
+          ['readers_changed', 'readers_not_ready', 'stale_revision', 'not_available', 'id_conflict'].includes(error.code)
         )
           refuse(error.code)
         refuse()
@@ -215,16 +271,24 @@ export function privateHandlers(
   }
 
   return {
-    'groups.audience': bind((group, input) => {
+    'groups.audience': bind(async (group, input) => {
       if (!input.conversationId || input.proposed !== undefined) refuse('not_available')
-      return visible(group, input.conversationId, input.channelId).audience
+      return (await conversationFor(group, input.conversationId, input.channelId)).audience
     }),
-    'groups.private.preview': bind((group, input) => audience(group, group.preview(input), input)),
-    'groups.private.list': bind((group, input) => ({
-      conversations: group.list(input.channelId).map((id) => visible(group, id, input.channelId))
+    'groups.private.preview': bind(async (group, input) =>
+      audience(group, await group.preview(input), input)
+    ),
+    'groups.private.list': bind(async (group, input) => ({
+      conversations: (await group.list(input.channelId)).map((row) =>
+        visible(group, row, row.conversationId, input.channelId)
+      )
     })),
-    'groups.private.open': bind(read),
-    'groups.private.history': bind(read),
+    'groups.private.open': bind((group, input, signal) =>
+      read('groups.private.open', group, input, signal)
+    ),
+    'groups.private.history': bind((group, input, signal) =>
+      read('groups.private.history', group, input, signal)
+    ),
     'groups.private.start': bind(async (group, input, signal) => {
       const result = await change(group, { kind: 'start', input }, signal)
       return { conversation: result.conversation, receipt: result.receipt! }
@@ -244,7 +308,16 @@ export function privateHandlers(
     'groups.private.drafts.save': bind(async (group, input, signal) => {
       if (!validDraftInput('groups.private.drafts.save', input)) refuse()
       const channel = { groupId: input.groupId, channelId: input.channelId }
-      return { drafts: privateDrafts(channel, await group.drafts(channel, input, signal), input) }
+      let edits
+      try {
+        edits = await group.drafts(channel, input, signal)
+      } catch (error) {
+        if (signal.aborted || (error instanceof DomainRpcError && error.code !== 'unavailable'))
+          throw error
+        // A lost reply may follow a durable save. Read back the author's stream without writing again.
+        edits = await group.drafts(channel, undefined, signal)
+      }
+      return { drafts: privateDrafts(channel, edits, input) }
     })
   }
 }

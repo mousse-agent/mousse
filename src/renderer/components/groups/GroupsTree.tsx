@@ -6,8 +6,11 @@ import { useChatsStore } from '../../stores/chatsStore'
 import { openPendingGroup, standsFor, useGroupCreations } from '../../stores/groupCreations'
 import { canApprove, canCreate, offers, orderedChannels, unreachableWords, useGroupsStore } from '../../stores/groupsStore'
 import { DelayedLoader } from '../ui/DelayedLoader'
+import { useGroupPermissions, useOffered, usePrivateList } from '../../stores/groupPermissions'
+import { useServerAway } from './GroupAudience'
 import { GroupDeparture } from './GroupDeparture'
 import { GroupMenu } from './GroupMenu'
+import { NeedsYourOk } from './NeedsYourOk'
 import { openInGroup } from './groupSection'
 import { UnsentGroupMessages } from './UnsentGroupMessages'
 import '../../styles/groups.css'
@@ -46,6 +49,26 @@ function navigate(event: KeyboardEvent<HTMLElement>) {
   }
   event.preventDefault()
   event.stopPropagation()
+}
+
+/**
+ * Unread private messages, counted apart: the channel's own count leaves them out. Each Group is asked once what works
+ * there, and only one with private conversations for them.
+ */
+function PrivateUnread({ groupId, channelId }: { groupId: string; channelId?: string }) {
+  const service = useGroupPermissions((s) => s.offered.has('groups.private.list'))
+  const offered = useOffered(service ? groupId : undefined)
+  const { conversations, failed, behind } = usePrivateList(groupId, channelId, offered('groups.private.list'))
+  const away = useServerAway()
+  const open = useGroupsStore((s) => s.target?.groupId === groupId)
+  // Only what is confirmed as it is now: nothing while its word is lost or being renewed.
+  const unread = failed || behind || (away && open) ? 0 : (conversations?.reduce((sum, c) => sum + c.unread, 0) ?? 0)
+  return unread > 0 && (
+    <small className="group-unread-private" aria-label={unread + ' unread private'} title="Unread private messages">
+      <Lock size={10} aria-hidden="true" />
+      {unread}
+    </small>
+  )
 }
 
 export function GroupsTree({ active, searchQuery = '' }: { active: boolean; searchQuery?: string }) {
@@ -97,12 +120,15 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
   return (
     <nav className="groups-tree settings-scope" aria-label="Group channels" onKeyDown={navigate}>
       <GroupDeparture />
+      {!filtering && <NeedsYourOk groups={listed} />}
       {filteredGroups.map(({ group, channels }) => {
         const { groupId, name, discovered, unreachable } = group
         // Only offered, or never read here: nothing to unfold.
         const bare = !group.channels.length
         const unfolded = !bare && (filtering || expanded.has(groupId))
         const Toggle = unfolded ? ChevronDown : ChevronRight
+        // Nothing private is asked of one that can't answer.
+        const answers = !bare && !discovered && !unreachable
         const unread = group.channels.reduce((sum, c) => sum + c.unread, 0)
         const waiting = !unreachable && canApprove(group) ? (requests.get(groupId)?.items.length ?? 0) : 0
         return (
@@ -122,6 +148,7 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
                 {bare ? <Hash size={14} /> : <Toggle size={14} />}
                 <span className="chat-list-name">{name}</span>
                 {unreachable && <span className="group-off">{unreachableWords(unreachable)}</span>}
+                {!unfolded && answers && <PrivateUnread groupId={groupId} />}
                 {!unfolded && unread > 0 && <small aria-label={unread + ' unread'}>{unread}</small>}
               </button>
               {waiting > 0 && (
@@ -163,6 +190,7 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
                             <WifiOff size={12} />
                           </span>
                         )}
+                        {answers && <PrivateUnread groupId={groupId} channelId={c.channelId} />}
                         {c.unread > 0 && (
                           <small aria-label={c.unread + ' unread'}>{c.unread}</small>
                         )}

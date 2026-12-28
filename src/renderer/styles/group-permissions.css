@@ -22,3 +22,901 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.group-reader-why {
+  text-transform: none;
+}
+.group-quiet,
+.group-approval-quiet {
+  color: var(--accent);
+  font-size: 12.5px;
+}
+.group-approval-quiet:hover:not(:disabled) {
+  text-decoration: underline;
+}
+.group-approval-quiet:disabled {
+  opacity: 0.5;
+}
+
+/* The lock in a message box, and who would read what is written there. */
+.group-lock {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 999px;
+  color: var(--text-secondary);
+}
+.group-lock:hover:not(:disabled) {
+  background: var(--ui-hover);
+  color: var(--text-primary);
+}
+.group-lock[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+}
+.group-private-to {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 2px 6px;
+}
+.group-private-readers {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--text-primary);
+}
+.group-private-readers > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--accent);
+}
+.group-chips {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.group-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--text-secondary) 14%, transparent);
+}
+.group-chip small {
+  color: var(--text-secondary);
+}
+.group-chip.is-add {
+  color: var(--text-secondary);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--ui-line);
+}
+.group-chip:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--text-secondary) 22%, transparent);
+}
+.group-chip-menu {
+  position: absolute;
+  z-index: 20;
+  bottom: calc(100% + 4px);
+  left: 0;
+  width: min(280px, 100%);
+  max-height: min(264px, 40vh);
+  overflow: auto;
+  padding: 4px;
+  border-radius: var(--ui-row-radius);
+  background: var(--ui-raised);
+  box-shadow: var(--ui-dialog-edge), 0 8px 24px rgb(0 0 0 / 24%);
+}
+.group-chip-menu .ui-select-option {
+  width: 100%;
+  gap: 8px;
+  min-height: 34px;
+  text-align: left;
+}
+.group-chip-menu small {
+  overflow: hidden;
+  max-width: 45%;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.group-chip-menu p {
+  margin: 0;
+  padding: 8px;
+  color: var(--text-secondary);
+}
+.group-chip-menu[data-open] {
+  position: static;
+  width: 100%;
+  padding: 0;
+  background: none;
+  box-shadow: none;
+}
+.group-chips:has([data-open]) {
+  display: block;
+}
+/* In the sheet the menu takes a place of its own, and the sheet grows with it: over a short one it would be cut off. */
+.group-sheet .group-chip-menu {
+  position: static;
+  width: 100%;
+}
+
+/* Under a message: what only some can see. */
+.group-under {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  max-width: 560px;
+  margin: 4px 0 2px 36px;
+}
+.bot-you > .group-under {
+  align-items: flex-end;
+  margin: 4px 0 2px auto;
+}
+.group-under-rest {
+  flex: none;
+  align-self: center;
+  width: min(560px, calc(100% - 32px));
+  max-height: 60%;
+  margin: 8px auto;
+  overflow: auto;
+}
+.group-mark {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.group-private-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  padding: 0 8px;
+  border-radius: var(--ui-control-radius);
+  font-size: 12px;
+  color: var(--accent);
+}
+.group-private-link:hover,
+.group-private-link[aria-expanded='true'] {
+  background: var(--ui-hover);
+}
+.group-private-link small {
+  font-weight: 600;
+}
+.group-request {
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+.group-request:not([data-card]) {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 10px;
+}
+.group-request p {
+  margin: 0;
+}
+.group-request-does {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.group-request-does > button:not(.settings-btn) {
+  color: var(--accent);
+}
+.group-request-does > button:not(.settings-btn):hover {
+  text-decoration: underline;
+}
+.group-exact {
+  margin: 8px 0;
+  color: var(--text-primary);
+}
+.group-exact > div {
+  display: flex;
+  gap: 12px;
+}
+.group-exact dt {
+  flex: 0 0 72px;
+  color: var(--text-secondary);
+}
+.group-exact dd {
+  min-width: 0;
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* What waits for somebody's yes is raised: Mousse draws it, outside every message. */
+.group-approval,
+.group-request[data-card] {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 14px;
+  color: var(--text-primary);
+  background: var(--ui-raised);
+  box-shadow: var(--ui-dialog-edge);
+}
+.group-approval {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(480px, 100%);
+  font-size: 13px;
+  line-height: 19px;
+}
+.group-approval > * {
+  margin: 0;
+}
+.group-approval header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.group-approval h3 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.group-approval blockquote {
+  padding-left: 10px;
+  border-left: 2px solid var(--ui-line);
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.group-approval-answer {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.group-approval textarea {
+  min-height: 72px;
+  padding: 8px;
+  resize: vertical;
+  border-radius: var(--ui-control-radius);
+  background: var(--ui-hover);
+  color: inherit;
+  font: inherit;
+}
+.group-approval [data-changed] {
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
+}
+.group-approval-changed {
+  display: flex;
+  gap: 6px;
+  color: var(--warning);
+}
+.group-approval-changed > svg {
+  flex: none;
+  margin-top: 2px;
+}
+.group-approval-files,
+.group-approval-fewer {
+  padding: 0;
+  list-style: none;
+}
+.group-approval-files li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  overflow-wrap: anywhere;
+}
+.group-approval-files img {
+  width: 40px;
+  height: 40px;
+  border-radius: 6px;
+  object-fit: cover;
+}
+.group-approval-files small {
+  color: var(--text-secondary);
+}
+.group-approval-readers p {
+  display: inline;
+  margin: 0 8px 0 0;
+}
+.group-approval-fewer label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+}
+.group-approval footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.group-approval footer > :is(span, .group-approval-quiet) {
+  margin-right: auto;
+  font-size: 12.5px;
+}
+.group-approval footer > span {
+  color: var(--text-secondary);
+}
+:is(.group-approval, .group-request) [role='alert'] {
+  margin: 0;
+  color: var(--danger);
+}
+
+/* The private conversation beside the channel. */
+.group-details.group-private {
+  display: flex;
+  flex-direction: column;
+  width: min(380px, 46%);
+  padding: 0;
+  overflow: hidden;
+}
+.group-private > header {
+  flex: none;
+  box-sizing: border-box;
+  height: 62px;
+  padding: 0 14px 0 16px;
+  border-bottom: 1px solid var(--ui-line);
+}
+.group-private > header h2 {
+  flex: 1;
+  font-size: 14px;
+}
+.group-private > .chat-conversation {
+  flex: 1;
+}
+.group-private-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex: none;
+  padding: 8px 14px 8px 16px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+.group-private-top .group-audience > span {
+  white-space: normal;
+}
+.group-private-top .group-audience {
+  align-items: flex-start;
+  margin: 0;
+  line-height: 18px;
+}
+.group-private-top .group-audience > svg {
+  margin-top: 2px;
+}
+.group-private .settings-group {
+  flex: none;
+  margin: 0 16px 12px;
+}
+.group-private-about {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 96px;
+  margin: 4px 16px;
+  padding-left: 10px;
+  overflow: auto;
+  border-left: 2px solid var(--ui-line);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+.group-private-about span {
+  white-space: pre-wrap;
+}
+.group-private-start {
+  flex: 1;
+  padding-top: 12px;
+}
+.group-private-none {
+  margin: 16px;
+  color: var(--text-secondary);
+}
+.group-private-earlier {
+  flex: none;
+  align-self: center;
+}
+.group-private-list {
+  margin: 0;
+  padding: 8px;
+  overflow: auto;
+  list-style: none;
+}
+.group-private-list button {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 8px;
+  border-radius: var(--ui-row-radius);
+  text-align: left;
+}
+.group-private-list button:hover {
+  background: var(--ui-hover);
+}
+.group-private-list button > span {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.group-private-list button > span + span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+.group-private-list strong {
+  font-weight: 500;
+}
+.group-private-add {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 16px 12px;
+}
+.group-private-add > p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+.group-private-add > span {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.group-private-open {
+  position: relative;
+}
+.group-private-open small {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  min-width: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  font-size: 10px;
+  line-height: 14px;
+  text-align: center;
+  color: var(--surface-strong, #18151c);
+  background: var(--accent);
+}
+.group-needs-ok {
+  margin-bottom: 8px;
+}
+.group-needs-ok .group-link {
+  border-radius: var(--ui-row-radius);
+}
+.group-needs-ok .group-link:hover {
+  background: var(--ui-hover);
+}
+.group-needs-ok .group-link > svg {
+  color: var(--accent);
+}
+
+/* A bot's sheet: three questions, one under the other. */
+.group-sheet .modal {
+  width: min(560px, 100%);
+}
+.group-sheet .modal-body {
+  gap: 24px;
+}
+.group-sheet-part {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.group-sheet-part > .group-approval-quiet {
+  align-self: flex-start;
+}
+.group-sheet-part h4 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.group-sheet-part p {
+  margin: 0;
+}
+.group-sheet-part textarea {
+  min-height: 52px;
+  padding: 8px;
+  resize: vertical;
+  border-radius: var(--ui-control-radius);
+  background: var(--ui-hover);
+  color: var(--text-primary);
+  font: inherit;
+  line-height: 1.5;
+}
+.group-ability {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px 12px;
+  align-items: center;
+  padding: 10px 0;
+}
+.group-ability + .group-ability {
+  border-top: 1px solid var(--ui-line);
+}
+.group-ability > div:first-child {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.group-ability strong {
+  font-size: 13.5px;
+  font-weight: 400;
+}
+.group-ability span {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+.group-ability .settings-seg span,
+.group-ability .group-responder-name {
+  color: inherit;
+}
+.group-holders {
+  display: contents;
+}
+.group-holders > .settings-seg {
+  justify-self: end;
+}
+.group-holders > :not(.settings-seg),
+.group-ability > :is(.group-covers, .group-ability-alone, .group-ability-paused) {
+  grid-column: 1 / -1;
+}
+.group-sheet-part > .group-holders {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+.group-ability-paused {
+  color: var(--warning) !important;
+}
+/* What was chosen elsewhere, to be read and not changed: words, no controls that look switched off. */
+.group-ability > :is(p, small, .group-chosen) {
+  grid-column: 1 / -1;
+}
+.group-chosen,
+.group-chosen-skills {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+.group-sheet-part .group-chosen {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+.group-sheet :is(.group-ability, .group-chosen-skills) small {
+  color: var(--text-secondary);
+}
+.group-chosen-skills li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+.group-chosen-skills pre {
+  flex-basis: 100%;
+  max-height: 240px;
+  margin: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  border: 1px solid var(--ui-line);
+  border-radius: var(--ui-control-radius);
+  font: inherit;
+  font-size: 12.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.group-ability-alone {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.group-ticks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+.group-dialog .group-ticks label {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+}
+.group-agreement {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--ui-hover);
+}
+.group-agreement p {
+  margin: 0;
+  color: var(--text-primary);
+}
+.group-agreement > span {
+  display: flex;
+  flex: none;
+  gap: 8px;
+}
+.group-record {
+  max-height: 200px;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+.group-record li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+  font-size: 12.5px;
+}
+.group-record small {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+@container (max-width: 600px) {
+  .group-details.group-private {
+    width: 100%;
+  }
+  .group-under {
+    margin-left: 0;
+  }
+}
+@media (max-width: 560px) {
+  .group-ability {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .group-holders > .settings-seg {
+    justify-self: start;
+  }
+  .group-agreement {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+/* Above the readers' names, which change with every tick: they stay in sight. */
+.group-private-to {
+  position: relative;
+}
+.group-private-to .group-chips {
+  position: static;
+}
+.group-dialog .group-sheet-about {
+  color: var(--text-primary);
+  white-space: pre-wrap;
+}
+/* One narrow column: the words first, then what to do about them. */
+.group-private .composer-notice[data-wrap] {
+  flex-wrap: wrap;
+}
+.group-private .composer-notice[data-wrap] .composer-notice-text {
+  flex: 1 1 calc(100% - 32px);
+}
+.group-private .composer-notice[data-wrap] .composer-notice-text + button {
+  margin-left: auto;
+}
+.group-approval-files span {
+  flex: 0 1 auto;
+}
+.group-approval-files li {
+  flex-wrap: wrap;
+}
+/* The line takes a second row before it pushes the buttons out. Who can read is never cut. */
+.group-workspace .chat-conversation-header > div:not(.group-header-actions) {
+  flex: 1;
+  min-width: 0;
+}
+.group-workspace .group-header-actions {
+  flex: none;
+}
+.group-subtitle .group-audience > span {
+  white-space: normal;
+}
+.group-own-bot {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+/* Private replies branch off a message: from the bubble's own left edge, one line each. */
+.group-branches-off {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  align-self: flex-start;
+  max-width: 100%;
+  margin-left: 14px;
+}
+.bot-message > .group-branches-off {
+  margin: 4px 0 0 50px;
+}
+.group-replies {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100% - 18px);
+  min-height: 26px;
+  margin-left: 18px;
+  padding: 0 8px 0 6px;
+  border-radius: var(--ui-control-radius);
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+.group-replies::before {
+  content: '';
+  position: absolute;
+  top: -4px;
+  right: calc(100% + 2px);
+  width: 13px;
+  height: 17px;
+  border: solid color-mix(in srgb, var(--text-secondary) 55%, transparent);
+  border-width: 0 0 1.5px 1.5px;
+  border-bottom-left-radius: 9px;
+  pointer-events: none;
+}
+.group-replies + .group-replies::before {
+  top: -14px;
+  height: 27px;
+}
+/* There the bubble ends a little higher. */
+.bot-message > .group-branches-off > .group-replies:first-child::before {
+  top: -11px;
+  height: 24px;
+}
+.group-replies:hover,
+.group-replies[aria-expanded='true'] {
+  color: var(--text-primary);
+  background: var(--ui-hover);
+}
+.group-replies > svg {
+  flex: none;
+}
+.group-replies-count {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+.group-replies > small {
+  flex: none;
+  font-weight: 600;
+  color: var(--accent);
+}
+.group-replies-open {
+  flex: none;
+  font-weight: 500;
+  color: var(--accent);
+}
+.group-replies-faces {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+.group-replies-faces > span {
+  display: inline-flex;
+  border-radius: 7px;
+  background: var(--bg-primary);
+  box-shadow: 0 0 0 1.5px var(--bg-primary);
+}
+.group-replies-faces > span + span {
+  margin-left: -4px;
+}
+.group-replies-faces .chat-avatar {
+  width: 18px;
+  height: 18px;
+  border-radius: 6px;
+  font-size: 10px;
+}
+.group-replies-faces > small {
+  margin-left: 4px;
+}
+/* The message's own buttons stay beside the bubble, not beside what branches off it. */
+.bot-you-line:has(.group-branches-off) > .bot-you-actions {
+  margin-bottom: 30px;
+}
+.bot-you-line:has(.group-replies + .group-replies) > .bot-you-actions {
+  margin-bottom: 56px;
+}
+.group-exact-step {
+  display: block;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.group-covers {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.group-covers p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.group-covers label > span {
+  display: flex;
+  flex-direction: column;
+}
+.group-covers small {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+.group-covers [data-gone] {
+  color: var(--text-secondary);
+}
+.group-covers .group-ticks > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.group-calendars {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.group-calendars > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 12px;
+  min-height: 44px;
+}
+.group-calendars > li > span {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.group-calendars strong {
+  font-size: 13.5px;
+  font-weight: 400;
+}
+.group-calendars small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.group-calendars-leave {
+  display: flex;
+  flex-wrap: wrap;
+  grid-column: 1 / -1;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.group-calendars-leave p {
+  flex: 1 1 260px;
+  margin: 0;
+}

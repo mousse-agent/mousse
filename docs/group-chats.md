@@ -198,29 +198,22 @@ actions you can use. For settings specific to one channel, open **Channel info**
 2. Give it a name, choose a model and optionally add instructions. Leave out anything private.
    Save and wait for **Ready**.
 
-   Under **Who can ask it**, only you have access at first. **Add people** finds others in the channel by name, up
-   to 100 people with you. **Everyone** lets in everyone in that channel, also who joins it later. In #general that
-   is the whole Group. Their questions use your model and account. You can go back to a list at any time.
+   Nobody can ask it at first. The Group owner or an admin opens **Group settings > Bots**, then **What it can
+   do** beside the bot, and chooses who can use **Answer questions**: everyone, or roles and people. Their
+   questions use your model and account. This is the same for every bot and every Group, also for bots that
+   were added before. A Group on your own server needs that server updated first: until then the choice is not
+   there, and its bots answer nobody. A computer that runs a bot needs the update too.
 3. Type `@` and pick the bot from the list. Type the question and send it. A typed or pasted name alone
    is ordinary text. If two bots have the same name, check the owner before choosing.
-4. When you have another bot of your own in the same channel, you can choose it as the **Follow-up bot** (optional,
-   **None** at first). After the first bot answers a person, the second gets that answer and can post one follow-up.
-5. To change who can ask or to pause replies, open **Channel info** on the same computer, profile and
+4. To change its model or to pause replies, open **Channel info** on the same computer, profile and
    account. **Group settings > Bots** also lists bots for other channels. Open the bot’s own channel to edit it.
 
 Everyone in the channel can read the answer. The selected model runs on the bot owner’s account. It receives
 the bot’s instructions and the single message that addressed it, without tools, personal memory, files, private
-conversations or channel history. The picker lists channel bots. Only the computer running a bot knows who
-can ask it. A bot can appear in #general even when set up for a different channel. It answers only in its own
-channel and only for the people its owner let in. **Everyone** never reaches into another channel, and is only
-for people: a bot that writes `@` and a name asks nobody.
-
-A follow-up happens only between two bots of one owner that run on this computer in the same channel, and only when both
-let the person who asked use them. The second bot gets the first one's name and its posted answer with its own
-instructions, on its own model. It does not get the question or the first bot's instructions. Each follow-up is one more
-model call on your account. It is never followed up itself, also when two bots name each other. It is left out when the
-second bot is paused, busy or not connected, when either bot is changed or removed meanwhile, or when Mousse can't tell
-that the first answer was posted. Mousse doesn't try it again later, and the first answer never waits for it.
+conversations or channel history. The picker lists channel bots. Who can ask it is part of the Group, and the
+Group's server checks it before an answer is posted. A bot can appear in #general even when set up for a
+different channel. It answers only in its own channel and only for the people it was given to. **Everyone** never
+reaches into another channel, and is only for people: a bot that writes `@` and a name asks nobody.
 
 The desktop checks access before asking the model and before posting. A bot needs secure storage on its
 computer. The OS vault protects its settings and any reply waiting to be posted in `groups/responders`.

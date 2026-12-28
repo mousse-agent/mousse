@@ -3,16 +3,23 @@
 import dns from 'node:dns'
 import { syncBuiltinESMExports } from 'node:module'
 import { isIP } from 'node:net'
-import { app, dialog, safeStorage, Tray, webContents } from 'electron'
+import { app, BrowserWindow, dialog, safeStorage, shell, Tray, webContents } from 'electron'
+import { consentStandIn } from './consent.mjs'
 
 // A headless run has no notification area and no place for a native dialog: Electron would end when GTK draws one.
 Tray.prototype.setToolTip = () => {
   throw new Error('no notification area in this run')
 }
+// The system's beep goes to the display. Without one GTK has nowhere to send it and ends the whole app, as when a bot's
+// first message comes and there are no system notifications either.
+shell.beep = () => console.error('system beep')
+// Every dialog is answered here (consent.mjs): Cancel, the first button, unless a step armed one Confirm of the Group
+// confirmation. That is SIMULATED, and logged so; the app asks as always and has no bypass.
+const standIn = consentStandIn()
 for (const name of ['showErrorBox', 'showMessageBox', 'showMessageBoxSync'])
   dialog[name] = (...args) => {
-    console.error('native dialog:', name, JSON.stringify(args.filter((arg) => typeof arg === 'string' || arg?.message)))
-    return name === 'showMessageBox' ? Promise.resolve({ response: 0, checkboxChecked: false }) : 0
+    const { response } = standIn.answer(name, args)
+    return name === 'showMessageBox' ? Promise.resolve({ response, checkboxChecked: false }) : response
   }
 // The app keeps its networking keys through the system's keyring. This is Electron's own way to do without one: these
 // made-up keys then lie in the run's folder.
@@ -37,11 +44,21 @@ syncBuiltinESMExports()
 
 // The bench uses the window through DevTools commands. They come over the pipe that only the parent process has, so no
 // port is opened that anybody else on this computer could use.
+// The bench's own messages about the stand-in come the same way: `consent.arm`, `consent.disarm` and `consent.answers`.
 if (process.send)
-  process.on('message', async ({ id, method, params }) => {
+  process.on('message', async ({ id, method, params, bench }) => {
     const reply = (answer) => process.connected && process.send({ id, ...answer })
     try {
       const page = webContents.getAllWebContents().find((one) => one.getType() === 'window' && one.getURL().endsWith('/renderer/index.html'))
+      if (bench === 'consent.arm') {
+        standIn.arm()
+        // The app asks only a window that is in front, as a person would have it when pressing Add.
+        if (page) BrowserWindow.fromWebContents(page)?.focus()
+        return reply({ result: { armed: true } })
+      }
+      if (bench === 'consent.disarm') return reply({ result: { armed: (standIn.disarm(), false) } })
+      if (bench === 'consent.answers') return reply({ result: { ...standIn.answers, armed: standIn.armed } })
+      if (bench) throw new Error(`unknown bench message ${bench}`)
       if (!page) throw new Error('the window is not open yet')
       if (!page.debugger.isAttached()) page.debugger.attach('1.3')
       reply({ result: await page.debugger.sendCommand(method, params) })

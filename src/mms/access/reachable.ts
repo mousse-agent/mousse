@@ -2,6 +2,7 @@ import { REMOTE_BOT_METHOD_NAMES } from '../../shared/bots/personal/methodTable'
 import type { LiveKind } from '../../shared/bridge/live'
 import { ROUTED_METHODS, ROUTED_TRANSPORT_METHODS, THREAD_VIEW_STREAM_METHOD, routedNetMethod } from '../../shared/bridge/routed'
 import type { TunnelKind } from '../../shared/net/tunnel'
+import { PHONE_GROUP_METHODS } from '../../shared/bridge/phoneGroups'
 import { PHONE_SPEECH_METHODS } from '../../shared/speechRelay'
 import { VOICE_LEARNING_REMOTE_METHODS } from '../../shared/voiceLearning'
 import { BRIDGE_REMOTE_METHODS } from '../bridge/remote/capabilities'
@@ -63,7 +64,8 @@ export const REACHABLE: Readonly<Record<AccessNetwork, ReadonlySet<string>>> = {
     TUNNEL_NAMES['ssh.check'],
     ...Object.keys(BRIDGE_REMOTE_METHODS)
   ]),
-  engine: new Set([...BOTH, ...EXCHANGE, ...Object.values(VIEW_NAMES), ...Object.values(TUNNEL_NAMES), THREAD_VIEW_STREAM_METHOD, BOT_BROWSER_WATCH])
+  // Only a phone paired with this computer itself is answered (`routed/phoneGroups.ts`).
+  engine: new Set([...BOTH, ...PHONE_GROUP_METHODS.map(routedNetMethod), ...EXCHANGE, ...Object.values(VIEW_NAMES), ...Object.values(TUNNEL_NAMES), THREAD_VIEW_STREAM_METHOD, BOT_BROWSER_WATCH])
 }
 
 /** Knowing each other and asking for access: passes for every device, Off too. */

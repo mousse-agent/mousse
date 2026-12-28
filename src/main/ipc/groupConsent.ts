@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { dialog, systemPreferences, type BrowserWindow } from 'electron'
+import type { ReviewedServer } from '../../shared/groups'
 
 const run = promisify(execFile)
 
@@ -43,14 +44,48 @@ $asTask.MakeGenericMethod($result).Invoke($null, @($op)).GetAwaiter().GetResult(
 
 const pending = new WeakSet<BrowserWindow>()
 
+const FOCUS_MS = 2000
+/**
+ * The system's own prompt can give focus back a moment after it closed. Waits for that, and for no longer: a window that
+ * stays behind confirms nothing.
+ */
+function inFront(window: BrowserWindow): Promise<boolean> | boolean {
+  if (window.isDestroyed()) return false
+  if (window.isFocused()) return true
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer)
+      window.off('focus', done)
+      window.off('closed', done)
+      resolve(!window.isDestroyed() && window.isFocused())
+    }
+    const timer = setTimeout(done, FOCUS_MS)
+    window.on('focus', done)
+    window.on('closed', done)
+  })
+}
+
 /** Never retry a refused, failed or timed-out OS check with a weaker prompt. */
-export async function confirmGroupChange(window: BrowserWindow): Promise<boolean> {
+export async function confirmGroupChange(window: BrowserWindow, server?: ReviewedServer): Promise<boolean> {
   if (pending.has(window)) return false
   pending.add(window)
   try {
+    if (server) {
+      if (window.isDestroyed() || !window.isFocused() || !(server.expires > Date.now()) ||
+          (server.network !== 'private' && server.network !== 'public')) return false
+      const network = server.network === 'private'
+        ? 'This server is on a private network. Trusting it lets Mousse connect to it there.'
+        : 'This server is on the public internet.'
+      const answer = await dialog.showMessageBox(window, {
+        type: 'question', message: `Trust ${server.host} for Groups?`,
+        detail: `${network}\n\nCheck this fingerprint with the server operator before continuing.\n\n${server.fingerprint}`,
+        buttons: ['Cancel', 'Trust server'], cancelId: 0, defaultId: 0, noLink: true
+      })
+      if (answer.response !== 1 || !(await inFront(window)) || server.expires <= Date.now()) return false
+    }
     if (process.platform === 'darwin' && systemPreferences.canPromptTouchID()) {
       await systemPreferences.promptTouchID('confirm this Group change in Mousse')
-      return true
+      return await inFront(window)
     }
     if (process.platform === 'win32') {
       const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
@@ -58,14 +93,15 @@ export async function confirmGroupChange(window: BrowserWindow): Promise<boolean
         env: { ...process.env, MOUSSE_CONSENT_HWND: window.getNativeWindowHandle().readBigUInt64LE().toString() },
         windowsHide: true, timeout: 60_000, maxBuffer: 4096
       })
-      if (stdout.trim() !== 'absent') return stdout.trim() === 'Verified'
+      if (stdout.trim() !== 'absent') return stdout.trim() === 'Verified' && await inFront(window)
     }
     if (window.isDestroyed() || !window.isFocused()) return false
+    if (server) return true
     const answer = await dialog.showMessageBox(window, {
       type: 'question', message: 'Confirm this Group change in Mousse?',
       buttons: ['Cancel', 'Confirm'], cancelId: 0, defaultId: 0, noLink: true
     })
-    return answer.response === 1
+    return answer.response === 1 && await inFront(window)
   } catch {
     return false
   } finally {
