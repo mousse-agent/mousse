@@ -735,6 +735,7 @@ export class GroupResponders {
         const row = page.mentions.find(m => m.cursor === question.cursor)
         if (!row || row.channelId !== channelId || row.messageId !== messageId || row.memberId !== memberId ||
             row.truncated || createHash('sha256').update(row.text).digest('hex') !== hash) return
+        if (row.allowed !== true) return
         const { personal } = run.kept
         if (personal) {
           const route = () => {
@@ -753,7 +754,6 @@ export class GroupResponders {
               this.deps.groups.managed('groups.bots.reply', { groupId, botId, opId, channelId, text, replyTo: messageId }, { still: current })
           }
         }
-        if (!row.allowed) return
         const rights = await authority.call('groups.rights.read', { groupId, botId }, run.over.signal)
         if (!still()) continue
         if (rights.groupId !== groupId || rights.botId !== botId || rights.personal !== false ||
@@ -811,7 +811,7 @@ export class GroupResponders {
     const { cursor, messageId, memberId, text } = mention
     const { pending, channelId } = run.kept
     const asks = pending?.messageId === messageId ? pending.asks : 0
-    if (mention.channelId !== channelId || (!run.kept.personal && mention.allowed === false) || mention.truncated || !isGroupMessageText(text) || asks >= ASKS) return false
+    if (mention.channelId !== channelId || mention.allowed === false || mention.truncated || !isGroupMessageText(text) || asks >= ASKS) return false
     const permit = await this.permitted(run, mention, createHash('sha256').update(text).digest('hex'))
     if (!permit) return false
     if (!permit.still()) throw refusal('withdrawn')
