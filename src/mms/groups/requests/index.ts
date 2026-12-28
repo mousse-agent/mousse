@@ -124,7 +124,7 @@ function fail(code = 'cannot_check'): never {
   throw new DomainRpcError(code, 'Group request unavailable')
 }
 
-function project(row: RequestRecord, actor: Actor, now: number): GroupRequest | undefined {
+function project(row: RequestRecord, actor: Actor, now: number, declining = false): GroupRequest | undefined {
   if (!Array.isArray(row.answerReaders) || !row.answerReaders.includes(actor.stay)) return
   if (!Number.isSafeInteger(row.version) || row.version < 0) fail()
   const { groupId, channelId, conversationId, requestId, version, messageId, botId, status } = row
@@ -157,7 +157,13 @@ function project(row: RequestRecord, actor: Actor, now: number): GroupRequest | 
           (actor.stay === row.asker.stay) !== (actor.memberId === row.asker.memberId) ||
           (conversationId !== undefined && !field(conversationId))) fail()
       if (!Number.isSafeInteger(p.expires) || now >= p.expires) return
-      view.confirm = exactPrompt(p, status.notice === 'confirm_passing_on')
+      // Declining never grants access or forwards inputs. A previously shown
+      // step can still be refused if its display fields are no longer available.
+      if (declining) {
+        if ((p.as !== 'asker' && p.as !== 'resource_owner') ||
+            (status.notice === 'confirm_passing_on' && p.as !== 'asker')) fail()
+        view.confirm = p
+      } else view.confirm = exactPrompt(p, status.notice === 'confirm_passing_on')
       view.can.push('confirm')
       break
     }
@@ -220,15 +226,15 @@ export function requestHandlers(
         !snapshot ||
         snapshot.groupId !== query.groupId ||
         !isDeepStrictEqual(snapshot.actor, principal) ||
-        !snapshot.revision ||
-        !snapshot.actor.memberId ||
-        !snapshot.actor.stay
+        !field(snapshot.revision) ||
+        !field(snapshot.actor.memberId) ||
+        !field(snapshot.actor.stay)
       )
         fail()
       const lifetime = signal ? AbortSignal.any([signal, snapshot.lifetime]) : snapshot.lifetime
       const now = source.now()
       if (lifetime.aborted || !Number.isSafeInteger(now) || now < 0) fail()
-      const result = await action(snapshot, now, lifetime)
+      const result = await action({ ...snapshot, actor: structuredClone(snapshot.actor) }, now, lifetime)
       if (lifetime.aborted) fail()
       return result
     } catch (error) {
@@ -256,7 +262,7 @@ export function requestHandlers(
         (r) => r.groupId === input.groupId && r.requestId === input.requestId
       )
       if (!row || duplicate) fail('not_available')
-      const view = project(row, actor, now)
+      const view = project(row, actor, now, operation.method === 'groups.requests.confirm' && !operation.input.yes)
       if (!view) fail('not_available')
       let decision: RequestWrite['decision']
       switch (operation.method) {
@@ -292,10 +298,32 @@ export function requestHandlers(
           break
       }
       const write = { ...identity, revision, requestVersion: row.version, decision }
-      const committed = await source.commit(structuredClone(write), lifetime)
-      if (!committed) fail('stale_revision')
-      if (!isDeepStrictEqual(write, committed)) fail()
-      return {}
+      async function commit(active: AbortSignal) {
+        if (active.aborted) fail()
+        const committed = await source.commit(structuredClone(write), active)
+        if (!committed) fail('stale_revision')
+        if (!isDeepStrictEqual(write, committed)) fail()
+        return {}
+      }
+      if (decision.kind !== 'confirm' || !decision.yes) return commit(lifetime)
+
+      // Re-read under both lifetimes before granting authority. The native commit
+      // must still compare this revision and digest atomically with consumption.
+      const selected = structuredClone(row)
+      return run(input, lifetime, async (fresh, time, active) => {
+        if (time < now) fail()
+        if (fresh.receipt) {
+          if (!isDeepStrictEqual(actor, fresh.receipt.actor)) fail('not_available')
+          if (!isDeepStrictEqual(identity, fresh.receipt)) fail('id_conflict')
+          return {}
+        }
+        const matching = fresh.records.filter(r => r.groupId === input.groupId && r.requestId === input.requestId)
+        if (fresh.revision !== revision || matching.length !== 1 ||
+            !isDeepStrictEqual(selected, matching[0])) fail('stale_revision')
+        const current = project(matching[0], fresh.actor, time)
+        if (!current?.confirm || !isDeepStrictEqual(current, view)) fail('not_available')
+        return commit(active)
+      })
     })
   }
 
