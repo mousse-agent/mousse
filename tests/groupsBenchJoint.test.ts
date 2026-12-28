@@ -300,6 +300,43 @@ describe('what is offered, read where it is decided', () => {
 })
 
 describe('a member on their own client', () => {
+  it('does not report a partial delivery when access changes between listing and opening', async () => {
+    const opened: string[] = []
+    const revoked = Object.assign(new Error('read access changed'), { code: 'readers_changed' })
+    const bea = person('Bea', {
+      place: async () => ({ groupId: 'g1', channelId: 'c1' }),
+      request: async (op: string, input: { conversationId: string }) => {
+        if (op === 'groups.private.list') return { conversations: [{ conversationId: 'p1' }, { conversationId: 'p2' }] }
+        if (op !== 'groups.private.open') throw new Error(op)
+        opened.push(input.conversationId)
+        if (input.conversationId === 'p2') throw revoked
+        return {
+          conversationId: 'p1', audienceVersion: 1, excludedThrough: '0',
+          page: { groupId: 'g1', channelId: 'c1', head: '1', messages: [{ sequence: '1', memberId: 'jo', messageId: 'm1', text: 'Lunch at noon' }] }
+        }
+      },
+    })
+    await expect(bea.privateConversations()).rejects.toBe(revoked)
+    expect(opened).toEqual(['p1', 'p2'])
+  })
+
+  it.each(['unavailable', 'readers_changed'])('does not turn %s into a successful or repeated private reply', async code => {
+    const attempts: unknown[] = []
+    const failure = Object.assign(new Error('no confirmation'), { code })
+    const bea = person('Bea', {
+      place: async () => ({ groupId: 'g1', channelId: 'c1' }),
+      request: async (op: string, input: unknown) => {
+        if (op !== 'groups.private.send') throw new Error(op)
+        attempts.push(input)
+        throw failure
+      },
+    })
+    await expect(bea.privateSend({ conversationId: 'p1', text: 'Noon works' })).rejects.toBe(failure)
+    expect(attempts).toEqual([expect.objectContaining({
+      groupId: 'g1', conversationId: 'p1', text: 'Noon works', clientMessageId: expect.stringMatching(/^[a-f0-9]{32}$/),
+    })])
+  })
+
   it('lists their private conversations with the messages in each, as their client gives them', async () => {
     const asked: [string, any][] = []
     const device = {
@@ -319,6 +356,21 @@ describe('a member on their own client', () => {
 
 describe('a joint run', () => {
   const scenarios = [{ name: 'confirm', kind: 'bot', steps: [] }, { name: 'private-start', kind: 'private', steps: [] }]
+
+  it('keeps permission-loss checks unrun when private calls exist but the bench cannot remove members', async () => {
+    const names = ['private-phone-removed', 'private-other-removed']
+    const half = {
+      SCENARIOS: names.map((name, i) => ({ name, kind: 'private', steps: [['admin.remove', { who: i ? 'b' : 'phone' }]] })),
+      runScenario: async () => { throw new Error('removal should be unavailable') },
+    }
+    const world = { offers: { features: PRIVATE_CALLS }, admin: { removeMember: lacking('no member removal') } }
+    const report = { steps: [], unmet: [] }
+    const results = await runScenarios({ names, half, world, report, say: () => {} } as any)
+    expect(results).toEqual(names.map(name => ({
+      name, result: 'not offered yet', missing: ['admin.removeMember: no member removal'],
+    })))
+    expect(report.unmet).toHaveLength(2)
+  })
 
   it('runs pair-and-talk and every scenario, or only the one named', () => {
     expect(chosen(scenarios)).toEqual([BASIC, 'confirm', 'private-start'])
