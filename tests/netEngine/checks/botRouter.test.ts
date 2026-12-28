@@ -715,7 +715,11 @@ describe('a window’s calls about a bot of another computer', () => {
     const inside = join(folder, 'mocks', 'system instructions', 'panel.png')
     const gone = join(folder, 'mocks', 'gone.png')
     const elsewhere = join(owner.home, 'Desktop', 'panel.png')
-    owner.mms.personalBots!.chat.post({ botId: keeper, author: 'bot', kind: 'text', text: `The mocks:\n\n![Panel](<${inside}>)\n![Gone](<${gone}>)\n![Desktop](<${elsewhere}>)` })
+    // A message whose picture has no copy (`keepPictures`), as those from before copies were kept.
+    const { chat } = owner.mms.personalBots!
+    const copying = vi.spyOn(chat as unknown as { keepPictures(id: string): void }, 'keepPictures').mockImplementation(() => {})
+    chat.post({ botId: keeper, author: 'bot', kind: 'text', text: `The mocks:\n\n![Panel](<${inside}>)\n![Gone](<${gone}>)\n![Desktop](<${elsewhere}>)` })
+    copying.mockRestore()
     // The window has the bot's words as the bot wrote them: full paths of that computer.
     const page = await viewer.dispatch('bots.chat.list', { botId: q })
     const words = page.messages.find((row: { text: string }) => row.text.startsWith('The mocks:')).text as string
