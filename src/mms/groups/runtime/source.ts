@@ -9,6 +9,7 @@ import { requestMethods, nativeRequestHandlers } from './nativeRequests'
 import { calendarMethods } from './calendarSettings'
 import { personalManagement, personalMethods } from './personalManagement'
 import { reviewMethods } from './phoneReviews'
+import { nativeRecords, recordMethods } from './nativeRecords'
 
 const roleMethods = ['groups.roles.list', 'groups.roles.save', 'groups.roles.remove', 'groups.rights.read', 'groups.rights.save'] as const
 const validId = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value)
@@ -20,7 +21,7 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
     return groups
   }
   return {
-    methods: [...roleMethods, ...privateMethods, ...approvalMethods, ...requestMethods, ...calendarMethods, ...personalMethods, ...reviewMethods],
+    methods: [...roleMethods, ...privateMethods, ...approvalMethods, ...requestMethods, ...calendarMethods, ...personalMethods, ...reviewMethods, ...recordMethods],
     subscribe(id, tell) {
       // The window can close before its profile has finished opening.
       let closed = false
@@ -71,7 +72,7 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
       ]
       if (!privateCapabilities(caps)) return offered
       // private-v0 stores drafts on this device. Only an owner stream can offer sync.
-      return [...offered, ...privateMethods, ...(rights ? personalMethods.filter(key => caps.includes(key)) : [])]
+      return [...offered, ...privateMethods, ...(rights ? [...personalMethods, ...recordMethods].filter(key => caps.includes(key)) : [])]
     },
     async resolve(id, groupId, signal) {
       const groups = await service(id, signal)
@@ -139,7 +140,8 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
       if (personal && scoped['groups.personal.add'] && groups.phoneReviews?.active(groupId))
         Object.assign(scoped, groups.phoneReviews.handlers)
       const calendar = session.ownerTools && session.rights ? groups.calendarOwner(groupId) : undefined
-      return { ...scoped, ...handlers, ...calendar }
+      const records = nativeRecords(groupId, session, lifetime, personal ? scoped['groups.rights.read'] : undefined)
+      return { ...scoped, ...handlers, ...calendar, ...records }
     }
   }
 }

@@ -252,6 +252,20 @@ const permissionInputs: Record<GroupPermissionMethod, Rule> = {
   'groups.receipts.list': exact({ ...group, botId: id }, { cursor })
 }
 
+const receiptLine = exact({
+  id, at: version, askerId: id, botIds: list(id),
+  ability: v => ['answer', 'free_busy', 'calendar_details', 'create_event', 'files', 'project_status', 'deploy', 'private_answers'].includes(v as string),
+  result: v => ['read', 'done', 'refused', 'unknown', 'sent_with_ok'].includes(v as string)
+})
+const receiptPage = exact({ receipts: list(receiptLine, 'id', 50) }, { next: cursor })
+type Receipts = GroupPermissionCalls['groups.receipts.list']
+export function validReceiptPage(input: Receipts[0], value: unknown): value is Receipts[1] {
+  if (!receiptPage(value)) return false
+  const { next, receipts } = value as Receipts[1]
+  return (!next || (receipts.length > 0 && next !== input.cursor)) &&
+    receipts.every(r => r.botIds.includes(input.botId) && (r.result !== 'sent_with_ok' || r.ability === 'private_answers'))
+}
+
 export function validPermissionInput<M extends GroupPermissionMethod>(method: M, value: unknown): value is GroupPermissionCalls[M][0] {
   return Object.hasOwn(permissionInputs, method) && permissionInputs[method](value)
 }

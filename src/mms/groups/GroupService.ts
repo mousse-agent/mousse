@@ -80,7 +80,7 @@ export const MANAGED_OPS = ['groups.create', 'groups.create.status', 'groups.pas
 // Only the local responder service uses the bot key. None of these calls is in the window's method list.
 type ResponderOp = 'groups.bots.register' | 'groups.bots.list' | 'groups.bots.mentions' | 'groups.bots.reply' | 'groups.bots.reply.status'
 const roleOps = ['groups.roles.list', 'groups.roles.save', 'groups.roles.remove'] as const
-const rightOps = ['groups.rights.read', 'groups.rights.save'] as const
+const rightOps = ['groups.rights.read', 'groups.rights.save', 'groups.rights.agree', 'groups.receipts.list'] as const
 const permissionOps = [...roleOps, ...rightOps, 'groups.features', 'groups.commands.status'] as const
 export type ManagedOp =
   | PersonalOp
