@@ -163,7 +163,8 @@ async function change(group: ConfirmedGroup, intent: PrivateChange, signal: Abor
       result = await group.lookup(intent, signal)
     }
   }
-  if (signal.aborted || !result || !isDeepStrictEqual(result.intent, intent)) refuse()
+  if (signal.aborted || !result) refuse()
+  if (!isDeepStrictEqual(result.intent, intent)) refuse('id_conflict')
   const { conversationId, receipt } = result
   const conversation = visible(group, conversationId)
   if (
@@ -205,7 +206,7 @@ export function privateHandlers(
         // Native errors may contain input, keys or details about a conversation the caller cannot open.
         if (
           error instanceof DomainRpcError &&
-          ['readers_changed', 'stale_revision', 'not_available'].includes(error.code)
+          ['readers_changed', 'stale_revision', 'not_available', 'id_conflict'].includes(error.code)
         )
           refuse(error.code)
         refuse()
@@ -243,7 +244,16 @@ export function privateHandlers(
     'groups.private.drafts.save': bind(async (group, input, signal) => {
       if (!validDraftInput('groups.private.drafts.save', input)) refuse()
       const channel = { groupId: input.groupId, channelId: input.channelId }
-      return { drafts: privateDrafts(channel, await group.drafts(channel, input, signal), input) }
+      let edits
+      try {
+        edits = await group.drafts(channel, input, signal)
+      } catch (error) {
+        if (signal.aborted || (error instanceof DomainRpcError && error.code !== 'unavailable'))
+          throw error
+        // A lost reply may follow a durable save. Read back the author's stream without writing again.
+        edits = await group.drafts(channel, undefined, signal)
+      }
+      return { drafts: privateDrafts(channel, edits, input) }
     })
   }
 }

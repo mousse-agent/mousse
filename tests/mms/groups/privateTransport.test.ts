@@ -282,10 +282,28 @@ describe('private desktop handlers', () => {
     await expect(handlers['groups.private.send'](send)).resolves.toEqual(receipt)
     const retry = privateHandlers(async () => group)['groups.private.send']
     await expect(retry(send)).resolves.toEqual(receipt)
-    await expect(retry({ ...send, text: 'other' })).rejects.toMatchObject({ code: 'cannot_check' })
+    await expect(retry({ ...send, text: 'other' })).rejects.toMatchObject({ code: 'id_conflict' })
     journal[0].receipt = { ...receipt, clientMessageId: id('e') }
     await expect(retry(send)).rejects.toMatchObject({ code: 'cannot_check' })
     expect(journal).toHaveLength(1)
+  })
+
+  it('recovers a lost save only from the exact sealed edit, without writing twice', async () => {
+    const { group, handlers } = client()
+    const saved: PrivateDraftEdit[] = []
+    group.drafts = async (_, edit) => {
+      if (!edit) return saved
+      saved.push(edit)
+      throw new Error('lost reply')
+    }
+    const save = handlers['groups.private.drafts.save']
+    await expect(save(first)).resolves.toEqual({ drafts: [{ id: first.opId, draft }] })
+    expect(saved).toHaveLength(1)
+    group.drafts = async (_, edit) => {
+      if (edit) throw new Error('lost reply')
+      return saved
+    }
+    await expect(save({ ...first, draft: phone.draft })).rejects.toMatchObject({ code: 'cannot_check' })
   })
 
   it('refuses missing save confirmations and keeps the lock on restore', async () => {
