@@ -201,7 +201,8 @@ actions you can use. For settings specific to one channel, open **Channel info**
    Nobody can ask it at first. The Group owner or an admin opens **Group settings > Bots**, then **What it can
    do** beside the bot, and chooses who can use **Answer questions**: everyone, or roles and people. Their
    questions use your model and account. This is the same for every bot and every Group, also for bots that
-   were added before.
+   were added before. A Group on your own server needs that server updated first: until then the choice is not
+   there, and its bots answer nobody. A computer that runs a bot needs the update too.
 3. Type `@` and pick the bot from the list. Type the question and send it. A typed or pasted name alone
    is ordinary text. If two bots have the same name, check the owner before choosing.
 4. To change its model or to pause replies, open **Channel info** on the same computer, profile and
