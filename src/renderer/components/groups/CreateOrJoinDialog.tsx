@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link2, Plus } from '../../lib/icons'
 import { useChatsStore } from '../../stores/chatsStore'
-import { turnNetworkingOnForGroups, useGroupsNetworking } from '../../stores/groupsNetworking'
-import { useGroupsStore } from '../../stores/groupsStore'
+import { offersHostedGroups, turnNetworkingOnForGroups, useGroupsNetworking } from '../../stores/groupsNetworking'
+import { type CreationSession, useGroupsStore } from '../../stores/groupsStore'
 import { useEngineStatus } from '../netEngine/useEngineStatus'
 import { plusAllowed } from '../netEngine/usePlusAccount'
 import { Modal } from '../ui/Modal'
@@ -20,23 +20,32 @@ interface Opened<T> {
   session: T
   round: number
 }
+/** Creates on a private server alone, not because Mousse's networking is away for the moment. */
+const ownServerOnly = (creation: CreationSession | null) => !!creation && !creation.away && creation.port.signedIn === undefined
 const again = <T,>(opened: Opened<T>, session = opened.session): Opened<T> => ({ session, round: opened.round + 1 })
 
 /**
  * Only this button turns networking on for the first connection. Opening the dialog or looking at the tab changes nothing.
  * Once it is on, this waits for Groups to be ready, and can wait again. Nothing can be pressed until it is known whether
- * it is `on`.
+ * it is `on`. A server of the person's `own` needs none of it.
  */
-function NetworkingPane({ on, side, go }: { on: boolean | undefined; side: Side; go: () => void }) {
+function NetworkingPane({ on, side, go, own }: { on: boolean | undefined; side: Side; go: () => void; own?: () => void }) {
   const { busy, error } = useGroupsNetworking()
   // Not known yet, with nothing going on and nothing gone wrong: + opened this because it is off.
   const off = on === undefined ? !busy && !error : !on
   return (
     <GroupPane
       footer={
-        <button type="button" className="settings-btn ui-btn-primary" disabled={busy || on === undefined} onClick={go}>
-          {off ? 'Connect to Mousse' : 'Try again'}
-        </button>
+        <>
+          {own && (
+            <button type="button" className="group-selfhost" disabled={busy} onClick={own}>
+              selfhost your spaces
+            </button>
+          )}
+          <button type="button" className="settings-btn ui-btn-primary" disabled={busy || on === undefined} onClick={go}>
+            {off ? 'Connect to Mousse' : 'Try again'}
+          </button>
+        </>
       }
     >
       {off && (
@@ -71,6 +80,9 @@ export function CreateOrJoinDialog() {
   const turning = useGroupsNetworking((s) => s.busy || !!s.error)
   // Until the status is read: with neither side to show, + opened this because networking is off.
   const networkingOffered = !creation && (engine ? plusAllowed(engine) && (!engine.on || turning) : !join)
+  // This window can create on a private server, but not on Mousse's before networking is on: the person chooses which.
+  const ownOnly = ownServerOnly(creation) && !!engine && plusAllowed(engine) && (!engine.on || turning)
+  const [own, setOwn] = useState(false)
   const [side, setSide] = useState<Side>(creation || !join ? 'create' : 'join')
   const [creating, setCreating] = useState({ session: creation, round: 0 })
   const [joining, setJoining] = useState({ session: join, round: 0 })
@@ -93,7 +105,7 @@ export function CreateOrJoinDialog() {
   const expired =
     side === 'create'
       ? creating.session
-        ? creation !== creating.session
+        ? creation !== creating.session && !(ownServerOnly(creating.session) && offersHostedGroups(creation))
         : !creation && !networkingOffered
       : joining.session
         ? join !== joining.session
@@ -114,7 +126,7 @@ export function CreateOrJoinDialog() {
     if (!goOn.current) return
     goOn.current = false
     sides.current?.querySelector<HTMLElement>(':scope > :not([hidden]) input:not(:disabled)')?.focus()
-  }, [side, canCreate, join])
+  }, [side, canCreate, ownOnly, own, join])
 
   if (expired) return null
   const connection = (
@@ -123,8 +135,16 @@ export function CreateOrJoinDialog() {
       side={side}
       go={() => {
         goOn.current = true
-        void turnNetworkingOnForGroups({ on: !!engine?.on })
+        void turnNetworkingOnForGroups({ on: !!engine?.on, hosted: !!creation })
       }}
+      own={
+        side === 'create' && creation?.port.servers
+          ? () => {
+              goOn.current = true
+              setOwn(true)
+            }
+          : undefined
+      }
     />
   )
   const both = (setup || !!join) && (!!creation || networkingOffered)
@@ -172,8 +192,14 @@ export function CreateOrJoinDialog() {
       <div ref={sides} className="group-entry-sides">
         {(creation || networkingOffered) && (
           <div className="group-creation" {...panel('create')}>
-            {creation ? (
-              <GroupCreationPane key={creating.round} session={creation} shown={side === 'create'} close={close} />
+            {creation && (!ownOnly || own) ? (
+              <GroupCreationPane
+                key={creating.round}
+                session={creation}
+                shown={side === 'create'}
+                leaveOwn={ownOnly ? () => setOwn(false) : undefined}
+                close={close}
+              />
             ) : (
               side === 'create' && connection
             )}

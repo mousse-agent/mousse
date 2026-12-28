@@ -26,14 +26,17 @@ const titles = {
 export function GroupCreationPane({
   session,
   shown,
+  leaveOwn,
   close
 }: {
   session: CreationSession
+  /** Only a server of the person's own can be used now. Back from its link leads here. */
+  leaveOwn?: () => void
   /** On screen, not behind the Join side. */
   shown: boolean
   close: () => void
 }) {
-  const flow = useGroupCreation(session, close)
+  const flow = useGroupCreation(session, close, !!leaveOwn)
   const { step, busy, server, candidate, asked, input, codeInput, error } = flow
   const projects = useLocalProjects()
   const online = useGroupsStore((s) => s.online)
@@ -137,7 +140,7 @@ export function GroupCreationPane({
   return (
     <GroupPane
       title={titles[step]}
-      onBack={flow.back}
+      onBack={step === 'link' && leaveOwn ? leaveOwn : flow.back}
       about={about[step]}
       footer={
         <>

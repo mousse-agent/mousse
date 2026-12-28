@@ -30,14 +30,16 @@ export const networkingNoLongerOff = clearError
 /**
  * Turns on Mousse Net (only the engine: `leaveBridge` keeps the old Bridge as it is) and waits for this window to be
  * offered Group creation: true once it is. With networking `on` already, it only waits again. A switch to another
- * profile or discarding an invitation ends its wait quietly. An invitation needs hosted Groups specifically.
+ * profile or discarding an invitation ends its wait quietly. An invitation needs hosted Groups specifically, and so does
+ * a window that can create on a private server already (`hosted`).
  */
 export async function turnNetworkingOnForGroups({
   on = false,
   wait = GROUPS_READY_MS,
-  invitation
-}: { on?: boolean; wait?: number; invitation?: AbortSignal } = {}): Promise<boolean> {
-  const offered = (creation: CreationSession | null) => invitation ? offersHostedGroups(creation) : !!creation
+  invitation,
+  hosted = !!invitation
+}: { on?: boolean; wait?: number; invitation?: AbortSignal; hosted?: boolean } = {}): Promise<boolean> {
+  const offered = (creation: CreationSession | null) => hosted ? offersHostedGroups(creation) : !!creation
   const profile = useAppStore.getState().profileId
   const moved = () => invitation?.aborted || useAppStore.getState().profileId !== profile
   useGroupsNetworking.setState({ busy: true, error: '' })
