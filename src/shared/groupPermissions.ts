@@ -206,6 +206,33 @@ export type BotRightsChange = Group & {
 }
 /** One of this person's own bots, and whether it can join. */
 export type JoinableBot = { mousseBotId: string; name: string; /** As in `groups.info`. */ look?: string; about: string; joined: boolean }
+/**
+ * What became of adding one of this person's own bots from their phone (docs/plans/groups-phone-admission.md). `refused`:
+ * nothing was added and nothing will be, which is kept for good. `unknown`: that can't be said now.
+ */
+export type PhoneBotState =
+  | { state: 'confirm_on_computer' | 'adding' | 'unknown' }
+  | { state: 'added'; botId: string }
+  | { state: 'refused'; code: 'not_confirmed' | 'stale_revision' | 'id_conflict' | 'expired' | 'not_available' | 'cannot_check' }
+/** One request from this person's phone, to be looked at in a window of this computer. */
+export type PhoneBotReview = Group & {
+  /** New each time it is handed to the windows. After a lost watch or lost access the one before is gone, and answers nothing. */
+  reviewId: string
+  /** The phone, as this computer knows it. Never a name the request brought along. */
+  phone: string
+  /** Of the bot, for the list of what waits. */
+  botName: string
+  /** Ten minutes after the first request. After it only the service can say what became of it. */
+  expires: number
+  /** Covers the phone, `input` and `skills`, exactly as they are here. The yes names it. */
+  digest: string
+  /** What was chosen on the phone, unchanged. */
+  input: Omit<GroupPermissionCalls['groups.personal.add'][0], 'opId'>
+  /** Those of `input.skills`, as this computer has them and the bot would get them. */
+  skills: { id: string; name: string; version: string; text: string }[]
+  now: PhoneBotState
+}
+
 /** One approved installation in this owner's isolated Group profile. */
 export type GroupCalendarProvider = {
   toolId: string
@@ -310,6 +337,13 @@ export type GroupPermissionCalls = GroupDraftCalls & {
   'groups.tools.remove': [Group & { toolId: string; opId: string }, Record<string, never>]
   'groups.personal.add': [Channel & Omit<BotRightsChange, 'botId' | 'rolesVersion'> & { mousseBotId: string; snapshotId: string; opId: string }, { botId: string }]
 
+  /** For the windows of this computer alone, never routed: what waits here, of every Group, and what can't be told yet. */
+  'groups.phone.review.list': [Record<string, never>, { requests: PhoneBotReview[] }]
+  /** The yes to exactly what `digest` covers. The service adds its own copy of it, and only while this `reviewId` holds. */
+  'groups.phone.review.confirm': [Group & { reviewId: string; digest: string }, PhoneBotState]
+  /** A no, or a system check that was not passed. `refused` only once it is kept for good; an add that was first wins. */
+  'groups.phone.review.end': [Group & { reviewId: string }, PhoneBotState]
+
   'groups.approvals.list': [Record<string, never>, { cards: ApprovalCard[]; agreements: PendingAgreement[] }]
   'groups.approvals.decide': [{ approvalId: string; opId: string; digest: string; decision: ApprovalDecision }, ApprovalCard]
   /** Other words or fewer readers: the card before it is void, and this one has a digest of its own. */
@@ -329,6 +363,7 @@ export const GROUP_PERMISSION_METHODS = [
   'groups.roles.list', 'groups.roles.save', 'groups.roles.remove',
   'groups.rights.read', 'groups.rights.save', 'groups.rights.agree',
   'groups.personal.list', 'groups.personal.add',
+  'groups.phone.review.list', 'groups.phone.review.confirm', 'groups.phone.review.end',
   'groups.tools.list', 'groups.tools.signIn', 'groups.tools.cancel', 'groups.tools.remove',
   'groups.approvals.list', 'groups.approvals.decide', 'groups.approvals.revise', 'groups.approvals.end',
   'groups.receipts.list'
@@ -337,7 +372,7 @@ export const GROUP_PERMISSION_METHODS = [
 /** Only a direct action in the local app may authorize these changes. */
 export const GROUP_CONSENT_METHODS: ReadonlySet<string> = new Set([
   'groups.roles.save', 'groups.roles.remove', 'groups.rights.save', 'groups.rights.agree',
-  'groups.personal.add', 'groups.approvals.decide', 'groups.approvals.revise', 'groups.approvals.end',
+  'groups.personal.add', 'groups.phone.review.confirm', 'groups.approvals.decide', 'groups.approvals.revise', 'groups.approvals.end',
   'groups.requests.confirm', 'groups.requests.mine',
   'groups.tools.signIn', 'groups.tools.remove'
 ] satisfies GroupPermissionMethod[])
@@ -357,7 +392,7 @@ export function needsSystemConsent(method: string, params: unknown): boolean {
 /** Pushed to the windows of the people it is for, on the `groups.watch` channel. It says what to read again, nothing more. */
 export type GroupPermissionEvent = Group & {
   reason: 'permissions'
-  what: 'audience' | 'private' | 'requests' | 'roles' | 'rights' | 'approvals'
+  what: 'audience' | 'private' | 'requests' | 'roles' | 'rights' | 'approvals' | 'phone'
   /** Where, when it is about one place this person can read. */
   channelId?: string
   conversationId?: string

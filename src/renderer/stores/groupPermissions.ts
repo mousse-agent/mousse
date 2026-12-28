@@ -152,9 +152,9 @@ export function forgetPermissions(groupId?: string, channelId?: string) {
   ended(groupId)
   for (const listener of listeners) listener({ groupId })
   // Cards are of every Group: what is left of them is read again.
-  letGo((e) => gone(e) || e.method === 'groups.approvals.list')
+  letGo((e) => gone(e) || e.method === 'groups.approvals.list' || e.method === FROM_PHONE)
   // If it was only for a moment, the answer says so. If not, it is a refusal.
-  readShown((e) => gone(e) || e.method === 'groups.approvals.list')
+  readShown((e) => gone(e) || e.method === 'groups.approvals.list' || e.method === FROM_PHONE)
 }
 
 const ABOUT: Record<GroupPermissionEvent['what'], readonly GroupPermissionMethod[]> = {
@@ -163,8 +163,14 @@ const ABOUT: Record<GroupPermissionEvent['what'], readonly GroupPermissionMethod
   requests: ['groups.requests.list'],
   roles: ['groups.roles.list', 'groups.rights.read', 'groups.personal.list', 'groups.private.preview', 'groups.approvals.list'],
   rights: ['groups.rights.read', 'groups.personal.list', 'groups.tools.list', 'groups.features', 'groups.requests.list', 'groups.approvals.list'],
-  approvals: ['groups.approvals.list', 'groups.requests.list']
+  approvals: ['groups.approvals.list', 'groups.requests.list'],
+  phone: ['groups.phone.review.list']
 }
+/**
+ * What waits for this person from their phone is of every Group. It goes with access to any of them, or with a lost watch:
+ * a yes is given only to what the service hands over again.
+ */
+const FROM_PHONE: GroupPermissionMethod = 'groups.phone.review.list'
 /** Words that were read stay while the service can't be reached. Who may read them does not: that is asked again. */
 const KEPT = new Set<GroupPermissionMethod>(['groups.private.list', 'groups.private.open', 'groups.approvals.list'])
 
@@ -207,7 +213,7 @@ function readersChanged(groupId: string) {
  * what is on its way, and comes back only with a newer answer. What works there is not offered on the old word either.
  */
 function accessChanged(groupId: string) {
-  const inside = (e: Pick<Entry, 'method' | 'input'>) => e.input.groupId === groupId && e.method.startsWith('groups.private.')
+  const inside = (e: Pick<Entry, 'method' | 'input'>) => (e.input.groupId === groupId && e.method.startsWith('groups.private.')) || e.method === FROM_PHONE
   ended(groupId)
   letGo(inside)
   const key = keyOf('groups.features', { groupId })
@@ -229,7 +235,7 @@ useGroupsStore.subscribe(({ view }) => {
   offices.set(groupId, { myMemberId, role })
   if (!before || (before.myMemberId === myMemberId && (before.role === 'member' || role === 'owner'))) return
   ended(groupId)
-  const theirs = (e: Pick<Entry, 'method' | 'input'>) => e.input.groupId === groupId && (e.method === 'groups.rights.read' || e.method === 'groups.receipts.list')
+  const theirs = (e: Pick<Entry, 'method' | 'input'>) => e.input.groupId === groupId && (e.method === 'groups.rights.read' || e.method === 'groups.receipts.list') || e.method === FROM_PHONE
   letGo(theirs)
   readShown(theirs)
 })

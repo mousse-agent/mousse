@@ -99,6 +99,12 @@ const refs: Record<GroupPermissionMethod, MethodRefs> = {
     'bots[].name', 'bots[].about', ...rights.text.map((field) => 'template.' + field)
   ] } },
   'groups.personal.add': { params: { text: ['about'], bots: ['mousseBotId'] }, result: { bots: ['botId'] } },
+  'groups.phone.review.list': { result: {
+    bots: ['requests[].input.mousseBotId', 'requests[].now.botId'],
+    text: ['requests[].phone', 'requests[].botName', 'requests[].input.about', 'requests[].skills[].name', 'requests[].skills[].text']
+  } },
+  'groups.phone.review.confirm': { result: { bots: ['botId'] } },
+  'groups.phone.review.end': { result: { bots: ['botId'] } },
   'groups.approvals.list': { result: {
     bots: ['agreements[].botId', ...card.bots.map((field) => 'cards[].' + field)],
     text: card.text.map((field) => 'cards[].' + field)
