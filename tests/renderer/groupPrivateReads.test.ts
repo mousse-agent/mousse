@@ -222,8 +222,10 @@ it('takes a private conversation away with the access while nobody can see it, a
   expect(aside()).not.toContain('3.60 a unit.')
   expect(times(OPEN)).toBe(before)
   await hideWindow(false)
-  await until(() => expect(aside()).toContain('This message isn’t available.'))
-  expect(aside()).not.toContain('3.60 a unit.')
+  await settle()
+  // Lost access closes it, and nothing is read when the window is seen again.
+  expect(aside()).toBe('')
+  expect(times(OPEN)).toBe(before)
 })
 
 it('asks each Group once what works there, after the messages of the open one', async () => {

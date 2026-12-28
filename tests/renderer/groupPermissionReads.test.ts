@@ -213,7 +213,7 @@ it('asks one question at a time, so many of them never fill the client', async (
     most = Math.max(most, ++active)
     await new Promise((resolve) => setTimeout(resolve, 5))
     active--
-    return {}
+    return { methods: [] }
   }) as never, kinds)
   const One = ({ method }: { method: (typeof kinds)[number] }) => {
     const { value } = permissions.useGroupRead(method, { groupId: 'atlas', channelId: 'design' } as never)
