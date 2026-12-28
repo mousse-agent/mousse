@@ -37,17 +37,21 @@ export function sameReader(pinned: OwnerSession, live: OwnerSession) {
 
 /** Pin the login and membership stay across every await, including the final
  * delivery to the window. A new login never inherits a pending operation. */
-export function reader(runtime: OwnerRuntime, session: OwnerSession, signal?: AbortSignal) {
+export function reader(runtime: OwnerRuntime, session: OwnerSession, signal?: AbortSignal, profile?: OwnerSession) {
   const { profileId, groupId } = session
   const lifetime = signal ? AbortSignal.any([session.lifetime, signal]) : session.lifetime
   async function check() {
-    const live = await verified(runtime, profileId, groupId, lifetime)
-    if (!live || !sameReader(session, live)) fail()
+    const [live, login] = await Promise.all([
+      verified(runtime, profileId, groupId, lifetime),
+      profile && verified(runtime, profileId, undefined, lifetime)
+    ])
+    if (!live || !sameReader(session, live) || (profile && (!login || !sameReader(profile, login)))) fail()
   }
-  async function call<T>(method: string, input: unknown, abort?: AbortSignal): Promise<T> {
+  async function call<T>(method: string, input: unknown, abort?: AbortSignal, beforeDispatch?: () => void): Promise<T> {
     const active = abort ? AbortSignal.any([lifetime, abort]) : lifetime
     await check()
     if (active.aborted) fail()
+    beforeDispatch?.()
     const result = await session.call('groups.owner.' + method, input, active).catch(() => fail())
     await check()
     if (active.aborted) fail()
