@@ -1697,7 +1697,8 @@ export class GroupService {
         typeof owner.epoch !== 'string' || !owner.epoch.trim() ||
         !(owner.lifetime instanceof AbortSignal) || owner.lifetime.aborted ||
         typeof owner.call !== 'function' || typeof owner.now !== 'function' ||
-        (owner.actor && (!owner.actor.memberId || !owner.actor.stay))) return undefined
+        typeof owner.actor?.memberId !== 'string' || !owner.actor.memberId.trim() ||
+        typeof owner.actor.stay !== 'string' || !owner.actor.stay.trim()) return undefined
     const { profileId, ownerId, epoch, lifetime, call, now } = owner
     const pinned = { profileId, groupId, ownerId, epoch, lifetime, call, now, actor: structuredClone(owner.actor) }
     const changed = new AbortController()

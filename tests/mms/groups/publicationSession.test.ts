@@ -132,6 +132,9 @@ it('does not request an offer without a verified owner for this profile and Grou
     { ...owner(), groupId: channelId },
     { ...owner(), ownerId: '' },
     { ...owner(), epoch: '' },
+    { ...owner(), actor: undefined },
+    { ...owner(), actor: { memberId: ' ', stay: 'stay' } },
+    { ...owner(), actor: { memberId: 'member', stay: ' ' } },
     { ...owner(), lifetime: AbortSignal.abort() }
   ])
     expect(await groups.publicationSession(groupId, proof)).toBeUndefined()
