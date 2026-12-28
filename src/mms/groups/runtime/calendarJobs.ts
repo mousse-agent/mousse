@@ -4,8 +4,8 @@ import type { GroupService } from '../GroupService'
 import type { CalendarBindings, ReturnedAbility, Snapshot } from '../abilities'
 import { digest, exactCall } from '../abilities/inputs'
 import { freeBusy } from '../abilities/calendar'
-import { fenceFor } from '../abilities/execute'
-import { decide } from '../permissions/decision'
+import { fenceFor, sourceItem } from '../abilities/execute'
+import { decide, deriveItem } from '../permissions/decision'
 import { audience, botById, hasAuthority, member } from '../permissions/provenance'
 import type { Confirmation } from '../permissions/policyTypes'
 import type { CalendarJobs } from './calendarWorker'
@@ -65,6 +65,16 @@ function bindPin(signed: Signed, selected: Job['selection'], current: () => bool
   }
 }
 
+// receiveAbility checks the passed snapshot, then delivers on the original
+// snapshot. These are the only two views of a return that may use its proofs.
+function execution(snapshot: Snapshot, signed: Signed): Snapshot {
+  if (signed.kind === 'run') return snapshot
+  const { steps } = signed.header
+  const last = steps.at(-1)
+  requireJob(last?.kind === 'pass')
+  return { ...snapshot, request: { ...snapshot.request, steps }, localBot: last.to }
+}
+
 function checkSnapshot(snapshot: Snapshot, identity: CalendarIdentity, requestId: string, signed: Signed,
   confirmed: readonly Confirmation[], expires: number) {
   const { state, request, localBot } = snapshot
@@ -79,8 +89,10 @@ function checkSnapshot(snapshot: Snapshot, identity: CalendarIdentity, requestId
     isDeepStrictEqual([...question.readers].sort(), [...readers].sort()) &&
     isDeepStrictEqual(question, { id: slip.question, wordsBy: slip.asker, group: slip.group,
       place: slip.place, readers: question.readers, from: [] }))
+  // Native caps a handoff at 24 hours from issuance and at its earliest proof expiry.
+  const coversJob = (proof: Confirmation) => Number.isSafeInteger(proof.expires) && proof.expires >= expires
   requireJob(Number.isSafeInteger(state.now) && state.now >= 0 && state.now < expires &&
-    confirmed.every(proof => Number.isSafeInteger(proof.expires) && proof.expires >= expires))
+    expires - state.now <= 24 * 60 * 60 * 1000 && confirmed.every(coversJob))
   requireJob(hasAuthority(state) && state.group === identity.groupId &&
     member(state, identity.stay)?.memberId === identity.memberId &&
     bot && bot.paused === false && (bot.owner === identity.stay ||
@@ -96,16 +108,34 @@ function checkSnapshot(snapshot: Snapshot, identity: CalendarIdentity, requestId
   const use = { ability, resource, input: digest(signed.call), confirmed }
   let target = slip.bot
   for (const step of request.steps) {
+    requireJob(typeof step.id === 'string' && /^[0-9a-f]{64}$/.test(step.id))
     if (step.kind !== 'pass') continue
     requireJob(step.ability === ability && step.resource === resource && step.input === use.input &&
-      (!step.confirmed || step.confirmed.every(proof =>
-        Number.isSafeInteger(proof.expires) && proof.expires >= expires)))
+      (!step.confirmed || step.confirmed.every(coversJob)))
     target = step.to
   }
   requireJob(target === localBot)
   if (signed.kind === 'run' && signed.to === undefined) {
     const last = request.steps.at(-1)
     requireJob(last?.kind === 'pass' && last.to === localBot && last.id === signed.fence.step)
+  }
+  if (signed.kind === 'receive') {
+    const { steps, item, call, content } = signed.header
+    const prefix = request.steps.length
+    requireJob(localBot === slip.bot && isDeepStrictEqual(call, signed.call) &&
+      /^[0-9a-f]{64}$/.test(content) && steps.length > prefix &&
+      isDeepStrictEqual(steps.slice(0, prefix), request.steps) &&
+      steps.slice(prefix).every(step => step.kind === 'pass' && /^[0-9a-f]{64}$/.test(step.id) &&
+        step.ability === ability &&
+        step.resource === resource && step.input === use.input &&
+        (!step.confirmed || step.confirmed.every(coversJob))))
+    const passed = execution(snapshot, signed)
+    const destination = decide(state, passed.request, { do: ability === 'free_busy' ? 'use' : 'act', ...use })
+    requireJob(destination.do === 'go' && destination.place === slip.place)
+    const source = sourceItem(passed, destination, call)
+    requireJob(source && isDeepStrictEqual(item, deriveItem({
+      id: source.id, group: state.group, place: destination.place, readers: destination.readers
+    }, [...request.read, source])))
   }
   const route = decide(state, request, signed.kind === 'receive'
     ? { do: 'read', item: signed.header.item }
@@ -167,9 +197,11 @@ function dispatch(projection: Projection, identity: CalendarIdentity, requestId:
   const { profileId, groupId, nativeProfile } = identity
   const { isolatedProfileId } = selection
   requireJob(projection.groupId === groupId && projection.requestId === requestId &&
-    Array.isArray(confirmations) && isolatedProfileId && isolatedProfileId !== profileId &&
-    isolatedProfileId !== nativeProfile && selection.installationId && selection.digest &&
-    selection.resourceId === signed.call.resource &&
+    Array.isArray(confirmations) && typeof isolatedProfileId === 'string' && isolatedProfileId.trim() &&
+    isolatedProfileId !== profileId && isolatedProfileId !== nativeProfile &&
+    typeof selection.installationId === 'string' && selection.installationId.trim() &&
+    typeof selection.digest === 'string' && /^[0-9a-f]{64}$/.test(selection.digest) &&
+    selection.resourceId === signed.call.resource && /^[0-9a-f]{64}$/.test(selection.resourceId) &&
     !Object.hasOwn(signed, 'profileId') && !Object.hasOwn(signed, 'isolatedProfileId') &&
     (signed.kind === 'run' || signed.kind === 'receive') &&
     isDeepStrictEqual(exactCall(signed.call), signed.call) &&
@@ -270,6 +302,7 @@ export function createCalendarJobs(resolve: (profileId: string) => Promise<{ gro
                 await refresh(scope)
                 const data = await openSealed(owner, key, signed, scope)
                 requireJob(!scope.aborted && valid() && digest(data) === header.content)
+                await refresh(scope)
                 return data
               }
             }
@@ -284,18 +317,24 @@ export function createCalendarJobs(resolve: (profileId: string) => Promise<{ gro
           },
           confirmations(snapshot) {
             check()
-            requireJob(snapshot.state.group === groupId && snapshot.request.slip.id === requestId &&
-              isDeepStrictEqual(snapshot.state, latest.snapshot.state))
+            requireJob(isDeepStrictEqual(snapshot, execution(latest.snapshot, signed)))
             return structuredClone(latest.confirmations)
           },
-          // Native journals the operation. A calendar worker cannot write
-          // arbitrary owner records or attribute another job to this login.
+          // Diagnostic only. The publication journal owns action recovery.
+          // No owner-stream write method is exposed by the calendar session.
           record(receipt) {
             check()
-            requireJob(receipt.group === groupId && receipt.requestId === requestId &&
-              receipt.asker === signed.request.slip.asker && receipt.ability === call.ability &&
-              receipt.rightsVersion === fence.rightsVersion && receipt.sourceVersion === fence.sourceVersion &&
-              receipt.audienceVersion === fence.audienceVersion)
+            const { slip, steps } = execution(latest.snapshot, signed).request
+            const botIds = [slip.bot, ...steps.flatMap(step => step.kind === 'pass' ? [step.to] : [])]
+            const { result } = receipt
+            requireJob((result === 'refused' || (signed.kind === 'receive' || call.ability === 'free_busy'
+              ? result === 'read' : result === 'done' || result === 'unknown')) &&
+              isDeepStrictEqual(receipt, {
+                group: groupId, requestId, step: steps.at(-1)?.id ?? slip.id,
+                asker: slip.asker, botIds, ability: call.ability, result,
+                rightsVersion: fence.rightsVersion, sourceVersion: fence.sourceVersion,
+                audienceVersion: fence.audienceVersion
+              }))
           }
         }
       }
