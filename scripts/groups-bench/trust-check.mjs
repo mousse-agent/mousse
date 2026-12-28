@@ -90,6 +90,14 @@ async function setUp(app, { link, code }) {
 
 const server = new OwnServer('server')
 const other = new OwnServer('other')
+// The click that opens the dialog can return before React has mounted its tabs.
+async function openInvitation(app, link) {
+  await app.click('Create or Join')
+  await app.click('Join a Group', 20_000, '[role="dialog"]')
+  await app.fill('Group invitation', link)
+  await app.click('Review invitation')
+}
+
 let mina, jo, mina2, unapproved, invite
 try {
   must(ip, 'this computer has no network address of its own')
@@ -139,10 +147,7 @@ try {
   })
   await check('somebody else joins from a fresh app with the invite link, after trusting the server too', async () => {
     jo = await fresh('jo')
-    await jo.click('Create or Join')
-    if (await jo.has('Join a Group')) await jo.click('Join a Group')
-    await jo.fill('Group invitation', invite)
-    await jo.click('Review invitation')
+    await openInvitation(jo, invite)
     await says(jo, 'You haven’t used this server before')
     await jo.click('Continue')
     await says(jo, 'Trust this server?')
@@ -171,10 +176,7 @@ try {
     must(serverFp && /^[a-f0-9]{64}$/i.test(serverFp), 'Mina does not show the server fingerprint')
 
     mina2 = await fresh('mina2')
-    await mina2.click('Create or Join')
-    if (await mina2.has('Join a Group')) await mina2.click('Join a Group')
-    await mina2.fill('Group invitation', deviceLink)
-    await mina2.click('Review invitation')
+    await openInvitation(mina2, deviceLink)
     await says(mina2, 'Review device link')
     await says(mina2, 'You haven’t used this server before')
     must((await dialog(mina2)).includes(serverFp), 'the device link names another server fingerprint')
@@ -213,10 +215,7 @@ try {
     await mina.click('Close Group settings')
 
     unapproved = await fresh('unapproved')
-    await unapproved.click('Create or Join')
-    if (await unapproved.has('Join a Group')) await unapproved.click('Join a Group')
-    await unapproved.fill('Group invitation', unusedLink)
-    await unapproved.click('Review invitation')
+    await openInvitation(unapproved, unusedLink)
     await says(unapproved, 'Review device link')
     await unapproved.click('Continue')
     await says(unapproved, 'Trust this server?')
