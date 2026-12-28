@@ -59,10 +59,14 @@ describe('Groups local dispatch', () => {
       capabilities: ['groups.roles.save', 'groups.approvals.list', 'groups.features']
     })
     const event = { groupId, reason: 'permissions', what: 'approvals' } as const
+    // Where it is about, only as a place in a channel, and nothing else the source carries.
     tell({ ...event, conversationId: 'c'.repeat(32) })
+    const place = { channelId: 'b'.repeat(32), conversationId: 'c'.repeat(32) }
+    tell({ ...event, what: 'private', ...place, last: 'private words' } as never)
+    tell({ ...event, what: 'private', channelId: 'private words', conversationId: place.conversationId })
     controller.abort()
     tell(event)
-    expect(events).toEqual([event])
+    expect(events).toEqual([event, { ...event, what: 'private', ...place }, { ...event, what: 'private' }])
     expect(unsubscribe).toHaveBeenCalledOnce()
     const input = { groupId, opId: 'new', name: 'Finance', expectedVersion: 1, memberIds: [] }
     const change = (ctx = context(), p: unknown = input) => domains.dispatch(ctx, 'groups.roles.save', p)
