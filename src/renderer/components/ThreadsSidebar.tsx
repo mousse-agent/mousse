@@ -32,7 +32,8 @@ import { useChatsStore } from '../stores/chatsStore'
 import { archiveThread, setThreadArchived, createAndSelectNoProjectThread, createAndSelectProjectThread, hideThreads, listProjectAndStartThread, selectThread } from '../lib/threadActions'
 import { useShownBotThread } from '../lib/botThread'
 import { draftedThreadIds, draftedThreadsKey, unsentChatTitle, withUnsentChats } from '../lib/sidebarDrafts'
-import { dropPendingThreadRows, isPendingRowId, pruneRowKeys, servedPendingRows, usePendingThreadRows, withPendingRows } from '../lib/pendingThreadRows'
+import { withNewChatActivity } from '../lib/newChats'
+import { discardNewChat } from '../lib/newChatSends'
 import { runWithToast } from '../lib/actionToast'
 import { regenerateThreadTitle, useTitleRegenerationStore } from '../lib/titleRegeneration'
 import { showToast } from './ui/Toast'
@@ -673,13 +674,12 @@ const SidebarThreadRow = memo(function SidebarThreadRow({
 
       onClick={() => {
 
-        // A thread a send is starting opens once it exists, before the service lists it started; a row with no thread yet does not.
         if (!isRenaming) actions.current.open(thread.id)
 
       }}
 
       onKeyDown={(event) => {
-        if (unsentChat && !unmade && isMenuKey(event)) {
+        if (actionless && isMenuKey(event)) {
           event.preventDefault()
           actions.current.openDraftMenu(thread.id, event.currentTarget)
           return
@@ -699,12 +699,11 @@ const SidebarThreadRow = memo(function SidebarThreadRow({
       }}
 
       onContextMenu={(event) => {
-        if (unsentChat && !unmade) {
+        if (actionless) {
           event.preventDefault()
           event.stopPropagation()
           actions.current.openDraftMenu(thread.id, event.currentTarget, { x: event.clientX, y: event.clientY })
-        } else if (actionless) event.preventDefault()
-        else actions.current.openContextMenu(event, menuTarget, inNeedsMe)
+        } else actions.current.openContextMenu(event, menuTarget, inNeedsMe)
       }}
 
     >
@@ -894,20 +893,14 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     heldActivity.current = s.threadActivity
     return s.threadActivity
   })
-  // A thread a send is starting is listed from the click on, before the service has made it (`pendingThreadRows`).
   const shownProfileId = useAppStore((s) => s.profileId)
-  const pendingRows = usePendingThreadRows((s) => s.rows)
-  const pendingRowKeys = usePendingThreadRows((s) => s.rowKeys)
-  const { threads, activity: threadActivity, openRowId: activeThreadId, rowKeys, unmade: unmadeRows } = useMemo(
-    // A bot's chat thread is never taken for a pending send's thread.
-    () => withPendingRows(listedInStore, pendingRows.filter((row) => row.profileId === shownProfileId), storeActivity, storeActiveThreadId, pendingRowKeys),
-    [listedInStore, pendingRows, shownProfileId, storeActivity, storeActiveThreadId, pendingRowKeys]
-  )
-  // A pending row goes once the service shows the same (its thread listed, named and with a state); its key a minute on.
-  useEffect(() => {
-    dropPendingThreadRows(servedPendingRows(pendingRows, listedInStore, storeActivity))
-    pruneRowKeys(new Set(listedInStore.map((thread) => thread.id)))
-  }, [pendingRows, listedInStore, storeActivity])
+  const threads = listedInStore
+  const activeThreadId = storeActiveThreadId
+  // A new chat is listed from the click on Send, before the service has made it (`newChats.ts`).
+  const newChats = useAppStore((s) => s.newChats)
+  const unmadeRows = useMemo(() => new Set(Object.keys(newChats).filter((id) => !newChats[id]!.made)), [newChats])
+  const newChatTurns = useAppStore((s) => Object.keys(s.newChats).length ? s.turnStates : undefined)
+  const threadActivity = useMemo(() => withNewChatActivity(storeActivity, newChats, newChatTurns ?? {}), [storeActivity, newChats, newChatTurns])
   const approvalThreads = useThreadsAwaitingApproval()
 
   // Open projects and Archived, like Show more below, survive the sidebar closing and the hover peek.
@@ -1186,7 +1179,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   // row (`TreeRowStatusIcon`), so typing into it does not redraw the list.
   const unstartedIds = useMemo(() => new Set(threads.flatMap((thread) => (isThreadStarted(thread) ? [] : [thread.id]))), [threads])
   const draftedKey = useAppStore((s) => draftedThreadsKey(s.composerDrafts, unstartedIds))
-  const draftedIds = useMemo(() => draftedThreadIds(draftedKey), [draftedKey])
+  const draftedIds = useMemo(() => new Set([...draftedThreadIds(draftedKey), ...unmadeRows]), [draftedKey, unmadeRows])
   const unsentChats = useMemo(
     () => sortSidebarThreads(unarchivedListThreads.filter((thread) => !thread.archivedAt && !isThreadStarted(thread) && draftedIds.has(thread.id))),
     [unarchivedListThreads, draftedIds]
@@ -1408,7 +1401,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     scrolledRow.current = id
     const delta = revealDelta(scroller.getBoundingClientRect(), row.getBoundingClientRect())
     if (delta) scroller.scrollTop += delta
-  }, [activeThreadId, openSubagentParentId, pendingRows, expandedProjects, expandedProjectThreadLists, archivedExpanded, sidebarView])
+  }, [activeThreadId, openSubagentParentId, unmadeRows, expandedProjects, expandedProjectThreadLists, archivedExpanded, sidebarView])
 
   // A project opened by the person shows its first rows, even under a tall "Needs me".
   useEffect(() => {
@@ -1626,7 +1619,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
       return
     }
     const group = threads.filter((thread) =>
-      reorderProjectOf(thread, groupById.get(groupIdOf(thread.projectId) ?? '')) === dragged.projectId && !isPendingRowId(thread.id)
+      reorderProjectOf(thread, groupById.get(groupIdOf(thread.projectId) ?? '')) === dragged.projectId && !unmadeRows.has(thread.id)
     )
     const ids = group.map((thread) => thread.id)
     ids.splice(ids.indexOf(dragged.id), 1)
@@ -1697,10 +1690,11 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     setDraftMenu(null)
     if (returnTo?.isConnected) returnTo.focus({ preventScroll: true })
   }
-  // The chat stays an empty thread, which the next New thread reuses; its row goes with its text.
+  // The chat stays an empty thread, which the next New thread reuses; its row goes with its text. One not made yet goes.
   const handleDiscardDraft = () => {
     if (!draftMenu) return
     const store = useAppStore.getState()
+    discardNewChat(draftMenu.threadId)
     store.clearComposerDraft(draftMenu.threadId)
     store.clearComposerReferences(draftMenu.threadId)
     setDraftMenu(null)
@@ -2027,7 +2021,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     reorderAt,
     endDrag,
     open: (threadId) => {
-      if (!suppressClick.current && !isPendingRowId(threadId)) void selectThread(threadId)
+      if (!suppressClick.current) void selectThread(threadId)
     },
     openDraftMenu,
     startRename,
@@ -2058,7 +2052,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     const isRenaming = renaming?.type === 'thread' && renaming.id === thread.id && Boolean(renaming.inNeedsMe) === inNeedsMe
     return (
       <SidebarThreadRow
-        key={rowKeys.get(thread.id) ?? thread.id}
+        key={thread.id}
         thread={thread}
         root={root}
         layout={layout}

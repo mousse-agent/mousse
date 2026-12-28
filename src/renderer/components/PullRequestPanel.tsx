@@ -7,6 +7,7 @@ import { useTransientError } from '../hooks/useTransientError'
 import { gitScopeFor } from '../lib/activeProject'
 import { GITHUB_SIGN_IN_COMMAND } from '../lib/githubSignIn'
 import { ArrowLeft, Check, ChevronDown, ChevronRight, CircleAlert, Cloud, Copy, ExternalLink, GitBranch, GitMerge, GitPullRequest, MessageSquare, RefreshCw, Terminal } from '../lib/icons'
+import { shownServiceThread } from '../lib/newChats'
 import { useAppStore } from '../stores/appStore'
 import {
   clearViewedPullRequest,
@@ -726,7 +727,7 @@ function HeaderActions({ row, running, onAsk }: { row: PullRequestFoundRow; runn
 
 /** The pull request of the active thread, or a GitHub pull request clicked from chat: reviews and comments grouped by file and line, read through the daemon. */
 export function PullRequestPanel() {
-  const threadId = useAppStore((state) => state.activeThreadId)
+  const threadId = useAppStore(shownServiceThread)
   const source = useActiveThreadPullRequest(threadId)
   const { path, branch, projectId, folderThreadId, lookup } = source
   const viewedCandidate = useAppStore((state) => state.viewedPullRequest)

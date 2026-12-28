@@ -10,10 +10,11 @@ import { ImageViewer } from './fileViewer/ImageViewer'
 import { typingTarget } from './fileViewer/viewerKeys'
 import { profilePreferenceKey } from '../lib/profilePreferences'
 import { useCommand } from '../commands/commandRegistry'
-import { remoteFilesRoot, useFilesRoot } from '../hooks/useActiveProjectPath'
+import { linkFilesRoot, remoteFilesRoot, useFilesRoot } from '../hooks/useActiveProjectPath'
 import { isQualifiedId } from '../../shared/threadRef'
 import { UNKNOWN_COMPUTER_NAME, useComputersStore } from '../lib/computers'
 import { ipcErrorLine, errorText } from '../lib/errorText'
+import { isUnmadeChat, shownServiceThread } from '../lib/newChats'
 import { isNewEmptyThread, localWorkspaceFor } from '../lib/newThread'
 import type { FileGrepMatch, FileText, FollowedFolder } from '../../shared/types'
 import { useFilesChanged } from '../lib/filesChanged'
@@ -270,17 +271,19 @@ interface FilesPanelProps {
 export function FilesPanel({ showing = true }: FilesPanelProps) {
   const codeFont = useMonacoCodeFont()
   const profileId = useAppStore((s) => s.profileId)
-  const activeThreadId = useAppStore((s) => s.activeThreadId)
+  // Open files and the folder shown belong to the chat; the service is asked for `activeThreadId`.
+  const chatId = useAppStore((s) => s.activeThreadId)
+  const activeThreadId = useAppStore(shownServiceThread)
   const thread = useAppStore((s) => s.threads.find((thread) => thread.id === s.activeThreadId))
   const projectId = thread?.projectId ?? null
   const projects = useAppStore((s) => s.projects)
   const draft = useAppStore((s) => s.composerWorkspaceDrafts[s.activeThreadId ?? '__blank__'])
-  const isNew = useAppStore((s) => isNewEmptyThread(s.activeThreadId, thread, s.messages.length))
+  const isNew = useAppStore((s) => isUnmadeChat(s, s.activeThreadId) || isNewEmptyThread(s.activeThreadId, thread, s.messages.length))
   const draftWorkspace = isNew ? localWorkspaceFor(draft, thread, projects) : undefined
   const draftProjectId = draftWorkspace?.projectId
   const draftWorktree = Boolean(draftProjectId && draftWorkspace?.worktreeEnabled)
   const projectFolder = projects.find((project) => project.id === (draftProjectId ?? projectId))?.path ?? null
-  const scope = fileWorkspaceScope(profileId, activeThreadId, projectId)
+  const scope = fileWorkspaceScope(profileId, chatId, projectId)
   const workspace = useFileWorkspaceStore((s) => s.workspaces[scope])
   const openFile = useFileWorkspaceStore((s) => s.openFile)
   const closeFileInStore = useFileWorkspaceStore((s) => s.closeFile)
@@ -291,7 +294,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
   // A thread of another computer shows its own folder; so does an app whose main process cannot browse others yet.
   const remote = Boolean(thread?.node) || typeof window.mousse.fs.listDrives !== 'function'
   // Where the person went in this panel, per thread; a thread they never moved in follows its own folder.
-  const navKey = `${profileId}:${activeThreadId ?? '__blank__'}`
+  const navKey = `${profileId}:${chatId ?? '__blank__'}`
   const [navigated, setNavigated] = useState<Record<string, string>>({})
   const [home, setHome] = useState<string | null>(null)
   const [pathEditRequest, setPathEditRequest] = useState(0)
@@ -793,6 +796,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
       }
       const targetThreadId = detail.threadId ?? projectThreadId ?? store.activeThreadId
       const targetThread = useAppStore.getState().threads.find((thread) => thread.id === targetThreadId)
+      const unmade = isUnmadeChat(useAppStore.getState(), targetThreadId)
       const targetProjectId = detail.projectId ?? targetThread?.projectId ?? null
       if (targetThreadId && targetThreadId !== store.activeThreadId) {
         expectedThreadId = targetThreadId
@@ -817,7 +821,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
         // A thread of another computer: its folder comes from that computer (`files.root` answers a window there only),
         // which reads and saves files inside that folder only.
         // A retired worktree comes back there only for a file inside it.
-        const found = await remoteFilesRoot(ownerProfileId, targetThreadId!, (folder) => !outsideFolder(linkedPath, folder))
+        const found = unmade ? { root: '' } : await remoteFilesRoot(ownerProfileId, targetThreadId!, (folder) => !outsideFolder(linkedPath, folder))
         if (!stillCurrent()) return
         const computer = (targetThread?.node && useComputersStore.getState().byNode[targetThread.node]?.name) || UNKNOWN_COMPUTER_NAME
         const refusal = !found.root
@@ -836,7 +840,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
           if (!stillCurrent()) return
           if (homeDir) linkedPath = joinFolder(homeDir, linkedPath.slice(2))
         }
-        targetRoot = await window.mousse.app.getFilesRoot(targetThreadId)
+        targetRoot = await linkFilesRoot(targetThreadId)
         if (!stillCurrent()) return
         if (/^[\\/]{2}/.test(linkedPath) && pathInside(linkedPath, targetRoot) === null) {
           showToast({ key: 'unc-file-link', tone: 'error', message: 'Map the share to a drive letter first' })
@@ -856,7 +860,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
         setPositions((current) => ({ ...current, [key]: position }))
         setPreview((current) => ({ ...current, [key]: false }))
       }
-      await loadFile(path, targetScope, targetThreadId, ownerProfileId, false, localProject ? targetRoot : null)
+      await loadFile(path, targetScope, unmade ? null : targetThreadId, ownerProfileId, false, localProject ? targetRoot : null)
     }
     // File links reach this tab through services/fileLinks, including the ones that arrived before it mounted (or
     // while its chunk failed to load).
