@@ -209,6 +209,17 @@ it.each([false, true])('keeps explicit work and later promises, without listing 
   expect(listed()).toEqual([['Check the morning inbox', 'todo'], ["I'll draft the agenda next.", 'todo']])
 })
 
+// The turn's own tools ran after the first kind of line, so what it was doing "now" is done. After the second nothing ran.
+it.each([
+  ['before its tools', { text: '[SILENT]', messageId: 't-2', earlier: { text: "I'll add the snack to your log now. I'll draft the agenda tomorrow.", messageId: 't-1' } }, ["I'll draft the agenda tomorrow."]],
+  ['after them', { text: "I'll add the snack to your log now.", messageId: 't-2' }, ["I'll add the snack to your log now."]]
+] as const)('a reply written %s leaves open only what is still to do', async (_when, outcome, left) => {
+  const { turn } = await chat('I had a banana.')
+  await finish(f, turn.payload, 'completed', outcome)
+  await flush()
+  expect(listed().map(([text]) => text)).toEqual(left)
+})
+
 describe('a new promise beside work the same turn handed off', () => {
   const promised = async (reply: string, crash = false) => {
     const { call, turn } = await chat('Fix the stop labels on the city map.')

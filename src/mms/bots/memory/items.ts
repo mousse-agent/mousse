@@ -380,6 +380,8 @@ const PROMISE_REPLIES_PER_PASS = 50
  */
 export function trackReplyPromises(store: BotMemoryStore, botId: string, input: {
   activationId?: string
+  /** `activationId`'s reply was written before its turn's last tools: what it says it is doing now, those did. */
+  beforeTools?: true
   isIntroduction?: (activationId: string) => boolean
   namedBy?: (activationId: string) => string[]
 } = {}): number {
@@ -409,7 +411,9 @@ export function trackReplyPromises(store: BotMemoryStore, botId: string, input: 
       // Check the original turn even when a later chat is catching up after a crash.
       if (!promises.length || (reply.activationId && input.isIntroduction?.(reply.activationId))) continue
       const handed = reply.activationId ? input.namedBy?.(reply.activationId) ?? [] : []
+      const didNow = input.beforeTools === true && reply.activationId === input.activationId
       for (const [index, promise] of promises.entries()) {
+        if (didNow && promise.started) continue
         // Open items, and those closed since the reply; a closed item's note tracks nothing.
         const items = botItems(store, botId).filter((item) => !item.closedAt || item.closedAt > reply.at)
         const ownTurn = (item: BotItem) => !item.closedAt && Boolean(reply.activationId) && item.activationId === reply.activationId

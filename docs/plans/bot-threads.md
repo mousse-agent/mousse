@@ -77,7 +77,7 @@ A chat folds before the next turn once it holds about 100,000 tokens, or at the 
 - **It speaks the answer to what was just said.** Work that finishes meanwhile lands in the chat silently, unless the owner asked to be told aloud.
 - **One word can correct the bot** ("Tuesday"). Today only a stop word or two words interrupt a reply.
 - **"Stop" and "status", said alone,** are answered by Mousse with no model. Approvals are never taken this way.
-- **The line spoken while waiting comes from Mousse** and says what is really happening. The prompt no longer asks the model for filler.
+- **It speaks first, then does the rest.** The bot says its answer, or a few words when it has to look something up, before it saves, logs or edits files. It says it is doing those, never that they are done. With nothing new to add it ends with `[SILENT]`, and what it said stays as the reply.
 
 ### Fewer rules
 

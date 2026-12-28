@@ -1309,7 +1309,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * The thread's message each dispatch's final message is (`OrchestratorResponse.messageId`), with that text, by
    * `<activationId>:<n>`: a chat reply posted with that text names it, so the journal holds the reply once.
    */
-  private readonly replyRows = new Map<string, { messageId: string; text: string }>()
+  private readonly replyRows = new Map<string, { messageId: string; text: string; beforeTools?: true }>()
   /** Chat turns whose main dispatch (`n`) read the owner's messages as a steer while it answered, by activation. */
   private readonly steeredChats = new Map<string, number>()
   /** Each chat activation's quick calls (`quickCallsOf`), for the main dispatch `n` that holds them. */
@@ -9019,7 +9019,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // What the reply says the bot will still do is listed once it is posted, never before: the owner sees it at once.
       const context = this.host.context
       if (reply && body && row.lane === 'chat' && context?.afterReply) queueMicrotask(() => {
-        try { context.afterReply!({ botId: row.botId, activationId: row.id }) } catch { /* the next chat turn reads it */ }
+        try { context.afterReply!({ botId: row.botId, activationId: row.id, ...(replyRow?.beforeTools ? { beforeTools: true } : {}) }) } catch { /* the next chat turn reads it */ }
       })
     } catch (error) {
       console.warn('a bot message could not be saved', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
@@ -10828,7 +10828,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (run.status === 'completed' && !sessionEnded) this.confirmWorkDelivery(row.id, dispatch.n, 'completed')
     // The owner watched it write those words before its last step, so `[SILENT]` after them only adds nothing: they are its
     // reply ("On it, comparing the fares.", then the work it started). No one watches a notice's turn.
-    if (outcome.earlier && row.lane === 'chat' && !unattendedChatTurn(row) && isOnlySilent(outcome.text)) outcome = { ...outcome, ...outcome.earlier }
+    const kept = outcome.earlier && row.lane === 'chat' && !unattendedChatTurn(row) && isOnlySilent(outcome.text)
+    if (kept) outcome = { ...outcome, ...outcome.earlier }
     // Posted already, when the owner's next message came (`keepReplyBeforeSteer`): that message ended there, so only the
     // applets the turn publishes as it ends are new in it.
     if (outcome.messageId && this.store.message(replyBeforeSteerId(row.id, outcome.messageId)))
@@ -10841,7 +10842,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // A reply the owner's message reached was never posted (`keepReplyBeforeSteer`): the turn's last row is its reply,
     // whether it wrote a new one after their message or that row stayed its last (with an applet added to it, say).
     const text = run.status === 'failed' && !capped ? undefined : outcome.text
-    if (text !== undefined && !capped && outcome.messageId) this.replyRows.set(key, { messageId: outcome.messageId, text })
+    if (text !== undefined && !capped && outcome.messageId) this.replyRows.set(key, { messageId: outcome.messageId, text, ...(kept ? { beforeTools: true } : {}) })
     if (dispatch.endedAt !== null) {
       // A capped turn's words that arrive after its end: its work already went on (its next message carries them), or
       // it is still moving on (`advance` reads them as a late text).
