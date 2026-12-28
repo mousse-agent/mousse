@@ -233,7 +233,7 @@ function Covers({ ability: { abilityId, name, to, scope, fields }, always, disab
         })}
       </div>
       {fields && <p>Gets {fields.input.join(', ')}. Gives back {fields.output.join(', ')}.</p>}
-      {calendars && <p>These are only the calendars set up for Group work. Ticking one lets nobody use it.</p>}
+      {calendars && <p>These are only the calendars set up for Group work. Ticking one gives it to nobody: who can use it is chosen above.</p>}
     </div>
   )
 }
@@ -299,7 +299,7 @@ function GroupCalendars({ groupId, disabled, onChanged }: { groupId: string; dis
   if (!attempt && (!offered || !providers.length)) return null
   const off = disabled || busy || !!attempt
   return (
-    <Question title="Calendars for Group work" note="Used only for what your bots do in Groups. Your own connections are never used here. Signing in lets nobody use a calendar.">
+    <Question title="Calendars for Group work" note="Used only for what your bots do in Groups. Your own connections are never used here. Signing in gives a calendar to nobody.">
       <ul className="group-calendars">
         {providers.map(({ toolId, name, state, account }) => {
           const signing = attempt?.toolId === toolId

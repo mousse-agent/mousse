@@ -74,7 +74,7 @@ if (asked && params.get('ask') === 'passing')
     botId: 'ledger', owner: undefined, notice: 'confirm_passing_on', can: ['confirm', 'cancel'],
     confirm: {
       digest: 'step-1', ability: 'See when I’m free', toBotId: 'scout', expires: now + 864e5, as: 'asker',
-      input: [{ label: 'Asks', value: 'See when I’m free' }, { label: 'From', value: 'Thursday 31 December' }, { label: 'To', value: 'Friday 1 January' }],
+      input: [{ label: 'From', value: 'Thursday 31 December' }, { label: 'To', value: 'Friday 1 January' }],
       receivers: [{ memberId: 'sam', name: 'Sam', why: 'bot_owner', botId: 'scout' }, { memberId: 'ana', name: 'Ana', why: 'group_owner' }]
     }
   })
