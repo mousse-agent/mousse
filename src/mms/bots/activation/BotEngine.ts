@@ -23,7 +23,7 @@ import { type TellMe } from '../../../shared/types'
 import { tellingClass } from '../chat/telling'
 import { linkedFiles } from '../chat/linkedFiles'
 import { filesForMessage, MAX_FILES_PER_MESSAGE } from '../chat/toolImages'
-import { extractAppletParts } from '../../../shared/applets'
+import { extractAppletParts, redactAppletFences } from '../../../shared/applets'
 import { pullRequestWakeEvent, threadWakeEvent, type WakePullRequestState, type WakeThreadState } from '../wakeSources'
 import { WakeDetector, type WakeCheckOnly } from '../../wakes/wakeDetector'
 import type { BotMemoryStore } from '../memory/BotMemoryStore'
@@ -4851,7 +4851,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const dispatch = this.store.dispatch(row.id, n)
       // The turn ended while its runtime took the message in: a Stop, or a cleared chat, which gets nothing more of it.
       if (!dispatch || ENDED_ACTIVATION_STATUSES.has(this.store.activation(row.id)!.status)) return
-      const sent = !takeNameQuestion(text).question ? this.withFiles(row, readAskComplete(text).text) : undefined
+      // An applet in it is only named: the turn publishes it as it ends, and posts it then (`settle`).
+      const sent = !takeNameQuestion(text).question ? this.withFiles(row, redactAppletFences(readAskComplete(text).text)) : undefined
       const replyTo = this.answeredOwnerMessageOf(row.id)
       this.store.db.transaction(() => {
         if (!sent?.handsOver) return void this.holdChatDraft(row, n, text)
@@ -4870,14 +4871,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * What a message of `row` that says `text` shows: its words, and the files its tools handed it and it links
-   * (`linkedFiles`). `handsOver`: it links files, all of its files are there, and it shows no applet, which the turn
-   * publishes as it ends.
+   * (`linkedFiles`). `handsOver`: it links files. One that is missing waits for the turn's last reply, which says so.
    */
   private withFiles(row: BotActivationRow, text: string): { text: string; files: ReturnType<typeof filesForMessage>; handsOver: boolean } {
     const waiting = this.store.waitingFiles(row.botId, row.id)
     const linked = text && !isGroupTurn(row) ? linkedFiles(text, this.filesFolder(row.botId), MAX_FILES_PER_MESSAGE - waiting.length) : { text, files: [] }
     const files = filesForMessage([...waiting, ...linked.files.filter((file) => !waiting.some((held) => held.path === file.path))])
-    return { text: linked.text, files, handsOver: linked.files.length > 0 && !files.missing.length && !text.includes('mousse-applet') }
+    return { text: linked.text, files, handsOver: linked.files.length > 0 }
   }
 
   /** Notices no longer offered to a notice turn's next step: read, or handed back unread. */

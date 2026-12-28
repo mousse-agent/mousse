@@ -226,7 +226,7 @@ describe('bots.chat.send', () => {
     expect(chatOf(f, botId).filter((row) => row.activationId === message.activationId && row.author === 'bot').map((row) => row.text)).toEqual(replies)
   })
 
-  it('a reply that shows an applet waits for the turn to end, which publishes it, and is posted once', async () => {
+  it('a reply with a file and an applet is posted at once, and its applet once the turn that publishes it ends', async () => {
     const { message } = await f.bots.service.chatAccept({ botId, text: 'Write a budget', clientRequestId: 'budget-applet' })
     await flush()
     const running = await start(f, message.activationId!)
@@ -237,9 +237,24 @@ describe('bots.chat.send', () => {
     const text = 'Your budget: [budget.csv](budget.csv)\n\n```mousse-applet\n{}\n```'
     steer.accepted(steer.take()!.token, { messageId: 't-1', text })
     const posted = () => chatOf(f, botId).filter((row) => row.activationId === message.activationId && row.author === 'bot')
-    expect(posted()).toEqual([])
+    expect(posted()).toMatchObject([{ text: 'Your budget: budget.csv\n\n[Applet]', attachments: [{ name: 'budget.csv' }] }])
     await finish(f, running.payload, 'completed', { text, messageId: 't-1' })
-    expect(posted()).toMatchObject([{ attachments: [{ name: 'budget.csv' }] }])
+    expect(posted().map((row) => row.text)).toEqual(['Your budget: budget.csv\n\n[Applet]', '```mousse-applet\n{}\n```'])
+  })
+
+  it('a reply posted before the owner\'s next message whose file is missing keeps its words, and the turn\'s last reply says the file is missing', async () => {
+    const { message } = await f.bots.service.chatAccept({ botId, text: 'Write a plan', clientRequestId: 'plan-gone' })
+    await flush()
+    const running = await start(f, message.activationId!)
+    const steer = running.prepared.steer!
+    steer.attached()
+    await f.bots.service.chatAccept({ botId, text: 'when do we meet?', clientRequestId: 'meet-gone' })
+    steer.accepted(steer.take()!.token, { messageId: 't-1', text: 'Your plan covers three days: [plan.md](plan.md)' })
+    await finish(f, running.payload, 'completed', { text: 'At three.', messageId: 't-2' })
+    const [plan, last, ...more] = chatOf(f, botId).filter((row) => row.activationId === message.activationId && row.author === 'bot').map((row) => row.text)
+    expect(plan).toBe('Your plan covers three days: plan.md')
+    expect(last).toMatch(/deliver an attachment[\s\S]*At three\./)
+    expect(more).toEqual([])
   })
 
   it('a chat cleared while its turn took in the next message gets nothing more of that turn', async () => {
