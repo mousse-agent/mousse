@@ -28,8 +28,12 @@ export const PRIVATE_CALLS = ['groups.private.channels', 'groups.private.status'
 export const APPROVAL_CALLS = ['groups.requests.list', 'groups.requests.confirm']
 /** The routes through which a phone asks its owner's computer to add a bot (mousse-client src/ui/groups/ownerComputer.ts). */
 export const PHONE_ROUTES = ['groups.phone.personal.list', 'groups.phone.personal.add', 'groups.phone.personal.status']
-/** Where the desktop declares what a paired phone may call on it. */
-export const ROUTES_FILE = 'src/shared/bridge/routed.ts'
+/**
+ * Where the desktop declares the calls a phone may make of it: the routes every device has, and those offered only to the
+ * owner's own phone (`PHONE_GROUP_METHODS`). The first file that names a call counts.
+ */
+export const ROUTES_FILES = ['src/shared/bridge/phoneGroups.ts', 'src/shared/bridge/routed.ts']
+export const ROUTES_FILE = ROUTES_FILES.join(' or ')
 
 /** A part that is not there yet. Calling it fails; `notOffered` finds it before anything runs. */
 export function lacking(why) {
@@ -63,7 +67,7 @@ export function notOffered(scenario, { routes = [], features = [], featuresProbl
     private: PRIVATE_CALLS.map((call) => [call, features.includes(call), `the Group offers no ${call}`]),
     approval: APPROVAL_CALLS.map((call) => [call, features.includes(call), `the Group offers no ${call}`]) }[scenario.kind ?? 'bot'] ?? []
   for (const [, offered, why] of want) if (!offered) missing.push(why + (featuresProblem && !why.includes('desktop') ? ` (groups.features: ${featuresProblem})` : ''))
-  const parts = new Set()
+  const parts = new Set((scenario.kind ?? 'bot') === 'bot' ? ['phoneAsOwner'] : [])
   for (const [action, args = {}] of scenario.steps) for (const path of NEEDS[action] ?? []) parts.add(path.replace('<who>', args.who ?? ''))
   for (const path of parts) {
     const part = at(world, path)
@@ -143,9 +147,8 @@ export function person(name, device) {
 
 /** What the desktop and the Group offer now: read from the desktop's routes, its own list, and a member's `groups.features`. */
 export async function readOffers({ checkout, desktop, member }) {
-  const file = join(checkout, ROUTES_FILE)
-  const routed = existsSync(file) ? readFileSync(file, 'utf8') : ''
-  const routes = PHONE_ROUTES.filter((call) => routed.includes(`'${call}'`))
+  const declared = ROUTES_FILES.map((file) => join(checkout, file)).filter((file) => existsSync(file)).map((file) => readFileSync(file, 'utf8')).join('\n')
+  const routes = PHONE_ROUTES.filter((call) => declared.includes(`'${call}'`))
   let features = []
   let featuresProblem
   try {
@@ -220,6 +223,8 @@ export async function createJointWorld({ up, needs, place, step, FaultProxy, che
     phone, people, links,
     place: { group: GROUP, groupId: made.group, channel: CHANNEL, channelId: made.general, bot: BOT, botId: made.botId, me: NAMES.phone, owner: NAMES.owner },
     members: made.members,
+    // The desktop offers the personal bot routes only to a phone of the bot's owner (src/shared/bridge/phoneGroups.ts).
+    phoneAsOwner: lacking("the phone is Jo's own member, not a device of Mina, the bot's owner: the server's command line can add a member but not a device to one, and the phone app cannot ask to join as one"),
     phoneKey,
     server: {
       bots: ({ channelId }) => serverBots(server.data, made.group, channelId, made.ownerId).filter((bot) => bot.botId !== made.botId),
@@ -236,9 +241,9 @@ export async function createJointWorld({ up, needs, place, step, FaultProxy, che
         await desktop.enter()
       },
       deadlineMs: 10 * 60_000,
-      requests: lacking(`the desktop's sheet for a phone's request: no route for it is wired (${ROUTES_FILE})`),
-      pressAdd: lacking(`the desktop's Add for a phone's request: no route for it is wired (${ROUTES_FILE})`),
-      decline: lacking(`declining a phone's request on the desktop: no route for it is wired (${ROUTES_FILE})`),
+      requests: lacking("the desktop's sheet of a phone's requests: the bench does not read it yet"),
+      pressAdd: lacking("pressing Add on that sheet: the bench does not do it yet"),
+      decline: lacking("declining on that sheet: the bench does not do it yet"),
       runs: lacking("how often the bot's action ran: the bench reads no owner journal of the desktop yet"),
       changeAction: lacking("changing the bot's action before the OK: the bench has no way to yet"),
     },

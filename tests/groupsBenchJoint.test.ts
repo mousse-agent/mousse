@@ -8,7 +8,7 @@ import { describe, expect, it, onTestFinished } from 'vitest'
 import { consentStandIn, GROUP_CONFIRMATION, SIMULATED } from '../scripts/groups-bench/consent.mjs'
 import { Desktop } from '../scripts/groups-bench/desktop.mjs'
 import { addressOf, pairPhone, setPhoneAccess, turnOnNetworking } from '../scripts/groups-bench/pairing.mjs'
-import { APPROVAL_CALLS, lacking, notOffered, person, PHONE_ROUTES, PRIVATE_CALLS, readOffers, serverBots, serverPrivate, serverRoles } from '../scripts/groups-bench/joint.mjs'
+import { APPROVAL_CALLS, lacking, notOffered, person, PHONE_ROUTES, PRIVATE_CALLS, readOffers, ROUTES_FILE, serverBots, serverPrivate, serverRoles } from '../scripts/groups-bench/joint.mjs'
 import { DatabaseSync } from 'node:sqlite'
 import { spawnSync } from 'node:child_process'
 import { BASIC, chosen, jointSummary, notOfferedYet, PHONE_HALF, phoneHalf, runScenarios, scenarioReport } from '../scripts/groups-bench/joint-run.mjs'
@@ -192,12 +192,13 @@ describe('what the joint check may run', () => {
     people: { b: { privateConversations: async () => [], privateUnread: async () => 0, askBot: async () => ({}) } },
     server: { bots: () => [], private: () => ({}) },
     computer: { requests: lacking('no route'), answerSystemCheck: () => {}, pressAdd: lacking('no route'), runs: lacking('no journal') },
+    phoneAsOwner: lacking("the phone is not the bot owner's device"),
   }
 
   it('names every desktop route a bot scenario lacks, and every part of the bench that is not there', () => {
     expect(notOffered(bot, { routes: [] }, world)).toEqual([
-      ...PHONE_ROUTES.map((call) => `the desktop routes no ${call} for a paired phone (src/shared/bridge/routed.ts)`),
-      'computer.requests: no route', 'computer.pressAdd: no route',
+      ...PHONE_ROUTES.map((call) => `the desktop routes no ${call} for a paired phone (${ROUTES_FILE})`),
+      "phoneAsOwner: the phone is not the bot owner's device", 'computer.requests: no route', 'computer.pressAdd: no route',
     ])
   })
 
@@ -217,7 +218,8 @@ describe('what the joint check may run', () => {
 
   it('lets a scenario run only when everything it uses is there', () => {
     expect(notOffered(privately, { features: PRIVATE_CALLS }, world)).toEqual([])
-    expect(notOffered({ ...bot, steps: [['server.bots', { count: 0 }]] }, { routes: PHONE_ROUTES }, world)).toEqual([])
+    expect(notOffered({ ...bot, steps: [['server.bots', { count: 0 }]] }, { routes: PHONE_ROUTES }, { ...world, phoneAsOwner: () => {} })).toEqual([])
+    expect(notOffered({ ...bot, steps: [['server.bots', { count: 0 }]] }, { routes: PHONE_ROUTES }, world)).toEqual(["phoneAsOwner: the phone is not the bot owner's device"])
   })
 
   it('a lacking part fails when it is called all the same, and says so', async () => {
@@ -397,4 +399,12 @@ describe('a joint run', () => {
     const wrong = spawnSync(process.execPath, [bench, 'joint', '--sends'], { encoding: 'utf8' })
     expect(wrong.status).toBe(2)
   })
+})
+
+it('takes the routes only an owner\'s phone gets from where the desktop declares them', async () => {
+  const checkout = folder()
+  mkdirSync(join(checkout, 'src/shared/bridge'), { recursive: true })
+  writeFileSync(join(checkout, 'src/shared/bridge/phoneGroups.ts'), "export const PHONE_GROUP_METHODS = ['groups.phone.personal.list', 'groups.phone.personal.add', 'groups.phone.personal.status'] as const")
+  const member = { place: async () => ({ groupId: 'g1' }), request: async () => ({ methods: [] }) }
+  expect((await readOffers({ checkout, desktop: { request: async () => ({}) }, member })).routes).toEqual(PHONE_ROUTES)
 })

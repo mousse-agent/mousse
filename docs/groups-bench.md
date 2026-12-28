@@ -157,7 +157,7 @@ the native client, without an app around it.
    - Full access is taken away and given back (`deviceAccess.set`), as the desktop's record says.
 3. **The phone's scenarios:** adding a bot of one's own, private conversations, a bot owner's OK. Each one runs only when
    everything it uses is offered:
-   - by the desktop: the routes a paired phone may call, in `src/shared/bridge/routed.ts` at the tested commit;
+   - by the desktop: the calls a phone may make of it, as `src/shared/bridge/phoneGroups.ts` or `src/shared/bridge/routed.ts` declare them at the tested commit. The personal bot routes are offered only to a phone of the bot's owner, so those scenarios also need Jo's phone to be Mina's device (see below);
    - by the Group: `groups.features`, as Bea's client reads it;
    - by the bench: a part of the world it can do.
    A scenario that lacks one of these is not run. It ends as **not offered yet**, with each missing call or part named.
