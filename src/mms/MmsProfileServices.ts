@@ -2,6 +2,7 @@ import { workWaits } from './bots/store/BotStore'
 import { threadRefPlacesOf } from './refs/threadRefs'
 import { botInvitationClaim, botInvitationLedger } from './bots/ownerInvitation'
 import { readSelfUpdateReport } from './updates/selfUpdateReport'
+import type { UpdateThereParams } from './updates/askUpdate'
 import { remoteUpdatesFor } from './updates/remoteUpdates'
 import { UpdateRollouts } from './updates/rollout'
 import { commonStarter, readStarter, type Starter } from '../shared/access'
@@ -3309,16 +3310,20 @@ export class MmsProfileServices {
     }
   }
 
+  /** `net.update.there` on whichever networking reaches the computer. `ask` is called again right before a step is sent. */
+  async updateThere(params: UpdateThereParams, ask?: () => void): Promise<unknown> {
+    if (this.netEngine.isEngine(params.node as NodeId)) return this.netEngine.updateThere(params, ask)
+    ask?.()
+    return this.net.request('net.update.there', params as unknown as Record<string, unknown>)
+  }
+
   /** Update everywhere for this profile: made the first time a window reads it, never at startup. */
   updateRollouts(): UpdateRollouts {
     return (this.updateRolloutsInstance ??= new UpdateRollouts({
       store: this.net.updateRolloutStore(),
       peers: async () => (await this.peers.nodes()).nodes,
       sshRecords: async () => ((await this.net.request('net.ssh.list', {})) as { records?: SshRecordView[] }).records ?? [],
-      ask: (params) =>
-        this.netEngine.isEngine(params.node as NodeId)
-          ? this.netEngine.updateThere(params)
-          : Promise.resolve(this.net.request('net.update.there', params as unknown as Record<string, unknown>)),
+      ask: (params) => this.updateThere(params),
       sshUpdate: (id, version) => this.net.sshUpdateTo(id, version),
       hub: remoteUpdatesFor(this.installationHome),
       selfName: () => computerNameIfKnown() || hostname(),

@@ -815,6 +815,7 @@ export class BridgeProfileService {
     if (gone || this.options.runtime.devices.of(node).level !== 'full') {
       // A shell that was already open must not outlive the Full that opened it.
       this.routes.terminals.end('blocked', node)
+      this.routes.devices.endUpdates(node)
       this.staging.dropCaller(node)
       this.dropBotFiles(node)
       this.botViews.releaseNode(node)

@@ -215,8 +215,18 @@
     "security": "6f4539c345ae2836"
   },
   "devices.read": {
-    "version": 5,
+    "version": 6,
     "digest": "e1b2634dfa7c5469",
+    "security": "2455464eaace895f"
+  },
+  "devices.update": {
+    "version": 1,
+    "digest": "e909edd591d5d8a0",
+    "security": "6f4539c345ae2836"
+  },
+  "devices.updateStatus": {
+    "version": 1,
+    "digest": "4b53d6dd50bf068c",
     "security": "2455464eaace895f"
   },
   "devices.way": {

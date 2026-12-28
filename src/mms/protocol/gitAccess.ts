@@ -257,6 +257,8 @@ export const GIT_ACCESS = {
   'devices.way': 'none',
   'devices.answer': 'none',
   'devices.ask': 'none',
+  'devices.update': 'none',
+  'devices.updateStatus': 'none',
   'deviceAccess.ends': 'none',
   'deviceAccess.set': 'none',
   'deviceAccess.remove': 'none',

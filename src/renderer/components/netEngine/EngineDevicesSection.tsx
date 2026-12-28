@@ -215,7 +215,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   const extra = (view: DeviceView) => {
     const record = view.legacy && sshRecordFor(view.legacy, legacy.ssh)
     return {
-      update: updates.updateOf(view, record),
+      update: updates.updateOf(view, view.row, record),
       record,
       onRename: rename,
       onUndoSetup: (found: SshRecordView) => setUndoing({ record: found, name: view.name })

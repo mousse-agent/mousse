@@ -84,8 +84,8 @@ export interface SelfUpdateReport {
    */
   requests?: true
   /**
-   * The version it kept from before and can be rolled back to (a computer that installs its own updates without its
-   * desktop app). A Roll back request from another computer names exactly this version; nothing else older is taken.
+   * The version it kept from before and can be rolled back to (a computer that installs its own updates). Told
+   * only while its desktop app isn't open: the app would take the request, and can't go back. A Roll back request from another computer names exactly this version; nothing else older is taken.
    */
   rollback?: string
 }

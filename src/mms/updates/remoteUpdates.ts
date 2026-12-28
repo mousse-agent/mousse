@@ -73,6 +73,10 @@ export class RemoteUpdates {
   accepts(): boolean {
     return this.app !== null
   }
+  /** The service's own installer takes the requests now, the only one that puts a kept version back. */
+  takesRollback(): boolean {
+    return this.accepts() && this.app === this.fallback
+  }
 
   // ------------------------------------------------------------------ the app on this computer
 
@@ -214,7 +218,7 @@ export class RemoteUpdates {
       return { ...this.refusal('busy', running.id), version: running.version }
     }
     if (!this.accepts()) return this.refusal('not_accepting')
-    if (rollback && this.app !== this.fallback) return this.refusal('version_unavailable')
+    if (rollback && !this.takesRollback()) return this.refusal('version_unavailable')
     const job: Job = {
       id: this.newId(),
       version,
