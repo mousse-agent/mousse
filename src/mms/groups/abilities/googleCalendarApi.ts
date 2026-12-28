@@ -100,7 +100,8 @@ export async function googleCalendarApi(session: GoogleCalendarSession, selectio
       call.resource === calendar && session.current() === true && !active.aborted)
   }
   try {
-    const projection = googleCalendarProjection(providerCalendarId, call)
+    ensure(providerCalendarId === 'primary' && typeof session.matchesPrimary === 'function')
+    const projection = googleCalendarProjection(providerCalendarId, call, email => session.matchesPrimary(email))
     let url: string
     let body: string
     if (projection.name === 'gcal_freebusy') {

@@ -1,7 +1,8 @@
 import { expect, it, vi } from 'vitest'
 import { googleCalendarApi } from '../../../../src/mms/groups/abilities/googleCalendarApi'
 
-const id = 'team+work@group.calendar.google.com'
+const id = 'primary'
+const owner = 'owner@example.com'
 const resource = 'a'.repeat(64)
 const timeMin = '2026-12-28T08:00:00.000Z'
 const timeMax = '2026-12-28T09:00:00.000Z'
@@ -14,7 +15,7 @@ const response = {
 const event = {
   kind: 'calendar#event', status: 'confirmed', summary: 'Planning', id: 'event1',
   start: { dateTime: timeMin }, end: { dateTime: timeMax },
-  organizer: { email: id }, attendees: [{ email: 'guest@example.com' }], location: 'PRIVATE'
+  organizer: { email: owner, self: true }, attendees: [{ email: 'guest@example.com' }], location: 'PRIVATE'
 }
 const headers = { 'content-type': 'application/json; charset=UTF-8' }
 const json = (value: unknown) => new Response(JSON.stringify(value), { headers })
@@ -26,6 +27,7 @@ function fixture() {
   const session = {
     installationId: 'approved', generation: 'v1', lifetime: lifetime.signal,
     current: vi.fn(() => true),
+    matchesPrimary: (email: string) => email === owner,
     fetch: vi.fn(async (_url: string, _init: RequestInit) => json(response))
   }
   const read = () => googleCalendarApi(session, selection, {
@@ -56,7 +58,7 @@ it.each(['installation', 'generation', 'resource', 'calendar', 'revoked', 'cance
     if (reason === 'installation') session.installationId = 'different'
     if (reason === 'generation') selection.generation = 'old'
     if (reason === 'resource') selection.calendar = 'different'
-    if (reason === 'calendar') selection.providerCalendarId = 'primary'
+    if (reason === 'calendar') selection.providerCalendarId = owner
     if (reason === 'revoked') session.current.mockReturnValue(false)
     if (reason === 'cancelled') caller.abort()
     await expect(create()).rejects.toThrow()
@@ -133,7 +135,7 @@ it('sends exactly the approved event without notifications and exposes only its 
   session.fetch.mockResolvedValueOnce(json(event))
   await expect(create()).resolves.toEqual({ eventId: 'event1' })
   const [url, init] = session.fetch.mock.calls[0]
-  expect(url).toBe('https://www.googleapis.com/calendar/v3/calendars/team%2Bwork%40group.calendar.google.com/events?sendUpdates=none')
+  expect(url).toBe('https://www.googleapis.com/calendar/v3/calendars/primary/events?sendUpdates=none')
   expect(init).toMatchObject({ method: 'POST', redirect: 'error', credentials: 'omit' })
   expect(JSON.parse(String(init.body))).toEqual({
     summary: 'Planning', start: { dateTime: timeMin, timeZone: 'UTC' },
@@ -141,6 +143,14 @@ it('sends exactly the approved event without notifications and exposes only its 
   })
   expect(session.fetch).toHaveBeenCalledTimes(1)
 })
+
+it.each([{ email: owner }, { email: owner, self: false }, { email: 'other@example.com', self: true }])(
+  'requires both self and the dedicated primary account on creation (%j)', async organizer => {
+    const { create, session } = fixture()
+    session.fetch.mockResolvedValueOnce(json({ ...event, organizer }))
+    await expect(create()).rejects.toThrow('Google Calendar unavailable')
+    expect(session.fetch).toHaveBeenCalledTimes(1)
+  })
 
 it.each(['disconnect', 'expired', 'timeout', 'server', 'wrong-event', 'revoked'])(
   'leaves a create uncertain without retry or provider details (%s)', async reason => {

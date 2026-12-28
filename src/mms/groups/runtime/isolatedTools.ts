@@ -12,6 +12,8 @@ import type { SettingsStore } from '../../settings/SettingsStore'
 import { calendarPin, type CalendarBindings } from '../abilities'
 import { exactCall, type EventInput } from '../abilities/inputs'
 import type { AbilityPorts } from './abilities'
+import type { GoogleCalendarOffer } from './calendarCatalogue'
+import { bindGoogleCalendar } from './googleCalendarTools'
 import type { CalendarSignIn, CalendarSession } from './isolatedSignIn'
 
 type Pin = NonNullable<ReturnType<typeof calendarPin>>
@@ -28,6 +30,7 @@ export interface IsolatedToolScope {
   lifetime: AbortSignal
   active(profileId: string, groupId: string, isolatedProfileId: string): boolean
   signIn: CalendarSignIn
+  google?: GoogleCalendarOffer
   approvals: readonly { server: McpServerConfig; calendar: string; providerCalendarId: string; pin: Pin }[]
   bindings: CalendarBindings
 }
@@ -123,6 +126,7 @@ export async function provisionIsolatedTools(scope: IsolatedToolScope): Promise<
   const sessions = new Map<string, CalendarSession>()
   const pins = new Map<string, Pin>()
   let manager: McpManager | undefined
+  let google: ReturnType<typeof bindGoogleCalendar> | undefined
   let drain: Promise<void> | undefined
   function close() {
     controller.abort()
@@ -134,11 +138,11 @@ export async function provisionIsolatedTools(scope: IsolatedToolScope): Promise<
   function check() {
     if (lifetime.aborted) unavailable()
     try {
-      const selected = resolveEffectiveMcpServers({
+      const selected = google ? google.current() : resolveEffectiveMcpServers({
         servers: [...servers.values()], settings: settings.get().integrations.mcp,
         actor: { kind: 'agent', agentType: 'mousse' }
-      })
-      if (selected.length === servers.size && scope.active(profileId, groupId, isolatedProfileId) === true &&
+      }).length === servers.size
+      if (selected && scope.active(profileId, groupId, isolatedProfileId) === true &&
           !lifetime.aborted) return
     } catch { /* Loss of the trusted source also ends this scope. */ }
     revoke()
@@ -150,7 +154,7 @@ export async function provisionIsolatedTools(scope: IsolatedToolScope): Promise<
       if (pin.installationId === id) bindings.pause(structuredClone(pin))
     }
   }
-  try {
+  async function prepareMcp() {
     for (const { server, calendar, pin } of approvals) {
       requireCalendarEndpoint(server, isolatedProfileId)
       if (server.installationId !== pin.installationId || pin.profileId !== isolatedProfileId ||
@@ -199,10 +203,23 @@ export async function provisionIsolatedTools(scope: IsolatedToolScope): Promise<
         }
       }
     }
+  }
+  try {
+    if (scope.google !== undefined) {
+      if (!scope.active(profileId, groupId, isolatedProfileId)) unavailable()
+      google = bindGoogleCalendar(scope, approvals, lifetime)
+      google.lifetime.addEventListener('abort', revoke, { once: true, signal: lifetime })
+      const { pin } = approvals[0]
+      pins.set(pin.providerName, pin)
+      check()
+    } else {
+      await prepareMcp()
+      check()
+    }
     function approved(pin: Pin, calendar: unknown) {
       return approvals.some(row => row.calendar === calendar && isDeepStrictEqual(row.pin, pin))
     }
-    // McpManager calls the calendar adapter's synchronous fence immediately before
+    // Both transports call the calendar adapter's synchronous fence immediately before
     // dispatch. Only a matching live grant observed inside that call counts.
     let confirming: ((requestId: string, pin: Pin, calendar: string) => void) | undefined
     return {
@@ -228,7 +245,7 @@ export async function provisionIsolatedTools(scope: IsolatedToolScope): Promise<
       manager: {
         lookupTool(name) {
           check()
-          if (pins.has(name)) return structuredClone(isolated.lookupTool(name))
+          if (pins.has(name)) return structuredClone(google ? google.tool : manager?.lookupTool(name))
         },
         async callTool(name, args, project, signal, actor, expected, options) {
           check()
@@ -246,20 +263,31 @@ export async function provisionIsolatedTools(scope: IsolatedToolScope): Promise<
           const assertActive = expected.assertDispatchActive
           const mapping = approvals.find(a => a.calendar === calendarId && isDeepStrictEqual(a.pin, pin))
           if (!mapping) unavailable()
-          const result = await isolated.callTool(name, { calendarId: mapping.providerCalendarId, ...call.input }, undefined,
+          const assertDispatchActive = () => {
+            if (confirming) unavailable()
+            let authorized = false
+            confirming = (id, selected, resource) => {
+              authorized = id === requestId && resource === calendarId && isDeepStrictEqual(selected, pin)
+            }
+            try { assertActive() } finally { confirming = undefined }
+            if (!authorized) unavailable()
+          }
+          if (google) {
+            const { assertDispatchActive: confirm, ...requested } = expected
+            if (confirm !== assertActive || !isDeepStrictEqual(requested, pin) ||
+                !isDeepStrictEqual(actor.mcpServerIds, [pin.installationId]) ||
+                !isDeepStrictEqual(actor.mcpToolIds, [name])) unavailable()
+            const result = await google.invoke(call, AbortSignal.any([signal, lifetime]), assertDispatchActive)
+            check()
+            return result
+          }
+          if (!manager) unavailable()
+          const result = await manager.callTool(name, { calendarId: mapping.providerCalendarId, ...call.input }, undefined,
             AbortSignal.any([signal, lifetime]), { kind: 'agent', agentType: 'mousse', runId: requestId,
               mcpServerIds: [pin.installationId], mcpToolIds: [name] }, {
               installationId: pin.installationId, configRevision: pin.configRevision,
               schemaDigest: pin.schemaDigest, toolName: pin.toolName, requireProfileSelection: true,
-              assertDispatchActive() {
-                if (confirming) unavailable()
-                let authorized = false
-                confirming = (id, selected, resource) => {
-                  authorized = id === requestId && resource === calendarId && isDeepStrictEqual(selected, pin)
-                }
-                try { assertActive() } finally { confirming = undefined }
-                if (!authorized) unavailable()
-              }
+              assertDispatchActive
             },
             // The manager's signIn:false opens its file provider. The injected client
             // above has only noninteractive fetch and never delegates auth to that provider.
