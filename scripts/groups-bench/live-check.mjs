@@ -85,7 +85,9 @@ async function confirmed(button) {
 async function as(who, act) {
   const device = new NativeDevice({ binary: client, folder: place(who) })
   try {
-    const group = await device.group('Harbour Bakery')
+    const group = await device.group('Harbour Bakery').catch((error) => {
+      throw new Failed(`${who}: ${error.message}`)
+    })
     const { groupId } = group
     await device.request('groups.watch', { groupId, channelIds: group.channels.map((c) => c.channelId), resume: true })
     const { methods, private: hasPrivate } = await device.request('groups.features', { groupId })
