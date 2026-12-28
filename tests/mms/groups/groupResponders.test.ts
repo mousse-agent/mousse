@@ -28,6 +28,18 @@ type Row = { cursor: string; channelId: string; messageId: string; memberId: str
 /** A Group's server and the client in front of it, with the rules of mousse-spaces 62fa867f that a bot meets. */
 class FakeGroup {
   revision = 5
+  rightsSet = false
+  allowed?: boolean
+  rightsRevision?: number
+  session = 0
+  checked() {
+    const { session } = this
+    const still = () => session === this.session
+    return {
+      mode: 'checked' as const, still,
+      call: async (op: string, input: Record<string, unknown>) => await this.run(op, input, still) as Record<string, unknown>
+    }
+  }
   members = new Map([[ME, 'Me'], [ANN, 'Ann'], [OTHER_ANN, 'Ann']])
   help = { memberIds: [ME, ANN, OTHER_ANN], botIds: [] as string[], canManage: true, adminsOnly: false }
   bots = new Map<string, string>()
@@ -102,6 +114,8 @@ class FakeGroup {
       }
       case 'groups.bots.list':
         return { groupId: GROUP, bots: [...this.bots].map(([botId, name]) => ({ botId, name })) }
+      case 'groups.rights.read':
+        return { groupId: GROUP, botId: input.botId, version: this.rightsRevision ?? this.revision, personal: false, set: this.rightsSet }
       case 'groups.bots.mentions': {
         if (!this.bots.has(input.botId)) throw no('access_denied')
         const head = String(this.feed.length)
@@ -110,10 +124,15 @@ class FakeGroup {
         page.mentions = this.feed
           .filter((row) => row.botId === input.botId && BigInt(row.cursor) > BigInt(input.after ?? '0'))
           .slice(0, 12)
-          .map(({ botId: _, ...row }) => row)
+          .map(({ botId: _, ...row }) => this.allowed === undefined ? row : { ...row, allowed: this.allowed })
         return page
       }
+      case 'groups.bots.reply.status':
+        if (!this.posted.has(input.opId)) throw no('unknown_operation')
+        return { state: 'committed', messageId: hex(9000), sequence: '1' }
       case 'groups.bots.reply': {
+        if (this.allowed !== undefined && (!this.allowed || !this.feed.some(row =>
+          row.botId === input.botId && row.channelId === input.channelId && row.messageId === input.replyTo))) throw no('access_denied')
         const before = this.posted.get(input.opId)
         if (before && before.text !== input.text) throw no('id_conflict')
         if (!before && this.help.adminsOnly) throw no('access_denied')
@@ -393,6 +412,131 @@ it.each(['split roster', 'older than the watch'])('holds a mention until access 
   group.mention(botId, ME, 'current')
   await settled()
   expect(group.texts()).toEqual(['answer to current'])
+})
+
+const checked = async () => group.checked()
+
+it('keeps the local limit until an explicit right replaces it, including an empty grant', async () => {
+  group.allowed = true
+  const { botId } = await open(checked).save(change({ allowed: [ME] }))
+  group.mention(botId, ANN, 'before')
+  group.mention(botId, ME, 'local')
+  await settled()
+  group.rightsSet = true
+  group.changed()
+  group.mention(botId, ANN, 'role')
+  await settled()
+  group.allowed = false
+  group.changed()
+  group.mention(botId, ME, 'empty')
+  await settled()
+  expect(requests.map(r => r.text)).toEqual(['local', 'role'])
+  expect(group.texts()).toEqual(['answer to local', 'answer to role'])
+})
+
+it('holds missing or stale proof and rejects a delayed grant after revocation', async () => {
+  const responders = open(checked)
+  const { botId } = await responders.save(change())
+  group.mention(botId, ANN, 'held')
+  await settled()
+  group.allowed = true
+  group.rightsRevision = group.revision - 1
+  responders.wake()
+  await settled()
+  expect(requests).toHaveLength(0)
+  group.rightsRevision = undefined
+  group.after = op => {
+    if (op !== 'groups.rights.read') return
+    group.after = () => undefined
+    group.allowed = false
+    group.changed()
+  }
+  responders.wake()
+  await settled()
+  group.allowed = true
+  group.mention(botId, ANN, 'new')
+  await settled()
+  expect(requests.map(r => r.text)).toEqual(['new'])
+  expect(group.texts()).toEqual(['answer to new'])
+})
+
+it('stops a checked answer when a right is removed and granted again', async () => {
+  group.allowed = group.rightsSet = true
+  const { botId } = await open(checked).save(change())
+  think = () => new Promise(() => {})
+  group.mention(botId, ANN, 'old')
+  await settled()
+  group.allowed = false
+  group.changed()
+  group.allowed = true
+  group.changed()
+  await settled()
+  expect(requests[0].signal.aborted).toBe(true)
+  expect(group.texts()).toEqual([])
+})
+
+it('rechecks offline mentions on the current session before asking the model', async () => {
+  group.allowed = group.rightsSet = true
+  const responders = open(checked)
+  const { botId } = await responders.save(change({ allowed: [ME] }))
+  responders.stop()
+  group.mention(botId, ANN, 'offline')
+  group.after = op => {
+    if (op !== 'groups.rights.read') return
+    group.after = () => undefined
+    group.session++
+    group.allowed = false
+  }
+  open(checked)
+  await settled()
+  expect(requests).toHaveLength(0)
+  group.allowed = true
+  group.mention(botId, ANN, 'online')
+  await settled()
+  expect(group.texts()).toEqual(['answer to online'])
+})
+
+it('does not send a checked answer when authority changes at dispatch', async () => {
+  group.allowed = group.rightsSet = true
+  const { botId } = await open(checked).save(change())
+  group.before = op => {
+    if (op !== 'groups.bots.reply') return
+    group.before = () => undefined
+    group.changed()
+  }
+  group.mention(botId, ANN, 'old')
+  await settled()
+  group.mention(botId, ANN, 'new')
+  await settled()
+  expect(group.texts()).toEqual(['answer to new'])
+})
+
+it.each(['committed', 'unsent', 'revoked', 'downgrade', 'offline'])('recovers a checked answer after restart when %s', async outcome => {
+  group.allowed = group.rightsSet = true
+  const responders = open(checked)
+  const { botId } = await responders.save(change())
+  const lose = (op: string) => { if (op === 'groups.bots.reply') throw no('unavailable') }
+  if (outcome === 'committed') group.after = lose
+  else group.before = lose
+  group.mention(botId, ANN, 'question')
+  await settled()
+  responders.stop()
+  group.after = group.before = () => undefined
+  if (outcome === 'revoked') group.allowed = false
+  if (outcome === 'offline') group.before = op => { if (op === 'groups.bots.reply.status') throw no('unavailable') }
+  const resumed = open(outcome === 'downgrade' ? () => 'legacy' : checked)
+  await settled()
+  expect(requests).toHaveLength(1)
+  const sent = outcome === 'committed' || outcome === 'unsent'
+  expect(group.texts()).toEqual(sent ? ['answer to question'] : [])
+  expect(group.count('groups.bots.reply')).toBe(sent ? 1 : 0)
+  if (outcome === 'offline') {
+    group.before = () => undefined
+    resumed.wake()
+    await settled()
+    expect(group.texts()).toEqual(['answer to question'])
+    expect(requests).toHaveLength(1)
+  }
 })
 
 // A verified Group: Ann can ask through Design. Local settings are deliberately different.

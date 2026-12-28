@@ -10,7 +10,7 @@ import type {
   Subject
 } from './policyTypes'
 
-function matches(
+export function matches(
   member: Member,
   to: readonly Subject[],
   inRole: (role: string) => boolean

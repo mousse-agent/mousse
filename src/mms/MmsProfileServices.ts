@@ -2032,6 +2032,7 @@ export class MmsProfileServices {
     // A remembered owner is enough to hold an unsent draft, but starting a public reply also
     // requires the live sign-in to agree. Nothing from the retired personal bridge is loaded.
     this.groupResponders = new GroupResponders({
+      rights: groupId => this.groups.responderRights(groupId),
       root: join(this.homeDir, 'groups', 'responders'),
       profileId: this.profileId,
       groups: this.groups,
