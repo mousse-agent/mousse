@@ -212,20 +212,6 @@
       "expiresAt": "2026-12-28T00:55:41.628Z"
     },
     {
-      "task": "remote-devices-activity-2",
-      "session": "pc-0db3bc-6bcf22",
-      "machine": "pc-0db3bc",
-      "branch": "remote-devices-activity-2",
-      "paths": [
-        "src/mms/bridge/deviceActivity.ts",
-        "src/shared/bridge/deviceActivity.ts",
-        "src/renderer/components/netEngine/page/PersonPanel.tsx",
-        "src/renderer/components/netEngine/page/PairPanels.tsx"
-      ],
-      "claimedAt": "2026-12-26T19:52:03.335Z",
-      "expiresAt": "2026-12-27T01:52:03.335Z"
-    },
-    {
       "task": "remote-devices-ways",
       "session": "pc-0db3bc-6bcf22",
       "machine": "pc-0db3bc",
@@ -239,6 +225,20 @@
       ],
       "claimedAt": "2026-12-26T20:22:40.737Z",
       "expiresAt": "2026-12-27T04:22:40.737Z"
+    },
+    {
+      "task": "windows-arm64-nightly-update-feed",
+      "session": "pc-edd4ed-b83fed",
+      "machine": "pc-edd4ed",
+      "branch": "windows-arm64-nightly-update-feed",
+      "paths": [
+        ".github/workflows/package.yml",
+        ".github/workflows/nightly.yml",
+        "scripts/nightly-release-assets.mjs",
+        "src/main/updates/electronUpdaterAdapters.ts"
+      ],
+      "claimedAt": "2026-12-28T02:52:12.462Z",
+      "expiresAt": "2026-12-28T04:52:12.462Z"
     }
   ]
 }
