@@ -460,6 +460,45 @@ it('shows nobody who can use a bot to somebody who is no admin any more, also wh
   expect(document.body.textContent).not.toContain('Finance')
 })
 
+it.each(['confirmed', 'lost', 'replaced', 'signed out'])('keeps one add pending while the Group refreshes its offer (%s)', async outcome => {
+  await start('sam')
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  let adds = 0
+  await act(async () =>
+    linkPermissions((async (method: string, input: unknown) => {
+      if (method === 'groups.personal.add') {
+        adds++
+        await pending
+        if (outcome === 'lost') throw Object.assign(new Error(), { code: 'timeout' })
+      }
+      return service.request(method, input)
+    }) as never, service.offered)
+  )
+  await act(async () => (openBotSheet({ groupId: 'atlas', add: true }), root.render(createElement(GroupBotSheet, { view: useGroupsStore.getState().view! }))))
+  await until(() => expect(document.body.querySelector('[aria-label="Your bot"]')).toBeTruthy())
+  await act(async () => document.body.querySelector<HTMLElement>('[aria-label="Your bot"]')!.click())
+  await act(async () => document.body.querySelector<HTMLElement>('[role="option"]')!.click())
+  await press('Add Travel planner')
+  const offered = useGroupPermissions.getState().offered
+  await act(async () => useGroupPermissions.setState({ offered: new Set([...offered].filter(m => m !== 'groups.personal.add')) }))
+  expect(dialog()?.textContent).toContain('Adding your bot')
+  expect(dialog()?.textContent).not.toContain('Travel planner')
+  await act(async () => useGroupPermissions.setState({ offered }))
+  expect(dialog()?.textContent).toContain('Adding your bot')
+  expect(find('Try again')).toBeUndefined()
+  if (outcome === 'replaced') await act(async () => openBotSheet({ groupId: 'atlas', botId: 'scout' }))
+  if (outcome === 'signed out') {
+    await act(async () => linkPermissions(undefined))
+    expect(dialog()).toBeNull()
+  }
+  await act(async () => finish())
+  if (outcome === 'confirmed' || outcome === 'signed out') await until(() => expect(dialog()).toBeNull())
+  if (outcome === 'lost') await until(() => expect(find('Try again')).toBeTruthy())
+  if (outcome === 'replaced') await until(() => expect(dialog()).not.toBeNull())
+  expect(adds).toBe(1)
+})
+
 it('adds nothing more once the bot that was refused is here already', async () => {
   await start('sam')
   let joined = false

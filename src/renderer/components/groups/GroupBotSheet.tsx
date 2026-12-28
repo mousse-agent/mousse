@@ -4,7 +4,7 @@ import { create } from 'zustand'
 import type { AbilityRight, BotRights, BotRightsChange, GroupCalendarProvider, GroupPermissionCalls, GroupReceiptLine, GroupRole, RightAgreement, RightHolder } from '../../../shared/groupPermissions'
 import { DEFAULT_BOT_LOOK } from '../../../shared/bots/personal/look'
 import { Eye, Lock, Users } from '../../lib/icons'
-import { changePermissions, isRefusal, leftOpen, permissionCall, permissionsChanged, showPermission, useGroupRead, useOffered, type Changed } from '../../stores/groupPermissions'
+import { changePermissions, isRefusal, leftOpen, onPermissionsForgotten, permissionCall, permissionsChanged, showPermission, useGroupRead, useOffered, type Changed } from '../../stores/groupPermissions'
 import { useGroupsStore, type GroupView } from '../../stores/groupsStore'
 import { Segmented, Switch } from '../settings/SettingsRow'
 import { DelayedLoader } from '../ui/DelayedLoader'
@@ -21,8 +21,11 @@ import { sameNames } from './sameNames'
 
 /** The bot whose sheet is open, or that one of this person's own is being added: here, or as asked for on their phone. */
 type SheetAt = { groupId: string; botId: string } | { groupId: string; add: true } | { groupId: string; reviewId: string }
-export const useBotSheet = create<{ at?: SheetAt }>(() => ({}))
-export const openBotSheet = (at: SheetAt | undefined) => useBotSheet.setState({ at })
+export const useBotSheet = create<{ at?: SheetAt; adding?: boolean }>(() => ({}))
+export const openBotSheet = (at: SheetAt | undefined) => useBotSheet.setState({ at, adding: false })
+onPermissionsForgotten(({ account }) => {
+  if (account && useBotSheet.getState().at) openBotSheet(undefined)
+})
 
 const ABOUT_MAX = 2000
 export const privateAnswerNotice = 'If you choose yourself by name, your bot can answer you directly when only you and the bot are in the conversation. Sharing with anyone else needs your OK.'
@@ -725,20 +728,20 @@ function EditSheet({ view, botId, onClose }: { view: GroupView; botId: string; o
 }
 
 /** Adds one of this person's own bots, with the same sheet. It starts fresh: nothing it knows comes along. */
-function AddSheet({ view, onClose }: { view: GroupView; onClose(): void }) {
+function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void; offered: boolean }) {
   const { group, channel } = view
   const { groupId } = group
   const online = useGroupsStore((s) => s.online)
   const offers = useOffered(groupId)
-  const { value, failed, reload } = useGroupRead('groups.personal.list', { groupId })
-  const { value: listed, reload: readRoles } = useGroupRead('groups.roles.list', offers('groups.roles.list') ? { groupId } : undefined)
+  const { value, failed, reload } = useGroupRead('groups.personal.list', offered ? { groupId } : undefined)
+  const { value: listed, reload: readRoles } = useGroupRead('groups.roles.list', offered && offers('groups.roles.list') ? { groupId } : undefined)
   const [left] = useState(() => leftOpen('groups.personal.add', { groupId }))
   const [chosen, setChosen] = useState(left?.mousseBotId ?? '')
   const [snapshotId, setSnapshotId] = useState('')
   const [form, setForm] = useState<Form>()
   /** Sent, and never answered: it is finished first, exactly as it was sent. */
   const [sent, setSent] = useState<Omit<GroupPermissionCalls['groups.personal.add'][0], 'opId'> | undefined>(left)
-  const [busy, setBusy] = useState(false)
+  const busy = useBotSheet(s => !!s.adding)
   const [problem, setProblem] = useState(left ? CANT_CONFIRM : '')
   /** Added, but not put in the chosen channel yet. Shows Close only so it is never added again. */
   const [added, setAdded] = useState<{ botName: string; placement: 'pending' | 'refused' }>()
@@ -750,12 +753,14 @@ function AddSheet({ view, onClose }: { view: GroupView; onClose(): void }) {
   const changed = !!bot && !sent && (!snapshotId || snapshotId !== value?.snapshotId || listed?.version !== value?.rolesVersion)
   const missing = now && !sent ? unfinished(now) : undefined
   async function add() {
-    if (!now || !bot || changed) return
-    setBusy(true)
+    const { at, adding } = useBotSheet.getState()
+    if (!offered || !at || !('add' in at) || at.groupId !== groupId || adding || !now || !bot || changed) return
+    useBotSheet.setState({ adding: true })
     setProblem('')
     const change = sent ?? { snapshotId, groupId, channelId: channel.channelId, mousseBotId: bot.mousseBotId, ...changeOf(asShown(now, view, listed?.roles), true) }
     const answer = await changePermissions('groups.personal.add', bot.mousseBotId, change)
-    setBusy(false)
+    if (useBotSheet.getState().at !== at) return
+    useBotSheet.setState({ adding: false })
     if ('unknown' in answer) {
       setSent(change)
       return setProblem(CANT_CONFIRM)
@@ -776,6 +781,14 @@ function AddSheet({ view, onClose }: { view: GroupView; onClose(): void }) {
     }
     onClose()
   }
+  // Admission itself can invalidate the offer. Hide the form during that
+  // refresh without turning a pending operation into a retry on remount.
+  if (busy) return (
+    <SheetFrame title="Adding your bot" busy footer={null} onClose={onClose}>
+      <DelayedLoader size="small" label="Adding your bot" />
+    </SheetFrame>
+  )
+  if (!offered) return null
   const where = place ? `#${place.name}` : 'that channel'
   return (
     <SheetFrame
@@ -859,6 +872,7 @@ function AddSheet({ view, onClose }: { view: GroupView; onClose(): void }) {
 
 export function GroupBotSheet({ view }: { view: GroupView }) {
   const at = useBotSheet((s) => s.at)
+  const adding = useBotSheet((s) => s.adding)
   const offers = useOffered(view.group.groupId)
   const close = useRef(() => openBotSheet(undefined)).current
   const here = at?.groupId === view.group.groupId ? at : undefined
@@ -868,6 +882,9 @@ export function GroupBotSheet({ view }: { view: GroupView }) {
   }, [at, here, close])
   // `GroupPhoneBot` shows that one.
   if (!here || 'reviewId' in here) return null
-  if ('add' in here) return offers('groups.personal.add') ? <AddSheet view={view} onClose={close} /> : null
+  if ('add' in here) {
+    const offered = offers('groups.personal.add')
+    return offered || adding ? <AddSheet view={view} onClose={close} offered={offered} /> : null
+  }
   return offers('groups.rights.read') ? <EditSheet key={here.botId} view={view} botId={here.botId} onClose={close} /> : null
 }
