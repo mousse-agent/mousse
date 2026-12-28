@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import type { ApprovalCard, GroupPermissionCalls } from '../../../shared/groupPermissions'
-import { emptyAnswer, prepareAnswer, visible, type Answer } from './answer'
+import { emptyAnswer, prepareAnswer, visible, visibleAnswer, type Answer } from './answer'
 import {
-  card, consentDigest, DAY, digest, fail, OwnerStream,
+  card, checkReaders, consentDigest, DAY, digest, fail, OwnerStream,
   type ApprovalPorts, type Delivery, type DraftContext, type OwnerRecord, type Selection
 } from './ownerStream'
 
@@ -16,6 +16,10 @@ type Change = NonNullable<ApprovalCard['changed']>[number]
 
 function changes(before: DraftContext, after: DraftContext, once: boolean): Change[] {
   const result: Change[] = []
+  for (const [index, stay] of after.stays.entries()) {
+    const prior = before.stays.indexOf(stay)
+    if (prior >= 0 && before.audience.readers[prior].memberId !== after.audience.readers[index].memberId) fail()
+  }
   // A subset alone cannot prove a departure. A restored or late snapshot from
   // before someone joined is a subset too. Versions are local to a place.
   if (before.conversationId === after.conversationId) {
@@ -30,7 +34,7 @@ function changes(before: DraftContext, after: DraftContext, once: boolean): Chan
     digest(before.audience.bots) !== digest(after.audience.bots) ||
     before.audience.laterReadEarlier !== after.audience.laterReadEarlier ||
     before.audience.everyone !== after.audience.everyone ||
-    after.stays.some((stay, i) => before.audience.readers[before.stays.indexOf(stay)]?.memberId !== after.audience.readers[i].memberId) ||
+    after.stays.some(stay => !before.stays.includes(stay)) ||
     (!(once && after.stays.length < before.stays.length) && before.audience.version !== after.audience.version) ||
     (!once && before.stays.length !== after.stays.length)) result.push('readers')
   return result
@@ -40,6 +44,8 @@ function sameRequest(a: DraftContext, b: DraftContext): boolean {
   return a.requestId === b.requestId && a.ownerId === b.ownerId && a.groupId === b.groupId &&
     a.channelId === b.channelId && a.botId === b.botId && a.messageId === b.messageId &&
     a.askerId === b.askerId && a.started === b.started &&
+    a.stays[a.audience.readers.findIndex(r => r.memberId === a.ownerId)] ===
+      b.stays[b.audience.readers.findIndex(r => r.memberId === b.ownerId)] &&
     a.stays[a.audience.readers.findIndex(r => r.memberId === a.askerId)] ===
       b.stays[b.audience.readers.findIndex(r => r.memberId === b.askerId)]
 }
@@ -70,18 +76,10 @@ export class GroupApprovals {
     const c = structuredClone(await this.ports.current(id, structuredClone(selection), repeat))
     if (c === 'hold') fail()
     if (c === 'denied') return
-    const { audience, stays } = c
-    const readers = new Set(audience.readers.map(r => r.memberId))
+    checkReaders(c)
     if (!id || c.requestId !== id || !c.ownerId || c.ownerId !== this.ports.ownerId ||
       !Number.isSafeInteger(c.started) || c.started > this.stream.time() ||
-      !c.questionVersion || !c.rightsVersion || !c.sourceVersion || !visible(c.question) ||
-      audience.unconfirmed || !Number.isSafeInteger(audience.version) || !Number.isSafeInteger(c.lastAddition) ||
-      c.lastAddition < 0 || c.lastAddition > audience.version || audience.readers.length !== stays.length ||
-      readers.size !== stays.length || new Set(stays).size !== stays.length || stays.some(s => !s) ||
-      !readers.has(c.askerId) || !readers.has(c.ownerId) || !audience.bots.some(b => b.botId === c.botId) ||
-      !['approval', 'owner_only', 'others_source'].includes(c.release)) fail()
-    if (c.release === 'owner_only' && (!c.conversationId || audience.everyone ||
-      audience.laterReadEarlier || readers.size !== 1 || audience.bots.length !== 1)) fail()
+      !c.questionVersion || !c.rightsVersion || !c.sourceVersion || !visible(c.question)) fail()
     return c
   }
 
@@ -134,7 +132,7 @@ export class GroupApprovals {
     for (const row of rows) {
       const op = row.operations.find(o => o.id === input.opId)
       if (op) {
-        if (op.intent !== intent) fail('stale_revision')
+        if (op.intent !== intent) fail('id_conflict')
         return { row, retry: true, operations: row.operations }
       }
     }
@@ -148,7 +146,7 @@ export class GroupApprovals {
     const { row, retry, operations } = await this.operation('decide', input)
     if (retry) {
       if (row.approvalId !== input.approvalId) fail('approval_void')
-      return card(row.pending?.repeat ? row : await this.deliver(row))
+      return card(await this.refresh(row.pending?.repeat ? row : await this.deliver(row)))
     }
     if (row.state !== 'open' && row.state !== 'nothing') fail('approval_void')
     if (this.stream.time(row) >= row.context.started + DAY) fail('expired')
@@ -169,13 +167,22 @@ export class GroupApprovals {
     if (input.memberIds) selection.memberIds = input.memberIds
     if (input.withoutOthersSource) selection.withoutOthersSource = true
     const c = await this.current(row.context.requestId, selection) ?? fail('approval_void')
-    if (!sameRequest(row.context, c) || c.stays.some(s => !row.context.stays.includes(s)) ||
-      (input.memberIds && (c.stays.length >= row.context.stays.length || !c.conversationId))) fail('approval_void')
+    if (!sameRequest(row.context, c) || c.stays.some((stay, index) =>
+      row.context.audience.readers[row.context.stays.indexOf(stay)]?.memberId !== c.audience.readers[index].memberId))
+      fail('approval_void')
+    if (input.memberIds) {
+      const selected = new Set(input.memberIds)
+      if (!c.conversationId || c.audience.everyone || c.audience.laterReadEarlier ||
+        selected.size !== input.memberIds.length || selected.size >= row.context.stays.length ||
+        selected.size !== c.stays.length || c.audience.readers.some(reader => !selected.has(reader.memberId)) ||
+        c.audience.bots.some(bot => !row.context.audience.bots.some(previous => previous.botId === bot.botId)))
+        fail('approval_void')
+    }
     const changed = changes(row.context, c, false)
     if (!input.withoutOthersSource && changed.some(change => change !== 'readers')) fail('approval_void')
     const answer = input.withoutOthersSource ? await this.draft(c, selection) : row.answer
     if (input.text !== undefined) {
-      if (answer.nothing || !visible(input.text) || [...input.text].length > 4000 || (!input.text.trim() && !answer.files.length)) fail('approval_void')
+      if (answer.nothing || !visibleAnswer(input.text) || [...input.text].length > 4000 || (!input.text.trim() && !answer.files.length)) fail('approval_void')
       answer.text = input.text
       changed.push('text')
     }
@@ -183,10 +190,15 @@ export class GroupApprovals {
   }
 
   private async refresh(row: OwnerRecord, once = false): Promise<OwnerRecord> {
-    if (!['open', 'nothing', 'today', 'sending'].includes(row.state) || (row.pending && !once)) return row
+    if (!['open', 'nothing', 'today', 'sending'].includes(row.state)) return row
+    // The first send needs its receipt before we can say whether it went out.
+    // A repeat cannot extend the original grant or change its first receipt.
+    if (row.state === 'sending' && !once) return row
     const expired = this.stream.time(row) >= Math.min(row.context.started + DAY, row.until ?? Infinity)
     const c = expired ? undefined : await this.current(row.context.requestId, row.selection)
-    const ended = { ...row, pending: undefined, state: row.sentAs ? 'ended' as const : 'void' as const }
+    // End authorization immediately. Keep an uncertain repeat for receipt lookup only.
+    const ended = { ...row, pending: row.pending?.repeat ? row.pending : undefined,
+      state: row.sentAs ? 'ended' as const : 'void' as const }
     if (!c || !sameRequest(row.context, c)) return this.stream.write(ended)
     const changed = changes(row.context, c, once && !row.until)
     if (!changed.length) return row
@@ -214,11 +226,15 @@ export class GroupApprovals {
   private async deliver(row: OwnerRecord): Promise<OwnerRecord> {
     if (!row.pending) return row
     const { id, repeat } = row.pending
-    let receipt = await this.ports.lookup(id)
+    if (repeat && row.state === 'today' && this.stream.time(row) >= (row.until ?? fail())) {
+      row = await this.refresh(row)
+    }
+    let receipt = await this.ports.lookup(id).catch(() => fail())
     if (receipt === 'unknown') fail()
     if (receipt === 'absent') {
       const current = await this.refresh(row, true)
       if (!current.pending) return current
+      if (current.state === 'ended') return this.stream.write({ ...current, pending: undefined })
       const context = await this.current(row.context.requestId, row.selection, repeat)
       if (!context && repeat) {
         await this.stream.write({ ...row, pending: undefined })
@@ -236,10 +252,17 @@ export class GroupApprovals {
       if (result === 'stale') fail()
       receipt = result
     }
-    if (!receipt.sentAs) fail()
+    const sentAs = receipt.sentAs
+    if (typeof sentAs !== 'string' || !sentAs) fail()
+    const repeatId = repeat && digest(['repeat', repeat])
+    const ended = row.state === 'ended' || (row.until !== undefined && this.stream.time(row) >= row.until)
+    // Publication has already succeeded. A competing owner update or a lost
+    // append reply leaves bookkeeping uncertain. Recovery reads the head and
+    // looks up the same delivery ID before it can consider another send.
     return this.stream.write({
-      ...row, pending: undefined, sentAs: row.sentAs ?? receipt.sentAs, state: row.until ? 'today' : 'sent'
-    })
+      ...row, pending: undefined, sentAs: row.sentAs ?? sentAs, state: ended ? 'ended' : row.until ? 'today' : 'sent',
+      operations: row.operations.map(op => op.id === repeatId ? { ...op, repeatSentAs: sentAs } : op)
+    }).catch(() => fail())
   }
 
   /** A repeat takes no new words, files or destination. The new signed request
@@ -252,8 +275,9 @@ export class GroupApprovals {
     const intent = digest([approvalId, requestId])
     const previous = rows.flatMap(r => r.operations).find(op => op.id === id)
     if (previous) {
-      if (previous.intent !== intent) fail('stale_revision')
-      if (original.pending?.repeat === requestId) await this.deliver(original)
+      if (previous.intent !== intent) fail('id_conflict')
+      const result = original.pending?.repeat === requestId ? await this.deliver(original) : original
+      if (!result.operations.find(op => op.id === id)?.repeatSentAs) fail('approval_void')
       return
     }
     const row = await this.refresh(original)
@@ -265,7 +289,7 @@ export class GroupApprovals {
       ...row, pending: { id: randomUUID(), repeat: requestId }, operations: [...row.operations, { id, intent }]
     })
     const result = await this.deliver(next)
-    if (result.state !== 'today') fail('approval_void')
+    if (!result.operations.find(op => op.id === id)?.repeatSentAs) fail('approval_void')
   }
 
   async recover(): Promise<void> {
@@ -286,6 +310,6 @@ export class GroupApprovals {
     const { row, retry, operations } = await this.operation('end', structuredClone(input))
     if (retry) return card(row)
     if (row.state !== 'today') fail('approval_void')
-    return card(await this.stream.write({ ...row, operations, state: 'ended', pending: undefined }))
+    return card(await this.stream.write({ ...row, operations, state: 'ended' }))
   }
 }

@@ -28,8 +28,14 @@ type Row = { cursor: string; channelId: string; messageId: string; memberId: str
 /** A Group's server and the client in front of it, with the rules of mousse-spaces 62fa867f that a bot meets. */
 class FakeGroup {
   revision = 5
-  rightsSet = false
-  allowed?: boolean
+  rightsSet = true
+  allowed: boolean | undefined = true
+  // Server grants are independent of the runner's saved preferences.
+  granted = new Set([ME, ANN])
+  everyone = false
+  permits(memberId: string) {
+    return this.allowed === true && (this.everyone || this.granted.has(memberId))
+  }
   rightsRevision?: number
   session = 0
   checked() {
@@ -83,6 +89,8 @@ class FakeGroup {
     const general = input.channelId === GENERAL
     const botIds = general ? [...this.bots.keys()] : this.help.botIds
     switch (op) {
+      case 'groups.list':
+        return { groups: [{ groupId: GROUP, myMemberId: ME }] }
       case 'groups.info':
         return {
           groupId: GROUP, revision: String(this.revision), myMemberId: ME,
@@ -124,15 +132,15 @@ class FakeGroup {
         page.mentions = this.feed
           .filter((row) => row.botId === input.botId && BigInt(row.cursor) > BigInt(input.after ?? '0'))
           .slice(0, 12)
-          .map(({ botId: _, ...row }) => this.allowed === undefined ? row : { ...row, allowed: this.allowed })
+          .map(({ botId: _, ...row }) => this.allowed === undefined ? row : { ...row, allowed: this.permits(row.memberId) })
         return page
       }
       case 'groups.bots.reply.status':
         if (!this.posted.has(input.opId)) throw no('unknown_operation')
         return { state: 'committed', messageId: hex(9000), sequence: '1' }
       case 'groups.bots.reply': {
-        if (this.allowed !== undefined && (!this.allowed || !this.feed.some(row =>
-          row.botId === input.botId && row.channelId === input.channelId && row.messageId === input.replyTo))) throw no('access_denied')
+        if (!this.rightsSet || !this.feed.some(row => this.permits(row.memberId) &&
+          row.botId === input.botId && row.channelId === input.channelId && row.messageId === input.replyTo)) throw no('access_denied')
         const before = this.posted.get(input.opId)
         if (before && before.text !== input.text) throw no('id_conflict')
         if (!before && this.help.adminsOnly) throw no('access_denied')
@@ -167,10 +175,15 @@ let think: (text: string, signal: AbortSignal) => Promise<string>
 let offers: { instanceId: string; model: string; label: string }[]
 let running: GroupResponders[]
 
-const open = (rights?: GroupRespondersDeps['rights']) => {
+const checked = async () => group.checked()
+const open = (rights: GroupRespondersDeps['rights'] | null = checked, personal?: GroupRespondersDeps['personal'],
+  recoverPersonal?: GroupRespondersDeps['recoverPersonal']) => {
   const responders = new GroupResponders({
     groups: group.service,
-    rights,
+    rights: rights ?? undefined,
+    personal,
+    recoverPersonal,
+    route: id => id === 'local' ? offers[0] : undefined,
     root,
     profileId: 'p1',
     owner: () => account,
@@ -251,6 +264,7 @@ it.each<[string, (botId: string) => void]>([
   await responders.save(change({ botId, opId: 'op-2', allowed: [ME, ANN, OTHER_ANN] }))
   await settled()
   expect(requests).toEqual([])
+  group.granted.add(OTHER_ANN)
   group.mention(botId, OTHER_ANN, 'now')
   await settled()
   expect(group.texts()).toEqual(['answer to now'])
@@ -269,6 +283,7 @@ it('answers everyone in its channel, also who joins later and after a restart, a
   const responders = open()
   await settled()
   expect((await responders.list(place)).bots[0]).toMatchObject({ everyone: true, allowed: [ME] })
+  group.everyone = true
   // In the Group, not in this channel.
   group.members.set(ZOE, 'Zoe')
   group.mention(botId, ZOE, 'from outside')
@@ -287,12 +302,13 @@ it('answers everyone in its channel, also who joins later and after a restart, a
 
 it.each<[string, (responders: GroupResponders, botId: string) => unknown]>([
   ['they leave the channel', () => ((group.help.memberIds = [ME]), group.changed())],
-  ['it is narrowed to its owner', (responders, botId) => responders.save(change({ botId, opId: 'op-2', allowed: [ME] }))]
+  ['it is narrowed to its owner', () => { group.everyone = false; group.granted.delete(ANN); group.changed() }]
 ])('posts nothing for someone it let in as everyone when %s during the answer', async (_, happens) => {
   let finish = (_text: string) => {}
   think = () => new Promise((resolve) => (finish = resolve))
   const responders = open()
   const { botId } = await responders.save(change({ allowed: [ME], everyone: true }))
+  group.everyone = true
   group.mention(botId, ANN, 'q')
   await settled()
   expect(requests).toHaveLength(1)
@@ -306,6 +322,7 @@ it('goes from a list to everyone and back, also after a restart', async () => {
   const responders = open()
   const { botId } = await responders.save(change({ allowed: [ME] }))
   await responders.save(change({ botId, opId: 'op-2', allowed: [ME], everyone: true }))
+  group.everyone = true
   group.mention(botId, ANN, 'open')
   await settled()
   expect(group.texts()).toEqual(['answer to open'])
@@ -316,6 +333,8 @@ it('goes from a list to everyone and back, also after a restart', async () => {
   const [bot] = (await again.list(place)).bots
   expect(bot.allowed).toEqual([ME, OTHER_ANN])
   expect(bot).not.toHaveProperty('everyone')
+  group.everyone = false
+  group.granted = new Set([ME, OTHER_ANN])
   group.mention(botId, ANN, 'closed')
   group.mention(botId, OTHER_ANN, 'listed')
   await settled()
@@ -345,9 +364,11 @@ it('does not answer what waited while someone was not yet allowed', async () => 
   group.before = (op) => {
     if (op === 'groups.bots.mentions') throw no('unavailable')
   }
+  group.granted.delete(ANN)
   group.mention(botId, ANN, 'early')
   await settled()
   group.before = () => undefined
+  group.granted.add(ANN)
   await responders.save(change({ botId, opId: 'op-2' }))
   await settled()
   expect(requests).toEqual([])
@@ -414,10 +435,121 @@ it.each(['split roster', 'older than the watch'])('holds a mention until access 
   expect(group.texts()).toEqual(['answer to current'])
 })
 
-const checked = async () => group.checked()
+it('discovers the same committed personal bot after a lost add, ignoring a previous login’s delayed lookup', async () => {
+  const botId = hex(404)
+  group.bots.set(botId, 'Helper')
+  group.help.botIds.push(botId)
+  const binding = {
+    ...place, botId, mousseBotId: 'local', opId: 'add', owner: 'owner', epoch: 'device',
+    admission: { owner: ME, name: 'Helper', about: 'Public', skills: [], grants: [] }
+  }
+  const owner = async () => ({ pin: 'current', instructions: 'edited' })
+  let release!: (value: typeof binding) => void
+  const delayed = new Promise<typeof binding>(resolve => { release = resolve })
+  const old = open(checked, owner, () => delayed)
+  await settled()
+  old.stop()
+  release(binding)
+  await settled()
+  expect(group.windows.size).toBe(0)
+  const resumed = open(checked, owner, async () => binding)
+  await settled()
+  group.mention(botId, ANN, 'first')
+  await settled()
+  resumed.stop()
+  open(checked, owner, async () => binding)
+  await settled()
+  group.mention(botId, ANN, 'next')
+  await settled()
+  expect(group.texts()).toEqual(['answer to first', 'answer to next'])
+  expect(requests.map(r => r.settings.instructions)).toEqual(['edited', 'edited'])
+  expect(group.count('groups.bots.register')).toBe(0)
+})
 
-it('keeps the local limit until an explicit right replaces it, including an empty grant', async () => {
+it('keeps the personal feed across restart without a model and answers once when the route returns', async () => {
+  const botId = hex(404)
+  group.bots.set(botId, 'Helper')
+  group.help.botIds.push(botId)
+  const available = offers
+  offers = []
+  const owner = async () => ({ pin: 'current', instructions: 'Public' })
+  const responders = open(checked, owner)
+  await responders.admitted({
+    ...place, botId, mousseBotId: 'local', opId: 'add', owner: 'owner', epoch: 'device',
+    admission: { owner: ME, name: 'Helper', about: 'Public', skills: [], grants: [] }
+  })
+  group.mention(botId, ANN, 'waiting')
+  await settled()
+  responders.stop()
+  const resumed = open(checked, owner)
+  await settled()
+  expect(requests).toEqual([])
+  offers = available
+  resumed.wake()
+  await settled()
+  expect(group.texts()).toEqual(['answer to waiting'])
+  expect(group.count('groups.bots.register')).toBe(0)
+})
+
+it('answers personal mentions only under both proofs and rechecks a sealed reply on recovery', async () => {
+  const botId = hex(404)
+  group.bots.set(botId, 'Helper')
+  group.help.botIds.push(botId)
+  let pin: string | undefined
+  const owner = async () => pin ? { pin, instructions: 'Group text\nSelected skill' } : undefined
+  const responders = open(checked, owner)
+  await responders.admitted({
+    ...place, botId, mousseBotId: 'local', opId: 'add', owner: 'owner', epoch: 'device',
+    admission: { owner: ME, name: 'Helper', about: 'Group text', skills: [{ id: 'one', text: 'Selected skill' }],
+      grants: [{ ability: 'answer', abilityVersion: 1, scope: [], to: ['everyone'], groupOwner: ME }] }
+  })
+  expect((await responders.list(place)).bots).toEqual([])
+  group.mention(botId, ANN, 'no owner proof')
+  await settled()
+  pin = 'original'
+  group.allowed = false
+  group.mention(botId, ANN, 'native denial')
+  await settled()
+  expect(requests).toEqual([])
   group.allowed = true
+  group.before = op => { if (op === 'groups.bots.reply') throw no('unavailable') }
+  group.mention(botId, ANN, 'prior')
+  await settled()
+  expect(requests.map(r => r.settings.instructions)).toEqual(['Group text\nSelected skill'])
+  responders.stop()
+  pin = 'replacement'
+  group.before = () => undefined
+  open(checked, owner)
+  await settled()
+  group.mention(botId, ANN, 'fresh')
+  await settled()
+  expect(group.texts()).toEqual(['answer to fresh'])
+  expect(group.count('groups.rights.read')).toBe(0)
+  expect(requests.map(r => r.text)).toEqual(['prior', 'fresh'])
+})
+
+it('holds an old client’s mentions even with everyone saved, then checks explicit grants on recovery', async () => {
+  group.allowed = undefined
+  const old = open(null)
+  const { botId } = await old.save(change({ allowed: [ME], everyone: true }))
+  group.mention(botId, ANN, 'before proof')
+  await settled()
+  expect(requests).toEqual([])
+  expect(group.count('groups.bots.mentions')).toBe(0)
+  expect(group.texts()).toEqual([])
+  old.stop()
+  group.allowed = true
+  open()
+  await settled()
+  group.mention(botId, OTHER_ANN, 'not granted')
+  group.mention(botId, ANN, 'granted')
+  await settled()
+  expect(requests.map(r => r.text)).toEqual(['granted'])
+  expect(group.texts()).toEqual(['answer to granted'])
+})
+
+it('denies even the listed owner without an explicit right and honors a later grant and removal', async () => {
+  group.rightsSet = false
   const { botId } = await open(checked).save(change({ allowed: [ME] }))
   group.mention(botId, ANN, 'before')
   group.mention(botId, ME, 'local')
@@ -430,11 +562,12 @@ it('keeps the local limit until an explicit right replaces it, including an empt
   group.changed()
   group.mention(botId, ME, 'empty')
   await settled()
-  expect(requests.map(r => r.text)).toEqual(['local', 'role'])
-  expect(group.texts()).toEqual(['answer to local', 'answer to role'])
+  expect(requests.map(r => r.text)).toEqual(['role'])
+  expect(group.texts()).toEqual(['answer to role'])
 })
 
 it('holds missing or stale proof and rejects a delayed grant after revocation', async () => {
+  group.allowed = undefined
   const responders = open(checked)
   const { botId } = await responders.save(change())
   group.mention(botId, ANN, 'held')
@@ -524,7 +657,7 @@ it.each(['committed', 'unsent', 'revoked', 'downgrade', 'offline'])('recovers a 
   group.after = group.before = () => undefined
   if (outcome === 'revoked') group.allowed = false
   if (outcome === 'offline') group.before = op => { if (op === 'groups.bots.reply.status') throw no('unavailable') }
-  const resumed = open(outcome === 'downgrade' ? () => 'legacy' : checked)
+  const resumed = open(outcome === 'downgrade' ? () => undefined : checked)
   await settled()
   expect(requests).toHaveLength(1)
   const sent = outcome === 'committed' || outcome === 'unsent'
@@ -542,6 +675,7 @@ it.each(['committed', 'unsent', 'revoked', 'downgrade', 'offline'])('recovers a 
 // A verified Group: Ann can ask through Design. Local settings are deliberately different.
 // Exercise lost proof, live removal, leave/rejoin, a delayed proof, restored work and a failed publication.
 function enrolled() {
+  group.allowed = undefined // This client verifies the mention in the signed log.
   let version = 1
   let current = true
   let grant = 'grant-1'
@@ -692,7 +826,7 @@ it.each(['same grant', 'new grant', 'missing client'])('rechecks a saved answer 
     log.change(false)
     log.change(true)
   }
-  open(when === 'missing client' ? undefined : log.rights)
+  open(when === 'missing client' ? () => undefined : log.rights)
   await settled()
   expect(group.texts()).toEqual([])
   expect([...log.answers.values()]).toEqual(when === 'same grant' ? ['answer to before'] : [])
@@ -705,7 +839,7 @@ it('checks again when a change arrives just before the answer is written, and po
   let writes = 0
   group.before = (op) => {
     if (op !== 'groups.bots.reply') return
-    if (++writes === 1) group.changed()
+    if (++writes === 1) responders.permissionsChanged(GROUP)
     else if (writes === 2) (group.members.delete(ANN), group.changed())
   }
   group.mention(botId, ANN, 'q')
@@ -1066,10 +1200,7 @@ it('keeps its words sealed, for one account, and deletes them with the bot', asy
   expect((await responders.list(place)).bots).toEqual([])
 })
 
-// ---------- one bot follows another up ----------
-// Inputs: who asks (both bots answer them, one does, they leave), either bot (paused, changed, removed, lost connection,
-// no model), what is known of each post (arrived, refused, answer lost), how many wait, and two bots that name each other.
-
+// A saved follow-up preference cannot grant access to another bot.
 /** Notes follows Helper up, and Helper follows Notes up when `both`. */
 const pair = async (responders: GroupResponders, more: Partial<ResponderChange> = {}, both = false) => {
   const { botId: notes } = await responders.save(change({ opId: 'notes', name: 'Notes', instructions: 'Add a source', ...more }))
@@ -1078,30 +1209,20 @@ const pair = async (responders: GroupResponders, more: Partial<ResponderChange> 
   return { notes, helper }
 }
 const askedBots = () => requests.map((request) => request.settings.name)
-/** Helper answers at once, and Notes when it is told to. */
-const notesWaits = () => {
-  const waits: ((text: string) => void)[] = []
-  think = async (text) => (text.startsWith('Another Group bot') ? new Promise((resolve) => waits.push(resolve)) : `answer to ${text}`)
-  return waits
-}
-
-it('lets the chosen bot follow a posted answer up once, with that answer alone, also when both name each other', async () => {
+it('does not share either answer even when both bots name each other', async () => {
   const responders = open()
   const { notes, helper } = await pair(responders, {}, true)
-  think = async (text) => (text.startsWith('Another') ? 'more' : 'the answer')
   group.mention(helper, ANN, 'a private-looking question')
   await settled()
-  expect(group.texts()).toEqual(['the answer', 'more'])
-  expect(askedBots()).toEqual(['Helper', 'Notes'])
-  const { settings, text } = requests[1]
-  expect(settings).toEqual({ name: 'Notes', instructions: 'Add a source', instanceId: 'claude', model: 'small', allowed: [ME, ANN] })
-  expect(text).toContain('“Helper”')
-  expect(text).toContain('the answer')
-  for (const word of ['private-looking', 'kind to beginners']) expect(JSON.stringify(requests[1])).not.toContain(word)
-  expect(group.asked.filter(({ op }) => op === 'groups.bots.reply').map(({ input }) => input.botId)).toEqual([helper, notes])
+  expect(askedBots()).toEqual(['Helper'])
+  expect(group.texts()).toEqual(['answer to a private-looking question'])
   group.mention(notes, ANN, 'q')
   await settled()
-  expect(askedBots()).toEqual(['Helper', 'Notes', 'Notes', 'Helper'])
+  expect(askedBots()).toEqual(['Helper', 'Notes'])
+  expect(requests[1].text).toBe('q')
+  expect(requests[1].settings).toEqual({ name: 'Notes', instructions: 'Add a source', instanceId: 'claude', model: 'small', allowed: [ME, ANN] })
+  expect(group.asked.filter(({ op }) => op === 'groups.bots.reply').map(({ input }) => input.botId)).toEqual([helper, notes])
+  expect(group.texts()).toEqual(['answer to a private-looking question', 'answer to q'])
 })
 
 it.each<[string, Partial<ResponderChange>, (responders: GroupResponders, notes: string) => unknown]>([
@@ -1151,72 +1272,63 @@ it.each<[string, (responders: GroupResponders, bots: { notes: string; helper: st
     group.tell({ groupId: GROUP, reason: 'ended', error: 'access_denied' })
   }],
   ['Mousse stops or the link changes', (responders) => responders.stop()]
-])('stops a follow-up and posts nothing more when %s', async (_, happens) => {
-  const waits = notesWaits()
+])('never discloses a previous answer after %s', async (_, happens) => {
   const responders = open()
   const bots = await pair(responders)
   group.mention(bots.helper, ANN, 'q')
   await settled()
-  expect(waits).toHaveLength(1)
+  expect(askedBots()).toEqual(['Helper'])
   await happens(responders, bots)
   await settled()
-  expect(requests[1].signal.aborted).toBe(true)
-  waits[0]('late')
-  await settled()
+  expect(askedBots()).toEqual(['Helper'])
   expect(group.texts()).toEqual(['answer to q'])
 })
 
-it('checks both bots again when a change arrives just before the follow-up is written', async () => {
+it('never hands off a reply when permission changes just before publication', async () => {
   const responders = open()
   const { helper } = await pair(responders)
-  let writes = 0
-  group.before = (op) => {
+  group.before = op => {
     if (op !== 'groups.bots.reply') return
-    if (++writes === 2) group.changed()
-    else if (writes === 3) (group.members.delete(ANN), group.changed())
+    group.allowed = false
+    responders.permissionsChanged(GROUP)
   }
   group.mention(helper, ANN, 'q')
   await settled()
-  expect([writes, group.texts()]).toEqual([3, ['answer to q']])
+  expect(askedBots()).toEqual(['Helper'])
+  expect(group.texts()).toEqual([])
 })
 
-it.each([1, 2])('never repeats a follow-up when the word that message %i arrived was lost', async (lost) => {
+it.each(['before', 'after'] as const)('does not hand off during recovery from failure %s commit', async lost => {
   const responders = open()
   const { helper } = await pair(responders)
-  let writes = 0
-  group.after = (op) => {
-    if (op === 'groups.bots.reply' && ++writes === lost) throw no('unavailable')
+  group[lost] = op => {
+    if (op === 'groups.bots.reply') throw no('unavailable')
   }
   group.mention(helper, ANN, 'q')
   await settled()
+  group[lost] = () => undefined
   responders.wake()
   await settled()
   responders.stop()
   open()
   await settled()
-  // Of a lost first answer nobody can tell how long it was there. Of a lost follow-up, whether it is.
-  expect(askedBots()).toEqual(['Helper', 'Notes'].slice(0, lost))
-  expect(group.count('groups.bots.reply')).toBe(2)
-  expect(group.posted.size).toBe(lost)
+  expect(askedBots()).toEqual(['Helper'])
+  expect(group.count('groups.bots.reply')).toBe(1)
+  expect(group.texts()).toEqual(['answer to q'])
 })
 
-it('never holds up an answer to a person, and lets only a few follow-ups wait', async () => {
-  const waits = notesWaits()
+it('handles a burst of direct mentions without starting any follow-ups', async () => {
   const responders = open()
   const { notes, helper } = await pair(responders)
   for (let i = 0; i < 8; i++) group.mention(helper, ANN, `q${i}`)
   group.mention(notes, ANN, 'own question')
   await settled()
   expect(group.texts().sort()).toEqual([...Array.from({ length: 8 }, (_, i) => `answer to q${i}`), 'answer to own question'].sort())
-  for (let i = 0; i < 8; i++) {
-    expect(waits.length).toBeLessThanOrEqual(i + 1)
-    waits[i]?.(`more ${i}`)
-    await settled()
-  }
-  expect(group.texts().filter((text) => text.startsWith('more'))).toEqual(['more 0', 'more 1', 'more 2', 'more 3'])
+  expect(requests).toHaveLength(9)
+  expect(requests.filter(r => r.settings.name === 'Notes').map(r => r.text)).toEqual(['own question'])
 })
 
-it('answers and follows up on one message that names both bots', async () => {
+it('answers a mention of both bots once per bot without a follow-up', async () => {
   const responders = open()
   const { notes, helper } = await pair(responders)
   group.mention(helper, ANN, 'q')
@@ -1224,7 +1336,7 @@ it('answers and follows up on one message that names both bots', async () => {
   group.tell({ groupId: GROUP, channelId: HELP, reason: 'message', head: '2' })
   think = async (text) => (text.startsWith('Another') ? 'more' : 'the answer')
   await settled()
-  expect(group.texts().sort()).toEqual(['more', 'the answer', 'the answer'])
+  expect(group.texts().sort()).toEqual(['the answer', 'the answer'])
 })
 
 it('can have the follow-up bot taken away again, and never follows itself up', async () => {

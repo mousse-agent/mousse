@@ -2248,6 +2248,13 @@ export class NetEngineService implements EngineDirectoryPort {
     return (this.storedPairings()?.pairings(key) ?? []).map((node) => ({ node, blocked: devices!.of(node).level === 'off' }))
   }
 
+  /** A phone paired with this computer itself: which phone it is, and which pairing. Pairing again makes another one. */
+  phonePairing(node: NodeId): { device: string; pairing: string } | undefined {
+    const row = this.storedPairings()?.get(node)
+    if (!row || !isServingState(row.state) || row.deviceKind !== 'phone' || !row.ownEnrollment) return undefined
+    return { device: DeviceRegistry.deviceKey(row), pairing: JSON.stringify([row.localId, row.ownEnrollment]) }
+  }
+
   /** Whether `node` is a phone, as its account or its own hello says; with the engine off or still starting too. */
   isPhone(node: NodeId): boolean {
     const row = this.storedPairings()?.get(node)
@@ -4006,8 +4013,8 @@ export class NetEngineService implements EngineDirectoryPort {
    * Only a computer this one uses (its client here) can be asked, and only as its status lets a call through
    * (`updateThereGated`).
    */
-  async updateThere(params: UpdateThereParams): Promise<unknown> {
-    return updateThereGated(this.gate(), params, (node) => this.askPeerInfo(node))
+  async updateThere(params: UpdateThereParams, ask?: () => void): Promise<unknown> {
+    return updateThereGated(this.gate(), params, (node) => this.askPeerInfo(node), ask)
   }
   /** What each other computer lets this one do there, as it last said. */
   private readonly accessHeard = new HeardAccess({

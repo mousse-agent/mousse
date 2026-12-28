@@ -72,6 +72,19 @@ export function groupProfileProvisioned(home: string): boolean {
   return !!home && isAbsolute(home) && installed(join(home, 'groups', 'profile.json'))
 }
 
+/** A local window can start the client before sign-in. This grants no trust.
+ * A later Plus sign-in installs issuer keys with groups.issuers.set. */
+export function provisionEmptyProfile(home: string): boolean {
+  if (!home || !isAbsolute(home) || groupProfileProvisioned(home)) return false
+  const dir = join(home, 'groups')
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const stat = lstatSync(dir)
+  if (!stat.isDirectory() || (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)) return false
+  return publishExclusive(join(dir, 'profile.json'), JSON.stringify({
+    version: 1, profileId: randomBytes(16).toString('hex')
+  }))
+}
+
 /**
  * Whether this profile's chat profile pins Mousse Plus issuer keys. Without them the client refuses hosted Groups
  * (`unsupported`), so a new hosted create stays on HTTPS. Reads only the public `plusIssuers` list.

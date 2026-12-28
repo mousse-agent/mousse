@@ -799,6 +799,8 @@ export interface BotMessageRow {
   held?: 'now' | 'soon' | 'later' | 'quiet'
   /** It was said in voice chat (v30). Dictated text never carries it. */
   spoken?: true
+  /** How long the bot worked for it (`WORKED_MS`). Only on a row `message` or `messages` read; absent when unknown. */
+  workedMs?: number
 }
 
 /** One of a bot's questions to its owner (`bot_questions`, v8). */
@@ -964,9 +966,23 @@ function messageOf(row: Row): BotMessageRow {
     ...(str(row.owner_reaction) && str(row.owner_reaction_at) ? { ownerReaction: { emoji: row.owner_reaction as string, at: row.owner_reaction_at as string } } : {}),
     ...(str(row.question_id) ? { questionId: row.question_id as string } : {}),
     ...(cardsOf(row.cards_json) ? { cards: cardsOf(row.cards_json)! } : {}),
-    ...(row.spoken === 1 ? { spoken: true as const } : {})
+    ...(row.spoken === 1 ? { spoken: true as const } : {}),
+    ...(typeof row.worked_ms === 'number' ? { workedMs: row.worked_ms } : {})
   }
 }
+
+/** The ids of the message dispatch `d` ends with: its reply, or that its work ran out of room (`postRoom`). */
+const messageIdsOf = (d: string): string => `('bm_' || ${d}.activation_id || '_d' || ${d}.n, 'bm_' || ${d}.activation_id || '_room_d' || ${d}.n)`
+
+/**
+ * How long the bot worked for the message a dispatch ended with: that dispatch's measured time, and that of the ones
+ * just before it which posted no message of their own. The time between two dispatches (an ask, a wake, the internet) is
+ * in none of them. Read with the row, by key, so a page of messages stays one query.
+ */
+const WORKED_MS = `(SELECT SUM(d.used_ms) FROM bot_dispatches own JOIN bot_dispatches d ON d.activation_id = own.activation_id AND d.n <= own.n AND d.kind != 'consult'
+  WHERE own.activation_id = bot_messages.activation_id AND bot_messages.id IN ${messageIdsOf('own')}
+    AND NOT EXISTS (SELECT 1 FROM bot_dispatches b JOIN bot_messages said ON said.id IN ${messageIdsOf('b')}
+      WHERE b.activation_id = own.activation_id AND b.n >= d.n AND b.n < own.n)) AS worked_ms`
 
 /** A message's kept cards: each read again as the bot's arguments are, so a damaged or unknown one is dropped. */
 function cardsOf(value: unknown): BotCard[] | undefined {
@@ -3191,7 +3207,7 @@ export class BotStore {
   }
 
   message(id: string): BotMessageRow | undefined {
-    const row = this.get('SELECT * FROM bot_messages WHERE id = ?', id)
+    const row = this.get(`SELECT *, ${WORKED_MS} FROM bot_messages WHERE id = ?`, id)
     return row ? this.messageOf(row) : undefined
   }
 
@@ -3239,8 +3255,8 @@ export class BotStore {
   /** A page of a bot's chat, oldest first: the `limit` rows before `beforeSeq` (the newest without it). */
   messages(botId: string, options: { beforeSeq?: number; limit: number }): BotMessageRow[] {
     const rows = options.beforeSeq === undefined
-      ? this.all(`SELECT * FROM bot_messages WHERE bot_id = ? AND ${SHOWN_MESSAGE} ORDER BY seq DESC LIMIT ?`, botId, options.limit)
-      : this.all(`SELECT * FROM bot_messages WHERE bot_id = ? AND seq < ? AND ${SHOWN_MESSAGE} ORDER BY seq DESC LIMIT ?`, botId, options.beforeSeq, options.limit)
+      ? this.all(`SELECT *, ${WORKED_MS} FROM bot_messages WHERE bot_id = ? AND ${SHOWN_MESSAGE} ORDER BY seq DESC LIMIT ?`, botId, options.limit)
+      : this.all(`SELECT *, ${WORKED_MS} FROM bot_messages WHERE bot_id = ? AND seq < ? AND ${SHOWN_MESSAGE} ORDER BY seq DESC LIMIT ?`, botId, options.beforeSeq, options.limit)
     return rows.map((row) => this.messageOf(row)).reverse()
   }
 

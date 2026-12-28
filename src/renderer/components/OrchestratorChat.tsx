@@ -166,7 +166,7 @@ import { ArchiveKeptNotice } from '../chat/components/ArchiveKeptNotice'
 import { CommandInfoNotice, GoalNotice } from '../chat/components/GoalNotice'
 import { isUnmadeChat, type NewChat } from '../lib/newChats'
 import { messageBox } from '../lib/executeQuickAction'
-import { discardNewChat, firstMessageOver, isInLine, lineTaken, lineUp, makeNewChat, newChatTarget, startedChat, stopLine, typedAfterSend, withWordsBack, type PlaceInLine } from '../lib/newChatSends'
+import { discardNewChat, firstMessageOver, inProfile, isInLine, lineTaken, lineUp, makeNewChat, newChatTarget, startedChat, stopLine, typedAfterSend, withWordsBack, type PlaceInLine } from '../lib/newChatSends'
 import { newThreadPickFor } from '../lib/newThreadPicks'
 import { chatChoicesOf, type ComposerWorkspace, composerWorkspaceFor, isComposerWorkspaceLocked, isThreadTurnActive, workspaceOnOtherComputer, promptSendKey, isNewEmptyThread, isOtherComputersThread, newThreadWorktree, rememberedChoiceOf, withoutPicks, workspaceWithExpiry, workspaceWithPrivate } from '../lib/newThread'
 import { AddRemoteProjectDialog, ComposerProjectPicker, ComposerThreadSettings, type ComposerDeviceProps } from './ComposerWorkspaceToolbar'
@@ -1385,6 +1385,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         /** The id a spoken message keeps until it is saved (`VoiceSendOptions.requestId`). */
         requestId?: string
         onAdmitted?: () => void
+        /** Called with why it was refused, also said here as ever; without a reason when a Stop or a cancel took it back. */
+        onRefused?: (error?: unknown) => void
         preparingQueueId?: string
         /** Its place in a new chat's line: what waits in the queue was sent after the `first`; one `after` it is queued. */
         turn?: 'first' | 'after'
@@ -1669,13 +1671,14 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         if (pane.getState().profileId !== profileId) return options?.turn && !observed && !uncertain ? false : undefined
         // A computer that could not be read is asked again until it answers, whatever thread is shown, so a message never
         // stays on its way for good. Only while this is still the send to settle, or one still to take out there.
-        const unsettled = () => pane.getState().profileId === profileId &&
-          (letGo ? withdrawnSends.current.has(requestId) : sendIds.current.retry(signature)?.id === requestId)
+        const unsettled = () => letGo ? withdrawnSends.current.has(requestId) : sendIds.current.retry(signature)?.id === requestId
         const askWhatBecameOfIt = (thread: string) => settleUncertainSend({
           // Read again in view only: a thread the person left is never brought back to the screen.
           refresh: () => stillVisible() ? window.mousse.threads.select(thread) : Promise.resolve(),
           again: async (attempt) => {
             if (unsettled()) await nextChanceOn(node, attempt)
+            // Only its own profile can say, and until then the chat's next messages wait behind it (`lineUp`).
+            await new Promise<void>((resolve) => inProfile(profileId, resolve))
             return unsettled()
           },
           arrived: async () => {
@@ -1709,6 +1712,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         const cancelled = isSendCancelled(error) || errorCodeOf(error) === 'thread_stopped'
         const refusal = boundSendRefusal(error, Boolean(expect)) ?? (targetThreadId ? unconfirmedLine(error) : undefined) ?? sendErrorLine(error)
         if (reportUnsent && !uncertain) reportUnsent(cancelled ? '' : refusal)
+        if (!uncertain) options?.onRefused?.(cancelled ? undefined : error)
         // Said already: the thread's own notice has the reason and Retry (`SetupFailureNotice`).
         const known = ['folder_not_answering', THREAD_SETUP_FAILED].includes(errorCodeOf(error) ?? '')
         if (!stillVisible() && uncertain && !targetThreadId) return 'uncertain' as const

@@ -33,6 +33,7 @@ import { phoneSpeechMethods } from './remote/speech'
 import { DispatchService, mmsDispatchRuntime, type DispatchRuntime } from './dispatch'
 import { ProviderEventRelay } from './routed/providerEvents'
 import { OwnerRoutes } from './routed/OwnerRoutes'
+import { PhoneGroupRoutes } from './routed/phoneGroups'
 import { PeerDirectory } from './peers'
 import { ThreadRouter } from './routed/ThreadRouter'
 import { MergedLists } from './routed/mergedLists'
@@ -300,6 +301,24 @@ export class BridgeProfileService {
     this.routes = routes
     this.staging = staging
     this.disposers.add(() => routes.close())
+    // The owner's own phone asks for one of their bots in a Group (`docs/plans/groups-phone-admission.md`).
+    const phoneGroups = new PhoneGroupRoutes({
+      groups: () => services.groups,
+      rpc: rt.rpc,
+      access: rt.access,
+      devices,
+      phone: (node) => services.netEngine?.phonePairing(node),
+      computer: () => services.computer.id() ?? undefined,
+      name: (node) => this.peers.name(node, 'Your phone'),
+      onPairings: (listener) => this.peers.onChange(listener),
+      track: (work) => this.track(work)
+    })
+    phoneGroups.register()
+    net.routedFor = (caller) => phoneGroups.versions(caller)
+    this.disposers.add(() => {
+      net.routedFor = async () => ({})
+      phoneGroups.close()
+    })
     // Files another device sends a bot ahead of its message: kept apart from the bot's files folder until one takes them,
     // and dropped once the device no longer reaches that bot (it lost Full, the bot is private or gone,
     // the device gone from the account), as a queued message of that device is (`offWithdraw`).
@@ -815,6 +834,7 @@ export class BridgeProfileService {
     if (gone || this.options.runtime.devices.of(node).level !== 'full') {
       // A shell that was already open must not outlive the Full that opened it.
       this.routes.terminals.end('blocked', node)
+      this.routes.devices.endUpdates(node)
       this.staging.dropCaller(node)
       this.dropBotFiles(node)
       this.botViews.releaseNode(node)

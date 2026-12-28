@@ -642,6 +642,66 @@ it('with networking off, + asks first, turns on networking alone, then goes on t
   expect(host.querySelector('[role="alert"]')).toBeNull()
 })
 
+it('a fresh install can use its own server with networking off, or turn it on for a hosted Group', async () => {
+  const fresh = freshProfile()
+  await mount(state(false), async (method, input) => {
+    if (method === 'groups.list') return { groups: [] }
+    if (method === 'groups.capabilities') return { capabilities: [...GROUP_CHAT_METHODS, ...CHAT_JOIN_METHODS, ...GROUP_SERVER_METHODS] }
+    return fresh.answer(method, input)
+  })
+  const dialog = () => host.querySelector('[role="dialog"]')
+  await press('Create or Join')
+  expect(dialog()?.textContent).toContain('Connect to create')
+  expect(field('Group name')).toBeNull()
+  // Its own server needs no networking, and none is turned on for it.
+  await press('selfhost your spaces')
+  expect(field('Setup link')).toBeTruthy()
+  expect(document.activeElement).toBe(field('Setup link'))
+  await press('Back')
+  expect(dialog()?.textContent).toContain('Connect to create')
+  expect(fresh.enabled).toEqual([])
+  // Joining is offered as well, by the invitation alone.
+  await press('Join a Group')
+  expect(field('Group invitation')).toBeTruthy()
+  await press('Create a Group')
+  await press('Connect to Mousse')
+  expect(fresh.enabled).toEqual([{ leaveBridge: true }])
+  // The same dialog goes on to a hosted Group, and still offers the own server.
+  expect(field('Group name')).toBeTruthy()
+  expect(dialog()?.textContent).toContain('selfhost your spaces')
+  expect(dialog()?.textContent).not.toContain('Connect to create')
+})
+
+it.each([false, true])('opens private setup with networking on and hosted Groups unavailable (plusOff=%s)', async plusOff => {
+  const request = await mount(state(false), async method => {
+    if (method === 'netEngine.status') return { on: true, enabled: true, plusOff, helper: { state: 'running' } }
+    if (method === 'groups.list') return { groups: [] }
+    if (method === 'groups.capabilities') return { capabilities: [...GROUP_CHAT_METHODS, ...CHAT_JOIN_METHODS, ...GROUP_SERVER_METHODS] }
+    if (method === 'groups.hosted.state') return state(false)
+    throw Object.assign(new Error('Unexpected ' + method), { code: 'method_not_available' })
+  })
+  await press('Create or Join')
+  await press('selfhost your spaces')
+  expect(field('Setup link')).toBeTruthy()
+  await press('Back')
+  expect(request.mock.calls.filter(([method]) =>
+    ['netEngine.enable', 'netEngine.disable', 'groups.hosted.prepare', 'groups.server.trust'].includes(method))).toEqual([])
+})
+
+it('stays with its own server when networking could not be turned on', async () => {
+  const fresh = freshProfile('refused')
+  await mount(state(false), async (method, input) => {
+    if (method === 'groups.list') return { groups: [] }
+    if (method === 'groups.capabilities') return { capabilities: [...GROUP_CHAT_METHODS, ...GROUP_SERVER_METHODS] }
+    return fresh.answer(method, input)
+  })
+  await press('Create or Join')
+  await press('Connect to Mousse')
+  expect(host.querySelector('[role="dialog"] [role="alert"]')?.textContent).toContain('Turn Networking on in Settings first.')
+  await press('selfhost your spaces')
+  expect(field('Setup link')).toBeTruthy()
+})
+
 it('with networking on but Groups not ready in time, says that, can wait again, and ends when Plus is switched off', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   try {

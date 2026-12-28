@@ -1155,13 +1155,16 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'deviceAccess.clearRules': write('computer', ['device', 'threadId', 'ruleId', 'clientRequestId'], KEYS, { required: ['device'] }),
   // How that computer is connected to each of its devices, as its own Devices page draws it, without keys, addresses or
   // SSH records (`shared/bridge/remoteDevices.ts`). Full reads it. Never an agent's either.
-  'devices.read': read('computer', [], KEYS, { version: 5 }),
+  'devices.read': read('computer', [], KEYS, { version: 6 }),
   // One of those ways used first, tried again, off or on: by its kind alone, no address either way (`DevicesHost.change`).
   'devices.way': write('computer', ['device', 'do', 'way', 'clientRequestId'], KEYS, { required: ['device', 'do'] }),
   // One request that waits there answered by its id, for that computer alone (`DevicesHost.answer`).
   'devices.answer': write('computer', ['request', 'access', 'clientRequestId'], KEYS, { required: ['request'] }),
   // That computer asks one of its devices for more there, or takes it back: the device itself decides.
   'devices.ask': write('computer', ['device', 'level', 'clientRequestId'], KEYS, { required: ['device'] }),
+  // A step of updating one of its devices, which never names a version (`DevicesHost.update`), and how far that is.
+  'devices.update': write('computer', ['device', 'do', 'job', 'runningTurns', 'clientRequestId'], KEYS, { required: ['device', 'do'] }),
+  'devices.updateStatus': read('computer', ['device', 'job'], KEYS, { required: ['device'] }),
 
   // ---------------------------------------------------------------- automations
   // An automation is stored and run by the one computer that owns it; another computer lists, adds and edits it

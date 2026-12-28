@@ -158,6 +158,41 @@ it('asks nothing that waited once it is old, or nobody looks any more', async ()
   expect(host.textContent).toBe('yes')
 })
 
+it('asks nothing while no place may, keeps what it has, and asks once when one may again', async () => {
+  const Gated = ({ when }: { when: boolean }) => {
+    const { value } = permissions.useGroupRead('groups.features', { groupId: 'atlas' }, when)
+    return createElement('i', null, value ? value.methods.join() || 'none' : 'nothing')
+  }
+  const show = (...places: boolean[]) => act(async () => root.render(places.map((when, key) => createElement(Gated, { key, when }))))
+  const change = () => act(async () => permissions.permissionsChanged({ groupId: 'atlas', what: 'rights' }))
+  await show(false)
+  await change()
+  expect(asked).toHaveLength(0)
+  await show(true)
+  expect(asked).toHaveLength(1)
+  await asked[0](['groups.audience'])
+  await show(false)
+  await change()
+  await change()
+  expect(asked).toHaveLength(1)
+  expect(host.textContent).toBe('groups.audience')
+  // One place that may is enough for both.
+  await show(false, true)
+  expect(asked).toHaveLength(2)
+  await asked[1]([])
+  expect(host.textContent).toBe('nonenone')
+
+  // It waits for its turn, and by then nobody may ask any more.
+  const messages = Promise.withResolvers<void>()
+  void permissions.goesFirst(messages.promise)
+  await change()
+  await show(false, false)
+  await act(async () => messages.resolve())
+  expect(asked).toHaveLength(2)
+  await show(true, true)
+  expect(asked).toHaveLength(3)
+})
+
 it('never shares an answer between channels or Groups', async () => {
   const Line = ({ groupId, channelId }: { groupId: string; channelId: string }) => {
     const { value } = permissions.useGroupRead('groups.audience', { groupId, channelId })
@@ -169,4 +204,99 @@ it('never shares an answer between channels or Groups', async () => {
   await act(async () => root.render(lines.map(([groupId, channelId], i) => createElement(Line, { key: i, groupId, channelId }))))
   expect(questions).toHaveLength(3)
   expect(host.textContent).toBe('atlas/design:1 atlas/design:1 atlas/general:2 other/general:3 ')
+})
+
+it('asks one question at a time, so many of them never fill the client', async () => {
+  let active = 0, most = 0
+  const kinds = ['groups.features', 'groups.audience', 'groups.roles.list', 'groups.private.list', 'groups.requests.list'] as const
+  permissions.linkPermissions((async () => {
+    most = Math.max(most, ++active)
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    active--
+    return { methods: [] }
+  }) as never, kinds)
+  const One = ({ method }: { method: (typeof kinds)[number] }) => {
+    const { value } = permissions.useGroupRead(method, { groupId: 'atlas', channelId: 'design' } as never)
+    return createElement('i', null, value ? 'yes' : 'no')
+  }
+  await act(async () => root.render(kinds.map((method) => createElement(One, { key: method, method }))))
+  await act(() => vi.waitFor(() => expect(host.textContent).toBe('yes'.repeat(5))))
+  expect(most).toBe(1)
+})
+
+it('shows a revised card in place of the one it was made from, and leaves the others', async () => {
+  const card = (approvalId: string, text = approvalId) => ({ approvalId, text }) as never
+  permissions.linkPermissions((async () => ({ cards: [card('a'), card('b')], agreements: [] })) as never, ['groups.approvals.list'])
+  const Cards = () => createElement('i', null, permissions.useApprovals().cards.map((c) => c.text).join())
+  await act(async () => root.render(createElement(Cards)))
+  expect(host.textContent).toBe('a,b')
+  await act(async () => permissions.showCard(card('a2'), 'a'))
+  expect(host.textContent).toBe('b,a2')
+  // One that kept its ID is only brought up to date.
+  await act(async () => permissions.showCard(card('b', 'b, newer')))
+  expect(host.textContent).toBe('a2,b, newer')
+})
+
+it('keeps the ID of a change that may have gone through when the person does not confirm the next try', async () => {
+  const sent: { opId: string }[] = []
+  let code: string | undefined
+  permissions.linkPermissions((async (_: string, input: { opId: string }) => {
+    if (code !== 'not_confirmed') sent.push(input)
+    if (code) throw Object.assign(new Error(), { code })
+    return {}
+  }) as never, ['groups.roles.remove'])
+  const remove = (roleId = 'design') => permissions.changePermissions('groups.roles.remove', 'role', { groupId: 'atlas', expectedVersion: 1, roleId })
+  code = 'timeout'
+  expect(await remove()).toEqual({ unknown: true })
+  code = 'not_confirmed'
+  expect(await remove()).toEqual({ refused: 'not_confirmed' })
+  expect(await remove('finance')).toEqual({ refused: 'not_confirmed' })
+  code = undefined
+  expect(await remove()).toEqual({ done: {} })
+  expect(sent).toHaveLength(2)
+  expect(sent[1]!.opId).toBe(sent[0]!.opId)
+})
+
+it('keeps the ID of a change that was never answered over another connection, and for nobody else', async () => {
+  const sent: { opId: string }[] = []
+  let code: string | undefined = 'timeout'
+  const link = (async (_: string, input: { opId: string }) => {
+    sent.push(input)
+    if (code) throw Object.assign(new Error(), { code })
+    return {}
+  }) as never
+  permissions.linkPermissions(link, ['groups.roles.remove'])
+  const remove = () => permissions.changePermissions('groups.roles.remove', 'role', { groupId: 'atlas', expectedVersion: 1, roleId: 'design' })
+  await remove()
+  permissions.resetPermissions()
+  permissions.linkPermissions(link, ['groups.roles.remove'])
+  await remove()
+  expect(sent[1]!.opId).toBe(sent[0]!.opId)
+  permissions.forgetAccount()
+  code = undefined
+  await remove()
+  expect(sent[2]!.opId).not.toBe(sent[0]!.opId)
+  // It was answered: the same press later is a change of its own.
+  await remove()
+  expect(sent[3]!.opId).not.toBe(sent[2]!.opId)
+})
+
+it('never shows the answer to a change that came after access ended, or for the account before', async () => {
+  const waiting: ((value: unknown) => void)[] = []
+  permissions.linkPermissions((() => new Promise((resolve) => waiting.push(resolve))) as never, ['groups.rights.agree'])
+  const agree = () => permissions.changePermissions('groups.rights.agree', 'one', { groupId: 'atlas', botId: 'scout', expectedVersion: 1, agreementId: 'one', yes: true })
+  const shown = async (between: () => void) => {
+    const answer = agree()
+    between()
+    waiting.pop()!({ botId: 'scout' })
+    const said = await answer
+    return 'done' in said && permissions.showPermission('groups.rights.read', { groupId: 'atlas', botId: 'scout' }, said.done as never)
+  }
+  expect(await shown(() => permissions.permissionsChanged({ groupId: 'other', what: 'rights' }))).toBe(true)
+  for (const end of [
+    () => permissions.permissionsChanged({ groupId: 'atlas', what: 'rights' }),
+    () => permissions.permissionsMissed('atlas', true),
+    () => permissions.forgetPermissions('atlas'),
+    () => permissions.resetPermissions()
+  ]) expect(await shown(end)).toBe(false)
 })

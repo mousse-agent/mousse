@@ -11,8 +11,16 @@ export interface RoleRuntime {
   rights: boolean
   /** When native advertises individual operations, a read grant need not include edits. */
   methods?: readonly string[]
+  /** The original binding may end even when a replacement has the same revision. */
+  still(): boolean
+  /** The same Group, authorized anew, on the same live watch. Undefined when that watch is gone: nothing goes on without it. */
+  renew?(signal?: AbortSignal): Promise<RoleRuntime | undefined>
   call(method: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>
-  current(signal?: AbortSignal): Promise<{ revision: string; botIds: readonly string[] }>
+  current(signal?: AbortSignal): Promise<{
+    revision: string
+    botIds: readonly string[]
+    role: 'owner' | 'admin' | 'member' | undefined
+  }>
 }
 
 function fail(code: string): never {
@@ -57,11 +65,12 @@ function readRights(value: unknown, groupId: string, botId: string): BotRights &
       typeof value.canEdit !== 'boolean' || typeof value.set !== 'boolean' ||
       typeof value.groupOwner !== 'string' || !/^[a-f0-9]{32}$/.test(value.groupOwner) ||
       !Array.isArray(value.abilities)) fail('cannot_check')
-  if (!value.canEdit && value.set && value.abilities.length === 0) {
+  if (!value.canEdit && value.abilities.length === 0) {
     if (typeof value.version !== 'number' || !Number.isSafeInteger(value.version) || value.version < 0) fail('cannot_check')
     return { groupId, botId, groupOwner: value.groupOwner, version: value.version, personal: false,
-      canEdit: false, set: true, about: '', skills: [], agreements: [], abilities: [] }
+      canEdit: false, set: value.set, about: '', skills: [], agreements: [], abilities: [] }
   }
+  if (!value.canEdit && !value.set) fail('cannot_check')
   if (value.abilities.length !== 1) fail('cannot_check')
   const a = value.abilities[0]
   if (!fields(a, 'abilityId', 'kind', 'version', 'to') || a.kind !== 'answer' || a.abilityId !== 'answer' ||
@@ -85,9 +94,31 @@ function readRights(value: unknown, groupId: string, botId: string): BotRights &
 
 type Method = 'groups.roles.list' | 'groups.roles.save' | 'groups.roles.remove' | 'groups.rights.read' | 'groups.rights.save'
 
+/** A change is told as a revision and as its kind, and somebody else's may come between. */
+const RENEWALS = 4
+
 export function createRoleHandlers(runtime: RoleRuntime): GroupPermissionHandlers {
-  const { groupId } = runtime
+  /**
+   * The word that a change was made, also this person's own, ends the binding it was sent under, mostly before its answer
+   * is here. The very same operation is then finished under a new one: the server answers it with its first receipt, and
+   * everything that decides what may be shown is checked anew. A lost watch, or any other failure, is not taken further.
+   */
   async function request(method: Method, input: GroupPermissionCalls[Method][0], signal?: AbortSignal): Promise<GroupRoles | BotRights> {
+    let now = runtime
+    for (let left = RENEWALS; ; left--) {
+      try {
+        return await requestOnce(now, method, input, signal)
+      } catch (error) {
+        if (!left || !('opId' in input) || signal?.aborted || now.still() ||
+            !(error instanceof DomainRpcError) || !['cannot_check', 'unavailable'].includes(error.code)) throw error
+        const next = await runtime.renew?.(signal).catch(() => undefined)
+        if (!next || signal?.aborted || (next.methods && !next.methods.includes(method))) fail('cannot_check')
+        now = next
+      }
+    }
+  }
+  async function requestOnce(runtime: RoleRuntime, method: Method, input: GroupPermissionCalls[Method][0], signal?: AbortSignal): Promise<GroupRoles | BotRights> {
+    const { groupId } = runtime
     if (!validPermissionInput(method, input) || input.groupId !== groupId) fail('invalid_params')
     const copy = structuredClone(input)
     let params: Record<string, unknown> = copy
@@ -102,6 +133,7 @@ export function createRoleHandlers(runtime: RoleRuntime): GroupPermissionHandler
     }
     function check() {
       if (signal?.aborted) fail('unavailable')
+      if (!runtime.still()) fail('cannot_check')
     }
     check()
     let reply: unknown
@@ -113,10 +145,10 @@ export function createRoleHandlers(runtime: RoleRuntime): GroupPermissionHandler
       check()
       const { opId } = copy
       const status = await runtime.call('groups.commands.status', { groupId, opId }, signal)
+      check()
       if (!fields(status, 'opId', 'state', 'result') || status.opId !== opId || status.state !== 'committed')
         fail('uncertain')
       // Status proves a commit but not which input. Only native can match the request digest.
-      check()
       reply = await runtime.call(method, params, signal)
     }
     check()
@@ -127,13 +159,24 @@ export function createRoleHandlers(runtime: RoleRuntime): GroupPermissionHandler
       const current = await runtime.current(signal)
       check()
       if ('botId' in result && !current.botIds.includes(result.botId)) fail('stale_revision')
-      if (current.revision === String(result.version)) return result
+      if (current.revision === String(result.version)) {
+        // Native receipts describe the writer at commit. The current Group role
+        // controls disclosure, even when the caller owns or runs this bot.
+        if (current.role === 'member') {
+          if (!('botId' in result)) return { ...result, canEdit: false }
+          if (result.canEdit) fail('cannot_check')
+        } else if (current.role !== 'owner' && current.role !== 'admin') {
+          fail('cannot_check')
+        }
+        return result
+      }
       if (!('opId' in copy) || BigInt(current.revision) <= BigInt(result.version)) fail('stale_revision')
 
       // A later change overtook the receipt. Read once, without repeating the write.
       const read = 'botId' in copy ? 'groups.rights.read' : 'groups.roles.list'
       if (runtime.methods && !runtime.methods.includes(read)) fail('cannot_check')
-      const fresh = await request(read, 'botId' in copy ? { groupId, botId: copy.botId } : { groupId }, signal)
+      const fresh = await requestOnce(runtime, read, 'botId' in copy ? { groupId, botId: copy.botId } : { groupId }, signal)
+      check()
       if (BigInt(fresh.version) < BigInt(current.revision)) fail('cannot_check')
       return fresh
     } catch (error) {

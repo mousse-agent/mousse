@@ -2,9 +2,11 @@ import { useRef, useState, type ComponentProps } from 'react'
 import type { BotLook } from '../../../shared/bots/personal/look'
 import { Search, X } from '../../lib/icons'
 import { useGroupsStore, validName, type GroupView } from '../../stores/groupsStore'
+import { useGroupRead, useOffered } from '../../stores/groupPermissions'
 import { BotFace } from '../bots/face/BotFace'
 import { SettingsRow, Switch } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
+import { readerWords } from './readerWords'
 import { parseWireBotLook } from './groupBotLooks'
 
 export function RosterAvatar({ name, bot = false, look }: { name: string; bot?: boolean; look?: BotLook }) {
@@ -146,6 +148,13 @@ export function ChannelEditor({ view, creating }: { view: GroupView; creating: b
         ...agents.filter((b) => channel.botIds.includes(b.id) && !bots.includes(b.id))
       ]
   const showBots = !!agents.length
+  // A bot brings its owner, and a private channel its Group owner: said before anything is saved.
+  const says = useOffered(group.groupId)('groups.audience')
+  const { value: audience } = useGroupRead('groups.audience', says && !confirm ? {
+    groupId: group.groupId,
+    channelId: channel.channelId,
+    proposed: { memberIds: [...people].sort(), botIds: [...bots].sort(), ...(creating ? { new: true as const } : {}) }
+  } : undefined)
   const valid = validName(name, true)
   const disabled = busy || !online
   const submit = () => {
@@ -208,8 +217,10 @@ export function ChannelEditor({ view, creating }: { view: GroupView; creating: b
             <p role="alert">Choose a name other than general, up to 120 characters.</p>
           )}
           <p>
-            Only selected people{showBots && ' and bots'} can see this channel. New members can read earlier
-            messages in this channel.
+            {audience
+              ? `${readerWords(audience, group.myMemberId).replace(/^you/, 'You')} will read this channel`
+              : `Only selected people${showBots ? ' and bots' : ''} can see this channel`}
+            . New members can read earlier messages in this channel.
           </p>
           <Picker
             title="People"

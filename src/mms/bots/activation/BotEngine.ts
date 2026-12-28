@@ -905,8 +905,13 @@ interface LiveDispatch {
   outOfSight?: true
   controller: AbortController
   timer: { clear(): void } | undefined
-  /** When the dispatch started, on the monotonic clock: what settlement measures from. */
+  /**
+   * When the dispatch started, on the monotonic clock: what settlement measures from. Each wait for the owner inside a
+   * call moves it on by its length (`waitsForOwner`), so that time is not counted as work.
+   */
   startedMono: number
+  /** Since when calls of the dispatch wait for the owner (`waitsForOwner`), on the monotonic clock. */
+  ownerWaitMono?: number
   /** When it started, on the wall clock (`bot_dispatches.started_at`): its recorded working moments are measured from it. */
   startedAt: number
   /** The last working moment written to `bots.db` (`checkpoint_at`), on the monotonic clock. */
@@ -3263,18 +3268,25 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * Runs `wait`, a call of chat turn `row` that waits for its owner (`secret_request`, up to an hour). Meanwhile the turn
    * answers nothing, so it holds no result back (`waitsForOwnerTurn`), and one it held starts now. A message of the
    * owner's ends the wait, one the turn has not read yet at once: they never wait for the bot while it waits for them.
+   * The wait is not the bot's work: the turn's counted time leaves it out.
    */
   private async waitsForOwner<T>(row: BotActivationRow, wait: (owner: BotOwnerWait) => Promise<T>): Promise<T> {
     const wrote = new AbortController()
     const waits = this.ownerWaits.get(row.id) ?? new Set<AbortController>()
     this.ownerWaits.set(row.id, waits.add(wrote))
+    const live = this.live.get(row.id)
+    if (live) live.ownerWaitMono ??= this.monotonic()
     this.pumpLater(row.botId)
     if (this.ownerWordsWait(row)) wrote.abort()
     try {
       return await wait({ personWrote: wrote.signal, late: (requestId, text) => this.answeredLate(row, requestId, text) })
     } finally {
       waits.delete(wrote)
-      if (!waits.size) this.ownerWaits.delete(row.id)
+      if (!waits.size) {
+        this.ownerWaits.delete(row.id)
+        if (live?.ownerWaitMono !== undefined) live.startedMono += this.monotonic() - live.ownerWaitMono
+        delete live?.ownerWaitMono
+      }
     }
   }
 

@@ -25,7 +25,7 @@ const APP_CSS_ONLY: Plugin = { name: 'app-css-only', setup(builder) {
 
 type Frame = { fonts: string; warm: boolean; column: number[]; composer: number[] | null; turns: number[]; table: number[] | null; text: number }
 type ColumnWidths = { transcript: number; composer: number }
-let evidence: { frames: Frame[]; pageErrors: string[]; slide: { before: ColumnWidths; during: ColumnWidths[]; after: ColumnWidths } }
+let evidence: { frames: Frame[]; pageErrors: string[]; slide: { before: ColumnWidths; during: ColumnWidths[]; after: ColumnWidths }; opening: { before: number[]; during: number[][] } }
 
 beforeAll(async () => {
   const directory = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-warm-start-column-'))
@@ -86,4 +86,9 @@ it('keeps the transcript and composer within their settled widths while closing 
     expect(after[column], column).toBeGreaterThan(before[column])
     expect(Math.max(...during.map(frame => frame[column])), column).toBeLessThanOrEqual(after[column] + 1)
   }
+})
+
+it('keeps the transcript and composer where they stood beside Thread details while the panel slides in', () => {
+  const { before, during } = evidence.opening
+  expect(during).toEqual([before, before, before, before])
 })

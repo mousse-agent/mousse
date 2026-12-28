@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import type { JoinPreview, JoinResult } from '../../../shared/groups'
+import type { JoinPreview, JoinResult, ReviewedServer } from '../../../shared/groups'
 import type { NetEnginePlus, NetEngineStatus } from '../../../shared/netEngine/local'
 import { PLUS_CODE_REJECTED } from '../../../shared/netEngine/plusLink'
 import { captureChatSelection, useChatsStore } from '../../stores/chatsStore'
@@ -12,9 +12,9 @@ import {
 } from '../../stores/groupsStore'
 import { offersHostedGroups, turnNetworkingOnForGroups, useGroupsNetworking } from '../../stores/groupsNetworking'
 import { plusAllowed } from '../netEngine/usePlusAccount'
-import { bounded, displayServerHost } from './groupReview'
+import { bounded, CONFIRM_MS, displayServerHost, TRUST_UNKNOWN, trustRefused } from './groupReview'
 
-type Step = 'paste' | 'review' | 'signIn' | 'name' | 'status' | 'finished'
+type Step = 'paste' | 'review' | 'trust' | 'signIn' | 'name' | 'status' | 'finished'
 type Active = () => boolean
 const groups = useGroupsStore.getState
 const expired = 'This invitation has expired. Ask for a new link.'
@@ -27,6 +27,8 @@ const terminalFailure = (code?: string) => {
   if (code === 'closed') return 'This invitation was cancelled or denied.'
   if (code === 'existing' || code === 'conflict' || code === 'already_member')
     return "You're already a member of this Group."
+  if (code === 'device_existing') return 'This computer already has this Group.'
+  if (code === 'device_access_denied') return 'This computer was not added. Make a new device link on your other device.'
   if (code === 'revoked' || code === 'used' || code === 'invite_unavailable') return unavailable
 }
 const recoverableError = (code?: string) => {
@@ -64,6 +66,8 @@ export function useGroupJoin(session: JoinSession, close: () => void, shown: boo
   const pending = useGroupsStore((s) => s.pendingJoin)
   const [step, setStep] = useState<Step>(pending ? 'status' : 'paste')
   const [preview, setPreview] = useState<JoinPreview>()
+  // What a server that is new here answered. It is trusted only from the step that shows this.
+  const [server, setServer] = useState<ReviewedServer>()
   const signedIn = useGroupsStore((s) => s.creation?.port.signedIn)
   const [waiting, setWaiting] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -114,6 +118,7 @@ export function useGroupJoin(session: JoinSession, close: () => void, shown: boo
     setBusy(false)
     setError(message)
     setPreview(undefined)
+    setServer(undefined)
     setStep('paste')
   }
   useLayoutEffect(() => {
@@ -156,6 +161,10 @@ export function useGroupJoin(session: JoinSession, close: () => void, shown: boo
       } else if (step === 'paste' || failure(code)) {
         back(failure(code) ?? 'Enter a valid Group invitation.')
         input.current?.focus()
+      } else if (step === 'trust') {
+        setServer(undefined)
+        setStep('review')
+        setError(TRUST_UNKNOWN)
       } else {
         setError(
           step === 'signIn'
@@ -183,7 +192,7 @@ export function useGroupJoin(session: JoinSession, close: () => void, shown: boo
       if (
         invitation &&
         (field.value.length > 4096 ||
-          !/^(?:mousse:\/\/spaces\/join#)?msj2_[A-Za-z0-9_-]+$/.test(field.value))
+          !/^(?:(?:mousse:\/\/spaces\/join#)?msj2_|(?:mousse:\/\/spaces\/device#)?msd2_)[A-Za-z0-9_-]+$/.test(field.value))
       )
         throw new Error()
       const handle = port.protectInput(field.value)
@@ -216,13 +225,17 @@ export function useGroupJoin(session: JoinSession, close: () => void, shown: boo
       const { candidateId, expires } = candidate
       if (candidate.kind === 'standalone') {
         const host = displayServerHost(candidate.host)
+        const { trust } = candidate
         if (!host || !/^[a-f0-9]{64}$/i.test(candidate.fingerprint)) throw new Error()
+        if (trust !== undefined && trust !== 'new' && trust !== 'changed') throw new Error()
         setPreview({
           kind: 'standalone',
           candidateId,
           expires,
           host,
-          fingerprint: candidate.fingerprint
+          fingerprint: candidate.fingerprint,
+          ...(trust && { trust }),
+          ...(candidate.device && { device: true as const })
         })
       } else if (
         candidate.kind === 'managed' &&
@@ -233,13 +246,16 @@ export function useGroupJoin(session: JoinSession, close: () => void, shown: boo
       } else throw new Error()
       setStep('review')
     })
-  const confirm = (how: 'continue' | 'code' | 'resume' = 'continue') =>
+  const confirm = (how: 'continue' | 'code' | 'resume' | 'trust' = 'continue') =>
     void run(async (active) => {
       const operationId = draft.current
       if (!operationId || !preview || preview.expires <= Date.now()) return back(expired)
       const { candidateId } = preview
       const sameSelection = captureChatSelection()
       const signIn = step === 'signIn' && how !== 'resume'
+      const trusting = how === 'trust'
+      if (preview.kind === 'standalone' && preview.trust === 'changed') return
+      if (trusting && (step !== 'trust' || !server)) return
       if (signIn && preview.kind !== 'managed') throw new Error()
       if (step === 'review' && preview.kind === 'managed' && engine) {
         if (!plusAllowed(engine)) return setError('Mousse Plus Groups are unavailable on this computer.')
@@ -275,8 +291,11 @@ export function useGroupJoin(session: JoinSession, close: () => void, shown: boo
           candidateId,
           ...(signIn
             ? { decision: 'sign_in' as const, ...(codeHandle ? { codeHandle } : {}) }
-            : { decision: 'connect' as const })
-        })
+            : trusting
+              ? { decision: 'trust' as const, fingerprint: server!.fingerprint }
+              : { decision: 'connect' as const })
+        }),
+        trusting ? CONFIRM_MS : undefined
       ).catch((error) => {
         if (!active()) return
         if (codeHandle) {
@@ -302,7 +321,26 @@ export function useGroupJoin(session: JoinSession, close: () => void, shown: boo
         return back(unavailable)
       if (signIn && session.signingIn && result.state !== 'failed') setWaiting(true)
       else if (result.state === 'sign_in' && !signIn && preview.kind === 'managed') setStep('signIn')
-      else if (result.state === 'ready') setStep('name')
+      else if (result.state === 'trust' && step === 'review' && preview.kind === 'standalone' && preview.trust === 'new') {
+        // The adapter compared it already. What is shown to be trusted is still only what the invitation named.
+        if (result.server.fingerprint !== preview.fingerprint || displayServerHost(result.server.host) !== preview.host)
+          return back(trustRefused('trust_failed'))
+        setServer(result.server)
+        setStep('trust')
+      } else if (result.state === 'ready' && preview.kind === 'standalone' && preview.device) {
+        // It adds this computer to somebody who has a name already.
+        await apply({ opId: operationId, candidateId, displayName: '' }, preview, active)
+      } else if (result.state === 'ready') setStep('name')
+      else if (result.state === 'failed' && preview.kind === 'standalone' && preview.trust === 'new') {
+        const { errorCode } = result
+        const words = trustRefused(errorCode)
+        // The invitation is still good: the server can be asked again. Each review is good for one attempt.
+        if (words && errorCode !== 'changed' && errorCode !== 'trust_failed') {
+          setServer(undefined)
+          setStep('review')
+          setError(words)
+        } else back(words ?? failure(errorCode) ?? unavailable)
+      }
       else if (result.state === 'failed' && preview.kind === 'managed' && !terminalFailure(result.errorCode)) {
         stopSignIn()
         setStep('review')
@@ -410,8 +448,11 @@ export function useGroupJoin(session: JoinSession, close: () => void, shown: boo
           typeof result.comparison !== 'string' ||
           !/^[a-f0-9]{12,64}$/i.test(result.comparison) ||
           !Number.isSafeInteger(result.expires) ||
-          result.expires > saved.expires ||
-          (saved.comparison && result.comparison !== saved.comparison)
+          // A device link only names where to ask. The request has its own time, and one that ran out is asked again.
+          (saved.device
+            ? result.expires <= Date.now() || result.expires > Date.now() + 86400000 ||
+              (saved.comparison && saved.expires > Date.now() && result.comparison !== saved.comparison)
+            : result.expires > saved.expires || (saved.comparison && result.comparison !== saved.comparison))
         )
           throw new Error()
         remember({
@@ -464,22 +505,25 @@ export function useGroupJoin(session: JoinSession, close: () => void, shown: boo
         throw new Error()
     }
   }
+  async function apply(asked: PendingJoin['request'], shown: JoinPreview, active: Active) {
+    const saved = {
+      request: Object.freeze(asked),
+      expires: shown.expires,
+      ...(shown.kind === 'standalone' && shown.device && { device: true as const })
+    }
+    draft.current = undefined
+    remember(saved)
+    setPreview(undefined)
+    setServer(undefined)
+    setStep('status')
+    await reconcile(saved, true, active)
+  }
   const join = (name: string) =>
     void run(async (active) => {
       const opId = draft.current
       if (!opId || !preview || groups().pendingJoin || !validName(name, false)) return
       if (preview.expires <= Date.now()) return back(expired)
-      const request = Object.freeze({
-        opId,
-        candidateId: preview.candidateId,
-        displayName: normalizeName(name)
-      })
-      const saved = { request, expires: preview.expires }
-      draft.current = undefined
-      remember(saved)
-      setPreview(undefined)
-      setStep('status')
-      await reconcile(saved, true, active)
+      await apply({ opId, candidateId: preview.candidateId, displayName: normalizeName(name) }, preview, active)
     })
   const check = () =>
     void run(async (active) => {
@@ -515,6 +559,7 @@ export function useGroupJoin(session: JoinSession, close: () => void, shown: boo
     input,
     pending,
     preview,
+    server,
     dismiss,
     back,
     review,

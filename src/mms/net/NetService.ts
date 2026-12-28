@@ -376,6 +376,8 @@ export class NetService {
   private rosterListener?: () => void
   private accessListener?: () => void
   private connectionsListener?: () => void
+  /** What this one caller may call besides, by version (`routed/phoneGroups.ts`). Nothing until a profile's work is here. */
+  routedFor: (caller: RpcCaller) => Promise<Readonly<Record<string, number>>> = async () => ({})
   /** This computer's user, once it has one: read on every record pushed, so not parsed from the identity each time. */
   private ownUserCache?: UserId
   private domain?: NetDomainComposition
@@ -678,7 +680,7 @@ export class NetService {
           protoMinor: NET_PROTO_MINOR,
           // The version of each routed method this computer accepts, so a caller sends only keys it knows
           // and says "update Mousse" for the one action that needs more. Absent: an older computer.
-          routed: routedVersions(),
+          routed: { ...routedVersions(), ...(await this.routedFor(context.caller)) },
           // The methods a phone may call here, so it offers only the actions this computer has. Absent: an older computer.
           remote: bridgeRemoteMethodNames(),
           // The version of each bot method a device may call here, so it sends only keys this computer knows (a choice
@@ -3768,10 +3770,15 @@ export class NetService {
     if (!this.options.editorSsh) return undefined
     return (this.editorSshConfig ??= new EditorSshConfig(this.options.editorSsh))
   }
-  /** This computer's update report, saying it takes update requests while its app is registered for them. */
+  /** This computer's update report, with what it takes requests for now: an update, and going back to the version it kept. */
   private selfUpdateNow(): SelfUpdateReport {
-    const report = this.options.selfUpdate!()
-    return report.self && this.options.remoteUpdates?.accepts() ? { ...report, requests: true } : report
+    const { rollback, ...report } = this.options.selfUpdate!()
+    const hub = this.options.remoteUpdates
+    return {
+      ...report,
+      ...(report.self && hub?.accepts() ? { requests: true } : {}),
+      ...(rollback && hub?.takesRollback() ? { rollback } : {})
+    }
   }
   /**
    * `update.*`: another of the user's computers updates this one (#476). Each call is held to Full control here by the

@@ -38,6 +38,7 @@ import {
   isCatalogExpired,
   OFFICIAL_REGISTRY_CONFIG,
   OFFICIAL_REGISTRY_ID,
+  OFFICIAL_REGISTRY_PUBLIC_KEYS,
   parseEd25519PublicKey,
   sha256HexSync,
   verifyCatalogFreshnessAndRevocations,
@@ -47,6 +48,9 @@ import {
 
 /** Largest `registry.json` accepted. */
 export const EXTENSION_CATALOG_MAX_BYTES = 16 * 1024 * 1024
+export const GOOGLE_CALENDAR_ID = 'mousse.google-calendar'
+const GOOGLE_CALENDAR_RELEASE = '1.0.1'
+const GOOGLE_CALENDAR_ARCHIVE = '4f02fe4584e0bf7d08144de6ed6b08f3c8728ac266138d53cfc36d6beda0b7cc'
 /** Largest `registry.sig.json` accepted. */
 export const EXTENSION_SIGNATURE_MAX_BYTES = 8 * 1024
 /** Largest catalog icon cached. */
@@ -313,6 +317,30 @@ export class ExtensionCatalogService {
   private readonly official: ExtensionRegistryConfig
   private readonly onSynced?: () => Promise<void>
   private readonly cache = new Map<string, CachedCatalog | null>()
+  // Marketplace cache rows and configurable registry pins cannot establish Group
+  // authority. Keep a separate snapshot only after verifying the original bytes.
+  private calendarProof?: {
+    target: ExtensionCatalogArtifact
+    generated: number
+    expires: number
+    digest: string
+    lifetime: AbortController
+  }
+
+  calendarArtifact(record: InstalledExtensionRecord) {
+    const proof = this.calendarProof
+    if (!proof || this.ended.signal.aborted || proof.lifetime.signal.aborted || record.source.kind !== 'registry' ||
+        record.source.registryId !== OFFICIAL_REGISTRY_ID || record.trustTier !== 'official') return
+    const now = this.now().getTime()
+    if (now < proof.generated || now >= proof.expires) {
+      proof.lifetime.abort()
+      return
+    }
+    if (record.extensionId !== GOOGLE_CALENDAR_ID || record.version !== GOOGLE_CALENDAR_RELEASE ||
+        record.target !== proof.target.target || record.sha256 !== proof.target.sha256 ||
+        record.revocation || record.status !== 'ready') return
+    return { artifact: structuredClone(proof.target), lifetime: proof.lifetime.signal }
+  }
   /** registryId → its sync under way, which a second caller joins instead of fetching the same files again. */
   private readonly syncing = new Map<string, Promise<CachedCatalog>>()
   private readonly iconIndexes = new Map<string, Record<string, string>>()
@@ -348,6 +376,7 @@ export class ExtensionCatalogService {
     const stored = await this.store.readRegistries()
     const officialRow = stored.find((row) => row.id === this.official.id)
     const official = { ...this.official, enabled: officialRow ? officialRow.enabled !== false : this.official.enabled }
+    if (!official.enabled) this.calendarProof?.lifetime.abort()
     return [official, ...stored.filter((row) => row.id !== this.official.id && !row.official)]
   }
 
@@ -520,6 +549,7 @@ export class ExtensionCatalogService {
     first.unref()
     return () => {
       this.ended.abort()
+      this.calendarProof?.lifetime.abort()
       clearTimeout(first)
       clearInterval(every)
     }
@@ -549,6 +579,7 @@ export class ExtensionCatalogService {
 
   /** The read-watermark → verify → write of one catalog. Call only under `withRegistryLock(registry.id)`. */
   private async acceptCatalogLocked(registry: ExtensionRegistryConfig, rawCatalog: Uint8Array, rawSignature: Uint8Array): Promise<CachedCatalog> {
+    rawCatalog = Buffer.from(rawCatalog)
     let envelope: unknown
     try {
       envelope = JSON.parse(Buffer.from(rawSignature).toString('utf8'))
@@ -570,6 +601,31 @@ export class ExtensionCatalogService {
     }
     const previous = await this.getCached(registry.id)
     const freshness = verifyCatalogFreshnessAndRevocations(catalog, previous?.lastSeenCatalogVersion, this.now())
+    // Only a fresh response checked with the built-in key can establish a Group
+    // offer. The JSON cache stores neither the original bytes nor their signature.
+    let calendar: { target: ExtensionCatalogArtifact; digest: string } | undefined
+    if (catalog.registryId === OFFICIAL_REGISTRY_ID) {
+      const entry = catalog.extensions.find(e => e.id === GOOGLE_CALENDAR_ID && e.publisher === 'mousse')
+      const release = entry?.versions.find(v => v.version === GOOGLE_CALENDAR_RELEASE && !v.yanked)
+      const target = release?.targets.find(t => t.target === 'universal' && t.sha256 === GOOGLE_CALENDAR_ARCHIVE)
+      if (registry.enabled && registry.official && !freshness.stale && target?.size === 7156 &&
+          catalog.publishers.some(p => p.id === 'mousse' && p.trustTier === 'official') &&
+          !isArtifactRevoked(catalog.revocations, { extensionId: GOOGLE_CALENDAR_ID, publisherId: 'mousse',
+            version: GOOGLE_CALENDAR_RELEASE, sha256: GOOGLE_CALENDAR_ARCHIVE })) {
+        try {
+          verifyCatalogSignature(rawCatalog, envelope, OFFICIAL_REGISTRY_PUBLIC_KEYS)
+          calendar = { target: structuredClone(target), digest: sha256HexSync(rawCatalog) }
+        } catch { /* Development and custom keys never authorize a Group provider. */ }
+      }
+      const proof = this.calendarProof
+      if (proof && !proof.lifetime.signal.aborted && calendar?.digest === proof.digest) {
+        // A periodic refresh of the same signed bytes need not interrupt an owner action.
+        calendar = undefined
+      } else {
+        this.calendarProof = undefined
+        proof?.lifetime.abort()
+      }
+    }
     const next = this.asVouched(registry, {
       schemaVersion: 1,
       registryId: registry.id,
@@ -581,6 +637,18 @@ export class ExtensionCatalogService {
     })
     await writeJsonAtomic(this.cachePath(registry.id), next)
     this.cache.set(registry.id, next)
+    if (calendar && !this.ended.signal.aborted) {
+      const lifetime = new AbortController()
+      const generated = Date.parse(catalog.generatedAt)
+      const expires = Date.parse(catalog.expiresAt)
+      const delay = expires - this.now().getTime()
+      if (delay > 0 && generated <= this.now().getTime()) {
+        const timer = setTimeout(() => lifetime.abort(), Math.min(delay, 2_147_483_647))
+        timer.unref()
+        lifetime.signal.addEventListener('abort', () => clearTimeout(timer), { once: true })
+        this.calendarProof = { ...calendar, generated, expires, lifetime }
+      }
+    }
     return next
   }
 

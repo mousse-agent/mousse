@@ -18,6 +18,9 @@ const USAGE = `Usage:
       The same on the managed server, with a stand-in for Mousse Plus. The phone app only signs in and finds the Group.
   node scripts/groups-bench.mjs prepare --only server,load
       Builds what a load run needs, and nothing else: no app, no Android and no "npm ci".
+  node scripts/groups-bench.mjs joint --phone <mousse-client checkout> [--only <scenario>[,<scenario>...]] [--avd <name>]
+      The phone paired with the desktop on one plain server: what works today (pair-and-talk), then the phone's joint
+      scenarios from that checkout. One that is not offered yet is named and not run, and the run does not pass.
   node scripts/groups-bench.mjs load [--smoke] [--fault stalls|stray]
       5,000 native clients on one server, one busy Group for half an hour and a quiet one beside it: about 40 minutes.
       --smoke is a small trial of the same in under a minute. It says nothing about the plan's targets.
@@ -35,7 +38,7 @@ async function main(argv) {
   }
   const { values, positionals } = options
   if (values.help) return console.log(USAGE)
-  const taken = new Map([['prepare', ['phone', 'only']], ['run', ['fault', 'avd', 'managed', 'sends']], ['load', ['smoke', 'fault']]]).get(positionals[0])
+  const taken = new Map([['prepare', ['phone', 'only']], ['run', ['fault', 'avd', 'managed', 'sends']], ['joint', ['phone', 'only', 'avd']], ['load', ['smoke', 'fault']]]).get(positionals[0])
   if (!taken || positionals.length > 1 || Object.entries(values).some(([name, value]) => !taken.includes(name) || !value)) throw new Missing(USAGE)
   if (process.platform !== 'linux' || process.arch !== 'x64') throw new Missing('the bench runs on Linux on x86-64 only')
   if (positionals[0] === 'prepare') {
@@ -46,6 +49,7 @@ async function main(argv) {
   }
   // At once: a program that could not be ended must not hold the bench open, and the kernel ends it with the bench.
   if (positionals[0] === 'load') process.exit(await (await import('./groups-bench/load.mjs')).runLoad(values))
+  if (positionals[0] === 'joint') process.exit(await (await import('./groups-bench/joint-run.mjs')).runJoint(values))
   const { runBench } = await import('./groups-bench/run.mjs')
   process.exit(await runBench(values))
 }

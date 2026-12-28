@@ -17,8 +17,8 @@ const rights = {
   abilities: [{ ...answer, kind: 'answer' }]
 }
 const runtime = (call: RoleRuntime['call'], options: Partial<RoleRuntime> = {}) =>
-  createRoleHandlers({ groupId, roles: true, rights: true, call,
-    current: async () => ({ revision: '7', botIds: [botId] }), ...options })
+  createRoleHandlers({ groupId, roles: true, rights: true, call, still: () => true,
+    current: async () => ({ role: 'admin', revision: '7', botIds: [botId] }), ...options })
 
 it('exposes just the verified methods and returns a read-only roster after demotion', async () => {
   const handlers = runtime(async () => ({ ...roles, canEdit: false }), { methods: ['groups.roles.list'] })
@@ -31,11 +31,13 @@ it('accepts an empty member projection and refuses to expose the full holder lis
     runtime(async () => ({ ...rights, canEdit: false, set, abilities }))['groups.rights.read']!({ groupId, botId })
   await expect(read([])).resolves.toMatchObject({ abilities: [], set: true })
   await expect(read(rights.abilities)).rejects.toMatchObject({ code: 'cannot_check' })
-  await expect(read([], false)).rejects.toMatchObject({ code: 'cannot_check' })
-  await expect(read([{ ...rights.abilities[0], to: [] }])).resolves.toMatchObject({ abilities: [{ to: [] }] })
+  await expect(read([], false)).resolves.toMatchObject({ canEdit: false, set: false, abilities: [] })
+  const usable = [{ ...rights.abilities[0], to: [] }]
+  await expect(read(usable, false)).rejects.toMatchObject({ code: 'cannot_check' })
+  await expect(read(usable)).resolves.toMatchObject({ abilities: [{ to: [] }] })
 })
 
-it('keeps legacy runners distinct from explicitly granting nobody, with catalogue version independent of revision', async () => {
+it('shows editors an empty selection for unset and explicitly empty grants, independent of Group revision', async () => {
   for (const set of [false, true]) {
     const handlers = runtime(async () => ({ ...rights, set, abilities: [{ ...rights.abilities[0], to: [] }] }), { roles: false })
     expect(handlers['groups.roles.save']).toBeUndefined()
@@ -72,7 +74,7 @@ it('rejects unconfirmed native state instead of presenting it as editable', asyn
 
 it('withholds a result after revocation, removal, a revision change or a cancelled connection', async () => {
   for (const snapshot of [{ revision: '8', botIds: [botId] }, { revision: '7', botIds: [] }])
-    await expect(runtime(async () => rights, { current: async () => snapshot })['groups.rights.read']!({ groupId, botId }))
+    await expect(runtime(async () => rights, { current: async () => ({ ...snapshot, role: 'admin' }) })['groups.rights.read']!({ groupId, botId }))
       .rejects.toMatchObject({ code: 'stale_revision' })
   const revoked = runtime(async () => roles, { current: async () => { throw new DomainRpcError('access_denied', '') } })
   await expect(revoked['groups.roles.save']!({ ...change, ...role })).rejects.toMatchObject({ code: 'cannot_check' })
@@ -87,10 +89,19 @@ it('returns the current list after a committed creation races another change, wi
   const handlers = runtime(async method => {
     calls.push(method)
     return method === 'groups.roles.save' ? roles : latest
-  }, { current: async () => ({ revision: '8', botIds: [] }) })
+  }, { current: async () => ({ role: 'admin', revision: '8', botIds: [] }) })
   await expect(handlers['groups.roles.save']!({ ...change, name: role.name, memberIds: role.memberIds }))
     .resolves.toEqual(latest)
   expect(calls).toEqual(['groups.roles.save', 'groups.roles.list'])
+})
+
+it('discards the editor receipt when demotion overtakes a committed rights save', async () => {
+  const handlers = runtime(async method => method === 'groups.rights.save' ? rights : {
+    ...rights, version: 8, canEdit: false, abilities: []
+  }, { current: async () => ({ role: 'member', revision: '8', botIds: [botId] }) })
+  await expect(handlers['groups.rights.save']!(save)).resolves.toMatchObject({
+    version: 8, canEdit: false, abilities: []
+  })
 })
 
 it('keeps the original operation pending when the fresh projection is stale or missing', async () => {
@@ -98,16 +109,16 @@ it('keeps the original operation pending when the fresh projection is stale or m
   const handlers = runtime(async method => {
     calls.push(method)
     return rights
-  }, { current: async () => ({ revision: '8', botIds: [botId] }) })
+  }, { current: async () => ({ role: 'admin', revision: '8', botIds: [botId] }) })
   await expect(handlers['groups.rights.save']!(save)).rejects.toMatchObject({ code: 'cannot_check' })
   expect(calls).toEqual(['groups.rights.save', 'groups.rights.read'])
   let revision = 8
   const rollback = runtime(async () => roles, {
-    current: async () => ({ revision: String(revision--), botIds: [] })
+    current: async () => ({ role: 'admin', revision: String(revision--), botIds: [] })
   })
   await expect(rollback['groups.roles.remove']!({ ...change, roleId })).rejects.toMatchObject({ code: 'cannot_check' })
   const noRead = runtime(async () => roles, {
-    methods: ['groups.roles.remove'], current: async () => ({ revision: '8', botIds: [] })
+    methods: ['groups.roles.remove'], current: async () => ({ role: 'admin', revision: '8', botIds: [] })
   })
   await expect(noRead['groups.roles.remove']!({ ...change, roleId })).rejects.toMatchObject({ code: 'cannot_check' })
 })

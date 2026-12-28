@@ -7,6 +7,7 @@ import { exactCall, type CalendarCall } from './inputs'
 
 type Kind = CalendarCall['ability']
 type Pin = {
+  grantId?: string
   kind: Kind
   installationId: string
   toolName: string
@@ -31,7 +32,7 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 /** Called at owner selection, never to refresh an existing binding on the fly. */
-export function calendarPin(kind: Kind, tool: McpToolDescriptor): Pin | undefined {
+export function calendarPin(kind: Kind, tool: McpToolDescriptor, grantId?: string): Pin | undefined {
   const { installationId, configRevision, profileId, providerName, toolName, inputSchema, outputSchema } = tool
   if (!installationId || !configRevision || !profileId || !providerName || !toolName || tool.schemaError ||
       inputSchema?.type !== 'object' || outputSchema?.type !== 'object' ||
@@ -48,7 +49,7 @@ export function calendarPin(kind: Kind, tool: McpToolDescriptor): Pin | undefine
   } else if (kind !== 'create_event' || !has('title', 'string') || !has('invitees', 'array') ||
       !record(output.eventId) || output.eventId.type !== 'string') return
   return {
-    kind, installationId, configRevision, profileId, providerName, toolName,
+    kind, installationId, configRevision, profileId, providerName, toolName, ...(grantId && { grantId }),
     schemaDigest: revisionFromValue(inputSchema), outputDigest: revisionFromValue(outputSchema)
   }
 }
@@ -70,7 +71,8 @@ export function mcpCalendar(manager: Pick<McpManager, 'lookupTool' | 'callTool'>
       bindings.assertCurrent(fence, ability, resource, pin)
       const live = manager.lookupTool(pin.providerName)
       if (!live) throw new Error('Calendar unavailable')
-      const actual = calendarPin(ability, live)
+      // The isolated manager checks the selected grant against the protected session.
+      const actual = calendarPin(ability, live, pin.grantId)
       if (!actual || revisionFromValue(pin) !== revisionFromValue(actual)) changed()
     }
     check()

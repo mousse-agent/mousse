@@ -1,7 +1,7 @@
 // One private Spaces server on loopback with made-up people: its certificates, keys and Group, and its starts and stops.
 import { X509Certificate, createHash } from 'node:crypto'
 import { connect } from 'node:net'
-import { copyFileSync, cpSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Failed, freePort, own, plainEnv, run, until } from './lib.mjs'
 import { readDevices } from './record.mjs'
@@ -13,6 +13,7 @@ export class Server {
   constructor({ binary, folder, log, limits = [] }) {
     this.binary = binary
     this.limits = limits
+    this.ip = '127.0.0.1'
     this.folder = folder
     this.data = join(folder, 'data')
     this.log = log
@@ -47,7 +48,7 @@ export class Server {
     this.ca = new X509Certificate(readFileSync(this.file('ca.pem'))).raw
     this.spki = createHash('sha256').update(leaf.publicKey.export({ type: 'spki', format: 'der' })).digest('hex')
     this.key = await this.keygen('server.key')
-    this.address = `127.0.0.1:${(this.port = await freePort())}`
+    this.address = `${this.ip}:${(this.port ??= await freePort())}`
   }
 
   /** With the server stopped: a Group whose owner holds `ownerKey`, and one more member. Gives their IDs. */
@@ -68,10 +69,23 @@ export class Server {
     writeFileSync(join(folder, 'profile.json'), JSON.stringify({ version: 1, profileId, address: `127.0.0.1:${port}`, serverKey: this.key, spki: this.spki, groups }), { mode: 0o600 })
   }
 
-  /** How it is started: with its files, for the one person who may make Groups. */
+  /**
+   * How it is started: with its files, for the one person who may make Groups. With `pairCreator` that person is not
+   * known yet: the server writes a one-use setup link and code to `creator.code`, and keeps the key of whoever claims
+   * creator rights with them in `creator` (`mousse-spaces serve ... @CREATOR_FILE`).
+   */
   async command() {
+    if (this.pairCreator) return ['serve', this.data, this.address, ...this.files(), '@' + this.file('creator')]
     this.creator ??= await this.keygen('creator.key')
     return ['serve', this.data, this.address, ...this.files(), this.creator]
+  }
+
+  /** The setup link and code a started server with `pairCreator` wrote for its creator, until one claims them. */
+  creatorCode(ms = 20_000) {
+    return until('the server writes the setup link and code for its creator', ms, () => {
+      const [link, code] = existsSync(this.file('creator.code')) ? readFileSync(this.file('creator.code'), 'utf8').trim().split(/\s+/) : []
+      return link && code ? { link, code } : undefined
+    })
   }
   files() {
     return ['leaf.der', 'leaf.p8', 'server.key'].map((name) => this.file(name))
@@ -87,7 +101,7 @@ export class Server {
     await until('the server listens', 20_000, () => {
       if (!this.running()) throw new Failed('the server ended while starting')
       return new Promise((done) => {
-        const socket = connect(this.port, '127.0.0.1', () => (socket.destroy(), done(true)))
+        const socket = connect(this.port, this.ip, () => (socket.destroy(), done(true)))
         socket.once('error', () => done(undefined))
       })
     })

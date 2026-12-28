@@ -15,6 +15,14 @@ export function visible(text: string): boolean {
   return typeof text === 'string' && !/[\p{Cc}\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}]/u.test(text.replaceAll('\n', ''))
 }
 
+// Allow joiners and variation selectors only inside recognized emoji sequences.
+// Inspect a copy so the reviewed, hashed and delivered bytes remain identical.
+const answerFormatting = new RegExp('\\t|\\p{RGI_Emoji_ZWJ_Sequence}|\\p{Emoji_Keycap_Sequence}|\\p{Basic_Emoji}', 'gv')
+
+export function visibleAnswer(text: string): boolean {
+  return typeof text === 'string' && visible(text.replace(answerFormatting, ''))
+}
+
 export function describeFile({ name, base64, photo }: File): ApprovalCard['files'][number] {
   const bytes = Buffer.byteLength(base64, 'base64')
   return photo ? { name, bytes, preview: 'data:image/png;base64,' + base64 } : { name, bytes, hiddenDetails: true }
@@ -41,7 +49,7 @@ async function prepareFile({ name, bytes }: DraftFile): Promise<File> {
 
 export async function prepareAnswer(text: string, files: DraftFile[]): Promise<Answer> {
   if (files.length > 10 || [...text].length > 4000) return emptyAnswer('too_long')
-  if (!visible(text) || (!text.trim() && !files.length)) return emptyAnswer('failed')
+  if (!visibleAnswer(text) || (!text.trim() && !files.length)) return emptyAnswer('failed')
   const answer: Answer = { text, files: [] }
   try {
     for (const file of structuredClone(files)) answer.files.push(await prepareFile(file))

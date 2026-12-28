@@ -723,6 +723,7 @@ export class BotChatProjection {
       ...(escalation ? { ask: this.card(escalation) } : {}),
       ...(row.error ? { error: row.error } : {}),
       ...(row.activationId ? { activationId: row.activationId } : {}),
+      ...(row.workedMs !== undefined ? { workedMs: row.workedMs } : {}),
       ...(row.author === 'owner' && row.activationId && this.store.spokenWaitsFor(row.botId, row.activationId) ? { waitsForAnswer: true as const } : {}),
       ...(filesOf(row).length ? { attachments: filesOf(row) } : {}),
       ...(appletsOf(row).length ? { applets: appletsOf(row) } : {}),

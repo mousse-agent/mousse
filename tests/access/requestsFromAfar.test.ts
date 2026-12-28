@@ -125,7 +125,8 @@ describe('a device that used an invitation of that computer', () => {
     expect(approve).not.toHaveBeenCalled()
     vi.restoreAllMocks()
     expect(mac.mms.netEngine.status().approvals).toEqual([])
-    expect(mac.fake!.requests.at(-1)).toMatchObject({ op: 'invite.cancel', invitation: (approval as { invitation?: string }).invitation })
+    // The computer's own routine requests can come after it.
+    expect(mac.fake!.requests).toContainEqual(expect.objectContaining({ op: 'invite.cancel', invitation: (approval as { invitation?: string }).invitation }))
   }, 60_000)
 
   it('is not turned away by a no to the question once it has its yes', async () => {

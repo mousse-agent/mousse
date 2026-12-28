@@ -121,6 +121,28 @@ function columnWidths() {
   }
 }
 
+/** Presses `button`, which starts the panel's slide, holds the slide still and reads the page at each share of its way. */
+function readAlongSlide<T>(button: string, progress: number[], read: () => T): T[] {
+  const panel = document.querySelector<HTMLElement>('main[data-mousse="panel"]')!
+  flushSync(() => document.querySelector<HTMLButtonElement>(`button[aria-label="${button}"]`)!.click())
+  getComputedStyle(panel).marginRight
+  const slide = panel.getAnimations().find(animation => animation instanceof CSSTransition && animation.transitionProperty === '--panel-out')
+  if (!slide) throw new Error(`${button} did not start the panel slide`)
+  slide.pause()
+  const duration = Number(slide.effect!.getComputedTiming().duration)
+  const readings = progress.map(share => {
+    slide.currentTime = duration * share
+    return read()
+  })
+  slide.finish()
+  return readings
+}
+
+function columnLefts() {
+  const chat = document.querySelector('.sidebar [data-mousse="chat"]')!
+  return ['.an-message-list > div', '.chat-input-area'].map(part => chat.querySelector(part)!.getBoundingClientRect().left)
+}
+
 ;(window as any).qa = {
   bind: () => bind(),
   live: () => Boolean(document.querySelector('[data-mousse="chat"]:not([data-warm-start]) .an-message-list [data-turn-key]')),
@@ -134,20 +156,11 @@ function columnWidths() {
   closeSubagent: () => {
     setAnimationSpeed('normal')
     const before = columnWidths()
-    const close = document.querySelector<HTMLButtonElement>('button[aria-label="Close Subagent"]')!
-    const panel = close.closest<HTMLElement>('main')!
-    flushSync(() => close.click())
-    getComputedStyle(panel).marginRight
-    const slide = panel.getAnimations().find(animation => animation instanceof CSSTransition && animation.transitionProperty === '--panel-out')
-    if (!slide) throw new Error('Closing the tab did not start the panel slide')
-    slide.pause()
-    const duration = Number(slide.effect!.getComputedTiming().duration)
-    const during = [0.25, 0.5, 0.75, 0.99].map(progress => {
-      slide.currentTime = duration * progress
-      return columnWidths()
-    })
-    slide.finish()
-    return { before, during }
+    return { before, during: readAlongSlide('Close Subagent', [0.25, 0.5, 0.75, 0.99], columnWidths) }
+  },
+  openPanel: () => {
+    applyChatWidth('normal')
+    return { before: columnLefts(), during: readAlongSlide('Show panel', [0, 0.25, 0.5, 0.75], columnLefts) }
   },
   // Every slide and width transition in the workspace has ended: the widths are the ones the layout keeps.
   still: () => !document.querySelector('.app-workspace')!.getAnimations({ subtree: true }).some(animation => animation instanceof CSSTransition),

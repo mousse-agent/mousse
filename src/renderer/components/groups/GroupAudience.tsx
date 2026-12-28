@@ -1,40 +1,21 @@
-import { useSyncExternalStore } from 'react'
-import type { GroupAudience, GroupReader } from '../../../shared/groupPermissions'
-import { Eye } from '../../lib/icons'
+import { useSyncExternalStore, type ReactNode } from 'react'
+import type { GroupAudience } from '../../../shared/groupPermissions'
+import { Eye, Lock } from '../../lib/icons'
 import { useGroupPermissions, useGroupRead, useOffered } from '../../stores/groupPermissions'
 import { useGroupsStore, type GroupView } from '../../stores/groupsStore'
-
-export const CANT_CHECK = 'Can’t check who can read this right now.'
-
-/** Who can read, in words. `why` in brackets is for those the person did not choose. */
-export function because({ why, botId }: GroupReader, bots: GroupAudience['bots']): string {
-  const bot = bots.find((b) => b.botId === botId)?.name
-  if (why === 'bot_owner') return bot ? `${bot}’s owner` : 'owns a bot here'
-  if (why === 'runs_computer') return bot ? `runs ${bot}’s computer` : 'runs a bot’s computer'
-  return why === 'group_owner' ? 'Group owner' : ''
-}
-const list = (names: string[]) => (names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`)
-
-/** "Only you, Scout, Sam (Scout’s owner) and Ana (Group owner)". */
-export function readerWords(audience: GroupAudience, me: string, { most = Infinity }: { most?: number } = {}): string {
-  const mine = audience.readers.find((r) => r.memberId === me)
-  const others = audience.readers.filter((r) => r !== mine)
-  // Those who did not have to be chosen are named first after the bots: they are the ones a person may not expect.
-  const chosen = others.filter((r) => !because(r, audience.bots))
-  const brought = others.filter((r) => because(r, audience.bots))
-  const names = [
-    ...(mine ? ['you'] : []),
-    ...audience.bots.map((b) => b.name),
-    ...chosen.map((r) => r.name),
-    ...brought.map((r) => `${r.name} (${because(r, audience.bots)})`)
-  ]
-  if (names.length <= most) return list(names)
-  // Cutting never hides somebody who was not chosen.
-  const kept = names.filter((_, i) => i < most - brought.length || i >= names.length - brought.length)
-  return list([...kept, `${names.length - kept.length} more`])
-}
+import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
+import { RosterAvatar } from './GroupEditors'
+import { because, CANT_CHECK, readerWords } from './readerWords'
 
 const never = () => () => {}
+/** A disconnected or refused watch can miss a change to who reads a conversation. */
+export function useServerAway(): boolean {
+  const chat = useGroupsStore((s) => s.chat)
+  return useSyncExternalStore(chat?.store.subscribe ?? never, () => {
+    const live = chat?.store.getState().live
+    return live === 'reconnecting' || live === 'full'
+  })
+}
 /**
  * Who can read the channel shown. The service says so. An older one does not: then only what the Group's own details
  * confirm is said, its members, and nothing at all when those are not complete.
@@ -43,11 +24,7 @@ export function useChannelAudience(view: GroupView): GroupAudience | undefined {
   const { group, channel } = view
   const online = useGroupsStore((s) => s.online)
   const chat = useGroupsStore((s) => s.chat)
-  // A disconnected or refused watch can miss a change to who reads the channel.
-  const away = useSyncExternalStore(chat?.store.subscribe ?? never, () => {
-    const live = chat?.store.getState().live
-    return live === 'reconnecting' || live === 'full'
-  })
+  const away = useServerAway()
   // The messages come first: until those of this channel, as it is now, are there, nobody is asked who can read them.
   const ready = useSyncExternalStore(chat?.store.subscribe ?? never, () => {
     if (!chat) return true
@@ -78,17 +55,56 @@ export function useChannelAudience(view: GroupView): GroupAudience | undefined {
 }
 
 /** At the top of a conversation: who can read it. Pressed, it shows every name. */
-export function AudienceLine({ audience, me, onOpen }: { audience: GroupAudience | undefined; me: string; onOpen: () => void }) {
+export function AudienceLine({ audience, me, onOpen }: { audience: GroupAudience | undefined; me: string; onOpen?: () => void }) {
   const words = !audience
     ? CANT_CHECK
     : audience.everyone
       ? 'Everyone in the Group can read this'
       : `${readerWords(audience, me, { most: 4 }).replace(/^you/, 'You')} can read this`
   const full = audience && !audience.everyone ? readerWords(audience, me) : undefined
-  return (
-    <button type="button" className="group-audience" title={full} onClick={onOpen}>
+  const inside = (
+    <>
       <Eye size={13} aria-hidden="true" />
       <span>{words}</span>
+    </>
+  )
+  return onOpen ? (
+    <button type="button" className="group-audience" title={full} onClick={onOpen}>
+      {inside}
     </button>
+  ) : (
+    <p className="group-audience" title={full}>
+      {inside}
+    </p>
+  )
+}
+
+/** Above the box of a private conversation, before anything is typed. A closed lock is not "only me and the bot". */
+export function PrivateReaders({ audience, me, children }: { audience: GroupAudience; me: string; children?: ReactNode }) {
+  return (
+    <p className="group-private-readers">
+      <Lock size={13} aria-hidden="true" />
+      <span role="status">Only {readerWords(audience, me)}</span>
+      {children}
+    </p>
+  )
+}
+
+/** Every reader, with why. */
+export function ReaderRows({ audience, me, title = 'Who can read' }: { audience: GroupAudience; me: string; title?: string }) {
+  return (
+    <SettingsGroup
+      title={`${title} · ${audience.readers.length}`}
+      description={audience.laterReadEarlier ? 'People added later can read earlier messages too.' : 'People added later read only from then on.'}
+    >
+      {audience.readers.map((reader) => (
+        <SettingsRow
+          key={reader.memberId}
+          leading={<RosterAvatar name={reader.name} />}
+          title={reader.name + (reader.memberId === me ? ' (you)' : '')}
+          control={<span className="group-reader-why">{because(reader, audience.bots)}</span>}
+        />
+      ))}
+    </SettingsGroup>
   )
 }

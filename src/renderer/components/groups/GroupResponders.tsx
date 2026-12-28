@@ -2,16 +2,18 @@ import { Fragment, type KeyboardEvent, type ReactNode, useCallback, useEffect, u
 import { createPortal } from 'react-dom'
 import type { GroupInfo } from '../../../shared/groups'
 import type { Responder, ResponderModel } from '../../../shared/groupResponders'
-import { Bot, Eye, Lock, Monitor, Pause, Pencil, Play, RefreshCw, Trash2 } from '../../lib/icons'
+import { Bot, Eye, Lock, Monitor, Pause, Pencil, Play, RefreshCw, Trash2, Users } from '../../lib/icons'
 import { normalizeName, useGroupsStore, validName, type GroupView } from '../../stores/groupsStore'
+import { useOffered } from '../../stores/groupPermissions'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
 import { Select } from '../ui/Select'
 import { parseWireBotLook } from './groupBotLooks'
-import { readerWords, useChannelAudience } from './GroupAudience'
+import { openBotSheet } from './GroupBotSheet'
+import { useChannelAudience } from './GroupAudience'
+import { readerWords } from './readerWords'
 import { RosterAvatar } from './GroupEditors'
 import { GroupFact, GroupPane } from './GroupPane'
-import { GroupResponderPeople } from './GroupResponderPeople'
 import { sameNames } from './sameNames'
 import { canAddBot, INSTRUCTIONS_MAX, useGroupResponders, type GroupResponders } from './useGroupResponders'
 import '../../styles/group-responders.css'
@@ -50,6 +52,9 @@ export function GroupBots({
 }) {
   const { group } = view
   const { listed, failed, busy, alert, online } = responders
+  const offers = useOffered(group.groupId)
+  // Everyone can see what a bot can do for them. The sheet itself says whether anything can be changed.
+  const canOpen = (b: GroupInfo['bots'][number]) => offers('groups.rights.read') && !b.inactive
   const marks = sameNames(bots.map((b) => ({ id: b.botId, name: b.name })))
   return (
     <SettingsGroup title={'Bots · ' + bots.length} className="group-responders" action={action}>
@@ -91,8 +96,19 @@ export function GroupBots({
             control={
               b.inactive ? (
                 'Inactive'
-              ) : mine || canRemove?.(b) ? (
+              ) : mine || canRemove?.(b) || canOpen(b) ? (
                 <span className="group-responder-actions">
+                  {canOpen(b) && (
+                    <button
+                      type="button"
+                      className="settings-icon-btn"
+                      title="What it can do"
+                      aria-label={'What ' + called + ' can do'}
+                      onClick={() => openBotSheet({ groupId: group.groupId, botId: b.botId })}
+                    >
+                      <Users size={14} />
+                    </button>
+                  )}
                   {mine && (<>
                   <button
                     type="button"
@@ -153,7 +169,7 @@ export function GroupBots({
   )
 }
 
-/** Adds a bot to the channel shown, or changes one: its model, what it is told and who can ask it. Its name stays. */
+/** Adds a bot to the channel shown, or changes one: its model and what it is told. Its name stays. Who can ask it is on its own sheet. */
 export function GroupResponderDialog({
   view,
   bot,
@@ -174,20 +190,11 @@ export function GroupResponderDialog({
   const [name, setName] = useState(start?.name ?? '')
   const [model, setModel] = useState(start ? modelKey(start) : '')
   const [instructions, setInstructions] = useState(start?.instructions ?? '')
-  const [allowed, setAllowed] = useState(start?.allowed ?? [me])
-  const [everyone, setEveryone] = useState(!!start?.everyone)
-  const [followUp, setFollowUp] = useState(start?.followUp ?? '')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState(sent ? 'Can’t confirm yet. Try again to finish.' : '')
   const nameField = useRef<HTMLInputElement>(null)
   const models = responders.listed?.models ?? []
   const picked = models.find((m) => modelKey(m) === model)
-  const others = responders.listed?.bots.filter((b) => b.botId !== bot?.botId) ?? []
-  const next = others.find((b) => b.botId === followUp)
-  const nextModel = next && models.find((m) => modelKey(m) === modelKey(next))
-  const sources = bot ? others.filter((b) => b.followUp === bot.botId) : []
-  const marks = sameNames(group.bots.map((b) => ({ id: b.botId, name: b.name })))
-  const called = ({ botId, name }: Responder) => (marks.has(botId) ? `${name} · ID ${marks.get(botId)}` : name)
   const named = validName(name, false)
   const locked = saving || !!sent
   const account = responders.listed?.account
@@ -212,8 +219,10 @@ export function GroupResponderDialog({
       instanceId: picked!.instanceId,
       model: picked!.model,
       instructions: instructions.trim(),
-      ...(everyone ? { allowed: [me], everyone } : { allowed: allowed.filter((id) => channel.memberIds.includes(id)) }),
-      ...(next ? { followUp: next.botId } : {})
+      // Its record is kept as it was. Neither these people nor a follow-up is granted anything by it.
+      allowed: bot?.allowed.filter((id) => channel.memberIds.includes(id)) ?? [me],
+      ...(bot?.everyone ? { everyone: true as const } : {}),
+      ...(bot?.followUp && responders.listed?.bots.some((b) => b.botId === bot.followUp) ? { followUp: bot.followUp } : {})
     }
     setSaving(true)
     setError('')
@@ -257,8 +266,7 @@ export function GroupResponderDialog({
               your account.
             </GroupFact>
             <GroupFact icon={Lock}>
-              It gets only the message that asks it
-              {!!sources.length && `, and answers from ${sources.map(called).join(', ')} to follow up on`}. It can’t see your chats or files, and has no tools.
+              It gets only the message that asks it. It can’t see your chats or files, and has no tools.
             </GroupFact>
             <GroupFact icon={Monitor}>It answers while Mousse runs on this computer.</GroupFact>
           </>
@@ -322,36 +330,10 @@ export function GroupResponderDialog({
           Its answers can give these away, so leave out anything private.
           {left <= 200 && ` ${left} characters left.`}
         </p>
-        <GroupResponderPeople
-          view={view}
-          allowed={allowed}
-          onAllowed={setAllowed}
-          everyone={everyone}
-          onEveryone={setEveryone}
-          disabled={locked}
-        />
-        {!!others.length && (
-          <div className="group-responder-field">
-            <span>Follow-up bot (optional)</span>
-            <Select
-              ariaLabel="Follow-up bot"
-              disabled={locked}
-              value={next?.botId ?? ''}
-              onChange={setFollowUp}
-              options={[
-                { value: '', label: 'None' },
-                ...others.map((b) => ({ value: b.botId, label: called(b) + (b.state === 'paused' ? ' · Paused' : '') }))
-              ]}
-            />
-            {next && (
-              <p>
-                After this bot answers, <strong>{next.name}</strong> gets that answer
-                {nextModel && ` on ${nextModel.label}`} and can post one follow-up. Both bots must let the person ask. Each
-                follow-up is an extra model call.
-              </p>
-            )}
-          </div>
-        )}
+        <p>
+          {bot ? 'Who can ask it is' : 'Nobody can ask it at first. Who can is'} chosen by the Group owner or an admin, under “What it can do” in the
+          list of bots.
+        </p>
         {error && <p ref={problem} role="alert">{error}</p>}
         <div role="status" className="group-create-status">
           {saving ? 'Saving…' : !responders.online ? 'Reconnect to save.' : ''}
@@ -366,6 +348,7 @@ export function GroupResponderDialog({
 export function useBotSetup(view: GroupView, label: string) {
   const responders = useGroupResponders(view)
   const { online, busy } = useGroupsStore()
+  const own = useOffered(view.group.groupId)('groups.personal.add')
   const [setup, setSetup] = useState<{ bot?: Responder } | null>(null)
   const end = useCallback(() => setSetup(null), [])
   const { groupId } = view.group
@@ -375,10 +358,19 @@ export function useBotSetup(view: GroupView, label: string) {
   return {
     responders,
     edit: (bot: Responder) => setSetup({ bot }),
-    add: responders.failed !== 'absent' && canAddBot(view) && (
-      <button className="settings-btn" disabled={busy || !online || !responders.listed} onClick={() => setSetup({})}>
-        {label}
-      </button>
+    add: canAddBot(view) && (
+      <>
+        {responders.failed !== 'absent' && (
+          <button className="settings-btn" disabled={busy || !online || !responders.listed} onClick={() => setSetup({})}>
+            {label}
+          </button>
+        )}
+        {own && (
+          <button className="settings-btn" disabled={busy || !online} onClick={() => openBotSheet({ groupId, add: true })}>
+            Add my own bot
+          </button>
+        )}
+      </>
     ),
     dialog: setup && (
       <GroupResponderDialog view={view} bot={setup.bot} responders={responders} onClose={end} />
