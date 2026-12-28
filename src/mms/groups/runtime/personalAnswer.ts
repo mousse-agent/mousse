@@ -125,24 +125,27 @@ async function permitted(binding: PersonalBinding, asker: string,
       rights.skills.length !== admission.skills.length || rights.abilities.filter(a => a.abilityId === 'answer').length !== 1 ||
       !admission.skills.every(s => rights.skills.some(r => r.on === enabled(s) && r.id === s.id) &&
         (!enabled(s) || current.skills.some(r => r.id === s.id && r.text === s.text)))) return
-  const grant = admission.grants.find(g => g.ability === ability)
   const answer = rights.abilities.find(a => a.abilityId === 'answer')
   const member = current.members.find(m => m.memberId === asker)
-  if (!grant || grant.abilityVersion !== 1 || !answer || answer.version !== 1 || answer.paused ||
-      answer.kind !== 'answer' || !member || member.guest || grant.groupOwner !== current.groupOwner ||
+  if (!answer || answer.version !== 1 || answer.paused || !current.enabled.includes('answer') ||
+      answer.kind !== 'answer' || !member || member.guest ||
       rights.groupOwner !== current.groupOwner) return
-  // Native may_answer includes the bot owner independently of the chosen
-  // additional holders. The caller also requires a live allowed row on each read.
-  const own = ability === 'answer' && asker === memberId && member.stay === admission.owner
-  const holders = ability === 'answer' ? answer.to : rights.privateAnswers
-  const allowed = own || grant.to.some(holder => holders?.some(h => {
-    if (holder === 'everyone') return h.kind === 'everyone'
-    if ('person' in holder) return h.kind === 'person' && h.memberId === asker && holder.person === asker && holder.stay === member.stay
-    return h.kind === 'role' && h.roleId === holder.role && grant.agreed?.some(j =>
-      j.role === holder.role && j.stay === member.stay && current.roles.some(r =>
-        r.id === j.role && r.joins.some(now => now.stay === j.stay && now.joinId === j.joinId)))
-  }))
-  if (!allowed) return
+  const holds = (kind: 'answer' | 'private_answers') => {
+    const grant = admission.grants.find(g => g.ability === kind)
+    if (!grant || grant.abilityVersion !== 1 || grant.groupOwner !== current.groupOwner) return false
+    // The ordinary answer right includes the bot owner. Reading notes always
+    // needs an explicit grant, even in an owner-only conversation.
+    if (kind === 'answer' && asker === memberId && member.stay === admission.owner) return true
+    const holders = kind === 'answer' ? answer.to : rights.privateAnswers
+    return grant.to.some(holder => holders?.some(h => {
+      if (holder === 'everyone') return h.kind === 'everyone'
+      if ('person' in holder) return h.kind === 'person' && h.memberId === asker && holder.person === asker && holder.stay === member.stay
+      return h.kind === 'role' && h.roleId === holder.role && grant.agreed?.some(j =>
+        j.role === holder.role && j.stay === member.stay && current.roles.some(r =>
+          r.id === j.role && r.joins.some(now => now.stay === j.stay && now.joinId === j.joinId)))
+    }))
+  }
+  if (!holds('answer') || (ability === 'private_answers' && !holds('private_answers'))) return
   // Discovery of local skills can outlast the login or an edit. Check the
   // signed version and exact sealed choices once more before returning text.
   const latest = await live.runner(botId, signal)

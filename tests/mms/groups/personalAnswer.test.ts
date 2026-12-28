@@ -36,6 +36,10 @@ it('binds the answer to the sealed selection, device, exact join and current ver
   expect(await privatePin('me')).toBeUndefined()
   const allowed = await privatePin()
   expect(typeof allowed).toBe('string')
+  rights.abilities[0].to = []
+  expect(await privatePin()).toBeUndefined()
+  rights.abilities[0].to = [{ kind: 'role', roleId: 'role' }]
+  expect(await privatePin()).toBe(allowed)
   Object.assign(rights, { privateAnswers: [] })
   expect(await privatePin()).toBeUndefined()
   Object.assign(rights, { privateAnswers: [{ kind: 'role', roleId: 'role' }] })
