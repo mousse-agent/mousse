@@ -131,7 +131,7 @@ function createSettings(scope: CalendarSettingsScope) {
     providers.set(toolId, { toolId, name: server.name, installationId })
   }
 
-  const attempts = new Map<string, AbortController>()
+  const attempts = new Map<string, { controller: AbortController; finished: Promise<void> }>()
   const cancelled = new Set<string>()
   let revision = 0
   let changing = false
@@ -194,7 +194,11 @@ function createSettings(scope: CalendarSettingsScope) {
     const live = AbortSignal.any([controller.signal, signal])
     changing = true
     revision++
-    if (action === 'connect') attempts.set(id, controller)
+    let finish: (() => void) | undefined
+    if (action === 'connect') {
+      const finished = new Promise<void>(resolve => { finish = resolve })
+      attempts.set(id, { controller, finished })
+    }
     try {
       const { installationId } = provider
       pending = { action, installationId, reserve: record.reserve }
@@ -212,6 +216,7 @@ function createSettings(scope: CalendarSettingsScope) {
       pending = undefined
       if (action === 'connect') attempts.delete(id)
       changing = false
+      finish?.()
     }
   }
 
@@ -230,7 +235,13 @@ function createSettings(scope: CalendarSettingsScope) {
     'groups.tools.cancel': (input, signal) => guarded(input.groupId, signal, async () => {
       if (!validPermissionInput('groups.tools.cancel', input)) fail()
       cancelled.add(input.attemptId)
-      attempts.get(input.attemptId)?.abort()
+      const attempt = attempts.get(input.attemptId)
+      if (attempt) {
+        attempt.controller.abort()
+        // The sheet immediately reads the list again. Release this attempt's
+        // installation and action guard before acknowledging cancellation.
+        await attempt.finished
+      }
       return {}
     }),
     'groups.tools.remove': (input, signal) => guarded(input.groupId, signal, async live => {

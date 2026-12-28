@@ -87,6 +87,7 @@ function filteredSession(methods: readonly FilteredOp[], lifetime: AbortSignal, 
 /** One instance per profile. GroupService owns the native watch and checks its identity.
  * A fresh per-Group offer is required even when another window already holds the watch. */
 export class PrivateSessions {
+  constructor(private readonly revokeOwner?: (groupId?: string) => void) {}
   private readonly readers = new Map<string, Reader>()
   private readonly requests = new Map<string, { controller: AbortController; methods?: readonly (typeof requestOps[number])[] }>()
   private approvals?: AbortController
@@ -99,6 +100,7 @@ export class PrivateSessions {
   }
 
   invalidate(groupId: string) {
+    this.revokeOwner?.(groupId)
     this.invalidateRequests(groupId)
     // A Group revision invalidates any in-flight profile snapshot, but the signed-in
     // profile still receives future card wakes without an open Group.
@@ -133,6 +135,7 @@ export class PrivateSessions {
   }
 
   clear() {
+    this.revokeOwner?.()
     this.invalidateApprovals()
     for (const id of [...this.requests.keys()]) this.invalidateRequests(id)
     for (const id of [...this.readers.keys()]) this.invalidate(id)

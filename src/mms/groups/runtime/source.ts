@@ -6,6 +6,7 @@ import { createRoleHandlers } from './roles'
 import { privateCapabilities } from './session'
 import { approvalMethods, approvalHandlers } from './nativeApprovals'
 import { requestMethods, nativeRequestHandlers } from './nativeRequests'
+import { calendarMethods } from './calendarSettings'
 
 const roleMethods = ['groups.roles.list', 'groups.roles.save', 'groups.roles.remove', 'groups.rights.read', 'groups.rights.save'] as const
 const validId = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value)
@@ -17,7 +18,7 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
     return groups
   }
   return {
-    methods: [...roleMethods, ...privateMethods, ...approvalMethods, ...requestMethods],
+    methods: [...roleMethods, ...privateMethods, ...approvalMethods, ...requestMethods, ...calendarMethods],
     subscribe(id, tell) {
       // The window can close before its profile has finished opening.
       let closed = false
@@ -52,7 +53,8 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
       }
     },
     async available(id, signal) {
-      const caps = await (await service(id, signal)).listed()
+      const groups = await service(id, signal)
+      const caps = await groups.listed()
       if (signal?.aborted) return []
       const approvals = approvalMethods.filter(key => caps.includes(key))
       if (!caps.includes('groups.features')) return approvals
@@ -60,6 +62,7 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
       const rights = caps.includes('groups.rights.answer') && caps.includes('groups.bots.reply.checked') && caps.includes('groups.rights.read')
       const offered = [
         ...approvals,
+        ...(rights && caps.includes('ownerTools') && groups.hasCalendarOwner() ? calendarMethods : []),
         ...requestMethods.filter(key => caps.includes(key)),
         ...roleMethods.filter(key => caps.includes(key) && (key.startsWith('groups.roles.') ? roles : rights))
       ]
@@ -102,7 +105,8 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
       }
       const lifetime = signal ? AbortSignal.any([signal, sealed.lifetime]) : sealed.lifetime
       const handlers = privateRuntime(groupId, lifetime, sealed.call)
-      return { ...scoped, ...handlers }
+      const calendar = session.ownerTools && session.rights ? groups.calendarOwner(groupId) : undefined
+      return { ...scoped, ...handlers, ...calendar }
     }
   }
 }

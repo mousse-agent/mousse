@@ -16,6 +16,7 @@ import { DomainRpcError } from '../protocol/domainRegistry'
 import { validPermissionInput } from './validation'
 import type { GroupAudience, GroupPermissionCalls, GroupPermissionEvent } from '../../shared/groupPermissions'
 import { DelegationWakes } from './runtime/wakes'
+import { calendarSettings, type CalendarSettingsScope } from './runtime/calendarSettings'
 import { PrivateSessions, privateCapabilities, requestOps, type Dispatch, type PrivateOp } from './runtime/session'
 import { command, groupClientInstalled, groupServerLocalOnly, groupProfileProvisioned, Replies, spawnGroupClient, type GroupChild } from './pipe'
 import type { GroupMessageCache } from './messageCache'
@@ -643,7 +644,16 @@ type WatchFrom = Pick<GroupWatchReply, 'channels' | 'revision'>
 
 export class GroupService {
   private session?: Session
-  private readonly readers = new PrivateSessions()
+  private readonly calendars = new Map<string, {
+    settings: NonNullable<ReturnType<typeof calendarSettings>>
+    still: () => boolean
+    close: () => void
+  }>()
+  private readonly readers = new PrivateSessions(groupId => {
+    if (groupId === undefined) {
+      for (const entry of this.calendars.values()) entry.close()
+    } else this.calendars.get(groupId)?.close()
+  })
   readonly delegationWakes: DelegationWakes
   private readonly watches = new Map<string, Watch>()
   private readonly passQueues = new Map<Session, { chain: Promise<void>; pending: number }>()
@@ -1566,6 +1576,58 @@ export class GroupService {
       !watch.leaving && !watch.renewing && !watch.replacing && !watch.notLive
   }
 
+  /** Installed only by the local owner service. A Group offer cannot supply
+   * providers, credentials or the authority to start an interactive login. */
+  bindCalendarOwner(scope: CalendarSettingsScope) {
+    const { groupId, profileId, ownerId, isolatedProfileId, lifetime } = scope
+    const watch = this.watches.get(groupId)
+    if (profileId !== this.profileId || !watch || !this.liveReaderWatch(watch)) return
+    const { session, watchId, revision } = watch
+    const generation = this.linkGeneration?.()
+    const still = () => !this.disposed && !lifetime.aborted && session === this.session &&
+      !session.over && generation === this.linkGeneration?.() && watch === this.watches.get(groupId) &&
+      this.liveReaderWatch(watch) && watch.watchId === watchId && watch.revision === revision &&
+      scope.ownerId === ownerId && scope.active(profileId, groupId, isolatedProfileId)
+    this.calendars.get(groupId)?.close()
+    if (!still()) return
+    const settings = calendarSettings({
+      ...scope,
+      active: (profile, group, isolated) => profile === profileId && group === groupId &&
+        isolated === isolatedProfileId && still(),
+      revoke: installation => {
+        this.delegationWakes.invalidate(groupId)
+        scope.revoke(installation)
+      }
+    })
+    if (!settings) return
+    const close = () => {
+      lifetime.removeEventListener('abort', close)
+      if (this.calendars.get(groupId)?.settings !== settings) return
+      this.calendars.delete(groupId)
+      this.delegationWakes.invalidate(groupId)
+      settings.close()
+    }
+    this.calendars.set(groupId, { settings, still, close })
+    lifetime.addEventListener('abort', close, { once: true })
+    if (!still()) {
+      close()
+      return
+    }
+    return { signIn: settings.signIn, close }
+  }
+
+  calendarOwner(groupId: string) {
+    const entry = this.calendars.get(groupId)
+    if (!entry) return
+    if (entry.still()) return entry.settings.handlers
+    entry.close()
+  }
+
+  hasCalendarOwner() {
+    for (const groupId of this.calendars.keys()) if (this.calendarOwner(groupId)) return true
+    return false
+  }
+
   async privateSession(groupId: string, signal?: AbortSignal) {
     const scope = await this.readerScope(groupId, signal, privateCapabilities)
     if (scope) return this.readers.open(groupId, signal, scope.dispatch)
@@ -1640,7 +1702,9 @@ export class GroupService {
     if (this.disposed || signal?.aborted) throw failure()
     const era = this.era
     const session = this.connect()
-    const still = () => !this.disposed && !signal?.aborted && this.era === era && this.session === session
+    const generation = this.linkGeneration?.()
+    const still = () => !this.disposed && !signal?.aborted && this.era === era && this.session === session &&
+      !session.over && generation === this.linkGeneration?.()
     const caps = await session.listed()
     if (!still()) throw failure()
     if (!caps.includes('groups.features')) {
@@ -1669,7 +1733,7 @@ export class GroupService {
     // Handover risk can be known even without a live reader watch. This is
     // informational only. The separate private session authorizes each call.
     const privateEnabled = typeof reply.private === 'boolean' ? reply.private : undefined
-    return { methods, roles, rights, call, still, privateEnabled }
+    return { methods, roles, rights, call, still, privateEnabled, ownerTools: enabled('ownerTools') }
   }
 
   /** Only a verified Group grant may authorize a reply, including after a restart. */
