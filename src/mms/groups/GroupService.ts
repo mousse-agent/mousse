@@ -40,6 +40,7 @@ const errors = new Set([
   'busy',
   'stale_revision',
   'readers_changed',
+  'owner_changed',
   'cannot_check',
   'not_available',
   'earlier_access',
@@ -1532,7 +1533,7 @@ export class GroupService {
       } catch (error) {
         if (!(error instanceof Refused)) throw error
         if (this.session === session && input && typeof input === 'object' && 'groupId' in input &&
-            typeof input.groupId === 'string' && ['access_denied', 'stale_revision', 'readers_changed', 'reset_required', 'trust_failed'].includes(error.code))
+            typeof input.groupId === 'string' && ['access_denied', 'stale_revision', 'readers_changed', 'owner_changed', 'reset_required', 'trust_failed'].includes(error.code))
           this.readers.invalidate(input.groupId)
         // Older clients reject the extra field. Only repeat this read, never drop the server from an add.
         if (deviceList && sent !== input && error.code === 'invalid_request') {
