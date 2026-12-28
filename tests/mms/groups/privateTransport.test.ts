@@ -423,6 +423,42 @@ describe('private desktop handlers', () => {
     await expect(handlers['groups.private.open'](place)).rejects.toMatchObject({ code: 'cannot_check' })
   })
 
+  it('accepts a private open continuation up to 64 messages while keeping initial open at 12', async () => {
+    const { group, handlers, row } = client()
+    const make = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({
+        memberId,
+        messageId: i.toString(16).padStart(32, '0'),
+        text: send.text,
+        sequence: String(i + 1)
+      }))
+    row.head = '13'
+    row.count = 13
+    row.unread = 0
+    group.page = async () => ({
+      conversationId,
+      audienceVersion: 4,
+      excludedThrough: '0',
+      page: { ...channel, head: '13', floor: '0', messages: make(13) }
+    })
+    const opened = await handlers['groups.private.open']({ ...place, after: '0' })
+    expect(opened.messages).toHaveLength(13)
+    await expect(handlers['groups.private.open'](place)).rejects.toMatchObject({
+      code: 'cannot_check'
+    })
+    row.head = '65'
+    row.count = 65
+    group.page = async () => ({
+      conversationId,
+      audienceVersion: 4,
+      excludedThrough: '0',
+      page: { ...channel, head: '65', floor: '0', messages: make(65) }
+    })
+    await expect(handlers['groups.private.open']({ ...place, after: '0' })).rejects.toMatchObject({
+      code: 'cannot_check'
+    })
+  })
+
   it('lists the private conversations of all channels only when no channel is named', async () => {
     const { handlers, group, row } = client()
     const asked: (string | undefined)[] = []

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { readChannelAudience, validHostedInput, validInput, validPermissionInput, validReply, validWatchAck, watchEvent } from '../../../src/mms/groups/validation'
+import { readChannelAudience, validHostedInput, validInput, validPermissionInput, validPrivateOpenReply, validReply, validWatchAck, watchEvent } from '../../../src/mms/groups/validation'
 import { HOSTED_GROUP_METHODS, type GroupSend } from '../../../src/shared/groups'
 
 const groupId = 'a'.repeat(32)
@@ -46,6 +46,24 @@ describe('Group permissions', () => {
     expect(validPermissionInput('groups.roles.save', role)).toBe(true)
     for (const memberIds of [[memberId, memberId], new Array(1), Object.defineProperty([], 0, { enumerable: true, get: () => memberId })])
       expect(validPermissionInput('groups.roles.save', { ...role, memberIds })).toBe(false)
+  })
+
+  it('accepts up to 64 messages only for a private open continuation with after', () => {
+    const pages = (n: number) => ({
+      ...channel,
+      head: String(n),
+      floor: '0',
+      messages: Array.from({ length: n }, (_, i) => ({
+        ...message,
+        messageId: i.toString(16).padStart(32, '0'),
+        sequence: String(i + 1)
+      }))
+    })
+    expect(validPrivateOpenReply({ ...channel, after: '0' }, pages(13))).toBe(true)
+    expect(validPrivateOpenReply({ ...channel, after: '0' }, pages(64))).toBe(true)
+    expect(validPrivateOpenReply({ ...channel, after: '0' }, pages(65))).toBe(false)
+    expect(validPrivateOpenReply(channel, pages(13))).toBe(false)
+    expect(validReply('groups.open', { ...channel, after: '0' }, pages(13))).toBe(false)
   })
 
   it('counts a channel member who runs two bots once and adds no other reader', () => {
