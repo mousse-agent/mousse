@@ -148,7 +148,7 @@ async function sendMessage(threadId: string, content: string, mode: ChatMode, op
       else if (sent !== 'uncertain') onAdmitted()
       const name = node ? useComputersStore.getState().byNode[node]?.name ?? UNKNOWN_COMPUTER_NAME : 'Mousse'
       reject(sent ? new WorkspaceBusyError(unconfirmedLine({ code: 'outcome_uncertain', details: { name } })) : new Error('The message was not sent.'))
-    })
+    }, reject)
   })
 }
 

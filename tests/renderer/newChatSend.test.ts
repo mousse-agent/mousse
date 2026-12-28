@@ -558,6 +558,15 @@ describe('messages that come back', () => {
     expect(input().value).toBe('Half a thought')
   })
 
+  it('leave the box when the action they are from runs after a restart, which put them there', async () => {
+    const store = await open()
+    await act(async () => store.getState().setComposerDraft(null, 'Review this'))
+    await act(async () => quickAction('Review this'))
+    await settle()
+    expect(service.taken).toEqual([expect.objectContaining({ content: 'Review this' })])
+    expect(input().value).toBe('')
+  })
+
   it('are both in the box when they have the same words', async () => {
     let refuse!: (error: Error) => void
     service.before.create = () => new Promise((_resolve, reject) => { refuse = reject })
