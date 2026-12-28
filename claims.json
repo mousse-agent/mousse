@@ -213,6 +213,19 @@
       "expiresAt": "2026-12-28T00:34:50.035Z"
     },
     {
+      "task": "groups-verified-ability-runtime",
+      "session": "pc-edd4ed-e5bac3",
+      "machine": "pc-edd4ed",
+      "branch": "groups-verified-ability-runtime",
+      "paths": [
+        "src/mms/groups/abilities",
+        "src/mms/groups/runtime/abilities.ts",
+        "tests/mms/groups/abilities"
+      ],
+      "claimedAt": "2026-12-28T02:53:31.748Z",
+      "expiresAt": "2026-12-28T04:53:31.748Z"
+    },
+    {
       "task": "paused-resume",
       "session": "pc-0db3bc-0be222",
       "machine": "pc-0db3bc",
