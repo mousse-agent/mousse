@@ -69,7 +69,7 @@ function readers(value: GroupAudience): GroupAudience {
 }
 
 function row(value: PrivateConversation, groupId: string, channelId: string): PrivateConversation {
-  const { conversationId, startedBy, under, head, count: total, unread, readsFrom } = value
+  const { conversationId, startedBy, under, head, count: total, unread, readsFrom, last } = value
   check(
     value.groupId === groupId &&
       value.channelId === channelId &&
@@ -79,6 +79,7 @@ function row(value: PrivateConversation, groupId: string, channelId: string): Pr
   check(under === undefined || id(under))
   check(typeof head === 'string' && /^(0|[1-9]\d{0,18})$/.test(head))
   check(count(total) && count(unread) && unread <= total)
+  check(last === undefined || (id(last.memberId) && (last.botId === undefined || id(last.botId))))
   check(
     readsFrom === undefined ||
       ((readsFrom.reason === 'added' || readsFrom.reason === 'new_owner') &&
@@ -93,6 +94,9 @@ function row(value: PrivateConversation, groupId: string, channelId: string): Pr
     count: total,
     unread,
     audience: readers(value.audience),
+    ...(last && {
+      last: { memberId: last.memberId, ...(last.botId && { botId: last.botId }), text: '' }
+    }),
     ...(under && { under }),
     ...(readsFrom && { readsFrom: { reason: readsFrom.reason, at: readsFrom.at } })
   }
@@ -144,7 +148,15 @@ export function privateRuntime(groupId: string, lifetime: AbortSignal, call: Dis
       memberId,
       ownerId,
       lifetime: signal,
-      list,
+      async list(channelId) {
+        if (channelId !== undefined) return list(channelId)
+        const all: PrivateConversation[] = []
+        for (const key of channelIds) {
+          for (const item of await list(key)) all.push(item)
+        }
+        check(new Set(all.map((item) => item.conversationId)).size === all.length)
+        return all
+      },
       async conversation(key, knownChannel) {
         check(id(key))
         for (const channelId of knownChannel ? [knownChannel] : channelIds) {
