@@ -172,6 +172,7 @@ const ABOUT: Record<GroupPermissionEvent['what'], readonly GroupPermissionMethod
  * a yes is given only to what the service hands over again.
  */
 const FROM_PHONE = 'groups.phone.review.list'
+const PHONE_REVIEW = [FROM_PHONE, 'groups.phone.review.confirm', 'groups.phone.review.end'] as const
 /** Words that were read stay while the service can't be reached. Who may read them does not: that is asked again. */
 const KEPT = new Set<GroupPermissionMethod>(['groups.private.list', 'groups.private.open', 'groups.approvals.list'])
 
@@ -187,6 +188,9 @@ export function permissionsChanged({ groupId, what }: Pick<GroupPermissionEvent,
   const methods = new Set<string>(ABOUT[what])
   if (what === 'audience') readersChanged(groupId)
   if (what === 'rights') accessChanged(groupId)
+  // The service offers these only while something from a phone waits, which is mostly after this window connected. Its word
+  // that there is something is the offer. What it doesn't have after all, it refuses.
+  if (what === 'phone' && link && !get().offered.has(FROM_PHONE)) set((s) => ({ offered: new Set([...s.offered, ...PHONE_REVIEW]) }))
   refreshPermissions((e) => methods.has(e.method) && (e.input.groupId === undefined || e.input.groupId === groupId))
 }
 /**
