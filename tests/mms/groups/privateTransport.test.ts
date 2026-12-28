@@ -397,6 +397,34 @@ describe('private native dispatch', () => {
     expect(journal.size).toBe(0)
   })
 
+  it('rejects a different reader set even if the version stayed the same during lookup', async () => {
+    const { connect, dispatch, row, journal } = native()
+    dispatch['groups.private.status'] = () => {
+      row.audience.readers.push({ memberId: id('d'), name: 'Lee', why: 'chosen' })
+      return null
+    }
+    await expect(connect()['groups.private.send'](send)).rejects.toMatchObject({
+      code: 'cannot_check'
+    })
+    expect(journal.size).toBe(0)
+  })
+
+  it('withholds a recovered receipt after a reader change and never sends twice', async () => {
+    const { connect, dispatch, row } = native()
+    const publish = dispatch['groups.private.send']
+    let attempts = 0
+    dispatch['groups.private.send'] = (input) => {
+      attempts++
+      row.audience.version++
+      return publish(input)
+    }
+    await expect(connect()['groups.private.send'](send)).rejects.toMatchObject({
+      code: 'cannot_check'
+    })
+    await expect(connect()['groups.private.send'](send)).resolves.toEqual(receipt)
+    expect(attempts).toBe(1)
+  })
+
   it('rejects a contiguous history page larger than the native limit', async () => {
     const { connect, dispatch, page } = native()
     const result = await page()
