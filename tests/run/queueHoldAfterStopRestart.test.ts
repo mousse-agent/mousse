@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TurnInput } from '../../src/mms/harness/adapter'
 import { Reconciler } from '../../src/mms/run/Reconciler'
-import { HELD_BACK_ERROR } from '../../src/mms/queue/ThreadMessageQueue'
+import { HELD_BACK_ERROR, mergeSettleNotice } from '../../src/mms/queue/ThreadMessageQueue'
 import { holdTurnStarts, kill, PI, phase6Daemon, piAdapter, waitFor, type Phase6Daemon, type ScriptedAdapter } from './phase6Fixture'
 
 vi.setConfig({ testTimeout: 60_000 })
@@ -346,6 +346,23 @@ describe('a queue held after a Stop stays held across a restart (#917)', () => {
     d.orch.resolveUncertainQueueItem(w.thread.id, a!.id, 'resend', 'resend-1')
     await idle(d, w.thread.id, 'the queue to drain')
     expect(prompts(adapter).at(-1)).toBe('A')
+  })
+
+  it('a hidden settle notice whose setup stopped Mousse three times leaves the queue and stays in the chat as the notice it is', async () => {
+    const w = setup()
+    let d = w.d
+    d.engine.queue.mutate(w.thread.id, (items) => mergeSettleNotice(items, { threadId: w.thread.id, starter: 'local', text: 'The thread "Other" ended.', hops: 1, held: false, item: { watchId: 'watch-1', event: 'ended', threadId: 'other', title: 'Other', status: 'completed' } }, () => true).items)
+    for (const pid of [2, 3, 4]) {
+      await kill(w.dir, d, 'waitForThreadFolders', () => d.orch.scheduleStartupQueueRecovery())
+      d = phase6Daemon(w.dir, [w.adapter], { pid, orchestratorBoot: true })
+      daemons.push(d)
+    }
+    d.orch.scheduleStartupQueueRecovery()
+    await settle()
+    expect(d.engine.queue.list(w.thread.id)).toEqual([])
+    expect(prompts(w.adapter)).toEqual([])
+    // What marks it delivered (`SettleNotices`), so a later start does not queue it again.
+    expect(d.store.loadThreadData(w.thread.id).messages.filter((message) => message.role === 'user').map((message) => message.settleNotice?.map((notice) => notice.watchId))).toEqual([['watch-1']])
   })
 
   it('a queued workflow command killed after its workflow started, before its message was in the chat, keeps the message and starts no second one', async () => {
