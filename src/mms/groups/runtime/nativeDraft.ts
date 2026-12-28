@@ -26,7 +26,7 @@ function readContext(value: Row, groupId: string, jobId: string, stay: string) {
       typeof question !== 'string' || !question.trim() || question.length > 16384 || !visible(question) ||
       typeof value.askerName !== 'string' || Object.keys(value).length !== 18 ||
       !row(bot) || !id(bot.botId) || typeof bot.mousseBotId !== 'string' || !bot.mousseBotId ||
-      !hash(bot.keyHash) || typeof bot.runnerDevice !== 'string' || !/^04[a-f0-9]{128}$/.test(bot.runnerDevice) ||
+      !hash(bot.keyHash) || !id(bot.runnerDeviceId) ||
       !row(audience) || audience.unconfirmed !== undefined || !Number.isSafeInteger(audience.version) ||
       !Array.isArray(audience.readers) || !Array.isArray(audience.bots) ||
       Object.keys(bot).length !== 4 || !row(selection) ||

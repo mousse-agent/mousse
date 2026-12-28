@@ -2193,7 +2193,7 @@ export class GroupService {
     const privateEnabled = typeof reply.private === 'boolean' ? reply.private : undefined
     return { methods, roles, rights, call, still, privateEnabled,
       draftWorker: rights && privateEnabled === true && privateCapabilities(caps) && privateCapabilities(offered) &&
-        draftOps.every(op => caps.includes(op)) && approvalOps.every(enabled) && new Set(offered).size === offered.length,
+        draftOps.every(enabled) && approvalOps.every(enabled) && new Set(offered).size === offered.length,
       ownerTools: reply.ownerTools === true && enabled('groups.owner.tools.observe'),
       // A mixed profile can advertise local worker methods that this Group cannot use.
       calendarWorker: enabled('groups.wake.take') && calendarOperations.every(enabled),

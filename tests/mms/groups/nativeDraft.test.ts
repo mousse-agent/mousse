@@ -23,12 +23,12 @@ afterEach(async () => {
 })
 
 type Mode = 'ok' | 'missing' | 'unavailable' | 'changed' | 'empty' | 'revoked' | 'owner' | 'expired' |
-  'runner' | 'source' | 'rights' | 'key' | 'unsupported'
+  'runner' | 'source' | 'rights' | 'key' | 'unsupported' | 'device' | 'legacy' | 'member'
 
 async function setup(mode: Mode) {
   const context = {
     jobId, groupId, bot: { botId, mousseBotId: 'local', keyHash: 'e'.repeat(64),
-      runnerDevice: mode === 'runner' ? 'bad' : '04' + '1'.repeat(128) },
+      runnerDeviceId: mode === 'runner' ? 'bad' : '1'.repeat(32) },
     ownerId: mode === 'owner' ? askerId : memberId, requestId: jobId, messageId: jobId,
     rightsVersion: 'server:2:abc', sourceVersion: '2:def', issued: Date.now() - 1000,
     channelId, conversationId: '7'.repeat(32), askerId, askerName: 'Jo', question: 'When is lunch?',
@@ -54,10 +54,19 @@ async function setup(mode: Mode) {
             return reply({ version: 2, capabilities: [...GROUP_CHAT_METHODS, 'groups.owner.session',
               'groups.rights.answer', 'groups.bots.reply.checked', ...methods,
               ...(mode === 'unsupported' ? draftOps.slice(1) : draftOps)] })
-          case 'groups.features': return reply({ private: true, methods: mode === 'missing' ? methods.slice(0, -1) : methods })
+          case 'groups.features': return reply({ private: true, methods: [
+            ...(mode === 'missing' ? methods.slice(0, -1) : methods),
+            ...(mode === 'member' ? [] : draftOps)
+          ] })
           case 'groups.owner.session': return reply({ groupId, profileId: groupId, ownerId: 'a'.repeat(64),
             epoch: 'b'.repeat(64), actor: { memberId, stay: memberId } })
-          case draftOps[0]: return mode === 'unavailable' ? receive({ re: id, error: 'cannot_check' }) : reply(context)
+          case draftOps[0]:
+            if (mode === 'unavailable') return receive({ re: id, error: 'cannot_check' })
+            if (mode === 'legacy') {
+              const { runnerDeviceId: _, ...bot } = context.bot
+              return reply({ ...context, bot: { ...bot, runnerDevice: '04' + '1'.repeat(128) } })
+            }
+            return reply(context)
           case 'groups.personal.list': return reply({ groupId, current: true, rolesVersion: 1, snapshotId: 'c'.repeat(64),
             owner: memberId, groupOwner: memberId, joined: ['local'], roles: [],
             members: [memberId, askerId].map(stay => ({ memberId: stay, stay })) })
@@ -84,6 +93,7 @@ async function setup(mode: Mode) {
   const model = vi.fn(async () => {
     if (mode === 'changed') context.questionVersion = 'f'.repeat(64)
     if (mode === 'key') context.bot.keyHash = 'd'.repeat(64)
+    if (mode === 'device') context.bot.runnerDeviceId = 'd'.repeat(32)
     if (mode === 'source') context.sourceVersion = '3:abc'
     if (mode === 'rights') context.rightsVersion = 'server:4:def'
     if (mode === 'revoked') receive({ ev: 'groups.changed', groupId, reason: 'permissions', what: 'rights' })
@@ -114,9 +124,9 @@ it('closes an empty search without calling a model', async () => {
 })
 
 it.each(['missing', 'unsupported', 'unavailable', 'changed', 'revoked', 'owner', 'expired',
-  'runner', 'source', 'rights', 'key'] as const)('withholds a draft when %s', async mode => {
+  'runner', 'source', 'rights', 'key', 'device', 'legacy', 'member'] as const)('withholds a draft when %s', async mode => {
   const { model, writes, frames } = await setup(mode)
-  expect(frames.some(f => f.op === draftOps[0])).toBe(mode !== 'missing' && mode !== 'unsupported')
-  expect(model).toHaveBeenCalledTimes(['changed', 'revoked', 'source', 'rights', 'key'].includes(mode) ? 1 : 0)
+  expect(frames.some(f => f.op === draftOps[0])).toBe(!['missing', 'unsupported', 'member'].includes(mode))
+  expect(model).toHaveBeenCalledTimes(['changed', 'revoked', 'source', 'rights', 'key', 'device'].includes(mode) ? 1 : 0)
   expect(writes).toEqual([])
 })
