@@ -190,18 +190,11 @@ export function GroupResponderDialog({
   const [name, setName] = useState(start?.name ?? '')
   const [model, setModel] = useState(start ? modelKey(start) : '')
   const [instructions, setInstructions] = useState(start?.instructions ?? '')
-  const [followUp, setFollowUp] = useState(start?.followUp ?? '')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState(sent ? 'Can’t confirm yet. Try again to finish.' : '')
   const nameField = useRef<HTMLInputElement>(null)
   const models = responders.listed?.models ?? []
   const picked = models.find((m) => modelKey(m) === model)
-  const others = responders.listed?.bots.filter((b) => b.botId !== bot?.botId) ?? []
-  const next = others.find((b) => b.botId === followUp)
-  const nextModel = next && models.find((m) => modelKey(m) === modelKey(next))
-  const sources = bot ? others.filter((b) => b.followUp === bot.botId) : []
-  const marks = sameNames(group.bots.map((b) => ({ id: b.botId, name: b.name })))
-  const called = ({ botId, name }: Responder) => (marks.has(botId) ? `${name} · ID ${marks.get(botId)}` : name)
   const named = validName(name, false)
   const locked = saving || !!sent
   const account = responders.listed?.account
@@ -226,10 +219,10 @@ export function GroupResponderDialog({
       instanceId: picked!.instanceId,
       model: picked!.model,
       instructions: instructions.trim(),
-      // Kept as it was: it grants nothing.
+      // Its record is kept as it was. Neither these people nor a follow-up is granted anything by it.
       allowed: bot?.allowed.filter((id) => channel.memberIds.includes(id)) ?? [me],
       ...(bot?.everyone ? { everyone: true as const } : {}),
-      ...(next ? { followUp: next.botId } : {})
+      ...(bot?.followUp && responders.listed?.bots.some((b) => b.botId === bot.followUp) ? { followUp: bot.followUp } : {})
     }
     setSaving(true)
     setError('')
@@ -273,8 +266,7 @@ export function GroupResponderDialog({
               your account.
             </GroupFact>
             <GroupFact icon={Lock}>
-              It gets only the message that asks it
-              {!!sources.length && `, and answers from ${sources.map(called).join(', ')} to follow up on`}. It can’t see your chats or files, and has no tools.
+              It gets only the message that asks it. It can’t see your chats or files, and has no tools.
             </GroupFact>
             <GroupFact icon={Monitor}>It answers while Mousse runs on this computer.</GroupFact>
           </>
@@ -342,28 +334,6 @@ export function GroupResponderDialog({
           {bot ? 'Who can ask it is' : 'Nobody can ask it at first. Who can is'} chosen by the Group owner or an admin, under “What it can do” in the
           list of bots.
         </p>
-        {!!others.length && (
-          <div className="group-responder-field">
-            <span>Follow-up bot (optional)</span>
-            <Select
-              ariaLabel="Follow-up bot"
-              disabled={locked}
-              value={next?.botId ?? ''}
-              onChange={setFollowUp}
-              options={[
-                { value: '', label: 'None' },
-                ...others.map((b) => ({ value: b.botId, label: called(b) + (b.state === 'paused' ? ' · Paused' : '') }))
-              ]}
-            />
-            {next && (
-              <p>
-                After this bot answers, <strong>{next.name}</strong> gets that answer
-                {nextModel && ` on ${nextModel.label}`} and can post one follow-up. Both bots must let the person ask. Each
-                follow-up is an extra model call.
-              </p>
-            )}
-          </div>
-        )}
         {error && <p ref={problem} role="alert">{error}</p>}
         <div role="status" className="group-create-status">
           {saving ? 'Saving…' : !responders.online ? 'Reconnect to save.' : ''}
