@@ -4,7 +4,8 @@
  * see it. What the sidebar counts is asked only where a Group has private conversations, and after the open messages.
  * Inputs: each way the page is hidden while it stays mounted; a word that comes once, twice or not at all meanwhile; a
  * conversation never read before; access lost behind another page. For the sidebar: a Group that has them, one that does
- * not, one that can't be asked; an open Group whose messages wait or fail; an account that changes.
+ * not, one that can't be asked; an open Group whose messages wait or fail; an account that changes. For the readers: a
+ * service that names them only in its list; a reader added before a send; a list that failed, waits or isn't confirmed.
  */
 import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -46,14 +47,33 @@ const times = (question: string) => asked.filter((one) => one === question).leng
 const aside = () => host.querySelector('aside[aria-label="Private conversation"]')?.textContent ?? ''
 const count = (n: number) => host.querySelector(`.groups-tree [aria-label="${n} unread private"]`)
 const tell = (groupId = 'atlas') => act(async () => permissionsChanged({ groupId, what: 'private' }))
+const sent = (method: string) => service.calls.filter((c) => c.method === method).map((c) => c.input as Record<string, unknown>)
+const press = (name: string) => act(async () => {
+  const found = [...document.body.querySelectorAll<HTMLElement>('button, [role="checkbox"]')].find((b) => (b.getAttribute('aria-label') ?? b.textContent!.trim()) === name)
+  if (!found) throw new Error(`Nothing to press: ${name}`)
+  found.click()
+})
+const box = (label: string) => host.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${label}"]`)!
+const enter = (label: string) =>
+  act(async () => box(label).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })))
+const type = (label: string, text: string) => act(async () => {
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box(label), text)
+  box(label).dispatchEvent(new Event('input', { bubbles: true }))
+})
 const OPEN = 'groups.private.open atlas'
 const PLACE = { groupId: 'atlas', channelId: 'design', conversationId: 'p-prices' }
 
+/** What the first private service has: no readers of one conversation by themselves, no drafts, requests or roles. */
+const FIRST_SERVICE = [
+  'groups.features', 'groups.private.channels', 'groups.private.list', 'groups.private.start', 'groups.private.open',
+  'groups.private.history', 'groups.private.send', 'groups.private.people', 'groups.private.preview', 'groups.private.status'
+]
 /** Connects a window whose Groups are listed, with none of them open. */
-async function start() {
+async function start(offered?: string[]) {
   const api = atlas()
   const chat = atlasChat(api, { messages: permissionLog(Date.now()) })
   service = permissions(api, 'priya')
+  if (offered) service.offered = offered as never
   const prices = service.held.get('p-prices')!
   // Priya has one in the other Group too.
   service.held.set('p-second', { ...prices, messages: [], conversation: { ...prices.conversation, groupId: 'second', channelId: 'general', conversationId: 'p-second', under: undefined, unread: 3 } })
@@ -86,8 +106,8 @@ async function start() {
 }
 const openDesign = () => act(() => useGroupsStore.getState().open('atlas', 'design'))
 /** The private conversation beside its channel, and the sidebar. */
-async function startPrivate() {
-  await start()
+async function startPrivate(offered?: string[]) {
+  await start(offered)
   await openDesign()
   await render({ sidebar: true })
   await act(async () => openPrivate(PLACE))
@@ -291,4 +311,90 @@ it('shows no count from an answer that was asked for by the account before', asy
   await until(() => expect(times('groups.private.list second')).toBeGreaterThan(1))
   await settle()
   expect(count(3)).toBeNull()
+})
+
+/** Everything asked about permissions is something the first service has. */
+const onlyOffered = () => {
+  const methods = asked.map((one) => one.split(' ')[0]!).filter((m) => /features|audience|private|requests|roles|rights|approvals/.test(m))
+  expect(methods.length).toBeGreaterThan(0)
+  expect(methods.filter((m) => !FIRST_SERVICE.includes(m))).toEqual([])
+}
+
+it('names the readers its list gives, and sends nothing to a new one before the person has seen the name', async () => {
+  await startPrivate(FIRST_SERVICE)
+  await until(() => expect(aside()).toContain('You, Ledger and Ana (Group owner) can read this'))
+  await type('Reply privately', 'Thanks!')
+  await enter('Reply privately')
+  await until(() => expect(service.held.get('p-prices')!.messages.at(-1)!.text).toBe('Thanks!'))
+  await settle()
+  const before = service.held.get('p-prices')!.messages.length
+
+  // Kim is added, and nothing told this window yet.
+  service.addReader('kim')
+  const newer = Promise.withResolvers<void>()
+  held.set('groups.private.list atlas', newer.promise)
+  await type('Reply privately', 'And for 2000?')
+  await enter('Reply privately')
+  await until(() => expect(sent('groups.private.send')).toHaveLength(2))
+  await until(() => expect(box('Reply privately').value).toBe('And for 2000?'))
+  // The names from before are known to be old, and the new ones are not here.
+  expect(aside()).toContain('Can’t check who can read this right now.')
+  expect(aside()).not.toContain('Kim')
+  await enter('Reply privately')
+  await settle()
+  expect(sent('groups.private.send')).toHaveLength(2)
+
+  await act(async () => newer.resolve())
+  await until(() => expect(aside()).toContain('Kim was added. Nothing was sent. Kim would read this too.'))
+  expect(service.held.get('p-prices')!.messages).toHaveLength(before)
+  await press('Send')
+  await until(() => expect(service.held.get('p-prices')!.messages).toHaveLength(before + 1))
+  expect(sent('groups.private.send').map((s) => s.audienceVersion)).toEqual([1, 1, 2])
+  onlyOffered()
+})
+
+it.each<[string, () => void]>([
+  ['the last list could not be read', () => void service.fail.set('groups.private.list', { code: 'timeout' })],
+  ['they are not confirmed', () => void Object.assign(service.held.get('p-prices')!.conversation.audience, { unconfirmed: true })],
+  ['the server is away', () => useGroupsStore.getState().chat!.store.setState({ live: 'reconnecting' })]
+])('names no readers and sends nothing while %s', async (_, happens) => {
+  await startPrivate(FIRST_SERVICE)
+  await until(() => expect(aside()).toContain('Ana (Group owner)'))
+  await settle()
+  await act(async () => happens())
+  await tell()
+  await until(() => expect(aside()).toContain('Can’t check who can read this right now.'))
+  expect(aside()).not.toContain('Ana (Group owner)')
+  await type('Reply privately', 'Later')
+  await enter('Reply privately')
+  await settle()
+  expect(sent('groups.private.send')).toEqual([])
+  expect(box('Reply privately').value).toBe('Later')
+})
+
+it('starts a private conversation and adds somebody to it with what the first service has', async () => {
+  await start(FIRST_SERVICE)
+  await openDesign()
+  await until(() => expect(host.querySelector('[aria-label="Private conversations"]')).toBeTruthy())
+  await press('Private')
+  await type('Ask privately', 'Can you check my budget?')
+  await press('Add a bot or a person')
+  await press('Scout')
+  await until(() => expect(host.textContent).toContain('Only you, Scout, Sam (Scout’s owner) and Ana (Group owner)'))
+  await enter('Ask privately')
+  await until(() => expect(aside()).toContain('Can you check my budget?'))
+  expect(sent('groups.private.start')).toMatchObject([{ botIds: ['scout'], audienceVersion: 1 }])
+
+  await settle()
+  await press('Add people to this conversation')
+  await press('Kim')
+  await press('Add')
+  await until(() => expect(sent('groups.private.people')).toMatchObject([{ memberIds: ['kim'], audienceVersion: 1 }]))
+  await settle()
+  await until(() => expect(aside()).toContain('can read this'))
+  await press('Add people to this conversation')
+  // Kim is in it now, and can't be chosen again.
+  await until(() => expect(document.body.querySelector('[role="checkbox"][aria-label="Leo"]')).toBeTruthy())
+  expect(document.body.querySelector('[role="checkbox"][aria-label="Kim"]')).toBeNull()
+  onlyOffered()
 })
