@@ -34,6 +34,36 @@ class Child extends EventEmitter {
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 describe('Groups hello negotiation', () => {
+  it('narrows the client offer per Group and drops a rights reply after the window leaves', async () => {
+    const child = new Child()
+    const groups = new GroupService('p', 'home', vi.fn(), () => child)
+    const window = new AbortController()
+    const first = groups.permissionSession(groupId, window.signal)
+    const read = 'groups.rights.read'
+    const save = 'groups.rights.save'
+    child.receive({ re: 1, result: { version: 2, capabilities: [
+      ...all, 'groups.features', 'groups.rights.answer', 'groups.bots.reply.checked', read, save
+    ] } })
+    await tick()
+    expect(child.requests[1]).toMatchObject({ op: 'groups.features', input: { groupId } })
+    child.receive({ re: 2, result: { methods: [read] } })
+    const session = await first
+    expect(session?.methods).toEqual([read])
+    await expect(session!.call(save, { groupId })).rejects.toMatchObject({ code: 'access_denied' })
+    await expect(session!.call(read, { groupId: memberId })).rejects.toMatchObject({ code: 'access_denied' })
+    const pending = session!.call(read, { groupId, botId: memberId })
+    await tick()
+    expect(child.requests[2].op).toBe(read)
+    window.abort()
+    child.receive({ re: 3, result: { set: true } })
+    await expect(pending).rejects.toMatchObject({ code: 'unavailable' })
+    const next = groups.permissionSession(groupId)
+    await tick()
+    child.receive({ re: 4, result: { methods: [save] } })
+    expect((await next)?.methods).toEqual([])
+    await groups.close()
+  })
+
   it('previews hosted and private invitations on the same pipe, and offers joins to a hosted-only profile', async () => {
     const child = new Child()
     const groups = new GroupService('p', 'home', vi.fn(), () => child)

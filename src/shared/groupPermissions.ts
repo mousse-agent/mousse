@@ -148,6 +148,8 @@ export type BotRights = Group & {
   botId: string
   version: number
   personal: boolean
+  /** False until a Group bot's legacy answer list has been replaced. Absent means set. */
+  set?: boolean
   /** The words the Group sees: what it can help with. */
   about: string
   /** The skills it brings along, of those its owner has. */
