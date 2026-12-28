@@ -1409,6 +1409,38 @@ describe('local MMS <-> Electron main browser host transport', () => {
     }
   })
 
+  it('sends no input to a thread archived while the input waited for the picture on its way', async () => {
+    const thread = mms.threads.createThread('Archived meanwhile', undefined, undefined, { started: true })
+    const pictureGate = deferred()
+    const sendInput = vi.fn()
+    const host = new BrowserHostClient({
+      homeDir: home,
+      endpoint,
+      ownerToken,
+      profileId: defaultProfileId,
+      handler: makeHandler({
+        listTabs: () => [makeTab('tab-wait-1', thread.id)],
+        captureFrame: async () => {
+          await pictureGate.promise
+          return makeFrame('tab-wait-1', thread.id)
+        },
+        sendInput
+      })
+    })
+    try {
+      await host.connect()
+      await mms.browserHost.whenReconciled()
+      const picture = mms.browserHost.captureFrame(thread.id, 'tab-wait-1').catch(() => undefined)
+      const input = expect(mms.browserHost.sendInput(thread.id, 'tab-wait-1', 1, { kind: 'key', key: 'Enter' })).rejects.toMatchObject({ code: 'unauthorized_thread' })
+      mms.threads.setThreadArchived(thread.id, true)
+      pictureGate.resolve()
+      await Promise.all([picture, input])
+      expect(sendInput).not.toHaveBeenCalled()
+    } finally {
+      await host.disconnect().catch(() => {})
+    }
+  })
+
   it('validates pendingUrl, bounded page text, and enforces thread authorization on readPage', async () => {
     const validTab = makeTab('tab-1', 'thread-a', 'https://example.test/start')
     expect(parseBrowserHostLiveTab({ ...validTab, pendingUrl: 'https://example.test/next' })).toMatchObject({

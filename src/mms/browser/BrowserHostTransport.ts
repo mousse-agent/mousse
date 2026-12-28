@@ -649,18 +649,20 @@ export class BrowserHostTransport {
     if (signIn !== undefined && (parsedInput.kind !== 'text' || !isSignInOrigin(signIn))) {
       throw new BrowserHostTransportError('invalid_request', 'A sign-in password goes with text and its site only')
     }
-    this.authorizeAccess(request.callerThreadId, threadId)
-    const result = await this.sendAfter(() => this.inFlightKeys.get(`capture:${tabId}`), request.signal, () => this.dispatchRequest(
-      this.requireActiveSession(),
-      'sendInput',
-      { threadId, tabId, documentVersion, input: parsedInput, ...(focus !== undefined ? { focus } : {}), ...(signIn !== undefined ? { signIn } : {}) },
-      request,
-      {
-        accept: (r) => 'input' in r && r.input.threadId === threadId && r.input.tabId === tabId,
-        exclusiveKey: `input:${tabId}`,
-        busyMessage: 'Input is already in flight for this tab'
-      }
-    ))
+    const result = await this.sendAfter(() => this.inFlightKeys.get(`capture:${tabId}`), request.signal, () => {
+      this.authorizeAccess(request.callerThreadId, threadId)
+      return this.dispatchRequest(
+        this.requireActiveSession(),
+        'sendInput',
+        { threadId, tabId, documentVersion, input: parsedInput, ...(focus !== undefined ? { focus } : {}), ...(signIn !== undefined ? { signIn } : {}) },
+        request,
+        {
+          accept: (r) => 'input' in r && r.input.threadId === threadId && r.input.tabId === tabId,
+          exclusiveKey: `input:${tabId}`,
+          busyMessage: 'Input is already in flight for this tab'
+        }
+      )
+    })
     return result.input
   }
 
