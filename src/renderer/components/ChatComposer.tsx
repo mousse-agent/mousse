@@ -1348,10 +1348,7 @@ export function ChatComposer({
     if (!target) return
     target.focus()
     // Typed in, so Undo takes it out again.
-    if (document.execCommand?.('insertText', false, text)) return
-    const start = target.selectionStart ?? target.value.length
-    const end = target.selectionEnd ?? start
-    commitEdit({ value: target.value.slice(0, start) + text + target.value.slice(end), caret: start + text.length })
+    editRange(target, target.selectionStart, target.selectionEnd, text)
   }
 
   const previewPastedText = async (id: string) => {
@@ -1518,6 +1515,26 @@ export function ChatComposer({
       target.focus()
       target.setSelectionRange(edit.caret, edit.caret)
     })
+    revealCaret()
+  }
+
+  // Scrolls the box to its caret when that is out of view, which the browser does after typing but not after an edit made
+  // here. In a frame of its own after `measureDraft`: the box then has its height, and the backdrop its text and scroll.
+  const revealCaret = () => {
+    resizeDraft()
+    requestAnimationFrame(() => {
+      const node = composerInputRef.current
+      const backdrop = backdropRef.current
+      // Live words are in the backdrop alone, which `measureDraft` keeps on the latest of them.
+      if (!node || !backdrop || node.scrollHeight <= node.clientHeight || backdrop.querySelector('[data-live-words-end]')) return
+      const line = backdropRectAt(node.selectionEnd) ?? backdropRectAt(node.selectionEnd - 1)
+      if (!line) return
+      const box = backdrop.getBoundingClientRect()
+      const by = Math.max(line.bottom - box.bottom, 0) || Math.min(line.top - box.top, 0)
+      if (!by) return
+      node.scrollTop += by
+      backdrop.scrollTop = node.scrollTop
+    })
   }
 
   // Put `text` over `start`..`end` as typing would, so undo takes it back; without the editing command, as `commitEdit`.
@@ -1536,6 +1553,7 @@ export function ChatComposer({
       node.setSelectionRange(caret, caret)
       setCaret(caret, node.value)
     }
+    revealCaret()
   }
 
   // `value`, the text as it is, made `next` as one edit undo takes back (only the stretch that changed is replaced), the
@@ -1983,20 +2001,11 @@ export function ChatComposer({
   }, [input, skillIndex, skillLength, quoteSpans, threadChips, attachmentChips, botChips, reviewChips, mentionBots, chipHover, liveWords, dictationSpot])
 
   // Shift+Enter (or a picker-free new line) on a list item starts the next item, as the textarea's own
-  // typing would: through insertText, so undo and the input event stay native.
+  // typing would: undo and the input event stay native.
   const continueList = (target: HTMLTextAreaElement): boolean => {
     const edit = listContinuation(target.value, target.selectionStart, target.selectionEnd)
     if (!edit) return false
-    target.setSelectionRange(edit.start, edit.end)
-    const inserted = edit.text
-      ? document.execCommand?.('insertText', false, edit.text)
-      : document.execCommand?.('delete')
-    if (!inserted) {
-      commitEdit({
-        value: target.value.slice(0, edit.start) + edit.text + target.value.slice(edit.end),
-        caret: edit.start + edit.text.length
-      })
-    }
+    editRange(target, edit.start, edit.end, edit.text)
     return true
   }
 
