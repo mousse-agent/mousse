@@ -34,9 +34,9 @@ export interface ConfirmedGroup {
   memberId: string
   ownerId: string
   lifetime: AbortSignal
-  preview(input: Input<'groups.private.preview'>): GroupAudience
-  list(channelId: string): string[]
-  conversation(id: string): PrivateConversation | undefined
+  preview(input: Input<'groups.private.preview'>): Promise<GroupAudience>
+  list(channelId: string): Promise<PrivateConversation[]>
+  conversation(id: string, channelId?: string): Promise<PrivateConversation | undefined>
   page(
     input: Read,
     signal: AbortSignal
@@ -101,8 +101,12 @@ function audience(
   return value
 }
 
-function visible(group: ConfirmedGroup, id: string, channelId?: string): PrivateConversation {
-  const place = group.conversation(id)
+function visible(
+  group: ConfirmedGroup,
+  place: PrivateConversation | undefined,
+  id: string,
+  channelId?: string
+): PrivateConversation {
   if (
     !place ||
     place.groupId !== group.groupId ||
@@ -114,13 +118,18 @@ function visible(group: ConfirmedGroup, id: string, channelId?: string): Private
   return place
 }
 
+async function conversationFor(group: ConfirmedGroup, id: string, channelId?: string) {
+  return visible(group, await group.conversation(id, channelId), id, channelId)
+}
+
 async function read(group: ConfirmedGroup, input: Read, signal: AbortSignal): Promise<GroupPage> {
-  const place = visible(group, input.conversationId)
+  const place = await conversationFor(group, input.conversationId)
   const { conversationId, audienceVersion, excludedThrough, page } = await group.page(input, signal)
   const channel = { groupId: input.groupId, channelId: place.channelId }
   if (
     conversationId !== input.conversationId ||
     audienceVersion !== place.audience.version ||
+    typeof excludedThrough !== 'string' ||
     !/^(0|[1-9]\d{0,18})$/.test(excludedThrough) ||
     !validReply(
       'before' in input ? 'groups.history' : 'groups.open',
@@ -130,11 +139,19 @@ async function read(group: ConfirmedGroup, input: Read, signal: AbortSignal): Pr
     BigInt(page.floor ?? '0') < BigInt(excludedThrough)
   )
     refuse()
+  const latest = await conversationFor(group, conversationId, place.channelId)
+  if (
+    !isDeepStrictEqual(latest.audience, place.audience) ||
+    !isDeepStrictEqual(latest.readsFrom, place.readsFrom)
+  )
+    refuse()
   return page
 }
 
 async function change(group: ConfirmedGroup, intent: PrivateChange, signal: AbortSignal) {
-  if (intent.kind !== 'start') visible(group, intent.input.conversationId)
+  const current =
+    intent.kind === 'start' ? undefined : await conversationFor(group, intent.input.conversationId)
+  if (signal.aborted) refuse()
   const confirmed = await group.lookup(intent, signal)
   if (signal.aborted) refuse()
   let result = confirmed
@@ -144,10 +161,14 @@ async function change(group: ConfirmedGroup, intent: PrivateChange, signal: Abor
       const { groupId, channelId, under, memberIds, botIds } = intent.input
       readers = audience(
         group,
-        group.preview({ groupId, channelId, under, memberIds, botIds }),
+        await group.preview({ groupId, channelId, ...(under && { under }), memberIds, botIds }),
         intent.input
       )
-    } else readers = visible(group, intent.input.conversationId).audience
+    } else {
+      readers = (await conversationFor(group, intent.input.conversationId, current?.channelId))
+        .audience
+    }
+    if (signal.aborted) refuse()
     if (readers.version !== intent.input.audienceVersion) refuse('readers_changed')
     if (
       intent.kind !== 'people' &&
@@ -166,7 +187,11 @@ async function change(group: ConfirmedGroup, intent: PrivateChange, signal: Abor
   if (signal.aborted || !result) refuse()
   if (!isDeepStrictEqual(result.intent, intent)) refuse('id_conflict')
   const { conversationId, receipt } = result
-  const conversation = visible(group, conversationId)
+  const conversation = await conversationFor(
+    group,
+    conversationId,
+    intent.kind === 'start' ? intent.input.channelId : current?.channelId
+  )
   if (
     intent.kind === 'start'
       ? conversation.channelId !== intent.input.channelId ||
@@ -215,13 +240,17 @@ export function privateHandlers(
   }
 
   return {
-    'groups.audience': bind((group, input) => {
+    'groups.audience': bind(async (group, input) => {
       if (!input.conversationId || input.proposed !== undefined) refuse('not_available')
-      return visible(group, input.conversationId, input.channelId).audience
+      return (await conversationFor(group, input.conversationId, input.channelId)).audience
     }),
-    'groups.private.preview': bind((group, input) => audience(group, group.preview(input), input)),
-    'groups.private.list': bind((group, input) => ({
-      conversations: group.list(input.channelId).map((id) => visible(group, id, input.channelId))
+    'groups.private.preview': bind(async (group, input) =>
+      audience(group, await group.preview(input), input)
+    ),
+    'groups.private.list': bind(async (group, input) => ({
+      conversations: (await group.list(input.channelId)).map((row) =>
+        visible(group, row, row.conversationId, input.channelId)
+      )
     })),
     'groups.private.open': bind(read),
     'groups.private.history': bind(read),
