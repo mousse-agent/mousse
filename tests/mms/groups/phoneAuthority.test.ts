@@ -26,8 +26,10 @@ it('returns a complete phone list without private skill text, account labels or 
   const journal = phoneJournal(auth, async () => ({ pending: [] }))
   const snapshot: PersonalCatalogue = {
     current: true, groupId: 'group', rolesVersion: 7, nativeSnapshotId: 'd'.repeat(64),
-    owner: 'stay', groupOwner: 'stay', members: [{ memberId: 'member', stay: 'stay' }],
-    roles: [{ id: 'design', joins: [{ role: 'design', stay: 'stay', joinId: 'join' }] }],
+    owner: 'stay', groupOwner: 'office', members: [
+      { memberId: 'member', stay: 'stay' }, { memberId: 'chief', stay: 'office' }
+    ],
+    roles: [{ id: 'design', joins: [{ role: 'design', stay: 'stay', joinId: 'b'.repeat(64) }] }],
     bots: [{ mousseBotId: 'one', name: 'Pip', joined: false }],
     enabled: ['free_busy'], skills: [{ id: 'plan', name: 'Plan', text: 'PRIVATE' }],
     calendars: [{ id: 'cal', name: 'Work', tools: { free_busy: { account: 'PRIVATE', name: 'Calendar', digest: 'a'.repeat(64) } } }]
@@ -38,7 +40,25 @@ it('returns a complete phone list without private skill text, account labels or 
   const reply = await read()
   expect(reply.pending).toEqual([])
   expect(reply.bots[0]?.name).toBe('Pip')
+  expect(reply.roles).toEqual({ groupId: 'group', version: 7, canEdit: false,
+    roles: [{ roleId: 'design', name: 'Design', memberIds: ['member'] }] })
+  expect(reply.template.groupOwner).toBe('chief')
+  expect(JSON.stringify(reply)).not.toContain('b'.repeat(64))
   expect(JSON.stringify(reply)).not.toContain('PRIVATE')
+  const join = snapshot.roles[0].joins[0]
+  for (const joinId of ['', 'missing', 'b'.repeat(32)]) {
+    const incomplete = { ...snapshot, roles: [{ id: 'design', joins: [{ ...join, joinId }] }] }
+    await expect(phoneList(auth, journal, async () => incomplete, async () => roles))
+      .rejects.toMatchObject({ code: 'not_available' })
+  }
+  const duplicate = { ...snapshot, roles: [{ id: 'design', joins: [join, { ...join, stay: 'office' }] }] }
+  const both = { ...roles, roles: [{ ...role, memberIds: ['member', 'chief'] }] }
+  await expect(phoneList(auth, journal, async () => duplicate, async () => both))
+    .rejects.toMatchObject({ code: 'not_available' })
+  const rejoined = { ...snapshot, roles: [{ id: 'design', joins: [{ ...join, joinId: 'c'.repeat(64) }] }] }
+  const fresh = await phoneList(auth, journal, async () => rejoined, async () => roles)
+  expect(fresh.roles).toEqual(reply.roles)
+  expect(fresh.snapshotId).not.toBe(reply.snapshotId)
   role.memberIds = []
   await expect(read()).rejects.toThrow()
   role.memberIds = ['member']

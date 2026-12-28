@@ -30,9 +30,12 @@ export async function phoneList(
     const role = snapshot.roles.find(r => r.id === roleId)
     const ids = new Set(memberIds)
     check(role && ids.size === memberIds.length && role.joins.length === ids.size)
+    const joins = new Set<string>()
     for (const join of role.joins) {
       const member = members.get(join.stay)
       check(join.role === roleId && member && ids.delete(member))
+      check(typeof join.joinId === 'string' && /^[a-f0-9]{64}$/.test(join.joinId) && !joins.has(join.joinId))
+      joins.add(join.joinId)
     }
     return { roleId, name, memberIds: [...memberIds] }
   })

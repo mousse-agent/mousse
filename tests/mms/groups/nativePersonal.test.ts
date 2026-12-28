@@ -143,6 +143,29 @@ it('requires renewed consent for changed skill text or a new role join at the sa
   expect(f.writes).toEqual([])
 })
 
+it('requires fresh join evidence for an ordinary bot owner after recovery without editor reads', async () => {
+  const f = fixture()
+  const chief = '9'.repeat(32)
+  f.roster.groupOwner = chief
+  f.roster.members.push({ memberId: chief, stay: chief })
+  const join = f.roster.roles[0].joins[0]
+  const first = await f.choice()
+  const reopened = f.open()
+  join.joinId = ''
+  await expect(reopened.list({ groupId })).rejects.toMatchObject({ code: 'cannot_check' })
+  await expect(reopened.add(first)).rejects.toMatchObject({ code: 'cannot_check' })
+  join.joinId = '3'.repeat(64)
+  await expect(reopened.add(first)).rejects.toMatchObject({ code: 'stale_revision' })
+  expect(f.writes).toEqual([])
+
+  const fresh = await reopened.list({ groupId })
+  expect(fresh.snapshotId).not.toBe(first.snapshotId)
+  await expect(reopened.add({ ...input, opId: 'fresh', snapshotId: fresh.snapshotId })).resolves.toEqual({ botId })
+  expect(f.writes).toMatchObject([{ admission: { owner: memberId, grants: [
+    { groupOwner: chief, agreed: [{ role, stay: memberId, joinId: '3'.repeat(64) }] }
+  ] } }])
+})
+
 it('rejects foreign, stale, partial and ambiguous roster snapshots', async () => {
   const f = fixture()
   for (const patch of [
