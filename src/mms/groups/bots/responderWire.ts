@@ -89,12 +89,18 @@ const pending: Rule = (v) =>
 export const validKept = (value: unknown): value is Kept =>
   shape(
     value,
-    { ...place, ...settings, opId: token, expectedRevision: count, account: owner, v: (v) => v === 1, profile: (v) => typeof v === 'string', enabled: (v) => typeof v === 'boolean', saves: (v) => Array.isArray(v) && v.length >= 1 && v.every(savedAs) },
+    { ...place, ...settings, ...unboundRoute(value), opId: token, expectedRevision: count, account: owner, v: (v) => v === 1, profile: (v) => typeof v === 'string', enabled: (v) => typeof v === 'boolean', saves: (v) => Array.isArray(v) && v.length >= 1 && v.every(savedAs) },
     { botId: id, everyone, followUp: id, personal: p => shape(p, {
       groupId: id, channelId: id, botId: id, memberId: id, mousseBotId: token, opId: token,
       epoch: token, owner: token, admission: a => !!a && typeof a === 'object'
     }), enrolled: (e) => e === true, unfinished: (v) => v === true, cursor: count, pending }
   ) && oneRule(value) && notItself(value)
+
+function unboundRoute(value: unknown): Fields {
+  const row = value as Partial<Kept> | null
+  if (!row?.personal || row.instanceId !== '' || row.model !== '') return {}
+  return { instanceId: v => v === '', model: v => v === '' }
+}
 
 const strict = <T>(value: unknown, valid: boolean): T => {
   if (!valid) throw refusal('unavailable')

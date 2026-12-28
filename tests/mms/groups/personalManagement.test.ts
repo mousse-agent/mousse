@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest'
 import { GroupService } from '../../../src/mms/groups/GroupService'
 import { groupPermissionSource } from '../../../src/mms/groups/runtime/source'
 import type { BotRights } from '../../../src/shared/groupPermissions'
-import { personalManagement, personalMethods, type PersonalManagementPort } from '../../../src/mms/groups/runtime/personalManagement'
+import { personalManagement, personalMethods, type PersonalManagementPort, type PersonalRenewal } from '../../../src/mms/groups/runtime/personalManagement'
 
 const groupId = 'a'.repeat(32)
 const memberId = 'b'.repeat(32)
@@ -188,4 +188,89 @@ it('never falls back after a method is revoked or a profile closes during classi
   f.port.classify = async () => { f.lifetime.abort(); return group }
   await expect(f.read()).rejects.toMatchObject({ code: 'cannot_check' })
   expect(f.ordinary()).toBe(0)
+})
+
+function savingAcrossEvent() {
+  const first = fixture()
+  const fresh = fixture()
+  const caller = new AbortController()
+  const watch = {}
+  const ownerKey = 'native-profile-and-login'
+  const next = { watch, ownerKey, port: fresh.port, still: () => !fresh.lifetime.signal.aborted }
+  const renewal: PersonalRenewal = {
+    watch, ownerKey, still: () => !first.lifetime.signal.aborted, renew: async () => next
+  }
+  first.port.save = async edit => {
+    first.writes.push(edit.opId)
+    first.lifetime.abort()
+    fresh.rights.about = edit.about
+    return { version: ++fresh.rights.version }
+  }
+  const save = personalManagement('p', groupId, first.port, {}, renewal)['groups.rights.save']!
+  const write = () => save({
+    ...target, opId: 'change', rolesVersion: 1, expectedVersion: 1, about: 'Updated', skills: [], abilities: []
+  }, caller.signal)
+  return { first, fresh, caller, renewal, next, write }
+}
+
+it('confirms the exact edit on a fresh owner reader after the write invalidates its own epoch', async () => {
+  const { first, fresh, write } = savingAcrossEvent()
+  await expect(write()).resolves.toMatchObject({ version: 2, about: 'Updated', personal: true })
+  expect(first.writes).toEqual(['change'])
+  expect(fresh.writes).toEqual([])
+})
+
+it('reacquires only the reader if the revision event overtakes the first readback', async () => {
+  const { first, fresh, next, renewal, write } = savingAcrossEvent()
+  const transient = fixture()
+  transient.port.read = async () => {
+    transient.lifetime.abort()
+    throw Error('reader expired')
+  }
+  let attempts = 0
+  renewal.renew = async () => ++attempts === 1
+    ? { ...next, port: transient.port, still: () => !transient.lifetime.signal.aborted }
+    : next
+  await expect(write()).resolves.toMatchObject({ about: 'Updated' })
+  expect([...first.writes, ...transient.writes, ...fresh.writes]).toEqual(['change'])
+})
+
+it.each(['watch', 'login', 'stay', 'profile', 'methods', 'classification', 'roles', 'receipt', 'caller'])(
+  'keeps the edit unconfirmed when the renewed %s changes',
+  async reason => {
+    const { first, fresh, next, caller, write } = savingAcrossEvent()
+    const read = fresh.port.read
+    switch (reason) {
+      case 'watch': next.watch = {}; break
+      case 'login': next.ownerKey = 'different-login'; break
+      case 'stay': fresh.port.stay = 'joined-again'; break
+      case 'profile': fresh.port.profileId = 'other'; break
+      case 'methods': fresh.port.methods = ['groups.rights.read']; break
+      case 'classification': fresh.port.classify = async () => group; break
+      case 'roles': fresh.port.read = async (...args) => ({ ...await read(...args), rolesVersion: 2 }); break
+      case 'receipt': fresh.port.read = async (...args) => ({
+        ...await read(...args), rights: { ...fresh.rights, version: 3 }
+      }); break
+      case 'caller': fresh.port.read = async (...args) => {
+        caller.abort()
+        return read(...args)
+      }
+    }
+    await expect(write()).rejects.toMatchObject({ code: 'cannot_check' })
+    expect(first.writes).toEqual(['change'])
+    expect(fresh.writes).toEqual([])
+  }
+)
+
+it('never renews a write that lost its receipt, even if the visible settings match', async () => {
+  const { first, fresh, renewal, write } = savingAcrossEvent()
+  const commit = first.port.save
+  first.port.save = async (...args) => {
+    await commit(...args)
+    throw Error('lost receipt')
+  }
+  const renew = vi.spyOn(renewal, 'renew')
+  await expect(write()).rejects.toMatchObject({ code: 'cannot_check' })
+  expect(renew).not.toHaveBeenCalled()
+  expect([...first.writes, ...fresh.writes]).toEqual(['change'])
 })

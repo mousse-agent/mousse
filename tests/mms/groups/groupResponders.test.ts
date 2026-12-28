@@ -89,6 +89,8 @@ class FakeGroup {
     const general = input.channelId === GENERAL
     const botIds = general ? [...this.bots.keys()] : this.help.botIds
     switch (op) {
+      case 'groups.list':
+        return { groups: [{ groupId: GROUP, myMemberId: ME }] }
       case 'groups.info':
         return {
           groupId: GROUP, revision: String(this.revision), myMemberId: ME,
@@ -174,12 +176,14 @@ let offers: { instanceId: string; model: string; label: string }[]
 let running: GroupResponders[]
 
 const checked = async () => group.checked()
-const open = (rights: GroupRespondersDeps['rights'] | null = checked, personal?: GroupRespondersDeps['personal']) => {
+const open = (rights: GroupRespondersDeps['rights'] | null = checked, personal?: GroupRespondersDeps['personal'],
+  recoverPersonal?: GroupRespondersDeps['recoverPersonal']) => {
   const responders = new GroupResponders({
     groups: group.service,
     rights: rights ?? undefined,
     personal,
-    route: id => id === 'local' ? { instanceId: 'claude', model: 'small' } : undefined,
+    recoverPersonal,
+    route: id => id === 'local' ? offers[0] : undefined,
     root,
     profileId: 'p1',
     owner: () => account,
@@ -431,12 +435,68 @@ it.each(['split roster', 'older than the watch'])('holds a mention until access 
   expect(group.texts()).toEqual(['answer to current'])
 })
 
+it('discovers the same committed personal bot after a lost add, ignoring a previous login’s delayed lookup', async () => {
+  const botId = hex(404)
+  group.bots.set(botId, 'Helper')
+  group.help.botIds.push(botId)
+  const binding = {
+    ...place, botId, mousseBotId: 'local', opId: 'add', owner: 'owner', epoch: 'device',
+    admission: { owner: ME, name: 'Helper', about: 'Public', skills: [], grants: [] }
+  }
+  const owner = async () => ({ pin: 'current', instructions: 'edited' })
+  let release!: (value: typeof binding) => void
+  const delayed = new Promise<typeof binding>(resolve => { release = resolve })
+  const old = open(checked, owner, () => delayed)
+  await settled()
+  old.stop()
+  release(binding)
+  await settled()
+  expect(group.windows.size).toBe(0)
+  const resumed = open(checked, owner, async () => binding)
+  await settled()
+  group.mention(botId, ANN, 'first')
+  await settled()
+  resumed.stop()
+  open(checked, owner, async () => binding)
+  await settled()
+  group.mention(botId, ANN, 'next')
+  await settled()
+  expect(group.texts()).toEqual(['answer to first', 'answer to next'])
+  expect(requests.map(r => r.settings.instructions)).toEqual(['edited', 'edited'])
+  expect(group.count('groups.bots.register')).toBe(0)
+})
+
+it('keeps the personal feed across restart without a model and answers once when the route returns', async () => {
+  const botId = hex(404)
+  group.bots.set(botId, 'Helper')
+  group.help.botIds.push(botId)
+  const available = offers
+  offers = []
+  const owner = async () => ({ pin: 'current', instructions: 'Public' })
+  const responders = open(checked, owner)
+  await responders.admitted({
+    ...place, botId, mousseBotId: 'local', opId: 'add', owner: 'owner', epoch: 'device',
+    admission: { owner: ME, name: 'Helper', about: 'Public', skills: [], grants: [] }
+  })
+  group.mention(botId, ANN, 'waiting')
+  await settled()
+  responders.stop()
+  const resumed = open(checked, owner)
+  await settled()
+  expect(requests).toEqual([])
+  offers = available
+  resumed.wake()
+  await settled()
+  expect(group.texts()).toEqual(['answer to waiting'])
+  expect(group.count('groups.bots.register')).toBe(0)
+})
+
 it('answers personal mentions only under both proofs and rechecks a sealed reply on recovery', async () => {
   const botId = hex(404)
   group.bots.set(botId, 'Helper')
   group.help.botIds.push(botId)
   let pin: string | undefined
-  const owner = async () => pin
+  const owner = async () => pin ? { pin, instructions: 'Group text\nSelected skill' } : undefined
   const responders = open(checked, owner)
   await responders.admitted({
     ...place, botId, mousseBotId: 'local', opId: 'add', owner: 'owner', epoch: 'device',

@@ -25,7 +25,9 @@ export interface GroupRespondersDeps {
   owner: () => string | undefined
   models: ResponderModels
   route?: (id: string) => Pick<ResponderSettings, 'instanceId' | 'model'> | undefined
-  personal?: (binding: NonNullable<Kept['personal']>, asker: string, signal: AbortSignal) => Promise<string | undefined>
+  personal?: (binding: NonNullable<Kept['personal']>, asker: string, signal: AbortSignal) =>
+    Promise<{ pin: string; instructions: string } | undefined>
+  recoverPersonal?: (groupId: string, botId: string, signal: AbortSignal) => Promise<NonNullable<Kept['personal']> | undefined>
   codec?: () => SecretCodec
   /** A missing proof holds work. Runner preferences never establish authority. */
   rights?: (groupId: string) => Authority | undefined | Promise<Authority | undefined>
@@ -158,6 +160,7 @@ export class GroupResponders {
   /** Pauses the disk does not say yet, by bot ID. They hold until Mousse closes. */
   private readonly unkept = new Map<string, Bot>()
   private reload?: NodeJS.Timeout
+  private discovering?: AbortController
 
   constructor(private readonly deps: GroupRespondersDeps) {
     this.store = new ResponderStore(deps.root, deps.profileId, deps.codec ?? createSecretCodec)
@@ -167,12 +170,12 @@ export class GroupResponders {
     const { groupId, channelId, memberId, botId, admission, mousseBotId } = personal
     const { account } = this.mine()
     if (this.runs.has(botId)) return
-    const route = this.deps.route?.(mousseBotId)
-    if (!route) throw refusal('cannot_check')
+    // Establish the feed cursor even if this device has no model yet.
+    const route = this.deps.route?.(mousseBotId) ?? { instanceId: '', model: '' }
     const opId = operation('personal', botId)
     const bot: Bot = {
       v: 1, profile: this.deps.profileId, account, groupId, channelId, memberId, botId, opId,
-      personal, name: admission.name, instructions: '', allowed: [memberId], ...route,
+      personal, name: admission.name, instructions: '', allowed: [memberId], instanceId: route.instanceId, model: route.model,
       enrolled: true, expectedRevision: '0', enabled: true, saves: [{ opId, request: opId }]
     }
     this.keep(bot)
@@ -219,10 +222,50 @@ export class GroupResponders {
     }
     for (const run of this.runs.values()) if (this.unkept.has(run.kept.botId)) this.tryKeep(run.kept)
     for (const run of this.runs.values()) if (run.kept.enabled && !run.turn && (run.trouble || !run.watching)) void this.kick(run)
+    if (this.deps.recoverPersonal && !this.discovering) {
+      const scan = this.discovering = new AbortController()
+      void this.discover(account, scan.signal).catch(() => {
+        // A lost session or unavailable list can be retried on the next wake.
+      }).finally(() => {
+        if (this.discovering === scan) this.discovering = undefined
+      })
+    }
+  }
+
+  /** A committed add can outlive both the request and this process. Only
+   * look up bots whose key is here and for which no runner was restored. */
+  private async discover(account: string, signal: AbortSignal) {
+    const still = () => !signal.aborted && this.started && this.account === account && this.owner() === account
+    const seen = new Set<string>()
+    let cursor: string | undefined
+    do {
+      const page = await this.deps.groups.call('groups.list', cursor ? { cursor } : {}, signal, true, { still })
+      for (const group of page.groups) {
+        if (!still()) return
+        if (group.discovered || group.unreachable || group.joinedId) continue
+        const { groupId } = group
+        try {
+          const bots = runHere(await this.deps.groups.managed('groups.bots.list', { groupId }, { still }), groupId)
+          for (const botId of bots) {
+            if (!still()) return
+            if (this.runs.has(botId)) continue
+            const binding = await this.deps.recoverPersonal?.(groupId, botId, signal).catch(() => undefined)
+            if (still() && binding?.groupId === groupId && binding.botId === botId && binding.memberId === group.myMemberId)
+              await this.admitted(binding)
+          }
+        } catch {
+          // One inaccessible Group must not prevent recovery in the next.
+        }
+      }
+      cursor = page.next
+      if (!cursor || seen.has(cursor)) return
+      seen.add(cursor)
+    } while (still())
   }
 
   /** This profile left or deleted that Group. */
   left(groupId: string): void {
+    this.discovering?.abort()
     for (const run of [...this.runs.values()]) if (run.kept.groupId === groupId) this.forget(run)
     try {
       this.store.deleteGroup(groupId)
@@ -520,6 +563,8 @@ export class GroupResponders {
   }
 
   private release(): void {
+    this.discovering?.abort()
+    this.discovering = undefined
     this.life = {}
     clearTimeout(this.reload)
     for (const run of [...this.runs.values()]) this.drop(run)
@@ -596,7 +641,11 @@ export class GroupResponders {
   private async turn(run: Run): Promise<void> {
     await this.authority(run)
     if (run.checked !== run.seen || run.trouble) await this.access(run)
-    if (!run.watching) await this.watch(run)
+    if (!run.watching) {
+      await this.watch(run)
+      // Opening the first watch changes the scope of the permission session.
+      if (checked(run.authority) && !run.authority.still()) await this.authority(run)
+    }
     if (run.kept.cursor === undefined) this.commit(run, { cursor: (await this.mentions(run)).head, pending: undefined })
     for (;;) {
       if (run.kept.pending?.reply !== undefined) await this.post(run, true)
@@ -738,18 +787,22 @@ export class GroupResponders {
         if (row.allowed !== true) return
         const { personal } = run.kept
         if (personal) {
+          const selected = this.deps.route?.(personal.mousseBotId)
+          if (!selected || !this.offered(selected)) throw new NoModel()
+          const { instanceId, model } = selected
           const route = () => {
-            const model = this.deps.route?.(personal.mousseBotId)
-            return model?.instanceId === run.kept.instanceId && model?.model === run.kept.model
+            const current = this.deps.route?.(personal.mousseBotId)
+            return current?.instanceId === instanceId && current.model === model && this.offered(selected)
           }
-          if (!route()) return
-          const pin = await this.deps.personal?.(personal, memberId, run.over.signal)
+          const proof = await this.deps.personal?.(personal, memberId, run.over.signal)
           if (!still()) continue
-          if (!pin || !route()) return
-          const grant = operation('personal', groupId, channelId, botId, messageId, memberId, access.info.revision, pin)
+          if (!proof) return
+          if (!route()) throw new NoModel()
+          const grant = operation('personal', groupId, channelId, botId, messageId, memberId, access.info.revision, proof.pin, instanceId, model)
           if (old && old.proof?.grant !== grant) return
+          run.kept = { ...run.kept, instanceId, model }
           return {
-            still: () => still() && route(), proof: { grant, textDigest: hash },
+            still: () => still() && route(), proof: { grant, textDigest: hash }, instructions: proof.instructions,
             publish: (opId: string, text: string, current: () => boolean) =>
               this.deps.groups.managed('groups.bots.reply', { groupId, botId, opId, channelId, text, replyTo: messageId }, { still: current })
           }
@@ -826,9 +879,7 @@ export class GroupResponders {
     try {
       reply = fitted(await untilStopped((async () => this.deps.models.reply({
         ...settingsOf(run.kept),
-        instructions: run.kept.personal
-          ? [run.kept.personal.admission.about, ...run.kept.personal.admission.skills.map(s => s.text)].join('\n')
-          : run.kept.instructions
+        instructions: permit.instructions ?? run.kept.instructions
       }, text, signal))(), signal))
     } catch (error) {
       this.mustLive(run)

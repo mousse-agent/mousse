@@ -17,11 +17,17 @@ it('binds the answer to the sealed selection, device, exact join and current ver
     members: [{ memberId: 'asker', stay: 'asker' }], roles: [{ id: 'role', joins: [{ ...join }] }],
     enabled: ['answer'], skills: [{ id: 's', text: 'chosen' }] }
   const stop = new AbortController()
-  const live = { owner: 'owner', epoch: 'device', port: { memberId: 'me', stay: 'me', groupId: 'g', lifetime: stop.signal,
+  const record = { binding: structuredClone(binding), version: 1, rolesVersion: 2 }
+  let present = true
+  const live = { runner: async () => present ? record : undefined, owner: 'owner', epoch: 'device', port: { memberId: 'me', stay: 'me', groupId: 'g', lifetime: stop.signal,
     chat: { list: () => ({ bots: [{ id: 'local' }] }) }, stream: { list: async () => roster },
     read: async () => ({ current: true, botOwnerId: 'me', memberId: 'me', rolesVersion: 2, rights }) } }
   const proof = () => personalAnswer(binding, 'asker', live as unknown as Parameters<typeof personalAnswer>[2], stop.signal)
-  expect(await proof()).toBeTruthy()
+  const original = await proof()
+  expect(original?.instructions).toBe('public\nchosen')
+  present = false
+  expect(await proof()).toBeUndefined()
+  present = true
   roster.roles[0].joins[0].joinId = 'again'
   expect(await proof()).toBeUndefined()
   roster.roles[0].joins[0].joinId = 'then'
@@ -30,7 +36,14 @@ it('binds the answer to the sealed selection, device, exact join and current ver
   roster.skills[0].text = 'chosen'
   rights.version++
   expect(await proof()).toBeUndefined()
-  rights.version--
+  record.version++
+  record.binding.admission.about = rights.about = 'edited'
+  const next = await proof()
+  expect(next?.pin).not.toEqual(original?.pin)
+  expect(next?.instructions).toBe('edited\nchosen')
+  record.binding.channelId = 'elsewhere'
+  expect(await proof()).toBeUndefined()
+  record.binding.channelId = 'c'
   live.epoch = 'another'
   expect(await proof()).toBeUndefined()
   live.epoch = 'device'

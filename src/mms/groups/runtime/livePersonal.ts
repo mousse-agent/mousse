@@ -135,6 +135,30 @@ export async function livePersonal(live: Live, profile: PersonalProfile) {
     }
     await verify(signal)
   }
+  // Internal only. Never pass this projection through the management port.
+  async function runner(botId: string, signal: AbortSignal) {
+    const row = await call('groups.rights.read', { groupId, botId, includeRunner: true }, signal)
+    if (row.groupId !== groupId || row.botId !== botId || row.personal !== true || row.canEdit !== true ||
+        row.set !== true || typeof row.version !== 'number' || !Number.isSafeInteger(row.version) || row.version < 1 ||
+        typeof row.rolesVersion !== 'number' || !Number.isSafeInteger(row.rolesVersion) || row.rolesVersion < 0) return
+    const entry = row.runner as Partial<PersonalBinding> | undefined
+    const token = (s: unknown): s is string => typeof s === 'string' && /^[A-Za-z0-9_:.-]{1,128}$/.test(s)
+    if (!entry || !token(entry.mousseBotId) || !token(entry.opId) || !hex(entry.channelId)) return
+    const { mousseBotId, opId, channelId, admission } = entry
+    if (!admission || admission.owner !== stay || typeof admission.name !== 'string' || !admission.name.trim() ||
+        typeof admission.about !== 'string' || admission.about !== row.about || !Array.isArray(admission.skills) ||
+        !Array.isArray(admission.grants) || !admission.skills.every(s => token(s?.id) && typeof s.text === 'string') ||
+        new Set(admission.skills.map(s => s.id)).size !== admission.skills.length) return
+    const binding: PersonalBinding = { groupId, memberId, botId, channelId, mousseBotId, opId,
+      admission, epoch: initial.epoch, owner: initial.owner }
+    return { binding, version: row.version, rolesVersion: row.rolesVersion }
+  }
+  async function restore(botId: string, opId: string, signal: AbortSignal) {
+    if (!profile.admitted) return
+    const record = await runner(botId, signal).catch(() => undefined)
+    if (record?.binding.opId === opId) await startResponder(record.binding, signal)
+    await verify(signal)
+  }
   const stream = nativePersonal({
     profileId, memberId, stay, groupId, methods, lifetime, current,
     async choices(signal) {
@@ -159,7 +183,10 @@ export async function livePersonal(live: Live, profile: PersonalProfile) {
     },
     async lookup(key, signal) {
       const result = await call('groups.personal.status', key, signal)
-      if (result.state === 'committed' && hex(result.botId)) return { state: 'committed', botId: result.botId }
+      if (result.state === 'committed' && hex(result.botId)) {
+        await restore(result.botId, key.opId, signal)
+        return { state: 'committed', botId: result.botId }
+      }
       check(result.state === 'absent' || result.state === 'pending' || result.state === 'conflict')
       check(Object.keys(result).length === 1)
       return { state: result.state }
@@ -221,10 +248,16 @@ export async function livePersonal(live: Live, profile: PersonalProfile) {
     const authorized = () => {
       try { auth.check(); return true } catch { return false }
     }
-    const journalCall = (method: string, params: Record<string, string>) => {
+    const journalCall = async (method: string, params: Record<string, string>) => {
       const op = phoneOps.find(candidate => candidate === method)
       check(op && op !== 'groups.personal.phone.confirm' && op !== 'groups.personal.phone.revoke')
-      return call(op, params, signal, authorized)
+      const result = await call(op, params, signal, authorized)
+      if (op === 'groups.personal.phone.status' && result.state === 'added' && hex(result.botId)) {
+        auth.check()
+        await restore(result.botId, params.opId, signal)
+        auth.check()
+      }
+      return result
     }
     live.track?.(peer.lifetime, auth.binding, auth.deviceId)
     const catalogue = () => personalBotStore(profile.chat, stream).list(groupId)
@@ -260,5 +293,5 @@ export async function livePersonal(live: Live, profile: PersonalProfile) {
       }
     }, method, raw)
   }
-  return { port, phone, epoch: initial.epoch, owner: initial.owner }
+  return { port, phone, runner, epoch: initial.epoch, owner: initial.owner }
 }

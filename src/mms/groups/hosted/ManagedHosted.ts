@@ -669,8 +669,8 @@ export class ManagedHosted {
     return this.transport.linkGeneration?.() ?? 0
   }
 
-  private assertLinkGen(gen: number): void {
-    if (this.disposed || this.currentGen() !== gen)
+  private assertLinkGen(gen: number, guard?: GroupSendGuard): void {
+    if (this.disposed || this.currentGen() !== gen || (guard && !guard.still()))
       throw new SpacesTransportError('stale_generation')
   }
 
@@ -1096,9 +1096,32 @@ export class ManagedHosted {
 
   // ---- passes ----
 
-  /** Answers each event in order. A failure leaves the child's request to fail with `pass_required`. */
+  /** A cold owner request can need both keys. Bind the entire batch to the bot's account,
+   * including a member pass that waits in the child's queue before or after the bot pass. */
   private async supplyAll(events: PassNeeded[]): Promise<void> {
-    for (const event of events) await this.supply(event)
+    const generation = this.currentGen()
+    const bots = events.filter((event) => event.purpose === 'bot')
+    const owner = bots.length ? this.groupsOwner() : undefined
+    const guard = bots.length ? {
+      still: () => !!owner && !this.disposed && this.currentGen() === generation &&
+        this.transport.linked() && this.transport.account() === owner && this.groupsOwner() === owner
+    } : undefined
+    for (const bot of bots) {
+      if (bot.generation !== generation) throw new SpacesTransportError('stale_generation')
+      const key = bytes(bot.botPublicKey)
+      if (!p256(key) || createHash('sha256').update(key).digest('hex') !== bot.botKeyHash)
+        throw new SpacesTransportError('invalid')
+    }
+    for (const event of events) {
+      this.assertLinkGen(generation, guard)
+      if (event.purpose === 'bot') {
+        const { spaceId, botPublicKey, botKeyHash } = event
+        const pass = await this.resolve(spaceId, botPublicKey, 'bot')
+        await this.supplyPass(generation, { spaceId, purpose: 'bot', botKeyHash, ...pass }, guard)
+      } else {
+        await this.supply(event, guard)
+      }
+    }
   }
 
   private deviceFor(event: DevicePassNeeded): {
@@ -1118,34 +1141,16 @@ export class ManagedHosted {
     return { spaceId: creation.spaceId, devicePublicKey: creation.devicePublicKey, opId }
   }
 
-  private async supply(event: PassNeeded): Promise<void> {
-    if (event.purpose === 'bot') {
-      const { spaceId, botPublicKey, botKeyHash, generation } = event
-      const key = bytes(botPublicKey)
-      if (!p256(key) || createHash('sha256').update(key).digest('hex') !== botKeyHash)
-        throw new SpacesTransportError('invalid')
-      // A renewal can wait both for Plus and in the child's write queue. Check again at the write itself.
-      const owner = this.groupsOwner()
-      const still = () =>
-        !!owner &&
-        !this.disposed &&
-        this.currentGen() === generation &&
-        this.transport.linked() &&
-        this.transport.account() === owner &&
-        this.groupsOwner() === owner
-      if (!still()) throw new SpacesTransportError('stale_generation')
-      const pass = await this.resolve(spaceId, botPublicKey, 'bot')
-      return this.supplyPass(generation, { spaceId, purpose: 'bot', botKeyHash, ...pass }, { still })
-    }
+  private async supply(event: DevicePassNeeded, guard?: GroupSendGuard): Promise<void> {
     const gen = this.currentGen()
     if (event.purpose === 'open' && event.groupId && event.spaceId) this.spaces.set(event.groupId, event.spaceId)
-    if (event.devicePublicKey) return this.supplyMember(event, gen)
+    if (event.devicePublicKey) return this.supplyMember(event, gen, guard)
     if (event.purpose === 'join') throw new SpacesTransportError('invalid')
     const { spaceId, devicePublicKey, opId } = this.deviceFor(event)
     let purpose = event.purpose
     if (event.creationOpId && opId && purpose === 'open') {
       const answer = await this.lookup(opId)
-      this.assertLinkGen(gen)
+      this.assertLinkGen(gen, guard)
       const body = map(answer)
       if (answer.status !== 200 || hex(body?.get(1), 16) !== spaceId)
         throw new SpacesTransportError('unavailable')
@@ -1159,7 +1164,7 @@ export class ManagedHosted {
       purpose,
       purpose === 'initialize' ? opId : undefined
     )
-    return this.supplyPass(gen, { spaceId, purpose, ...pass, ...(purpose === 'initialize' ? { creationOpId: opId } : {}) })
+    return this.supplyPass(gen, { spaceId, purpose, ...pass, ...(purpose === 'initialize' ? { creationOpId: opId } : {}) }, guard)
   }
 
   /**
@@ -1167,7 +1172,7 @@ export class ManagedHosted {
    * binds the invitation; an open pass for a joining operation proves an approval whose reply was lost. Plus and the
    * node decide whether that key may join or open; the child checks the pass against its journaled operation.
    */
-  private async supplyMember(event: DevicePassNeeded, gen: number): Promise<void> {
+  private async supplyMember(event: DevicePassNeeded, gen: number, guard?: GroupSendGuard): Promise<void> {
     const { spaceId, devicePublicKey, joinOpId, inviteId } = event
     let purpose = event.purpose
     if (!spaceId || !devicePublicKey || (purpose !== 'open' && purpose !== 'join'))
@@ -1181,17 +1186,15 @@ export class ManagedHosted {
       // Plus answers `conflict` when the applicant already belongs (approval committed before a lost reply):
       // an `open` pass proves that approval under the same join operation (mousse-spaces `managed.rs`).
       if (purpose !== 'join' || (error as { code?: unknown })?.code !== 'conflict') throw error
+      this.assertLinkGen(gen, guard)
       purpose = 'open'
       pass = await this.resolve(spaceId, devicePublicKey, 'open')
     }
-    return this.supplyPass(gen, { spaceId, purpose, ...pass, ...(joinOpId ? { joinOpId } : {}) })
+    return this.supplyPass(gen, { spaceId, purpose, ...pass, ...(joinOpId ? { joinOpId } : {}) }, guard)
   }
 
   private async supplyPass(gen: number, input: Record<string, unknown>, guard?: GroupSendGuard): Promise<void> {
-    const check = () => {
-      this.assertLinkGen(gen)
-      if (guard && !guard.still()) throw new SpacesTransportError('stale_generation')
-    }
+    const check = () => this.assertLinkGen(gen, guard)
     check()
     try {
       await this.child.managed('groups.pass.supply', input, guard)
