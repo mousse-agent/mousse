@@ -163,6 +163,8 @@ export function personalManagement(profileId: string, groupId: string, port: Per
         const copy = structuredClone(input)
         const { botId } = copy
         const kind = await classify(botId, signal)
+        // Only a personal save enters route after the initial classification in save().
+        if (method === 'groups.rights.save') check(kind === 'personal')
         const selected = kind === 'personal' ? personal : ordinary
         if (kind === 'personal') check(methods.has(method) && port.methods.includes(method), 'not_available')
         if (kind === 'personal' && renewal && method === 'groups.rights.save') {
