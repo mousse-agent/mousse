@@ -310,7 +310,7 @@ export function GroupJoinPane({ session, close, shown, engine }: {
           {preview.kind === 'standalone' && (
             <p>
               {trust === 'changed'
-                ? 'This is the fingerprint in the invitation. You trusted another one for this server.'
+                ? 'This is the fingerprint in the link.'
                 : device
                   ? 'Check this fingerprint with the one your other device shows.'
                   : 'Check this fingerprint with the person who invited you.'}

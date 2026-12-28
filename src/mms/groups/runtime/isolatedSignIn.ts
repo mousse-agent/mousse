@@ -1,6 +1,7 @@
 import { isAbsolute, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { McpServerConfig } from '../../../shared/integrations'
+import { GOOGLE_ENDPOINTS } from '../../extensions/extensionAccounts'
 import { resolveEffectiveMcpServers } from '../../integrations/catalog/EffectiveIntegrationResolver'
 import { groupMcpOAuth } from '../../integrations/mcp/GroupMcpOAuthProvider'
 import { revisionFromValue } from '../../integrations/revision'
@@ -8,6 +9,10 @@ import type { SecretCodec } from '../../providers/secretCodec'
 import { assertOwnedPath } from '../../profiles/pathSafety'
 import { calendarPin } from '../abilities'
 import { calendarManager, requireCalendarEndpoint, type IsolatedToolScope } from './isolatedTools'
+import type { CalendarSettingsScope } from './calendarSettings'
+import { readGroupGoogleClient } from './googleCalendarClient'
+import { googleCalendarGrant, type GoogleCalendarSession } from './googleCalendarGrant'
+import { googleCalendarTool } from './googleCalendarTools'
 
 type Pin = NonNullable<ReturnType<typeof calendarPin>>
 type CalendarInstallation = {
@@ -43,13 +48,79 @@ function requireCurrent(value: unknown): asserts value {
   if (!value) throw new Error('Group calendar unavailable')
 }
 
+type SignInScope = CalendarSignInScope & Pick<CalendarSettingsScope,
+  'identity' | 'profileRoot' | 'google' | 'provisionGoogleClient'>
+
+const googleScopes = ['https://www.googleapis.com/auth/calendar.freebusy', 'https://www.googleapis.com/auth/calendar.events']
+const googlePosts = new Set<string>([GOOGLE_ENDPOINTS.token, GOOGLE_ENDPOINTS.revoke,
+  'https://www.googleapis.com/calendar/v3/freeBusy',
+  'https://www.googleapis.com/calendar/v3/calendars/primary/events?sendUpdates=none'])
+
+/** Only this Group's protected client may open its grant. A replaced client
+ * invalidates the old scope even if the same client is later put back. */
+function googleAccess(scope: SignInScope) {
+  const { google, identity, profileRoot, profileId, groupId, ownerId, isolatedProfileId,
+    isolatedProfileRoot, codec } = scope
+  if (!google) return
+  requireCurrent(identity && identity.owner === ownerId && identity.profileId === profileId &&
+    identity.groupId === groupId && profileRoot && isAbsolute(profileRoot) &&
+    google.isolatedProfileId === isolatedProfileId && google.installationId &&
+    !scope.servers.length && !scope.catalogue.length)
+  const { installationId, record } = google
+  const personalRoot = profileRoot
+  const stop = new AbortController()
+  const lifetime = AbortSignal.any([scope.lifetime, google.lifetime, stop.signal])
+  const snapshot = { ...identity }
+  let digest: string | undefined
+  const check = (signal: AbortSignal) => {
+    requireCurrent(!signal.aborted && !lifetime.aborted && google.current() &&
+      isDeepStrictEqual(scope.identity, snapshot) && scope.active(profileId, groupId, isolatedProfileId) &&
+      !codec.plainAtRest && codec.osProtected?.() === true && codec.canEncrypt())
+    const client = readGroupGoogleClient(isolatedProfileRoot, codec)
+    const next = client && revisionFromValue(client)
+    if (digest && digest !== next) stop.abort()
+    requireCurrent(!lifetime.aborted)
+    digest = next
+    return client
+  }
+  requireCurrent(check(lifetime) || scope.provisionGoogleClient)
+  function grant(signal: AbortSignal) {
+    const groupDesktopKeyJson = check(signal)
+    if (!groupDesktopKeyJson) return
+    return googleCalendarGrant({
+      record, installationId, isolatedProfileId, isolatedProfileRoot,
+      profileRoot: personalRoot, identity: snapshot, codec, groupDesktopKeyJson, lifetime,
+      scopes: [...googleScopes],
+      consentId: revisionFromValue(['group-google-primary-v1', installationId, googleScopes]),
+      current() {
+        try { return !!check(lifetime) } catch { return false }
+      },
+      openExternal: url => scope.openExternal(url),
+      fetch: async (input, init) => {
+        requireCurrent(typeof input === 'string' && googlePosts.has(input) &&
+          init?.method === 'POST' && init.signal && !init.signal.aborted)
+        // Cleanup must still be able to discard an unused token after cancellation.
+        if (input !== GOOGLE_ENDPOINTS.revoke) check(init.signal)
+        return fetch(input, { ...init, redirect: 'error', credentials: 'omit', cache: 'no-store' })
+      }
+    })
+  }
+  return { grant, installationId, check }
+}
+
 /** One instance per verified Group work profile. Only connect can acquire a browser capability. */
-export function isolatedCalendarSignIn(scope: CalendarSignInScope) {
+export function isolatedCalendarSignIn(scope: SignInScope) {
   const { profileId, groupId, isolatedProfileId, isolatedProfileRoot, settings, codec, lifetime, ownerId } = scope
   const servers = structuredClone(scope.servers)
   const catalogue = structuredClone(scope.catalogue)
   const busy = new Set<string>()
   const epochs = new Map<string, AbortController>()
+  const access = googleAccess(scope)
+  const google = scope.google
+  function googleGrant(id: string, signal: AbortSignal) {
+    requireCurrent(access && access.installationId === id && !busy.has(id))
+    return access.grant(signal)
+  }
 
   function installation(id: string, signal: AbortSignal, ownerAction?: 'connect' | 'disconnect') {
     const entries = catalogue.filter(row => row.installationId === id)
@@ -124,6 +195,7 @@ export function isolatedCalendarSignIn(scope: CalendarSignInScope) {
 
   async function change(action: 'connect' | 'disconnect', id: string, signal: AbortSignal) {
     if (busy.has(id) || signal.aborted || lifetime.aborted) return false
+    if (access && id !== access.installationId) return false
     busy.add(id)
     const attempt = new AbortController()
     try {
@@ -132,6 +204,22 @@ export function isolatedCalendarSignIn(scope: CalendarSignInScope) {
         scope.consumeOwnerAction(action, id, live) === true)
       epochs.get(id)?.abort()
       epochs.delete(id)
+      if (access) {
+        let grant = access.grant(live)
+        if (!grant && action === 'connect') {
+          requireCurrent(await scope.provisionGoogleClient?.(live) === true)
+          grant = access.grant(live)
+        }
+        requireCurrent(grant)
+        if (action === 'disconnect') {
+          await grant.revoke()
+          access.check(live)
+          return !grant.read()
+        }
+        const result = await grant.connect(live)
+        access.check(live)
+        return !!result.generation && grant.read()?.generation === result.generation
+      }
       const next = installation(id, live, action)
       // Discard the previous protected grant before replacement. An interrupted
       // sign-in must never reactivate the old account after restart.
@@ -154,6 +242,7 @@ export function isolatedCalendarSignIn(scope: CalendarSignInScope) {
     async read(id: string) {
       const request = new AbortController()
       try {
+        if (access) return { connected: !!googleGrant(id, request.signal)?.read() }
         const target = installation(id, request.signal)
         return { connected: !!await target.load() }
       } catch {
@@ -166,6 +255,15 @@ export function isolatedCalendarSignIn(scope: CalendarSignInScope) {
       const request = new AbortController()
       let manager: ReturnType<typeof calendarManager> | undefined
       try {
+        if (google) {
+          const saved = googleGrant(id, signal)?.read()
+          if (!saved) return
+          const calendar = calendarResourceId(isolatedProfileId, id, 'primary')
+          return (['free_busy', 'create_event'] as const).map(kind => {
+            const { pin } = googleCalendarTool(google, kind, saved.generation)
+            return { calendar, name: 'Google Calendar (primary)', pin, digest: revisionFromValue(pin) }
+          })
+        }
         const target = installation(id, AbortSignal.any([signal, request.signal]))
         const session = await target.load()
         if (!session) return
@@ -202,6 +300,40 @@ export function isolatedCalendarSignIn(scope: CalendarSignInScope) {
       }
     },
     /** Internal only. No browser capability, provider IDs or session handles cross the UI boundary. */
+    googleSession(work: IsolatedToolScope, signal: AbortSignal): GoogleCalendarSession | undefined {
+      if (!google || work.google !== google || work.profileId !== profileId || work.groupId !== groupId ||
+          work.isolatedProfileId !== isolatedProfileId || work.isolatedProfileRoot !== isolatedProfileRoot ||
+          work.settings !== settings || work.approvals.length !== 1) return
+      try {
+        const live = AbortSignal.any([signal, work.lifetime, lifetime])
+        const { installationId } = google
+        const { pin, server, calendar, providerCalendarId } = work.approvals[0]
+        if (!pin.grantId || providerCalendarId !== 'primary' ||
+            calendar !== calendarResourceId(isolatedProfileId, installationId, 'primary') ||
+            !work.active(profileId, groupId, isolatedProfileId)) return
+        const expected = googleCalendarTool(google, pin.kind, pin.grantId)
+        if (!isDeepStrictEqual(pin, expected.pin) || !isDeepStrictEqual(server, expected.server)) return
+        const grant = googleGrant(installationId, live)
+        if (!grant || grant.read()?.generation !== pin.grantId) return
+        const session = grant.session(pin.grantId)
+        const active = AbortSignal.any([live, session.lifetime])
+        const current = () => {
+          try {
+            return !active.aborted && work.active(profileId, groupId, isolatedProfileId) && session.current()
+          } catch { return false }
+        }
+        if (!current()) return
+        return { ...session, lifetime: active, current,
+          async fetch(url, init, assertDispatchActive) {
+            requireCurrent(current() && typeof assertDispatchActive === 'function')
+            const signal = init.signal ? AbortSignal.any([active, init.signal]) : active
+            // Refresh can outlive the signed step. Recheck it at the provider POST.
+            const response = await session.fetch(url, { ...init, signal }, assertDispatchActive)
+            requireCurrent(!signal.aborted && current())
+            return response
+          } }
+      } catch { return }
+    },
     async session(work: IsolatedToolScope, server: McpServerConfig, approvals: IsolatedToolScope['approvals'],
       signal: AbortSignal): Promise<CalendarSession | undefined> {
       const id = server.installationId

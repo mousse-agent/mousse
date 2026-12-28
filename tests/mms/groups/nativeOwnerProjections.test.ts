@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
 import { approvalHandlers, approvalMethods } from '../../../src/mms/groups/runtime/nativeApprovals'
 import { nativeRequestHandlers, requestMethods } from '../../../src/mms/groups/runtime/nativeRequests'
+import { PrivateSessions } from '../../../src/mms/groups/runtime/session'
 import { DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
 
 const groupId = '1'.repeat(32)
@@ -15,6 +16,17 @@ const approvalId = '8'.repeat(32)
 const tap = { approvalId, opId: 'tap', digest, decision: 'once' as const }
 const edit = { approvalId, opId: 'edit', digest, text: 'Short', memberIds: [owner, askerId] }
 const answer = { groupId, requestId: 'request', opId: 'answer', digest, yes: true }
+
+it('ends an existing request session on an incomplete Group offer and requires a fresh one', async () => {
+  const sessions = new PrivateSessions()
+  const open = (extra = {}) => sessions.requested(groupId, requestMethods, undefined,
+    async () => ({ groupId, methods: requestMethods, ...extra }))
+  const prior = await open()
+  expect(prior?.lifetime.aborted).toBe(false)
+  await expect(open({ next: 'more' })).rejects.toMatchObject({ code: 'cannot_check' })
+  expect(prior?.lifetime.aborted).toBe(true)
+  expect((await open())?.lifetime.aborted).toBe(false)
+})
 
 function card() {
   return {

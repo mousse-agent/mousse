@@ -9,6 +9,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Group bots now need a yes before they answer anyone, also those you already have. The Group owner or an admin opens Group settings, then Bots, and chooses who can use "Answer questions".
 - If a Group bot runs on another computer, update Mousse there too. Until then it can't reply.
 - If your Group is on your own server, update that server first. Until then nobody can give a bot this yes, and Group bots there don't answer.
+- An extension's settings look like the rest of Settings: no card around the lists, and one line for each bot and for threads.
 - Extensions now have a page of their own: pictures you can open over the whole window, what they can do, what is new and what they may access. Accounts and settings are beside it, under Settings.
 - Mousse now checks for extension updates by itself. Those with an update are at the top of Extensions, with an Update button and what is new.
 - Groups are now part of Mousse. Open Chats to create or join one.
@@ -756,6 +757,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - On Linux and macOS, Stop no longer sometimes leaves a hung Claude Code running.
 - On Windows computers with an ARM processor, updates now keep the ARM version of Mousse. Before, an update replaced it with the slower x64 version.
 - What you hand back from an applet with its own button now goes straight into your message, with nothing to confirm first.
+- In a long message, starting a new list item with Shift+Enter now scrolls the message box to it. Before, it stayed hidden until you typed.
 - After a turn, its "Context compacted" lines fold into the work behind "Worked for", where they happened. One you start yourself stays in view.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)

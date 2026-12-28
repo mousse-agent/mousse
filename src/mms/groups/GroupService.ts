@@ -34,6 +34,8 @@ export type { GroupWatchEvent } from '../../shared/groups'
 const errors = new Set([
   'invalid',
   'invalid_request',
+  'invalid_name',
+  'pairing_failed',
   'unavailable',
   'unsupported',
   'access_denied',
@@ -203,7 +205,8 @@ const PIPE_VERSION = 2
 const REPLY_PARTS = 'groups.reply.parts'
 /** The client takes a request in parts, so one save can name everyone in a large Group. */
 const REQUEST_PARTS = 'groups.request.parts'
-type CalendarRead = 'groups.wake.verified' | 'groups.wake.open'
+const calendarOperations = ['groups.wake.verified', 'groups.wake.open', 'groups.owner.receipts.record'] as const
+type CalendarOperation = typeof calendarOperations[number]
 
 function hello(value: unknown): value is { version: typeof PIPE_VERSION; capabilities: GroupCapability[] } {
   if (
@@ -322,7 +325,7 @@ class Session {
   }
 
   async call<T>(
-    method: GroupMethod | ManagedOp | PrivateOp | PublicationOp | CalendarRead | 'groups.wake.take' | 'groups.audience',
+    method: GroupMethod | ManagedOp | PrivateOp | PublicationOp | CalendarOperation | 'groups.wake.take' | 'groups.audience',
     input: unknown,
     requireChat: boolean,
     valid: (value: unknown) => value is T,
@@ -426,7 +429,7 @@ class Session {
   }
 
   private exchange<T>(
-    op: GroupMethod | ManagedOp | PrivateOp | PublicationOp | CalendarRead | 'groups.wake.take' | 'groups.audience' | 'hello' | typeof GROUP_WATCH | typeof GROUP_UNWATCH,
+    op: GroupMethod | ManagedOp | PrivateOp | PublicationOp | CalendarOperation | 'groups.wake.take' | 'groups.audience' | 'hello' | typeof GROUP_WATCH | typeof GROUP_UNWATCH,
     input: unknown,
     valid: (value: unknown) => value is T,
     hold?: Pending['hold']
@@ -1811,7 +1814,7 @@ export class GroupService {
   /** Local worker only. A wake never gives the window access to sealed request inputs. */
   async calendarSession(groupId: string, signal: AbortSignal): Promise<(OwnerSession & { nativeProfile: string }) | undefined> {
     const offer = await this.permissionSession(groupId, signal)
-    if (!offer?.watch || !offer.ownerTools || !offer.rights || !offer.still()) return
+    if (!offer?.watch || !offer.ownerTools || !offer.calendarWorker || !offer.rights || !offer.still()) return
     const reader = await this.privateSession(groupId, signal)
     if (!reader || reader.lifetime.aborted || !offer.still()) return
     const owner = await this.liveOwner(groupId, offer, reader.lifetime)
@@ -1824,8 +1827,14 @@ export class GroupService {
       profileId: this.profileId, nativeProfile: owner.nativeProfile, groupId,
       ownerId: owner.owner, epoch: owner.epoch, actor, lifetime, now: Date.now,
       async call(method, input, abort) {
-        if ((method !== 'groups.wake.verified' && method !== 'groups.wake.open') ||
-            !input || typeof input !== 'object' || !('groupId' in input) || input.groupId !== groupId ||
+        if (!input || typeof input !== 'object' || !('groupId' in input) || input.groupId !== groupId)
+          throw failure('access_denied')
+        if (method === 'groups.owner.receipts.record') {
+          if (Object.keys(input).length !== 3 || !('opId' in input) || typeof input.opId !== 'string' ||
+              !/^[0-9a-f]{64}$/.test(input.opId) || !('receipt' in input) || !input.receipt ||
+              typeof input.receipt !== 'object' || !('group' in input.receipt) || input.receipt.group !== groupId)
+            throw failure('access_denied')
+        } else if ((method !== 'groups.wake.verified' && method !== 'groups.wake.open') ||
             !('requestId' in input) || typeof input.requestId !== 'string' || !/^[0-9a-f]{32}$/.test(input.requestId) ||
             ('fence' in input) !== (method === 'groups.wake.open') ||
             Object.keys(input).length !== (method === 'groups.wake.open' ? 3 : 2)) throw failure('access_denied')
@@ -2023,7 +2032,9 @@ export class GroupService {
     const reply = await this.clientRequest('groups.features', { groupId }, { still })
     if (!still()) throw failure()
     const offered = reply.methods
-    if (!Array.isArray(offered) || !offered.every(key => typeof key === 'string')) throw failure('cannot_check')
+    if (reply.partial !== undefined || reply.next !== undefined ||
+        (reply.groupId !== undefined && reply.groupId !== groupId) ||
+        !Array.isArray(offered) || !offered.every(key => typeof key === 'string')) throw failure('cannot_check')
     const enabled = (key: string) => caps.includes(key) && offered.includes(key)
     const roles = caps.includes('groups.roles') && enabled('groups.roles.list')
     const rights = caps.includes('groups.rights.answer') && caps.includes('groups.bots.reply.checked') && enabled('groups.rights.read')
@@ -2043,6 +2054,8 @@ export class GroupService {
     const privateEnabled = typeof reply.private === 'boolean' ? reply.private : undefined
     return { methods, roles, rights, call, still, privateEnabled,
       ownerTools: reply.ownerTools === true && enabled('groups.owner.tools.observe'),
+      // A mixed profile can advertise local worker methods that this Group cannot use.
+      calendarWorker: enabled('groups.wake.take') && calendarOperations.every(enabled),
       ...(watchRevision !== undefined ? { watchRevision } : {}),
       // Only to tell whether a later session is on this very watch.
       watch: watch as object | undefined,

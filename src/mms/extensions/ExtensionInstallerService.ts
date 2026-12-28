@@ -194,6 +194,24 @@ export class ExtensionInstallerService {
   private readonly hooks: Pick<ExtensionInstallerOptions, 'teardown' | 'reconcile' | 'deleteSecrets' | 'deleteSessions' | 'forgetInBots'>
   /** extensionId → the generation allowed to serve. Absent: fenced (nothing of it may start or answer). */
   private readonly activeGenerations = new Map<string, number>()
+  private readonly generationSignals = new Map<string, AbortController>()
+
+  /** A temporary fence also ends consumers, even if a failed update re-arms the same generation. */
+  generationLifetime(extensionId: string, generation: number): AbortSignal | undefined {
+    if (!this.isGenerationActive(extensionId, generation)) return
+    let controller = this.generationSignals.get(extensionId)
+    if (!controller) {
+      controller = new AbortController()
+      this.generationSignals.set(extensionId, controller)
+    }
+    return controller.signal
+  }
+
+  private endGeneration(extensionId: string) {
+    const controller = this.generationSignals.get(extensionId)
+    this.generationSignals.delete(extensionId)
+    controller?.abort()
+  }
 
   constructor(options: ExtensionInstallerOptions) {
     this.store = options.store
@@ -608,7 +626,10 @@ export class ExtensionInstallerService {
       if (current.threadPolicy === threadPolicy) return { record: current, generation: current.generation }
       const record: InstalledExtensionRecord = { ...current, generation: current.generation + 1, threadPolicy, updatedAt: this.now().toISOString() }
       await this.store.publishRecord(record.extensionId, record)
-      if (this.activeGenerations.get(extensionId) === current.generation) this.activeGenerations.set(extensionId, record.generation)
+      if (this.activeGenerations.get(extensionId) === current.generation) {
+        this.activeGenerations.set(extensionId, record.generation)
+        this.endGeneration(extensionId)
+      }
       await this.hooks.reconcile?.('connections', [extensionId])
       return { record, generation: record.generation }
     })
@@ -699,6 +720,7 @@ export class ExtensionInstallerService {
   /** Fence first (nothing new of the old generation starts), then wait for its live resources to stop. */
   private async fenceAndTeardown(record: InstalledExtensionRecord, reason: TeardownReason): Promise<void> {
     this.activeGenerations.delete(record.extensionId)
+    this.endGeneration(record.extensionId)
     await this.hooks.teardown?.(record.extensionId, reason, record.generation)
   }
 

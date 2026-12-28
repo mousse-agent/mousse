@@ -5,6 +5,18 @@ import {
   decide, type Confirmation, type PolicyRequest, type PolicyState, type Step
 } from '../../../src/mms/groups/permissions/decision'
 
+it('matches both native pass_input_is_the_desktop_digest_of_the_call vectors', () => {
+  expect(digest({
+    ability: 'create_event', resource: 'Work calendar',
+    input: { start: 1767225600000, end: 1767229200000, title: 'Plan “Q1” – café',
+      invitees: ['ana@example.test', 'kim@example.test'] }
+  })).toBe('a0f160fa160bd4365b870d1dead25418a2e649cabb53b5a9e37c1c143d25534f')
+  expect(digest({
+    ability: 'free_busy', resource: 'Work calendar',
+    input: { start: 1767225600000, end: 1767830400000 }
+  })).toBe('a72ae1672133ead091c0ca006a078c7d37edb9cb4f20c4f4ddd94de40e22298b')
+})
+
 // mousse-spaces-client/src/groups/handoff.rs at e0e3082: call(), chain(),
 // confirmation() and steps_json(). The first wire link is NOT the desktop predecessor.
 const ana = '01'.repeat(16)
