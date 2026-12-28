@@ -4,7 +4,7 @@ import type { GroupInfo } from '../../../shared/groups'
 import type { Responder, ResponderModel } from '../../../shared/groupResponders'
 import { Bot, Eye, Lock, Monitor, Pause, Pencil, Play, RefreshCw, Trash2, Users } from '../../lib/icons'
 import { normalizeName, useGroupsStore, validName, type GroupView } from '../../stores/groupsStore'
-import { useOffered } from '../../stores/groupPermissions'
+import { useGroupRead, useOffered } from '../../stores/groupPermissions'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
 import { Select } from '../ui/Select'
@@ -185,8 +185,11 @@ export function GroupResponderDialog({
   const { group, channel } = view
   const me = group.myMemberId
   const audience = useChannelAudience(view)
-  // Where abilities are given on the bot's own sheet, the list here is not what decides.
-  const onSheet = useOffered(group.groupId)('groups.rights.save')
+  // Once somebody chose on the bot's own sheet who can ask it, the list here is not what decides. A new bot has no such
+  // choice yet.
+  const given = useOffered(group.groupId)('groups.rights.read')
+  const { value: rights } = useGroupRead('groups.rights.read', given && bot ? { groupId: group.groupId, botId: bot.botId } : undefined)
+  const here = !bot || !given || rights?.set === false
   // What was sent and never answered is finished first, exactly as it was sent.
   const [sent, setSent] = useState(() => responders.waiting(bot?.botId))
   const start = sent ?? bot
@@ -341,8 +344,8 @@ export function GroupResponderDialog({
           Its answers can give these away, so leave out anything private.
           {left <= 200 && ` ${left} characters left.`}
         </p>
-        {onSheet ? (
-          !bot && <p>Only you can ask it at first. Choose who else can under “Who can use it”.</p>
+        {!here ? (
+          <p>{rights ? 'Who can ask it is chosen in the Group’s bot list, under “What it can do”.' : 'Can’t check who can ask it right now.'}</p>
         ) : (
           <GroupResponderPeople
             view={view}

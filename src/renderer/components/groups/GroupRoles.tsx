@@ -7,9 +7,13 @@ import { normalizeName, useGroupsStore, validName, type GroupView } from '../../
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
 import { Picker } from './GroupEditors'
-import { CANT_CONFIRM, refusedWords } from './groupNotices'
+import { CANT_CONFIRM, CHANGED_AT_ONCE, GROUP_CHANGED, refusedWords } from './groupNotices'
 
 type Editing = { role?: GroupRole; remove?: true }
+const alike = (a: GroupRole | undefined, b: GroupRole | undefined) => {
+  const said = (r: GroupRole | undefined) => r && JSON.stringify([r.name, [...r.memberIds].sort()])
+  return said(a) === said(b)
+}
 
 /** The Group's roles: named sets of people that a bot's abilities can be given to, and that can be mentioned. */
 export function GroupRoles({ view }: { view: GroupView }) {
@@ -70,19 +74,23 @@ function RoleDialog({ view, roles, role, remove, onClose }: Editing & { view: Gr
   const { group } = view
   const { groupId } = group
   const online = useGroupsStore((s) => s.online)
-  // What is changed is the role as it was opened: another change meanwhile is refused, not overwritten.
-  const [version, setVersion] = useState(roles.version)
+  // What is changed is the role as it was opened. Another change of it meanwhile is shown, never overwritten. Any change
+  // in the Group makes a newer version, also one that leaves this role as it was: that is no reason to begin again.
+  const [from, setFrom] = useState(role)
+  /** Sent, and never answered: it is finished first, exactly as it was sent. */
+  const [sent, setSent] = useState<number>()
   const [name, setName] = useState(role?.name ?? '')
   const [people, setPeople] = useState(role?.memberIds ?? [])
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState('')
-  const outdated = version !== roles.version
-  const named = validName(name, false)
   const now = role && roles.roles.find((r) => r.roleId === role.roleId)
+  const outdated = !!role && sent === undefined && !alike(now, from)
+  const named = validName(name, false)
   async function submit() {
     setBusy(true)
     setProblem('')
     const about = role?.roleId ?? 'new'
+    const version = sent ?? roles.version
     const answer: Changed<'groups.roles.save' | 'groups.roles.remove'> = remove
       ? await changePermissions('groups.roles.remove', about, { groupId, expectedVersion: version, roleId: role!.roleId })
       : await changePermissions('groups.roles.save', about, {
@@ -93,8 +101,13 @@ function RoleDialog({ view, roles, role, remove, onClose }: Editing & { view: Gr
           memberIds: [...people].sort()
         })
     setBusy(false)
-    if ('unknown' in answer) return setProblem(CANT_CONFIRM)
+    if ('unknown' in answer) {
+      setSent(version)
+      return setProblem(CANT_CONFIRM)
+    }
     if ('refused' in answer) {
+      if (answer.refused === 'not_confirmed') return setProblem(sent === undefined ? refusedWords(answer.refused) : CANT_CONFIRM)
+      setSent(undefined)
       permissionsChanged({ groupId, what: 'roles' })
       return setProblem(refusedWords(answer.refused))
     }
@@ -103,7 +116,7 @@ function RoleDialog({ view, roles, role, remove, onClose }: Editing & { view: Gr
     onClose()
   }
   const seeNew = () => {
-    setVersion(roles.version)
+    setFrom(now)
     setName(now?.name ?? '')
     setPeople(now?.memberIds ?? [])
     setProblem('')
@@ -130,7 +143,7 @@ function RoleDialog({ view, roles, role, remove, onClose }: Editing & { view: Gr
             disabled={busy || !online || outdated || (!remove && !named)}
             onClick={() => void submit()}
           >
-            {remove ? 'Delete role' : role ? 'Save' : 'Add role'}
+            {sent !== undefined ? 'Try again' : remove ? 'Delete role' : role ? 'Save' : 'Add role'}
           </button>
         </>
       }
@@ -141,18 +154,18 @@ function RoleDialog({ view, roles, role, remove, onClose }: Editing & { view: Gr
         <>
           <label>
             Name
-            <input aria-label="Role name" placeholder="e.g. Design" value={name} disabled={busy} aria-invalid={!!name && !named} onChange={(e) => setName(e.target.value)} />
+            <input aria-label="Role name" placeholder="e.g. Design" value={name} disabled={busy || sent !== undefined} aria-invalid={!!name && !named} onChange={(e) => setName(e.target.value)} />
           </label>
           <Picker
             title="People"
             items={group.members.map((m) => ({ id: m.memberId, name: m.name, detail: m.role === 'member' ? undefined : m.role }))}
             chosen={people}
             onChange={setPeople}
-            disabled={busy}
+            disabled={busy || sent !== undefined}
           />
         </>
       )}
-      {(problem || outdated) && <p role="alert">{problem || (role && !now ? 'This role was deleted.' : 'Someone else changed the roles. Nothing was saved.')}</p>}
+      {(problem || outdated) && <p role="alert">{role && !now && outdated ? 'This role was deleted.' : problem === CHANGED_AT_ONCE && !outdated ? GROUP_CHANGED : problem || CHANGED_AT_ONCE}</p>}
     </Modal>,
     document.body
   )

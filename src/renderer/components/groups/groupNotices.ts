@@ -36,6 +36,8 @@ export function noticeWords(notice: RequestNotice, { bot, owner, toBot }: { bot:
 
 export const NOT_AVAILABLE = 'This message isn’t available.'
 export const CHANGED_AT_ONCE = 'Someone else changed this. Nothing was saved.'
+/** Something else in the Group did, and what is being changed is as it was. */
+export const GROUP_CHANGED = 'The Group just changed. Nothing was saved yet. Save again.'
 export const CANT_CONFIRM = 'Can’t confirm yet. Try again to finish.'
 
 /** Why a change to a role, a right or a card was not made. */
