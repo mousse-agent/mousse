@@ -5,7 +5,7 @@ import { errorText } from '../../devices/useDaemonCall'
 import { Segmented } from '../../settings/SettingsRow'
 import { Checkbox } from '../../ui/Tick'
 import { showToast } from '../../ui/Toast'
-import { usePage } from './pageApi'
+import { usePage, usePlace } from './pageApi'
 import './access.css'
 
 /** The mode that was picked so far. Nothing is picked beforehand. */
@@ -87,11 +87,12 @@ function ModeChoice({ label, value, tickable, disabled, onChange }: { label: str
 /** The one question wherever a device is let in: what it shows, the mode once one is picked, and whether that lets the device use this computer. */
 export function useMode(tickable: Tickable = [], disabled?: boolean): { question: ReactNode; access?: GivenAccess; letsIn: boolean } {
   const [draft, setDraft] = useState<Draft>({})
+  const { at } = usePlace()
   const access = whole(draft)
   return {
     question: (
       <div className="mode">
-        <ModeChoice label="What may it do here?" value={draft} tickable={tickable} disabled={disabled} onChange={setDraft} />
+        <ModeChoice label={`What may it do ${at}?`} value={draft} tickable={tickable} disabled={disabled} onChange={setDraft} />
       </div>
     ),
     ...(access ? { access } : {}),

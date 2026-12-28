@@ -31,7 +31,7 @@ import type { AppletReference } from '../../shared/applets'
 import type { ViewedPullRequest } from '../../shared/pullRequests'
 import type { ChatMode, ThreadForkOptions } from '../../shared/types'
 import { DEFAULT_CHAT_MODE } from '../../shared/types'
-import { workspacePendingKey } from '../lib/newThread'
+import { promptSendKey } from '../lib/newThread'
 import { EMPTY_NEW_THREAD_PICKS, readNewThreadPicks, withNewThreadPick, type NewThreadPick, type NewThreadPicks } from '../lib/newThreadPicks'
 import { withHeldOrigins } from '../../shared/projectGroups'
 import { applyDaemonTurnState, stoppedAtClick, type StopRequest } from '../lib/optimisticStop'
@@ -653,18 +653,15 @@ export interface AppState {
   /** The new-chat defaults from Settings → Runs. */
   setRunDefaults: (runs: Pick<RunSettings, 'privateThreadExpiry' | 'newThreadWorktree'>) => void
   setComposerWorkspaceDraft: (threadId: string | null, workspace?: ComposerWorkspace) => void
-  /**
-   * New threads or blank drafts whose workspace a send is preparing, keyed by
-   * `workspacePendingKey`. Not persisted; the composer and quick actions both set it.
-   */
-  workspacePending: Record<string, true>
-  setWorkspacePending: (profileId: string, threadId: string | null, pending: boolean) => void
   /** Text drafts keyed by their hidden or started thread id. */
   composerDrafts: Record<string, string>
   /** New chats whose first message the service does not have yet, by id; the ones not made yet are saved with their drafts. */
   newChats: Record<string, NewChat>
-  /** The new chat on screen becomes the thread of `chat` at once, with its draft, and shows `message` as its first. */
-  startNewChat: (chat: NewChat, message?: ChatMessage) => void
+  /**
+   * The new chat on screen becomes the thread of `chat` at once, with its draft, and shows `message` as its first.
+   * `beside`: `chat` is another one, and the draft stays with the chat that was on screen.
+   */
+  startNewChat: (chat: NewChat, message?: ChatMessage, beside?: boolean) => void
   /**
    * Messages sent while the window was reconnecting, by request id, that wait to be sent again: shown in the transcript,
    * not in the composer, but saved with their thread's draft so a reload or a restart meanwhile puts them back there.
@@ -1619,18 +1616,9 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   newThreadWorktree: true,
   lastUsedModel: undefined,
   setRunDefaults: ({ privateThreadExpiry, newThreadWorktree }) => set({ privateThreadExpiry, newThreadWorktree }),
-  workspacePending: {},
-  setWorkspacePending: (profileId, threadId, pending) => set((state) => {
-    const key = workspacePendingKey(profileId, threadId)
-    if (Boolean(state.workspacePending[key]) === pending) return state
-    const workspacePending = { ...state.workspacePending }
-    if (pending) workspacePending[key] = true
-    else delete workspacePending[key]
-    return { workspacePending }
-  }),
   composerDrafts: {},
   newChats: {},
-  startNewChat: (chat, message) => set((s) => {
+  startNewChat: (chat, message, beside) => set((s) => {
     const { id } = chat.thread
     const newChats = { ...s.newChats, [id]: chat }
     const threads = withNewChats(s.threads, newChats)
@@ -1639,8 +1627,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       newChats,
       threads,
       ...switchPatch({ ...s, threads }, id, message && [message]),
-      openingComposerDraft: null,
-      ...movedComposerDrafts(s, [{ from: s.activeThreadId ?? '__blank__', to: id }])
+      ...(beside ? {} : { openingComposerDraft: null, ...movedComposerDrafts(s, [{ from: s.activeThreadId ?? '__blank__', to: id }]) })
     }
   }),
   sendsAwaitingReconnect: {},
@@ -1825,7 +1812,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   setSettingsOpen: (settingsOpen) => set(settingsOpen ? { settingsOpen, scheduledOpen: false, usageOpen: false, extensionsOpen: false } : { settingsOpen }),
   setScheduledOpen: (scheduledOpen) => set(scheduledOpen ? { scheduledOpen, settingsOpen: false, usageOpen: false, extensionsOpen: false } : { scheduledOpen }),
   beginPromptSend: (profileId, threadId) => {
-    const key = workspacePendingKey(profileId, threadId)
+    const key = promptSendKey(profileId, threadId)
     set(({ pendingPromptSends }) => ({ pendingPromptSends: { ...pendingPromptSends, [key]: (pendingPromptSends[key] ?? 0) + 1 } }))
     let pending = true
     return () => {

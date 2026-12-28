@@ -154,7 +154,7 @@ async function open(thread: Thread | null, pickedProject?: string): Promise<void
   const store = await app()
   store.setState({
     profileId: 'prf_test', profileReady: true, workspaceReady: true, loading: false, threadActivity: {}, turnStates: {},
-    projects: [project], threads: thread ? [thread] : [], activeThreadId: thread?.id ?? null, messages: [], workspacePending: {}, composerDrafts: {},
+    projects: [project], threads: thread ? [thread] : [], activeThreadId: thread?.id ?? null, messages: [], composerDrafts: {},
     composerWorkspaceDrafts: pickedProject ? { [thread?.id ?? '__blank__']: { projectId: pickedProject, worktreeEnabled: false } } : {}
   })
   const { OrchestratorChat } = await import('../../src/renderer/components/OrchestratorChat')

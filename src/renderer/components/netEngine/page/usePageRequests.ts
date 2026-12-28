@@ -9,7 +9,7 @@ import type { PageApi } from './pageApi'
 const TOLD_ELSEWHERE = 'bad_delegation'
 
 /** The requests of the page: one at a time, its last failure in plain words, and everything read again after each. */
-export function usePageRequests(reload: () => void): Pick<PageApi, 'busy' | 'act' | 'change' | 'attempt'> & { error: string } {
+export function usePageRequests(reload: () => void): Pick<PageApi, 'busy' | 'act' | 'fail' | 'change' | 'attempt'> & { error: string } {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const act = useCallback(
@@ -61,7 +61,7 @@ export function usePageRequests(reload: () => void): Pick<PageApi, 'busy' | 'act
     [reload]
   )
   return useMemo(
-    () => ({ busy, error, act, change, attempt }),
+    () => ({ busy, error, act, fail: setError, change, attempt }),
     [busy, error, act, change, attempt]
   )
 }

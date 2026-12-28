@@ -497,6 +497,8 @@ export const PROTOCOL_METHODS = [
   // How another computer (`node`) is connected to its devices: routed there, never answered here.
   'devices.read',
   'devices.way',
+  'devices.answer',
+  'devices.ask',
   'providers.instances.add',
   'providers.instances.setSecret',
   'providers.instances.remove',

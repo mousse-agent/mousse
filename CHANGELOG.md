@@ -169,6 +169,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - An open Group stays open when its server refuses access for a moment, for example just after you took a screenshot. Its messages come back by themselves, and what you were writing stays.
 - A new chat takes its first message at once, also while its worktree is still being made. You can stop it from the first moment, and its small clock goes right away.
 - You can go on right after sending a new chat's first message: open another chat, or write the next message. Each goes to the chat you sent it in, and one that could not be sent comes back there with the reason. Before, it could stay behind as an unsent draft.
+- A quick action in a new chat goes to that chat, also when you open another one before it has started. It also runs again after the chat's first message could not be sent, and what an action could not send is in the message box.
 - After you stop a chat while its worktree is being made, the next message always finishes the worktree. Before, it sometimes failed because of a file that Git had only just created, or took twice as long because Mousse was preparing a spare worktree.
 - Switching between devices and opening your Mousse ID on the Devices page is now quicker and calmer: old and new words no longer overlap, everything moves together, and all cards have the same color.
 - Opening something on another computer just as the two are paired again no longer hangs for 30 seconds. It now tells you right away that the two were paired again.
@@ -751,6 +752,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - You can now have up to 16 editor windows open on another computer through Mousse. Before, the fifth was refused. Update Mousse on both computers.
 - A picture an agent or a bot shows in a reply now stays in the chat, here and on your other computers, also after its file is deleted or drawn anew. Before, it was gone or changed with the file.
 - When Mousse crashes just as a queued message starts, the message now runs after the restart. Before, it waited for Resend, and a goal, a subagent's result or a thread going on after a usage limit could stay stuck.
+- On another computer's Devices page you can now answer what waits there: a new device, a phone on its Mousse ID, or a device that asks for more. That computer can also ask its devices for Full from there.
 - On Linux and macOS, Stop no longer sometimes leaves a hung Claude Code running.
 - On Windows computers with an ARM processor, updates now keep the ARM version of Mousse. Before, an update replaced it with the slower x64 version.
 - What you hand back from an applet with its own button now goes straight into your message, with nothing to confirm first.

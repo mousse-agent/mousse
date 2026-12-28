@@ -162,6 +162,8 @@ const PROVIDER_SIGN_IN: Phrase = phrase('Signed a provider in or out', 'signed a
 // Settings → Devices of this computer, changed from another computer with Full here.
 const DEVICE_ACCESS: Phrase = phrase('Changed what a device may do here', 'changed what a device may do here', 'changed what devices may do here {n} times')
 const DEVICE_WAY: Phrase = phrase('Changed how a device connects', 'changed how a device connects', 'changed how devices connect {n} times')
+const DEVICE_ANSWER: Phrase = phrase('Answered a device that asked for access', 'answered a device that asked for access', 'answered {n} requests for access')
+const DEVICE_ASK: Phrase = phrase('Changed a request for access', 'changed a request for access', 'changed requests for access {n} times')
 const DEVICE_REMOVE: Phrase = phrase('Removed a device', 'removed a device', 'removed {n} devices')
 const SECRET_SHARE: Phrase = phrase('Shared secrets with a thread', 'shared secrets with a thread', 'shared secrets with threads {n} times')
 const SECRET_REVOKE: Phrase = phrase('Revoked shared secrets', 'revoked shared secrets', 'revoked shared secrets {n} times')
@@ -339,6 +341,8 @@ const PHRASES: Record<string, Phrase> = {
   'deviceAccess.set': DEVICE_ACCESS,
   'deviceAccess.remove': DEVICE_REMOVE,
   'devices.way': DEVICE_WAY,
+  'devices.answer': DEVICE_ANSWER,
+  'devices.ask': DEVICE_ASK,
   'deviceAccess.clearRules': RULES,
   'secrets.share': SECRET_SHARE,
   'secrets.shares.revoke': SECRET_REVOKE,

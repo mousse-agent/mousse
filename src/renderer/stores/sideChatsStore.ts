@@ -6,7 +6,7 @@ import { isQualifiedId, parseQualifiedId, qualifyId } from '../../shared/threadR
 import { cursorIndex } from '../../shared/pageCursor'
 import { errorText } from '../lib/errorText'
 import { makeOnce } from '../lib/newChatSends'
-import { workspacePendingKey } from '../lib/newThread'
+import { promptSendKey } from '../lib/newThread'
 import { withTakenCopy } from '../lib/sentCopies'
 import { computerFailureKind } from '../../shared/bridge/computerErrors'
 import { applyStreamedUpdates, dropSettledLiveText, landTranscriptMessage } from './liveTextStore'
@@ -474,7 +474,7 @@ export function isWrittenSideChat(sideChatId: string): boolean {
   const app = useAppStore.getState()
   return Boolean(
     app.composerDrafts[sideChatId]?.trim() || app.composerReferences[sideChatId]?.length || app.queueEditDrafts[sideChatId] ||
-    sidePaneMedia.getState()[sideChatId] || app.pendingPromptSends[workspacePendingKey(app.profileId, sideChatId)] ||
+    sidePaneMedia.getState()[sideChatId] || app.pendingPromptSends[promptSendKey(app.profileId, sideChatId)] ||
     sideChatMessages(useSideChatsStore.getState().transcripts[sideChatId] ?? []).length
   )
 }
