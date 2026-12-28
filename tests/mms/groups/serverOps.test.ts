@@ -122,6 +122,26 @@ describe('private server operations (D4)', () => {
     expect(validReply('groups.join.preview', { locator }, { ...read, trust: 'trusted' })).toBe(false)
   })
 
+  it.each(['invalid_name', 'pairing_failed'])('keeps the native session usable after %s', async code => {
+    const child = new Child()
+    const groups = new GroupService('p', 'home', vi.fn(), () => child)
+    try {
+      const input = { action: 'list', groupId } as const
+      const pending = groups.call('groups.devices', input)
+      child.receive({ re: 1, result: { version: 2, capabilities: all } })
+      await tick()
+      child.receive({ re: 2, error: code })
+      await expect(pending).rejects.toMatchObject({ code })
+      const next = groups.call('groups.devices', input)
+      await tick()
+      const result = { groupId, group: 'f'.repeat(32), memberId, devices: [], requests: [] }
+      child.receive({ re: 3, result })
+      await expect(next).resolves.toEqual(result)
+    } finally {
+      await groups.close()
+    }
+  })
+
   it('asks which private server to use and keeps it on a device add, even when the client refuses it', async () => {
     const child = new Child()
     const groups = new GroupService('p', 'home', vi.fn(), () => child)

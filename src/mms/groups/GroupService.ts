@@ -34,6 +34,8 @@ export type { GroupWatchEvent } from '../../shared/groups'
 const errors = new Set([
   'invalid',
   'invalid_request',
+  'invalid_name',
+  'pairing_failed',
   'unavailable',
   'unsupported',
   'access_denied',
