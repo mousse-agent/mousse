@@ -115,6 +115,19 @@ describe('a device of another computer', () => {
     expect(waiting()).toMatchObject({ version: KEPT, rollback: true })
   }, 60_000)
 
+  it('offers no way back while its desktop app is open, which can’t put a version back', async () => {
+    hubOf(desk).attach('desktop')
+    await heard(deskThere)
+    const own = async () => (await mac.mms.peers.nodes()).nodes.find(({ node }) => node === deskThere)?.update
+    expect(await own()).toEqual({ channel: 'stable', self: true, requests: true })
+    expect((await deviceRow(deskThere)).update).toEqual({ channel: 'stable', self: true, requests: true })
+    expect(await outcome(step({ do: 'back' }))).toBe('no_update')
+    // Closed again: the service installs, and keeps the version.
+    hubOf(desk).detach('desktop')
+    await heard(deskThere)
+    expect((await deviceRow(deskThere)).update?.rollback).toBe(KEPT)
+  }, 60_000)
+
   it('is never told a version from afar', async () => {
     const prepare = vi.spyOn(hubOf(desk), 'prepare')
     for (const more of [{ version: KEPT }, { version: CURRENT }, { rollback: true }, { job: 'x' }, { runningTurns: 0 }, { do: 'prepare' }, { do: 'install' }, { do: 'install', job: 'x' }])
@@ -185,6 +198,26 @@ describe('a device of another computer', () => {
     expect(waiting()?.phase).toBe('countdown')
     give(mac, pcThere, 'read')
     await eventually(() => expect(hubOf(desk).status(job).phase).toBe('cancelled'))
+  }, 60_000)
+
+  it('drops the request when the computer that asked loses Full while it is still being asked', async () => {
+    const { netEngine } = mac.mms
+    const send = netEngine.updateThere.bind(netEngine)
+    vi.spyOn(netEngine, 'updateThere').mockImplementationOnce(async (...asked) => {
+      const answer = await send(...asked)
+      give(mac, pcThere, 'read')
+      return answer
+    })
+    const { job } = await host().update(pcThere, { device: deskThere, do: 'update' })
+    await eventually(() => expect(hubOf(desk).status(job).phase).toBe('cancelled'))
+  }, 60_000)
+
+  it('says why its install failed, also after it did not know the request while it started again', async () => {
+    const job = await ready()
+    vi.spyOn(mac.mms.netEngine, 'updateThere').mockResolvedValueOnce({ job, phase: 'failed', error: 'unknown_job', runningTurns: 0 })
+    expect(await statusOf(job)).toMatchObject({ error: 'unknown_job' })
+    hubOf(desk).cancelHere(job, 'install_failed')
+    expect(await statusOf(job)).toMatchObject({ phase: 'failed', error: 'install_failed' })
   }, 60_000)
 
   it('is installed or stopped only by the computer that asked for it', async () => {

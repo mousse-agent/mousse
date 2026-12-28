@@ -99,7 +99,7 @@ To try the updater from a checkout, serve a folder with a `latest.yml` (or `nigh
 
 ### Updating Mousse without its desktop app
 
-A computer that runs only the Mousse service (a server, WSL, a Mac mini, a Windows box with no window open) installs updates itself (`src/mms/updates/selfInstall/`): from another computer's **Update**, from Update everywhere, and from `mousse-cli update`. It reports `update.self` (and `update.rollback`, the version it kept) to its other computers, so they offer it like a computer whose app is open. A desktop app that connects to the same service takes the requests over while it runs. No computer polls for updates on its own: the computer that asks picks the version (Update everywhere's rollout, or the version named on the command line).
+A computer that runs only the Mousse service (a server, WSL, a Mac mini, a Windows box with no window open) installs updates itself (`src/mms/updates/selfInstall/`): from another computer's **Update**, from Update everywhere, and from `mousse-cli update`. It reports `update.self` (and `update.rollback`, the version it kept, while no desktop app is open there) to its other computers, so they offer it like a computer whose app is open. A desktop app that connects to the same service takes the requests over while it runs. No computer polls for updates on its own: the computer that asks picks the version (Update everywhere's rollout, or the version named on the command line).
 
 Every platform takes the same steps; only how a version is switched differs.
 

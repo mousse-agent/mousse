@@ -129,6 +129,8 @@ export class DevicesHost {
     if (!version) throw refused('no_update', 'That can’t be done from here now.')
     const status = await this.askDevice(caller, { node, step: 'prepare', version, ...(step === 'back' ? { rollback: true } : {}) })
     if (!isFinishedPhase(status.phase)) this.updates.set(`${caller} ${node}`, status.job)
+    // Lost while the device was asked: `endUpdates` ran before the request was known here.
+    if (!this.services.deviceAccess.mayChange(caller)) this.endUpdates(caller)
     return status
   }
 
@@ -156,7 +158,8 @@ export class DevicesHost {
     const job = params.job!
     if (this.updates.get(asked) !== job) return { job, phase: 'failed', error: 'unknown_job', runningTurns: 0 }
     const status = await this.askDevice(caller, params)
-    if (isFinishedPhase(status.phase) && this.updates.get(asked) === job) this.updates.delete(asked)
+    // One the device doesn't know may be a service that just started again: how it ended is still to be heard.
+    if (isFinishedPhase(status.phase) && status.error !== 'unknown_job' && this.updates.get(asked) === job) this.updates.delete(asked)
     return status
   }
 

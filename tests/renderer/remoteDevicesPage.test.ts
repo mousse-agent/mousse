@@ -65,7 +65,7 @@ let links: RemoteDevicesView
 let page: ReturnType<typeof daemon>
 let activity: DeviceActivity | undefined
 /** What Mac mini refuses. */
-let failing: Partial<Record<'devices.read' | 'devices.answer', () => Promise<never>>>
+let failing: Partial<Record<'devices.read' | 'devices.answer' | 'devices.updateStatus', () => Promise<unknown>>>
 const refusal = (code: string, message = code) => () => Promise.reject(Object.assign(new Error(message), { code }))
 const lists = (devices: string) =>
   useComputerProjectsStore.setState({
@@ -84,7 +84,7 @@ const thisOne = () => {
     'devices.answer': () => failing['devices.answer']?.() ?? { ok: true },
     'devices.ask': () => ({ ok: true }),
     'devices.update': (params) => ({ job: 'job-1', runningTurns: 2, phase: params.do === 'install' ? 'countdown' : params.do === 'cancel' ? 'cancelled' : 'preparing' }),
-    'devices.updateStatus': ({ job }) => (job ? { job, runningTurns: 2, phase: 'ready' } : { ok: true }),
+    'devices.updateStatus': ({ job }) => failing['devices.updateStatus']?.() ?? (job ? { job, runningTurns: 2, phase: 'ready' } : { ok: true }),
     'bridge.nodes': () => ({ nodes: COMPUTERS.map(({ node, name }) => ({ node, name, self: false, revoked: false, caps: ['read'], kind: 'computer', state: 'open', source: 'engine', computerStatus: ONLINE })) })
   })
   // What each computer's lists said: Old PC's don't name this page (older Mousse).
@@ -567,6 +567,17 @@ describe('updating a device of another computer', () => {
     await click(dialog()!.querySelector<HTMLElement>('button[aria-label="Close"]'))
     expect(sent('devices.update')).toEqual([{ ...asked, do: 'back' }, { ...asked, do: 'cancel', job: 'job-1' }])
   })
+
+  it('says that it was cancelled there, also after an answer was missed', async () => {
+    await shown()
+    await click(button('Update'))
+    await nextStatus()
+    await click(button('Install', dialog()))
+    failing = { 'devices.updateStatus': refusal('computer_offline') }
+    await nextStatus()
+    failing = { 'devices.updateStatus': async () => ({ job: 'job-1', runningTurns: 0, phase: 'cancelled', error: 'cancelled' }) }
+    await vi.waitFor(() => expect(text(dialog())).toContain('Cancelled on Laptop.'), { timeout: 8_000 })
+  }, 20_000)
 
   it('closes once this computer lost Full there', async () => {
     await shown()

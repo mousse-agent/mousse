@@ -230,8 +230,7 @@ function looksAbsolute(path: string): boolean {
   )
 }
 
-/** Settings → Devices of this computer, for another one. */
-/** What each of them but `devices.read` does. */
+/** What each `devices.*` call but `devices.read` does. */
 const DEVICES_ACTS = {
   'devices.way': 'change',
   'devices.answer': 'answer',
@@ -239,6 +238,7 @@ const DEVICES_ACTS = {
   'devices.update': 'update',
   'devices.updateStatus': 'updateStatus'
 } as const satisfies Record<string, keyof DevicesHost>
+/** Settings → Devices of this computer, for another one. */
 const ofDevicesPage = (method: string): boolean => method.startsWith('deviceAccess.') || method.startsWith('devices.')
 
 /**

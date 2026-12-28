@@ -160,11 +160,12 @@ export function RemoteUpdateDialog({
       if (Date.now() - returning > limits.current.returnMs) setView({ step: 'late' })
       else {
         void updateCall(at, { node, step: 'refresh' }).catch(() => undefined)
-        // A computer whose restart failed comes back on its previous version and answers the request with why.
+        // A computer whose restart failed comes back on its previous version and answers the request with why, and one
+        // that missed an answer before the install may have been told to cancel.
         if (job.current)
           void ask(at, { node, step: 'status', job: job.current }).then(
             (status) => {
-              if (alive.current && status.phase === 'failed' && status.error !== 'unknown_job')
+              if (alive.current && isFinishedPhase(status.phase) && status.error !== 'unknown_job')
                 setView({ step: 'error', text: remoteUpdateErrorText(status.error, name, version, status.detail) })
             },
             () => undefined
