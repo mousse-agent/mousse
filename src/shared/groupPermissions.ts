@@ -174,7 +174,7 @@ export type BotRightsChange = Group & {
   privateAnswers?: RightHolder[]
 }
 /** One of this person's own bots, and whether it can join. */
-export type JoinableBot = { mousseBotId: string; name: string; look?: string; about: string; joined: boolean }
+export type JoinableBot = { mousseBotId: string; name: string; /** As in `groups.info`. */ look?: string; about: string; joined: boolean }
 
 // ——— The approval card. For the bot's owner alone ———
 

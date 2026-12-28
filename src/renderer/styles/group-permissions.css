@@ -701,3 +701,8 @@
 .group-subtitle .group-audience > span {
   white-space: normal;
 }
+.group-own-bot {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}

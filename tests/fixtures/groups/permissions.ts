@@ -269,7 +269,11 @@ export function permissions(api: ReturnType<typeof atlas>, me: Person, now = Dat
       case 'groups.personal.list': {
         const { botId: _, version: __, ...template } = rights.get('scout')!
         return {
-          bots: [{ mousseBotId: 'own', name: 'Atlas helper', about: '', joined: false }],
+          bots: [
+            { mousseBotId: 'scout', name: 'Scout', look: 'v1|teal|glasses|mousse|round|white', about: '', joined: true },
+            { mousseBotId: 'own', name: 'Travel planner', look: 'v1|blue|none|mousse|pill|white', about: 'Finding trips and times that suit me.', joined: false },
+            { mousseBotId: 'notes', name: 'Study notes', look: 'v1|coral|none|mouse|pill|black', about: '', joined: false }
+          ],
           template: { ...template, about: '', canEdit: true, agreements: [], abilities: template.abilities.map((a) => ({ ...a, to: [] })), privateAnswers: [] }
         }
       }

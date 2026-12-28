@@ -212,3 +212,33 @@ it('saves a role that nobody else changed, though the Group did', async () => {
   await until(() => expect(dialog()).toBeNull())
   expect(service.calls.findLast((c) => c.method === 'groups.roles.save')!.input).toMatchObject({ expectedVersion: 30 })
 })
+
+it('adds one of the person’s own bots once, with only what was given, also when the answer was lost', async () => {
+  await start('sam')
+  await act(async () => (openBotSheet({ groupId: 'atlas', add: true }), root.render(createElement(GroupBotSheet, { view: useGroupsStore.getState().view! }))))
+  await until(() => expect(document.body.querySelector('[aria-label="Your bot"]')).toBeTruthy())
+  expect(find('Add bot')!.disabled).toBe(true)
+  await act(async () => document.body.querySelector<HTMLElement>('[aria-label="Your bot"]')!.click())
+  const options = () => [...document.body.querySelectorAll<HTMLElement>('[role="option"]')]
+  // Scout is here already.
+  expect(options().map((o) => o.textContent)).toEqual(['Travel planner', 'Study notes'])
+  await act(async () => options()[0]!.click())
+  // Nothing is given until it is chosen, and nobody may ask for private notes.
+  for (const name of ['Answer questions', 'See when I’m free', 'Create events'])
+    expect(ability(name).querySelector('[aria-checked="true"]')!.textContent, name).toBe('Only me')
+  expect(ability('Answers from my private notes').querySelector('[aria-checked="true"]')!.textContent).toBe('Nobody')
+  await press('Everyone', ability('Answer questions'))
+  service.fail.set('groups.personal.add', { code: 'timeout', lost: true })
+  await press('Add Travel planner')
+  await until(() => expect(dialog()!.textContent).toContain('Can’t confirm yet.'))
+  expect(find('Only me', ability('Answer questions'))!.closest('[aria-disabled="true"]')).toBeTruthy()
+  await press('Try again')
+  await until(() => expect(dialog()).toBeNull())
+  const added = service.calls.filter((c) => c.method === 'groups.personal.add').map((c) => c.input)
+  expect(added).toHaveLength(2)
+  expect(added[1]).toEqual(added[0])
+  expect(added[0]).toMatchObject({
+    mousseBotId: 'own', about: 'Finding trips and times that suit me.', privateAnswers: [],
+    abilities: [{ abilityId: 'answer', to: [{ kind: 'everyone' }] }, { abilityId: 'free', to: [] }, { abilityId: 'event', to: [] }]
+  })
+})
