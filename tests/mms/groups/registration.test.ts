@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it, expect, vi } from 'vitest'
 import { CHAT_CAPABILITY } from '../../../src/shared/chats'
+import { GROUP_LARGE_REPLIES, GROUP_REPLY_PART_SIZE } from '../../../src/shared/groupLargeReplies'
 import { registerResponders } from '../../../src/mms/groups/bots/registerResponders'
 import { responderModels } from '../../../src/mms/groups/bots/responderModel'
 import type { OneShotRequest } from '../../../src/mms/harness/gateway'
@@ -30,6 +31,23 @@ function context(overrides: Partial<DomainConnectionContext> = {}): HandlerConte
 }
 
 describe('Groups local dispatch', () => {
+  it('never stores a restricted reply for later retrieval after access can change', async () => {
+    const domains = new DomainHandlerRegistry()
+    const service = new GroupService('one', '', vi.fn(), () => undefined)
+    const methods = ['groups.approvals.list'] as const
+    const empty = { cards: [], agreements: [] }
+    const list = vi.fn().mockResolvedValueOnce({ ...empty, cards: [{ text: 'x'.repeat(GROUP_REPLY_PART_SIZE) }] })
+      .mockResolvedValue(empty)
+    registerGroupMethods(domains, async () => service, undefined, undefined, undefined, {
+      methods, available: async () => methods, subscribe: () => () => {},
+      resolve: async () => ({ 'groups.approvals.list': list })
+    })
+    const owner = context({ capabilities: new Set([CHAT_CAPABILITY, GROUP_LARGE_REPLIES]), lifetime: new AbortController().signal })
+    const read = () => domains.dispatch(owner, 'groups.approvals.list', {})
+    await expect(read()).rejects.toMatchObject({ code: 'limit' })
+    await expect(read()).resolves.toEqual(empty)
+  })
+
   it('resolves only the authenticated profile and checks current permission again at dispatch', async () => {
     const domains = new DomainHandlerRegistry()
     const groupId = 'a'.repeat(32)

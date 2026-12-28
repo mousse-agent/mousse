@@ -1,5 +1,6 @@
 import type { MethodRefs } from '../../shared/bridge/refDeclarations'
 import { CHAT_CAPABILITY } from '../../shared/chats'
+import { GROUP_REPLY_PART_SIZE } from '../../shared/groupLargeReplies'
 import { GROUP_PERMISSION_METHODS, type GroupPermissionCalls, type GroupPermissionEvent, type GroupPermissionMethod } from '../../shared/groupPermissions'
 import { DomainRpcError, type DomainConnectionContext, type DomainHandlerRegistry, type TrustedProfileBinding } from '../protocol/domainRegistry'
 import type { GroupService } from './GroupService'
@@ -158,7 +159,11 @@ export function registerPermissions(
         if (!available.includes(key) || !call) throw new DomainRpcError('not_available', 'Group request unavailable')
         const result = await call(params as Input<Method>, c.lifetime)
         check()
-        return large.answer(c, result)
+        // A Group can revoke access while the window stays open. The connection's part cache
+        // cannot recheck that permission, so these responses must fit a single envelope.
+        if (JSON.stringify(result).length > GROUP_REPLY_PART_SIZE)
+          throw new DomainRpcError('limit', 'Group reply too large')
+        return result
       }
     })
   }
