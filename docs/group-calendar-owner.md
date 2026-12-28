@@ -8,17 +8,17 @@ environment variable or personal MCP installation cannot supply them.
 ## Dedicated Google Desktop client
 
 Use a Google OAuth Desktop client from a project dedicated to Group calendars.
-The host must establish that the client is dedicated. The JSON alone cannot
-prove that a personal installation has never used the same project.
+The owner confirms this in a system dialog before import. The JSON alone cannot
+prove that a personal installation has never used the same project. Google can
+revoke other grants for the same account and project when a sign-in is removed.
 
 The storage boundary is `src/mms/groups/runtime/googleCalendarClient.ts`.
-It has no picker, account discovery or sign-in authority. A trusted in-process
-importer must obtain the file directly from an explicit owner sign-in, check
-that the same owner, Group and installation are still active after selection,
-and supply the already private `isolatedProfileRoot` and OS-protected codec.
-Keep the file contents out of window messages, logs, environment variables
-and ordinary account stores. Without that importer a fresh installation
-cannot provision a client through this module alone.
+On the first explicit owner sign-in, the packaged Electron daemon opens
+`src/cli/groupCalendarClientPicker.ts`. The owner selects the downloaded
+Desktop client JSON. The daemon checks that the same owner, Group and installation
+are still active after selection and supplies the private `isolatedProfileRoot`
+and OS-protected codec. The file contents stay out of window messages, logs,
+environment variables and ordinary account stores.
 
 1. Call `provisionGroupGoogleClient(root, codec, json)` with the downloaded
    Desktop JSON. Only the validated client ID and secret are retained.
@@ -35,7 +35,11 @@ cannot provision a client through this module alone.
 
 ## Managed installations and jobs
 
-- A verified managed catalogue for the dedicated Group profile. Each installation
+- For Google Calendar, the official signed registry must identify the approved
+  installed 1.0.1 artifact. The fixed adapter uses the dedicated Google grant for
+  the primary calendar. It never launches the extension process or reads its
+  personal settings.
+- For managed MCP providers, each installation in the dedicated Group profile
   needs its HTTPS MCP endpoint, configuration revision, OAuth issuer, approved
   calendar IDs and labels, and the exact tool names for free/busy or event creation.
   The extension catalogue verifies extension packages. Their MCP contributions use
@@ -59,5 +63,5 @@ delegated work share the same login and revocation lifetime. Each new protected
 OAuth grant changes the pin digest, so affected selections need fresh consent.
 Removal and replacement delete the sealed local grant before a new flow starts.
 Native `groups.owner.tools.observe` records live pins for the owner's bot and
-pauses mismatches. It never unpauses a selection. Local removal does not
-revoke the remote provider's authorization.
+pauses mismatches. It never unpauses a selection. Google revocation is best
+effort. Local access ends even when the remote provider cannot confirm removal.
