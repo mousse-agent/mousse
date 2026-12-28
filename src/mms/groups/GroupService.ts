@@ -15,6 +15,7 @@ import {
 import { DomainRpcError } from '../protocol/domainRegistry'
 import { validPermissionInput, validPhoneProposal } from './validation'
 import { admissionOps, livePersonal, phoneOps, type PersonalOp, type PersonalProfile, type PhonePeer } from './runtime/livePersonal'
+import { draftOps, nativeDraft, type DraftOp } from './runtime/nativeDraft'
 import { createRoleHandlers } from './runtime/roles'
 import type { GroupAudience, GroupPermissionCalls, GroupPermissionEvent } from '../../shared/groupPermissions'
 import { DelegationWakes } from './runtime/wakes'
@@ -325,7 +326,7 @@ class Session {
   }
 
   async call<T>(
-    method: GroupMethod | ManagedOp | PrivateOp | PublicationOp | CalendarOperation | 'groups.wake.take' | 'groups.audience',
+    method: GroupMethod | ManagedOp | PrivateOp | PublicationOp | CalendarOperation | DraftOp | 'groups.wake.take' | 'groups.audience',
     input: unknown,
     requireChat: boolean,
     valid: (value: unknown) => value is T,
@@ -429,7 +430,7 @@ class Session {
   }
 
   private exchange<T>(
-    op: GroupMethod | ManagedOp | PrivateOp | PublicationOp | CalendarOperation | 'groups.wake.take' | 'groups.audience' | 'hello' | typeof GROUP_WATCH | typeof GROUP_UNWATCH,
+    op: GroupMethod | ManagedOp | PrivateOp | PublicationOp | CalendarOperation | DraftOp | 'groups.wake.take' | 'groups.audience' | 'hello' | typeof GROUP_WATCH | typeof GROUP_UNWATCH,
     input: unknown,
     valid: (value: unknown) => value is T,
     hold?: Pending['hold']
@@ -671,6 +672,7 @@ export class GroupService {
   private readonly trackedPhones = new WeakMap<AbortSignal, Set<string>>()
 
   setPersonalProfile(profile: PersonalProfile) {
+    if (this.personalProfile !== profile) this.stopDrafts()
     if (this.personalProfile !== profile) for (const entry of this.calendars.values()) entry.close()
     this.personalProfile = profile
   }
@@ -710,7 +712,7 @@ export class GroupService {
 
   async liveOwner(groupId: string, session: {
     ownerTools?: boolean; rights?: boolean; personalOps?: readonly string[]; still(): boolean
-  }, lifetime: AbortSignal) {
+  }, lifetime: AbortSignal, draftOnly = false) {
     const profile = this.personalProfile
     const methods = session.personalOps
     if (!profile || !methods || !admissionOps.every(op => methods.includes(op))) return
@@ -720,6 +722,7 @@ export class GroupService {
       methods: session.ownerTools && session.rights ? [...methods, 'groups.owner.tools.observe'] : methods,
       current: () => session.still() && this.personalProfile === profile,
       calendars: identity => {
+        if (draftOnly) return
         const previous = this.calendars.get(groupId)
         const scope = session.ownerTools && session.rights ? profile.calendarOwner?.({ ...identity }) : undefined
         const key = revisionFromValue(identity)
@@ -855,6 +858,7 @@ export class GroupService {
    */
   async retire(): Promise<void> {
     this.era++
+    this.stopDrafts()
     this.delegationWakes.invalidate()
     this.readers.clear()
     this.discoveredIds.clear()
@@ -1097,6 +1101,7 @@ export class GroupService {
 
   /** A change could not reach a window: every window of this profile reads its Groups again. */
   stale() {
+    this.stopDrafts()
     this.delegationWakes.invalidate()
     this.readers.clear()
     this.changed('disconnect')
@@ -1167,7 +1172,58 @@ export class GroupService {
     }
   }
 
+  private readonly draftJobs = new Map<string, { groupId: string; stop: AbortController }>()
+
+  private stopDrafts(groupId?: string) {
+    for (const [id, job] of this.draftJobs) {
+      if (groupId && job.groupId !== groupId) continue
+      this.draftJobs.delete(id)
+      job.stop.abort()
+    }
+  }
+
+  private startDraft(session: Session, groupId: string, jobId: string) {
+    const profile = this.personalProfile
+    const open = profile?.drafts
+    if (!open || this.draftJobs.has(jobId)) return
+    const generation = this.linkGeneration?.()
+    const stop = new AbortController()
+    const job = { groupId, stop }
+    this.draftJobs.set(jobId, job)
+    const current = () => !stop.signal.aborted && !this.disposed && this.session === session && !session.over &&
+      this.personalProfile === profile && generation === this.linkGeneration?.()
+    // An event can arrive before the hello reply. Release the serial reader first.
+    void Promise.resolve().then(async () => {
+      if (!current()) return
+      const offer = await this.permissionSession(groupId, stop.signal)
+      if (!offer?.draftWorker || !offer.still() || !current()) return
+      const owner = await this.liveOwner(groupId, offer, stop.signal, true)
+      if (!owner) return
+      const still = () => current() && offer.still()
+      if (!still()) return
+      await nativeDraft(groupId, jobId, open(), owner, still, async (op, input, guard) => {
+        const reply = await session.call(op, input, true,
+          (v): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v) &&
+            (op === draftOps[0] || !Object.keys(v).length), { still: () => still() && guard() })
+        if (!still() || reply.events.length) throw failure()
+        return reply.result
+      })
+    }).catch(() => {
+      // No logs or retries of uncertain writes. Native retains unresolved jobs.
+    }).finally(() => {
+      if (this.draftJobs.get(jobId) === job) this.draftJobs.delete(jobId)
+      stop.abort()
+    })
+  }
+
   private pushed(session: Session, value: Record<string, unknown>): boolean {
+    if (value.ev === 'groups.approvals.draft.needed') {
+      const { groupId, jobId } = value
+      if (Object.keys(value).length !== 3 || typeof groupId !== 'string' || !HANDLE.test(groupId) ||
+          typeof jobId !== 'string' || !ID.test(jobId)) return false
+      if (this.session === session && !this.disposed) this.startDraft(session, groupId, jobId)
+      return true
+    }
     if (value.ev === 'groups.wake') {
       if (session !== this.session || this.disposed) return true
       const groupId = value.groupId
@@ -1194,6 +1250,7 @@ export class GroupService {
     if (session === this.session && typeof value.groupId === 'string' &&
         (value.reason === 'permissions' || value.reason === 'revision' || value.reason === 'ended')) {
       this.delegationWakes.invalidate(value.groupId)
+      if (value.what !== 'approvals') this.stopDrafts(value.groupId)
       const watch = this.watches.get(value.groupId)
       if (watch?.session === session && (!value.watchId || value.watchId === watch.watchId))
         this.readers.invalidatePublication(value.groupId)
@@ -1498,6 +1555,7 @@ export class GroupService {
   }
 
   private ended(session: Session) {
+    if (this.session === session) this.stopDrafts()
     if (this.session === session) this.delegationWakes.invalidate()
     if (this.session === session) this.readers.clear()
     this.passQueues.delete(session)
@@ -2130,6 +2188,8 @@ export class GroupService {
     // informational only. The separate private session authorizes each call.
     const privateEnabled = typeof reply.private === 'boolean' ? reply.private : undefined
     return { methods, roles, rights, call, still, privateEnabled,
+      draftWorker: rights && privateEnabled === true && privateCapabilities(caps) && privateCapabilities(offered) &&
+        draftOps.every(enabled) && new Set(offered).size === offered.length,
       ownerTools: reply.ownerTools === true && enabled('groups.owner.tools.observe'),
       // A mixed profile can advertise local worker methods that this Group cannot use.
       calendarWorker: enabled('groups.wake.take') && calendarOperations.every(enabled),
@@ -2203,6 +2263,7 @@ export class GroupService {
 
   async close(): Promise<void> {
     this.disposed = true
+    this.stopDrafts()
     this.phoneReviews.clear()
     this.delegationWakes.invalidate()
     this.readers.clear()

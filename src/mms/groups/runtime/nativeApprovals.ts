@@ -59,7 +59,7 @@ const token = (v: string) => typeof v === 'string' && /^[a-zA-Z0-9_:.-]{1,128}$/
 const count = (v: number) => Number.isSafeInteger(v) && v >= 0
 const name = (v: string) => visibleAnswer(v) && !!v.trim() && !/[\n\t]/.test(v)
 
-function audience(card: ApprovalCard) {
+export function approvalAudience(card: Pick<ApprovalCard, 'audience' | 'conversationId' | 'botId' | 'botName' | 'askerId' | 'askerName'>) {
   const a = card.audience
   record(a, ['version', 'everyone', 'laterReadEarlier', 'readers', 'bots'])
   requireValid(count(a.version) && typeof a.everyone === 'boolean' && typeof a.laterReadEarlier === 'boolean')
@@ -105,7 +105,7 @@ function card(value: unknown): ApprovalCard {
     id(c.askerId) && name(c.askerName) && visible(c.question) && c.question.trim() &&
     typeof c.digest === 'string' && /^[a-f0-9]{64}$/.test(c.digest) && count(c.expires) && c.expires > 0 &&
     typeof c.canToday === 'boolean' && (!c.canToday || c.state === 'open'))
-  audience(c)
+  approvalAudience(c)
   list(c.files)
   requireValid(c.files.length <= 10 && visibleAnswer(c.text) && [...c.text].length <= 4000)
   for (const f of c.files) file(f)

@@ -66,8 +66,9 @@ describe.skipIf(!installed)('the staged mousse-spaces-client', () => {
   const staged = () => readFileSync(join('native', 'spaces-client', 'target', 'package', 'SPACES_COMMIT'), 'utf8').trim()
   const rolesOnly = '19eab8b332b115c8a59b0f87399c49644e29b43ecf4a7be3c394675e87f3fc9b'
   const localOnly = '4eeefc63b4be9b4b0a221bf229c575149687c7e18eda29d62f90978eff766783'
-  const v2Count = 117
-  const worker = [
+  const beforeDrafts = '8c65b19c73de713b6e7163f4175d1894c3ae39beaf4ab0e2646e183534fb0d68'
+  const workers = (commit: string) => [
+    ...(commit === beforeDrafts ? [] : ['groups.approvals.draft.context', 'groups.approvals.draft.supply', 'groups.approvals.draft.fail']),
     'groups.owner.publication.lookup', 'groups.owner.publication.commit',
     'groups.owner.receipts', 'groups.owner.receipts.record', 'groups.owner.current', 'groups.owner.verified',
     'groups.wake.take', 'groups.wake.verified', 'groups.wake.open'
@@ -91,9 +92,10 @@ describe.skipIf(!installed)('the staged mousse-spaces-client', () => {
         const listed = await groups.listed()
         // The v2 hello is complete even before first trust. Group-specific
         // offers still govern worker access, not the helper's operation list.
+        const v2Count = staged() === beforeDrafts ? 117 : 120
         expect(listed).toHaveLength(v2Count)
         expect(new Set(listed).size).toBe(v2Count)
-        for (const op of worker) {
+        for (const op of workers(staged())) {
           expect(listed).toContain(op)
           expect(caps).not.toContain(op)
         }
@@ -111,6 +113,8 @@ describe.skipIf(!installed)('the staged mousse-spaces-client', () => {
     try {
       const capabilities = await groups.capabilities()
       const commit = staged()
+      const worker = workers(commit)
+      const v2Count = commit === beforeDrafts ? 117 : 120
       const current = ![rolesOnly, localOnly].includes(commit)
       // `groups.watch`, the bot ops and the private-server ops too: this smoke profile has a private server.
       expect([...capabilities].sort()).toEqual(
