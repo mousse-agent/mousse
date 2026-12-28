@@ -16,6 +16,12 @@ For a local Group, verify a distinct writer-signed confirmation bound to the Gro
 
 The phone may only request, list and check its own operation through its directly paired Full access connection. The computer alone reviews the exact selection, requires local Add and a successful system check, and holds the bot key. A receipt for a request cannot authorize publication. Keep all unresolved authorization-order and owner-record decisions separate.
 
+## Ownership transfers
+
+For a Group whose signed initial record selects the local writer, keep that authority after a verified ownership transfer. The same store must verify the current owner's authorization and the active successor's signed acceptance, then record the owner and the start of the new term in one transaction. Check the current owner and term against the Group's revision and verify continuity of the original writer and generation. A term number alone cannot prove a transfer.
+
+Reject earlier approvals and pending writes tied to the previous term. Earlier grants need the new owner's agreement, even if ownership later returns to the original owner. Keep receipt access limited to authorized readers. A transfer cannot enroll a Group, restore a revoked device or replace a Group's named independent authorities. If the transfer cannot be verified, keep protected operations unavailable.
+
 ## Unsupported operation
 
 **Restoring an older server backup is unsupported.** It can bring back revoked rights, removed devices and old approvals, or lose evidence that an action already ran. A local signature proves what the current writer recorded. It cannot prove that the server remembers later events. Do not put an old copy back into service as a current Group.
