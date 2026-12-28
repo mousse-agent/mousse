@@ -157,6 +157,9 @@ async function joint({ checkout, only, avd }) {
       await runScenarios({ names, half, world, report, say, step, desktop, server, run: id, pictures: out })
     } finally {
       report.consent = await desktop.consentAnswers().catch(() => null)
+      // What a scenario noted without judging it (the phone half's world.observations), as the owner side decides on it.
+      report.observations = world.observations ?? []
+      for (const one of report.observations) say(`NOTED  ${one.what}: ${one.seen ? `from ${one.fromMs} to ${one.toMs} ms after the tap` : 'not seen'}, refused after ${one.refusedAfterMs} ms`)
     }
     const crashes = await phone.crashes()
     if (crashes) throw new Failed('the phone app crashed: ' + crashes.split('\n').find((line) => /Exception|signal/.test(line)))
