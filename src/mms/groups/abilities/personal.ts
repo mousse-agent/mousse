@@ -1,4 +1,4 @@
-import type { AbilityRight, GroupPermissionCalls, RightHolder } from '../../../shared/groupPermissions'
+import type { AbilityResource, AbilityRight, GroupPermissionCalls, RightHolder } from '../../../shared/groupPermissions'
 import type { Member, Right, RoleMembership, Subject } from '../permissions/policyTypes'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import { digest } from './inputs'
@@ -18,11 +18,14 @@ export type PersonalCatalogue = {
   roles: readonly { id: string; joins: readonly RoleMembership[] }[]
   bots: readonly { mousseBotId: string; name: string; look?: string; joined: boolean }[]
   skills: readonly { id: string; name: string; text: string }[]
-  calendars: readonly { id: string; name: string }[]
+  /** The verified owner catalogue supplies separate installation pins for reads and writes. */
+  calendars: readonly { id: string; name: string; tools?: Partial<Record<'free_busy' | 'create_event', AbilityResource['tool']>> }[]
   enabled: readonly ('answer' | 'free_busy' | 'create_event' | 'private_answers')[]
 }
 
-type Grant = Pick<Right, 'ability' | 'abilityVersion' | 'scope' | 'to' | 'agreed' | 'groupOwner' | 'alone'>
+type Grant = Pick<Right, 'ability' | 'abilityVersion' | 'scope' | 'to' | 'agreed' | 'groupOwner' | 'alone'> & {
+  tools?: { id: string; digest: string }[]
+}
 export type PersonalAdmission = {
   owner: string
   name: string
@@ -83,14 +86,25 @@ function catalogue(snapshot: PersonalCatalogue, groupId: string): AbilityRight[]
     abilityId: 'answer', name: 'Answer questions', about: 'Reply using the text and skills chosen here.',
     kind: 'answer', version: 1, to: []
   })
-  const scope = () => calendars.map(({ id, name }) => ({ id, name, on: false }))
-  if (calendars.length && enabled.includes('free_busy')) choices.push({
-    abilityId: 'free_busy', name: "See when I’m free", about: 'Free and busy times for up to 14 days.',
-    kind: 'read', version: 1, to: [], scope: scope()
+  if (new Set(calendars.map(c => c.id)).size !== calendars.length)
+    throw new DomainRpcError('cannot_check', 'Cannot identify calendar.')
+  const scope = (kind: 'free_busy' | 'create_event') => calendars.flatMap(({ id, name, tools }) => {
+    const pin = tools?.[kind]
+    if (!pin?.name || !/^[a-f0-9]{64}$/.test(pin.digest)) return []
+    const tool = { name: pin.name, digest: pin.digest, ...(pin.account ? { account: pin.account } : {}) }
+    return [{ id, name, on: false, tool }]
   })
-  if (calendars.length && enabled.includes('create_event')) choices.push({
+  const busy = scope('free_busy')
+  const events = scope('create_event')
+  if (busy.length && enabled.includes('free_busy')) choices.push({
+    abilityId: 'free_busy', name: "See when I’m free", about: 'Free and busy times for up to 14 days.',
+    kind: 'read', version: 1, to: [], scope: busy,
+    fields: { input: ['Calendar', 'Start', 'End'], output: ['Start', 'End', 'Free or busy'] }
+  })
+  if (events.length && enabled.includes('create_event')) choices.push({
     abilityId: 'create_event', name: 'Create an event', about: 'Create a calendar event and return its ID.',
-    kind: 'act', version: 1, to: [], scope: scope(), alone: false
+    kind: 'act', version: 1, to: [], scope: events, alone: false,
+    fields: { input: ['Calendar', 'Start', 'End', 'Title', 'Invitees'], output: ['Event ID'] }
   })
   return choices
 }
@@ -144,11 +158,19 @@ export class GroupPersonalBots {
       const available = catalogue(snapshot, groupId)
       const bot = snapshot.bots.find(b => b.mousseBotId === mousseBotId)
       requireChoice(bot && !bot.joined)
-      const grants = abilities.map(({ abilityId, version, to, scope = [], alone = false }) => {
+      const grants = abilities.map(({ abilityId, version, to, scope = [], tools, alone = false }) => {
         const entry = available.find(a => a.abilityId === abilityId)
+        if (abilityId === 'free_busy' || abilityId === 'create_event') {
+          requireChoice(new Set(scope).size === scope.length && (scope.length > 0 || !to.length) &&
+            (tools?.length ?? 0) === scope.length)
+          const pins = new Map(tools?.map(t => [t.id, t.digest]))
+          requireChoice(scope.every(id => pins.has(id)))
+          if (scope.some(id => entry?.scope?.find(s => s.id === id)?.tool?.digest !== pins.get(id)))
+            throw new DomainRpcError('stale_revision', 'The calendar tool changed.')
+        } else requireChoice(tools === undefined)
         requireChoice(entry && version === entry.version && typeof alone === 'boolean' && (!alone || entry.kind === 'act'))
         requireChoice(Array.isArray(scope) && scope.every(id => entry.scope?.some(s => s.id === id)))
-        return grant(snapshot, abilityId, to, scope, alone)
+        return { ...grant(snapshot, abilityId, to, scope, alone), ...(tools?.length ? { tools } : {}) }
       })
       if (privateAnswers !== undefined) {
         requireChoice(snapshot.enabled.includes('private_answers'))

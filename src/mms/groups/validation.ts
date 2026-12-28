@@ -181,10 +181,20 @@ const person = exact({ kind: (v) => v === 'person', memberId: id })
 const namedRole = exact({ kind: (v) => v === 'role', roleId: id })
 const everyone = exact({ kind: (v) => v === 'everyone' })
 const holders = inputList((v) => person(v) || namedRole(v) || everyone(v), undefined, ANY)
+const abilityShape = exact({ abilityId: token, version, to: holders }, {
+  scope: inputList(token), tools: inputList(exact({ id: token, digest }), 'id'), alone: flag
+})
+const abilityChange: Rule = value => {
+  if (!abilityShape(value)) return false
+  const { abilityId, to, scope, tools } = value as GroupPermissionCalls['groups.rights.save'][0]['abilities'][number]
+  if (abilityId !== 'free_busy' && abilityId !== 'create_event') return tools === undefined
+  if (!scope?.length) return !to.length && (tools === undefined || (!!scope && !tools.length))
+  return tools?.length === scope.length && tools.every(tool => scope.includes(tool.id))
+}
 const rights = {
   about: (v: unknown) => typeof v === 'string' && v.length <= 2000 && !/[\u0000\p{Cs}]/u.test(v),
   skills: inputList(token),
-  abilities: inputList(exact({ abilityId: token, version, to: holders }, { scope: inputList(token), alone: flag }), 'abilityId')
+  abilities: inputList(abilityChange, 'abilityId')
 }
 const permissionInputs: Record<GroupPermissionMethod, Rule> = {
   'groups.features': exact(group),
