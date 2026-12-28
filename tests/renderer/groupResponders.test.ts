@@ -15,6 +15,7 @@ import { act } from './testAct'
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 const { GroupWorkspace } = await import('../../src/renderer/components/groups/GroupWorkspace')
 const { useGroupsStore } = await import('../../src/renderer/stores/groupsStore')
+const { linkPermissions } = await import('../../src/renderer/stores/groupPermissions')
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 let host: HTMLElement, root: Root, api: ReturnType<typeof atlas>, service: ReturnType<typeof responders>
@@ -450,4 +451,31 @@ it('offers a follow-up bot only among the other bots of its owner here, tells tw
   await pick('None', 'Follow-up bot')
   await submit('Save changes')
   expect(service.state.saves[3]).not.toHaveProperty('followUp')
+})
+
+it.each<[string, boolean | undefined | 'failed', RegExp | null]>([
+  ['nobody chose on its sheet yet', false, null],
+  ['somebody chose on its sheet', undefined, /Who can ask it is chosen in the Group’s bot list/],
+  ['that can’t be read', 'failed', /Can’t check who can ask it right now/]
+])('shows its own list of people only where that decides: %s', async (_, set, instead) => {
+  await open()
+  await click('Add bot')
+  await type('Bot name', 'Helper')
+  await pick('GPT mini')
+  await submit()
+  await act(async () => linkPermissions((async (method: string) => {
+    if (method === 'groups.features') return { methods: ['groups.rights.read', 'groups.rights.save'] }
+    if (set === 'failed') throw Object.assign(new Error(), { code: 'cannot_check' })
+    return { about: '', skills: [], agreements: [], personal: false, version: 1, canEdit: true, abilities: [], ...(set === undefined ? {} : { set }) }
+  }) as never, ['groups.features', 'groups.rights.read', 'groups.rights.save']))
+  try {
+    await settle()
+    await click('Edit Helper')
+    await settle()
+    const people = [...dialog()!.querySelectorAll('button')].some(named('Add people'))
+    expect(people).toBe(!instead)
+    if (instead) expect(dialog()!.textContent).toMatch(instead)
+  } finally {
+    await act(async () => linkPermissions(undefined))
+  }
 })
