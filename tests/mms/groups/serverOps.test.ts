@@ -14,6 +14,23 @@ const deviceId = 'd'.repeat(32)
 const requestId = 'e'.repeat(32)
 const all = [...GROUP_CHAT_METHODS, ...GROUP_EDIT_METHODS, ...GROUP_SERVER_METHODS]
 
+it('keeps server review separate from trusting the exact key', () => {
+  const locator = 'mousse://spaces/device#msd2_test'
+  const fingerprint = 'f'.repeat(64)
+  const candidateId = 'a'.repeat(32)
+  const reviewed = { candidateId, fingerprint, host: 'groups.example', network: 'public', expires: Date.now() + 60_000 }
+  const trust = { candidateId, fingerprint, operationId: 'trust-1' }
+  expect(validInput('groups.server.review', { locator })).toBe(true)
+  expect(validReply('groups.server.review', { locator }, reviewed)).toBe(true)
+  expect(validInput('groups.server.trust', trust)).toBe(true)
+  expect(validReply('groups.server.trust', trust, { state: 'trusted' })).toBe(true)
+  for (const invalid of [{ locator }, { ...trust, locator }, { ...trust, fingerprint: '00' }, { ...trust, candidateId: '' }])
+    expect(validInput('groups.server.trust', invalid)).toBe(false)
+  for (const invalid of [{ ...reviewed, network: 'unknown' }, { ...reviewed, fingerprint: '00' }, { ...reviewed, locator }])
+    expect(validReply('groups.server.review', { locator }, invalid)).toBe(false)
+  expect(validReply('groups.server.trust', trust, reviewed)).toBe(false)
+})
+
 it('accepts only a device link for the requested Group and never treats it as an approval', () => {
   const input = { action: 'link', groupId } as const
   const result = { groupId, locator: 'mousse://device/example', expires: Date.now() + 60000 }

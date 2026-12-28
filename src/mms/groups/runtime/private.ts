@@ -267,7 +267,8 @@ export function privateRuntime(
         // Rust attaches this device's journal IDs to its own replies, including
         // the first send. Private reads never request or expose that metadata.
         // Keep the ordinary page validator strict for every other field.
-        check(Array.isArray(result.page.messages) && result.page.messages.length <= 12)
+        const limit = 'after' in input && input.after !== undefined ? 64 : 12
+        check(Array.isArray(result.page.messages) && result.page.messages.length <= limit)
         const local = new Set<string>()
         const messages = result.page.messages.map((message) => {
           if (!Object.hasOwn(message, 'clientMessageId')) return message

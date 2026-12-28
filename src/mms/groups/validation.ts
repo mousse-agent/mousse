@@ -372,7 +372,8 @@ const editOutputs = {
   'groups.delete': revision,
   // A Mousse Plus invitation names no server: Plus finds its node when the join asks for a pass.
   'groups.join.preview': (v) =>
-    exact({ kind: (k) => k === 'standalone', host, fingerprint: hex, expires: millis })(v) ||
+    exact({ kind: (k) => k === 'standalone', host, fingerprint: hex, expires: millis },
+      { trust: t => t === 'known' || t === 'new' || t === 'changed' })(v) ||
     exact({ kind: (k) => k === 'managed', expires: millis })(v),
   'groups.join': joinResult,
   // `retry`: the server holds no request for a join whose reply was lost (newer clients).
@@ -424,7 +425,7 @@ const serverOutputs = {
     candidateId: handle,
     host,
     fingerprint,
-    trust: (t) => t === 'verified' || t === 'mismatch',
+    trust: (t) => t === 'verified' || t === 'mismatch' || t === 'new' || t === 'changed',
     capabilities: (c) => Array.isArray(c) && c.length === 1 && c[0] === 'create'
   }),
   'groups.confirm': (v: unknown) =>
@@ -533,6 +534,8 @@ export const validUnsentInput = <M extends GroupUnsentMethod>(method: M, value: 
   Object.hasOwn(unsentInputs, method) && unsentInputs[method](value)
 
 const inputs: Record<GroupMethod, Rule> = {
+  'groups.server.review': exact({ locator }),
+  'groups.server.trust': exact({ operationId: token, candidateId: hex, fingerprint }),
   ...editInputs,
   ...botInputs,
   ...serverInputs,
@@ -545,6 +548,8 @@ const inputs: Record<GroupMethod, Rule> = {
 }
 export const methods = Object.keys(inputs) as GroupMethod[]
 const outputs: Record<GroupMethod, Rule> = {
+  'groups.server.review': exact({ candidateId: hex, host, fingerprint, network: n => n === 'public' || n === 'private', expires: millis }),
+  'groups.server.trust': exact({ state: s => s === 'trusted' }),
   'groups.list': exact({ groups: list((v) => exact(summary)(v) || discoveredSummary(v) || unreachableSummary(v), 'groupId') }, { next: cursor }),
   'groups.info': exact({
     ...summary,
@@ -601,6 +606,7 @@ export function validReply<M extends GroupMethod>(
 ): value is GroupCalls[M][1] {
   const input = anyInput as GroupCalls[(typeof GROUP_CHAT_METHODS)[number]][0]
   if (!outputs[method](value)) return false
+  if (method === 'groups.server.review' || method === 'groups.server.trust') return true
   if ((method === 'groups.open' || method === 'groups.history') && !(aboveFloor(value) && namesAsked(anyInput, value))) return false
   if (Object.hasOwn(editOutputs, method)) return validEdit(method as keyof GroupEditCalls, anyInput, value)
   if (Object.hasOwn(botOutputs, method)) return !('groupId' in (value as object)) || (value as { groupId: string }).groupId === (anyInput as { groupId: string }).groupId

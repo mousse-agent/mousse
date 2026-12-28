@@ -38,6 +38,8 @@ const refs: Record<GroupMethod, MethodRefs> = {
   'groups.bots.pending': { result: { text: ['bots[].name'] } },
   // Private server (D4). The setup link and code go only to the client, and only `groups.protect` carries them.
   'groups.protect': 'none',
+  'groups.server.review': 'none',
+  'groups.server.trust': 'none',
   'groups.connect': 'none',
   'groups.confirm': 'none',
   'groups.create': 'none',
@@ -106,6 +108,10 @@ export function registerGroupMethods(
         )
           throw new DomainRpcError('access_denied', 'A local connection is required')
         const lifetime = connection?.lifetime
+        const trust = method === 'groups.server.review' || method === 'groups.server.trust'
+        const currentWindow = () => connection?.clientType === 'gui' && !lifetime?.aborted &&
+          connection.binding?.profileId === binding.profileId && connection.binding.epoch === binding.epoch
+        if (trust && !currentWindow()) throw new DomainRpcError('access_denied', 'A local window is required')
         if (lifetime?.aborted) throw new DomainRpcError('unavailable', 'Connection closed')
         let groups: GroupService
         try {
@@ -127,7 +133,8 @@ export function registerGroupMethods(
             .catch(() => undefined)
         }
         // It can wait behind other requests, and the window be hidden meanwhile.
-        const guard: [] | [GroupSendGuard] = method === 'groups.open' && connection ? [{ still: () => groups.seen(connection.id) }] : []
+        const guard: [] | [GroupSendGuard] = trust ? [{ still: currentWindow }]
+          : method === 'groups.open' && connection ? [{ still: () => groups.seen(connection.id) }] : []
         // A bot can only be taken out of a channel. One that is in it stays, so an edit of its people names it.
         const { channelId, botIds } = params as { channelId?: string; botIds?: string[] }
         if (method === 'groups.channels.update' && botIds?.length) {
@@ -146,7 +153,7 @@ export function registerGroupMethods(
             console.warn('the bots of a Group that was left could not be unbound', error instanceof Error ? error.message : String(error))
           }
         }
-        if (lifetime?.aborted) throw new DomainRpcError('unavailable', 'Connection closed')
+        if (lifetime?.aborted || (trust && !currentWindow())) throw new DomainRpcError('unavailable', 'Connection closed')
         return LISTS.has(method) ? large.answer(connection, result) : result
       }
     })

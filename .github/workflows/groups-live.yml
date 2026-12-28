@@ -2,6 +2,22 @@ name: Groups types and tests
 
 # Throwaway: this branch is never merged. Types and the Groups tests of one commit, on a hosted runner.
 on:
+<<<<<<< HEAD
+=======
+  pull_request:
+    paths:
+      - 'src/mms/groups/**'
+      - 'src/shared/group*.ts'
+      - 'src/main/ipc/groupConsent.ts'
+      - 'tests/mms/groups/**'
+      - '.github/workflows/groups-live.yml'
+  workflow_dispatch:
+    inputs:
+      spaces:
+        description: A mousse-spaces commit to check instead of the pinned one (full ID)
+        type: string
+        default: ''
+>>>>>>> groups-phone-route-net
   push:
     branches: ['groups-live/unit']
 
@@ -14,9 +30,34 @@ concurrency:
 
 jobs:
   types:
-    name: Types and lint
+    name: ${{ matrix.check.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        check:
+          - { name: Window types, run: npx tsc --noEmit -p tsconfig.web.json }
+          - { name: Service types, run: npx tsc --noEmit -p tsconfig.node.json }
+          - { name: Lint, run: npm run lint }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24.20.0'
+          cache: npm
+      - run: npm ci
+      - run: ${{ matrix.check.run }}
+  tests:
+    name: Groups tests ${{ matrix.part }} of 4
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -26,22 +67,4 @@ jobs:
           node-version: '24.20.0'
           cache: npm
       - run: npm ci
-      - run: npx tsc --noEmit -p tsconfig.web.json
-      - if: always()
-        run: npx tsc --noEmit -p tsconfig.node.json
-      - if: always()
-        run: npm run lint
-  tests:
-    name: Groups tests
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: '24.20.0'
-          cache: npm
-      - run: npm ci
-      - run: npx vitest run --project unit --reporter=default groups Groups group bridge serverTrust
+      - run: npx vitest run --project unit --shard=${{ matrix.part }}/4 groups Groups group bridge serverTrust

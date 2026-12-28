@@ -65,10 +65,19 @@ function inFront(window: BrowserWindow): Promise<boolean> | boolean {
 }
 
 /** Never retry a refused, failed or timed-out OS check with a weaker prompt. */
-export async function confirmGroupChange(window: BrowserWindow): Promise<boolean> {
+export async function confirmGroupChange(window: BrowserWindow, server?: { host: string; fingerprint: string }): Promise<boolean> {
   if (pending.has(window)) return false
   pending.add(window)
   try {
+    if (server) {
+      if (window.isDestroyed() || !window.isFocused()) return false
+      const answer = await dialog.showMessageBox(window, {
+        type: 'question', message: `Trust ${server.host} for Groups?`,
+        detail: `Check this fingerprint with the server operator before continuing.\n\n${server.fingerprint}`,
+        buttons: ['Cancel', 'Trust server'], cancelId: 0, defaultId: 0, noLink: true
+      })
+      if (answer.response !== 1 || !(await inFront(window))) return false
+    }
     if (process.platform === 'darwin' && systemPreferences.canPromptTouchID()) {
       await systemPreferences.promptTouchID('confirm this Group change in Mousse')
       return await inFront(window)
@@ -82,6 +91,7 @@ export async function confirmGroupChange(window: BrowserWindow): Promise<boolean
       if (stdout.trim() !== 'absent') return stdout.trim() === 'Verified' && await inFront(window)
     }
     if (window.isDestroyed() || !window.isFocused()) return false
+    if (server) return true
     const answer = await dialog.showMessageBox(window, {
       type: 'question', message: 'Confirm this Group change in Mousse?',
       buttons: ['Cancel', 'Confirm'], cancelId: 0, defaultId: 0, noLink: true
