@@ -242,7 +242,7 @@ try {
     await mina.click('Create or Join')
     await mina.click('selfhost your spaces')
     await setUp(mina, await other.setup())
-    await says(mina, 'identity has changed')
+    await says(mina, 'match a server you already trust')
     must(!(await mina.has('Connect')) && !(await mina.has('Trust server')), 'it offers to go on')
     await picture(mina, 'trust-7-changed')
     await other.stop()

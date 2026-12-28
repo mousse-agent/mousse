@@ -5353,7 +5353,7 @@ it.each([
   ['unavailable', 'Could not reach this server', 'Continue'],
   ['expired', 'took too long', 'Continue'],
   ['blocked_address', 'can’t connect to this address', 'Continue'],
-  ['changed', 'identity has changed', 'Review invitation'],
+  ['changed', 'match a server you already trust', 'Review invitation'],
   ['trust_failed', 'not the one the link names', 'Review invitation']
 ])('says why a new server was not trusted (%s), and where to go on', async (errorCode, words, next) => {
   const { port, confirm } = joinNewServer()
@@ -5388,7 +5388,7 @@ it('offers no way on when the server of an invitation has another identity than 
   const { confirm } = joinNewServer('changed')
   await mount()
   await reviewInvitation()
-  expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('identity has changed')
+  expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('match a server you already trust')
   expect(find('Continue')).toBeUndefined()
   expect(find('Trust server')).toBeUndefined()
   await click('Back')
