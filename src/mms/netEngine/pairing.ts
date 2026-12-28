@@ -2188,9 +2188,8 @@ export class EnginePairing {
    * The helper never links a computer of the Mousse ID by itself while it holds a record of one: that is a pairing made
    * by hand to it. A record no pairing here uses (versions up to 23 December 2026 left one when a computer let in by an
    * Allow signed out) keeps the two apart for good, so it goes. Nobody's Remove leaves one: that forgets the record
-   * first, and until it has, or while the account's grant is refused here, the row says so. A device still to hear of its
-   * Remove has one, and signed in to the Mousse ID again since when that names it: it is linked now, not told. Only once
-   * every row is written, and never while a pairing is being made, which may have its record before its row.
+   * first, and until it has, or while the account's grant is refused here, the row says so. Only once every row is
+   * written, and never while a pairing is being made, which may have its record before its row.
    */
   private async forgetUnused(helper: EngineHelper): Promise<void> {
     const { peers } = this.port
@@ -2200,7 +2199,7 @@ export class EnginePairing {
     const unused = (identity: string): boolean =>
       on() && !this.pairingNow() &&
       !peers.all().some((row) => row.endpoint === identity &&
-        (!over(row) || row.forgetting))
+        (!over(row) || row.telling !== undefined || row.forgetting))
     if (!on()) return
     const listed = await helper.request('peers.list')
     const records = (Array.isArray(listed.peers) ? listed.peers : []).map((peer: { identity?: unknown } | null) => peer?.identity)
@@ -3102,14 +3101,36 @@ export class EnginePairing {
         return false
       }
       // Without an answer nobody knows what the server did, or will do with a request on its way: the Remove goes on,
-      // and asks it again until it answers (`finishRemoval`). So it does when this computer itself is off the Mousse ID
-      // by now, taken off by that device at the same moment: nothing links the two any more.
-      if (code === undefined || code === 'not_linked' || UNANSWERED.has(code)) return true
+      // and asks it again until it answers (`finishRemoval`).
+      if (code === undefined || UNANSWERED.has(code)) return true
+      // This computer itself is off the Mousse ID by now, so nothing links the two any more. Mostly that device was
+      // removing this one at the same moment, and says so now: one that is heard needs no word of this Remove.
+      if (code === 'not_linked') {
+        await this.heardEnded(rows)
+        return true
+      }
       mark(null)
       // What the account's list said of it meanwhile was not carried out.
       void this.reconcileGrants(helper, true).catch(() => undefined)
       throw accountLeaveError(code, row.name)
     }
+  }
+
+  /** Until the other computer said that it removed `rows`, of which those paired by hand hear; not for long. */
+  private async heardEnded(rows: readonly EnginePeerRow[]): Promise<void> {
+    const waiting = (): boolean => !this.stopped && rows.some(({ localId, source }) => source !== 'account' && !!this.port.peers.serving(localId))
+    if (!waiting()) return
+    await new Promise<void>((resolve) => {
+      const done = (): void => {
+        clearTimeout(timer)
+        this.waiters.delete(check)
+        resolve()
+      }
+      const check = (): void => void (waiting() || done())
+      // As long as the other one waits for an answer to it (`told`).
+      const timer = setTimeout(done, engineLimits().accessHeardMs)
+      this.waiters.add(check)
+    })
   }
 
   /**
@@ -3830,7 +3851,7 @@ const ACCOUNT_LEAVE_MS = 60_000
 const UNANSWERED = new Set(['unreachable', 'timeout', 'no_list', 'bad_answer', 'plus_error'])
 
 /** The server's answers to `account.device.remove` that asking again does not change. */
-const REFUSED_BY_ACCOUNT = new Set(['forbidden', 'not_found', 'invalid', 'version', 'own_device', 'bad_request', 'unknown_op'])
+const REFUSED_BY_ACCOUNT = new Set(['not_linked', 'forbidden', 'not_found', 'invalid', 'version', 'own_device', 'bad_request', 'unknown_op'])
 
 /** Remove refused for a device of the Mousse ID account (`managed_by_account`). */
 export function managedByAccount(): NetError {
