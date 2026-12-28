@@ -125,6 +125,18 @@ it('pauses missing calendars and refuses a selection without its saved tool dige
   expect(result.abilities[0]).toMatchObject({ paused: 'changed', scope: [{ id, on: true }] })
 })
 
+it('accepts an empty tools list on an unscoped calendar ability while refusing other unscoped tools', async () => {
+  const empty = await fixture({ abilities: [{ abilityId: 'free_busy', kind: 'read', version: 1, to: [], tools: [] }] })
+  const result = await empty.local['groups.rights.read']!({ groupId, botId })
+  expect(result.abilities[0]).toMatchObject({ abilityId: 'free_busy', kind: 'read', to: [] })
+  expect(result.abilities[0]).not.toHaveProperty('tools')
+  const answerTools = await fixture({ abilities: [{ abilityId: 'answer', kind: 'answer', version: 1, to: [], tools: [] }] })
+  await expect(answerTools.local['groups.rights.read']!({ groupId, botId })).rejects.toMatchObject({ code: 'cannot_check' })
+  const orphanPin = await fixture({ abilities: [{ abilityId: 'free_busy', kind: 'read', version: 1, to: [],
+    tools: [{ id: '1'.repeat(64), digest: '2'.repeat(64) }] }] })
+  await expect(orphanPin.local['groups.rights.read']!({ groupId, botId })).rejects.toMatchObject({ code: 'cannot_check' })
+})
+
 it('places the native roster and original review digest only on the desktop confirmation', async () => {
   const { send, queue } = await fixture()
   const confirm = await queue()
