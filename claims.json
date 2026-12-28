@@ -50,6 +50,19 @@
       "expiresAt": "2026-12-27T22:52:49.657Z"
     },
     {
+      "task": "first-send-by-id",
+      "session": "pc-0db3bc-c83dd4",
+      "machine": "pc-0db3bc",
+      "branch": "first-send-by-id",
+      "paths": [
+        "src/renderer/components/OrchestratorChat.tsx",
+        "src/renderer/lib/newChatSends.ts",
+        "src/mms/protocol/handlers.ts"
+      ],
+      "claimedAt": "2026-12-28T06:33:00.272Z",
+      "expiresAt": "2026-12-28T12:33:00.272Z"
+    },
+    {
       "task": "groups-4277-mentions",
       "session": "pc-0db3bc-d930c9",
       "machine": "pc-0db3bc",
