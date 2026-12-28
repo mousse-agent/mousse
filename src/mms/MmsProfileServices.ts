@@ -179,6 +179,8 @@ import { loginStartQuestion } from './netEngine/loginStart'
 import { GroupService } from './groups/GroupService'
 import { managedCalendarOwner } from './groups/runtime/managedCalendar'
 import { personalAnswer } from './groups/runtime/personalAnswer'
+import { profileDrafts } from './groups/runtime/approvalDraftWorker'
+import { approvalDraftModel } from './groups/runtime/approvalDraftModel'
 import { bindCalendarWorker } from './groups/runtime/calendarWorker'
 import { digest as groupChoiceDigest } from './groups/abilities/inputs'
 import { GroupResponders } from './groups/bots/GroupResponders'
@@ -2001,7 +2003,15 @@ export class MmsProfileServices {
     this.platform.onDispose(() => this.groups.close())
     if (this.personalBots && opts?.groupCalendarOwner && opts.groupCalendarJobs)
       this.platform.onDispose(bindCalendarWorker(this.groups, opts.groupCalendarJobs))
+    const personalRoute = (id: string) => {
+      const row = this.personalBotStore?.registry(id)
+      const selection = row?.model?.rows?.talk ?? row?.model?.selection
+      if (row && !row.deletedAt && !row.pausedReason && !row.pausedUntil && selection)
+        return { instanceId: selection.instanceId, model: selection.model }
+      return undefined
+    }
     if (this.personalBots) this.groups.setPersonalProfile({
+      drafts: answerMemory && profileDrafts(this.profileId, answerMemory, personalRoute, approvalDraftModel(harness)),
       chat: this.personalBots.service,
       admitted: binding => this.groupResponders.admitted(binding),
       calendarOwner: opts?.groupCalendarOwner && managedCalendarOwner(
@@ -2075,13 +2085,7 @@ export class MmsProfileServices {
         if (session.still()) return record?.binding
         return undefined
       } : undefined,
-      route: id => {
-        const row = this.personalBotStore?.registry(id)
-        const selection = row?.model?.rows?.talk ?? row?.model?.selection
-        if (row && !row.deletedAt && !row.pausedReason && !row.pausedUntil && selection)
-          return { instanceId: selection.instanceId, model: selection.model }
-        return undefined
-      },
+      route: personalRoute,
       personal: async (binding, asker, signal) => {
         const { groupId } = binding
         const session = await this.groups.permissionSession(groupId, signal)

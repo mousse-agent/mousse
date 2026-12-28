@@ -17,6 +17,7 @@ export const phoneOps = ['groups.personal.phone.reserve', 'groups.personal.phone
 export type PersonalOp = typeof admissionOps[number] | typeof phoneOps[number] | 'groups.rights.read' | 'groups.rights.save' |
   'groups.owner.tools.observe'
 export type PersonalProfile = Pick<PersonalManagementPort, 'chat'> & Pick<NativePersonalSession, 'choices'> & {
+  drafts?: ReturnType<typeof import('./approvalDraftWorker').profileDrafts>
   admitted?(binding: PersonalBinding): Promise<void>
   calendarOwner?: CalendarOwner
 }

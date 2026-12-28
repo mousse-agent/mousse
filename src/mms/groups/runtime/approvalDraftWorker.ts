@@ -1,12 +1,26 @@
 import { emptyAnswer, prepareAnswer, type Answer } from '../approvals/answer'
 import type { approvalDraftModel, ApprovalDraftInput } from './approvalDraftModel'
-import type { approvalDraftSource } from './approvalDraftSource'
+import { approvalDraftSource } from './approvalDraftSource'
 
 type Job = {
   signal: AbortSignal
   source: ReturnType<typeof approvalDraftSource>
   // The native queue must check the guard again when the write reaches its head.
   supply(answer: Answer, guard: () => boolean): Promise<void>
+}
+
+type SourceArgs = Parameters<typeof approvalDraftSource>
+type NativeJob = Omit<Job, 'source'> & { verify: SourceArgs[2] }
+
+/** Bind memory to the profile. The native session gets a fresh job map and
+ * can supply authorization, never a replacement memory store or model. */
+export function profileDrafts(profileId: string, memory: SourceArgs[1],
+  ...providers: Parameters<typeof approvalDraftWorker>) {
+  return () => {
+    const run = approvalDraftWorker(...providers)
+    return (id: string, { signal, verify, supply }: NativeJob) =>
+      run(id, { signal, supply, source: approvalDraftSource(profileId, memory, verify) })
+  }
 }
 
 /** One worker per native session. Native owns the durable claim and expiry.

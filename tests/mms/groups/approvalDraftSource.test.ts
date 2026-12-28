@@ -4,6 +4,7 @@ import {
   type ApprovalDraftGrant
 } from '../../../src/mms/groups/runtime/approvalDraftSource'
 import { disposeFixtures, memoryFixture, T0 } from '../../bots/memory/memoryFixture'
+import { profileDrafts } from '../../../src/mms/groups/runtime/approvalDraftWorker'
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -38,6 +39,24 @@ function setup() {
   }
   return { store, grant, verify, login, work, save, now, read: () => read(work.signal) }
 }
+
+it('binds the model to the verified local bot and drops a result after the owner logs out', async () => {
+  const { store, verify, save, login, work, grant } = setup()
+  save(fact)
+  const route = vi.fn(() => ({ instanceId: 'provider', model: 'chosen' }))
+  const supply = vi.fn()
+  const open = profileDrafts('profile', store, route, async (input, signal) => {
+    expect(input.question).toBe(grant.question)
+    expect(input.notes).toEqual([fact])
+    login.abort()
+    expect(signal.aborted).toBe(true)
+    return { text: 'late', files: [] }
+  })
+  await open()('job', { signal: work.signal, verify, supply })
+  expect(route).toHaveBeenCalledWith('ada')
+  expect(login.signal.aborted).toBe(true)
+  expect(supply).not.toHaveBeenCalled()
+})
 
 it('does not touch memory without a verified profile and private answer grant', async () => {
   const { store, verify, grant, read } = setup()
