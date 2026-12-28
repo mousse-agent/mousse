@@ -8,6 +8,9 @@ import { describe, expect, it, onTestFinished } from 'vitest'
 import { consentStandIn, GROUP_CONFIRMATION, SIMULATED } from '../scripts/groups-bench/consent.mjs'
 import { Desktop } from '../scripts/groups-bench/desktop.mjs'
 import { addressOf, pairPhone, setPhoneAccess, turnOnNetworking } from '../scripts/groups-bench/pairing.mjs'
+import { APPROVAL_CALLS, lacking, notOffered, person, PHONE_ROUTES, PRIVATE_CALLS, readOffers, serverBots, serverPrivate, serverRoles } from '../scripts/groups-bench/joint.mjs'
+import { DatabaseSync } from 'node:sqlite'
+import { mkdirSync, writeFileSync } from 'node:fs'
 
 const groupDialog = { type: 'question', message: GROUP_CONFIRMATION, buttons: ['Cancel', 'Confirm'], cancelId: 0, defaultId: 0, noLink: true }
 const folder = () => {
@@ -175,5 +178,136 @@ describe('pairing the phone with the desktop', () => {
     expect(desktop.env).toMatchObject({ MOUSSE_NET_HELPER: '/builds/mousse-helper', MOUSSE_NET_PLUS_URL: 'off', MOUSSE_NET_QUIC: '0', MOUSSE_NET_ENGINE_INSECURE_FILE_KEY: '1' })
     const plain = new Desktop({ home: folder(), log: () => {} }) as any
     expect(plain.env.MOUSSE_NET_HELPER).toBeUndefined()
+  })
+})
+
+describe('what the joint check may run', () => {
+  const bot = { name: 'confirm', kind: 'bot', steps: [['phone.ask'], ['computer.requests', { count: 1 }], ['computer.system-check', { yes: true }], ['computer.add'], ['server.bots', { count: 1 }]] }
+  const privately = { name: 'private-start', kind: 'private', steps: [['people.private', { who: 'b', conversations: 1 }], ['server.private', { conversations: 1, messages: 2 }]] }
+  const approval = { name: 'approval-ok', kind: 'approval', steps: [['people.ask-bot', { who: 'b', as: 'r1' }], ['phone.decide', { yes: true }], ['phone.system-check', { yes: true }], ['computer.runs', { ref: 'r1', count: 1 }]] }
+  const world = {
+    phone: { confirmSystem: async () => 'none' },
+    people: { b: { privateConversations: async () => [], privateUnread: async () => 0, askBot: async () => ({}) } },
+    server: { bots: () => [], private: () => ({}) },
+    computer: { requests: lacking('no route'), answerSystemCheck: () => {}, pressAdd: lacking('no route'), runs: lacking('no journal') },
+  }
+
+  it('names every desktop route a bot scenario lacks, and every part of the bench that is not there', () => {
+    expect(notOffered(bot, { routes: [] }, world)).toEqual([
+      ...PHONE_ROUTES.map((call) => `the desktop routes no ${call} for a paired phone (src/shared/bridge/routed.ts)`),
+      'computer.requests: no route', 'computer.pressAdd: no route',
+    ])
+  })
+
+  it('names every Group call a private or approval scenario lacks', () => {
+    expect(notOffered(privately, { features: ['groups.private.list'] }, world)).toEqual(PRIVATE_CALLS.filter((call) => call !== 'groups.private.list').map((call) => `the Group offers no ${call}`))
+    expect(notOffered(approval, { features: [] }, world)).toEqual([...APPROVAL_CALLS.map((call) => `the Group offers no ${call}`), 'computer.runs: no journal'])
+  })
+
+  it('says why the Group offers nothing when its list could not be read', () => {
+    expect(notOffered(approval, { features: [], featuresProblem: 'unsupported' }, world)[0]).toBe('the Group offers no groups.requests.list (groups.features: unsupported)')
+  })
+
+  it('names a member the world does not have', () => {
+    const asks = { name: 'x', kind: 'private', steps: [['people.private', { who: 'z' }]] }
+    expect(notOffered(asks, { features: PRIVATE_CALLS }, world)).toEqual(['the bench has no people.z.privateConversations', 'the bench has no people.z.privateUnread'])
+  })
+
+  it('lets a scenario run only when everything it uses is there', () => {
+    expect(notOffered(privately, { features: PRIVATE_CALLS }, world)).toEqual([])
+    expect(notOffered({ ...bot, steps: [['server.bots', { count: 0 }]] }, { routes: PHONE_ROUTES }, world)).toEqual([])
+  })
+
+  it('a lacking part fails when it is called all the same, and says so', async () => {
+    await expect(lacking('no route')()).rejects.toThrow('not offered yet: no route')
+  })
+})
+
+/** A space's database with the tables the joint check reads, as the server writes them. */
+function space(rows: (db: DatabaseSync) => void) {
+  const data = folder()
+  const group = 'aa'.repeat(16)
+  mkdirSync(join(data, 'spaces', group), { recursive: true })
+  const db = new DatabaseSync(join(data, 'spaces', group, 'space.sqlite'))
+  db.exec(`CREATE TABLE members (id BLOB PRIMARY KEY, display TEXT, role TEXT, active INTEGER DEFAULT 1);
+    CREATE TABLE devices (id BLOB PRIMARY KEY, member_id BLOB, pub BLOB, revoked INTEGER DEFAULT 0);
+    CREATE TABLE bots (id BLOB PRIMARY KEY, name TEXT, pub BLOB, owner BLOB, runner BLOB, enabled INTEGER DEFAULT 1);
+    CREATE VIEW active_bots AS SELECT b.* FROM bots b JOIN devices d ON d.id=b.runner JOIN members m ON m.id=b.owner WHERE b.enabled AND m.active AND NOT d.revoked;
+    CREATE TABLE channel_bots (channel_id BLOB, bot_id BLOB);`)
+  rows(db)
+  db.close()
+  return { data, group }
+}
+const blob = (hex: string) => Buffer.from(hex, 'hex')
+
+describe("what the server holds, read from its own files", () => {
+  const [owner, other, device, channel, elsewhere] = ['01', '02', '03', '04', '05'].map((b) => b.repeat(16))
+  it("counts the person's active bots in the channel, and no one else's", () => {
+    const { data, group } = space((db) => {
+      db.prepare('INSERT INTO members VALUES (?, ?, ?, 1)').run(blob(owner), 'Mina', 'owner')
+      db.prepare('INSERT INTO members VALUES (?, ?, ?, 1)').run(blob(other), 'Bea', 'member')
+      db.prepare('INSERT INTO devices VALUES (?, ?, ?, 0)').run(blob(device), blob(owner), blob('04'))
+      const bot = (id: string, name: string, by: string, enabled = 1) => db.prepare('INSERT INTO bots VALUES (?, ?, ?, ?, ?, ?)').run(blob(id), name, blob(id), blob(by), blob(device), enabled)
+      bot('11'.repeat(16), 'Researcher', owner)
+      bot('12'.repeat(16), 'Off', owner, 0)
+      bot('13'.repeat(16), 'Hers', other)
+      bot('14'.repeat(16), 'Elsewhere', owner)
+      for (const [id, where] of [['11', channel], ['12', channel], ['13', channel], ['14', elsewhere]]) db.prepare('INSERT INTO channel_bots VALUES (?, ?)').run(blob(where), blob(id.repeat(16)))
+    })
+    expect(serverBots(data, group, channel, owner)).toEqual([{ botId: '11'.repeat(16), name: 'Researcher' }])
+  })
+
+  it('counts no private conversation or role where the server has made no table for them yet', () => {
+    const { data, group } = space(() => {})
+    expect(serverPrivate(data, group, channel)).toEqual({ conversations: 0, messages: 0 })
+    expect(serverRoles(data, group)).toEqual([])
+  })
+
+  it("counts the channel's private conversations and their messages, and the Group's roles", () => {
+    const { data, group } = space((db) => {
+      db.exec('CREATE TABLE private_conversations (id BLOB PRIMARY KEY, channel BLOB); CREATE TABLE private_messages (conversation BLOB, seq INTEGER); CREATE TABLE roles (id BLOB, name TEXT)')
+      db.prepare('INSERT INTO private_conversations VALUES (?, ?)').run(blob('21'.repeat(16)), blob(channel))
+      db.prepare('INSERT INTO private_conversations VALUES (?, ?)').run(blob('22'.repeat(16)), blob(elsewhere))
+      for (const [conversation, seq] of [['21', 1], ['21', 2], ['22', 1]] as const) db.prepare('INSERT INTO private_messages VALUES (?, ?)').run(blob(conversation.repeat(16)), seq)
+      db.prepare('INSERT INTO roles VALUES (?, ?)').run(blob('31'.repeat(16)), 'Joint readers')
+    })
+    expect(serverPrivate(data, group, channel)).toEqual({ conversations: 1, messages: 2 })
+    expect(serverRoles(data, group)).toEqual(['Joint readers'])
+  })
+})
+
+describe('what is offered, read where it is decided', () => {
+  it("takes the routes from the desktop's own table, the Group's calls from a member and the desktop's own list", async () => {
+    const checkout = folder()
+    mkdirSync(join(checkout, 'src/shared/bridge'), { recursive: true })
+    writeFileSync(join(checkout, 'src/shared/bridge/routed.ts'), "export const ROUTED_METHODS = { 'groups.phone.personal.list': read(), 'threads.get': read() }")
+    const member = { place: async () => ({ groupId: 'g1', channelId: 'c1' }), request: async (op: string, input: any) => (expect([op, input]).toEqual(['groups.features', { groupId: 'g1' }]), { methods: ['groups.features', 'groups.private.list'] }) }
+    const desktop = { request: async () => ({ capabilities: ['groups.roles.save'] }) }
+    expect(await readOffers({ checkout, desktop, member })).toEqual({ routes: ['groups.phone.personal.list'], features: ['groups.features', 'groups.private.list'], featuresProblem: undefined, desktopCalls: ['groups.roles.save'] })
+  })
+
+  it('offers nothing of the Group when a member cannot read its list, and says why', async () => {
+    const member = { place: async () => ({ groupId: 'g1' }), request: async () => { throw new Error('the native client answered groups.features with unsupported') } }
+    const offers = await readOffers({ checkout: folder(), desktop: { request: async () => { throw new Error('no') } }, member })
+    expect(offers).toMatchObject({ routes: [], features: [], desktopCalls: [] })
+    expect(offers.featuresProblem).toMatch(/unsupported/)
+  })
+})
+
+describe('a member on their own client', () => {
+  it('lists their private conversations with the messages in each, as their client gives them', async () => {
+    const asked: [string, any][] = []
+    const device = {
+      place: async () => ({ groupId: 'g1', channelId: 'c1' }),
+      request: async (op: string, input: any) => {
+        asked.push([op, input])
+        if (op === 'groups.private.list') return { conversations: [{ conversationId: 'p1', unread: 2 }] }
+        return { messages: [{ text: 'Lunch at noon', messageId: 'm1' }] }
+      },
+    }
+    const bea = person('Bea', device)
+    expect(await bea.privateConversations()).toEqual([{ conversationId: 'p1', messages: [{ text: 'Lunch at noon' }] }])
+    expect(await bea.privateUnread()).toBe(2)
+    expect(asked.slice(0, 2)).toEqual([['groups.private.list', { groupId: 'g1', channelId: 'c1' }], ['groups.private.open', { groupId: 'g1', conversationId: 'p1' }]])
   })
 })
