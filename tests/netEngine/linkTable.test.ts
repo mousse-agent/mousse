@@ -15,7 +15,8 @@ vi.hoisted(() => {
   Object.assign(process.env, {
     MOUSSE_NET_ENGINE_PAIRING_RETRY_MS: '100',
     MOUSSE_NET_ENGINE_ROW_STUCK_MS: '2000',
-    MOUSSE_NET_ENGINE_TELL_REMOVED_MS: '200'
+    // Five refusals end the telling: a computer that comes back gets that long to let the other one in again.
+    MOUSSE_NET_ENGINE_TELL_REMOVED_MS: '1000'
   })
 })
 

@@ -9,7 +9,7 @@ import { give, modeHere } from '../access/modes'
 import { Account, computer, crashOnce, device, fabricOf, peersOf, sleep, stored } from './linkStateKit'
 
 vi.hoisted(() => {
-  Object.assign(process.env, { MOUSSE_NET_ENGINE_PAIRING_RETRY_MS: '150', MOUSSE_NET_ENGINE_TELL_REMOVED_MS: '200' })
+  Object.assign(process.env, { MOUSSE_NET_ENGINE_PAIRING_RETRY_MS: '150', MOUSSE_NET_ENGINE_TELL_REMOVED_MS: '1000' })
 })
 
 const eventually = (check: () => void) => waitFor(check, 10_000)
