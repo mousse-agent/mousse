@@ -1,10 +1,10 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { create } from 'zustand'
-import type { AbilityRight, BotRights, BotRightsChange, GroupPermissionCalls, GroupReceiptLine, GroupRole, RightAgreement, RightHolder } from '../../../shared/groupPermissions'
+import type { AbilityRight, BotRights, BotRightsChange, GroupCalendarProvider, GroupPermissionCalls, GroupReceiptLine, GroupRole, RightAgreement, RightHolder } from '../../../shared/groupPermissions'
 import { DEFAULT_BOT_LOOK } from '../../../shared/bots/personal/look'
 import { Eye, Lock, Users } from '../../lib/icons'
-import { changePermissions, permissionsChanged, showPermission, useGroupRead, useOffered, type Changed } from '../../stores/groupPermissions'
+import { changePermissions, isRefusal, permissionCall, permissionsChanged, showPermission, useGroupRead, useOffered, type Changed } from '../../stores/groupPermissions'
 import { useGroupsStore, type GroupView } from '../../stores/groupsStore'
 import { Segmented, Switch } from '../settings/SettingsRow'
 import { DelayedLoader } from '../ui/DelayedLoader'
@@ -105,8 +105,43 @@ function unfinished({ abilities }: Form, said?: Form): string | undefined {
   })
   return empty && `Choose what “${empty.name}” covers.`
 }
-/** Whether they say the same, whichever version of the Group each was read at. */
-const alike = (a: BotRights, b: BotRights) => JSON.stringify(formOf(a)) === JSON.stringify(formOf(b))
+/**
+ * What is being changed, with the calendars there are now: signing in brings some, and a tool can go or change meanwhile.
+ * A yes holds only for the tool it was given to. New ones start without one.
+ */
+function live(form: Form, said: Form): Form {
+  return {
+    ...form,
+    abilities: said.abilities.map((now) => {
+      const mine = form.abilities.find((a) => a.abilityId === now.abilityId)
+      if (!mine) return now
+      return {
+        ...now, to: mine.to, ...(mine.alone === undefined ? {} : { alone: mine.alone }),
+        ...(now.scope
+          ? {
+              scope: now.scope.map((s) => {
+                const chosen = mine.scope?.find((one) => one.id === s.id)
+                if (!chosen) return s
+                if (!chosen.on) return { ...s, on: false }
+                return chosen.tool?.digest === s.tool?.digest ? { ...s, on: true, ...(chosen.tool ? { tool: chosen.tool } : {}) } : s
+              })
+            }
+          : {})
+      }
+    })
+  }
+}
+/**
+ * Whether they say the same, whichever version of the Group each was read at. Which calendars there are to choose, and
+ * how their tools are, is not somebody's change (`live`).
+ */
+const alike = (a: BotRights, b: BotRights) => {
+  const said = (rights: BotRights) => {
+    const { abilities, ...rest } = formOf(rights)
+    return JSON.stringify([rest, abilities.map(({ abilityId, version, to, alone, scope }) => [abilityId, version, to, alone, scope?.filter((s) => s.on).map((s) => s.id)])])
+  }
+  return said(a) === said(b)
+}
 const changeOf = ({ about, skills, abilities, privateAnswers }: Form, personal: boolean): Omit<BotRightsChange, 'groupId' | 'botId'> => ({
   // A Group bot's words are not changed here, and go back as they were read.
   about: personal ? about.trim() : about,
@@ -200,6 +235,112 @@ function Covers({ ability: { abilityId, name, to, scope, fields }, always, disab
       {fields && <p>Gets {fields.input.join(', ')}. Gives back {fields.output.join(', ')}.</p>}
       {calendars && <p>These are only the calendars set up for Group work. Ticking one lets nobody use it.</p>}
     </div>
+  )
+}
+
+const STATES: Record<GroupCalendarProvider['state'], string> = {
+  ready: 'Connected', needs_sign_in: 'Not signed in', unreachable: 'Can’t be reached now', no_calendar: 'No calendar in this account'
+}
+/**
+ * The calendars this person signs in to for what their bots do in Groups, apart from their own connections. Only those
+ * Mousse knows are there: no address to type. Being signed in gives nobody anything, and allows no changed tool again.
+ */
+function GroupCalendars({ groupId, disabled, onChanged }: { groupId: string; disabled: boolean; onChanged(): void }) {
+  const offers = useOffered(groupId)
+  const offered = offers('groups.tools.list') && offers('groups.tools.signIn') && offers('groups.tools.cancel')
+  const { value, reload } = useGroupRead('groups.tools.list', offered ? { groupId } : undefined)
+  const [attempt, setAttempt] = useState<{ toolId: string; attemptId: string }>()
+  const [leaving, setLeaving] = useState<string>()
+  const [busy, setBusy] = useState(false)
+  const [problem, setProblem] = useState('')
+  /** The sign-in going on. An answer to any other one is not looked at. */
+  const going = useRef<string | undefined>(undefined)
+  const cancel = useCallback(async () => {
+    const attemptId = going.current
+    going.current = undefined
+    if (attemptId !== undefined) await permissionCall('groups.tools.cancel', { groupId, attemptId }).catch(() => {})
+  }, [groupId])
+  // Nobody waits for it any more.
+  useEffect(() => () => void cancel(), [cancel])
+  const again = () => {
+    reload()
+    onChanged()
+  }
+  async function signIn(toolId: string) {
+    const attemptId = crypto.randomUUID().replaceAll('-', '')
+    going.current = attemptId
+    setAttempt({ toolId, attemptId })
+    setProblem('')
+    let words = ''
+    try {
+      await permissionCall('groups.tools.signIn', { groupId, toolId, attemptId })
+    } catch (error) {
+      const code = (error as { code?: string } | null)?.code
+      words = code === 'not_confirmed' ? refusedWords(code) : isRefusal(code) ? 'This sign-in didn’t work. Nothing was connected.' : 'Can’t tell whether this sign-in worked. What is connected now is shown here.'
+    }
+    if (going.current !== attemptId) return
+    going.current = undefined
+    setAttempt(undefined)
+    setProblem(words)
+    // Also after a failure: what is there now is what the service says.
+    again()
+  }
+  async function remove(toolId: string) {
+    setBusy(true)
+    setProblem('')
+    const answer = await changePermissions('groups.tools.remove', toolId, { groupId, toolId })
+    setBusy(false)
+    if ('unknown' in answer) setProblem(CANT_CONFIRM)
+    else if ('refused' in answer) setProblem(refusedWords(answer.refused))
+    else setLeaving(undefined)
+    again()
+  }
+  const providers = value?.providers ?? []
+  if (!attempt && (!offered || !providers.length)) return null
+  const off = disabled || busy || !!attempt
+  return (
+    <Question title="Calendars for Group work" note="Used only for what your bots do in Groups. Your own connections are never used here. Signing in lets nobody use a calendar.">
+      <ul className="group-calendars">
+        {providers.map(({ toolId, name, state, account }) => {
+          const signing = attempt?.toolId === toolId
+          return (
+            <li key={toolId}>
+              <span>
+                <strong>{name}</strong>
+                <small role="status">{signing ? 'Finish signing in in your browser.' : [account, STATES[state]].filter(Boolean).join(' · ')}</small>
+              </span>
+              {signing ? (
+                <button type="button" className="settings-btn" onClick={() => (setAttempt(undefined), void cancel().then(again))}>
+                  Cancel
+                </button>
+              ) : state === 'needs_sign_in' ? (
+                <button type="button" className="settings-btn" aria-label={'Sign in to ' + name} disabled={off} onClick={() => void signIn(toolId)}>
+                  Sign in
+                </button>
+              ) : (
+                offers('groups.tools.remove') && leaving !== toolId && (
+                  <button type="button" className="settings-btn" aria-label={'Disconnect ' + name} disabled={off} onClick={() => setLeaving(toolId)}>
+                    Disconnect
+                  </button>
+                )
+              )}
+              {leaving === toolId && !signing && state !== 'needs_sign_in' && (
+                <div className="group-calendars-leave">
+                  <p>This computer forgets the sign-in, and calendars from {name} stop working for your bots. To end Mousse’s access altogether, remove it in your {name} account too.</p>
+                  <button type="button" className="settings-btn" disabled={busy} onClick={() => setLeaving(undefined)}>
+                    Keep
+                  </button>
+                  <button type="button" className="settings-btn danger" aria-label={'Disconnect ' + name + ' now'} disabled={off} onClick={() => void remove(toolId)}>
+                    Disconnect
+                  </button>
+                </div>
+              )}
+            </li>
+          )
+        })}
+      </ul>
+      {problem && <p role="alert">{problem}</p>}
+    </Question>
   )
 }
 
@@ -415,7 +556,7 @@ function EditSheet({ view, botId, onClose }: { view: GroupView; botId: string; o
     if (!bot) onClose()
   }, [bot, onClose])
   if (!bot) return null
-  const form = edited?.form ?? (rights && formOf(rights))
+  const form = edited ? (rights ? live(edited.form, rights) : edited.form) : rights && formOf(rights)
   const missing = form && edited && !sent ? unfinished(form, rights) : undefined
   // Another sheet meanwhile is shown before saving. Any change in the Group makes a newer version, also one that leaves
   // this sheet as it was: that is no reason to begin again.
@@ -510,6 +651,7 @@ function EditSheet({ view, botId, onClose }: { view: GroupView; botId: string; o
               form={rights.set === false ? { ...form, abilities: [] } : form}
               owner={rights.personal && bot.ownerMemberId !== view.group.myMemberId ? view.group.members.find((m) => m.memberId === bot.ownerMemberId)?.name : undefined} />
           )}
+          {canEdit && rights.personal && bot.ownerMemberId === view.group.myMemberId && <GroupCalendars groupId={groupId} disabled={busy || !!sent || !online} onChanged={reload} />}
           {mayAudit && (
             <section className="group-sheet-part">
               <button type="button" className="group-approval-quiet" aria-expanded={record} onClick={() => setRecord((open) => !open)}>
@@ -547,7 +689,7 @@ function AddSheet({ view, onClose }: { view: GroupView; onClose(): void }) {
   // One that was sent may count as joined already, before this window was told that it went through.
   const bots = value?.bots.filter((b) => !b.joined || b.mousseBotId === sent?.mousseBotId) ?? []
   const bot = bots.find((b) => b.mousseBotId === chosen)
-  const now = bot && (form ?? (value && { ...formOf(value.template), about: bot.about }))
+  const now = bot && value && live(form ?? { ...formOf(value.template), about: bot.about }, value.template)
   const missing = now && !sent ? unfinished(now) : undefined
   async function add() {
     if (!now || !bot) return
@@ -611,6 +753,7 @@ function AddSheet({ view, onClose }: { view: GroupView; onClose(): void }) {
               <GroupFact icon={Eye}>You read every conversation here that it is in, and its readers see your name.</GroupFact>
               <GroupFact icon={Lock}>What it reads here stays with this Group.</GroupFact>
               <SheetForm view={view} form={now} rights={value.template} roles={listed?.roles ?? []} disabled={busy || !!sent} onChange={setForm} />
+              <GroupCalendars groupId={groupId} disabled={busy || !!sent || !online} onChanged={reload} />
             </>
           )}
         </>
