@@ -144,7 +144,7 @@ export function groupAbilities(ports: AbilityPorts, binding?: DispatchBinding) {
       },
       record(receipt) {
         check(receipt.group, signal)
-        work.record(receipt)
+        return work.record(receipt)
       },
       confirmations(snapshot) {
         check(snapshot.state.group, signal)
