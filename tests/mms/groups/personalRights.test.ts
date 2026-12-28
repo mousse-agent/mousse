@@ -41,6 +41,15 @@ it('rejects an unseen role change even if the owner rights version did not move'
   expect(save).not.toHaveBeenCalled()
 })
 
+it('withholds a committed edit if the role joins changed during the save', async () => {
+  const { snapshot, save, write } = fixture()
+  save.mockImplementationOnce(async () => {
+    snapshot.rolesVersion++
+    return { version: ++snapshot.rights.version }
+  })
+  await expect(write()).rejects.toMatchObject({ code: 'cannot_check' })
+})
+
 it('preserves explicit owner grants and reads the committed version back', async () => {
   const { write } = fixture()
   await expect(write()).resolves.toMatchObject({ version: 3, set: true, abilities: [{ to: [{ kind: 'everyone' }] }] })
