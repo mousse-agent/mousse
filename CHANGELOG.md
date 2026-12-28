@@ -6,13 +6,15 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Group bots now need a yes before they answer anyone, also those you already have. The Group owner or an admin opens Group settings, then Bots, and chooses who can use "Answer questions".
+- If a Group bot runs on another computer, update Mousse there too. Until then it can't reply.
+- If your Group is on your own server, update that server first. Until then nobody can give a bot this yes, and Group bots there don't answer.
 - Extensions now have a page of their own: pictures you can open over the whole window, what they can do, what is new and what they may access. Accounts and settings are beside it, under Settings.
 - Mousse now checks for extension updates by itself. Those with an update are at the top of Extensions, with an Update button and what is new.
 - Groups are now part of Mousse. Open Chats to create or join one.
 - The top of each Group channel now says who can read it. Press it to see everyone.
-- Add a bot from Channel info and pick it with @ to get an answer in the channel. Nobody can ask it until the Group owner or an admin chooses who can.
+- Add a bot from Channel info and pick it with @ to get an answer in the channel.
 - Groups can have roles, such as Design. A bot can be used by a role, by single people or by everyone.
-- One of your Group bots can now follow up another one's answers. Choose the Follow-up bot when you add or edit a bot.
 - Open the menu beside a Group to invite people, review requests or change settings.
 - You can join a Group on a new computer, and your invitation stays open while you sign in.
 - Group messages saved on your computer are no longer lost when Mousse closes or crashes before sending them. They go out when Mousse is open again, or wait for Retry.
