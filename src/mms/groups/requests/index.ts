@@ -1,9 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
-import type {
-  GroupPermissionCalls,
-  GroupRequest,
-  RequestNotice
-} from '../../../shared/groupPermissions'
+import type { GroupPermissionCalls, GroupRequest } from '../../../shared/groupPermissions'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { GroupPermissionHandlers } from '../registerPermissions'
 import { validPermissionInput } from '../validation'
@@ -15,24 +11,18 @@ type Actor = { memberId: string; stay: string }
 type Prompt = NonNullable<GroupRequest['confirm']>
 type Status =
   | { state: 'waiting' | 'working' | 'done' | 'cancelled' }
-  | { notice: 'answered_privately'; opens: string }
+  | { notice: 'answered_privately'; opens?: string }
   | { notice: 'confirm_passing_on' | 'confirm_action'; approver: string; prompt: Prompt }
   | { notice: 'steered_without_right'; actionDigest: string; allowed: readonly string[] }
-  | { notice: 'may_have_run'; resourceOwner: string }
+  | { notice: 'may_have_run'; resourceOwner: string; opens?: string }
   | { notice: 'waiting_for_owner'; owner: string }
-  | {
-      notice: Extract<
-        RequestNotice,
-        | 'refused'
-        | 'other_reader_not_allowed'
-        | 'no_answer'
-        | 'cannot_check'
-        | 'bot_away'
-        | 'too_many'
-      >
-    }
+  | { notice: 'refused' | 'no_answer' | 'too_many'; owner?: string }
+  | { notice: 'other_reader_not_allowed' | 'cannot_check' | 'bot_away' }
 
 /** A verified projection for one reader. People are identified by membership stay except on the UI fields.
+ * Include status.owner only for a visible bot owner (member ID), never a downstream
+ * resource owner. Include status.opens only for a private conversation in this Group
+ * whose current readers include this actor. Revoke the snapshot on loss of either proof.
  * A private draft has only waiting_for_owner until the owner decides or it expires. No draft outcome here. */
 export type RequestRecord = Pick<
   GroupRequest,
@@ -85,7 +75,7 @@ function fail(code = 'cannot_check'): never {
 }
 
 function project(row: RequestRecord, actor: Actor, now: number): GroupRequest | undefined {
-  if (!row.answerReaders.includes(actor.stay)) return
+  if (!Array.isArray(row.answerReaders) || !row.answerReaders.includes(actor.stay)) return
   if (!Number.isSafeInteger(row.version) || row.version < 0) fail()
   const { groupId, channelId, conversationId, requestId, version, messageId, botId, status } = row
   const asker = actor.stay === row.asker.stay && actor.memberId === row.asker.memberId
@@ -144,17 +134,20 @@ function project(row: RequestRecord, actor: Actor, now: number): GroupRequest | 
       if (status.allowed.includes(actor.stay) && /^[a-f0-9]{64}$/.test(status.actionDigest))
         view.can.push('do_this_myself')
       break
+    case 'answered_privately':
     case 'may_have_run':
-      if (!asker && actor.stay !== status.resourceOwner) return
-      view.can.push('open_place')
+      if (!asker && (status.notice !== 'may_have_run' || actor.stay !== status.resourceOwner)) return
+      if (
+        status.opens &&
+        validPermissionInput('groups.private.open', { groupId, conversationId: status.opens })
+      ) {
+        view.opens = status.opens
+        view.can.push('open_place')
+      }
       break
     default:
       if (!asker) return
       switch (status.notice) {
-        case 'answered_privately':
-          view.opens = status.opens
-          view.can.push('open_place')
-          break
         case 'waiting_for_owner':
           view.owner = status.owner
           view.can.push('cancel')
@@ -166,9 +159,12 @@ function project(row: RequestRecord, actor: Actor, now: number): GroupRequest | 
           view.can.push('ask_privately')
           break
         case 'cannot_check':
+          break
         case 'too_many':
         case 'refused':
         case 'no_answer':
+          if (typeof status.owner === 'string' && status.owner.trim() && status.owner !== actor.memberId)
+            view.owner = status.owner
           break
         default:
           fail()
