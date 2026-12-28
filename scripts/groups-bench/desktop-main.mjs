@@ -28,6 +28,16 @@ app.commandLine.appendSwitch('force-prefers-reduced-motion')
 // maker's servers for this and that, and not for the app and its service, which look for new versions of agents. This is
 // about names alone: it stops no connection to a bare address, and no other program.
 app.commandLine.appendSwitch('host-resolver-rules', 'MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1')
+// Throwaway probe: every native call is told before it is made, so the last line names the one that ends the app.
+const trace = (name) => (...args) => console.error('TRACE ' + name + ' ' + args.map((x) => { try { return JSON.stringify(x) } catch { return typeof x } }).join(' ').slice(0, 200))
+const { Notification, Menu, nativeImage, shell, powerMonitor, screen } = await import('electron')
+for (const [what, on, names] of [['app', app, ['setBadgeCount', 'focus', 'show']], ['Notification', Notification, ['isSupported']], ['Notification#', Notification.prototype, ['show', 'close']], ['Window#', BrowserWindow.prototype, ['flashFrame', 'setOverlayIcon', 'setIcon', 'show', 'hide', 'focus', 'setTitle', 'setProgressBar', 'setBackgroundColor']], ['Menu', Menu, ['buildFromTemplate', 'setApplicationMenu']], ['Menu#', Menu.prototype, ['popup']], ['nativeImage', nativeImage, ['createFromBuffer', 'createFromPath', 'createFromDataURL', 'createFromBitmap']], ['shell', shell, ['beep', 'openExternal']]])
+  for (const name of names) {
+    const call = on[name]
+    if (typeof call !== 'function') { console.error('TRACE cannot follow ' + what + '.' + name); continue }
+    const tell = trace(what + '.' + name)
+    try { on[name] = function (...args) { tell(...args); return call.apply(this, args) } } catch { console.error('TRACE cannot follow ' + what + '.' + name) }
+  }
 const here = (host) => !host || host === 'localhost' || isIP(host) !== 0
 const nowhere = (host) => Object.assign(new Error(`getaddrinfo ENOTFOUND ${host}`), { code: 'ENOTFOUND', syscall: 'getaddrinfo', hostname: host })
 const { lookup } = dns
