@@ -454,6 +454,68 @@ it('keeps earlier readers and bots, previews the full set, rejects a stale audie
   onlyOffered()
 })
 
+it.each<[string | undefined, number, boolean]>([
+  ['4', 1, true],
+  [undefined, 1, true],
+  ['8', 4, false]
+])('shows Earlier messages for a late reader only past floor %s and readsFrom', async (openFloor, openStart, canLoadMore) => {
+  await start(FIRST_SERVICE)
+  const msgs = Array.from({ length: 13 }, (_, i) => ({
+    messageId: 'late-' + (i + 5),
+    sequence: String(i + 5),
+    memberId: 'ana',
+    text: `Reply ${i + 5}`,
+    at: new Date().toISOString()
+  }))
+  const entry = service.held.get('p-prices')!
+  entry.messages = msgs
+  entry.conversation = {
+    ...entry.conversation,
+    head: '17',
+    count: msgs.length,
+    unread: 0,
+    readsFrom: { reason: 'added', at: '5' }
+  }
+  const historyCalls: unknown[] = []
+  const baseRequest = service.request.bind(service)
+  service.request = async (method, input) => {
+    if (method === 'groups.private.open' && (input as { conversationId?: string }).conversationId === 'p-prices') {
+      return {
+        groupId: 'atlas',
+        channelId: 'design',
+        head: '17',
+        ...(openFloor !== undefined ? { floor: openFloor } : {}),
+        messages: msgs.slice(openStart)
+      }
+    }
+    if (method === 'groups.private.history') {
+      historyCalls.push(input)
+      return {
+        groupId: 'atlas',
+        channelId: 'design',
+        head: '17',
+        ...(openFloor !== undefined ? { floor: openFloor } : {}),
+        messages: msgs.slice(0, 1)
+      }
+    }
+    return baseRequest(method, input)
+  }
+  await openDesign()
+  await render({ sidebar: true })
+  await act(async () => openPrivate(PLACE))
+  await until(() => expect(aside()).toContain(msgs[openStart]!.text))
+  if (!canLoadMore) {
+    expect(host.querySelector('.group-private-earlier')).toBeNull()
+    expect(historyCalls).toEqual([])
+    return
+  }
+  expect(host.querySelector('.group-private-earlier')).toBeTruthy()
+  await press('Earlier messages')
+  await until(() => expect(aside()).toContain('Reply 5'))
+  expect(historyCalls).toEqual([{ groupId: 'atlas', conversationId: 'p-prices', before: '6' }])
+  expect(host.querySelector('.group-private-earlier')).toBeNull()
+})
+
 it('keeps a card within reach while its answer is on its way, also when its message is not loaded', async () => {
   await start(undefined, 'sam')
   Object.assign(service.cards[0]!, { state: 'sending', messageId: 'not-loaded' })

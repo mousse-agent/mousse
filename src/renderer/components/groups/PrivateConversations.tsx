@@ -530,7 +530,19 @@ function Conversation({ chat, view, conversation, current, seen, about }: { chat
   const [reading, setReading] = useState(false)
   const history = page && ((older && joinGroupHistory(older, page)) || page)
   const first = history?.messages[0]
-  const more = !!first && BigInt(first.sequence) > BigInt(history.floor ?? '0') + 1n && !conversation.readsFrom && offers('groups.private.history')
+  // `history.floor` carries max(retentionFloor, readsFrom - 1) from native/MMS; fall back to `readsFrom.at - 1` if omitted.
+  const floor = BigInt(history?.floor ?? '0')
+  const validReadsFrom = !conversation.readsFrom || /^(0|[1-9]\d{0,18})$/.test(conversation.readsFrom.at)
+  const joinedBefore =
+    conversation.readsFrom && validReadsFrom && BigInt(conversation.readsFrom.at) > 0n
+      ? BigInt(conversation.readsFrom.at) - 1n
+      : 0n
+  const earliestExcluded = floor > joinedBefore ? floor : joinedBefore
+  const more =
+    !!first &&
+    validReadsFrom &&
+    BigInt(first.sequence) > earliestExcluded + 1n &&
+    offers('groups.private.history')
   async function earlier() {
     setReading(true)
     try {
