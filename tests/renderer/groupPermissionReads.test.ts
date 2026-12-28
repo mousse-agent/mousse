@@ -224,6 +224,19 @@ it('asks one question at a time, so many of them never fill the client', async (
   expect(most).toBe(1)
 })
 
+it('shows a revised card in place of the one it was made from, and leaves the others', async () => {
+  const card = (approvalId: string, text = approvalId) => ({ approvalId, text }) as never
+  permissions.linkPermissions((async () => ({ cards: [card('a'), card('b')], agreements: [] })) as never, ['groups.approvals.list'])
+  const Cards = () => createElement('i', null, permissions.useApprovals().cards.map((c) => c.text).join())
+  await act(async () => root.render(createElement(Cards)))
+  expect(host.textContent).toBe('a,b')
+  await act(async () => permissions.showCard(card('a2'), 'a'))
+  expect(host.textContent).toBe('b,a2')
+  // One that kept its ID is only brought up to date.
+  await act(async () => permissions.showCard(card('b', 'b, newer')))
+  expect(host.textContent).toBe('a2,b, newer')
+})
+
 it('keeps the ID of a change that may have gone through when the person does not confirm the next try', async () => {
   const sent: { opId: string }[] = []
   let code: string | undefined

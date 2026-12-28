@@ -393,9 +393,10 @@ export function useApprovals() {
   const { value } = useGroupRead('groups.approvals.list', ALL)
   return { cards: value?.cards ?? NO_CARDS, agreements: value?.agreements ?? NO_AGREEMENTS }
 }
-export function showCard(card: ApprovalCard) {
+/** `replaces`: the card this one was made from. A revised card has an ID of its own, and the one before it is void. */
+export function showCard(card: ApprovalCard, replaces?: string) {
   const now = get().entries.get(keyOf('groups.approvals.list', ALL))?.value as Output<'groups.approvals.list'> | undefined
   if (!now) return
-  const others = now.cards.filter((c) => c.approvalId !== card.approvalId)
+  const others = now.cards.filter((c) => c.approvalId !== card.approvalId && c.approvalId !== replaces)
   showPermission('groups.approvals.list', ALL, { ...now, cards: [...others, card] })
 }
