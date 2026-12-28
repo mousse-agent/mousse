@@ -22,8 +22,8 @@ const methods = [
   'groups.receipts.list'
 ] as const
 
-function groupHandlers(runtime: OwnerRuntime, session: OwnerSession, signal?: AbortSignal): GroupPermissionHandlers {
-  const { call, lifetime } = reader(runtime, session, signal)
+function groupHandlers(runtime: OwnerRuntime, session: OwnerSession, profile: OwnerSession, signal: AbortSignal): GroupPermissionHandlers {
+  const { call, lifetime } = reader(runtime, session, signal, profile)
   const { profileId, groupId, actor } = session
   const receipts = receiptHandlers(profileId, {
     async current(query, abort) {
@@ -38,18 +38,27 @@ function groupHandlers(runtime: OwnerRuntime, session: OwnerSession, signal?: Ab
       return call<VerifiedOwnerReceipt[]>('receipts', { ...query, epoch }, abort)
     }
   })
-  if (!actor?.stay || !actor.memberId) return receipts
+  if (!actor?.stay || !actor.memberId || actor.memberId !== session.ownerId) return receipts
   const requests = requestHandlers({
     actor,
     now: () => session.now(),
     async current(query, abort) {
       if (query.groupId !== groupId) fail()
       type Snapshot = NonNullable<Awaited<ReturnType<RequestSource['current']>>>
-      const snapshot = await call<Omit<Snapshot, 'lifetime'>>('requests', query, abort)
-      return { ...snapshot, lifetime }
+      const snapshot = await call<Omit<Snapshot, 'lifetime'> & { lifetime?: AbortSignal }>('requests', query, abort)
+      if (!snapshot) fail()
+      const { lifetime: proof, ...projection } = snapshot
+      return { ...structuredClone(projection), lifetime: proof ? AbortSignal.any([lifetime, proof]) : lifetime }
     },
     commit(write, abort) {
-      return call<RequestWrite | undefined>('commit', write, abort)
+      return call<RequestWrite | undefined>('commit', write, abort, () => {
+        if (write.operation.input.groupId !== groupId || write.actor.memberId !== actor.memberId ||
+            write.actor.stay !== actor.stay) fail()
+        if (write.decision.kind === 'confirm') {
+          const now = session.now()
+          if (!Number.isSafeInteger(now) || now < 0 || now >= write.decision.expires) fail()
+        }
+      })
     }
   })
   return { ...receipts, ...requests }
@@ -148,7 +157,7 @@ export function ownerSource(runtime: OwnerRuntime) {
       const run = (abort?: AbortSignal) => approvals(runtime, profile,
         abort ? AbortSignal.any([lifetime, abort]) : lifetime)
       return {
-        ...(groupId ? groupHandlers(runtime, session, lifetime) : {}),
+        ...(groupId ? groupHandlers(runtime, session, profile, lifetime) : {}),
         'groups.approvals.list': (_, abort) => run(abort)(service => service.list()),
         'groups.approvals.decide': (input, abort) => run(abort)(service => service.decide(input)),
         'groups.approvals.revise': (input, abort) => run(abort)(service => service.revise(input)),
