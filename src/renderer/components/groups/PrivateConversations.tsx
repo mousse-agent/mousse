@@ -307,7 +307,7 @@ export function useUnderMessages(view: GroupView, conversationId: string | undef
     [lists, requests, mine, at, view, myMemberId, groupId, channelId, card, ask, drafts, chat]
   )
   const rest = mine.filter(
-    (c) => c.state !== 'today' && !shown?.some((m) => m.messageId === c.messageId) && (c.state === 'open' || c.state === 'nothing' || c.state === 'void')
+    (c) => c.state !== 'today' && !shown?.some((m) => m.messageId === c.messageId) && (c.state === 'open' || c.state === 'nothing' || c.state === 'void' || c.state === 'sending')
   )
   const replies: UnderMessage = useCallback(
     ({ messageId }) => {

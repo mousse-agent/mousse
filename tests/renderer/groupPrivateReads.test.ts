@@ -12,7 +12,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { atlas } from '../fixtures/groups/atlas'
 import { atlasChat } from '../fixtures/groups/chat'
-import { permissionLog, permissions } from '../fixtures/groups/permissions'
+import { permissionLog, permissions, type Person } from '../fixtures/groups/permissions'
 import { fakeBots, installPreload } from './fakeBotsClient'
 import { act } from './testAct'
 
@@ -69,10 +69,10 @@ const FIRST_SERVICE = [
   'groups.private.history', 'groups.private.send', 'groups.private.people', 'groups.private.preview', 'groups.private.status'
 ]
 /** Connects a window whose Groups are listed, with none of them open. */
-async function start(offered?: string[]) {
+async function start(offered?: string[], as: Person = 'priya') {
   const api = atlas()
   const chat = atlasChat(api, { messages: permissionLog(Date.now()) })
-  service = permissions(api, 'priya')
+  service = permissions(api, as)
   if (offered) service.offered = offered as never
   const prices = service.held.get('p-prices')!
   // Priya has one in the other Group too.
@@ -397,4 +397,15 @@ it('starts a private conversation and adds somebody to it with what the first se
   await until(() => expect(document.body.querySelector('[role="checkbox"][aria-label="Leo"]')).toBeTruthy())
   expect(document.body.querySelector('[role="checkbox"][aria-label="Kim"]')).toBeNull()
   onlyOffered()
+})
+
+it('keeps a card within reach while its answer is on its way, also when its message is not loaded', async () => {
+  await start(undefined, 'sam')
+  Object.assign(service.cards[0]!, { state: 'sending', messageId: 'not-loaded' })
+  await openDesign()
+  await until(() => expect(host.querySelector('.group-under-rest')?.childElementCount).toBe(1))
+  // Once it is over there is nothing left to do.
+  Object.assign(service.cards[0]!, { state: 'sent' })
+  await act(async () => permissionsChanged({ groupId: 'atlas', what: 'approvals' }))
+  await until(() => expect(host.querySelector('.group-under-rest')).toBeNull())
 })
