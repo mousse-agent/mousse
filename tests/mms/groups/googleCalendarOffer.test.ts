@@ -174,7 +174,7 @@ it('binds the signed offer through foreground startup without any account or pro
     expect(offer.servers).toEqual([])
     expect(offer.catalogue).toEqual([])
     data.catalogVersion++
-    data.revocations.push({ sha256: record.sha256, reason: 'withdrawn', revokedAt: new Date().toISOString() })
+    data.revocations.push({ extensionId: record.extensionId, sha256: record.sha256, reason: 'withdrawn', revokedAt: new Date().toISOString() })
     await accept()
     expect(offer.lifetime.aborted).toBe(true)
     expect(offer.google?.current()).toBe(false)

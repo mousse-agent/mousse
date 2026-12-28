@@ -200,7 +200,7 @@ export function createPersonalRightsHandlers(port: PersonalRightsPort): GroupPer
         rights: project(snapshot, input, profileId),
         stored: new Map(snapshot.rights.abilities.flatMap(a =>
           (a.scope ?? []).map(item =>
-            [a.abilityId + ':' + item.id, item.tool?.digest] as const))),
+            [a.abilityId + ':' + item.id, { digest: item.tool?.digest, on: item.on }] as const))),
         rolesVersion: snapshot.rolesVersion, memberId: snapshot.memberId, installation: snapshot.isolatedProfileId
       }
     } catch (error) {
@@ -253,9 +253,11 @@ export function createPersonalRightsHandlers(port: PersonalRightsPort): GroupPer
           for (const id of ability.scope ?? []) {
             const key = ability.abilityId + ':' + id
             const approval = ability.tools?.find(pin => pin.id === id)
-            requireValid(after.stored.has(key) && (approval
-              ? after.stored.get(key) === approval.digest
-              : before.stored.has(key) && after.stored.get(key) === before.stored.get(key)))
+            // A missing live tool can pause an enabled grant in the UI. Check the stored flag itself.
+            const stored = after.stored.get(key)
+            requireValid(stored && stored.on === !!approval && (approval
+              ? stored.digest === approval.digest
+              : before.stored.has(key) && stored.digest === before.stored.get(key)?.digest))
           }
         }
         return after.rights
