@@ -5,9 +5,12 @@ import { revisionFromValue } from '../../integrations/revision'
 import type { DomainConnectionContext, TrustedProfileBinding } from '../../protocol/domainRegistry'
 import type { CalendarApprovalSource } from './managedCalendar'
 import type { CalendarIdentity } from './calendarSettings'
+import type { GoogleCalendarOffer } from './calendarCatalogue'
 
 type Approval = NonNullable<ReturnType<CalendarApprovalSource>>
-type Installation = Omit<Approval, 'openExternal' | 'consumeOwnerAction' | 'revoke'>
+type Installation = Omit<Approval, 'openExternal' | 'consumeOwnerAction' | 'revoke'> & {
+  google?: GoogleCalendarOffer
+}
 /** Authenticated installation projection only. This never accepts renderer or CLI configuration. */
 export type CalendarInstallations = (identity: CalendarIdentity) => Installation | undefined
 
@@ -94,9 +97,15 @@ export function daemonCalendarOwner(installations?: CalendarInstallations): Cale
             a.binding.profileId !== profileId || a.groupId !== groupId) return false
         const server = entry.servers.find(row => row.installationId === id)
         const provider = entry.catalogue.find(row => row.installationId === id)
-        if (!server || !provider || a.toolId !== revisionFromValue(['group-calendar-provider',
-          profileId, groupId, isolatedProfileId, ownerId, id, server.configRevision, provider.issuer])) return false
-        a.consumed = { installationId: id, issuer: new URL(provider.issuer).origin, signal }
+        const google = entry.google
+        if (!entry.active(profileId, groupId, isolatedProfileId) ||
+            (google ? google.installationId !== id || !google.current() : !server || !provider)) return false
+        const issuer = google ? 'https://accounts.google.com' : provider!.issuer
+        const revision = google ? google.record.sha256 : server!.configRevision
+        if (a.toolId !== revisionFromValue(['group-calendar-provider',
+          profileId, groupId, isolatedProfileId, ownerId, id, revision, issuer])) return false
+        a.consumed = { installationId: id, issuer: new URL(issuer).origin,
+          signal: AbortSignal.any([signal, entry.lifetime]) }
         return true
       },
       revoke(id) {
