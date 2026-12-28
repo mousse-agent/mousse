@@ -1,0 +1,243 @@
+import { lstatSync, readFileSync, writeFileSync } from 'node:fs'
+import { isAbsolute, join } from 'node:path'
+import type { GroupCalendarProvider } from '../../../shared/groupPermissions'
+import { atomicWriteFileSync, fsyncDirectorySync } from '../../data/AtomicFs'
+import { ensurePrivateDirectory } from '../../data/privateAcl'
+import { resolveEffectiveMcpServers } from '../../integrations/catalog/EffectiveIntegrationResolver'
+import { groupMcpOAuth } from '../../integrations/mcp/GroupMcpOAuthProvider'
+import { revisionFromValue } from '../../integrations/revision'
+import { DomainRpcError } from '../../protocol/domainRegistry'
+import type { GroupPermissionHandlers } from '../registerPermissions'
+import { validPermissionInput } from '../validation'
+import { isolatedCalendarSignIn, type CalendarSignInScope } from './isolatedSignIn'
+import { requireCalendarEndpoint } from './isolatedTools'
+
+export const calendarMethods = [
+  'groups.tools.list', 'groups.tools.signIn', 'groups.tools.cancel', 'groups.tools.remove'
+] as const
+
+export interface CalendarSettingsScope extends CalendarSignInScope {
+  /** The verified current owner. End lifetime on any change of owner or membership stay. */
+  ownerId: string
+  /** Stop workers and durably invalidate this installation's saved selections before
+   * replacing or removing the account. Throw if either cannot be guaranteed. */
+  revoke(installationId: string): void
+}
+
+type Provider = { toolId: string; name: string; installationId: string }
+type Action = 'connect' | 'disconnect'
+
+function fail(code = 'cannot_check'): never {
+  throw new DomainRpcError(code, 'Group calendar unavailable.')
+}
+
+/** A lost reply, restart or replaced login must never replay a disconnect against
+ * another account. Reserve before the effect. An uncertain operation stays closed. */
+function operation(scope: CalendarSettingsScope, action: Action, id: string, toolId: string) {
+  const { isolatedProfileRoot, profileId, groupId, isolatedProfileId, codec } = scope
+  const key = revisionFromValue(['calendar-settings', profileId, groupId, isolatedProfileId, action, id])
+  const intent = revisionFromValue([key, scope.ownerId, toolId])
+  const dir = join(isolatedProfileRoot, 'group-calendar-operations')
+  const path = join(dir, key + '.sealed')
+  function seal(done: boolean) {
+    const bytes = codec.encrypt(JSON.stringify({ intent, done }))
+    if (!bytes?.length) fail()
+    return bytes
+  }
+  return {
+    completed() {
+      const folder = lstatSync(dir, { throwIfNoEntry: false })
+      if (!folder) return false
+      if (!folder.isDirectory()) fail()
+      const file = lstatSync(path, { throwIfNoEntry: false })
+      if (!file) return false
+      if (!file.isFile()) fail()
+      const row = JSON.parse(codec.decrypt(readFileSync(path)) ?? 'null')
+      if (row?.intent !== intent) fail('id_conflict')
+      if (action === 'connect' || row.done !== true) fail('stale_revision')
+      return true
+    },
+    reserve() {
+      ensurePrivateDirectory(dir)
+      if (!lstatSync(dir).isDirectory()) fail()
+      writeFileSync(path, seal(false), { flag: 'wx', mode: 0o600, flush: true })
+      fsyncDirectorySync(dir)
+    },
+    finish() {
+      atomicWriteFileSync(path, seal(true), { mode: 0o600 })
+    }
+  }
+}
+
+/** Cache once per verified owner/Group lifetime, across window requests. Share signIn
+ * with the isolated worker so cancellation and account replacement invalidate its handles. */
+export function calendarSettings(scope?: CalendarSettingsScope) {
+  if (!scope) return
+  try {
+    return createSettings(scope)
+  } catch {
+    return undefined
+  }
+}
+
+function createSettings(scope: CalendarSettingsScope) {
+  const { profileId, groupId, isolatedProfileId, isolatedProfileRoot, ownerId, codec, settings } = scope
+  const stop = new AbortController()
+  const lifetime = AbortSignal.any([scope.lifetime, stop.signal])
+  const close = () => stop.abort()
+  const providers = new Map<string, Provider>()
+  const catalogue = structuredClone(scope.catalogue)
+  const servers = structuredClone(scope.servers.filter(s =>
+    catalogue.some(entry => entry.installationId === s.installationId)))
+  if (!profileId || !ownerId || !isolatedProfileId || isolatedProfileId === profileId ||
+      !isAbsolute(isolatedProfileRoot) || !validPermissionInput('groups.tools.list', { groupId }) ||
+      !catalogue.length || typeof scope.consumeOwnerAction !== 'function' ||
+      typeof scope.openExternal !== 'function' || typeof scope.revoke !== 'function') return
+
+  function current(signal: AbortSignal) {
+    if (lifetime.aborted || signal.aborted) fail()
+    if (scope.ownerId !== ownerId || scope.profileId !== profileId || scope.groupId !== groupId ||
+        scope.isolatedProfileId !== isolatedProfileId || scope.isolatedProfileRoot !== isolatedProfileRoot ||
+        scope.active(profileId, groupId, isolatedProfileId) !== true || codec.plainAtRest ||
+        !codec.canEncrypt() || codec.osProtected?.() !== true ||
+        scope.settings !== settings || scope.codec !== codec ||
+        resolveEffectiveMcpServers({ servers, settings: settings.get().integrations.mcp,
+          actor: { kind: 'agent', agentType: 'mousse' } }).length !== servers.length) {
+      close()
+      fail()
+    }
+  }
+  current(lifetime)
+  const ids = new Set<string>()
+  for (const entry of catalogue) {
+    const { installationId, issuer, calendars, tools } = entry
+    if (!installationId || ids.has(installationId)) return
+    ids.add(installationId)
+    const matches = servers.filter(s => s.installationId === installationId)
+    if (matches.length !== 1) return
+    const [server] = matches
+    requireCalendarEndpoint(server, isolatedProfileId)
+    if (!server.name.trim() || /[\p{Cc}\p{Cs}]/u.test(server.name) ||
+        !calendars.length || !tools.length ||
+        calendars.some(c => !c.providerCalendarId.trim() || !c.name.trim()) ||
+        tools.some(t => !t.toolName || !['free_busy', 'create_event'].includes(t.kind)) ||
+        new Set(calendars.map(c => c.providerCalendarId)).size !== calendars.length ||
+        new Set(tools.map(t => t.toolName)).size !== tools.length) return
+    // Validate the exact managed endpoint and issuer without loading a grant or starting OAuth.
+    groupMcpOAuth({ profileId, groupId, isolatedProfileId, isolatedProfileRoot, server, issuer, codec,
+      lifetime, openExternal: async () => fail() })
+    const toolId = revisionFromValue(['group-calendar-provider', profileId, groupId, isolatedProfileId,
+      ownerId, installationId, server.configRevision, issuer])
+    providers.set(toolId, { toolId, name: server.name, installationId })
+  }
+
+  const attempts = new Map<string, AbortController>()
+  const cancelled = new Set<string>()
+  let revision = 0
+  let changing = false
+  let pending: { action: Action; installationId: string; reserve(): void } | undefined
+  const signIn = isolatedCalendarSignIn({
+    ...scope, servers, catalogue, lifetime,
+    active(profile, group, isolated) {
+      current(lifetime)
+      return profile === profileId && group === groupId && isolated === isolatedProfileId
+    },
+    openExternal: url => scope.openExternal(url),
+    consumeOwnerAction(action, installationId, signal) {
+      if (signal.aborted || pending?.action !== action || pending.installationId !== installationId) return false
+      const { reserve } = pending
+      pending = undefined
+      if (scope.consumeOwnerAction(action, installationId, signal) !== true) return false
+      current(signal)
+      reserve()
+      scope.revoke(installationId)
+      current(signal)
+      return true
+    }
+  })
+
+  async function guarded<T>(group: string, signal: AbortSignal | undefined, fn: (live: AbortSignal) => Promise<T>) {
+    if (group !== groupId) fail('not_available')
+    const live = signal ? AbortSignal.any([lifetime, signal]) : lifetime
+    try {
+      current(live)
+      const request = fn(live)
+      const version = revision
+      const result = await request
+      current(live)
+      if (version !== revision) fail('stale_revision')
+      return result
+    } catch (error) {
+      if (error instanceof DomainRpcError) fail(error.code)
+      fail()
+    }
+  }
+
+  async function describe(provider: Provider, signal: AbortSignal): Promise<GroupCalendarProvider> {
+    const { installationId, toolId, name } = provider
+    const account = await signIn.read(installationId)
+    current(signal)
+    if (!account) return { toolId, name, state: 'unreachable' }
+    if (!account.connected) return { toolId, name, state: 'needs_sign_in' }
+    const choices = await signIn.discover(installationId, signal)
+    current(signal)
+    return { toolId, name, state: !choices ? 'unreachable' : choices.length ? 'ready' : 'no_calendar' }
+  }
+
+  async function change(action: Action, toolId: string, id: string, signal: AbortSignal) {
+    const provider = providers.get(toolId)
+    if (!provider) fail('not_available')
+    const record = operation(scope, action, id, toolId)
+    if (record.completed()) return
+    if (changing || (action === 'connect' && cancelled.has(id))) fail('stale_revision')
+    const controller = new AbortController()
+    const live = AbortSignal.any([controller.signal, signal])
+    changing = true
+    revision++
+    if (action === 'connect') attempts.set(id, controller)
+    try {
+      const { installationId } = provider
+      pending = { action, installationId, reserve: record.reserve }
+      const changed = await signIn[action](installationId, live)
+      current(live)
+      if (!changed) fail()
+      if (action === 'disconnect') {
+        record.finish()
+        return
+      }
+      const row = await describe(provider, live)
+      current(live)
+      return row
+    } finally {
+      pending = undefined
+      if (action === 'connect') attempts.delete(id)
+      changing = false
+    }
+  }
+
+  const handlers: Required<Pick<GroupPermissionHandlers, typeof calendarMethods[number]>> = {
+    'groups.tools.list': (input, signal) => guarded(input.groupId, signal, async live => {
+      if (changing || !validPermissionInput('groups.tools.list', input)) fail()
+      const rows = await Promise.all([...providers.values()].map(p => describe(p, live)))
+      return { providers: rows }
+    }),
+    'groups.tools.signIn': (input, signal) => guarded(input.groupId, signal, async live => {
+      if (!validPermissionInput('groups.tools.signIn', input)) fail()
+      const row = await change('connect', input.toolId, input.attemptId, live)
+      if (!row || cancelled.has(input.attemptId)) fail('stale_revision')
+      return row
+    }),
+    'groups.tools.cancel': (input, signal) => guarded(input.groupId, signal, async () => {
+      if (!validPermissionInput('groups.tools.cancel', input)) fail()
+      cancelled.add(input.attemptId)
+      attempts.get(input.attemptId)?.abort()
+      return {}
+    }),
+    'groups.tools.remove': (input, signal) => guarded(input.groupId, signal, async live => {
+      if (!validPermissionInput('groups.tools.remove', input)) fail()
+      await change('disconnect', input.toolId, input.opId, live)
+      return {}
+    })
+  }
+  return { handlers, signIn, close }
+}
