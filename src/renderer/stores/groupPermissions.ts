@@ -19,8 +19,11 @@ type Input<M extends GroupPermissionMethod> = GroupPermissionCalls[M][0]
 type Output<M extends GroupPermissionMethod> = GroupPermissionCalls[M][1]
 export type PermissionCall = <M extends GroupPermissionMethod>(method: M, input: Input<M>) => Promise<Output<M>>
 
-/** `failed`: the last read did, by its code. What was read before then no longer counts as current. */
-export type PermissionRead<M extends GroupPermissionMethod> = { value?: Output<M>; failed?: string }
+/**
+ * `failed`: the last read did, by its code. What was read before then no longer counts as current. `behind`: who can read
+ * may have changed since, and the newer answer is not here yet.
+ */
+export type PermissionRead<M extends GroupPermissionMethod> = { value?: Output<M>; failed?: string; behind?: true }
 
 type Entry = PermissionRead<GroupPermissionMethod> & { method: GroupPermissionMethod; input: Record<string, unknown> }
 type State = {
@@ -29,6 +32,8 @@ type State = {
   entries: ReadonlyMap<string, Entry>
   /** Grows when something was let go that is asked again as soon as its place may ask (`useGroupRead`, `when`). */
   turn: number
+  /** The open Group and channel for which one of the requests that go first failed. The other Groups wait for it no longer. */
+  failed?: object
 }
 export const useGroupPermissions = create<State>(() => ({ offered: new Set(), entries: new Map(), turn: 0 }))
 
@@ -42,6 +47,14 @@ let link: PermissionCall | undefined
 let era = 0
 /** How many places on screen show an entry. The others are read again when they are next needed. */
 const shown = new Map<string, number>()
+/** How many of those places may ask now (`useGroupRead`, `when`). While none may, what is to be asked is owed. */
+const asking = new Map<string, number>()
+const owed = new Set<string>()
+const tally = (places: Map<string, number>, key: string, by: 1 | -1) => {
+  const now = (places.get(key) ?? 0) + by
+  if (now) places.set(key, now)
+  else places.delete(key)
+}
 /** The newest question for each entry: an older answer is not shown over a newer one. */
 const asks = new Map<string, number>()
 /** Being asked now, by its question. The Groups client takes few requests at a time: one is enough for all places. */
@@ -73,7 +86,11 @@ export function goesFirst<T>(request: Promise<T>): Promise<T> {
     now.requests--
     room(now)
   }
-  request.then(over, over)
+  request.then(over, () => {
+    const { target } = useGroupsStore.getState()
+    if (now === ahead && target && get().failed !== target) set({ failed: target })
+    over()
+  })
   return request
 }
 
@@ -105,10 +122,11 @@ export function resetPermissions() {
   ahead = { requests: 0, waiting: [] }
   for (const go of waiting) go()
   underway.clear()
+  owed.clear()
   for (const key of [...retries.keys()]) forgetRetry(key)
   for (const listener of listeners) listener({})
   unanswered.clear()
-  set({ entries: new Map() })
+  set({ entries: new Map(), failed: undefined })
   // What is on screen asks as whoever this is now.
   readShown(() => true)
 }
@@ -145,6 +163,7 @@ export function onPermissionsForgotten(listener: (what: Forgotten) => void) {
 /** The service says that something changed: it is read again where it is on screen, and forgotten elsewhere. */
 export function permissionsChanged({ groupId, what }: Pick<GroupPermissionEvent, 'groupId' | 'what'>) {
   const methods = new Set<string>(ABOUT[what])
+  if (what === 'audience') readersChanged(groupId)
   refreshPermissions((e) => methods.has(e.method) && (e.input.groupId === undefined || e.input.groupId === groupId))
 }
 /**
@@ -156,8 +175,15 @@ export function permissionsMissed(groupId: string, away = false) {
   // Who can read is not said again before it was asked again. What works in a Group does not change with its people.
   const old = (e: Pick<Entry, 'method' | 'input'>) => about(e) && (away ? !KEPT.has(e.method) : e.method === 'groups.audience')
   letGo(old)
+  readersChanged(groupId)
   set((s) => ({ turn: s.turn + 1 }))
   refreshPermissions((e) => about(e) && !old(e) && e.method !== 'groups.features')
+}
+/** The private conversations stay on screen while they are read again. The readers named with them don't count until then. */
+function readersChanged(groupId: string) {
+  const key = keyOf('groups.private.list', { groupId })
+  const entry = get().entries.get(key)
+  if (entry) set((s) => ({ entries: new Map(s.entries).set(key, { ...entry, behind: true }) }))
 }
 function refreshPermissions(about: (entry: Pick<Entry, 'method' | 'input'>) => boolean) {
   letGo((entry, key) => about(entry) && !shown.has(key))
@@ -188,6 +214,8 @@ function readShown(about: (entry: Pick<Entry, 'method' | 'input'>) => boolean) {
 
 async function read(key: string, { method, input }: Pick<Entry, 'method' | 'input'>) {
   if (!link || !get().offered.has(method)) return
+  if (!asking.has(key)) return void owed.add(key)
+  owed.delete(key)
   const ask = ++count
   const since = era
   asks.set(key, ask)
@@ -201,6 +229,8 @@ async function read(key: string, { method, input }: Pick<Entry, 'method' | 'inpu
     // One question at a time, too. A newer one does not wait for the answer it replaces.
     while (current() && (ahead.requests || (ahead.reading && ahead.reading.key !== key))) await new Promise<void>((resolve) => ahead.waiting.push(resolve))
     if (!current()) return
+    // No place may ask any more: it was covered, or closed, while this waited.
+    if (!asking.has(key)) return void owed.add(key)
     place = ahead
     place.reading = mine
     const value = await link(method, input as never)
@@ -227,7 +257,10 @@ async function read(key: string, { method, input }: Pick<Entry, 'method' | 'inpu
   }
 }
 
-/** A read that stays current while it is shown. Without an `input`, or where it is not offered, it is empty. `when`: not asked for before. */
+/**
+ * A read that stays current while it is shown. Without an `input`, or where it is not offered, it is empty. `when`: asked
+ * for only while this is true. What was read before stays, and what changed meanwhile is asked once, then.
+ */
 export function useGroupRead<M extends GroupPermissionMethod>(method: M, input: Input<M> | undefined, when = true): PermissionRead<M> & { reload(): void } {
   const offered = useGroupPermissions((s) => s.offered.has(method))
   const key = input && offered ? keyOf(method, input) : ''
@@ -240,31 +273,36 @@ export function useGroupRead<M extends GroupPermissionMethod>(method: M, input: 
   }, [key, method])
   useEffect(() => {
     if (!key) return
-    shown.set(key, (shown.get(key) ?? 0) + 1)
-    if (when && !get().entries.has(key) && !underway.has(key)) ask()
+    tally(shown, key, 1)
+    if (when) tally(asking, key, 1)
+    if (when && (owed.has(key) || (!get().entries.has(key) && !underway.has(key)))) ask()
     return () => {
-      const left = shown.get(key)! - 1
-      if (left) shown.set(key, left)
-      else shown.delete(key)
+      tally(shown, key, -1)
+      if (when) tally(asking, key, -1)
     }
   }, [key, ask, when, turn])
-  return { value: entry?.value, failed: entry?.failed, reload: ask }
+  return { value: entry?.value, failed: entry?.failed, behind: entry?.behind, reload: ask }
 }
 
 const never = () => () => {}
 /**
  * The messages come first. True once those of the Group on screen, as it is now, are there, or where none are shown:
- * in its settings. Until then nobody asks what works there.
+ * in its settings. Until then nobody asks what works there, or in another Group (`groupId`). Another one does not wait
+ * where none is open, or for one that can't be read now.
  */
 function useMessagesIn(groupId: string | undefined): boolean {
   const chat = useGroupsStore((s) => s.chat)
   const settings = useGroupsStore((s) => s.panel === 'group')
+  const open = useGroupsStore((s) => (s.target ?? s.view?.group)?.groupId)
+  const target = useGroupsStore((s) => s.target)
+  const unread = useGroupsStore((s) => !!s.channelError)
+  const failed = useGroupPermissions((s) => !!target && s.failed === target)
   const there = useSyncExternalStore(chat?.store.subscribe ?? never, () => {
     if (!chat) return true
     const { read, told } = chat.store.getState()
-    return read?.group.groupId === groupId && !(told?.groupId === groupId && BigInt(told!.revision) > BigInt(read!.group.revision))
+    return !!read && read.group.groupId === open && !(told?.groupId === open && BigInt(told.revision) > BigInt(read.group.revision))
   })
-  return there || settings
+  return there || settings || (open !== groupId && (open === undefined || unread || failed))
 }
 
 /**
@@ -339,12 +377,12 @@ export function showPermission<M extends GroupPermissionMethod>(method: M, input
  * `on`: where they are offered.
  */
 export function usePrivateList(groupId: string | undefined, channelId: string | undefined, on: boolean) {
-  const { value, failed } = useGroupRead('groups.private.list', on && groupId !== undefined ? { groupId } : undefined)
+  const { value, failed, behind } = useGroupRead('groups.private.list', on && groupId !== undefined ? { groupId } : undefined)
   const conversations = useMemo(
     () => (channelId === undefined ? value?.conversations : value?.conversations.filter((c) => c.channelId === channelId)),
     [value, channelId]
   )
-  return { conversations, failed }
+  return { conversations, failed, behind }
 }
 
 const NO_CARDS: ApprovalCard[] = []
@@ -355,9 +393,10 @@ export function useApprovals() {
   const { value } = useGroupRead('groups.approvals.list', ALL)
   return { cards: value?.cards ?? NO_CARDS, agreements: value?.agreements ?? NO_AGREEMENTS }
 }
-export function showCard(card: ApprovalCard) {
+/** `replaces`: the card this one was made from. A revised card has an ID of its own, and the one before it is void. */
+export function showCard(card: ApprovalCard, replaces?: string) {
   const now = get().entries.get(keyOf('groups.approvals.list', ALL))?.value as Output<'groups.approvals.list'> | undefined
   if (!now) return
-  const others = now.cards.filter((c) => c.approvalId !== card.approvalId)
+  const others = now.cards.filter((c) => c.approvalId !== card.approvalId && c.approvalId !== replaces)
   showPermission('groups.approvals.list', ALL, { ...now, cards: [...others, card] })
 }
