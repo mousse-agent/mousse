@@ -648,11 +648,10 @@ button.extension-picture:focus-visible {
   padding: var(--space-8) var(--space-12);
 }
 
-/* Who can use it: one line at every width. The box beside a switch is as wide as its text, a long email cut short. */
+/* Who can use it: one line at every width, and every box the same size. */
 .extension-who { flex-wrap: nowrap; }
 .extension-who .settings-item-text { flex-basis: 96px; }
-.extension-accounts-choice { width: auto; flex: 0 1 auto; max-width: min(240px, 34vw); }
-.extension-accounts-choice + .ui-select { width: auto; flex: none; }
+.extension-who .ui-select { flex: 0 1 auto; width: 148px; min-width: 0; }
 
 .extension-setting-input { width: 220px; }
 

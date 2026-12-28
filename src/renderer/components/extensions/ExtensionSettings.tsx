@@ -1,5 +1,5 @@
-import { useEffect, useId, useRef, useState } from 'react'
-import type { ExtensionAccountsSpec, ExtensionConnectionsView, ExtensionSettingContribution, ExtensionSummary, ExtensionThreadPolicy } from '../../../shared/extensions/types'
+import { useEffect, useRef, useState } from 'react'
+import type { ExtensionAccountsSpec, ExtensionConnectionsView, ExtensionSettingContribution, ExtensionSummary } from '../../../shared/extensions/types'
 import { ChevronDown, Plus } from '../../lib/icons'
 import { accountsKey, extensionErrorText, useExtensionsStore } from '../../stores/extensionsStore'
 import { BotFace } from '../bots/face/BotFace'
@@ -13,12 +13,6 @@ import { Select } from '../ui/Select'
 import { Checkbox } from '../ui/Tick'
 import { ConnectDialog, ExtensionAccountsGroup } from './ExtensionAccountsGroup'
 import { missingSettingsOf, useExtensionBots } from './extensionUi'
-
-const THREAD_POLICY_OPTIONS: Array<{ value: ExtensionThreadPolicy; label: string }> = [
-  { value: 'all', label: 'All threads' },
-  { value: 'project-only', label: 'Per project only' },
-  { value: 'off', label: 'Off' }
-]
 
 type AccountsSetting = ExtensionSettingContribution & { accounts: ExtensionAccountsSpec }
 const isAccountsSetting = (setting: ExtensionSettingContribution | undefined): setting is AccountsSetting => setting?.kind === 'accounts' && Boolean(setting.accounts)
@@ -79,7 +73,7 @@ function AccountsChoice({ name, accounts, chosen, onChoose }: { name: string; ac
     setPicked({ accounts: next })
     void onChoose(next).finally(() => { if (mine === latest.current) setPicked(null) })
   }
-  const value = !choice ? 'All accounts' : choice.length === 1 ? choice[0]! : `${choice.length} accounts`
+  const value = !choice ? 'All accounts' : choice.length === 1 ? '1 account' : `${choice.length} accounts`
   return <MenuButton label={`${name}: ${value}`} title={choice?.join(', ') || value} className="ui-select extension-accounts-choice" items={[
     { label: 'All accounts', box: true, checked: !choice, locked: !choice, lineAfter: accounts.length > 0, onSelect: () => choose(null) },
     ...accounts.map((email) => {
@@ -95,7 +89,7 @@ function AccountsChoice({ name, accounts, chosen, onChoose }: { name: string; ac
   </MenuButton>
 }
 
-/** The bots that have it, each with a switch, and the threads it is on in. + gives it to another bot. */
+/** The bots that have it, then threads, each with a switch. + gives it to another bot. */
 function WhoCanUseIt({ summary, accountsSetting }: { summary: ExtensionSummary; accountsSetting: string | undefined }) {
   const { extensionId } = summary.record
   const view = useExtensionsStore((s) => s.connections[extensionId])
@@ -107,7 +101,6 @@ function WhoCanUseIt({ summary, accountsSetting }: { summary: ExtensionSummary; 
   const [pending, setPending] = useState<string | null>(null)
   /** Bots switched off here stay in place until the page is left, so a slip is one click to undo. */
   const [switchedOff, setSwitchedOff] = useState<readonly string[]>([])
-  const threadsId = useId()
   useEffect(() => { loadConnections(extensionId).catch((cause) => setError(extensionErrorText(cause))) }, [extensionId, loadConnections])
 
   const change = async (key: string, task: () => Promise<unknown>) => {
@@ -120,7 +113,7 @@ function WhoCanUseIt({ summary, accountsSetting }: { summary: ExtensionSummary; 
     void change(botId, () => setConnection({ extensionId, kind: 'bot', botId, connected }))
   }
 
-  /** Beside a bot's switch, or the threads' choice: only where there is something to choose. */
+  /** Beside a switch: only where there is something to choose. */
   const accountsChoice = (name: string, chosen: string[] | undefined, botId?: string) => accountsSetting && view && (accounts.length > 1 || chosen)
     ? <AccountsChoice name={name} accounts={accounts} chosen={chosen}
         onChoose={(next) => change('accounts', () => setConnection({ extensionId, kind: 'accounts', ...(botId ? { botId } : {}), accounts: next }))} />
@@ -140,15 +133,10 @@ function WhoCanUseIt({ summary, accountsSetting }: { summary: ExtensionSummary; 
           <Switch checked={bot.connected} label={bot.name} disabled={pending === bot.botId} onChange={(connected) => connect(bot.botId, connected)} />
         </>} />
     })}
-    <SettingsRow title="Threads" className="extension-who" titleId={threadsId} control={<>
+    <SettingsRow title="Threads" className="extension-who" control={<>
       {accountsChoice('Threads', view?.threadAccounts)}
-      <Select
-        ariaLabelledBy={threadsId}
-        value={view?.threadPolicy}
-        disabled={!view || pending === 'threads'}
-        options={THREAD_POLICY_OPTIONS}
-        onChange={(threadPolicy) => void change('threads', () => setConnection({ extensionId, kind: 'threadPolicy', threadPolicy }))}
-      />
+      <Switch checked={view?.threadPolicy === 'all'} label="Threads" disabled={!view || pending === 'threads'}
+        onChange={(on) => void change('threads', () => setConnection({ extensionId, kind: 'threadPolicy', threadPolicy: on ? 'all' : 'off' }))} />
     </>} />
     {error && <p className="settings-status-bad extension-group-line" role="alert">{error}</p>}
   </SettingsGroup>
