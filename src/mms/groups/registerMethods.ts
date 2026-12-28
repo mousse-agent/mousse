@@ -75,8 +75,11 @@ export function registerGroupMethods(
 ) {
   // A profile with no chat profile yet has no client to list from. While the helper serves Plus Spaces it lists no
   // Groups (nothing failed), so the window still offers creating a hosted Group, which provisions the chat profile.
-  const noGroupsYet = async (profileId: string, groups: GroupService, params: unknown) => {
+  // A window of a fresh install has none yet either: it goes on to ask what the client offers, which prepares the profile,
+  // so that a private server can be used without Mousse's networking. The list itself prepares and starts nothing.
+  const noGroupsYet = async (profileId: string, groups: GroupService, params: unknown, window: boolean) => {
     if ((params as { cursor?: unknown })?.cursor !== undefined || groups.clientInstalled()) return false
+    if (window && groups.clientShipped()) return true
     try {
       const hosted = await resolveHosted?.(profileId)
       return (await hosted?.state())?.available === true
@@ -142,7 +145,7 @@ export function registerGroupMethods(
           if (!botIds.every((id) => now.botIds.includes(id))) throw new DomainRpcError('access_denied', 'No bot can be added to a channel')
         }
         const result =
-          method === 'groups.list' && (await noGroupsYet(binding.profileId, groups, params))
+          method === 'groups.list' && (await noGroupsYet(binding.profileId, groups, params, connection?.clientType === 'gui'))
             ? { groups: [] }
             : await groups.call(method, params, lifetime, connection?.clientType === 'gui', ...guard)
         if (method === 'groups.delete' || method === 'groups.leave') {
