@@ -195,7 +195,17 @@ it('requires a tagged live watch and all desktop hello capabilities without adve
   )
 })
 
+it('accepts the native ownerTools flag without adding it to publication methods', async () => {
+  const methods = [...offer, 'groups.owner.tools.observe']
+  const { groups, watch, state } = setup(methods)
+  await watch()
+  state.features = { methods, ownerTools: true }
+  const session = await groups.publicationSession(groupId, owner())
+  expect(session?.methods).toEqual(publicationMethods)
+})
+
 it.each([
+  { methods: offer, ownerTools: 'true' },
   { methods: offer.slice(0, -1) },
   { methods: offer, groupId: channelId },
   { methods: offer, partial: true },

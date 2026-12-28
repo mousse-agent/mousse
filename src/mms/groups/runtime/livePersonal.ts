@@ -13,7 +13,8 @@ export const admissionOps = ['groups.owner.session', 'groups.personal.list', 'gr
 export const phoneOps = ['groups.personal.phone.reserve', 'groups.personal.phone.pending',
   'groups.personal.phone.status', 'groups.personal.phone.expire', 'groups.personal.phone.end',
   'groups.personal.phone.confirm', 'groups.personal.phone.revoke'] as const
-export type PersonalOp = typeof admissionOps[number] | typeof phoneOps[number] | 'groups.rights.read' | 'groups.rights.save'
+export type PersonalOp = typeof admissionOps[number] | typeof phoneOps[number] | 'groups.rights.read' | 'groups.rights.save' |
+  'groups.owner.tools.observe'
 export type PersonalProfile = Pick<PersonalManagementPort, 'chat'> & Pick<NativePersonalSession, 'choices'> & {
   admitted?(binding: PersonalBinding): Promise<void>
   calendarOwner?: CalendarOwner
@@ -179,10 +180,26 @@ export async function livePersonal(live: Live, profile: PersonalProfile) {
       check(row.personal === true && row.canEdit === true, 'access_denied')
       const choices = await stream.list(groupId)
       check(row.rolesVersion === undefined || row.rolesVersion === choices.rolesVersion, 'stale_revision')
+      const rights = ownerRights(row, choices)
+      // Only the locally discovered pin goes into the native owner journal.
+      // Never substitute the saved digest when the live account disappeared.
+      if (calendars) for (const ability of rights.abilities) {
+        const { abilityId } = ability
+        if (abilityId !== 'free_busy' && abilityId !== 'create_event') continue
+        for (const { id: resourceId, tools } of choices.calendars) {
+          const digest = tools?.[abilityId]?.digest
+          if (!digest) continue
+          const observed = await call('groups.owner.tools.observe', {
+            groupId, botId: input.botId, abilityId, resourceId, digest, ...calendars.installation(resourceId)
+          }, signal)
+          check(typeof observed.paused === 'boolean')
+          if (observed.paused) ability.paused = 'changed'
+        }
+      }
       await verify(signal)
       const rolesVersion = choices.rolesVersion
       return { current: true, profileId, memberId, botOwnerId: memberId, rolesVersion,
-        rights: ownerRights(row, choices), calendars: choices.calendars, isolatedProfileId: calendars?.isolatedProfileId }
+        rights, calendars: choices.calendars, isolatedProfileId: calendars?.isolatedProfileId }
     },
     async save(input, signal) {
       const row = await call('groups.rights.save', input, signal)

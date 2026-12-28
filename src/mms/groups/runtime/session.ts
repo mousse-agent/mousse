@@ -204,7 +204,8 @@ export class PrivateSessions {
     try {
       const offer = await dispatch('groups.features', { groupId }, lifetime)
       if (lifetime.aborted) return
-      if (!object(offer) || Object.keys(offer).some(key => !['methods', 'private', 'groupId'].includes(key)) ||
+      if (!object(offer) || Object.keys(offer).some(key => !['methods', 'private', 'groupId', 'ownerTools'].includes(key)) ||
+          (offer.ownerTools !== undefined && typeof offer.ownerTools !== 'boolean') ||
           (offer.groupId !== undefined && offer.groupId !== groupId) ||
           (offer.private !== undefined && typeof offer.private !== 'boolean') ||
           !Array.isArray(offer.methods) || !offer.methods.every(key => typeof key === 'string') ||
