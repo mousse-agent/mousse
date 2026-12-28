@@ -91,11 +91,12 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
         async current(abort) {
           if (!session.still()) throw new DomainRpcError('unavailable', 'Group session ended')
           const info = await groups.call('groups.info', { groupId }, abort, true)
-          const latest = await groups.permissionSession(groupId, abort)
+          const latest = await groups.permissionSession(groupId, abort).catch(() => undefined)
           if (!session.still() || !latest?.still() || info.groupId !== groupId ||
+              (session.watchRevision !== undefined && BigInt(info.revision) < BigInt(session.watchRevision)) ||
               session.methods.some(method => !latest.methods.includes(method)))
             throw new DomainRpcError('cannot_check', 'Group permissions changed')
-          return { revision: info.revision, botIds: info.bots.filter(bot => !bot.inactive).map(bot => bot.botId) }
+          return { revision: info.revision, role: info.role, botIds: info.bots.filter(bot => !bot.inactive).map(bot => bot.botId) }
         }
       })
       let scoped = requests && !requests.lifetime.aborted

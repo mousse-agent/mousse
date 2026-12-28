@@ -51,7 +51,7 @@ describe('Groups hello negotiation', () => {
       expect(request.op).toBe(op)
       child.receive({ re: request.id, result })
     }
-    const result = { groupId, version: 7, roles: [], canEdit: false }
+    const result = { groupId, version: 7, roles: [], canEdit: true }
     for (const revoked of [true, false]) {
       const handlers = source.resolve('p', groupId)
       await reply('groups.features', { methods: [list] })
@@ -64,7 +64,68 @@ describe('Groups hello negotiation', () => {
       })
       await reply('groups.features', { methods: revoked ? [] : [list] })
       if (revoked) await expect(read).rejects.toMatchObject({ code: 'cannot_check' })
-      else await expect(read).resolves.toEqual(result)
+      else await expect(read).resolves.toEqual({ ...result, canEdit: false })
+    }
+    await groups.close()
+  })
+
+  it('releases holder details only for an editor on the original current watch', async () => {
+    const child = new Child()
+    const groups = new GroupService('p', 'home', vi.fn(), () => child)
+    const source = groupPermissionSource(async () => groups)
+    const botId = 'e'.repeat(32)
+    const read = 'groups.rights.read'
+    const features = { methods: [read] }
+    const holder = { kind: 'person', memberId }
+    const rights = {
+      groupId, botId, groupOwner: memberId, version: 7, personal: false, canEdit: true, set: true,
+      abilities: [{ kind: 'answer', abilityId: 'answer', version: 1, to: [holder] }]
+    }
+    async function reply(op: string, result: unknown) {
+      await tick()
+      const request = child.requests.at(-1)!
+      expect(request.op).toBe(op)
+      child.receive({ re: request.id, result })
+    }
+    const watch = groups.watch({ groupId, channelIds: [channelId] }, 'window', vi.fn())
+    await reply('hello', { version: 2, capabilities: [
+      ...all, 'groups.watch', 'groups.watch.resume', 'groups.unwatch',
+      'groups.features', 'groups.rights.answer', 'groups.bots.reply.checked', read
+    ] })
+    await reply('groups.watch', { groupId, channels: [{ channelId, head: '1' }], revision: '7', watchId: '1' })
+    await watch
+    // The member runs the bot. Its old editor reply must still be withheld.
+    for (const change of ['demotion', 'rights', 'roles', 'replacement', 'current', 'revision', 'behind', 'ended']) {
+      const pending = source.resolve('p', groupId)
+      await reply('groups.features', features)
+      const handlers = await pending
+      if (change === 'replacement') {
+        // Widening reuses the watch object. Even a reused native tag cannot revive a handler.
+        const wider = groups.watch({ groupId, channelIds: [channelId, inviteId] }, 'window', vi.fn())
+        await reply('groups.unwatch', { groupId, unwatched: true })
+        await reply('groups.watch', { groupId, revision: '7', watchId: '1',
+          channels: [channelId, inviteId].map(channelId => ({ channelId, head: '1' })) })
+        await wider
+        await expect(handlers[read]!({ groupId, botId })).rejects.toMatchObject({ code: 'cannot_check' })
+        continue
+      }
+      const result = handlers[read]!({ groupId, botId })
+      const version = change === 'ended' ? 8 : 7
+      await reply(read, { ...rights, version })
+      const role = change === 'demotion' ? 'member' : 'admin'
+      await reply('groups.info', {
+        groupId, name: 'Atlas', myMemberId: memberId, revision: String(version), role, retentionDays: 0,
+        membersCanAddChannels: false, membersCanInvite: false, members: [{ memberId, name: 'Sam', role }],
+        channels: [{ channelId, name: 'general', isGeneral: true, unread: 0 }],
+        bots: [{ botId, name: 'Scout', ownerMemberId: memberId, online: true }]
+      })
+      await reply('groups.features', features)
+      const push = { ev: 'groups.changed', groupId, watchId: '1' }
+      if (change === 'rights' || change === 'roles') child.receive({ ...push, reason: 'permissions', what: change })
+      if (change === 'revision') child.receive({ ...push, reason: 'revision', revision: '8' })
+      if (change === 'ended') child.receive({ ...push, reason: 'ended', error: 'access_denied' })
+      if (change === 'current') await expect(result).resolves.toMatchObject({ abilities: [{ to: [holder] }] })
+      else await expect(result, change).rejects.toMatchObject({ code: 'cannot_check' })
     }
     await groups.close()
   })

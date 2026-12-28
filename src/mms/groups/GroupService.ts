@@ -593,6 +593,8 @@ type Watch = {
   // The channel on screen of each window that has one, the latest last.
   shown: Map<string, string>
   ready: Promise<void>
+  // A permission event can invalidate a pending editor read without changing the revision.
+  permissionEpoch?: symbol
   // The client goes on with it, and with more channels, without missing anything.
   resumes?: boolean
   // Set while it is replaced by one with more channels: the old one's tag, whose end is not this watch's.
@@ -1098,6 +1100,7 @@ export class GroupService {
       if (typeof groupId !== 'string' || !ID.test(groupId)) return false
       const watch = this.watches.get(groupId)
       if (!watch || watch.session !== session || (watchId && watchId !== watch.watchId)) return true
+      watch.permissionEpoch = Symbol()
       if (!watchId || !this.liveReaderWatch(watch)) this.readers.invalidate(groupId)
       else this.readers.permissionsChanged(groupId, value.what)
       return true
@@ -1179,6 +1182,7 @@ export class GroupService {
       if (event.reason === 'read') channel.maxRead = event.maxRead
       else if (BigInt(event.head) > BigInt(channel.head)) channel.head = event.head
     } else if (event.reason === 'revision') {
+      watch.permissionEpoch = Symbol()
       watch.revision = event.revision
       const gone = event.channelsRemoved
       if (!gone?.length) return
@@ -1190,6 +1194,7 @@ export class GroupService {
   }
 
   private acked(watch: Watch, ack: WatchAck) {
+    watch.permissionEpoch = Symbol()
     if (watch.watchId && watch.watchId !== ack.watchId) this.readers.invalidatePublication(watch.input.groupId)
     if (watch.revision !== undefined && watch.revision !== ack.revision) this.readers.invalidate(watch.input.groupId)
     watch.channels = ack.channels
@@ -1795,13 +1800,19 @@ export class GroupService {
   async permissionSession(groupId: string, signal?: AbortSignal) {
     if (!validPermissionInput('groups.features', { groupId })) throw failure('invalid_params')
     if (this.disposed || signal?.aborted) throw failure()
-    for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait, signal)
-    if (this.disposed || signal?.aborted) throw failure()
+    // Responders can run without a window. A session that started with a
+    // watch must never fall back to that path after losing its watch.
+    const watch = this.watches.get(groupId)
+    const permissionEpoch = watch?.permissionEpoch
+    const watchRevision = watch?.revision
     const era = this.era
-    const session = this.connect()
     const generation = this.linkGeneration?.()
+    for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait, signal)
+    if (this.disposed || signal?.aborted || era !== this.era) throw failure()
+    const session = this.connect()
     const still = () => !this.disposed && !signal?.aborted && this.era === era && this.session === session &&
-      !session.over && generation === this.linkGeneration?.()
+      !session.over && generation === this.linkGeneration?.() && watch === this.watches.get(groupId) &&
+      (!watch || (watch.session === session && this.liveReaderWatch(watch) && watch.permissionEpoch === permissionEpoch))
     const caps = await session.listed()
     if (!still()) throw failure()
     if (!caps.includes('groups.features')) {
@@ -1831,6 +1842,7 @@ export class GroupService {
     // informational only. The separate private session authorizes each call.
     const privateEnabled = typeof reply.private === 'boolean' ? reply.private : undefined
     return { methods, roles, rights, call, still, privateEnabled, ownerTools: enabled('ownerTools'),
+      ...(watchRevision !== undefined ? { watchRevision } : {}),
       personal: personalMethods.filter(enabled) }
   }
 

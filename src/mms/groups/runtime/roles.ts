@@ -12,13 +12,12 @@ export interface RoleRuntime {
   /** When native advertises individual operations, a read grant need not include edits. */
   methods?: readonly string[]
   /** The original binding may end even when a replacement has the same revision. */
-  still?(): boolean
+  still(): boolean
   call(method: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>
   current(signal?: AbortSignal): Promise<{
     revision: string
     botIds: readonly string[]
-    /** Required for a bound session to release an editor view. */
-    role?: 'owner' | 'admin' | 'member'
+    role: 'owner' | 'admin' | 'member' | undefined
   }>
 }
 
@@ -110,7 +109,7 @@ export function createRoleHandlers(runtime: RoleRuntime): GroupPermissionHandler
     }
     function check() {
       if (signal?.aborted) fail('unavailable')
-      if (runtime.still && !runtime.still()) fail('cannot_check')
+      if (!runtime.still()) fail('cannot_check')
     }
     check()
     let reply: unknown
@@ -142,7 +141,7 @@ export function createRoleHandlers(runtime: RoleRuntime): GroupPermissionHandler
         if (current.role === 'member') {
           if (!('botId' in result)) return { ...result, canEdit: false }
           if (result.canEdit) fail('cannot_check')
-        } else if (runtime.still && current.role !== 'owner' && current.role !== 'admin') {
+        } else if (current.role !== 'owner' && current.role !== 'admin') {
           fail('cannot_check')
         }
         return result
