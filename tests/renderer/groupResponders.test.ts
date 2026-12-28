@@ -285,3 +285,26 @@ it('offers no follow-up, and keeps the one a bot had when something else is chan
   await submit('Save changes')
   expect(service.state.saves[0]).toMatchObject({ instructions: 'New', followUp: 'helper' })
 })
+
+it('shows Set up for a bot not set up on this computer and saves with its existing botId', async () => {
+  service.state.bots.set('general', [
+    { botId: 'notes', name: 'Notes', instanceId: '', model: '', instructions: '', allowed: ['mina'], state: 'not_set_up' }
+  ])
+  await open()
+  expect(info()).toContain('Not set up on this computer')
+  expect(find('Edit Notes')).toBeUndefined()
+  expect(find('Pause Notes')).toBeUndefined()
+  await click('Set up Notes')
+  expect(dialog()!.textContent).toContain('Set up Notes')
+  expect(dialog()!.textContent).not.toContain('The model it used can’t answer here now')
+  expect(field('Bot name')).toBeNull()
+  await pick('Claude Sonnet')
+  await type('Instructions', 'Ready here')
+  await submit('Set up bot')
+  expect(dialog()).toBeNull()
+  expect(service.state.saves[0]).toMatchObject({
+    botId: 'notes', name: 'Notes', instanceId: 'claude', model: 'sonnet', instructions: 'Ready here', allowed: ['mina']
+  })
+  expect(api.group.bots.filter((b) => b.name === 'Notes')).toHaveLength(1)
+  expect(info()).not.toContain('Not set up on this computer')
+})

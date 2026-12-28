@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -1377,4 +1377,127 @@ it('takes only another bot made here for the same channel, and none that is gone
   // It is resumed as it is listed.
   await again.save(change({ opId: 'resumed', botId: helper }))
   expect(await stateOf(again, helper)).toBe('ready')
+})
+
+it('lists an unrun owned bot whose key is here without starting it, adopts it in place, primes at head, persists across restart, honors revocation, forgets on removal, and keeps same-opId saves idempotent', async () => {
+  const botId = hex(303)
+  group.bots.set(botId, 'Orphan')
+  group.help.botIds.push(botId)
+  group.started.add(botId)
+  // An old mention that existed before setup must never be replayed.
+  group.mention(botId, ANN, 'old before setup')
+
+  const responders = open()
+  await settled()
+  expect((await responders.list(place)).bots).toEqual([
+    { botId, name: 'Orphan', instructions: '', instanceId: '', model: '', allowed: [ME], state: 'not_set_up' }
+  ])
+  expect(group.count('groups.bots.mentions')).toBe(0)
+  expect(group.windows.size).toBe(0)
+  expect(requests).toEqual([])
+  // The responders folder does not exist yet on a computer that never saved a bot here.
+  expect(existsSync(root)).toBe(false)
+
+  // Setting it up adopts the existing bot without re-registering or editing the channel roster.
+  const adopt = change({ botId, name: 'Orphan', opId: 'adopt-1', instructions: 'Adopted', allowed: [ME], everyone: true })
+  expect(await responders.save(adopt)).toEqual({ botId })
+  expect(readdirSync(root)).toHaveLength(1)
+  expect(group.count('groups.bots.register')).toBe(0)
+  expect(group.count('groups.channels.update')).toBe(0)
+  expect(await stateOf(responders, botId)).toBe('ready')
+  expect(requests).toEqual([])
+  expect(group.texts()).toEqual([])
+
+  // A stale/repeated save with the same opId is idempotent; a conflicting payload fails.
+  expect(await responders.save({ ...adopt, expectedRevision: '1' })).toEqual({ botId })
+  await expect(responders.save({ ...adopt, instructions: 'Different' })).rejects.toMatchObject({ code: 'id_conflict' })
+
+  // A new authorized mention is answered, while local everyone never authorizes an ungranted member.
+  group.mention(botId, OTHER_ANN, 'ungranted')
+  group.mention(botId, ANN, 'after setup')
+  await settled()
+  expect(requests.map((r) => r.text)).toEqual(['after setup'])
+  expect(requests[0].settings.instructions).toBe('Adopted')
+  expect(group.texts()).toEqual(['answer to after setup'])
+
+  // Restart restores it as a normal running responder.
+  responders.stop()
+  const again = open()
+  await settled()
+  expect(await stateOf(again, botId)).toBe('ready')
+  group.mention(botId, ANN, 'after restart')
+  await settled()
+  expect(group.texts()).toEqual(['answer to after setup', 'answer to after restart'])
+
+  // Revoking the grant stops answers even for the listed owner.
+  group.rightsSet = false
+  group.changed()
+  group.mention(botId, ME, 'after revoke')
+  await settled()
+  expect(requests.map((r) => r.text)).toEqual(['after setup', 'after restart'])
+
+  // Removing the bot from the Group forgets it and deletes its sealed file.
+  group.removeBot(botId)
+  await settled()
+  expect(readdirSync(root)).toEqual([])
+  expect((await again.list(place)).bots).toEqual([])
+})
+
+it.each(['not the owner', 'key not here', 'personal binding', 'personal rights'] as const)(
+  'hides and refuses to adopt a bot when %s', async (reason) => {
+  const botId = hex(304)
+  group.bots.set(botId, 'Orphan')
+  group.help.botIds.push(botId)
+  const { call, managed } = group.service
+  if (reason === 'not the owner') {
+    group.service.call = async (method, input, signal, chat, guard) => {
+      const reply = await call(method, input, signal, chat, guard)
+      if (method !== 'groups.info') return reply
+      const info = reply as { bots: { botId: string; ownerMemberId: string }[] }
+      return { ...info, bots: info.bots.map((b) => (b.botId === botId ? { ...b, ownerMemberId: ANN } : b)) }
+    }
+  } else if (reason === 'key not here') {
+    group.service.managed = async (op, input, guard) =>
+      op === 'groups.bots.list' ? { groupId: GROUP, bots: [] } : managed(op, input, guard)
+  }
+  const binding = {
+    ...place, botId, mousseBotId: 'local', opId: 'add', owner: 'owner', epoch: 'device',
+    admission: { owner: ME, name: 'Orphan', about: 'Public', skills: [], grants: [] }
+  }
+  const rights: GroupRespondersDeps['rights'] = reason === 'personal rights'
+    ? async () => ({
+        mode: 'checked' as const, still: () => true,
+        call: async () => ({ groupId: GROUP, botId, version: group.revision, personal: true, set: true })
+      })
+    : checked
+  const responders = open(rights, undefined, reason === 'personal binding' ? async () => binding : undefined)
+  await settled()
+  expect((await responders.list(place)).bots).toEqual([])
+  await expect(responders.save(change({ botId, name: 'Orphan', opId: 'adopt-bad' }))).rejects.toMatchObject({ code: 'not_found' })
+  expect(group.count('groups.bots.register')).toBe(0)
+})
+
+it('lets a member adopt their unrun bot already in a private channel without managing the channel', async () => {
+  const botId = hex(305)
+  group.bots.set(botId, 'Orphan')
+  group.help.botIds.push(botId)
+  group.help.canManage = false
+  const responders = open()
+  await settled()
+  expect((await responders.list(place)).bots).toMatchObject([{ botId, state: 'not_set_up' }])
+  expect(await responders.save(change({ botId, name: 'Orphan', opId: 'adopt-member' }))).toEqual({ botId })
+  expect(group.count('groups.bots.register')).toBe(0)
+  expect(group.count('groups.channels.update')).toBe(0)
+  expect(await stateOf(responders, botId)).toBe('ready')
+})
+
+it('fails closed when sealed files exist and the vault is unavailable', async () => {
+  const botId = hex(306)
+  const responders = open()
+  await responders.save(change({ name: 'Kept' }))
+  group.bots.set(botId, 'Orphan')
+  group.help.botIds.push(botId)
+  vault.osProtected = () => false
+  expect((await responders.list(place)).bots.find((b) => b.botId === botId)).toBeUndefined()
+  await expect(responders.save(change({ botId, name: 'Orphan', opId: 'adopt-locked' }))).rejects.toMatchObject({ code: 'storage_unavailable' })
 })
