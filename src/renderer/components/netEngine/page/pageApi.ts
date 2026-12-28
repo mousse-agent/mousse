@@ -31,8 +31,8 @@ export interface PageApi {
   busy: boolean
   /** Runs a request and reads everything again. Undefined when it failed: the page shows the error. */
   act: (method: PlatformRequestMethod, params: Record<string, unknown>) => Promise<unknown>
-  /** The same, then says what changed, with Undo where going back is one request too. */
-  change: (message: string, call: PageCall, undo?: PageCall) => Promise<boolean>
+  /** The same, then says what changed (nothing, when `message` finds none), with Undo where going back is one request too. */
+  change: (message: string | ((answer: unknown) => string | undefined), call: PageCall, undo?: PageCall) => Promise<boolean>
   /** Runs a request for a form that shows its own error: the error's words, or undefined once it worked. */
   attempt: (call: PageCall) => Promise<string | undefined>
   /** Opens Add a device, where one can be added. */

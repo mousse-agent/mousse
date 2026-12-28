@@ -27,6 +27,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - On an extension's page you can now choose which of its accounts each bot, and your threads, may use.
 - Bot chats no longer fill up with lines about an extension being on or off when you switch, remove or reinstall it.
 - Uninstalling an extension without deleting its data now also keeps where your threads may use it. Before, that went back to All threads.
+- You can now take a computer or phone off your Mousse ID with Unlink or Remove in Devices, and nothing links it again. Before, you had to do it on the website.
 - Everything about an extension is now in the Extensions tab, in plain words: what it still needs, which bots can use it, its switch, and Uninstall. Skills & MCP lists only your own.
 - Uninstalling an extension with its settings and data now also takes it from your bots. Before, they could use it again as soon as it was reinstalled.
 - Your phone can make a bot and change its models again when this computer uses LM Studio, Unsloth Studio or another local model server.

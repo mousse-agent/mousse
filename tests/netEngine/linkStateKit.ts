@@ -79,7 +79,7 @@ export class Account {
   private grantOf = (on: Computer, other: Computer) =>
     this.network.grantsAt(on.endpoint).find((grant) => grant.caller === other.endpoint)?.grant
   private other = (on: Computer): Computer => this.pair[on === this.pair[0] ? 1 : 0]
-  private listed = (on: Computer): boolean => this.pair.every((each) => this.signedIn.has(each)) && !!on.fake
+  private listed = (on: Computer): boolean => this.pair.every((each) => this.signedIn.has(each) && !this.network.takenOff.has(each.endpoint)) && !!on.fake
 
   answers(): void {
     for (const on of this.pair) {
@@ -95,7 +95,10 @@ export class Account {
   }
 
   signIn(...computers: Computer[]): void {
-    for (const each of computers) this.signedIn.add(each)
+    for (const each of computers) {
+      this.signedIn.add(each)
+      this.network.takenOff.delete(each.endpoint)
+    }
     this.answers()
     this.changed()
   }

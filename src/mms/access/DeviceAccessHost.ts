@@ -158,7 +158,8 @@ export class DeviceAccessHost {
     try {
       await removeDevice(this.services, {
         node,
-        remove: (ask) => netEngine.removeDevice(node, () => (this.requireFull(caller), ask()))
+        // From here it is the Devices page's own Remove, which takes it off the Mousse ID too; another computer may not.
+        remove: (ask) => (caller === undefined ? netEngine.removeOwn(node, ask) : netEngine.removeDevice(node, () => (this.requireFull(caller), ask())))
       })
     } catch (error) {
       // Started, then stopped (the helper is away): the row says so, and Remove again finishes it.
