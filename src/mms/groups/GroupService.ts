@@ -205,7 +205,8 @@ const PIPE_VERSION = 2
 const REPLY_PARTS = 'groups.reply.parts'
 /** The client takes a request in parts, so one save can name everyone in a large Group. */
 const REQUEST_PARTS = 'groups.request.parts'
-type CalendarOperation = 'groups.wake.verified' | 'groups.wake.open' | 'groups.owner.receipts.record'
+const calendarOperations = ['groups.wake.verified', 'groups.wake.open', 'groups.owner.receipts.record'] as const
+type CalendarOperation = typeof calendarOperations[number]
 
 function hello(value: unknown): value is { version: typeof PIPE_VERSION; capabilities: GroupCapability[] } {
   if (
@@ -1813,7 +1814,7 @@ export class GroupService {
   /** Local worker only. A wake never gives the window access to sealed request inputs. */
   async calendarSession(groupId: string, signal: AbortSignal): Promise<(OwnerSession & { nativeProfile: string }) | undefined> {
     const offer = await this.permissionSession(groupId, signal)
-    if (!offer?.watch || !offer.ownerTools || !offer.rights || !offer.still()) return
+    if (!offer?.watch || !offer.ownerTools || !offer.calendarWorker || !offer.rights || !offer.still()) return
     const reader = await this.privateSession(groupId, signal)
     if (!reader || reader.lifetime.aborted || !offer.still()) return
     const owner = await this.liveOwner(groupId, offer, reader.lifetime)
@@ -2051,6 +2052,8 @@ export class GroupService {
     const privateEnabled = typeof reply.private === 'boolean' ? reply.private : undefined
     return { methods, roles, rights, call, still, privateEnabled,
       ownerTools: reply.ownerTools === true && enabled('groups.owner.tools.observe'),
+      // A mixed profile can advertise local worker methods that this Group cannot use.
+      calendarWorker: enabled('groups.wake.take') && calendarOperations.every(enabled),
       ...(watchRevision !== undefined ? { watchRevision } : {}),
       // Only to tell whether a later session is on this very watch.
       watch: watch as object | undefined,
