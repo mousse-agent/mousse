@@ -13,6 +13,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { NativeDevice } from './device.mjs'
+import { FRESH_NEEDS, freshParts } from './joint-fresh.mjs'
 import { Failed, until } from './lib.mjs'
 import { pairPhone, setPhoneAccess, turnOnNetworking } from './pairing.mjs'
 import { differences, readGeneral, readGroups, readRecord } from './record.mjs'
@@ -69,6 +70,9 @@ export function notOffered(scenario, { routes = [], features = [], featuresProbl
   for (const [, offered, why] of want) if (!offered) missing.push(why + (featuresProblem && !why.includes('desktop') ? ` (groups.features: ${featuresProblem})` : ''))
   const parts = new Set((scenario.kind ?? 'bot') === 'bot' ? ['phoneAsOwner'] : [])
   for (const [action, args = {}] of scenario.steps) for (const path of NEEDS[action] ?? []) parts.add(path.replace('<who>', args.who ?? ''))
+  // A fresh install (joint-fresh.mjs): its actions, and the link each one opens.
+  for (const [action] of scenario.steps) for (const path of FRESH_NEEDS[action] ?? []) parts.add(path)
+  for (const path of freshParts(scenario.steps)) parts.add(path)
   for (const path of parts) {
     const part = at(world, path)
     if (part === undefined || part === null) missing.push(`the bench has no ${path}`)
