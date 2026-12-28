@@ -8,12 +8,15 @@ import { newId, type NodeId } from '../../../../src/shared/net'
 import { REACHABLE, READS } from '../../../../src/mms/access/reachable'
 import { allow } from '../../../access/modes'
 import { cleanup, fixture } from '../hub/fixture'
+import { cleanupAll, linked } from './routerFixture'
+import { peersOf } from '../../../netEngine/linkStateKit'
 
 /**
  * The owner's phone asks its own computer for one of their bots. What is lost here is a request of another device taken
  * for the owner's, one that outlives the access it was made under, or an answer given again to somebody who lost it.
  */
 afterEach(cleanup)
+afterEach(cleanupAll)
 const LIST = 'groups.phone.personal.list', ADD = 'groups.phone.personal.add', STATUS = 'groups.phone.personal.status'
 
 async function setup() {
@@ -146,4 +149,32 @@ describe("the phone's calls for a bot of its owner", () => {
     expect(await say(new DomainRpcError('access_denied', 'Kim is not here'))).toBe('not_available')
     expect(await say(new Error('C:\\secret'))).toBe('not_available')
   })
+})
+
+describe('two linked daemons', () => {
+  it('offer it to the caller once it is a phone, and end what it asked for when its access or its pairing goes', async () => {
+    const t = await linked()
+    const peers: PhoneGroupPeer[] = []
+    Object.assign(t.owner.groups, { phoneAvailable: async () => true, phoneRequest: async (_method: string, _raw: unknown, peer: PhoneGroupPeer) => (peers.push(peer), { state: 'unknown' }) })
+    const info = async () => ((await t.session().rpc('net.info', {}, { id: newId('rpc'), deadlineMs: 15_000 })) as { routed: Record<string, number> }).routed
+    const ask = () => t.session().rpc(routedNetMethod(ADD), {}, { id: newId('rpc'), deadlineMs: 15_000 })
+    // A computer with Full is no phone.
+    expect((await info())[ADD]).toBeUndefined()
+    expect(await ask()).toEqual(NOT)
+    peersOf(t.ownerComputer).update(t.callerNode, { deviceKind: 'phone' })
+    expect(await info()).toMatchObject({ [LIST]: 1, [ADD]: 1, [STATUS]: 1 })
+    expect(await ask()).toEqual({ ok: true, result: { state: 'unknown' } })
+    const [peer] = peers
+    const { device, pairing, period, computer } = peer!.evidence()!
+    expect(period).toMatch(/^[a-f0-9]{32}$/)
+    expect(computer).toBe(t.owner.computer.id())
+    expect(device).not.toBe(pairing)
+    const { devices } = t.owner.net.runtime()
+    devices.set([t.callerNode], { level: 'read' })
+    devices.set([t.callerNode], { level: 'full' })
+    expect([peer!.lifetime.aborted, peer!.evidence()]).toEqual([true, undefined])
+    expect(await ask()).toEqual({ ok: true, result: { state: 'unknown' } })
+    expect(peers[1]!.evidence()).toMatchObject({ device, pairing, computer })
+    expect(peers[1]!.evidence()!.period).not.toBe(period)
+  }, 60_000)
 })
