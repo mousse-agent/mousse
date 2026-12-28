@@ -2032,7 +2032,9 @@ export class GroupService {
     const reply = await this.clientRequest('groups.features', { groupId }, { still })
     if (!still()) throw failure()
     const offered = reply.methods
-    if (!Array.isArray(offered) || !offered.every(key => typeof key === 'string')) throw failure('cannot_check')
+    if (reply.partial !== undefined || reply.next !== undefined ||
+        (reply.groupId !== undefined && reply.groupId !== groupId) ||
+        !Array.isArray(offered) || !offered.every(key => typeof key === 'string')) throw failure('cannot_check')
     const enabled = (key: string) => caps.includes(key) && offered.includes(key)
     const roles = caps.includes('groups.roles') && enabled('groups.roles.list')
     const rights = caps.includes('groups.rights.answer') && caps.includes('groups.bots.reply.checked') && enabled('groups.rights.read')

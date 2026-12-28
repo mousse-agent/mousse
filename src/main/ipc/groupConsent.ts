@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { dialog, systemPreferences, type BrowserWindow } from 'electron'
+import type { ReviewedServer } from '../../shared/groups'
 
 const run = promisify(execFile)
 
@@ -65,18 +66,22 @@ function inFront(window: BrowserWindow): Promise<boolean> | boolean {
 }
 
 /** Never retry a refused, failed or timed-out OS check with a weaker prompt. */
-export async function confirmGroupChange(window: BrowserWindow, server?: { host: string; fingerprint: string }): Promise<boolean> {
+export async function confirmGroupChange(window: BrowserWindow, server?: ReviewedServer): Promise<boolean> {
   if (pending.has(window)) return false
   pending.add(window)
   try {
     if (server) {
-      if (window.isDestroyed() || !window.isFocused()) return false
+      if (window.isDestroyed() || !window.isFocused() || !(server.expires > Date.now()) ||
+          (server.network !== 'private' && server.network !== 'public')) return false
+      const network = server.network === 'private'
+        ? 'This server is on a private network. Trusting it lets Mousse connect to it there.'
+        : 'This server is on the public internet.'
       const answer = await dialog.showMessageBox(window, {
         type: 'question', message: `Trust ${server.host} for Groups?`,
-        detail: `Check this fingerprint with the server operator before continuing.\n\n${server.fingerprint}`,
+        detail: `${network}\n\nCheck this fingerprint with the server operator before continuing.\n\n${server.fingerprint}`,
         buttons: ['Cancel', 'Trust server'], cancelId: 0, defaultId: 0, noLink: true
       })
-      if (answer.response !== 1 || !(await inFront(window))) return false
+      if (answer.response !== 1 || !(await inFront(window)) || server.expires <= Date.now()) return false
     }
     if (process.platform === 'darwin' && systemPreferences.canPromptTouchID()) {
       await systemPreferences.promptTouchID('confirm this Group change in Mousse')

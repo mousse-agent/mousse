@@ -693,7 +693,7 @@ export function registerGuiIpc(
   // A later review supersedes any earlier prompt, even if it finishes first.
   const serverReviews = new WeakMap<object, {
     current(): boolean
-    candidate?: { host: string; candidateId: string; fingerprint: string; expires: number }
+    candidate?: import('../../shared/groups').ReviewedServer & { candidateId: string }
   }>()
   registerHandler('platform:request', async (event, request: unknown): Promise<PlatformResponse<unknown>> => {
     try {
@@ -775,8 +775,8 @@ export function registerGuiIpc(
       if (reviewed) {
         if (!reviewed.current() || serverReviews.get(event.sender) !== reviewed)
           throw new PlatformRequestError('unavailable', 'Server review changed')
-        const { host, fingerprint, candidateId, expires } = value as NonNullable<typeof reviewed.candidate>
-        reviewed.candidate = { host, fingerprint, candidateId, expires }
+        const { host, fingerprint, candidateId, expires, network } = value as NonNullable<typeof reviewed.candidate>
+        reviewed.candidate = { host, fingerprint, candidateId, expires, network }
       }
       if (method === 'netEngine.status' && (askedFor ?? answeredFor) === answeredFor) warmStart?.noteAccount(answeredFor, value)
       return {

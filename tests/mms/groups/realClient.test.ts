@@ -83,7 +83,11 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
       if (![rolesOnly, localOnly].includes(staged())) {
         expect(caps).toEqual(expect.arrayContaining([...GROUP_SERVER_METHODS, ...GROUP_TRUST_METHODS]))
         const listed = await groups.listed()
-        for (const op of worker) expect(listed).not.toContain(op)
+        // Hello survives first trust. Group-specific offers still govern worker access.
+        for (const op of worker) {
+          expect(listed).toContain(op)
+          expect(caps).not.toContain(op)
+        }
       }
       expect(await groups.listed()).toContain('groups.pass.supply')
     } finally {
