@@ -101,6 +101,18 @@
       "expiresAt": "2026-12-27T21:46:23.401Z"
     },
     {
+      "task": "groups-checked-responder-4bda7c",
+      "session": "pc-edd4ed-cf251e",
+      "machine": "pc-edd4ed",
+      "branch": "groups-checked-responder-4bda7c",
+      "paths": [
+        "src/mms/groups/bots",
+        "tests/mms/groups/groupResponders.test.ts"
+      ],
+      "claimedAt": "2026-12-28T02:54:10.159Z",
+      "expiresAt": "2026-12-28T04:54:10.159Z"
+    },
+    {
       "task": "groups-native-answer-rights",
       "session": "pc-edd4ed-098b52",
       "machine": "pc-edd4ed",
