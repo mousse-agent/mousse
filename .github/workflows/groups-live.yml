@@ -4,6 +4,19 @@ name: Groups live check
 # (scripts/groups-bench/live-check.mjs). Everything runs on the runner's loopback with made-up people. It needs no secret,
 # publishes nothing and reaches no Mousse service.
 on:
+  pull_request:
+    paths:
+      - 'src/mms/groups/**'
+      - 'src/shared/group*.ts'
+      - 'src/renderer/components/groups/**'
+      - 'src/renderer/stores/serverTrust.ts'
+      - 'src/renderer/stores/chatGroupJoin.ts'
+      - 'src/renderer/stores/serverGroupCreation.ts'
+      - 'tests/renderer/serverTrust.test.ts'
+      - 'tests/renderer/groupsWorkspace.test.ts'
+      - 'src/main/ipc/groupConsent.ts'
+      - 'tests/mms/groups/**'
+      - '.github/workflows/groups-live.yml'
   workflow_dispatch:
     inputs:
       spaces:
@@ -21,7 +34,30 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  permissions:
+    if: github.event_name == 'pull_request'
+    name: Group permissions and desktop consent
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24.20.0'
+          cache: npm
+      - run: npm ci
+      - run: >-
+          npx vitest run --maxWorkers=2
+          tests/mms/groups/ tests/guiWindowRoles.test.ts
+          tests/renderer/groupPrivate.test.ts tests/renderer/groupServiceFit.test.ts
+          tests/renderer/serverTrust.test.ts tests/renderer/groupsWorkspace.test.ts
+          tests/renderer/groupDevices.test.ts tests/net/bridge/routed/phoneGroups.test.ts
   live:
+    if: github.event_name != 'pull_request'
     name: App, server and clients
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -40,19 +76,19 @@ jobs:
         run: |
           [[ "$SPACES" =~ ^[0-9a-f]{64}$ ]] || { echo '::error::spaces must be a full commit ID'; exit 1; }
           echo "$SPACES" > native/spaces-client/SPACES_COMMIT
-      - name: Build the Groups client and the server of the same commit
+      - name: Build the app, and meanwhile the Groups client and the server of the same commit
         env:
           CARGO_INCREMENTAL: '0'
           CARGO_PROFILE_RELEASE_LTO: 'off'
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
           CARGO_TARGET_DIR: ${{ runner.temp }}/spaces-target
         run: |
+          (npm ci && npm run build) > "$RUNNER_TEMP/app-build.log" 2>&1 & app=$!
           node scripts/build-spaces-client.mjs --require
           cd native/spaces-client/source/mousse-spaces
           cargo build --release --locked --target x86_64-unknown-linux-gnu -p mousse-spaces
           sha256sum "$CARGO_TARGET_DIR"/x86_64-unknown-linux-gnu/release/{mousse-spaces,mousse-spaces-client}
-      - run: npm ci
-      - run: npm run build
+          wait "$app" || { cat "$RUNNER_TEMP/app-build.log"; echo '::error::the app was not built'; exit 1; }
       - name: Install what the app needs
         run: |
           for attempt in 1 2 3 4; do

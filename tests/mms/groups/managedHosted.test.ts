@@ -9,7 +9,7 @@ import { GroupService } from '../../../src/mms/groups/GroupService'
 import { decodeCbor, encodeCbor, type CborMap, type CborValue } from '../../../src/mms/groups/hosted/cbor'
 import { HostedGroups, SpacesTransportError, type SpacesRoute } from '../../../src/mms/groups/hosted/HostedGroups'
 import { hostedCall } from '../../../src/mms/groups/hosted/methods'
-import { provisionHostedProfile, publishExclusive } from '../../../src/mms/groups/pipe'
+import { provisionEmptyProfile, provisionHostedProfile, publishExclusive } from '../../../src/mms/groups/pipe'
 import { childOrigin, ManagedHosted, readIssuers, UNREAD_GROUP_NAME } from '../../../src/mms/groups/hosted/ManagedHosted'
 import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
 
@@ -636,6 +636,24 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     // The same generation is not pushed again.
     await managed.on()
     expect(child.ops().filter((op) => op === 'groups.issuers.set')).toHaveLength(1)
+  })
+
+  it('opens without a trusted server and later acknowledges Plus issuers without replacing the profile', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'empty-groups-'))
+    dirs.push(home)
+    expect(provisionEmptyProfile(home)).toBe(true)
+    const path = join(home, 'groups', 'profile.json')
+    const original = readFileSync(path, 'utf8')
+    expect(JSON.parse(original)).toEqual({ version: 1, profileId: expect.stringMatching(/^[a-f0-9]{32}$/) })
+    expect(provisionEmptyProfile(home)).toBe(false)
+    const child = new Child(req => req.op === 'groups.issuers.set'
+      ? { result: { generation: req.input.generation } } : { error: 'unsupported' })
+    const groups = new GroupService('p', home, () => undefined, () => child, () => true)
+    const managed = new ManagedHosted(join(home, 'groups', 'managed.json'), helper().transport, groups, home,
+      async () => ({ generation: 3, issuers: [SERVER] }))
+    expect(await managed.on()).toBe(true)
+    expect(child.requests.find(row => row.op === 'groups.issuers.set')?.input).toEqual({ issuers: [SERVER], generation: 3 })
+    expect(readFileSync(path, 'utf8')).toBe(original)
   })
 
   it('offers invitations on a loopback profile only once the client acknowledges the Plus keys', async () => {

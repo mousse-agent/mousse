@@ -98,7 +98,11 @@ export async function runService(args: ParsedArgs): Promise<void> {
 
 export interface DaemonForegroundOptions {
   homeDir: string
-  /** In-process verified Group projection only. Never parsed from CLI options or the environment. */
+  /** In-process verified Group projection only. The host must bind each installation
+   * to the authenticated owner, login and membership stay, supply a dedicated
+   * profile's managed MCP configuration and a signed issuer, calendar IDs and
+   * ability mapping, and invalidate the projection when any of these changes.
+   * Neither CLI flags nor the ordinary profile's MCP registry are authority. */
   calendarInstallations?: CalendarInstallations
   /** Test inject: fail after protocol server construction / start. */
   failAfter?: 'protocol-start' | 'set-endpoint'
@@ -260,16 +264,17 @@ export async function runDaemonForeground(opts: DaemonForegroundOptions): Promis
     // A stop sent before this daemon took the home: it never takes it.
     if (await stoppedDuringStartup()) return state
 
-    const { createCalendarJobs } = await import('../../mms/groups/runtime/calendarJobs')
-    if (await stoppedDuringStartup()) return state
-    const calendarJobs = createCalendarJobs(async profileId => {
+    const resolveCalendarProfile = async (profileId: string) => {
       const owner = calendarOwner
       if (!owner || calendarLifetime.signal.aborted) throw new Error('Calendar owner unavailable')
       const services = await owner.getProfileServices(profileId)
       if (owner !== calendarOwner || calendarLifetime.signal.aborted || services.profileId !== profileId ||
           services.groups.profileId !== profileId) throw new Error('Calendar profile changed')
       return services
-    })
+    }
+    const calendarJobs = opts.calendarInstallations &&
+      (await import('../../mms/groups/runtime/calendarJobs')).createCalendarJobs(resolveCalendarProfile)
+    if (await stoppedDuringStartup()) return state
     // Sole production owner construction path (kind: daemon).
     const opened = await startupPhase('create', () => createDaemonOwner(
       {

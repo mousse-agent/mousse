@@ -255,7 +255,7 @@ import type {
 } from '../../shared/github'
 
 const GROUP_ACCESS_METHODS: ReadonlySet<string> = new Set(['groups.channels.create', 'groups.channels.update'])
-const GROUP_WINDOW_METHODS: ReadonlySet<string> = new Set(GROUP_PERMISSION_METHODS)
+const GROUP_WINDOW_METHODS: ReadonlySet<string> = new Set([...GROUP_PERMISSION_METHODS, 'groups.server.review', 'groups.server.trust'])
 
 
 export interface GuiIpcServices {
@@ -326,6 +326,8 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...GROUP_PERMISSION_METHODS,
   ...GROUP_EDIT_METHODS,
   ...GROUP_SERVER_METHODS,
+  'groups.server.review',
+  'groups.server.trust',
   ...GROUP_TRANSFER_METHODS,
   ...GROUP_BOT_NOTES_METHODS,
   ...RESPONDER_METHODS,
@@ -687,6 +689,12 @@ export function registerGuiIpc(
     }
   }
 
+  // Bind the native review to this exact window frame, profile and request.
+  // A later review supersedes any earlier prompt, even if it finishes first.
+  const serverReviews = new WeakMap<object, {
+    current(): boolean
+    candidate?: { host: string; candidateId: string; fingerprint: string; expires: number }
+  }>()
   registerHandler('platform:request', async (event, request: unknown): Promise<PlatformResponse<unknown>> => {
     try {
       if (!request || typeof request !== 'object' || Array.isArray(request)) {
@@ -715,17 +723,36 @@ export function registerGuiIpc(
         const now = guiMms.getWindowBindingForSender(event.sender.id)
         return binding && now?.profileId === binding.profileId && now.epoch === binding.epoch
       }
+      let reviewed: ReturnType<typeof serverReviews.get>
       if (GROUP_WINDOW_METHODS.has(method)) {
         const window = BrowserWindow.getAllWindows().find((win) => win.webContents === event.sender)
         const frame = event.senderFrame
         const current = () => window && !window.isDestroyed() && windows.roleOf(window) !== 'pill' &&
           frame && frame === window.webContents.mainFrame && sameProfile()
         if (!window || !current()) throw new PlatformRequestError('access_denied', 'A local window is required')
+        if (method === 'groups.server.review') {
+          reviewed = { current: () => !!current() }
+          serverReviews.set(event.sender, reviewed)
+        }
         if (GROUP_CONSENT_METHODS.has(method)) {
+          const trust = method === 'groups.server.trust'
+          const review = trust ? serverReviews.get(event.sender) : undefined
+          const candidate = review?.candidate
+          const matches = () => !!candidate && review === serverReviews.get(event.sender) &&
+            review?.current() && candidate.expires > Date.now()
+          if (trust) {
+            const input = params as { candidateId?: unknown; fingerprint?: unknown }
+            if (!review || !candidate || !matches() || candidate.candidateId !== input?.candidateId ||
+                candidate.fingerprint !== input?.fingerprint)
+              throw new PlatformRequestError('not_confirmed', 'Review this server again')
+            review.candidate = undefined
+          }
           const { capabilities } = await guiMms.request<{ capabilities: string[] }>('groups.capabilities', {})
           if (!capabilities.includes(method)) throw new PlatformRequestError('not_available', 'Group request unavailable')
-          const confirmed = window.isFocused() && (!needsSystemConsent(method, params) || (await confirmGroupChange(window) && window.isFocused()))
-          if (!current()) throw new PlatformRequestError('unavailable', 'Window changed')
+          if (!current() || (trust && !matches())) throw new PlatformRequestError('unavailable', 'Window changed')
+          const confirmed = window.isFocused() && (!needsSystemConsent(method, params) ||
+            (await confirmGroupChange(window, candidate) && window.isFocused()))
+          if (!current() || (trust && !matches())) throw new PlatformRequestError('unavailable', 'Window changed')
           if (!confirmed) throw new PlatformRequestError('not_confirmed', 'Group change was not confirmed')
         }
       }
@@ -745,6 +772,12 @@ export function registerGuiIpc(
       const answeredFor = guiMms.getWindowBinding()?.profileId
       if (GROUP_WINDOW_METHODS.has(method) && !sameProfile())
         throw new PlatformRequestError('unavailable', 'Window changed')
+      if (reviewed) {
+        if (!reviewed.current() || serverReviews.get(event.sender) !== reviewed)
+          throw new PlatformRequestError('unavailable', 'Server review changed')
+        const { host, fingerprint, candidateId, expires } = value as NonNullable<typeof reviewed.candidate>
+        reviewed.candidate = { host, fingerprint, candidateId, expires }
+      }
       if (method === 'netEngine.status' && (askedFor ?? answeredFor) === answeredFor) warmStart?.noteAccount(answeredFor, value)
       return {
         ok: true,

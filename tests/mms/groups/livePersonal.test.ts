@@ -181,3 +181,29 @@ it('uses the local journal for a desktop add and checks the signed kind before d
     'groups.personal.list', 'groups.personal.status', 'groups.personal.list', 'groups.personal.add', 'groups.rights.read'
   ])
 })
+
+it('starts the responder and forwards placement on add, and accepts off skills and calendar scopes', async () => {
+  for (const reply of [
+    { botId, placed: true },
+    { botId, placed: false, placement: 'pending' },
+    { botId, placed: false, placement: 'refused' }
+  ]) {
+    const { send, local, admitted } = await fixture()
+    const base = send.getMockImplementation()!
+    send.mockImplementation(async (op, params) => op === 'groups.personal.add' ? reply : base(op, params))
+    const { snapshotId } = await local['groups.personal.list']!({ groupId })
+    expect(await local['groups.personal.add']!({ ...input, snapshotId })).toEqual(reply)
+    expect(admitted).toHaveBeenCalledTimes(1)
+  }
+  const calId = '1'.repeat(64)
+  const off = await fixture({
+    skills: [{ id: 'plan', on: false }],
+    abilities: [
+      { abilityId: 'answer', kind: 'answer', version: 1, to: [] },
+      { abilityId: 'free_busy', kind: 'read', version: 1, to: [], scope: [{ id: calId, on: false }] }
+    ]
+  })
+  const rights = await off.local['groups.rights.read']!({ groupId, botId })
+  expect(rights.skills).toEqual([{ id: 'plan', on: false, name: 'Plan' }])
+  expect(rights.abilities[1]).toMatchObject({ abilityId: 'free_busy', scope: [] })
+})
