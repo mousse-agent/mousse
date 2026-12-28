@@ -167,8 +167,12 @@ export function registerPermissions(
         check()
         // A Group can revoke access while the window stays open. The connection's part cache
         // cannot recheck that permission, so these responses must fit a single envelope.
-        if (JSON.stringify(result).length > GROUP_REPLY_PART_SIZE)
+        if (JSON.stringify(result).length > GROUP_REPLY_PART_SIZE) {
+          // A write may already have committed. Keep the original ID for recovery.
+          if ('opId' in params || 'clientMessageId' in params)
+            throw new DomainRpcError('cannot_check', 'Group change receipt too large')
           throw new DomainRpcError('limit', 'Group reply too large')
+        }
         return result
       }
     })
