@@ -75,10 +75,41 @@ it('withholds a result after revocation, removal, a revision change or a cancell
     await expect(runtime(async () => rights, { current: async () => snapshot })['groups.rights.read']!({ groupId, botId }))
       .rejects.toMatchObject({ code: 'stale_revision' })
   const revoked = runtime(async () => roles, { current: async () => { throw new DomainRpcError('access_denied', '') } })
-  await expect(revoked['groups.roles.save']!({ ...change, ...role })).rejects.toMatchObject({ code: 'access_denied' })
+  await expect(revoked['groups.roles.save']!({ ...change, ...role })).rejects.toMatchObject({ code: 'cannot_check' })
   const controller = new AbortController()
   const closing = runtime(async () => { controller.abort(); return roles })
   await expect(closing['groups.roles.list']!({ groupId }, controller.signal)).rejects.toMatchObject({ code: 'unavailable' })
+})
+
+it('returns the current list after a committed creation races another change, without writing twice', async () => {
+  const calls: string[] = []
+  const latest = { ...roles, version: 8, roles: [{ ...role, name: 'Renamed' }] }
+  const handlers = runtime(async method => {
+    calls.push(method)
+    return method === 'groups.roles.save' ? roles : latest
+  }, { current: async () => ({ revision: '8', botIds: [] }) })
+  await expect(handlers['groups.roles.save']!({ ...change, name: role.name, memberIds: role.memberIds }))
+    .resolves.toEqual(latest)
+  expect(calls).toEqual(['groups.roles.save', 'groups.roles.list'])
+})
+
+it('keeps the original operation pending when the fresh projection is stale or missing', async () => {
+  const calls: string[] = []
+  const handlers = runtime(async method => {
+    calls.push(method)
+    return rights
+  }, { current: async () => ({ revision: '8', botIds: [botId] }) })
+  await expect(handlers['groups.rights.save']!(save)).rejects.toMatchObject({ code: 'cannot_check' })
+  expect(calls).toEqual(['groups.rights.save', 'groups.rights.read'])
+  let revision = 8
+  const rollback = runtime(async () => roles, {
+    current: async () => ({ revision: String(revision--), botIds: [] })
+  })
+  await expect(rollback['groups.roles.remove']!({ ...change, roleId })).rejects.toMatchObject({ code: 'cannot_check' })
+  const noRead = runtime(async () => roles, {
+    methods: ['groups.roles.remove'], current: async () => ({ revision: '8', botIds: [] })
+  })
+  await expect(noRead['groups.roles.remove']!({ ...change, roleId })).rejects.toMatchObject({ code: 'cannot_check' })
 })
 
 it('matches a lost commit against the original edit even if the caller mutates it or reuses its ID', async () => {
