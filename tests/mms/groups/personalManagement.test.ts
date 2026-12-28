@@ -1,0 +1,121 @@
+import { expect, it } from 'vitest'
+import type { BotRights } from '../../../src/shared/groupPermissions'
+import { personalManagement, personalMethods, type PersonalManagementPort } from '../../../src/mms/groups/runtime/personalManagement'
+
+const groupId = 'a'.repeat(32)
+const memberId = 'b'.repeat(32)
+const botId = 'c'.repeat(32)
+const target = { groupId, botId }
+const binding = { groupId, memberId, profileId: 'p', stay: 'current' }
+const owner = { ...binding, botId, current: true, kind: 'personal', ownerStay: binding.stay } as const
+const group = { ...binding, botId, current: true, kind: 'group' } as const
+const add = { groupId, channelId: 'd'.repeat(32), opId: 'add', mousseBotId: 'mine', about: '', skills: [], abilities: [] }
+
+function fixture() {
+  const lifetime = new AbortController()
+  const catalogue = {
+    current: true, groupId, owner: binding.stay, groupOwner: binding.stay,
+    members: [{ memberId, stay: binding.stay }], roles: [], joined: [], calendars: [], enabled: [],
+    skills: [{ id: 's', name: 'Help', text: 'private skill' }]
+  }
+  const rights: BotRights = {
+    ...target, groupOwner: memberId, personal: true, set: true, canEdit: true,
+    about: '', version: 1, agreements: [], skills: [], abilities: []
+  }
+  const writes: string[] = []
+  const port: PersonalManagementPort = {
+    ...binding, lifetime: lifetime.signal, methods: [...personalMethods, 'groups.rights.read', 'groups.rights.save'],
+    chat: { list: () => ({ bots: [{ id: 'mine', name: 'Scout', description: 'hidden', look: { colour: 'teal', accessory: 'glasses' } }] }) },
+    stream: {
+      list: async () => catalogue,
+      async admit(key, build) {
+        build(catalogue)
+        writes.push(key.opId)
+        return { botId }
+      }
+    },
+    classify: async () => owner,
+    read: async () => ({ ...binding, current: true, botOwnerId: memberId, calendars: [], rights }),
+    async save(edit) {
+      writes.push(edit.opId)
+      rights.abilities[0].scope = []
+      return { version: ++rights.version }
+    }
+  }
+  let ordinary = 0
+  const handlers = personalManagement('p', groupId, port, {
+    'groups.rights.read': async () => { ordinary++; return { ...rights, personal: false } },
+    'groups.rights.save': async () => { ordinary++; return { ...rights, personal: false } }
+  })
+  return { port, lifetime, rights, catalogue, writes, handlers, ordinary: () => ordinary,
+    read: () => handlers['groups.rights.read']!(target) }
+}
+
+it('routes only a positively classified Group bot to ordinary rights and recovers after a missing proof', async () => {
+  const f = fixture()
+  for (const proof of [undefined, { ...owner, profileId: 'other' }, { ...owner, groupId: botId },
+    { ...owner, memberId: botId }, { ...owner, botId: groupId }, { ...owner, stay: 'past' }, { ...owner, ownerStay: 'past' }]) {
+    f.port.classify = async () => proof
+    await expect(f.read()).rejects.toMatchObject({ name: 'DomainRpcError' })
+  }
+  expect(f.ordinary()).toBe(0)
+  f.port.classify = async () => group
+  await expect(f.read()).resolves.toMatchObject({ personal: false })
+  f.port.classify = async () => owner
+  await expect(f.read()).resolves.toMatchObject({ personal: true })
+  expect(f.ordinary()).toBe(1)
+})
+
+it('withholds an owner response and blocks a save when the same member rejoins', async () => {
+  for (const saving of [false, true]) {
+    const f = fixture()
+    const read = f.port.read
+    f.port.read = async (...args) => {
+      f.port.classify = async () => ({ ...owner, stay: 'rejoined' })
+      return read(...args)
+    }
+    const result = saving ? f.handlers['groups.rights.save']!({
+      ...target, opId: 'edit', expectedVersion: 1, about: '', abilities: [], skills: []
+    }) : f.read()
+    await expect(result).rejects.toMatchObject({ code: 'cannot_check' })
+    expect(f.writes).toEqual([])
+    expect(f.ordinary()).toBe(0)
+  }
+})
+
+it('allows the owner to remove a saved calendar with discovery offline', async () => {
+  const f = fixture()
+  const id = 'd'.repeat(64)
+  f.rights.abilities.push({ abilityId: 'free_busy', kind: 'read', version: 1, name: 'Busy', about: '',
+    to: [], scope: [{ id, name: 'Work', on: true }] })
+  await expect(f.read()).resolves.toMatchObject({ abilities: [{ scope: [{ id, on: true }] }] })
+  await expect(f.handlers['groups.rights.save']!({
+    ...target, opId: 'remove', expectedVersion: 1, about: '', skills: [],
+    abilities: [{ abilityId: 'free_busy', version: 1, to: [], scope: [] }]
+  })).resolves.toMatchObject({ version: 2, abilities: [{ scope: [] }] })
+  expect(f.writes).toEqual(['remove'])
+  expect(f.ordinary()).toBe(0)
+})
+
+it('lists only public choices and checks the owner stay again inside admission', async () => {
+  const f = fixture()
+  const list = await f.handlers['groups.personal.list']!({ groupId })
+  expect(list.template.skills).toEqual([{ id: 's', name: 'Help', on: false }])
+  expect(list.bots[0]).toMatchObject({ mousseBotId: 'mine', name: 'Scout', about: '' })
+  expect(list.bots[0]).not.toHaveProperty('description')
+  f.catalogue.owner = 'previous'
+  await expect(f.handlers['groups.personal.add']!(add)).rejects.toMatchObject({ code: 'cannot_check' })
+  expect(f.writes).toEqual([])
+  f.catalogue.owner = binding.stay
+  await expect(f.handlers['groups.personal.add']!(add)).resolves.toEqual({ botId })
+  expect(f.writes).toEqual(['add'])
+})
+
+it('never falls back after a method is revoked or a profile closes during classification', async () => {
+  const f = fixture()
+  f.port.methods = []
+  await expect(f.read()).rejects.toMatchObject({ code: 'not_available' })
+  f.port.classify = async () => { f.lifetime.abort(); return group }
+  await expect(f.read()).rejects.toMatchObject({ code: 'cannot_check' })
+  expect(f.ordinary()).toBe(0)
+})
