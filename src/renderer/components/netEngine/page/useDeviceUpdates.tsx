@@ -60,8 +60,8 @@ export function useDeviceUpdates(devices: readonly UpdateRow[], current: string 
     const { name, node } = view
     const cut = view.engine?.needsUpdate
     if (!row || view.phone || cut?.who === 'here') return {}
-    // One known to give less than Full would refuse: it isn't asked.
-    const level = view.engine?.access.there && levelThere(view.engine.access.there)
+    // From afar, one known to give that computer less than Full isn't asked: it would refuse.
+    const level = at && view.engine?.access.there && levelThere(view.engine.access.there)
     const canAsk = view.outside === 'on' && (!level || level === 'full')
     const way = computerUpdateWay(row, { name, current, record, canAsk, refused: !!cut })
     const kept = canAsk && row.state === 'open' && row.update?.requests ? row.update.rollback : undefined
