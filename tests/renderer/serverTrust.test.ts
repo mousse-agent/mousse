@@ -79,6 +79,16 @@ describe('joining on a private server this profile does not know', () => {
     expect(asked()).not.toContain('groups.server.trust')
   })
 
+  it('rejects a review that arrives expired and keeps no candidate to trust', async () => {
+    const { confirm, asked, saved } = await joining({
+      'groups.server.review': () => ({ candidateId: 'reviewed', host, fingerprint, network: 'private', expires: Date.now() })
+    })
+    await expect(confirm({ decision: 'connect' })).resolves.toMatchObject({ state: 'failed', errorCode: 'expired' })
+    await expect(confirm({ decision: 'trust', fingerprint })).resolves.toMatchObject({ state: 'failed' })
+    expect(asked()).not.toContain('groups.server.trust')
+    expect(saved.known).toBe(false)
+  })
+
   it('never leads on from a server whose identity changed', async () => {
     const { preview, confirm, asked } = await joining({
       'groups.join.preview': () => ({ kind: 'standalone', host, fingerprint, expires: Date.now() + 3600e3, trust: 'changed' })

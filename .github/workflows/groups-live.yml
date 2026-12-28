@@ -8,6 +8,12 @@ on:
     paths:
       - 'src/mms/groups/**'
       - 'src/shared/group*.ts'
+      - 'src/renderer/components/groups/**'
+      - 'src/renderer/stores/serverTrust.ts'
+      - 'src/renderer/stores/chatGroupJoin.ts'
+      - 'src/renderer/stores/serverGroupCreation.ts'
+      - 'tests/renderer/serverTrust.test.ts'
+      - 'tests/renderer/groupsWorkspace.test.ts'
       - 'src/main/ipc/groupConsent.ts'
       - 'tests/mms/groups/**'
       - '.github/workflows/groups-live.yml'
@@ -48,6 +54,7 @@ jobs:
           npx vitest run --maxWorkers=2
           tests/mms/groups/ tests/guiWindowRoles.test.ts
           tests/renderer/groupPrivate.test.ts tests/renderer/groupServiceFit.test.ts
+          tests/renderer/serverTrust.test.ts tests/renderer/groupsWorkspace.test.ts
           tests/renderer/groupDevices.test.ts tests/net/bridge/routed/phoneGroups.test.ts
   live:
     if: github.event_name != 'pull_request'

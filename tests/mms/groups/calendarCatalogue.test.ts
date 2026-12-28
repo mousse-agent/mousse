@@ -35,11 +35,23 @@ function fixture() {
 }
 
 it('does not claim a job or synthesize a provider without an authenticated installation', async () => {
-  const { jobs, run } = fixture()
+  const { jobs } = fixture()
   const missing = createCalendarCatalogue(undefined, new AbortController().signal)
   expect(missing.installations(identity)).toBeUndefined()
-  expect(await run()).toBeUndefined()
+  expect(await missing.guard(jobs)('desktop', 'group', 'request', new AbortController().signal)).toBeUndefined()
   expect(jobs).not.toHaveBeenCalled()
+})
+
+it('accepts the first verified job only if its owner bound the exact installation during lookup', async () => {
+  const { jobs, open, run } = fixture()
+  const job = { identity, selection: { pin: { profileId: 'isolated' } } } as NonNullable<Awaited<ReturnType<CalendarJobs>>>
+  jobs.mockResolvedValueOnce(job)
+  expect(await run()).toBeUndefined()
+  jobs.mockImplementationOnce(async () => {
+    expect(open()).toBeDefined()
+    return job
+  })
+  expect(await run()).toBe(job)
 })
 
 it.each(['ordinary', 'extension', 'headers', 'revision', 'issuer'])('refuses a foreign or unverified provider (%s)', reason => {
