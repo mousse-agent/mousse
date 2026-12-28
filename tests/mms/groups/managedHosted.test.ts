@@ -1180,6 +1180,29 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     }
   })
 
+  it('refreshes cold approvals once on a bot supply without needing a Group watch', async () => {
+    const change = { groupId: GROUP, reason: 'permissions', what: 'approvals' }
+    const { groups, child, managed } = await botSetup(req => {
+      if (req.op !== 'groups.pass.supply') return { error: 'unsupported' }
+      return { events: [{ ev: 'groups.changed', ...change }], result: {} }
+    }, [...CAPS, 'groups.approvals.list'])
+    const notify = vi.fn()
+    const unsubscribe = groups.subscribePrivate(notify)
+    try {
+      const previous = await groups.approvalSession()
+      expect(previous?.lifetime.aborted).toBe(false)
+      child.stdout.emit('data', Buffer.from(jsonFrame(need)))
+      await vi.waitFor(() => expect(notify).toHaveBeenCalledExactlyOnceWith(change))
+      expect(previous?.lifetime.aborted).toBe(true)
+      expect((await groups.approvalSession())?.lifetime.aborted).toBe(false)
+      expect(child.ops().filter(op => op === 'groups.pass.supply')).toHaveLength(1)
+      expect(child.ops()).not.toContain('groups.watch')
+    } finally {
+      unsubscribe()
+      managed.dispose()
+    }
+  })
+
   it('supplies a hosted bot pass, retries the read and renews the pass beside its result', async () => {
     const supplies: Frame[] = []
     const result = { groupId: GROUP, bots: [] }
