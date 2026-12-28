@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import sharp from 'sharp'
 import { describeFile, prepareAnswer } from '../../../src/mms/groups/approvals/answer'
+import { ownerSource, type OwnerRuntime } from '../../../src/mms/groups/runtime/owner'
 
 describe('private draft bytes', () => {
   it('keeps the complete text, strips photo metadata even with a misleading name and flags other files', async () => {
@@ -82,6 +83,53 @@ function setup() {
   return { service, restart, ports, open, sent, context, file, tick: (ms: number) => { now += ms } }
 }
 
+it('recovers a sealed decision by lookup and withholds the response after a Group change', async () => {
+  const { ports, context, sent } = setup()
+  const lifetime = new AbortController().signal
+  let epoch = 'first'
+  let enabled = false
+  let changeOnRead = false
+  const runtime: OwnerRuntime = {
+    subscribe: () => () => {},
+    isolatedDraft: ports.isolatedDraft,
+    verify: async (profileId, groupId) => !enabled ? undefined : {
+      profileId, groupId, ownerId: ports.ownerId, lifetime, now: ports.now, epoch: groupId ? epoch : 'login',
+      async call(method, input) {
+        switch (method) {
+          case 'groups.owner.load': return ports.stream.load()
+          case 'groups.owner.append': return ports.stream.append(input as OwnerRecord)
+          case 'groups.owner.agreements':
+            if (changeOnRead) epoch = 'rejoined'
+            return []
+          case 'groups.owner.current': return context
+          case 'groups.owner.lookup': return ports.lookup((input as { id: string }).id)
+          case 'groups.owner.publish': {
+            const wire = input as Omit<Delivery, 'files'> & { files: { name: string; base64: string }[] }
+            await ports.publish({ ...wire, files: wire.files.map(f => ({ name: f.name, bytes: Buffer.from(f.base64, 'base64') })) })
+            throw new Error('lost reply')
+          }
+          default: throw new Error('unexpected endpoint')
+        }
+      }
+    }
+  }
+  const source = ownerSource(runtime)
+  expect(await source.available('profile')).toEqual([])
+  await expect(source.propose('profile', context.requestId)).rejects.toMatchObject({ code: 'cannot_check' })
+  enabled = true
+  const { approvalId, digest } = await source.propose('profile', context.requestId)
+  const handlers = await source.resolve('profile', undefined)
+  changeOnRead = true
+  await expect(handlers['groups.approvals.list']!({})).rejects.toMatchObject({ code: 'cannot_check' })
+  changeOnRead = false
+  const tap = { approvalId, digest, opId: 'tap', decision: 'once' as const }
+  await expect(handlers['groups.approvals.decide']!(tap)).rejects.toMatchObject({ code: 'cannot_check' })
+  await ownerSource(runtime).resume('profile')
+  expect((await handlers['groups.approvals.decide']!(tap)).state).toBe('sent')
+  expect(sent.size).toBe(1)
+  expect(Buffer.from([...sent.values()][0].files[0].bytes).toString()).toBe('plan')
+})
+
 it('sends only reviewed bytes once, resolving a lost response from the receipt after restart', async () => {
   const { service, restart, ports, open, sent, file } = setup()
   const tap = { ...await open(), decision: 'once' as const }
@@ -98,7 +146,7 @@ it('sends only reviewed bytes once, resolving a lost response from the receipt a
   expect(message.text).toBe('Yes\nhttps://example.org/')
   expect(message.mark).toEqual({ okBy: 'Sam' })
   expect(Buffer.from(message.files[0].bytes).toString()).toBe('plan')
-  await expect(service.decide({ ...tap, decision: 'reject' })).rejects.toMatchObject({ code: 'stale_revision' })
+  await expect(service.decide({ ...tap, decision: 'reject' })).rejects.toMatchObject({ code: 'id_conflict' })
 })
 
 it('keeps failed drafts silent until the owner closes or the deadline passes', async () => {
@@ -183,6 +231,20 @@ describe('Allow for Today', () => {
     await expect(restart().repeat(tap.approvalId, 'later')).rejects.toMatchObject({ code: 'approval_void' })
     expect(sent.size).toBe(2)
     expect((await service.list()).cards).toEqual([])
+  })
+
+  it.each([false, true])('ends Today on a tap retry at midnight, pending repeat %s', async pending => {
+    const { open, service, restart, ports, sent, tick } = setup()
+    const tap = { ...await open(), decision: 'today' as const }
+    await service.decide(tap)
+    if (pending) {
+      ports.lookup = async () => 'unknown'
+      await expect(service.repeat(tap.approvalId, 'next')).rejects.toMatchObject({ code: 'cannot_check' })
+    }
+    tick(600_000)
+    expect((await restart().decide(tap)).state).toBe('ended')
+    expect((await restart().list()).cards).toEqual([])
+    expect(sent.size).toBe(1)
   })
 
   it('does not resend a repeat accepted before the receipt was lost', async () => {

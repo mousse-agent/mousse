@@ -134,7 +134,7 @@ export class GroupApprovals {
     for (const row of rows) {
       const op = row.operations.find(o => o.id === input.opId)
       if (op) {
-        if (op.intent !== intent) fail('stale_revision')
+        if (op.intent !== intent) fail('id_conflict')
         return { row, retry: true, operations: row.operations }
       }
     }
@@ -148,7 +148,7 @@ export class GroupApprovals {
     const { row, retry, operations } = await this.operation('decide', input)
     if (retry) {
       if (row.approvalId !== input.approvalId) fail('approval_void')
-      return card(row.pending?.repeat ? row : await this.deliver(row))
+      return card(await this.refresh(row.pending?.repeat ? row : await this.deliver(row)))
     }
     if (row.state !== 'open' && row.state !== 'nothing') fail('approval_void')
     if (this.stream.time(row) >= row.context.started + DAY) fail('expired')
@@ -183,7 +183,10 @@ export class GroupApprovals {
   }
 
   private async refresh(row: OwnerRecord, once = false): Promise<OwnerRecord> {
-    if (!['open', 'nothing', 'today', 'sending'].includes(row.state) || (row.pending && !once)) return row
+    if (!['open', 'nothing', 'today', 'sending'].includes(row.state)) return row
+    // The first send needs its receipt before we can say whether it went out.
+    // A repeat cannot extend the original grant or change its first receipt.
+    if (row.state === 'sending' && !once) return row
     const expired = this.stream.time(row) >= Math.min(row.context.started + DAY, row.until ?? Infinity)
     const c = expired ? undefined : await this.current(row.context.requestId, row.selection)
     const ended = { ...row, pending: undefined, state: row.sentAs ? 'ended' as const : 'void' as const }
@@ -252,7 +255,7 @@ export class GroupApprovals {
     const intent = digest([approvalId, requestId])
     const previous = rows.flatMap(r => r.operations).find(op => op.id === id)
     if (previous) {
-      if (previous.intent !== intent) fail('stale_revision')
+      if (previous.intent !== intent) fail('id_conflict')
       if (original.pending?.repeat === requestId) await this.deliver(original)
       return
     }

@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest'
+import { ownerSource } from '../../../src/mms/groups/runtime/owner'
 import {
   requestHandlers,
   type RequestRecord,
@@ -89,6 +90,40 @@ function setup(status: RequestRecord['status'], actor = asker) {
     confirm: handlers['groups.requests.confirm']
   }
 }
+
+it('looks up a lost confirmation by operation and drops responses from a previous stay', async () => {
+  const { source, writes, epoch } = setup(confirmation)
+  let stay = asker.stay
+  const runtime = ownerSource({
+    subscribe: () => () => {},
+    isolatedDraft: async () => 'not_found',
+    verify: async (profileId, group) => group && group !== groupId ? undefined : {
+      profileId, groupId: group, ownerId: 'Sam', epoch: 'login', lifetime: epoch.signal,
+      actor: { ...asker, stay }, now: source.now,
+      async call(method, input, signal) {
+        if (method === 'groups.owner.requests') return source.current(input as typeof answer)
+        if (method === 'groups.owner.commit') {
+          await source.commit(input as RequestWrite, signal)
+          throw new Error('lost')
+        }
+        throw new Error('unexpected endpoint')
+      }
+    }
+  })
+  expect(await runtime.resolve('profile', 'another')).toEqual({})
+  const handlers = await runtime.resolve('profile', groupId)
+  const confirm = handlers['groups.requests.confirm']!
+  await expect(confirm(answer)).rejects.toMatchObject({ code: 'cannot_check' })
+  await expect(confirm(answer)).resolves.toEqual({})
+  await expect(confirm({ ...answer, yes: false })).rejects.toMatchObject({ code: 'id_conflict' })
+  expect(writes).toHaveLength(1)
+  const read = source.current
+  source.current = async query => {
+    stay = 'Sam-2'
+    return read(query)
+  }
+  await expect(handlers['groups.requests.list']!(channel)).rejects.toMatchObject({ code: 'cannot_check' })
+})
 
 // Visibility varies by answer audience, place, membership stay, notice and next actor.
 describe('request visibility', () => {
@@ -231,9 +266,9 @@ describe('conditional request decisions', () => {
     await expect(restarted['groups.requests.confirm'](answer)).resolves.toEqual({})
     await expect(
       restarted['groups.requests.confirm']({ ...answer, yes: false })
-    ).rejects.toMatchObject({ code: 'not_available' })
+    ).rejects.toMatchObject({ code: 'id_conflict' })
     await expect(restarted['groups.requests.cancel'](input)).rejects.toMatchObject({
-      code: 'not_available'
+      code: 'id_conflict'
     })
     expect(writes).toHaveLength(1)
   })

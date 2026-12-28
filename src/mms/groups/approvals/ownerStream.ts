@@ -75,7 +75,7 @@ export interface ApprovalPorts {
   publish(delivery: Delivery): Promise<Receipt | 'stale'>
 }
 
-export function fail(code: 'cannot_check' | 'approval_void' | 'stale_revision' | 'expired' = 'cannot_check'): never {
+export function fail(code: 'cannot_check' | 'approval_void' | 'stale_revision' | 'expired' | 'id_conflict' = 'cannot_check'): never {
   throw new DomainRpcError(code, 'Group approval unavailable.')
 }
 
