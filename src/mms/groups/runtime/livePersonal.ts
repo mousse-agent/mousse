@@ -1,7 +1,7 @@
 import type { AbilityResource, BotRights, GroupRoles } from '../../../shared/groupPermissions'
 import { DomainRpcError, type BridgeCaller } from '../../protocol/domainRegistry'
 import { GroupPersonalBots, personalBotStore } from '../abilities/personal'
-import { nativePersonal, type NativePersonalSession } from './nativePersonal'
+import { nativePersonal, readPlacement, type NativePersonalSession } from './nativePersonal'
 import { phoneAuthority, phoneJournal, phoneOutcome, type PhoneEvidence } from './phoneAuthority'
 import { phoneRequest } from './phoneRequests'
 import { validRunner } from './personalAnswer'
@@ -180,7 +180,9 @@ export async function livePersonal(live: Live, profile: PersonalProfile) {
     async call(method, input, signal) {
       check(method === 'groups.personal.list' || method === 'groups.personal.add')
       const result = await call(method, input as Record<string, unknown>, signal)
-      if (method === 'groups.personal.add' && hex(result.botId) && Object.keys(result).length === 1) {
+      if (method === 'groups.personal.add' && hex(result.botId) &&
+          Object.keys(result).every(key => key === 'botId' || key === 'placed' || key === 'placement')) {
+        readPlacement(result)
         const { channelId, mousseBotId, opId, admission } = input as PersonalBinding
         await startResponder({ groupId, channelId, mousseBotId, opId, admission, botId: result.botId,
           memberId, epoch: initial.epoch, owner: initial.owner }, signal)
@@ -190,8 +192,10 @@ export async function livePersonal(live: Live, profile: PersonalProfile) {
     async lookup(key, signal) {
       const result = await call('groups.personal.status', key, signal)
       if (result.state === 'committed' && hex(result.botId)) {
+        check(Object.keys(result).every(key => key === 'state' || key === 'botId' || key === 'placed' || key === 'placement'))
+        const placed = readPlacement(result)
         await restore(result.botId, key.opId, signal)
-        return { state: 'committed', botId: result.botId }
+        return { state: 'committed', botId: result.botId, ...placed }
       }
       check(result.state === 'absent' || result.state === 'pending' || result.state === 'conflict')
       check(Object.keys(result).length === 1)

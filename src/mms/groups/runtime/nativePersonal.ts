@@ -4,7 +4,9 @@ import type { PersonalCatalogue, PersonalOwnerStream } from '../abilities/person
 type Catalogue = Awaited<ReturnType<PersonalOwnerStream['list']>>
 type Choices = Pick<PersonalCatalogue, 'skills' | 'calendars' | 'enabled'>
 type Key = Parameters<PersonalOwnerStream['admit']>[0]
-type Lookup = { state: 'absent' | 'pending' | 'conflict' } | { state: 'committed'; botId: string }
+type Lookup =
+  | { state: 'absent' | 'pending' | 'conflict' }
+  | { state: 'committed'; botId: string; placed?: boolean; placement?: 'pending' | 'refused' }
 
 /** One authenticated profile and live Group membership. Revoke on changes to
  * the binding or permissions. Native rechecks these at commit and delivery. */
@@ -43,6 +45,22 @@ function shape(value: unknown, required: string[], optional: string[] = []): ass
 const id = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{32}$/.test(v)
 const hash = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v)
 const token = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9_:.-]{1,128}$/.test(v)
+
+/** Validate optional channel-placement fields on add/committed-status replies.
+ * `placement` is required when `placed` is false and refused otherwise. */
+export function readPlacement(value: Record<string, unknown>): { placed?: boolean; placement?: 'pending' | 'refused' } {
+  if (!Object.hasOwn(value, 'placed')) {
+    check(!Object.hasOwn(value, 'placement'))
+    return {}
+  }
+  check(typeof value.placed === 'boolean')
+  if (value.placed) {
+    check(!Object.hasOwn(value, 'placement'))
+    return { placed: true }
+  }
+  check(value.placement === 'pending' || value.placement === 'refused')
+  return { placed: false, placement: value.placement }
+}
 
 function roster(value: unknown, groupId: string, memberId: string, stay: string) {
   shape(value, ['current', 'groupId', 'rolesVersion', 'snapshotId', 'owner', 'groupOwner', 'members', 'roles', 'joined'])
@@ -111,9 +129,9 @@ export function nativePersonal(session: NativePersonalSession): PersonalOwnerStr
     const prior = await session.lookup({ groupId, opId, digest }, lifetime)
     live(true)
     if (prior?.state === 'committed') {
-      shape(prior, ['state', 'botId'])
+      shape(prior, ['state', 'botId'], ['placed', 'placement'])
       check(id(prior.botId))
-      return { botId: prior.botId }
+      return { botId: prior.botId, ...readPlacement(prior) }
     }
     shape(prior, ['state'])
     check(prior.state !== 'conflict', 'id_conflict')
@@ -130,9 +148,9 @@ export function nativePersonal(session: NativePersonalSession): PersonalOwnerStr
       groupId, channelId, mousseBotId, opId, snapshotId, rolesVersion, digest, admission
     }, lifetime)
     live(true)
-    shape(reply, ['botId'])
+    shape(reply, ['botId'], ['placed', 'placement'])
     check(id(reply.botId))
-    return { botId: reply.botId }
+    return { botId: reply.botId, ...readPlacement(reply) }
   }
 
   async function guarded<T>(write: boolean, run: () => Promise<T>): Promise<T> {
@@ -152,7 +170,7 @@ export function nativePersonal(session: NativePersonalSession): PersonalOwnerStr
     }
   }
 
-  const pending = new Map<string, { digest: string; result: Promise<{ botId: string }> }>()
+  const pending = new Map<string, { digest: string; result: Promise<Awaited<ReturnType<PersonalOwnerStream['admit']>>> }>()
   return {
     list: group => guarded(false, async () => {
       check(group === groupId, 'access_denied')
