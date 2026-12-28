@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { ApprovalCard, GroupPermissionCalls } from '../../../shared/groupPermissions'
-import { emptyAnswer, prepareAnswer, visible, type Answer } from './answer'
+import { emptyAnswer, prepareAnswer, visible, visibleAnswer, type Answer } from './answer'
 import {
   card, checkReaders, consentDigest, DAY, digest, fail, OwnerStream,
   type ApprovalPorts, type Delivery, type DraftContext, type OwnerRecord, type Selection
@@ -182,7 +182,7 @@ export class GroupApprovals {
     if (!input.withoutOthersSource && changed.some(change => change !== 'readers')) fail('approval_void')
     const answer = input.withoutOthersSource ? await this.draft(c, selection) : row.answer
     if (input.text !== undefined) {
-      if (answer.nothing || !visible(input.text) || [...input.text].length > 4000 || (!input.text.trim() && !answer.files.length)) fail('approval_void')
+      if (answer.nothing || !visibleAnswer(input.text) || [...input.text].length > 4000 || (!input.text.trim() && !answer.files.length)) fail('approval_void')
       answer.text = input.text
       changed.push('text')
     }
