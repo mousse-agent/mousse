@@ -260,7 +260,7 @@ export function privateHandlers(
         // Native errors may contain input, keys or details about a conversation the caller cannot open.
         if (
           error instanceof DomainRpcError &&
-          ['readers_changed', 'stale_revision', 'not_available', 'id_conflict'].includes(error.code)
+          ['readers_changed', 'readers_not_ready', 'stale_revision', 'not_available', 'id_conflict'].includes(error.code)
         )
           refuse(error.code)
         refuse()

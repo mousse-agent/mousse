@@ -40,6 +40,7 @@ const errors = new Set([
   'busy',
   'stale_revision',
   'readers_changed',
+  'readers_not_ready',
   'cannot_check',
   'not_available',
   'earlier_access',

@@ -408,6 +408,6 @@ export type GroupMessageMark = {
 
 /**
  * Refusals a window has words for, beside those of every Group request. `not_confirmed`: the person did not confirm it
- * with the system, so it was never sent.
+ * with the system, so it was never sent. `readers_not_ready`: somebody chosen has no device yet that could open it.
  */
-export type GroupPermissionCode = 'not_confirmed' | 'readers_changed' | 'stale_revision' | 'not_available' | 'cannot_check' | 'approval_void' | 'expired'
+export type GroupPermissionCode = 'not_confirmed' | 'readers_changed' | 'readers_not_ready' | 'stale_revision' | 'not_available' | 'cannot_check' | 'approval_void' | 'expired'

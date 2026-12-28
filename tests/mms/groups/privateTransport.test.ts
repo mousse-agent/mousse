@@ -277,6 +277,18 @@ describe('private native dispatch', () => {
     expect(lookups).toBe(1)
   })
 
+  it('hands on that a reader has no device yet, without the words, and goes on with this Group', async () => {
+    const { connect, dispatch } = native()
+    const { 'groups.private.send': write } = dispatch
+    dispatch['groups.private.send'] = () => { throw new DomainRpcError('readers_not_ready', send.text) }
+    const handlers = connect()
+    await expect(handlers['groups.private.send'](send)).rejects.toMatchObject({
+      code: 'readers_not_ready', message: expect.not.stringContaining(send.text)
+    })
+    dispatch['groups.private.send'] = write!
+    await expect(handlers['groups.private.send'](send)).resolves.toMatchObject({ clientMessageId: send.clientMessageId })
+  })
+
   it('does not look up a first send for an unconfirmed channel scope', async () => {
     const { connect, dispatch, channels } = native()
     const start = connect()['groups.private.start']
