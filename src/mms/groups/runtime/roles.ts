@@ -11,8 +11,14 @@ export interface RoleRuntime {
   rights: boolean
   /** When native advertises individual operations, a read grant need not include edits. */
   methods?: readonly string[]
+  /** The original binding may end even when a replacement has the same revision. */
+  still(): boolean
   call(method: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>
-  current(signal?: AbortSignal): Promise<{ revision: string; botIds: readonly string[] }>
+  current(signal?: AbortSignal): Promise<{
+    revision: string
+    botIds: readonly string[]
+    role: 'owner' | 'admin' | 'member' | undefined
+  }>
 }
 
 function fail(code: string): never {
@@ -103,6 +109,7 @@ export function createRoleHandlers(runtime: RoleRuntime): GroupPermissionHandler
     }
     function check() {
       if (signal?.aborted) fail('unavailable')
+      if (!runtime.still()) fail('cannot_check')
     }
     check()
     let reply: unknown
@@ -114,10 +121,10 @@ export function createRoleHandlers(runtime: RoleRuntime): GroupPermissionHandler
       check()
       const { opId } = copy
       const status = await runtime.call('groups.commands.status', { groupId, opId }, signal)
+      check()
       if (!fields(status, 'opId', 'state', 'result') || status.opId !== opId || status.state !== 'committed')
         fail('uncertain')
       // Status proves a commit but not which input. Only native can match the request digest.
-      check()
       reply = await runtime.call(method, params, signal)
     }
     check()
@@ -128,13 +135,24 @@ export function createRoleHandlers(runtime: RoleRuntime): GroupPermissionHandler
       const current = await runtime.current(signal)
       check()
       if ('botId' in result && !current.botIds.includes(result.botId)) fail('stale_revision')
-      if (current.revision === String(result.version)) return result
+      if (current.revision === String(result.version)) {
+        // Native receipts describe the writer at commit. The current Group role
+        // controls disclosure, even when the caller owns or runs this bot.
+        if (current.role === 'member') {
+          if (!('botId' in result)) return { ...result, canEdit: false }
+          if (result.canEdit) fail('cannot_check')
+        } else if (current.role !== 'owner' && current.role !== 'admin') {
+          fail('cannot_check')
+        }
+        return result
+      }
       if (!('opId' in copy) || BigInt(current.revision) <= BigInt(result.version)) fail('stale_revision')
 
       // A later change overtook the receipt. Read once, without repeating the write.
       const read = 'botId' in copy ? 'groups.rights.read' : 'groups.roles.list'
       if (runtime.methods && !runtime.methods.includes(read)) fail('cannot_check')
       const fresh = await request(read, 'botId' in copy ? { groupId, botId: copy.botId } : { groupId }, signal)
+      check()
       if (BigInt(fresh.version) < BigInt(current.revision)) fail('cannot_check')
       return fresh
     } catch (error) {
