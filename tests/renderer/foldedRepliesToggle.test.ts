@@ -292,3 +292,68 @@ describe('folded replies toggle', () => {
     expect(host.textContent).not.toContain('PART1_HIDDEN_REPLY')
   })
 })
+
+describe('compactions in a finished turn', () => {
+  const compaction = (id: string, seconds: number, text: string, state: { compacting?: true; compactionManual?: true; compactionKept?: 'failed' } = {}): UIMessage =>
+    ({ id, role: 'assistant', createdAt: at(seconds), parts: [{ type: 'text', text }], metadata: { compaction: true, ...state } }) as unknown as UIMessage
+  const shown = (...texts: string[]) => texts.filter((text) => host.textContent!.includes(text))
+  /** The given texts in the order the page has them. */
+  const order = (...texts: string[]) => shown(...texts).sort((a, b) => host.textContent!.indexOf(a) - host.textContent!.indexOf(b))
+
+  it('folds what the agent compacted by itself into the work, each part its own, in the order it happened', () => {
+    renderList([
+      user('u1', 0, 'Move the store'),
+      reply('r1', 1, 'READING_FIRST'),
+      compaction('c1', 2, 'COMPACTED_ONE'),
+      reply('r2', 3, 'PART0_ANSWER'),
+      steer('s1', 4, 'Also the tests'),
+      compaction('c2', 5, 'FULL_HISTORY_KEPT', { compactionKept: 'failed' }),
+      reply('r3', 6, 'PART1_ANSWER'),
+    ], 'thread-compaction-fold')
+    const all = ['READING_FIRST', 'COMPACTED_ONE', 'PART0_ANSWER', 'FULL_HISTORY_KEPT', 'PART1_ANSWER']
+    expect(order(...all)).toEqual(['PART0_ANSWER', 'PART1_ANSWER'])
+    // It is no reply: the count names the one the first part hides, and the second part has none.
+    expect(replyButtons().map((button) => button.textContent)).toEqual([expect.stringContaining('1')])
+    // The second part's only work is its compaction: its line still opens it.
+    expect(workButtons()).toHaveLength(2)
+    for (const button of workButtons()) act(() => button.click())
+    expect(order(...all)).toEqual(all)
+  })
+
+  it('keeps one made before later work in front of that work when the answer moves below it', () => {
+    renderList([
+      user('u1', 0, 'Move the store'),
+      reply('r1', 1, 'ONLY_REPLY'),
+      compaction('c1', 2, 'COMPACTED_ONE'),
+      tool('t1', 3, 'cmd_after'),
+      compaction('c2', 4, 'COMPACTED_LAST'),
+    ], 'thread-compaction-order')
+    expect(shown('COMPACTED_ONE', 'COMPACTED_LAST')).toEqual([])
+    act(() => workButtons()[0]!.click())
+    expect(order('ONLY_REPLY', 'COMPACTED_ONE', 'cmd_after', 'COMPACTED_LAST')).toEqual(['COMPACTED_ONE', 'cmd_after', 'ONLY_REPLY', 'COMPACTED_LAST'])
+  })
+
+  it('folds it in a stopped turn too', () => {
+    renderList([
+      user('u1', 0, 'Move the store'),
+      tool('t1', 1, 'cmd_before'),
+      compaction('c1', 2, 'COMPACTED_ONE'),
+      { id: 'end', role: 'system', createdAt: at(3), parts: [{ type: 'text', text: 'Stopped' }], metadata: { turnEnd: { cause: 'user' } } } as unknown as UIMessage,
+    ], 'thread-compaction-stopped')
+    expect(workButtons()[0]!.textContent).toContain('Stopped')
+    expect(shown('COMPACTED_ONE')).toEqual([])
+    act(() => workButtons()[0]!.click())
+    expect(order('cmd_before', 'COMPACTED_ONE')).toEqual(['cmd_before', 'COMPACTED_ONE'])
+  })
+
+  it('leaves one that runs, or that a person started, in view', () => {
+    renderList([
+      user('u1', 0, 'Move the store'),
+      tool('t1', 1, 'cmd_before'),
+      reply('r1', 2, 'THE_ANSWER'),
+      compaction('c1', 9000, 'BY_THE_PERSON', { compactionManual: true }),
+      compaction('c2', 9001, '', { compacting: true }),
+    ], 'thread-compaction-kept')
+    expect(order('cmd_before', 'THE_ANSWER', 'BY_THE_PERSON', 'Compacting context…')).toEqual(['THE_ANSWER', 'BY_THE_PERSON', 'Compacting context…'])
+  })
+})

@@ -307,7 +307,8 @@ export class EngineEditor {
       clock: systemClock,
       audit,
       refusal: linkRefusal,
-      allowedDevices: () => options.devices().filter((node) => !refusalOf(() => refusal(node, 'ssh', false))),
+      // What one that is being removed started stays until the removal goes ahead.
+      allowedDevices: () => options.devices().filter((node) => (access.held(node) && !pairingRefusal(options.rights, node)) || !refusalOf(() => refusal(node, 'ssh', false))),
       useSystemSsh: (node) => options.useSystemSsh(node),
       ...(endpoint ? { endpoint } : {}),
       transportOf: () => 'engine',

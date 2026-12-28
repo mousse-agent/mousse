@@ -30,6 +30,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - On an extension's page you can now choose which of its accounts each bot, and your threads, may use.
 - Bot chats no longer fill up with lines about an extension being on or off when you switch, remove or reinstall it.
 - Uninstalling an extension without deleting its data now also keeps where your threads may use it. Before, that went back to All threads.
+- You can now take a computer or phone off your Mousse ID with Unlink or Remove in Devices, and nothing links it again. Before, you had to do it on the website.
 - Everything about an extension is now in the Extensions tab, in plain words: what it still needs, which bots can use it, its switch, and Uninstall. Skills & MCP lists only your own.
 - Uninstalling an extension with its settings and data now also takes it from your bots. Before, they could use it again as soon as it was reinstalled.
 - Your phone can make a bot and change its models again when this computer uses LM Studio, Unsloth Studio or another local model server.
@@ -754,6 +755,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - On Linux and macOS, Stop no longer sometimes leaves a hung Claude Code running.
 - On Windows computers with an ARM processor, updates now keep the ARM version of Mousse. Before, an update replaced it with the slower x64 version.
 - What you hand back from an applet with its own button now goes straight into your message, with nothing to confirm first.
+- After a turn, its "Context compacted" lines fold into the work behind "Worked for", where they happened. One you start yourself stays in view.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 
