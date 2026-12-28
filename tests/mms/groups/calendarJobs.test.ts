@@ -12,17 +12,32 @@ const requestId = 'b'.repeat(32)
 const isolatedProfileId = 'dedicated'
 const resource = 'd'.repeat(64)
 
-function setup() {
+function setup(receive = false) {
   const { snapshot } = fixture()
   const { state, request, localBot } = snapshot
   state.group = request.slip.group = request.read[0].group = groupId
   request.slip.id = requestId
+  request.read[0].readers = ['pat', 'ana', 'sam']
   state.rights[2].scope = [resource]
   state.rights[2].alone = true
   delete state.abilities[2].external
   const call = { ability: 'create_event' as const, resource,
     input: { start: 1, end: 10, title: 'Meeting', invitees: [] } }
-  const route = decide(state, request, { do: 'act', ability: call.ability, resource, input: digest(call) })
+  const step = 'e'.repeat(64)
+  const intent = { ability: call.ability, resource, input: digest(call) }
+  const proof = { ...intent, by: 'pat', bot: localBot, request: requestId, audienceVersion: 1,
+    rightsVersion: 'r1', sourceVersion: 's1', expires: 50100 }
+  const confirmations = receive ? [] : [{ ...proof, do: 'act' as const, step, receivers: [] }]
+  if (!receive) {
+    request.slip.bot = 'origin'
+    state.bots = [...state.bots, { ...state.bots[0], id: 'origin' }]
+    state.places[0].bots = ['origin', localBot]
+    state.abilities = [...state.abilities, { ...state.abilities[0], bot: 'origin' }]
+    state.rights = [...state.rights, { ...state.rights[0], id: 'origin-answer', bot: 'origin' }]
+    request.steps = [{ ...intent, kind: 'pass', id: step, previous: requestId, to: localBot,
+      confirmed: [{ ...proof, do: 'pass', step: requestId, receivers: ['sam', 'ana'] }] }]
+  }
+  const route = decide(state, request, { do: 'act', ...intent, confirmed: confirmations })
   if (route.do !== 'go') throw new Error('Expected an authorized event')
   const fence = fenceFor(snapshot, route)
   const pin = { grantId: 'login', kind: call.ability, installationId: 'installation', profileId: isolatedProfileId,
@@ -31,7 +46,7 @@ function setup() {
   const selection = { installationId: pin.installationId, isolatedProfileId, resourceId: resource,
     digest: revisionFromValue(pin) }
   const signed = { kind: 'run', localBot, request, fence, call, invitees: [] }
-  const projection = { groupId, requestId, signed, selection, snapshot, confirmations: [], expires: 50100 }
+  const projection = { groupId, requestId, signed, selection, snapshot, confirmations, expires: 50100 }
   const stop = new AbortController()
   const login = new AbortController()
   const actor = { memberId: 'sam', stay: 'sam' }
@@ -75,8 +90,64 @@ it('never falls back to a wake or a signed route without verified policy state',
   expect(groups.calendarPin).not.toHaveBeenCalled()
 })
 
+it.each(['missing', 'duplicate', 'place', 'author', 'readers', 'broader', 'source'])(
+  'rejects a partial signed question before tool discovery (%s)', async reason => {
+    const { projection, job, groups } = setup()
+    const { request } = projection.snapshot
+    const [question] = request.read
+    if (reason === 'missing') request.read = []
+    if (reason === 'duplicate') request.read = [question, question]
+    if (reason === 'place') delete question.place
+    if (reason === 'author') question.wordsBy = 'sam'
+    if (reason === 'readers') question.readers = 'everyone'
+    if (reason === 'broader') question.readers = ['pat', 'ana', 'sam', 'kim']
+    if (reason === 'source') question.from = [{ right: 'grant-create_event', ability: 'create_event', resource }]
+    expect(await job()).toBeUndefined()
+    expect(groups.calendarPin).not.toHaveBeenCalled()
+  })
+
+it.each(['absent', 'previous', 'resource', 'confirmation', 'expiry', 'step', 'steer'])(
+  'rejects an incomplete native pass without reconstructing its %s proof', async reason => {
+    const { projection, job, groups, fence } = setup()
+    const { request } = projection.snapshot
+    const [pass] = request.steps
+    if (pass.kind !== 'pass') throw new Error('Missing test pass')
+    if (reason === 'absent') {
+      request.steps = []
+      fence.step = requestId
+    }
+    if (reason === 'previous') pass.previous = 'c'.repeat(64)
+    if (reason === 'resource') pass.resource = 'a'.repeat(64)
+    if (reason === 'confirmation') delete pass.confirmed
+    if (reason === 'expiry') pass.confirmed![0].expires--
+    if (reason === 'step') fence.step = requestId
+    if (reason === 'steer') {
+      fence.step = 'f'.repeat(64)
+      request.steps = [pass, { kind: 'steer', previous: pass.id, id: fence.step, by: 'pat' }]
+    }
+    expect(await job()).toBeUndefined()
+    expect(groups.calendarPin).not.toHaveBeenCalled()
+  })
+
+it.each(['grant', 'clock', 'expires', 'confirmation', 'readers', 'step', 'selection'])(
+  'retires the job if the post-wake projection changes (%s)', async reason => {
+    const { job, projection, stop, pin, fence } = setup()
+    const resolved = await job()
+    const { state, request } = projection.snapshot
+    if (reason === 'grant') state.rights[2].scope = []
+    if (reason === 'clock') state.now--
+    if (reason === 'expires') projection.expires--
+    if (reason === 'confirmation') projection.confirmations[0].expires++
+    if (reason === 'readers') request.read[0].readers = 'everyone'
+    if (reason === 'step') request.steps[0].id = 'f'.repeat(64)
+    if (reason === 'selection') projection.selection.digest = '0'.repeat(64)
+    await expect(resolved!.source.verified(profileId, groupId, requestId, stop.signal)).rejects.toThrow()
+    expect(resolved!.current('owner')).toBe(false)
+    expect(resolved!.bindings.selected(fence, pin.kind, resource)).toBeUndefined()
+  })
+
 async function sealedReturn() {
-  const { owner, job, projection, fence, stop, login } = setup()
+  const { owner, job, projection, fence, stop, login } = setup(true)
   const data = { eventId: 'confirmed-event' }
   const { call, request } = projection.signed
   const { state } = projection.snapshot
@@ -135,7 +206,7 @@ it('does not discover a tool for an unverified, stale, cross-request or reassign
   for (const change of [
     (s: ReturnType<typeof setup>) => { s.projection.snapshot.state.current = false },
     (s: ReturnType<typeof setup>) => { s.projection.snapshot.state.rights[2].scope = [] },
-    (s: ReturnType<typeof setup>) => { s.projection.snapshot.state.rights[2].alone = false },
+    (s: ReturnType<typeof setup>) => { s.projection.confirmations = [] },
     (s: ReturnType<typeof setup>) => { s.projection.snapshot.request.verified = false },
     (s: ReturnType<typeof setup>) => { s.projection.requestId = 'other' },
     (s: ReturnType<typeof setup>) => { s.projection.signed.fence.sourceVersion = 'changed' },
