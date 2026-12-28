@@ -17,7 +17,7 @@ A nightly publishes each platform on its own, Linux first, and never waits for o
 | Platform | Its checks (`ci.yml` with `platform`) | Published |
 |---|---|---|
 | Linux | **Linux checks**: workflow tools, typecheck and lint, build, full suite, voice engine | **Publish nightly** creates the prerelease with the x64 files as soon as they are built (about 6 minutes). Once the Linux checks pass, the x64 update feed (`nightly-linux.yml`) and the arm64 files with theirs (`nightly-linux-arm64.yml`) follow |
-| Windows | **Windows checks**: the Windows-relevant tests | Files, then `nightly.yml`, once the Linux and the Windows checks pass |
+| Windows | **Windows checks**: the Windows-relevant tests | Files, once the Linux and the Windows checks pass, then `nightly.yml` once both the x64 and the arm64 app have been uploaded or failed |
 | macOS | The macOS tests and the macOS voice engine, on the Mac that builds the app (`package.yml`) | Files, then `nightly-mac.yml`, once the Linux checks and the Mac's own pass |
 
 - **The Linux checks cover the code every platform shares.** If they fail or are cancelled, that run's prerelease and git tag are deleted and the run fails. Windows and macOS files are uploaded only after them, so there is nothing else to take back.
@@ -90,10 +90,10 @@ Release files the updater reads, attached by `package.yml` and checked there:
 
 | Release | Windows | Linux | macOS |
 |---|---|---|---|
-| Stable | `latest.yml`, `Mousse.Setup.<version>.exe(.blockmap)` | `latest-linux.yml`, `Mousse-<version>.AppImage`; on arm64 `latest-linux-arm64.yml`, `Mousse-<version>-arm64.AppImage` | `latest-mac.yml`, `Mousse-<version>-arm64-mac.zip(.blockmap)` |
+| Stable | `latest.yml`, `Mousse.Setup.<version>.exe(.blockmap)`; on arm64 the same feed, `Mousse.Setup.<version>-arm64.exe(.blockmap)` | `latest-linux.yml`, `Mousse-<version>.AppImage`; on arm64 `latest-linux-arm64.yml`, `Mousse-<version>-arm64.AppImage` | `latest-mac.yml`, `Mousse-<version>-arm64-mac.zip(.blockmap)` |
 | Nightly | `nightly.yml`, same installer files | `nightly-linux.yml`, same AppImage; on arm64 `nightly-linux-arm64.yml` | `nightly-mac.yml`, same zip |
 
-Windows on arm64 has no feed of its own: its installer is attached, and the feed names the x64 one. The macOS feed is the one the Mac build writes plus the oldest macOS it runs on (`scripts/mac-update-feed.mjs`); it names only `arm64` files, which an Intel Mac's updater never takes.
+Windows has one feed for both architectures (`scripts/windows-update-feed.mjs`), because electron-updater reads the same file on each. It takes the installer with the running architecture in its name, else the first, so the x64 installer comes first and the arm64 one second. When a nightly's arm64 build failed, its feed names x64 only, and Mousse on arm64 says it is up to date until a release has its installer (versions from before this check install the x64 app). The x64 app stays x64 on an arm64 computer: to get the arm64 app back, run `Mousse.Setup.<version>-arm64.exe` once. The macOS feed is the one the Mac build writes plus the oldest macOS it runs on (`scripts/mac-update-feed.mjs`); it names only `arm64` files, which an Intel Mac's updater never takes.
 
 To try the updater from a checkout, serve a folder with a `latest.yml` (or `nightly.yml`) and its installer over HTTP and start `npm run dev` with `MOUSSE_UPDATE_FEED_URL=http://127.0.0.1:<port>/`. On Windows, checking and downloading work in a development build; on Linux, downloading needs a real AppImage. Do not install from a development build.
 
