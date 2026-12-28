@@ -43,8 +43,11 @@ export function useChannelAudience(view: GroupView): GroupAudience | undefined {
   const { group, channel } = view
   const online = useGroupsStore((s) => s.online)
   const chat = useGroupsStore((s) => s.chat)
-  // The Group's server is away: somebody can be added meanwhile, and no word of it comes.
-  const away = useSyncExternalStore(chat?.store.subscribe ?? never, () => chat?.store.getState().live === 'reconnecting')
+  // A disconnected or refused watch can miss a change to who reads the channel.
+  const away = useSyncExternalStore(chat?.store.subscribe ?? never, () => {
+    const live = chat?.store.getState().live
+    return live === 'reconnecting' || live === 'full'
+  })
   // The messages come first: until those of this channel, as it is now, are there, nobody is asked who can read them.
   const ready = useSyncExternalStore(chat?.store.subscribe ?? never, () => {
     if (!chat) return true
