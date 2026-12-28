@@ -169,8 +169,17 @@ export class GroupApprovals {
     if (input.memberIds) selection.memberIds = input.memberIds
     if (input.withoutOthersSource) selection.withoutOthersSource = true
     const c = await this.current(row.context.requestId, selection) ?? fail('approval_void')
-    if (!sameRequest(row.context, c) || c.stays.some(s => !row.context.stays.includes(s)) ||
-      (input.memberIds && (c.stays.length >= row.context.stays.length || !c.conversationId))) fail('approval_void')
+    if (!sameRequest(row.context, c) || c.stays.some((stay, index) =>
+      row.context.audience.readers[row.context.stays.indexOf(stay)]?.memberId !== c.audience.readers[index].memberId))
+      fail('approval_void')
+    if (input.memberIds) {
+      const selected = new Set(input.memberIds)
+      if (!c.conversationId || c.audience.everyone || c.audience.laterReadEarlier ||
+        selected.size !== input.memberIds.length || selected.size >= row.context.stays.length ||
+        selected.size !== c.stays.length || c.audience.readers.some(reader => !selected.has(reader.memberId)) ||
+        c.audience.bots.some(bot => !row.context.audience.bots.some(previous => previous.botId === bot.botId)))
+        fail('approval_void')
+    }
     const changed = changes(row.context, c, false)
     if (!input.withoutOthersSource && changed.some(change => change !== 'readers')) fail('approval_void')
     const answer = input.withoutOthersSource ? await this.draft(c, selection) : row.answer

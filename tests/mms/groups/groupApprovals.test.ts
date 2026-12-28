@@ -202,6 +202,28 @@ it('accepts Once after only a departure and binds a revision to a fresh card', a
   expect([...sent.values()][0].text).toBe('short')
 })
 
+it('binds a narrower card to the selected people and their original membership stays', async () => {
+  const { service, open, context, sent } = setup()
+  context.audience.readers.push({ memberId: 'Ben', name: 'Ben', why: 'chosen' })
+  context.stays.push('b1')
+  const tap = await open()
+  const edit = { ...tap, memberIds: ['Sam', 'Priya', 'Ben'] }
+  context.conversationId = 'smaller'
+  context.audience.readers.pop()
+  context.stays.pop()
+  await expect(service.revise(edit)).rejects.toMatchObject({ code: 'approval_void' })
+  context.audience.readers[2] = { memberId: 'Ben', name: 'Ben', why: 'chosen' }
+  await expect(service.revise(edit)).rejects.toMatchObject({ code: 'approval_void' })
+  context.stays[2] = 'b1'
+  context.audience.laterReadEarlier = true
+  await expect(service.revise(edit)).rejects.toMatchObject({ code: 'approval_void' })
+  context.audience.laterReadEarlier = false
+  const revised = await service.revise(edit)
+  expect(revised.audience.readers.map(reader => reader.memberId)).toEqual(['Priya', 'Sam', 'Ben'])
+  await expect(service.decide({ ...tap, opId: 'stale', decision: 'once' })).rejects.toMatchObject({ code: 'approval_void' })
+  expect(sent.size).toBe(0)
+})
+
 it('prevents two owners’ devices deciding differently, and hides the stream from another identity', async () => {
   const { service, restart, ports, open, sent } = setup()
   const tap = await open()
