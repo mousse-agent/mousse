@@ -318,6 +318,7 @@ describe('a member on their own client', () => {
     })
     await expect(bea.privateConversations()).rejects.toBe(revoked)
     expect(opened).toEqual(['p1', 'p2'])
+    await expect(bea.privateSend({ conversationId: 'p1', text: 'Noon works' })).rejects.toThrow('before replying')
   })
 
   it.each(['unavailable', 'readers_changed'])('does not turn %s into a successful or repeated private reply', async code => {
@@ -326,15 +327,50 @@ describe('a member on their own client', () => {
     const bea = person('Bea', {
       place: async () => ({ groupId: 'g1', channelId: 'c1' }),
       request: async (op: string, input: unknown) => {
+        if (op === 'groups.private.list') return { conversations: [{ conversationId: 'p1' }] }
+        if (op === 'groups.private.open') return {
+          conversationId: 'p1', audienceVersion: 7, page: { groupId: 'g1', channelId: 'c1', messages: [] }
+        }
         if (op !== 'groups.private.send') throw new Error(op)
         attempts.push(input)
         throw failure
       },
     })
+    await bea.privateConversations()
     await expect(bea.privateSend({ conversationId: 'p1', text: 'Noon works' })).rejects.toBe(failure)
+    await expect(bea.privateSend({ conversationId: 'p1', text: 'Noon works' })).rejects.toThrow('before replying')
     expect(attempts).toEqual([expect.objectContaining({
-      groupId: 'g1', conversationId: 'p1', text: 'Noon works', clientMessageId: expect.stringMatching(/^[a-f0-9]{32}$/),
+      groupId: 'g1', conversationId: 'p1', audienceVersion: 7, text: 'Noon works', clientMessageId: expect.stringMatching(/^[a-f0-9]{32}$/),
     })])
+  })
+
+  it('drops an older read and sends only against the audience seen on the newer page', async () => {
+    let finish!: () => void
+    const held = new Promise<void>(resolve => { finish = resolve })
+    let opened!: () => void
+    const started = new Promise<void>(resolve => { opened = resolve })
+    let version = 0
+    const sent: number[] = []
+    const bea = person('Bea', {
+      place: async () => ({ groupId: 'g1', channelId: 'c1' }),
+      request: async (op: string, input: any) => {
+        if (op === 'groups.private.list') return { conversations: [{ conversationId: 'p1' }] }
+        if (op === 'groups.private.send') return sent.push(input.audienceVersion)
+        const audienceVersion = ++version
+        if (audienceVersion === 1) {
+          opened()
+          await held
+        }
+        return { conversationId: 'p1', audienceVersion, page: { groupId: 'g1', channelId: 'c1', messages: [] } }
+      },
+    })
+    const prior = bea.privateConversations()
+    await started
+    await bea.privateConversations()
+    finish()
+    await expect(prior).rejects.toThrow('newer private read')
+    await bea.privateSend({ conversationId: 'p1', text: 'Noon works' })
+    expect(sent).toEqual([2])
   })
 
   it('lists their private conversations with the messages in each, as their client gives them', async () => {
@@ -344,11 +380,13 @@ describe('a member on their own client', () => {
       request: async (op: string, input: any) => {
         asked.push([op, input])
         if (op === 'groups.private.list') return { conversations: [{ conversationId: 'p1', unread: 2 }] }
-        return { messages: [{ text: 'Lunch at noon', messageId: 'm1' }] }
+        return { conversationId: 'p1', audienceVersion: 3, page: {
+          groupId: 'g1', channelId: 'c1', messages: [{ text: 'Lunch at noon', messageId: 'm1' }],
+        } }
       },
     }
     const bea = person('Bea', device)
-    expect(await bea.privateConversations()).toEqual([{ conversationId: 'p1', messages: [{ text: 'Lunch at noon' }] }])
+    expect(await bea.privateConversations()).toEqual([{ conversationId: 'p1', audienceVersion: 3, messages: [{ messageId: 'm1', text: 'Lunch at noon' }] }])
     expect(await bea.privateUnread()).toBe(2)
     expect(asked.slice(0, 2)).toEqual([['groups.private.list', { groupId: 'g1', channelId: 'c1' }], ['groups.private.open', { groupId: 'g1', conversationId: 'p1' }]])
   })

@@ -111,16 +111,29 @@ export const serverRoles = (data, group) => (query(data, group, 'SELECT name FRO
 export function person(name, device) {
   /** #general of the Group, as this client names it. */
   const where = () => device.place()
+  let readback = new Map()
   return {
     name, device,
     async privateConversations() {
+      const versions = new Map()
+      readback = versions
       const { groupId, channelId } = await where()
       const { conversations } = await device.request('groups.private.list', { groupId, channelId })
       const out = []
       for (const one of conversations) {
-        const { messages = [] } = await device.request('groups.private.open', { groupId, conversationId: one.conversationId })
-        out.push({ conversationId: one.conversationId, messages: messages.map((message) => ({ text: message.text })) })
+        const { conversationId, audienceVersion, page } = await device.request('groups.private.open', { groupId, conversationId: one.conversationId })
+        if (!conversationId || conversationId !== one.conversationId || page?.groupId !== groupId || page.channelId !== channelId ||
+            !Number.isSafeInteger(audienceVersion) || audienceVersion < 1 || !Array.isArray(page.messages)) {
+          throw new Failed('The private page did not match the conversation')
+        }
+        const messages = page.messages.map(({ messageId, text }) => {
+          if (!messageId || typeof text !== 'string') throw new Failed('Missing private message identity or text')
+          return { messageId, text }
+        })
+        out.push({ conversationId, audienceVersion, messages })
       }
+      if (readback !== versions) throw new Failed('A newer private read replaced this one')
+      for (const { conversationId, audienceVersion } of out) versions.set(conversationId, { groupId, channelId, audienceVersion })
       return out
     },
     async privateUnread() {
@@ -129,8 +142,15 @@ export function person(name, device) {
       return conversations.reduce((sum, one) => sum + (one.unread ?? 0), 0)
     },
     async privateSend({ conversationId, text }) {
-      const { groupId } = await where()
-      return device.request('groups.private.send', { groupId, conversationId, clientMessageId: randomBytes(16).toString('hex'), text, mentions: [] })
+      const versions = readback
+      const seen = versions.get(conversationId)
+      versions.delete(conversationId)
+      const { groupId, channelId } = await where()
+      if (versions !== readback || !seen || seen.groupId !== groupId || seen.channelId !== channelId) {
+        throw new Failed('Read the private conversation before replying')
+      }
+      return device.request('groups.private.send', { groupId, conversationId, audienceVersion: seen.audienceVersion,
+        clientMessageId: randomBytes(16).toString('hex'), text, mentions: [] })
     },
     async askBot({ bot, text }) {
       const place = await where()
