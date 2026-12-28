@@ -59,8 +59,8 @@ export function useAnswer<T>(what: string | undefined, ask: () => Promise<T>): {
     const turn = ++last.current
     latest.current().then(
       (answer) => turn === last.current && setHeld({ of, answer }),
-      // What was read last stays; without anything, the page goes on without it.
-      () => turn === last.current && setHeld((now) => (now?.of === of ? now : { of }))
+      // What was read last stays, unless it may not be read any more; without anything, the page goes on without it.
+      (cause: { code?: unknown } | undefined) => turn === last.current && setHeld((now) => (now?.of === of && cause?.code !== 'computer_forbidden' ? now : { of }))
     )
   }, [of])
   useEffect(() => {
