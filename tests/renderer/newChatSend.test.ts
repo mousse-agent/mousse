@@ -310,6 +310,7 @@ describe('Send in a new chat', () => {
     const panels = document.body.appendChild(document.createElement('div'))
     const panelRoot = createRoot(panels)
     const asked = () => calls.filter(({ args }) => JSON.stringify(args)?.includes(id)).map(({ name, args }) => name === 'platformRequest.request' ? String(args[0]) : name)
+    store.setState({ sideCardFits: true, sideCardOn: true, mainAreaOpen: false })
     await act(async () => panelRoot.render(createElement(Fragment, null, ...[FilesPanel, ChangesPanel, PullRequestPanel, ThreadSideCard, ProjectTerminalPanel].map((Panel, key) => createElement(Panel as () => never, { key })))))
     await settle()
     expect(asked()).toEqual([])
@@ -317,6 +318,72 @@ describe('Send in a new chat', () => {
     await release()
     // Once it is there each reads it, as for any chat.
     expect(asked().length).toBeGreaterThan(5)
+    act(() => panelRoot.unmount())
+  })
+
+  it('keeps what is done in its panels with it while it is not made: the side card’s pick, an opened file and Changes', async () => {
+    service.before.create = () => { throw new Error('The disk is full.') }
+    const store = await open()
+    const { FilesPanel } = await import('../../src/renderer/components/FilesPanel')
+    const { ChangesPanel } = await import('../../src/renderer/components/changes/ChangesPanel')
+    const { ThreadSideCard } = await import('../../src/renderer/components/sideCard/ThreadSideCard')
+    const { routeLink } = await import('../../src/renderer/utils/chatLinks')
+    const { fileWorkspaceScope, useFileWorkspaceStore } = await import('../../src/renderer/stores/filesStore')
+    const { useChangesStore } = await import('../../src/renderer/stores/changesStore')
+    const { createQuickAction } = await import('../../src/renderer/lib/quickActions')
+    const { useQuickActionsStore } = await import('../../src/renderer/stores/quickActionsStore')
+    useQuickActionsStore.setState({ profileId: PROFILE, actions: [createQuickAction({ label: 'Review the orchard', kind: 'send-current', payload: 'Review it', projectId: 'p1' })] })
+    await send('Plan the release notes')
+    await settle()
+    const id = store.getState().activeThreadId!
+    expect(isUnmadeChat(store.getState(), id)).toBe(true)
+    const panels = document.body.appendChild(document.createElement('div'))
+    const panelRoot = createRoot(panels)
+    store.setState({ sideCardFits: true, sideCardOn: true, mainAreaOpen: false })
+    await act(async () => panelRoot.render(createElement(Fragment, null, createElement(FilesPanel), createElement(ChangesPanel), createElement(ThreadSideCard))))
+    await settle()
+
+    await act(async () => panels.querySelector<HTMLButtonElement>('.side-card-device-button')!.click())
+    await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find((row) => row.textContent!.includes('New worktree'))!.click())
+    expect(store.getState().composerWorkspaceDrafts[id]).toMatchObject({ projectId: 'p1', worktreeEnabled: true })
+    expect(store.getState().composerWorkspaceDrafts.__blank__?.worktreeEnabled).not.toBe(true)
+    // Its project's quick actions, run from there.
+    expect(panels.querySelector('.side-card-action-list')?.textContent).toContain('Review the orchard')
+
+    await act(async () => { routeLink('docs/notes.md') })
+    await settle()
+    expect(useFileWorkspaceStore.getState().workspaces[fileWorkspaceScope(PROFILE, id, 'p1')]?.openPaths).toEqual(['/work/orchard/docs/notes.md'])
+    expect(panels.textContent).toContain('notes.md')
+
+    // The link's menu names the same file, and nothing selects the chat there.
+    expect(await (await import('../../src/renderer/components/FileLinkMenu')).localLinkPath('docs/notes.md')).toBe('/work/orchard/docs/notes.md')
+    await act(async () => (await import('../../src/renderer/lib/threadActions')).selectOrSettle(id))
+
+    await act(async () => useChangesStore.getState().openUncommitted(id))
+    await settle()
+    // The panel took the request, as the chat's own.
+    expect(useChangesStore.getState().byThread[id]).toMatchObject({ scopeId: 'uncommitted' })
+    expect(useChangesStore.getState().byThread[id]?.requested).toBeUndefined()
+    expect(calls.filter(({ name, args }) => name !== 'threads.create' && JSON.stringify(args)?.includes(id))).toEqual([])
+    act(() => panelRoot.unmount())
+  })
+
+  it('says that its folder on another computer is unavailable when a file link is opened before it is made there', async () => {
+    service.before.create = () => { throw new Error('The disk is full.') }
+    const node = 'nod_0123456789abcdefghjkmnpqrs'
+    const store = await open({ projectId: `${node}:repo`, node, worktreeEnabled: false }, [project, { ...project, id: `${node}:repo`, node }])
+    await send('Plan the release notes')
+    await settle()
+    const id = store.getState().activeThreadId!
+    const { FilesPanel } = await import('../../src/renderer/components/FilesPanel')
+    const { routeLink } = await import('../../src/renderer/utils/chatLinks')
+    const panels = document.body.appendChild(document.createElement('div'))
+    const panelRoot = createRoot(panels)
+    await act(async () => panelRoot.render(createElement(FilesPanel)))
+    await act(async () => { routeLink('docs/notes.md') })
+    await settle()
+    expect(document.body.textContent).toMatch(/The thread’s folder on .* is unavailable\./)
+    expect(calls.filter(({ args }) => JSON.stringify(args)?.includes(parseQualifiedId(id)!.id))).toEqual([])
     act(() => panelRoot.unmount())
   })
 
@@ -417,6 +484,26 @@ describe('a message that cannot go', () => {
   })
 })
 
+describe('messages that come back', () => {
+  it('are both in the box when they have the same words', async () => {
+    let refuse!: (error: Error) => void
+    service.before.create = () => new Promise((_resolve, reject) => { refuse = reject })
+    await open()
+    await send('Hi')
+    await send('Hi')
+    await act(async () => refuse(new Error('The disk is full.')))
+    await settle()
+    expect(input().value).toBe('Hi\n\nHi')
+  })
+
+  it('leave what was typed since as it was, also when it begins as an earlier one did', async () => {
+    const { withWordsBack } = await import('../../src/renderer/lib/newChatSends')
+    expect(withWordsBack('t1', 1, 'Hi', '')).toBe('Hi')
+    // Sent again and taken; then another one comes back ahead of new words.
+    expect(withWordsBack('t1', 2, 'Read it', 'High tide is at nine')).toBe('Read it\n\nHigh tide is at nine')
+  })
+})
+
 describe('a message the service took and then did not run', () => {
   it('is back in the box with its file after a Stop while its worktree is set up, and goes again as the first of that chat', async () => {
     const setup = setUp()
@@ -458,6 +545,25 @@ describe('a message the service took and then did not run', () => {
 })
 
 describe('Stop in a new chat', () => {
+  it.each([['waited in line', true], ['was sent once the first was taken', false]] as const)('gives back a message that %s and is refused after the first one came back, in the order they were sent', async (_when, waits) => {
+    const setup = setUp()
+    const store = await open()
+    await send('First')
+    await settle()
+    const id = store.getState().activeThreadId!
+    let refuse!: (error: Error) => void
+    service.before.send = () => new Promise((_resolve, reject) => { refuse = reject })
+    if (waits) await send('Second')
+    await setup.shown(id)
+    if (!waits) await send('Second')
+    await settle()
+    await stop()
+    expect(input().value).toBe('First')
+    await act(async () => refuse(Object.assign(new Error('Send it again.'), { code: 'first_send_unbound' })))
+    await settle()
+    expect(input().value).toBe('First\n\nSecond')
+  })
+
   it('stops the message that left and takes back the one that waits, in one press', async () => {
     // It left, and the service has not said yet that it took it.
     setUp()
@@ -565,6 +671,24 @@ describe('an answer that is lost', () => {
     expect(service.taken).toEqual([expect.objectContaining({ threadId: id, content: 'Plan the release notes' })])
   })
 
+  it('is not needed to go on: refused for good after a create that broke off, the next Send makes another chat', async () => {
+    service.before.create = () => { throw new Error('The disk is full.') }
+    const store = await open()
+    await send('Plan the release notes')
+    await settle()
+    service.before.create = () => { throw Object.assign(new Error('This chat could not be started. Send it again.'), { code: 'create_request_used' }) }
+    await enter()
+    await settle()
+    expect(input().value).toBe('Plan the release notes')
+    expect(host.textContent).toContain('This chat could not be started. Send it again.')
+    delete service.before.create
+    await enter()
+    await settle()
+    expect(created().map(({ requestId }) => requestId === created()[0].requestId)).toEqual([true, true, false])
+    expect(rows().sort()).toEqual([store.getState().activeThreadId, 'other'].sort())
+    expect(service.taken).toEqual([expect.objectContaining({ content: 'Plan the release notes', threadId: store.getState().activeThreadId })])
+  })
+
   it('of a chat made early on another computer: Send asks for that one, Send again uses it, and nothing asks about it before', async () => {
     const node = 'nod_0123456789abcdefghjkmnpqrs'
     service.after.create = lost
@@ -663,6 +787,44 @@ describe('a chat not made yet', () => {
     expect(store.getState().activeThreadId).not.toBe(id)
   })
 
+  it('discarded while another computer still makes it from before the Send is deleted there once it did', async () => {
+    const node = 'nod_0123456789abcdefghjkmnpqrs'
+    const release = hold('create')
+    const store = await open({ projectId: `${node}:repo`, node, worktreeEnabled: true }, [project, { ...project, id: `${node}:repo`, node }])
+    await type('First')
+    // Its files are still read, so the Send has not asked for it itself.
+    const { newChatPlace, startedChat, discardNewChat } = await import('../../src/renderer/lib/newChatSends')
+    const { takeRemoteChat } = await import('../../src/renderer/lib/remoteChatPreparation')
+    const workspace = { projectId: `${node}:repo`, node: node as never, worktreeEnabled: true }
+    await settle()
+    const early = takeRemoteChat('__blank__', workspace, () => undefined)!
+    expect(newChatPlace(workspace)).toBeTruthy()
+    await act(async () => store.getState().startNewChat(startedChat({ target: early, text: 'First', threads: [], workspace, permissionMode: 'ask' })))
+    await act(async () => discardNewChat(early.id))
+    await settle()
+    expect(calls.filter(({ name }) => name === 'threads.archive')).toEqual([])
+    await release()
+    expect(created()).toHaveLength(1)
+    expect([...service.threads.keys()]).toEqual(['other'])
+  })
+
+  it('discarded, and made while another profile is open, is deleted in its own profile', async () => {
+    const release = hold('create')
+    const store = await open()
+    await send('First')
+    const id = store.getState().activeThreadId!
+    const { discardNewChat } = await import('../../src/renderer/lib/newChatSends')
+    await act(async () => discardNewChat(id))
+    await act(async () => store.getState().activateProfile('prf_other'))
+    await release()
+    const asked = () => calls.filter(({ name }) => ['threads.archive', 'threads.delete'].includes(name)).map(({ name, args }) => [name, args[0]])
+    expect(asked()).toEqual([])
+    await act(async () => store.getState().activateProfile(PROFILE))
+    await settle()
+    expect(asked()).toEqual([['threads.archive', id], ['threads.delete', id]])
+    expect([...service.threads.keys()]).toEqual(['other'])
+  })
+
   it('discarded from a menu opened before it was made, while its message still goes, is deleted all the same', async () => {
     const release = hold('send')
     const store = await open()
@@ -729,6 +891,30 @@ describe('a chat not made yet', () => {
     expect(host.textContent).toContain('report.pdf')
     expect(store.getState().composerReferences[id]).toEqual([expect.objectContaining({ title: 'Other chat' })])
     expect(service.taken).toEqual([])
+  })
+
+  it.each([['after the person is back', true], ['while the other profile is open', false]] as const)('has the message that left back in its box when it is refused %s', async (_when, backFirst) => {
+    let refuse!: (error: Error) => void
+    service.before.send = () => new Promise((_resolve, reject) => { refuse = reject })
+    const store = await open()
+    await send('First')
+    await settle()
+    const id = store.getState().activeThreadId!
+    const refused = async () => { await act(async () => refuse(new Error('The model is not available.'))); await settle() }
+    const back = async () => {
+      await act(async () => { store.getState().activateProfile(PROFILE); store.setState({ profileReady: true, workspaceReady: true }); store.getState().setThreads([other, service.threads.get(id)!]); store.getState().switchToThread(id) })
+      await settle()
+    }
+    await act(async () => store.getState().activateProfile('prf_other'))
+    if (!backFirst) await refused()
+    expect(Object.values(store.getState().composerDrafts)).toEqual([])
+    await back()
+    if (backFirst) await refused()
+    expect(input().value).toBe('First')
+    delete service.before.send
+    await enter()
+    await settle()
+    expect(service.taken).toEqual([expect.objectContaining({ threadId: id, content: 'First' })])
   })
 
   it('takes its messages back to the box on Stop, and sends none of them', async () => {

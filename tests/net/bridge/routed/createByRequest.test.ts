@@ -75,6 +75,20 @@ describe('a window’s create request', () => {
     expect(all().find(({ id }) => id === thread.id)?.deletedAt ?? 'gone').toBeTruthy()
   })
 
+  it('is over when making its chat broke off half way: it is refused from then on, and another request makes one', async () => {
+    const requestId = crypto.randomUUID()
+    const id = await threadIdOfRequest(requestId)
+    const { lifecycleStore } = t.owner.threads
+    const register = lifecycleStore.registerTask.bind(lifecycleStore)
+    const broken = vi.spyOn(lifecycleStore, 'registerTask').mockImplementation((task) => { register(task); throw new Error('The disk is full.') })
+    await expect(make(requestId)).rejects.toThrow('The disk is full.')
+    broken.mockRestore()
+    expect(lifecycleStore.get(id)).toBeDefined()
+    await expect(make(requestId)).rejects.toMatchObject(USED)
+    expect((await make(crypto.randomUUID())).thread.id).not.toBe(id)
+    expect(all().some((thread) => thread.id === id)).toBe(false)
+  })
+
   it('never reaches a chat it did not make: one already there under its id is refused, and answers nothing of it', async () => {
     const requestId = crypto.randomUUID()
     t.owner.threads.createThread('Kept to itself', undefined, undefined, { id: await threadIdOfRequest(requestId), localOnly: true })

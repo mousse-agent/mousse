@@ -166,7 +166,7 @@ import { ArchiveKeptNotice } from '../chat/components/ArchiveKeptNotice'
 import { CommandInfoNotice, GoalNotice } from '../chat/components/GoalNotice'
 import { composerThreadActions } from '../lib/composerThreadActions'
 import { isUnmadeChat, type NewChat } from '../lib/newChats'
-import { discardNewChat, firstMessageOver, forgetRequest, isInLine, lineTaken, lineUp, makeOnce, newChatIds, newChatMade, newChatPlace, startedChat, stopLine, typedAfterSend, type PlaceInLine } from '../lib/newChatSends'
+import { discardNewChat, firstMessageOver, forgetRequest, isInLine, lineTaken, lineUp, makeOnce, newChatIds, newChatMade, newChatPlace, startedChat, stopLine, typedAfterSend, withWordsBack, type PlaceInLine } from '../lib/newChatSends'
 import { newThreadPickFor } from '../lib/newThreadPicks'
 import { chatChoicesOf, type ComposerWorkspace, composerWorkspaceFor, isComposerWorkspaceLocked, isThreadTurnActive, workspaceOnOtherComputer, workspacePendingKey, isNewEmptyThread, isOtherComputersThread, isWorkspacePending, newThreadWorktree, rememberedChoiceOf, withoutPicks, workspaceWithExpiry, workspaceWithPrivate } from '../lib/newThread'
 import { AddRemoteProjectDialog, ComposerProjectPicker, ComposerThreadSettings, type ComposerDeviceProps } from './ComposerWorkspaceToolbar'
@@ -1665,7 +1665,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         const observed = pendingQueue?.observed
         const uncertain = isOutcomeUncertain(error) || errorCodeOf(error) === 'workspace_connection_lost'
         sendIds.current.settle(signature, requestId, observed ? 'arrived' : uncertain ? 'unknown' : 'refused')
-        if (pane.getState().profileId !== profileId) return
+        // Refused with another profile on screen: a new chat's message is back in its box once its own shows (`lineUp`).
+        if (pane.getState().profileId !== profileId) return options?.turn && !observed && !uncertain ? false : undefined
         // A computer that could not be read is asked again until it answers, whatever thread is shown, so a message never
         // stays on its way for good. Only while this is still the send to settle, or one still to take out there.
         const unsettled = () => pane.getState().profileId === profileId &&
@@ -2110,7 +2111,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     ? { instanceId: selectedInstanceId, llmProvider: selectedLlmProvider, model: selectedModel.model, ...(selectedModel.effort ? { effort: selectedModel.effort } : {}) }
     : undefined
 
-  const handleSend = async (skillMode?: SkillChatMode, options?: { steer?: boolean; skipQuestions?: boolean; spoken?: true; requestId?: string; text?: string; onAdmitted?: () => void; onUnsent?: () => void; onThread?: (threadId: string) => void }): Promise<boolean | undefined> => {
+  const handleSend = async (skillMode?: SkillChatMode, options?: { steer?: boolean; skipQuestions?: boolean; spoken?: true; requestId?: string; text?: string; onAdmitted?: () => void; onUnsent?: (saved?: true) => void; onThread?: (threadId: string) => void }): Promise<boolean | undefined> => {
     // Where this computer may not write nothing goes, also what voice chat heard as it ended: the words stay a draft.
     if (!pane.getState().workspaceReady || cannotWrite) return
     const sendKey = workspacePendingKey(profileId, activeThreadId)
@@ -2125,6 +2126,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       if (!read || now.profileId !== profileId || now.activeThreadId !== shown) return
       return handleSendRef.current?.(skillMode, options)
     }
+    const sentAt = performance.now()
     const spokenText = options?.text
     // Spoken words join the running turn, and leave an open question to the screen (`mayAnswerCard`).
     const steers = Boolean(options?.steer || options?.spoken)
@@ -2219,18 +2221,16 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       else for (const id of [activeThreadId, pane.getState().activeThreadId]) if (storedDraft(id) === draft) clearComposerDraft(id)
     }
     // A message that did not go comes back to the composer: ahead of what the clear kept, as the draft was; never over
-    // a message typed since.
-    const unsentText = (current: string, sent: string) =>
-      spokenText !== undefined ? current : !current || current === sent ? draft : keptTyped && current === keptTyped ? draft + keptTyped : current
+    // a message typed since. Spoken words are put back by voice chat, unless they are in the saved draft of a profile left.
     const restoreUnsent = () => {
       const key = composerMediaKey(targetThreadId)
       changeMedia(key, (held) => ({ files: [...attachedFiles, ...held.files], voice: [...voiceMessages, ...held.voice] }))
-      if (pane.getState().profileId !== profileId) return
+      if (pane.getState().profileId !== profileId) return options?.onUnsent?.(true)
       flushComposerDraft()
       options?.onUnsent?.()
       const state = pane.getState()
       const current = state.composerDrafts[key] ?? ''
-      state.setComposerDraft(targetThreadId, spokenText === undefined && current && current !== text && current !== keptTyped ? [draft, current].filter(Boolean).join('\n\n') : unsentText(current, text))
+      if (spokenText === undefined) state.setComposerDraft(targetThreadId, keptTyped && current === keptTyped ? draft + current : withWordsBack(targetThreadId, sentAt, draft, current))
       sentReferences.forEach((reference) => state.addComposerReference(targetThreadId, reference))
       restoreReply()
     }
@@ -2994,7 +2994,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     const voicePane = { getState: pane.getState, subscribe: pane.subscribe, closed: () => closedRef.current }
     const keepIn = (threadId: string | null, text: string, instead?: string) => {
       flushComposerDraft()
-      keepUnsentWords(threadId, text, instead)
+      keepUnsentWords(profileId, threadId, text, instead)
     }
     // The target's send options (`spoken`, which asks for a reply that reads well aloud) go into Send with the words.
     // It resolves once the thread has the message (saved or queued), not when the turn it starts ends: voice chat then
@@ -3003,10 +3003,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       let admitted = false
       let threadId = pane.getState().activeThreadId
       let kept = false
-      const keep = () => {
+      const keep = (saved?: true) => {
         if (kept) return
         kept = true
-        keepIn(threadId, text)
+        if (!saved) keepIn(threadId, text)
       }
       const admit = () => {
         admitted = true
@@ -3053,7 +3053,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
           send(text, options, (made) => { now.threadId = made }))
       }
     }
-  }, [voiceKey, voiceThreadId, pane, flushComposerDraft])
+  }, [profileId, voiceKey, voiceThreadId, pane, flushComposerDraft])
   const voiceChat = useVoiceChat(voiceChatSource)
 
   return (

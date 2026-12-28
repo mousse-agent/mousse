@@ -23,18 +23,20 @@ import { useSideCardPresence } from './useSideCardPresence'
 import './sideCard.css'
 
 interface SideCardSectionsProps {
+  /** The chat on screen by its own id, for its draft; `threadId` is null while the service does not have it. */
+  chatId: string | null
   threadId: string | null
   projectId: string | null
 }
 
 /** The card's sections, in order. */
-export function SideCardSections({ threadId, projectId }: SideCardSectionsProps) {
+export function SideCardSections({ chatId, threadId, projectId }: SideCardSectionsProps) {
   return (
     <>
-      <DeviceSection threadId={threadId} projectId={projectId} />
+      <DeviceSection threadId={chatId} projectId={projectId} />
       <TodoSection threadId={threadId} projectId={projectId} />
       <GitSection threadId={threadId} projectId={projectId} />
-      <ActionsSection threadId={threadId} projectId={projectId} />
+      <ActionsSection threadId={chatId} projectId={projectId} />
       <ScheduledJobsSection threadId={threadId} projectId={projectId} />
       <LineageSection threadId={threadId} projectId={projectId} />
       <StartedThreadsSection threadId={threadId} projectId={projectId} />
@@ -64,6 +66,7 @@ export function ThreadSideCard() {
   const overlay = useSideCardMode() === 'overlay'
   const mainAreaOpen = useAppStore((s) => s.mainAreaOpen)
   const setSideCardFits = useAppStore((s) => s.setSideCardFits)
+  const chatId = useAppStore((s) => s.activeThreadId)
   const threadId = useAppStore(shownServiceThread)
   const projectId = useAppStore((s) => s.threads.find((thread) => thread.id === s.activeThreadId)?.projectId ?? null)
 
@@ -183,7 +186,7 @@ export function ThreadSideCard() {
           data-shown={shown}
           inert={!shown}
         >
-          <SideCardSections threadId={threadId} projectId={projectId} />
+          <SideCardSections chatId={chatId} threadId={threadId} projectId={projectId} />
         </section>
       )}
     </div>

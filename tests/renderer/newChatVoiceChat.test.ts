@@ -217,6 +217,54 @@ it('puts the words of a spoken first message back once when the service took it 
   expect(store.getState().messages).toEqual([])
 })
 
+describe('words not sent before the person went to another profile', () => {
+  const profile = async (id: string) => {
+    const store = await app()
+    await act(async () => { store.getState().activateProfile(id); store.setState({ profileReady: true, workspaceReady: true }) })
+    await settle()
+    return store.getState().composerDrafts
+  }
+
+  it('of a new chat still being made wait in its box in the first profile, once', async () => {
+    window.localStorage.clear()
+    const store = await app()
+    await act(async () => store.getState().activateProfile('prf_test'))
+    await open(null)
+    let answer!: () => void
+    const held = new Promise<void>((resolve) => { answer = resolve })
+    window.mousse.threads.create = (async (_name: unknown, _project: unknown, opts: { requestId?: string }) => { made = await idOfCreate(opts, 'made'); await held; return emptyThread(made) }) as never
+    await startVoice()
+    audio.words = 'plan the release notes'
+    await act(async () => { audio.hear!('started'); audio.hear!('ended') })
+    await until(() => expect(Object.keys(store.getState().newChats)).toHaveLength(1))
+    await settle()
+    await profile('prf_other')
+    await act(async () => answer())
+    await settle()
+    expect(store.getState().composerDrafts).toEqual({})
+    expect(await profile('prf_test')).toEqual({ [made]: 'plan the release notes' })
+  })
+
+  it('that were to follow a first message on its way go nowhere, and wait in that chat’s box in the first profile', async () => {
+    window.localStorage.clear()
+    const store = await app()
+    await act(async () => store.getState().activateProfile('prf_test'))
+    const { lineUp } = await import('../../src/renderer/lib/newChatSends')
+    const { createThreadVoiceTarget } = await import('../../src/renderer/voice/threadVoiceTarget')
+    store.setState({ activeThreadId: 'other', messages: [] })
+    const first = lineUp('prf_test', 'empty', 'plan the release notes', [], () => undefined)
+    first.go()
+    const target = createThreadVoiceTarget(store, 'empty', async () => undefined)
+    const said = Promise.resolve(target.send('and the changelog', { requestId: 'said-1' })).catch((error: Error) => error)
+    await profile('prf_other')
+    first.taken()
+    expect(await said).toBeInstanceOf(Error)
+    expect(sentTo).toEqual([])
+    expect(store.getState().composerDrafts).toEqual({})
+    expect(await profile('prf_test')).toEqual({ empty: 'and the changelog' })
+  })
+})
+
 describe('a spoken message with a part that could not be heard', () => {
   it('waits in the box of its chat, also when another chat shows by then, and Retry completes it there', async () => {
     await open(null)

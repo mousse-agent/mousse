@@ -18,6 +18,22 @@ export function typedAfterSend(sent: string, now: string): string {
   return now.length > sent.length && now.startsWith(sent) ? now.slice(sent.length) : ''
 }
 
+const givenBack = new Map<string, Array<{ sentAt: number; words: string }>>()
+
+/** `box` with `words` back in it: ahead of what was typed since, and in the order they were sent with others that came back. */
+export function withWordsBack(threadId: string | null, sentAt: number, words: string, box: string): string {
+  const back = [{ sentAt, words }]
+  let rest = box
+  for (const earlier of givenBack.get(threadId ?? '') ?? []) {
+    if (rest !== earlier.words && !rest.startsWith(`${earlier.words}\n\n`)) break
+    back.push(earlier)
+    rest = rest.slice(earlier.words.length + 2)
+  }
+  back.sort((a, b) => a.sentAt - b.sentAt)
+  givenBack.set(threadId ?? '', back)
+  return [...back.map((entry) => entry.words), rest].filter(Boolean).join('\n\n')
+}
+
 /**
  * What a new chat is made with that its message does not bring: sent again with the same, it is asked for as the same
  * chat, else as another. The service compares the same (`threadOfRequest`).
@@ -103,6 +119,14 @@ function changeNewChat(id: string, change: (chat: NewChat) => NewChat | undefine
 
 const making = new Map<string, Promise<unknown>>()
 
+/** What other computers were asked to make while its first message was typed (`remoteChatPreparation.ts`), until they answer. */
+const askedEarly = new Map<string, Promise<unknown>>()
+
+export function noteAskedEarly(id: string, created: Promise<unknown>): void {
+  askedEarly.set(id, created)
+  void created.finally(() => askedEarly.delete(id))
+}
+
 /**
  * Makes the chat `id`, a new or a side one, on the computer that runs it. Asked again while it is being made, it is that
  * one making; after an answer that never came it is the same request, which the service answers with the same chat.
@@ -167,6 +191,16 @@ function endLine(threadId: string, from: number, discard?: true): void {
   }
 }
 
+/** Runs `then` with the profile on screen, now or once the person is back in it: a box can be written only there. */
+export function inProfile(profileId: string, then: () => void): void {
+  if (useAppStore.getState().profileId === profileId) return then()
+  const stop = useAppStore.subscribe((state) => {
+    if (state.profileId !== profileId) return
+    stop()
+    then()
+  })
+}
+
 export interface PlaceInLine {
   /** Resolves when every message before this one was taken, or when it returned to the box. */
   turn: Promise<Turn>
@@ -215,9 +249,12 @@ export function lineUp(profileId: string, threadId: string, words: string, refer
       if (entry.stopped) void stopThreadNow(threadId).catch(() => undefined)
     },
     back: () => {
-      if (place() !== -1) return endLine(threadId, place())
-      if (taken) giveBack()
-      taken = false
+      if (place() === -1 && !taken) return
+      inProfile(profileId, () => {
+        if (place() !== -1) return endLine(threadId, place())
+        if (taken) giveBack()
+        taken = false
+      })
     },
     over: () => !taken && place() === -1
   }
@@ -233,21 +270,23 @@ export async function lineTaken(threadId: string): Promise<boolean> {
   return await lines.get(threadId)?.at(-1)?.settled !== 'back'
 }
 
+/** Returns what has not left yet to the box, and says from which place on that was (-1: all of it has left). */
+function giveBackWaiting(threadId: string): number {
+  const from = lines.get(threadId)?.findIndex((entry) => !entry.gone) ?? -1
+  if (from !== -1) endLine(threadId, from)
+  return from
+}
+
 /** Stop: what has not left yet returns to the box. Whether that is all, so that the service has nothing to stop. */
 export function stopLine(threadId: string): boolean {
   const line = lines.get(threadId) ?? []
-  const from = line.findIndex((entry) => !entry.gone)
   for (const entry of line) if (entry.gone) entry.stopped = true
-  if (from !== -1) endLine(threadId, from)
-  return from === 0 && !line[0]!.after
+  return giveBackWaiting(threadId) === 0 && !line[0]!.after
 }
 
 // What waited in the profile left is a draft there (`lineUp`), and never goes by itself.
 useAppStore.subscribe((state, previous) => {
-  if (state.profileId !== previous.profileId) for (const threadId of [...lines.keys()]) {
-    stopLine(threadId)
-    endLine(threadId, 0, true)
-  }
+  if (state.profileId !== previous.profileId) for (const threadId of [...lines.keys()]) giveBackWaiting(threadId)
 })
 
 /**
@@ -268,8 +307,12 @@ export function discardNewChat(threadId: string): void {
   changeNewChat(threadId, () => undefined, () => undefined)
   store.setComposerWorkspaceDraft(threadId)
   if (!chat.asked) return
-  void (making.get(threadId) ?? Promise.resolve()).catch(() => undefined)
+  // Each asked in the chat's own profile: a request goes to the one on screen.
+  const itsProfile = () => new Promise<void>((resolve) => inProfile(store.profileId, resolve))
+  void Promise.allSettled([making.get(threadId), askedEarly.get(threadId)])
+    .then(itsProfile)
     .then(() => window.mousse.threads.archive(threadId, true, { force: true }))
+    .then(itsProfile)
     .then(() => window.mousse.threads.delete(threadId))
     // It was never made, or could not be deleted: then the next list shows it.
     .catch(() => undefined)

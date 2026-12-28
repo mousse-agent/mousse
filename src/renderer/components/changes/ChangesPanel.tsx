@@ -151,6 +151,7 @@ function readsInOrder(): () => () => boolean {
  * file cards (only the open card renders a diff) and a footer with one next step.
  */
 export function ChangesPanel() {
+  const chatId = useAppStore((s) => s.activeThreadId)
   const threadId = useAppStore(shownServiceThread)
   const thread = useAppStore((s) => s.threads.find((item) => item.id === s.activeThreadId))
   const phase = useAppStore((s) => (s.activeThreadId ? s.turnStates[s.activeThreadId]?.phase : undefined))
@@ -165,7 +166,7 @@ export function ChangesPanel() {
   const scopeThreadId = location.workspaceThreadId
   const generation = location.workspaceGeneration
   const gitScope = useMemo(() => gitScopeFor({ projectId: scopeProjectId, workspaceThreadId: scopeThreadId, workspaceGeneration: generation }), [scopeProjectId, scopeThreadId, generation])
-  const stateKey = threadId ?? (folderId ? `folder:${folderId}` : null)
+  const stateKey = chatId ?? (folderId ? `folder:${folderId}` : null)
   const threadState = useChangesStore((s) => (stateKey ? s.byThread[stateKey] : undefined))
   const viewed = useChangesStore((s) => s.viewed)
   const computer = useComputer(thread?.node)

@@ -1,7 +1,7 @@
 import type { NodeId } from '../../shared/net'
 import type { Thread } from '../../shared/types'
 import { isThreadStarted } from '../../shared/threadTitle'
-import { newChatIds, type NewChatIds } from './newChatSends'
+import { newChatIds, noteAskedEarly, type NewChatIds } from './newChatSends'
 import type { ComposerWorkspace } from './newThread'
 
 /**
@@ -59,7 +59,9 @@ export function takeRemoteChat(draftId: string, workspace: Workspace, current: (
   early.delete(draftId)
   if (!entry?.ids || entry.key !== keyOf(workspace)) return undefined
   const listed = current(entry.ids.id)
-  return listed && (isThreadStarted(listed) || listed.archivedAt) ? undefined : { ...entry.ids, asked: true, created: entry.created }
+  if (listed && (isThreadStarted(listed) || listed.archivedAt)) return undefined
+  noteAskedEarly(entry.ids.id, entry.created)
+  return { ...entry.ids, asked: true, created: entry.created }
 }
 
 /** Forgets every early chat (tests). */

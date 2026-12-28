@@ -134,9 +134,8 @@ export async function openAndSelect(threadId: string, options?: { keepWorkspace?
     if (store.messages.length > 0 || (thread && !isThreadStarted(thread))) return
   }
   if (isUnmadeChat(store, threadId)) {
-    ++selectionRequest
     store.switchToThread(threadId)
-    return showNoThread()
+    return selectOrSettle(threadId)
   }
   const opening = store.openThreadWhenReady(threadId, options)
   await selectOrSettle(threadId, opening)
@@ -151,6 +150,7 @@ let selectionRequest = 0
  */
 export async function selectOrSettle(threadId: string, opening: 'cached' | 'held' | false = false): Promise<void> {
   const request = ++selectionRequest
+  if (isUnmadeChat(useAppStore.getState(), threadId)) return showNoThread()
   const current = () => selectionRequest === request
   if (opening === 'held') {
     const hold = isQualifiedId(threadId) ? OPENING_CUE_MS : OPEN_THREAD_HOLD_MS

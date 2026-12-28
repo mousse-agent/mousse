@@ -402,6 +402,14 @@ export async function remoteFilesRoot(profileId: string | null, threadId: string
   return openRoutedFilesRoot(`${profileId}:${threadId}`, threadId, 0, accept)
 }
 
+/** The folder a file link in a thread of this computer is read from. A chat not made yet has its project's. */
+export async function linkFilesRoot(threadId: string | null): Promise<string> {
+  const state = useAppStore.getState()
+  if (!isUnmadeChat(state, threadId)) return window.mousse.app.getFilesRoot(threadId)
+  const { projectId } = state.threads.find((thread) => thread.id === threadId) ?? {}
+  return state.projects.find((project) => project.id === projectId)?.path ?? window.mousse.app.getFilesRoot(null)
+}
+
 /**
  * The folder the Files panel and the terminal name for the selected thread. Empty with `unavailable` when the
  * lookup finished without one, so a panel says why instead of loading forever.
