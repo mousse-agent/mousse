@@ -29,6 +29,8 @@ export interface AppletRuntimeOptions {
    * comes back, so a copy shown read only never saves over newer state there.
    */
   bot?: AppletConversation['bot']
+  /** Takes text the applet hands back right after a press in it. False: its chat could not take it. */
+  onInput: (text: string) => boolean
 }
 
 /** Mounts begin this far before the card scrolls into view, so its page is usually ready when it arrives. */
@@ -50,7 +52,9 @@ function slotMayBeFree() {
  * main, which may then release its page for a newer applet; a released card starts again when it comes back.
  */
 export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, options: AppletRuntimeOptions) {
-  const { host, threadId, profileId, reference, enabled, restart, bot } = options
+  const { host, threadId, profileId, reference, enabled, restart, bot, onInput } = options
+  const takeInput = useRef(onInput)
+  takeInput.current = onInput
   const botId = bot?.botId
   const messageId = bot?.messageId
   const botOffline = Boolean(bot?.offline)
@@ -67,10 +71,10 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
   const heightKey = host === 'transcript' ? appletHeightKey(profileId, threadId, reference.revisionId) : null
   const [measured, setMeasured] = useState<{ key: string | null; height: number } | null>(null)
   const height = measured && measured.key === heightKey ? measured.height : heightKey ? rememberedAppletHeight(heightKey) : null
-  const [conversationInput, setConversationInput] = useState<string | null>(null)
+  const [inputRefused, setInputRefused] = useState(false)
 
   useEffect(() => {
-    setConversationInput(null)
+    setInputRefused(false)
     setFailure(null)
   }, [profileId, threadId, reference.revisionId])
 
@@ -242,7 +246,7 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
         webview.current?.dispatchEvent(new WheelEvent('wheel', { deltaY: event.deltaY, deltaMode: 0, bubbles: true }))
       if (event.type === 'escape') webview.current?.blur()
       if (event.type === 'conversation-input' && typeof event.text === 'string')
-        setConversationInput(event.text.slice(0, 8000))
+        setInputRefused(!takeInput.current(event.text))
     }
     const unsubscribe = api.onEvent(receive)
     return () => {
@@ -277,7 +281,7 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
   ])
 
   return {
-    runtime, webview, src, ready, height, conversationInput, setConversationInput, readOnly,
+    runtime, webview, src, ready, height, inputRefused, readOnly,
     error: failure?.message ?? null,
     retryLoad: failure?.retry,
     /** The error is the page's own: it belongs with the preview, and goes when the preview starts again. */

@@ -748,6 +748,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - You can now have up to 16 editor windows open on another computer through Mousse. Before, the fifth was refused. Update Mousse on both computers.
 - A picture an agent or a bot shows in a reply now stays in the chat, here and on your other computers, also after its file is deleted or drawn anew. Before, it was gone or changed with the file.
 - On Windows computers with an ARM processor, updates now keep the ARM version of Mousse. Before, an update replaced it with the slower x64 version.
+- What you hand back from an applet with its own button now goes straight into your message, with nothing to confirm first.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

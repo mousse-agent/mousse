@@ -21,7 +21,9 @@ Each guest has no preload, Node integration, desktop bridge, persistent browser 
 
 Pictures from the web (`docs/plans/web-pictures.md`) reach a page without giving it a network. `applets:mount` hands the manager the picture addresses its source writes out and a way to read one through the service. The manager reads them all as the page starts, whatever the page does. The page's policy then allows `https:` images, its session lets through only an image request for a listed address, and the session's own `https:` handler answers that from the bytes already read. Nothing in the session ever reaches the web, and an applet that names no picture keeps a policy with no `https:` at all. The response also carries an empty `Connection-Allowlist`: it names no host the page may connect to, and listed pictures still load, since the session answers them itself.
 
-The public `window.mousseApplet` API reports bounded, untrusted state, size, errors, and explicit conversation requests. Host ownership comes from authenticated GUI IPC and durable bundle lookup, never generated source. Console transport is restricted to the private bounded bootstrap sender. Browser dialogs and printing are disabled.
+The public `window.mousseApplet` API reports bounded, untrusted state, size, errors, and text for the conversation. Host ownership comes from authenticated GUI IPC and durable bundle lookup, never generated source. Console transport is restricted to the private bounded bootstrap sender. Browser dialogs and printing are disabled.
+
+Text the page hands back (`requestConversationInput`) goes straight to the end of its chat's draft and is never sent by itself, so the manager passes it on only right after a press in that page, one text for each press. Whether the page was pressed is Chromium's answer (its transient user activation, which lasts about five seconds), read from an isolated world the page's scripts can't reach; the page's input events tell one press from the next. A page that calls it on load, on a timer or in a loop adds nothing. While the text an applet added last still stands in the draft unchanged, its next text takes that one's place (`appletActions.ts`).
 
 ## Stopping a page
 
@@ -52,7 +54,7 @@ For a guest that was released and must start again, the owner/profile manager ke
 
 `node scripts/check-in-thread-applets.mjs` runs the production card, preload and IPC: the minted address with no renderer session, a click saved through IPC, the page under the composer and a menu, an inner scroller taking the wheel before the conversation does, the same page and unsaved state after scrolling away, and a live theme change.
 
-`tests/applet-runtime-input-electron.test.ts` covers which wheel turns the page reports and which scroll the conversation; `tests/renderer/appletWebview.test.ts` covers when a card starts, parks, restarts and closes its page; `tests/applet-pictures-electron.test.ts` shows pictures from the web in a real page that then tries to send out what was typed into it, with Chromium's network log as the witness.
+`tests/applet-runtime-input-electron.test.ts` covers which wheel turns the page reports and which scroll the conversation, and when the text a page hands back is passed on; `tests/renderer/appletWebview.test.ts` covers when a card starts, parks, restarts and closes its page; `tests/applet-pictures-electron.test.ts` shows pictures from the web in a real page that then tries to send out what was typed into it, with Chromium's network log as the witness.
 
 Measured against the native view on macOS with three running applets: the same guest memory (about 275 MB together), the whole app within 5 MB, no idle CPU, and the same 50 to 90 ms from mount to ready.
 
