@@ -42,6 +42,14 @@ let link: PermissionCall | undefined
 let era = 0
 /** How many places on screen show an entry. The others are read again when they are next needed. */
 const shown = new Map<string, number>()
+/** How many of those places may ask now (`useGroupRead`, `when`). While none may, what is to be asked is owed. */
+const asking = new Map<string, number>()
+const owed = new Set<string>()
+const tally = (places: Map<string, number>, key: string, by: 1 | -1) => {
+  const now = (places.get(key) ?? 0) + by
+  if (now) places.set(key, now)
+  else places.delete(key)
+}
 /** The newest question for each entry: an older answer is not shown over a newer one. */
 const asks = new Map<string, number>()
 /** Being asked now, by its question. The Groups client takes few requests at a time: one is enough for all places. */
@@ -105,6 +113,7 @@ export function resetPermissions() {
   ahead = { requests: 0, waiting: [] }
   for (const go of waiting) go()
   underway.clear()
+  owed.clear()
   for (const key of [...retries.keys()]) forgetRetry(key)
   for (const listener of listeners) listener({})
   unanswered.clear()
@@ -188,6 +197,8 @@ function readShown(about: (entry: Pick<Entry, 'method' | 'input'>) => boolean) {
 
 async function read(key: string, { method, input }: Pick<Entry, 'method' | 'input'>) {
   if (!link || !get().offered.has(method)) return
+  if (!asking.has(key)) return void owed.add(key)
+  owed.delete(key)
   const ask = ++count
   const since = era
   asks.set(key, ask)
@@ -201,6 +212,8 @@ async function read(key: string, { method, input }: Pick<Entry, 'method' | 'inpu
     // One question at a time, too. A newer one does not wait for the answer it replaces.
     while (current() && (ahead.requests || (ahead.reading && ahead.reading.key !== key))) await new Promise<void>((resolve) => ahead.waiting.push(resolve))
     if (!current()) return
+    // No place may ask any more: it was covered, or closed, while this waited.
+    if (!asking.has(key)) return void owed.add(key)
     place = ahead
     place.reading = mine
     const value = await link(method, input as never)
@@ -227,7 +240,10 @@ async function read(key: string, { method, input }: Pick<Entry, 'method' | 'inpu
   }
 }
 
-/** A read that stays current while it is shown. Without an `input`, or where it is not offered, it is empty. `when`: not asked for before. */
+/**
+ * A read that stays current while it is shown. Without an `input`, or where it is not offered, it is empty. `when`: asked
+ * for only while this is true. What was read before stays, and what changed meanwhile is asked once, then.
+ */
 export function useGroupRead<M extends GroupPermissionMethod>(method: M, input: Input<M> | undefined, when = true): PermissionRead<M> & { reload(): void } {
   const offered = useGroupPermissions((s) => s.offered.has(method))
   const key = input && offered ? keyOf(method, input) : ''
@@ -240,12 +256,12 @@ export function useGroupRead<M extends GroupPermissionMethod>(method: M, input: 
   }, [key, method])
   useEffect(() => {
     if (!key) return
-    shown.set(key, (shown.get(key) ?? 0) + 1)
-    if (when && !get().entries.has(key) && !underway.has(key)) ask()
+    tally(shown, key, 1)
+    if (when) tally(asking, key, 1)
+    if (when && (owed.has(key) || (!get().entries.has(key) && !underway.has(key)))) ask()
     return () => {
-      const left = shown.get(key)! - 1
-      if (left) shown.set(key, left)
-      else shown.delete(key)
+      tally(shown, key, -1)
+      if (when) tally(asking, key, -1)
     }
   }, [key, ask, when, turn])
   return { value: entry?.value, failed: entry?.failed, reload: ask }
