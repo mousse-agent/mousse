@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import type { AppUpdater } from 'electron-updater'
 import type { UpdaterBackend } from './DesktopUpdater'
 
 // Adapters over electron-updater internals (6.x), kept free of Electron so they can be tested against a fake.
@@ -23,6 +24,16 @@ export function reportInstallerLaunch(autoUpdater: object): void {
     quitAndInstall(isSilent, isForceRunAfter)
     return launched
   }
+}
+
+/**
+ * On Windows, electron-updater takes the first installer of a feed that names none for the running architecture, so a
+ * release without the arm64 installer would replace an arm64 Mousse with the x64 app, which then stays x64. This
+ * counts such a release as no update.
+ */
+export function requireArm64Installer(autoUpdater: Pick<AppUpdater, 'isUpdateSupported'>): void {
+  const isSupported = autoUpdater.isUpdateSupported
+  autoUpdater.isUpdateSupported = (info) => info.files.some(({ url }) => url.endsWith('-arm64.exe')) && isSupported(info)
 }
 
 /** How long Squirrel.Mac may take to unpack and check a macOS update once the install starts. */

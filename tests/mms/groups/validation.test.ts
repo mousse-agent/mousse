@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { validHostedInput, validInput, validReply, validWatchAck, watchEvent } from '../../../src/mms/groups/validation'
+import { readChannelAudience, validHostedInput, validInput, validPermissionInput, validReply, validWatchAck, watchEvent } from '../../../src/mms/groups/validation'
 import { HOSTED_GROUP_METHODS, type GroupSend } from '../../../src/shared/groups'
 
 const groupId = 'a'.repeat(32)
@@ -25,6 +25,32 @@ const summary = {
   membersCanInvite: true,
   channels: [general]
 }
+
+describe('Group permissions', () => {
+  it('requires explicit readers, safe versions and exact private sends', () => {
+    const { channelId: _channel, ...body } = send
+    const input = { ...body, conversationId: channelId, audienceVersion: 1 }
+    expect(validPermissionInput('groups.private.send', input)).toBe(true)
+    for (const patch of [
+      { audienceVersion: Number.MAX_SAFE_INTEGER + 1 }, { conversationId: undefined }, { channelId },
+      { mentions: new Array(1) }, { mentions: Object.assign([botA], { extra: 'not sent' }) }
+    ]) expect(validPermissionInput('groups.private.send', { ...input, ...patch })).toBe(false)
+    const role = { groupId, opId: 'id', name: 'Release', memberIds: [memberId], expectedVersion: 0 }
+    expect(validPermissionInput('groups.roles.save', role)).toBe(true)
+    for (const memberIds of [[memberId, memberId], new Array(1), Object.defineProperty([], 0, { enumerable: true, get: () => memberId })])
+      expect(validPermissionInput('groups.roles.save', { ...role, memberIds })).toBe(false)
+  })
+
+  it('counts a channel member who runs two bots once and adds no other reader', () => {
+    const reply = {
+      ...channel, revision: '12', open: false,
+      readers: [{ memberId, name: 'Sam', role: 'member', because: ['member', 'botOwner'] }],
+      bots: [botA, '2'.repeat(32)].map((botId) => ({ botId, ownerMemberId: memberId, name: 'Scout' }))
+    }
+    expect(readChannelAudience(channel, reply)?.readers).toEqual([{ memberId, name: 'Sam', why: 'member' }])
+    expect(readChannelAudience(channel, { ...reply, readers: [...reply.readers, ...reply.readers] })).toBeUndefined()
+  })
+})
 
 describe('Groups v1 validation', () => {
   it('accepts only complete exact calls with bounded canonical wire values', () => {

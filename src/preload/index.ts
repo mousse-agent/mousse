@@ -3,6 +3,7 @@ import type { MeetingAudioChunk, MeetingDetail, MeetingRecord, MeetingSegment, M
 import type { GitSetup } from '../shared/gitSetup'
 import type { LocalFilePreview } from '../shared/filePreview'
 import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron'
+import { GROUP_CONSENT_METHODS } from '../shared/groupPermissions'
 import type { BreachKind, MemoryNotice, MemoryStatus } from '../shared/diagnostics/memory'
 import type { WindowCacheSize } from '../shared/diagnostics/profiler'
 import { RENDERER_ERROR_CHANNEL, type RendererErrorReport } from '../shared/diagnostics/rendererError'
@@ -240,6 +241,8 @@ const invoke = (channel: string, ...args: unknown[]): ReturnType<typeof ipcRende
   ipcRenderer.invoke(channel, ...args).then(ipcResult)
 
 const platformRequest: PlatformRequestApi['request'] = async <T>(method: PlatformRequestMethod, params?: unknown): Promise<T> => {
+  if (GROUP_CONSENT_METHODS.has(method) && !navigator.userActivation?.isActive)
+    throw { name: 'PlatformRequestError', code: 'not_confirmed', message: 'Confirm the change in Mousse.' }
   try {
     const response = await invoke('platform:request', { method, params }) as PlatformResponse<unknown>
     if (response?.ok) return response.value as T

@@ -1,0 +1,69 @@
+import { expect, it } from 'vitest'
+import { GroupPersonalBots, type PersonalCatalogue, type PersonalAdmission } from '../../../../src/mms/groups/abilities/personal'
+
+const choice = {
+  groupId: 'team', channelId: 'room', mousseBotId: 'mine', opId: 'operation',
+  about: 'Manage meetings', skills: ['schedule'],
+  abilities: [{ abilityId: 'free_busy', version: 1, scope: ['work'],
+    to: [{ kind: 'role' as const, roleId: 'design' }, { kind: 'person' as const, memberId: 'pat' }] }]
+}
+
+function fixture() {
+  const bot = { mousseBotId: 'mine', name: 'Scout', joined: false, instructions: 'SECRET', memory: ['SECRET'] }
+  const snapshot: PersonalCatalogue = {
+    current: true, groupId: 'team', owner: 's1', groupOwner: 's2',
+    members: [{ memberId: 'sam', stay: 's1' }, { memberId: 'pat', stay: 's2' }],
+    bots: [bot], roles: [{ id: 'design', joins: [{ role: 'design', stay: 's2', joinId: 'j' }] }],
+    enabled: ['answer', 'free_busy'], calendars: [{ id: 'work', name: 'Work' }],
+    skills: [{ id: 'schedule', name: 'Time', text: 'Use UTC' }, { id: 'other', name: 'Other', text: 'SECRET' }]
+  }
+  const admitted: PersonalAdmission[] = []
+  const digests: string[] = []
+  const service = new GroupPersonalBots({
+    async list() { return snapshot },
+    async admit(key, build) {
+      digests.push(key.digest)
+      admitted.push(build(snapshot))
+      return { botId: 'fresh' }
+    }
+  })
+  return { service, admitted, snapshot, bot, digests }
+}
+
+it('starts fresh, without a private profile, and binds named grants to this stay and this role addition', async () => {
+  const { service, admitted } = fixture()
+  const view = await service.list({ groupId: 'team' })
+  expect(JSON.stringify(view)).not.toContain('SECRET')
+  expect(view.template.abilities.map(a => [a.abilityId, a.to])).toEqual([['answer', []], ['free_busy', []]])
+  expect(view.template.privateAnswers).toBeUndefined()
+  await expect(service.add(choice)).resolves.toEqual({ botId: 'fresh' })
+  expect(JSON.stringify(admitted)).not.toContain('SECRET')
+  expect(admitted[0].skills).toEqual([{ id: 'schedule', text: 'Use UTC' }])
+  expect(admitted[0].grants).toMatchObject([{
+    groupOwner: 's2', to: [{ role: 'design' }, { person: 'pat', stay: 's2' }],
+    agreed: [{ role: 'design', stay: 's2', joinId: 'j' }], scope: ['work']
+  }])
+})
+
+it('binds the operation to the exact choices independent of object key order', async () => {
+  const { service, digests } = fixture()
+  await service.add(choice)
+  const { skills, ...rest } = choice
+  await service.add({ skills, ...rest })
+  await service.add({ ...choice, about: 'Changed' })
+  expect(digests[0]).toEqual(digests[1])
+  expect(digests[2]).not.toEqual(digests[0])
+})
+
+it('rejects missing freshness, stale tools, other resources and unsupported choices before admission', async () => {
+  const { service, admitted, snapshot, bot } = fixture()
+  snapshot.current = false
+  await expect(service.add(choice)).rejects.toMatchObject({ code: 'cannot_check' })
+  snapshot.current = true
+  for (const change of [{ version: 2 }, { scope: ['home'] }, { abilityId: 'shell' }, { alone: true }])
+    await expect(service.add({ ...choice, abilities: [{ ...choice.abilities[0], ...change }] })).rejects.toThrow()
+  await expect(service.add({ ...choice, privateAnswers: [{ kind: 'everyone' }] })).rejects.toThrow()
+  bot.joined = true
+  await expect(service.add(choice)).rejects.toThrow()
+  expect(admitted).toEqual([])
+})

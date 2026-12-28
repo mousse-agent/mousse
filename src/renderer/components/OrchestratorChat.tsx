@@ -119,7 +119,7 @@ import '../chat/components/agent-elements/agent-ui.css'
 import type { NodeId } from '../../shared/net'
 import { isQualifiedId, parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { composerCreatesThread, prepareComposerThread } from '../lib/createComposerThread'
-import { openingThreadForSend, saveThreadModel, storeSavedModel, waitForThreadModelSave } from '../lib/threadActions'
+import { openingThreadForSend, saveThreadModel, startAnotherChat, storeSavedModel, waitForThreadModelSave } from '../lib/threadActions'
 import { prepareRemoteChat, takeRemoteChat } from '../lib/remoteChatPreparation'
 import { boundSendRefusal, errorCodeOf, sameModel, sendIsFirst, setupRefusalCause, setupRefusalLine } from '../lib/threadSetup'
 import { openRemoteProject, referenceRefusal, remoteErrorMessage, remotePermissionMode, workspaceOnDevice } from '../lib/remoteComputers'
@@ -485,8 +485,17 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const permissionMode = pickedMode ?? (createsThread
     ? remembered?.permissionMode ?? lastPickedMode
     : activeThread?.permissionMode ?? (ownEmptyThread ? lastPickedMode : undefined)) ?? defaultPermissionMode
+  const newChatFocusKey = usePane((s) => sidePanel ? 0 : s.newChatFocusKey)
+  // A blank new chat keeps its view when it becomes a thread: its box stays as it is under the person's hands.
+  const madeFromBlank = useRef<string | null>(null)
+  const [shownView, setShownView] = useState({ chat: activeThreadId, key: activeThreadId ?? '__blank__' })
+  let view = shownView
+  if (view.chat !== activeThreadId) {
+    view = { chat: activeThreadId, key: view.chat === null && madeFromBlank.current === activeThreadId ? view.key : activeThreadId ?? `new-chat:${newChatFocusKey}` }
+    setShownView(view)
+  }
   // Picked once per chat, so it holds while typing; another chat may get another line.
-  const emptyHeadline = useMemo(() => emptyThreadHeadline(new Date(), activeThreadId ?? '__blank__'), [activeThreadId])
+  const emptyHeadline = useMemo(() => emptyThreadHeadline(new Date(), view.key), [view.key])
   // The warm start showed this same empty chat: its logo and glow carry on rather than playing in again. Only for the
   // chat it showed, until another one opens.
   const [warmEmpty] = useState(() => sidePanel ? null : warmEmptyViewOf(activeThreadId ?? '__blank__'))
@@ -507,6 +516,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // the composer: `replyFocusKey` counts the presses.
   const composerReply = useComposerReply(activeThreadId)
   const [replyFocusKey, setReplyFocusKey] = useState(0)
+  // One blank new chat can take the place of another: what was said about that one goes with it.
+  const blankChat = usePane((s) => s.activeThreadId === null ? s.openingComposerDraft?.token : undefined)
   // A direct review the next message starts (issue #3456): kept per thread, set from the composer or Review with….
   const composerReviewTarget = useComposerReviewTarget(activeThreadId)
   const reviewModels = useReviewModels()
@@ -676,12 +687,25 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const activeMediaKeyRef = useRef(mediaKey)
   activeMediaKeyRef.current = mediaKey
   const { files: attachedFiles, voice: voiceMessages } = media((state) => state[mediaKey] ?? EMPTY_COMPOSER_MEDIA)
+  // New thread, or any other way to a new chat: its box is ready to type in.
+  const seenNewChatFocus = useRef(newChatFocusKey)
+  useEffect(() => {
+    if (seenNewChatFocus.current === newChatFocusKey) return
+    seenNewChatFocus.current = newChatFocusKey
+    const box = inputAreaRef.current?.querySelector<HTMLTextAreaElement>('.composer-input')
+    box?.focus()
+    // Words that came back are gone on with, not written before.
+    box?.setSelectionRange(box.value.length, box.value.length)
+  }, [newChatFocusKey])
   useEffect(() => pane.subscribe((state, previous) => {
-    const id = state.promotedComposerDraft
-    const blank = media.getState().__blank__
-    if (!id || id === previous.promotedComposerDraft || !blank) return
-    setComposerMedia(media, id, blank)
-    setComposerMedia(media, '__blank__')
+    if (state.composerDraftMoves === previous.composerDraftMoves) return
+    for (const { from, to } of state.composerDraftMoves) {
+      if (to === state.activeThreadId) madeFromBlank.current = to
+      const moved = media.getState()[from]
+      if (!moved) continue
+      setComposerMedia(media, to, moved)
+      setComposerMedia(media, from)
+    }
   }), [])
   const changeMedia = useCallback((key: string, change: (current: ComposerMedia) => Partial<ComposerMedia>) => {
     const current = media.getState()[key] ?? EMPTY_COMPOSER_MEDIA
@@ -770,7 +794,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   }, [pane])
   /** A line a composer command answered with (`/goal` alone), until dismissed or the thread changes. */
   const [commandInfo, setCommandInfo] = useState<string | null>(null)
-  useEffect(() => setCommandInfo(null), [activeThreadId])
+  useEffect(() => setCommandInfo(null), [activeThreadId, blankChat])
   /** Discard for a send refused over a conflict in the thread worktree; shown only while `sendError` is that refusal’s line. */
   const [sendChanges, setSendChanges] = useState<{ line: string; message: string; details: PendingChangesDetails } | null>(null)
   /** Why this thread may not point at `threadId` (a private thread from a shared one), else null. */
@@ -803,7 +827,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const [preparingSends, setPreparingSends] = useState<ReadonlySet<string>>(preparingSendsRef.current)
   const promptOnTheWay = usePane((state) => Boolean(state.pendingPromptSends[workspacePendingKey(state.profileId, state.activeThreadId)]))
   // A side pane is one thread's, and says what went wrong there while another tab of the panel was shown.
-  useEffect(() => { if (!sidePanel) setSendError(null); setSendChanges(null); setConnectionFailed(false) }, [profileId, activeThreadId])
+  useEffect(() => { if (!sidePanel) setSendError(null); setSendChanges(null); setConnectionFailed(false) }, [profileId, activeThreadId, blankChat])
   const [optimisticQueueItems, setOptimisticQueueItems] = useState<SendingQueueItem[]>([])
   // Once a push has shown the saved row, the queue owns its lifetime. A send reply can still carry that row
   // after the queue has taken it, including when the thread was hidden for both updates.
@@ -2051,7 +2075,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     stop: handleStop,
     steer: (text) => window.mousse.orchestrator.steer(text, activeThreadId ?? undefined),
     // On the computer the chat runs on, as a new chat there.
-    newThread: async (title) => { await window.mousse.threads.createAndSelect(title, undefined, remoteNode ? { node: remoteNode } : undefined) },
+    newThread: (title) => startAnotherChat(title, remoteNode),
     clearContext: async (threadId) => { await window.mousse.threads.clearContext(threadId) },
     // A compaction that got no answer in time may still be running; its row in the conversation says how it ends.
     compact: async (threadId, focus) => {
@@ -2613,6 +2637,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         setComposerMedia(media, composerMediaKey(activeThreadId))
         activeMediaKeyRef.current = thread.id
         targetThreadId = thread.id
+        if (activeThreadId === null) madeFromBlank.current = thread.id
         store.setWorkspacePending(profileId, thread.id, true)
         // The message shown since the click moves with the chat to its thread.
         const carried = firstPrompt ? store.messages.find((message) => message.id === firstPrompt?.id) : undefined
@@ -3210,7 +3235,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       <SecretCardsElsewhereContext.Provider value={secretCardsThere}>
       <SecretSharesContext.Provider value={secretShares}>
       <MousseAgentChatShell
-        key={activeThreadId ?? 'no-thread'}
+        key={view.key}
         threadId={activeThreadId}
         busy={turnBusy}
         messages={shownMessages}

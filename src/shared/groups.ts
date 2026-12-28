@@ -1,3 +1,5 @@
+import type { GroupMessageMark, GroupPermissionEvent, GroupPermissionMethod } from './groupPermissions'
+
 export type ChannelSummary = {
   channelId: string
   name: string
@@ -61,6 +63,7 @@ export type GroupPage = Channel & {
     mentions?: string[]
     /** One of the `clientMessageIds` asked about: the client matched this message to its own record of that send. */
     clientMessageId?: string
+    mark?: GroupMessageMark
   }[]
 }
 /**
@@ -357,6 +360,7 @@ export const GROUP_TRANSFER_METHODS = [
 export const GROUP_WATCH = 'groups.watch'
 export type GroupCapability =
   | GroupMethod
+  | GroupPermissionMethod
   | typeof GROUP_WATCH
   | 'groups.messages.meta'
   | 'groups.messages.sent'
@@ -387,6 +391,8 @@ export type GroupWatchEvent =
   | (Group & { reason: 'coverage'; channelIds: string[]; notLive?: GroupNotLive })
   // The watch stopped (`access_denied` after a removal, `unavailable` when the client or its connection went away).
   | (Group & { reason: 'ended'; error: string })
+  // Who can read or ask, or a request, changed for this person: what to read again.
+  | GroupPermissionEvent
 /** What the profile's chat Group client advertised: only these may be offered in the UI. */
 export type GroupCapabilities = { capabilities: GroupCapability[] }
 

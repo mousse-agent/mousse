@@ -85,6 +85,8 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
       expect([...capabilities].sort()).toEqual(
         [
           ...GROUP_CHAT_METHODS,
+          'groups.audience',
+          'groups.features', // Local discovery for this profile, derived from the advertised audience operation.
           ...GROUP_EDIT_METHODS,
           ...GROUP_BOT_METHODS,
           ...GROUP_SERVER_METHODS,
@@ -102,7 +104,9 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
       // `groups.watch.mentions`, resumed watches and large requests and replies in parts, which MMS uses itself or does not forward yet, and what
       // was for personal bots answering in a Group, which is retired (they stay out of the window's list).
       const listed = await groups.listed()
-      expect(listed).toHaveLength(57)
+      expect(listed).toHaveLength(58)
+      expect(listed).toContain('groups.audience')
+      expect(listed).not.toContain('groups.features')
       const unforwarded = listed.filter((op) => !(capabilities as string[]).includes(op)).sort()
       expect(unforwarded).toEqual(
         [

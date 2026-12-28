@@ -84,7 +84,7 @@ export async function deleteReleaseIfOwned({ tag, version, runNumber, sha, getRe
 export const NIGHTLY_PLATFORMS = [
   { name: 'Linux x64', checks: 'checks-linux', build: 'package-linux-x64', publish: ['publish', 'publish-feed-linux-x64'], files: (v) => [`Mousse-${v}.AppImage`, `mousse-cli-${v}-linux-x86_64.AppImage`, 'nightly-linux.yml'] },
   { name: 'Linux arm64', checks: 'checks-linux', build: 'package-linux-arm64', publish: ['publish-linux-arm64'], files: (v) => [`Mousse-${v}-arm64.AppImage`, `mousse-cli-${v}-linux-arm64.AppImage`, 'nightly-linux-arm64.yml'] },
-  { name: 'Windows app x64', checks: 'checks-windows', build: 'package-windows-x64', publish: ['publish-windows-x64'], files: (v) => [`Mousse.Setup.${v}.exe`, `Mousse.Setup.${v}.exe.blockmap`, 'nightly.yml'] },
+  { name: 'Windows app x64', checks: 'checks-windows', build: 'package-windows-x64', publish: ['publish-windows-x64', 'publish-feed-windows'], files: (v) => [`Mousse.Setup.${v}.exe`, `Mousse.Setup.${v}.exe.blockmap`, 'nightly.yml'] },
   { name: 'Windows app arm64', checks: 'checks-windows', build: 'package-windows-arm64', publish: ['publish-windows-arm64'], files: (v) => [`Mousse.Setup.${v}-arm64.exe`, `Mousse.Setup.${v}-arm64.exe.blockmap`] },
   { name: 'Windows CLI x64', checks: 'checks-windows', build: 'package-windows-cli-x64', publish: ['publish-windows-cli-x64'], files: (v) => [`mousse-cli-${v}-win-x64.exe`] },
   { name: 'Windows CLI arm64', checks: 'checks-windows', build: 'package-windows-cli-arm64', publish: ['publish-windows-cli-arm64'], files: (v) => [`mousse-cli-${v}-win-arm64.exe`] },

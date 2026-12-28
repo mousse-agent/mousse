@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { CHAT_CAPABILITY } from '../../../src/shared/chats'
 import { GROUP_CHAT_METHODS, GROUP_EDIT_METHODS } from '../../../src/shared/groups'
 import { GroupService } from '../../../src/mms/groups/GroupService'
+import { groupPermissionSource } from '../../../src/mms/groups/runtime/source'
 import { registerGroupCapabilities, registerGroupMethods } from '../../../src/mms/groups/registerMethods'
 import { validInput, validReply } from '../../../src/mms/groups/validation'
 import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
@@ -34,6 +35,102 @@ class Child extends EventEmitter {
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 describe('Groups hello negotiation', () => {
+  it('checks the Group offer again before delivering a native role list', async () => {
+    const child = new Child()
+    const groups = new GroupService('p', 'home', vi.fn(), () => child)
+    const source = groupPermissionSource(async () => groups)
+    const list = 'groups.roles.list'
+    const available = source.available('p')
+    await tick()
+    child.receive({ re: 1, result: { version: 2, capabilities: [...all, 'groups.features', 'groups.roles', list] } })
+    await expect(available).resolves.toEqual([list])
+    await expect(source.resolve('other', groupId)).rejects.toMatchObject({ code: 'unavailable' })
+    async function reply(op: string, result: unknown) {
+      await tick()
+      const request = child.requests.at(-1)!
+      expect(request.op).toBe(op)
+      child.receive({ re: request.id, result })
+    }
+    const result = { groupId, version: 7, roles: [], canEdit: false }
+    for (const revoked of [true, false]) {
+      const handlers = source.resolve('p', groupId)
+      await reply('groups.features', { methods: [list] })
+      const read = (await handlers)[list]!({ groupId })
+      await reply(list, result)
+      await reply('groups.info', {
+        groupId, name: 'Atlas', myMemberId: memberId, revision: '7', role: 'member', retentionDays: 0,
+        membersCanAddChannels: false, membersCanInvite: false, members: [{ memberId, name: 'Sam', role: 'member' }],
+        channels: [{ channelId, name: 'general', isGeneral: true, unread: 0 }], bots: []
+      })
+      await reply('groups.features', { methods: revoked ? [] : [list] })
+      if (revoked) await expect(read).rejects.toMatchObject({ code: 'cannot_check' })
+      else await expect(read).resolves.toEqual(result)
+    }
+    await groups.close()
+  })
+
+  it('holds replies on partial rights support and binds recovery to the live client', async () => {
+    const child = new Child()
+    const groups = new GroupService('p', 'home', vi.fn(), () => child)
+    const first = groups.responderRights(groupId)
+    child.receive({ re: 1, result: { version: 2, capabilities: [
+      ...all, 'groups.features', 'groups.rights.answer', 'groups.bots.reply.checked', 'groups.rights.read'
+    ] } })
+    await tick()
+    child.receive({ re: 2, result: { methods: ['groups.roles.list'] } })
+    await expect(first).rejects.toMatchObject({ code: 'cannot_check' })
+    const next = groups.responderRights(groupId)
+    await tick()
+    child.receive({ re: 3, result: { methods: ['groups.rights.read'] } })
+    const authority = await next
+    if (authority === 'legacy') throw new Error('missing checked session')
+    expect(authority.still()).toBe(true)
+    await groups.retire()
+    expect(authority.still()).toBe(false)
+    await expect(authority.call('groups.rights.read', { groupId })).rejects.toMatchObject({ code: 'unavailable' })
+    expect(child.requests).toHaveLength(3)
+    await groups.close()
+  })
+
+  it('keeps legacy responders available on an older client without rights', async () => {
+    const child = new Child()
+    const groups = new GroupService('p', 'home', vi.fn(), () => child)
+    const result = groups.responderRights(groupId)
+    child.receive({ re: 1, result: { version: 2, capabilities: all } })
+    await expect(result).resolves.toBe('legacy')
+    await groups.close()
+  })
+
+  it('narrows the client offer per Group and drops a rights reply after the window leaves', async () => {
+    const child = new Child()
+    const groups = new GroupService('p', 'home', vi.fn(), () => child)
+    const window = new AbortController()
+    const first = groups.permissionSession(groupId, window.signal)
+    const read = 'groups.rights.read'
+    const save = 'groups.rights.save'
+    child.receive({ re: 1, result: { version: 2, capabilities: [
+      ...all, 'groups.features', 'groups.rights.answer', 'groups.bots.reply.checked', read, save
+    ] } })
+    await tick()
+    expect(child.requests[1]).toMatchObject({ op: 'groups.features', input: { groupId } })
+    child.receive({ re: 2, result: { methods: [read] } })
+    const session = await first
+    expect(session?.methods).toEqual([read])
+    await expect(session!.call(save, { groupId })).rejects.toMatchObject({ code: 'access_denied' })
+    await expect(session!.call(read, { groupId: memberId })).rejects.toMatchObject({ code: 'access_denied' })
+    const pending = session!.call(read, { groupId, botId: memberId })
+    await tick()
+    expect(child.requests[2].op).toBe(read)
+    window.abort()
+    child.receive({ re: 3, result: { set: true } })
+    await expect(pending).rejects.toMatchObject({ code: 'unavailable' })
+    const next = groups.permissionSession(groupId)
+    await tick()
+    child.receive({ re: 4, result: { methods: [save] } })
+    expect((await next)?.methods).toEqual([])
+    await groups.close()
+  })
+
   it('previews hosted and private invitations on the same pipe, and offers joins to a hosted-only profile', async () => {
     const child = new Child()
     const groups = new GroupService('p', 'home', vi.fn(), () => child)
@@ -374,6 +471,53 @@ describe('the retention floor', () => {
 })
 
 describe('Groups version 2 dispatch', () => {
+  it('only gives local windows the readers returned for this channel, and never widens the question', async () => {
+    const child = new Child()
+    const service = new GroupService('one', '', vi.fn(), () => child, () => true, () => true)
+    const domains = new DomainHandlerRegistry()
+    registerGroupMethods(domains, async () => service)
+    registerGroupCapabilities(domains, async () => service)
+    const place = { groupId, channelId }
+    const botId = '1'.repeat(32)
+    const reader = { memberId, name: 'Sam', role: 'member', because: ['botOwner'] }
+    const result = { ...place, revision: '7', open: false, readers: [reader], bots: [{ botId, ownerMemberId: memberId, name: 'Scout' }] }
+    const ask = (params: unknown = place, ctx = context()) => domains.dispatch(ctx, 'groups.audience', params)
+    for (const clientType of ['cli', 'bridge'] as const)
+      await expect(ask(place, context({ clientType }))).rejects.toMatchObject({ code: 'access_denied' })
+    for (const extra of [{ conversationId: inviteId }, { proposed: { memberIds: [], botIds: [] } }])
+      await expect(ask({ ...place, ...extra })).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(child.requests).toHaveLength(0)
+    const caps = domains.dispatch(context(), 'groups.capabilities', {})
+    await tick()
+    child.receive({ re: 1, result: { version: 2, capabilities: [...all, 'groups.audience', 'groups.private.send'] } })
+    await expect(caps).resolves.toEqual({ capabilities: [...all, 'groups.audience', 'groups.features'] })
+    const features = domains.dispatch(context(), 'groups.features', { groupId })
+    await tick()
+    child.receive({ re: 2, result: {
+      groupId, name: 'Atlas', myMemberId: memberId, revision: '7', role: 'member', retentionDays: 0,
+      membersCanAddChannels: false, membersCanInvite: false, members: [{ memberId, name: 'Sam', role: 'member' }],
+      channels: [{ channelId, name: 'general', isGeneral: true, unread: 0 }], bots: []
+    } })
+    await expect(features).resolves.toEqual({ methods: ['groups.audience'] })
+    const first = ask()
+    await tick()
+    child.receive({ re: 3, error: 'access_denied' })
+    await expect(first).rejects.toMatchObject({ code: 'access_denied' })
+    const next = ask()
+    await tick()
+    child.receive({ re: 4, result })
+    await expect(next).resolves.toEqual({
+      version: 7, everyone: false, laterReadEarlier: true,
+      readers: [{ memberId, name: 'Sam', why: 'bot_owner', botId }], bots: [{ botId, name: 'Scout' }]
+    })
+    for (const invalid of [{ revision: '9007199254740992' }, { channelId: inviteId }, { bots: [] }, { readers: [] }]) {
+      const pending = ask()
+      await tick()
+      child.receive({ re: child.requests.at(-1)!.id, result: { ...result, ...invalid } })
+      await expect(pending).rejects.toMatchObject({ code: 'cannot_check' })
+    }
+    await service.close()
+  })
   it('forwards a new method only from a local window, and reports the advertised list', async () => {
     const domains = new DomainHandlerRegistry()
     const service = new GroupService('one', '', vi.fn(), () => undefined, () => true, () => true)

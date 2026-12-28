@@ -62,7 +62,7 @@ import { usePanelClosing } from './lib/panelPresence'
 import { useMemoryNotices } from './hooks/useMemoryNotices'
 import { useAccountPhoneNotices } from './lib/accountPhoneNotices'
 import { useWindowCounters } from './lib/windowCounters'
-import { normalizeRunSettings } from '../shared/settings'
+import { lastUsedChatModel, normalizeRunSettings } from '../shared/settings'
 import { isOlderThreadList, threadRowAction, withThreadRow, type ThreadListVersion, type ThreadRowPayload } from '../shared/types'
 import { useAppCommands } from './commands/useAppCommands'
 import { useBotsStore } from './stores/botsStore'
@@ -407,6 +407,7 @@ export default function App() {
       setShortcuts(settings.shortcuts ?? {})
       useAppStore.getState().setNotifyBotThreads(settings.notifications?.botThreads === true)
       useAppStore.getState().setRunDefaults(normalizeRunSettings(settings.runs))
+      useAppStore.setState({ lastUsedModel: (settings?.provider && lastUsedChatModel(settings)) ?? null })
       useBugReportStore.getState().setSettings(settings.errorReports)
     })).catch(() => {})
     void window.mousse.threads.getActivity().then(applyIfCurrent(setThreadActivity))
@@ -537,6 +538,7 @@ export default function App() {
         setShortcuts(settings?.shortcuts ?? {})
         useAppStore.getState().setNotifyBotThreads(settings?.notifications?.botThreads === true)
         useAppStore.getState().setRunDefaults(normalizeRunSettings(settings?.runs))
+        useAppStore.setState({ lastUsedModel: (settings?.provider && lastUsedChatModel(settings)) ?? null })
         useBugReportStore.getState().setSettings(settings?.errorReports)
       })),
       // A turn that ends shows with its last text, never a frame before it.

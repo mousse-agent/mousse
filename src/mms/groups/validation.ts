@@ -1,4 +1,6 @@
 import type { ResponderCalls } from '../../shared/groupResponders'
+import type { GroupAudience, GroupPermissionCalls, GroupPermissionMethod } from '../../shared/groupPermissions'
+import { validDraftInput } from './private/drafts'
 import { GROUP_HISTORY_LIMIT } from '../../shared/groupHistory'
 import {
   isGroupMessageText as text,
@@ -99,6 +101,43 @@ const unreachableSummary = exact({
   channels: (v) => Array.isArray(v) && v.length === 0
 })
 const member = exact({ memberId: id, name, role })
+export const validAudienceInput = exact(channel)
+const channelAudience = exact({
+  ...channel, revision: count, open: flag,
+  readers: list(exact({
+    memberId: id, name, role, because: list((why) => why === 'member' || why === 'botOwner')
+  }), 'memberId', ANY),
+  bots: list(exact({ botId: id, name, ownerMemberId: id }), 'botId', ANY)
+})
+
+/** One client snapshot. Never combine a list of members from one revision with bots from another. */
+export function readChannelAudience(
+  place: GroupPermissionCalls['groups.audience'][0], value: unknown
+): GroupAudience | undefined {
+  if (!validAudienceInput(place) || !channelAudience(value)) return
+  const reply = value as {
+    groupId: string; channelId: string; revision: string; open: boolean
+    readers: { memberId: string; name: string; because: string[] }[]
+    bots: { botId: string; name: string; ownerMemberId: string }[]
+  }
+  const version = Number(reply.revision)
+  if (reply.groupId !== place.groupId || reply.channelId !== place.channelId ||
+      !Number.isSafeInteger(version) || !reply.readers.length) return
+  const owners = new Map(reply.bots.map((bot) => [bot.ownerMemberId, bot.botId]))
+  const readers: GroupAudience['readers'] = []
+  for (const { memberId, name, because } of reply.readers) {
+    const botId = owners.get(memberId)
+    if (!because.length || because.includes('botOwner') !== !!botId) return
+    owners.delete(memberId)
+    if (because.includes('member')) readers.push({ memberId, name, why: 'member' })
+    else readers.push({ memberId, name, why: 'bot_owner', botId })
+  }
+  if (owners.size) return
+  return {
+    version, everyone: reply.open, readers, laterReadEarlier: true,
+    bots: reply.bots.map(({ botId, name }) => ({ botId, name }))
+  }
+}
 const look: Rule = (v) =>
   typeof v === 'string' && v.length <= 64 && /^v1(?:\|[a-z0-9_]{1,16}){5}$/.test(v)
 const bot = exact(
@@ -118,6 +157,71 @@ const millis: Rule = (v) => typeof v === 'number' && Number.isSafeInteger(v) && 
 const host: Rule = (v) => typeof v === 'string' && /^[\x21-\x7e]{1,261}$/.test(v)
 const op = { opId: token }
 const edit = { ...group, ...op, expectedRevision: count }
+// A hole, getter or extra field must not become a different selection on the way to the client.
+function inputList(rule: Rule, key?: string, max = 256): Rule {
+  const check = list(rule, key, max)
+  return (v) => {
+    if (!Array.isArray(v) || v.length > max || Reflect.ownKeys(v).length !== v.length + 1) return false
+    for (let i = 0; i < v.length; i++) {
+      const field = Object.getOwnPropertyDescriptor(v, i)
+      if (!field?.enumerable || !('value' in field)) return false
+    }
+    return check(v)
+  }
+}
+const version: Rule = (v) => Number.isSafeInteger(v) && (v as number) >= 0
+const privatePlace = { ...group, conversationId: id }
+const people = { memberIds: inputList(id, undefined, ANY), botIds: inputList(id, undefined, ANY) }
+const privateSend = { clientMessageId: id, text, mentions: inputList(id, undefined, 32), audienceVersion: version }
+const revisionChange = { ...group, ...op, expectedVersion: version }
+const requestChange = { ...group, ...op, requestId: token }
+const approval = { ...op, approvalId: token }
+const digest: Rule = (v) => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v)
+const person = exact({ kind: (v) => v === 'person', memberId: id })
+const namedRole = exact({ kind: (v) => v === 'role', roleId: id })
+const everyone = exact({ kind: (v) => v === 'everyone' })
+const holders = inputList((v) => person(v) || namedRole(v) || everyone(v), undefined, ANY)
+const rights = {
+  about: (v: unknown) => typeof v === 'string' && v.length <= 2000 && !/[\u0000\p{Cs}]/u.test(v),
+  skills: inputList(token),
+  abilities: inputList(exact({ abilityId: token, version, to: holders }, { scope: inputList(token), alone: flag }), 'abilityId')
+}
+const permissionInputs: Record<GroupPermissionMethod, Rule> = {
+  'groups.features': exact(group),
+  'groups.audience': (v) => validAudienceInput(v) || exact({ ...channel, conversationId: id })(v),
+  'groups.private.preview': exact({ ...channel, ...people }, { under: id }),
+  'groups.private.list': exact(group, { channelId: id }),
+  'groups.private.start': exact({ ...channel, ...people, ...privateSend }, { under: id }),
+  'groups.private.open': exact(privatePlace, { after: count }),
+  'groups.private.history': exact({ ...privatePlace, before: sequence }),
+  'groups.private.send': exact({ ...privatePlace, ...privateSend }),
+  'groups.private.people': exact({ ...privatePlace, ...people, ...op, audienceVersion: version }),
+  'groups.private.drafts.list': (v) => validDraftInput('groups.private.drafts.list', v),
+  'groups.private.drafts.save': (v) => validDraftInput('groups.private.drafts.save', v),
+  'groups.requests.list': exact(channel, { conversationId: id }),
+  'groups.requests.cancel': exact(requestChange),
+  'groups.requests.confirm': exact({ ...requestChange, digest, yes: flag }),
+  'groups.requests.mine': exact(requestChange),
+  'groups.roles.list': exact(group),
+  'groups.roles.save': exact({ ...revisionChange, name, memberIds: people.memberIds }, { roleId: id }),
+  'groups.roles.remove': exact({ ...revisionChange, roleId: id }),
+  'groups.rights.read': exact({ ...group, botId: id }),
+  'groups.rights.save': exact({ ...revisionChange, ...rights, botId: id }, { privateAnswers: holders }),
+  'groups.rights.agree': exact({ ...revisionChange, botId: id, agreementId: token, yes: flag }),
+  'groups.personal.list': exact(group),
+  'groups.personal.add': exact({ ...channel, ...op, ...rights, mousseBotId: token }, { privateAnswers: holders }),
+  'groups.approvals.list': exact({}),
+  'groups.approvals.decide': exact({ ...approval, digest, decision: (v) => v === 'once' || v === 'today' || v === 'reject' }),
+  'groups.approvals.revise': exact({ ...approval, digest }, {
+    text: (v) => text(v) && [...v].length <= 4000, memberIds: people.memberIds, withoutOthersSource: (v) => v === true
+  }),
+  'groups.approvals.end': exact(approval),
+  'groups.receipts.list': exact({ ...group, botId: id }, { cursor })
+}
+
+export function validPermissionInput<M extends GroupPermissionMethod>(method: M, value: unknown): value is GroupPermissionCalls[M][0] {
+  return Object.hasOwn(permissionInputs, method) && permissionInputs[method](value)
+}
 const roster = { name, memberIds: list(id, undefined, ANY), botIds: list(id, undefined, ANY) }
 const revision = exact({ revision: count })
 const saved = exact({ revision: count, channelId: id })
@@ -355,16 +459,7 @@ const sendFields = {
   ...channel,
   clientMessageId: id,
   text,
-  mentions: (v: unknown) => {
-    if (!Array.isArray(v) || v.length > 32 || Reflect.ownKeys(v).length !== v.length + 1) return false
-    const seen = new Set<string>()
-    for (let i = 0; i < v.length; i++) {
-      const field = Object.getOwnPropertyDescriptor(v, i)
-      if (!field?.enumerable || !id(field.value) || seen.has(field.value)) return false
-      seen.add(field.value)
-    }
-    return true
-  }
+  mentions: inputList(id, undefined, 32)
 }
 /** When a message was written (Unix ms). */
 const written: Rule = (v) => Number.isSafeInteger(v) && (v as number) >= 1

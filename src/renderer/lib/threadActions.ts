@@ -9,7 +9,7 @@ import { openSubagentParentRow, rollUpActivities, visibleThreads } from '../../s
 import { findUnstartedThread, isThreadStarted } from '../../shared/threadTitle'
 import { isTurnActivePhase, type NewThreadChoice, type Project, type Thread } from '../../shared/types'
 import { confirmNavigation } from '../services/navigationGuards'
-import { useAppStore } from '../stores/appStore'
+import { flushComposerDrafts, useAppStore, type ComposerDraftMove } from '../stores/appStore'
 import type { ThreadListTab } from '../stores/sidebarTabFollow'
 import { orderedThreadIds, threadAfterArchive } from './threadOrder'
 import { afterNextPaint, newChatHeld, newChatReleased, startingThreadIds } from './pendingThreadRows'
@@ -23,7 +23,6 @@ import { loadProviderSnapshots, pickerListsModel, pickerProviders, projectScope,
 import { holdModelPick, isSupersededModelPick, modelPickSaved, settleModelPick, withSavedModel } from './modelPicks'
 import { errorMessage } from './errorText'
 import { computerFailureKind } from '../../shared/bridge/computerErrors'
-import { lastUsedChatModel } from '../../shared/settings'
 import type { ModelOverride } from '../../shared/providerInstances'
 
 /**
@@ -106,16 +105,18 @@ export function saveThreadModel(threadId: string, override: NonNullable<Thread['
 /**
  * Opens a thread in the main workspace after the navigation guards agree. `reveal` shows that thread list in the sidebar
  * for now, in the same update as the switch out of Chats, so the saved list view (`lastThreadListView`) stays as it is.
+ * `newChat`: the thread is the empty one a new chat opens, so its message box takes focus.
  */
-export async function selectThread(threadId: string, options?: { reveal?: ThreadListTab }): Promise<void> {
+export async function selectThread(threadId: string, options?: { reveal?: ThreadListTab; newChat?: boolean }): Promise<void> {
   if (!await confirmNavigation()) return
   // A page opened from the rail covers the workspace; the thread has to be visible.
-  useAppStore.setState({
+  useAppStore.setState((state) => ({
     sidebarMode: 'projects',
     scheduledOpen: false,
     usageOpen: false,
+    ...(options?.newChat ? { newChatFocusKey: state.newChatFocusKey + 1 } : {}),
     ...(options?.reveal ? { threadsSidebarView: options.reveal } : {})
-  })
+  }))
   await openAndSelect(threadId)
 }
 
@@ -217,25 +218,22 @@ async function openRemoteNoProjectDraft(node: NodeId): Promise<void> {
   const thread = findUnstartedThread(draftCandidates(store).filter((entry) => !entry.localOnly && !entry.node))
   if (!thread) return openComposerDraft(workspace, () => window.mousse.threads.create())
   store.setComposerWorkspaceDraft(thread.id, workspace)
-  await selectThread(thread.id)
+  await selectThread(thread.id, { newChat: true })
 }
 
 /**
  * Quick chat: a thread with no project, so no Git, on the model the person used last. It is an ordinary thread (it can
  * read and message other threads), and it leaves where the next New thread goes as it was. An empty thread with no
- * project is opened again only while it is on that model; otherwise a new one is made, which the service starts on it.
+ * project is opened again only while it is on that model; otherwise (or before that model is known here) a new one is
+ * made, which the service starts on it.
  */
 export async function createAndSelectQuickChat(): Promise<void> {
-  const { profileId } = useAppStore.getState()
-  const settings = await window.mousse.settings.get().catch(() => null)
-  if (useAppStore.getState().profileId !== profileId) return
-  const lastUsed = settings ? lastUsedChatModel(settings) : undefined
   // The model its composer would send on (a pick not yet saved wins), and only a draft still set to run here with no
   // project: one whose composer picked a project or another computer is left as it is.
-  const { composerWorkspaceDrafts } = useAppStore.getState()
+  const { composerWorkspaceDrafts, lastUsedModel } = useAppStore.getState()
   await openNoProjectThread((thread) => {
     const staged = composerWorkspaceDrafts[thread.id]
-    return !staged?.projectId && !staged?.node && sameModel(staged?.model ?? thread.modelOverride, lastUsed)
+    return lastUsedModel !== undefined && !staged?.projectId && !staged?.node && sameModel(staged?.model ?? thread.modelOverride, lastUsedModel ?? undefined)
   })
 }
 
@@ -250,7 +248,7 @@ async function openNoProjectThread(reusable: (thread: Thread) => boolean = () =>
     // An empty thread whose new chat was set to run on another computer, or in a project, runs here with none again.
     const draft = store.composerWorkspaceDrafts[thread.id]
     if (draft?.node || draft?.projectId) store.setComposerWorkspaceDraft(thread.id, { worktreeEnabled: false })
-    return selectThread(thread.id)
+    return selectThread(thread.id, { newChat: true })
   }
   await openComposerDraft({ worktreeEnabled: false }, () => window.mousse.threads.create())
 }
@@ -260,16 +258,26 @@ interface OpeningComposerDraft {
   profileId: string
   workspace: ComposerWorkspace
   created: Promise<Thread>
+  /** The key its draft is kept under while a new chat for another place shows. */
+  aside?: string
 }
 
-let openingDraft: OpeningComposerDraft | undefined
+/** The new chats whose threads are being made: the blank one on screen, and those kept aside. */
+const openingDrafts = new Set<OpeningComposerDraft>()
+
+/** A draft kept aside is found again by its own workspace, also after a create that failed or a restart. */
+const ASIDE_PREFIX = '__blank__:'
+
+function samePlace(a: ComposerWorkspace, b: ComposerWorkspace): boolean {
+  return a.projectId === b.projectId && a.node === b.node && Boolean(a.localOnly) === Boolean(b.localOnly)
+}
 
 /** A local first Send can use the thread this composer is already making. A different placement needs its own thread. */
 export function openingThreadForSend(profileId: string, workspace: ComposerWorkspace): Promise<Thread> | undefined {
-  const draft = openingDraft
-  const store = useAppStore.getState()
-  if (!draft || draft.profileId !== profileId || store.openingComposerDraft?.token !== draft.token ||
-    workspace.node || workspace.localOnly || workspace.model || workspace.permissionMode ||
+  const shown = useAppStore.getState().openingComposerDraft?.token
+  const draft = [...openingDrafts].find((entry) => entry.token === shown)
+  if (!draft || draft.profileId !== profileId ||
+    workspace.node || Boolean(workspace.localOnly) !== Boolean(draft.workspace.localOnly) || workspace.model || workspace.permissionMode ||
     (workspace.worktreeEnabled && workspace.baseBranch) ||
     draft.workspace.node || draft.workspace.projectId !== workspace.projectId) return undefined
   return draft.created
@@ -287,6 +295,39 @@ function showNoThread(): void {
   }
 }
 
+/**
+ * Shows the blank new chat for a place at once. A blank chat for another place is kept aside with its text, files and
+ * picks, and comes back with the next press for its place, or goes to its own thread once that is made. Returns the
+ * chat, with `created` when its thread is being made already.
+ */
+function showBlankChat(profileId: string, workspace: ComposerWorkspace): Omit<OpeningComposerDraft, 'created'> & Partial<OpeningComposerDraft> {
+  flushComposerDrafts()
+  const store = useAppStore.getState()
+  const drafts = store.composerWorkspaceDrafts
+  const blank = drafts.__blank__
+  const openings = [...openingDrafts].filter((entry) => entry.profileId === profileId)
+  const last = openings.find((entry) => entry.token === store.openingComposerDraft?.token)
+  let opening = last
+  let shown = blank ?? workspace
+  const moves: ComposerDraftMove[] = []
+  if (!blank || !samePlace(blank, workspace)) {
+    if (blank) {
+      const aside = `${ASIDE_PREFIX}${crypto.randomUUID()}`
+      moves.push({ from: '__blank__', to: aside })
+      if (last) last.aside = aside
+    }
+    const back = Object.keys(drafts).find((key) => key.startsWith(ASIDE_PREFIX) && samePlace(drafts[key], workspace))
+    if (back) moves.push({ from: back, to: '__blank__' })
+    opening = back ? openings.find((entry) => entry.aside === back) : undefined
+    if (opening) opening.aside = undefined
+    shown = back ? drafts[back] : workspace
+  }
+  const chat = opening ?? { token: Symbol(), profileId, workspace }
+  store.showComposerDraft(chat.token, shown, moves)
+  showNoThread()
+  return chat
+}
+
 async function openComposerDraft(workspace: ComposerWorkspace, create: () => Promise<Thread>): Promise<void> {
   const original = useAppStore.getState()
   if (!await confirmNavigation()) return
@@ -295,42 +336,29 @@ async function openComposerDraft(workspace: ComposerWorkspace, create: () => Pro
   if (profileId !== original.profileId) return
   const held = newChatHeld(profileId, null) || store.workspacePending[workspacePendingKey(profileId, null)]
   const listedBefore = Boolean(workspace.projectId && store.projects.some((entry) => entry.id === workspace.projectId))
-  if (!held && openingDraft && openingDraft.token === store.openingComposerDraft?.token &&
-    openingDraft.workspace.projectId === workspace.projectId && openingDraft.workspace.node === workspace.node) {
-    store.showComposerDraft(openingDraft.token, store.composerWorkspaceDrafts.__blank__ ?? workspace)
-    showNoThread()
-    return
-  }
-
-  // Keep a blank draft's text and attachments with its own workspace. A second click for a different workspace, or
-  // while Send owns the blank, can use the regular persisted path without disturbing that draft.
-  const blank = store.composerWorkspaceDrafts.__blank__
-  const showNow = !held && (!blank || (blank.projectId === workspace.projectId && blank.node === workspace.node))
-  const token = Symbol()
   const request = ++selectionRequest
-  if (showNow) {
-    store.showComposerDraft(token, blank ?? workspace)
-    showNoThread()
-  }
+  // While Send owns the blank new chat, this one waits for its thread and leaves that one as it is.
+  const opening = held ? undefined : showBlankChat(profileId, workspace)
+  if (opening?.created) return
   const created = create()
-  if (showNow) openingDraft = { token, profileId, workspace, created }
+  if (opening) openingDrafts.add(Object.assign(opening, { created }))
   let thread: Thread
   try {
     thread = await created
   } catch (error) {
     const current = useAppStore.getState()
     if (current.profileId !== profileId) return
-    const showingDraft = current.activeThreadId === null && current.openingThreadId === null && current.openingComposerDraft?.token === token
-    if (showNow ? showingDraft && !newChatHeld(profileId, null) : request === selectionRequest) throw error
+    const showingDraft = current.activeThreadId === null && current.openingThreadId === null && current.openingComposerDraft?.token === opening?.token
+    if (opening ? showingDraft && !newChatHeld(profileId, null) : request === selectionRequest) throw error
     return
   } finally {
-    if (openingDraft?.token === token) openingDraft = undefined
+    if (opening) openingDrafts.delete(opening as OpeningComposerDraft)
   }
   const current = useAppStore.getState()
   if (current.profileId !== profileId || (listedBefore && !current.projects.some((entry) => entry.id === workspace.projectId))) return
   // The service may have pushed an equal or newer copy ahead of this reply.
   if (!current.threads.some((entry) => entry.id === thread.id)) current.upsertThread(thread)
-  if (!showNow) {
+  if (!opening) {
     if (request !== selectionRequest) return
     if (workspace.node) current.setComposerWorkspaceDraft(thread.id, workspace)
     await openAndSelect(thread.id)
@@ -338,28 +366,30 @@ async function openComposerDraft(workspace: ComposerWorkspace, create: () => Pro
   }
   // Give Send the handoff while it is preparing. If it leaves the blank draft behind, keep its contents with the
   // empty thread even after navigation.
-  const sending = newChatReleased(profileId, null)
+  const sending = opening.aside ? undefined : newChatReleased(profileId, null)
   if (sending) await sending
+  flushComposerDrafts()
   const landed = useAppStore.getState()
-  if (landed.profileId === profileId && landed.adoptComposerDraft(token, thread.id)) await selectOrSettle(thread.id)
+  if (landed.profileId === profileId && landed.adoptComposerDraft(opening.token, thread.id, opening.aside)) await selectOrSettle(thread.id)
 }
 
 /** Opens the newest empty private draft (`Thread.localOnly`), or creates one on this computer, and selects it. */
 export async function createAndSelectPrivateThread(): Promise<void> {
   const store = useAppStore.getState()
-  const thread =
-    findUnstartedThread(draftCandidates(store).filter((entry) => entry.localOnly && !entry.node)) ??
-    await window.mousse.threads.create(undefined, undefined, { localOnly: true })
-  store.upsertThread(thread)
   // The command means private, with the private-chat expiry from Settings unless one was picked; a reused draft
   // may have had Private turned off in its composer.
+  const defaultMs = store.privateThreadExpiry === 'never' ? undefined : expiryPresetMs(store.privateThreadExpiry)
+  const privately = (base: ComposerWorkspace) => workspaceWithPrivate(base, true, store.projects.filter((entry) => !entry.node), defaultMs)
+  const thread = findUnstartedThread(draftCandidates(store).filter((entry) => entry.localOnly && !entry.node))
+  if (!thread) return openComposerDraft(privately({ worktreeEnabled: false }), () => window.mousse.threads.create(undefined, undefined, { localOnly: true }))
   const draft = store.composerWorkspaceDrafts[thread.id]
-  if (!draft?.localOnly) {
-    const defaultMs = store.privateThreadExpiry === 'never' ? undefined : expiryPresetMs(store.privateThreadExpiry)
-    const base = draft ?? composerWorkspaceFor(undefined, thread, store.projects)
-    store.setComposerWorkspaceDraft(thread.id, workspaceWithPrivate(base, true, store.projects.filter((entry) => !entry.node), defaultMs))
-  }
-  await selectThread(thread.id)
+  if (!draft?.localOnly) store.setComposerWorkspaceDraft(thread.id, privately(draft ?? composerWorkspaceFor(undefined, thread, store.projects)))
+  await selectThread(thread.id, { newChat: true })
+}
+
+/** `/new`: another chat with no project on the same computer, named when a title came with it. */
+export async function startAnotherChat(title: string | undefined, node: NodeId | undefined): Promise<void> {
+  await openComposerDraft({ worktreeEnabled: false, ...(node ? { node } : {}) }, () => window.mousse.threads.create(title, undefined, node ? { node } : undefined))
 }
 
 /**
@@ -440,7 +470,7 @@ export async function createAndSelectProjectThread(projectId: string): Promise<v
     // An empty thread whose new chat was set to run on a computer that no longer lets this one work there runs here again.
     if (cannotRunOn(store.composerWorkspaceDrafts[empty.id]?.node))
       store.setComposerWorkspaceDraft(empty.id, { projectId, worktreeEnabled: newThreadWorktree(store.projects, projectId) })
-    return selectThread(empty.id)
+    return selectThread(empty.id, { newChat: true })
   }
   await openComposerDraft(
     { projectId, worktreeEnabled: newThreadWorktree(store.projects, projectId) },
@@ -458,7 +488,7 @@ async function openRemoteProjectDraft(projectId: string, node: NodeId): Promise<
   const thread = findUnstartedThread(draftCandidates(store).filter((entry) => !entry.localOnly && !entry.node))
   if (!thread) return openComposerDraft(workspace, () => window.mousse.threads.create())
   store.setComposerWorkspaceDraft(thread.id, workspace)
-  await selectThread(thread.id)
+  await selectThread(thread.id, { newChat: true })
 }
 
 /**

@@ -9,6 +9,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Extensions now have a page of their own: pictures you can open over the whole window, what they can do, what is new and what they may access. Accounts and settings are beside it, under Settings.
 - Mousse now checks for extension updates by itself. Those with an update are at the top of Extensions, with an Update button and what is new.
 - Groups are now part of Mousse. Open Chats to create or join one.
+- The top of each Group channel now says who can read it. Press it to see everyone.
 - Add a bot from Channel info and pick it with @ to get an answer in the channel. Only you can ask it until you add people or choose Everyone.
 - One of your Group bots can now follow up another one's answers. Choose the Follow-up bot when you add or edit a bot.
 - Open the menu beside a Group to invite people, review requests or change settings.
@@ -276,6 +277,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Messages you send in a row now sit close together, and the end of a chat no longer slides under the "Working" pill above the message box.
 - Applets in a side chat now load and work there, and asking for a fix writes in that side chat.
 - Opening or reviewing a side chat's changes now shows them beside the main thread, instead of nothing or the side chat in its place.
+- New thread, Quick chat, a private thread and /new now open at once on a slow computer, with the message box ready to type in. What you typed in the new chat before stays with that chat.
 - Agents are now told shortly before a background command runs out of time and can give it more, so a long build or test run is not cut off.
 - Auto is back in the permission menu for chats on another computer, and a chat set to Auto there now shows as Auto. Both computers need this version.
 - Full access no longer stops to ask about a command Claude Code itself finds risky or is not sure it understands: it runs. You are still asked when your own or your organization's Claude Code settings say so.
@@ -747,6 +749,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A picture an agent or a bot shows in a reply now stays in the chat, here and on your other computers, also after its file is deleted or drawn anew. Before, it was gone or changed with the file.
 - When Mousse crashes just as a queued message starts, the message now runs after the restart. Before, it waited for Resend, and a goal, a subagent's result or a thread going on after a usage limit could stay stuck.
 - On Linux and macOS, Stop no longer sometimes leaves a hung Claude Code running.
+- On Windows computers with an ARM processor, updates now keep the ARM version of Mousse. Before, an update replaced it with the slower x64 version.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 
