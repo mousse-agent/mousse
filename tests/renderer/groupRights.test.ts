@@ -79,6 +79,19 @@ it('saves the one ability that was changed and leaves the others as they are', a
   expect([given('answer'), given('free_busy')]).toEqual([[{ kind: 'everyone' }], [{ kind: 'role', roleId: 'design' }]])
 })
 
+it('keeps the list in place until a press outside it is finished, so the press is not lost', async () => {
+  await start('sam', 'scout')
+  await until(() => expect(ability('Create events')).toBeTruthy())
+  await press('Choose', ability('Create events'))
+  await press('Add a role or a person: Create events')
+  await press('Leo')
+  // The list has a place of its own in the sheet: closed on the way down, it takes Save away from under the pointer.
+  await act(async () => void find('Save')!.dispatchEvent(new Event('pointerdown', { bubbles: true })))
+  expect(find('Leo')).toBeTruthy()
+  await act(async () => dialog()!.click())
+  expect(find('Leo')).toBeUndefined()
+})
+
 it('never writes over what somebody else changed while the sheet was open', async () => {
   await start('sam', 'scout')
   await until(() => expect(ability('See when I’m free')).toBeTruthy())

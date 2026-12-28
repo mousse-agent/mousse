@@ -31,11 +31,12 @@ export function ChipPicker({ items, chosen, onToggle, disabled, label, open: alw
   const shown = items.filter((item) => item.name.toLowerCase().includes(wanted))
   useEffect(() => {
     if (!adding || always) return
-    const outside = (event: PointerEvent) => {
+    // The whole click, not the press: closing moves what is under the menu, and the press would miss it.
+    const outside = (event: MouseEvent) => {
       if (!root.current?.contains(event.target as Node)) setAdding(false)
     }
-    document.addEventListener('pointerdown', outside, true)
-    return () => document.removeEventListener('pointerdown', outside, true)
+    document.addEventListener('click', outside, true)
+    return () => document.removeEventListener('click', outside, true)
   }, [adding, always])
   return (
     <div className="group-chips" ref={root}>
