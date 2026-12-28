@@ -524,3 +524,25 @@ it('gives each private conversation under a message a branch of its own, with a 
   expect(second!.textContent).toContain('1 reply')
   expect(second!.querySelectorAll('.group-replies-faces > span')).toHaveLength(1)
 })
+
+it('takes a role off again without those who were chosen by name or have another ticked role', async () => {
+  await start('kim')
+  await until(() => expect(button('Private')).toBeTruthy())
+  await press('Private')
+  await until(() => expect(sent('groups.roles.list').length).toBeGreaterThan(0))
+  const chosen = () => buttons().flatMap((b) => b.getAttribute('aria-label')?.match(/^Remove (.*)/)?.[1] ?? []).sort()
+  await press('Add a bot or a person')
+  const tick = (name: string) => act(async () => [...document.body.querySelectorAll<HTMLElement>('[role="checkbox"]')].find((b) => b.getAttribute('aria-label') === name)!.click())
+  // Design is Priya and Sam, Finance is Leo and Priya.
+  await tick('Sam')
+  await tick('Design')
+  await tick('Finance')
+  expect(chosen()).toEqual(['Leo', 'Priya', 'Sam'])
+  await tick('Design')
+  // Priya is in Finance too, and Sam was chosen by name.
+  expect(chosen()).toEqual(['Leo', 'Priya', 'Sam'])
+  await tick('Finance')
+  expect(chosen()).toEqual(['Sam'])
+  await tick('Sam')
+  expect(chosen()).toEqual([])
+})
