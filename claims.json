@@ -311,6 +311,19 @@
       ],
       "claimedAt": "2026-12-28T09:13:00.162Z",
       "expiresAt": "2026-12-28T14:13:00.162Z"
+    },
+    {
+      "task": "remote-device-updates",
+      "session": "pc-0db3bc-9ec0c9",
+      "machine": "pc-0db3bc",
+      "branch": "remote-device-updates",
+      "paths": [
+        "src/mms/bridge/routed/devicesHost.ts",
+        "src/mms/NetService.ts",
+        "src/renderer/components/devices/RemoteUpdateDialog.tsx"
+      ],
+      "claimedAt": "2026-12-28T11:50:09.491Z",
+      "expiresAt": "2026-12-28T14:50:09.491Z"
     }
   ]
 }
