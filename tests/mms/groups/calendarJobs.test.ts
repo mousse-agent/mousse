@@ -1,0 +1,168 @@
+import { expect, it, vi } from 'vitest'
+import { fixture } from './abilities/fixture'
+import { createCalendarJobs } from '../../../src/mms/groups/runtime/calendarJobs'
+import { fenceFor } from '../../../src/mms/groups/abilities/execute'
+import { digest } from '../../../src/mms/groups/abilities/inputs'
+import { decide } from '../../../src/mms/groups/permissions/decision'
+import { revisionFromValue } from '../../../src/mms/integrations/revision'
+
+const profileId = 'desktop'
+const groupId = 'a'.repeat(32)
+const requestId = 'b'.repeat(32)
+const isolatedProfileId = 'dedicated'
+const resource = 'd'.repeat(64)
+
+function setup() {
+  const { snapshot } = fixture()
+  const { state, request, localBot } = snapshot
+  state.group = request.slip.group = request.read[0].group = groupId
+  request.slip.id = requestId
+  state.rights[2].scope = [resource]
+  state.rights[2].alone = true
+  delete state.abilities[2].external
+  const call = { ability: 'create_event' as const, resource,
+    input: { start: 1, end: 10, title: 'Meeting', invitees: [] } }
+  const route = decide(state, request, { do: 'act', ability: call.ability, resource, input: digest(call) })
+  if (route.do !== 'go') throw new Error('Expected an authorized event')
+  const fence = fenceFor(snapshot, route)
+  const pin = { grantId: 'login', kind: call.ability, installationId: 'installation', profileId: isolatedProfileId,
+    providerName: 'calendar_create', toolName: 'create', configRevision: 'revision',
+    schemaDigest: 'input', outputDigest: 'output' }
+  const selection = { installationId: pin.installationId, isolatedProfileId, resourceId: resource,
+    digest: revisionFromValue(pin) }
+  const signed = { kind: 'run', localBot, request, fence, call, invitees: [] }
+  const projection = { groupId, requestId, signed, selection, snapshot, confirmations: [], expires: 50100 }
+  const stop = new AbortController()
+  const login = new AbortController()
+  const actor = { memberId: 'sam', stay: 'sam' }
+  const owner = { profileId, nativeProfile: 'native', ownerId: 'owner', groupId, epoch: 'epoch',
+    lifetime: login.signal, actor, now: () => state.now,
+    call: vi.fn(async (_method: string, _input: unknown): Promise<unknown> => structuredClone(projection)) }
+  const offer = { rights: true, ownerTools: true, still: () => true }
+  const groups = {
+    profileId,
+    permissionSession: async () => offer,
+    calendarSession: async () => owner,
+    liveOwner: async () => ({ owner: 'owner', epoch: 'epoch', port: { ...actor, lifetime: login.signal } }),
+    calendarPin: vi.fn(async () => ({ calendar: resource, pin }))
+  }
+  const resolve = createCalendarJobs(async () => ({ groups }))
+  const job = () => resolve(profileId, groupId, requestId, stop.signal)
+  return { job, groups, offer, owner, projection, pin, login, stop, fence }
+}
+
+it('uses only the authenticated step and the independently discovered matching grant', async () => {
+  const { job, projection, pin, stop, fence } = setup()
+  const resolved = await job()
+  expect(resolved?.identity).toMatchObject({ profileId, groupId, nativeProfile: 'native', stay: 'sam' })
+  const result = await resolved!.source.verified(profileId, groupId, requestId, stop.signal)
+  expect(projection.snapshot.state.current).toBe(true)
+  expect(result?.signed).toEqual({ ...projection.signed, profileId, isolatedProfileId })
+  expect(resolved!.bindings.selected(fence, pin.kind, resource)).toEqual(pin)
+  expect(resolved!.bindings.selected({ ...fence, step: 'other' }, pin.kind, resource)).toBeUndefined()
+  expect(resolved!.bindings.selected(fence, pin.kind, 'other')).toBeUndefined()
+  expect(() => resolved!.bindings.assertCurrent(fence, pin.kind, resource, { ...pin, grantId: 'other' })).toThrow()
+  resolved!.bindings.pause(pin)
+  expect(resolved!.current('owner')).toBe(false)
+  expect(result?.lifetime.aborted).toBe(true)
+})
+
+it('never falls back to a wake or a signed route without verified policy state', async () => {
+  const { owner, job, groups, projection } = setup()
+  owner.call.mockResolvedValueOnce({ groupId, requestId, signed: projection.signed, selection: projection.selection })
+  expect(await job()).toBeUndefined()
+  expect(owner.call).toHaveBeenCalledWith('groups.wake.verified', { groupId, requestId }, expect.any(AbortSignal))
+  expect(groups.calendarPin).not.toHaveBeenCalled()
+})
+
+it('opens only a verified sealed return at its signed destination, and drops mismatched or late bytes', async () => {
+  const { owner, job, projection, fence, stop, login } = setup()
+  const data = { eventId: 'confirmed-event' }
+  const { call, request } = projection.signed
+  const header = {
+    call, content: digest(data),
+    steps: [{ kind: 'pass', previous: requestId, id: 'step', to: 'target',
+      ability: call.ability, input: digest(call), resource }],
+    item: { id: 'result', group: groupId, place: request.slip.place, readers: fence.route.readers,
+      from: [{ right: 'target-calendar', ability: call.ability, resource }] }
+  }
+  const returned = { ...projection, signed: { ...projection.signed, kind: 'receive', header } }
+  const open = vi.fn(async () => data)
+  owner.call.mockImplementation(async (op, input) => {
+    if (op === 'groups.wake.verified') return structuredClone(returned)
+    if (op === 'groups.wake.open' && digest(input) === digest({ groupId, requestId, fence })) return open()
+    throw new Error('Unexpected owner call')
+  })
+  const resolved = await job()
+  const result = await resolved!.source.verified(profileId, groupId, requestId, stop.signal)
+  const response = result!.response!
+  expect(response.verified(projection.snapshot)).toEqual(header)
+  expect(response.verified({ ...projection.snapshot, localBot: 'other' })).toBeUndefined()
+  await expect(response.open({ ...fence, step: 'another' })).rejects.toThrow()
+  expect(open).not.toHaveBeenCalled()
+  await expect(response.open(fence)).resolves.toEqual(data)
+  open.mockResolvedValueOnce({ eventId: 'different-event' })
+  await expect(response.open(fence)).rejects.toThrow()
+  open.mockImplementationOnce(async () => {
+    login.abort()
+    return data
+  })
+  await expect(response.open(fence)).rejects.toThrow()
+})
+
+it('does not discover a tool for an unverified, stale, cross-request or reassigned job', async () => {
+  for (const change of [
+    (s: ReturnType<typeof setup>) => { s.projection.snapshot.state.current = false },
+    (s: ReturnType<typeof setup>) => { s.projection.snapshot.request.verified = false },
+    (s: ReturnType<typeof setup>) => { s.projection.requestId = 'other' },
+    (s: ReturnType<typeof setup>) => { s.projection.signed.fence.sourceVersion = 'changed' },
+    (s: ReturnType<typeof setup>) => { s.projection.snapshot.state.bots[0].owner = 'kim' },
+    (s: ReturnType<typeof setup>) => { s.projection.expires = s.owner.now() },
+    (s: ReturnType<typeof setup>) => { s.offer.ownerTools = false }
+  ]) {
+    const s = setup()
+    change(s)
+    expect(await s.job()).toBeUndefined()
+    expect(s.groups.calendarPin).not.toHaveBeenCalled()
+  }
+})
+
+it('rechecks authority after discovery and never manufactures a replacement pin after login rotation', async () => {
+  const { groups, job, pin, login } = setup()
+  pin.grantId = 'changed'
+  expect(await job()).toBeUndefined()
+  pin.grantId = 'login'
+  groups.calendarPin.mockImplementationOnce(async () => {
+    login.abort()
+    return { pin, calendar: resource }
+  })
+  expect(await job()).toBeUndefined()
+})
+
+it('can resolve a fresh wake after a lost lookup but does not reuse a changed step', async () => {
+  const { job, owner, projection } = setup()
+  owner.call.mockRejectedValueOnce(new Error('offline'))
+  expect(await job()).toBeUndefined()
+  const resolved = await job()
+  expect(resolved?.current('owner')).toBe(true)
+  projection.signed.call.input.title = 'Changed'
+  await expect(resolved!.work.current(requestId)).rejects.toThrow()
+  expect(resolved!.current('owner')).toBe(false)
+})
+
+it('drops a delayed reply on cancellation, epoch loss or expiry', async () => {
+  for (const change of [
+    (s: ReturnType<typeof setup>) => s.stop.abort(),
+    (s: ReturnType<typeof setup>) => { s.owner.epoch = 'new' },
+    (s: ReturnType<typeof setup>) => { s.projection.snapshot.state.now = s.projection.expires }
+  ]) {
+    const s = setup()
+    const resolved = await s.job()
+    s.owner.call.mockImplementationOnce(async () => {
+      change(s)
+      return structuredClone(s.projection)
+    })
+    await expect(resolved!.work.current(requestId)).rejects.toThrow()
+    expect(resolved!.current('owner')).toBe(false)
+  }
+})
