@@ -66,6 +66,7 @@ const services: GroupService[] = []
 const lost = Symbol('lost')
 const uncertain = Symbol('uncertain')
 const expired = Symbol('pass_expired')
+const required = Symbol('pass_required')
 afterEach(async () => {
   await Promise.all(services.splice(0).map((service) => service.close()))
 })
@@ -94,6 +95,7 @@ function setup(caps = offer) {
         done()
         queueMicrotask(() => {
           const result = reply(op, input)
+          if (result === required) return receive({ re: id, error: 'pass_required' })
           if (result === uncertain) return receive({ re: id, error: 'uncertain' })
           if (result === expired) return receive({ re: id, error: 'pass_expired' })
           receive(result === lost ? { re: id, error: 'unavailable' } : { re: id, result })
@@ -128,7 +130,7 @@ function setup(caps = offer) {
 // Synthetic Plus connection. Only the current Group offer grants publication.
 async function hosted(methods = offer) {
   const ownerMethods = ['groups.owner.requests', 'groups.owner.commit']
-  const client = setup([...offer, ...ownerMethods, 'groups.hosted.sync'])
+  const client = setup([...offer, ...ownerMethods, 'groups.hosted.sync', 'groups.owner.session'])
   const broker = vi.fn(async () => {})
   let generation = 7
   client.groups.setPassBroker(broker, () => true, () => generation)
@@ -140,6 +142,108 @@ async function hosted(methods = offer) {
   )
   return { ...client, broker, rotate: () => generation++ }
 }
+
+async function challenged(method: string) {
+  const fixture = await hosted()
+  const { state, groups, reply, receive } = fixture
+  const identity = {
+    groupId, profileId: '6'.repeat(32), ownerId: '7'.repeat(64), epoch: '8'.repeat(64),
+    actor: { memberId: '9'.repeat(32), stay: '9'.repeat(32) }
+  }
+  const proof = { ...owner(), ...structuredClone(identity), profileId: 'profile' }
+  const session = (await groups.publicationSession(groupId, proof))!
+  reply.mockClear()
+  const needed = { purpose: 'open', groupId, spaceId: 'a'.repeat(32) }
+  let first = true
+  state.operation = op => {
+    if (op === 'groups.owner.session') return identity
+    if (op !== method) return lost
+    if (first) {
+      first = false
+      receive({ ev: 'pass.needed', ...needed })
+      return required
+    }
+    if (op === 'groups.owner.journal.read') return {}
+    if (op === 'groups.owner.journal.append') return { accepted: true }
+    if (op === 'groups.owner.publication.lookup') return 'absent'
+    return { opId, commitment: commit.commitment }
+  }
+  return { ...fixture, session, proof, identity, needed }
+}
+
+it('renews the publication offer only for the original authenticated owner', async () => {
+  const { groups, state, receive, reply, broker } = await hosted()
+  const proof = { ...owner(), ownerId: '7'.repeat(64), epoch: '8'.repeat(64),
+    actor: { memberId: '9'.repeat(32), stay: '9'.repeat(32) } }
+  const offered = state.features
+  state.features = required
+  state.operation = op => op === 'groups.owner.session'
+    ? { groupId, profileId: '6'.repeat(32), ownerId: proof.ownerId, epoch: proof.epoch, actor: proof.actor }
+    : lost
+  reply.mockClear()
+  reply.mockImplementationOnce(() => {
+    receive({ ev: 'pass.needed', purpose: 'open', groupId, spaceId: 'a'.repeat(32) })
+    return required
+  })
+  broker.mockImplementationOnce(async () => { state.features = offered })
+  expect(await groups.publicationSession(groupId, proof)).toBeDefined()
+  expect(broker).toHaveBeenCalledTimes(1)
+  expect(reply.mock.calls.map(([op]) => op)).toEqual(['groups.features', 'groups.owner.session', 'groups.features'])
+})
+
+const journalId = digest(['group-action', groupId, fence.requestId])
+it.each([
+  { op: 'groups.owner.journal.read', input: { groupId, id: journalId }, result: {} },
+  { op: 'groups.owner.journal.append', input: {
+    groupId, id: journalId, next: { digest: digest('action'), attempt: 'hosted' }
+  }, result: { accepted: true } },
+  { op: 'groups.owner.publication.lookup', input: { groupId, opId }, result: 'absent' },
+  { op: 'groups.owner.publication.commit', input: commit, result: { opId, commitment: commit.commitment } }
+])('rechecks Group and actor before retrying the exact $op intent once', async ({ op, input, result }) => {
+  const { session, needed, broker, reply } = await challenged(op)
+  const original = structuredClone(input)
+  broker.mockImplementationOnce(async () => { Object.assign(original, { opId: 'changed' }) })
+  await expect(session.call(op, original, signal)).resolves.toEqual(result)
+  expect(broker).toHaveBeenCalledExactlyOnceWith([needed])
+  expect(reply.mock.calls).toEqual([
+    [op, input], ['groups.features', { groupId }], ['groups.owner.session', { groupId }], [op, input]
+  ])
+})
+
+it('does not renew again when the retried publication loses its acknowledgement', async () => {
+  const op = 'groups.owner.publication.commit'
+  const { session, state, broker, reply } = await challenged(op)
+  const operation = state.operation
+  broker.mockImplementationOnce(async () => {
+    state.operation = (method, input) => method === op ? lost : operation(method, input)
+  })
+  await expect(session.call(op, commit, signal)).rejects.toThrow()
+  expect(session.lifetime.aborted).toBe(false)
+  expect(broker).toHaveBeenCalledTimes(1)
+  expect(reply.mock.calls.filter(([key]) => key === op)).toEqual([[op, commit], [op, commit]])
+  const receipt = { opId, commitment: commit.commitment }
+  state.operation = method => method === 'groups.owner.publication.lookup' ? receipt : lost
+  await expect(session.call('groups.owner.publication.lookup', { groupId, opId }, signal)).resolves.toEqual(receipt)
+})
+
+it.each(['link', 'actor', 'login', 'rights', 'broker', 'offer'])(
+  'blocks a publication when %s changes during pre-write renewal', async change => {
+    const op = 'groups.owner.publication.commit'
+    const { session, broker, reply, rotate, identity, proof, receive, state } = await challenged(op)
+    broker.mockImplementationOnce(async () => {
+      if (change === 'link') rotate()
+      if (change === 'actor') identity.actor.stay = channelId
+      if (change === 'login') proof.epoch = 'another'
+      if (change === 'rights') receive({ ev: 'groups.changed', reason: 'permissions', what: 'rights', groupId, watchId: '1' })
+      if (change === 'broker') throw new Error('pass unavailable')
+      if (change === 'offer') state.features = { methods: offer.filter(key => key !== op), private: true }
+    })
+    await expect(session.call(op, commit, signal)).rejects.toThrow()
+    expect(session.lifetime.aborted).toBe(true)
+    expect(broker).toHaveBeenCalledTimes(1)
+    expect(reply.mock.calls.filter(([key]) => key === op)).toEqual([[op, commit]])
+  }
+)
 
 it('keeps hosted journal access separate from publication permission despite a full hello', async () => {
   const { groups, reply, broker } = await hosted(

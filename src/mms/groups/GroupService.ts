@@ -1170,17 +1170,23 @@ export class GroupService {
   private pushed(session: Session, value: Record<string, unknown>): boolean {
     if (value.ev === 'groups.wake') {
       if (session !== this.session || this.disposed) return true
+      const groupId = value.groupId
+      if (typeof groupId !== 'string') return false
       const era = this.era
       const generation = this.linkGeneration?.()
       const current = () => this.era === era && this.session === session && !session.over &&
         !this.disposed && generation === this.linkGeneration?.()
       return this.delegationWakes.accept(value, async (wakeId, signal) => {
-        const still = () => !signal.aborted && current()
+        const entry = this.calendars.get(groupId)
+        const still = () => !signal.aborted && current() && (!entry ||
+          (this.calendars.get(groupId) === entry && entry.still()))
         if (!still()) throw failure()
         for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait, signal)
         if (!still()) throw failure()
-        const reply = await session.call('groups.wake.take', { wakeId }, true,
-          (v): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v), { still })
+        const reply = await this.workerCall(session, groupId, { still }, 'calendar',
+          entry && (identity => entry.key === revisionFromValue(identity)),
+          guard => session.call('groups.wake.take', { wakeId }, true,
+            (v): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v), guard))
         if (!still() || reply.events.length) throw failure()
         return reply.result
       }, current)
@@ -1811,12 +1817,74 @@ export class GroupService {
     entry.close()
   }
 
+  // Only pass_required proves the native worker stopped before writing. These
+  // operations open one enrolled member session, never a join or bot session.
+  private async workerCall<T>(session: Session, groupId: string, guard: GroupSendGuard,
+    scope: 'calendar' | 'publication' | 'features',
+    matches: ((identity: CalendarIdentity) => boolean) | undefined, send: (guard: GroupSendGuard) => Promise<T>): Promise<T> {
+    const broker = this.broker
+    const generation = this.linkGeneration
+    const before = generation?.()
+    const current = () => broker === this.broker && generation === this.linkGeneration &&
+      before === generation?.() && !withdrawn(guard)
+    try {
+      return await send(guard)
+    } catch (error) {
+      if (!(error instanceof Refused) || error.code !== 'pass_required' || error.events.length !== 1 ||
+          !broker || !matches || before === undefined || !current()) throw error
+      const [event] = error.events
+      if (event.purpose !== 'open' || event.groupId !== groupId || !event.spaceId ||
+          event.creationOpId || event.joinOpId) throw error
+      try {
+        await broker(error.events)
+        if (!current()) throw failure()
+        // Proof reads cannot themselves renew or carry an unrelated pass event.
+        const read = async (op: 'groups.features' | 'groups.owner.session') => {
+          const reply = await session.call(op, { groupId }, true,
+            (v): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v),
+            { still: current })
+          if (!current() || reply.events.length) throw failure()
+          return reply.result
+        }
+        if (scope !== 'features') {
+          const offer = await read('groups.features')
+          const methods = offer.methods
+          if (offer.private !== true || (offer.groupId !== undefined && offer.groupId !== groupId) ||
+              offer.partial !== undefined || offer.next !== undefined || !Array.isArray(methods) ||
+              !methods.every(key => typeof key === 'string') || new Set(methods).size !== methods.length ||
+              !privateCapabilities(methods)) throw failure()
+          if (scope === 'publication') {
+            if (!publicationCapabilities(methods)) throw failure()
+          } else if (offer.ownerTools !== true || !['groups.owner.tools.observe', 'groups.rights.read',
+            ...admissionOps.filter(op => op !== 'groups.owner.session'), 'groups.wake.take',
+            ...calendarOperations].every(op => methods.includes(op))) throw failure()
+        }
+        const row = await read('groups.owner.session')
+        const actor = row.actor as Record<string, unknown> | undefined
+        if (row.groupId !== groupId || typeof row.profileId !== 'string' || !ID.test(row.profileId) ||
+            typeof row.ownerId !== 'string' || !/^[a-f0-9]{64}$/.test(row.ownerId) ||
+            typeof row.epoch !== 'string' || !/^[a-f0-9]{64}$/.test(row.epoch) ||
+            typeof actor?.memberId !== 'string' || !ID.test(actor.memberId) ||
+            typeof actor.stay !== 'string' || !ID.test(actor.stay) ||
+            !matches({ profileId: this.profileId, groupId, nativeProfile: row.profileId,
+              owner: row.ownerId, epoch: row.epoch, memberId: actor.memberId, stay: actor.stay }) ||
+            !current()) throw failure()
+      } catch {
+        throw failure('cannot_check')
+      }
+      const result = await send({ still: current })
+      if (!current()) throw failure('cannot_check')
+      return result
+    }
+  }
+
   /** Local worker only. A wake never gives the window access to sealed request inputs. */
   async calendarSession(groupId: string, signal: AbortSignal): Promise<(OwnerSession & { nativeProfile: string }) | undefined> {
     const offer = await this.permissionSession(groupId, signal)
     if (!offer?.watch || !offer.ownerTools || !offer.calendarWorker || !offer.rights || !offer.still()) return
     const reader = await this.privateSession(groupId, signal)
     if (!reader || reader.lifetime.aborted || !offer.still()) return
+    const profile = this.personalProfile
     const owner = await this.liveOwner(groupId, offer, reader.lifetime)
     const session = this.session
     if (!owner || !session || !offer.still() || owner.port.lifetime.aborted) return
@@ -1826,7 +1894,7 @@ export class GroupService {
     return {
       profileId: this.profileId, nativeProfile: owner.nativeProfile, groupId,
       ownerId: owner.owner, epoch: owner.epoch, actor, lifetime, now: Date.now,
-      async call(method, input, abort) {
+      call: async (method, input, abort) => {
         if (!input || typeof input !== 'object' || !('groupId' in input) || input.groupId !== groupId)
           throw failure('access_denied')
         if (method === 'groups.owner.receipts.record') {
@@ -1840,12 +1908,16 @@ export class GroupService {
             Object.keys(input).length !== (method === 'groups.wake.open' ? 3 : 2)) throw failure('access_denied')
         const payload = structuredClone(input)
         const active = AbortSignal.any([lifetime, abort])
-        const still = () => !active.aborted && offer.still()
+        const still = () => !active.aborted && offer.still() && this.personalProfile === profile &&
+          actor.memberId === owner.port.memberId && actor.stay === owner.port.stay
         try {
           await owner.verify(active)
-          const reply = await session.call(method, payload, true,
-            (value): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value),
-            { still })
+          const reply = await this.workerCall(session, groupId, { still }, 'calendar',
+            identity => identity.nativeProfile === owner.nativeProfile && identity.owner === owner.owner &&
+              identity.epoch === owner.epoch && identity.memberId === owner.port.memberId && identity.stay === owner.port.stay,
+            guard => session.call(method, payload, true,
+              (value): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value),
+              guard))
           if (!still() || reply.events.length) throw failure('cannot_check')
           await owner.verify(active)
           if (!still()) throw failure('cannot_check')
@@ -1918,7 +1990,7 @@ export class GroupService {
       return false
     }
     const { session, watchId, revision } = watch
-    const scope = await this.readerScope(groupId, active, publicationCapabilities, authenticated).catch(() => undefined)
+    const scope = await this.readerScope(groupId, active, publicationCapabilities, authenticated, pinned).catch(() => undefined)
     if (!scope || session !== this.session || watch !== this.watches.get(groupId) ||
         watchId !== watch.watchId || revision !== watch.revision || !authenticated()) return undefined
     const publisher = await this.readers.publication(groupId, active, scope.local)
@@ -1941,7 +2013,7 @@ export class GroupService {
   }
 
   private async readerScope(groupId: string | undefined, signal: AbortSignal | undefined,
-    enabled: (caps: readonly string[]) => boolean, authenticated?: () => boolean) {
+    enabled: (caps: readonly string[]) => boolean, authenticated?: () => boolean, publisher?: OwnerSession) {
     if (groupId !== undefined && !validPermissionInput('groups.features', { groupId })) throw failure('invalid_params')
     if (this.disposed || signal?.aborted) throw failure()
     const era = this.era
@@ -1988,11 +2060,16 @@ export class GroupService {
     })
     const local = (op: PublicationOp | 'groups.features', input: unknown, abort: AbortSignal) =>
       run(abort, async guard => {
-        const reply = await session.call(op, input, true,
-          (value): value is Record<string, unknown> | 'absent' | 'unknown' | 'stale' =>
-            (!!value && typeof value === 'object' && !Array.isArray(value)) ||
-            (op === 'groups.owner.publication.lookup' && (value === 'absent' || value === 'unknown')) ||
-            (op === 'groups.owner.publication.commit' && value === 'stale'), guard).catch((error: unknown) => {
+        if (!groupId || !publisher) throw failure('access_denied')
+        const reply = await this.workerCall(session, groupId, guard,
+          op === 'groups.features' ? 'features' : 'publication',
+          identity => identity.owner === publisher.ownerId && identity.epoch === publisher.epoch &&
+            identity.memberId === publisher.actor?.memberId && identity.stay === publisher.actor.stay,
+          live => session.call(op, input, true,
+            (value): value is Record<string, unknown> | 'absent' | 'unknown' | 'stale' =>
+              (!!value && typeof value === 'object' && !Array.isArray(value)) ||
+              (op === 'groups.owner.publication.lookup' && (value === 'absent' || value === 'unknown')) ||
+              (op === 'groups.owner.publication.commit' && value === 'stale'), live)).catch((error: unknown) => {
           // A lost native acknowledgement on a still-live pipe permits only the
           // adapter's receipt lookup. Never renew a pass or retry the write here.
           if (error instanceof Refused && error.code === 'unavailable' && !error.events.length && guard.still())
