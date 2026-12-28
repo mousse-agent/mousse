@@ -42,6 +42,19 @@ function list<T>(items: T[], key?: (item: T) => string) {
 }
 
 const id = (v: string) => typeof v === 'string' && /^[a-f0-9]{32}$/.test(v)
+
+/** After window validation, before hosted pass negotiation. The local native
+ * engine removes this offset before matching the operation and fixes midnight
+ * at the original press. Neither the window nor a retry chooses the deadline. */
+export function approvalDispatchInput(method: string, input: unknown): unknown {
+  if (method !== 'groups.approvals.decide') return input
+  requireValid(validPermissionInput(method, input) && id(input.approvalId))
+  if (input.decision !== 'today') return input
+  const utcOffsetMs = -new Date().getTimezoneOffset() * 60_000
+  requireValid(Number.isSafeInteger(utcOffsetMs) && Math.abs(utcOffsetMs) <= 86_400_000)
+  return { ...input, utcOffsetMs }
+}
+
 const token = (v: string) => typeof v === 'string' && /^[a-zA-Z0-9_:.-]{1,128}$/.test(v)
 const count = (v: number) => Number.isSafeInteger(v) && v >= 0
 const name = (v: string) => visibleAnswer(v) && !!v.trim() && !/[\n\t]/.test(v)
@@ -88,7 +101,7 @@ function card(value: unknown): ApprovalCard {
     'state', 'text', 'files', 'audience', 'digest', 'expires', 'canToday'],
   ['conversationId', 'botName', 'nothing', 'changed', 'sentAs', 'until'])
   requireValid(['open', 'nothing', 'sending', 'sent', 'today', 'ended', 'rejected'].includes(c.state) &&
-    id(c.groupId) && id(c.channelId) && token(c.approvalId) && id(c.botId) && id(c.messageId) &&
+    id(c.groupId) && id(c.channelId) && id(c.approvalId) && id(c.botId) && id(c.messageId) &&
     id(c.askerId) && name(c.askerName) && visible(c.question) && c.question.trim() &&
     typeof c.digest === 'string' && /^[a-f0-9]{64}$/.test(c.digest) && count(c.expires) && c.expires > 0 &&
     typeof c.canToday === 'boolean' && (!c.canToday || c.state === 'open'))
@@ -116,7 +129,7 @@ function card(value: unknown): ApprovalCard {
 
 function agreement(a: PendingAgreement) {
   record(a, ['groupId', 'botId', 'expectedVersion', 'agreementId', 'memberId', 'kind', 'abilityIds'], ['roleId'])
-  requireValid(id(a.groupId) && id(a.botId) && count(a.expectedVersion) && token(a.agreementId) && id(a.memberId))
+  requireValid(id(a.groupId) && id(a.botId) && count(a.expectedVersion) && id(a.agreementId) && id(a.memberId))
   requireValid(a.kind === 'joined_role' ? a.roleId !== undefined && id(a.roleId) :
     a.kind === 'new_group_owner' && a.roleId === undefined)
   list(a.abilityIds, ability => ability)
@@ -147,6 +160,7 @@ export function approvalHandlers(session: Session): GroupPermissionHandlers {
         Array.isArray(session.methods) && session.methods.includes(method)
       try {
         requireValid(current() && validPermissionInput(method, input))
+        if ('approvalId' in input) requireValid(id(input.approvalId))
         if (method === 'groups.approvals.revise') {
           const edit = input as GroupPermissionCalls['groups.approvals.revise'][0]
           requireValid(edit.text !== undefined || edit.memberIds || edit.withoutOthersSource)
