@@ -1,11 +1,11 @@
-import { bounded, displayServerHost } from './groupReview'
+import { bounded, CONFIRM_MS, displayServerHost, trustRefused } from './groupReview'
 import { useLayoutEffect, useRef, useState } from 'react'
-import type { GroupCreateRequest, ServerCandidate } from '../../../shared/groups'
+import type { GroupCreateRequest, ReviewedServer, ServerCandidate } from '../../../shared/groups'
 import { createAfterSignIn, startGroup } from '../../stores/groupCreations'
 import { useChatsStore } from '../../stores/chatsStore'
 import { type CreationSession, useGroupsStore } from '../../stores/groupsStore'
 
-type Step = 'draft' | 'link' | 'review' | 'signIn'
+type Step = 'draft' | 'link' | 'review' | 'trust' | 'signIn'
 type Active = () => boolean
 const groups = useGroupsStore.getState
 const id = () => crypto.randomUUID().replaceAll('-', '')
@@ -16,6 +16,8 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [candidate, setCandidate] = useState<ServerCandidate>()
+  // What a server that is new here answered. It is trusted only from the step that shows this.
+  const [asked, setAsked] = useState<ReviewedServer>()
   const [server, setServer] = useState<{ host: string; serverHandle: string }>()
   const [draft, setDraft] = useState<GroupCreateRequest>()
   const input = useRef<HTMLInputElement>(null)
@@ -44,9 +46,10 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
   function back() {
     cancel()
     setCandidate(undefined)
+    setAsked(undefined)
     setBusy(false)
     setError('')
-    setStep(step === 'review' ? 'link' : 'draft')
+    setStep(step === 'review' || step === 'trust' ? 'link' : 'draft')
   }
 
   async function run(task: (active: Active) => Promise<void>) {
@@ -118,8 +121,9 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
       )
       if (!active()) return
       const host = displayServerHost(result.host)
+      if (result.trust === 'changed') return setError(trustRefused('changed')!)
       if (
-        result.trust !== 'verified' ||
+        (result.trust !== 'verified' && result.trust !== 'new') ||
         !result.candidateId ||
         !host ||
         !result.fingerprint?.trim() ||
@@ -132,32 +136,52 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
       setCandidate({ ...result, host })
       setStep('review')
     })
-  const confirm = () =>
+  const confirm = (trusting = false) =>
     void run(async (active) => {
-      if (!candidate) return
+      if (!candidate || (trusting && (step !== 'trust' || !asked))) return
       const operationId = (preparing.current ??= id())
       const result = await bounded(
         port['groups.confirm']({
           operationId,
           candidateId: candidate.candidateId,
-          decision: 'connect'
-        })
+          ...(trusting ? { decision: 'trust' as const, fingerprint: asked!.fingerprint } : { decision: 'connect' as const })
+        }),
+        trusting ? CONFIRM_MS : undefined
       )
       if (!active()) return
+      if (result.state === 'trust') {
+        const { server: answered } = result
+        if (candidate.trust !== 'new' || answered.fingerprint !== candidate.fingerprint || displayServerHost(answered.host) !== candidate.host)
+          throw new Error()
+        setAsked(answered)
+        setStep('trust')
+        return
+      }
       if (result.state === 'failed') {
+        const refused = candidate.trust === 'new' ? trustRefused(result.errorCode) : undefined
+        // Declined or not reached: the same server can be asked again. The setup code is still unused.
+        if (refused && (result.errorCode === 'not_confirmed' || result.errorCode === 'unavailable')) return setError(refused)
+        if (candidate.trust === 'new' && result.errorCode === 'expired') {
+          setAsked(undefined)
+          setStep('review')
+          return setError('That took too long. Connect to check the server again.')
+        }
         // A finish already sent may still commit for up to 11 minutes: the client keeps the claim, and Connect
         // again resumes it. Anything else needs a new link or code.
         if (result.errorCode === 'pairing_pending') {
+          setStep('review')
           setError('Your server is still finishing pairing. Try Connect again in a few minutes.')
           return
         }
         preparing.current = undefined
         setCandidate(undefined)
+        setAsked(undefined)
         setStep('link')
         setError(
-          result.errorCode === 'pairing_failed'
+          refused ??
+          (result.errorCode === 'pairing_failed'
             ? 'The setup code was not accepted. Check it and try again.'
-            : 'Could not pair with this server. Check the link and try again.'
+            : 'Could not pair with this server. Check the link and try again.')
         )
         return
       }
@@ -165,6 +189,7 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
       preparing.current = undefined
       setServer({ host: candidate.host, serverHandle: result.serverHandle })
       setCandidate(undefined)
+      setAsked(undefined)
       setStep('draft')
     })
 
@@ -220,6 +245,7 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
     error,
     server,
     candidate,
+    asked,
     input,
     codeInput,
     back,

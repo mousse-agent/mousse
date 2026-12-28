@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { createStore } from 'zustand/vanilla'
 import { joinGroupHistory, type GroupHistory } from '../../shared/groupHistory'
-import { GROUP_CACHED, GROUP_CHAT_METHODS, GROUP_SENT_IDS, GROUP_TRANSFER_METHODS, isGroupMessageText } from '../../shared/groups'
+import { GROUP_CACHED, GROUP_CHAT_METHODS, GROUP_SENT_IDS, GROUP_TRANSFER_METHODS, GROUP_TRUST_METHODS, isGroupMessageText } from '../../shared/groups'
 import type {
   GroupCachedInput,
   GroupCachedReply,
@@ -1424,7 +1424,10 @@ export function profileGroups(profile: string) {
     for (const method of MEMBER_BOT_METHODS)
       if (has(method)) port[method] = ((input: never) => call(method, input)) as never
       else delete port[method]
-    port.join = CHAT_JOIN_METHODS.every(has) ? chatGroupJoin(`chat:${profile}`, call, () => hostedBase) : undefined
+    trusts = GROUP_TRUST_METHODS.every(has)
+    port.join = CHAT_JOIN_METHODS.every(has)
+      ? chatGroupJoin(`chat:${profile}`, call, () => hostedBase, trusts ? call : undefined)
+      : undefined
     if (!port.join) delete port.join
     servers = offersServers(capabilities)
     linkPermissions(call as never, capabilities)
@@ -1496,6 +1499,7 @@ export function profileGroups(profile: string) {
   let accountKey = ''
   let hostedState: HostedGroupsState | undefined
   let servers = false
+  let trusts = false
   function attachCreation(hosted: HostedGroupsState | undefined) {
     hostedKey = hosted?.available ? hosted.recoveryScope : ''
     accountKey = hostedKey || accountKey
@@ -1507,7 +1511,7 @@ export function profileGroups(profile: string) {
   let hostedBase: GroupCreationAdapter | undefined
   function composeCreation() {
     const base = (hostedBase = hostedState?.available ? hostedCreation(hostedState, call) : undefined)
-    port.creation = servers && hostedState ? serverCreation(call, hostedState, base) : base
+    port.creation = servers && hostedState ? serverCreation(call, hostedState, base, trusts ? call : undefined) : base
   }
   // The helper can start after this window attached, and a sign-in or sign-out rotates the account scope: read the
   // hosted state again on those signals and reconnect only when it changed, as `connect` rotates `creation`.
