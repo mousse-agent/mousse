@@ -25,6 +25,12 @@ const { linkPermissions, permissionsChanged } = await import('../../src/renderer
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const BOT = 'f'.repeat(32)
+/** The sample's people and places have names for IDs, and the service takes only real ones: each has one here. */
+const IDS: Record<string, string> = Object.fromEntries(['atlas', 'design', 'sam', 'own', 'cal-work', 'work-1'].map((name, i) => [name, String(i + 1).repeat(name === 'work-1' || name === 'cal-work' ? 64 : 32)]))
+const swap = <T,>(value: T, from: (pair: [string, string]) => [string, string]): T =>
+  JSON.parse(Object.entries(IDS).map(from).reduce((text, [a, b]) => text.replaceAll(JSON.stringify(a), JSON.stringify(b)), JSON.stringify(value)))
+const real = <T,>(value: T) => swap(value, (pair) => pair)
+const sample = <T,>(value: T) => swap(value, ([name, id]) => [id, name])
 let host: HTMLElement, root: Root, service: ReturnType<typeof permissions>, reviews: PhoneReviews, stop: () => void
 let profile = 0
 
@@ -39,6 +45,7 @@ const press = async (name: string) => {
 }
 const rows = () => [...host.querySelectorAll('.group-needs-ok button')].filter((b) => b.textContent!.startsWith('Add '))
 
+const OP: Record<string, string> = { one: 'a'.repeat(32), two: 'b'.repeat(32) }
 /** One phone of this person's, with what the computer's journal keeps for it. */
 function phone(name: string) {
   const node = newId('node') as NodeId
@@ -46,7 +53,7 @@ function phone(name: string) {
   const its = { period: 'a'.repeat(32), failing: false, expires: Date.now() + 590_000 }
   const auth = phoneAuthority({ node, starter: node, user: 'sam', fullControl: true }, () => ({
     node, user: 'sam', kind: 'phone', computer: 'computer', profileId: 'profile', device: name, pairing: 'pair',
-    period: its.period, login: 'login', memberId: 'sam', stay: 'stay', signer: 'key', groupId: 'atlas'
+    period: its.period, login: 'login', memberId: IDS.sam!, stay: 'stay', signer: 'key', groupId: IDS.atlas!
   }), false)
   const journal = phoneJournal(auth, async (method, { opId, reason }) => {
     if (its.failing) throw new Error('not written')
@@ -59,8 +66,9 @@ function phone(name: string) {
     kept.set(opId, { state: 'added', botId: BOT })
     return { state: 'added', botId: BOT }
   })
-  const ask = (opId = 'one') => {
-    const { input, skills, botName } = phoneBotReview(service, 0)
+  const ask = (op = 'one') => {
+    const { input, skills, botName } = real(phoneBotReview(service, 0))
+    const opId = OP[op]!
     return act(async () => void (await reviews.offer({ auth, journal, lifetime: watch.signal, confirm }, opId, { phone: name, botName, input, skills })))
   }
   return { its, kept, watch, confirm, ask }
@@ -72,7 +80,7 @@ beforeEach(async () => {
   const api = atlas()
   service = permissions(api, 'sam')
   reviews = new PhoneReviews()
-  stop = reviews.subscribe((event) => permissionsChanged(event))
+  stop = reviews.subscribe((event) => permissionsChanged(sample(event)))
   await act(async () => {
     const id = 'phone-service-' + ++profile
     useGroupsStore.getState().activate(id)
@@ -85,7 +93,7 @@ beforeEach(async () => {
     // As the service: it has nothing from a phone yet, so it offers none of these when the window connects.
     linkPermissions((async (method: string, input: never) => {
       const handle = reviews.handlers[method as keyof typeof reviews.handlers] as ((input: never) => Promise<unknown>) | undefined
-      return handle ? handle(input) : service.request(method, input)
+      return handle ? sample(await handle(real(input) as never)) : service.request(method, input)
     }) as never, service.offered.filter((m) => !m.startsWith('groups.phone.')))
     root.render([createElement(NeedsYourOk, { key: 'list', groups: [view!.group] }), createElement(GroupPhoneBot, { key: 'sheet', view: view! })])
   })
@@ -102,7 +110,7 @@ afterEach(async () => {
 })
 const open = async (at = 0) => {
   await until(() => expect(rows()[at]).toBeTruthy())
-  const { requests } = await reviews.handlers['groups.phone.review.list']({})
+  const { requests } = sample(await reviews.handlers['groups.phone.review.list']({}))
   await act(async () => openBotSheet({ groupId: 'atlas', reviewId: requests[at]!.reviewId }))
   await until(() => expect(find('Add Travel planner')?.disabled).toBe(false))
   return requests[at]!
@@ -117,7 +125,7 @@ it('shows a request that comes long after the window connected, and adds the bot
   await press('Add Travel planner')
   await until(() => expect(text()).toBe(''))
   expect(mine.confirm).toHaveBeenCalledTimes(1)
-  expect(mine.confirm.mock.calls[0]![0]).toEqual({ phone: name, botName, input, skills })
+  expect(mine.confirm.mock.calls[0]![0]).toEqual(real({ phone: name, botName, input, skills }))
   await until(() => expect(rows()).toHaveLength(0))
 })
 
@@ -142,7 +150,7 @@ it('says that a request ran out only once the journal kept it, and offers no yes
   expect(find('Add Travel planner')).toBeUndefined()
   expect(text()).not.toContain('Nothing was added')
   mine.its.failing = false
-  mine.kept.set('one', { state: 'refused', reason: 'expired' })
+  mine.kept.set(OP.one!, { state: 'refused', reason: 'expired' })
   await press('Check again')
   await until(() => expect(text()).toContain('This ran out. Nothing was added.'))
   expect(mine.confirm).not.toHaveBeenCalled()
@@ -156,7 +164,7 @@ it('declines for good, and says that it can’t tell while that could not be kep
   await press('Decline')
   await until(() => expect(text()).toContain('can’t tell right now'))
   mine.its.failing = false
-  mine.kept.set('one', { state: 'refused', reason: 'declined' })
+  mine.kept.set(OP.one!, { state: 'refused', reason: 'declined' })
   await press('Check again')
   await until(() => expect(text()).toContain('This was declined or not confirmed. Nothing was added.'))
 })
