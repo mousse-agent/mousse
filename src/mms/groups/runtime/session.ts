@@ -286,7 +286,8 @@ export class PrivateSessions {
       const reply = await dispatch('groups.features', { groupId }, lifetime)
       const offered = reply?.methods
       if (lifetime.aborted || !Array.isArray(offered) || !offered.every(key => typeof key === 'string') ||
-          reply?.partial !== undefined || (reply?.groupId !== undefined && reply.groupId !== groupId)) refuse()
+          reply?.partial !== undefined || reply?.next !== undefined ||
+          (reply?.groupId !== undefined && reply.groupId !== groupId)) refuse()
       const methods = requestOps.filter(key => caps.includes(key) && offered.includes(key))
       if (!methods.length || reader.methods?.some(key => !methods.includes(key))) {
         revoke()

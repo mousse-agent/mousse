@@ -44,6 +44,14 @@ describe('Groups hello negotiation', () => {
       await tick()
       child.receive({ re: 1, result: { version: 2, capabilities: [...all, 'groups.features', ...hello] } })
       await ready
+      for (const invalid of [{ partial: true }, { next: 'page' }, { groupId: 'f'.repeat(32) }]) {
+        const session = groups.permissionSession(groupId)
+        await tick()
+        const request = child.requests.at(-1)!
+        expect(request.op).toBe('groups.features')
+        child.receive({ re: request.id, result: { methods: worker, ...invalid } })
+        await expect(session).rejects.toMatchObject({ code: 'cannot_check' })
+      }
       for (const methods of [worker, ...worker.map(op => worker.filter(key => key !== op)), worker]) {
         const session = groups.permissionSession(groupId)
         await tick()
