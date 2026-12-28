@@ -57,6 +57,7 @@ jobs:
       - run: >-
           npx vitest run --maxWorkers=2
           tests/mms/groups/ tests/guiWindowRoles.test.ts tests/groupsBenchJoint.test.ts
+          tests/extensions/trustAndInstaller.test.ts tests/extensions/manifestAndSafety.test.ts
           tests/renderer/groupPrivate.test.ts tests/renderer/groupServiceFit.test.ts
           tests/renderer/groupPrivateReads.test.ts tests/renderer/groupRights.test.ts
           tests/renderer/serverTrust.test.ts tests/renderer/groupsWorkspace.test.ts
