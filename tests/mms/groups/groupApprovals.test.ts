@@ -185,6 +185,20 @@ describe('Allow for Today', () => {
     expect((await service.list()).cards).toEqual([])
   })
 
+  it.each([false, true])('ends Today on a tap retry at midnight, pending repeat %s', async pending => {
+    const { open, service, restart, ports, sent, tick } = setup()
+    const tap = { ...await open(), decision: 'today' as const }
+    await service.decide(tap)
+    if (pending) {
+      ports.lookup = async () => 'unknown'
+      await expect(service.repeat(tap.approvalId, 'next')).rejects.toMatchObject({ code: 'cannot_check' })
+    }
+    tick(600_000)
+    expect((await restart().decide(tap)).state).toBe('ended')
+    expect((await restart().list()).cards).toEqual([])
+    expect(sent.size).toBe(1)
+  })
+
   it('does not resend a repeat accepted before the receipt was lost', async () => {
     const { open, service, restart, ports, sent } = setup()
     const tap = await open()
