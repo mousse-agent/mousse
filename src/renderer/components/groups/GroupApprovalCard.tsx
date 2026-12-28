@@ -33,8 +33,8 @@ export function GroupApprovalCard({ card, me, botName }: { card: ApprovalCard; m
   const title = useId()
   const away = useServerAway()
   const { approvalId, digest, audience, groupId, state } = card
-  const end = state === 'today' ? card.until : state === 'open' || state === 'nothing' ? card.expires : undefined
-  useEffect(() => readAtEnd(groupId, 'approvals', end), [groupId, end])
+  const ends = state === 'today' ? card.until : state === 'open' || state === 'nothing' ? card.expires : undefined
+  useEffect(() => readAtEnd(groupId, 'approvals', ends), [groupId, ends])
   const settled = (answer: Awaited<ReturnType<typeof changePermissions<'groups.approvals.decide' | 'groups.approvals.revise' | 'groups.approvals.end'>>>, what: typeof waiting) => {
     setBusy(false)
     if ('unknown' in answer) {

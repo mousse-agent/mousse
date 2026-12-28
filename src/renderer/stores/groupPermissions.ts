@@ -151,7 +151,7 @@ const ABOUT: Record<GroupPermissionEvent['what'], readonly GroupPermissionMethod
   private: ['groups.private.list', 'groups.private.open', 'groups.private.drafts.list'],
   requests: ['groups.requests.list'],
   roles: ['groups.roles.list', 'groups.rights.read', 'groups.private.preview', 'groups.approvals.list'],
-  rights: ['groups.rights.read', 'groups.features', 'groups.requests.list', 'groups.approvals.list'],
+  rights: ['groups.rights.read', 'groups.tools.list', 'groups.features', 'groups.requests.list', 'groups.approvals.list'],
   approvals: ['groups.approvals.list', 'groups.requests.list']
 }
 /** Words that were read stay while the service can't be reached. Who may read them does not: that is asked again. */
