@@ -87,7 +87,7 @@ type Method = 'groups.roles.list' | 'groups.roles.save' | 'groups.roles.remove' 
 
 export function createRoleHandlers(runtime: RoleRuntime): GroupPermissionHandlers {
   const { groupId } = runtime
-  async function request(method: Method, input: GroupPermissionCalls[Method][0], signal?: AbortSignal) {
+  async function request(method: Method, input: GroupPermissionCalls[Method][0], signal?: AbortSignal): Promise<GroupRoles | BotRights> {
     if (!validPermissionInput(method, input) || input.groupId !== groupId) fail('invalid_params')
     const copy = structuredClone(input)
     let params: Record<string, unknown> = copy
@@ -123,11 +123,24 @@ export function createRoleHandlers(runtime: RoleRuntime): GroupPermissionHandler
     const result = 'botId' in copy ? readRights(reply, groupId, copy.botId) : readRoles(reply, groupId)
     if ('expectedVersion' in copy && (result.version <= copy.expectedVersion || ('set' in result && !result.set)))
       fail('cannot_check')
-    const current = await runtime.current(signal)
-    check()
-    if (current.revision !== String(result.version) || ('botId' in result && !current.botIds.includes(result.botId)))
-      fail('stale_revision')
-    return result
+    try {
+      const current = await runtime.current(signal)
+      check()
+      if ('botId' in result && !current.botIds.includes(result.botId)) fail('stale_revision')
+      if (current.revision === String(result.version)) return result
+      if (!('opId' in copy) || BigInt(current.revision) <= BigInt(result.version)) fail('stale_revision')
+
+      // A later change overtook the receipt. Read once, without repeating the write.
+      const read = 'botId' in copy ? 'groups.rights.read' : 'groups.roles.list'
+      if (runtime.methods && !runtime.methods.includes(read)) fail('cannot_check')
+      const fresh = await request(read, 'botId' in copy ? { groupId, botId: copy.botId } : { groupId }, signal)
+      if (BigInt(fresh.version) < BigInt(current.revision)) fail('cannot_check')
+      return fresh
+    } catch (error) {
+      // A failure after commit must keep the original operation ID available for retry.
+      if ('opId' in copy) fail('cannot_check')
+      throw error
+    }
   }
 
   const handlers: GroupPermissionHandlers = {}
