@@ -456,7 +456,7 @@ Built strictly on Mousse's shared primitives (`SettingsGroup`, `SettingsRow`, `S
      - **Header:** Icon, name, "Made by" line with a check for Mousse's own or its trust tier, a `…` menu (`Update to` / `Go back to` / `Uninstall`) and its `Switch`.
      - **Set up:** until its required settings have a value, one card with the next step in place of the sections below.
      - **Accounts:** the connected accounts of a `kind: 'accounts'` setting.
-     - **Who can use it:** the bots that have it, each with a `Switch`, + to add another (backed directly by `BotStore` / `BotManifest.extensions` — no duplicate state), and `Threads` (`All threads` | `Per project only` | `Off`).
+     - **Who can use it:** the bots that have it, each with a `Switch`, + to add another (backed directly by `BotStore` / `BotManifest.extensions` — no duplicate state), and `Threads` with the same `Switch`.
      - **Settings:** Auto-rendered `SettingsRow` controls from `contributes.settings` (non-secret values in `settings/<id>.json`, `kind: 'secret'` stored in `ext.<id>.<key>`).
      - **Details** (folded): what it does on this computer in plain words, its exact commands behind "Show the command", and its version.
    - **Marketplace:** Search + category pills, `SettingsGroup` rows with trust badge + `Install` button opening a compact `ui/Modal` permission review sheet (listing effective authority & explicit local-executable warning).

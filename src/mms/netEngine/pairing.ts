@@ -3612,13 +3612,15 @@ export class EnginePairing {
     }
     this.at('grant-removed')
     if (over()) return
-    if (row.leaving === 'asking') {
+    // Paired by hand again since: that is newer than this Remove, which asks no more.
+    if (row.leaving === 'asking' && !again().some((other) => other.source !== 'account')) {
       try {
         await helper.request('account.device.remove', { identity: row.endpoint }, ACCOUNT_LEAVE_MS)
         onAccount = false
       } catch (error) {
         // Asked again until the server answers; one it refuses stays on the Mousse ID.
-        if (!REFUSED_BY_ACCOUNT.has(helperCode(error) ?? '')) throw error
+        const code = helperCode(error) ?? ''
+        if (!REFUSED_BY_ACCOUNT.has(code) && !(code === 'no_list' && (await this.noListComes(row, helper)))) throw error
       }
       this.alive()
       if (over()) return
@@ -3646,6 +3648,16 @@ export class EnginePairing {
     this.tellOwed()
     // Only the pairing made by hand ended: the account links that computer from here on.
     if (onAccount && this.port.helper() === helper) void this.reconcileGrants(helper, true).catch(() => undefined)
+  }
+
+  /**
+   * Whether nothing says the Mousse ID links `row`, and this computer reads no list that could: its server has none, or
+   * its account's key changed, and it reads none until it is signed in again. Offline, one still comes.
+   */
+  private async noListComes(row: EnginePeerRow, helper: EngineHelper): Promise<boolean> {
+    if (row.source === 'account' || row.accountGrant) return false
+    const { state } = await helper.request('account.status')
+    return state === 'key_changed' || state === 'unsupported'
   }
 
   /** Whether a grant with `receipt` is a new pairing's, let in here a moment ago, whose row is still to be written. */

@@ -171,7 +171,7 @@ vi.mock('../src/main/windowResume', () => ({
 }))
 vi.mock('../src/main/contextMenu', () => ({ attachContextMenu: vi.fn(), copyText: vi.fn(), writePngToClipboard: vi.fn() }))
 vi.mock('../src/main/applicationMenu', () => ({ setupApplicationMenu: vi.fn() }))
-vi.mock('../src/main/zoomShortcuts', () => ({ attachZoomShortcuts: vi.fn() }))
+vi.mock('../src/main/zoomShortcuts', () => ({ attachZoomShortcuts: vi.fn(), keptZoomPreferences: () => ({}) }))
 vi.mock('../src/main/devgui/devGuiMain', () => ({ isDevGuiMainEnabled: () => false }))
 vi.mock('../src/main/devgui/devGuiPoller', () => ({ startDevGuiPoller: vi.fn() }))
 vi.mock('../src/main/linuxRendering', () => ({ configureLinuxGpuEnvironment: () => false, configureLinuxGraphics: () => false, configureLinuxVsync: () => false, configureLinuxWindowing: () => false, linuxTransparencyOptions: () => ({}), restoreWaylandDisplay: () => false }))
