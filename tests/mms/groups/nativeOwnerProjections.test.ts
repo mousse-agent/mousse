@@ -80,6 +80,29 @@ it.each(['profile', 'group'])('drops a late %s result when the session lifetime 
   await expect(result).rejects.toMatchObject({ code: 'cannot_check' })
 })
 
+it('requires the original Today deadline on an ended receipt, even after midnight', async () => {
+  const ended = { ...card(), state: 'ended', canToday: false, sentAs: message.messageId, expires: 10 }
+  let reply: unknown = ended
+  const end = approvalHandlers(session(async () => reply))['groups.approvals.end']!
+  const input = { approvalId, opId: 'end' }
+  await expect(end(input)).rejects.toMatchObject({ code: 'cannot_check' })
+  reply = { ...ended, until: 9 }
+  await expect(end(input)).resolves.toMatchObject({ state: 'ended', until: 9 })
+})
+
+it('returns only active owner cards and drops a late error after profile access is revoked', async () => {
+  const controller = new AbortController()
+  const s = session(async method => {
+    if (method === 'groups.approvals.list') return { cards: [card()], agreements: [] }
+    controller.abort()
+    throw new DomainRpcError('stale_revision', 'private')
+  })
+  s.lifetime = controller.signal
+  const handlers = approvalHandlers(s)
+  expect((await handlers['groups.approvals.list']!({})).cards.map(c => c.approvalId)).toEqual([approvalId])
+  await expect(handlers['groups.approvals.decide']!(tap)).rejects.toMatchObject({ code: 'cannot_check' })
+})
+
 it.each(['asker', 'place', 'expired', 'unknown', 'partial input', 'extra field', 'wrong recipient'])(
   'refuses a confirmation with invalid %s', async defect => {
     const bad = request()

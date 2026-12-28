@@ -107,7 +107,7 @@ function card(value: unknown): ApprovalCard {
   requireValid(['sent', 'today', 'ended'].includes(c.state) ? c.sentAs !== undefined && id(c.sentAs) : c.sentAs === undefined)
   if (c.until !== undefined) requireValid(['today', 'ended', 'sending'].includes(c.state) &&
     count(c.until) && c.until > 0 && c.until <= c.expires)
-  if (c.state === 'today') requireValid(c.until !== undefined)
+  if (c.state === 'today' || c.state === 'ended') requireValid(c.until !== undefined)
   // Only native authority can grant time. Locally discard obviously stale live
   // results, but allow a completed operation's receipt to arrive after expiry.
   if (['open', 'nothing', 'sending', 'today'].includes(c.state)) requireValid((c.until ?? c.expires) > Date.now())
