@@ -409,6 +409,20 @@ describe('private desktop handlers', () => {
     ).rejects.toMatchObject({ code: 'not_available' })
   })
 
+  it('reads a page in which the client names each send, and hands none of those names on', async () => {
+    const { group, handlers } = client()
+    const reply = await group.page(place, group.lifetime)
+    const messages = reply.page.messages.map((message, i) => ({ ...message, clientMessageId: id(String(i + 1)) }))
+    group.page = async () => ({ ...reply, page: { ...reply.page, messages } })
+    const page = await handlers['groups.private.open'](place)
+    expect(page.messages).toEqual(reply.page.messages)
+    // Anything else that isn't known is still refused.
+    group.page = async () => ({ ...reply, page: { ...reply.page, messages: messages.map((m) => ({ ...m, sealedFor: 'x' })) } })
+    await expect(handlers['groups.private.open'](place)).rejects.toMatchObject({ code: 'cannot_check' })
+    group.page = async () => ({ ...reply, page: { ...reply.page, messages: undefined as never } })
+    await expect(handlers['groups.private.open'](place)).rejects.toMatchObject({ code: 'cannot_check' })
+  })
+
   it('lists the private conversations of all channels only when no channel is named', async () => {
     const { handlers, group, row } = client()
     const asked: (string | undefined)[] = []

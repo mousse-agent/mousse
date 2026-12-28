@@ -123,6 +123,15 @@ async function conversationFor(group: ConfirmedGroup, id: string, channelId?: st
   return visible(group, await group.conversation(id, channelId), id, channelId)
 }
 
+/**
+ * The sealed client names the send behind each message. A window is told that only of sends it asks about, and here it asks
+ * about none: it knows its own by their receipts.
+ */
+function withoutSendIds(page: GroupPage): GroupPage {
+  if (!Array.isArray(page?.messages)) refuse()
+  return { ...page, messages: page.messages.map(({ clientMessageId: _, ...message }) => message) }
+}
+
 async function read(
   method: 'groups.private.open' | 'groups.private.history',
   group: ConfirmedGroup,
@@ -132,7 +141,8 @@ async function read(
   if (!validPermissionInput(method, input)) refuse()
   const place = await conversationFor(group, input.conversationId)
   if (signal.aborted) refuse()
-  const { conversationId, audienceVersion, excludedThrough, page } = await group.page(input, signal)
+  const { conversationId, audienceVersion, excludedThrough, page: raw } = await group.page(input, signal)
+  const page = withoutSendIds(raw)
   const channel = { groupId: input.groupId, channelId: place.channelId }
   if (
     signal.aborted ||
