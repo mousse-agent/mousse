@@ -110,13 +110,14 @@ function MemberDevices({ view }: { view: GroupView }) {
     <SettingsGroup title={'Your devices · ' + list.devices.length}>
       {!group.hosted && list.server && (
         <SettingsRow
-          title="Your phone"
+          title="Your other devices"
           description={link ? <>
-            Paste this link in Join a Group on your phone. Check that the codes match before you approve.
+            Paste this link in Join a Group on your phone or other computer. Check that the codes match before you approve.
             <span className="group-invite-field">
               <input readOnly aria-label="Device link" value={link.locator} onFocus={e => e.target.select()} />
               <CopyButton label="Copy device link" announce text={async () => Date.now() < link.expires ? link.locator : ''} />
             </span>
+            Its server has this fingerprint: <code dir="ltr">{list.server}</code>
           </> : 'Use this Group on another device.'}
           control={link
             ? <button className="settings-btn" disabled={disabled} onClick={() => void load()}>Check requests</button>

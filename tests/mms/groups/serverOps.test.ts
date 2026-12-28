@@ -108,6 +108,18 @@ describe('private server operations (D4)', () => {
     const add = { action: 'add', operationId: 'n1', group: 'f'.repeat(32), memberId } as const
     expect(validReply('groups.devices', add, { operationId: 'n1', state: 'pending', requestId, comparison: 'ab', expires: 1 })).toBe(true)
     expect(validReply('groups.devices', add, { operationId: 'n2', state: 'added', groupId })).toBe(false)
+    const linked = { action: 'add', operationId: 'n1', locator } as const
+    expect(validInput('groups.devices', linked)).toBe(true)
+    // A link or the IDs, never both: which of them is meant would not be clear.
+    expect(validInput('groups.devices', { ...linked, group: 'f'.repeat(32), memberId } as never)).toBe(false)
+    expect(validInput('groups.devices', { ...linked, locator: 'two words' })).toBe(false)
+    expect(validReply('groups.devices', linked, { operationId: 'n1', state: 'added', groupId })).toBe(true)
+    expect(validReply('groups.devices', linked, { operationId: 'n2', state: 'added', groupId })).toBe(false)
+    const read = { kind: 'device', host: 'https://spaces.example', fingerprint: 'ab'.repeat(32), expires: 1, trust: 'new' }
+    expect(validReply('groups.join.preview', { locator }, read)).toBe(true)
+    const { trust: _, ...older } = read
+    expect(validReply('groups.join.preview', { locator }, older)).toBe(true)
+    expect(validReply('groups.join.preview', { locator }, { ...read, trust: 'trusted' })).toBe(false)
   })
 
   it('asks which private server to use and keeps it on a device add, even when the client refuses it', async () => {

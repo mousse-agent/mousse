@@ -1542,9 +1542,11 @@ export class GroupService {
         return result
       } catch (error) {
         if (!(error instanceof Refused)) throw error
-        if (this.session === session && input && typeof input === 'object' && 'groupId' in input &&
+        const refusal = failure(error.code)
+        if (this.session === session && (!op.startsWith('groups.private.') || !guard || !withdrawn(guard)) &&
+            input && typeof input === 'object' && 'groupId' in input &&
             typeof input.groupId === 'string' && ['access_denied', 'stale_revision', 'readers_changed', 'owner_changed', 'reset_required', 'trust_failed'].includes(error.code))
-          this.readers.invalidate(input.groupId)
+          this.readers.invalidate(input.groupId, refusal)
         // Older clients reject the extra field. Only repeat this read, never drop the server from an add.
         if (deviceList && sent !== input && error.code === 'invalid_request') {
           sent = input
@@ -1577,7 +1579,7 @@ export class GroupService {
         if (renewed && without('access_denied')) continue
         if (error.code === 'busy') console.warn('[groups] server busy', { op })
         // Only the fixed code leaves this process; events stay here.
-        throw failure(error.code)
+        throw refusal
       }
     }
   }

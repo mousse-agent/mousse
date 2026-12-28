@@ -145,7 +145,7 @@ export class PrivateSessions {
     return () => { this.listeners.delete(tell) }
   }
 
-  invalidate(groupId: string) {
+  invalidate(groupId: string, reason?: DomainRpcError) {
     this.invalidatePublication(groupId)
     this.revokeOwner?.(groupId)
     this.invalidateRequests(groupId)
@@ -155,7 +155,7 @@ export class PrivateSessions {
     const reader = this.readers.get(groupId)
     if (!reader) return
     this.readers.delete(groupId)
-    reader.controller.abort()
+    reader.controller.abort(reason)
     if (reader.verified) {
       this.notify(groupId)
       this.notify(groupId, undefined, undefined, 'rights')
@@ -348,7 +348,8 @@ export class PrivateSessions {
         if (live.aborted) refuse()
         return result
       } catch (error) {
-        if (live.aborted) refuse()
+        // Only the refusal that revoked this reader can survive its own abort.
+        if (live.aborted && (abort.aborted || signal?.aborted || !(error instanceof DomainRpcError) || live.reason !== error)) refuse()
         if (error instanceof DomainRpcError &&
             ['cannot_check', 'access_denied', 'stale_revision', 'readers_changed', 'owner_changed', 'trust_failed',
               'reset_required', 'update_required', 'unsupported', 'pass_required', 'stale_generation'].includes(error.code)) revoke()

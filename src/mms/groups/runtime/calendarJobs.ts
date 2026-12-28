@@ -4,9 +4,9 @@ import type { GroupService } from '../GroupService'
 import type { CalendarBindings, ReturnedAbility, Snapshot } from '../abilities'
 import { digest, exactCall } from '../abilities/inputs'
 import { freeBusy } from '../abilities/calendar'
-import { fenceFor } from '../abilities/execute'
-import { decide } from '../permissions/decision'
-import { botById, hasAuthority, member } from '../permissions/provenance'
+import { fenceFor, sourceItem } from '../abilities/execute'
+import { decide, deriveItem } from '../permissions/decision'
+import { audience, botById, hasAuthority, member } from '../permissions/provenance'
 import type { Confirmation } from '../permissions/policyTypes'
 import type { CalendarJobs } from './calendarWorker'
 import type { CalendarIdentity } from './calendarSettings'
@@ -65,27 +65,78 @@ function bindPin(signed: Signed, selected: Job['selection'], current: () => bool
   }
 }
 
+// receiveAbility checks the passed snapshot, then delivers on the original
+// snapshot. These are the only two views of a return that may use its proofs.
+function execution(snapshot: Snapshot, signed: Signed): Snapshot {
+  if (signed.kind === 'run') return snapshot
+  const { steps } = signed.header
+  const last = steps.at(-1)
+  requireJob(last?.kind === 'pass')
+  return { ...snapshot, request: { ...snapshot.request, steps }, localBot: last.to }
+}
+
 function checkSnapshot(snapshot: Snapshot, identity: CalendarIdentity, requestId: string, signed: Signed,
-  confirmed: readonly Confirmation[]) {
+  confirmed: readonly Confirmation[], expires: number) {
   const { state, request, localBot } = snapshot
   const { slip } = request
   const bot = botById(state, localBot)
+  const place = state.places.find(p => p.id === slip.place)
+  const readers = place && audience(state, place)
+  const [question] = request.read
+  // handoff::request_json projects just the slip's original human question.
+  // A broader or incomplete read set must never become a fresh grant.
+  requireJob(request.read.length === 1 && readers && Array.isArray(question.readers) &&
+    isDeepStrictEqual([...question.readers].sort(), [...readers].sort()) &&
+    isDeepStrictEqual(question, { id: slip.question, wordsBy: slip.asker, group: slip.group,
+      place: slip.place, readers: question.readers, from: [] }))
+  // Native caps a handoff at 24 hours from issuance and at its earliest proof expiry.
+  const coversJob = (proof: Confirmation) => Number.isSafeInteger(proof.expires) && proof.expires >= expires
+  requireJob(Number.isSafeInteger(state.now) && state.now >= 0 && state.now < expires &&
+    expires - state.now <= 24 * 60 * 60 * 1000 && confirmed.every(coversJob))
   requireJob(hasAuthority(state) && state.group === identity.groupId &&
     member(state, identity.stay)?.memberId === identity.memberId &&
     bot && bot.paused === false && (bot.owner === identity.stay ||
       (bot.owner === undefined && bot.operators?.includes(identity.stay))) &&
     request.verified === true && request.session === 'group' && slip.id === requestId &&
-    slip.group === state.group && request.read.some(item => item.id === slip.question && item.wordsBy === slip.asker) &&
+    slip.group === state.group &&
     signed.localBot === localBot && isDeepStrictEqual(request, signed.request) &&
     signed.fence.route.do === 'go' && signed.fence.route.place === slip.place &&
     isDeepStrictEqual(signed.fence, fenceFor(snapshot, signed.fence.route)))
   // Do not probe the installation for a request that lost the right. The
   // delegated worker repeats this decision at the actual effect and delivery.
-  let target = slip.bot
-  for (const step of request.steps) if (step.kind === 'pass') target = step.to
-  requireJob(target === localBot)
   const { ability, resource } = signed.call
   const use = { ability, resource, input: digest(signed.call), confirmed }
+  let target = slip.bot
+  for (const step of request.steps) {
+    requireJob(typeof step.id === 'string' && /^[0-9a-f]{64}$/.test(step.id))
+    if (step.kind !== 'pass') continue
+    requireJob(step.ability === ability && step.resource === resource && step.input === use.input &&
+      (!step.confirmed || step.confirmed.every(coversJob)))
+    target = step.to
+  }
+  requireJob(target === localBot)
+  if (signed.kind === 'run' && signed.to === undefined) {
+    const last = request.steps.at(-1)
+    requireJob(last?.kind === 'pass' && last.to === localBot && last.id === signed.fence.step)
+  }
+  if (signed.kind === 'receive') {
+    const { steps, item, call, content } = signed.header
+    const prefix = request.steps.length
+    requireJob(localBot === slip.bot && isDeepStrictEqual(call, signed.call) &&
+      /^[0-9a-f]{64}$/.test(content) && steps.length > prefix &&
+      isDeepStrictEqual(steps.slice(0, prefix), request.steps) &&
+      steps.slice(prefix).every(step => step.kind === 'pass' && /^[0-9a-f]{64}$/.test(step.id) &&
+        step.ability === ability &&
+        step.resource === resource && step.input === use.input &&
+        (!step.confirmed || step.confirmed.every(coversJob))))
+    const passed = execution(snapshot, signed)
+    const destination = decide(state, passed.request, { do: ability === 'free_busy' ? 'use' : 'act', ...use })
+    requireJob(destination.do === 'go' && destination.place === slip.place)
+    const source = sourceItem(passed, destination, call)
+    requireJob(source && isDeepStrictEqual(item, deriveItem({
+      id: source.id, group: state.group, place: destination.place, readers: destination.readers
+    }, [...request.read, source])))
+  }
   const route = decide(state, request, signed.kind === 'receive'
     ? { do: 'read', item: signed.header.item }
     : signed.to !== undefined
@@ -123,8 +174,12 @@ async function lookup(owner: Session, key: Key, signal: AbortSignal): Promise<Pr
 async function openSealed(owner: Session, key: Key, signed: Extract<Signed, { kind: 'receive' }>,
   signal: AbortSignal): ReturnType<ReturnedAbility['open']> {
   signal.throwIfAborted()
-  const result = await owner.call('groups.wake.open', { ...key, fence: structuredClone(signed.fence) }, signal)
+  const reply = await owner.call('groups.wake.open', { ...key, fence: structuredClone(signed.fence) }, signal)
   signal.throwIfAborted()
+  requireJob(reply && typeof reply === 'object' && !Array.isArray(reply) &&
+    'data' in reply && 'item' in reply && Object.keys(reply).length === 2 &&
+    isDeepStrictEqual(reply.item, signed.header.item))
+  const result = reply.data
   requireJob(result && typeof result === 'object' && !Array.isArray(result) && Object.keys(result).length === 1)
   if (signed.call.ability === 'create_event') {
     requireJob('eventId' in result && typeof result.eventId === 'string' &&
@@ -142,9 +197,11 @@ function dispatch(projection: Projection, identity: CalendarIdentity, requestId:
   const { profileId, groupId, nativeProfile } = identity
   const { isolatedProfileId } = selection
   requireJob(projection.groupId === groupId && projection.requestId === requestId &&
-    Array.isArray(confirmations) && isolatedProfileId && isolatedProfileId !== profileId &&
-    isolatedProfileId !== nativeProfile && selection.installationId && selection.digest &&
-    selection.resourceId === signed.call.resource &&
+    Array.isArray(confirmations) && typeof isolatedProfileId === 'string' && isolatedProfileId.trim() &&
+    isolatedProfileId !== profileId && isolatedProfileId !== nativeProfile &&
+    typeof selection.installationId === 'string' && selection.installationId.trim() &&
+    typeof selection.digest === 'string' && /^[0-9a-f]{64}$/.test(selection.digest) &&
+    selection.resourceId === signed.call.resource && /^[0-9a-f]{64}$/.test(selection.resourceId) &&
     !Object.hasOwn(signed, 'profileId') && !Object.hasOwn(signed, 'isolatedProfileId') &&
     (signed.kind === 'run' || signed.kind === 'receive') &&
     isDeepStrictEqual(exactCall(signed.call), signed.call) &&
@@ -152,7 +209,7 @@ function dispatch(projection: Projection, identity: CalendarIdentity, requestId:
   const job: Signed = signed.kind === 'run'
     ? { ...signed, profileId, isolatedProfileId }
     : { ...signed, profileId }
-  checkSnapshot(snapshot, identity, requestId, job, confirmations)
+  checkSnapshot(snapshot, identity, requestId, job, confirmations, projection.expires)
   return job
 }
 
@@ -208,6 +265,7 @@ export function createCalendarJobs(resolve: (profileId: string) => Promise<{ gro
           check()
           requireJob(!abort.aborted && next.expires === first.expires &&
             isDeepStrictEqual(first.selection, next.selection) &&
+            isDeepStrictEqual(first.confirmations, next.confirmations) &&
             isDeepStrictEqual(dispatch(next, identity, requestId), signed) &&
             next.snapshot.state.now >= latest.snapshot.state.now)
           latest = next
@@ -218,6 +276,7 @@ export function createCalendarJobs(resolve: (profileId: string) => Promise<{ gro
         }
       }
       const selection = structuredClone(approved)
+      let opened = false
       return {
         identity: { ...identity }, owner, selection,
         current: id => id === identity.owner && valid(),
@@ -228,18 +287,25 @@ export function createCalendarJobs(resolve: (profileId: string) => Promise<{ gro
             if (profile !== profileId || group !== groupId || request !== requestId || abort.aborted || !valid()) return
             const scope = AbortSignal.any([active, abort])
             await refresh(scope)
-            const job = { signed: structuredClone(signed), lifetime: scope }
+            const job = {
+              signed: structuredClone(signed), lifetime: scope, expires: first.expires,
+              snapshot: structuredClone(latest.snapshot), confirmations: structuredClone(first.confirmations)
+            }
             if (signed.kind === 'run') return job
             const header = signed.header
+            let verified = false
             const response: ReturnedAbility = {
               verified(snapshot) {
-                if (!scope.aborted && valid() && isDeepStrictEqual(snapshot, latest.snapshot)) return structuredClone(header)
+                verified = !opened && !scope.aborted && valid() && isDeepStrictEqual(snapshot, latest.snapshot)
+                if (verified) return structuredClone(header)
               },
               async open(actual) {
-                requireJob(!scope.aborted && isDeepStrictEqual(actual, fence))
+                requireJob(verified && !opened && !scope.aborted && isDeepStrictEqual(actual, fence))
+                opened = true
                 await refresh(scope)
                 const data = await openSealed(owner, key, signed, scope)
                 requireJob(!scope.aborted && valid() && digest(data) === header.content)
+                await refresh(scope)
                 return data
               }
             }
@@ -254,18 +320,24 @@ export function createCalendarJobs(resolve: (profileId: string) => Promise<{ gro
           },
           confirmations(snapshot) {
             check()
-            requireJob(snapshot.state.group === groupId && snapshot.request.slip.id === requestId &&
-              isDeepStrictEqual(snapshot.state, latest.snapshot.state))
+            requireJob(isDeepStrictEqual(snapshot, execution(latest.snapshot, signed)))
             return structuredClone(latest.confirmations)
           },
-          // Native journals the operation. A calendar worker cannot write
-          // arbitrary owner records or attribute another job to this login.
+          // Diagnostic only. The publication journal owns action recovery.
+          // No owner-stream write method is exposed by the calendar session.
           record(receipt) {
             check()
-            requireJob(receipt.group === groupId && receipt.requestId === requestId &&
-              receipt.asker === signed.request.slip.asker && receipt.ability === call.ability &&
-              receipt.rightsVersion === fence.rightsVersion && receipt.sourceVersion === fence.sourceVersion &&
-              receipt.audienceVersion === fence.audienceVersion)
+            const { slip, steps } = execution(latest.snapshot, signed).request
+            const botIds = [slip.bot, ...steps.flatMap(step => step.kind === 'pass' ? [step.to] : [])]
+            const { result } = receipt
+            requireJob((result === 'refused' || (signed.kind === 'receive' || call.ability === 'free_busy'
+              ? result === 'read' : result === 'done' || result === 'unknown')) &&
+              isDeepStrictEqual(receipt, {
+                group: groupId, requestId, step: steps.at(-1)?.id ?? slip.id,
+                asker: slip.asker, botIds, ability: call.ability, result,
+                rightsVersion: fence.rightsVersion, sourceVersion: fence.sourceVersion,
+                audienceVersion: fence.audienceVersion
+              }))
           }
         }
       }

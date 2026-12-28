@@ -33,11 +33,14 @@ export async function phoneHalf(checkout) {
   return { ...steps, FaultProxy: proxy.FaultProxy, jointPhone: android.jointPhone }
 }
 
-/** What runs: `pair-and-talk` and every scenario, or only the one named. Always after pairing. */
+/** What runs: `pair-and-talk` and every scenario, or only those named (comma-separated), in that order. Always after pairing. */
 export function chosen(scenarios, only) {
   const names = [BASIC, ...scenarios.map((one) => one.name)]
-  if (only !== undefined && !names.includes(only)) throw new Missing(`--only takes ${names.join(', ')}`)
-  return only === undefined ? names : [only]
+  if (only === undefined) return names
+  const asked = only.split(',').map((name) => name.trim()).filter(Boolean)
+  const unknown = asked.filter((name) => !names.includes(name))
+  if (!asked.length || unknown.length) throw new Missing(`--only takes one or more of ${names.join(', ')}, separated by commas${unknown.length ? ` (not ${unknown.join(', ')})` : ''}`)
+  return [...new Set(asked)]
 }
 
 /** What a scenario that could not run puts in `unmet`, so that the run never counts it as passed. */
