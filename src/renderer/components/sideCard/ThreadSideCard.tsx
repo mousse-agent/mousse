@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { shownServiceThread } from '../../lib/newChats'
 import { useAppStore } from '../../stores/appStore'
 import { CORNER_CARD_WIDTH } from '../../lib/cornerCardWidth'
 import { chatColumnWidth, useChatWidth } from '../../lib/chatWidth'
@@ -63,7 +64,7 @@ export function ThreadSideCard() {
   const overlay = useSideCardMode() === 'overlay'
   const mainAreaOpen = useAppStore((s) => s.mainAreaOpen)
   const setSideCardFits = useAppStore((s) => s.setSideCardFits)
-  const threadId = useAppStore((s) => s.activeThreadId)
+  const threadId = useAppStore(shownServiceThread)
   const projectId = useAppStore((s) => s.threads.find((thread) => thread.id === s.activeThreadId)?.projectId ?? null)
 
   const layerRef = useRef<HTMLDivElement>(null)

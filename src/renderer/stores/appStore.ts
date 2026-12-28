@@ -43,6 +43,7 @@ import type { ShortcutOverrides } from '../../shared/commands'
 import { cursorIndex, parseCursor } from '../../shared/pageCursor'
 import { isThreadStarted } from '../../shared/threadTitle'
 import { withHeldModelPicks } from '../lib/modelPicks'
+import { newChatsAfterList, savedNewChats, withNewChats, type NewChat } from '../lib/newChats'
 import { tabFollowing, type SidebarTab, type ThreadListTab, type WorkspaceMode } from './sidebarTabFollow'
 import { MAX_SAVED_THREAD_PANELS, hasThreadPanel, threadPanels, type SavedThreadPanel } from './threadPanels'
 import type { ComputerFailureKind } from '../../shared/bridge/computerErrors'
@@ -660,6 +661,10 @@ export interface AppState {
   setWorkspacePending: (profileId: string, threadId: string | null, pending: boolean) => void
   /** Text drafts keyed by their hidden or started thread id. */
   composerDrafts: Record<string, string>
+  /** New chats whose first message the service does not have yet, by id; the ones not made yet are saved with their drafts. */
+  newChats: Record<string, NewChat>
+  /** The new chat on screen becomes the thread of `chat` at once, with its draft, and shows `message` as its first. */
+  startNewChat: (chat: NewChat, message?: ChatMessage) => void
   /**
    * Messages sent while the window was reconnecting, by request id, that wait to be sent again: shown in the transcript,
    * not in the composer, but saved with their thread's draft so a reload or a restart meanwhile puts them back there.
@@ -1032,7 +1037,7 @@ const personalWorkspaceKeys = [
   'mainView',
   'sidebarMode', 'mainAreaWidth', 'threadsSidebarWidth', 'threadsSidebarOpen', 'mainAreaOpen', 'panelByThread', 'botPanelById', 'chatMode',
   'openedSurfaceKinds', 'viewedPullRequest', 'sideCardOn', 'sideCardCollapsed', 'chatsSidebarCollapsed',
-  'composerDrafts', 'composerReferences', 'composerWorkspaceDrafts', 'sideChatTabs', 'threadsSidebarView', 'lastThreadListView', 'threadFeedOrder',
+  'composerDrafts', 'composerReferences', 'composerWorkspaceDrafts', 'newChats', 'sideChatTabs', 'threadsSidebarView', 'lastThreadListView', 'threadFeedOrder',
   'threadFeedGroupByStatus', 'threadFeedWorkingOpen',
   'reviewIgnoreWhitespace', 'queueEditDrafts', 'lastNewThreadProjectId', 'lastNewThreadNode', 'newThreadPicks', 'newProjectParent'
 ] as const
@@ -1195,14 +1200,13 @@ function saveWarmDrafts(): void {
   } catch { /* quota/private mode */ }
 }
 
-/** The drafts as saved: each thread's own, then the messages of it still waiting to be sent again after a reconnect. */
+/** The drafts as saved: the messages of each thread still waiting to be sent, then what its box holds. */
 function draftsWithSendsAwaitingReconnect(profileId: string, drafts: Record<string, string>, waiting: AppState['sendsAwaitingReconnect']): Record<string, string> {
   const entries = Object.values(waiting).filter((entry) => entry.profileId === profileId)
   if (!entries.length) return drafts
   const saved = { ...drafts }
-  for (const { threadId, text } of entries) {
-    const key = threadId ?? '__blank__'
-    saved[key] = [saved[key], text].filter(Boolean).join('\n\n')
+  for (const key of new Set(entries.map(({ threadId }) => threadId ?? '__blank__'))) {
+    saved[key] = [...entries.flatMap(({ threadId, text }) => (threadId ?? '__blank__') === key ? text : []), drafts[key]].filter(Boolean).join('\n\n')
   }
   return saved
 }
@@ -1253,6 +1257,7 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
     newThreadPicks: EMPTY_NEW_THREAD_PICKS as NewThreadPicks,
     newProjectParent: null as string | null,
     composerDrafts: {},
+    newChats: {} as Record<string, NewChat>,
     composerReferences: {},
     queueEditDrafts: {} as Record<string, QueueEditDraft>,
     reviewIgnoreWhitespace: false,
@@ -1333,6 +1338,7 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
       }))
       if (!next.botPanelById || typeof next.botPanelById !== 'object' || Array.isArray(next.botPanelById)) next.botPanelById = {}
       next.botPanelById = serializeBotPanels(next.botPanelById)
+      next.newChats = savedNewChats(next.newChats, next.composerDrafts)
       if (!next.sideChatTabs || typeof next.sideChatTabs !== 'object') next.sideChatTabs = {}
       next.queueEditDrafts = queueEditDraftsFromStorage(next.queueEditDrafts)
     } catch { /* malformed profile-local state is discarded */ }
@@ -1619,6 +1625,20 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     return { workspacePending }
   }),
   composerDrafts: {},
+  newChats: {},
+  startNewChat: (chat, message) => set((s) => {
+    const { id } = chat.thread
+    const newChats = { ...s.newChats, [id]: chat }
+    const threads = withNewChats(s.threads, newChats)
+    if (s.activeThreadId === id) return { newChats, threads, messages: message ? upsertMessage(s.messages, message) : s.messages }
+    return {
+      newChats,
+      threads,
+      ...switchPatch({ ...s, threads }, id, message && [message]),
+      openingComposerDraft: null,
+      ...movedComposerDrafts(s, [{ from: s.activeThreadId ?? '__blank__', to: id }])
+    }
+  }),
   sendsAwaitingReconnect: {},
   holdSendAwaitingReconnect: (id, profileId, threadId, text) =>
     set((s) => ({ sendsAwaitingReconnect: { ...s.sendsAwaitingReconnect, [id]: { profileId, threadId, text } } })),
@@ -1982,16 +2002,16 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   setThreads: (incoming) =>
     set((state) => {
       // A model pick still being saved stays as picked: a list read or pushed before it must not undo it.
-      const threads = withHeldModelPicks(incoming)
-      return sameThreadSnapshot(state.threads, threads) ? state : { threads: withHeldThreadRows(state.threads, threads) }
+      const newChats = newChatsAfterList(state.newChats, incoming, state.threads)
+      const threads = withNewChats(withHeldModelPicks(incoming), newChats)
+      return sameThreadSnapshot(state.threads, threads) && newChats === state.newChats ? state : { newChats, threads: withHeldThreadRows(state.threads, threads) }
     }),
   upsertThread: (thread) =>
     set((s) => {
       const idx = s.threads.findIndex((entry) => entry.id === thread.id)
-      if (idx === -1) return { threads: [...s.threads, thread] }
       const threads = s.threads.slice()
-      threads[idx] = thread
-      return { threads }
+      threads[idx === -1 ? threads.length : idx] = thread
+      return { threads: withNewChats(threads, s.newChats) }
     }),
   applyThreadTouches: (touches) =>
     set((s) => {

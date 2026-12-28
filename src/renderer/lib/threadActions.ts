@@ -12,7 +12,8 @@ import { confirmNavigation } from '../services/navigationGuards'
 import { flushComposerDrafts, useAppStore, type ComposerDraftMove } from '../stores/appStore'
 import type { ThreadListTab } from '../stores/sidebarTabFollow'
 import { orderedThreadIds, threadAfterArchive } from './threadOrder'
-import { afterNextPaint, newChatHeld, newChatReleased, startingThreadIds } from './pendingThreadRows'
+import { isUnmadeChat } from './newChats'
+import { afterNextPaint } from './newChatSends'
 import { runWithToast } from './actionToast'
 import { showProjectInSidebar } from './sidebarReveal'
 import { markPendingArchive } from './archiveMotion'
@@ -131,6 +132,11 @@ export async function openAndSelect(threadId: string, options?: { keepWorkspace?
     const thread = store.threads.find((entry) => entry.id === threadId)
     // A failed read can leave the row selected with an empty transcript. Opening it again asks the service again.
     if (store.messages.length > 0 || (thread && !isThreadStarted(thread))) return
+  }
+  if (isUnmadeChat(store, threadId)) {
+    ++selectionRequest
+    store.switchToThread(threadId)
+    return showNoThread()
   }
   const opening = store.openThreadWhenReady(threadId, options)
   await selectOrSettle(threadId, opening)
@@ -272,22 +278,11 @@ function samePlace(a: ComposerWorkspace, b: ComposerWorkspace): boolean {
   return a.projectId === b.projectId && a.node === b.node && Boolean(a.localOnly) === Boolean(b.localOnly)
 }
 
-/** A local first Send can use the thread this composer is already making. A different placement needs its own thread. */
-export function openingThreadForSend(profileId: string, workspace: ComposerWorkspace): Promise<Thread> | undefined {
-  const shown = useAppStore.getState().openingComposerDraft?.token
-  const draft = [...openingDrafts].find((entry) => entry.token === shown)
-  if (!draft || draft.profileId !== profileId ||
-    workspace.node || Boolean(workspace.localOnly) !== Boolean(draft.workspace.localOnly) || workspace.model || workspace.permissionMode ||
-    (workspace.worktreeEnabled && workspace.baseBranch) ||
-    draft.workspace.node || draft.workspace.projectId !== workspace.projectId) return undefined
-  return draft.created
-}
-
 /**
- * Tells main the window shows the blank new-chat composer: the thread it showed is let go there (`threads.focus`), as
+ * Tells main the window shows a new chat it has no thread for: the thread it showed is let go there (`threads.focus`), as
  * when another thread is selected, so an incognito chat it showed is deleted. Nothing waits for it.
  */
-function showNoThread(): void {
+export function showNoThread(): void {
   try {
     void window.mousse.threads.showNone?.()?.catch(() => undefined)
   } catch {
@@ -334,43 +329,30 @@ async function openComposerDraft(workspace: ComposerWorkspace, create: () => Pro
   const store = useAppStore.getState()
   const { profileId } = store
   if (profileId !== original.profileId) return
-  const held = newChatHeld(profileId, null) || store.workspacePending[workspacePendingKey(profileId, null)]
   const listedBefore = Boolean(workspace.projectId && store.projects.some((entry) => entry.id === workspace.projectId))
-  const request = ++selectionRequest
-  // While Send owns the blank new chat, this one waits for its thread and leaves that one as it is.
-  const opening = held ? undefined : showBlankChat(profileId, workspace)
-  if (opening?.created) return
+  ++selectionRequest
+  const opening = showBlankChat(profileId, workspace)
+  if (opening.created) return
   const created = create()
-  if (opening) openingDrafts.add(Object.assign(opening, { created }))
+  openingDrafts.add(Object.assign(opening, { created }))
   let thread: Thread
   try {
     thread = await created
   } catch (error) {
     const current = useAppStore.getState()
     if (current.profileId !== profileId) return
-    const showingDraft = current.activeThreadId === null && current.openingThreadId === null && current.openingComposerDraft?.token === opening?.token
-    if (opening ? showingDraft && !newChatHeld(profileId, null) : request === selectionRequest) throw error
+    const showingDraft = current.activeThreadId === null && current.openingThreadId === null && current.openingComposerDraft?.token === opening.token
+    if (showingDraft) throw error
     return
   } finally {
-    if (opening) openingDrafts.delete(opening as OpeningComposerDraft)
+    openingDrafts.delete(opening as OpeningComposerDraft)
   }
   const current = useAppStore.getState()
   if (current.profileId !== profileId || (listedBefore && !current.projects.some((entry) => entry.id === workspace.projectId))) return
   // The service may have pushed an equal or newer copy ahead of this reply.
   if (!current.threads.some((entry) => entry.id === thread.id)) current.upsertThread(thread)
-  if (!opening) {
-    if (request !== selectionRequest) return
-    if (workspace.node) current.setComposerWorkspaceDraft(thread.id, workspace)
-    await openAndSelect(thread.id)
-    return
-  }
-  // Give Send the handoff while it is preparing. If it leaves the blank draft behind, keep its contents with the
-  // empty thread even after navigation.
-  const sending = opening.aside ? undefined : newChatReleased(profileId, null)
-  if (sending) await sending
   flushComposerDrafts()
-  const landed = useAppStore.getState()
-  if (landed.profileId === profileId && landed.adoptComposerDraft(opening.token, thread.id, opening.aside)) await selectOrSettle(thread.id)
+  if (useAppStore.getState().adoptComposerDraft(opening.token, thread.id, opening.aside)) await selectOrSettle(thread.id)
 }
 
 /** Opens the newest empty private draft (`Thread.localOnly`), or creates one on this computer, and selects it. */
@@ -428,18 +410,16 @@ function usableRemembered(remembered: NewThreadChoice | undefined, projectId: st
 }
 
 /**
- * The threads New thread may open as an empty draft. Never one a send is starting or has started: a Send holding it
- * (`holdNewChat`), preparing it (`workspacePending`), listed as its pending row, or with a turn admitted. Each of those
- * is a thread of its own already, even before the service lists it started. Nor one whose composer holds unsent text:
- * that is a draft of its own, listed in the sidebar, and New thread gives a fresh chat beside it.
+ * The threads New thread may open as an empty draft. Never one a send is starting or has started: its first message is
+ * on its way (`newChats`), a quick action prepares it (`workspacePending`), or a turn was admitted. Each of those is a
+ * thread of its own already, even before the service lists it started. Nor one whose composer holds unsent text: that
+ * is a draft of its own, listed in the sidebar, and New thread gives a fresh chat beside it.
  */
 function draftCandidates(store: ReturnType<typeof useAppStore.getState>): Thread[] {
-  const { profileId, threads, workspacePending, turnStates, composerDrafts } = store
-  const starting = startingThreadIds(profileId)
+  const { profileId, threads, workspacePending, turnStates, composerDrafts, newChats } = store
   return visibleThreads(threads).filter((entry) =>
     !composerDrafts[entry.id]?.trim() &&
-    !starting.has(entry.id) &&
-    !newChatHeld(profileId, entry.id) &&
+    !newChats[entry.id] &&
     !workspacePending[workspacePendingKey(profileId, entry.id)] &&
     !isTurnActivePhase(turnStates[entry.id]?.phase ?? 'idle'))
 }

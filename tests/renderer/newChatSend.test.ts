@@ -1,0 +1,552 @@
+// @vitest-environment jsdom
+/**
+ * A new chat's first messages (`lib/newChatSends.ts`), with the composer, the queue and the thread list as the window
+ * shows them, over a service that holds, refuses or loses the answer of a create or a send. From the click the chat has
+ * its own id, row and message; what goes out goes once and in order, and what does not is back in its chat's box.
+ */
+import { createElement, Fragment } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { isUnmadeChat } from '../../src/renderer/lib/newChats'
+import { parseQualifiedId } from '../../src/shared/threadRef'
+import { withThreadRow, type Project, type Thread } from '../../src/shared/types'
+import { idOfCreate } from './requestedThread'
+import { act } from './testAct'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+vi.mock('../../src/renderer/chat/components/MousseAgentChatShell', async () => {
+  const { createElement: create, Fragment: Both } = await import('react')
+  const { ComposerNoticeProvider } = await import('../../src/renderer/components/ComposerNotice')
+  const { QueuedMessages } = await import('../../src/renderer/components/QueuedMessages')
+  return {
+    MousseAgentChatShell: ({ composer, queue }: { composer: never; queue: never }) =>
+      create(ComposerNoticeProvider, null, create(Both, null, queue ? create(QueuedMessages, { queue }) : null, composer))
+  }
+})
+vi.mock('../../src/renderer/dictation/microphone', () => ({}))
+vi.mock('@xterm/xterm', () => import('./xtermStub'))
+vi.mock('@xterm/addon-fit', () => import('./xtermStub'))
+vi.mock('../../src/renderer/components/profiles/ProfileSwitcher', () => ({ ProfileSwitcher: () => null }))
+vi.mock('../../src/renderer/components/chats/ChatsSidebar', () => ({ ChatsSidebar: () => null }))
+
+const PROFILE = 'prf_test'
+const project: Project = { id: 'p1', name: 'Orchard', path: '/work/orchard', createdAt: '', order: 0 }
+const at = '2026-11-05T10:00:00.000Z'
+const other: Thread = { id: 'other', name: 'Other chat', projectId: 'p1', createdAt: at, updatedAt: at, startedAt: at, order: 0 }
+
+let root: Root
+let host: HTMLElement
+/** Each call the window made, in order: `section.method` and what it was given. */
+let calls: Array<{ name: string; args: unknown[] }>
+/** The service: the threads it has, the messages it took, and what a test does to its answers. */
+let service: {
+  threads: Map<string, Thread>
+  taken: Array<{ threadId: string; content: string; requestId: string }>
+  /** Runs before the service does the call; what it throws is the refusal. */
+  before: { create?: () => unknown; send?: (content: string) => unknown }
+  /** Runs once the service did it; what it throws is a lost answer. */
+  after: { create?: () => unknown; send?: () => unknown }
+}
+/** What another computer offers a new chat. */
+const COMPUTER = {
+  providers: [{ id: 'claude-subscription', instanceId: 'claude', label: 'Claude Code', models: [{ id: 'opus', label: 'Opus 5.5' }] }],
+  defaultModel: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' }, permission: { defaultMode: 'ask' }
+}
+const lost = () => { throw Object.assign(new Error('No answer came'), { code: 'outcome_uncertain' }) }
+
+function stubBridge(): void {
+  const pending = () => new Promise(() => undefined)
+  const section = (name: string, answers: Record<string, unknown>): unknown => new Proxy(answers, {
+    get: (target, key) => {
+      if (typeof key !== 'string') return undefined
+      if (key.startsWith('on')) return () => () => undefined
+      const answer = (target[key] ?? pending) as (...args: unknown[]) => unknown
+      return (...args: unknown[]) => {
+        calls.push({ name: `${name}.${key}`, args })
+        return answer(...args)
+      }
+    }
+  })
+  const sections: Record<string, unknown> = {
+    settings: section('settings', {
+      get: async () => ({ provider: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' }, permissions: { defaultMode: 'accept_edits' }, integrations: { skills: { enabledSkills: [] } } }),
+      getOptions: async () => ({ themes: [], accentColors: [], llmProviders: [], agentTypes: [] })
+    }),
+    skills: section('skills', { list: async () => ({ skills: [] }) }),
+    threads: section('threads', {
+      create: async (_name: unknown, projectId: string | undefined, opts: { requestId?: string; started?: boolean; localOnly?: boolean; worktreeEnabled?: boolean }) => {
+        await service.before.create?.()
+        const id = await idOfCreate(opts)
+        const thread = service.threads.get(id) ?? {
+          id, name: 'New Chat', createdAt: at, updatedAt: at, order: 0, settingsRevision: 0, worktreeEnabled: opts.worktreeEnabled, ...(projectId ? { projectId } : {}), ...(opts.localOnly ? { localOnly: true } : {}),
+          ...(opts.started ? { startedAt: at, firstSendPending: true } : {})
+        }
+        service.threads.set(id, thread)
+        await service.after.create?.()
+        return thread
+      },
+      select: async () => undefined,
+      get: async (id: string) => service.threads.get(id) ?? null,
+      applyModel: async (id: string, model: Thread['modelOverride'], revision: number) => {
+        const thread = { ...service.threads.get(id)!, modelOverride: model, settingsRevision: revision + 1 }
+        service.threads.set(id, thread)
+        return { ok: true, thread }
+      },
+      archive: async (id: string) => { if (!service.threads.has(id)) throw new Error('Thread not found') },
+      delete: async (id: string) => { service.threads.delete(id) },
+      attachmentPath: async (file: File) => `/Downloads/${file.name}`,
+      keepAttachment: async (threadId: string, path: string) => path.replace('/Downloads/', `/kept/${threadId}/`)
+    }),
+    fileDrag: section('fileDrag', { pathOf: () => '' }),
+    queue: section('queue', { list: async () => [] }),
+    orchestrator: section('orchestrator', {
+      isTurnActive: async () => false,
+      sendToThread: async (threadId: string, request: { content: string; requestId: string }) => {
+        await service.before.send?.(request.content)
+        if (!service.threads.has(threadId)) throw Object.assign(new Error('Thread not found'), { code: 'thread_not_found' })
+        // The same request again is the same message.
+        if (!service.taken.some(({ requestId }) => requestId === request.requestId)) service.taken.push({ threadId, content: request.content, requestId: request.requestId })
+        await service.after.send?.()
+        return { message: '', actions: [] }
+      }
+    }),
+    platformRequest: section('platformRequest', {
+      request: async (method: string, params: { clientRequestId?: string }) =>
+        method === 'bridge.hub.composerOptions' ? COMPUTER : method === 'orchestrator.sendAccepted' ? { accepted: service.taken.some(({ requestId }) => requestId === params.clientRequestId) } : pending()
+    })
+  }
+  ;(window as unknown as { mousse: unknown }).mousse = new Proxy(sections, {
+    get: (target, key) => {
+      if (typeof key !== 'string') return undefined
+      if (!(key in target)) target[key] = section(key, {})
+      return target[key]
+    }
+  })
+}
+
+const app = async () => (await import('../../src/renderer/stores/appStore')).useAppStore
+const settle = async (rounds = 25) => { for (let i = 0; i < rounds; i++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) }) }
+/** The box of the chat on screen. */
+const input = () => host.querySelector<HTMLTextAreaElement>('.composer-input')!
+const rows = () => [...host.querySelectorAll('[data-thread-id]')].map((row) => row.getAttribute('data-thread-id')!)
+const queued = () => [...host.querySelectorAll('.queued-message')].map((row) => row.textContent)
+const created = () => calls.filter(({ name }) => name === 'threads.create').map(({ args }) => args[2] as { requestId: string })
+
+async function type(text: string): Promise<void> {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input(), text)
+    input().dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+const enter = () => act(async () => { input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
+async function send(text: string): Promise<void> {
+  await type(text)
+  await enter()
+  await settle(3)
+}
+
+/** Makes the service hold its answers to `what` until the returned function runs. */
+function hold(what: 'create' | 'send'): () => Promise<void> {
+  let release!: () => void
+  const held = new Promise<void>((resolve) => { release = resolve })
+  service.before[what] = () => held
+  return async () => {
+    release()
+    delete service.before[what]
+    await settle()
+  }
+}
+
+/** Opens the app on an empty new chat in the project, beside one other chat. */
+async function open(workspace: Record<string, unknown> = {}, projects = [project]) {
+  const store = await app()
+  store.setState({
+    projects, threads: [other], activeThreadId: null, messages: [], composerWorkspaceDrafts: { __blank__: { projectId: 'p1', worktreeEnabled: false, ...workspace } }
+  })
+  const { OrchestratorChat } = await import('../../src/renderer/components/OrchestratorChat')
+  const { ThreadsSidebar } = await import('../../src/renderer/components/ThreadsSidebar')
+  const { ToastHost } = await import('../../src/renderer/components/ui/Toast')
+  await act(async () => root.render(createElement(Fragment, null, createElement(ThreadsSidebar), createElement(OrchestratorChat), createElement(ToastHost))))
+  await settle()
+  return store
+}
+
+// Loading the app can take longer than a test may, so it has its own time.
+beforeAll(async () => {
+  await import('../../src/renderer/components/OrchestratorChat')
+  await import('../../src/renderer/components/ThreadsSidebar')
+}, 120_000)
+
+beforeEach(async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
+  window.localStorage.clear()
+  calls = []
+  service = { threads: new Map([[other.id, other]]), taken: [], before: {}, after: {} }
+  stubBridge()
+  const store = await app()
+  store.getState().activateProfile(PROFILE)
+  store.setState({ profileReady: true, workspaceReady: true, loading: false, newChats: {}, threads: [], composerDrafts: {}, pendingPromptSends: {}, turnStates: {}, threadActivity: {}, sendsAwaitingReconnect: {} })
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+})
+
+afterEach(async () => {
+  // Another profile ends what a test left waiting.
+  const store = await app()
+  await act(async () => store.getState().activateProfile('prf_elsewhere'))
+  act(() => root.unmount())
+  host.remove()
+  document.body.innerHTML = ''
+  vi.unstubAllGlobals()
+})
+
+describe('Send in a new chat', () => {
+  it('gives the chat its id, row and message in the click, asks nothing about it, and keeps all three once it is made', async () => {
+    const release = hold('create')
+    const store = await open()
+    await type('Plan the release notes')
+    await enter()
+    const id = store.getState().activeThreadId!
+    const [shown] = store.getState().messages
+    expect(shown).toMatchObject({ role: 'user', content: 'Plan the release notes' })
+    expect(rows()).toEqual([id, 'other'])
+    expect(host.querySelector(`[data-thread-id="${id}"]`)!.textContent).toContain('Plan the release notes')
+    expect(input().value).toBe('')
+    await settle()
+    expect(await idOfCreate(created()[0])).toBe(id)
+    expect(calls.filter(({ args }) => JSON.stringify(args)?.includes(id))).toEqual([])
+
+    await release()
+    expect(service.taken).toEqual([expect.objectContaining({ threadId: id, content: 'Plan the release notes' })])
+    expect(store.getState().activeThreadId).toBe(id)
+    // One copy, the one shown at the click: the same row, and the same time to count Working from.
+    expect(store.getState().messages).toEqual([expect.objectContaining({ id: shown!.id, timestamp: shown!.timestamp })])
+    expect(store.getState().newChats).toEqual({})
+  })
+
+  it('sends three messages in a row in their order, each once, with the later ones in the queue until the first is taken', async () => {
+    const releaseCreate = hold('create')
+    const store = await open()
+    await send('First')
+    const id = store.getState().activeThreadId!
+    await send('Second')
+    await send('Third')
+    expect(input().value).toBe('')
+    expect(store.getState().messages.map(({ content }) => content)).toEqual(['First'])
+    expect(queued().map((text) => ['Second', 'Third'].find((word) => text!.includes(word)))).toEqual(['Second', 'Third'])
+    expect(created()).toHaveLength(1)
+
+    const releaseSend = hold('send')
+    await releaseCreate()
+    // The service has the chat, not its first message: nothing passes it.
+    expect(calls.filter(({ name }) => name === 'orchestrator.sendToThread')).toHaveLength(1)
+    await releaseSend()
+    expect(service.taken.map(({ threadId, content }) => [threadId, content])).toEqual([[id, 'First'], [id, 'Second'], [id, 'Third']])
+  })
+
+  it('goes to its own chat when another one is opened meanwhile, and nothing moves on screen as it does', async () => {
+    const release = hold('create')
+    const store = await open()
+    await send('Plan the release notes')
+    const id = store.getState().activeThreadId!
+    await act(async () => store.getState().switchToThread('other'))
+    await type('Half a thought')
+    await release()
+    expect(service.taken).toEqual([expect.objectContaining({ threadId: id, content: 'Plan the release notes' })])
+    expect(store.getState().activeThreadId).toBe('other')
+    expect(input().value).toBe('Half a thought')
+    expect(store.getState().messages).toEqual([])
+    expect(rows()).toContain(id)
+  })
+
+  it('has panels that ask nothing about it until it is made, and show no error', async () => {
+    const release = hold('create')
+    const store = await open()
+    const { FilesPanel } = await import('../../src/renderer/components/FilesPanel')
+    const { ChangesPanel } = await import('../../src/renderer/components/changes/ChangesPanel')
+    const { PullRequestPanel } = await import('../../src/renderer/components/PullRequestPanel')
+    const { ThreadSideCard } = await import('../../src/renderer/components/sideCard/ThreadSideCard')
+    const { ProjectTerminalPanel } = await import('../../src/renderer/components/ProjectTerminalPanel')
+    await send('Plan the release notes')
+    const id = store.getState().activeThreadId!
+    const panels = document.body.appendChild(document.createElement('div'))
+    const panelRoot = createRoot(panels)
+    const asked = () => calls.filter(({ args }) => JSON.stringify(args)?.includes(id)).map(({ name, args }) => name === 'platformRequest.request' ? String(args[0]) : name)
+    await act(async () => panelRoot.render(createElement(Fragment, null, ...[FilesPanel, ChangesPanel, PullRequestPanel, ThreadSideCard, ProjectTerminalPanel].map((Panel, key) => createElement(Panel as () => never, { key })))))
+    await settle()
+    expect(asked()).toEqual([])
+    expect(panels.textContent).not.toMatch(/not found|couldn’t|could not|failed/i)
+    await release()
+    // Once it is there each reads it, as for any chat.
+    expect(asked().length).toBeGreaterThan(5)
+    act(() => panelRoot.unmount())
+  })
+
+  it('refuses a quick action for a chat that is not made yet', async () => {
+    const release = hold('create')
+    await open()
+    await send('Plan the release notes')
+    const { threadForSend, WorkspaceBusyError } = await import('../../src/renderer/lib/executeQuickAction')
+    await expect(threadForSend(PROFILE)).rejects.toBeInstanceOf(WorkspaceBusyError)
+    await release()
+    expect(created()).toHaveLength(1)
+  })
+})
+
+describe('a message that cannot go', () => {
+  it('returns to its chat’s box with the ones after it, in their order, and the reason; Send then makes that same chat', async () => {
+    let fail!: () => void
+    service.before.create = () => new Promise((_resolve, reject) => { fail = () => reject(new Error('The service did not answer.')) })
+    const store = await open()
+    await send('First')
+    const id = store.getState().activeThreadId!
+    await send('Second')
+    await type('And a third')
+    await act(async () => fail())
+    await settle()
+    expect(input().value).toBe('First\n\nSecond\n\nAnd a third')
+    expect(host.textContent).toContain('The service did not answer.')
+    expect(store.getState().messages).toEqual([])
+    expect(queued()).toEqual([])
+    expect(service.taken).toEqual([])
+    // Still a chat of the window, though the service has none.
+    expect(rows()).toEqual([id, 'other'])
+
+    delete service.before.create
+    await enter()
+    await settle()
+    expect(created().map(({ requestId }) => requestId)).toEqual(Array(2).fill(created()[0]!.requestId))
+    expect(service.taken).toEqual([expect.objectContaining({ threadId: id, content: 'First\n\nSecond\n\nAnd a third' })])
+  })
+
+  it('returns to its own chat, not to the one on screen, and says so there, with its files', async () => {
+    let fail!: () => void
+    service.before.create = () => new Promise((_resolve, reject) => { fail = () => reject(new Error('The service did not answer.')) })
+    const store = await open()
+    const paste = new Event('paste', { bubbles: true, cancelable: true })
+    const report = new File(['%PDF'], 'report.pdf', { type: 'application/pdf' })
+    Object.defineProperty(paste, 'clipboardData', { value: { items: [{ kind: 'file', type: report.type, getAsFile: () => report }], files: [report], types: [], getData: () => '' } })
+    await act(async () => { input().dispatchEvent(paste) })
+    await settle()
+    await send('Sum this up')
+    const id = store.getState().activeThreadId!
+    expect(host.querySelector('.composer-frame, form')?.textContent ?? '').not.toContain('report.pdf')
+    await act(async () => store.getState().switchToThread('other'))
+    await act(async () => fail())
+    await settle()
+    expect(input().value).toBe('')
+    expect(document.body.textContent).toContain('The service did not answer.')
+    await act(async () => store.getState().switchToThread(id))
+    await settle()
+    expect(input().value).toBe('Sum this up')
+    delete service.before.create
+    await enter()
+    await settle()
+    // The file goes as the copy kept with the chat, which exists only since the chat does.
+    expect(service.taken.map(({ content }) => content)).toEqual([`Sum this up\n\n[Attached files: report.pdf (/kept/${id}/report.pdf)]`])
+  })
+
+  it('returns when the chat was made but its message refused, and goes on that chat when sent again', async () => {
+    service.before.send = () => { throw new Error('The model is not available.') }
+    const store = await open()
+    await send('Plan the release notes')
+    await settle()
+    const id = store.getState().activeThreadId!
+    expect(input().value).toBe('Plan the release notes')
+    expect(host.textContent).toContain('The model is not available.')
+    delete service.before.send
+    await enter()
+    await settle()
+    expect(created()).toHaveLength(1)
+    expect(service.taken).toEqual([expect.objectContaining({ threadId: id })])
+  })
+})
+
+describe('an answer that is lost', () => {
+  it('of the create: the words are back, and Send again makes no second chat and one message', async () => {
+    service.after.create = lost
+    const store = await open()
+    await send('Plan the release notes')
+    await settle()
+    const id = store.getState().activeThreadId!
+    expect(service.threads.has(id)).toBe(true)
+    expect(service.taken).toEqual([])
+    expect(input().value).toBe('Plan the release notes')
+    delete service.after.create
+    await enter()
+    await settle()
+    expect([...service.threads.keys()].sort()).toEqual([id, 'other'].sort())
+    expect(service.taken).toEqual([expect.objectContaining({ threadId: id, content: 'Plan the release notes' })])
+    expect(rows()).toEqual([id, 'other'])
+    expect(input().value).toBe('')
+  })
+
+  it('of a chat made early on another computer: Send asks for that one, Send again uses it, and nothing asks about it before', async () => {
+    const node = 'nod_0123456789abcdefghjkmnpqrs'
+    service.after.create = lost
+    const store = await open({ projectId: `${node}:repo`, node, worktreeEnabled: true }, [project, { ...project, id: `${node}:repo`, node }])
+    await send('Plan the release notes')
+    await settle()
+    const id = store.getState().activeThreadId!
+    expect(input().value).toBe('Plan the release notes')
+    expect(calls.filter(({ args }) => JSON.stringify(args)?.includes(parseQualifiedId(id)!.id))).toEqual([])
+    delete service.after.create
+    // That computer made it, and its list says so before the person sends again.
+    await act(async () => store.getState().setThreads([other, { ...service.threads.get(id)!, node }]))
+    await settle()
+    await enter()
+    await settle()
+    // Made early, asked for again by the Send: one request throughout.
+    expect(created().map((opts) => (opts as { prepare?: true }).prepare)).toEqual([true, undefined])
+    expect(new Set(created().map(({ requestId }) => requestId)).size).toBe(1)
+    expect(await idOfCreate(created()[0])).toBe(id)
+    expect(service.taken).toEqual([expect.objectContaining({ threadId: id })])
+  })
+
+  it('of the send, after the service took it: it goes once, and the one after it follows', async () => {
+    const release = hold('create')
+    service.after.send = () => { if (service.taken.length === 1) lost() }
+    const store = await open()
+    await send('First')
+    const id = store.getState().activeThreadId!
+    await send('Second')
+    await release()
+    await vi.waitFor(async () => { await settle(1); expect(service.taken.map(({ content }) => content)).toEqual(['First', 'Second']) }, { timeout: 10_000 })
+    expect(calls.filter(({ name, args }) => name === 'orchestrator.sendToThread' && (args[1] as { content: string }).content === 'First')).toHaveLength(1)
+    expect(service.taken.every(({ threadId }) => threadId === id)).toBe(true)
+    expect(input().value).toBe('')
+  })
+
+  it('of the send, before the service took it: both messages are back with the reason, none was sent', async () => {
+    const release = hold('create')
+    service.before.send = lost
+    await open()
+    await send('First')
+    await send('Second')
+    await release()
+    await vi.waitFor(async () => { await settle(1); expect(input().value).toBe('First\n\nSecond') }, { timeout: 10_000 })
+    expect(service.taken).toEqual([])
+    expect(calls.filter(({ name }) => name === 'orchestrator.sendToThread')).toHaveLength(1)
+    expect(host.textContent).toContain('back in the message box')
+  })
+})
+
+describe('a chat not made yet', () => {
+  it('stays through a full list from the service, a sort and a row that changes, and once it is made is listed once', async () => {
+    const release = hold('create')
+    const store = await open()
+    await send('Plan the release notes')
+    const id = store.getState().activeThreadId!
+    await act(async () => store.getState().setThreads([{ ...other, name: 'Renamed' }]))
+    expect(rows()).toEqual([id, 'other'])
+    await act(async () => store.getState().setThreads([other, { ...other, id: 'newer', name: 'Newer', order: -50 }]))
+    await act(async () => store.getState().upsertThread({ ...other, order: -60 }))
+    // One row changed: the app puts it in the list the window holds (`App.tsx`), the new chat's own row included.
+    await act(async () => store.getState().setThreads(withThreadRow(store.getState().threads, { thread: { ...other, name: 'Renamed' } })))
+    await act(async () => store.getState().setThreads([other, { ...other, id: 'newer', name: 'Newer', order: -50 }]))
+    expect(rows().sort()).toEqual([id, 'newer', 'other'].sort())
+    expect(isUnmadeChat(store.getState(), id)).toBe(true)
+    await release()
+    await act(async () => store.getState().setThreads([other, service.threads.get(id)!]))
+    expect(rows().filter((row) => row === id)).toHaveLength(1)
+    expect(store.getState().threads.filter((thread) => thread.id === id)).toHaveLength(1)
+  })
+
+  it.each([
+    ['before the service made it', 'before'],
+    ['after the service made it, when the answer is late', 'after']
+  ] as const)('discarded %s leaves the list with its words for good: nothing is sent, and nothing stays there', async (_when, moment) => {
+    let answer!: () => void
+    service[moment].create = () => new Promise<void>((resolve) => { answer = resolve })
+    const store = await open()
+    await send('First')
+    await send('Second')
+    const id = store.getState().activeThreadId!
+    const { discardNewChat } = await import('../../src/renderer/lib/newChatSends')
+    await act(async () => discardNewChat(id))
+    await settle()
+    expect(rows()).toEqual(['other'])
+    expect(input().value).toBe('')
+    // A list that already has it does not bring it back.
+    await act(async () => store.getState().setThreads([other, { ...other, id, name: 'First' }]))
+    expect(rows()).toEqual(['other'])
+    await act(async () => answer())
+    await settle()
+    expect([...service.threads.keys()]).toEqual(['other'])
+    expect(service.taken).toEqual([])
+    expect(store.getState().activeThreadId).not.toBe(id)
+  })
+
+  it('is a draft with its messages after the app quits, listed as before, and nothing goes by itself', async () => {
+    hold('create')
+    const store = await open()
+    await send('First')
+    const id = store.getState().activeThreadId!
+    await send('Second')
+    await type('Half a thought')
+    await act(async () => { window.dispatchEvent(new Event('pagehide')) })
+    const saved = window.localStorage.getItem(`mousse-profile-${PROFILE}-workspace`)!
+
+    act(() => root.unmount())
+    vi.resetModules()
+    calls = []
+    delete service.before.create
+    window.localStorage.clear()
+    window.localStorage.setItem(`mousse-profile-${PROFILE}-workspace`, saved)
+    const next = await app()
+    next.getState().activateProfile(PROFILE)
+    next.setState({ profileReady: true, workspaceReady: true, projects: [project], activeThreadId: id, messages: [] })
+    next.getState().setThreads([other])
+    const { OrchestratorChat } = await import('../../src/renderer/components/OrchestratorChat')
+    root = createRoot(host)
+    await act(async () => root.render(createElement(OrchestratorChat)))
+    await settle()
+    expect(input().value).toBe('First\n\nSecond\n\nHalf a thought')
+    expect(next.getState().threads.map((thread) => thread.id).sort()).toEqual([id, 'other'].sort())
+    expect(calls.filter(({ name }) => ['threads.create', 'orchestrator.sendToThread'].includes(name))).toEqual([])
+    await enter()
+    await settle()
+    expect(await idOfCreate(created()[0])).toBe(id)
+    expect(service.taken).toEqual([expect.objectContaining({ threadId: id, content: 'First\n\nSecond\n\nHalf a thought' })])
+  }, 60_000)
+
+  it('is not sent to after the person went to another profile: its words wait in the first one', async () => {
+    const release = hold('create')
+    const store = await open()
+    await send('First')
+    const id = store.getState().activeThreadId!
+    await act(async () => store.getState().activateProfile('prf_other'))
+    await release()
+    expect(service.taken).toEqual([])
+    await act(async () => store.getState().activateProfile(PROFILE))
+    expect(store.getState().composerDrafts[id]).toBe('First')
+    await settle()
+    expect(service.taken).toEqual([])
+  })
+
+  it('takes its messages back to the box on Stop, and sends none of them', async () => {
+    const release = hold('create')
+    await open()
+    await send('First')
+    await send('Second')
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label^="Stop"]')!.click() })
+    await settle()
+    expect(input().value).toBe('First\n\nSecond')
+    await release()
+    expect(service.taken).toEqual([])
+  })
+
+  it('is asked for as private in its one create', async () => {
+    const store = await open({ localOnly: true })
+    const release = hold('create')
+    await send('The surprise party')
+    const id = store.getState().activeThreadId!
+    expect(store.getState().threads.find((thread) => thread.id === id)?.localOnly).toBe(true)
+    await release()
+    expect(created()).toEqual([expect.objectContaining({ localOnly: true, started: true })])
+    expect(service.taken).toEqual([expect.objectContaining({ threadId: id })])
+  })
+})

@@ -14,6 +14,7 @@ import { remoteFilesRoot, useFilesRoot } from '../hooks/useActiveProjectPath'
 import { isQualifiedId } from '../../shared/threadRef'
 import { UNKNOWN_COMPUTER_NAME, useComputersStore } from '../lib/computers'
 import { ipcErrorLine, errorText } from '../lib/errorText'
+import { isUnmadeChat, shownServiceThread } from '../lib/newChats'
 import { isNewEmptyThread, localWorkspaceFor } from '../lib/newThread'
 import type { FileGrepMatch, FileText, FollowedFolder } from '../../shared/types'
 import { useFilesChanged } from '../lib/filesChanged'
@@ -270,12 +271,12 @@ interface FilesPanelProps {
 export function FilesPanel({ showing = true }: FilesPanelProps) {
   const codeFont = useMonacoCodeFont()
   const profileId = useAppStore((s) => s.profileId)
-  const activeThreadId = useAppStore((s) => s.activeThreadId)
+  const activeThreadId = useAppStore(shownServiceThread)
   const thread = useAppStore((s) => s.threads.find((thread) => thread.id === s.activeThreadId))
   const projectId = thread?.projectId ?? null
   const projects = useAppStore((s) => s.projects)
   const draft = useAppStore((s) => s.composerWorkspaceDrafts[s.activeThreadId ?? '__blank__'])
-  const isNew = useAppStore((s) => isNewEmptyThread(s.activeThreadId, thread, s.messages.length))
+  const isNew = useAppStore((s) => isUnmadeChat(s, s.activeThreadId) || isNewEmptyThread(s.activeThreadId, thread, s.messages.length))
   const draftWorkspace = isNew ? localWorkspaceFor(draft, thread, projects) : undefined
   const draftProjectId = draftWorkspace?.projectId
   const draftWorktree = Boolean(draftProjectId && draftWorkspace?.worktreeEnabled)

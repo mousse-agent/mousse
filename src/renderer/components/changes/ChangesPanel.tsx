@@ -4,6 +4,7 @@ import { Check, ChevronDown, ChevronRight, MessageSquare, MoreHorizontal } from 
 import { joinReviewPath, type ChatReference } from '../../../shared/chatReferences'
 import type { ReviewFileEntry, ReviewScope } from '../../../shared/review'
 import { AGENT_WORKING_MESSAGE } from '../../../shared/types'
+import { shownServiceThread } from '../../lib/newChats'
 import { useAppStore } from '../../stores/appStore'
 import { useChangesStore } from '../../stores/changesStore'
 import { initGitRepository, refreshGitStatus, useGitStatusStore } from '../../stores/gitStatusStore'
@@ -150,7 +151,7 @@ function readsInOrder(): () => () => boolean {
  * file cards (only the open card renders a diff) and a footer with one next step.
  */
 export function ChangesPanel() {
-  const threadId = useAppStore((s) => s.activeThreadId)
+  const threadId = useAppStore(shownServiceThread)
   const thread = useAppStore((s) => s.threads.find((item) => item.id === s.activeThreadId))
   const phase = useAppStore((s) => (s.activeThreadId ? s.turnStates[s.activeThreadId]?.phase : undefined))
   const ignoreWhitespace = useAppStore((s) => s.reviewIgnoreWhitespace)

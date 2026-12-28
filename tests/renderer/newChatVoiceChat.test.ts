@@ -17,6 +17,7 @@ import { registerMicrophoneIpc, type MicrophoneClaims } from '../../src/main/ipc
 import type { Project, Thread } from '../../src/shared/types'
 import type { VoiceAsk } from '../../src/shared/voiceAsk'
 import type { SpeechEvent } from '../../src/renderer/voice/voiceInput'
+import { idOfCreate } from './requestedThread'
 import { act } from './testAct'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -59,6 +60,8 @@ let host: HTMLElement
 let claims: MicrophoneClaims
 let askVoice: (ask: VoiceAsk) => void
 let sentTo: string[]
+/** The thread made last. */
+let made: string
 let messages = 0
 
 const app = async () => (await import('../../src/renderer/stores/appStore')).useAppStore
@@ -94,7 +97,10 @@ function stubBridge(): void {
     skills: section({ list: async () => ({ skills: [] }) }),
     queue: section({ list: async () => [] }),
     threads: section({
-      create: async (_name: unknown, projectId?: string) => emptyThread('made', projectId ? { projectId } : {}),
+      create: async (_name: unknown, projectId?: string, opts?: { requestId?: string }) => {
+        made = await idOfCreate(opts, 'made')
+        return emptyThread(made, projectId ? { projectId } : {})
+      },
       select: async () => undefined,
       get: async (id: string) => emptyThread(id),
       setWorktreeEnabled: async (id: string, worktreeEnabled: boolean) => emptyThread(id, { worktreeEnabled }),
@@ -210,7 +216,7 @@ describe('a spoken message with a part that could not be heard', () => {
     audio.words = new MissingSpeech(new Error('Service unavailable'), 'One. Three.', async () => 'One. Two. Three.')
     await act(async () => { audio.hear!('started'); audio.hear!('ended') })
     await until(() => expect(box()).toBe('One. Three.'))
-    expect(sentTo).toEqual(['made'])
+    expect(sentTo).toEqual([made])
     expect(voiceState()).toBe('listening')
     expect(document.body.textContent).toContain('Some words are missing: Service unavailable')
 
@@ -219,7 +225,7 @@ describe('a spoken message with a part that could not be heard', () => {
     })
     await settle()
     await act(async () => { retry()!.click() })
-    await until(() => expect(store.getState().composerDrafts['made']).toBe('One. Two. Three.'))
+    await until(() => expect(store.getState().composerDrafts[made]).toBe('One. Two. Three.'))
     expect(box()).toBe('')
     expect(retry()).toBeUndefined()
     act(() => toastRoot.unmount())
@@ -236,12 +242,13 @@ describe('voice chat started in a new chat', () => {
       expect((await app()).getState().activeThreadId).toBe('made')
     }],
     ['on the empty "New Chat" thread the app opens at first launch', 'empty', () => open(emptyThread('empty', { name: 'New Chat' }))],
-    ['on a blank page, where the message makes the thread', 'made', () => open(null)],
-    ['on an empty thread, for another project, so the message makes a thread', 'made', () => open(emptyThread('empty'), 'p1')]
-  ] as const)('speaks the reply, listens again, and main knows its thread: %s', async (_where, threadId, show) => {
+    ['on a blank page, where the message makes the thread', null, () => open(null)],
+    ['on an empty thread, for another project, so the message makes a thread', null, () => open(emptyThread('empty'), 'p1')]
+  ] as const)('speaks the reply, listens again, and main knows its thread: %s', async (_where, shown, show) => {
     await show()
     await startVoice()
     await say('plan the release notes')
+    const threadId = shown ?? made
     expect(sentTo).toEqual([threadId])
     expect(voiceState()).toBe('thinking')
     await answer('Here is a plan.')

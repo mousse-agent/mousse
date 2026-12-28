@@ -3,6 +3,7 @@ import { handedFilesOf } from '../../shared/handedFiles'
 import { isThreadActivityActive, isTurnStoppable, type ChatMessage, type QueuedMessage, type ThreadActivityState, type TurnState } from '../../shared/types'
 import { assistantDisplayText } from '../chat/adapters/mousseToUI'
 import { showToast } from '../components/ui/Toast'
+import { lineTaken } from '../lib/newChatSends'
 import { isOutcomeUncertain } from '../lib/uncertainSend'
 import type { SpeechAttachments } from '../readAloud/speechText'
 import type { AppState } from '../stores/appStore'
@@ -31,7 +32,7 @@ export interface VoiceThreadSource {
 /** The last words said in a thread that is no longer shown: they reach it, or wait in its composer. */
 async function sendToLeftThread(threadId: string | null, text: string, options?: VoiceSendOptions): Promise<void> {
   try {
-    if (threadId === null) throw new Error('The conversation was closed')
+    if (threadId === null || !await lineTaken(threadId)) throw new Error('The conversation was closed')
     const answer = await window.mousse.orchestrator.sendToThread(threadId, {
       ...(options?.requestId ? { requestId: options.requestId } : {}), content: text, steer: true, ...(options?.spoken ? { spoken: true } : {})
     })
