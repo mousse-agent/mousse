@@ -13,6 +13,8 @@ import type { MousseMainService } from './contract'
 import type { MmsOptions } from './contract'
 import { daemonCalendarOwner, type CalendarInstallations } from '../mms/groups/runtime/calendarHost'
 import type { CalendarJobs } from '../mms/groups/runtime/calendarWorker'
+import { isElectronMainProcess } from './cliLaunch'
+import { pickGroupCalendarClient } from './groupCalendarClientPicker'
 
 /**
  * Create and optionally start the exclusive daemon-owned MousseMainService.
@@ -39,7 +41,7 @@ export async function createDaemonOwner(
     repoRoot: process.cwd(),
     headless: true,
     ownerKind: 'daemon',
-    groupCalendarOwner: daemonCalendarOwner(calendar.installations),
+    groupCalendarOwner: daemonCalendarOwner(calendar.installations, isElectronMainProcess() ? pickGroupCalendarClient : undefined),
     groupCalendarJobs: opts?.calendarJobs && calendar.guard(opts.calendarJobs),
     ownerToken: opts?.ownerToken,
     version: process.env.MOUSSE_VERSION ?? process.env.npm_package_version

@@ -428,6 +428,8 @@ export type JoinSession = {
 }
 export type PendingJoin = Readonly<{
   request: GroupJoinRequest
+  /** It adds this computer to a member, who approves it on their other device. */
+  device?: true
   expires: number
   comparison?: string
   withdrawalUnconfirmed?: boolean

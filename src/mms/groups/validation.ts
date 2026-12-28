@@ -372,7 +372,8 @@ const editOutputs = {
   'groups.delete': revision,
   // A Mousse Plus invitation names no server: Plus finds its node when the join asks for a pass.
   'groups.join.preview': (v) =>
-    exact({ kind: (k) => k === 'standalone', host, fingerprint: hex, expires: millis },
+    // Without `trust` (an older client) it is a server this profile knows: any other is refused before this answer.
+    exact({ kind: (k) => k === 'standalone' || k === 'device', host, fingerprint: hex, expires: millis },
       { trust: t => t === 'known' || t === 'new' || t === 'changed' })(v) ||
     exact({ kind: (k) => k === 'managed', expires: millis })(v),
   'groups.join': joinResult,
@@ -417,7 +418,8 @@ const serverInputs = {
     exact({ ...group, action: (a) => a === 'list' }, { cursor: id, revoked: flag })(v) ||
     exact({ ...edit, action: (a) => a === 'approve', requestId: id })(v) ||
     exact({ ...edit, action: (a) => a === 'revoke', deviceId: id })(v) ||
-    exact({ ...deviceOp, action: (a) => a === 'add', group: id, memberId: id }, { server: fingerprint })(v)
+    exact({ ...deviceOp, action: (a) => a === 'add', group: id, memberId: id }, { server: fingerprint })(v) ||
+    exact({ ...deviceOp, action: (a) => a === 'add', locator })(v)
 } satisfies Record<keyof GroupServerCalls, Rule>
 const serverOutputs = {
   'groups.protect': exact({ codeHandle: handle }),

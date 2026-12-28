@@ -74,10 +74,10 @@ export class NativeDevice {
       if (!(cursor = page.next)) return groups
     }
   }
-  /** The one of that name, or without a name the first. */
+  /** The one of that name, or without a name the first. One that the client could not read is none. */
   async group(name) {
     const listed = await this.groups()
-    const group = listed.find((one) => name === undefined || one.name === name)
+    const group = listed.find((one) => !one.unreachable && (name === undefined || one.name === name))
     // It leaves out a Group that refuses this person, and names one it could not read only once it has read it before.
     const instead = listed.map((one) => `"${one.name}"${one.unreachable ? ` (unreachable: ${one.unreachable})` : ''}`).join(', ')
     if (!group) throw new Error(`the native client lists no Group${name ? ' ' + name : ''}, but ${instead || 'nothing'}`)

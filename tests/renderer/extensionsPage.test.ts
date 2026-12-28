@@ -102,11 +102,12 @@ function fakeExtensions(installed: ExtensionSummary[]) {
     addRegistry: vi.fn(),
     removeRegistry: vi.fn(),
     connections: vi.fn(async () => connections),
-    setConnection: vi.fn(async (request: { kind?: string; botId?: string; connected?: boolean; accounts?: string[] | null }) => {
+    setConnection: vi.fn(async (request: { kind?: string; botId?: string; connected?: boolean; accounts?: string[] | null; threadPolicy?: ExtensionConnectionsView['threadPolicy'] }) => {
       const { accounts } = request
       if (request.kind === 'accounts') connections = request.botId
         ? { ...connections, bots: connections.bots.map((bot) => (bot.botId === request.botId ? { ...bot, accounts: accounts ?? undefined } : bot)) }
         : { ...connections, threadAccounts: accounts ?? undefined }
+      else if (request.kind === 'threadPolicy') connections = { ...connections, threadPolicy: request.threadPolicy! }
       else connections = { ...connections, bots: connections.bots.map((bot) => bot.botId === request.botId ? { ...bot, connected: Boolean(request.connected) } : bot) }
       return connections
     }),
@@ -825,7 +826,7 @@ describe('An accounts setting', () => {
       expect(sent()).toEqual([])
 
       await pick(EMAILS[1]!)
-      expect([box('Garden')!.textContent, ticked()]).toEqual([EMAILS[1], [EMAILS[1]]])
+      expect([box('Garden')!.textContent, ticked()]).toEqual(['1 account', [EMAILS[1]]])
       await pick(EMAILS[1]!)
       expect(sent()).toHaveLength(1)
       expect(option(EMAILS[1]!).getAttribute('aria-disabled')).toBe('true')
@@ -844,8 +845,18 @@ describe('An accounts setting', () => {
       expect(sent()).toEqual([{ extensionId: 'acme.studio', kind: 'accounts', accounts: [EMAILS[2]] }])
       ;(window as unknown as { mousse: { extensions: ReturnType<typeof fakeExtensions> } }).mousse.extensions.setConnection.mockRejectedValueOnce(new Error('That account is not connected.'))
       await pick(EMAILS[0]!)
-      expect(box('Threads')!.textContent).toBe(EMAILS[2])
+      expect([box('Threads')!.textContent, box('Threads')!.title]).toEqual(['1 account', EMAILS[2]])
       expect(host.querySelector('[role="alert"]')!.textContent).toContain('not connected')
+    })
+
+    it('threads are switched on and off like a bot', async () => {
+      await openAccounts([row(EMAILS[0]!)])
+      const threads = () => host.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Threads"]')!
+      expect(threads().getAttribute('aria-checked')).toBe('true')
+      await click(threads()); await flush()
+      expect(threads().getAttribute('aria-checked')).toBe('false')
+      await click(threads()); await flush()
+      expect(sent()).toEqual(['off', 'all'].map((threadPolicy) => ({ extensionId: 'acme.studio', kind: 'threadPolicy', threadPolicy })))
     })
 
     it('is there only when there is a choice: two accounts, or a limit', async () => {
@@ -866,7 +877,7 @@ describe('An accounts setting', () => {
       await limit('far@example.com')
       expect(box('Garden')!.textContent).toBe('0 accounts')
       await limit('far@example.com', EMAILS[1]!)
-      expect([box('Garden')!.textContent, box('Garden')!.title]).toEqual([EMAILS[1], EMAILS[1]])
+      expect([box('Garden')!.textContent, box('Garden')!.title]).toEqual(['1 account', EMAILS[1]])
       await click(box('Garden')!)
       expect(option(EMAILS[1]!).getAttribute('aria-disabled')).toBe('true')
       await pick(EMAILS[1]!)

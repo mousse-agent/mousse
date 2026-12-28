@@ -163,6 +163,8 @@ export function personalManagement(profileId: string, groupId: string, port: Per
         const copy = structuredClone(input)
         const { botId } = copy
         const kind = await classify(botId, signal)
+        // Only a personal save enters route after the initial classification in save().
+        if (method === 'groups.rights.save') check(kind === 'personal')
         const selected = kind === 'personal' ? personal : ordinary
         if (kind === 'personal') check(methods.has(method) && port.methods.includes(method), 'not_available')
         if (kind === 'personal' && renewal && method === 'groups.rights.save') {
@@ -180,8 +182,25 @@ export function personalManagement(profileId: string, groupId: string, port: Per
       }, () => deliver())
     }
   }
+  // A Group bot's save ends the session it is sent under: its own change is told before its answer is here. The Group's
+  // handler finishes the same operation under a new session and checks there who may see the result, so it is not held to
+  // this one. What a bot is never changes, and an answer about a personal bot is refused by that handler.
+  const saveRights = route('groups.rights.save')
+  async function save(input: GroupPermissionCalls['groups.rights.save'][0], caller?: AbortSignal) {
+    const copy = structuredClone(input)
+    const kind = await run(caller, signal => {
+      check(validPermissionInput('groups.rights.save', copy) && copy.groupId === groupId, 'invalid_params')
+      return classify(copy.botId, signal)
+    })
+    if (kind === 'personal') return saveRights(copy, caller)
+    const handle = ordinary['groups.rights.save']
+    check(handle, 'not_available')
+    const result = await handle(copy, caller)
+    check(!caller?.aborted && result.groupId === groupId && result.botId === copy.botId && result.personal === false)
+    return result
+  }
   if (ordinary['groups.rights.read'] || methods.has('groups.rights.read')) handlers['groups.rights.read'] = route('groups.rights.read')
-  if (ordinary['groups.rights.save'] || methods.has('groups.rights.save')) handlers['groups.rights.save'] = route('groups.rights.save')
+  if (ordinary['groups.rights.save'] || methods.has('groups.rights.save')) handlers['groups.rights.save'] = save
 
   function bots(method: typeof personalMethods[number], signal: AbortSignal) {
     check(port.methods.includes(method))

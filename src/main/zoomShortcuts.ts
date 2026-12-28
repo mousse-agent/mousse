@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
-import type { WebContents } from 'electron'
+import type { WebContents, WebPreferences } from 'electron'
 import { atomicWriteJsonSync } from '../mms/data/AtomicFs'
+import { KEPT_ZOOM_CHANNEL } from '../shared/keptZoom'
 
 const ZOOM_STEP = 0.5
 
@@ -26,14 +27,21 @@ function readZoom(file: string): number {
 }
 
 /**
- * The page opens at the zoom it was last left at, kept in `file` at each change. Chromium keeps zoom by the page's
- * address, which is new at every start of an AppImage (it runs from a new folder each time). In `isolated` mode it
- * neither reads nor writes that memory for this page. The zoom is set as the page arrives, before it draws.
+ * For a window that opens at the zoom it was last left at, kept in `file` at each change. Chromium keeps zoom by the
+ * page's address, which is new at every start of an AppImage (it runs from a new folder each time). In `isolated` mode
+ * it neither reads nor writes that memory for this page: a reload or another address keeps the window's zoom.
+ *
+ * Chromium still opens a new page at the zoom of its address, and corrects it only once it hears that the page is there.
+ * On a busy computer the page's first script and frame come sooner, so the window needs `KEPT_ZOOM_ARGUMENT` too: its
+ * preload then sets the zoom before them.
  */
+export function keptZoomPreferences(file: string): Pick<WebPreferences, 'zoomFactor' | 'zoomMode'> {
+  return { zoomFactor: 1.2 ** readZoom(file), zoomMode: 'isolated' }
+}
+
 function keepZoom(webContents: WebContents, file: string): void {
   let level = readZoom(file)
-  webContents.setZoomMode('isolated')
-  webContents.on('did-navigate', () => webContents.setZoomLevel(level))
+  webContents.ipc.on(KEPT_ZOOM_CHANNEL, (event) => { event.returnValue = level })
   keepers.set(webContents, () => {
     const next = webContents.getZoomLevel()
     if (next === level) return
@@ -79,7 +87,7 @@ export function setPageKeyboard(webContentsId: number, on: boolean): void {
   else pageKeyboards.delete(webContentsId)
 }
 
-/** The app's zoom keys in a window, and its zoom kept in `file` for the next start. */
+/** The app's zoom keys in a window, and its zoom kept in `file` for the next start (`keptZoomPreferences`). */
 export function attachZoomShortcuts(webContents: WebContents, file: string): void {
   keepZoom(webContents, file)
   const id = webContents.id

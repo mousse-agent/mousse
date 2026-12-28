@@ -13,6 +13,9 @@ export function displayServerHost(host: string) {
   }
 }
 
+/** A comparison code, grouped in fours so that it is the same to the eye on both devices. */
+export const grouped = (code: string) => code.toUpperCase().match(/.{1,4}/g)?.join(' ') ?? code
+
 /** The system asks the person to confirm, who may first compare the fingerprint with somebody. */
 export const CONFIRM_MS = 5 * 60_000
 
@@ -23,7 +26,8 @@ export const TRUST_UNKNOWN = 'Could not tell whether this server was added. Go o
 export function trustRefused(code?: string): string | undefined {
   if (code === 'not_confirmed') return 'This was not confirmed, so the server was not added.'
   if (code === 'changed')
-    return 'This server’s identity has changed since you trusted it. Mousse won’t connect. Ask the person who runs it.'
+    // Another key at an address it trusts, or a key it trusts at another address: the client does not say which.
+    return 'This doesn’t match a server you already trust: its address or its identity is different. Mousse won’t connect. Ask the person who runs it.'
   if (code === 'trust_failed') return 'This server is not the one the link names. It was not added.'
   if (code === 'blocked_address') return 'Mousse can’t connect to this address.'
   if (code === 'expired') return 'That took too long, so the server was not added. Go on to check it again.'

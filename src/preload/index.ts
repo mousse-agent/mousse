@@ -9,6 +9,7 @@ import type { WindowCacheSize } from '../shared/diagnostics/profiler'
 import { RENDERER_ERROR_CHANNEL, type RendererErrorReport } from '../shared/diagnostics/rendererError'
 import { readStartupAppearanceArgument } from '../shared/startupAppearance'
 import { readHomeFolderArgument } from '../shared/homeFolderArgument'
+import { KEPT_ZOOM_ARGUMENT, KEPT_ZOOM_CHANNEL } from '../shared/keptZoom'
 import { MAX_STAGED_FILE_BYTES, stagedFileTooLargeText } from '../shared/attachedFilesMarker'
 import { MAX_DRAG_BYTES, type FileDragAnswer, type FileDragRequest } from '../shared/fileDrag'
 import type { FontRole, LoadedGoogleFont } from '../shared/fontSettings'
@@ -232,6 +233,10 @@ export interface AppInfo {
   repoRoot: string
   llmProvider: string
 }
+
+// Before the page's first script, which would else run at another zoom on a busy computer (`src/main/zoomShortcuts.ts`).
+// Asked for each time, as a page that loads again may have been zoomed since the window opened.
+if (process.argv.includes(KEPT_ZOOM_ARGUMENT)) webFrame.setZoomLevel(ipcRenderer.sendSync(KEPT_ZOOM_CHANNEL) as number)
 
 /**
  * A call to main. A known error it failed with arrives as a value (`shared/ipcFailure.ts`) and is thrown here with its
