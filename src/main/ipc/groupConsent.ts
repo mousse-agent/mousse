@@ -43,6 +43,27 @@ $asTask.MakeGenericMethod($result).Invoke($null, @($op)).GetAwaiter().GetResult(
 
 const pending = new WeakSet<BrowserWindow>()
 
+const FOCUS_MS = 2000
+/**
+ * The system's own prompt can give focus back a moment after it closed. Waits for that, and for no longer: a window that
+ * stays behind confirms nothing.
+ */
+function inFront(window: BrowserWindow): Promise<boolean> | boolean {
+  if (window.isDestroyed()) return false
+  if (window.isFocused()) return true
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer)
+      window.off('focus', done)
+      window.off('closed', done)
+      resolve(!window.isDestroyed() && window.isFocused())
+    }
+    const timer = setTimeout(done, FOCUS_MS)
+    window.on('focus', done)
+    window.on('closed', done)
+  })
+}
+
 /** Never retry a refused, failed or timed-out OS check with a weaker prompt. */
 export async function confirmGroupChange(window: BrowserWindow): Promise<boolean> {
   if (pending.has(window)) return false
@@ -50,7 +71,7 @@ export async function confirmGroupChange(window: BrowserWindow): Promise<boolean
   try {
     if (process.platform === 'darwin' && systemPreferences.canPromptTouchID()) {
       await systemPreferences.promptTouchID('confirm this Group change in Mousse')
-      return true
+      return await inFront(window)
     }
     if (process.platform === 'win32') {
       const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
@@ -58,14 +79,14 @@ export async function confirmGroupChange(window: BrowserWindow): Promise<boolean
         env: { ...process.env, MOUSSE_CONSENT_HWND: window.getNativeWindowHandle().readBigUInt64LE().toString() },
         windowsHide: true, timeout: 60_000, maxBuffer: 4096
       })
-      if (stdout.trim() !== 'absent') return stdout.trim() === 'Verified'
+      if (stdout.trim() !== 'absent') return stdout.trim() === 'Verified' && await inFront(window)
     }
     if (window.isDestroyed() || !window.isFocused()) return false
     const answer = await dialog.showMessageBox(window, {
       type: 'question', message: 'Confirm this Group change in Mousse?',
       buttons: ['Cancel', 'Confirm'], cancelId: 0, defaultId: 0, noLink: true
     })
-    return answer.response === 1
+    return answer.response === 1 && await inFront(window)
   } catch {
     return false
   } finally {
