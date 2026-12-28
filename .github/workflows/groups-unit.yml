@@ -1,0 +1,54 @@
+name: Groups types and tests
+
+# Throwaway: this branch is never merged. Types, lint and the Groups tests of one commit, side by side on hosted runners.
+on:
+  push:
+    branches: ['groups-live/unit']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: groups-unit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  types:
+    name: ${{ matrix.check.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        check:
+          - { name: Window types, run: npx tsc --noEmit -p tsconfig.web.json }
+          - { name: Service types, run: npx tsc --noEmit -p tsconfig.node.json }
+          - { name: Lint, run: npm run lint }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24.20.0'
+          cache: npm
+      - run: npm ci
+      - run: ${{ matrix.check.run }}
+  tests:
+    name: Groups tests ${{ matrix.part }} of 4
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24.20.0'
+          cache: npm
+      - run: npm ci
+      - run: npx vitest run --project unit --shard=${{ matrix.part }}/4 groups Groups group bridge serverTrust
