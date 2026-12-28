@@ -47,7 +47,8 @@ function setup() {
   const signed = { kind: 'run' as const, localBot: snapshot.localBot, request, fence, call, invitees: [] }
   const selection = { isolatedProfileId, resourceId: resource, installationId: pin.installationId,
     digest: revisionFromValue(pin) }
-  const envelope = structuredClone({ ...ids, signed, selection, expires: Date.now() + 60_000 })
+  const expires = Date.now() + 60_000
+  const envelope = structuredClone({ ...ids, signed, selection, expires })
   const epoch = new AbortController()
   const grant = new AbortController()
   const close = vi.fn(async () => {})
@@ -88,7 +89,7 @@ function setup() {
     harness: { oneShot, titleListing: () => ({ entries: [] }) },
     publication: { profileId, ownerId: 'sam', groupId: ids.groupId, epoch: 'login',
       lifetime: epoch.signal, methods: publicationMethods, call: native },
-    source: { verified: async () => ({ lifetime: grant.signal, signed: { ...signed, profileId, isolatedProfileId } }) },
+    source: { verified: async () => ({ lifetime: grant.signal, expires, signed: { ...signed, profileId, isolatedProfileId } }) },
     tools: { profileId, groupId: ids.groupId, isolatedProfileId, lifetime: epoch.signal,
       bindings, active: () => true, approvals: [{ pin, calendar: resource, providerCalendarId: 'calendar' }]
     } as unknown as DelegationScope['tools']
@@ -142,8 +143,10 @@ it('recovers a failed sealed publication from the owner journal without repeatin
   expect(f.close).toHaveBeenCalledTimes(2)
 })
 
-it.each(['step', 'reader', 'selection', 'input'])('rejects changed %s before provisioning', async field => {
+it.each(['step', 'reader', 'selection', 'input', 'earlier expiry', 'later expiry'])('rejects changed %s before provisioning', async field => {
   const f = setup()
+  if (field === 'earlier expiry') f.envelope.expires -= 1000
+  if (field === 'later expiry') f.envelope.expires += 1000
   if (field === 'step') f.envelope.signed.fence.step = 'next'
   if (field === 'reader') f.envelope.signed.fence.route.readers.push('kim')
   if (field === 'selection') f.envelope.selection.digest = 'e'.repeat(64)

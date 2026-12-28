@@ -144,6 +144,8 @@ describe('Groups local dispatch', () => {
       'groups.reply.part',
       'groups.retention',
       'groups.send',
+      'groups.server.review',
+      'groups.server.trust',
       'groups.status',
       'groups.transfer.accept',
       'groups.transfer.offer',

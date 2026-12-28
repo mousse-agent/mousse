@@ -42,7 +42,7 @@ import type { PrivateWith } from '../../shared/groupPermissions'
 import { showToast } from '../components/ui/Toast'
 import { createGroupOutbox, nobodys, unsent, type ParkedMessages } from './groupOutbox'
 import { offersServers, serverCreation } from './serverGroupCreation'
-import { hostedCreation, type HostedAdapter } from './hostedGroupCreation'
+import { hostedCreation } from './hostedGroupCreation'
 import { CHAT_JOIN_METHODS, chatGroupJoin } from './chatGroupJoin'
 
 type Calls = GroupCalls & HostedGroupCalls & GroupUnsentCalls & { [GROUP_CACHED]: [GroupCachedInput, GroupCachedReply] } & { 'groups.capabilities': [Record<string, never>, GroupCapabilities] }
@@ -1508,7 +1508,7 @@ export function profileGroups(profile: string) {
   }
   // Plus-hosted creation when the helper serves it, and the profile's own server when its client offers pairing.
   // The Plus adapter alone: a Mousse Plus invitation signs in and checks Plus the same way before applying.
-  let hostedBase: HostedAdapter | undefined
+  let hostedBase: ReturnType<typeof hostedCreation> | undefined
   function composeCreation() {
     const base = (hostedBase = hostedState?.available ? hostedCreation(hostedState, call) : undefined)
     port.creation = servers && hostedState ? serverCreation(call, hostedState, base, trusts ? call : undefined) : base
