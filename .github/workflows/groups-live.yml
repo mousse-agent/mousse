@@ -69,19 +69,19 @@ jobs:
         run: |
           [[ "$SPACES" =~ ^[0-9a-f]{64}$ ]] || { echo '::error::spaces must be a full commit ID'; exit 1; }
           echo "$SPACES" > native/spaces-client/SPACES_COMMIT
-      - name: Build the Groups client and the server of the same commit
+      - name: Build the app, and meanwhile the Groups client and the server of the same commit
         env:
           CARGO_INCREMENTAL: '0'
           CARGO_PROFILE_RELEASE_LTO: 'off'
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
           CARGO_TARGET_DIR: ${{ runner.temp }}/spaces-target
         run: |
+          (npm ci && npm run build) > "$RUNNER_TEMP/app-build.log" 2>&1 & app=$!
           node scripts/build-spaces-client.mjs --require
           cd native/spaces-client/source/mousse-spaces
           cargo build --release --locked --target x86_64-unknown-linux-gnu -p mousse-spaces
           sha256sum "$CARGO_TARGET_DIR"/x86_64-unknown-linux-gnu/release/{mousse-spaces,mousse-spaces-client}
-      - run: npm ci
-      - run: npm run build
+          wait "$app" || { cat "$RUNNER_TEMP/app-build.log"; echo '::error::the app was not built'; exit 1; }
       - name: Install what the app needs
         run: |
           for attempt in 1 2 3 4; do
