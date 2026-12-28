@@ -4851,11 +4851,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const dispatch = this.store.dispatch(row.id, n)
       // The turn ended while its runtime took the message in: a Stop, or a cleared chat, which gets nothing more of it.
       if (!dispatch || ENDED_ACTIVATION_STATUSES.has(this.store.activation(row.id)!.status)) return
-      // An applet in it is only named: the turn publishes it as it ends, and posts it then (`settle`).
-      const sent = !takeNameQuestion(text).question ? this.withFiles(row, redactAppletFences(readAskComplete(text).text)) : undefined
+      // An applet in it is only named: the turn publishes it as it ends, and posts it then (`settle`). What to call the
+      // owner is asked after its last reply (`postReply`).
+      const sent = this.withFiles(row, redactAppletFences(readAskComplete(takeNameQuestion(text).text).text))
       const replyTo = this.answeredOwnerMessageOf(row.id)
       this.store.db.transaction(() => {
-        if (!sent?.handsOver) return void this.holdChatDraft(row, n, text)
+        if (!sent.handsOver) return void this.holdChatDraft(row, n, text)
         this.chat.post({
           id: replyBeforeSteerId(row.id, reply.messageId), files: sent.files, botId: row.botId, author: 'bot', kind: 'text', text: sent.text,
           ...(replyTo ? { replyTo } : {}), activationId: row.id, lane: row.lane, threadId: dispatch.threadId, transcriptMessageId: reply.messageId
@@ -4863,7 +4864,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         this.clearChatDraft(row)
       })
       // What it said it was doing is done.
-      if (sent?.handsOver && this.liveStatuses.delete(row.id)) this.publishActivity({ botId: row.botId, activationId: row.id, chip: this.liveChips.get(row.id)?.chip ?? null })
+      if (sent.handsOver && this.liveStatuses.delete(row.id)) this.publishActivity({ botId: row.botId, activationId: row.id, chip: this.liveChips.get(row.id)?.chip ?? null })
     } catch (error) {
       console.warn('a reply written before the owner\'s next message could not be kept', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
     }
@@ -10833,10 +10834,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // The owner watched it write those words before its last step, so `[SILENT]` after them only adds nothing: they are its
     // reply ("On it, comparing the fares.", then the work it started). No one watches a notice's turn.
     if (outcome.earlier && row.lane === 'chat' && !unattendedChatTurn(row) && isOnlySilent(outcome.text)) outcome = { ...outcome, ...outcome.earlier }
-    // Posted already, when the owner's next message came (`keepReplyBeforeSteer`): that message ended there, so only an
-    // applet the turn made since is new in it.
+    // Posted already, when the owner's next message came (`keepReplyBeforeSteer`): that message ended there, so only the
+    // applets the turn publishes as it ends are new in it.
     if (outcome.messageId && this.store.message(replyBeforeSteerId(row.id, outcome.messageId)))
-      outcome = { ...outcome, text: outcome.text?.match(/^```mousse-applet$[\s\S]*/m)?.[0] ?? '' }
+      outcome = { ...outcome, text: extractAppletParts(outcome.text ?? '', true).map((part) => part.type === 'text' ? '' : part.source).join('') }
     if (outcome.unanswered) this.cutReplies.set(row.id, dispatch.n)
     const key = `${row.id}:${dispatch.n}`
     // A failed turn's final message is the provider's error, never the bot's words: it is not a reply. The exception is a

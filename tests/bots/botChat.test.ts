@@ -226,20 +226,22 @@ describe('bots.chat.send', () => {
     expect(chatOf(f, botId).filter((row) => row.activationId === message.activationId && row.author === 'bot').map((row) => row.text)).toEqual(replies)
   })
 
-  it('a reply with a file and an applet is posted at once, and its applet once the turn that publishes it ends', async () => {
-    const { message } = await f.bots.service.chatAccept({ botId, text: 'Write a budget', clientRequestId: 'budget-applet' })
+  it.each([
+    ['after its words', 'Your budget: [budget.csv](budget.csv)\n\n```mousse-applet\n{}\n```', 'Your budget: budget.csv\n\n[Applet]', '```mousse-applet\n{}\n```'],
+    ['before its words', '~~~ mousse-applet\n{}\n~~~\nThe same as a sheet: [budget.csv](budget.csv)', '[Applet]\nThe same as a sheet: budget.csv', '~~~ mousse-applet\n{}\n~~~']
+  ])('a reply with a file and an applet %s is posted at once, and its applet alone once the turn that publishes it ends', async (label, text, early, applet) => {
+    const { message } = await f.bots.service.chatAccept({ botId, text: 'Write a budget', clientRequestId: `budget-${label}` })
     await flush()
     const running = await start(f, message.activationId!)
     const steer = running.prepared.steer!
     steer.attached()
     writeFileSync(join(f.bots.filesFolder(botId), 'budget.csv'), 'rent,1')
-    await f.bots.service.chatAccept({ botId, text: 'thanks', clientRequestId: 'thanks-applet' })
-    const text = 'Your budget: [budget.csv](budget.csv)\n\n```mousse-applet\n{}\n```'
+    await f.bots.service.chatAccept({ botId, text: 'thanks', clientRequestId: `thanks-${label}` })
     steer.accepted(steer.take()!.token, { messageId: 't-1', text })
     const posted = () => chatOf(f, botId).filter((row) => row.activationId === message.activationId && row.author === 'bot')
-    expect(posted()).toMatchObject([{ text: 'Your budget: budget.csv\n\n[Applet]', attachments: [{ name: 'budget.csv' }] }])
+    expect(posted()).toMatchObject([{ text: early, attachments: [{ name: 'budget.csv' }] }])
     await finish(f, running.payload, 'completed', { text, messageId: 't-1' })
-    expect(posted().map((row) => row.text)).toEqual(['Your budget: budget.csv\n\n[Applet]', '```mousse-applet\n{}\n```'])
+    expect(posted().map((row) => [row.text.split('\n\nApplet unavailable')[0]!.trim(), row.attachments?.length ?? 0])).toEqual([[early, 1], [applet, 0]])
   })
 
   it('a reply posted before the owner\'s next message whose file is missing keeps its words, and the turn\'s last reply says the file is missing', async () => {
