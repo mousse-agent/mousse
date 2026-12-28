@@ -1914,7 +1914,8 @@ export class GroupService {
     // Handover risk can be known even without a live reader watch. This is
     // informational only. The separate private session authorizes each call.
     const privateEnabled = typeof reply.private === 'boolean' ? reply.private : undefined
-    return { methods, roles, rights, call, still, privateEnabled, ownerTools: enabled('ownerTools'),
+    return { methods, roles, rights, call, still, privateEnabled,
+      ownerTools: reply.ownerTools === true && enabled('groups.owner.tools.observe'),
       ...(watchRevision !== undefined ? { watchRevision } : {}),
       // Only to tell whether a later session is on this very watch.
       watch: watch as object | undefined,

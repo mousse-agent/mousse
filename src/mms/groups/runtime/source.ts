@@ -66,7 +66,7 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
       const offered = [
         ...approvals,
         ...(groups.phoneReviews?.active() ? reviewMethods : []),
-        ...(rights && caps.includes('ownerTools') && groups.hasCalendarOwner() ? calendarMethods : []),
+        ...(rights && caps.includes('groups.owner.tools.observe') && groups.hasCalendarOwner() ? calendarMethods : []),
         ...requestMethods.filter(key => caps.includes(key)),
         ...roleMethods.filter(key => caps.includes(key) && (key.startsWith('groups.roles.') ? roles : rights))
       ]
