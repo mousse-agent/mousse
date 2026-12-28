@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process'
 import { createECDH, randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { GroupService } from '../../../src/mms/groups/GroupService'
+import { privateNativeMethods } from '../../../src/mms/groups/runtime/private'
 import { groupClientInstalled, provisionHostedProfile } from '../../../src/mms/groups/pipe'
 import { GROUP_BOT_METHODS, GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS } from '../../../src/shared/groups'
 
@@ -86,7 +87,7 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
         [
           ...GROUP_CHAT_METHODS,
           'groups.audience',
-          'groups.features', // Local discovery for this profile, derived from the advertised audience operation.
+          'groups.features',
           ...GROUP_EDIT_METHODS,
           ...GROUP_BOT_METHODS,
           ...GROUP_SERVER_METHODS,
@@ -104,12 +105,27 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
       // `groups.watch.mentions`, resumed watches and large requests and replies in parts, which MMS uses itself or does not forward yet, and what
       // was for personal bots answering in a Group, which is retired (they stay out of the window's list).
       const listed = await groups.listed()
-      expect(listed).toHaveLength(58)
+      // The earlier roles-only build is used for compatibility checks. Select
+      // the contract from its build stamp, never from the methods being tested.
+      const staged = readFileSync(join('native', 'spaces-client', 'target', 'package', 'SPACES_COMMIT'), 'utf8').trim()
+      const rolesOnly = staged === '19eab8b332b115c8a59b0f87399c49644e29b43ecf4a7be3c394675e87f3fc9b'
+      const privateOps = rolesOnly ? [] : privateNativeMethods
+      expect(listed).toHaveLength(67 + privateOps.length)
+      expect(new Set(listed).size).toBe(listed.length)
       expect(listed).toContain('groups.audience')
-      expect(listed).not.toContain('groups.features')
+      expect(listed).toContain('groups.features')
       const unforwarded = listed.filter((op) => !(capabilities as string[]).includes(op)).sort()
       expect(unforwarded).toEqual(
         [
+          ...privateOps,
+          'groups.roles',
+          'groups.roles.list',
+          'groups.roles.save',
+          'groups.roles.remove',
+          'groups.rights.answer',
+          'groups.rights.read',
+          'groups.rights.save',
+          'groups.bots.reply.checked',
           'groups.bots.approve',
           'groups.bots.list',
           'groups.bots.look',
