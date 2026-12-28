@@ -104,7 +104,10 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
       let scoped = requests && !requests.lifetime.aborted
         ? { ...roles, ...nativeRequestHandlers(groupId, requests) }
         : roles
-      const personal = session.rights && sealed && !sealed.lifetime.aborted ? groups.personalOwner(groupId) : undefined
+      const personal = session.rights && sealed && !sealed.lifetime.aborted
+        ? groups.personalOwner(groupId) ?? (session.personal.length
+          ? (await groups.liveOwner?.(groupId, session, sealed.lifetime))?.port : undefined)
+        : undefined
       if (personal) {
         scoped = personalManagement(id, groupId, personal, scoped)
         for (const key of personalMethods) if (!session.personal.includes(key)) delete scoped[key]

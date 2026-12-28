@@ -2247,6 +2247,13 @@ export class NetEngineService implements EngineDirectoryPort {
     return (this.storedPairings()?.pairings(key) ?? []).map((node) => ({ node, blocked: devices!.of(node).level === 'off' }))
   }
 
+  /** A phone paired with this computer itself: which phone it is, and which pairing. Pairing again makes another one. */
+  phonePairing(node: NodeId): { device: string; pairing: string } | undefined {
+    const row = this.storedPairings()?.get(node)
+    if (!row || !isServingState(row.state) || row.deviceKind !== 'phone' || !row.ownEnrollment) return undefined
+    return { device: DeviceRegistry.deviceKey(row), pairing: JSON.stringify([row.localId, row.ownEnrollment]) }
+  }
+
   /** Whether `node` is a phone, as its account or its own hello says; with the engine off or still starting too. */
   isPhone(node: NodeId): boolean {
     const row = this.storedPairings()?.get(node)

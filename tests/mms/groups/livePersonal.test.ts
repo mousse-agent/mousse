@@ -1,0 +1,125 @@
+import { expect, it, vi } from 'vitest'
+import { newId, type NodeId } from '../../../src/shared/net'
+import { admissionOps, livePersonal, phoneOps, type PersonalOp } from '../../../src/mms/groups/runtime/livePersonal'
+import { PhoneReviews } from '../../../src/mms/groups/runtime/phoneReviews'
+import { personalManagement } from '../../../src/mms/groups/runtime/personalManagement'
+
+const groupId = 'a'.repeat(32), memberId = 'b'.repeat(32), botId = 'c'.repeat(32)
+const nativeSnapshot = 'd'.repeat(64)
+const target = { groupId, memberId }
+const input = { groupId, channelId: 'e'.repeat(32), mousseBotId: 'pip', about: 'Hello',
+  opId: 'first', skills: ['plan'], abilities: [] }
+
+async function fixture(rights: Record<string, unknown> = {}) {
+  const reviews = new PhoneReviews()
+  const node = newId('node') as NodeId
+  const period = new AbortController()
+  const peer = {
+    caller: { node, user: 'owner', starter: node, fullControl: true }, agent: false, phone: 'Phone',
+    lifetime: period.signal, evidence: () => ({ device: 'phone', computer: 'desktop', pairing: 'pair', period: '1'.repeat(32) })
+  }
+  const identity = { profileId: '2'.repeat(32), ownerId: '3'.repeat(64), epoch: '4'.repeat(64), groupId,
+    actor: { memberId, stay: memberId } }
+  const skill = { id: 'plan', name: 'Plan', version: '1', text: 'Local skill' }
+  const roster = { groupId, owner: memberId, groupOwner: botId, roles: [], rolesVersion: 4, current: true,
+    members: [{ memberId, stay: memberId }, { memberId: botId, stay: botId }], joined: [], snapshotId: nativeSnapshot }
+  const directory = async () => ({ groupId, version: 4, roles: [], canEdit: false })
+  const send = vi.fn(async (op: PersonalOp, params: Record<string, unknown>): Promise<Record<string, unknown>> => {
+    switch (op) {
+      case 'groups.owner.session': return structuredClone(identity)
+      case 'groups.personal.list': return roster
+      case 'groups.personal.status': return { state: 'absent' }
+      case 'groups.personal.add': return { botId }
+      case 'groups.rights.read': return { groupId, botId, personal: true, canEdit: true,
+        groupOwner: 'f'.repeat(32), set: true, version: 2, about: 'Hello', agreements: [],
+        skills: [{ id: 'plan', on: true }], abilities: [{ abilityId: 'answer', kind: 'answer', version: 1, to: [] }],
+        ...rights }
+      case 'groups.personal.phone.pending': return { pending: [] }
+      case 'groups.personal.phone.reserve': return { state: 'confirm_on_computer', expires: Date.now() + 600000 }
+      case 'groups.personal.phone.confirm': return { state: 'added', botId }
+      case 'groups.personal.phone.end': return { state: 'refused', reason: params.reason }
+      default: throw Error(op)
+    }
+  })
+  const { phone, port } = await livePersonal({
+    profileId: 'p', groupId, methods: [...admissionOps, ...phoneOps, 'groups.rights.read', 'groups.rights.save'],
+    lifetime: new AbortController().signal, send, current: () => true
+  }, { chat: { list: () => ({ bots: [{ id: 'pip', name: 'Pip', look: { colour: 'teal', accessory: 'glasses' } }] }) },
+    choices: async () => ({ skills: [skill], calendars: [], enabled: ['answer'] }) })
+  const local = personalManagement('p', groupId, port, {})
+  async function queue() {
+    const choices = await phone(reviews, peer, 'groups.phone.personal.list', target, directory)
+    if (!('snapshotId' in choices)) throw Error('missing list')
+    const result = await phone(reviews, peer, 'groups.phone.personal.add',
+      { ...target, ...input, snapshotId: choices.snapshotId }, directory)
+    expect(result).toEqual({ state: 'confirm_on_computer' })
+    const { requests } = await reviews.handlers['groups.phone.review.list']({})
+    const { reviewId, digest } = requests[0]!
+    return () => reviews.handlers['groups.phone.review.confirm']({ groupId, reviewId, digest })
+  }
+  return { send, queue, skill, identity, period, local, reviews }
+}
+
+it('labels verified selections locally and withholds skill text and other owners’ rights', async () => {
+  const { local } = await fixture()
+  const result = await local['groups.rights.read']!({ groupId, botId })
+  expect(result.skills).toEqual([{ id: 'plan', on: true, name: 'Plan' }])
+  expect(result.version).toBe(2)
+  const other = await fixture({ canEdit: false })
+  await expect(other.local['groups.rights.read']!({ groupId, botId })).rejects.toMatchObject({ code: 'access_denied' })
+})
+
+it('pauses missing calendars and refuses a selection without its saved tool digest', async () => {
+  const id = '1'.repeat(64)
+  const ability = { abilityId: 'free_busy', kind: 'read', version: 1, to: [], scope: [{ id, on: true }] }
+  const { local } = await fixture({ abilities: [ability] })
+  await expect(local['groups.rights.read']!({ groupId, botId })).rejects.toMatchObject({ code: 'cannot_check' })
+  const pinned = await fixture({ abilities: [{ ...ability, tools: [{ id, digest: '2'.repeat(64) }] }] })
+  const result = await pinned.local['groups.rights.read']!({ groupId, botId })
+  expect(result.abilities[0]).toMatchObject({ paused: 'changed', scope: [{ id, on: true }] })
+})
+
+it('places the native roster and original review digest only on the desktop confirmation', async () => {
+  const { send, queue } = await fixture()
+  const confirm = await queue()
+  const reservation = send.mock.calls.find(([op]) => op.endsWith('.reserve'))![1]
+  expect(send.mock.calls.some(([op]) => op.endsWith('.confirm') || op.endsWith('.add'))).toBe(false)
+  expect(await confirm()).toEqual({ state: 'added', botId })
+  const confirmations = send.mock.calls.filter(([op]) => op.endsWith('.confirm'))
+  expect(confirmations).toHaveLength(1)
+  expect(confirmations[0]![1]).toMatchObject({ binding: reservation.binding, phoneIdentity: reservation.phoneIdentity,
+    opId: input.opId, add: { digest: reservation.digest, snapshotId: nativeSnapshot, rolesVersion: 4,
+      admission: { owner: memberId, skills: [{ id: 'plan', text: 'Local skill' }] } } })
+})
+
+it('uses a durable stale decision when the local skill changed', async () => {
+  const { send, queue, skill } = await fixture()
+  const confirm = await queue()
+  skill.text = 'changed'
+  expect(await confirm()).toEqual({ state: 'refused', code: 'stale_revision' })
+  expect(send.mock.calls.some(([op]) => op.endsWith('.confirm'))).toBe(false)
+})
+
+it('never confirms after the phone loses Full access or the native login changes', async () => {
+  for (const loss of ['peer', 'login']) {
+    const { send, queue, period, identity } = await fixture()
+    const confirm = await queue()
+    if (loss === 'peer') {
+      period.abort()
+      await expect(confirm()).rejects.toMatchObject({ code: 'not_available' })
+    } else {
+      identity.epoch = '6'.repeat(64)
+      expect(await confirm()).toEqual({ state: 'unknown' })
+    }
+    expect(send.mock.calls.some(([op]) => op.endsWith('.confirm'))).toBe(false)
+  }
+})
+
+it('uses the local journal for a desktop add and checks the signed kind before delivery', async () => {
+  const { send, local } = await fixture()
+  const { snapshotId } = await local['groups.personal.list']!({ groupId })
+  expect(await local['groups.personal.add']!({ ...input, snapshotId })).toEqual({ botId })
+  expect(send.mock.calls.map(([op]) => op).filter(op => op !== 'groups.owner.session')).toEqual([
+    'groups.personal.list', 'groups.personal.status', 'groups.personal.list', 'groups.personal.add', 'groups.rights.read'
+  ])
+})

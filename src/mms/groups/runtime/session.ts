@@ -321,7 +321,7 @@ export class PrivateSessions {
       if (lifetime.aborted) refuse()
       const methods = offer?.methods
       // Native offers these only after the private-v0 echo for this Group, behind the
-      // sealed client and keeper/witness gates. Every release still requires native confirmation.
+      // sealed client and the Group's signed authority mode. Native checks each release.
       if (!Array.isArray(methods) || !methods.every(key => typeof key === 'string') ||
           !operations.every(key => methods.includes(key))) {
         revoke()

@@ -1,0 +1,192 @@
+import type { AbilityResource, BotRights, GroupRoles } from '../../../shared/groupPermissions'
+import { DomainRpcError, type BridgeCaller } from '../../protocol/domainRegistry'
+import { GroupPersonalBots, personalBotStore } from '../abilities/personal'
+import { nativePersonal, type NativePersonalSession } from './nativePersonal'
+import { phoneAuthority, phoneJournal, phoneOutcome, type PhoneEvidence } from './phoneAuthority'
+import { phoneRequest } from './phoneRequests'
+import type { PhoneReviews } from './phoneReviews'
+import type { PersonalManagementPort } from './personalManagement'
+
+export const admissionOps = ['groups.owner.session', 'groups.personal.list', 'groups.personal.add',
+  'groups.personal.status'] as const
+export const phoneOps = ['groups.personal.phone.reserve', 'groups.personal.phone.pending',
+  'groups.personal.phone.status', 'groups.personal.phone.expire', 'groups.personal.phone.end',
+  'groups.personal.phone.confirm', 'groups.personal.phone.revoke'] as const
+export type PersonalOp = typeof admissionOps[number] | typeof phoneOps[number] | 'groups.rights.read' | 'groups.rights.save'
+export type PersonalProfile = Pick<PersonalManagementPort, 'chat'> & Pick<NativePersonalSession, 'choices'>
+export type PhonePeer = {
+  caller: BridgeCaller
+  agent: boolean
+  phone: string
+  lifetime: AbortSignal
+  evidence(): Pick<PhoneEvidence, 'device' | 'pairing' | 'period' | 'computer'> | undefined
+}
+type Live = {
+  profileId: string
+  groupId: string
+  lifetime: AbortSignal
+  methods: readonly string[]
+  current(): boolean
+  send(op: PersonalOp, input: Record<string, unknown>, signal: AbortSignal, guard?: () => boolean): Promise<Record<string, unknown>>
+  track?(lifetime: AbortSignal, binding: string, deviceId: string): void
+}
+
+function check(ok: unknown, code = 'cannot_check'): asserts ok {
+  if (!ok) throw new DomainRpcError(code, 'Cannot verify the current bot owner.')
+}
+function hex(value: unknown, length = 32): value is string {
+  return typeof value === 'string' && value.length === length && /^[a-f0-9]+$/.test(value)
+}
+
+// Native owns the stored selection. Display names come from this profile,
+// and a saved calendar pin must never be replaced with a newly discovered one.
+function ownerRights(row: Record<string, unknown>, choices: Awaited<ReturnType<PersonalProfile['choices']>>) {
+  check(row.personal === true && row.canEdit === true && Array.isArray(row.skills) && Array.isArray(row.abilities))
+  const skills = row.skills.map(saved => {
+    check(typeof saved?.id === 'string' && typeof saved.on === 'boolean')
+    const present = choices.skills.find(skill => skill.id === saved.id)
+    return { id: saved.id, on: saved.on, name: present?.name ?? 'Unavailable skill' }
+  })
+  const abilities = row.abilities.map(ability => {
+    check(ability && typeof ability === 'object')
+    if (ability.scope === undefined) {
+      check(ability.tools === undefined)
+      return ability
+    }
+    check(Array.isArray(ability.scope) && (ability.tools === undefined || Array.isArray(ability.tools)))
+    const pins = new Map<string, string>()
+    for (const tool of ability.tools ?? []) {
+      check(hex(tool?.id, 64) && hex(tool.digest, 64) && !pins.has(tool.id))
+      pins.set(tool.id, tool.digest)
+    }
+    const scope = ability.scope.map((item: AbilityResource) => {
+      check(item && typeof item.on === 'boolean')
+      const digest = pins.get(item.id)
+      check(!item.on || digest)
+      pins.delete(item.id)
+      return { id: item.id, name: 'Unavailable calendar', on: item.on, ...(digest && { tool: { digest } }) }
+    })
+    check(!pins.size)
+    return { ...ability, scope }
+  })
+  return { ...row, skills, abilities } as BotRights
+}
+
+/** Compare native identities only with native identities. The desktop profile
+ * names the local process and is not the signed-in native profile ID. */
+export async function livePersonal(live: Live, profile: PersonalProfile) {
+  const { groupId, profileId, lifetime, methods } = live
+  const current = () => !lifetime.aborted && live.current()
+  check(current() && admissionOps.every(op => methods.includes(op)))
+  async function identity(signal: AbortSignal) {
+    check(current() && !signal.aborted)
+    const row = await live.send('groups.owner.session', { groupId }, signal)
+    const actor = row.actor as Record<string, unknown> | undefined
+    check(current() && !signal.aborted && row.groupId === groupId && hex(row.profileId) &&
+      hex(row.ownerId, 64) && hex(row.epoch, 64) && hex(actor?.memberId) && hex(actor.stay))
+    return { nativeProfile: row.profileId, owner: row.ownerId, epoch: row.epoch, memberId: actor.memberId, stay: actor.stay }
+  }
+  const initial = await identity(lifetime)
+  const { memberId, stay } = initial
+  async function verify(signal: AbortSignal) {
+    const next = await identity(signal)
+    check(next.nativeProfile === initial.nativeProfile && next.owner === initial.owner && next.epoch === initial.epoch &&
+      next.memberId === memberId && next.stay === stay)
+  }
+  async function call(op: PersonalOp, input: Record<string, unknown>, signal: AbortSignal, guard?: () => boolean) {
+    check(methods.includes(op) && input.groupId === groupId)
+    await verify(signal)
+    check(!guard || guard())
+    try { return await live.send(op, input, signal, guard) } finally { await verify(signal) }
+  }
+  const stream = nativePersonal({
+    profileId, memberId, stay, groupId, methods, lifetime, current,
+    choices: signal => profile.choices(signal),
+    async call(method, input, signal) {
+      check(method === 'groups.personal.list' || method === 'groups.personal.add')
+      return call(method, input as Record<string, unknown>, signal)
+    },
+    async lookup(key, signal) {
+      const result = await call('groups.personal.status', key, signal)
+      if (result.state === 'committed' && hex(result.botId)) return { state: 'committed', botId: result.botId }
+      check(result.state === 'absent' || result.state === 'pending' || result.state === 'conflict')
+      check(Object.keys(result).length === 1)
+      return { state: result.state }
+    }
+  })
+  const port: PersonalManagementPort = {
+    profileId, groupId, memberId, stay, lifetime, methods, chat: profile.chat, stream,
+    async classify(botId, signal) {
+      const row = await call('groups.rights.read', { groupId, botId }, signal)
+      check(row.groupId === groupId && row.botId === botId && typeof row.personal === 'boolean')
+      const proof = { current: true as const, profileId, groupId, botId, memberId, stay }
+      if (!row.personal) return { ...proof, kind: 'group' }
+      check(row.canEdit === true, 'access_denied')
+      return { ...proof, kind: 'personal', ownerStay: stay }
+    },
+    async read(input, signal) {
+      const row = await call('groups.rights.read', input, signal)
+      check(row.personal === true && row.canEdit === true, 'access_denied')
+      const choices = await stream.list(groupId)
+      check(row.rolesVersion === undefined || row.rolesVersion === choices.rolesVersion, 'stale_revision')
+      await verify(signal)
+      const rolesVersion = choices.rolesVersion
+      return { current: true, profileId, memberId, botOwnerId: memberId, rolesVersion,
+        rights: ownerRights(row, choices), calendars: choices.calendars }
+    },
+    async save(input, signal) {
+      const row = await call('groups.rights.save', input, signal)
+      check(row.groupId === groupId && row.botId === input.botId && row.personal === true &&
+        row.canEdit === true && row.set === true && typeof row.version === 'number')
+      return { version: row.version }
+    }
+  }
+  async function phone(reviews: PhoneReviews, peer: PhonePeer, method: string, raw: unknown, directory: () => Promise<GroupRoles>) {
+    check(phoneOps.every(op => methods.includes(op)), 'not_available')
+    const signal = AbortSignal.any([lifetime, peer.lifetime])
+    const evidence = () => {
+      const trusted = peer.evidence()
+      if (!trusted || signal.aborted || !current()) return
+      return { ...trusted, node: peer.caller.node, user: peer.caller.user, kind: 'phone',
+        profileId, login: initial.epoch, groupId, memberId, stay, signer: initial.owner }
+    }
+    const auth = phoneAuthority(peer.caller, evidence, peer.agent)
+    const authorized = () => {
+      try { auth.check(); return true } catch { return false }
+    }
+    const journalCall = (method: string, params: Record<string, string>) => {
+      const op = phoneOps.find(candidate => candidate === method)
+      check(op && op !== 'groups.personal.phone.confirm' && op !== 'groups.personal.phone.revoke')
+      return call(op, params, signal, authorized)
+    }
+    live.track?.(peer.lifetime, auth.binding, auth.deviceId)
+    const catalogue = () => personalBotStore(profile.chat, stream).list(groupId)
+    return phoneRequest(reviews, {
+      ...peer, evidence, lifetime: signal, catalogue, directory,
+      call: journalCall,
+      async confirm(sheet, opId, digest) {
+        auth.check()
+        const snapshot = await catalogue()
+        auth.check()
+        const input = { ...sheet.input, opId }
+        let admission
+        try {
+          admission = GroupPersonalBots.prepare(input, snapshot)
+        } catch (error) {
+          if (error instanceof DomainRpcError && error.code === 'stale_revision')
+            return phoneJournal(auth, journalCall).end(opId, 'stale')
+          throw error
+        }
+        check(hex(snapshot.nativeSnapshotId, 64))
+        const add = { groupId, channelId: input.channelId, mousseBotId: input.mousseBotId, opId, digest,
+          snapshotId: snapshot.nativeSnapshotId, rolesVersion: snapshot.rolesVersion, admission }
+        const result = await call('groups.personal.phone.confirm', {
+          groupId, opId, phoneIdentity: auth.deviceId, binding: auth.binding, add
+        }, signal, authorized)
+        auth.check()
+        return phoneOutcome(result)
+      }
+    }, method, raw)
+  }
+  return { port, phone }
+}
