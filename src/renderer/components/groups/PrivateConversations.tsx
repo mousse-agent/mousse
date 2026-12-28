@@ -8,7 +8,7 @@ import { changePermissions, isRefusal, permissionCall, permissionsChanged, useAp
 import type { GroupView } from '../../stores/groupsStore'
 import { keepDrafts, swapDraft, takeOverDrafts, useOtherDrafts } from '../../stores/privateDrafts'
 import { forgetChanged, openPrivate, privateChat, startPrivate, usePrivate } from '../../stores/privateConversations'
-import type { ProfileChat } from '../../stores/profileGroups'
+import { pageHidden, type ProfileChat } from '../../stores/profileGroups'
 import { BotFace } from '../bots/face/BotFace'
 import { ChatAvatar } from '../chats/ChatsSidebar'
 import { ComposerNotice } from '../ComposerNotice'
@@ -340,6 +340,29 @@ export function useAskPrivately(chat: ProfileChat | null, view: GroupView): Aski
   return offered ? ask : undefined
 }
 
+/** Set on the page while a full dialog is over it (`coverMotion`). */
+const DIALOG = 'data-motion-foreground-active'
+/**
+ * Whether `place` can be seen. It stays mounted while the window is hidden, and behind another page or a dialog: the page
+ * around it is then `hidden`, `inert` or not displayed (`KeepMounted`, App).
+ */
+function useSeen(place: HTMLElement | null): boolean {
+  const watch = useCallback((changed: () => void) => {
+    const covered = new MutationObserver(changed)
+    for (let node = place; node; node = node.parentElement) covered.observe(node, { attributes: true, attributeFilter: ['hidden', 'inert', 'style', DIALOG] })
+    document.addEventListener('visibilitychange', changed)
+    return () => {
+      covered.disconnect()
+      document.removeEventListener('visibilitychange', changed)
+    }
+  }, [place])
+  return useSyncExternalStore(watch, () => {
+    if (!place || pageHidden() || place.closest(`[hidden], [inert], [${DIALOG}]`)) return false
+    for (let node: HTMLElement | null = place; node; node = node.parentElement) if (node.style.display === 'none') return false
+    return true
+  })
+}
+
 /** The private conversations of this channel that this person is in, beside it. */
 export function PrivatePanel({ chat, view, message }: { chat: ProfileChat; view: GroupView; message(id: string): GroupDisplayMessage | undefined }) {
   const at = usePrivate((s) => s.at)
@@ -347,6 +370,8 @@ export function PrivatePanel({ chat, view, message }: { chat: ProfileChat; view:
   const { channelId } = view.channel
   const here = at?.groupId === groupId && at.channelId === channelId ? at : undefined
   const { conversations, failed } = usePrivateList(groupId, channelId, !!here)
+  const [panel, setPanel] = useState<HTMLElement | null>(null)
+  const seen = useSeen(panel)
   // Another channel closes it. Its words stay in their own box.
   useEffect(() => {
     if (at && !here) openPrivate(undefined)
@@ -365,7 +390,7 @@ export function PrivatePanel({ chat, view, message }: { chat: ProfileChat; view:
   const close = () => openPrivate(undefined)
   const listing = here.conversationId === undefined && here.under === undefined
   return (
-    <aside className="group-details group-private" aria-label={listing ? 'Private conversations' : 'Private conversation'} onKeyDown={(event) => onPanelEscape(event, close)}>
+    <aside ref={setPanel} className="group-details group-private" aria-label={listing ? 'Private conversations' : 'Private conversation'} onKeyDown={(event) => onPanelEscape(event, close)}>
       <header>
         {!listing && (
           <button type="button" className="settings-icon-btn" title="All private conversations" aria-label="All private conversations" onClick={() => openPrivate({ groupId, channelId })}>
@@ -382,7 +407,7 @@ export function PrivatePanel({ chat, view, message }: { chat: ProfileChat; view:
       ) : here.under !== undefined && here.conversationId === undefined ? (
         <NewPrivate key={here.under} chat={chat} view={view} under={here.under} about={message(here.under)} />
       ) : conversation ? (
-        <Conversation key={conversation.conversationId} chat={chat} view={view} conversation={conversation} about={conversation.under === undefined ? undefined : message(conversation.under)} />
+        <Conversation key={conversation.conversationId} chat={chat} view={view} conversation={conversation} seen={seen} about={conversation.under === undefined ? undefined : message(conversation.under)} />
       ) : conversations || (failed && isRefusal(failed)) ? (
         <p className="group-private-none">{NOT_AVAILABLE}</p>
       ) : failed ? (
@@ -477,7 +502,7 @@ function NewPrivate({ chat, view, under, about }: { chat: ProfileChat; view: Gro
   )
 }
 
-function Conversation({ chat, view, conversation, about }: { chat: ProfileChat; view: GroupView; conversation: PrivateConversation; about?: GroupDisplayMessage }) {
+function Conversation({ chat, view, conversation, seen, about }: { chat: ProfileChat; view: GroupView; conversation: PrivateConversation; seen: boolean; about?: GroupDisplayMessage }) {
   const { group, channel } = view
   const { groupId, myMemberId } = group
   const { conversationId } = conversation
@@ -486,7 +511,8 @@ function Conversation({ chat, view, conversation, about }: { chat: ProfileChat; 
   const own = useMemo(() => privateChat(chat, conversationId), [chat, conversationId])
   const id = own.key(view)
   const offers = useOffered(groupId)
-  const { value: page, failed } = useGroupRead('groups.private.open', { groupId, conversationId })
+  // Reading marks as read.
+  const { value: page, failed } = useGroupRead('groups.private.open', { groupId, conversationId }, seen)
   const { value: now, failed: unchecked } = useGroupRead(
     'groups.audience',
     offers('groups.audience') ? { groupId, channelId: channel.channelId, conversationId } : undefined
