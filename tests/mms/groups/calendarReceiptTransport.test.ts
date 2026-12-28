@@ -20,7 +20,7 @@ const methods = [
   'groups.private.channels', 'groups.private.list', 'groups.private.start',
   'groups.private.open', 'groups.private.history', 'groups.private.send',
   'groups.private.people', 'groups.private.preview', 'groups.private.status',
-  record, wake, 'groups.wake.open'
+  record, wake, 'groups.wake.open', 'groups.wake.take'
 ]
 const capabilities = [
   ...GROUP_CHAT_METHODS, 'groups.watch', 'groups.owner.session',
@@ -123,8 +123,10 @@ it('requires private operations at hello and on the Group offer, and the owner s
 
 it('never writes a receipt absent from native hello even with an otherwise usable owner offer', async () => {
   const { open, frames } = await setup(capabilities.filter(op => op !== record))
-  const session = (await open())!
-  await expect(session.call(record, input, signal)).rejects.toMatchObject({ code: 'unsupported' })
+  await expect(open()).resolves.toBeUndefined()
+  const mixed = await setup(capabilities, methods.filter(op => op !== record))
+  await expect(mixed.open()).resolves.toBeUndefined()
+  expect(mixed.frames.some(f => f.op === record)).toBe(false)
   expect(frames.some(f => f.op === record)).toBe(false)
 })
 
