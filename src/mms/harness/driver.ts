@@ -419,6 +419,11 @@ export interface DriverRuntime {
    */
   identity?(signal: AbortSignal): Promise<string | undefined>
   /**
+   * Whether `subject` (as `identity` or `auth` names the account) may stand for more than one account, or stay the same
+   * when the account changes. It then never proves that two turns ran as one account (`HarnessGateway.runsAs`). Absent: no.
+   */
+  subjectUnsure?(subject: string): boolean
+  /**
    * What limits the permission modes the runtime can enforce for a turn in `cwd` (Claude Code: the
    * user's settings forbid bypassing permissions). Read at every turn admission and snapshot, never
    * cached: the user may edit their settings at any time. Synchronous, no runtime start.

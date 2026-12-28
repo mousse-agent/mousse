@@ -57,6 +57,13 @@ describe('a new bot runs commands in auto mode', () => {
 
   it('work that hit a destructive command is carried on by Allow once in the same thread, and the command runs once', async () => {
     const work = await heldAt('Clean up', 'm1')
+    const other = await workStarted('Check dates', 'm2')
+    const states = () => f.bots.service.get(botId).summary.work
+    expect(states()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: work.workId, status: 'paused', waitsFor: 'answer' }),
+      expect.objectContaining({ id: other.workId, status: 'running' })
+    ]))
+    expect(f.bots.tools.work.list(botId).now.find(row => row.workId === work.workId)).toMatchObject({ status: 'paused', waitsFor: 'answer' })
     const digest = f.store.activeGrant(botId)!.digest
     await f.bots.service.answer(botId, f.store.openAsks(botId)[0]!.id, 'allow_once')
     // The grant is as it was: no Full commands.
@@ -65,6 +72,7 @@ describe('a new bot runs commands in auto mode', () => {
     expect(cards()[0]!.ask).toMatchObject({ status: 'allowed', allowedOnce: true })
     // The answer carries the same work on, in its thread, told what was allowed.
     expect(f.store.activation(work.workId)!.status).toBe('running')
+    expect(states()?.find(row => row.id === work.workId)).toMatchObject({ status: 'running' })
     const continued = await start(f, work.workId, 2)
     expect(continued.payload.threadId).toBe(work.payload.threadId)
     expect(continued.prepared.prompt).toContain(outside('project'))
@@ -85,6 +93,27 @@ describe('a new bot runs commands in auto mode', () => {
     expect(second.prepared.authority.check(command(outside('project')))).toEqual({ ok: true })
     const continued = await start(f, first.workId, 2)
     expect(continued.prepared.authority.check(command(outside('project')))).toMatchObject({ ok: false })
+  })
+
+  it.each(['revoke', 'commands off', 'unrelated change'])('Allow once expires only when command access ends (%s)', async (change) => {
+    await heldAt('Clean up', 'm1')
+    const { digest } = f.store.activeGrant(botId)!
+    await f.bots.service.answer(botId, f.store.openAsks(botId)[0]!.id, 'allow_once')
+    if (change === 'revoke') {
+      f.bots.revoke(botId)
+      f.bots.approve(botId, digest)
+    } else if (change === 'commands off') {
+      const id = f.bots.service.get(botId).permissions.find(item => item.title === 'run commands')!.id
+      f.bots.service.setPermission(botId, id, false)
+      f.bots.service.setPermission(botId, id, true)
+    } else {
+      f.bots.narrowGrant(botId, manifest => ({ ...manifest, tools: manifest.tools.filter(tool => tool !== 'write') }))
+      expect(f.store.activeGrant(botId)?.digest).not.toBe(digest)
+    }
+    const next = await workStarted('Clean up again', 'm2')
+    const result = next.prepared.authority.check(command(outside('project')))
+    if (change === 'unrelated change') expect(result).toEqual({ ok: true })
+    else expect(result).toMatchObject({ ok: false, wall: { kind: 'escalated' } })
   })
 
   it('Allow once lets through the whole command it was asked for, not another that only starts the same way', async () => {
@@ -112,5 +141,19 @@ describe('a new bot runs commands in auto mode', () => {
     await finish(f, turn.payload, 'completed', { text: 'Skipped it.' })
     expect(f.store.activation(run.id)!.status).toBe('done')
     expect(cards()).toHaveLength(1)
+  })
+
+  it('revoking after a run ends retires its unanswered command card across re-approval', async () => {
+    const run = await f.bots.activate({ botId, input: 'Tidy up', clientRequestId: 'run' })
+    const turn = await start(f, run.id)
+    expect(turn.prepared.authority.check(command(outside('project'))).ok).toBe(false)
+    await finish(f, turn.payload, 'completed', { text: 'Skipped it.' })
+    const id = f.store.openAsks(botId)[0]!.id
+    const { digest } = f.store.activeGrant(botId)!
+    f.bots.revoke(botId)
+    expect(cards()[0]?.ask).toMatchObject({ askId: id, status: 'withdrawn' })
+    f.bots.approve(botId, digest)
+    await expect(f.bots.service.answer(botId, id, 'allow_once')).rejects.toMatchObject({ code: 'ask_answered' })
+    expect(f.store.activeGrant(botId)?.digest).toBe(digest)
   })
 })

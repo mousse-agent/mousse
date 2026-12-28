@@ -18,6 +18,7 @@ import { BOT_THREADS_NOT_OWNER_TEXT } from '../../src/shared/bots/personal/walls
 import { botCoreTool } from '../../src/shared/bots/personal/catalogue'
 import type { BotAuthority, NormalisedCall } from '../../src/shared/bots/personal/authority'
 import type { ChatMessage, Thread } from '../../src/shared/types'
+import type { BotWorkHold } from '../../src/mms/run/delegation/botPort'
 import { botWorkInto, projectBotWork } from '../../src/mms/run/delegation/botWork'
 import { appToolRegistry, appTurn, fakeAppToolHost, refusalOf } from './appToolsFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
@@ -340,6 +341,10 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     // Listed once, with what its kind "subagent" does here and that kind's arguments.
     const listed = registry.listForThread('home', runId).find((tool) => tool.name === 'thread_create')!
     expect(listed.description).toMatch(/With kind "subagent": /)
+    // Its own work is never a lookup away; an agent's thread still finds the tool by searching.
+    expect(listed.alwaysLoad).toBe(true)
+    expect(registry.listForThread('mine').find((tool) => tool.name === 'thread_create')).toMatchObject({ name: 'thread_create' })
+    expect(registry.listForThread('mine').find((tool) => tool.name === 'thread_create')!.alwaysLoad).toBeUndefined()
     expect(Object.keys((listed.inputSchema as { properties: object }).properties)).toEqual(expect.arrayContaining(['kind', 'title', 'brief', 'projectId']))
     // Each kind's own calls fit it: a thread (kind named or not) and work on a model from model_list.
     const fits = new Ajv({ strict: false }).compile(listed.inputSchema)
@@ -554,7 +559,8 @@ describe('a bot\'s chat reaching its work\'s row in the thread tree (thread_stop
     const homeRun = await fx.runningRun('home')
     const workRun = await fx.runningRun('work')
     projectBotWork(engine.store, { activationId: 'act-9', homeThreadId: 'home', threadId: 'work', status: 'running', createdAt: NOW, endedAt: null })
-    const port = { authorizeSubagent: () => ({ ok: true as const }), reserveSubagent: () => {}, onSubagentSettled: () => true, stopBotWork: vi.fn(async () => 'stopped' as const), noteBotWork: vi.fn(() => 'noted') }
+    const port = { authorizeSubagent: () => ({ ok: true as const }), reserveSubagent: () => {}, onSubagentSettled: () => true, stopBotWork: vi.fn(async () => 'stopped' as const), noteBotWork: vi.fn(() => 'noted'),
+      botWorkOn: vi.fn((threadId: string, runId?: string): BotWorkHold | undefined => threadId === 'work' ? { state: 'held', activationId: 'act-9', homeThreadId: 'home', ownsRun: runId === undefined || runId === workRun.runId } : undefined) }
     engine.setBotPort(port)
     const grant = { ...botStarterManifest(), appTools: [...botStarterManifest().appTools, BOT_THREADS_PERMISSION] }
     const compiled = compileBotThread({
@@ -584,7 +590,7 @@ describe('a bot\'s chat reaching its work\'s row in the thread tree (thread_stop
 
     const stopped = await call('thread_stop', { threadId: 'work', runId: workRun.runId })
     expect(stopped.isError, stopped.text).toBeFalsy()
-    expect(port.stopBotWork).toHaveBeenCalledWith('act-9', expect.anything())
+    expect(port.stopBotWork).toHaveBeenCalledWith({ threadId: 'work', activationId: 'act-9', runId: workRun.runId }, expect.anything())
     expect(fake.host.stopRun).not.toHaveBeenCalled()
     expect(engine.getRun(workRun.runId)!.status).toBe('running')
     for (const intent of [undefined, 'note']) {
@@ -596,16 +602,32 @@ describe('a bot\'s chat reaching its work\'s row in the thread tree (thread_stop
     expect(steered.isError, steered.text).toBeFalsy()
     // Credited to the bot turn that sent it, once per request. A note is the bot's own, never the owner's words, even on a
     // turn the owner started: only a message (work) may carry what the owner asked.
+    const target = { threadId: 'work', activationId: 'act-9' }
     const sentFrom = { from: authority.activationId, requestKey: expect.stringMatching(/^thread_send:home:/) }
     expect(port.noteBotWork.mock.calls).toEqual([
-      ['act-9', 'Only cordless ones.', sentFrom],
-      ['act-9', 'Only cordless ones.', { ...sentFrom, own: true }],
-      ['act-9', 'And quiet.', { ...sentFrom, own: true }]
+      [target, 'Only cordless ones.', sentFrom],
+      [target, 'Only cordless ones.', { ...sentFrom, own: true }],
+      [{ ...target, runId: workRun.runId }, 'And quiet.', { ...sentFrom, own: true }]
     ])
+
+    // An action that names another run is for other work: refused, never passed on. So is any while the bots can't say
+    // whose the thread is, or once its work ended: never an ordinary thread's Stop or message.
+    const refused = async (name: string, args: Record<string, unknown>) => {
+      try { return (await call(name, { threadId: 'work', ...args })).isError === true } catch { return true }
+    }
+    const actions = async () => [await refused('thread_stop', { runId: 'run-of-earlier-work' }), await refused('thread_send', { intent: 'note', runId: 'run-of-earlier-work', content: 'Late.' })]
+    expect(await actions()).toEqual([true, true])
+    for (const hold of [{ state: 'unclear' }, { state: 'ended' }] as const) {
+      port.botWorkOn.mockReturnValue(hold)
+      expect([...await actions(), await refused('thread_send', { content: 'Late.' })], hold.state).toEqual([true, true, true])
+    }
+    expect(port.stopBotWork).toHaveBeenCalledTimes(1)
+    expect(port.noteBotWork).toHaveBeenCalledTimes(3)
+    expect(fake.host.stopRun).not.toHaveBeenCalled()
     expect(fake.host.sendToThread).not.toHaveBeenCalled()
     expect(fake.host.noteOnThread).not.toHaveBeenCalled()
     expect(engine.store.db.statement("SELECT COUNT(*) AS n FROM inbox WHERE thread_id = 'work'").get()!.n).toBe(0)
     // The projection is the bots' alone: nothing here changed it.
-    expect(botWorkInto(engine.store, 'work')!.status).toBe('running')
+    expect(botWorkInto(engine.store, 'work')).toMatchObject([{ status: 'running' }])
   })
 })

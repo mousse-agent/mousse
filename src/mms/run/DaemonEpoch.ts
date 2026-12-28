@@ -91,6 +91,19 @@ export class DaemonEpoch {
     )
   }
 
+  /**
+   * Whether every daemon that ran since `time`, before epoch `current`, shut down cleanly: each had then stopped every
+   * agent it started. One that crashed may have left some running, which no later daemon can tell.
+   */
+  cleanSince(time: string, current: number): boolean {
+    return !this.store.db
+      .statement(
+        `SELECT 1 FROM daemon_epochs WHERE epoch < ? AND ended_at IS NULL
+         AND epoch >= COALESCE((SELECT MAX(epoch) FROM daemon_epochs WHERE started_at <= ?), 0) LIMIT 1`
+      )
+      .get(current, time)
+  }
+
   /** `<epoch> <cause>`, padded to the file's fixed size; `inPlace` overwrites the bytes already there. Never throws. */
   private writeCauseFile(epoch: number, cause: DaemonEndCause | 'live', inPlace: boolean): void {
     const file = this.causeFile

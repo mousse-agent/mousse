@@ -11,6 +11,26 @@ export interface BotSubagentOutcome {
   result: DelegationResult
 }
 
+/** One piece of bot work as an action on its thread names it: the port confirms it against `bots.db` before it acts. */
+export interface BotWorkTarget {
+  threadId: string
+  activationId: string
+  /** The run the action names, when it names one: it must be this work's own. */
+  runId?: string
+}
+
+/**
+ * What `bots.db` says of a work thread now:
+ * - `held`: `activationId` holds it and goes on. `ownsRun`: whether the run asked about is a run of that work on this
+ *   thread (true when none was asked about).
+ * - `ended`: the work that held it last has ended, and nothing has taken the thread since.
+ * - `unclear`: `bots.db` does not say which one work holds it. Nothing may act on it as a bot's work or as an ordinary thread.
+ */
+export type BotWorkHold =
+  | { state: 'held'; activationId: string; homeThreadId: string; ownsRun: boolean }
+  | { state: 'ended' }
+  | { state: 'unclear' }
+
 /**
  * The narrow seam through which the run engine asks a personal bot about a bot subagent (docs/plans/tool-api.md §2.8,
  * "bot port"). The run engine owns the subagent's lifecycle and lineage (`delegations`, `runs`); the bots own its
@@ -35,17 +55,24 @@ export interface BotExecutionPort {
    */
   onSubagentSettled(rootActivationId: string, childThreadId: string, outcome: BotSubagentOutcome): boolean
   /**
-   * A Stop of a bot work's row in the thread tree (`delegation/botWork.ts`): the bots stop the work as `work_stop` does.
-   * `ended`: it had ended already. A port without it stops nothing.
+   * The work that holds `threadId` now, from `bots.db`; undefined when the thread is no bot work's. Synchronous, so a
+   * caller acts in the same step. Throws when `bots.db` can't be read.
    */
-  stopBotWork?(activationId: string, starter: Starter): Promise<'stopped' | 'ended' | 'not_found'>
+  botWorkOn?(threadId: string, runId?: string): BotWorkHold | undefined
+  /**
+   * A Stop of a bot work's row in the thread tree (`delegation/botWork.ts`): the bots stop the work as `work_stop` does.
+   * `ended`: it had ended already; `changed`: the target does not hold its thread, or the run is not its own, and
+   * nothing was stopped. A port without it stops nothing.
+   */
+  stopBotWork?(target: BotWorkTarget, starter: Starter): Promise<'stopped' | 'ended' | 'not_found' | 'changed'>
   /**
    * A message to a bot work's row: the bots pass it to the work as its owner's note (`work_note`), never through the
    * work thread's inbox. `from`: the bot turn that sent it, so a turn its owner did not start never speaks for them;
    * `requestKey`: a retry of the same request adds nothing; `own`: the bot's own note (`thread_send` intent note), never
-   * the owner's words, whoever started the turn. Returns what `work_note` returns (`noted`: the work takes it).
+   * the owner's words, whoever started the turn. Returns what `work_note` returns (`noted`: the work takes it), or
+   * `changed` as `stopBotWork` does.
    */
-  noteBotWork?(activationId: string, text: string, options?: { from?: string; requestKey?: string; own?: boolean }): string
+  noteBotWork?(target: BotWorkTarget, text: string, options?: { from?: string; requestKey?: string; own?: boolean }): string
 }
 
 /**

@@ -1,3 +1,5 @@
+import { botFileRef } from '../../../shared/bots/personal/remoteFiles'
+import type { BotWaitingFile } from '../../../shared/bots/personal/authority'
 import type { BotLane } from '../../../shared/bots/personal/definition'
 import {
   BOT_ITEM_CLOSED, BOT_ITEM_KEY, BOT_ITEM_LIST_LIMIT, BOT_ITEM_NEXT_KEY, BOT_ITEM_REV_KEY, BOT_ITEM_STATES, BOT_ITEMS_FROM_DIGEST,
@@ -5,9 +7,11 @@ import {
   itemStages, itemThreads, openItems, parseItemRef, parseJournalRef, type BotItem, type BotItemBy, type BotItemState
 } from '../../../shared/bots/personal/items'
 import type { BotJob } from '../../../shared/bots/personal/jobs'
-import { namesPromise, promiseParts, replyPromises } from '../../../shared/bots/personal/promises'
+import { namesPromise, promiseParts, replyPromises, workWords, MAX_PROMISES_PER_REPLY } from '../../../shared/bots/personal/promises'
 import { threadLink } from '../../../shared/threadLink'
 import type { BotMemoryStore } from './BotMemoryStore'
+import { completionHold, prepareEvidence, type EvidenceRefs, type ItemEvidence } from './itemEvidence'
+import type { ReviewOffer } from './itemReviews'
 import { guardMemoryText } from './guard'
 
 /**
@@ -81,10 +85,17 @@ export interface BotItemSave {
   ownerAsk?: string
   /** A tool saving its own promise does not use an owner message as the source. */
   ownPromise?: boolean
+  evidence?: ItemEvidence
+  /** The reviews the calling turn holds (`BotEngine`): a finding it read is rechecked, and its own save outdates none. */
+  reviews?: readonly ReviewOffer[]
+  /** Its work's report could not close it (`OwnerAsks.finishItem`), or its file was lost (`OwnerAsks.reopen`). */
+  held?: BotItem['held']
+  /** Resolve a link to the copy handed to the owner before checking it for memory. */
+  attached?: readonly BotWaitingFile[]
 }
 
 export type BotItemSaveResult =
-  | { item: BotItem; added: boolean; open: number }
+  | { item: BotItem; added: boolean; open: number; evidence?: EvidenceRefs }
   | { error: 'refused' | 'not_found'; reason: string }
 
 const refuse = (reason: string): BotItemSaveResult => ({ error: 'refused', reason })
@@ -104,6 +115,11 @@ function defaultSource(store: BotMemoryStore, botId: string, input: BotItemSave)
   return typeof row?.seq === 'number' ? row.seq : undefined
 }
 
+export function attachmentLink(botId: string, file: BotWaitingFile): string | undefined {
+  const ref = file.kind === 'file' && botFileRef(file.path, botId)
+  return ref ? `files/${ref}` : undefined
+}
+
 function put(store: BotMemoryStore, botId: string, item: BotItem): void {
   store.setState(botId, `${BOT_ITEM_KEY}${item.id.slice(1)}`, item)
 }
@@ -120,7 +136,9 @@ export function saveBotItem(store: BotMemoryStore, botId: string, input: BotItem
   if (typeof note === 'object') return note
   const links: string[] = []
   for (const value of input.links ?? []) {
-    const link = oneLine(value)
+    const file = input.attached?.find((entry) => entry.path === value || entry.source === value)
+    // A space can distinguish two files. The attachment ref already excludes line breaks.
+    const link = (file && attachmentLink(botId, file)) ?? oneLine(value)
     if (!link) continue
     if (link.length > MAX_BOT_ITEM_LINK_CHARS) return refuse(`A link is at most ${MAX_BOT_ITEM_LINK_CHARS} characters (got ${link.length}).`)
     const guard = guardMemoryText(link)
@@ -146,7 +164,10 @@ export function saveBotItem(store: BotMemoryStore, botId: string, input: BotItem
     const conversation = input.inConversation && input.activationId ? { activationId: input.activationId } : {}
     let item: BotItem
     let added = false
+    let commitEvidence: ((item: BotItem) => EvidenceRefs) | undefined
+    let claims: Parameters<typeof completionHold>[4] = []
     if (input.id === undefined) {
+      if (input.evidence) return refuse('Evidence needs an existing assigned item.')
       if (!text) return refuse('A new item needs its text: what was asked or promised, in one line.')
       const same = input.ownerAsk ? undefined : all.find((entry) => !BOT_ITEM_CLOSED.has(entry.state) && sameText(entry.text, text))
       if (same) return { item: same, added: false, open: openItems(all).length }
@@ -165,28 +186,51 @@ export function saveBotItem(store: BotMemoryStore, botId: string, input: BotItem
       const id = parseItemRef(input.id)
       const current = id ? all.find((entry) => entry.id === id) : undefined
       if (!current) return { error: 'not_found', reason: `There is no item ${input.id}. item_list shows your items.` }
+      if (input.evidence) {
+        const prepared = prepareEvidence(store, botId, current, input, input.evidence)
+        if ('error' in prepared) return refuse(prepared.error)
+        if ('replay' in prepared) {
+          if ((text !== undefined && text !== current.text) || (note !== undefined && note !== (current.note ?? ''))
+            || (input.state && input.state !== current.state) || links.some((link) => !current.links.includes(link)))
+            return refuse('The evidence is already recorded. Send any new item changes separately.')
+          return { item: current, added: false, open: openItems(all).length, evidence: prepared.replay }
+        }
+        commitEvidence = prepared.commit
+        claims = prepared.claims
+      }
       if (text === '') return refuse('An item text cannot be empty; omit text to keep the current wording.')
-      if (text === undefined && note === undefined && input.state === undefined && !links.length && source === undefined)
+      if (text === undefined && note === undefined && input.state === undefined && !links.length && source === undefined && !commitEvidence)
         return refuse('Say what changes: text, state, note, links or source.')
       const merged = [...current.links, ...links.filter((link) => !current.links.includes(link))]
       if (merged.length > MAX_BOT_ITEM_LINKS) return refuse(`An item holds at most ${MAX_BOT_ITEM_LINKS} links (currently ${current.links.length}, total would be ${merged.length}).`)
       const state = input.state ?? current.state
-      const { note: oldNote, closedAt: oldClosedAt, activationId: _activationId, source: oldSource, ...rest } = current
+      if (state === 'done' && current.state !== 'done' && current.ownerAsk) {
+        const hold = completionHold(store, botId, current, input.reviews, claims)
+        if (hold) return refuse(`${current.id} is not done yet: ${hold.reason}. Nothing was saved.`)
+      }
+      const { note: oldNote, closedAt: oldClosedAt, activationId: _activationId, source: oldSource, held: _held, closedFrom, ...rest } = current
+      // Only undo a close by the same chat turn. A dropped item must never be revived by a missing file.
+      const previous = !BOT_ITEM_CLOSED.has(current.state) ? current.state
+        : current.activationId === conversation.activationId ? closedFrom : undefined
       const nextNote = note === undefined ? oldNote : note
       const nextSource = source ?? oldSource
       item = {
         ...rest, ...(text ? { text } : {}), state, ...(nextNote ? { note: nextNote } : {}), ...(nextSource !== undefined ? { source: nextSource } : {}),
         links: merged,
+        ...(current.ownerAsk && text && text !== current.text ? { reworded: { at, rev, ...(input.activationId ? { activationId: input.activationId } : {}) } } : {}),
+        ...(input.held ? { held: input.held } : {}),
+        ...(conversation.activationId && state === 'done' && previous ? { closedFrom: previous } : {}),
         // What Mousse or unattended work added stays marked until a chat turn the owner started takes it up.
         by: input.by ?? (input.lane === 'chat' ? 'chat' : current.by),
         updatedAt: at,
         ...(BOT_ITEM_CLOSED.has(state) ? { closedAt: oldClosedAt ?? at } : {}), rev, ...conversation
       }
+      for (const review of input.reviews ?? []) if (review.item === current.id && review.revision === current.rev) review.revision = rev
     }
     put(store, botId, item)
     store.setState(botId, BOT_ITEM_REV_KEY, rev)
     const open = openItems(all.filter((entry) => entry.id !== item.id).concat(item)).length
-    return { item, added, open }
+    return { item, added, open, ...(commitEvidence ? { evidence: commitEvidence(item) } : {}) }
   })
 }
 
@@ -203,9 +247,11 @@ export function listBotItems(store: BotMemoryStore, botId: string, input: BotIte
   const all = botItems(store, botId)
   const state = input.state ?? 'open'
   const words = oneLine(input.query ?? '').toLowerCase().split(' ').filter(Boolean)
+  const exact = words.length === 1 && parseItemRef(words[0]!) === words[0] ? words[0] : undefined
   const matching = all.filter((item) => {
     const closed = BOT_ITEM_CLOSED.has(item.state)
     if (state === 'open' ? closed : state === 'closed' ? !closed : state !== 'all' && item.state !== state) return false
+    if (exact) return item.id === exact
     if (!words.length) return true
     const hay = `${item.id} ${item.text} ${item.note ?? ''} ${item.links.join(' ')}`.toLowerCase()
     return words.every((word) => hay.includes(word))
@@ -270,6 +316,49 @@ export function addUntrackedAsks(store: BotMemoryStore, botId: string, threads: 
   return added
 }
 
+// A partial match can be a paraphrase or a separate commitment. Keep references only. The next owner chat sees
+// the original sentence beside the item, without starting a job or creating a second item on a guess.
+interface PromiseCheck { seq: number; index: number; item: string; carried?: string }
+const PROMISE_CHECKS = 'promise_checks'
+
+function keepPromiseChecks(store: BotMemoryStore, botId: string, checks: PromiseCheck[]): void {
+  store.write(() => {
+    if (checks.length) store.setState(botId, PROMISE_CHECKS, checks)
+    else store.deleteState(botId, PROMISE_CHECKS)
+  })
+}
+
+/** Drop only references whose reply or item went away, or whose receiving turn settled. */
+export function discardPromiseChecks(store: BotMemoryStore, botId: string, discard: (entry: PromiseCheck) => boolean): void {
+  const pending = store.getState<PromiseCheck[]>(botId, PROMISE_CHECKS)
+  if (!Array.isArray(pending)) return
+  const keep = pending.filter((entry) => !discard(entry))
+  if (keep.length !== pending.length) keepPromiseChecks(store, botId, keep)
+}
+
+export function promiseChecks(store: BotMemoryStore, botId: string, activationId: string) {
+  const pending = store.getState<PromiseCheck[]>(botId, PROMISE_CHECKS)
+  if (!Array.isArray(pending) || !pending.length) return []
+  const owner = store.db.statement("SELECT 1 FROM bot_journal WHERE bot_id = ? AND activation_id = ? AND kind = 'owner_msg' AND redacted_at IS NULL LIMIT 1")
+  if (!owner.get(botId, activationId)) return []
+  const shown: Array<{ item: string; seq: number; text: string }> = []
+  const keep = pending.filter((check) => {
+    if (shown.length >= MAX_PROMISES_PER_REPLY) return true
+    const row = store.journalRow(botId, check.seq)
+    if (!row || row.redactedAt || row.external || row.who !== 'bot' || row.lane !== 'chat') return false
+    if (row.activationId === activationId) return true
+    const item = botItem(store, botId, check.item)
+    if (!item?.ownerAsk || item.state === 'dropped') return false
+    const text = replyPromises(row.text, MAX_BOT_ITEM_TEXT_CHARS)[check.index]?.text
+    if (!text || !guardMemoryText(text).ok) return false
+    shown.push({ item: item.id, seq: row.seq, text: store.hideSecrets(botId, text) })
+    check.carried = activationId
+    return true
+  })
+  if (shown.length || keep.length !== pending.length) keepPromiseChecks(store, botId, keep)
+  return shown
+}
+
 /** How far the bot's replies were read for promises: the journal seq of the last one read. */
 export const PROMISES_READ_KEY = 'promises_read'
 /** Replies read in one pass; a longer backlog (a daemon that was down) is read on the next. */
@@ -280,7 +369,7 @@ const PROMISE_REPLIES_PER_PASS = 50
  * says the bot will still do (`replyPromises`). A promise no open item names becomes an item marked as from that reply
  * (`by: 'promise'`, the reply as its source), which the next chat turn is told of with the other changes made outside
  * its conversation, to reword, merge or drop. No model is called, and nothing is posted, so a check never starts another.
- * A turn that handed work off speaks of that work: what it handed (`namedBy`, the job's title and request) names a
+ * A turn that handed work off speaks of that work: what it handed (`namedBy`, its title and request, and notes) names a
  * promise as an item would, so the hand-off's own item (`linkHandoffs`) is not listed twice. An item the reply's own
  * turn saved is the bot's wording of what it promised, and names it with a word in common. An item closed after the
  * reply (done, or dropped by the owner) still names it: a late read never reopens it. A pass's items and its read mark
@@ -289,7 +378,11 @@ const PROMISE_REPLIES_PER_PASS = 50
  * moves on, so one bad reply never holds up the ones after it. The first pass starts at `activationId`'s turn (or the
  * end of the journal), so replies from before this check existed are never read.
  */
-export function trackReplyPromises(store: BotMemoryStore, botId: string, input: { activationId?: string; namedBy?: (activationId: string) => string[] } = {}): number {
+export function trackReplyPromises(store: BotMemoryStore, botId: string, input: {
+  activationId?: string
+  isIntroduction?: (activationId: string) => boolean
+  namedBy?: (activationId: string) => string[]
+} = {}): number {
   let read = store.getState<number>(botId, PROMISES_READ_KEY)
   if (read === undefined) {
     const first = input.activationId ? store.db.statement('SELECT MIN(seq) AS seq FROM bot_journal WHERE bot_id = ? AND activation_id = ?').get(botId, input.activationId)?.seq : undefined
@@ -312,15 +405,40 @@ export function trackReplyPromises(store: BotMemoryStore, botId: string, input: 
     // Read again inside the write: another pass may have read these replies meanwhile.
     if ((store.getState<number>(botId, PROMISES_READ_KEY) ?? 0) !== read) return
     for (const reply of replies) {
+      const promises = replyPromises(reply.text, MAX_BOT_ITEM_TEXT_CHARS)
+      // Check the original turn even when a later chat is catching up after a crash.
+      if (!promises.length || (reply.activationId && input.isIntroduction?.(reply.activationId))) continue
       const handed = reply.activationId ? input.namedBy?.(reply.activationId) ?? [] : []
-      for (const promise of replyPromises(reply.text, MAX_BOT_ITEM_TEXT_CHARS)) {
+      for (const [index, promise] of promises.entries()) {
         // Open items, and those closed since the reply; a closed item's note tracks nothing.
         const items = botItems(store, botId).filter((item) => !item.closedAt || item.closedAt > reply.at)
         const ownTurn = (item: BotItem) => !item.closedAt && Boolean(reply.activationId) && item.activationId === reply.activationId
         // Each piece of work the promise holds needs a name of its own; two items may name its two pieces.
-        const named = (part: string) => items.some((item) => namesPromise(item.closedAt ? item.text : `${item.text} ${item.note ?? ''}`, part, ownTurn(item))) ||
+        const words = (item: BotItem) => item.closedAt ? item.text : `${item.text} ${item.note ?? ''}`
+        const parts = promiseParts(promise.text)
+        const named = (part: string) => items.some((item) => namesPromise(words(item), part, ownTurn(item))) ||
           handed.some((text) => namesPromise(text, part))
-        if (promiseParts(promise.text).every(named)) continue
+        if (parts.every(named)) {
+          // Only compare against requests saved from this chat turn. Titles in a different turn aren't a link.
+          if (!reply.activationId) continue
+          const sources = new Set(store.db.statement("SELECT seq FROM bot_journal WHERE bot_id = ? AND activation_id = ? AND kind = 'owner_msg' AND redacted_at IS NULL")
+            .all(botId, reply.activationId).map((row) => row.seq))
+          const sameTurn = items.filter((item) => item.ownerAsk && item.source !== undefined && sources.has(item.source))
+          for (const part of parts) {
+            const match = sameTurn.find((item) => namesPromise(words(item), part, ownTurn(item)))
+            if (!match) continue
+            const wanted = [...workWords(part)]
+            const covers = (text: string) => {
+              const have = workWords(text)
+              return wanted.every((word) => have.has(word))
+            }
+            if (handed.some(covers) || items.some((item) => covers(words(item)))) continue
+            const pending = store.getState<PromiseCheck[]>(botId, PROMISE_CHECKS) ?? []
+            store.setState(botId, PROMISE_CHECKS, [...pending, { seq: reply.seq, index, item: match.id }])
+            break
+          }
+          continue
+        }
         const result = saveBotItem(store, botId, { text: promise.text, state: promise.started ? 'building' : 'todo', source: reply.seq, lane: 'run', by: 'promise' })
         if ('item' in result && result.added) added++
       }

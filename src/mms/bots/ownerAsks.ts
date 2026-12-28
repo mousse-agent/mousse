@@ -1,14 +1,22 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { botItem, saveBotItem } from './memory/items'
+import { attachmentLink, botItem, botItems, saveBotItem } from './memory/items'
+import { completionHold } from './memory/itemEvidence'
+import type { ReviewRead } from './memory/itemReviews'
 import type { BotMemoryStore } from './memory/BotMemoryStore'
 import type { BotStore } from './store/BotStore'
 import { BOT_JOB_ENDED } from '../../shared/bots/personal/jobs'
-import { MAX_BOT_ITEM_TEXT_CHARS } from '../../shared/bots/personal/items'
+import type { BotWaitingFile } from '../../shared/bots/personal/authority'
+import { MAX_BOT_ITEM_TEXT_CHARS, type BotItem } from '../../shared/bots/personal/items'
 import { threadLink } from '../../shared/threadLink'
 
 export const OWNER_ASK_REQUEST_PREFIX = 'bot-owner-ask:'
 /** The ids of the asks Mousse saves by itself from a turn's work (`OwnerAsks.autoSave`). */
 const AUTO_ASK_PREFIX = 'ask_auto_'
+
+/** The launch key a run's request key names: a message whose join was refused is sent under `<key>:send`. */
+export function ownerAskLaunchKey(requestKey: string | null | undefined): string | undefined {
+  return requestKey?.startsWith(OWNER_ASK_REQUEST_PREFIX) ? requestKey.replace(/:send$/, '') : undefined
+}
 
 export type OwnerAskLaunchKind = 'thread' | 'remote' | 'work' | 'send'
 
@@ -28,6 +36,9 @@ export interface OwnerAskLaunchResult {
  * replays the original operation; the operation and the run it carries on are kept in that payload (`$op`, `$after`).
  */
 export type OwnerAskOperation = 'continue' | 'recover'
+
+/** Why the report of work on an ask is not its answer now (`OwnerAsks.reportHold`). */
+export type OwnerAskReportHold = { replaced: true; running: boolean } | { reason: string; matching?: true; words?: true }
 
 /**
  * What an unattended event (a wake, a job's notice, a handed-on message) was issued for, fixed when it was issued and
@@ -130,26 +141,58 @@ const OWNER_SOURCE = "(kind = 'owner_msg' OR (kind = 'notice' AND source_key LIK
 export class OwnerAsks {
   constructor(private readonly store: BotStore) {}
 
-  save(botId: string, messageId: string, activationId: string, texts: readonly string[], memory: BotMemoryStore) {
+  /**
+   * A repeated line keeps its ID. Add new lines only when every earlier explicit ask for this message is accounted
+   * for. Otherwise a reworded retry could silently start work under the wrong ID. A tap authorizes just its one ask.
+   */
+  save(botId: string, messageId: string, activationId: string, texts: readonly string[], memory: BotMemoryStore,
+    options: { tap?: true; read?: readonly string[] } = {}) {
     const source = this.store.get(
       `SELECT seq FROM bot_journal WHERE bot_id = ? AND source_key = ? AND ${OWNER_SOURCE} AND redacted_at IS NULL`,
       botId, `bm:${messageId}`
     )?.seq
     if (typeof source !== 'number') throw new Error("The owner's message is unavailable. No work started.")
     return this.store.db.transaction(() => {
-      // What an earlier call saved for the message, never an ask Mousse saved from its work by itself (`autoSave`).
-      const previous = this.store.all(
-        `SELECT ask_id, item_id FROM bot_owner_asks WHERE bot_id = ? AND message_id = ? AND ask_id NOT LIKE '${AUTO_ASK_PREFIX}%' ORDER BY ordinal`, botId, messageId
-      )
-      if (previous.length) return previous.map((row) => ({
-        ask: String(row.ask_id), item: String(row.item_id), text: botItem(memory, botId, String(row.item_id))?.text
-      }))
+      const known = this.store.all(
+        `SELECT ask_id, item_id, message_id FROM bot_owner_asks WHERE bot_id = ? AND (message_id = ?
+         OR message_id IN (SELECT value FROM json_each(?))) ORDER BY rowid`, botId, messageId, JSON.stringify(options.read ?? [])
+      ).map((row) => {
+        const ask = String(row.ask_id)
+        const item = botItem(memory, botId, String(row.item_id))
+        return { ask, item: String(row.item_id), text: item?.text, closed: row.message_id !== messageId && !!item?.closedAt, own: row.message_id === messageId && !ask.startsWith(AUTO_ASK_PREFIX) }
+      })
+      const previous = known.filter((entry) => entry.own)
+      const saved = ({ ask, item, text }: { ask: string; item: string; text?: string }) => ({ ask, item, text })
+      if ((options.tap || !texts.length) && previous.length) return previous.map(saved)
       if (!texts.length) throw new Error('Give at least one ask.')
-      const first = this.nextOrdinal(botId, messageId)
-      return texts.map((text, index) => {
+      const hide = memory.hiding(botId)
+      const labels = texts.map((text) => {
         const label = text.trim().replace(/\s+/g, ' ')
         if (!label || label.length > MAX_BOT_ITEM_TEXT_CHARS) throw new Error(`Give each ask one non-empty line of at most ${MAX_BOT_ITEM_TEXT_CHARS} characters (got ${label.length}).`)
-        return this.insertAsk(botId, messageId, first + index, activationId, `ask_${randomUUID()}`, label, source, memory)
+        return label
+      })
+      // Each saved ask is taken by one line, the message's own first: two lines with the same words are two asks.
+      const left = [...previous, ...known.filter((entry) => !entry.own).sort((a, b) => Number(a.closed) - Number(b.closed))]
+      const found = labels.map((label) => {
+        const masked = hide(label)
+        const at = left.findIndex((entry) => entry.text === masked)
+        return at < 0 ? undefined : left.splice(at, 1)[0]
+      })
+      // Equal labels may identify separate requests. A partial replay cannot select one by position.
+      const ambiguous = found.find((entry) => entry && left.some((other) => other.text === entry.text))
+      if (ambiguous) {
+        const ids = known.filter((entry) => entry.text === ambiguous.text).map((entry) => entry.ask)
+        throw new Error(`Nothing was saved. Several requests have the same words (${ids.join(', ')}). Use the intended ask ID or repeat all matching lines.`)
+      }
+      if (left.some((entry) => entry.own) && found.includes(undefined))
+        throw new Error(`Nothing was saved. This message already has these saved asks: ${previous.map((entry) => `${entry.ask} "${entry.text ?? 'removed'}"`).join(', ')}. For one of them in other words, use its ask. To add another ask, save again with those lines exactly as they are here and the new one.`)
+      const closed = found.find((entry) => entry?.closed)
+      if (closed) throw new Error(`Nothing was saved. "${closed.text}" is saved ask ${closed.ask} of an earlier message here, and it is closed. Leave it out, or if your owner asks for it again, say what is new in its line.`)
+      let next = this.nextOrdinal(botId, messageId)
+      return labels.map((label, index) => {
+        const same = found[index]
+        if (same) return saved(same)
+        return this.insertAsk(botId, messageId, next++, activationId, `ask_${randomUUID()}`, label, source, memory)
       })
     })
   }
@@ -333,8 +376,20 @@ export class OwnerAsks {
       binding.ask, Number(current.attempt))
   }
 
+  /** Whether more work of the ask was sent after its run `runId`, into another run. */
+  followed(ask: string, runId: string): boolean {
+    return Boolean(this.store.get(
+      `SELECT 1 FROM bot_owner_ask_launches later JOIN bot_owner_ask_launches own ON own.ask_id = later.ask_id AND own.run_id = ?
+       WHERE later.ask_id = ? AND later.attempt > own.attempt AND later.state <> 'refused' AND later.run_id IS NOT own.run_id`, runId, ask))
+  }
+
   askForItem(botId: string, item: string): string | undefined {
     const id = this.store.get('SELECT ask_id FROM bot_owner_asks WHERE bot_id = ? AND item_id = ?', botId, item)?.ask_id
+    return typeof id === 'string' ? id : undefined
+  }
+
+  messageFor(botId: string, ask: string): string | undefined {
+    const id = this.store.get('SELECT message_id FROM bot_owner_asks WHERE bot_id = ? AND ask_id = ?', botId, ask)?.message_id
     return typeof id === 'string' ? id : undefined
   }
 
@@ -364,6 +419,26 @@ export class OwnerAsks {
       'SELECT ask_id FROM bot_owner_ask_launches WHERE bot_id = ? AND thread_id = ? ORDER BY rowid DESC LIMIT 1', botId, threadId
     )?.ask_id
     return typeof id === 'string' ? id : undefined
+  }
+
+  /**
+   * Every bot's launches on `threadId` that were not refused, oldest first: what says whose work each run there is.
+   * `attempt`: the key of the launch it is part of, its own or, for a continuation, that of the attempt it carries on.
+   */
+  launchesOn(threadId: string): Array<{ ask: string; key: string; attempt: string; runId?: string }> {
+    return this.store.all(
+      `SELECT ask_id, request_key, run_id, (
+         SELECT base.request_key FROM bot_owner_ask_launches AS base WHERE base.ask_id = launch.ask_id AND base.attempt <= launch.attempt
+           AND base.state <> 'refused' AND json_extract(base.payload_json, '$."$op"') IS NULL ORDER BY base.attempt DESC LIMIT 1
+       ) AS base_key FROM bot_owner_ask_launches AS launch
+       WHERE (thread_id = ? OR (kind = 'send' AND destination = ?)) AND state <> 'refused' ORDER BY rowid`, threadId, threadId
+    ).map((row) => ({ ask: String(row.ask_id), key: String(row.request_key), attempt: String(row.base_key ?? row.request_key), ...(typeof row.run_id === 'string' ? { runId: row.run_id } : {}) }))
+  }
+
+  /** The saved asks bot `botId` works on that now work in `threadId`, the first to come there first. */
+  asksOn(botId: string, threadId: string): string[] {
+    return [...new Set(this.launchesOn(threadId).map((launch) => launch.ask))]
+      .filter((ask) => this.assignee(ask) === botId && this.isCurrentThread(botId, ask, threadId))
   }
 
   forWork(botId: string, workId: string): string | undefined {
@@ -528,12 +603,93 @@ export class OwnerAsks {
     ) !== 0
   }
 
-  finishItem(memory: BotMemoryStore, botId: string, ask: string) {
+  /**
+   * What on record keeps the report of work `work` from being the answer to ask `ask` now; undefined when nothing does.
+   * `replaced`: a newer attempt has the ask, `running` while that one is known to have started and not to have failed.
+   * Else `reason` says it for the bot to read, `matching` that this work cannot clear it by itself, and `words` that it is
+   * the owner's words or a note, which its next turn starts with. A held call can also use findings read in this turn.
+   */
+  reportHold(memory: BotMemoryStore, botId: string, ask: string, work: { id: string; idempotencyKey: string }, call?: { read: readonly ReviewRead[] }): OwnerAskReportHold | undefined {
+    const attempt = this.currentAttemptRow(ask)
+    if (attempt && work.idempotencyKey !== `work:${attempt.request_key}`) {
+      const next = typeof attempt.work_id === 'string' ? this.store.activation(attempt.work_id) : undefined
+      return { replaced: true, running: attempt.state === 'launched' && !!next && next.status !== 'failed' && next.status !== 'cancelled'
+        && this.store.dispatch(next.id, 1)?.startedAt != null }
+    }
+    const id = this.item(botId, ask)
+    const item = id && botItem(memory, botId, id)
+    if (!item || item.ownerAsk !== ask || item.closedAt) return call ? { reason: 'the saved request is closed or unavailable' } : undefined
+    if (call && this.store.pendingWorkNotes(work.id).length) return { reason: 'a note was added to it', words: true }
+    const hold = completionHold(memory, botId, item, call?.read, [])
+    if (hold && !hold.matching) return hold
+    if (this.missedOwner(work.id, item, !!call)) return { reason: `read ${item.id} again (item_list): your owner added to it or changed it`, words: true }
+    return hold
+  }
+
+  /**
+   * Work `work` reported on ask `ask`: closes its item, unless the report is out of date by what is on record now
+   * (`stale`, or `reportHold`). The item then stays open and says so to the bot, which rechecks it.
+   */
+  finishItem(memory: BotMemoryStore, botId: string, ask: string, work: { id: string; idempotencyKey: string }, stale = false) {
     const id = this.item(botId, ask)
     const item = id && botItem(memory, botId, id)
     if (!item || item.closedAt) return
-    const result = saveBotItem(memory, botId, { id: item.id, state: 'done', lane: 'chat' })
-    if ('error' in result) throw new Error(result.reason)
+    const hold = this.reportHold(memory, botId, ask, work)
+    // An earlier attempt's late report: the ask is with the attempt that replaced it.
+    if (hold && 'replaced' in hold) return
+    if (!hold && !stale) {
+      const result = saveBotItem(memory, botId, { id: item.id, state: 'done', lane: 'chat' })
+      if (!('error' in result)) return
+    }
+    saveBotItem(memory, botId, { id: item.id, state: item.state, held: true, lane: 'run' })
+  }
+
+  /** Match a lost file by link. Only a turn with a single remaining request can infer ownership without one. */
+  closedWithout(memory: BotMemoryStore, botId: string, turn: string, asks: ReadonlySet<string> | undefined, files: readonly BotWaitingFile[]): BotItem[] {
+    const all = botItems(memory, botId)
+    const closed = new Set(all.filter((item) => item.state === 'done' && item.activationId === turn && item.closedFrom))
+    if (!closed.size) return []
+    // Work launched for another request delivers its files with its own report.
+    const handedOn = (item: BotItem) => item.ownerAsk !== undefined && this.store.get(
+      "SELECT 1 FROM bot_owner_ask_launches WHERE ask_id = ? AND activation_id = ? AND state <> 'refused' LIMIT 1", item.ownerAsk, turn) !== undefined
+    const [candidate] = closed
+    const only = closed.size === 1 && candidate?.ownerAsk && asks?.has(candidate.ownerAsk)
+      && !all.some((item) => !closed.has(item) && (item.activationId === turn || (item.ownerAsk && asks.has(item.ownerAsk))) && !handedOn(item))
+      ? [candidate] : []
+    const lost = new Set(files.flatMap((file) => {
+      const ref = attachmentLink(botId, file)
+      const linked = all.filter((item) => (!item.closedAt || closed.has(item)) && item.links.some((link) => link === ref || link === file.path || link === file.source))
+      return linked.length ? linked.filter((item) => closed.has(item)) : only
+    }))
+    return [...lost]
+  }
+
+  /** `closedWithout`'s items stand as they did before that turn closed them, marked for the bot. In the caller's transaction. */
+  reopen(memory: BotMemoryStore, botId: string, items: readonly BotItem[]): void {
+    for (const item of items) {
+      if (!item.closedFrom) continue
+      const result = saveBotItem(memory, botId, { id: item.id, state: item.closedFrom, held: 'file', lane: 'run' })
+      if ('error' in result) throw new Error(result.reason)
+    }
+  }
+
+  /**
+   * Whether the owner's words reached the ask after work `workId` last took any in: a note it never got, or a new wording
+   * later than its last turn's start and its last note. A note from the same chat turn can explain a report, but
+   * cannot prove that a Send used the new words. The owner may have changed the request again in that turn.
+   */
+  private missedOwner(workId: string, item: BotItem, sending: boolean): boolean {
+    if (this.store.pendingWorkNotes(workId).length) return true
+    const { reworded } = item
+    if (!reworded || reworded.activationId === workId) return false
+    const dispatch = this.store.lastMainDispatch(workId)
+    // By revision, never by time: a change and a start can share a millisecond.
+    if (dispatch?.prompt.askWordingRev === reworded.rev) return false
+    if (sending) return true
+    const from = reworded.activationId ?? ''
+    return !this.store.get(
+      `SELECT 1 FROM bot_work_notes WHERE activation_id = ? AND applied_at IS NOT NULL AND (applied_at > ? OR from_message = ?
+       OR from_message IN (SELECT id FROM bot_messages WHERE activation_id = ?)) LIMIT 1`, workId, reworded.at, `activation:${from}`, from)
   }
 
   linkItem(memory: BotMemoryStore, botId: string, ask: string, threadId?: string) {
