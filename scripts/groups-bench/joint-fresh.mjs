@@ -17,10 +17,10 @@ import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { decodeCbor, encodeCbor } from './cbor.mjs'
-import { lacking, ownerKeyOf } from './joint.mjs'
+import { groupsOn, lacking, ownerKeyOf } from './joint.mjs'
 import { Failed, freePort, own, plainEnv, until } from './lib.mjs'
 import { connect } from 'node:net'
-import { readGeneral, readGroups, readRecord } from './record.mjs'
+import { readGeneral, readRecord } from './record.mjs'
 import { Server } from './server.mjs'
 
 export const APP = 'com.ryspa.mousse.client'
@@ -391,13 +391,13 @@ export async function createFreshWorld({ up, needs, step, FaultProxy }) {
     }),
   ])
   await step(`Mina makes ${FRESH_GROUP} on the server in the desktop app, at its private address`, 'desktop screen', async () => {
-    const before = new Set(readGroups(server.data))
+    const before = new Set(groupsOn(server.data))
     await startOnPrivate(server)
     const setup = await server.creatorCode()
     await desktop.start()
     await desktop.enter()
     await desktop.makeServerGroup(FRESH_GROUP, setup)
-    group = await until('the server holds the new Group', 60_000, () => readGroups(server.data).find((one) => !before.has(one)))
+    group = await until('the server holds the new Group', 60_000, () => groupsOn(server.data).find((one) => !before.has(one)))
   })
   const place = { group: FRESH_GROUP, groupId: group, channel: 'general', channelId: readGeneral(server.data, group), me: 'Jo', owner: 'Mina' }
   const members = {}
