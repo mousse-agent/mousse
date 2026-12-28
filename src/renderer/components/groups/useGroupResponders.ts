@@ -14,7 +14,6 @@ const request = <M extends keyof ResponderCalls>(method: M, input: ResponderCall
 const codeOf = (error: unknown) => (error as { code?: string } | null)?.code
 
 export const INSTRUCTIONS_MAX = 2000
-export const ALLOWED_MAX = 100
 const OTHER_ACCOUNT = 'You are signed in as someone else now'
 const CONNECTING_MS = 2000
 const CHECK_MS = 15_000

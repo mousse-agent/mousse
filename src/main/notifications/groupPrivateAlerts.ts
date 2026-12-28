@@ -39,6 +39,8 @@ export class GroupPrivateAlerts<Window> {
     if (event.reason === 'ended') this.ended++
     if (event.reason !== 'permissions') return
     const { what, groupId, channelId, conversationId } = event
+    // What this person may read may have ended: what is being read now is from before.
+    if (what === 'rights') this.ended++
     if (what === 'approvals') this.add(['approval', profileId], { kind: 'approval', window, profileId })
     else if (what === 'private' && channelId !== undefined && conversationId !== undefined)
       this.add(['private', profileId, groupId, conversationId], { kind: 'private', window, profileId, groupId, channelId, conversationId })

@@ -158,6 +158,41 @@ it('asks nothing that waited once it is old, or nobody looks any more', async ()
   expect(host.textContent).toBe('yes')
 })
 
+it('asks nothing while no place may, keeps what it has, and asks once when one may again', async () => {
+  const Gated = ({ when }: { when: boolean }) => {
+    const { value } = permissions.useGroupRead('groups.features', { groupId: 'atlas' }, when)
+    return createElement('i', null, value ? value.methods.join() || 'none' : 'nothing')
+  }
+  const show = (...places: boolean[]) => act(async () => root.render(places.map((when, key) => createElement(Gated, { key, when }))))
+  const change = () => act(async () => permissions.permissionsChanged({ groupId: 'atlas', what: 'rights' }))
+  await show(false)
+  await change()
+  expect(asked).toHaveLength(0)
+  await show(true)
+  expect(asked).toHaveLength(1)
+  await asked[0](['groups.audience'])
+  await show(false)
+  await change()
+  await change()
+  expect(asked).toHaveLength(1)
+  expect(host.textContent).toBe('groups.audience')
+  // One place that may is enough for both.
+  await show(false, true)
+  expect(asked).toHaveLength(2)
+  await asked[1]([])
+  expect(host.textContent).toBe('nonenone')
+
+  // It waits for its turn, and by then nobody may ask any more.
+  const messages = Promise.withResolvers<void>()
+  void permissions.goesFirst(messages.promise)
+  await change()
+  await show(false, false)
+  await act(async () => messages.resolve())
+  expect(asked).toHaveLength(2)
+  await show(true, true)
+  expect(asked).toHaveLength(3)
+})
+
 it('never shares an answer between channels or Groups', async () => {
   const Line = ({ groupId, channelId }: { groupId: string; channelId: string }) => {
     const { value } = permissions.useGroupRead('groups.audience', { groupId, channelId })
@@ -187,6 +222,19 @@ it('asks one question at a time, so many of them never fill the client', async (
   await act(async () => root.render(kinds.map((method) => createElement(One, { key: method, method }))))
   await act(() => vi.waitFor(() => expect(host.textContent).toBe('yes'.repeat(5))))
   expect(most).toBe(1)
+})
+
+it('shows a revised card in place of the one it was made from, and leaves the others', async () => {
+  const card = (approvalId: string, text = approvalId) => ({ approvalId, text }) as never
+  permissions.linkPermissions((async () => ({ cards: [card('a'), card('b')], agreements: [] })) as never, ['groups.approvals.list'])
+  const Cards = () => createElement('i', null, permissions.useApprovals().cards.map((c) => c.text).join())
+  await act(async () => root.render(createElement(Cards)))
+  expect(host.textContent).toBe('a,b')
+  await act(async () => permissions.showCard(card('a2'), 'a'))
+  expect(host.textContent).toBe('b,a2')
+  // One that kept its ID is only brought up to date.
+  await act(async () => permissions.showCard(card('b', 'b, newer')))
+  expect(host.textContent).toBe('a2,b, newer')
 })
 
 it('keeps the ID of a change that may have gone through when the person does not confirm the next try', async () => {

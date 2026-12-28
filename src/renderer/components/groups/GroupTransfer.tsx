@@ -1,10 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { PendingTransferOffer, TransferOfferResult } from '../../../shared/groups'
 import { useGroupsStore, type GroupView } from '../../stores/groupsStore'
-import { useOffered } from '../../stores/groupPermissions'
+import { usePrivateHere } from '../../stores/groupPermissions'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
 import { RosterAvatar } from './GroupEditors'
+
+/** What a handover ends. It says neither that this comes back nor what becomes of what was read before. */
+const stops = (privately: 'yes' | 'unknown') =>
+  (privately === 'yes' ? 'Changing owners stops private conversations in this Group.' : 'Can’t check whether this Group has private conversations. If it does, changing owners stops them.') +
+  ' You won’t be able to open them or send new replies here'
 
 /**
  * Ownership transfer controls in Group info (Rule 7: shown only when the client advertises the transfer ops).
@@ -25,7 +30,8 @@ export function GroupTransfer({ view }: { view: GroupView }) {
   const groupId = group.groupId
   const isOwner = group.role === 'owner'
   // Only a Group that has private conversations now can lose them: whoever hands it over, or takes it, is told.
-  const privately = useOffered(groupId)('groups.private.list')
+  // One that has them may not be able to say so now. That is told too, never left out.
+  const privately = usePrivateHere(groupId)
   const candidates = group.members.filter((m) => m.memberId !== group.myMemberId)
 
   const waitingOpId = active ? (active.state === 'offered' ? active.opId : null) : (frozen?.opId ?? null)
@@ -226,12 +232,7 @@ export function GroupTransfer({ view }: { view: GroupView }) {
             ) : (
               <>
                 <p>Choose the member who will become the owner of {group.name}. You will become an admin.</p>
-                {privately && (
-                  <p>
-                    Changing owners stops private conversations in this Group. You won’t be able to open them or send new
-                    replies here.
-                  </p>
-                )}
+                {privately !== 'no' && <p>{stops(privately)}.</p>}
                 <SettingsGroup>
                   {candidates.map((m) => (
                     <SettingsRow
@@ -322,12 +323,7 @@ export function GroupTransfer({ view }: { view: GroupView }) {
           />
         )
       })}
-      {privately && (
-        <p>
-          Changing owners stops private conversations in this Group. You won’t be able to open them or send new replies
-          here, and as the new owner you don’t get earlier private messages.
-        </p>
-      )}
+      {privately !== 'no' && <p>{stops(privately)}, and as the new owner you don’t get earlier private messages.</p>}
       {error && <p role="alert">{error}</p>}
     </SettingsGroup>
   )

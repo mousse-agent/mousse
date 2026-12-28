@@ -117,6 +117,8 @@ export function permissions(api: ReturnType<typeof atlas>, me: Person, now = Dat
   const sample = {
     calls, held, edits, drafts, roles, rights, cards, requests,
     offered: [...GROUP_PERMISSION_METHODS] as GroupPermissionMethod[],
+    /** This Group's private conversations were stopped for good, as after a handover. */
+    stopped: false,
     /** The next call of a method fails with this code; `lost`: it is done, and only its answer does not come. */
     fail: new Map<string, { code: string; lost?: true }>(),
     /** Somebody else reads private conversations from now on. */
@@ -172,7 +174,7 @@ export function permissions(api: ReturnType<typeof atlas>, me: Person, now = Dat
     const as = <M extends GroupPermissionMethod>(_: M) => input as GroupPermissionCalls[M][0]
     switch (method) {
       case 'groups.features':
-        return { methods: sample.offered }
+        return { methods: sample.offered, ...(sample.stopped ? { private: false } : {}) }
       case 'groups.audience': {
         const { conversationId, proposed, channelId } = as('groups.audience')
         if (proposed) return { ...audience(proposed.memberIds, proposed.botIds), laterReadEarlier: true }

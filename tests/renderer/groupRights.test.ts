@@ -156,28 +156,26 @@ it('goes on with what is being changed when something else in the Group changed'
   expect(given('event')).toEqual([{ kind: 'everyone' }])
 })
 
-it('says neither nobody nor everyone for a Group bot nobody chose for yet, and changes only who can use it', async () => {
+it('shows a Group bot without any grant as one that nobody can use, and grants only what is chosen', async () => {
   const unset = () => service.rights.set('ledger', { ...service.rights.get('ledger')!, set: false, about: ' Prices. ', abilities: [{ ...service.rights.get('ledger')!.abilities[0]!, to: [] }] })
   await start('ana')
   unset()
   await act(async () => (openBotSheet({ groupId: 'atlas', botId: 'ledger' }), root.render(createElement(GroupBotSheet, { view: useGroupsStore.getState().view! }))))
   await until(() => expect(ability('Answer questions')).toBeTruthy())
-  expect(ability('Answer questions').querySelector('[aria-checked="true"]')).toBeNull()
-  expect(dialog()!.textContent).toContain('Whoever runs it chooses who can ask it, until you choose here.')
+  expect(ability('Answer questions').querySelector('[aria-checked="true"]')!.textContent).toBe('Nobody')
   expect(dialog()!.querySelector('textarea')).toBeNull()
   expect(find('Save')!.disabled).toBe(true)
-  await press('Nobody', ability('Answer questions'))
-  expect(ability('Answer questions').querySelector('[aria-checked="true"]')!.textContent).toBe('Nobody')
+  await press('Everyone', ability('Answer questions'))
   await press('Save')
   await until(() => expect(dialog()).toBeNull())
-  expect(saves()).toMatchObject([{ about: ' Prices. ', skills: [], abilities: [{ abilityId: 'answer', to: [] }] }])
+  expect(saves()).toMatchObject([{ about: ' Prices. ', skills: [], abilities: [{ abilityId: 'answer', to: [{ kind: 'everyone' }] }] }])
 })
 
-it('tells somebody who may not change it who chooses, while nobody chose on the sheet', async () => {
+it('gives somebody who may not change it nothing to use before it was granted', async () => {
   await start('kim')
   service.rights.set('ledger', { ...service.rights.get('ledger')!, set: false })
   await act(async () => (openBotSheet({ groupId: 'atlas', botId: 'ledger' }), root.render(createElement(GroupBotSheet, { view: useGroupsStore.getState().view! }))))
-  await until(() => expect(dialog()!.textContent).toContain('Ana runs this bot and chooses who can ask it.'))
+  await until(() => expect(dialog()!.textContent).toContain('Nothing yet.'))
   expect(dialog()!.textContent).not.toContain('Answer questions')
 })
 
