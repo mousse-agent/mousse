@@ -3,6 +3,7 @@ import type { DaemonEndCause } from './run/types'
 import { LargeReplies } from './groups/largeReplies'
 import { registerResponders } from './groups/bots/registerResponders'
 import { registerGroupBotNotes, registerGroupCapabilities, registerGroupMethods, registerGroupWatch, registerHostedGroupMethods } from './groups/registerMethods'
+import { groupPermissionSource } from './groups/runtime/source'
 import { homedir } from 'os'
 import { join } from 'path'
 import { MousseConfigStore } from './config/MousseConfigStore'
@@ -310,17 +311,20 @@ export class MousseMainService extends MmsProfileServices {
     )
     registerVoiceLearningMethods(this.domains, async profileId => (await profile(profileId)).voiceLearning)
     const largeGroupReplies = new LargeReplies()
+    const permissions = groupPermissionSource(async id => (await profile(id)).groups)
     registerGroupMethods(
       this.domains,
       async (profileId) => (await profile(profileId)).groups,
       async (profileId) => (await profile(profileId)).hostedGroups,
       async (profileId, groupId) => (await profile(profileId)).groupLeft(groupId),
-      largeGroupReplies
+      largeGroupReplies,
+      permissions
     )
     registerGroupCapabilities(
       this.domains,
       async (profileId) => (await profile(profileId)).groups,
-      async (profileId) => (await profile(profileId)).hostedGroups
+      async (profileId) => (await profile(profileId)).hostedGroups,
+      permissions
     )
     registerGroupWatch(this.domains, async (profileId) => (await profile(profileId)).groups)
     registerResponders(this.domains, async (profileId) => (await profile(profileId)).groupResponders, largeGroupReplies)

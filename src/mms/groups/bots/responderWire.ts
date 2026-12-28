@@ -106,7 +106,7 @@ export function runHere(value: unknown, groupId: string): string[] {
   return given.bots.map((bot) => bot.botId)
 }
 
-export type Mention = { cursor: string; channelId: string; messageId: string; memberId: string; sequence: string; text: string; truncated?: true }
+export type Mention = { cursor: string; channelId: string; messageId: string; memberId: string; sequence: string; text: string; truncated?: true; allowed?: boolean }
 export type Mentions = { head: string; mentions: Mention[] }
 
 /** A page of the bot's mentions: its own, and each after the one before it. */
@@ -114,7 +114,7 @@ export function mentionsPage(value: unknown, groupId: string, botId: string, aft
   let last = after === undefined ? undefined : BigInt(after)
   const mention: Rule = (v) => {
     const fields = { cursor: count, channelId: id, messageId: id, memberId: id, sequence: count, text: (t: unknown) => typeof t === 'string' }
-    if (!shape(v, fields, { truncated: (t) => t === true })) return false
+    if (!shape(v, fields, { truncated: (t) => t === true, allowed: (a) => typeof a === 'boolean' })) return false
     const cursor = BigInt((v as Mention).cursor)
     const later = last === undefined || cursor > last
     last = cursor
@@ -125,3 +125,10 @@ export function mentionsPage(value: unknown, groupId: string, botId: string, aft
 }
 
 export const posted = (value: unknown) => strict<{ messageId: string; sequence: string }>(value, shape(value, { messageId: id, sequence: count }))
+
+/** A purged reply was also committed. An unknown status must not cause another send. */
+export function settledReply(value: unknown): boolean {
+  if (shape(value, { state: s => s === 'not_committed', messageId: id })) return false
+  if (shape(value, { state: s => s === 'committed' || s === 'purged', messageId: id, sequence: count })) return true
+  throw refusal('cannot_check')
+}
