@@ -1,0 +1,203 @@
+import { isAbsolute } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
+import type { McpServerConfig } from '../../../shared/integrations'
+import { resolveEffectiveMcpServers } from '../../integrations/catalog/EffectiveIntegrationResolver'
+import { groupMcpOAuth } from '../../integrations/mcp/GroupMcpOAuthProvider'
+import { revisionFromValue } from '../../integrations/revision'
+import type { SecretCodec } from '../../providers/secretCodec'
+import { calendarPin } from '../abilities'
+import { calendarManager, requireCalendarEndpoint, type IsolatedToolScope } from './isolatedTools'
+
+type Pin = NonNullable<ReturnType<typeof calendarPin>>
+type CalendarInstallation = {
+  installationId: string
+  issuer: string
+  calendars: readonly { providerCalendarId: string; name: string }[]
+  tools: readonly { toolName: string; kind: Pin['kind'] }[]
+}
+
+/** Local verified owner projection of signed public endpoints and their HTTPS issuers,
+ * never a server listing or a renderer-supplied URL. System fetch cannot pin DNS.
+ * End this scope when the installation, owner, settings or catalogue changes. */
+export interface CalendarSignInScope extends Pick<IsolatedToolScope,
+  'profileId' | 'groupId' | 'isolatedProfileId' | 'isolatedProfileRoot' | 'settings' | 'lifetime' | 'active'> {
+  servers: readonly McpServerConfig[]
+  catalogue: readonly CalendarInstallation[]
+  codec: SecretCodec
+  openExternal(url: string): Promise<void>
+  consumeOwnerAction(action: 'connect' | 'disconnect', installationId: string, signal: AbortSignal): boolean
+}
+
+export type CalendarSession = { fetch: typeof fetch; lifetime: AbortSignal }
+export type CalendarSignIn = ReturnType<typeof isolatedCalendarSignIn>
+export type CalendarChoice = { calendar: string; name: string; pin: Pin; digest: string }
+
+export function calendarResourceId(profile: string, installation: string, providerCalendarId: string) {
+  return revisionFromValue(['group-calendar-v1', profile, installation, providerCalendarId])
+}
+
+function requireCurrent(value: unknown): asserts value {
+  if (!value) throw new Error('Group calendar unavailable')
+}
+
+/** One instance per verified Group work profile. Only connect can acquire a browser capability. */
+export function isolatedCalendarSignIn(scope: CalendarSignInScope) {
+  const { profileId, groupId, isolatedProfileId, isolatedProfileRoot, settings, codec, lifetime } = scope
+  const servers = structuredClone(scope.servers)
+  const catalogue = structuredClone(scope.catalogue)
+  const busy = new Set<string>()
+  const epochs = new Map<string, AbortController>()
+
+  function installation(id: string, signal: AbortSignal, ownerAction?: 'connect' | 'disconnect') {
+    const entries = catalogue.filter(row => row.installationId === id)
+    const matches = servers.filter(server => server.installationId === id)
+    requireCurrent(profileId && groupId && id && isolatedProfileId && isolatedProfileId !== profileId &&
+      isAbsolute(isolatedProfileRoot) && entries.length === 1 && matches.length === 1 &&
+      !codec.plainAtRest && codec.osProtected?.() === true)
+    const [entry] = entries
+    const [server] = matches
+    requireCalendarEndpoint(server, isolatedProfileId)
+    const issuer = new URL(entry.issuer)
+    requireCurrent(issuer.protocol === 'https:' && issuer.href === issuer.origin + '/' &&
+      entry.calendars.length && entry.tools.length &&
+      new Set(entry.calendars.map(c => c.providerCalendarId)).size === entry.calendars.length &&
+      entry.calendars.every(c => c.providerCalendarId.trim() && c.name.trim()) &&
+      new Set(entry.tools.map(t => t.toolName)).size === entry.tools.length &&
+      entry.tools.every(t => t.toolName && (t.kind === 'free_busy' || t.kind === 'create_event')))
+    let epoch = epochs.get(id)
+    if (!epoch) {
+      epoch = new AbortController()
+      epochs.set(id, epoch)
+    }
+    const live = AbortSignal.any([lifetime, signal, epoch.signal])
+    function check() {
+      requireCurrent(!live.aborted && (ownerAction || !busy.has(id)) && codec.osProtected?.() === true &&
+        scope.active(profileId, groupId, isolatedProfileId) === true &&
+        resolveEffectiveMcpServers({ servers: [server], settings: settings.get().integrations.mcp,
+          actor: { kind: 'agent', agentType: 'mousse' } }).length === 1)
+    }
+    check()
+    const provider = groupMcpOAuth({
+      profileId, groupId, isolatedProfileId, isolatedProfileRoot, codec, server,
+      issuer: issuer.origin, lifetime: live,
+      async openExternal(url) {
+        check()
+        requireCurrent(ownerAction === 'connect' && busy.has(id) && new URL(url).origin === issuer.origin)
+        await scope.openExternal(url)
+      }
+    })
+    async function load() {
+      check()
+      const session = await provider.load(live)
+      check()
+      if (!session || session.lifetime.aborted) return
+      const active = AbortSignal.any([live, session.lifetime])
+      const guarded: typeof fetch = async (input, init) => {
+        check()
+        const url = new URL(input instanceof Request ? input.url : String(input))
+        requireCurrent(!active.aborted && server.url && url.href === new URL(server.url).href)
+        const signal = init?.signal ? AbortSignal.any([active, init.signal]) : active
+        const response = await session.fetch(input, { ...init, signal, redirect: 'error', credentials: 'omit' })
+        check()
+        requireCurrent(!active.aborted)
+        return response
+      }
+      return { fetch: guarded, lifetime: active }
+    }
+    return { entry, server, check, load, provider, live }
+  }
+
+  async function change(action: 'connect' | 'disconnect', id: string, signal: AbortSignal) {
+    if (busy.has(id) || signal.aborted || lifetime.aborted) return false
+    busy.add(id)
+    const attempt = new AbortController()
+    try {
+      const live = AbortSignal.any([lifetime, signal, attempt.signal])
+      requireCurrent(scope.active(profileId, groupId, isolatedProfileId) === true &&
+        scope.consumeOwnerAction(action, id, live) === true)
+      epochs.get(id)?.abort()
+      epochs.delete(id)
+      const next = installation(id, live, action)
+      if (action === 'connect') await next.provider.connect(next.live)
+      else await next.provider.disconnect()
+      next.check()
+      return Boolean(await next.load()) === (action === 'connect')
+    } catch {
+      return false
+    } finally {
+      attempt.abort()
+      busy.delete(id)
+    }
+  }
+
+  return {
+    connect: (id: string, signal: AbortSignal) => change('connect', id, signal),
+    disconnect: (id: string, signal: AbortSignal) => change('disconnect', id, signal),
+    async read(id: string) {
+      const request = new AbortController()
+      try {
+        const target = installation(id, request.signal)
+        return { connected: !!await target.load() }
+      } catch {
+        return undefined
+      } finally {
+        request.abort()
+      }
+    },
+    async discover(id: string, signal: AbortSignal): Promise<CalendarChoice[] | undefined> {
+      const request = new AbortController()
+      let manager: ReturnType<typeof calendarManager> | undefined
+      try {
+        const target = installation(id, AbortSignal.any([signal, request.signal]))
+        const session = await target.load()
+        if (!session) return
+        const check = () => {
+          target.check()
+          requireCurrent(!session.lifetime.aborted)
+        }
+        manager = calendarManager(scope, [target.server], new Map([[id, session]]),
+          session.lifetime, check, () => request.abort())
+        const tools = await manager.listTools(id, undefined, session.lifetime)
+        check()
+        const choices: CalendarChoice[] = []
+        for (const { toolName, kind } of target.entry.tools) {
+          const found = tools.filter(t => t.toolName === toolName)
+          if (found.length !== 1 || target.server.deniedTools?.includes(toolName) ||
+              (target.server.enabledTools?.length && !target.server.enabledTools.includes(toolName))) continue
+          const pin = calendarPin(kind, found[0])
+          if (!pin || pin.profileId !== isolatedProfileId || pin.installationId !== id ||
+              pin.configRevision !== target.server.configRevision) continue
+          for (const { providerCalendarId, name } of target.entry.calendars) {
+            const calendar = calendarResourceId(isolatedProfileId, id, providerCalendarId)
+            choices.push({ calendar, name, pin, digest: revisionFromValue(pin) })
+          }
+        }
+        await manager.shutdown()
+        manager = undefined
+        check()
+        return choices
+      } catch {
+        return undefined
+      } finally {
+        request.abort()
+        await manager?.shutdown().catch(() => undefined)
+      }
+    },
+    /** Internal only. No browser capability, provider IDs or session handles cross the UI boundary. */
+    async session(work: IsolatedToolScope, server: McpServerConfig, approvals: IsolatedToolScope['approvals'],
+      signal: AbortSignal): Promise<CalendarSession | undefined> {
+      const id = server.installationId
+      if (!id || work.profileId !== profileId || work.groupId !== groupId ||
+          work.isolatedProfileId !== isolatedProfileId || work.isolatedProfileRoot !== isolatedProfileRoot ||
+          work.settings !== settings || !approvals.length) return
+      const target = installation(id, signal)
+      if (!isDeepStrictEqual(target.server, server)) return
+      for (const { calendar, providerCalendarId, pin } of approvals) {
+        if (!target.entry.tools.some(t => t.kind === pin.kind && t.toolName === pin.toolName) ||
+            !target.entry.calendars.some(c => c.providerCalendarId === providerCalendarId) ||
+            calendar !== calendarResourceId(isolatedProfileId, id, providerCalendarId)) return
+      }
+      return target.load()
+    }
+  }
+}
