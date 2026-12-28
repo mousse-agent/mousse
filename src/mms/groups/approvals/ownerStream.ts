@@ -34,7 +34,7 @@ export type OwnerRecord = {
   until?: number
   sentAs?: string
   pending?: { id: string; repeat?: string }
-  operations: { id: string; intent: string }[]
+  operations: { id: string; intent: string; repeatSentAs?: string }[]
 }
 
 export type Delivery = {
@@ -83,6 +83,22 @@ export function digest(value: unknown): string {
   return sha256Hex(canonicalJson(value))
 }
 
+/** Both persisted heads and live projections must bind each reader to exactly one stay. */
+export function checkReaders(c: DraftContext) {
+  const { audience, stays } = c
+  if (!Array.isArray(audience?.readers) || !Array.isArray(audience.bots) || !Array.isArray(stays) ||
+      audience.unconfirmed || !Number.isSafeInteger(audience.version) || !Number.isSafeInteger(c.lastAddition) ||
+      c.lastAddition < 0 || c.lastAddition > audience.version || audience.readers.length !== stays.length) fail()
+  const readers = new Set(audience.readers.map(r => r?.memberId))
+  const bots = new Set(audience.bots.map(b => b?.botId))
+  if ([...readers, ...bots, ...stays].some(id => typeof id !== 'string' || !id.trim()) ||
+      readers.size !== stays.length || new Set(stays).size !== stays.length || bots.size !== audience.bots.length ||
+      !readers.has(c.askerId) || !readers.has(c.ownerId) || !bots.has(c.botId) ||
+      !['approval', 'owner_only', 'others_source'].includes(c.release)) fail()
+  if (c.release === 'owner_only' && (!c.conversationId || audience.everyone !== false ||
+      audience.laterReadEarlier !== false || readers.size !== 1 || bots.size !== 1)) fail()
+}
+
 function cardDigest({ approvalId, context, answer, selection }: OwnerRecord): string {
   return digest({ approvalId, context, answer, selection, expires: context.started + DAY })
 }
@@ -101,8 +117,14 @@ function checkConsent(row: OwnerRecord) {
     (row.until !== undefined && (!row.context.canToday || !Number.isSafeInteger(row.until) ||
       row.until <= row.issued || row.until > row.context.started + DAY)) ||
     (row.state === 'sending' && (!row.pending?.id || row.sentAs || row.pending.repeat)) ||
-    (row.state === 'today' && (!row.sentAs || !row.until || (row.pending && !row.pending.repeat))) ||
-    (row.pending && row.state !== 'sending' && row.state !== 'today')) fail()
+    ((row.state === 'today' || row.state === 'ended') && (!row.sentAs || !row.until ||
+      (row.pending && (!row.pending.id || !row.pending.repeat)))) ||
+    (row.pending && !['sending', 'today', 'ended'].includes(row.state))) fail()
+  if (row.pending?.repeat) {
+    const request = row.pending.repeat
+    const operation = row.operations.find(op => op.id === digest(['repeat', request]))
+    if (operation?.intent !== digest([row.approvalId, request]) || operation.repeatSentAs) fail()
+  }
 }
 
 export function card(row: OwnerRecord): ApprovalCard {
@@ -125,6 +147,7 @@ export class OwnerStream {
     const ids = new Set<string>()
     for (const row of rows) {
       if (row.context.ownerId !== this.ports.ownerId || ids.has(row.context.requestId)) fail()
+      checkReaders(row.context)
       checkConsent(row)
       ids.add(row.context.requestId)
       this.time(row)
