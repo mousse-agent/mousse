@@ -18,12 +18,13 @@ export interface PersonalRightsSnapshot {
   memberId: string
   botOwnerId: string
   current: boolean
+  rolesVersion: number
   rights: BotRights
   calendars: PersonalCatalogue['calendars']
 }
 
 /** Install only for a verified owner stream. Native must resolve exact retries before
- * checking expectedVersion and atomically check owner, Group, grants and supplied pins.
+ * checking expectedVersion and rolesVersion. Never rebuild role joins on retry. Atomically check owner, Group, grants and supplied pins.
  * A retained ID without a digest preserves its stored pin and stays disabled.
  * Return an empty live catalogue when discovery is offline, without losing saved scope.
  * Never fall back to Group admin rights if the owner cannot be confirmed. */
@@ -199,7 +200,7 @@ export function createPersonalRightsHandlers(port: PersonalRightsPort): GroupPer
         stored: new Map(snapshot.rights.abilities.flatMap(a =>
           (a.scope ?? []).filter(item => item.on).map(item =>
             [a.abilityId + ':' + item.id, item.tool?.digest] as const))),
-        memberId: snapshot.memberId, installation: snapshot.isolatedProfileId
+        rolesVersion: snapshot.rolesVersion, memberId: snapshot.memberId, installation: snapshot.isolatedProfileId
       }
     } catch (error) {
       if (!signal.aborted && error instanceof DomainRpcError && error.code === 'access_denied') requireValid(false, 'access_denied')
@@ -218,12 +219,16 @@ export function createPersonalRightsHandlers(port: PersonalRightsPort): GroupPer
       requireValid(validPermissionInput('groups.rights.save', input) && input.groupId === groupId, 'invalid_params')
       const signal = caller ? AbortSignal.any([caller, lifetime]) : lifetime
       const edit = structuredClone(input)
+      requireValid(edit.rolesVersion !== undefined, 'invalid_params')
       const target = { groupId, botId: edit.botId }
       const before = await read(target, signal)
       // The native journal resolves an old operation ID before checking the
       // expected version. Never rebase it or require a live tool to find a receipt.
       requireValid(before.rights.version >= edit.expectedVersion)
-      if (before.rights.version === edit.expectedVersion) checkChoice(edit, before.rights, false)
+      if (before.rights.version === edit.expectedVersion) {
+        requireValid(before.rolesVersion === edit.rolesVersion, 'stale_revision')
+        checkChoice(edit, before.rights, false)
+      }
       requireValid(!signal.aborted)
       let receipt: { version: number }
       try {

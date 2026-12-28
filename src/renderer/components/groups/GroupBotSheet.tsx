@@ -681,6 +681,7 @@ function AddSheet({ view, onClose }: { view: GroupView; onClose(): void }) {
   const { value, failed, reload } = useGroupRead('groups.personal.list', { groupId })
   const { value: listed } = useGroupRead('groups.roles.list', offers('groups.roles.list') ? { groupId } : undefined)
   const [chosen, setChosen] = useState('')
+  const [snapshotId, setSnapshotId] = useState('')
   const [form, setForm] = useState<Form>()
   /** Sent, and never answered: it is finished first, exactly as it was sent. */
   const [sent, setSent] = useState<Omit<GroupPermissionCalls['groups.personal.add'][0], 'opId'>>()
@@ -690,12 +691,13 @@ function AddSheet({ view, onClose }: { view: GroupView; onClose(): void }) {
   const bots = value?.bots.filter((b) => !b.joined || b.mousseBotId === sent?.mousseBotId) ?? []
   const bot = bots.find((b) => b.mousseBotId === chosen)
   const now = bot && value && live(form ?? { ...formOf(value.template), about: bot.about }, value.template)
+  const changed = !!bot && !sent && (!snapshotId || snapshotId !== value?.snapshotId || listed?.version !== value?.rolesVersion)
   const missing = now && !sent ? unfinished(now) : undefined
   async function add() {
-    if (!now || !bot) return
+    if (!now || !bot || changed) return
     setBusy(true)
     setProblem('')
-    const change = sent ?? { groupId, channelId: channel.channelId, mousseBotId: bot.mousseBotId, ...changeOf(asShown(now, view, listed?.roles), true) }
+    const change = sent ?? { snapshotId, groupId, channelId: channel.channelId, mousseBotId: bot.mousseBotId, ...changeOf(asShown(now, view, listed?.roles), true) }
     const answer = await changePermissions('groups.personal.add', bot.mousseBotId, change)
     setBusy(false)
     if ('unknown' in answer) {
@@ -720,7 +722,7 @@ function AddSheet({ view, onClose }: { view: GroupView; onClose(): void }) {
       busy={busy}
       onClose={onClose}
       footer={
-        <button type="button" className="settings-btn ui-btn-primary" disabled={busy || !online || !now || !!missing} onClick={() => void add()}>
+        <button type="button" className="settings-btn ui-btn-primary" disabled={busy || !online || !now || changed || !!missing} onClick={() => void add()}>
           {sent ? 'Try again' : `Add ${bot?.name ?? 'bot'}`}
         </button>
       }
@@ -736,7 +738,7 @@ function AddSheet({ view, onClose }: { view: GroupView; onClose(): void }) {
             placeholder="Choose a bot"
             value={chosen}
             disabled={busy || !!sent}
-            onChange={(id) => (setChosen(id), setForm(undefined), setProblem(''))}
+            onChange={(id) => (setChosen(id), setSnapshotId(value.snapshotId), setForm(undefined), setProblem(''))}
             options={bots.map((b) => ({
               value: b.mousseBotId,
               textValue: b.name,
@@ -748,7 +750,18 @@ function AddSheet({ view, onClose }: { view: GroupView; onClose(): void }) {
               )
             }))}
           />
-          {now && (
+          {changed && (
+            <p role="alert">
+              Check the latest permissions before adding this bot.{' '}
+              <button type="button" disabled={busy} onClick={() => {
+                setChosen('')
+                setSnapshotId('')
+                setForm(undefined)
+                reload()
+              }}>Choose again</button>
+            </p>
+          )}
+          {now && !changed && (
             <>
               <GroupFact icon={Eye}>You read every conversation here that it is in, and its readers see your name.</GroupFact>
               <GroupFact icon={Lock}>What it reads here stays with this Group.</GroupFact>

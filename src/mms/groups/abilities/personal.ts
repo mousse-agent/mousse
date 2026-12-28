@@ -11,6 +11,7 @@ type Add = GroupPermissionCalls['groups.personal.add']
 /** Owner-local, Group-safe catalogue. The bot's private profile is never a source of instructions. */
 export type PersonalCatalogue = {
   current: boolean
+  rolesVersion: number
   groupId: string
   owner: string // stay
   groupOwner: string // stay
@@ -43,7 +44,7 @@ export interface PersonalBotStore {
    * that exact snapshot and atomically register a fresh Group bot and its private rights.
    * Local IDs, skills and grants stay in the owner's stream.
    */
-  admit(key: Pick<Add[0], 'groupId' | 'channelId' | 'mousseBotId' | 'opId'> & { digest: string },
+  admit(key: Pick<Add[0], 'groupId' | 'channelId' | 'mousseBotId' | 'opId' | 'snapshotId'> & { digest: string },
     build: (snapshot: PersonalCatalogue) => PersonalAdmission): Promise<Add[1]>
 }
 
@@ -128,6 +129,18 @@ function grant(snapshot: PersonalCatalogue, ability: string, to: RightHolder[], 
   return { ability, abilityVersion: 1, groupOwner: snapshot.groupOwner, scope, to: subjects, agreed, alone }
 }
 
+// Bind the owner's displayed choices, including joins that may change without
+// a role name changing. Never hash arbitrary local bot profile fields.
+function admissionSnapshot(snapshot: PersonalCatalogue): string {
+  const { groupId, owner, groupOwner, rolesVersion, members, roles, enabled, calendars, skills, bots } = snapshot
+  if (!Number.isSafeInteger(rolesVersion) || rolesVersion < 0)
+    throw new DomainRpcError('cannot_check', 'Cannot check the role list.')
+  return digest({
+    groupId, owner, groupOwner, rolesVersion, members, roles, enabled, calendars, skills,
+    bots: bots.map(({ mousseBotId, name, look, joined }) => ({ mousseBotId, name, look, joined }))
+  })
+}
+
 export class GroupPersonalBots {
   constructor(private readonly store: PersonalBotStore) {}
 
@@ -135,6 +148,7 @@ export class GroupPersonalBots {
     const snapshot = await this.store.list(groupId)
     const abilities = catalogue(snapshot, groupId)
     return {
+      snapshotId: admissionSnapshot(snapshot), rolesVersion: snapshot.rolesVersion,
       bots: snapshot.bots.map(({ mousseBotId, name, look, joined }) => ({
         mousseBotId, name, joined, about: '', ...(look ? { look } : {})
       })),
@@ -154,10 +168,12 @@ export class GroupPersonalBots {
     requireChoice(typeof about === 'string' && Array.isArray(skills) && Array.isArray(abilities))
     requireChoice(new Set(skills).size === skills.length &&
       new Set(abilities.map(a => a.abilityId)).size === abilities.length)
-    return this.store.admit({ groupId, channelId, mousseBotId, opId, digest: digest(choice) }, snapshot => {
+    return this.store.admit({ groupId, channelId, mousseBotId, opId, snapshotId: choice.snapshotId, digest: digest(choice) }, snapshot => {
       const available = catalogue(snapshot, groupId)
       const bot = snapshot.bots.find(b => b.mousseBotId === mousseBotId)
       requireChoice(bot && !bot.joined)
+      if (choice.snapshotId !== admissionSnapshot(snapshot))
+        throw new DomainRpcError('stale_revision', 'Review the current bot permissions before adding it.')
       const grants = abilities.map(({ abilityId, version, to, scope = [], tools, alone = false }) => {
         const entry = available.find(a => a.abilityId === abilityId)
         if (abilityId === 'free_busy' || abilityId === 'create_event') {

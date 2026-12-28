@@ -252,7 +252,7 @@ it('adds one of the person’s own bots once, with only what was given, also whe
   expect(added).toHaveLength(2)
   expect(added[1]).toEqual(added[0])
   expect(added[0]).toMatchObject({
-    mousseBotId: 'own', about: 'Finding trips and times that suit me.', privateAnswers: [],
+    snapshotId: service.roles.version.toString(16).padStart(64, '0'), mousseBotId: 'own', about: 'Finding trips and times that suit me.', privateAnswers: [],
     abilities: [{ abilityId: 'answer', to: [{ kind: 'everyone' }] }, { abilityId: 'free_busy', to: [] }, { abilityId: 'create_event', to: [] }]
   })
 })
@@ -320,6 +320,20 @@ it('shows the whole record a page at a time, with each ability in words', async 
   await until(() => expect(lines()).toEqual(['Priya · See when I’m free', 'Priya · Create an event']))
   expect(find('Show more')).toBeUndefined()
   expect(asked).toEqual([undefined, 'later'])
+})
+
+it('requires a fresh choice after a role change during admission', async () => {
+  await start('sam')
+  await act(async () => (openBotSheet({ groupId: 'atlas', add: true }), root.render(createElement(GroupBotSheet, { view: useGroupsStore.getState().view! }))))
+  await until(() => expect(document.body.querySelector('[aria-label="Your bot"]')).toBeTruthy())
+  await act(async () => document.body.querySelector<HTMLElement>('[aria-label="Your bot"]')!.click())
+  await act(async () => document.body.querySelector<HTMLElement>('[role="option"]')!.click())
+  await press('Everyone', ability('Answer questions'))
+  service.roles.version++
+  await act(async () => permissionsChanged({ groupId: 'atlas', what: 'roles' }))
+  await until(() => expect(find('Choose again')).toBeTruthy())
+  expect(find('Add Travel planner')!.disabled).toBe(true)
+  expect(service.calls.some(c => c.method === 'groups.personal.add')).toBe(false)
 })
 
 it('adds nothing more once the bot that was refused is here already', async () => {

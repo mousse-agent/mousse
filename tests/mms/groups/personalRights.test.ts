@@ -7,7 +7,7 @@ const memberId = 'c'.repeat(32)
 function fixture() {
   const controller = new AbortController()
   const snapshot: PersonalRightsSnapshot = {
-    profileId: 'work', memberId, botOwnerId: memberId, current: true, calendars: [],
+    profileId: 'work', memberId, botOwnerId: memberId, current: true, rolesVersion: 3, calendars: [],
     rights: {
       ...target, personal: true, set: true, canEdit: true, version: 2, groupOwner: 'd'.repeat(32),
       about: '', skills: [], agreements: [], privateAnswers: [{ kind: 'everyone' }],
@@ -20,7 +20,7 @@ function fixture() {
     read: async () => structuredClone(snapshot), save
   })
   const edit = {
-    ...target, expectedVersion: 2, about: '', skills: [], opId: 'edit-1',
+    ...target, rolesVersion: 3, expectedVersion: 2, about: '', skills: [], opId: 'edit-1',
     privateAnswers: snapshot.rights.privateAnswers,
     abilities: [{ abilityId: 'answer', version: 1, to: snapshot.rights.abilities[0].to }]
   }
@@ -32,6 +32,13 @@ it.each([undefined, false])('does not turn old holder lists into grants with set
   const { snapshot, read } = fixture()
   snapshot.rights.set = set
   await expect(read()).resolves.toMatchObject({ set: false, abilities: [{ to: [] }], privateAnswers: [] })
+})
+
+it('rejects an unseen role change even if the owner rights version did not move', async () => {
+  const { snapshot, write, save } = fixture()
+  snapshot.rolesVersion++
+  await expect(write()).rejects.toMatchObject({ code: 'stale_revision' })
+  expect(save).not.toHaveBeenCalled()
 })
 
 it('preserves explicit owner grants and reads the committed version back', async () => {
