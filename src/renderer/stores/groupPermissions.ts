@@ -3,11 +3,15 @@ import { create } from 'zustand'
 import {
   GROUP_PERMISSION_METHODS,
   type ApprovalCard,
+  type BotRights,
+  type BotRightsChange,
   type GroupPermissionCalls,
   type GroupPermissionEvent,
   type GroupPermissionMethod,
+  type GroupRoles,
   type PendingAgreement,
-  type PhoneBotReview
+  type PhoneBotReview,
+  type RightHolder
 } from '../../shared/groupPermissions'
 import { settled, useGroupsStore } from './groupsStore'
 import type { GroupSummary } from '../../shared/groups'
@@ -28,16 +32,40 @@ export type PermissionCall = <M extends GroupPermissionMethod>(method: M, input:
 export type PermissionRead<M extends GroupPermissionMethod> = { value?: Output<M>; failed?: string; behind?: true }
 
 type Entry = PermissionRead<GroupPermissionMethod> & { method: GroupPermissionMethod; input: Record<string, unknown> }
+export type PendingRightsStatus = 'saving' | 'failed' | 'conflict' | 'unknown' | 'refused'
+export type RightsConflictKind = 'rights' | 'roles' | 'tool'
+/**
+ * Display-only state for a bot rights save syncing in the background. Nothing here is written to `entries` or grants any
+ * access locally; authoritative state comes only from a server answer or read.
+ */
+export type PendingRightsSave = {
+  groupId: string
+  botId: string
+  seq: number
+  status: PendingRightsStatus
+  base?: BotRights
+  change?: Omit<BotRightsChange, 'groupId'>
+  sent?: Omit<BotRightsChange, 'groupId'> & { expectedVersion: number }
+  optimistic?: BotRights
+  server?: BotRights
+  code?: string
+  conflictKind?: RightsConflictKind
+  changedRoleNames?: string[]
+  reconciled?: boolean
+}
+
 type State = {
   /** What this profile's service has at all. Empty: an older one, or none is connected. */
   offered: ReadonlySet<string>
   entries: ReadonlyMap<string, Entry>
+  /** Pending optimistic bot-rights saves by `[groupId, botId]`. Display only. */
+  pendingRights: ReadonlyMap<string, PendingRightsSave>
   /** Grows when something was let go that is asked again as soon as its place may ask (`useGroupRead`, `when`). */
   turn: number
   /** The open Group and channel for which one of the requests that go first failed. The other Groups wait for it no longer. */
   failed?: object
 }
-export const useGroupPermissions = create<State>(() => ({ offered: new Set(), entries: new Map(), turn: 0 }))
+export const useGroupPermissions = create<State>(() => ({ offered: new Set(), entries: new Map(), pendingRights: new Map(), turn: 0 }))
 
 const get = useGroupPermissions.getState
 const set = useGroupPermissions.setState
@@ -127,6 +155,7 @@ export function forgetAccount() {
   hadPrivate.clear()
   unanswered.clear()
   offices.clear()
+  clearPendingRights(() => true)
   for (const listener of listeners) listener({ account: true })
 }
 
@@ -139,6 +168,7 @@ export function resetPermissions() {
   for (const go of waiting) go()
   underway.clear()
   owed.clear()
+  clearPendingRights(() => true)
   for (const key of [...retries.keys()]) forgetRetry(key)
   for (const listener of listeners) listener({})
   set({ entries: new Map(), failed: undefined })
@@ -151,6 +181,7 @@ export function forgetPermissions(groupId?: string, channelId?: string) {
   if (groupId === undefined) return resetPermissions()
   const gone = (e: Pick<Entry, 'input'>) => e.input.groupId === groupId && (channelId === undefined || e.input.channelId === undefined || e.input.channelId === channelId)
   ended(groupId)
+  if (channelId === undefined) clearPendingRights((g) => g === groupId)
   for (const listener of listeners) listener({ groupId })
   // Cards are of every Group: what is left of them is read again.
   letGo((e) => gone(e) || e.method === 'groups.approvals.list' || e.method === FROM_PHONE)
@@ -221,9 +252,16 @@ function accessChanged(groupId: string) {
   const inside = (e: Pick<Entry, 'method' | 'input'>) => (e.input.groupId === groupId && e.method.startsWith('groups.private.')) || e.method === FROM_PHONE
   ended(groupId)
   letGo(inside)
-  const key = keyOf('groups.features', { groupId })
-  const entry = get().entries.get(key)
-  if (entry) set((s) => ({ entries: new Map(s.entries).set(key, { ...entry, behind: true }) }))
+  const entries = new Map(get().entries)
+  let marked = false
+  for (const [key, entry] of entries) {
+    if (entry.input.groupId !== groupId) continue
+    if (key === keyOf('groups.features', { groupId }) || entry.method === 'groups.rights.read') {
+      entries.set(key, { ...entry, behind: true })
+      marked = true
+    }
+  }
+  if (marked) set({ entries })
   readShown(inside)
 }
 /** Who this person was in each Group when it was last on screen. */
@@ -240,6 +278,7 @@ useGroupsStore.subscribe(({ view }) => {
   offices.set(groupId, { myMemberId, role })
   if (!before || (before.myMemberId === myMemberId && (before.role === 'member' || role === 'owner'))) return
   ended(groupId)
+  clearPendingRights((g) => g === groupId)
   const theirs = (e: Pick<Entry, 'method' | 'input'>) => e.input.groupId === groupId && (e.method === 'groups.rights.read' || e.method === 'groups.receipts.list') || e.method === FROM_PHONE
   letGo(theirs)
   readShown(theirs)
@@ -289,17 +328,26 @@ async function read(key: string, { method, input }: Pick<Entry, 'method' | 'inpu
     while (current() && (ahead.requests || (ahead.reading && ahead.reading.key !== key))) await new Promise<void>((resolve) => ahead.waiting.push(resolve))
     if (!current()) return
     // No place may ask any more: it was covered, or closed, while this waited.
-    if (!asking.has(key)) return void owed.add(key)
+    if (!asking.has(key)) {
+      if (method === 'groups.rights.read') letGo((_, one) => one === key)
+      return void owed.add(key)
+    }
     place = ahead
     place.reading = mine
     const value = await link(method, input as never)
     if (!current()) return
     forgetRetry(key)
     if (method === 'groups.features') notePrivate(input.groupId as string, value as Output<'groups.features'>)
+    if (method === 'groups.rights.read' && !(value as BotRights).canEdit) {
+      dropPendingOnLoss(input.groupId as string, input.botId as string, 'access_denied')
+    }
     put({ value })
   } catch (error) {
     if (!current()) return
     const failed = codeOf(error) ?? 'unavailable'
+    if (method === 'groups.rights.read' && ACCESS_REFUSALS.has(failed)) {
+      dropPendingOnLoss(input.groupId as string, input.botId as string, failed)
+    }
     // What was read before is not shown as if it still held: who can read may just have changed.
     const value = KEPT.has(method) && !isRefusal(failed) ? get().entries.get(key)?.value : undefined
     put({ value, failed })
@@ -321,7 +369,7 @@ async function read(key: string, { method, input }: Pick<Entry, 'method' | 'inpu
  * A read that stays current while it is shown. Without an `input`, or where it is not offered, it is empty. `when`: asked
  * for only while this is true. What was read before stays, and what changed meanwhile is asked once, then.
  */
-export function useGroupRead<M extends GroupPermissionMethod>(method: M, input: Input<M> | undefined, when = true): PermissionRead<M> & { reload(): void } {
+export function useGroupRead<M extends GroupPermissionMethod>(method: M, input: Input<M> | undefined, when = true, fresh = false): PermissionRead<M> & { reload(): void } {
   const offered = useGroupPermissions((s) => s.offered.has(method))
   const key = input && offered ? keyOf(method, input) : ''
   const entry = useGroupPermissions((s) => (key ? s.entries.get(key) : undefined)) as PermissionRead<M> | undefined
@@ -333,14 +381,15 @@ export function useGroupRead<M extends GroupPermissionMethod>(method: M, input: 
   }, [key, method])
   useEffect(() => {
     if (!key) return
+    const wasShown = shown.has(key)
     tally(shown, key, 1)
     if (when) tally(asking, key, 1)
-    if (when && (owed.has(key) || (!get().entries.has(key) && !underway.has(key)))) ask()
+    if (when && (owed.has(key) || (!underway.has(key) && (!get().entries.has(key) || (fresh && !wasShown))))) ask()
     return () => {
       tally(shown, key, -1)
       if (when) tally(asking, key, -1)
     }
-  }, [key, ask, when, turn])
+  }, [key, ask, when, turn, fresh])
   return { value: entry?.value, failed: entry?.failed, behind: entry?.behind, reload: ask }
 }
 
@@ -464,6 +513,7 @@ export const isRefusal = (code: string | undefined) => settled(code) || SETTLED.
 export function showPermission<M extends GroupPermissionMethod>(method: M, input: Input<M>, value: Output<M>): boolean {
   const key = keyOf(method, input)
   if (late.has(value)) {
+    letGo((_, one) => one === key)
     readShown((e) => keyOf(e.method, e.input) === key)
     return false
   }
@@ -506,4 +556,409 @@ export function showCard(card: ApprovalCard, replaces?: string) {
   if (!now) return
   const others = now.cards.filter((c) => c.approvalId !== card.approvalId && c.approvalId !== replaces)
   showPermission('groups.approvals.list', ALL, { ...now, cards: [...others, card] })
+}
+
+// ——— Optimistic bot-rights saves ———
+
+const ACCESS_REFUSALS = new Set(['access_denied', 'forbidden', 'not_available', 'not_found', 'update_required'])
+const isStaleError = (code: string | undefined) => code === 'stale_revision' || code === 'revision_conflict'
+const rightsKey = (groupId: string, botId: string) => JSON.stringify([groupId, botId])
+const rightsSeq = new Map<string, number>()
+const rightsInFlight = new Set<string>()
+type RightsSaveJob = {
+  groupId: string
+  botId: string
+  seq: number
+  base: BotRights
+  change: Omit<BotRightsChange, 'groupId'>
+  optimistic: BotRights
+  sent?: Omit<BotRightsChange, 'groupId'> & { expectedVersion: number }
+  since: string
+  reconciled?: boolean
+}
+const rightsQueued = new Map<string, RightsSaveJob>()
+
+/** Whether two BotRights snapshots say the same thing, ignoring Group revision and tool metadata. */
+export function alikeBotRights(a: BotRights, b: BotRights): boolean {
+  const said = ({ about, skills, abilities, privateAnswers }: BotRights) =>
+    JSON.stringify([
+      { about, skills, ...(privateAnswers ? { privateAnswers } : {}) },
+      abilities.map(({ abilityId, version, to, alone, paused, scope }) => [
+        abilityId, version, to, alone, paused, scope?.filter((s) => s.on).map((s) => s.id)
+      ])
+    ])
+  return said(a) === said(b)
+}
+
+function toolsStillMatch(change: Omit<BotRightsChange, 'groupId'>, fresh: BotRights): boolean {
+  for (const ab of change.abilities) {
+    if (!ab.tools?.length) continue
+    const scope = fresh.abilities.find((a) => a.abilityId === ab.abilityId)?.scope
+    for (const tool of ab.tools) {
+      const cur = scope?.find((s) => s.id === tool.id)?.tool
+      if (!cur || cur.digest !== tool.digest || cur.changed) return false
+    }
+  }
+  return true
+}
+
+const sameHolders = (a: readonly RightHolder[], b: readonly RightHolder[]) => {
+  const norm = (list: readonly RightHolder[]) =>
+    list.map((h) => (h.kind === 'everyone' ? 'everyone' : h.kind === 'role' ? 'role:' + h.roleId : 'person:' + h.memberId)).sort()
+  return JSON.stringify(norm(a)) === JSON.stringify(norm(b))
+}
+
+function rightsMatchesChange(fresh: BotRights, change: Omit<BotRightsChange, 'groupId'>): boolean {
+  if (!fresh.canEdit || fresh.set === false) return false
+  if ((fresh.personal ? fresh.about.trim() : fresh.about) !== (fresh.personal ? change.about.trim() : change.about)) return false
+  const onSkills = fresh.skills.filter((s) => s.on).map((s) => s.id).sort()
+  if (JSON.stringify(onSkills) !== JSON.stringify([...change.skills].sort())) return false
+  if (change.privateAnswers !== undefined || fresh.privateAnswers !== undefined) {
+    if (!sameHolders(fresh.privateAnswers ?? [], change.privateAnswers ?? [])) return false
+  }
+  if (fresh.abilities.length !== change.abilities.length) return false
+  for (const target of change.abilities) {
+    const cur = fresh.abilities.find((a) => a.abilityId === target.abilityId)
+    if (!cur || cur.version !== target.version || cur.paused) return false
+    if (!sameHolders(cur.to, target.to)) return false
+    if (target.alone !== undefined && cur.alone !== target.alone) return false
+    if (target.scope !== undefined) {
+      const curScope = (cur.scope ?? []).filter((s) => s.on).map((s) => s.id).sort()
+      if (JSON.stringify(curScope) !== JSON.stringify([...target.scope].sort())) return false
+    }
+    if (target.tools?.length) {
+      for (const tool of target.tools) {
+        const curTool = cur.scope?.find((s) => s.id === tool.id)?.tool
+        if (!curTool || curTool.digest !== tool.digest || curTool.changed) return false
+      }
+    }
+  }
+  return true
+}
+
+const chosenRoleIds = (change: Omit<BotRightsChange, 'groupId'>): string[] => [
+  ...new Set(
+    [...change.abilities.flatMap((a) => a.to), ...(change.privateAnswers ?? [])].flatMap((h) => (h.kind === 'role' ? [h.roleId] : []))
+  )
+]
+
+function setPendingRights(botKey: string, next: PendingRightsSave | undefined) {
+  const pendingRights = new Map(get().pendingRights)
+  if (next) pendingRights.set(botKey, next)
+  else pendingRights.delete(botKey)
+  set({ pendingRights })
+}
+
+function clearPendingRights(match: (groupId: string, botId: string) => boolean) {
+  const pendingRights = new Map(get().pendingRights)
+  let changed = false
+  for (const key of [...new Set([...pendingRights.keys(), ...rightsQueued.keys()])]) {
+    const [groupId, botId] = JSON.parse(key) as [string, string]
+    if (!match(groupId, botId)) continue
+    rightsQueued.delete(key)
+    rightsSeq.set(key, (rightsSeq.get(key) ?? 0) + 1)
+    if (pendingRights.delete(key)) changed = true
+  }
+  if (changed) set({ pendingRights })
+}
+
+function dropPendingOnLoss(groupId: string, botId: string, code: string) {
+  const botKey = rightsKey(groupId, botId)
+  const existing = get().pendingRights.get(botKey)
+  rightsQueued.delete(botKey)
+  rightsSeq.set(botKey, (rightsSeq.get(botKey) ?? 0) + 1)
+  if (!existing || existing.status === 'refused') {
+    if (existing) setPendingRights(botKey, undefined)
+    return
+  }
+  // Drop all chosen holders/optimistic state immediately; keep only the notice code.
+  setPendingRights(botKey, { groupId, botId, seq: rightsSeq.get(botKey)!, status: 'refused', code })
+}
+
+/** Pending optimistic save state for one bot in a Group (display only). */
+export function usePendingBotRights(groupId: string, botId: string): PendingRightsSave | undefined {
+  const botKey = rightsKey(groupId, botId)
+  return useGroupPermissions((s) => s.pendingRights.get(botKey))
+}
+
+/** Drops any pending save or refusal notice for a bot and shows server state. */
+export function discardPendingBotRights(groupId: string, botId: string) {
+  const botKey = rightsKey(groupId, botId)
+  rightsQueued.delete(botKey)
+  rightsSeq.set(botKey, (rightsSeq.get(botKey) ?? 0) + 1)
+  setPendingRights(botKey, undefined)
+}
+
+/** Caches a rights snapshot only when it is not marked late and not older than the cached version. */
+function cacheRightsIfNewer(groupId: string, botId: string, value: BotRights, checkLate = true): boolean {
+  const entryKey = keyOf('groups.rights.read', { groupId, botId })
+  const cached = get().entries.get(entryKey)?.value as BotRights | undefined
+  if (cached && value.version < cached.version) return false
+  if (checkLate) return showPermission('groups.rights.read', { groupId, botId }, value)
+  asks.set(entryKey, ++count)
+  set((s) => ({ entries: new Map(s.entries).set(entryKey, { method: 'groups.rights.read', input: { groupId, botId }, value }) }))
+  return true
+}
+
+/**
+ * Starts an optimistic bot-rights save in the background. Callers close/settle immediately; this store reconciles
+ * stale revisions, ignores late superseded answers, rolls back refusals, and keeps same-opId state for unknown answers.
+ */
+export function saveBotRights(input: {
+  groupId: string
+  botId: string
+  base: BotRights
+  change: Omit<BotRightsChange, 'groupId'>
+  optimistic: BotRights
+  sent?: Omit<BotRightsChange, 'groupId'> & { expectedVersion: number }
+}) {
+  const { groupId, botId, base, change, optimistic, sent } = input
+  const botKey = rightsKey(groupId, botId)
+  const seq = (rightsSeq.get(botKey) ?? 0) + 1
+  rightsSeq.set(botKey, seq)
+  const since = era + ':' + (ends.get(groupId) ?? 0)
+  setPendingRights(botKey, { groupId, botId, seq, status: 'saving', base, change, optimistic, ...(sent ? { sent } : {}) })
+  const job: RightsSaveJob = { groupId, botId, seq, base, change, optimistic, ...(sent ? { sent } : {}), since }
+  if (rightsInFlight.has(botKey)) {
+    rightsQueued.set(botKey, job)
+    return
+  }
+  void drainRightsQueue(botKey, job)
+}
+
+async function drainRightsQueue(botKey: string, first: RightsSaveJob) {
+  rightsInFlight.add(botKey)
+  let job: RightsSaveJob | undefined = first
+  let nextBase: BotRights | undefined
+  try {
+    while (job) {
+      rightsQueued.delete(botKey)
+      const outcome = await executeRightsSave(botKey, job, nextBase)
+      nextBase = outcome.nextBase
+      if (outcome.stopQueue) {
+        rightsQueued.delete(botKey)
+        break
+      }
+      job = rightsQueued.get(botKey)
+    }
+  } finally {
+    rightsInFlight.delete(botKey)
+    const leftover = rightsQueued.get(botKey)
+    if (leftover && rightsSeq.get(botKey) === leftover.seq) {
+      void drainRightsQueue(botKey, leftover)
+    }
+  }
+}
+
+type SaveOutcome = { nextBase?: BotRights; stopQueue?: boolean }
+
+async function readFreshRights(groupId: string, botId: string): Promise<{ ok: BotRights } | { failed: string }> {
+  try {
+    return { ok: await permissionCall('groups.rights.read', { groupId, botId }) }
+  } catch (error) {
+    return { failed: codeOf(error) ?? 'unavailable' }
+  }
+}
+
+async function readFreshRoles(groupId: string): Promise<{ ok: GroupRoles } | { failed: string }> {
+  try {
+    return { ok: await permissionCall('groups.roles.list', { groupId }) }
+  } catch (error) {
+    return { failed: codeOf(error) ?? 'unavailable' }
+  }
+}
+
+async function executeRightsSave(botKey: string, job: RightsSaveJob, fromPrior: BotRights | undefined): Promise<SaveOutcome> {
+  const { groupId, botId, seq } = job
+  const jobEra = era
+  const isLatest = () => era === jobEra && rightsSeq.get(botKey) === seq
+  const hasQueued = () => era === jobEra && rightsQueued.has(botKey)
+  const compareBase = fromPrior ?? job.base
+  const entryKey = keyOf('groups.rights.read', { groupId, botId })
+  const cachedEntry = get().entries.get(entryKey)
+  const cached = cachedEntry && !cachedEntry.behind ? (cachedEntry.value as BotRights | undefined) : undefined
+  const newest = !job.sent && cached && cached.version >= compareBase.version ? cached : compareBase
+
+  // Guard before sending if we already have a newer cached server state that really conflicts or lost canEdit.
+  if (!job.sent && newest.version > compareBase.version) {
+    if (!newest.canEdit) {
+      if (isLatest()) dropPendingOnLoss(groupId, botId, 'access_denied')
+      return { stopQueue: true }
+    }
+    if (!toolsStillMatch(job.change, newest)) {
+      if (isLatest()) setPendingRights(botKey, { groupId, botId, seq, status: 'conflict', conflictKind: 'tool', base: newest, change: job.change, optimistic: job.optimistic, server: newest, code: 'stale_revision' })
+      return {}
+    }
+    if (rightsMatchesChange(newest, job.change)) {
+      permissionsChanged({ groupId, what: 'approvals' })
+      if (isLatest()) setPendingRights(botKey, undefined)
+      return { nextBase: newest }
+    }
+    if (!alikeBotRights(compareBase, newest)) {
+      if (isLatest()) setPendingRights(botKey, { groupId, botId, seq, status: 'conflict', conflictKind: 'rights', base: compareBase, change: job.change, optimistic: job.optimistic, server: newest, code: 'stale_revision' })
+      return {}
+    }
+  }
+
+  const payload: Omit<BotRightsChange, 'groupId'> & { expectedVersion: number } = job.sent ?? {
+    ...job.change,
+    expectedVersion: newest.version
+  }
+  const answer = await changePermissions('groups.rights.save', botId, { groupId, ...payload })
+  if (era !== jobEra) return { stopQueue: true }
+
+  if ('unknown' in answer) {
+    if (isLatest()) {
+      setPendingRights(botKey, { groupId, botId, seq, status: 'unknown', base: job.base, change: job.change, sent: payload, optimistic: job.optimistic })
+      return {}
+    }
+    // Superseded by a newer rapid edit: refresh once so the newer edit has the latest version (or detects lost access).
+    const read = await readFreshRights(groupId, botId)
+    if (era !== jobEra) return { stopQueue: true }
+    if ('failed' in read) {
+      if (ACCESS_REFUSALS.has(read.failed)) {
+        dropPendingOnLoss(groupId, botId, read.failed)
+        return { stopQueue: true }
+      }
+      return {}
+    }
+    if (!read.ok.canEdit) {
+      cacheRightsIfNewer(groupId, botId, read.ok, false)
+      dropPendingOnLoss(groupId, botId, 'access_denied')
+      return { stopQueue: true }
+    }
+    cacheRightsIfNewer(groupId, botId, read.ok, false)
+    return { nextBase: read.ok }
+  }
+
+  if ('refused' in answer) {
+    const code = answer.refused
+    if (ACCESS_REFUSALS.has(code)) {
+      letGo((_, one) => one === entryKey)
+      readShown((e) => keyOf(e.method, e.input) === entryKey)
+      dropPendingOnLoss(groupId, botId, code)
+      return { stopQueue: true }
+    }
+    if (isStaleError(code)) {
+      const readSince = era + ':' + (ends.get(groupId) ?? 0)
+      const freshRead = await readFreshRights(groupId, botId)
+      if (era !== jobEra) return { stopQueue: true }
+      if ('failed' in freshRead) {
+        if (ACCESS_REFUSALS.has(freshRead.failed)) {
+          letGo((_, one) => one === entryKey)
+          dropPendingOnLoss(groupId, botId, freshRead.failed)
+          return { stopQueue: true }
+        }
+        if (isLatest()) {
+          setPendingRights(botKey, { groupId, botId, seq, status: 'failed', base: job.base, change: job.change, optimistic: job.optimistic, code: freshRead.failed })
+        }
+        return {}
+      }
+      const fresh = freshRead.ok
+      const freshUnchanged = readSince === era + ':' + (ends.get(groupId) ?? 0)
+      if (!fresh.canEdit) {
+        if (freshUnchanged) cacheRightsIfNewer(groupId, botId, fresh, false)
+        dropPendingOnLoss(groupId, botId, 'access_denied')
+        return { stopQueue: true }
+      }
+      if (freshUnchanged) cacheRightsIfNewer(groupId, botId, fresh, false)
+      // If superseded by a newer edit while reconciling, let the newer edit run against fresh.
+      if (!isLatest()) return { nextBase: fresh }
+      if (!toolsStillMatch(job.change, fresh)) {
+        setPendingRights(botKey, { groupId, botId, seq, status: 'conflict', conflictKind: 'tool', base: fresh, change: job.change, optimistic: job.optimistic, server: fresh, code })
+        return {}
+      }
+      if (rightsMatchesChange(fresh, job.change)) {
+        permissionsChanged({ groupId, what: 'approvals' })
+        setPendingRights(botKey, undefined)
+        return { nextBase: fresh }
+      }
+      if (!alikeBotRights(compareBase, fresh)) {
+        setPendingRights(botKey, { groupId, botId, seq, status: 'conflict', conflictKind: 'rights', base: compareBase, change: job.change, optimistic: job.optimistic, server: fresh, code })
+        return {}
+      }
+      if (job.reconciled) {
+        setPendingRights(botKey, { groupId, botId, seq, status: 'conflict', conflictKind: 'rights', base: compareBase, change: job.change, optimistic: job.optimistic, server: fresh, code })
+        return {}
+      }
+      let nextChange = job.change
+      if (job.change.rolesVersion !== undefined) {
+        const rolesRead = await readFreshRoles(groupId)
+        if (era !== jobEra) return { stopQueue: true }
+        if ('failed' in rolesRead) {
+          if (ACCESS_REFUSALS.has(rolesRead.failed)) {
+            dropPendingOnLoss(groupId, botId, rolesRead.failed)
+            return { stopQueue: true }
+          }
+          setPendingRights(botKey, { groupId, botId, seq, status: 'failed', base: fresh, change: job.change, optimistic: job.optimistic, code: rolesRead.failed })
+          return {}
+        }
+        const roles = rolesRead.ok
+        const rolesUnchanged = readSince === era + ':' + (ends.get(groupId) ?? 0)
+        if (rolesUnchanged) showPermission('groups.roles.list', { groupId }, roles)
+        if (!isLatest()) return { nextBase: fresh }
+        if (roles.version !== job.change.rolesVersion) {
+          const roleIds = chosenRoleIds(job.change)
+          if (roleIds.length) {
+            const changedRoleNames = roles.roles.filter((r) => roleIds.includes(r.roleId)).map((r) => r.name)
+            setPendingRights(botKey, { groupId, botId, seq, status: 'conflict', conflictKind: 'roles', base: fresh, change: job.change, optimistic: job.optimistic, server: fresh, code, changedRoleNames })
+            return {}
+          }
+          nextChange = { ...job.change, rolesVersion: roles.version }
+        }
+      }
+      return executeRightsSave(botKey, { ...job, base: fresh, change: nextChange, sent: undefined, reconciled: true }, fresh)
+    }
+    if (isLatest()) {
+      const keepSent = code === 'not_confirmed' && job.sent ? job.sent : undefined
+      setPendingRights(botKey, {
+        groupId, botId, seq,
+        status: keepSent ? 'unknown' : 'failed',
+        base: job.base, change: job.change, optimistic: job.optimistic,
+        ...(keepSent ? { sent: keepSent } : {}),
+        code
+      })
+    }
+    readShown((e) => keyOf(e.method, e.input) === entryKey)
+    return {}
+  }
+
+  // Confirmed save answer.
+  const done = answer.done
+  if (!done.canEdit) {
+    letGo((_, one) => one === entryKey)
+    dropPendingOnLoss(groupId, botId, 'access_denied')
+    return { stopQueue: true }
+  }
+  const shown = cacheRightsIfNewer(groupId, botId, done, true)
+  if (shown) {
+    permissionsChanged({ groupId, what: 'approvals' })
+    if (isLatest()) setPendingRights(botKey, undefined)
+    return { nextBase: done }
+  }
+  if (!isLatest() && !hasQueued()) return { stopQueue: true }
+  // Answer was marked late (e.g. a rights change event fired during the save). Re-read from server before treating anything as confirmed.
+  const readSince = era + ':' + (ends.get(groupId) ?? 0)
+  const freshRead = await readFreshRights(groupId, botId)
+  if (era !== jobEra) return { stopQueue: true }
+  if ('failed' in freshRead) {
+    if (ACCESS_REFUSALS.has(freshRead.failed)) {
+      dropPendingOnLoss(groupId, botId, freshRead.failed)
+      return { stopQueue: true }
+    }
+    if (isLatest()) {
+      setPendingRights(botKey, { groupId, botId, seq, status: 'failed', base: job.base, change: job.change, optimistic: job.optimistic, code: freshRead.failed })
+    }
+    return {}
+  }
+  const fresh = freshRead.ok
+  if (!fresh.canEdit) {
+    if (readSince === era + ':' + (ends.get(groupId) ?? 0)) cacheRightsIfNewer(groupId, botId, fresh, false)
+    dropPendingOnLoss(groupId, botId, 'access_denied')
+    return { stopQueue: true }
+  }
+  if (readSince === era + ':' + (ends.get(groupId) ?? 0)) cacheRightsIfNewer(groupId, botId, fresh, false)
+  permissionsChanged({ groupId, what: 'approvals' })
+  if (isLatest()) setPendingRights(botKey, undefined)
+  return { nextBase: fresh }
 }
