@@ -324,7 +324,9 @@ describe('a joint run', () => {
     expect(chosen(scenarios)).toEqual([BASIC, 'confirm', 'private-start'])
     expect(chosen(scenarios, 'private-start')).toEqual(['private-start'])
     expect(chosen(scenarios, BASIC)).toEqual([BASIC])
-    expect(() => chosen(scenarios, 'nope')).toThrow(/--only takes pair-and-talk, confirm, private-start/)
+    expect(chosen(scenarios, 'private-start, pair-and-talk,private-start')).toEqual(['private-start', BASIC])
+    expect(() => chosen(scenarios, 'nope')).toThrow(/--only takes one or more of pair-and-talk, confirm, private-start, separated by commas \(not nope\)/)
+    expect(() => chosen(scenarios, ' , ')).toThrow(/--only takes one or more/)
   })
 
   it('needs the phone half of a mousse-client checkout', async () => {
@@ -396,7 +398,7 @@ describe('a joint run', () => {
   it('is a command of the bench, which refuses what it does not take with status 2', () => {
     const bench = join(import.meta.dirname, '../scripts/groups-bench.mjs')
     const help = spawnSync(process.execPath, [bench, '--help'], { encoding: 'utf8' })
-    expect(help.stdout).toContain('node scripts/groups-bench.mjs joint --phone <mousse-client checkout> [--only <scenario>]')
+    expect(help.stdout).toContain('node scripts/groups-bench.mjs joint --phone <mousse-client checkout> [--only <scenario>[,<scenario>...]]')
     const wrong = spawnSync(process.execPath, [bench, 'joint', '--sends'], { encoding: 'utf8' })
     expect(wrong.status).toBe(2)
   })

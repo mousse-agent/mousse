@@ -139,6 +139,7 @@ no account are used.
 ```sh
 node scripts/groups-bench.mjs joint --phone ../mousse-client                    # pair-and-talk, then every scenario
 node scripts/groups-bench.mjs joint --phone ../mousse-client --only pair-and-talk
+node scripts/groups-bench.mjs joint --phone ../mousse-client --only private-start,private-restart  # several, in that order
 ```
 
 Mina has the desktop app and owns the Group `Tide joint`, with her bot `Helper`. Jo has the phone app. Bea and Cy have

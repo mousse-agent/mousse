@@ -18,7 +18,7 @@ const USAGE = `Usage:
       The same on the managed server, with a stand-in for Mousse Plus. The phone app only signs in and finds the Group.
   node scripts/groups-bench.mjs prepare --only server,load
       Builds what a load run needs, and nothing else: no app, no Android and no "npm ci".
-  node scripts/groups-bench.mjs joint --phone <mousse-client checkout> [--only <scenario>] [--avd <name>]
+  node scripts/groups-bench.mjs joint --phone <mousse-client checkout> [--only <scenario>[,<scenario>...]] [--avd <name>]
       The phone paired with the desktop on one plain server: what works today (pair-and-talk), then the phone's joint
       scenarios from that checkout. One that is not offered yet is named and not run, and the run does not pass.
   node scripts/groups-bench.mjs load [--smoke] [--fault stalls|stray]
