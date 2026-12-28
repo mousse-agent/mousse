@@ -4,11 +4,13 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { runWithoutGpu } from '../electronWithoutGpu.mjs'
 import { setupApplicationMenu } from '../../../src/main/applicationMenu'
-import { attachZoomShortcuts } from '../../../src/main/zoomShortcuts'
+import { attachZoomShortcuts, keptZoomPreferences } from '../../../src/main/zoomShortcuts'
+import { KEPT_ZOOM_ARGUMENT } from '../../../src/shared/keptZoom'
 
 /**
  * The main window opened from a new folder each time, as at every start of an AppImage, with the app's own zoom keys
- * and menu. Each entry of the evidence is the pixel ratio the page's first script saw.
+ * preload, zoom keys and menu. Each zoom in the evidence is the pixel ratio the page's first script saw, then the one the
+ * loaded page has. The main process is busy as each page arrives, so Chromium's own correction comes too late.
  */
 const directory = process.env.MOUSSE_WINDOW_ZOOM_DIRECTORY!
 app.setPath('userData', join(directory, 'user-data'))
@@ -22,13 +24,39 @@ const page = (folder: string): string => {
   return file
 }
 
-async function open(folder: string): Promise<{ window: BrowserWindow; first: number }> {
-  const window = new BrowserWindow({ width: 800, height: 600, show: false })
-  attachZoomShortcuts(window.webContents, join(directory, 'user-data', 'window-zoom.json'))
+const zooms = (window: BrowserWindow): Promise<number[]> => window.webContents.executeJavaScript('[first, devicePixelRatio]')
+
+/** Main hears of a page only some time after it has run its first script, as on a busy computer. */
+let busy = 0
+const beBusyAsPagesArrive = (window: BrowserWindow): void => {
+  // Electron's own event for it, which its types leave out: Chromium sends the page to the window right after.
+  window.webContents.on('-ready-to-commit-navigation' as 'did-navigate', () => setImmediate(() => {
+    busy += 1
+    for (const until = Date.now() + 250; Date.now() < until;);
+  }))
+}
+
+async function open(folder: string): Promise<{ window: BrowserWindow; zooms: number[] }> {
+  const file = join(directory, 'user-data', 'window-zoom.json')
+  const window = new BrowserWindow({
+    width: 800,
+    height: 600,
+    show: false,
+    webPreferences: { preload: join(directory, 'preload.cjs'), sandbox: false, ...keptZoomPreferences(file), additionalArguments: [KEPT_ZOOM_ARGUMENT] }
+  })
+  attachZoomShortcuts(window.webContents, file)
+  beBusyAsPagesArrive(window)
   await window.loadFile(page(folder))
   window.show()
   window.webContents.focus()
-  return { window, first: await window.webContents.executeJavaScript('first') as number }
+  return { window, zooms: await zooms(window) }
+}
+
+async function loadAgain(window: BrowserWindow): Promise<number[]> {
+  const loaded = once(window.webContents, 'did-finish-load')
+  window.webContents.reload()
+  await loaded
+  return zooms(window)
 }
 
 const choose = (label: string): void => {
@@ -48,7 +76,7 @@ void (async () => {
   const evidence: Record<string, unknown> = {}
 
   const start = await open('one')
-  evidence.start = start.first
+  evidence.start = start.zooms
   await press(start.window, '=')
   choose('Zoom In')
   start.window.destroy()
@@ -60,7 +88,14 @@ void (async () => {
   other.destroy()
 
   const kept = await open('two')
-  evidence.afterKeyAndMenu = kept.first
+  evidence.afterKeyAndMenu = kept.zooms
+  evidence.afterReload = await loadAgain(kept.window)
+  // A page that crashed gets a new process, which knows nothing of the zoom.
+  const gone = once(kept.window.webContents, 'render-process-gone')
+  kept.window.webContents.forcefullyCrashRenderer()
+  await gone
+  evidence.afterCrash = await loadAgain(kept.window)
+  kept.window.webContents.focus()
   // A browser page in the window has the keyboard: the menu zooms that page only.
   const browser = new WebContentsView()
   kept.window.contentView.addChildView(browser)
@@ -73,14 +108,15 @@ void (async () => {
   kept.window.destroy()
 
   const afterBrowser = await open('three')
-  evidence.afterBrowserPage = afterBrowser.first
+  evidence.afterBrowserPage = afterBrowser.zooms
   await press(afterBrowser.window, '0')
   afterBrowser.window.destroy()
 
   const afterReset = await open('four')
-  evidence.afterReset = afterReset.first
+  evidence.afterReset = afterReset.zooms
   afterReset.window.destroy()
 
+  evidence.busy = busy
   writeFileSync(join(directory, 'evidence.json'), JSON.stringify(evidence))
   app.exit(0)
 })().catch((error) => {
