@@ -31,6 +31,7 @@ import type { SidebarTab } from '../stores/sidebarTabFollow'
 import { useChatsStore } from '../stores/chatsStore'
 import { archiveThread, setThreadArchived, createAndSelectNoProjectThread, createAndSelectProjectThread, hideThreads, listProjectAndStartThread, selectThread } from '../lib/threadActions'
 import { useShownBotThread } from '../lib/botThread'
+import { isLastUsedThread, useLastUsedThread } from '../lib/lastUsedThread'
 import { draftedThreadIds, draftedThreadsKey, unsentChatTitle, withUnsentChats } from '../lib/sidebarDrafts'
 import { withNewChatActivity } from '../lib/newChats'
 import { discardNewChat } from '../lib/newChatSends'
@@ -532,6 +533,8 @@ interface SidebarThreadRowProps {
   /** The name of the computer that holds the thread, for one of another computer. */
   computerName?: string
   active: boolean
+  /** The thread used last, beside the open one: its row has a faint fill. */
+  lastUsed: boolean
   hasOpenSubagent: boolean
   tabStop: boolean
   dropLine: '' | ' drop-after' | ' drop-before'
@@ -546,7 +549,7 @@ interface SidebarThreadRowProps {
  */
 const SidebarThreadRow = memo(function SidebarThreadRow({
   thread, root, layout, inNeedsMe, inTree, clipped, actions, archiveMotion, unmade, unsentChat, activity, live, awaitsApproval,
-  renamingName, generatingTitle, regeneratingTitle, group, lineShows, hue, projectColors, computerName, active, hasOpenSubagent, tabStop, dropLine,
+  renamingName, generatingTitle, regeneratingTitle, group, lineShows, hue, projectColors, computerName, active, lastUsed, hasOpenSubagent, tabStop, dropLine,
   menuOpen, menuExpanded, speaking
 }: SidebarThreadRowProps) {
   countRender(`SidebarRow:${thread.id}`)
@@ -596,7 +599,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow({
   return (
 
     <div
-      className={`threads-sidebar-thread-container${speaking ? ' speaking' : ''}${dropLine}`}
+      className={`threads-sidebar-thread-container${lastUsed ? ' last-used' : ''}${speaking ? ' speaking' : ''}${dropLine}`}
       data-pinned={(Boolean(thread.pinnedAt) && !isArchived) || undefined}
       inert={clipped || archiveMotion === 'leave' || undefined}
       // Past a group's preview of 5: folded away until Show more (threads-sidebar.css).
@@ -1167,6 +1170,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     () => (activeThreadId ? openSubagentParentRow(activeThreadId, threads) : null),
     [activeThreadId, threads]
   )
+  const lastUsedThread = useLastUsedThread(openSubagentParentId ?? activeThreadId)
 
   // A new chat is composer state, not a conversation, until its first message is sent: before that it is listed
   // only by its draft (`unsentChats`).
@@ -2080,6 +2084,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
         projectColors={threadProjectColors}
         computerName={thread.node ? nameOfComputer(thread.node) : undefined}
         active={activeThreadId === thread.id}
+        lastUsed={isLastUsedThread(lastUsedThread, thread)}
         hasOpenSubagent={openSubagentParentId === thread.id}
         tabStop={inTree && treeTabStop === `thread:${thread.id}`}
         dropLine={!inNeedsMe && rowDrop?.type === 'thread' && rowDrop.id === thread.id ? (rowDrop.after ? ' drop-after' : ' drop-before') : ''}

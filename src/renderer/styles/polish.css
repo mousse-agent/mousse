@@ -54,6 +54,8 @@
   --ui-menu-drop: 0 16px 44px rgba(0, 0, 0, 0.42), 0 2px 8px rgba(0, 0, 0, 0.2);
 
   --ui-hover: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  /* The thread used last, in the thread list: under hover's step, neutral in every theme. */
+  --last-used-row-fill: color-mix(in srgb, var(--text-primary) 4.5%, transparent);
   /* The selected main-area tab: a quiet neutral fill. */
   --main-tab-selected: color-mix(in srgb, var(--text-primary) 9%, transparent);
   --ui-pressed: color-mix(in srgb, var(--text-primary) 10%, transparent);
