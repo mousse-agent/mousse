@@ -35,6 +35,8 @@ export function GroupApprovalCard({ card, me, botName }: { card: ApprovalCard; m
       setWaiting(what)
       return setProblem(CANT_CONFIRM)
     }
+    // Nothing was sent now. What an earlier press left open stays open.
+    if ('refused' in answer && answer.refused === 'not_confirmed') return setProblem(waiting ? CANT_CONFIRM : refusedWords(answer.refused))
     setWaiting(undefined)
     if ('refused' in answer) {
       setProblem(answer.refused === 'approval_void' || answer.refused === 'expired' ? '' : refusedWords(answer.refused))

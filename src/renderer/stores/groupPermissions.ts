@@ -307,6 +307,14 @@ export async function changePermissions<M extends GroupPermissionMethod>(
     return { done }
   } catch (error) {
     const code = codeOf(error)
+    // This time nothing was sent. A try before it may have been, and is still finished under its own ID.
+    if (code === 'not_confirmed') {
+      if (since === era) {
+        if (before) unanswered.set(slot, before)
+        else unanswered.delete(slot)
+      }
+      return { refused: code }
+    }
     if (!isRefusal(code)) return { unknown: true }
     if (since === era) unanswered.delete(slot)
     return { refused: code! }
