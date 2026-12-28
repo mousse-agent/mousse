@@ -34,7 +34,7 @@ async function run(overrides = {}, replace = false, revoke = false) {
       signed: { ...signed, profileId: 'local', isolatedProfileId: pin.profileId, ...(replace && { to: 'other' }) }
     } as unknown as Awaited<ReturnType<DelegationSource['verified']>>
   })
-  const take = vi.fn(async () => ({ ...ids, signed, selection, expires: Date.now() + 60_000, ...overrides }))
+  const take = vi.fn(async () => ({ ...ids, signed, selection, snapshot: {}, confirmations: [], expires: Date.now() + 60_000, ...overrides }))
   await new Promise<void>(resolve => {
     wakes.bind(async () => ({ ports, open, close: async () => resolve() }))
     const frame = { ev: 'groups.wake', ...ids }
@@ -44,6 +44,10 @@ async function run(overrides = {}, replace = false, revoke = false) {
   expect(take).toHaveBeenCalledTimes(1)
   return open
 }
+
+it.each([{ snapshot: undefined }, { snapshot: [] }, { confirmations: null }, { confirmations: {} }])('rejects incomplete policy evidence %j', async value => {
+  expect(await run(value)).not.toHaveBeenCalled()
+})
 
 it.each([undefined, 0, -1, NaN, 'tomorrow'])('rejects a missing, expired or malformed deadline %s', async expires => {
   expect(await run({ expires })).not.toHaveBeenCalled()
