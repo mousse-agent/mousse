@@ -410,11 +410,13 @@ export type DeviceList = Group & {
   next?: string
 }
 export type DevicesInput =
+  | (Group & { action: 'link' })
   | (Group & { action: 'list'; cursor?: string; revoked?: boolean })
   | (Edit & { action: 'approve'; requestId: string })
   | (Edit & { action: 'revoke'; deviceId: string })
   | { action: 'add'; operationId: string; group: string; memberId: string; server?: string }
 export type DevicesResult =
+  | (Group & { locator: string; expires: number })
   | DeviceList
   | (Revision & { deviceId: string })
   | Revision
