@@ -130,9 +130,12 @@ function checkConsent(row: OwnerRecord) {
 export function card(row: OwnerRecord): ApprovalCard {
   const { context, answer, approvalId, changed, state, sentAs, until } = row
   const { groupId, channelId, conversationId, botId, askerId, askerName, messageId, question, audience } = context
+  // The verified audience is part of the signed card, even with the Group closed.
+  const botName = audience.bots.find(bot => bot.botId === botId)?.name
   const expires = context.started + DAY
   return structuredClone({
     groupId, channelId, conversationId, botId, askerId, askerName, messageId, question, audience,
+    ...(typeof botName === 'string' && botName.trim() ? { botName } : {}),
     approvalId, state, changed, expires, sentAs, until, canToday: context.canToday && state === 'open',
     text: answer.text, files: answer.files.map(describeFile), nothing: answer.nothing,
     digest: cardDigest(row)

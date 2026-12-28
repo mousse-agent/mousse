@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { ApprovalCard, GroupPermissionCalls } from '../../../shared/groupPermissions'
-import { emptyAnswer, prepareAnswer, visible, type Answer } from './answer'
+import { emptyAnswer, prepareAnswer, visible, visibleAnswer, type Answer } from './answer'
 import {
   card, checkReaders, consentDigest, DAY, digest, fail, OwnerStream,
   type ApprovalPorts, type Delivery, type DraftContext, type OwnerRecord, type Selection
@@ -182,7 +182,7 @@ export class GroupApprovals {
     if (!input.withoutOthersSource && changed.some(change => change !== 'readers')) fail('approval_void')
     const answer = input.withoutOthersSource ? await this.draft(c, selection) : row.answer
     if (input.text !== undefined) {
-      if (answer.nothing || !visible(input.text) || [...input.text].length > 4000 || (!input.text.trim() && !answer.files.length)) fail('approval_void')
+      if (answer.nothing || !visibleAnswer(input.text) || [...input.text].length > 4000 || (!input.text.trim() && !answer.files.length)) fail('approval_void')
       answer.text = input.text
       changed.push('text')
     }
@@ -229,7 +229,7 @@ export class GroupApprovals {
     if (repeat && row.state === 'today' && this.stream.time(row) >= (row.until ?? fail())) {
       row = await this.refresh(row)
     }
-    let receipt = await this.ports.lookup(id)
+    let receipt = await this.ports.lookup(id).catch(() => fail())
     if (receipt === 'unknown') fail()
     if (receipt === 'absent') {
       const current = await this.refresh(row, true)
@@ -256,10 +256,13 @@ export class GroupApprovals {
     if (typeof sentAs !== 'string' || !sentAs) fail()
     const repeatId = repeat && digest(['repeat', repeat])
     const ended = row.state === 'ended' || (row.until !== undefined && this.stream.time(row) >= row.until)
+    // Publication has already succeeded. A competing owner update or a lost
+    // append reply leaves bookkeeping uncertain. Recovery reads the head and
+    // looks up the same delivery ID before it can consider another send.
     return this.stream.write({
       ...row, pending: undefined, sentAs: row.sentAs ?? sentAs, state: ended ? 'ended' : row.until ? 'today' : 'sent',
       operations: row.operations.map(op => op.id === repeatId ? { ...op, repeatSentAs: sentAs } : op)
-    })
+    }).catch(() => fail())
   }
 
   /** A repeat takes no new words, files or destination. The new signed request
