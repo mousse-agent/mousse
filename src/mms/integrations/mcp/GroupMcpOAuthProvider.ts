@@ -6,6 +6,7 @@ import { isIP } from 'node:net'
 import { isAbsolute, join } from 'node:path'
 import { Readable } from 'node:stream'
 import type { McpServerConfig } from '../../../shared/integrations'
+import { fsyncDirectorySync } from '../../data/AtomicFs'
 import { isPublicAddress } from '../../net-public/publicFetch'
 import type { SecretCodec } from '../../providers/secretCodec'
 import { mcpConfigRevision } from './connectionKey'
@@ -229,9 +230,10 @@ export function groupMcpOAuth(options: GroupMcpOAuthOptions) {
         requireValid(encrypted && encrypted.length > 0 && !encrypted.equals(Buffer.from(plain)) && codec.decrypt(encrypted) === plain)
         mkdirSync(dir, { recursive: true, mode: 0o700 })
         requireValid(lstatSync(dir).isDirectory())
-        writeFileSync(tmp, encrypted, { flag: 'wx', mode: 0o600 })
+        writeFileSync(tmp, encrypted, { flag: 'wx', mode: 0o600, flush: true })
         check(active)
         renameSync(tmp, path)
+        fsyncDirectorySync(dir)
       } catch {
         return unavailable()
       } finally {
@@ -280,6 +282,7 @@ export function groupMcpOAuth(options: GroupMcpOAuthOptions) {
         if (!folder) return
         requireValid(folder.isDirectory())
         rmSync(path, { force: true })
+        fsyncDirectorySync(dir)
       } catch {
         return unavailable()
       }
