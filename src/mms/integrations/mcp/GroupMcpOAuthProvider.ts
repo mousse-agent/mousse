@@ -26,7 +26,7 @@ export interface GroupMcpOAuthOptions {
 }
 
 type Grant = { binding: string; generation: string; access: string; expires: number }
-type Transport = { fetch: typeof fetch; lifetime: AbortSignal }
+type Transport = { fetch: typeof fetch; lifetime: AbortSignal; grantId: string }
 const sessions = new Map<string, AbortController>()
 
 function unavailable(): never {
@@ -267,7 +267,8 @@ export function groupMcpOAuth(options: GroupMcpOAuthOptions) {
             return unavailable()
           }
         }
-        return { fetch: authenticated, lifetime: active }
+        // A fresh grant must never silently inherit a previous account's tool selections.
+        return { fetch: authenticated, lifetime: active, grantId: digest([binding, generation]) }
       } catch {
         return undefined
       }

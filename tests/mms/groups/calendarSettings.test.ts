@@ -153,13 +153,19 @@ it('binds only watched owner choices, retains exact saved pins and invalidates o
   expect(scope.revoke).toHaveBeenCalledTimes(2)
   const removed = await open()
   expect((await removed()).abilities[0].paused).toBe('changed')
+  await tools['groups.tools.signIn']({ groupId, toolId, attemptId: 'replacement' })
+  const replacement = await open()
+  const after = (await replacement()).abilities[0]
+  expect(after.paused).toBe('changed')
+  expect(after.scope![0].id).toEqual(resource.id)
+  expect(after.scope![0].tool!.digest).not.toBe(resource.tool!.digest)
   identity.epoch = '8'.repeat(64)
-  await expect(removed()).rejects.toThrow()
+  await expect(replacement()).rejects.toThrow()
   expect(groups.hasCalendarOwner()).toBe(false)
   // The old catalogue may still be in the provider's cache during login handover.
   await open()
   expect(groups.hasCalendarOwner()).toBe(false)
-  expect(callback).toHaveBeenCalledOnce()
+  expect(callback).toHaveBeenCalledTimes(2)
 })
 
 it('omits settings without a verified isolated catalogue, vault or current owner', () => {
