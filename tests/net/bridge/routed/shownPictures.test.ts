@@ -15,6 +15,7 @@ import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { TurnInput, TurnResult, TurnSink } from '../../../../src/mms/harness/adapter'
 import { forgetResolvedSensitiveFolders } from '../../../../src/mms/files/sensitiveFolders'
+import { MmsRemoteBackend } from '../../../../src/mms/bridge/remote/MmsBackend'
 import { dispatchMethod } from '../../../../src/mms/protocol/handlers'
 import { testHarness } from '../../../../src/mms/run/testkit/harness'
 import { shownPicturesOf } from '../../../../src/shared/handedFiles'
@@ -124,7 +125,7 @@ it('stays when the turn\'s next command deletes or rewrites it, here, on another
   expect(saved?.shownPictures?.map((picture) => picture.name).sort()).toEqual(['gone.png', 'rewritten.png'])
 }, 60_000)
 
-it('says its size with the reply, to a window here and to another computer, also once the file is gone', async () => {
+it('says its size with the reply, to a window here, to another computer and to a phone, also once the file is gone', async () => {
   const { owner, mms, id, file, turn, replies } = await thread()
   const head = Buffer.alloc(16)
   head.write('\0\0\0\rIHDR', 'latin1')
@@ -140,6 +141,8 @@ it('says its size with the reply, to a window here and to another computer, also
   const there = await owner.call('thread.snapshot', { threadId: id })
   expect(there.ok && sizes((there.result as { messages: unknown }).messages)).toEqual(expected)
   expect(sizes([await mms.threads.readMessage(id, replies()[0]!.id)])).toEqual(expected)
+  // What a phone gets as it opens the thread.
+  expect(sizes((new MmsRemoteBackend(mms).snapshot(id) as { messages: unknown }).messages)).toEqual(expected)
 }, 60_000)
 
 it('is read from another computer only while that has Full here', async () => {
