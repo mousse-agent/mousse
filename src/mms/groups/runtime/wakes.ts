@@ -53,6 +53,8 @@ export class DelegationWakes {
     const stop = new AbortController()
     this.active.set(wakeId, { groupId, stop })
     let acquired: Binding | undefined
+    let expires = 0
+    let timer: ReturnType<typeof setTimeout> | undefined
     const run = async () => {
       if (stop.signal.aborted || !current()) return
       const binding = await resolve({ groupId, requestId }, stop.signal)
@@ -60,7 +62,8 @@ export class DelegationWakes {
       if (!binding || stop.signal.aborted || !current()) return
       const ports: AbilityPorts = {
         ...binding.ports,
-        active: (profile, group) => !stop.signal.aborted && current() && binding.ports.active(profile, group)
+        active: (profile, group) => !stop.signal.aborted && (!expires || Date.now() < expires) &&
+          current() && binding.ports.active(profile, group)
       }
       if (ports.profileId !== this.profileId || ports.groupId !== groupId) return
       let used = false
@@ -72,7 +75,12 @@ export class DelegationWakes {
           const value = await take(wakeId, signal)
           if (signal.aborted || !ports.active(profile, group) || !record(value) ||
               value.groupId !== group || value.requestId !== request || value.wakeId !== wakeId ||
-              Object.keys(value).length !== 5 || !record(value.signed) || !record(value.selection)) return
+              Object.keys(value).length !== 6 || !record(value.signed) || !record(value.selection) ||
+              typeof value.expires !== 'number' || !Number.isSafeInteger(value.expires)) return
+          expires = value.expires
+          const remaining = expires - Date.now()
+          if (remaining <= 0 || remaining > 2_147_483_647) return
+          timer = setTimeout(() => stop.abort(), remaining)
           const { signed, selection } = value
           if (selection.isolatedProfileId !== ports.isolatedProfileId || ports.isolatedProfileId === profile ||
               !ports.isolatedProfileId || !record(signed.call) || selection.resourceId !== signed.call.resource ||
@@ -98,6 +106,7 @@ export class DelegationWakes {
     }
     // Do not re-enter the native pipe while it is still parsing an event batch.
     void Promise.resolve().then(run).finally(async () => {
+      clearTimeout(timer)
       stop.abort()
       try {
         await acquired?.close?.()

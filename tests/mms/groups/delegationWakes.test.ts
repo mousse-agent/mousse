@@ -34,7 +34,7 @@ async function run(overrides = {}, replace = false, revoke = false) {
       signed: { ...signed, profileId: 'local', isolatedProfileId: pin.profileId, ...(replace && { to: 'other' }) }
     } as unknown as Awaited<ReturnType<DelegationSource['verified']>>
   })
-  const take = vi.fn(async () => ({ ...ids, signed, selection, ...overrides }))
+  const take = vi.fn(async () => ({ ...ids, signed, selection, expires: Date.now() + 60_000, ...overrides }))
   await new Promise<void>(resolve => {
     wakes.bind(async () => ({ ports, open, close: async () => resolve() }))
     const frame = { ev: 'groups.wake', ...ids }
@@ -44,6 +44,11 @@ async function run(overrides = {}, replace = false, revoke = false) {
   expect(take).toHaveBeenCalledTimes(1)
   return open
 }
+
+it.each([undefined, 0, -1, NaN, 'tomorrow'])('rejects a missing, expired or malformed deadline %s', async expires => {
+  expect(await run({ expires })).not.toHaveBeenCalled()
+  expect(delivered).not.toHaveBeenCalled()
+})
 
 it('delivers only once for an exact signed step and matching local tool', async () => {
   await run()
