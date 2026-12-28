@@ -144,6 +144,13 @@ node scripts/groups-bench.mjs joint --phone ../mousse-client --only pair-and-tal
 Mina has the desktop app and owns the Group `Tide joint`, with her bot `Helper`. Jo has the phone app. Bea and Cy have
 the native client, without an app around it.
 
+Mina makes the Group in the desktop app's own dialog ("selfhost your spaces"), with the setup link and code the server
+writes when it is started to pair with its creator. So the desktop's own Groups client makes it, and its first record
+makes it a Group of one server with no keeper. A Group made with the server's command line has no such record.
+No app can admit somebody to a private server by their key, so Jo's phone, Bea, Cy and the bot are admitted with the
+server's command line while the server is stopped. Those changes are signed by Mina's owner key, read from her own
+client's files while it is stopped too.
+
 1. **Pairing.** This is real, through the desktop's own calls. `netEngine.invite` makes a Pair with IP invitation. The
    phone types its address and code. `netEngine.approve` then gives Full access. The desktop app runs the debug
    networking helper with Mousse Plus turned off (`MOUSSE_NET_PLUS_URL=off`). The phone reaches the desktop, and the

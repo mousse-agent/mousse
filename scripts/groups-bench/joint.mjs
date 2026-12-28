@@ -9,13 +9,13 @@
 // A part that neither the apps nor the Group offer yet, or that the bench cannot do yet, is `lacking`: a scenario that
 // needs it is not run and ends as "not offered yet", with what is missing named. It never counts as passed.
 import { randomBytes } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { NativeDevice } from './device.mjs'
 import { Failed, until } from './lib.mjs'
 import { pairPhone, setPhoneAccess, turnOnNetworking } from './pairing.mjs'
-import { differences, readRecord } from './record.mjs'
+import { differences, readGeneral, readGroups, readRecord } from './record.mjs'
 
 export const GROUP = 'Tide joint'
 export const CHANNEL = 'general'
@@ -162,46 +162,86 @@ export async function readOffers({ checkout, desktop, member }) {
 }
 
 /**
- * Starts the server, the desktop app and the members' clients, makes the Group, starts the phone app and gives the world
- * of the phone's scenarios. `up`: what the run started, which it takes down (server, desktop, phone, and here also `b`,
- * `c` and the proxies). `FaultProxy`: mousse-client's (scripts/joint-check/fault-proxy.mjs).
+ * The key of the Group's owner as Mina's own Groups client keeps it for a Group it created (`creations` in its
+ * `client.sqlite`, the raw 32 bytes the server's command line also reads). Only while that client is stopped: it holds
+ * its database alone while it runs.
+ */
+export function ownerKeyOf(folder, group) {
+  const db = new DatabaseSync(join(folder, 'client.sqlite'), { readOnly: true })
+  try {
+    const row = db.prepare("SELECT secret FROM creations WHERE state = 'created' AND hex(grp) = ?").get(group.toUpperCase())
+    if (!row || row.secret.length !== 32) throw new Failed("Mina's client keeps no owner key for the Group it created")
+    return Buffer.from(row.secret)
+  } finally {
+    db.close()
+  }
+}
+
+/**
+ * Starts the server, the desktop app and the members' clients, has Mina make the Group in the desktop app, starts the
+ * phone app and gives the world of the phone's scenarios. `up`: what the run started, which it takes down (server,
+ * desktop, phone, and here also `b`, `c` and the proxies). `FaultProxy`: mousse-client's (scripts/joint-check/fault-proxy.mjs).
+ *
+ * The Group is made by the desktop's own Groups client, through its own dialog with the server's setup link and code,
+ * so it is a Group of one server with no keeper (its first record says so; one made with the server's command line has
+ * none). No app can admit somebody by their key on a private server, so Jo's phone, Bea, Cy and the bot are admitted
+ * with the server's command line, signed by Mina's owner key from her own client, while the server is stopped.
  */
 export async function createJointWorld({ up, needs, place, step, FaultProxy, checkout }) {
   const { server, desktop, phone } = up
   const profile = () => randomBytes(16).toString('hex')
   const alias = 'groups-joint-0'
-  let minaFolder, phoneKey, made
-  await step('The server gets its keys and certificate', 'bench', () => server.prepare())
+  let minaFolder, phoneKey, group
+  await step('The server gets its keys and certificate, and waits for its creator', 'bench', async () => {
+    server.pairCreator = true
+    await server.prepare()
+  })
   await Promise.all([
-    step('The desktop app makes its profile', 'bench', async () => void (minaFolder = await desktop.makeProfile())),
+    step('The desktop app makes its profile', 'bench', async () => {
+      minaFolder = await desktop.makeProfile()
+      server.provision(minaFolder, { profileId: profile(), groups: [] })
+    }),
     step('An emulator of its own starts, with the phone app', 'bench', async () => {
       await phone.start()
       await phone.install(needs.phone)
       phoneKey = await phone.makeKey(needs.keys, alias)
     }),
   ])
+  await step(`Mina makes ${GROUP} on the server in the desktop app, with its setup link and code`, 'desktop screen', async () => {
+    const before = new Set(readGroups(server.data))
+    await server.start()
+    const setup = await server.creatorCode()
+    await desktop.start()
+    await desktop.enter()
+    await desktop.makeServerGroup(GROUP, setup)
+    group = await until('the server holds the new Group', 60_000, () => readGroups(server.data).find((one) => !before.has(one)))
+    await until('the desktop lists the Group', 60_000, async () => ((await desktop.request('groups.list', {})).groups ?? []).some((one) => one.name === GROUP) || undefined)
+  })
+  const made = { group, general: readGeneral(server.data, group) }
   const keys = {}
-  await step(`Mina makes the Group with Jo, Bea and Cy, and her bot ${BOT}`, 'server command line', async () => {
-    keys.owner = await server.keygen('mina.key')
-    made = await server.makeGroup({ name: GROUP, owner: NAMES.owner, ownerKey: 'mina.key', member: NAMES.phone, memberPublicKey: phoneKey })
+  await step(`Jo's phone, Bea, Cy and Mina's bot ${BOT} are admitted, signed by Mina's owner key (server command line)`, 'server command line', async () => {
+    await desktop.stop()
+    await server.stop()
+    writeFileSync(server.file('mina-owner.key'), ownerKeyOf(minaFolder, group), { mode: 0o600 })
     const apply = async (...verb) => {
-      const revision = /revision (\d+)/.exec(await server.cli(server.data, 'mina.key', made.group, 'show'))?.[1]
-      return (await server.cli(server.data, 'mina.key', made.group, 'apply', await server.cli('op'), revision, ...verb)).split(' ')[0]
+      const revision = /revision (\d+)/.exec(await server.cli(server.data, 'mina-owner.key', group, 'show'))?.[1]
+      return server.cli(server.data, 'mina-owner.key', group, 'apply', await server.cli('op'), revision, ...verb)
     }
+    await apply('member', NAMES.phone, phoneKey)
     for (const who of ['b', 'c']) await apply('member', NAMES[who], (keys[who] = await server.keygen(`${who}.key`)))
     await apply('bot', BOT, await server.keygen('bot.key'))
-    const shown = await server.cli(server.data, 'mina.key', made.group, 'show')
+    const shown = await server.cli(server.data, 'mina-owner.key', group, 'show')
+    made.ownerId = /^owner ([0-9a-f]{32}) /m.exec(shown)?.[1]
     made.botId = new RegExp(`^bot ([0-9a-f]{32}) ${BOT} owner`, 'm').exec(shown)?.[1]
     made.members = Object.fromEntries([...shown.matchAll(/^(?:owner|admin|member) ([0-9a-f]{32}) (.+)$/gm)].map(([, id, name]) => [name, id]))
-    if (!made.botId || Object.keys(made.members).length !== 4) throw new Failed('the server command line did not make the Group as asked')
+    if (!made.ownerId || !made.botId || Object.keys(made.members).length !== 4) throw new Failed('the server command line did not admit everybody as asked')
   })
   const links = { computer: undefined, server: new FaultProxy({ target: { host: '127.0.0.1', port: server.port } }) }
   up.links = links
   await step('Everybody gets the way to the server; the phone through a fault proxy of its own', 'bench', async () => {
-    server.provision(minaFolder, { profileId: profile(), groups: [made.group], keys: { [made.group]: 'mina.key' } })
-    for (const who of ['b', 'c']) server.provision(place(who), { profileId: profile(), groups: [made.group], keys: { [made.group]: `${who}.key` } })
+    for (const who of ['b', 'c']) server.provision(place(who), { profileId: profile(), groups: [group], keys: { [group]: `${who}.key` } })
     const { port } = await links.server.listen()
-    await phone.provision({ server, port, profileId: profile(), enrollments: [{ group: made.group, alias, publicKey: phoneKey }] })
+    await phone.provision({ server, port, profileId: profile(), enrollments: [{ group, alias, publicKey: phoneKey }] })
     await server.start()
   })
   const people = {}
@@ -212,23 +252,23 @@ export async function createJointWorld({ up, needs, place, step, FaultProxy, che
       await up[who].place()
     }
   })
-  await step('The desktop app starts, with networking on', 'desktop screen', async () => {
+  await step('The desktop app starts again, with networking on', 'desktop screen', async () => {
     await desktop.start()
-    await desktop.enter()
+    await desktop.enterAgain()
     await turnOnNetworking(desktop)
   })
 
   const status = await desktop.request('netEngine.status', {})
   const world = {
     phone, people, links,
-    place: { group: GROUP, groupId: made.group, channel: CHANNEL, channelId: made.general, bot: BOT, botId: made.botId, me: NAMES.phone, owner: NAMES.owner },
+    place: { group: GROUP, groupId: group, channel: CHANNEL, channelId: made.general, bot: BOT, botId: made.botId, me: NAMES.phone, owner: NAMES.owner },
     members: made.members,
     // The desktop offers the personal bot routes only to a phone of the bot's owner (src/shared/bridge/phoneGroups.ts).
     phoneAsOwner: lacking("the phone is Jo's own member, not a device of Mina, the bot's owner: the server's command line can add a member but not a device to one, and the phone app cannot ask to join as one"),
     phoneKey,
     server: {
-      bots: ({ channelId }) => serverBots(server.data, made.group, channelId, made.ownerId).filter((bot) => bot.botId !== made.botId),
-      private: ({ channelId }) => serverPrivate(server.data, made.group, channelId),
+      bots: ({ channelId }) => serverBots(server.data, group, channelId, made.ownerId).filter((bot) => bot.botId !== made.botId),
+      private: ({ channelId }) => serverPrivate(server.data, group, channelId),
       request: lacking('the bench reads no request from the server yet, as no client offers requests'),
     },
     computer: {
@@ -238,7 +278,7 @@ export async function createJointWorld({ up, needs, place, step, FaultProxy, che
       restart: async () => {
         await desktop.stop()
         await desktop.start()
-        await desktop.enter()
+        await desktop.enterAgain()
       },
       deadlineMs: 10 * 60_000,
       requests: lacking("the desktop's sheet of a phone's requests: the bench does not read it yet"),
