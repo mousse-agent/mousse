@@ -1397,11 +1397,13 @@ describe('local MMS <-> Electron main browser host transport', () => {
       await mms.browserHost.setPageSize(thread.id, 'tab-fit-1', { width: 390, height: 700, scale: 2 })
       const restoring = mms.browserHost.setPageSize(thread.id, 'tab-fit-1', null)
       const capturing = mms.browserHost.captureFrame(thread.id, 'tab-fit-1')
+      // An agent's look asked for meanwhile has its own picture after the device's, never `busy`.
+      const looking = mms.browserHost.captureFrame(thread.id, 'tab-fit-1', { observe: true })
       await new Promise((resolve) => setTimeout(resolve, 20))
       expect(order).toEqual(['size:390x700@2', 'size:done-phone', 'size:start-null'])
       restoreGate.resolve()
-      await Promise.all([restoring, capturing])
-      expect(order).toEqual(['size:390x700@2', 'size:done-phone', 'size:start-null', 'size:done-null', 'capture'])
+      await Promise.all([restoring, capturing, looking])
+      expect(order).toEqual(['size:390x700@2', 'size:done-phone', 'size:start-null', 'size:done-null', 'capture', 'capture'])
     } finally {
       await host.disconnect().catch(() => {})
     }
