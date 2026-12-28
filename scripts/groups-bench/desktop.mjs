@@ -31,9 +31,10 @@ export class Desktop {
   /**
    * `home`: the run's own folder for this app. Nothing of the person's own Mousse is read or written. `managed`: the
    * debug builds of its networking helper and Groups client, for a managed server instead of a private one. `keyring`:
-   * the run's own (keyring.mjs). Without it the app finds none, as on a computer that has none.
+   * the run's own (keyring.mjs). Without it the app finds none, as on a computer that has none. `net`: `{ helper }`, the
+   * debug networking helper for pairing with the phone on a private server, with Mousse Plus turned off.
    */
-  constructor({ home, log, managed, keyring }) {
+  constructor({ home, log, managed, keyring, net }) {
     this.home = home
     this.managed = managed
     this.root = managed ? join(home, 'app') : root
@@ -53,12 +54,14 @@ export class Desktop {
       // The app must find no desktop session of the person's.
       DBUS_SESSION_BUS_ADDRESS: keyring?.address ?? 'disabled:',
       ...(!keyring && { GROUPS_BENCH_NO_KEYRING: '1' }),
-      ...(managed && {
-        MOUSSE_NET_HELPER: managed.helper,
+      ...((managed || net) && {
+        MOUSSE_NET_HELPER: (managed || net).helper,
         // The helper's key is a file in the run's folder: its keystore is not what is tested here.
         MOUSSE_NET_ENGINE_INSECURE_FILE_KEY: '1',
         MOUSSE_NET_QUIC: '0'
-      })
+      }),
+      // No Mousse Plus at all: pairing on loopback needs none, and the real one must never be asked.
+      ...(net && !managed && { MOUSSE_NET_PLUS_URL: 'off' })
     }
   }
 
