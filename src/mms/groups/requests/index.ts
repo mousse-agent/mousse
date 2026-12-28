@@ -207,7 +207,7 @@ export function requestHandlers(
     } catch (error) {
       if (
         error instanceof DomainRpcError &&
-        ['stale_revision', 'not_available'].includes(error.code)
+        ['stale_revision', 'not_available', 'id_conflict'].includes(error.code)
       )
         fail(error.code)
       fail()
@@ -221,7 +221,8 @@ export function requestHandlers(
     return run(input, signal, async ({ actor, revision, receipt, records }, now, lifetime) => {
       const identity = { actor, operation }
       if (receipt) {
-        if (!isDeepStrictEqual(identity, receipt)) fail('not_available')
+        if (!isDeepStrictEqual(actor, receipt.actor)) fail('not_available')
+        if (!isDeepStrictEqual(identity, receipt)) fail('id_conflict')
         return {}
       }
       const [row, duplicate] = records.filter(

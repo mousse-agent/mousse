@@ -115,7 +115,7 @@ it('looks up a lost confirmation by operation and drops responses from a previou
   const confirm = handlers['groups.requests.confirm']!
   await expect(confirm(answer)).rejects.toMatchObject({ code: 'cannot_check' })
   await expect(confirm(answer)).resolves.toEqual({})
-  await expect(confirm({ ...answer, yes: false })).rejects.toMatchObject({ code: 'not_available' })
+  await expect(confirm({ ...answer, yes: false })).rejects.toMatchObject({ code: 'id_conflict' })
   expect(writes).toHaveLength(1)
   const read = source.current
   source.current = async query => {
@@ -266,9 +266,9 @@ describe('conditional request decisions', () => {
     await expect(restarted['groups.requests.confirm'](answer)).resolves.toEqual({})
     await expect(
       restarted['groups.requests.confirm']({ ...answer, yes: false })
-    ).rejects.toMatchObject({ code: 'not_available' })
+    ).rejects.toMatchObject({ code: 'id_conflict' })
     await expect(restarted['groups.requests.cancel'](input)).rejects.toMatchObject({
-      code: 'not_available'
+      code: 'id_conflict'
     })
     expect(writes).toHaveLength(1)
   })

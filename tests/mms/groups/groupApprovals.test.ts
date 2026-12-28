@@ -146,7 +146,7 @@ it('sends only reviewed bytes once, resolving a lost response from the receipt a
   expect(message.text).toBe('Yes\nhttps://example.org/')
   expect(message.mark).toEqual({ okBy: 'Sam' })
   expect(Buffer.from(message.files[0].bytes).toString()).toBe('plan')
-  await expect(service.decide({ ...tap, decision: 'reject' })).rejects.toMatchObject({ code: 'stale_revision' })
+  await expect(service.decide({ ...tap, decision: 'reject' })).rejects.toMatchObject({ code: 'id_conflict' })
 })
 
 it('keeps failed drafts silent until the owner closes or the deadline passes', async () => {

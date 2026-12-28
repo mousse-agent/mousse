@@ -134,7 +134,7 @@ export class GroupApprovals {
     for (const row of rows) {
       const op = row.operations.find(o => o.id === input.opId)
       if (op) {
-        if (op.intent !== intent) fail('stale_revision')
+        if (op.intent !== intent) fail('id_conflict')
         return { row, retry: true, operations: row.operations }
       }
     }
@@ -255,7 +255,7 @@ export class GroupApprovals {
     const intent = digest([approvalId, requestId])
     const previous = rows.flatMap(r => r.operations).find(op => op.id === id)
     if (previous) {
-      if (previous.intent !== intent) fail('stale_revision')
+      if (previous.intent !== intent) fail('id_conflict')
       if (original.pending?.repeat === requestId) await this.deliver(original)
       return
     }
