@@ -27,29 +27,32 @@ function MemberDevices({ view }: { view: GroupView }) {
   const groupId = group.groupId
   const [link, setLink] = useState<{ locator: string; expires: number }>()
   const generation = useRef(0)
+  const latestRead = useRef(0)
 
   const load = useCallback(async () => {
     if (!devices) return
     const turn = generation.current
+    const read = ++latestRead.current
     try {
       const result = await devices({ action: 'list', groupId })
-      if (turn !== generation.current) return
+      if (turn !== generation.current || read !== latestRead.current) return
       if ('devices' in result && result.groupId === groupId && result.memberId === group.myMemberId)
         setList(result)
       else setList(undefined)
     } catch {
-      if (turn !== generation.current) return
+      if (turn !== generation.current || read !== latestRead.current) return
       // Not offered for this Group (a hosted Group, or no access): the section stays hidden.
       setList(undefined)
     }
   }, [devices, groupId, group.myMemberId])
   useEffect(() => {
+    const turn = generation.current
     setList(undefined)
     setLink(undefined)
     setBusy(false)
     setError('')
     if (online) void load()
-    return () => { generation.current++ }
+    return () => { generation.current = turn + 1 }
   }, [load, online, group.revision])
 
   useEffect(() => {
@@ -77,6 +80,7 @@ function MemberDevices({ view }: { view: GroupView }) {
 
   async function write(input: { action: 'approve'; requestId: string } | { action: 'revoke'; deviceId: string }) {
     if (!devices || busy) return
+    latestRead.current++
     const turn = generation.current
     setBusy(true)
     setError('')

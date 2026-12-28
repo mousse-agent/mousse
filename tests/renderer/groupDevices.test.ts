@@ -62,6 +62,21 @@ it('shows a private device link and refreshes the comparison code without approv
   expect(calls.map(c => c.action)).toEqual(['list', 'link', 'list'])
 })
 
+it('never restores an old comparison code when two refreshes finish in reverse order', async () => {
+  let finish!: (result: ReturnType<typeof listed>) => void
+  let reads = 0
+  await render(async input => {
+    if (input.action === 'link') return link
+    if (++reads === 2) return new Promise(resolve => { finish = resolve })
+    return privateList
+  })
+  await act(async () => button('Add a device').click())
+  await act(async () => button('Check requests').click())
+  await act(async () => button('Check requests').click())
+  await act(async () => finish(listed()))
+  expect(document.body.textContent).not.toContain('AB12 CD34')
+})
+
 it('discards an expired link, permits a fresh try and hides the new link at expiry', async () => {
   vi.useFakeTimers()
   try {
