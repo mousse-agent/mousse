@@ -4,8 +4,17 @@ import { PassThrough, Writable } from 'node:stream'
 import { afterEach, expect, it, vi } from 'vitest'
 import { GROUP_CHAT_METHODS } from '../../../src/shared/groups'
 import { GroupService } from '../../../src/mms/groups/GroupService'
+import { revisionFromValue } from '../../../src/mms/integrations/revision'
+import type { AbilityPorts } from '../../../src/mms/groups/runtime/abilities'
+import type { CalendarSettingsScope } from '../../../src/mms/groups/runtime/calendarSettings'
 import { digest } from '../../../src/mms/groups/abilities/inputs'
 import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
+
+// The wake resolver needs a live owner binding, but no provider or credential storage.
+vi.mock('../../../src/mms/groups/runtime/calendarSettings', async importOriginal => ({
+  ...await importOriginal<typeof import('../../../src/mms/groups/runtime/calendarSettings')>(),
+  calendarSettings: () => ({ signIn: {}, close() {} })
+}))
 
 const groupId = '1'.repeat(32)
 const channelId = '2'.repeat(32)
@@ -86,6 +95,8 @@ async function setup(caps = capabilities, offered = methods) {
             case owner: return reply(identity)
             case supply: return reply({})
             case wake: return reply({ groupId, requestId })
+            case 'groups.wake.open': return reply({ data: {}, item: {} })
+            case 'groups.wake.take': return receive({ re: id, error: 'not_available' })
             case record: return reply(stored)
             default: receive({ re: id, error: 'unavailable' })
           }
@@ -209,16 +220,101 @@ it('discards a successful receipt accompanied by a new pass demand', async () =>
   expect(frames.filter(f => f.op === record)).toEqual([{ op: record, input }])
 })
 
-it.each(['access_denied', 'pass_required'])('never renews or repeats a refused receipt (%s)', async code => {
+it.each(['access_denied', 'cannot_check', 'uncertain', 'pass_expired'])('never repeats a receipt without pre-write proof (%s)', async code => {
   const { open, frames, state, broker, challenge } = await hosted()
   const session = (await open())!
-  state.refuse = op => op === record ? (code === 'pass_required' ? challenge() : code) : undefined
+  state.refuse = op => {
+    if (op !== record) return undefined
+    challenge()
+    return code
+  }
   await expect(session.call(record, input, signal)).rejects.toMatchObject({ code })
   expect(session.lifetime.aborted).toBe(true)
   await expect(session.call(record, input, signal)).rejects.toThrow()
   expect(broker).toHaveBeenCalledTimes(1)
   expect(frames.filter(f => f.op === record)).toEqual([{ op: record, input }])
 })
+
+it.each([
+  { op: record, payload: input, result: stored },
+  { op: wake, payload: { groupId, requestId }, result: { groupId, requestId } },
+  { op: 'groups.wake.open', payload: { groupId, requestId, fence: { group: groupId, requestId, step: 'b'.repeat(64) } },
+    result: { data: {}, item: {} } }
+])('renews a pre-write $op challenge once with the captured input', async ({ op, payload, result }) => {
+  const { open, frames, state, broker, challenge, needed } = await hosted()
+  const session = (await open())!
+  broker.mockClear()
+  frames.length = 0
+  const sent = structuredClone(payload)
+  state.refuse = method => {
+    if (method !== op || broker.mock.calls.length) return undefined
+    sent.groupId = channelId
+    return challenge()
+  }
+  await expect(session.call(op, sent, signal)).resolves.toEqual(result)
+  expect(broker).toHaveBeenCalledExactlyOnceWith([needed])
+  expect(frames.map(f => f.op)).toEqual([owner, op, supply, 'groups.features', owner, op, owner])
+  expect(frames.filter(f => f.op === op).map(f => f.input)).toEqual([payload, payload])
+})
+
+it('retries only the original wake handle and stops on not_available', async () => {
+  const { groups, state, frames, receive, identity, broker, challenge } = await hosted()
+  const key = revisionFromValue({
+    profileId: 'desktop', groupId, nativeProfile: identity.profileId, owner: identity.ownerId,
+    epoch: identity.epoch, memberId, stay: memberId
+  })
+  const bound = groups.bindCalendarOwner({
+    profileId: 'desktop', groupId, ownerId: identity.ownerId, isolatedProfileId: 'isolated',
+    lifetime: signal, active: () => true
+  } as unknown as CalendarSettingsScope, key)
+  expect(bound).toBeDefined()
+  const take = 'groups.wake.take'
+  const wakeId = 'b'.repeat(32)
+  state.refuse = op => op === take && !broker.mock.calls.length ? challenge() : undefined
+  const ports = {
+    profileId: 'desktop', groupId, lifetime: signal, active: () => true
+  } as unknown as AbilityPorts
+  await new Promise<void>(resolve => {
+    groups.delegationWakes.bind(async () => ({
+      ports, open: async () => undefined, close: async () => resolve()
+    }))
+    receive({ ev: 'groups.wake', groupId, requestId, wakeId })
+  })
+  expect(broker).toHaveBeenCalledTimes(1)
+  expect(frames.filter(f => f.op === take).map(f => f.input)).toEqual([{ wakeId }, { wakeId }])
+})
+
+it.each(['missing', 'other Group', 'bot', 'mixed', 'repeated', 'rights', 'generation', 'stay', 'offer'])(
+  'bounds receipt renewal when the challenge or authorization changes (%s)', async change => {
+    const offered = [...methods]
+    const { open, frames, state, broker, challenge, receive, needed, link, identity } = await hosted(offered)
+    const session = (await open())!
+    broker.mockClear()
+    state.refuse = op => {
+      if (op !== record) return undefined
+      if (change === 'missing') return 'pass_required'
+      if (change === 'other Group') receive({ ev: 'pass.needed', ...needed, groupId: channelId })
+      else if (change === 'bot') receive({ ev: 'pass.needed', purpose: 'bot', groupId,
+        spaceId: needed.spaceId, botKeyHash: 'a'.repeat(64), botPublicKey: needed.devicePublicKey })
+      else {
+        if (change === 'mixed') challenge()
+        challenge()
+      }
+      return 'pass_required'
+    }
+    state.beforeReply = op => {
+      if (op !== supply) return
+      if (change === 'rights') receive({ ev: 'groups.changed', reason: 'permissions', what: 'rights', groupId, watchId: '1' })
+      if (change === 'generation') link.generation++
+      if (change === 'stay') identity.actor.stay = channelId
+      if (change === 'offer') offered.splice(offered.indexOf(record), 1)
+    }
+    await expect(session.call(record, input, signal)).rejects.toThrow()
+    expect(session.lifetime.aborted).toBe(true)
+    expect(broker).toHaveBeenCalledTimes(['missing', 'other Group', 'bot', 'mixed'].includes(change) ? 0 : 1)
+    expect(frames.filter(f => f.op === record)).toHaveLength(change === 'repeated' ? 2 : 1)
+  }
+)
 
 it('leaves a lost acknowledgement for explicit same-opId recovery on a fresh owner session', async () => {
   const { open, frames, state } = await hosted()
