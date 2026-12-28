@@ -9,6 +9,7 @@ import { revision, root, withBuilds } from './builds.mjs'
 import { SIMULATED as STAND_IN } from './consent.mjs'
 import { Desktop } from './desktop.mjs'
 import { createJointWorld, notOffered, pairAndTalk, pairWithFull } from './joint.mjs'
+import { createFreshWorld } from './joint-fresh.mjs'
 import { Keyring } from './keyring.mjs'
 import { Failed, Missing } from './lib.mjs'
 import { Phone } from './phone.mjs'
@@ -110,7 +111,13 @@ export function runJoint({ phone: given, only, avd }) {
 
 async function joint({ checkout, only, avd }) {
   const half = await phoneHalf(checkout)
-  const names = chosen(half.SCENARIOS, only)
+  // A fresh install has a world of its own, with no profile on the phone: it runs only when named, and alone.
+  const namedOnly = new Set((half.NAMED_ONLY ?? []).map((one) => one.name))
+  half.SCENARIOS = [...half.SCENARIOS, ...(half.NAMED_ONLY ?? [])]
+  const isFresh = (name) => namedOnly.has(name)
+  const names = chosen(half.SCENARIOS, only).filter((name) => only !== undefined || !isFresh(name))
+  const fresh = names.some(isFresh)
+  if (fresh && !names.every(isFresh)) throw new Missing('the fresh-install scenarios run alone (--only fresh-…): their phone has no Groups profile, which no other scenario can start from')
   // The debug networking helper is part of `managed`: it is what pairs with the phone.
   const needs = await prerequisites({ avd, managed: true })
   const tested = { bench: await revision(root), phoneHalf: await revision(checkout), ...needs.builds }
@@ -140,16 +147,19 @@ async function joint({ checkout, only, avd }) {
 
   async function whole() {
     await step('The desktop gets a system keyring of its own', 'bench', () => keyring.start())
-    const world = await createJointWorld({ up, needs, place, step, FaultProxy: half.FaultProxy, checkout: root })
+    const world = fresh ? await createFreshWorld({ up, needs, step, FaultProxy: half.FaultProxy }) : await createJointWorld({ up, needs, place, step, FaultProxy: half.FaultProxy, checkout: root })
     report.android.version = phone.android
     report.offers = world.offers
     report.phoneConfirmation = half.confirmationLine?.(phone)
     if (report.phoneConfirmation) say(report.phoneConfirmation)
-    await pairWithFull({ world, desktop, step, proxyFor })
+    if (!fresh) await pairWithFull({ world, desktop, step, proxyFor })
     try {
       await runScenarios({ names, half, world, report, say, step, desktop, server, run: id, pictures: out })
     } finally {
       report.consent = await desktop.consentAnswers().catch(() => null)
+      // What a scenario noted without judging it (the phone half's world.observations), as the owner side decides on it.
+      report.observations = world.observations ?? []
+      for (const one of report.observations) say(`NOTED  ${one.what}: ${one.seen ? `from ${one.fromMs} to ${one.toMs} ms after the tap` : 'not seen'}, refused after ${one.refusedAfterMs} ms`)
     }
     const crashes = await phone.crashes()
     if (crashes) throw new Failed('the phone app crashed: ' + crashes.split('\n').find((line) => /Exception|signal/.test(line)))
