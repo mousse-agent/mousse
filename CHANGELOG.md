@@ -751,6 +751,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When Mousse crashes just as a queued message starts, the message now runs after the restart. Before, it waited for Resend, and a goal, a subagent's result or a thread going on after a usage limit could stay stuck.
 - On Linux and macOS, Stop no longer sometimes leaves a hung Claude Code running.
 - On Windows computers with an ARM processor, updates now keep the ARM version of Mousse. Before, an update replaced it with the slower x64 version.
+- What you hand back from an applet with its own button now goes straight into your message, with nothing to confirm first.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

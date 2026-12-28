@@ -61,14 +61,19 @@ export function AppletAwayNote({ conversation, readOnly, error }: { conversation
   return <p className="mousse-applet-note" role="status">{bot.computer} is offline · changes here aren’t saved</p>
 }
 
-/** Text the applet asked to add to the conversation, with Add and Dismiss. Without `onAdd`, its chat can't take it. */
-export function AppletConversationInput({ text, onAdd, onDismiss }: { text: string; onAdd?: () => void; onDismiss: () => void }): ReactNode {
+/** An applet's text had nowhere to go: its chat has no message box any more. */
+export function AppletNoChatNote() {
+  return <p className="mousse-applet-note" role="status">This applet’s chat is archived or deleted, so the text can’t be added.</p>
+}
+
+/** Text an extension's panel offered for the conversation, with Add and Dismiss. */
+export function AppletConversationInput({ text, onAdd, onDismiss }: { text: string; onAdd: () => void; onDismiss: () => void }): ReactNode {
   return (
     <aside className="mousse-applet-conversation-input scrollbar-ultra-thin">
       <p>{text}</p>
-      {onAdd ? <Button size="sm" type="button" onClick={onAdd}>
+      <Button size="sm" type="button" onClick={onAdd}>
         Add to conversation draft
-      </Button> : <p className="mousse-applet-note" role="status">This applet’s chat is archived or deleted, so the text can’t be added.</p>}
+      </Button>
       <Button size="sm" type="button" onClick={onDismiss}>
         Dismiss
       </Button>
@@ -100,8 +105,11 @@ export const AppletCard = memo(function AppletCard({ reference, conversation, on
   const [hostThreadId] = useState(shownThreadId)
   const threadId = conversation ? conversation.threadId : hostThreadId === shownThreadId ? shownThreadId : null
   const preview = useRef<HTMLDivElement>(null)
-  const applet = useAppletRuntime(preview, { host: 'transcript', threadId, profileId, reference, enabled: true, restart: 0, bot: conversation?.bot })
-  const { error, conversationInput, setConversationInput } = applet
+  const applet = useAppletRuntime(preview, {
+    host: 'transcript', threadId, profileId, reference, enabled: true, restart: 0, bot: conversation?.bot,
+    onInput: (text) => threadId !== null && addAppletInputToDraft(profileId, threadId, reference, text, conversation)
+  })
+  const { error } = applet
   // A remote applet whose computer is away, or shown from the copy here, can't be repaired from here.
   const away = Boolean(conversation?.bot?.offline || applet.readOnly)
   const takesText = useAppStore((s) => Boolean(conversation || (threadId && chatTakesText(s, threadId))))
@@ -127,13 +135,7 @@ export const AppletCard = memo(function AppletCard({ reference, conversation, on
       >
         <AppletFrame src={applet.src} webview={applet.webview} />
       </div>
-      {conversationInput && threadId && (
-        <AppletConversationInput
-          text={conversationInput}
-          onAdd={takesText ? () => { if (addAppletInputToDraft(profileId, threadId, reference, conversationInput, conversation)) setConversationInput(null) } : undefined}
-          onDismiss={() => setConversationInput(null)}
-        />
-      )}
+      {applet.inputRefused && !takesText && <AppletNoChatNote />}
     </section>
   )
 })

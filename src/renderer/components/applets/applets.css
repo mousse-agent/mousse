@@ -95,10 +95,6 @@ button.mousse-applet-name:focus-visible {
   padding: 8px 0;
   font-size: 12px;
 }
-.document-panel .mousse-applet-conversation-input {
-  padding: 12px 16px;
-  border-top: 1px solid var(--border-subtle, #383840);
-}
 .mousse-applet-conversation-input p {
   white-space: pre-wrap;
   max-height: 140px;

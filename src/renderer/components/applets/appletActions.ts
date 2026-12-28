@@ -1,7 +1,8 @@
+import { flushSync } from 'react-dom'
 import type { AppletReference } from '../../../shared/applets'
 import { isSideChatThread } from '../../../shared/threadLineage'
 import type { AppletBotRef } from '../../../shared/appletRuntime'
-import { useAppStore, type AppState } from '../../stores/appStore'
+import { flushComposerDrafts, useAppStore, type AppState } from '../../stores/appStore'
 import { openSideChat } from '../../stores/sideChatsStore'
 import { botThreadShownNow } from '../../lib/botThread'
 import { openThread } from '../../lib/openThread'
@@ -10,11 +11,13 @@ import { readAppletAppearance } from './appearance'
 
 /**
  * Where an applet shows outside a thread's transcript (a bot's chat): the thread it was published in, which the app reads it
- * from, and the composer its text goes to (false when it could not take it). A thread's applet needs none.
+ * from, and the composer its text goes to. A thread's applet needs none.
  */
 export interface AppletConversation {
   threadId: string
-  addToDraft(text: string): boolean
+  draft(): string
+  setDraft(text: string): void
+  focusComposer(): void
   /**
    * A bot of another computer's applet: read from that computer through the bot, by the message that shows it, and
    * saved there (`threadId` is then only a key here). `computer`: its name; `offline` while it is not reached, when the
@@ -38,19 +41,52 @@ export function chatTakesText({ activeThreadId, threads }: Pick<AppState, 'activ
   return Boolean(thread && !(isSideChatThread(thread) && thread.archivedAt))
 }
 
+/** `draft` with `text` in the place of `last` while that still stands there as it was added, else at its end. */
+export function draftWithAppletText(draft: string, text: string, last?: string): string {
+  const start = last ? draft.lastIndexOf(last) : -1
+  const end = start + (last?.length ?? 0)
+  // Words written right against it make it the person's own text.
+  if (start >= 0 && (start === 0 || draft[start - 1] === '\n') && (end === draft.length || draft[end] === '\n')) {
+    return draft.slice(0, start) + text + draft.slice(end)
+  }
+  return draft.trim() ? `${draft}\n\n${text}` : text
+}
+
+/** Changes a draft, with the caret of a composer someone is typing in left between the same words. */
+function keepingCaret(change: () => void): void {
+  const box = document.activeElement
+  if (!(box instanceof HTMLTextAreaElement)) return change()
+  const { value, selectionStart, selectionEnd } = box
+  flushSync(change)
+  if (box.value === value) return
+  let same = 0
+  while (same < value.length && value[same] === box.value[same]) same++
+  const now = (at: number) => at <= same ? at : Math.max(same, at + box.value.length - value.length)
+  box.setSelectionRange(now(selectionStart), now(selectionEnd))
+}
+
 /**
- * Adds `text` to the draft of the thread the applet is in, which may be one shown beside the open thread (a side chat, a
- * subagent). False when the window has moved to another profile, or that chat can't take it (`chatTakesText`).
+ * Adds `text` to the draft of the chat the applet is in: a bot's, or a thread's, which may be one shown beside the open
+ * thread (a side chat, a subagent). False when the window has moved to another profile, or that chat can't take it
+ * (`chatTakesText`).
  */
-function appendToDraft(profileId: string | null, threadId: string, text: string): boolean {
+function addToDraft(profileId: string | null, threadId: string, text: string, conversation?: AppletConversation, last?: string): boolean {
+  // A composer holds what was just typed for a moment.
+  flushComposerDrafts()
+  if (conversation) {
+    keepingCaret(() => conversation.setDraft(draftWithAppletText(conversation.draft(), text, last)))
+    return true
+  }
   const state = useAppStore.getState()
   if (state.profileId !== profileId || !chatTakesText(state, threadId)) return false
-  const draft = state.composerDrafts[threadId] ?? ''
-  state.setComposerDraft(threadId, draft ? `${draft}\n\n${text}` : text)
+  keepingCaret(() => state.setComposerDraft(threadId, draftWithAppletText(state.composerDrafts[threadId] ?? '', text, last)))
   return true
 }
 
-/** What an applet asked to add to the conversation, as the composer gets it. */
+/** What each applet last added to a chat's draft. */
+const lastAdded = new Map<string, string>()
+
+/** What an applet handed back, as the composer gets it. */
 export function appletInputText(reference: AppletReference, input: string): string {
   return `From applet "${reference.title}":\n${input}`
 }
@@ -60,14 +96,22 @@ export function appletRepairText(reference: AppletReference, error: string | nul
   return `Please fix applet "${reference.title}" (appletId: ${reference.appletId}, expectedRevision: ${reference.revisionId}). Runtime diagnostic: ${(error ?? 'The applet needs repair.').slice(0, 2000)}`
 }
 
+/**
+ * Adds what an applet handed back to its chat's draft, never sent by itself. Pressed again, the new text takes the place
+ * of the one before it, unless that was edited or sent meanwhile.
+ */
 export function addAppletInputToDraft(profileId: string | null, threadId: string, reference: AppletReference, input: string, conversation?: AppletConversation): boolean {
   const text = appletInputText(reference, input)
-  return conversation ? conversation.addToDraft(text) : appendToDraft(profileId, threadId, text)
+  const key = `${conversation ? 'bot' : 'thread'}\0${threadId}\0${reference.appletId}`
+  if (!addToDraft(profileId, threadId, text, conversation, lastAdded.get(key))) return false
+  lastAdded.set(key, text)
+  return true
 }
 
 export function requestAppletRepair(profileId: string | null, threadId: string, reference: AppletReference, error: string | null, conversation?: AppletConversation): boolean {
-  const text = appletRepairText(reference, error)
-  return conversation ? conversation.addToDraft(text) : appendToDraft(profileId, threadId, text)
+  const added = addToDraft(profileId, threadId, appletRepairText(reference, error), conversation)
+  conversation?.focusComposer()
+  return added
 }
 
 /**
