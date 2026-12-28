@@ -16,6 +16,7 @@ import { DomainRpcError } from '../protocol/domainRegistry'
 import { validPermissionInput } from './validation'
 import type { GroupAudience, GroupPermissionCalls, GroupPermissionEvent } from '../../shared/groupPermissions'
 import { PrivateSessions, privateCapabilities, type PrivateOp } from './runtime/session'
+import { DelegationWakes } from './runtime/wakes'
 import { command, groupClientInstalled, groupServerLocalOnly, groupProfileProvisioned, Replies, spawnGroupClient, type GroupChild } from './pipe'
 import type { GroupMessageCache } from './messageCache'
 import type { UnsentMessages } from './unsentMessages'
@@ -304,7 +305,7 @@ class Session {
   }
 
   async call<T>(
-    method: GroupMethod | ManagedOp | PrivateOp | 'groups.audience',
+    method: GroupMethod | ManagedOp | PrivateOp | 'groups.wake.take' | 'groups.audience',
     input: unknown,
     requireChat: boolean,
     valid: (value: unknown) => value is T,
@@ -408,7 +409,7 @@ class Session {
   }
 
   private exchange<T>(
-    op: GroupMethod | ManagedOp | PrivateOp | 'groups.audience' | 'hello' | typeof GROUP_WATCH | typeof GROUP_UNWATCH,
+    op: GroupMethod | ManagedOp | PrivateOp | 'groups.wake.take' | 'groups.audience' | 'hello' | typeof GROUP_WATCH | typeof GROUP_UNWATCH,
     input: unknown,
     valid: (value: unknown) => value is T,
     hold?: Pending['hold']
@@ -475,7 +476,7 @@ class Session {
     // when one is waiting, or is answered directly by the pass broker when idle (e.g. live-watch renewal).
     if (value && typeof value === 'object' && !Array.isArray(value) && 'ev' in value && !('re' in value)) {
       const raw = value as Record<string, unknown>
-      const event = raw.ev === 'groups.changed' ? undefined : passNeeded(raw, this.events.linkGeneration)
+      const event = raw.ev === 'groups.changed' || raw.ev === 'groups.wake' ? undefined : passNeeded(raw, this.events.linkGeneration)
       if (event) {
         const request = this.queue[0]
         if (this.timer && request) {
@@ -643,6 +644,7 @@ type WatchFrom = Pick<GroupWatchReply, 'channels' | 'revision'>
 export class GroupService {
   private session?: Session
   private readonly readers = new PrivateSessions()
+  readonly delegationWakes: DelegationWakes
   private readonly watches = new Map<string, Watch>()
   private readonly passQueues = new Map<Session, { chain: Promise<void>; pending: number }>()
   private readonly discoveredIds = new Set<string>()
@@ -670,7 +672,9 @@ export class GroupService {
     private readonly start: (home: string) => GroupChild | undefined = spawnGroupClient,
     private readonly installed: () => boolean = groupClientInstalled,
     private readonly provisioned: (home: string) => boolean = groupProfileProvisioned
-  ) {}
+  ) {
+    this.delegationWakes = new DelegationWakes(profileId)
+  }
 
   private broker?: PassBrokerFn
   private hostedInvites?: () => boolean
@@ -721,6 +725,7 @@ export class GroupService {
    */
   async retire(): Promise<void> {
     this.era++
+    this.delegationWakes.invalidate()
     this.readers.clear()
     this.discoveredIds.clear()
     // An ending client tells the windows itself. An idle one keeps running, so they are told here.
@@ -958,6 +963,7 @@ export class GroupService {
 
   /** A change could not reach a window: every window of this profile reads its Groups again. */
   stale() {
+    this.delegationWakes.invalidate()
     this.readers.clear()
     this.changed('disconnect')
   }
@@ -1028,6 +1034,21 @@ export class GroupService {
   }
 
   private pushed(session: Session, value: Record<string, unknown>): boolean {
+    if (value.ev === 'groups.wake') {
+      if (session !== this.session || this.disposed) return true
+      const era = this.era
+      return this.delegationWakes.accept(value, async (wakeId, signal) => {
+        const still = () => !signal.aborted && this.era === era && this.session === session && !session.over && !this.disposed
+        if (!still()) throw failure()
+        const reply = await session.call('groups.wake.take', { wakeId }, true,
+          (v): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v), { still })
+        if (!still() || reply.events.length) throw failure()
+        return reply.result
+      })
+    }
+    if (session === this.session && typeof value.groupId === 'string' &&
+        (value.reason === 'permissions' || value.reason === 'revision' || value.reason === 'ended'))
+      this.delegationWakes.invalidate(value.groupId)
     if (value.ev === 'groups.changed' && value.reason === 'permissions' &&
         (value.what === 'rights' || value.what === 'roles')) {
       const { groupId, watchId } = value
@@ -1294,6 +1315,7 @@ export class GroupService {
   }
 
   private ended(session: Session) {
+    if (this.session === session) this.delegationWakes.invalidate()
     if (this.session === session) this.readers.clear()
     this.passQueues.delete(session)
     for (const [groupId, watch] of [...this.watches]) {
@@ -1662,6 +1684,7 @@ export class GroupService {
 
   async close(): Promise<void> {
     this.disposed = true
+    this.delegationWakes.invalidate()
     this.readers.clear()
     clearTimeout(this.reviving)
     await this.session?.close()
