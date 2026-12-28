@@ -1,7 +1,7 @@
 import { useEffect, useRef, type ReactNode } from 'react'
 import { Hash, Lock, MessageLock, Settings, UserPlus, Users, X } from '../../lib/icons'
 import { canCreate, offers, type EditMethod, useGroupsStore, type GroupView } from '../../stores/groupsStore'
-import { useGroupRead, useOffered } from '../../stores/groupPermissions'
+import { useOffered, usePrivateList } from '../../stores/groupPermissions'
 import { openPrivate, usePrivate } from '../../stores/privateConversations'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { AudienceLine, useChannelAudience } from './GroupAudience'
@@ -243,8 +243,8 @@ function GroupWorkspaceContent({
   const audience = useChannelAudience(view)
   const invitations = useGroupsStore((s) => s.invitations)
   const privately = useOffered(group.groupId)('groups.private.list')
-  const { value: listed } = useGroupRead('groups.private.list', privately ? { groupId: group.groupId, channelId: channel.channelId } : undefined)
-  const unread = listed?.conversations.reduce((sum, c) => sum + c.unread, 0) ?? 0
+  const { conversations } = usePrivateList(group.groupId, channel.channelId, privately)
+  const unread = conversations?.reduce((sum, c) => sum + c.unread, 0) ?? 0
   const at = usePrivate((s) => s.at)
   // One panel at a time: opening one closes the other.
   useEffect(() => {

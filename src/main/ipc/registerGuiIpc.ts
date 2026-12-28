@@ -160,7 +160,8 @@ import { NotificationThreadIndex } from '../notifications/threadNotificationTarg
 import { seenReporter, showsDone } from './threadSeen'
 import { playThreadCompletionSound } from '../notifications/completionSound'
 import { VoiceChatQuiet } from '../notifications/voiceChatQuiet'
-import { GroupAlerts, notificationBody } from '../notifications/groupAlerts'
+import { GroupAlerts, notificationBody, type GroupAlert } from '../notifications/groupAlerts'
+import { GroupPrivateAlerts } from '../notifications/groupPrivateAlerts'
 import { AttentionCounts, showAttentionCount } from '../attentionBadge'
 import type {
   CreateScheduledJobInput,
@@ -1150,32 +1151,46 @@ export function registerGuiIpc(
   const groupBanners = new Set<Notification>()
   const showsProfile = (win: BrowserWindow, profileId: string): boolean =>
     !win.isDestroyed() && guiMms.getWindowBindingForSender(win.webContents.id)?.profileId === profileId
+  const askGroups = (win: BrowserWindow, method: string, params: object): Promise<unknown> => guiMms.runWithSender(win.webContents, async () =>
+    wholeGroupReply(await guiMms.request(method, params), (input) => guiMms.request(GROUP_REPLY_PART, input)))
   const groupAlerts = new GroupAlerts<BrowserWindow>({
-    request: (win, method, params) => guiMms.runWithSender(win.webContents, async () =>
-      wholeGroupReply(await guiMms.request(method, params), (input) => guiMms.request(GROUP_REPLY_PART, input))),
+    request: askGroups,
     wanted: (win, profileId) => showsProfile(win, profileId) && Notification.isSupported() &&
       (windowSettings.get(win.webContents.id) ?? settings.get()).notifications?.groupMessages !== false,
     viewing: (profileId, groupId, channelId) => BrowserWindow.getAllWindows().some((win) =>
       showsProfile(win, profileId) && win.isFocused() && viewedGroups.get(win.webContents.id) === groupChannel(groupId, channelId)),
-    show: (win, profileId, { groupId, channelId, title, body }) => {
-      const audible = threadNotificationChannels((windowSettings.get(win.webContents.id) ?? settings.get()).notifications, 'completed').sound
-      const notification = new Notification({ title, body: notificationBody(body),
-        silent: !audible || process.platform === 'win32', ...(audible && process.platform === 'darwin' ? { sound: 'Ping' } : {}) })
-      notification.on('click', () => {
-        groupBanners.delete(notification)
-        if (win.isDestroyed()) return
-        if (win.isMinimized()) win.restore()
-        win.show()
-        win.focus()
-        if (showsProfile(win, profileId)) win.webContents.send('notifications:openGroup', { groupId, channelId })
-      })
-      notification.on('close', () => { groupBanners.delete(notification) })
-      groupBanners.add(notification)
-      if (groupBanners.size > 50) groupBanners.delete(groupBanners.values().next().value!)
-      notification.show()
-      if (audible && process.platform === 'win32') playThreadCompletionSound()
-    }
+    show: showGroupAlert
   })
+  const privateAlerts = new GroupPrivateAlerts<BrowserWindow>({
+    request: askGroups,
+    wanted: (win, profileId, kind) => {
+      const { notifications } = windowSettings.get(win.webContents.id) ?? settings.get()
+      return showsProfile(win, profileId) && Notification.isSupported() &&
+        (kind === 'private' ? notifications?.groupMessages !== false : threadNotificationChannels(notifications, 'question').system)
+    },
+    // What waits for an OK is in the list beside every page.
+    viewing: (profileId, at) => BrowserWindow.getAllWindows().some((win) => showsProfile(win, profileId) && win.isFocused() &&
+      (!at || viewedGroups.get(win.webContents.id) === groupChannel(at.groupId, at.channelId))),
+    show: showGroupAlert
+  })
+  function showGroupAlert(win: BrowserWindow, profileId: string, { title, body, ...at }: GroupAlert): void {
+    const audible = threadNotificationChannels((windowSettings.get(win.webContents.id) ?? settings.get()).notifications, 'completed').sound
+    const notification = new Notification({ title, body: notificationBody(body),
+      silent: !audible || process.platform === 'win32', ...(audible && process.platform === 'darwin' ? { sound: 'Ping' } : {}) })
+    notification.on('click', () => {
+      groupBanners.delete(notification)
+      if (win.isDestroyed()) return
+      if (win.isMinimized()) win.restore()
+      win.show()
+      win.focus()
+      if (showsProfile(win, profileId)) win.webContents.send('notifications:openGroup', at)
+    })
+    notification.on('close', () => { groupBanners.delete(notification) })
+    groupBanners.add(notification)
+    if (groupBanners.size > 50) groupBanners.delete(groupBanners.values().next().value!)
+    notification.show()
+    if (audible && process.platform === 'win32') playThreadCompletionSound()
+  }
 
   /** Another of the user's computers opened its editor on this one for the first time (an SSH login here): a desktop notification. */
   const notifyRemoteEditor = (device: string): void => {
@@ -1612,7 +1627,10 @@ export function registerGuiIpc(
     const forward = windowConnectionEventChannel(event, isPill)
     if (!forward) return
     win.webContents.send(forward.channel, forward.payload)
-    if (event.type === 'groups.watch') groupAlerts.heard(win, binding.profileId, event.data as GroupWatchEvent)
+    if (event.type === 'groups.watch') {
+      groupAlerts.heard(win, binding.profileId, event.data as GroupWatchEvent)
+      privateAlerts.heard(win, binding.profileId, event.data as GroupWatchEvent)
+    }
   })
   // A window's call reached a method that stays on the computer it is called on, with a thread of another computer:
   // the window that made it shows which computer the action happens on (`GuiMmsController.request`), unless it has
@@ -1691,7 +1709,10 @@ export function registerGuiIpc(
         const { groupId, channelId, before } = event.data as GroupForgotten
         target('groups:forgotten', { profileId: binding.profileId, groupId, channelId, before })
         // Only messages past their time (`before`) says nothing about access.
-        if (before === undefined) groupAlerts.hush(binding.profileId, groupId, channelId)
+        if (before === undefined) {
+          groupAlerts.hush(binding.profileId, groupId, channelId)
+          privateAlerts.hush()
+        }
       }
     }
     const activity = activityForWindow(win, binding.profileId)

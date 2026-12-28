@@ -3,6 +3,7 @@ import { confirmNavigation } from '../services/navigationGuards'
 import { useAppStore } from './appStore'
 import { useBotsStore } from './botsStore'
 import { useGroupsStore, type Panel } from './groupsStore'
+import { openPrivate } from './privateConversations'
 import { closeRailPages } from '../lib/railPages'
 
 /** How long a bot being opened waits for its messages before it opens without them (see `openingBotId`). */
@@ -25,6 +26,8 @@ interface ChatsState {
   newChatOpen: boolean
   activate(profileId: string): void
   openGroup(groupId: string, channelId?: string, panel?: Panel): Promise<void>
+  /** Opens a channel, and beside it the private conversation given. */
+  openGroupPlace(at: { groupId: string; channelId: string; conversationId?: string }): Promise<void>
   openGroupReceipt(groupId: string, channelId: string | undefined, active: () => boolean, joinedMemberId: string): Promise<boolean>
   openBot(botId: string): Promise<void>
 }
@@ -51,7 +54,13 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
     stopOpenBot = window.mousse?.app?.onOpenBot?.((botId) => { void get().openBot(botId) })
     // The same for a Group message: open its channel.
     stopOpenGroup?.()
-    stopOpenGroup = window.mousse?.app?.onOpenGroup?.(({ groupId, channelId }) => { void get().openGroup(groupId, channelId) })
+    stopOpenGroup = window.mousse?.app?.onOpenGroup?.((at) => { void get().openGroupPlace(at) })
+  },
+  async openGroupPlace({ groupId, channelId, conversationId }) {
+    await get().openGroup(groupId, channelId)
+    const { target } = useGroupsStore.getState()
+    // Not where the person chose to stay, or went meanwhile.
+    if (conversationId !== undefined && target?.groupId === groupId && target.channelId === channelId) openPrivate({ groupId, channelId, conversationId })
   },
   async openGroup(groupId, channelId, panel) {
     const groups = useGroupsStore.getState()

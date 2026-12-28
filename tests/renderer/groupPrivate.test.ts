@@ -20,7 +20,8 @@ const { ChatWorkspace } = await import('../../src/renderer/components/chats/Chat
 const { useGroupsStore } = await import('../../src/renderer/stores/groupsStore')
 const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
 const { useProfileGroups } = await import('../../src/renderer/stores/profileGroups')
-const { resetPermissions } = await import('../../src/renderer/stores/groupPermissions')
+const { GroupsTree } = await import('../../src/renderer/components/groups/GroupsTree')
+const { permissionsChanged, resetPermissions } = await import('../../src/renderer/stores/groupPermissions')
 const { setBotsClient } = await import('../../src/renderer/stores/botsStore')
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -355,4 +356,37 @@ it('says that a card was not sent when the person does not confirm it, and leave
   await until(() => expect(button('Allow Once')!.disabled).toBe(false))
   expect(text()).toContain('Can’t confirm yet.')
   expect([button('Reject')!.disabled, button('Allow for Today')!.disabled]).toEqual([true, true])
+})
+
+it('counts unread private messages in the sidebar for channels that are not open, with one read for all of them', async () => {
+  await start('priya')
+  const side = document.body.appendChild(document.createElement('div'))
+  const tree = createRoot(side)
+  try {
+    const { conversation } = service.held.get('p-prices')!
+    Object.assign(conversation, { channelId: 'general', unread: 2 })
+    await act(async () => tree.render(createElement(GroupsTree, { active: true })))
+    await act(async () => permissionsChanged({ groupId: 'atlas', what: 'private' }))
+    const row = (name: string) => side.querySelector(`[aria-label="Open #${name}"]`)!
+    await until(() => expect(row('general').querySelector('[aria-label="2 unread private"]')).toBeTruthy())
+    expect(row('design').querySelector('.group-unread-private')).toBeNull()
+    expect(sent('groups.private.list').some((input) => 'channelId' in input)).toBe(false)
+    // Taken out of it: the count goes with it.
+    service.held.get('p-prices')!.members = []
+    await act(async () => permissionsChanged({ groupId: 'atlas', what: 'private' }))
+    await until(() => expect(side.querySelector('.group-unread-private')).toBeNull())
+  } finally {
+    await act(async () => tree.unmount())
+    side.remove()
+  }
+})
+
+it('opens a private conversation beside its channel from a notification, and says nothing of one that is not theirs', async () => {
+  await start('priya')
+  await act(() => useGroupsStore.getState().open('atlas', 'general'))
+  const at = { groupId: 'atlas', channelId: 'design' }
+  await act(() => useChatsStore.getState().openGroupPlace({ ...at, conversationId: 'p-prices' }))
+  await until(() => expect(host.querySelector('aside[aria-label="Private conversation"]')?.textContent).toContain('3.60 a unit.'))
+  await act(() => useChatsStore.getState().openGroupPlace({ ...at, conversationId: 'gone' }))
+  await until(() => expect(host.querySelector('aside[aria-label="Private conversation"]')?.textContent).toContain('This message isn’t available.'))
 })

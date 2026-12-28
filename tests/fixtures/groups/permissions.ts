@@ -173,8 +173,11 @@ export function permissions(api: ReturnType<typeof atlas>, me: Person, now = Dat
         const { memberIds, botIds } = as('groups.private.preview')
         return audience([me, ...memberIds, ...extra], botIds)
       }
-      case 'groups.private.list':
-        return { conversations: [...held.values()].filter((h) => h.members.includes(me)).map((h) => ({ ...h.conversation, last: h.messages.at(-1) })) }
+      case 'groups.private.list': {
+        const { groupId, channelId } = as('groups.private.list')
+        const here = ({ conversation: c }: Held) => c.groupId === groupId && (channelId === undefined || c.channelId === channelId)
+        return { conversations: [...held.values()].filter((h) => here(h) && h.members.includes(me)).map((h) => ({ ...h.conversation, last: h.messages.at(-1) })) }
+      }
       case 'groups.private.start': {
         const { memberIds, botIds, audienceVersion, clientMessageId, text, under } = as('groups.private.start')
         if (sent.has(clientMessageId)) return sent.get(clientMessageId)

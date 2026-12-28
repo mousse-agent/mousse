@@ -4,7 +4,7 @@ import { joinGroupHistory, type GroupHistory } from '../../../shared/groupHistor
 import type { ApprovalCard, GroupAudience, GroupRequest, PrivateConversation, PrivateWith } from '../../../shared/groupPermissions'
 import { isGroupMessageText } from '../../../shared/groups'
 import { ArrowLeft, Lock, UserPlus, X } from '../../lib/icons'
-import { changePermissions, isRefusal, permissionCall, permissionsChanged, useApprovals, useGroupRead, useOffered } from '../../stores/groupPermissions'
+import { changePermissions, isRefusal, permissionCall, permissionsChanged, useApprovals, useGroupRead, useOffered, usePrivateList } from '../../stores/groupPermissions'
 import type { GroupView } from '../../stores/groupsStore'
 import { keepDrafts, swapDraft, takeOverDrafts, useOtherDrafts } from '../../stores/privateDrafts'
 import { forgetChanged, openPrivate, privateChat, startPrivate, usePrivate } from '../../stores/privateConversations'
@@ -210,7 +210,7 @@ export function useUnderMessages(view: GroupView, conversationId: string | undef
   const { channelId } = view.channel
   const offers = useOffered(groupId)
   const at = usePrivate((s) => s.at)
-  const { value: listed } = useGroupRead('groups.private.list', conversationId === undefined && offers('groups.private.list') ? { groupId, channelId } : undefined)
+  const { conversations: listed } = usePrivateList(groupId, channelId, conversationId === undefined && offers('groups.private.list'))
   const { value: asked } = useGroupRead('groups.requests.list', offers('groups.requests.list') ? { groupId, channelId, conversationId } : undefined)
   const { cards } = useApprovals()
   // A private draft under a message is found where it was begun. Nothing is looked for where none can be.
@@ -240,7 +240,7 @@ export function useUnderMessages(view: GroupView, conversationId: string | undef
       const { messageId, mark } = message
       const states = requests.filter((r) => r.messageId === messageId)
       // One that a request opens is not named twice.
-      const here = listed?.conversations.filter((c) => c.under === messageId && (c.unread > 0 || !states.some((r) => r.opens === c.conversationId))) ?? []
+      const here = listed?.filter((c) => c.under === messageId && (c.unread > 0 || !states.some((r) => r.opens === c.conversationId))) ?? []
       const waiting = mine.filter((c) => (c.state === 'today' ? c.sentAs === messageId : c.messageId === messageId))
       const by = mark?.okBy && view.group.members.find((m) => m.memberId === mark.okBy)?.name
       const draft = begun(messageId)
@@ -306,7 +306,7 @@ export function PrivatePanel({ chat, view, message }: { chat: ProfileChat; view:
   const { groupId } = view.group
   const { channelId } = view.channel
   const here = at?.groupId === groupId && at.channelId === channelId ? at : undefined
-  const { value, failed } = useGroupRead('groups.private.list', here ? { groupId, channelId } : undefined)
+  const { conversations, failed } = usePrivateList(groupId, channelId, !!here)
   // Another channel closes it. Its words stay in their own box.
   useEffect(() => {
     if (at && !here) openPrivate(undefined)
@@ -321,7 +321,7 @@ export function PrivatePanel({ chat, view, message }: { chat: ProfileChat; view:
     }
   }, [open])
   if (!here) return null
-  const conversation = value?.conversations.find((c) => c.conversationId === here.conversationId)
+  const conversation = conversations?.find((c) => c.conversationId === here.conversationId)
   const close = () => openPrivate(undefined)
   const listing = here.conversationId === undefined && here.under === undefined
   return (
@@ -338,12 +338,12 @@ export function PrivatePanel({ chat, view, message }: { chat: ProfileChat; view:
         </button>
       </header>
       {listing ? (
-        <PrivateList chat={chat} view={view} conversations={value?.conversations} failed={failed} />
+        <PrivateList chat={chat} view={view} conversations={conversations} failed={failed} />
       ) : here.under !== undefined && here.conversationId === undefined ? (
         <NewPrivate key={here.under} chat={chat} view={view} under={here.under} about={message(here.under)} />
       ) : conversation ? (
         <Conversation key={conversation.conversationId} chat={chat} view={view} conversation={conversation} about={conversation.under === undefined ? undefined : message(conversation.under)} />
-      ) : value || (failed && isRefusal(failed)) ? (
+      ) : conversations || (failed && isRefusal(failed)) ? (
         <p className="group-private-none">{NOT_AVAILABLE}</p>
       ) : failed ? (
         <p className="group-private-none">Can’t open this right now. It is tried again when you are back online.</p>
