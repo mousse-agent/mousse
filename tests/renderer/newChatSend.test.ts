@@ -46,7 +46,7 @@ let service: {
   /** Runs before the service does the call; what it throws is the refusal. */
   before: { create?: () => unknown; send?: (content: string) => unknown }
   /** Runs once the service did it; what it throws is a lost answer. */
-  after: { create?: () => unknown; send?: () => unknown }
+  after: { create?: () => unknown; send?: (request: { await?: 'ack' }) => unknown }
   /** Stop: ends the turn of each message that is still being set up, whose send is then refused. */
   stop?: () => void
 }
@@ -110,14 +110,14 @@ function stubBridge(): void {
     orchestrator: section('orchestrator', {
       isTurnActive: async () => false,
       abort: async () => { service.stop?.(); return true },
-      sendToThread: async (threadId: string, request: { content: string; requestId: string; expect?: { settingsRevision?: number } }) => {
+      sendToThread: async (threadId: string, request: { content: string; requestId: string; await?: 'ack'; expect?: { settingsRevision?: number } }) => {
         await service.before.send?.(request.content)
         if (!service.threads.has(threadId)) throw Object.assign(new Error('Thread not found'), { code: 'thread_not_found' })
         if (request.expect && request.expect.settingsRevision !== service.threads.get(threadId)!.settingsRevision)
           throw Object.assign(new Error('The model changed.'), { code: 'thread_settings_changed' })
         // The same request again is the same message.
         if (!service.taken.some(({ requestId }) => requestId === request.requestId)) service.taken.push({ threadId, content: request.content, requestId: request.requestId })
-        await service.after.send?.()
+        await service.after.send?.(request)
         return { message: '', actions: [] }
       }
     }),
@@ -172,7 +172,8 @@ function hold(what: 'create' | 'send'): () => Promise<void> {
 function setUp(): { shown: (id: string) => Promise<void>; fail: (error: Error) => Promise<void> } {
   let refuse: Array<(error: Error) => void> = []
   const end = (error: Error) => { for (const each of refuse.splice(0)) each(error) }
-  service.after.send = () => new Promise((_resolve, reject) => { refuse = [...refuse, reject] })
+  // A send that asked only for its acknowledgement (`await`) is answered before the setup.
+  service.after.send = (request) => request.await ? undefined : new Promise((_resolve, reject) => { refuse = [...refuse, reject] })
   service.stop = () => end(Object.assign(new Error('The thread was stopped before this message started.'), { code: 'thread_stopped' }))
   return {
     shown: async (id) => {
@@ -187,6 +188,19 @@ async function quickAction(payload: string): Promise<void> {
   const { executeQuickAction } = await import('../../src/renderer/lib/executeQuickAction')
   const { createQuickAction } = await import('../../src/renderer/lib/quickActions')
   return executeQuickAction(createQuickAction({ label: 'Review', kind: 'send-current', payload }), PROFILE)
+}
+/** The Actions list: `press` clicks an action there, which goes as the one run at a time that list allows. */
+async function actionsList() {
+  const { createQuickAction } = await import('../../src/renderer/lib/quickActions')
+  const { useQuickActionsStore } = await import('../../src/renderer/stores/quickActionsStore')
+  return {
+    action: (payload: string, kind: 'send-current' | 'send-new-chat' = 'send-current') => createQuickAction({ label: payload, kind, payload }),
+    press: async (action: ReturnType<typeof createQuickAction>) => {
+      await act(async () => { void useQuickActionsStore.getState().runAction(action, PROFILE) })
+      await settle()
+      return useQuickActionsStore.getState().runs[PROFILE]
+    }
+  }
 }
 const stop = async () => { await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label^="Stop"]')!.click() }); await settle() }
 async function attach(name: string): Promise<void> {
@@ -530,6 +544,20 @@ describe('a message that cannot go', () => {
 })
 
 describe('messages that come back', () => {
+  it('leave the box when a quick action that failed twice works, and what was typed stays', async () => {
+    service.before.create = () => { throw new Error('The disk is full.') }
+    await open()
+    await type('Half a thought')
+    await act(async () => { await quickAction('Review this').catch(() => undefined) })
+    await act(async () => { await quickAction('Review this').catch(() => undefined) })
+    expect(input().value).toBe('Review this\n\nHalf a thought')
+    delete service.before.create
+    await act(async () => quickAction('Review this'))
+    await settle()
+    expect(service.taken).toEqual([expect.objectContaining({ content: 'Review this' })])
+    expect(input().value).toBe('Half a thought')
+  })
+
   it('are both in the box when they have the same words', async () => {
     let refuse!: (error: Error) => void
     service.before.create = () => new Promise((_resolve, reject) => { refuse = reject })
@@ -586,6 +614,176 @@ describe('a message the service took and then did not run', () => {
     expect(document.body.textContent).toContain('The disk is full.')
     expect(input().value).toBe('')
     expect(store.getState().composerDrafts[id]).toBe('Sum this up')
+  })
+})
+
+describe('a quick action the service took and then did not run', () => {
+  it('has its words back in the box after a Stop while the worktree is set up, with no message left, and they go again from there', async () => {
+    const setup = setUp()
+    const store = await open({ worktreeEnabled: true })
+    const { action, press } = await actionsList()
+    await press(action('Review this'))
+    const id = store.getState().activeThreadId!
+    await setup.shown(id)
+    // The service has it: the run is over, and the next message may follow.
+    expect(store.getState().newChats).toEqual({})
+    await type('Half a thought')
+    await stop()
+    expect(input().value).toBe('Review this\n\nHalf a thought')
+    expect(store.getState().messages).toEqual([])
+    service.after = {}
+    service.taken = []
+    await act(async () => store.getState().setTurnState({ threadId: id, phase: 'cancelled', turnId: 'r1', updatedAt: at }))
+    await enter()
+    await settle()
+    expect(service.taken).toEqual([expect.objectContaining({ threadId: id, content: 'Review this\n\nHalf a thought' })])
+    expect(created()).toHaveLength(1)
+  })
+
+  it('is back in its own chat, with the reason, when another one is open by then', async () => {
+    const setup = setUp()
+    const store = await open({ worktreeEnabled: true })
+    const { action, press } = await actionsList()
+    await press(action('Review this'))
+    const id = store.getState().activeThreadId!
+    await setup.shown(id)
+    await act(async () => store.getState().switchToThread('other'))
+    await setup.fail(new Error('The branch is gone.'))
+    expect(document.body.textContent).toContain('The branch is gone.')
+    expect(input().value).toBe('')
+    expect(store.getState().composerDrafts[id]).toBe('Review this')
+  })
+})
+
+describe('a quick action in a chat that has started', () => {
+  it('ends its run once the service has the message, shows it at once, and gives it back when a Stop came before its turn', async () => {
+    const setup = setUp()
+    const store = await open()
+    const { action, press } = await actionsList()
+    await act(async () => store.getState().switchToThread('other'))
+    await type('Half a thought')
+    expect(await press(action('Review this'))).toMatchObject({ phase: 'running' })
+    expect(store.getState().messages.map(({ content }) => content)).toEqual(['Review this'])
+    await setup.shown('other')
+    const { useQuickActionsStore } = await import('../../src/renderer/stores/quickActionsStore')
+    expect(useQuickActionsStore.getState().runs[PROFILE]).toMatchObject({ phase: 'done' })
+    await stop()
+    expect(input().value).toBe('Review this\n\nHalf a thought')
+    expect(store.getState().messages).toEqual([])
+  })
+
+  it('refused says why above the box, where its words are', async () => {
+    service.before.send = () => { throw Object.assign(new Error('The model changed.'), { code: 'thread_settings_changed' }) }
+    const store = await open()
+    const { action, press } = await actionsList()
+    await act(async () => store.getState().switchToThread('other'))
+    expect(await press(action('Review this'))).toMatchObject({ phase: 'error', message: 'Failed to send message.' })
+    expect(host.textContent).toContain('Not sent: settings changed. Check and send again.')
+    expect(input().value).toBe('Review this')
+  })
+
+  it('that makes a chat of its own shows its message there as sent, also when the person is back in a chat being compacted by then', async () => {
+    const releaseCreate = hold('create')
+    const releaseSend = hold('send')
+    const store = await open()
+    const { action, press } = await actionsList()
+    await act(async () => store.getState().switchToThread('other'))
+    await press(action('Review this', 'send-new-chat'))
+    const id = store.getState().activeThreadId!
+    await act(async () => {
+      store.getState().switchToThread('other')
+      store.setState({ messages: [{ id: 'c1', role: 'assistant', content: '', timestamp: at, kind: 'context_compaction', streaming: true, compaction: { manual: true } } as never] })
+    })
+    await releaseCreate()
+    await act(async () => store.getState().switchToThread(id))
+    await settle()
+    expect(store.getState().messages.map(({ content }) => content)).toEqual(['Review this'])
+    expect(queued()).toEqual([])
+    await releaseSend()
+    expect(service.taken).toEqual([expect.objectContaining({ threadId: id, content: 'Review this' })])
+  })
+})
+
+describe('a quick action to a computer that does not answer', () => {
+  const node = 'nod_0123456789abcdefghjkmnpqrs'
+  const there: Thread = { ...other, id: `${node}:there`, name: 'There', projectId: `${node}:repo`, node }
+  const sends = (content: string) => calls.filter(({ name, args }) => name === 'orchestrator.sendToThread' && (args[1] as { content: string }).content === content)
+  /** The app with that computer offline: it neither answers a send nor says whether it has one, until `online`. */
+  async function offline(took: boolean) {
+    const store = await open({ projectId: `${node}:repo`, node, worktreeEnabled: false }, [project, { ...project, id: `${node}:repo`, node }])
+    const { useComputersStore } = await import('../../src/renderer/lib/computers')
+    const status = (kind: string) => act(async () => useComputersStore.setState({ statuses: { [node]: { kind } } } as never))
+    const bridge = (window as unknown as { mousse: { platformRequest: { request: (method: string, params: object) => Promise<unknown> } } }).mousse.platformRequest
+    const request = bridge.request
+    let answers = false
+    bridge.request = (method, params) => method === 'orchestrator.sendAccepted' && !answers ? Promise.reject(new Error('Offline')) : request(method, params)
+    service.threads.set(there.id, there)
+    const wait = () => { if (parseQualifiedId(store.getState().activeThreadId ?? '')) lost() }
+    if (took) service.after.send = wait
+    else service.before.send = wait
+    await status('offline')
+    await act(async () => store.getState().setThreads([other, there]))
+    return {
+      store,
+      online: async () => {
+        answers = true
+        service.before = {}
+        service.after = {}
+        await status('online')
+        await settle()
+      }
+    }
+  }
+
+  it('holds back no other one, and pressed again meanwhile it goes once', async () => {
+    const { store, online } = await offline(true)
+    const { action, press } = await actionsList()
+    await act(async () => store.getState().switchToThread(there.id))
+    const review = action('Review this')
+    expect(await press(review)).toMatchObject({ id: review.id, phase: 'error', message: expect.stringMatching(/^No answer from .* yet\. Mousse is checking if your message arrived\.$/) })
+    await act(async () => store.getState().switchToThread('other'))
+    expect(await press(action('Run the tests'))).toMatchObject({ phase: 'done' })
+    await act(async () => store.getState().switchToThread(there.id))
+    await press(review)
+    expect(service.taken.map(({ threadId, content }) => [threadId, content])).toEqual([[there.id, 'Review this'], ['other', 'Run the tests']])
+    await online()
+    expect(input().value).toBe('')
+    expect(service.taken).toHaveLength(2)
+  })
+
+  it('that turns out not to have it: the words are back once in that chat’s box, however often it was pressed', async () => {
+    const { store, online } = await offline(false)
+    const { action, press } = await actionsList()
+    await act(async () => store.getState().switchToThread(there.id))
+    await type('Half a thought')
+    const review = action('Review this')
+    await press(review)
+    await press(review)
+    expect(new Set(sends('Review this').map(({ args }) => (args[1] as { requestId: string }).requestId)).size).toBe(1)
+    await online()
+    expect(input().value).toBe('Review this\n\nHalf a thought')
+    expect(store.getState().messages).toEqual([])
+    expect(service.taken).toEqual([])
+  })
+
+  it.each(['send-current', 'send-new-chat'] as const)('in a new chat (%s): it makes one chat while that is not known, and another action runs', async (kind) => {
+    const { store, online } = await offline(false)
+    const { action, press } = await actionsList()
+    const review = action('Review this', kind)
+    await press(review)
+    const id = store.getState().activeThreadId!
+    expect(await press(review)).toMatchObject({ id: review.id, phase: 'error' })
+    expect(sends('Review this')).toHaveLength(1)
+    expect(created().filter((opts) => !(opts as { prepare?: true }).prepare)).toHaveLength(1)
+    await act(async () => store.getState().switchToThread('other'))
+    expect(await press(action('Run the tests'))).toMatchObject({ phase: 'done' })
+    await act(async () => store.getState().switchToThread(id))
+    await online()
+    expect(input().value).toBe('Review this')
+    expect(store.getState().newChats).toEqual({})
+    // Known now: pressed again it goes.
+    await press(review)
+    expect(sends('Review this')).toHaveLength(2)
   })
 })
 

@@ -2,10 +2,10 @@ import { projectGroupIds } from '../../shared/projectGroups'
 import type { QuickAction } from './quickActions'
 import { flushComposerDrafts, useAppStore } from '../stores/appStore'
 import { SetupRefusedError, threadOnModel } from './createComposerThread'
-import { discardNewChat, firstMessageOver, lineUp, makeNewChat, newChatIds, newChatTarget, startedChat, withWordsBack } from './newChatSends'
+import { discardNewChat, firstMessageOver, inProfile, lineUp, makeNewChat, newChatIds, newChatTarget, startedChat, withWordsBack } from './newChatSends'
 import { isUnmadeChat, type NewChat } from './newChats'
 import { showNoThread } from './threadActions'
-import { isOutcomeUncertain, nextChanceOn, sendAccepted, settleUncertainSend } from './uncertainSend'
+import { unconfirmedLine } from './uncertainSend'
 import { parseQualifiedId } from '../../shared/threadRef'
 import { normalizePermissionMode, type PermissionMode } from '../../shared/permissionMode'
 import { listingServes, type ModelOverride } from '../../shared/providerInstances'
@@ -13,7 +13,7 @@ import type { ChatMessage, ChatMode, SendExpectation, Thread } from '../../share
 import { pickerListsModel, pickerProviders, projectScope, scopeKey, useProviderSnapshotsStore, type PickerProvider } from './providerSnapshots'
 import { newThreadPickFor } from './newThreadPicks'
 import { composerWorkspaceFor, isNewEmptyThread, newThreadWorktree, rememberedChoiceOf, type ComposerWorkspace } from './newThread'
-import { boundSendRefusal, errorCodeOf, sameModel, sendIsFirst } from './threadSetup'
+import { boundSendRefusal, sameModel, sendIsFirst } from './threadSetup'
 import { modeOnModel } from '../components/ComposerPermissionPicker'
 import { computerComposerOptions, readComputerModels } from './computerModels'
 import { remotePermissionMode } from './remoteComputers'
@@ -24,10 +24,10 @@ import type { NodeId } from '../../shared/net'
 const TERMINAL_SPAWN_TIMEOUT_MS = 15_000
 const TERMINAL_SPAWN_POLL_MS = 150
 
-/** The new chat is already being prepared by another send; nothing was started. */
+/** An earlier send is still being prepared, or has no answer yet (`message`): its words stay where they are. */
 export class WorkspaceBusyError extends Error {
-  constructor() {
-    super('Busy: the new chat is still being prepared.')
+  constructor(message = 'Busy: the new chat is still being prepared.') {
+    super(message)
     this.name = 'WorkspaceBusyError'
   }
 }
@@ -120,54 +120,75 @@ function lastPicksFor(store: ReturnType<typeof useAppStore.getState>, workspace:
   return { ...(model ? { model } : {}), ...(permissionMode ? { permissionMode } : {}) }
 }
 
-/** Sends a quick action's message, and answers once it is accepted or queued, not when its turn ends: the run belongs to the click. */
-async function sendMessage(threadId: string, content: string, mode: ChatMode, expect?: SendExpectation): Promise<void> {
-  const requestId = crypto.randomUUID()
-  const { profileId } = useAppStore.getState()
-  try {
-    const result = await window.mousse.orchestrator.sendToThread(threadId, { requestId, content, mode, ...(expect ? { expect } : {}), await: 'ack' })
-    // A send the daemon refused ran nothing (a bound one whose thread's settings changed meanwhile, among others).
-    if (result.error && result.requestAcknowledged === false) throw result.error
-  } catch (error) {
-    if ((isOutcomeUncertain(error) || errorCodeOf(error) === 'workspace_connection_lost') && await settleUncertainSend({
-      refresh: () => Promise.resolve(),
-      arrived: () => sendAccepted(threadId, requestId),
-      dropOptimistic: () => undefined,
-      again: (attempt) => nextChanceOn(parseQualifiedId(threadId)?.node, attempt).then(() => useAppStore.getState().profileId === profileId)
-    }) === 'arrived') return
-    // Settings changed since they were shown: the thread is read again, so the composer shows what it really runs.
-    if (boundSendRefusal(error, Boolean(expect))) void window.mousse.threads.get(threadId).then((thread) => { if (thread) useAppStore.getState().upsertThread(thread) }).catch(() => undefined)
-    throw error
-  }
+interface MessageBoxSend {
+  expect?: SendExpectation
+  firstPrompt?: { id: string; at: string; taken: boolean }
+  onUnsent: () => void
+  onAdmitted?: () => void
+  turn?: 'first'
+  leaves?: () => boolean
 }
+
+/** The send of the message box on screen (`OrchestratorChat`), which an action's message goes through as a typed one does. */
+export const messageBox: { send?: (threadId: string, content: string, mode: ChatMode, options: MessageBoxSend) => Promise<boolean | 'uncertain' | undefined> } = {}
+
+/**
+ * Sends an action's message as the message box does, and answers once the service has it or may have it: the run belongs
+ * to the click. What becomes of the message later is said and settled as for a typed one.
+ */
+async function sendMessage(threadId: string, content: string, mode: ChatMode, options: MessageBoxSend): Promise<void> {
+  const node = parseQualifiedId(threadId)?.node
+  await new Promise<void>((resolve, reject) => {
+    const onAdmitted = () => {
+      options.onAdmitted?.()
+      resolve()
+    }
+    messageBox.send!(threadId, content, mode, { ...options, onAdmitted }).then((sent) => {
+      if (sent === false) options.onUnsent()
+      else if (sent !== 'uncertain') onAdmitted()
+      const name = node ? useComputersStore.getState().byNode[node]?.name ?? UNKNOWN_COMPUTER_NAME : 'Mousse'
+      reject(sent ? new WorkspaceBusyError(unconfirmedLine({ code: 'outcome_uncertain', details: { name } })) : new Error('The message was not sent.'))
+    })
+  })
+}
+
+/** Takes an action's words that came back out of the box, as they are sent now, or puts them back there (`sentAt`): once, however often it was pressed. */
+function moveWords(threadId: string | null, content: string, sentAt?: number): void {
+  flushComposerDrafts()
+  const { composerDrafts, setComposerDraft } = useAppStore.getState()
+  const rest = withWordsBack(threadId, undefined, content, composerDrafts[threadId ?? '__blank__'] ?? '')
+  setComposerDraft(threadId, sentAt === undefined ? rest : withWordsBack(threadId, sentAt, content, rest))
+}
+
+/** The chat each action last made (`send-new-chat`), by the action's id. */
+const lastMade = new Map<string, string>()
 
 /**
  * Sends the first message of a new chat, as the composer's Send does (`newChatSends.ts`): the chat is on screen from the
  * click, is made once, and gets the message also when another one is opened meanwhile. Not sent, it is in that chat's
  * box. It runs on what was picked for the chat, else its project's remembered choices, else the last picks, else the
- * default mode, as the composer shows them. `name`: a chat of its own by that name, beside the one on screen.
+ * default mode, as the composer shows them. `own`: a chat of its own by that action's name, beside the one on screen.
  */
-async function sendInNewChat(content: string, profileId: string, workspace: ComposerWorkspace, name?: string): Promise<void> {
-  flushComposerDrafts()
-  const target = name === undefined ? await newChatTarget(workspace) : await newChatIds(workspace.node)
+async function sendInNewChat(content: string, profileId: string, workspace: ComposerWorkspace, own?: QuickAction): Promise<void> {
+  const name = own?.label.slice(0, 60)
+  const target = own ? await newChatIds(workspace.node) : await newChatTarget(workspace)
   const store = requireActiveProfile(profileId)
-  const { activeThreadId, chatMode, composerDrafts, threads } = store
+  const { chatMode, threads } = store
   const lastPicks = lastPicksFor(store, workspace)
   const model = workspace.model ?? lastPicks.model
   const chat = startedChat({ target, text: name ?? content, threads, workspace, model, permissionMode: workspace.permissionMode ??
     ('reused' in target ? target.reused : rememberedChoiceOf(store.projects, workspace.projectId))?.permissionMode ?? lastPicks.permissionMode })
   const { id } = chat.thread
+  if (own) lastMade.set(own.id, id)
   const sentAt = performance.now()
-  const message = { id: `optimistic:${crypto.randomUUID()}`, role: 'user' as const, content, timestamp: chat.sending!.startedAt! }
-  // The same words back in the box from a run that failed are the ones sent now.
-  if (name === undefined && composerDrafts[activeThreadId ?? '__blank__'] === content) store.clearComposerDraft(activeThreadId)
-  openNewChat(chat, message, name !== undefined)
+  const firstPrompt = { id: `optimistic:${crypto.randomUUID()}`, at: chat.sending!.startedAt!, taken: false }
+  moveWords(own ? id : store.activeThreadId, content)
+  openNewChat(chat, { id: firstPrompt.id, role: 'user', content, timestamp: firstPrompt.at }, Boolean(own))
   const finishPrompt = store.beginPromptSend(profileId, id)
   const line = lineUp(profileId, id, content, [], () => {
-    const state = useAppStore.getState()
-    if (state.profileId !== profileId) return
-    state.dropMessage(id, message.id)
-    state.setComposerDraft(id, withWordsBack(id, sentAt, content, state.composerDrafts[id] ?? ''))
+    if (useAppStore.getState().profileId !== profileId) return
+    useAppStore.getState().dropMessage(id, firstPrompt.id)
+    moveWords(id, content, sentAt)
     firstMessageOver(id, false)
   })
   try {
@@ -181,13 +202,16 @@ async function sendInNewChat(content: string, profileId: string, workspace: Comp
       model: chat.made && !basis.node && basis.modelOverride ? undefined : model, pickedMode: workspace.permissionMode, lastMode: lastPicks.permissionMode
     })
     // Stopped, discarded or left with its profile before it went: its words are where that put them.
-    if (!line.go()) return
-    await sendMessage(id, content, chatMode, expect)
-    line.taken()
-    firstMessageOver(id, true)
-    useAppStore.getState().markMessageTaken(id, message.id)
+    if (line.over()) return
+    await sendMessage(id, content, chatMode, {
+      expect, firstPrompt, turn: 'first', leaves: line.go, onUnsent: line.back,
+      onAdmitted: () => {
+        line.taken()
+        firstMessageOver(id, true)
+      }
+    })
   } catch (error) {
-    line.back()
+    if (!(error instanceof WorkspaceBusyError)) line.back()
     throw error
   } finally {
     finishPrompt()
@@ -203,25 +227,25 @@ async function executeSendInCurrentChat(content: string, profileId: string): Pro
   if (isNewEmptyThread(id, thread, store.messages.length))
     return sendInNewChat(content, profileId, composerWorkspaceFor(store.composerWorkspaceDrafts[id ?? '__blank__'], thread, store.projects))
   if (!id) return
-  const finishPrompt = store.beginPromptSend(profileId, id)
-  try {
-    // A thread made for its first message and still without one is bound like a new chat's first send
-    // (`Thread.firstSendPending`), whichever route reaches it; with a turn under way it is not the first, and queues.
-    const expect = thread && sendIsFirst(thread, store.turnStates[id]?.phase, store.threadActivity[id]) ? await firstExpectation(thread) : undefined
-    requireActiveProfile(profileId)
-    await sendMessage(id, content, store.chatMode, expect)
-  } finally {
-    finishPrompt()
-  }
+  // A thread made for its first message and still without one is bound like a new chat's first send
+  // (`Thread.firstSendPending`), whichever route reaches it; with a turn under way it is not the first, and queues.
+  const expect = thread && sendIsFirst(thread, store.turnStates[id]?.phase, store.threadActivity[id])
+    ? await firstExpectation(thread).finally(store.beginPromptSend(profileId, id)) : undefined
+  requireActiveProfile(profileId)
+  const sentAt = performance.now()
+  moveWords(id, content)
+  await sendMessage(id, content, store.chatMode, { expect, onUnsent: () => inProfile(profileId, () => moveWords(id, content, sentAt)) })
 }
 
 /** Type 2: create a new chat, select it, then send the payload there: on the computer the chat shown runs on. */
 async function executeSendInNewChat(action: QuickAction, content: string, profileId: string): Promise<void> {
   const store = requireActiveProfile(profileId)
+  // The one it made last still has no answer: another would be the same message twice.
+  if (store.newChats[lastMade.get(action.id) ?? '']?.sending) throw new WorkspaceBusyError()
   const shown = store.threads.find((entry) => entry.id === store.activeThreadId)
   const { node, projectId: shownProject } = composerWorkspaceFor(store.composerWorkspaceDrafts[store.activeThreadId ?? '__blank__'], shown, store.projects)
   const projectId = action.projectId ? shownProject : undefined
-  await sendInNewChat(content, profileId, { projectId, worktreeEnabled: Boolean(projectId && newThreadWorktree(store.projects, projectId)), ...(node ? { node } : {}) }, action.label.slice(0, 60))
+  await sendInNewChat(content, profileId, { projectId, worktreeEnabled: Boolean(projectId && newThreadWorktree(store.projects, projectId)), ...(node ? { node } : {}) }, action)
 }
 
 /** Sends the payload with `send`, and words what went wrong for the action's row. */

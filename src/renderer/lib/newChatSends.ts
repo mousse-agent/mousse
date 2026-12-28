@@ -22,16 +22,20 @@ export function typedAfterSend(sent: string, now: string): string {
 
 const givenBack = new Map<string, Array<{ sentAt: number; words: string }>>()
 
-/** `box` with `words` back in it: ahead of what was typed since, and in the order they were sent with others that came back. */
-export function withWordsBack(threadId: string | null, sentAt: number, words: string, box: string): string {
-  const back = [{ sentAt, words }]
+/**
+ * `box` with `words` back in it: ahead of what was typed since, and in the order they were sent with others that came
+ * back. Without `sentAt`, `box` without them again.
+ */
+export function withWordsBack(threadId: string | null, sentAt: number | undefined, words: string, box: string): string {
+  if (sentAt === undefined && box === words) return ''
+  let back: Array<{ sentAt: number; words: string }> = []
   let rest = box
   for (const earlier of givenBack.get(threadId ?? '') ?? []) {
     if (rest !== earlier.words && !rest.startsWith(`${earlier.words}\n\n`)) break
     back.push(earlier)
     rest = rest.slice(earlier.words.length + 2)
   }
-  back.sort((a, b) => a.sentAt - b.sentAt)
+  back = sentAt === undefined ? back.filter((entry) => entry.words !== words) : [{ sentAt, words }, ...back].sort((a, b) => a.sentAt - b.sentAt)
   givenBack.set(threadId ?? '', back)
   return [...back.map((entry) => entry.words), rest].filter(Boolean).join('\n\n')
 }

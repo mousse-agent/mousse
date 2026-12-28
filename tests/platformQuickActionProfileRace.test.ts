@@ -2,7 +2,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { executeQuickAction } from '../src/renderer/lib/executeQuickAction'
 import { createQuickAction } from '../src/renderer/lib/quickActions'
 import { useAppStore } from '../src/renderer/stores/appStore'
+import { standInMessageBox } from './renderer/messageBoxStandIn'
 import { idOfCreate } from './renderer/requestedThread'
+
+standInMessageBox()
 
 afterEach(() => {
   vi.unstubAllGlobals()

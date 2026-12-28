@@ -165,6 +165,7 @@ import { THREAD_SETUP_FAILED } from '../../shared/setupFailure'
 import { ArchiveKeptNotice } from '../chat/components/ArchiveKeptNotice'
 import { CommandInfoNotice, GoalNotice } from '../chat/components/GoalNotice'
 import { isUnmadeChat, type NewChat } from '../lib/newChats'
+import { messageBox } from '../lib/executeQuickAction'
 import { discardNewChat, firstMessageOver, isInLine, lineTaken, lineUp, makeNewChat, newChatTarget, startedChat, stopLine, typedAfterSend, withWordsBack, type PlaceInLine } from '../lib/newChatSends'
 import { newThreadPickFor } from '../lib/newThreadPicks'
 import { chatChoicesOf, type ComposerWorkspace, composerWorkspaceFor, isComposerWorkspaceLocked, isThreadTurnActive, workspaceOnOtherComputer, promptSendKey, isNewEmptyThread, isOtherComputersThread, newThreadWorktree, rememberedChoiceOf, withoutPicks, workspaceWithExpiry, workspaceWithPrivate } from '../lib/newThread'
@@ -1439,11 +1440,12 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       const shownState = pane.getState()
       const onTheWay = shownState.pendingPromptSends[promptSendKey(profileId, targetThreadId)]
       // The queue read here is the shown thread's. For a thread left since, it is as it was at the click.
-      const queueWaiting = options?.turn !== 'first' && Boolean(targetThreadId) && targetThreadId === queue.threadId && (stillVisible()
+      const queueWaiting = Boolean(targetThreadId) && targetThreadId === queue.threadId && (stillVisible()
         ? queueItemsRef.current.some((item) => item.id !== options?.preparingQueueId && !item.heldAfterStop)
         : Boolean(options?.preparingQueueId))
       const activeNow = isThreadTurnActive(shownState, targetThreadId) || (stillVisible() && optimisticSubagentStarting)
-      const queuesNow = activeNow || compactionRunning || Boolean(onTheWay) || queueWaiting || options?.turn === 'after'
+      // A new chat's first message starts it, whatever the chat on screen at the click was doing.
+      const queuesNow = options?.turn !== 'first' && (activeNow || compactionRunning || Boolean(onTheWay) || queueWaiting || options?.turn === 'after')
       const steeringNow = Boolean(queuesNow && steer && targetThreadId && turnTakesSteer(shownState.turnStates[targetThreadId]))
       const optimisticMessageId = (!queuesNow || steeringNow) && targetThreadId
         ? firstPrompt?.id ?? `optimistic:${crypto.randomUUID()}`
@@ -1785,6 +1787,14 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     },
     [activeThreadId, profileId, chatMode, optimisticSubagentStarting, compactionRunning, refreshSelection, queue.threadId, queue.items.length, queue.steer, keepAnsweredItem, pane, computerName, takeOutThere, sayNotSentFrom, storedDraft, setComposerDraft]
   )
+
+  // The main chat's own: a side chat's box takes no quick actions.
+  useEffect(() => {
+    if (sidePanel) return
+    messageBox.send = (threadId, content, mode, { expect, firstPrompt, onUnsent, ...options }) =>
+      sendMessage(content, mode, undefined, threadId, onUnsent, undefined, expect, undefined, firstPrompt, undefined, undefined, options)
+    return () => { messageBox.send = undefined }
+  }, [sendMessage, sidePanel])
 
   // The thread's subagents, and whether any still runs: the chat then shows "Waiting for subagents…".
   const threadSubagents = useSubagents(newChat ? null : madeThreadId)

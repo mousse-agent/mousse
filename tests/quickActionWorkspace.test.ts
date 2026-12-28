@@ -5,7 +5,10 @@ import { createQuickAction } from '../src/renderer/lib/quickActions'
 import { useAppStore } from '../src/renderer/stores/appStore'
 import { NO_COMPUTERS, useComputersStore } from '../src/renderer/lib/computers'
 import type { Thread } from '../src/shared/types'
+import { standInMessageBox } from './renderer/messageBoxStandIn'
 import { idOfCreate } from './renderer/requestedThread'
+
+standInMessageBox()
 
 const thread = (patch: Partial<Thread>): Thread => ({
   id: 't1', name: 'New Thread', order: 0, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z', ...patch
@@ -106,7 +109,7 @@ describe('send-in-current-chat on a new chat', () => {
     }))
   })
 
-  it('a pick made for the chat wins, and a refused bound send is reported, not run', async () => {
+  it('a pick made for the chat wins, and a refused send is reported', async () => {
     const created = thread({ id: 'made', projectId: 'p', worktreeEnabled: true, settingsRevision: 1 })
     const mousse = stubMousse(created, 'full')
     mousse.sendToThread.mockImplementation(async () => ({ requestAcknowledged: false, error: { code: 'thread_settings_changed', message: 'changed' } }) as never)
@@ -116,7 +119,7 @@ describe('send-in-current-chat on a new chat', () => {
       composerWorkspaceDrafts: { __blank__: { projectId: 'p', worktreeEnabled: true, permissionMode: 'ask' } }
     })
 
-    await expect(executeQuickAction(action, 'default')).rejects.toThrow('Not sent: settings changed. Check and send again.')
+    await expect(executeQuickAction(action, 'default')).rejects.toThrow('Failed to send message.')
     expect(mousse.sendToThread).toHaveBeenCalledWith(await mousse.madeId(), expect.objectContaining({ expect: { permissionMode: 'ask', settingsRevision: 1 } }))
   })
 
@@ -392,19 +395,6 @@ describe('preparing a new chat from a quick action', () => {
     expect(state().composerDrafts[id] ?? '').toBe('')
   })
 
-  it.each([[true, 0], [false, 1]] as const)('asks whether a message whose answer was lost arrived (it did: %s)', async (accepted, back) => {
-    const mousse = stubMousse(thread({}))
-    const request = vi.fn(async () => ({ accepted }))
-    ;(window as unknown as { mousse: Record<string, unknown> }).mousse.platformRequest = { request }
-    mousse.sendToThread.mockRejectedValue(Object.assign(new Error('No answer came'), { code: 'outcome_uncertain' }))
-    const running = executeQuickAction(action, 'default')
-    if (accepted) await running
-    else await expect(running).rejects.toThrow('Failed to send message.')
-    const [, sent] = mousse.sendToThread.mock.calls[0] as unknown as [string, { requestId: string }]
-    expect(request).toHaveBeenCalledWith('orchestrator.sendAccepted', { threadId: await mousse.madeId(), clientRequestId: sent.requestId })
-    expect(Object.values(state().composerDrafts).filter((words) => words === 'Review this')).toHaveLength(back)
-  })
-
   it('releases the lock when preparing fails', async () => {
     const mousse = stubMousse()
     mousse.create.mockRejectedValue(new Error('Disk full'))
@@ -440,38 +430,9 @@ describe('the lock of a chat with a prompt on its way', () => {
   })
 })
 
-describe('a quick action that sends finishes when the send is accepted, not when the turn ends', () => {
-  it('in the current chat: asks only for the acknowledgement and keeps the composer busy while the turn runs', async () => {
-    const mousse = stubMousse()
-    const now = new Date().toISOString()
-    useAppStore.setState({ activeThreadId: 't1', threads: [thread({ startedAt: now })] })
-
-    let accept!: () => void
-    mousse.sendToThread.mockImplementation(() => new Promise((resolve) => {
-      accept = () => resolve({ queued: false })
-    }))
-    const running = executeQuickAction(action, 'default')
-    await vi.waitFor(() => expect(mousse.sendToThread).toHaveBeenCalledWith('t1', expect.objectContaining({ await: 'ack' })))
-    expect(isComposerWorkspaceLocked(useAppStore.getState())).toBe(true)
-
-    useAppStore.getState().setTurnState({ threadId: 't1', phase: 'streaming', turnId: 'run-1', updatedAt: now })
-    accept()
-    await running
-    expect(isComposerWorkspaceLocked(useAppStore.getState())).toBe(true)
-
-    useAppStore.getState().setTurnState({ threadId: 't1', phase: 'completed', turnId: 'run-1', updatedAt: now })
-    expect(isComposerWorkspaceLocked(useAppStore.getState())).toBe(false)
-  })
-
-  it('in a new chat: asks only for the acknowledgement and reports a refused send', async () => {
-    const { sendToThread, madeId } = stubMousse(thread({}))
-    const newChat = createQuickAction({ label: 'Plan', kind: 'send-new-chat', payload: 'Plan it', isBuiltIn: false })
-
-    await executeQuickAction(newChat, 'default')
-    expect(sendToThread).toHaveBeenCalledWith(await madeId(), expect.objectContaining({ await: 'ack' }))
-    expect(useAppStore.getState().pendingPromptSends).toEqual({})
-
-    sendToThread.mockImplementation(async () => ({ requestAcknowledged: false, error: { code: 'refused', message: 'no' } }) as never)
-    await expect(executeQuickAction(newChat, 'default')).rejects.toThrow('Failed to create chat / send message.')
-  })
+it('reports a refused send in a chat of its own', async () => {
+  const { sendToThread } = stubMousse(thread({}))
+  sendToThread.mockImplementation(async () => ({ requestAcknowledged: false, error: { code: 'refused', message: 'no' } }) as never)
+  const newChat = createQuickAction({ label: 'Plan', kind: 'send-new-chat', payload: 'Plan it', isBuiltIn: false })
+  await expect(executeQuickAction(newChat, 'default')).rejects.toThrow('Failed to create chat / send message.')
 })
