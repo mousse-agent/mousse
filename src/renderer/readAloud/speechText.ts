@@ -166,7 +166,9 @@ const UNITS: Record<string, string> = {
 /** By case, unlike `UNITS`: 5G and 4K are names. */
 const EVERYDAY_UNITS: Record<string, readonly [one: string, more: string]> = {
   k: ['thousand', 'thousand'], g: ['gram', 'grams'], l: ['liter', 'liters'], L: ['liter', 'liters'],
-  min: ['minute', 'minutes'], mins: ['minute', 'minutes'], hr: ['hour', 'hours'], hrs: ['hour', 'hours']
+  sec: ['second', 'seconds'], secs: ['second', 'seconds'], min: ['minute', 'minutes'], mins: ['minute', 'minutes'],
+  hr: ['hour', 'hours'], hrs: ['hour', 'hours'], cal: ['calorie', 'calories'], kcal: ['calorie', 'calories'],
+  lb: ['pound', 'pounds'], lbs: ['pound', 'pounds'], mm: ['millimeter', 'millimeters'], cm: ['centimeter', 'centimeters']
 }
 /** A sound of thought. A voice spells it out or moans it, so it is left to the screen. */
 const HUM_RE = /(?<![\p{L}\p{N}'’-])(?:h+m+|m{2,}|mm-?hmm|mhm)(?![\p{L}\p{N}'’-])[,.!…—-]*\s*/giu
@@ -318,7 +320,7 @@ function expandEnglishPhrasing(input: string): string {
   })
   // Rates: ₹1,500/month, 60 km/hour
   text = text.replace(/(?<=\d\s?[a-z]*)\s*\/\s*(second|minute|hour|day|night|week|month|year|person|serving)\b/gi, ' per $1')
-  text = text.replace(/(?<![a-zA-Z\d.])(\d+(?:\.\d+)?)\s?(k|g|l|L|mins?|hrs?)(?![a-zA-Z\d])/g, (_m, n, unit) => `${n} ${EVERYDAY_UNITS[unit][n === '1' ? 0 : 1]}`)
+  text = text.replace(/(?<![a-zA-Z\d.])(\d+(?:\.\d+)?)\s?(k|g|l|L|secs?|mins?|hrs?|k?cal|lbs?|[cm]m)(?![a-zA-Z\d])/g, (_m, n, unit) => `${n} ${EVERYDAY_UNITS[unit][n === '1' ? 0 : 1]}`)
   // Currency: $5.50, $1,000,000, £1.01
   text = text.replace(new RegExp(String.raw`([$€£¥₹₩₿])\s*(${NUMBER})\s*([KMBT])?(?![a-zA-Z\d])`, 'g'), (_m, sym, amt, sfx) => {
     const unit = CURRENCY[sym] ?? ''

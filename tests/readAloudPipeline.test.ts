@@ -167,6 +167,7 @@ describe('markdownToSpeechChunks (single pure pipeline)', () => {
       ['Use 2/3 cup and 1/2 spoon.', 'Use two thirds cup and one half spoon.'],
       ['₹1,500/month for 3-4 min.', 'one thousand five hundred rupees per month for three to four minutes.'],
       ['30g protein, 1 L water, 10k steps.', 'thirty grams protein, one liter water, ten thousand steps.'],
+      ['Hold 30 sec, 3 x 10 at 45 lbs, about 450 kcal.', 'Hold thirty seconds, three by ten at forty-five pounds, about four hundred fifty calories.'],
       ['A 4K screen on 5G.', 'A 4K screen on 5G.'],
       ['Due Dec 28.', 'Due December twenty-eighth.'],
       ['Hmm, the 9:30 one. Mm-hmm.', 'the nine thirty one.']

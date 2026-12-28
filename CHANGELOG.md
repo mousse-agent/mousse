@@ -49,6 +49,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A Group you make on another device now appears automatically even if the first attempt to load your Groups fails.
 - Voice Learning, in Labs: once a day a model you choose reads your voice chats and learns the words they get wrong. It is off until you turn it on, sends no audio, and your phone can change it too.
 - A computer that another one added over SSH no longer tries to call it back every second, only to be refused.
+- Spoken replies now say times, dates, scores and units the way people do. Before, "9:30 and 10:15" came out as "nine thirtyand ten fifteen", and "Hmm" was read out loud.
 - When a reply is corrected while it is written, voice chat now says the corrected words. Before, it could say the old ones.
 - You now choose a thread's permission mode before its first message, and it stays: a new default no longer changes your old threads. To go on in another mode, open the mode under the message box and fork the thread into it.
 - An agent can no longer give work to a thread that may do more than its own. It is told why, and your own messages always go through.
