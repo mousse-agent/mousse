@@ -672,6 +672,22 @@ it('a fresh install can use its own server with networking off, or turn it on fo
   expect(dialog()?.textContent).not.toContain('Connect to create')
 })
 
+it.each([false, true])('opens private setup with networking on and hosted Groups unavailable (plusOff=%s)', async plusOff => {
+  const request = await mount(state(false), async method => {
+    if (method === 'netEngine.status') return { on: true, enabled: true, plusOff, helper: { state: 'running' } }
+    if (method === 'groups.list') return { groups: [] }
+    if (method === 'groups.capabilities') return { capabilities: [...GROUP_CHAT_METHODS, ...CHAT_JOIN_METHODS, ...GROUP_SERVER_METHODS] }
+    if (method === 'groups.hosted.state') return state(false)
+    throw Object.assign(new Error('Unexpected ' + method), { code: 'method_not_available' })
+  })
+  await press('Create or Join')
+  await press('selfhost your spaces')
+  expect(field('Setup link')).toBeTruthy()
+  await press('Back')
+  expect(request.mock.calls.filter(([method]) =>
+    ['netEngine.enable', 'netEngine.disable', 'groups.hosted.prepare', 'groups.server.trust'].includes(method))).toEqual([])
+})
+
 it('stays with its own server when networking could not be turned on', async () => {
   const fresh = freshProfile('refused')
   await mount(state(false), async (method, input) => {
