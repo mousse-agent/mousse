@@ -58,9 +58,8 @@ export function GroupApprovalCard({ card, me, botName }: { card: ApprovalCard; m
     }
     setEditing(undefined)
     setFewer(undefined)
-    showCard(answer.done)
-    // It took the place of this one, which the list still has.
-    if (answer.done.approvalId !== approvalId) permissionsChanged({ groupId, what: 'approvals' })
+    // A revised one has its own ID, and takes the place of this one.
+    showCard(answer.done, approvalId)
   }
   const begin = () => {
     setBusy(true)

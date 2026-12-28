@@ -20,8 +20,8 @@ type Output<M extends GroupPermissionMethod> = GroupPermissionCalls[M][1]
 export type PermissionCall = <M extends GroupPermissionMethod>(method: M, input: Input<M>) => Promise<Output<M>>
 
 /**
- * `failed`: the last read did, by its code. What was read before then no longer counts as current. `behind`: who can read
- * may have changed since, and the newer answer is not here yet.
+ * `failed`: the last read did, by its code. What was read before then no longer counts as current. `behind`: who can read,
+ * or what works, may have changed since, and the newer answer is not here yet.
  */
 export type PermissionRead<M extends GroupPermissionMethod> = { value?: Output<M>; failed?: string; behind?: true }
 
@@ -109,8 +109,12 @@ export function linkPermissions(call: PermissionCall | undefined, offered: reado
   resetPermissions()
 }
 
+/** The Groups that offered private conversations to this person since they signed in here. */
+const hadPrivate = new Set<string>()
+
 /** Somebody else is signed in, or this profile was left: nothing the person before wrote or opened is anybody's now. */
 export function forgetAccount() {
+  hadPrivate.clear()
   for (const listener of listeners) listener({ account: true })
 }
 
@@ -144,7 +148,7 @@ export function forgetPermissions(groupId?: string, channelId?: string) {
 
 const ABOUT: Record<GroupPermissionEvent['what'], readonly GroupPermissionMethod[]> = {
   audience: ['groups.audience', 'groups.private.preview', 'groups.private.list', 'groups.approvals.list'],
-  private: ['groups.private.list', 'groups.private.open', 'groups.private.drafts.list', 'groups.audience'],
+  private: ['groups.private.list', 'groups.private.open', 'groups.private.drafts.list'],
   requests: ['groups.requests.list'],
   roles: ['groups.roles.list', 'groups.rights.read', 'groups.private.preview', 'groups.approvals.list'],
   rights: ['groups.rights.read', 'groups.features', 'groups.requests.list', 'groups.approvals.list'],
@@ -164,6 +168,7 @@ export function onPermissionsForgotten(listener: (what: Forgotten) => void) {
 export function permissionsChanged({ groupId, what }: Pick<GroupPermissionEvent, 'groupId' | 'what'>) {
   const methods = new Set<string>(ABOUT[what])
   if (what === 'audience') readersChanged(groupId)
+  if (what === 'rights') accessChanged(groupId)
   refreshPermissions((e) => methods.has(e.method) && (e.input.groupId === undefined || e.input.groupId === groupId))
 }
 /**
@@ -184,6 +189,18 @@ function readersChanged(groupId: string) {
   const key = keyOf('groups.private.list', { groupId })
   const entry = get().entries.get(key)
   if (entry) set((s) => ({ entries: new Map(s.entries).set(key, { ...entry, behind: true }) }))
+}
+/**
+ * What this person may do or read in a Group may have ended. Everything private that was read there goes at once, also
+ * what is on its way, and comes back only with a newer answer. What works there is not offered on the old word either.
+ */
+function accessChanged(groupId: string) {
+  const inside = (e: Pick<Entry, 'method' | 'input'>) => e.input.groupId === groupId && e.method.startsWith('groups.private.')
+  letGo(inside)
+  const key = keyOf('groups.features', { groupId })
+  const entry = get().entries.get(key)
+  if (entry) set((s) => ({ entries: new Map(s.entries).set(key, { ...entry, behind: true }) }))
+  readShown(inside)
 }
 function refreshPermissions(about: (entry: Pick<Entry, 'method' | 'input'>) => boolean) {
   letGo((entry, key) => about(entry) && !shown.has(key))
@@ -236,6 +253,7 @@ async function read(key: string, { method, input }: Pick<Entry, 'method' | 'inpu
     const value = await link(method, input as never)
     if (!current()) return
     forgetRetry(key)
+    if (method === 'groups.features') notePrivate(input.groupId as string, value as Output<'groups.features'>)
     put({ value })
   } catch (error) {
     if (!current()) return
@@ -305,20 +323,39 @@ function useMessagesIn(groupId: string | undefined): boolean {
   return there || settings || (open !== groupId && (open === undefined || unread || failed))
 }
 
+/** Reads that show nothing private and keep an open dialog, with what is being written in it, while the word on it is renewed. */
+const STILL = new Set<GroupPermissionMethod>(['groups.audience', 'groups.roles.list', 'groups.rights.read'])
 /**
  * What works in this Group now. A service that does not say it for each Group is trusted only with telling who can read
  * a channel: nothing private is ever offered on a guess.
  */
 export function useOffered(groupId: string | undefined, when = true): (method: GroupPermissionMethod) => boolean {
   const offered = useGroupPermissions((s) => s.offered)
-  const { value } = useGroupRead('groups.features', groupId === undefined ? undefined : { groupId }, useMessagesIn(groupId) && when)
+  const { value, behind } = useGroupRead('groups.features', groupId === undefined ? undefined : { groupId }, useMessagesIn(groupId) && when)
   return useCallback(
     (method) => {
-      if (!offered.has(method)) return false
+      if (!offered.has(method) || (behind && !STILL.has(method))) return false
       return offered.has('groups.features') ? !!value?.methods.includes(method) : method === 'groups.audience'
     },
-    [offered, value]
+    [offered, value, behind]
   )
+}
+
+const PRIVATE: GroupPermissionMethod = 'groups.private.list'
+function notePrivate(groupId: string, features: Output<'groups.features'>) {
+  if (features.private ?? features.methods.includes(PRIVATE)) hadPrivate.add(groupId)
+  else if (features.private === false) hadPrivate.delete(groupId)
+}
+/**
+ * Whether this Group has private conversations at all, which is not whether they work now (`useOffered`): one whose
+ * connection is lost still has them. What can't be known is said as such, never as a no.
+ */
+export function usePrivateHere(groupId: string): 'yes' | 'no' | 'unknown' {
+  const { value } = useGroupRead('groups.features', { groupId }, useMessagesIn(groupId))
+  const asks = useGroupPermissions((s) => s.offered.has('groups.features'))
+  if (value?.private !== undefined) return value.private ? 'yes' : 'no'
+  if (value?.methods.includes(PRIVATE) || hadPrivate.has(groupId)) return 'yes'
+  return asks && !value ? 'unknown' : 'no'
 }
 
 /** `unknown`: no clear answer came. The same change sent again finishes it, and never does it twice. */

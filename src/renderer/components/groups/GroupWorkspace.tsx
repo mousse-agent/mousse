@@ -4,7 +4,7 @@ import { canCreate, offers, type EditMethod, useGroupsStore, type GroupView } fr
 import { useOffered, usePrivateList } from '../../stores/groupPermissions'
 import { openPrivate, usePrivate } from '../../stores/privateConversations'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
-import { AudienceLine, useChannelAudience } from './GroupAudience'
+import { AudienceLine, useChannelAudience, useServerAway } from './GroupAudience'
 import { because, CANT_CHECK } from './readerWords'
 import { GroupBotSheet } from './GroupBotSheet'
 import { ChannelEditor, RosterAvatar } from './GroupEditors'
@@ -243,8 +243,9 @@ function GroupWorkspaceContent({
   const audience = useChannelAudience(view)
   const invitations = useGroupsStore((s) => s.invitations)
   const privately = useOffered(group.groupId)('groups.private.list')
-  const { conversations } = usePrivateList(group.groupId, channel.channelId, privately)
-  const unread = conversations?.reduce((sum, c) => sum + c.unread, 0) ?? 0
+  const { conversations, failed: unlisted, behind } = usePrivateList(group.groupId, channel.channelId, privately)
+  const away = useServerAway()
+  const unread = unlisted || behind || away ? 0 : (conversations?.reduce((sum, c) => sum + c.unread, 0) ?? 0)
   const at = usePrivate((s) => s.at)
   // One panel at a time: opening one closes the other.
   useEffect(() => {

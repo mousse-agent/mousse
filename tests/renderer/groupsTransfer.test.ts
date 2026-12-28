@@ -43,7 +43,7 @@ const click = async (label: string) => {
   await act(async () => button(label).click())
 }
 
-function makeBridge(opts: { role: 'owner' | 'admin' | 'member'; capabilities: readonly string[]; features?: readonly string[] }) {
+function makeBridge(opts: { role: 'owner' | 'admin' | 'member'; capabilities: readonly string[]; features?: readonly string[]; private?: boolean; unread?: true }) {
   const base = atlas()
   const offer = vi.fn()
   const pending = vi.fn(async () => ({ groupId: 'atlas', offers: [] as unknown[] }))
@@ -56,7 +56,8 @@ function makeBridge(opts: { role: 'owner' | 'admin' | 'member'; capabilities: re
       case 'groups.capabilities':
         return { capabilities: [...opts.capabilities] }
       case 'groups.features':
-        return { methods: opts.features ?? [] }
+        if (opts.unread) throw Object.assign(new Error(), { code: 'unavailable' })
+        return { methods: opts.features ?? [], ...(opts.private === undefined ? {} : { private: opts.private }) }
       case 'groups.list': {
         const res = await base['groups.list']({})
         return {
@@ -476,4 +477,17 @@ it.each([
   await act(() => vi.waitFor(() => expect(document.body.textContent).toContain('Accept ownership?')))
   await told()
   if (says) expect(document.body.textContent).toContain('as the new owner you don’t get earlier private messages')
+})
+
+it.each([
+  ['has them, though its connection is lost', { private: true }, 'Changing owners stops private conversations in this Group.'],
+  ['can’t be asked now', { unread: true }, 'Can’t check whether this Group has private conversations. If it does, changing owners stops them.'],
+  ['had them stopped', { features: ['groups.private.list'], private: false }, undefined]
+] as const)('never leaves out the word on private conversations on a guess: the Group %s', async (_name, state, words) => {
+  const bridge = makeBridge({ role: 'owner', capabilities: [...GROUP_CHAT_METHODS, ...GROUP_TRANSFER_METHODS, 'groups.features'], ...state })
+  await mountGroup()
+  await act(() => vi.waitFor(() => expect(bridge.request.mock.calls.some(([method]) => method === 'groups.features')).toBe(true)))
+  await click('Transfer ownership…')
+  if (words) await act(() => vi.waitFor(() => expect(document.body.textContent).toContain(words)))
+  else await act(() => vi.waitFor(() => expect(document.body.textContent).not.toContain('private conversations')))
 })

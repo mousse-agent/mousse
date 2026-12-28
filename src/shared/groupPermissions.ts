@@ -234,7 +234,14 @@ export type GroupReceiptLine = {
 
 export type GroupPermissionCalls = GroupDraftCalls & {
   /** What works in this Group now, for this person. Anything missing or not proven is absent, and is then not offered. */
-  'groups.features': [Group, { methods: GroupPermissionMethod[] }]
+  'groups.features': [Group, {
+    methods: GroupPermissionMethod[]
+    /**
+     * Whether this Group has private conversations, also while they can't be used now: with the watch lost, `methods` leaves
+     * them out and this stays true. False: it never had them, or they were stopped. Absent: not known.
+     */
+    private?: boolean
+  }]
 
   /**
    * Of a channel, or of a private conversation in it. `proposed`: who would read this channel (or, with `new`, a new

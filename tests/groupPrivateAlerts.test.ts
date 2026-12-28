@@ -163,3 +163,12 @@ it('tells a card after a read that failed, at the next word of it, and logs only
   await t.hear('approvals')
   expect(t.shown).toHaveLength(1)
 })
+
+it('shows nothing that was being read when this person’s access changed', async () => {
+  const t = setup()
+  const release = t.hold()
+  await t.hear('private')
+  t.alerts.heard('w1', 'p', { groupId: G, reason: 'permissions', what: 'rights' })
+  await release()
+  expect(t.shown).toEqual([])
+})

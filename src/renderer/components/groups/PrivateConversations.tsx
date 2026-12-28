@@ -4,7 +4,7 @@ import { joinGroupHistory, type GroupHistory } from '../../../shared/groupHistor
 import type { ApprovalCard, GroupAudience, GroupReplier, GroupRequest, PrivateConversation, PrivateWith } from '../../../shared/groupPermissions'
 import { isGroupMessageText } from '../../../shared/groups'
 import { ArrowLeft, Lock, UserPlus, X } from '../../lib/icons'
-import { changePermissions, isRefusal, permissionCall, permissionsChanged, useApprovals, useGroupRead, useOffered, usePrivateList } from '../../stores/groupPermissions'
+import { changePermissions, isRefusal, permissionCall, permissionsChanged, useApprovals, useGroupRead, useOffered, usePrivateHere, usePrivateList } from '../../stores/groupPermissions'
 import type { GroupView } from '../../stores/groupsStore'
 import { keepDrafts, swapDraft, takeOverDrafts, useOtherDrafts } from '../../stores/privateDrafts'
 import { forgetChanged, openPrivate, privateChat, startPrivate, usePrivate } from '../../stores/privateConversations'
@@ -60,6 +60,7 @@ export function useNewPrivate(chat: ProfileChat, view: GroupView, under?: string
   const { channelId } = channel
   const offers = useOffered(groupId)
   const offered = offers('groups.private.start') && offers('groups.private.preview')
+  const has = usePrivateHere(groupId)
   const place = under === undefined ? undefined : 'under:' + under
   const id = place === undefined ? chat.key(view) : chat.privateKey(view, place)
   const draft = useStore(chat.store, (s) => s.drafts.get(id))
@@ -85,7 +86,7 @@ export function useNewPrivate(chat: ProfileChat, view: GroupView, under?: string
   if (!offered && !to) return undefined
 
   async function send() {
-    if (!to || !chosen || !someone || !audience || audience.unconfirmed || sending || !isGroupMessageText(text)) return
+    if (!offered || !to || !chosen || !someone || !audience || audience.unconfirmed || sending || !isGroupMessageText(text)) return
     setSending(true)
     setProblem('')
     forgetChanged(id)
@@ -108,12 +109,18 @@ export function useNewPrivate(chat: ProfileChat, view: GroupView, under?: string
       under !== undefined
         ? undefined
         : () => (!to ? chat.lock(view, NOBODY) : text.trim() ? setOpening(true) : unlock()),
-    ready: someone && !!audience && !audience.unconfirmed && !sending,
+    ready: offered && someone && !!audience && !audience.unconfirmed && !sending,
     sending,
     send: () => void send(),
     readers: to && (
       <div className="group-private-to">
-        {!someone ? (
+        {!offered ? (
+          // Words written behind the lock stay behind it, wherever they can't go now.
+          <p className="group-private-readers">
+            <Lock size={13} aria-hidden="true" />
+            <span role="status">{has === 'no' ? 'Private conversations aren’t available in this Group. This stays here and isn’t sent.' : 'Can’t check who would read this right now.'}</span>
+          </p>
+        ) : !someone ? (
           <p className="group-private-readers">
             <Lock size={13} aria-hidden="true" />
             <span>Choose who this is for, or mention a bot.</span>
@@ -131,7 +138,7 @@ export function useNewPrivate(chat: ProfileChat, view: GroupView, under?: string
             )}
           </p>
         )}
-        <PrivatePeople view={view} to={to} mentioned={mentioned} disabled={sending} onChange={(next) => chat.lock(view, next, place)} />
+        {has !== 'no' && <PrivatePeople view={view} to={to} mentioned={mentioned} disabled={sending} onChange={(next) => chat.lock(view, next, place)} />}
       </div>
     ),
     notices: (
@@ -242,10 +249,10 @@ export function useUnderMessages(view: GroupView, conversationId: string | undef
   const offers = useOffered(groupId)
   const at = usePrivate((s) => s.at)
   const lists = offers('groups.private.list')
-  const { conversations, failed } = usePrivateList(groupId, channelId, lists)
+  const { conversations, failed, behind } = usePrivateList(groupId, channelId, lists)
   // What can't be confirmed as this person's to open now is not shown: neither that it is there, nor how much is in it.
   const away = useServerAway()
-  const listed = away || failed ? undefined : conversations
+  const listed = away || failed || behind ? undefined : conversations
   const { value: asked } = useGroupRead('groups.requests.list', offers('groups.requests.list') ? { groupId, channelId, conversationId } : undefined)
   const { cards } = useApprovals()
   // A private draft under a message is found where it was begun. Nothing is looked for where none can be.
@@ -403,7 +410,7 @@ export function PrivatePanel({ chat, view, message }: { chat: ProfileChat; view:
         </button>
       </header>
       {listing ? (
-        <PrivateList chat={chat} view={view} conversations={conversations} failed={failed} />
+        <PrivateList chat={chat} view={view} conversations={conversations} failed={failed} current={!failed && !behind} />
       ) : here.under !== undefined && here.conversationId === undefined ? (
         <NewPrivate key={here.under} chat={chat} view={view} under={here.under} about={message(here.under)} />
       ) : conversation ? (
@@ -419,7 +426,9 @@ export function PrivatePanel({ chat, view, message }: { chat: ProfileChat; view:
   )
 }
 
-function PrivateList({ chat, view, conversations, failed }: { chat: ProfileChat; view: GroupView; conversations?: PrivateConversation[]; failed?: string }) {
+function PrivateList({ chat, view, conversations, failed, current }: { chat: ProfileChat; view: GroupView; conversations?: PrivateConversation[]; failed?: string; current: boolean }) {
+  // Names that may be old are not shown.
+  const named = !useServerAway() && current
   const drafts = useStore(chat.store, (s) => s.drafts)
   const { groupId, myMemberId } = view.group
   const { channelId } = view.channel
@@ -446,8 +455,8 @@ function PrivateList({ chat, view, conversations, failed }: { chat: ProfileChat;
         <li key={c.conversationId}>
           <button type="button" onClick={() => openPrivate({ groupId: c.groupId, channelId: c.channelId, conversationId: c.conversationId })}>
             <span>
-              <strong>{readerWords(c.audience, view.group.myMemberId, { most: 4 }).replace(/^you, /, '').replace(/^you and /, '')}</strong>
-              {c.unread > 0 && <small aria-label={`${c.unread} unread`}>{c.unread}</small>}
+              <strong>{named && !c.audience.unconfirmed ? readerWords(c.audience, view.group.myMemberId, { most: 4 }).replace(/^you, /, '').replace(/^you and /, '') : 'Private conversation'}</strong>
+              {named && c.unread > 0 && <small aria-label={`${c.unread} unread`}>{c.unread}</small>}
             </span>
             {c.last && <span dir="auto">{c.last.text}</span>}
           </button>

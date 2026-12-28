@@ -546,3 +546,49 @@ it('takes a role off again without those who were chosen by name or have another
   await tick('Sam')
   expect(chosen()).toEqual([])
 })
+
+it('takes everything private away at once when access changed, and brings back only what a newer answer gives', async () => {
+  await start('priya')
+  await until(() => expect(branches()).toHaveLength(1))
+  await openReplies()
+  await until(() => expect(host.querySelector('aside')?.textContent).toContain('3.60 a unit.'))
+  await type('Reply privately', 'Half a thought')
+  const answers: (() => void)[] = []
+  const { request } = service
+  service.request = async (method: string, input: unknown) => {
+    if (method === 'groups.features' || method.startsWith('groups.private.')) await new Promise<void>((resolve) => answers.push(resolve))
+    return request(method, input)
+  }
+  await act(async () => permissionsChanged({ groupId: 'atlas', what: 'rights' }))
+  // Nothing on the old word: no row, no words, no lock to press.
+  expect(branches()).toEqual([])
+  expect(host.querySelector('aside')?.textContent ?? '').not.toContain('3.60 a unit.')
+  expect(button('Private')).toBeUndefined()
+  // It ended for this person, and an ordinary channel goes on.
+  service.offered = service.offered.filter((method) => !method.startsWith('groups.private.'))
+  service.held.get('p-prices')!.members = []
+  service.request = request
+  await act(async () => answers.forEach((go) => go()))
+  await until(() => expect(sent('groups.features').length).toBeGreaterThan(1))
+  expect(branches()).toEqual([])
+  expect(text()).not.toContain('3.60 a unit.')
+  expect(box('Message #design')).toBeTruthy()
+  expect(open).toEqual([])
+})
+
+it('keeps a locked draft locked in a Group without private conversations, and says that it is not sent', async () => {
+  await start('priya')
+  await until(() => expect(button('Private')).toBeTruthy())
+  await press('Private')
+  await type('Ask privately', 'For Sam only')
+  await choose('Sam')
+  service.offered = service.offered.filter((method) => !method.startsWith('groups.private.'))
+  await act(async () => permissionsChanged({ groupId: 'atlas', what: 'rights' }))
+  await until(() => expect(text()).toContain('Can’t check who would read this right now.'))
+  service.stopped = true
+  await act(async () => permissionsChanged({ groupId: 'atlas', what: 'rights' }))
+  await until(() => expect(text()).toContain('Private conversations aren’t available in this Group. This stays here and isn’t sent.'))
+  await enter('Ask privately')
+  expect(box('Ask privately')!.value).toBe('For Sam only')
+  expect([open, sent('groups.private.start')]).toEqual([[], []])
+})

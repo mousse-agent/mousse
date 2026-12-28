@@ -7,6 +7,7 @@ import { openPendingGroup, standsFor, useGroupCreations } from '../../stores/gro
 import { canApprove, canCreate, offers, orderedChannels, unreachableWords, useGroupsStore } from '../../stores/groupsStore'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { useGroupPermissions, useOffered, usePrivateList } from '../../stores/groupPermissions'
+import { useServerAway } from './GroupAudience'
 import { GroupDeparture } from './GroupDeparture'
 import { GroupMenu } from './GroupMenu'
 import { NeedsYourOk } from './NeedsYourOk'
@@ -57,8 +58,11 @@ function navigate(event: KeyboardEvent<HTMLElement>) {
 function PrivateUnread({ groupId, channelId }: { groupId: string; channelId?: string }) {
   const service = useGroupPermissions((s) => s.offered.has('groups.private.list'))
   const offered = useOffered(service ? groupId : undefined)
-  const { conversations } = usePrivateList(groupId, channelId, offered('groups.private.list'))
-  const unread = conversations?.reduce((sum, c) => sum + c.unread, 0) ?? 0
+  const { conversations, failed, behind } = usePrivateList(groupId, channelId, offered('groups.private.list'))
+  const away = useServerAway()
+  const open = useGroupsStore((s) => s.target?.groupId === groupId)
+  // Only what is confirmed as it is now: nothing while its word is lost or being renewed.
+  const unread = failed || behind || (away && open) ? 0 : (conversations?.reduce((sum, c) => sum + c.unread, 0) ?? 0)
   return unread > 0 && (
     <small className="group-unread-private" aria-label={unread + ' unread private'} title="Unread private messages">
       <Lock size={10} aria-hidden="true" />
