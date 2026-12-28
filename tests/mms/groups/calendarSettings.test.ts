@@ -22,6 +22,12 @@ vi.mock('../../../src/mms/groups/runtime/isolatedTools', async importOriginal =>
 
 const groupId = 'a'.repeat(32)
 const temporary: string[] = []
+function checkpoint() {
+  let resolve!: () => void
+  const promise = new Promise<void>(done => { resolve = done })
+  return { promise, resolve }
+}
+
 afterEach(() => {
   vi.restoreAllMocks()
   vi.resetAllMocks()
@@ -90,7 +96,7 @@ it('omits settings without a verified isolated catalogue, vault or current owner
 it('cancel joins callback cleanup, rejects the old attempt and permits an immediate fresh sign-in', async () => {
   const { list, callback, sign, cancel } = fixture()
   const { toolId } = await list()
-  const started = Promise.withResolvers<void>()
+  const started = checkpoint()
   callback.mockImplementationOnce(signal => new Promise(resolve => {
     signal.addEventListener('abort', () => resolve(), { once: true })
     started.resolve()
@@ -119,6 +125,15 @@ it('owner loss while a callback is pending blocks a late grant and all old handl
   expect(result.providers[0].state).toBe('needs_sign_in')
 })
 
+it('rejects a late login before saving if the owner projection changes ahead of cancellation', async () => {
+  const { list, callback, sign, scope, open } = fixture()
+  const { toolId } = await list()
+  callback.mockImplementationOnce(async () => { scope.ownerId = 'replacement' })
+  await expect(sign(toolId, 'lost-owner')).rejects.toThrow()
+  scope.ownerId = 'owner'
+  expect((await open().list()).state).toBe('needs_sign_in')
+})
+
 it('a replacement owner cannot load the previous owner’s committed grant in a reused isolated profile', async () => {
   const { list, sign, close, scope } = fixture()
   await sign((await list()).toolId, 'original')
@@ -131,7 +146,7 @@ it('a replacement owner cannot load the previous owner’s committed grant in a 
 it('cancels late discovery without undoing a committed login or leaking its late result', async () => {
   const { list, sign, cancel } = fixture()
   const { toolId } = await list()
-  const discovering = Promise.withResolvers<void>()
+  const discovering = checkpoint()
   listTools.mockImplementationOnce((_id: string, _project: undefined, signal: AbortSignal) => {
     discovering.resolve()
     return new Promise<never[]>(resolve => signal.addEventListener('abort', () => resolve([]), { once: true }))

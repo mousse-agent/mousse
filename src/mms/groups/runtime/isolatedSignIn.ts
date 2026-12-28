@@ -85,7 +85,15 @@ export function isolatedCalendarSignIn(scope: CalendarSignInScope) {
     const ownerRoot = join(isolatedProfileRoot, 'owner-' + revisionFromValue(ownerId))
     const provider = groupMcpOAuth({
       profileId, groupId, isolatedProfileId,
-      isolatedProfileRoot: assertOwnedPath(isolatedProfileRoot, ownerRoot), codec, server,
+      isolatedProfileRoot: assertOwnedPath(isolatedProfileRoot, ownerRoot), server,
+      // A callback can return after authority changed but before the watch aborts.
+      // Fence the provider's synchronous vault operations, including its pre-rename check.
+      codec: {
+        canEncrypt: () => codec.canEncrypt(),
+        osProtected() { check(); return codec.osProtected?.() === true },
+        encrypt(plain) { check(); return codec.encrypt(plain) },
+        decrypt(bytes) { check(); return codec.decrypt(bytes) }
+      },
       issuer: issuer.origin, lifetime: live,
       async openExternal(url) {
         check()
