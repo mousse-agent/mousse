@@ -34,9 +34,10 @@ export interface NetBridgeRoutes {
   nicknames?: Pick<DeviceNicknames, 'set' | 'view'>
   /** `bridge.revoke` for a device of either networking, with what becomes of the turns it runs here (`Running`). */
   revoke(node: NodeId, running?: Running): Promise<unknown>
+  /** `net.update.there` over the networking that reaches the computer. */
+  updateThere(params: UpdateThereParams): Promise<unknown>
   engine: {
     isEngine(node: NodeId): boolean
-    updateThere(params: UpdateThereParams): Promise<unknown>
     accessThere(node: NodeId): Promise<BridgeAccessThere>
   }
 }
@@ -98,7 +99,7 @@ const keys: Record<NetLocalMethod, readonly string[]> = {
   'bridge.disconnect': ['node'],
   'bridge.allow': ['node', 'access'],
   'bridge.access.there': ['node'],
-  'net.update.there': ['node', 'step', 'version', 'rollout', 'job', 'runningTurns'],
+  'net.update.there': ['node', 'step', 'version', 'rollout', 'job', 'runningTurns', 'rollback'],
   'bridge.editorServer': ['system']
 }
 const SSH_ID = /^[A-Za-z0-9_-]{1,64}$/u
@@ -450,11 +451,8 @@ export function registerNetMethods(
             // This computer's own id is kept as `self`, where every list looks for it.
             return nicknames.set(profile.peers.nicknameKey?.(node) ?? node, name)
           }
-          if (routes && method === 'net.update.there') {
-            const { engine } = await routes(binding!.profileId)
-            const p = validateUpdateThere(params as Record<string, unknown>)
-            if (engine.isEngine(p.node as NodeId)) return await engine.updateThere(p)
-          }
+          if (routes && method === 'net.update.there')
+            return await (await routes(binding!.profileId)).updateThere(validateUpdateThere(params as Record<string, unknown>))
           if (routes && method === 'bridge.access.there') {
             const { engine } = await routes(binding!.profileId)
             const { node } = params as { node: NodeId }

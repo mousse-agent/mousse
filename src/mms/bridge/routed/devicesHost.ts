@@ -1,29 +1,36 @@
 import { createHash } from 'node:crypto'
 import { isGivenAccess } from '../../../shared/access'
 import type { NodeId } from '../../../shared/net'
-import { LINK_FIELDS, namesWay, WAY_STEPS, type AskAnswer, type AskThere, type RemoteAsk, type RemoteDevice, type RemoteDevicesView, type RemoteLink, type WayChange, type WayStep } from '../../../shared/bridge/remoteDevices'
+import { LINK_FIELDS, namesWay, UPDATE_STEPS, WAY_STEPS, type AskAnswer, type AskThere, type RemoteAsk, type RemoteDevice, type RemoteDevicesView, type RemoteLink, type UpdateChange, type WayChange, type WayStep } from '../../../shared/bridge/remoteDevices'
 import { askNode, engineAsks, type DeviceAsk } from '../../../shared/netEngine/asks'
+import { levelThere } from '../../../shared/netEngine/deviceAccess'
 import { deviceLinks, linkState } from '../../../shared/netEngine/deviceState'
 import { groupedId, isDeviceWay, type DeviceWay, type NetEngineDevice, type NetEngineStatus } from '../../../shared/netEngine/local'
 import { pairWays, triedOver, type PairWay, type RemoteWay } from '../../../shared/netEngine/pairWays'
+import type { SelfUpdateReport } from '../../../shared/updates'
+import { isFinishedPhase, isReleaseVersion, type RemoteUpdateStatus } from '../../../shared/remoteUpdates'
 import { asRefusal } from '../../access/DeviceAccessHost'
 import { mousseVersion } from '../../appVersion'
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import { helperCode } from '../../netEngine/helper/appChannel'
 import { shortDeviceId } from '../../netEngine/pairing'
 import { DomainRpcError } from '../../protocol/domainRegistry'
+import type { UpdateThereParams } from '../../updates/askUpdate'
 import { withRealName } from '../deviceNicknames'
 import type { PeerRow } from '../peers'
 import { pairingsOf } from './deviceRuns'
 
 /**
  * How this computer is connected to each of its devices (`devices.read`), for another computer that shows this one's
- * Devices page, its ways changed from there (`devices.way`), and the requests that wait here answered (`devices.answer`).
+ * Devices page, its ways changed from there (`devices.way`), the requests that wait here answered (`devices.answer`), and
+ * its devices updated (`devices.update`).
  * Who may ask is the gate's, as for `deviceAccess.*`; it is asked again here after the wait, and right before a change.
  */
 export class DevicesHost {
   /** What the last try of each way that stands by found (`ways`). */
   private settled = new Map<string, PairWay>()
+  /** The last update asked for from afar, by the computer that asked and the device: only that one goes on from there. */
+  private readonly updates = new Map<string, string>()
 
   constructor(private readonly services: MmsProfileServices) {}
 
@@ -31,7 +38,13 @@ export class DevicesHost {
     const devices = await this.devices()
     // Looked up after the wait: a device that lost Full in between reads nothing.
     const full = this.services.deviceAccess.mayChange(caller)
-    return { now: Date.now(), about: { version: mousseVersion(), platform: process.platform }, devices: full ? devices : [], asks: full ? this.asks(caller).map(({ told }) => told) : [] }
+    const own = this.ownOf(caller)
+    return {
+      now: Date.now(),
+      about: { version: mousseVersion(), platform: process.platform },
+      devices: full ? devices.map((device) => (own(device.device) ? { ...device, caller: true as const } : device)) : [],
+      asks: full ? this.asks(caller).map(({ told }) => told) : []
+    }
   }
 
   /**
@@ -99,6 +112,75 @@ export class DevicesHost {
       throw asRefusal(error)
     }
     return { ok: true }
+  }
+
+  /**
+   * A device brought to the version this computer runs, or back to the one it kept, a step at a time as on the page here:
+   * it gets ready there, then `install` starts the countdown on it. The device holds this computer to Full there, as always.
+   */
+  async update(caller: NodeId, asked: Record<string, unknown>): Promise<RemoteUpdateStatus> {
+    const { device, do: step, job, runningTurns } = parseUpdate(asked)
+    const node = device as NodeId
+    this.services.deviceAccess.requireFull(caller)
+    if (step === 'install' || step === 'cancel') return this.goOn(caller, { node, step, job, ...(step === 'install' ? { runningTurns } : {}) })
+    if (this.ownOf(caller)(node)) throw refused('own_update', 'The computer you are using is updated on that computer itself.')
+    const found = (await this.devices()).find((item) => item.device === node)
+    const version = found && versionFor(found, step)
+    if (!version) throw refused('no_update', 'That can’t be done from here now.')
+    const status = await this.askDevice(caller, { node, step: 'prepare', version, ...(step === 'back' ? { rollback: true } : {}) })
+    if (!isFinishedPhase(status.phase)) this.updates.set(`${caller} ${node}`, status.job)
+    // Lost while the device was asked: `endUpdates` ran before the request was known here.
+    if (!this.services.deviceAccess.mayChange(caller)) this.endUpdates(caller)
+    return status
+  }
+
+  /** How far the update `job` is, or without one the device asked again what it runs, which `read` then tells. */
+  async updateStatus(caller: NodeId, { device, job }: Record<string, unknown>): Promise<RemoteUpdateStatus | { ok: true }> {
+    const node = String(device) as NodeId
+    if (typeof job === 'string') return this.goOn(caller, { node, step: 'status', job })
+    await this.askDevice(caller, { node, step: 'version' })
+    return { ok: true }
+  }
+
+  /** `caller` lost Full here: what it asked a device to install ends, while that still counts down or waits there. */
+  endUpdates(caller: NodeId): void {
+    for (const [asked, job] of this.updates) {
+      const [by, node] = asked.split(' ') as [NodeId, NodeId]
+      if (by !== caller) continue
+      this.updates.delete(asked)
+      void this.services.updateThere({ node, step: 'cancel', job }).catch(() => undefined)
+    }
+  }
+
+  /** A step of an update that `caller` asked for itself. */
+  private async goOn(caller: NodeId, params: UpdateThereParams): Promise<RemoteUpdateStatus> {
+    const asked = `${caller} ${params.node}`
+    const job = params.job!
+    if (this.updates.get(asked) !== job) return { job, phase: 'failed', error: 'unknown_job', runningTurns: 0 }
+    const status = await this.askDevice(caller, params)
+    // One the device doesn't know may be a service that just started again: how it ended is still to be heard.
+    if (isFinishedPhase(status.phase) && status.error !== 'unknown_job' && this.updates.get(asked) === job) this.updates.delete(asked)
+    return status
+  }
+
+  /** Asks the device, with Full asked again right before. Its own words, in an error or for a failure, can name a path or an address: they stay here. */
+  private async askDevice(caller: NodeId, params: UpdateThereParams): Promise<RemoteUpdateStatus> {
+    const ask = (): void => void this.services.deviceAccess.requireFull(caller)
+    try {
+      const { detail: _detail, ...status } = (await this.services.updateThere(params, ask)) as RemoteUpdateStatus
+      return status
+    } catch {
+      ask()
+      throw refused('no_answer', 'That device didn’t answer.')
+    }
+  }
+
+  /** Tells the computer that asks by any of its pairings. One of the older network, whose key isn't known here, could be any of them. */
+  private ownOf(caller: NodeId): (node: string) => boolean {
+    if (this.services.netEngine.endpointOf(caller) === undefined) return () => true
+    const own = new Set<string | undefined>(pairingsOf(this.services, caller))
+    for (const { holder, refused } of this.engine()?.computerConflicts ?? []) if (own.has(holder) || own.has(refused)) own.add(holder).add(refused)
+    return (node) => own.has(node)
   }
 
   /**
@@ -212,6 +294,28 @@ function parseWay({ device, do: step, way, ...rest }: Record<string, unknown>): 
   return { device, do: known, ...(isDeviceWay(way) ? { way } : {}) }
 }
 
+/** What `devices.update` asks for: a device and a step, with the request and the turns for a step that has them. Never a version. */
+function parseUpdate({ device, do: step, job, runningTurns, ...rest }: Record<string, unknown>): UpdateChange {
+  const known = UPDATE_STEPS.find((one) => one === step)
+  const goesOn = known === 'install' || known === 'cancel'
+  const fits = typeof job === (goesOn ? 'string' : 'undefined') && typeof runningTurns === (known === 'install' ? 'number' : 'undefined')
+  if (typeof device !== 'string' || !known || !fits || Object.keys(rest).length) throw refused('bad_update', 'An update names a device and what to do.')
+  return { device, do: known, job: job as string | undefined, runningTurns: runningTurns as number | undefined }
+}
+
+/**
+ * The version a step puts on `device`, or undefined where the page here offers none: it is connected, it takes requests
+ * now, and this computer isn't known to have less than Full there. One of the older network may be updated over SSH, so
+ * that is this computer's own to start.
+ */
+function versionFor({ online, update, link, olderThanThis }: RemoteDevice, step: 'update' | 'back'): string | undefined {
+  const level = link?.access.there && levelThere(link.access.there)
+  if (!online || !update?.requests || !link || link.needsUpdate || (level && level !== 'full')) return undefined
+  if (step === 'back') return update.rollback
+  const version = mousseVersion()
+  return olderThanThis && isReleaseVersion(version) ? version : undefined
+}
+
 const ENDED = 'That request has ended.'
 
 /** What `devices.answer` asks for: a request, and with a yes the mode that was picked. */
@@ -231,6 +335,13 @@ function parseAsk({ device, level, ...rest }: Record<string, unknown>): AskThere
 /** The facts that move by themselves while nothing on the page changes. */
 const TIMES: ReadonlySet<string> = new Set(['lastSeenAt', 'rttMs', 'ms', 'at'])
 
+const updateOf = ({ channel, self, requests, rollback }: SelfUpdateReport): RemoteDevice['update'] => ({
+  channel,
+  self,
+  ...(requests ? { requests } : {}),
+  ...(rollback ? { rollback } : {})
+})
+
 /** What is told of any device: its name and its version. */
 const rowOf = (node: string, name: string | undefined, phone: boolean, online: boolean, row: PeerRow | undefined): Omit<RemoteDevice, 'others'> => ({
   device: node,
@@ -242,7 +353,7 @@ const rowOf = (node: string, name: string | undefined, phone: boolean, online: b
   ...(row?.olderThanThis ? { olderThanThis: true } : {}),
   ...(row?.newerThanThis ? { newerThanThis: true } : {}),
   ...(row?.otherChannel ? { otherChannel: true } : {}),
-  ...(row?.update ? { update: { channel: row.update.channel, self: row.update.self } } : {}),
+  ...(row?.update ? { update: updateOf(row.update) } : {}),
   ...(row?.lastSeenAt === undefined ? {} : { lastSeenAt: row.lastSeenAt })
 })
 

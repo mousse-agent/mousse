@@ -3770,10 +3770,15 @@ export class NetService {
     if (!this.options.editorSsh) return undefined
     return (this.editorSshConfig ??= new EditorSshConfig(this.options.editorSsh))
   }
-  /** This computer's update report, saying it takes update requests while its app is registered for them. */
+  /** This computer's update report, with what it takes requests for now: an update, and going back to the version it kept. */
   private selfUpdateNow(): SelfUpdateReport {
-    const report = this.options.selfUpdate!()
-    return report.self && this.options.remoteUpdates?.accepts() ? { ...report, requests: true } : report
+    const { rollback, ...report } = this.options.selfUpdate!()
+    const hub = this.options.remoteUpdates
+    return {
+      ...report,
+      ...(report.self && hub?.accepts() ? { requests: true } : {}),
+      ...(rollback && hub?.takesRollback() ? { rollback } : {})
+    }
   }
   /**
    * `update.*`: another of the user's computers updates this one (#476). Each call is held to Full control here by the

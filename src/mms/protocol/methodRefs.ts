@@ -261,6 +261,8 @@ const DECLARED = {
   'devices.way': AS_ROUTED,
   'devices.answer': AS_ROUTED,
   'devices.ask': AS_ROUTED,
+  'devices.update': AS_ROUTED,
+  'devices.updateStatus': AS_ROUTED,
   'deviceAccess.ends': AS_ROUTED,
   'deviceAccess.set': AS_ROUTED,
   'deviceAccess.remove': AS_ROUTED,

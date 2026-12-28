@@ -499,6 +499,8 @@ export const PROTOCOL_METHODS = [
   'devices.way',
   'devices.answer',
   'devices.ask',
+  'devices.update',
+  'devices.updateStatus',
   'providers.instances.add',
   'providers.instances.setSecret',
   'providers.instances.remove',

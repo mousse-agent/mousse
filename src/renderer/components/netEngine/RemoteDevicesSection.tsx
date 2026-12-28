@@ -5,6 +5,7 @@ import type { RemoteDevicesView } from '../../../shared/bridge/remoteDevices'
 import { accessCall, rowOf, useAnswer } from '../../lib/access'
 import { useComputerProjectsStore } from '../../lib/computerProjects'
 import { useComputersStore } from '../../lib/computers'
+import type { Device } from '../../lib/netDevices'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { Modal } from '../ui/Modal'
 import { AskList } from './page/AskList'
@@ -15,6 +16,7 @@ import { orderViews, remoteView } from './page/deviceView'
 import { PageProvider, type PageApi } from './page/pageApi'
 import { TextButton } from './page/parts'
 import { placeOf } from './page/place'
+import { useDeviceUpdates } from './page/useDeviceUpdates'
 import { usePageRequests } from './page/usePageRequests'
 import { computerWord } from './page/versions'
 import '../../styles/devices.css'
@@ -74,6 +76,21 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
     () => (answer ? orderViews(answer.there.devices.map((item) => remoteView(item, answer.there, place, mayChange, Date.now()))) : []),
     [answer, place, mayChange]
   )
+  // Not this computer itself, nor one of the older network, which that computer may update over SSH.
+  const updatable = useMemo(
+    () =>
+      (answer?.there.devices ?? [])
+        .filter((item) => item.link && !item.caller)
+        .map((item) => ({ ...item, node: item.device as Device['node'], state: item.online ? ('open' as const) : ('closed' as const) })),
+    [answer]
+  )
+  const updates = useDeviceUpdates(updatable, answer?.there.about.version, read, node)
+  const lost = asked && !answer
+  const { cut } = updates
+  useEffect(() => {
+    if (lost) cut()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lost])
   const [losing, setLosing] = useState<{ title: string; line: string; action: string; answer: (yes: boolean) => void }>()
   const sure = async (change: AccessChange): Promise<{ confirmed?: true } | undefined> => {
     const view = views.find(({ node, others }) => [node, ...others].includes(change.device as typeof node))
@@ -86,7 +103,7 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
   const page: PageApi = {
     place,
     access,
-    // What a device may do, its ways, the requests for access, and removing one: the rest is done on that computer itself.
+    // What a device may do, its ways, its version, the requests for access, and removing one: the rest is done on that computer itself.
     can: (method) => mayChange && (method.startsWith('deviceAccess.') || method.startsWith('devices.')),
     current: answer?.there.about.version,
     platform: computerWord(answer?.there.about.platform),
@@ -132,9 +149,11 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
           removing={removing}
           onRemoving={setRemoving}
           find={find}
+          extra={mayChange ? (view) => ({ update: updates.updateOf(view, updatable.find((item) => item.node === view.node)) }) : undefined}
           stale={!!failure}
         />
       </div>
+      {updates.dialogs}
       {losing && (
         <Modal open title={losing.title} onClose={() => losing.answer(false)}>
           <p className="settings-muted">{losing.line}</p>

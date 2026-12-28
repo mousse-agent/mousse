@@ -230,6 +230,14 @@ function looksAbsolute(path: string): boolean {
   )
 }
 
+/** What each `devices.*` call but `devices.read` does. */
+const DEVICES_ACTS = {
+  'devices.way': 'change',
+  'devices.answer': 'answer',
+  'devices.ask': 'ask',
+  'devices.update': 'update',
+  'devices.updateStatus': 'updateStatus'
+} as const satisfies Record<string, keyof DevicesHost>
 /** Settings → Devices of this computer, for another one. */
 const ofDevicesPage = (method: string): boolean => method.startsWith('deviceAccess.') || method.startsWith('devices.')
 
@@ -405,8 +413,8 @@ export class OwnerRoutes {
   private readonly remoteAgent: RemoteAgentCalls
   /** What its devices may do here, read and changed from another one (`deviceAccess.*`). */
   readonly deviceAccess: DeviceAccessHost
-  /** How it is connected to its devices (`devices.read`), the ways to them changed (`devices.way`), and requests for access answered and made. */
-  private readonly devices: DevicesHost
+  /** How it is connected to its devices (`devices.read`), the ways to them changed (`devices.way`), requests for access answered and made, and its devices updated. */
+  readonly devices: DevicesHost
 
   register(): void {
     for (const [method, row] of Object.entries(ROUTED_METHODS))
@@ -703,10 +711,9 @@ export class OwnerRoutes {
         const { clientRequestId: _request, ...asked } = params
         result = await this.deviceAccess.handle(node, method as AccessMethod, asked)
       } else if (method === 'devices.read') result = await this.devices.read(node)
-      else if (method === 'devices.way' || method === 'devices.answer' || method === 'devices.ask') {
+      else if (method in DEVICES_ACTS) {
         const { clientRequestId: _request, ...asked } = params
-        const act = method === 'devices.way' ? 'change' : method === 'devices.answer' ? 'answer' : 'ask'
-        result = await this.devices[act](node, asked)
+        result = await this.devices[DEVICES_ACTS[method as keyof typeof DEVICES_ACTS]](node, asked)
       }
       else if (method === 'providers.events')
         // What happened to the provider operations this computer started here, from memory (never the ledger or disk).
