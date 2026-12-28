@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
@@ -28,7 +28,10 @@ function fixture() {
     record: {
       extensionId: id, version: '1.0.1', status: 'ready', trustTier: 'official', sha256: 'a'.repeat(64), generation: 1,
       manifest: { id, version: '1.0.1', contributes: { settings: [
-        { kind: 'accounts', key: 'accounts', accounts: { google: { scopes: [busy, events] } } }
+        { kind: 'secret', key: 'clientId', label: 'Client ID' },
+        { kind: 'secret', key: 'clientSecret', label: 'Client secret' },
+        { kind: 'secret', key: 'refreshToken', label: 'Refresh token' },
+        { kind: 'string', key: 'defaultCalendarId', label: 'Default calendar' }
       ] } }
     } as GoogleCalendarGrantScope['record'],
     installationId: 'install', isolatedProfileId: 'separate', isolatedProfileRoot: root,
@@ -48,6 +51,7 @@ function fixture() {
       const consent = new URL(url)
       expect(consent.searchParams.get('client_id')).toBe('123-group.apps.googleusercontent.com')
       expect(consent.searchParams.get('prompt')).toBe('consent')
+      expect(consent.searchParams.get('scope')?.split(' ').sort()).toEqual([...scope.scopes, 'openid', 'email'].sort())
       expect(consent.searchParams.get('code_challenge_method')).toBe('S256')
       const callback = new URL(consent.searchParams.get('redirect_uri')!)
       expect(callback.hostname).toBe('127.0.0.1')
@@ -92,6 +96,41 @@ it('requires an explicit Desktop application and OS protection before opening co
   await expect(connect()).resolves.toMatchObject({ email: 'owner@example.com' })
 })
 
+it('does not infer consent or OAuth scopes from an official installation', () => {
+  const { scope, state, grant, calls } = fixture()
+  expect(grant.read()).toBeUndefined()
+  expect(() => googleCalendarGrant({ ...scope, consentId: '' })).toThrow()
+  for (const scopes of [[], [busy, busy], [busy, 'https://www.googleapis.com/auth/calendar']])
+    expect(() => googleCalendarGrant({ ...scope, scopes })).toThrow()
+  expect(state.signIns).toBe(0)
+  expect(calls).toEqual([])
+})
+
+it('restores only the generation without starting OAuth and fails closed on loss of authority or damaged storage', async () => {
+  const { scope, root, connect, calls, state, lifetime } = fixture()
+  const original = structuredClone(scope.record)
+  const { generation } = await connect()
+  expect(scope.record).toEqual(original)
+  lifetime.abort()
+  const restart = { ...scope, lifetime: new AbortController().signal }
+  const restored = googleCalendarGrant(restart)
+  expect(restored.read()).toEqual({ generation })
+  for (const change of [{ consentId: 'new' }, { installationId: 'new' }, { scopes: [busy] },
+    { identity: { ...scope.identity, stay: 'new' } }, { identity: { ...scope.identity, owner: 'new' } }])
+    expect(googleCalendarGrant({ ...restart, ...change }).read()).toBeUndefined()
+  state.active = false
+  expect(restored.read()).toBeUndefined()
+  state.active = true
+  state.protected = false
+  expect(restored.read()).toBeUndefined()
+  state.protected = true
+  expect(restored.read()).toEqual({ generation })
+  writeFileSync(join(root, readdirSync(root)[0]), 'damaged')
+  expect(restored.read()).toBeUndefined()
+  expect(state.signIns).toBe(1)
+  expect(calls).toEqual([GOOGLE_ENDPOINTS.token])
+})
+
 it('restores only the exact protected grant and refuses other owners, stays, consent or installations', async () => {
   const { scope, root, connect, state } = fixture()
   const { generation } = await connect()
@@ -113,11 +152,13 @@ it('retires old sessions across replacement and revokes the replacement locally 
   const first = await connect()
   const session = grant.session(first.generation)
   const next = await connect()
+  expect(grant.read()).toEqual({ generation: next.generation })
   expect(next.generation).not.toBe(first.generation)
   expect(session.lifetime.aborted).toBe(true)
   expect(() => grant.session(first.generation)).toThrow()
   const replacement = grant.session(next.generation)
   await grant.revoke()
+  expect(grant.read()).toBeUndefined()
   expect(replacement.current()).toBe(false)
   expect(readdirSync(root)).toEqual([])
   expect(calls.filter(url => url === GOOGLE_ENDPOINTS.revoke)).toHaveLength(2)
@@ -148,6 +189,18 @@ it('drops the stale create response and never repeats the write', async () => {
   await expect(session.fetch(create, request)).rejects.toThrow()
   expect(calls.filter(url => url === create)).toHaveLength(1)
   expect(session.current()).toBe(false)
+})
+
+it('honors a final dispatch refusal after refresh without sending an event', async () => {
+  const { grant, connect, calls } = fixture()
+  const session = grant.session((await connect()).generation)
+  let atDispatch = 0
+  await expect(session.fetch(create, request, () => {
+    atDispatch = calls.length
+    throw new Error('approval withdrawn')
+  })).rejects.toThrow()
+  expect(atDispatch).toBe(2)
+  expect(calls).toEqual([GOOGLE_ENDPOINTS.token, GOOGLE_ENDPOINTS.token])
 })
 
 it('does not refresh or create events under a free/busy-only grant', async () => {
