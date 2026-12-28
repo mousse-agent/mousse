@@ -637,3 +637,4 @@ What others do, from their documentation and from what people say about them. No
 - **Access is the loudest complaint** in [the discussion of Claude in Slack](https://news.ycombinator.com/item?id=48648039): everyone in a channel gets all of the bot's access. That is our rule too, so the dialog says who can use the bot.
 - **Public question, private answer** is what [Grok Bot on X](https://docs.grok.com/grok-bot/tag-on-x) does.
 - **Slack's own advice** is to [never carry one person's private context into a channel](https://docs.slack.dev/ai/building-for-multiplayer/).
+## [New proposed architecture](groups-permissions-architecture.md)

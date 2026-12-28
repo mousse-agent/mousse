@@ -1,25 +1,26 @@
 import { create } from 'zustand'
-import type { ChatMessage, Thread } from '../../shared/types'
+import { isTurnActivePhase, type ChatMessage, type Thread } from '../../shared/types'
+import { isSideChatThread, sideChatsOf } from '../../shared/threadLineage'
 import { isDefaultThreadName } from '../../shared/threadTitle'
-import { isQualifiedId } from '../../shared/threadRef'
+import { isQualifiedId, parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { cursorIndex } from '../../shared/pageCursor'
 import { errorText } from '../lib/errorText'
+import { workspacePendingKey } from '../lib/newThread'
 import { withTakenCopy } from '../lib/sentCopies'
 import { computerFailureKind } from '../../shared/bridge/computerErrors'
 import { applyStreamedUpdates, dropSettledLiveText, landTranscriptMessage } from './liveTextStore'
+import { sidePaneMedia } from './composerMedia'
 import { createMessageUpdateBatcher } from './messageUpdateBatcher'
 import { watchThreadTranscripts } from './threadTranscriptEvents'
-import { MESSAGE_CACHE_MAX_BYTES, estimateMessagesBytes, peekCachedMessages, pendingOptimisticMessages, reconcileMessageSnapshot, sortMessagesDeterministic, upsertMessage, useAppStore } from './appStore'
+import { MESSAGE_CACHE_MAX_BYTES, deletedThreadIds, estimateMessagesBytes, flushComposerDrafts, peekCachedMessages, pendingOptimisticMessages, reconcileMessageSnapshot, sortMessagesDeterministic, upsertMessage, useAppStore, type AppState, type SideChatPicks, type SideChatTabs } from './appStore'
 
 /**
- * Side chats (`Thread.lineage.relationship: 'side'`) shown in a thread's Side chats panel, and any other thread
- * shown beside a chat (`SideThreadColumn`): which side chat each thread has open, and the transcripts of the threads
- * shown. The app store's transcript is the open thread's; a thread shown in a side panel is not the open thread, so
- * its messages are kept here, from the same message events.
+ * The transcripts of side chats (`Thread.lineage.relationship: 'side'`), and of any other thread shown beside a chat
+ * (`SideThreadColumn`). The app store's transcript is the open thread's; a thread shown in a side panel is not the open
+ * thread, so its messages are kept here, from the same message events. Which side chats a thread has open is part of its
+ * saved workspace (`AppState.sideChatTabs`), changed by the functions below.
  */
 interface SideChatsState {
-  /** The side chat each thread's panel shows, by parent thread; none: the list. */
-  openByParent: Readonly<Record<string, string>>
   /**
    * Transcripts of the side threads shown, by thread id: the ones shown now, and copies of the ones shown before
    * (`KEPT_MAX`), so a panel that shows one again shows it at once.
@@ -29,21 +30,15 @@ interface SideChatsState {
   loaded: Readonly<Record<string, true>>
   /** Last read failure for a side thread whose transcript could not be loaded. */
   loadErrors: Readonly<Record<string, string>>
-  /** Shows `sideChatId` in `parentThreadId`'s panel, or the list with null. */
-  open: (parentThreadId: string, sideChatId: string | null) => void
+  /** What the pane of a side chat just started does once: focus its box, and with `send` send its draft. */
+  starts: Readonly<Record<string, { send: boolean }>>
 }
 
-export const useSideChatsStore = create<SideChatsState>((set) => ({
-  openByParent: {},
+export const useSideChatsStore = create<SideChatsState>(() => ({
   transcripts: {},
   loaded: {},
   loadErrors: {},
-  open: (parentThreadId, sideChatId) => set((state) => {
-    const openByParent = { ...state.openByParent }
-    if (sideChatId) openByParent[parentThreadId] = sideChatId
-    else delete openByParent[parentThreadId]
-    return { openByParent }
-  })
+  starts: {}
 }))
 
 // As for the open thread: once the store has the new transcript, and before anything else hears of it. Dropped any sooner,
@@ -317,7 +312,7 @@ export function watchSideChats(): () => void {
       useAppStore.subscribe((state, previous) => {
         if (state.profileId === previous.profileId) return
         updates.clear()
-        useSideChatsStore.setState({ openByParent: {}, transcripts: {}, loaded: {}, loadErrors: {} })
+        useSideChatsStore.setState({ transcripts: {}, loaded: {}, loadErrors: {} })
       })
     ]
     stopWatching = () => {
@@ -342,8 +337,11 @@ export function watchSideChats(): () => void {
   }
 }
 
-/** Watches a transcript before acquiring its window lease, then reads what was already there. */
-export function followSideThread(threadId: string): () => void {
+/**
+ * Watches a transcript before acquiring its window lease, then reads what was already there. `unmade`: a side chat the
+ * service does not have yet (`isUnmadeSideChat`), with nothing there to read.
+ */
+export function followSideThread(threadId: string, unmade = false): () => void {
   const unwatch = watchSideChats()
   const profileId = useAppStore.getState().profileId
   shownThreads.set(threadId, (shownThreads.get(threadId) ?? 0) + 1)
@@ -354,13 +352,16 @@ export function followSideThread(threadId: string): () => void {
     if (open && useAppStore.getState().profileId === profileId) void loadSideChat(threadId)
   }
   // Register the side panel with main before reading. On another computer, wait for the event stream to open.
-  const focused = window.mousse.threads.focus(threadId, true).catch(() => undefined)
-  if (isQualifiedId(threadId)) void focused.then(load)
-  else load()
-  const offReconnect = window.mousse.app.onWindowReconnected(load)
+  if (unmade) useSideChatsStore.setState((state) => ({ loaded: { ...state.loaded, [threadId]: true } }))
+  else {
+    const focused = window.mousse.threads.focus(threadId, true).catch(() => undefined)
+    if (isQualifiedId(threadId)) void focused.then(load)
+    else load()
+  }
+  const offReconnect = unmade ? undefined : window.mousse.app.onWindowReconnected(load)
   return () => {
     open = false
-    offReconnect()
+    offReconnect?.()
     const panels = (shownThreads.get(threadId) ?? 1) - 1
     if (panels > 0) shownThreads.set(threadId, panels)
     else {
@@ -371,47 +372,18 @@ export function followSideThread(threadId: string): () => void {
     if (useAppStore.getState().profileId === profileId) noteShown(threadId)
     unwatch()
     trimKept()
-    void window.mousse.threads.focus(threadId, false).catch(() => undefined)
+    if (!unmade) void window.mousse.threads.focus(threadId, false).catch(() => undefined)
   }
-}
-
-/** Side chats just made here (`startSideChat`), until their pane takes them: `send` sends the draft it opens with. */
-const starts = new Map<string, { send: boolean }>()
-
-/**
- * Makes a side chat of `parentThreadId` (`/sidechat`, New side chat) and shows it in that thread's panel when the
- * thread is still the open one; its pane then focuses its box (`takeSideChatStart`). `question` is the side chat's
- * draft, which the pane sends as its first message; when the person moved on meanwhile it stays there as the draft.
- * Nothing reaches the parent thread. Returns the side chat shown, or null.
- */
-export async function startSideChat(parentThreadId: string, question?: string): Promise<string | null> {
-  const profileId = useAppStore.getState().profileId
-  const { threadId } = await window.mousse.threads.newSideChat(parentThreadId)
-  const app = useAppStore.getState()
-  if (app.profileId !== profileId) return null
-  if (question) app.setComposerDraft(threadId, question)
-  if (app.activeThreadId !== parentThreadId) return null
-  starts.set(threadId, { send: Boolean(question) })
-  useSideChatsStore.getState().open(parentThreadId, threadId)
-  return threadId
-}
-
-/** What the pane of a side chat just made here does once it is ready: focus its box, and send its draft with `send`. */
-export function takeSideChatStart(threadId: string): { send: boolean } | undefined {
-  const start = starts.get(threadId)
-  starts.delete(threadId)
-  return start
 }
 
 // Another profile's side threads are not this one's, followed or kept.
 useAppStore.subscribe((state, previous) => {
   if (state.profileId === previous.profileId) return
-  starts.clear()
   shownOrder.splice(0)
   readWhole.clear()
   for (const threadId of [...retries.keys()]) stopRetrying(threadId)
   readTurns.clear()
-  useSideChatsStore.setState({ transcripts: {}, loaded: {}, loadErrors: {} })
+  useSideChatsStore.setState({ transcripts: {}, loaded: {}, loadErrors: {}, starts: {} })
 })
 
 /**
@@ -423,16 +395,201 @@ export function sideChatMessages(messages: readonly ChatMessage[]): ChatMessage[
 }
 
 /** A side chat's name in its row and its tab: its title, or "New side chat" until it has one. */
-export function sideChatTitle(thread: Pick<Thread, 'name'> | undefined): string {
-  return thread && !isDefaultThreadName(thread.name) ? thread.name : 'New side chat'
+export function sideChatTitle(thread: Pick<Thread, 'name'>): string {
+  return isDefaultThreadName(thread.name) ? 'New side chat' : thread.name
 }
 
-/** The side chat `parentThreadId`'s panel shows, while it is still one of its side chats. */
-export function useOpenSideChat(parentThreadId: string | null): Thread | undefined {
-  const openId = useSideChatsStore((state) => (parentThreadId ? state.openByParent[parentThreadId] : undefined))
-  return useAppStore((state) => {
-    if (!openId || !parentThreadId) return undefined
-    const thread = state.threads.find((entry) => entry.id === openId)
-    return thread && !thread.archivedAt && thread.lineage?.parentThreadId === parentThreadId ? thread : undefined
+const NO_TABS: SideChatTabs = { open: [], shown: null, unlisted: {} }
+
+function changeTabs(parentThreadId: string, change: (tabs: SideChatTabs) => Partial<SideChatTabs>): void {
+  useAppStore.setState((state) => {
+    const tabs = state.sideChatTabs[parentThreadId] ?? NO_TABS
+    const next = { ...tabs, ...change(tabs) }
+    const { [parentThreadId]: _before, ...sideChatTabs } = state.sideChatTabs
+    if (next.open.length || Object.keys(next.unlisted).length) sideChatTabs[parentThreadId] = next
+    return { sideChatTabs }
   })
 }
+
+const unlistedRows = new WeakMap<object, { parent: Thread; row: Thread }>()
+
+/** The row of a side chat the thread list does not have: its parent's settings, or those picked for it. */
+function unlistedRow(parent: Thread, id: string, picks: SideChatPicks): Thread {
+  const held = unlistedRows.get(picks)
+  if (held?.parent === parent) return held.row
+  const { projectId, node, order, localOnly, incognito, modelOverride, permissionMode } = parent
+  const row: Thread = {
+    projectId, node, order, localOnly, incognito,
+    id,
+    name: 'New chat',
+    createdAt: '',
+    updatedAt: '',
+    modelOverride: picks.model ?? modelOverride,
+    permissionMode: picks.permissionMode ?? permissionMode,
+    lineage: { parentThreadId: parent.id, rootThreadId: parent.lineage?.rootThreadId ?? parent.id, relationship: 'side' },
+    firstSendPending: true
+  }
+  unlistedRows.set(picks, { parent, row })
+  return row
+}
+
+type SideChatView = Pick<AppState, 'threads' | 'sideChatTabs'>
+
+function parentOfUnlisted(state: SideChatView, sideChatId: string): string | undefined {
+  return Object.keys(state.sideChatTabs).find((parentId) => state.sideChatTabs[parentId]!.unlisted[sideChatId])
+}
+
+/** The row of `sideChatId` while the thread list does not have it. */
+export function unlistedSideChat(state: SideChatView, sideChatId: string): Thread | undefined {
+  const parentId = parentOfUnlisted(state, sideChatId)
+  const parent = parentId && state.threads.find((thread) => thread.id === parentId)
+  return parent ? unlistedRow(parent, sideChatId, state.sideChatTabs[parent.id]!.unlisted[sideChatId]!) : undefined
+}
+
+/** Whether `sideChatId` is a side chat shown here that no service has: it is made with its first message. */
+export function isUnmadeSideChat(state: SideChatView, sideChatId: string | null | undefined): boolean {
+  const parentId = sideChatId ? parentOfUnlisted(state, sideChatId) : undefined
+  return Boolean(parentId && !state.sideChatTabs[parentId]!.unlisted[sideChatId!]!.made)
+}
+
+/** The side chats `parentThreadId` has a tab for, in tab order, while they are still its side chats. */
+export function openSideChats(state: SideChatView, parentThreadId: string | null): Thread[] {
+  const tabs = parentThreadId ? state.sideChatTabs[parentThreadId] : undefined
+  if (!tabs) return []
+  return tabs.open.flatMap((id) => {
+    const thread = state.threads.find((entry) => entry.id === id) ?? unlistedSideChat(state, id)
+    return thread && isSideChatThread(thread) && thread.lineage!.parentThreadId === parentThreadId && !thread.archivedAt ? thread : []
+  })
+}
+
+/** The side chat `parentThreadId`'s panel shows; undefined: the list. */
+export function shownSideChat(state: SideChatView, parentThreadId: string | null): Thread | undefined {
+  const shown = parentThreadId ? state.sideChatTabs[parentThreadId]?.shown : undefined
+  return shown ? openSideChats(state, parentThreadId).find((thread) => thread.id === shown) : undefined
+}
+
+/** Whether somebody wrote in a side chat here: a message, one on its way, or an unsent draft with what is attached to it. */
+export function isWrittenSideChat(sideChatId: string): boolean {
+  const app = useAppStore.getState()
+  return Boolean(
+    app.composerDrafts[sideChatId]?.trim() || app.composerReferences[sideChatId]?.length || app.queueEditDrafts[sideChatId] ||
+    sidePaneMedia.getState()[sideChatId] || app.pendingPromptSends[workspacePendingKey(app.profileId, sideChatId)] ||
+    sideChatMessages(useSideChatsStore.getState().transcripts[sideChatId] ?? []).length
+  )
+}
+
+/**
+ * Whether no message of its own was ever saved in a side chat of the thread list. Those of nightlies before 2026-12-26
+ * lack `firstSendPending`; a saved message moves `updatedAt`, so one with the time it was made still has none.
+ */
+function isUnusedSideChat(thread: Thread): boolean {
+  return Boolean(thread.firstSendPending) || (isDefaultThreadName(thread.name) && thread.updatedAt === thread.createdAt)
+}
+
+/** The side chats of `parentThreadId` its list shows, newest first: those somebody wrote in. */
+export function listedSideChats(state: SideChatView, parentThreadId: string): Thread[] {
+  const unlisted = Object.keys(state.sideChatTabs[parentThreadId]?.unlisted ?? {}).reverse()
+  return [
+    ...unlisted.flatMap((id) => unlistedSideChat(state, id) ?? []),
+    ...sideChatsOf(parentThreadId, state.threads)
+  ].filter((thread) => !isUnusedSideChat(thread) || isWrittenSideChat(thread.id))
+}
+
+/**
+ * Whether `parentThreadId` has a finished turn for a side chat to fork. Known for the open thread only; the service
+ * refuses the fork of another.
+ */
+export function canStartSideChat(state: Pick<AppState, 'activeThreadId' | 'messages' | 'turnStates'>, parentThreadId: string): boolean {
+  if (state.activeThreadId !== parentThreadId) return true
+  const asked = state.messages.filter((message) => message.role === 'user').length
+  const phase = state.turnStates[parentThreadId]?.phase
+  return asked > 1 || (asked === 1 && !(phase && isTurnActivePhase(phase)))
+}
+
+/** Shows an open side chat of `parentThreadId` in its panel, or the list with null. */
+export function showSideChat(parentThreadId: string, sideChatId: string | null): void {
+  changeTabs(parentThreadId, () => ({ shown: sideChatId }))
+}
+
+/** Opens a side chat in a tab of its own beside its thread, or selects the tab it has. */
+export function openSideChat(parentThreadId: string, sideChatId: string): void {
+  changeTabs(parentThreadId, ({ open }) => ({ open: open.includes(sideChatId) ? open : [...open, sideChatId], shown: sideChatId }))
+  const app = useAppStore.getState()
+  if (app.activeThreadId === parentThreadId) app.openSurfaceKind('sideChats')
+}
+
+/** Closes a side chat's tab: the chat stays in the list, unless nobody wrote in it. */
+export function closeSideChat(parentThreadId: string, sideChatId: string): void {
+  flushComposerDrafts()
+  const written = isWrittenSideChat(sideChatId)
+  const shownIds = openSideChats(useAppStore.getState(), parentThreadId).map((thread) => thread.id)
+  const at = shownIds.indexOf(sideChatId)
+  const neighbour = shownIds[at + 1] ?? shownIds[at - 1] ?? null
+  changeTabs(parentThreadId, ({ open, shown, unlisted }) => {
+    const { [sideChatId]: closed, ...others } = unlisted
+    return {
+      open: open.filter((id) => id !== sideChatId),
+      shown: shown === sideChatId ? neighbour : shown,
+      unlisted: closed && written && !closed.made ? unlisted : others
+    }
+  })
+}
+
+/**
+ * New side chat (its row, `/sidechat`): shows a side chat of `parentThreadId` ready to type in, at once. It is the one
+ * nobody wrote in, or a new one, which the service makes with its first message (`makeSideChat`): it then continues from
+ * the thread as it is at that moment. `question` goes as that message. Nothing reaches the parent thread.
+ */
+export function newSideChat(parentThreadId: string, question?: string): void {
+  flushComposerDrafts()
+  const { open, unlisted } = useAppStore.getState().sideChatTabs[parentThreadId] ?? NO_TABS
+  const unused = Object.keys(unlisted).filter((id) => !unlisted[id]!.made && !isWrittenSideChat(id))
+  const node = parseQualifiedId(parentThreadId)?.node
+  const id = unused.find((entry) => open.includes(entry)) ?? unused[0] ??
+    (node ? qualifyId(node, crypto.randomUUID()) : crypto.randomUUID())
+  changeTabs(parentThreadId, () => ({ unlisted: { ...unlisted, [id]: unlisted[id] ?? {} } }))
+  if (question) useAppStore.getState().setComposerDraft(id, question)
+  useSideChatsStore.setState((state) => ({ starts: { ...state.starts, [id]: { send: Boolean(question) } } }))
+  openSideChat(parentThreadId, id)
+}
+
+/** The pane took its start (`SideChatsState.starts`). */
+export function endSideChatStart(sideChatId: string): void {
+  useSideChatsStore.setState(({ starts: { [sideChatId]: _taken, ...starts } }) => ({ starts }))
+}
+
+/** Keeps what was picked for a side chat until it is made with it. */
+export function pickForSideChat(sideChatId: string, picks: SideChatPicks & { made?: true }): void {
+  const parentId = parentOfUnlisted(useAppStore.getState(), sideChatId)
+  if (parentId) changeTabs(parentId, ({ unlisted }) => ({ unlisted: { ...unlisted, [sideChatId]: { ...unlisted[sideChatId], ...picks } } }))
+}
+
+const making = new Map<string, Promise<void>>()
+
+/**
+ * Makes a side chat shown here on its parent's computer, for its first message, with the settings its composer shows.
+ * Nothing to do once it is made. Asked again while it is being made, or after an answer that never came, it is still one
+ * side chat: its id is the request's.
+ */
+export function makeSideChat(sideChatId: string, picks: SideChatPicks): Promise<void> {
+  const state = useAppStore.getState()
+  const underWay = making.get(sideChatId)
+  if (underWay || !isUnmadeSideChat(state, sideChatId)) return underWay ?? Promise.resolve()
+  pickForSideChat(sideChatId, picks)
+  const made = window.mousse.threads.newSideChat(parentOfUnlisted(state, sideChatId)!, sideChatId, picks)
+    .then(() => pickForSideChat(sideChatId, { made: true }))
+    .finally(() => making.delete(sideChatId))
+  making.set(sideChatId, made)
+  return made
+}
+
+// A side chat the thread list has now is a listed one; a deleted thread's side chats went with it.
+useAppStore.subscribe((state, previous) => {
+  if (state.threads === previous.threads) return
+  const gone = new Set(deletedThreadIds(previous, state))
+  for (const [parentId, { unlisted }] of Object.entries(state.sideChatTabs)) {
+    if (gone.has(parentId)) changeTabs(parentId, () => NO_TABS)
+    else if (Object.keys(unlisted).some((id) => state.threads.some((thread) => thread.id === id)))
+      changeTabs(parentId, () => ({ unlisted: Object.fromEntries(Object.entries(unlisted).filter(([id]) => !state.threads.some((thread) => thread.id === id))) }))
+  }
+})

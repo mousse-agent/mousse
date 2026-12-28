@@ -1819,7 +1819,9 @@ export const useBotsStore = create<BotsState>((set, get) => {
       try {
         const result = await bots().transfer(botId, targetNode)
         if (owner !== epoch) return null
-        created.add(result.bot.id)
+        // A private one is seen on the computer it moved to alone: it leaves the list here, as one deleted.
+        const seen = !(result.bot.private && result.bot.lives)
+        if (seen) created.add(result.bot.id)
         readSeq.delete(botId)
         set((state) => {
           const movedMarks = state.marks[botId]
@@ -1827,7 +1829,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
           const marks = movedMarks ? { ...marksWithoutOld, [result.bot.id]: movedMarks } : marksWithoutOld
           const remaining = state.bots.filter((bot) => bot.id !== botId && bot.id !== result.bot.id)
           return {
-            bots: [...remaining, result.bot],
+            bots: seen ? [...remaining, result.bot] : remaining,
             chats: withoutKey(state.chats, botId),
             chatLoad: withoutKey(state.chatLoad, botId),
             details: withoutKey(state.details, botId),

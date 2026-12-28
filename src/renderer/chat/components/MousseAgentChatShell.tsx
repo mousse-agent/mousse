@@ -245,12 +245,14 @@ export function MousseAgentChatShell({
   const stableOnSend = useCallback((message: { role: 'user'; content: string }) => onSendRef.current(message), [])
   const stableOnStop = useCallback(() => onStopRef.current(), [])
   const pillRoom = useNewPillRoom()
+  const [openedOn] = useState(threadId)
   return (
     <PillRoomProvider value={pillRoom}>
     <MousseComposerContext.Provider value={composer}>
       {/* A thread's undo starts over in another profile. Without a thread (the warm start's chat) there is none, and the
-          window learning its profile does not mount the transcript again (which would scroll it back to its end). */}
-      <PromptUndoProvider key={threadId ? `${profileId}:${threadId}` : ""} threadId={threadId} busy={busy} revision={messages}>
+          window learning its profile does not mount the transcript again (which would scroll it back to its end). Nor does
+          a new chat becoming a thread, whose box may be in use. */}
+      <PromptUndoProvider key={openedOn ? `${profileId}:${openedOn}` : ""} threadId={threadId} busy={busy} revision={messages}>
       <QuickActionApprovalContext.Provider value={quickActionApproval ?? null}>
       <PermissionRequestContext.Provider value={permissionRequests ?? NO_PERMISSION_REQUESTS}>
       <SubagentCardsContext.Provider value={subagentCards}>

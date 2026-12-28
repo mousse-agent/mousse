@@ -2,12 +2,13 @@ import { Fragment, type KeyboardEvent, type ReactNode, useCallback, useEffect, u
 import { createPortal } from 'react-dom'
 import type { GroupInfo } from '../../../shared/groups'
 import type { Responder, ResponderModel } from '../../../shared/groupResponders'
-import { Bot, Hash, Lock, Monitor, Pause, Pencil, Play, RefreshCw, Trash2 } from '../../lib/icons'
+import { Bot, Eye, Lock, Monitor, Pause, Pencil, Play, RefreshCw, Trash2 } from '../../lib/icons'
 import { normalizeName, useGroupsStore, validName, type GroupView } from '../../stores/groupsStore'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
 import { Select } from '../ui/Select'
 import { parseWireBotLook } from './groupBotLooks'
+import { readerWords, useChannelAudience } from './GroupAudience'
 import { RosterAvatar } from './GroupEditors'
 import { GroupFact, GroupPane } from './GroupPane'
 import { GroupResponderPeople } from './GroupResponderPeople'
@@ -166,6 +167,7 @@ export function GroupResponderDialog({
 }) {
   const { group, channel } = view
   const me = group.myMemberId
+  const audience = useChannelAudience(view)
   // What was sent and never answered is finished first, exactly as it was sent.
   const [sent, setSent] = useState(() => responders.waiting(bot?.botId))
   const start = sent ?? bot
@@ -240,8 +242,15 @@ export function GroupResponderDialog({
       <GroupPane
         about={
           <>
-            <GroupFact icon={Hash}>
-              Everyone in <strong>#{channel.name}</strong> sees its answers.
+            <GroupFact icon={Eye}>
+              {!audience ? (
+                'Can’t check who can read its answers right now.'
+              ) : (
+                <>
+                  <strong>{audience.everyone ? 'Everyone in the Group' : readerWords(audience, me).replace(/^you/, 'You')}</strong> can read its answers in #
+                  {channel.name}, and so can people {channel.isGeneral ? 'who join' : 'added'} later.
+                </>
+              )}
             </GroupFact>
             <GroupFact icon={Bot}>
               Questions and your instructions go to {picked ? <strong>{picked.label}</strong> : 'the model you choose'}, on

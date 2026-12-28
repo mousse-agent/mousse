@@ -68,6 +68,28 @@ describe('Groups hello from the pinned client', () => {
 })
 
 describe('groups.watch', () => {
+  it('discards an audience overtaken by a revision, then returns the new readers', async () => {
+    const { child, groups } = await started([...pinned, 'groups.audience'])
+    const events: GroupWatchEvent[] = []
+    await watched(child, groups, events)
+    const place = { groupId, channelId }
+    const reader = { memberId: other, name: 'Pat', role: 'member', because: ['member'] }
+    const read = async (revision: string) => {
+      const pending = groups.audience(place)
+      await tick()
+      child.receive({ ev: 'groups.changed', groupId, reason: 'revision', revision: '9' })
+      child.receive({ re: child.requests.at(-1)!.id, result: { ...place, revision, open: true, readers: [reader], bots: [] } })
+      return pending
+    }
+    await expect(read('8')).rejects.toMatchObject({ code: 'stale_revision' })
+    await expect(read('9')).resolves.toMatchObject({ version: 9, everyone: true, readers: [{ name: 'Pat', why: 'member' }] })
+    const late = groups.audience(place)
+    await tick()
+    child.receive({ ev: 'groups.changed', groupId, reason: 'ended', error: 'access_denied' })
+    child.receive({ re: child.requests.at(-1)!.id, result: { ...place, revision: '9', open: true, readers: [reader], bots: [] } })
+    await expect(late).rejects.toMatchObject({ code: 'unavailable' })
+    await groups.close()
+  })
   it('is refused without the advertised capability and never reaches the client', async () => {
     const { child, groups } = await started(all)
     await expect(groups.watch({ groupId, channelIds: [channelId] }, 'w1', vi.fn())).rejects.toMatchObject({ code: 'unsupported' })

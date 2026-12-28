@@ -13,20 +13,24 @@ import {
   type GroupWatchReply
 } from '../../shared/groups'
 import { DomainRpcError } from '../protocol/domainRegistry'
+import { validPermissionInput } from './validation'
+import type { GroupAudience, GroupPermissionCalls } from '../../shared/groupPermissions'
 import { command, groupClientInstalled, groupServerLocalOnly, groupProfileProvisioned, Replies, spawnGroupClient, type GroupChild } from './pipe'
 import type { GroupMessageCache } from './messageCache'
 import type { UnsentMessages } from './unsentMessages'
-import { chatMethods, methods, validCachedInput, validInput, validReply, validUnwatchReply, validWatchAck, validWatchInput, watchEvent } from './validation'
+import { chatMethods, methods, readChannelAudience, validAudienceInput, validCachedInput, validInput, validReply, validUnwatchReply, validWatchAck, validWatchInput, watchEvent } from './validation'
 
 export type { GroupWatchEvent } from '../../shared/groups'
 
 const errors = new Set([
+  'invalid',
   'invalid_request',
   'unavailable',
   'unsupported',
   'access_denied',
   'busy',
   'stale_revision',
+  'cannot_check',
   'id_conflict',
   'limit',
   'trust_failed',
@@ -64,7 +68,11 @@ function failure(code = 'unavailable') {
 export const MANAGED_OPS = ['groups.create', 'groups.create.status', 'groups.pass.supply'] as const
 // Only the local responder service uses the bot key. None of these calls is in the window's method list.
 type ResponderOp = 'groups.bots.register' | 'groups.bots.list' | 'groups.bots.mentions' | 'groups.bots.reply' | 'groups.bots.reply.status'
+const roleOps = ['groups.roles.list', 'groups.roles.save', 'groups.roles.remove'] as const
+const rightOps = ['groups.rights.read', 'groups.rights.save'] as const
+const permissionOps = [...roleOps, ...rightOps, 'groups.features', 'groups.commands.status'] as const
 export type ManagedOp =
+  | (typeof permissionOps)[number]
   | ResponderOp
   | (typeof MANAGED_OPS)[number]
   | 'groups.issuers.set'
@@ -286,11 +294,14 @@ class Session {
   async capabilities(): Promise<GroupCapability[]> {
     // Only operations MMS forwards reach a window.
     const caps = await this.listed()
-    return caps.filter((cap): cap is GroupCapability => forwarded.includes(cap as GroupCapability))
+    const visible = caps.filter((cap): cap is GroupCapability => forwarded.includes(cap as GroupCapability))
+    if (caps.includes('groups.audience') && chatMethods.every((m) => caps.includes(m)))
+      visible.push('groups.audience', 'groups.features')
+    return visible
   }
 
   async call<T>(
-    method: GroupMethod | ManagedOp,
+    method: GroupMethod | ManagedOp | 'groups.audience',
     input: unknown,
     requireChat: boolean,
     valid: (value: unknown) => value is T,
@@ -394,7 +405,7 @@ class Session {
   }
 
   private exchange<T>(
-    op: GroupMethod | ManagedOp | 'hello' | typeof GROUP_WATCH | typeof GROUP_UNWATCH,
+    op: GroupMethod | ManagedOp | 'groups.audience' | 'hello' | typeof GROUP_WATCH | typeof GROUP_UNWATCH,
     input: unknown,
     valid: (value: unknown) => value is T,
     hold?: Pending['hold']
@@ -1278,7 +1289,7 @@ export class GroupService {
    */
   private async passing<T>(
     session: Session,
-    op: GroupMethod | ManagedOp,
+    op: GroupMethod | ManagedOp | 'groups.audience',
     input: unknown,
     requireChat: boolean,
     valid: (value: unknown) => value is T,
@@ -1454,6 +1465,76 @@ export class GroupService {
 
   /** Internal operations for hosting and bot identities. Their inputs and results never reach a window. */
   async managed(op: ManagedOp, input: Record<string, unknown>, guard?: GroupSendGuard): Promise<Record<string, unknown>> {
+    return this.clientRequest(op, input, guard)
+  }
+
+  /** Bind the server's offer and subsequent operations to one Group on one client connection. */
+  async permissionSession(groupId: string, signal?: AbortSignal) {
+    if (!validPermissionInput('groups.features', { groupId })) throw failure('invalid_params')
+    if (this.disposed || signal?.aborted) throw failure()
+    for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait, signal)
+    if (this.disposed || signal?.aborted) throw failure()
+    const era = this.era
+    const session = this.connect()
+    const still = () => !this.disposed && !signal?.aborted && this.era === era && this.session === session
+    const caps = await session.listed()
+    if (!still()) throw failure()
+    if (!caps.includes('groups.features')) {
+      if (caps.some(key => key === 'groups.rights.answer' || key === 'groups.bots.reply.checked' || key.startsWith('groups.rights.')))
+        throw failure('cannot_check')
+      return undefined
+    }
+    const reply = await this.clientRequest('groups.features', { groupId }, { still })
+    if (!still()) throw failure()
+    const offered = reply.methods
+    if (!Array.isArray(offered) || !offered.every(key => typeof key === 'string')) throw failure('cannot_check')
+    const enabled = (key: string) => caps.includes(key) && offered.includes(key)
+    const roles = caps.includes('groups.roles') && enabled('groups.roles.list')
+    const rights = caps.includes('groups.rights.answer') && caps.includes('groups.bots.reply.checked') && enabled('groups.rights.read')
+    const methods = [...(roles ? roleOps.filter(enabled) : []), ...(rights ? rightOps.filter(enabled) : [])]
+    const call = async (method: string, input: Record<string, unknown>, abort?: AbortSignal) => {
+      const op = permissionOps.find(key => key === method)
+      const status = op === 'groups.commands.status' && caps.includes(op) && methods.some(key => key.endsWith('.save') || key.endsWith('.remove'))
+      if (!op || (!status && !methods.some(key => key === method)) || input.groupId !== groupId) throw failure('access_denied')
+      const current = () => still() && !abort?.aborted
+      if (!current()) throw failure()
+      const result = await this.clientRequest(op, structuredClone(input), { still: current })
+      if (!current()) throw failure()
+      return result
+    }
+    const legacy = !offered.some(key => key.startsWith('groups.rights.') || key.startsWith('groups.roles.'))
+    return { methods, roles, rights, call, still, legacy }
+  }
+
+  /** Only a successful negotiation can select the old runner list. Enrolled bots also
+   * refuse legacy authority in GroupResponders, including after a client restart. */
+  async responderRights(groupId: string) {
+    const session = await this.permissionSession(groupId)
+    if (!session) return 'legacy' as const
+    if (!session.still()) throw failure('cannot_check')
+    if (session.legacy) return 'legacy' as const
+    if (!session.rights) throw failure('cannot_check')
+    return { mode: 'checked' as const, still: session.still, call: session.call }
+  }
+
+  async audience(place: GroupPermissionCalls['groups.audience'][0], signal?: AbortSignal): Promise<GroupAudience> {
+    if (!validAudienceInput(place)) throw failure('invalid_params')
+    const input = { ...place }
+    const era = this.era
+    const watch = this.watches.get(input.groupId)
+    const still = () => !this.disposed && !signal?.aborted && era === this.era &&
+      (!watch || this.watches.get(input.groupId) === watch)
+    if (!still()) throw failure()
+    const reply = await this.clientRequest('groups.audience', input, { still })
+    if (!still()) throw failure()
+    const result = readChannelAudience(input, reply)
+    if (!result) throw failure('cannot_check')
+    const current = this.watches.get(input.groupId)?.revision
+    if (current && BigInt(current) > BigInt(result.version)) throw failure('stale_revision')
+    return result
+  }
+
+  private async clientRequest(op: ManagedOp | 'groups.audience', input: Record<string, unknown>, guard?: GroupSendGuard): Promise<Record<string, unknown>> {
     if (this.disposed) throw failure()
     // Supplying a pass or updating issuer keys is triggered by an already-active call inside passing(),
     // so gating it behind `this.slots.active >= 8` would starve the call waiting on it.
@@ -1479,7 +1560,10 @@ export class GroupService {
         if (clear) this.discoveredIds.clear()
         return result
       }
-      return await this.passing(session, op, input, false, valid, guard)
+      const needsChat = op === 'groups.audience' || permissionOps.some(key => key === op)
+      const result = await this.passing(session, op, input, needsChat, valid, guard)
+      if (needsChat && session !== this.session) throw failure()
+      return result
     } finally {
       if (!internal) slots.active--
     }

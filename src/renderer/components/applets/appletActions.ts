@@ -2,11 +2,10 @@ import type { AppletReference } from '../../../shared/applets'
 import { isSideChatThread } from '../../../shared/threadLineage'
 import type { AppletBotRef } from '../../../shared/appletRuntime'
 import { useAppStore, type AppState } from '../../stores/appStore'
-import { useSideChatsStore } from '../../stores/sideChatsStore'
+import { openSideChat } from '../../stores/sideChatsStore'
 import { botThreadShownNow } from '../../lib/botThread'
 import { openThread } from '../../lib/openThread'
 import { isSubagentOfActiveThread, showSubagentBeside } from '../../lib/sideThreadActions'
-import { openSurface } from '../../lib/surfaces'
 import { readAppletAppearance } from './appearance'
 
 /**
@@ -92,8 +91,7 @@ export function showAppletThread(threadId: string): void {
   if (!activeThreadId || activeThreadId === threadId) return
   const lineage = threads.find((thread) => thread.id === threadId)?.lineage
   if (lineage?.relationship === 'side' && lineage.parentThreadId === activeThreadId) {
-    useSideChatsStore.getState().open(activeThreadId, threadId)
-    openSurface('sideChats')
+    openSideChat(activeThreadId, threadId)
   } else if (isSubagentOfActiveThread(threadId)) showSubagentBeside(activeThreadId, threadId)
 }
 

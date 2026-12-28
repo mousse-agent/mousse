@@ -100,7 +100,7 @@ afterEach(() => {
   // A profile of its own for the next test: the main view's copies go with this one.
   useAppStore.getState().activateProfile(`reset-${++profiles}`)
   useAppStore.setState(initialState, true)
-  useSideChatsStore.setState({ openByParent: {}, transcripts: {}, loaded: {}, loadErrors: {} })
+  useSideChatsStore.setState({ transcripts: {}, loaded: {}, loadErrors: {} })
   replacements.clear()
   vi.unstubAllGlobals()
 })
