@@ -334,10 +334,11 @@ jobs:
       - run: node scripts/nightly-release-assets.mjs upload --tag "v$VERSION" --version "$VERSION" --dir dist
 
   # Both Windows architectures read this one feed, so it waits until the arm64 upload has ended too: a feed without the
-  # arm64 installer moves an arm64 Mousse to the x64 app. If arm64 failed, x64 still gets its update.
+  # arm64 installer moves an arm64 Mousse to the x64 app. If the arm64 build failed, x64 still gets its update. If it was
+  # built, the feed names it, and is not published while its files are missing: its upload can fail with them in place.
   publish-feed-windows:
     name: Publish Windows feed
-    needs: [resolve, publish-windows-x64, publish-windows-arm64]
+    needs: [resolve, package-windows-arm64, publish-windows-x64, publish-windows-arm64]
     if: ${{ !cancelled() && needs.publish-windows-x64.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -346,7 +347,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.resolve.outputs.version }}
-      ARM64: ${{ needs.publish-windows-arm64.result }}
+      ARM64: ${{ needs.package-windows-arm64.result }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -374,7 +375,7 @@ jobs:
             feeds+=(feed/windows-feed-arm64.json)
             required="$required,Mousse.Setup.$VERSION-arm64.exe,Mousse.Setup.$VERSION-arm64.exe.blockmap"
           else
-            echo "::warning::The Windows feed names x64 only: the arm64 upload ended with $ARM64"
+            echo "::warning::The Windows feed names x64 only: the arm64 build ended with $ARM64"
           fi
           node scripts/windows-update-feed.mjs dist/nightly.yml "${feeds[@]}"
           node scripts/nightly-release-assets.mjs upload --tag "v$VERSION" --version "$VERSION" --dir dist --only-feeds --require-assets "$required"
