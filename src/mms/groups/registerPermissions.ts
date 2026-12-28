@@ -52,7 +52,10 @@ export function permissionEvents(source: GroupPermissionSource) {
 const audience = { bots: ['readers[].botId', 'bots[].botId'], text: ['readers[].name', 'bots[].name'] }
 const messages = { text: ['messages[].text', 'messages[].mark.earlierTo'], bots: ['messages[].botId'] }
 const roles = { text: ['roles[].name'] }
-const rights = { bots: ['botId'], text: ['about', 'skills[].name', 'abilities[].name', 'abilities[].about', 'abilities[].scope[].name'] }
+const rights = { bots: ['botId'], text: [
+  'about', 'skills[].name', 'abilities[].name', 'abilities[].about', 'abilities[].scope[].name',
+  'abilities[].scope[].tool.name', 'abilities[].scope[].tool.account'
+] }
 const card = { bots: ['botId', 'audience.bots[].botId', 'audience.readers[].botId'], text: [
   'askerName', 'question', 'text', 'files[].name', 'audience.readers[].name', 'audience.bots[].name'
 ] }
@@ -88,6 +91,10 @@ const refs: Record<GroupPermissionMethod, MethodRefs> = {
   'groups.rights.read': { params: { bots: ['botId'] }, result: rights },
   'groups.rights.save': { params: { bots: ['botId'], text: ['about'] }, result: rights },
   'groups.rights.agree': { params: { bots: ['botId'] }, result: rights },
+  'groups.tools.list': { result: { text: ['providers[].name', 'providers[].account'] } },
+  'groups.tools.signIn': { result: { text: ['name', 'account'] } },
+  'groups.tools.cancel': 'none',
+  'groups.tools.remove': 'none',
   'groups.personal.list': { result: { bots: ['bots[].mousseBotId'], text: [
     'bots[].name', 'bots[].about', ...rights.text.map((field) => 'template.' + field)
   ] } },

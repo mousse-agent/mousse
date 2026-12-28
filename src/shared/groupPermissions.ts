@@ -204,6 +204,13 @@ export type BotRightsChange = Group & {
 }
 /** One of this person's own bots, and whether it can join. */
 export type JoinableBot = { mousseBotId: string; name: string; /** As in `groups.info`. */ look?: string; about: string; joined: boolean }
+/** One approved installation in this owner's isolated Group profile. */
+export type GroupCalendarProvider = {
+  toolId: string
+  name: string
+  state: 'ready' | 'needs_sign_in' | 'unreachable' | 'no_calendar'
+  account?: string
+}
 
 // ——— The approval card. For the bot's owner alone ———
 
@@ -295,6 +302,10 @@ export type GroupPermissionCalls = GroupDraftCalls & {
   'groups.rights.agree': [Group & Change & { botId: string; agreementId: string; yes: boolean }, BotRights]
 
   'groups.personal.list': [Group, { bots: JoinableBot[]; template: Omit<BotRights, 'botId' | 'version'> }]
+  'groups.tools.list': [Group, { providers: GroupCalendarProvider[] }]
+  'groups.tools.signIn': [Group & { toolId: string; attemptId: string }, GroupCalendarProvider]
+  'groups.tools.cancel': [Group & { attemptId: string }, Record<string, never>]
+  'groups.tools.remove': [Group & { toolId: string; opId: string }, Record<string, never>]
   'groups.personal.add': [Channel & Omit<BotRightsChange, 'botId'> & { mousseBotId: string; opId: string }, { botId: string }]
 
   'groups.approvals.list': [Record<string, never>, { cards: ApprovalCard[]; agreements: PendingAgreement[] }]
@@ -316,6 +327,7 @@ export const GROUP_PERMISSION_METHODS = [
   'groups.roles.list', 'groups.roles.save', 'groups.roles.remove',
   'groups.rights.read', 'groups.rights.save', 'groups.rights.agree',
   'groups.personal.list', 'groups.personal.add',
+  'groups.tools.list', 'groups.tools.signIn', 'groups.tools.cancel', 'groups.tools.remove',
   'groups.approvals.list', 'groups.approvals.decide', 'groups.approvals.revise', 'groups.approvals.end',
   'groups.receipts.list'
 ] as const satisfies readonly GroupPermissionMethod[]
@@ -324,7 +336,8 @@ export const GROUP_PERMISSION_METHODS = [
 export const GROUP_CONSENT_METHODS: ReadonlySet<string> = new Set([
   'groups.roles.save', 'groups.roles.remove', 'groups.rights.save', 'groups.rights.agree',
   'groups.personal.add', 'groups.approvals.decide', 'groups.approvals.revise', 'groups.approvals.end',
-  'groups.requests.confirm', 'groups.requests.mine'
+  'groups.requests.confirm', 'groups.requests.mine',
+  'groups.tools.signIn', 'groups.tools.remove'
 ] satisfies GroupPermissionMethod[])
 
 /**
