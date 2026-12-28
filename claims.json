@@ -295,6 +295,21 @@
       ],
       "claimedAt": "2026-12-27T22:55:41.628Z",
       "expiresAt": "2026-12-28T07:39:50.827Z"
+    },
+    {
+      "task": "remote-device-requests",
+      "session": "pc-0db3bc-6d3761",
+      "machine": "pc-0db3bc",
+      "branch": "remote-device-requests",
+      "paths": [
+        "src/mms/bridge/routed/devicesHost.ts",
+        "src/mms/netEngine/account.ts",
+        "src/mms/netEngine/access.ts",
+        "src/mms/access/DeviceAccessHost.ts",
+        "src/renderer/components/netEngine/page/Ask.tsx"
+      ],
+      "claimedAt": "2026-12-28T09:13:00.162Z",
+      "expiresAt": "2026-12-28T14:13:00.162Z"
     }
   ]
 }
