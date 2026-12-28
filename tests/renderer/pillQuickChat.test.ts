@@ -68,7 +68,6 @@ function mockBridge(options: { botId?: string | null; toastSeconds?: number } = 
       return { id: `t${threadCount}` }
     }),
     select: vi.fn(async () => undefined),
-    createAndSelect: vi.fn(async () => ({ id: 'never' })),
     archive: vi.fn(async () => undefined),
     delete: vi.fn(async () => undefined)
   }
@@ -223,7 +222,6 @@ describe('sending', () => {
     expect(bridge.threads.create).toHaveBeenCalledTimes(1)
     expect(bridge.orchestrator.sendToThread).toHaveBeenLastCalledWith('t1', { content: 'And 3 pm?', await: 'ack' })
     expect(bridge.threads.select).not.toHaveBeenCalled()
-    expect(bridge.threads.createAndSelect).not.toHaveBeenCalled()
   })
 })
 

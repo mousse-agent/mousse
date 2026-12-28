@@ -9,6 +9,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Group bots now need a yes before they answer anyone, also those you already have. The Group owner or an admin opens Group settings, then Bots, and chooses who can use "Answer questions".
 - If a Group bot runs on another computer, update Mousse there too. Until then it can't reply.
 - If your Group is on your own server, update that server first. Until then nobody can give a bot this yes, and Group bots there don't answer.
+- Watching a bot's or thread's browser from your phone no longer gets in the way of its work. Before, some of its looks and clicks were refused while you watched.
 - An extension's settings look like the rest of Settings: no card around the lists, and one line for each bot and for threads.
 - Extensions now have a page of their own: pictures you can open over the whole window, what they can do, what is new and what they may access. Accounts and settings are beside it, under Settings.
 - Mousse now checks for extension updates by itself. Those with an update are at the top of Extensions, with an Update button and what is new.
@@ -40,6 +41,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Reinstall on a broken Claude Code now works when the broken copy comes first on your PATH. Before, Mousse kept finding the broken one.
 - Messages that arrive as a new Group channel opens now show up right away.
 - Groups have more time to open after an update, so a large history is less likely to interrupt startup.
+- A new chat no longer gets stuck when its computer does not answer and you switch profiles and come back. If your first message never arrived, it is back in the message box.
 - Notifications now fit beside the message box when there is room. Clear all keeps update countdowns and editor notices visible.
 - When a thread on another of your computers finishes while it is open there, this computer now says Finished. Before, it could say Stopped.
 - When a server's answer gets lost, setting up or cancelling a Group now finishes by itself. Mousse also asks before it removes a Group that could not be set up.
@@ -172,6 +174,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - An open Group stays open when its server refuses access for a moment, for example just after you took a screenshot. Its messages come back by themselves, and what you were writing stays.
 - A new chat takes its first message at once, also while its worktree is still being made. You can stop it from the first moment, and its small clock goes right away.
 - You can go on right after sending a new chat's first message: open another chat, or write the next message. Each goes to the chat you sent it in, and one that could not be sent comes back there with the reason. Before, it could stay behind as an unsent draft.
+- A quick action in a new chat goes to that chat, also when you open another one before it has started. It also runs again after the chat's first message could not be sent, and what an action could not send is in the message box.
 - After you stop a chat while its worktree is being made, the next message always finishes the worktree. Before, it sometimes failed because of a file that Git had only just created, or took twice as long because Mousse was preparing a spare worktree.
 - Switching between devices and opening your Mousse ID on the Devices page is now quicker and calmer: old and new words no longer overlap, everything moves together, and all cards have the same color.
 - Opening something on another computer just as the two are paired again no longer hangs for 30 seconds. It now tells you right away that the two were paired again.
@@ -754,11 +757,14 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - You can now have up to 16 editor windows open on another computer through Mousse. Before, the fifth was refused. Update Mousse on both computers.
 - A picture an agent or a bot shows in a reply now stays in the chat, here and on your other computers, also after its file is deleted or drawn anew. Before, it was gone or changed with the file.
 - When Mousse crashes just as a queued message starts, the message now runs after the restart. Before, it waited for Resend, and a goal, a subagent's result or a thread going on after a usage limit could stay stuck.
+- On another computer's Devices page you can now answer what waits there: a new device, a phone on its Mousse ID, or a device that asks for more. That computer can also ask its devices for Full from there.
 - On Linux and macOS, Stop no longer sometimes leaves a hung Claude Code running.
 - On Windows computers with an ARM processor, updates now keep the ARM version of Mousse. Before, an update replaced it with the slower x64 version.
 - What you hand back from an applet with its own button now goes straight into your message, with nothing to confirm first.
 - In a long message, starting a new list item with Shift+Enter now scrolls the message box to it. Before, it stayed hidden until you typed.
 - After a turn, its "Context compacted" lines fold into the work behind "Worked for", where they happened. One you start yourself stays in view.
+- The conversation no longer jumps in width when the side panel opens at another width than the last one.
+- With Thread details open, the conversation no longer jumps to the right as the side panel opens. It stays put until the panel reaches it.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

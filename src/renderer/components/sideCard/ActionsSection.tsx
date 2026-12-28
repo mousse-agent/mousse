@@ -50,6 +50,7 @@ interface ActionsListProps {
 function ActionsList({ threadId, profileId, actions }: ActionsListProps) {
   const feedback = useRunFeedback(profileId)
   const running = feedback?.phase === 'running'
+  const chatShown = useAppStore((state) => state.workspaceReady)
   const devices = useComputersStore((state) => state.devices)
   /** Per action, why the computer it would work on does not let it. */
   const refused = useAppStore(useShallow((state) => actions.map((action) => quickActionRefused(action, threadId, state, devices)?.reason)))
@@ -72,7 +73,8 @@ function ActionsList({ threadId, profileId, actions }: ActionsListProps) {
     <SideCardSection title="Actions" threadId={threadId}>
       <div className="side-card-actions">
         {actions.length > 0 && (
-          <div className="side-card-action-list scroll-fade" role="list">
+          // The chat on screen sends an action's message, so none runs before it is there.
+          <div className="side-card-action-list scroll-fade" role="list" inert={!chatShown}>
             {actions.map((action, index) => {
               const own = feedback?.id === action.id ? feedback : null
               const reason = refused[index]

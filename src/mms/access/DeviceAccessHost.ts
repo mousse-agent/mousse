@@ -91,12 +91,21 @@ export class DeviceAccessHost {
     if (!this.isComputer(caller)) throw notAComputer()
   }
 
-  private mayChange(caller: NodeId | undefined): boolean {
-    return caller === undefined || (this.isComputer(caller) && this.store()?.of(caller).level === 'full')
+  /** Whether `caller` may read and change this page now: a computer with Full, and none that is being removed here. */
+  mayChange(caller: NodeId | undefined): boolean {
+    return caller === undefined || (this.isFull(caller) && !this.isLeaving(caller))
+  }
+  private isFull(caller: NodeId): boolean {
+    return this.isComputer(caller) && this.store()?.of(caller).level === 'full'
+  }
+  /** Its removal waits for the Mousse ID: it may stay, so it is told to ask again, as the gate does. */
+  private isLeaving(caller: NodeId): boolean {
+    return this.services.net.openedRuntime()?.access.held(caller) === true
   }
   /** Asked before a read, and again right before each change. */
   requireFull(caller: NodeId | undefined): SqliteDeviceAccess {
-    if (!this.mayChange(caller)) throw new AccessRefused('read_only')
+    if (caller !== undefined && !this.isFull(caller)) throw new AccessRefused('read_only')
+    if (!this.mayChange(caller)) throw asRefusal(new NetError('rate_limited'))
     const store = this.store()
     if (!store) throw new DomainRpcError('disabled', 'Turn networking on first.')
     return store

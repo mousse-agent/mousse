@@ -8,9 +8,11 @@ import { isDefaultThreadName, isThreadStarted } from '../../shared/threadTitle'
 import { cleanTitleText, fitTitle, heuristicTitle } from '../../shared/threadTitleText'
 import type { Thread } from '../../shared/types'
 import { useAppStore } from '../stores/appStore'
-import { composerBaseBranch } from './createComposerThread'
-import { discardedChats, withNewChats, type NewChat } from './newChats'
-import type { ComposerWorkspace } from './newThread'
+import { composerThreadActions } from './composerThreadActions'
+import { composerBaseBranch, composerCreatesThread, prepareComposerThread } from './createComposerThread'
+import { discardedChats, isUnmadeChat, withNewChats, type NewChat } from './newChats'
+import { newThreadWorktree, type ComposerWorkspace } from './newThread'
+import { errorCodeOf } from './threadSetup'
 import { stopThreadNow } from './stopThread'
 
 /** What was typed into the composer after `sent` was sent from it: kept, not cleared. */
@@ -20,16 +22,20 @@ export function typedAfterSend(sent: string, now: string): string {
 
 const givenBack = new Map<string, Array<{ sentAt: number; words: string }>>()
 
-/** `box` with `words` back in it: ahead of what was typed since, and in the order they were sent with others that came back. */
-export function withWordsBack(threadId: string | null, sentAt: number, words: string, box: string): string {
-  const back = [{ sentAt, words }]
+/**
+ * `box` with `words` back in it: ahead of what was typed since, and in the order they were sent with others that came
+ * back. Without `sentAt`, `box` without them again.
+ */
+export function withWordsBack(threadId: string | null, sentAt: number | undefined, words: string, box: string): string {
+  if (sentAt === undefined && box === words) return ''
+  let back: Array<{ sentAt: number; words: string }> = []
   let rest = box
   for (const earlier of givenBack.get(threadId ?? '') ?? []) {
     if (rest !== earlier.words && !rest.startsWith(`${earlier.words}\n\n`)) break
     back.push(earlier)
     rest = rest.slice(earlier.words.length + 2)
   }
-  back.sort((a, b) => a.sentAt - b.sentAt)
+  back = sentAt === undefined ? back.filter((entry) => entry.words !== words) : [{ sentAt, words }, ...back].sort((a, b) => a.sentAt - b.sentAt)
   givenBack.set(threadId ?? '', back)
   return [...back.map((entry) => entry.words), rest].filter(Boolean).join('\n\n')
 }
@@ -63,6 +69,21 @@ export async function newChatIds(node?: string): Promise<NewChatIds> {
   return { id: node ? qualifyId(node, id) : id, requestId }
 }
 
+/**
+ * What the new chat on screen is made as: its empty thread while that is as the composer shows it, the chat not made yet
+ * asked for again, or a new one (`early`: the one another computer was asked for already).
+ */
+export async function newChatTarget(workspace: ComposerWorkspace, early?: NewChatIds): Promise<{ reused: Thread } | NewChatIds> {
+  const state = useAppStore.getState()
+  const id = state.activeThreadId
+  const thread = state.threads.find((entry) => entry.id === id)
+  const before = id ? state.newChats[id] : undefined
+  if (thread && !isUnmadeChat(state, id) && !composerCreatesThread(thread, workspace) &&
+    (!workspace.projectId || (thread.worktreeEnabled ?? newThreadWorktree(state.projects, thread.projectId)) === workspace.worktreeEnabled)) return { reused: thread }
+  if (id && before?.requestId && before.place === newChatPlace(workspace)) return { id, requestId: before.requestId, asked: before.asked }
+  return early ?? newChatIds(workspace.node)
+}
+
 /** The chat a first message starts: the empty thread it uses (`reused`), or one still to be made. */
 export function startedChat({ target, text, threads, workspace, model, permissionMode }: {
   target: { reused: Thread } | NewChatIds
@@ -70,7 +91,7 @@ export function startedChat({ target, text, threads, workspace, model, permissio
   threads: readonly Thread[]
   workspace: ComposerWorkspace
   model?: ModelOverride
-  permissionMode: PermissionMode
+  permissionMode?: PermissionMode
 }): NewChat {
   const { projectId } = workspace
   const now = new Date()
@@ -140,15 +161,41 @@ export function makeOnce<T>(id: string, make: () => Promise<T>): Promise<T> {
   return made
 }
 
-/** The service has the chat, as `thread`. */
-export function newChatMade(thread: Thread): void {
-  // A list can have brought it first, as new as this or newer.
-  changeNewChat(thread.id, (chat) => chat.sending && { ...chat, thread, made: true }, (listed, chat) => chat.made ? listed : thread)
+/**
+ * Makes the chat on the workspace its composer showed, or gives the empty thread it uses what is shown there. What it
+ * was made from is no longer picked in its composer then, unless that changed meanwhile.
+ */
+export async function makeNewChat(
+  { made, requestId, thread }: NewChat,
+  workspace: ComposerWorkspace,
+  options: Pick<Parameters<typeof prepareComposerThread>[0], 'started' | 'shown' | 'picked' | 'rememberedChoices'> & { name?: string; early?: Promise<Thread | undefined> }
+): Promise<Thread> {
+  const { profileId, composerWorkspaceDrafts } = useAppStore.getState()
+  const { name, early, ...rest } = options
+  const actions = composerThreadActions(name)
+  const prepared = await makeOnce(thread.id, () => prepareComposerThread({
+    ...(made ? { thread } : { requestId }),
+    workspace,
+    ...actions,
+    create: async (...args) => (await early) ?? actions.create(...args),
+    ...rest
+  })).catch((error: unknown) => {
+    // Refused for good: sent again, it is asked for by another request.
+    if (errorCodeOf(error) === 'create_request_used') changeNewChat(thread.id, ({ requestId: _used, ...chat }) => chat)
+    throw error
+  })
+  const now = useAppStore.getState()
+  if (now.profileId !== profileId) return prepared
+  if (made) now.upsertThread(prepared)
+  else newChatMade(prepared)
+  if (now.composerWorkspaceDrafts[thread.id] === composerWorkspaceDrafts[thread.id]) now.setComposerWorkspaceDraft(thread.id)
+  return prepared
 }
 
-/** The service refused the chat's request for good: sent again, it is asked for by another one. */
-export function forgetRequest(id: string): void {
-  changeNewChat(id, ({ requestId: _used, ...chat }) => chat)
+/** The service has the chat, as `thread`. */
+function newChatMade(thread: Thread): void {
+  // A list can have brought it first, as new as this or newer.
+  changeNewChat(thread.id, (chat) => chat.sending && { ...chat, thread, made: true }, (listed, chat) => chat.made ? listed : thread)
 }
 
 /** The chat's first message was taken, or is back in its box: the chat then shows again as it is without it. */

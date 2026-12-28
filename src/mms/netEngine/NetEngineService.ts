@@ -139,6 +139,7 @@ import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { automatic, loopbackClass, ownerRoutes, pairbackRoutes, readJoinHints } from './routes'
 import { ACCOUNT_PHONE, DeviceRegistry, accountReservation, directionOf, isServingState, notLetInByHand, type EnginePeerRow } from './store'
 import type { NetDatabase } from '../net/store/database'
+import { sameAccess } from '../net/store/deviceAccess'
 import { readTicket } from './ticket'
 import { SshAdd } from './ssh/add'
 import { removeRequestsOf, type PrepareEngine } from './ssh/prepare'
@@ -3057,7 +3058,21 @@ export class NetEngineService implements EngineDirectoryPort {
     })
     // Phones on the Plus account: Allow saves its mode, as an invitation's does, and writes the row at once.
     this.plus.account.connect({
-      give: (identity, access) => rt.devices.set([peers.pendingAccess(accountReservation(identity))], access),
+      give: (identity, access) => {
+        const { devices } = rt
+        const key = accountReservation(identity)
+        const node = peers.pendingAccess(key)
+        const before = devices.has(node) ? devices.of(node) : undefined
+        devices.set([node], access)
+        const given = devices.of(node)
+        return () => {
+          // One picked since stays.
+          if (!devices.has(node) || !sameAccess(devices.of(node), given)) return
+          if (before) return devices.set([node], before)
+          devices.forget([node])
+          if (peers.reserved(key) === node) peers.dropAccountReservation(key)
+        }
+      },
       reset: (identity) => {
         peers.dropAccountReservation(accountReservation(identity))
         const row = peers.byEndpoint(identity)

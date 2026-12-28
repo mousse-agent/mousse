@@ -3,8 +3,8 @@ import { PROJECT_SHELL_AGENT_ID, isProjectShellAgentId } from '../../shared/type
 import { isQualifiedId } from '../../shared/threadRef'
 import { useFilesRoot } from '../hooks/useActiveProjectPath'
 import { createTerminalView, offScreen, type TerminalSize, type TerminalView } from '../lib/terminalView'
-import { threadForSend } from '../lib/executeQuickAction'
-import { shownServiceThread } from '../lib/newChats'
+import { threadForTerminal } from '../lib/executeQuickAction'
+import { isUnmadeChat, shownServiceThread } from '../lib/newChats'
 import { composerWorkspaceFor, isNewEmptyThread } from '../lib/newThread'
 import { useAppStore } from '../stores/appStore'
 import {
@@ -52,13 +52,14 @@ function localShellFolder(threadId: string | null): string | undefined {
 export function ProjectTerminalPanel() {
   const { root: filesRoot } = useFilesRoot()
   const activeThreadId = useAppStore((s) => s.activeThreadId)
-  // A chat the service has not made yet has no folder: its terminal waits for it.
+  // A chat the service has not made yet has no folder: its terminal waits while the first message makes it. One whose
+  // message did not go is made for its terminal, as a new chat's thread is (`threadForTerminal`).
   const madeThreadId = useAppStore(shownServiceThread)
-  const unmade = madeThreadId !== activeThreadId
+  const beingMade = useAppStore((s) => isUnmadeChat(s, s.activeThreadId) && Boolean(s.newChats[s.activeThreadId!]?.sending || isQualifiedId(s.activeThreadId!)))
   // A thread of another computer starts its terminal in its own folder there: this window names none, so the panel
   // waits for no folder, and never offers that computer's path as a folder here.
   const remoteThread = Boolean(madeThreadId && isQualifiedId(madeThreadId))
-  const terminalCwd = remoteThread || unmade ? '' : filesRoot
+  const terminalCwd = remoteThread || beingMade ? '' : filesRoot
   const ready = remoteThread || Boolean(terminalCwd)
   const mainView = useAppStore((s) => s.mainView)
   // The other computers' terminals are listed only while someone can see the list.
@@ -300,7 +301,7 @@ export function ProjectTerminalPanel() {
             useAppStore.getState().updateProjectTerminalTab(tabId, { ownerThreadId: threadId })
             useAppStore.getState().setActiveProjectTerminalTab(threadId, tabId)
           }
-          const threadId = await threadForSend(state.profileId, moveTab)
+          const threadId = await threadForTerminal(state.profileId, moveTab)
           if (!threadId) return
           if (threadId !== from) moveTab(threadId)
           tab = useAppStore.getState().projectTerminalTabs.find((entry) => entry.id === tabId)
@@ -354,7 +355,7 @@ export function ProjectTerminalPanel() {
    */
   const reconcileTabSession = useCallback(
     async (tabId: string) => {
-      if (mainView !== 'terminal' || unmade) return
+      if (mainView !== 'terminal' || beingMade) return
       if (spawningRef.current.has(tabId) || failedRef.current.has(tabId)) return
 
       const tab = useAppStore.getState().projectTerminalTabs.find((entry) => entry.id === tabId)
@@ -397,7 +398,7 @@ export function ProjectTerminalPanel() {
       terminalCwd,
       mainView,
       activeThreadId,
-      unmade,
+      beingMade,
       mountTerminal,
       updateProjectTerminalTab,
       spawnShellForTab

@@ -35,6 +35,7 @@ import {
   type BrowserTabOpener
 } from '../../shared/browserHostTransport'
 import { browserSessionOf, browserThreadRefusal, isWebUrl, type BrowserThreadFacts } from '../../shared/nativeBrowser'
+import { untilAborted } from '../git/gitPolicy'
 import { DomainRpcError } from '../protocol/domainRegistry'
 
 export interface BrowserHostConnection {
@@ -99,6 +100,8 @@ interface PendingRequest {
   readonly op: BrowserHostOp
   readonly accept: (result: BrowserHostResult) => boolean
   readonly exclusiveKey?: string
+  /** Lets those that wait for its key go on. */
+  freed?: () => void
   readonly timer: ReturnType<typeof setTimeout>
   readonly emitAbort: AbortController
   /** Sends it to the host; gone once it is on its way. */
@@ -161,7 +164,8 @@ export class BrowserHostTransport {
   private readonly defaultTimeoutMs: number
   private active: ActiveHostSession | null = null
   private readonly pending = new Map<string, PendingRequest>()
-  private readonly inFlightKeys = new Set<string>()
+  /** The keys in use, each with what settles once it is free. */
+  private readonly inFlightKeys = new Map<string, Promise<void>>()
   /** Sequential page-size changes per tab so captureFrame awaits restoration of desktop layout after hand-back. */
   private readonly sizing = new Map<string, Promise<unknown>>()
   private shutDown = false
@@ -558,7 +562,8 @@ export class BrowserHostTransport {
 
   /**
    * Authorizes `threadId` in this profile and requests one fresh captured frame of `tabId` on demand.
-   * At most one capture may be in flight per tab; never streams or replays across disconnects.
+   * At most one capture may be in flight per tab; never streams or replays across disconnects. An agent's look waits for
+   * the one a watching device has on its way; a device's own is refused, and it asks again.
    */
   async captureFrame(
     threadId: string,
@@ -570,19 +575,19 @@ export class BrowserHostTransport {
     }
     this.authorizeAccess(options.callerThreadId, threadId)
     if (!options.observe) this.watchedAt.set(tabId, Date.now())
-    const pendingSize = this.sizing.get(tabId)
-    if (pendingSize) await pendingSize.catch(() => undefined)
-    const result = await this.dispatchRequest(
+    const exclusiveKey = `capture:${tabId}`
+    const before = () => this.sizing.get(tabId) ?? (options.observe ? this.inFlightKeys.get(exclusiveKey) : undefined)
+    const result = await this.sendAfter(before, options.signal, () => this.dispatchRequest(
       this.requireActiveSession(),
       'captureFrame',
       { threadId, tabId, ...(options.observe ? { observe: true as const } : {}) },
       options,
       {
         accept: (r) => 'frame' in r && r.frame.threadId === threadId && r.frame.tabId === tabId,
-        exclusiveKey: `capture:${tabId}`,
+        exclusiveKey,
         busyMessage: 'A frame capture is already in flight for this tab'
       }
-    )
+    ))
     this.authorizeAccess(options.callerThreadId, threadId)
     return result.frame
   }
@@ -617,7 +622,8 @@ export class BrowserHostTransport {
 
   /**
    * Authorizes `threadId` in this profile and sends one narrow typed input to `tabId` fenced by `documentVersion`.
-   * Bounded to one in-flight input per tab, cancellable, and never replayed across disconnects or reconnects.
+   * Bounded to one in-flight input per tab, cancellable, and never replayed across disconnects or reconnects. Waits for
+   * the tab's picture on its way: a hidden tab takes no input meanwhile.
    */
   async sendInput(
     threadId: string,
@@ -643,18 +649,20 @@ export class BrowserHostTransport {
     if (signIn !== undefined && (parsedInput.kind !== 'text' || !isSignInOrigin(signIn))) {
       throw new BrowserHostTransportError('invalid_request', 'A sign-in password goes with text and its site only')
     }
-    this.authorizeAccess(request.callerThreadId, threadId)
-    const result = await this.dispatchRequest(
-      this.requireActiveSession(),
-      'sendInput',
-      { threadId, tabId, documentVersion, input: parsedInput, ...(focus !== undefined ? { focus } : {}), ...(signIn !== undefined ? { signIn } : {}) },
-      request,
-      {
-        accept: (r) => 'input' in r && r.input.threadId === threadId && r.input.tabId === tabId,
-        exclusiveKey: `input:${tabId}`,
-        busyMessage: 'Input is already in flight for this tab'
-      }
-    )
+    const result = await this.sendAfter(() => this.inFlightKeys.get(`capture:${tabId}`), request.signal, () => {
+      this.authorizeAccess(request.callerThreadId, threadId)
+      return this.dispatchRequest(
+        this.requireActiveSession(),
+        'sendInput',
+        { threadId, tabId, documentVersion, input: parsedInput, ...(focus !== undefined ? { focus } : {}), ...(signIn !== undefined ? { signIn } : {}) },
+        request,
+        {
+          accept: (r) => 'input' in r && r.input.threadId === threadId && r.input.tabId === tabId,
+          exclusiveKey: `input:${tabId}`,
+          busyMessage: 'Input is already in flight for this tab'
+        }
+      )
+    })
     return result.input
   }
 
@@ -870,6 +878,15 @@ export class BrowserHostTransport {
     return this.active
   }
 
+  /**
+   * Sends once `next` has nothing left to wait for, or `signal` aborted (`send` then says so). Each wait ends by itself,
+   * at its request's timeout at the latest. Nothing comes between the last look and the send, so two that wait never both go.
+   */
+  private async sendAfter<T>(next: () => Promise<unknown> | undefined, signal: AbortSignal | undefined, send: () => Promise<T>): Promise<T> {
+    for (let work = next(); work && !signal?.aborted; work = next()) await untilAborted(work, signal).catch(() => undefined)
+    return send()
+  }
+
   private dispatchRequest<Op extends BrowserHostOp>(
     session: ActiveHostSession,
     op: Op,
@@ -950,7 +967,7 @@ export class BrowserHostTransport {
       } as BrowserHostDownstreamMessage
 
       this.pending.set(requestId, entry)
-      if (entry.exclusiveKey) this.inFlightKeys.add(entry.exclusiveKey)
+      if (entry.exclusiveKey) this.inFlightKeys.set(entry.exclusiveKey, new Promise((free) => { entry.freed = free }))
       this.sendWaiting()
     })
   }
@@ -997,6 +1014,7 @@ export class BrowserHostTransport {
       this.pending.delete(entry.requestId)
     }
     if (entry.exclusiveKey) this.inFlightKeys.delete(entry.exclusiveKey)
+    entry.freed?.()
     clearTimeout(entry.timer)
     entry.cleanupSignal?.()
     this.sendWaiting()

@@ -120,7 +120,7 @@ async function main(): Promise<void> {
     throw new Error('Trusted binding result was incorrect or exposed a profile path')
   }
   pass('two production preload windows bound without path disclosure')
-  const aliceThread = await execute<{ id: string }>(alice, `window.mousse.threads.createAndSelect('Alice fixture')`)
+  const aliceThread = await execute<{ id: string }>(alice, `window.mousse.threads.create('Alice fixture').then(async (thread) => { await window.mousse.threads.select(thread.id); return thread })`)
   const bobThread = await execute<{ id: string }>(bobWindow, `window.mousse.threads.create('Bob fixture')`)
 
   await execute(bobWindow, `window.mousse.pill.setCurrentThread(${JSON.stringify(bobThread.id)})`)

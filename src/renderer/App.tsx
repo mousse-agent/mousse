@@ -520,7 +520,7 @@ export default function App() {
       window.mousse.threads.onRow(applyThreadRow),
       // A save moved only threads' times: those rows move ("Needs me", recent threads, row ages) without a whole list.
       window.mousse.threads.onTouched?.(applyIfCurrent(useAppStore.getState().applyThreadTouches)) ?? (() => undefined),
-      // Sidebar already calls switchToThread optimistically; this covers createAndSelect
+      // Sidebar already calls switchToThread optimistically; this covers a fork
       // and other main-driven selection without showing the previous transcript.
       // It is an echo (or, at launch, the thread restored): the workspace stays where the person left it, so a
       // window that opens on the Chats tab keeps showing Chats.
@@ -800,7 +800,7 @@ export default function App() {
 
         <aside
           ref={sidebarRef}
-          className={`sidebar${!panelShown ? ' sidebar-full' : ''}${panelClosing ? ' sidebar-panel-closing' : ''}`}
+          className={`sidebar${!panelShown ? ' sidebar-full' : ''}`}
           style={layoutMode === 'chats' && !botThread ? { display: 'none' } : undefined}
         >
           {inboxThread && <RunStrip />}

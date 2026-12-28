@@ -1,8 +1,11 @@
 /**
  * How a computer is connected to each of its devices, for its Devices page as another computer shows it (`devices.read`).
  * What each may do there is `deviceAccess.list` (`shared/access.ts`). Whoever reads the one reads the other, and changes
- * both: what a device may do (`deviceAccess.*`) and the ways to it (`devices.way`).
+ * both: what a device may do (`deviceAccess.*`), the ways to it (`devices.way`), what waits for a yes there
+ * (`devices.answer`) and what that computer asks for (`devices.ask`).
  */
+import type { AskedLevel, GivenAccess } from '../access'
+import type { DeviceAsk } from '../netEngine/asks'
 import type { LinkFacts } from '../netEngine/deviceState'
 import type { DeviceWay, NetEngineDevice, NetEngineDirectMiss } from '../netEngine/local'
 import type { RemoteWay } from '../netEngine/pairWays'
@@ -80,6 +83,26 @@ export interface RemoteDevicesView {
   /** The Mousse it runs, and its system. */
   about: { version: string; platform: string }
   devices: RemoteDevice[]
+  /** The devices that wait for a yes there. */
+  asks: RemoteAsk[]
+}
+
+/**
+ * A request that waits there, by an id made for telling it: the one the engine gives a phone of the Mousse ID holds its
+ * keys. Never its keys or its invitation. One of the older network (`held`) is answered on that computer only.
+ */
+export type RemoteAsk = Pick<DeviceAsk, 'kind' | 'node' | 'request' | 'name' | 'profile' | 'phone' | 'platform' | 'shortId' | 'wants' | 'letting'>
+
+/** `devices.answer`: one open request by its id, and what the device may do from now on, or a no without it. */
+export interface AskAnswer {
+  request: string
+  access?: GivenAccess
+}
+
+/** `devices.ask`: that computer asks `device` for `level` there, which only that device can give; without a level it takes its request back. */
+export interface AskThere {
+  device: string
+  level?: AskedLevel
 }
 
 /**

@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import { askNode } from '../../../shared/netEngine/asks'
 import { openDevice } from '../../lib/settingsNavigation'
 import { useAppStore } from '../../stores/appStore'
 import { bindProfile } from './PairLinkHost'
@@ -16,9 +17,6 @@ export function useShownInvitation(invitation: string | undefined): void {
     return () => bridge.inviteShown(profileId, invitation, false)
   }, [invitation, profileId])
 }
-
-/** How the Devices page names a device that asks to be let in and has no pairing yet. */
-export const askNode = (request: string): string => `ask-${request}`
 
 /**
  * A notification about a device asking to be let in was clicked (main shows them, once per request across windows):
