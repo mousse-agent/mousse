@@ -179,7 +179,7 @@ const open = (rights: GroupRespondersDeps['rights'] | null = checked, personal?:
     groups: group.service,
     rights: rights ?? undefined,
     personal,
-    route: id => id === 'local' ? { instanceId: 'claude', model: 'small' } : undefined,
+    route: id => id === 'local' ? offers[0] : undefined,
     root,
     profileId: 'p1',
     owner: () => account,
@@ -429,6 +429,31 @@ it.each(['split roster', 'older than the watch'])('holds a mention until access 
   group.mention(botId, ME, 'current')
   await settled()
   expect(group.texts()).toEqual(['answer to current'])
+})
+
+it('keeps the personal feed across restart without a model and answers once when the route returns', async () => {
+  const botId = hex(404)
+  group.bots.set(botId, 'Helper')
+  group.help.botIds.push(botId)
+  const available = offers
+  offers = []
+  const owner = async () => 'current'
+  const responders = open(checked, owner)
+  await responders.admitted({
+    ...place, botId, mousseBotId: 'local', opId: 'add', owner: 'owner', epoch: 'device',
+    admission: { owner: ME, name: 'Helper', about: 'Public', skills: [], grants: [] }
+  })
+  group.mention(botId, ANN, 'waiting')
+  await settled()
+  responders.stop()
+  const resumed = open(checked, owner)
+  await settled()
+  expect(requests).toEqual([])
+  offers = available
+  resumed.wake()
+  await settled()
+  expect(group.texts()).toEqual(['answer to waiting'])
+  expect(group.count('groups.bots.register')).toBe(0)
 })
 
 it('answers personal mentions only under both proofs and rechecks a sealed reply on recovery', async () => {

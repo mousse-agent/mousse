@@ -167,12 +167,12 @@ export class GroupResponders {
     const { groupId, channelId, memberId, botId, admission, mousseBotId } = personal
     const { account } = this.mine()
     if (this.runs.has(botId)) return
-    const route = this.deps.route?.(mousseBotId)
-    if (!route) throw refusal('cannot_check')
+    // Establish the feed cursor even if this device has no model yet.
+    const route = this.deps.route?.(mousseBotId) ?? { instanceId: '', model: '' }
     const opId = operation('personal', botId)
     const bot: Bot = {
       v: 1, profile: this.deps.profileId, account, groupId, channelId, memberId, botId, opId,
-      personal, name: admission.name, instructions: '', allowed: [memberId], ...route,
+      personal, name: admission.name, instructions: '', allowed: [memberId], instanceId: route.instanceId, model: route.model,
       enrolled: true, expectedRevision: '0', enabled: true, saves: [{ opId, request: opId }]
     }
     this.keep(bot)
@@ -738,16 +738,20 @@ export class GroupResponders {
         if (row.allowed !== true) return
         const { personal } = run.kept
         if (personal) {
+          const selected = this.deps.route?.(personal.mousseBotId)
+          if (!selected || !this.offered(selected)) throw new NoModel()
+          const { instanceId, model } = selected
           const route = () => {
-            const model = this.deps.route?.(personal.mousseBotId)
-            return model?.instanceId === run.kept.instanceId && model?.model === run.kept.model
+            const current = this.deps.route?.(personal.mousseBotId)
+            return current?.instanceId === instanceId && current.model === model && this.offered(selected)
           }
-          if (!route()) return
           const pin = await this.deps.personal?.(personal, memberId, run.over.signal)
           if (!still()) continue
-          if (!pin || !route()) return
-          const grant = operation('personal', groupId, channelId, botId, messageId, memberId, access.info.revision, pin)
+          if (!pin) return
+          if (!route()) throw new NoModel()
+          const grant = operation('personal', groupId, channelId, botId, messageId, memberId, access.info.revision, pin, instanceId, model)
           if (old && old.proof?.grant !== grant) return
+          run.kept = { ...run.kept, instanceId, model }
           return {
             still: () => still() && route(), proof: { grant, textDigest: hash },
             publish: (opId: string, text: string, current: () => boolean) =>
