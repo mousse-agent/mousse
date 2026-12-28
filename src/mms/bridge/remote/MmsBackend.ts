@@ -390,7 +390,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     if (caller && !started && project?.threadDefaults) create.rememberedChoices = true
     const defaultMode = create.permissionMode === undefined ? project?.threadDefaults?.permissionMode : undefined
     const newThreadMode = started?.permissionMode ?? (isPermissionMode(defaultMode) ? defaultMode : undefined)
-    const result = (await dispatchMethod({ mms: this.services, globalSequence: this.revision, ...(started ? { routedAgent: true as const } : {}), ...(newThreadMode ? { newThreadMode } : {}) }, 'threads.create', create)) as
+    const result = (await dispatchMethod({ mms: this.services, globalSequence: this.revision, ...(started ? { routedAgent: true as const } : {}), ...(newThreadMode ? { newThreadMode } : {}), ...(caller && !started ? { askedBy: caller.node } : {}) }, 'threads.create', create)) as
       { thread: { id: string } } & Record<string, unknown>
     if (!caller) return result
     // A thread an agent of the device started holds who started it and its mode from this same write on. It starts in the

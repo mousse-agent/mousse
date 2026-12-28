@@ -73,18 +73,23 @@ export type Kept = Omit<ResponderChange, 'botId'> & {
   /** It never was on yet: a new save for a bot of its name here goes on with it. */
   unfinished?: true
   enabled: boolean
+  /** Once enrolled, local settings can never authorize an answer again. */
+  enrolled?: true
   /** The last mention that is done with. Missing: mentions up to now are not answered (`prime`). */
   cursor?: string
   /** The mention being answered. */
-  pending?: { cursor: string; messageId: string; memberId: string; asks: number; reply?: string }
+  pending?: { cursor: string; messageId: string; memberId: string; asks: number; proof?: { grant: string; textDigest: string }; reply?: string }
 }
 const pending: Rule = (v) =>
-  shape(v, { cursor: count, messageId: id, memberId: id, asks: (n) => Number.isSafeInteger(n) }, { reply: (r) => typeof r === 'string' })
+  shape(v, { cursor: count, messageId: id, memberId: id, asks: (n) => Number.isSafeInteger(n) }, {
+    reply: (r) => typeof r === 'string',
+    proof: (p) => shape(p, { grant: (g) => typeof g === 'string' && !!g, textDigest: (d) => typeof d === 'string' && /^[0-9a-f]{64}$/.test(d) })
+  })
 export const validKept = (value: unknown): value is Kept =>
   shape(
     value,
     { ...place, ...settings, opId: token, expectedRevision: count, account: owner, v: (v) => v === 1, profile: (v) => typeof v === 'string', enabled: (v) => typeof v === 'boolean', saves: (v) => Array.isArray(v) && v.length >= 1 && v.every(savedAs) },
-    { botId: id, everyone, followUp: id, unfinished: (v) => v === true, cursor: count, pending }
+    { botId: id, everyone, followUp: id, enrolled: (e) => e === true, unfinished: (v) => v === true, cursor: count, pending }
   ) && oneRule(value) && notItself(value)
 
 const strict = <T>(value: unknown, valid: boolean): T => {
@@ -101,7 +106,7 @@ export function runHere(value: unknown, groupId: string): string[] {
   return given.bots.map((bot) => bot.botId)
 }
 
-export type Mention = { cursor: string; channelId: string; messageId: string; memberId: string; sequence: string; text: string; truncated?: true }
+export type Mention = { cursor: string; channelId: string; messageId: string; memberId: string; sequence: string; text: string; truncated?: true; allowed?: boolean }
 export type Mentions = { head: string; mentions: Mention[] }
 
 /** A page of the bot's mentions: its own, and each after the one before it. */
@@ -109,7 +114,7 @@ export function mentionsPage(value: unknown, groupId: string, botId: string, aft
   let last = after === undefined ? undefined : BigInt(after)
   const mention: Rule = (v) => {
     const fields = { cursor: count, channelId: id, messageId: id, memberId: id, sequence: count, text: (t: unknown) => typeof t === 'string' }
-    if (!shape(v, fields, { truncated: (t) => t === true })) return false
+    if (!shape(v, fields, { truncated: (t) => t === true, allowed: (a) => typeof a === 'boolean' })) return false
     const cursor = BigInt((v as Mention).cursor)
     const later = last === undefined || cursor > last
     last = cursor
@@ -120,3 +125,10 @@ export function mentionsPage(value: unknown, groupId: string, botId: string, aft
 }
 
 export const posted = (value: unknown) => strict<{ messageId: string; sequence: string }>(value, shape(value, { messageId: id, sequence: count }))
+
+/** A purged reply was also committed. An unknown status must not cause another send. */
+export function settledReply(value: unknown): boolean {
+  if (shape(value, { state: s => s === 'not_committed', messageId: id })) return false
+  if (shape(value, { state: s => s === 'committed' || s === 'purged', messageId: id, sequence: count })) return true
+  throw refusal('cannot_check')
+}

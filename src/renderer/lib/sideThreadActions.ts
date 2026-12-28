@@ -10,6 +10,7 @@ import { surfaceTabItems } from './surfaces'
 import { documentTabsForThread, useAppStore } from '../stores/appStore'
 import { useChatsStore } from '../stores/chatsStore'
 import { fileWorkspaceScope, useFileWorkspaceStore } from '../stores/filesStore'
+import { openSideChats } from '../stores/sideChatsStore'
 import { useSideThreadStore } from '../stores/sideThreadStore'
 import { useNativeSubagentViewStore, type NativeSubagentView } from '../stores/nativeSubagentViewStore'
 
@@ -134,6 +135,7 @@ export function closeSubagentSideTab(parentThreadId: string): void {
     opened: app.openedSurfaceKinds,
     terminals: app.projectTerminalTabs.filter((tab) => tab.ownerThreadId === parentThreadId || tab.ownerThreadId === null),
     documents: documentTabsForThread(app.documentTabs, parentThreadId),
+    sideChats: openSideChats(app, parentThreadId).map(({ id, name }) => ({ id, title: name })),
     remoteBrowser: Boolean(app.threads.find((entry) => entry.id === parentThreadId)?.node)
   })
   if (remaining.length === 0 || botThreadShownNow()) {

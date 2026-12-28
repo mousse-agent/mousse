@@ -3,11 +3,13 @@ import type { MeetingAudioChunk, MeetingDetail, MeetingRecord, MeetingSegment, M
 import type { GitSetup } from '../shared/gitSetup'
 import type { LocalFilePreview } from '../shared/filePreview'
 import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron'
+import { GROUP_CONSENT_METHODS } from '../shared/groupPermissions'
 import type { BreachKind, MemoryNotice, MemoryStatus } from '../shared/diagnostics/memory'
 import type { WindowCacheSize } from '../shared/diagnostics/profiler'
 import { RENDERER_ERROR_CHANNEL, type RendererErrorReport } from '../shared/diagnostics/rendererError'
 import { readStartupAppearanceArgument } from '../shared/startupAppearance'
 import { readHomeFolderArgument } from '../shared/homeFolderArgument'
+import { KEPT_ZOOM_ARGUMENT, KEPT_ZOOM_CHANNEL } from '../shared/keptZoom'
 import { MAX_STAGED_FILE_BYTES, stagedFileTooLargeText } from '../shared/attachedFilesMarker'
 import { MAX_DRAG_BYTES, type FileDragAnswer, type FileDragRequest } from '../shared/fileDrag'
 import type { FontRole, LoadedGoogleFont } from '../shared/fontSettings'
@@ -232,6 +234,10 @@ export interface AppInfo {
   llmProvider: string
 }
 
+// Before the page's first script, which would else run at another zoom on a busy computer (`src/main/zoomShortcuts.ts`).
+// Asked for each time, as a page that loads again may have been zoomed since the window opened.
+if (process.argv.includes(KEPT_ZOOM_ARGUMENT)) webFrame.setZoomLevel(ipcRenderer.sendSync(KEPT_ZOOM_CHANNEL) as number)
+
 /**
  * A call to main. A known error it failed with arrives as a value (`shared/ipcFailure.ts`) and is thrown here with its
  * code, message and details, which an error thrown across the IPC boundary would lose.
@@ -240,6 +246,8 @@ const invoke = (channel: string, ...args: unknown[]): ReturnType<typeof ipcRende
   ipcRenderer.invoke(channel, ...args).then(ipcResult)
 
 const platformRequest: PlatformRequestApi['request'] = async <T>(method: PlatformRequestMethod, params?: unknown): Promise<T> => {
+  if (GROUP_CONSENT_METHODS.has(method) && !navigator.userActivation?.isActive)
+    throw { name: 'PlatformRequestError', code: 'not_confirmed', message: 'Confirm the change in Mousse.' }
   try {
     const response = await invoke('platform:request', { method, params }) as PlatformResponse<unknown>
     if (response?.ok) return response.value as T
@@ -1359,12 +1367,12 @@ const api = {
      * `opts.node` creates the chat on another of the user's computers (`projectId` is then that computer's, as this computer lists it).
      * `opts.rememberedChoices`: a new chat of this window, which starts with its project's remembered model, mode and checkout.
      * `opts.model` and `opts.permissionMode`: what the composer shows, so the thread is made with them.
+     * `opts.requestId`: a new UUID the thread's id follows from (`threadIdOfRequest`); the same request again is answered
+     * with the same thread.
      * `opts.started` lists it in the sidebar at once, for a chat created to send a message (ignored with `node`).
      */
-    create: (name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }): Promise<Thread> =>
+    create: (name?: string, projectId?: string, opts?: { requestId?: string; worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; answeredAs?: ThreadAnsweredAsInput; expiryMs?: number; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }): Promise<Thread> =>
       invoke('threads:create', name, projectId, opts),
-    createAndSelect: (name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }): Promise<Thread> =>
-      invoke('threads:createAndSelect', name, projectId, opts),
     select: (threadId: string): Promise<void> => invoke('threads:select', threadId),
     /** The window shows the blank new-chat composer: it lets go of the thread it showed. */
     showNone: (): Promise<void> => invoke('threads:showNone'),
@@ -1451,8 +1459,8 @@ const api = {
      * selects the fork. `permissionMode` and `model` are the fork's own, else it has the thread's.
      */
     fork: (threadId: string, options?: ThreadForkOptions): Promise<{ threadId: string }> => invoke('threads:fork', threadId, options),
-    /** A side chat of the thread: a fork of it as it is now, not selected (`Thread.lineage.relationship: 'side'`). */
-    newSideChat: (threadId: string): Promise<{ threadId: string }> => invoke('threads:newSideChat', threadId),
+    /** Makes a side chat of the thread under the id the window shows it by: a fork of it as it is now, not selected (`Thread.lineage.relationship: 'side'`). */
+    newSideChat: (threadId: string, sideChatId: string, options?: Pick<ThreadForkOptions, 'permissionMode' | 'model'>): Promise<void> => invoke('threads:newSideChat', threadId, sideChatId, options),
     /** Holds a thread of another computer in view while this window shows it unselected (an open side chat), or lets go. */
     focus: (threadId: string, focused: boolean): Promise<void> => invoke('threads:focus', threadId, focused),
     setModel: (

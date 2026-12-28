@@ -6,9 +6,11 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- An extension's settings look like the rest of Settings: no card around the lists, and one line for each bot and for threads.
 - Extensions now have a page of their own: pictures you can open over the whole window, what they can do, what is new and what they may access. Accounts and settings are beside it, under Settings.
 - Mousse now checks for extension updates by itself. Those with an update are at the top of Extensions, with an Update button and what is new.
 - Groups are now part of Mousse. Open Chats to create or join one.
+- The top of each Group channel now says who can read it. Press it to see everyone.
 - Add a bot from Channel info and pick it with @ to get an answer in the channel. Only you can ask it until you add people or choose Everyone.
 - One of your Group bots can now follow up another one's answers. Choose the Follow-up bot when you add or edit a bot.
 - Open the menu beside a Group to invite people, review requests or change settings.
@@ -41,6 +43,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - On an extension's page you can now choose which of its accounts each bot, and your threads, may use.
 - Bot chats no longer fill up with lines about an extension being on or off when you switch, remove or reinstall it.
 - Uninstalling an extension without deleting its data now also keeps where your threads may use it. Before, that went back to All threads.
+- You can now take a computer or phone off your Mousse ID with Unlink or Remove in Devices, and nothing links it again. Before, you had to do it on the website.
 - Everything about an extension is now in the Extensions tab, in plain words: what it still needs, which bots can use it, its switch, and Uninstall. Skills & MCP lists only your own.
 - Uninstalling an extension with its settings and data now also takes it from your bots. Before, they could use it again as soon as it was reinstalled.
 - Your phone can make a bot and change its models again when this computer uses LM Studio, Unsloth Studio or another local model server.
@@ -180,6 +183,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When files are in the way of a thread's worktree, the thread names them. Sending again shows the same reason, not "Something went wrong".
 - An open Group stays open when its server refuses access for a moment, for example just after you took a screenshot. Its messages come back by themselves, and what you were writing stays.
 - A new chat takes its first message at once, also while its worktree is still being made. You can stop it from the first moment, and its small clock goes right away.
+- You can go on right after sending a new chat's first message: open another chat, or write the next message. Each goes to the chat you sent it in, and one that could not be sent comes back there with the reason. Before, it could stay behind as an unsent draft.
+- A quick action in a new chat goes to that chat, also when you open another one before it has started. It also runs again after the chat's first message could not be sent, and what an action could not send is in the message box.
 - After you stop a chat while its worktree is being made, the next message always finishes the worktree. Before, it sometimes failed because of a file that Git had only just created, or took twice as long because Mousse was preparing a spare worktree.
 - Switching between devices and opening your Mousse ID on the Devices page is now quicker and calmer: old and new words no longer overlap, everything moves together, and all cards have the same color.
 - Opening something on another computer just as the two are paired again no longer hangs for 30 seconds. It now tells you right away that the two were paired again.
@@ -291,6 +296,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Messages you send in a row now sit close together, and the end of a chat no longer slides under the "Working" pill above the message box.
 - Applets in a side chat now load and work there, and asking for a fix writes in that side chat.
 - Opening or reviewing a side chat's changes now shows them beside the main thread, instead of nothing or the side chat in its place.
+- New thread, Quick chat, a private thread and /new now open at once on a slow computer, with the message box ready to type in. What you typed in the new chat before stays with that chat.
 - Agents are now told shortly before a background command runs out of time and can give it more, so a long build or test run is not cut off.
 - Auto is back in the permission menu for chats on another computer, and a chat set to Auto there now shows as Auto. Both computers need this version.
 - Full access no longer stops to ask about a command Claude Code itself finds risky or is not sure it understands: it runs. You are still asked when your own or your organization's Claude Code settings say so.
@@ -750,14 +756,22 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Settings → Devices of another of your computers now asks before you remove the computer you are using from it, or lower what it may do there, and says who can undo it.
 - There you can also let in a device that computer only used: pick what it may do.
 - With Full on another of your computers, you can now see in Settings → Devices what was done there lately from each device and what may run from it without asking, and clear that.
+- Every side chat now opens in a tab of its own, at once, so you can switch between several. New side chat opens the one you have not written in yet, and side chats nobody wrote in are no longer listed.
 - In Settings → Devices of another of your computers you can now choose which way it uses for a device, try again, and turn a way off or on. A device's last way, and the ways to the computer you are using, can't be turned off from there.
 - Settings, Devices: the devices on your Mousse ID have their own row again, and going from one device to another moves smoothly again.
 - A computer that lets this one only read is now greyed out everywhere you start a thread, and says why. Its threads still open for reading, with no message box.
 - What another device may do on your computer is now one setting for each device: Off, Read-only or Full, on its card in Settings, Devices. Read-only can be limited to the projects you tick. Devices you have keep what they have, and a new one starts at Off until you pick, also on your Mousse ID.
 - Voice Learning now offers only models that can write. Before, it also listed ones that only listen or speak, such as Whisper.
+- A bot can now move to another computer with files of any size that fit there. Before, one file over 50 MB stopped it. A private bot, and a bot on another of your computers, can now be moved too. Update Mousse on both computers.
 - After a restart, threads and bots that were working all go on within seconds. Before, from the fifth on each could wait half a minute for the next.
 - You can now have up to 16 editor windows open on another computer through Mousse. Before, the fifth was refused. Update Mousse on both computers.
 - A picture an agent or a bot shows in a reply now stays in the chat, here and on your other computers, also after its file is deleted or drawn anew. Before, it was gone or changed with the file.
+- When Mousse crashes just as a queued message starts, the message now runs after the restart. Before, it waited for Resend, and a goal, a subagent's result or a thread going on after a usage limit could stay stuck.
+- On Linux and macOS, Stop no longer sometimes leaves a hung Claude Code running.
+- On Windows computers with an ARM processor, updates now keep the ARM version of Mousse. Before, an update replaced it with the slower x64 version.
+- What you hand back from an applet with its own button now goes straight into your message, with nothing to confirm first.
+- In a long message, starting a new list item with Shift+Enter now scrolls the message box to it. Before, it stayed hidden until you typed.
+- After a turn, its "Context compacted" lines fold into the work behind "Worked for", where they happened. One you start yourself stays in view.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

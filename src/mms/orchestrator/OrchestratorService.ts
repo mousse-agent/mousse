@@ -5205,7 +5205,7 @@ export class OrchestratorService extends EventEmitter {
           const payload = engine.outbox.listForRun(run.runId).filter((effect) => effect.kind === 'turn.start').at(-1)?.payload as Partial<TurnStartPayload> | undefined
           if (!payload?.input || payload.displayUserMessage === false || payload.reuseLastUser) return []
           const request = normalizeSendRequest(payload.input)
-          return request.content.trim() ? [{ run, request }] : []
+          return request.content.trim() ? [{ run, request, settleNotice: payload.settleNotice }] : []
         })
         const tools = lastRun.status === 'uncertain'
           ? [...new Set(engine.tools.listForRun(lastRun.runId).filter((tool) => !tool.idempotent && (tool.status === 'started' || tool.status === 'outcome_unknown')).map((tool) => tool.tool))]
@@ -5221,9 +5221,9 @@ export class OrchestratorService extends EventEmitter {
             : current.messages.map((message) => (message.role === 'assistant' && message.streaming ? { ...message, streaming: false, incomplete: true } : message))
           const has = (runId: string, role: ChatMessage['role'], content?: string): boolean =>
             messages.some((message) => message.turnId === runId && message.role === role && (content === undefined || message.content === content))
-          for (const { run, request } of unsent) {
+          for (const { run, request, settleNotice } of unsent) {
             if (has(run.runId, 'user')) continue
-            messages.push({ id: uuidv4(), role: 'user', content: request.content, timestamp, mode: request.mode, turnId: run.runId, ...(movedOn ? { notSent: true } : {}) })
+            messages.push({ id: uuidv4(), role: 'user', content: request.content, timestamp, mode: request.mode, turnId: run.runId, ...(settleNotice?.length ? { settleNotice } : {}), ...(movedOn ? { notSent: true } : {}) })
             if (movedOn) {
               // Out of order beats lost; the model is not given a message it never had in its turn.
               messages.push({ id: uuidv4(), role: 'system', content: RESTART_UNSENT_TEXT, timestamp, turnId: run.runId })
@@ -14903,8 +14903,9 @@ export class OrchestratorService extends EventEmitter {
   /**
    * Boot: the queue rows a stopped daemon left in flight. A consumed message's transcript write is finished (once:
    * `appendConsumed` writes nothing when the message is there) and its row deleted; a thread whose data cannot be
-   * read keeps its row as it is, never delivered again and never dropped. A dispatched or provider-owned message
-   * becomes uncertain: neither sent again nor dropped, until a person resends or dismisses it.
+   * read keeps its row as it is, never delivered again and never dropped. A message whose turn had not taken it yet is
+   * queued again; one a provider may have read is uncertain, until a person resends or dismisses it
+   * (`MessageQueue.recoverInFlight`).
    */
   recoverQueueOnBoot(): void {
     const queue = this.queueStore
@@ -14912,8 +14913,8 @@ export class OrchestratorService extends EventEmitter {
     if (!queue || !store) return
     try {
       for (const row of queue.listConsumed()) this.finishConsumedRow(row.threadId, row.messageId)
-      const uncertain = queue.recoverInFlight()
-      if (uncertain.length) console.warn('queued messages a stopped daemon had handed to a provider wait for a person to resend or dismiss them', { count: uncertain.length })
+      const uncertain = queue.recoverInFlight((runId) => this.runEngine.startsSpent(runId))
+      if (uncertain) console.warn('queued messages a stopped daemon had handed to a provider wait for a person to resend or dismiss them', { count: uncertain })
     } catch (error) {
       console.warn('the queue could not be recovered at boot', { error: error instanceof Error ? error.message : String(error) })
     }
@@ -14946,7 +14947,7 @@ export class OrchestratorService extends EventEmitter {
     // Dismissed, it goes with its side effects as a removal does; resent, the run of its earlier attempt ends.
     const outcome = queue.resolveUncertain(threadId, itemId, action, clientRequestId, (item, answer) =>
       this.queueEffects(this.runEngine, answer === 'dismiss'
-        ? { threadId, itemId: item.id, cancelRunIds: [item.runId], releaseInboxIds: item.inboxIds, workflowInvocationId: item.workflowInvocationId }
+        ? { threadId, itemId: item.id, cancelRunIds: [item.runId], workflowInvocationId: item.workflowInvocationId }
         : { threadId, itemId: item.id, cancelRunIds: [item.runId] }))
     const session = this.getOrCreateSession(threadId)
     session.queue = outcome.items
@@ -18079,13 +18080,15 @@ export class OrchestratorService extends EventEmitter {
       // The workflow now runs whatever happens to the rest of this turn, so its run has started: a later
       // failure answers the send with the run and the error, and a repeat of the send is not refused.
       admitted = run
+      const saved = session.messages.some((message) => message.role === 'user' && message.workflowInvocationId === run.invocationId)
       this.markRun(opts?.runId, (engine, id) => {
-        if (engine.getRun(id)?.status === 'queued') engine.markStarting(id)
+        // A queued message's run starts as the message is consumed, below: a crash in between leaves both queued.
+        if (engine.getRun(id)?.status === 'queued' && (saved || !opts?.queueItemId)) engine.markStarting(id)
         // Recorded with the run before the transcript is written, so a repeat of the send finds the
         // workflow run even when its message could not be saved.
         engine.store.appendEvent({ threadId: session.threadId, runId: id, type: 'run.workflow_admitted', payload: { workflowRun: run } })
       })
-      if (!session.messages.some((message) => message.role === 'user' && message.workflowInvocationId === run.invocationId)) {
+      if (!saved) {
         this.touchUserActivityAndNotify(session.threadId)
         this.acceptTurnUserInput(session, request.content, undefined, true, opts?.runId, opts?.queueItemId, request.mode, run, undefined, undefined, undefined, undefined, undefined, undefined, opts?.claimOwnerToken)
       }

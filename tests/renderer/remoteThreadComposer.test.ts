@@ -70,7 +70,6 @@ const usage = (): ContextUsageSnapshot => ({ percent: 12, used: 120_000, limit: 
 
 let root: Root
 let host: HTMLElement
-let createAndSelect: ReturnType<typeof vi.fn>
 /** A new chat's thread being made (it never answers: these tests check what happens before). */
 let create: ReturnType<typeof vi.fn>
 let composerOptionsCalls: Array<{ target: string; threadId?: string; projectId?: string }>
@@ -100,7 +99,6 @@ function stubBridge(): void {
     }),
     skills: section({ list: () => Promise.resolve({ skills: [localSkill] }) }),
     threads: section({
-      createAndSelect: (...args: unknown[]) => createAndSelect(...args),
       create: (...args: unknown[]) => create(...args),
       fork: (...args: unknown[]) => fork(...args)
     }),
@@ -157,7 +155,6 @@ beforeAll(async () => { await import('../../src/renderer/components/Orchestrator
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   Element.prototype.scrollIntoView ??= () => {}
-  createAndSelect = vi.fn(async (_name?: string, _projectId?: string, opts?: { node?: string }) => thread(opts?.node ? `${opts.node}:thread-new` : 'thread-new', opts?.node))
   composerOptionsCalls = []
   create = vi.fn(() => new Promise(() => undefined))
   studioProviders = catalog()

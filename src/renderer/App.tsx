@@ -62,7 +62,7 @@ import { usePanelClosing } from './lib/panelPresence'
 import { useMemoryNotices } from './hooks/useMemoryNotices'
 import { useAccountPhoneNotices } from './lib/accountPhoneNotices'
 import { useWindowCounters } from './lib/windowCounters'
-import { normalizeRunSettings } from '../shared/settings'
+import { lastUsedChatModel, normalizeRunSettings } from '../shared/settings'
 import { isOlderThreadList, threadRowAction, withThreadRow, type ThreadListVersion, type ThreadRowPayload } from '../shared/types'
 import { useAppCommands } from './commands/useAppCommands'
 import { useBotsStore } from './stores/botsStore'
@@ -407,6 +407,7 @@ export default function App() {
       setShortcuts(settings.shortcuts ?? {})
       useAppStore.getState().setNotifyBotThreads(settings.notifications?.botThreads === true)
       useAppStore.getState().setRunDefaults(normalizeRunSettings(settings.runs))
+      useAppStore.setState({ lastUsedModel: (settings?.provider && lastUsedChatModel(settings)) ?? null })
       useBugReportStore.getState().setSettings(settings.errorReports)
     })).catch(() => {})
     void window.mousse.threads.getActivity().then(applyIfCurrent(setThreadActivity))
@@ -519,7 +520,7 @@ export default function App() {
       window.mousse.threads.onRow(applyThreadRow),
       // A save moved only threads' times: those rows move ("Needs me", recent threads, row ages) without a whole list.
       window.mousse.threads.onTouched?.(applyIfCurrent(useAppStore.getState().applyThreadTouches)) ?? (() => undefined),
-      // Sidebar already calls switchToThread optimistically; this covers createAndSelect
+      // Sidebar already calls switchToThread optimistically; this covers a fork
       // and other main-driven selection without showing the previous transcript.
       // It is an echo (or, at launch, the thread restored): the workspace stays where the person left it, so a
       // window that opens on the Chats tab keeps showing Chats.
@@ -537,6 +538,7 @@ export default function App() {
         setShortcuts(settings?.shortcuts ?? {})
         useAppStore.getState().setNotifyBotThreads(settings?.notifications?.botThreads === true)
         useAppStore.getState().setRunDefaults(normalizeRunSettings(settings?.runs))
+        useAppStore.setState({ lastUsedModel: (settings?.provider && lastUsedChatModel(settings)) ?? null })
         useBugReportStore.getState().setSettings(settings?.errorReports)
       })),
       // A turn that ends shows with its last text, never a frame before it.

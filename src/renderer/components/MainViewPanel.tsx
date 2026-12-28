@@ -1,12 +1,14 @@
 import { useActiveFileWorkspace } from '../hooks/useActiveFileWorkspace'
 import { useInboxShowsThread } from './automations/inbox/inboxStore'
 import { Suspense, useCallback, useEffect } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 // Each surface is its own chunk, loaded when the panel first draws it and preloaded once the window has painted.
 import { ChangesPanel, DocumentPanel, FilesPanel, ProjectTerminalPanel, PullRequestPanel, SideChatsPanel, SubagentSidePanel, mountKeptPanel, useKeptPanel } from '../lib/lazySurfaces'
 // Shared markdown rules, once loaded here with the Documents panel: kept in place so the stylesheet's order holds.
 import '../styles/chat-markdown.css'
 import { KeepMounted, KeepMountedStack } from './KeepMounted'
 import { documentTabsForThread, useAppStore } from '../stores/appStore'
+import { openSideChats } from '../stores/sideChatsStore'
 import { useOpenSubagent } from '../stores/sideThreadStore'
 import { BotPanelSlot } from './bots/BotPanelSlot'
 import { onFileLinkHeld } from '../services/fileLinks'
@@ -67,6 +69,7 @@ export function MainViewPanel({ open = true, closing = false, botTarget = null }
   const terminals = useAppStore((s) => s.projectTerminalTabs)
   const documentTabs = useAppStore((s) => s.documentTabs)
   const documents = documentTabsForThread(documentTabs, activeThreadId)
+  const sideChatIds = useAppStore(useShallow((s) => openSideChats(s, s.activeThreadId).map((thread) => thread.id)))
   const openSubagent = useOpenSubagent(activeThreadId)
   const { workspace } = useActiveFileWorkspace()
   const installedExtensions = useExtensionsStore((s) => s.installed)
@@ -84,6 +87,7 @@ export function MainViewPanel({ open = true, closing = false, botTarget = null }
     opened,
     terminals: terminals.filter((tab) => tab.ownerThreadId === activeThreadId || tab.ownerThreadId === null),
     documents,
+    sideChats: sideChatIds.map((id) => ({ id, title: '' })),
     ...(openSubagent ? { openSubagent: { id: openSubagent.id, title: openSubagent.title } } : {}),
     extensionPanels,
     ...(browsers ? { browsers } : {}),

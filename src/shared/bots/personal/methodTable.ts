@@ -299,13 +299,14 @@ export const BOT_METHODS = {
   'bots.applets.state.get': { remote: reads(['botId', 'messageId', 'appletId', 'revisionId'], ['offset']), refs: BY_BOT },
   'bots.applets.state.save': { remote: chats(['botId', 'messageId', 'appletId', 'revisionId', 'state']), refs: BY_BOT },
   // Moving a personal bot between computers: Full bot access on both computers. Source prepares/reads/finalizes;
-  // target stages and commits atomically (`bots.transfer.import`, like `bots.create`, names no existing bot there).
+  // target takes the parts and commits atomically (`bots.transfer.part` and `bots.transfer.import`, like `bots.create`,
+  // name no existing bot there). A part is written at its own offset, so a retry writes it again and nothing of the
+  // thousands a large file makes is kept in the request ledger.
   'bots.transfer.prepare': { remote: writes(['botId', 'transferId']), refs: BY_BOT },
   'bots.transfer.read': { remote: reads(['botId', 'transferId', 'kind'], ['path', 'offset']), refs: BY_BOT },
   'bots.transfer.finalize': { remote: writes(['botId', 'transferId', 'action']), refs: BY_BOT },
-  'bots.transfer.import': {
-    remote: writes(['transferId', 'op'], ['kind', 'path', 'size', 'offset', 'dataB64', 'bundleSize', 'bundleSha256', 'fileCount', 'access']), refs: BOT_KEYS
-  },
+  'bots.transfer.part': { remote: acts(['transferId', 'kind', 'size', 'offset', 'dataB64'], ['path', 'filesBytes']), refs: BOT_KEYS },
+  'bots.transfer.import': { remote: writes(['transferId', 'op'], ['bundleSize', 'bundleSha256', 'fileCount', 'private']), refs: BOT_KEYS },
   // A message to the bot from one of the owner's bots on the calling computer (`bot_send`, `thread_send` to
   // `bot:<name>`): it shows in this bot's chat as that bot's and starts a chat turn here that no person started. Use, as
   // any message to the bot. `from`: the sending bot (`{ botId, name, chain }`); `clientRequestId`: the message's id, so

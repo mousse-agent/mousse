@@ -223,6 +223,8 @@ import { QuietTurnWatch } from '../mms/quietTurnWatch'
 import { ComputerWait } from '../mms/computerWait'
 import { RepeatedFailures, WindowConnectionWait } from '../mms/windowConnectionWait'
 import { GROUP_REPLY_PART, wholeGroupReply } from '../../shared/groupLargeReplies'
+import { GROUP_PERMISSION_METHODS, GROUP_CONSENT_METHODS, needsSystemConsent } from '../../shared/groupPermissions'
+import { confirmGroupChange } from './groupConsent'
 import { waitsForComputer, type LocalOnlyRefusal } from '../../shared/bridge/computerErrors'
 import { createDevTurnEndDropper } from '../mms/devTurnEndDropper'
 import { isQualifiedId, parseQualifiedId, unqualifyId } from '../../shared/threadRef'
@@ -252,6 +254,7 @@ import type {
 } from '../../shared/github'
 
 const GROUP_ACCESS_METHODS: ReadonlySet<string> = new Set(['groups.channels.create', 'groups.channels.update'])
+const GROUP_WINDOW_METHODS: ReadonlySet<string> = new Set(GROUP_PERMISSION_METHODS)
 
 
 export interface GuiIpcServices {
@@ -319,6 +322,7 @@ const EARLIER_PAGE_MESSAGES = 300
  */
 export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new Set([
   ...GROUP_CHAT_METHODS,
+  ...GROUP_PERMISSION_METHODS,
   ...GROUP_EDIT_METHODS,
   ...GROUP_SERVER_METHODS,
   ...GROUP_TRANSFER_METHODS,
@@ -682,7 +686,7 @@ export function registerGuiIpc(
     }
   }
 
-  registerHandler('platform:request', async (_event, request: unknown): Promise<PlatformResponse<unknown>> => {
+  registerHandler('platform:request', async (event, request: unknown): Promise<PlatformResponse<unknown>> => {
     try {
       if (!request || typeof request !== 'object' || Array.isArray(request)) {
         throw new PlatformRequestError('platform_invalid_request', 'Expected a platform request object')
@@ -704,7 +708,26 @@ export function registerGuiIpc(
       if (!GROUP_ACCESS_METHODS.has(method) && Buffer.byteLength(encoded, 'utf8') > 512 * 1024) {
         throw new PlatformRequestError('platform_params_too_large', 'Platform parameters exceed the size limit')
       }
-      const askedFor = guiMms.getWindowBinding()?.profileId
+      const binding = guiMms.getWindowBinding()
+      const askedFor = binding?.profileId
+      const sameProfile = () => {
+        const now = guiMms.getWindowBindingForSender(event.sender.id)
+        return binding && now?.profileId === binding.profileId && now.epoch === binding.epoch
+      }
+      if (GROUP_WINDOW_METHODS.has(method)) {
+        const window = BrowserWindow.getAllWindows().find((win) => win.webContents === event.sender)
+        const frame = event.senderFrame
+        const current = () => window && !window.isDestroyed() && windows.roleOf(window) !== 'pill' &&
+          frame && frame === window.webContents.mainFrame && sameProfile()
+        if (!window || !current()) throw new PlatformRequestError('access_denied', 'A local window is required')
+        if (GROUP_CONSENT_METHODS.has(method)) {
+          const { capabilities } = await guiMms.request<{ capabilities: string[] }>('groups.capabilities', {})
+          if (!capabilities.includes(method)) throw new PlatformRequestError('not_available', 'Group request unavailable')
+          const confirmed = window.isFocused() && (!needsSystemConsent(method, params) || (await confirmGroupChange(window) && window.isFocused()))
+          if (!current()) throw new PlatformRequestError('unavailable', 'Window changed')
+          if (!confirmed) throw new PlatformRequestError('not_confirmed', 'Group change was not confirmed')
+        }
+      }
       const botSend = method === 'bots.chat.send' ? params as Record<string, unknown> | undefined : undefined
       let value: unknown
       if (botSend?.spoken === true && typeof botSend.botId === 'string') {
@@ -719,6 +742,8 @@ export function registerGuiIpc(
       // The profile button's account, for the next start. A window's first request binds it; one that changed profile
       // while this was asked is not noted.
       const answeredFor = guiMms.getWindowBinding()?.profileId
+      if (GROUP_WINDOW_METHODS.has(method) && !sameProfile())
+        throw new PlatformRequestError('unavailable', 'Window changed')
       if (method === 'netEngine.status' && (askedFor ?? answeredFor) === answeredFor) warmStart?.noteAccount(answeredFor, value)
       return {
         ok: true,
@@ -3288,9 +3313,11 @@ export function registerGuiIpc(
   }
 
   /** `opts.node`: create the chat on another of the user's computers; the daemon sends the call there. */
-  const createParams = (name: string | undefined, projectId: string | undefined, opts: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> } | undefined) => ({
+  const createParams = (name: string | undefined, projectId: string | undefined, opts: { requestId?: string; worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; answeredAs?: ThreadAnsweredAsInput; expiryMs?: number; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> } | undefined) => ({
     name: name?.trim() || 'New Chat',
     projectId,
+    // The window shows the chat already, under the id that follows from this: asking again makes no second one.
+    ...(typeof opts?.requestId === 'string' ? { requestId: opts.requestId } : {}),
     ...(typeof opts?.worktreeEnabled === 'boolean' ? { worktreeEnabled: opts.worktreeEnabled } : {}),
     ...(typeof opts?.node === 'string' && opts.node ? { node: opts.node } : {}),
     // A private thread stays on this computer; the daemon refuses one sent to another computer.
@@ -3299,7 +3326,7 @@ export function registerGuiIpc(
     // own computer makes one.
     ...(opts?.incognito === true ? { incognito: true } : {}),
     ...(opts?.answeredAs !== undefined ? { answeredAs: opts.answeredAs } : {}),
-    ...(typeof opts?.expiresAt === 'string' ? { expiresAt: opts.expiresAt, ...(opts.expiryStopsRun === true ? { expiryStopsRun: true } : {}) } : {}),
+    ...(typeof opts?.expiryMs === 'number' ? { expiryMs: opts.expiryMs, ...(opts.expiryStopsRun === true ? { expiryStopsRun: true } : {}) } : {}),
     // A new worktree started from another branch, on this computer or another (one too old to take it refuses the create).
     ...(typeof opts?.baseBranch === 'string' && opts.baseBranch ? { baseBranch: opts.baseBranch } : {}),
     // A new chat of this window takes its project's remembered choices; another computer is never asked to.
@@ -3315,7 +3342,7 @@ export function registerGuiIpc(
     ...(opts?.prepare === true && opts.node ? { prepare: true } : {})
   })
 
-  registerHandler('threads:create', async (_e, name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
+  registerHandler('threads:create', async (_e, name?: string, projectId?: string, opts?: { requestId?: string; worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; answeredAs?: ThreadAnsweredAsInput; expiryMs?: number; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
     const res = await guiMms.request<{ thread: unknown; threads: unknown[] }>(
       'threads.create',
       createParams(name, projectId, opts)
@@ -3324,21 +3351,6 @@ export function registerGuiIpc(
     else broadcastIfRouted([projectId], res)
     return res.thread
   })
-
-  registerHandler(
-    'threads:createAndSelect',
-    async (event, name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
-      assertCanSelectThread(event.sender.id)
-      const res = await guiMms.request<{ thread: { id: string }; threads: unknown[] }>(
-        'threads.create',
-        createParams(name, projectId, opts)
-      )
-      if (opts?.node) broadcast('threads:updated', threadListPayload(res))
-      else broadcastIfRouted([projectId], res)
-      await selectThread(res.thread.id)
-      return res.thread
-    }
-  )
 
   registerHandler('threads:select', async (_event, threadId: string) => {
     await selectThread(threadId)
@@ -3464,15 +3476,19 @@ export function registerGuiIpc(
   })
 
   // A side chat: a fork of the thread as it is now, kept in its side panel. The open thread stays open. A side chat of a
-  // thread on another computer is made there, and reaches this computer's lists with that computer's next list.
-  registerHandler('threads:newSideChat', async (_e, threadId: string) => {
-    const forked = await guiMms.request<{ threadId: string }>('thread.fork', {
+  // thread on another computer is made there, and reaches this computer's lists with that computer's next list. The
+  // window shows it under `sideChatId` already; the id is also the request's, so asking again makes no second one.
+  registerHandler('threads:newSideChat', async (_e, threadId: string, sideChatId: string, options?: Pick<ThreadForkOptions, 'permissionMode' | 'model'>) => {
+    const forkId = unqualifyId(sideChatId)
+    await guiMms.request('thread.fork', {
       sourceThreadId: threadId,
       atRunOrdinal: 'latest_stable',
       sideChat: true,
-      clientRequestId: randomUUID()
+      forkId,
+      ...(options?.permissionMode ? { permissionMode: options.permissionMode } : {}),
+      ...(options?.model ? { model: options.model } : {}),
+      clientRequestId: forkId
     })
-    return { threadId: forked.threadId }
   })
 
   // A thread in the side panel is also shown in this window. It gets live events and keeps the same daemon lease

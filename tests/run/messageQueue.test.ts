@@ -8,8 +8,9 @@
  *   earlier attempt's) changes nothing.
  * - Recovery at boot, at every boundary a crash can leave: consumed with no transcript row yet (written once, row
  *   deleted), consumed with the transcript row already written (no duplicate, row deleted), consumed in a thread whose
- *   data cannot be read (row kept as consumed, never delivered again), dispatched or provider-owned (uncertain, never
- *   sent again on its own; a person resends or dismisses it).
+ *   data cannot be read (row kept as consumed, never delivered again), dispatched to open a turn (never sent: queued
+ *   again in its place), a dispatched steer or provider-owned (uncertain, never sent again on its own; a person resends
+ *   or dismisses it; a hidden one is queued again).
  * - A queued workflow command removed from the queue is cancelled by the run database alone, in the removal's
  *   transaction.
  * - Images: a row's removal deletes that message's files only; the orphan sweep leaves young files (an image another
@@ -285,34 +286,53 @@ describe('boot recovery', () => {
     expect(f.queue.list(f.thread.id)).toEqual([])
   })
 
-  it('dispatched and provider-owned messages become uncertain; a person resends or dismisses each, once', () => {
+  it('a message whose turn never took it waits again in its place; a steer or an owned one becomes uncertain, and a person resends or dismisses each, once', () => {
     const f = fixture()
-    enqueue(f, 'was dispatched')
+    enqueue(f, 'was claimed')
     enqueue(f, 'was owned')
-    const dispatched = claim(f)
+    const steer = enqueue(f, 'was steered', { intent: 'steer', steerRunId: 'run-x' })
+    const hidden = enqueue(f, 'a notice', { intent: 'steer', steerRunId: 'run-x', internal: true })
+    enqueue(f, 'was waiting')
+    const claimed = claim(f)
     const owned = claim(f)
     f.queue.markProviderOwned(owned.item.id, owned.token)
+    const steered = f.queue.dispatch(steer.id)
+    f.queue.markProviderOwned(hidden.id, f.queue.dispatch(hidden.id)!)
 
     f.orch.recoverQueueOnBoot()
-    expect(rowOf(f, dispatched.item.id)?.state).toBe('uncertain')
-    expect(rowOf(f, owned.item.id)?.state).toBe('uncertain')
-    expect(f.orch.queueSnapshot(f.thread.id)).toMatchObject({ items: [], claimed: [], uncertain: [{ id: dispatched.item.id }, { id: owned.item.id }] })
+    expect(rowOf(f, claimed.item.id)).toEqual({ state: 'queued', dispatch_token: null })
+    // Nobody is shown it, so it waits for nobody.
+    expect(rowOf(f, hidden.id)).toEqual({ state: 'queued', dispatch_token: null })
+    expect(rowOf(f, steer.id)).toEqual({ state: 'uncertain', dispatch_token: steered })
+    expect(f.orch.queueSnapshot(f.thread.id)).toMatchObject({ items: [{ content: 'was claimed' }, { content: 'was waiting' }], claimed: [], uncertain: [{ id: owned.item.id }, { id: steer.id }] })
     // Never sent again on its own: the drain's claim passes over it.
     f.queue.mutate(f.thread.id, (items) => {
-      expect(claimNextNormal(items, { ownerPid: 1, ownerToken: 't' }).claimed).toBeNull()
+      expect(claimNextNormal(items.filter((item) => item.state === 'uncertain'), { ownerPid: 1, ownerToken: 't' }).claimed).toBeNull()
       return items
     })
 
-    expect(f.orch.resolveUncertainQueueItem(f.thread.id, dispatched.item.id, 'resend', 'resolve-1')).toEqual({ outcome: 'resent', replayed: false })
+    expect(f.orch.resolveUncertainQueueItem(f.thread.id, steer.id, 'resend', 'resolve-1')).toEqual({ outcome: 'resent', replayed: false })
     // Queued again: the next drain may send it, under a new token.
-    const resent = rowOf(f, dispatched.item.id)
+    const resent = rowOf(f, steer.id)
     expect(resent?.state === 'queued' || resent?.state === 'dispatched').toBe(true)
-    expect(resent?.dispatch_token).not.toBe(dispatched.token)
+    expect(resent?.dispatch_token).not.toBe(steered)
     expect(f.orch.resolveUncertainQueueItem(f.thread.id, owned.item.id, 'dismiss', 'resolve-2')).toEqual({ outcome: 'dismissed', replayed: false })
     expect(rowOf(f, owned.item.id)).toBeUndefined()
     expect(f.orch.resolveUncertainQueueItem(f.thread.id, owned.item.id, 'dismiss', 'resolve-2')).toEqual({ outcome: 'dismissed', replayed: true })
-    expect(() => f.orch.resolveUncertainQueueItem(f.thread.id, dispatched.item.id, 'dismiss', 'resolve-1')).toThrow(expect.objectContaining({ code: 'request_conflict' }))
-    expect(() => f.orch.resolveUncertainQueueItem(f.thread.id, dispatched.item.id, 'dismiss', 'resolve-3')).toThrow(expect.objectContaining({ code: 'item_not_uncertain' }))
+    expect(() => f.orch.resolveUncertainQueueItem(f.thread.id, steer.id, 'dismiss', 'resolve-1')).toThrow(expect.objectContaining({ code: 'request_conflict' }))
+    expect(() => f.orch.resolveUncertainQueueItem(f.thread.id, steer.id, 'dismiss', 'resolve-3')).toThrow(expect.objectContaining({ code: 'item_not_uncertain' }))
+  })
+
+  it('of what earlier versions left hidden and uncertain, only what the drain can judge is freed', () => {
+    const f = fixture()
+    const left = (extra: Partial<Parameters<typeof enqueueMessage>[1]>) => enqueue(f, 'hidden', { internal: true, ...extra }).id
+    const freed = [left({ inboxIds: ['row-1'] }), left({ intent: 'steer', steerRunId: 'run-x', inboxIds: ['row-2'] }), left({ source: 'resume_now', continuationOfRunId: 'run-p' })]
+    // A goal's turn, a continuation already admitted, and a message a person can still answer for.
+    const stay = [left({ source: 'goal' }), left({ source: 'resume', continuationOfRunId: 'run-p', runId: 'run-c' }), enqueue(f, 'visible').id]
+    f.engine.store.db.statement("UPDATE queue_messages SET state = 'uncertain'").run()
+    f.orch.recoverQueueOnBoot()
+    expect(freed.map((id) => rowOf(f, id)?.state)).toEqual(['queued', 'queued', 'queued'])
+    expect(stay.map((id) => rowOf(f, id)?.state)).toEqual(['uncertain', 'uncertain', 'uncertain'])
   })
 })
 
@@ -505,19 +525,16 @@ describe('a Stop holds the queue in its own transaction', () => {
 })
 
 describe('dismissing an uncertain message', () => {
-  it('cancels its queued run, gives back the notice rows it holds and cancels its workflow command, with its receipt', async () => {
+  it('cancels its queued run and its workflow command, with its receipt', async () => {
     const f = fixture()
     const sent = await f.engine.dispatch({ kind: 'send', starter: 'local', threadId: f.thread.id, clientRequestId: 'dismissed-run', source: 'gui', prompt: '/workflow ship' })
     if (sent.status !== 'accepted') throw new Error('not accepted')
-    const row = f.engine.inbox.append({ starter: 'local', threadId: f.thread.id, kind: 'reconcile_notice', payload: { text: 'a notice' } })
     const invocationId = randomUUID()
-    const { item } = uncertain(f, '/workflow ship', { runId: sent.runId, inboxIds: [row.inboxId], workflowInvocationId: invocationId })
-    f.engine.inbox.markDelivered([row.inboxId], `queue:${item.id}`)
+    const { item } = uncertain(f, '/workflow ship', { runId: sent.runId, workflowInvocationId: invocationId })
 
     expect(f.orch.resolveUncertainQueueItem(f.thread.id, item.id, 'dismiss', 'dismiss-1')).toEqual({ outcome: 'dismissed', replayed: false })
     expect(rowOf(f, item.id)).toBeUndefined()
     expect(f.engine.getRun(sent.runId)?.status).toBe('cancelled')
-    expect(f.engine.inbox.get(row.inboxId)).toMatchObject({ status: 'pending', deliveredBy: null })
     expect(f.queue.workflowCancelled(invocationId)).toBe(true)
   })
 

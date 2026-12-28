@@ -5,6 +5,7 @@ import { fileWorkspaceScope, useFileWorkspaceStore } from '../stores/filesStore'
 import type { TerminalLocation } from './folderLabel'
 import { nativeTabLabel, nativeTabName, type NativeBrowserTab } from '../../shared/nativeBrowser'
 import { openNativeTab, selectNativeTab, threadHasBrowser } from '../stores/nativeBrowserStore'
+import { showSideChat } from '../stores/sideChatsStore'
 import { showToast } from '../components/ui/Toast'
 import { openThread } from './openThread'
 
@@ -36,8 +37,6 @@ export interface SurfaceTabItem {
   title?: string
   /** The site's icon, for a browser tab that has one. */
   image?: string
-  /** Side chats with one open: the tab reads its title, and a click on the shown tab goes back to the list. */
-  back?: boolean
 }
 
 /** One open extension panel session, as a tab strip names it. */
@@ -64,8 +63,8 @@ export function surfaceTabItems(input: {
    * computers (`tabDevices`). Absent: every tab runs where its thread does, which needs no saying.
    */
   devices?: Record<string, string>
-  /** The title of the side chat the Side chats tab shows, when one is open. */
-  openSideChat?: string
+  /** The side chats open in the active thread, each a tab of its own beside the Side chats list. */
+  sideChats?: ReadonlyArray<{ id: string; title: string }>
   /** A subagent open beside the active thread in the side panel, when one is open. */
   openSubagent?: { id: string; title: string }
   /** Extension panels open in the active thread, each a tab of its own (`extensionPanel`, by session). */
@@ -83,6 +82,9 @@ export function surfaceTabItems(input: {
   const appendFiles = () => input.files?.forEach((path) => items.push({
     key: `files:${path}`, view: 'files', label: path.replace(/\\/g, '/').split('/').pop() || path,
     title: path, resourceId: path, closable: true
+  }))
+  const appendSideChats = () => input.sideChats?.forEach(({ id, title }) => items.push({
+    key: `sideChats:${id}`, view: 'sideChats', label: title, resourceId: id, closable: true
   }))
   // Terminal can have tabs created while their thread is in the background.
   const kinds = [...input.opened]
@@ -117,11 +119,12 @@ export function surfaceTabItems(input: {
     } else if (kind === 'pullRequest') {
       items.push({ key: 'pullRequest', view: 'pullRequest', label: 'Pull request', closable: true })
     } else if (kind === 'sideChats') {
-      const open = input.openSideChat
-      items.push({ key: 'sideChats', view: 'sideChats', label: open ?? 'Side chats', closable: true, ...(open ? { back: true, title: `${open} (back to side chats)` } : {}) })
+      items.push({ key: 'sideChats', view: 'sideChats', label: 'Side chats', closable: true })
+      appendSideChats()
     }
   }
   if (!input.opened.includes('files')) appendFiles()
+  if (!input.opened.includes('sideChats')) appendSideChats()
   input.documents.forEach((tab) => {
     items.push({
       key: `documents:${tab.id}`,
@@ -190,6 +193,7 @@ export function openSurface(kind: MainView, another = false, options: { local?: 
     const projectId = store.threads.find((thread) => thread.id === threadId)?.projectId
     useFileWorkspaceStore.getState().deactivateFile(fileWorkspaceScope(store.profileId, threadId, projectId))
   }
+  if (kind === 'sideChats' && threadId) showSideChat(threadId, null)
   if (kind === 'terminal') {
     const visible = store.projectTerminalTabs.filter(
       (tab) => tab.ownerThreadId === threadId || tab.ownerThreadId === null

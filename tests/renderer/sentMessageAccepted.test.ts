@@ -9,6 +9,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ChatMessage, QueuedMessage, Thread } from '../../src/shared/types'
+import { idOfCreate } from './requestedThread'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -146,7 +147,7 @@ beforeEach(async () => {
   }
   ;(await store()).setState({
     profileId: 'prf_test', profileReady: true, workspaceReady: true, loading: false, threadActivity: {}, pendingPromptSends: {},
-    composerDrafts: {}, composerReferences: {}, composerWorkspaceDrafts: {}, workspacePending: {}, projects: [],
+    composerDrafts: {}, composerReferences: {}, composerWorkspaceDrafts: {}, projects: [],
     turnStates: { 'thread-a': { phase: 'completed', turnId: 'run-1' } } as never,
     activeThreadId: 'thread-a',
     threads: [thread('thread-a')],
@@ -259,9 +260,9 @@ describe('every other way to send', () => {
       activeThreadId: null, threads: [], messages: [], turnStates: {}, projects: [{ id: 'p1', name: 'Mousse', path: '/work/mousse', createdAt: '', order: 0 }],
       composerWorkspaceDrafts: { __blank__: { projectId: 'p1', worktreeEnabled: false } }
     } as never)
-    const made = thread('thread-n', { projectId: 'p1', settingsRevision: 0, firstSendPending: true } as Partial<Thread>)
+    let made = thread('thread-n', { projectId: 'p1', settingsRevision: 0, firstSendPending: true } as Partial<Thread>)
     bridge.threads = {
-      create: async () => made, get: async () => made, select: async () => undefined,
+      create: async (_name: unknown, _projectId: unknown, opts: { requestId?: string }) => (made = { ...made, id: await idOfCreate(opts) }), get: async () => made, select: async () => undefined,
       applyModel: async (_id: string, _model: unknown, revision: number) => ({ ok: true, thread: { ...made, settingsRevision: revision + 1 } })
     }
     bridge.settings = {
@@ -272,7 +273,7 @@ describe('every other way to send', () => {
     await type('Plan the release')
     await pressEnter()
     await settle(40)
-    expect(sends.map((send) => send.threadId)).toEqual(['thread-n'])
+    expect(sends.map((send) => send.threadId)).toEqual([made.id])
     expect(clocks()).toBe(1)
     await accept(sends[0]!)
     expect(clocks()).toBe(0)

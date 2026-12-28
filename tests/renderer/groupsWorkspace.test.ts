@@ -129,6 +129,8 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
     hosted?: () => HostedGroupsState
     /** What MMS answers to `groups.unsent.*`. */
     unsent?: (method: string, input: never) => Promise<unknown>
+    /** Who can read a channel, from a client that can tell. */
+    audience?: (input: { channelId: string }) => Promise<unknown>
   } = {}
 ) {
   const invite = vi.fn(api.enableInvitations())
@@ -180,6 +182,8 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
   const request = vi.fn(async (...[method, input]: Call) => {
     const live = method as string
     if (live === 'groups.capabilities' && options.watch) return { capabilities: [...(capabilities ?? ['groups.list']), 'groups.watch'] }
+    if (live === 'groups.features' && options.audience) return { methods: ['groups.audience'] }
+    if (live === 'groups.audience' && options.audience) return options.audience(input as never)
     if (live === 'groups.watch' && options.full) throw Object.assign(new Error(), { code: 'limit' })
     if (live === 'groups.watch') {
       const watch = input as unknown as { groupId: string; channelIds: string[]; shown?: true }
@@ -7865,6 +7869,97 @@ it('does not keep asking for a Group whose messages alone are refused', async ()
     expect(onScreen()).toContain('Notes for design')
     expect(document.body.querySelector('textarea')?.value).toBe('Not sent yet')
     expect(document.body.querySelector('textarea')?.disabled).toBe(false)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it.each([
+  ['its watch comes back', 'away'],
+  ['word of it comes', 'word']
+])('reads a Group whose people changed with two requests at once and no more, when %s', async (_, how) => {
+  const names = (ids: string[]) => ids.map((memberId) => ({ memberId, name: api.group.members.find((m) => m.memberId === memberId)!.name, why: memberId === 'mina' ? 'you' : 'member' }))
+  let readers = ['mina', 'jo']
+  const { request, push } = profileClient(['groups.list', 'groups.features', 'groups.audience'], [], {
+    watch: true,
+    revision: () => api.group.revision,
+    audience: async () => ({ version: Number(BigInt(api.group.revision) % 1000n), everyone: false, readers: names(readers), bots: [], laterReadEarlier: true })
+  })
+  // The Groups client takes few requests at a time, and one it refuses has every window read again.
+  const SLOTS = new Set(['groups.list', 'groups.info', 'groups.channels.info', 'groups.open', 'groups.history', 'groups.features', 'groups.audience'])
+  const answer = request.getMockImplementation()! as (...call: unknown[]) => Promise<unknown>
+  let active = 0, most = 0, slow = false
+  request.mockImplementation((async (...call: unknown[]) => {
+    if (!SLOTS.has(call[0] as string)) return answer(...call)
+    most = Math.max(most, ++active)
+    try {
+      if (slow) await new Promise((resolve) => setTimeout(resolve, 30))
+      return await answer(...call)
+    } finally {
+      active--
+    }
+  }) as never)
+  const asked = () => request.mock.calls.filter(([method]) => SLOTS.has(method as string)).length
+  const header = () => document.body.querySelector('.group-audience')!.textContent!
+  vi.useFakeTimers()
+  try {
+    await openDesign()
+    await act(async () => vi.advanceTimersByTimeAsync(2000))
+    expect(header()).toContain('Jo can read this')
+    most = 0
+    slow = true
+    const before = asked()
+    if (how === 'away') await push({ groupId: 'atlas', reason: 'ended', error: 'unavailable' })
+    readers = ['mina', 'sam']
+    await api['groups.channels.update']({ groupId: 'atlas', channelId: 'design', opId: 'o', expectedRevision: api.group.revision, name: 'design', memberIds: readers, botIds: [] })
+    if (how === 'word') await push({ groupId: 'atlas', reason: 'revision', revision: api.group.revision })
+    expect(header()).toContain('Can’t check')
+    const said = new Set<string>()
+    for (let tick = 0; tick < 400; tick++) {
+      await act(async () => vi.advanceTimersByTimeAsync(20))
+      said.add(header())
+    }
+    expect([...said].filter((words) => words.includes('Jo'))).toEqual([])
+    expect(header()).toContain('Sam can read this')
+    expect(most).toBeLessThanOrEqual(2)
+    expect(asked() - before).toBeLessThan(10)
+    const settled = asked()
+    await act(async () => vi.advanceTimersByTimeAsync(5 * 60_000))
+    expect(asked()).toBe(settled)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('waits for fresh readers when returning to a Group left with a full watch', async () => {
+  const fresh = held<void>()
+  let changed = false
+  const { push } = profileClient(['groups.list', 'groups.features', 'groups.audience'], [], {
+    watch: true,
+    audience: async ({ channelId }) => {
+      const returning = changed && channelId === 'design'
+      if (returning) await fresh.promise
+      const reader = returning ? { memberId: 'sam', name: 'Sam' } : { memberId: 'jo', name: 'Jo' }
+      return { version: returning ? 2 : 1, everyone: false, readers: [{ ...reader, why: 'member' }], bots: [], laterReadEarlier: true }
+    }
+  })
+  const header = () => document.body.querySelector('.group-audience')?.textContent
+  vi.useFakeTimers()
+  try {
+    await openDesign()
+    await act(async () => vi.advanceTimersByTimeAsync(100))
+    expect(header()).toContain('Jo can read this')
+    await push({ groupId: 'atlas', reason: 'ended', error: 'limit' })
+    expect(header()).toContain('Can’t check')
+    changed = true
+    await act(async () => useChatsStore.getState().openGroup('second', 'general'))
+    await act(async () => vi.advanceTimersByTimeAsync(100))
+    expect(useGroupsStore.getState().target?.groupId).toBe('second')
+    await act(async () => useChatsStore.getState().openGroup('atlas', 'design'))
+    await act(async () => vi.advanceTimersByTimeAsync(100))
+    expect(header()).toContain('Can’t check')
+    await fresh.release()
+    expect(header()).toContain('Sam can read this')
   } finally {
     vi.useRealTimers()
   }

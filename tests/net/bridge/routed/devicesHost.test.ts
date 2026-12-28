@@ -158,6 +158,16 @@ describe('how a computer is connected to its devices, told to another one', () =
     expect(told.link).toMatchObject({ route: 'relay', shortId: 'a1b2c3d4', directMisses: [{ kind: 'direct', why: 'unreachable', at: 1 }] })
   })
 
+  it('offers Remove only for a device that is not on its Mousse ID, paired by hand too or not', async () => {
+    const t = setup()
+    const removable = async (extra: Partial<NetEngineDevice>) => {
+      t.setEngine([pairing(LAPTOP, extra)])
+      return !!(await laptopOf(t)).removable
+    }
+    expect(await removable({})).toBe(true)
+    for (const extra of [{ fromAccount: true }, { automaticComputer: true }, { onAccount: true }] as const) expect(await removable(extra)).toBe(false)
+  })
+
   it('lists a device once however many pairings with it there are', async () => {
     const t = setup()
     const again = 'nod_laptop_before' as NodeId

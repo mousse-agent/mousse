@@ -5,10 +5,11 @@ import { fileTabTarget, useFileWorkspaceStore } from '../stores/filesStore'
 import { closeFileTab, fileTabRoot, useFileTabStatus } from '../services/fileTabs'
 import { useActiveFileWorkspace } from '../hooks/useActiveFileWorkspace'
 import { useEffect, useRef, useState, type DragEvent } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { PanelTabStrip, type PanelStripTab } from './PanelTabStrip'
 import type { MainView } from '../../shared/types'
-import { ChevronLeft, FileText, FolderOpen, GitCompare, GitPullRequest, Globe, LayoutGrid, MessagesSquare, RowSubagent, Terminal } from '../lib/icons'
-import { sideChatTitle, useOpenSideChat, useSideChatsStore } from '../stores/sideChatsStore'
+import { FileText, FolderOpen, GitCompare, GitPullRequest, Globe, LayoutGrid, MessageSquare, MessagesSquare, RowSubagent, Terminal } from '../lib/icons'
+import { closeSideChat, newSideChat, openSideChat, openSideChats, listedSideChats, showSideChat, shownSideChat, sideChatTitle } from '../stores/sideChatsStore'
 import { useShownBotThread } from '../lib/botThread'
 import { useOpenSubagent } from '../stores/sideThreadStore'
 import { rememberClosedTab, takeClosedTab, useClosedPanelTabs, type ClosedPanelTab } from '../stores/closedPanelTabs'
@@ -16,7 +17,7 @@ import { showToast } from './ui/Toast'
 import { closeSubagentSideTab, showNativeSubagentBeside, showSubagentBeside } from '../lib/sideThreadActions'
 import { documentTabsForThread, shownDocumentTab, useAppStore } from '../stores/appStore'
 import { confirmNavigation } from '../services/navigationGuards'
-import { surfaceTabItems, tabDevices, type SurfaceTabItem } from '../lib/surfaces'
+import { openSurface, surfaceTabItems, tabDevices, type SurfaceTabItem } from '../lib/surfaces'
 import { closeAttachedTerminal, terminalRoute } from '../lib/localTabs'
 import { terminalLocations } from '../lib/folderLabel'
 import { UNKNOWN_COMPUTER_NAME, useComputers } from '../lib/computers'
@@ -56,7 +57,8 @@ function ThreadViewTabs() {
   const documents = documentTabsForThread(documentTabs, activeThreadId)
   const activeTerminalId = useAppStore((state) => state.activeProjectTerminalTabByThread[state.activeThreadId ?? '__standalone__'])
   const activeDocumentId = useAppStore((state) => shownDocumentTab(state)?.id)
-  const openSideChat = useOpenSideChat(activeThreadId)
+  const sideChats = useAppStore(useShallow((state) => openSideChats(state, activeThreadId)))
+  const shownSideChatId = useAppStore((state) => shownSideChat(state, activeThreadId)?.id)
   const openSubagent = useOpenSubagent(activeThreadId)
   const subagentOnly = useShownBotThread() !== null
   const installedExtensions = useExtensionsStore((state) => state.installed)
@@ -89,7 +91,7 @@ function ThreadViewTabs() {
     opened,
     terminals: visibleTerminals,
     documents,
-    ...(openSideChat ? { openSideChat: sideChatTitle(openSideChat) } : {}),
+    sideChats: sideChats.map((chat) => ({ id: chat.id, title: sideChatTitle(chat) })),
     ...(openSubagent ? { openSubagent: { id: openSubagent.id, title: openSubagent.title } } : {}),
     ...(devices ? { devices } : {}),
     extensionPanels,
@@ -128,11 +130,6 @@ function ThreadViewTabs() {
 
   /** Shows a tab. False when the view shown now would not be left, or the thread changed meanwhile. */
   const select = async (item: SurfaceTabItem): Promise<boolean> => {
-    // The open side chat's tab, shown: back to the list.
-    if (item.back && item.view === useAppStore.getState().mainView && activeThreadId) {
-      useSideChatsStore.getState().open(activeThreadId, null)
-      return true
-    }
     // Leaving the current view may discard an unsaved agent draft.
     if (item.view !== useAppStore.getState().mainView && !await confirmNavigation()) return false
     const store = useAppStore.getState()
@@ -147,6 +144,7 @@ function ThreadViewTabs() {
       if (item.resourceId) files.activateFile(scope, item.resourceId)
       else files.deactivateFile(scope)
     }
+    if (item.view === 'sideChats' && activeThreadId) showSideChat(activeThreadId, item.resourceId ?? null)
     if (item.view === 'terminal' && item.resourceId) {
       store.setActiveProjectTerminalTab(store.activeThreadId, item.resourceId)
     }
@@ -193,11 +191,17 @@ function ThreadViewTabs() {
       const panel = extensionPanels.find((entry) => entry.sessionKey === id)
       return panel && (() => openPanelChoice(panel.extensionId, panel.panelId))
     }
+    if (item.view === 'sideChats' && id && activeThreadId) {
+      // One nobody wrote in went with its tab: a new one takes its place.
+      return () => {
+        if (listedSideChats(useAppStore.getState(), activeThreadId).some((chat) => chat.id === id)) openSideChat(activeThreadId, id)
+        else newSideChat(activeThreadId)
+      }
+    }
     const viewedPullRequest = item.view === 'pullRequest' ? useAppStore.getState().viewedPullRequest : null
     return () => {
       if (viewedPullRequest) useAppStore.setState({ viewedPullRequest })
-      if (item.view === 'files') useFileWorkspaceStore.getState().deactivateFile(scope)
-      useAppStore.getState().openSurfaceKind(item.view)
+      openSurface(item.view)
     }
   }
 
@@ -266,6 +270,18 @@ function ThreadViewTabs() {
       if (activeThreadId) closeSubagentSideTab(activeThreadId)
       return true
     }
+    if (item.view === 'sideChats' && activeThreadId && (item.resourceId || sideChats.length)) {
+      if (item.resourceId) closeSideChat(activeThreadId, item.resourceId)
+      else {
+        // The list closes; the side chats open beside it stay, and one of them shows in its place.
+        if (!shownSideChatId) showSideChat(activeThreadId, sideChats[0]!.id)
+        const { mainView: view } = useAppStore.getState()
+        store.closeSurfaceKind('sideChats')
+        useAppStore.setState({ mainView: view })
+      }
+      closePanelIfLast()
+      return true
+    }
     if (item.view === 'extensionPanel' && item.resourceId) {
       await useExtensionsStore.getState().closePanel(item.resourceId)
       closePanelIfLast()
@@ -301,13 +317,16 @@ function ThreadViewTabs() {
     if (item.view !== mainView) return false
     if (item.view === 'terminal') return item.resourceId === activeTerminalId || (!activeTerminalId && item === items.find((entry) => entry.view === 'terminal'))
     if (item.view === 'files') return (item.resourceId ?? null) === (workspace?.activePath ?? null)
+    if (item.view === 'sideChats') return item.resourceId === shownSideChatId
     if (item.view === 'documents') return item.resourceId === activeDocumentId
     if (item.view === 'browser') return item.resourceId === undefined || item.resourceId === browserState?.selectedId
     if (item.view === 'extensionPanel') return item.resourceId === activePanelSession || (!extensionPanels.some((panel) => panel.sessionKey === activePanelSession) && item === items.find((entry) => entry.view === 'extensionPanel'))
     return true
   }
 
-  const openViews = new Set<MainView>(items.map((item) => item.view))
+  // The list's own row in the menu: a side chat's tab is not it.
+  const isChatTab = (item: SurfaceTabItem) => item.view === 'sideChats' && Boolean(item.resourceId)
+  const openViews = new Set<MainView>(items.filter((item) => !isChatTab(item)).map((item) => item.view))
   // The + menu's Extensions: panels of extensions on for this thread. A thread of another computer runs its own.
   const activeProjectId = threads.find((thread) => thread.id === activeThreadId)?.projectId ?? null
   const panelChoices = activeThreadId && !threadNode ? threadPanelChoices(installedExtensions, extensionConnections, { id: activeThreadId, projectId: activeProjectId }) : []
@@ -323,14 +342,14 @@ function ThreadViewTabs() {
   }
   // An open panel's menu row focuses its tab.
   const focusOpen = (view: MainView) => {
-    const item = items.find((entry) => entry.view === view)
+    const item = items.find((entry) => entry.view === view && !isChatTab(entry))
     if (item) void select(item)
   }
 
   const tabs = items.map((item) => {
     const shownDocument = item.view === 'documents' ? documents.find((tab) => tab.id === item.resourceId) : undefined
     // A document says what it is, as the Documents view's own strip did: an applet, a turn's diff, or Markdown.
-    const icon = item.back ? ChevronLeft : item.view === 'files' && item.resourceId ? FileText
+    const icon = isChatTab(item) ? MessageSquare : item.view === 'files' && item.resourceId ? FileText
       : shownDocument?.applet ? LayoutGrid : shownDocument?.turnFile ? GitCompare : TAB_ICONS[item.view]
     const dirty = Boolean(item.view === 'files' && item.resourceId && dirtyPaths?.includes(item.resourceId))
     // A handed file of another computer's thread is named by its path there, and is not a file here to drag or read aloud.
@@ -347,9 +366,9 @@ function ThreadViewTabs() {
       ...(item.image ? { image: item.image } : {}),
       selected: active(item),
       closable: Boolean(item.closable),
-      // Files and documents close with Delete; a terminal does not by a stray key.
-      closesWithDelete: (item.view === 'files' || item.view === 'documents') && Boolean(item.resourceId),
-      className: item.back || item.view === 'subagent' ? 'is-side-chat' : item.view === 'browser' ? 'is-browser' : '',
+      // Files, documents and side chats close with Delete; a terminal does not by a stray key.
+      closesWithDelete: (item.view === 'files' || item.view === 'documents' || item.view === 'sideChats') && Boolean(item.resourceId),
+      className: isChatTab(item) || item.view === 'subagent' ? 'is-side-chat' : item.view === 'browser' ? 'is-browser' : '',
       ...(file ? {
         extra: <MarkdownFileSpeechControls scope={scope} path={file} />,
         onDragStart: (event: DragEvent<HTMLButtonElement>) => {

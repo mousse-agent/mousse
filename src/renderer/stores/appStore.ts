@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import type { WarmStartView } from '../../shared/warmStart'
 import type { ProfilePublicDto } from '../../shared/profiles/types'
 import type { ExpiryPreset } from '../../shared/threadExpiry'
+import type { ModelOverride } from '../../shared/providerInstances'
 import type { RunSettings } from '../../shared/settings'
 import type { ComposerWorkspace } from '../lib/newThread'
 import { createJSONStorage, persist } from 'zustand/middleware'
@@ -28,9 +29,9 @@ import type { SubagentSummary } from '../../shared/subagents'
 import type { ThreadBackgroundWork } from '../../shared/backgroundWork'
 import type { AppletReference } from '../../shared/applets'
 import type { ViewedPullRequest } from '../../shared/pullRequests'
-import type { ChatMode } from '../../shared/types'
+import type { ChatMode, ThreadForkOptions } from '../../shared/types'
 import { DEFAULT_CHAT_MODE } from '../../shared/types'
-import { workspacePendingKey } from '../lib/newThread'
+import { promptSendKey } from '../lib/newThread'
 import { EMPTY_NEW_THREAD_PICKS, readNewThreadPicks, withNewThreadPick, type NewThreadPick, type NewThreadPicks } from '../lib/newThreadPicks'
 import { withHeldOrigins } from '../../shared/projectGroups'
 import { applyDaemonTurnState, stoppedAtClick, type StopRequest } from '../lib/optimisticStop'
@@ -42,6 +43,7 @@ import type { ShortcutOverrides } from '../../shared/commands'
 import { cursorIndex, parseCursor } from '../../shared/pageCursor'
 import { isThreadStarted } from '../../shared/threadTitle'
 import { withHeldModelPicks } from '../lib/modelPicks'
+import { newChatsAfterList, savedNewChats, withNewChats, type NewChat } from '../lib/newChats'
 import { tabFollowing, type SidebarTab, type ThreadListTab, type WorkspaceMode } from './sidebarTabFollow'
 import { MAX_SAVED_THREAD_PANELS, hasThreadPanel, threadPanels, type SavedThreadPanel } from './threadPanels'
 import type { ComputerFailureKind } from '../../shared/bridge/computerErrors'
@@ -220,7 +222,6 @@ function switchPatch(s: Pick<AppState, 'activeThreadId' | 'messages' | 'threads'
   const target = s.threads.find((thread) => thread.id === id)
   return {
     activeThreadId: id,
-    promotedComposerDraft: null,
     openingThreadId: null,
     // The cue stays with the thread it was shown for (a held one shown while its view is still coming).
     ...(s.openingCueThreadId !== null && s.openingCueThreadId !== id ? { openingCueThreadId: null } : {}),
@@ -234,11 +235,26 @@ function switchPatch(s: Pick<AppState, 'activeThreadId' | 'messages' | 'threads'
   }
 }
 
-function moveComposerDraftEntry<T>(entries: Record<string, T>, from: string, to: string): Record<string, T> {
+/** A new chat's draft given another key: made into a thread, or kept aside while a new chat for another place shows. */
+export interface ComposerDraftMove {
+  from: string
+  to: string
+}
+
+function moveComposerDraftEntry<T>(entries: Record<string, T>, { from, to }: ComposerDraftMove): Record<string, T> {
   if (!(from in entries)) return entries
   const next = { ...entries, [to]: entries[from] }
   delete next[from]
   return next
+}
+
+function movedComposerDrafts(s: Pick<AppState, 'composerDrafts' | 'composerReferences' | 'composerWorkspaceDrafts'>, moves: readonly ComposerDraftMove[]) {
+  return {
+    composerDraftMoves: moves,
+    composerDrafts: moves.reduce(moveComposerDraftEntry, s.composerDrafts),
+    composerReferences: moves.reduce(moveComposerDraftEntry, s.composerReferences),
+    composerWorkspaceDrafts: moves.reduce(moveComposerDraftEntry, s.composerWorkspaceDrafts)
+  }
 }
 
 /**
@@ -567,6 +583,8 @@ export interface AppState {
   /** Each bot's durable side panel state (open, durable view, width) in this profile. */
   botPanelById: Record<string, SavedBotPanel>
   setBotPanel: (botId: string, patch: Partial<SavedBotPanel>) => void
+  /** Each thread's side chat tabs, by parent thread (`sideChatsStore`). */
+  sideChatTabs: Record<string, SideChatTabs>
   /** Thread side card preference, persisted per profile and thread. */
   sideCardOn: boolean
   setSideCardOn: (sideCardOn: boolean) => void
@@ -630,23 +648,26 @@ export interface AppState {
   privateThreadExpiry: ExpiryPreset | 'never'
   /** Where a new thread in a project with no remembered checkout starts (`runs.newThreadWorktree`). */
   newThreadWorktree: boolean
+  /** The model a Quick chat starts on: the last one used (null: none was). Undefined until settings are read. */
+  lastUsedModel: ModelOverride | null | undefined
   /** The new-chat defaults from Settings → Runs. */
   setRunDefaults: (runs: Pick<RunSettings, 'privateThreadExpiry' | 'newThreadWorktree'>) => void
   setComposerWorkspaceDraft: (threadId: string | null, workspace?: ComposerWorkspace) => void
-  /**
-   * New threads or blank drafts whose workspace a send is preparing, keyed by
-   * `workspacePendingKey`. Not persisted; the composer and quick actions both set it.
-   */
-  workspacePending: Record<string, true>
-  setWorkspacePending: (profileId: string, threadId: string | null, pending: boolean) => void
   /** Text drafts keyed by their hidden or started thread id. */
   composerDrafts: Record<string, string>
+  /** New chats whose first message the service does not have yet, by id; the ones not made yet are saved with their drafts. */
+  newChats: Record<string, NewChat>
+  /**
+   * The new chat on screen becomes the thread of `chat` at once, with its draft, and shows `message` as its first.
+   * `beside`: `chat` is another one, and the draft stays with the chat that was on screen.
+   */
+  startNewChat: (chat: NewChat, message?: ChatMessage, beside?: boolean) => void
   /**
    * Messages sent while the window was reconnecting, by request id, that wait to be sent again: shown in the transcript,
    * not in the composer, but saved with their thread's draft so a reload or a restart meanwhile puts them back there.
    */
-  sendsAwaitingReconnect: Record<string, { profileId: string; threadId: string | null; text: string }>
-  holdSendAwaitingReconnect: (id: string, profileId: string, threadId: string | null, text: string) => void
+  sendsAwaitingReconnect: Record<string, { profileId: string; threadId: string | null; text: string; references?: ChatReference[] }>
+  holdSendAwaitingReconnect: (id: string, profileId: string, threadId: string | null, text: string, references?: ChatReference[]) => void
   releaseSendAwaitingReconnect: (id: string) => void
   /** Durable rich references staged in each composer. */
   composerReferences: Record<string, ChatReference[]>
@@ -740,9 +761,14 @@ export interface AppState {
   setThreadsSidebarOpen: (open: boolean) => void
   setMainAreaOpen: (open: boolean) => void
   openingComposerDraft: { token: symbol; previous: readonly (string | null)[] } | null
-  promotedComposerDraft: string | null
-  showComposerDraft: (token: symbol, workspace: ComposerWorkspace) => void
-  adoptComposerDraft: (token: symbol, id: string) => boolean
+  /** The last drafts given another key, in order; the files attached to them follow (`composerMedia`). */
+  composerDraftMoves: readonly ComposerDraftMove[]
+  /** Counts the presses that opened a new chat: each gives its message box focus. */
+  newChatFocusKey: number
+  /** Shows the blank new chat, once `moves` put another place's draft aside and brought back the one for this place. */
+  showComposerDraft: (token: symbol, workspace: ComposerWorkspace, moves?: readonly ComposerDraftMove[]) => void
+  /** Gives a new chat's draft to its thread, and shows it if the blank new chat shows. `aside`: the key it was kept under. */
+  adoptComposerDraft: (token: symbol, id: string, aside?: string) => boolean
   setActiveThreadId: (id: string | null) => void
   /**
    * Optimistic thread switch in one store update: highlight immediately and restore a
@@ -1008,7 +1034,7 @@ const personalWorkspaceKeys = [
   'mainView',
   'sidebarMode', 'mainAreaWidth', 'threadsSidebarWidth', 'threadsSidebarOpen', 'mainAreaOpen', 'panelByThread', 'botPanelById', 'chatMode',
   'openedSurfaceKinds', 'viewedPullRequest', 'sideCardOn', 'sideCardCollapsed', 'chatsSidebarCollapsed',
-  'composerDrafts', 'composerReferences', 'composerWorkspaceDrafts', 'threadsSidebarView', 'lastThreadListView', 'threadFeedOrder',
+  'composerDrafts', 'composerReferences', 'composerWorkspaceDrafts', 'newChats', 'sideChatTabs', 'threadsSidebarView', 'lastThreadListView', 'threadFeedOrder',
   'threadFeedGroupByStatus', 'threadFeedWorkingOpen',
   'reviewIgnoreWhitespace', 'queueEditDrafts', 'lastNewThreadProjectId', 'lastNewThreadNode', 'newThreadPicks', 'newProjectParent'
 ] as const
@@ -1029,6 +1055,20 @@ export interface SavedBotPanel {
   active?: number
   width?: number | null
 }
+
+/** The side chats a thread has open in its panel, each in a tab beside the Side chats list. */
+export interface SideChatTabs {
+  /** By id, in tab order. */
+  open: string[]
+  /** The one shown; null: the list. */
+  shown: string | null
+  /**
+   * Side chats the thread list does not have: one is made with its first message (`makeSideChat`) under the id it has
+   * here, with what was picked for it. `made`: the service has it, and its row is on its way.
+   */
+  unlisted: Record<string, SideChatPicks & { made?: true }>
+}
+export type SideChatPicks = Pick<ThreadForkOptions, 'permissionMode' | 'model'>
 
 const DURABLE_BOT_PANEL_VIEWS: ReadonlySet<string> = new Set<SavedBotPanelView>(['browser', 'files', 'settings'])
 
@@ -1095,9 +1135,14 @@ export function registerComposerDraftFlush(flush: () => void): () => void {
   return () => { composerDraftFlushes.delete(flush) }
 }
 
+/** The composers give the text typed so far to the store. */
+export function flushComposerDrafts(): void {
+  for (const flush of [...composerDraftFlushes]) flush()
+}
+
 /** Closing or hiding the window: the composers give their text to the store, then the waiting save is written. */
 function saveWorkspaceBeforeLeaving(): void {
-  for (const flush of [...composerDraftFlushes]) flush()
+  flushComposerDrafts()
   flushPersonalWorkspaceSave()
   saveWarmDrafts()
 }
@@ -1152,14 +1197,13 @@ function saveWarmDrafts(): void {
   } catch { /* quota/private mode */ }
 }
 
-/** The drafts as saved: each thread's own, then the messages of it still waiting to be sent again after a reconnect. */
+/** The drafts as saved: the messages of each thread still waiting to be sent, then what its box holds. */
 function draftsWithSendsAwaitingReconnect(profileId: string, drafts: Record<string, string>, waiting: AppState['sendsAwaitingReconnect']): Record<string, string> {
   const entries = Object.values(waiting).filter((entry) => entry.profileId === profileId)
   if (!entries.length) return drafts
   const saved = { ...drafts }
-  for (const { threadId, text } of entries) {
-    const key = threadId ?? '__blank__'
-    saved[key] = [saved[key], text].filter(Boolean).join('\n\n')
+  for (const key of new Set(entries.map(({ threadId }) => threadId ?? '__blank__'))) {
+    saved[key] = [...entries.flatMap(({ threadId, text }) => (threadId ?? '__blank__') === key ? text : []), drafts[key]].filter(Boolean).join('\n\n')
   }
   return saved
 }
@@ -1181,7 +1225,11 @@ function savePersonalWorkspace(state: AppState): void {
           ? serializeBotPanels(state.botPanelById)
           : key === 'composerDrafts'
             ? draftsWithSendsAwaitingReconnect(state.profileId, state.composerDrafts, state.sendsAwaitingReconnect)
-            : state[key]
+            : key === 'composerReferences'
+              ? Object.values(state.sendsAwaitingReconnect).reduce((saved, { profileId, threadId, references }) => profileId === state.profileId && references?.length
+                ? { ...saved, [threadId ?? '__blank__']: [...references, ...saved[threadId ?? '__blank__'] ?? []] }
+                : saved, state.composerReferences)
+              : state[key]
     ]))
     // The panel fields at the top level belong to the thread on screen at the time of the write.
     const active = state.activeThreadId
@@ -1210,6 +1258,7 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
     newThreadPicks: EMPTY_NEW_THREAD_PICKS as NewThreadPicks,
     newProjectParent: null as string | null,
     composerDrafts: {},
+    newChats: {} as Record<string, NewChat>,
     composerReferences: {},
     queueEditDrafts: {} as Record<string, QueueEditDraft>,
     reviewIgnoreWhitespace: false,
@@ -1223,6 +1272,7 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
     mainAreaOpen: false,
     panelByThread: {} as Record<string, SavedThreadPanel>,
     botPanelById: {} as Record<string, SavedBotPanel>,
+    sideChatTabs: {} as Record<string, SideChatTabs>,
     sideCardOn: true,
     sideCardCollapsed: {} as Record<string, boolean>,
     chatsSidebarCollapsed: {} as Record<string, boolean>,
@@ -1289,6 +1339,8 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
       }))
       if (!next.botPanelById || typeof next.botPanelById !== 'object' || Array.isArray(next.botPanelById)) next.botPanelById = {}
       next.botPanelById = serializeBotPanels(next.botPanelById)
+      next.newChats = savedNewChats(next.newChats, next.composerDrafts)
+      if (!next.sideChatTabs || typeof next.sideChatTabs !== 'object') next.sideChatTabs = {}
       next.queueEditDrafts = queueEditDraftsFromStorage(next.queueEditDrafts)
     } catch { /* malformed profile-local state is discarded */ }
   }
@@ -1443,6 +1495,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       ...(active ? { mainAreaOpen: false, mainAreaWidth: null, mainView: DEFAULT_MAIN_VIEW, openedSurfaceKinds: [], viewedPullRequest: null, sideCardOn: true } : {})
     }
   }),
+  sideChatTabs: {},
   botPanelById: {},
   setBotPanel: (botId, patch) => set((state) => {
     const prev = state.botPanelById[botId]
@@ -1561,20 +1614,25 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   rememberNewThreadPick: (node, pick) => set((state) => ({ newThreadPicks: withNewThreadPick(state.newThreadPicks, node, pick) })),
   privateThreadExpiry: 'never',
   newThreadWorktree: true,
+  lastUsedModel: undefined,
   setRunDefaults: ({ privateThreadExpiry, newThreadWorktree }) => set({ privateThreadExpiry, newThreadWorktree }),
-  workspacePending: {},
-  setWorkspacePending: (profileId, threadId, pending) => set((state) => {
-    const key = workspacePendingKey(profileId, threadId)
-    if (Boolean(state.workspacePending[key]) === pending) return state
-    const workspacePending = { ...state.workspacePending }
-    if (pending) workspacePending[key] = true
-    else delete workspacePending[key]
-    return { workspacePending }
-  }),
   composerDrafts: {},
+  newChats: {},
+  startNewChat: (chat, message, beside) => set((s) => {
+    const { id } = chat.thread
+    const newChats = { ...s.newChats, [id]: chat }
+    const threads = withNewChats(s.threads, newChats)
+    if (s.activeThreadId === id) return { newChats, threads, messages: message ? upsertMessage(s.messages, message) : s.messages }
+    return {
+      newChats,
+      threads,
+      ...switchPatch({ ...s, threads }, id, message && [message]),
+      ...(beside ? {} : { openingComposerDraft: null, ...movedComposerDrafts(s, [{ from: s.activeThreadId ?? '__blank__', to: id }]) })
+    }
+  }),
   sendsAwaitingReconnect: {},
-  holdSendAwaitingReconnect: (id, profileId, threadId, text) =>
-    set((s) => ({ sendsAwaitingReconnect: { ...s.sendsAwaitingReconnect, [id]: { profileId, threadId, text } } })),
+  holdSendAwaitingReconnect: (id, profileId, threadId, text, references) =>
+    set((s) => ({ sendsAwaitingReconnect: { ...s.sendsAwaitingReconnect, [id]: { profileId, threadId, text, references } } })),
   releaseSendAwaitingReconnect: (id) =>
     set((s) => {
       if (!(id in s.sendsAwaitingReconnect)) return s
@@ -1754,7 +1812,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   setSettingsOpen: (settingsOpen) => set(settingsOpen ? { settingsOpen, scheduledOpen: false, usageOpen: false, extensionsOpen: false } : { settingsOpen }),
   setScheduledOpen: (scheduledOpen) => set(scheduledOpen ? { scheduledOpen, settingsOpen: false, usageOpen: false, extensionsOpen: false } : { scheduledOpen }),
   beginPromptSend: (profileId, threadId) => {
-    const key = workspacePendingKey(profileId, threadId)
+    const key = promptSendKey(profileId, threadId)
     set(({ pendingPromptSends }) => ({ pendingPromptSends: { ...pendingPromptSends, [key]: (pendingPromptSends[key] ?? 0) + 1 } }))
     let pending = true
     return () => {
@@ -1830,23 +1888,33 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     return { stopRequests, turnStates: { ...s.turnStates, [threadId]: request.daemon } }
   }),
   openingComposerDraft: null,
-  promotedComposerDraft: null,
-  showComposerDraft: (token, workspace) => set((s) => ({
-    ...switchPatch(s, null),
-    sidebarMode: 'projects',
-    scheduledOpen: false,
-    usageOpen: false,
-    extensionsOpen: false,
-    openingComposerDraft: {
-      token,
-      previous: s.activeThreadId === null && s.openingThreadId === null && s.openingComposerDraft
-        ? s.openingComposerDraft.previous
-        : [s.activeThreadId, s.openingThreadId]
-    },
-    composerWorkspaceDrafts: { ...s.composerWorkspaceDrafts, __blank__: workspace }
-  })),
-  adoptComposerDraft: (token, id) => {
+  composerDraftMoves: [],
+  newChatFocusKey: 0,
+  showComposerDraft: (token, workspace, moves = []) => set((s) => {
+    const moved = movedComposerDrafts(s, moves)
+    return {
+      ...switchPatch(s, null),
+      ...moved,
+      newChatFocusKey: s.newChatFocusKey + 1,
+      sidebarMode: 'projects',
+      scheduledOpen: false,
+      usageOpen: false,
+      extensionsOpen: false,
+      openingComposerDraft: {
+        token,
+        previous: s.activeThreadId === null && s.openingThreadId === null && s.openingComposerDraft
+          ? s.openingComposerDraft.previous
+          : [s.activeThreadId, s.openingThreadId]
+      },
+      composerWorkspaceDrafts: { ...moved.composerWorkspaceDrafts, __blank__: workspace }
+    }
+  }),
+  adoptComposerDraft: (token, id, aside) => {
     const s = get()
+    if (aside) {
+      set(movedComposerDrafts(s, [{ from: aside, to: id }]))
+      return false
+    }
     if (s.openingComposerDraft?.token !== token) return false
     if (!s.composerWorkspaceDrafts.__blank__) {
       set({ openingComposerDraft: null })
@@ -1856,10 +1924,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     set({
       ...(show ? switchPatch(s, id) : {}),
       openingComposerDraft: null,
-      promotedComposerDraft: id,
-      composerDrafts: moveComposerDraftEntry(s.composerDrafts, '__blank__', id),
-      composerReferences: moveComposerDraftEntry(s.composerReferences, '__blank__', id),
-      composerWorkspaceDrafts: moveComposerDraftEntry(s.composerWorkspaceDrafts, '__blank__', id)
+      ...movedComposerDrafts(s, [{ from: '__blank__', to: id }])
     })
     return show
   },
@@ -1928,16 +1993,16 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   setThreads: (incoming) =>
     set((state) => {
       // A model pick still being saved stays as picked: a list read or pushed before it must not undo it.
-      const threads = withHeldModelPicks(incoming)
-      return sameThreadSnapshot(state.threads, threads) ? state : { threads: withHeldThreadRows(state.threads, threads) }
+      const newChats = newChatsAfterList(state.newChats, incoming, state.threads)
+      const threads = withNewChats(withHeldModelPicks(incoming), newChats)
+      return sameThreadSnapshot(state.threads, threads) && newChats === state.newChats ? state : { newChats, threads: withHeldThreadRows(state.threads, threads) }
     }),
   upsertThread: (thread) =>
     set((s) => {
       const idx = s.threads.findIndex((entry) => entry.id === thread.id)
-      if (idx === -1) return { threads: [...s.threads, thread] }
       const threads = s.threads.slice()
-      threads[idx] = thread
-      return { threads }
+      threads[idx === -1 ? threads.length : idx] = thread
+      return { threads: withNewChats(threads, s.newChats) }
     }),
   applyThreadTouches: (touches) =>
     set((s) => {
@@ -2153,7 +2218,8 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       tasks: [],
       activeThreadId: null,
       openingComposerDraft: null,
-      promotedComposerDraft: null,
+      composerDraftMoves: [],
+      lastUsedModel: undefined,
       projects: [],
       threads: [],
       threadActivity: {},

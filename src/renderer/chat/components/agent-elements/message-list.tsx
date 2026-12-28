@@ -97,6 +97,7 @@ import {
   partitionTurnSegments,
   SUBAGENT_BURST_GAP_MS,
   isCompactionRow,
+  isWorkCompaction,
   isProviderRetryRow,
   settleFinishedTurn,
   turnAnswer,
@@ -3330,16 +3331,17 @@ const NO_DIRECT_REVIEWS: readonly SubagentSummary[] = [];
 /**
  * What folding needs to know of one message of a finished turn: whether it is work (calls, thoughts), narration or
  * an answer (text), a person's steered message, or something that stays in view whatever the fold (an error, a
- * question or an approval, a notice, Mousse's own markers, an applet).
+ * question or an approval, a notice, a compaction that runs or that a person started, Mousse's own markers, an applet).
  */
 function foldRowOf(msg: UIMessage, toolsOnly: boolean, suppressQuestionTool: boolean): FoldRow {
   if (readSteerGroup(msg)) return { kind: "message", steer: true };
   if (toolsOnly) return { kind: "message", toolsOnly: true, keep: (msg.parts ?? []).some(isUnrecoveredFailure) };
   const metadata = (msg.metadata ?? {}) as Record<string, unknown>;
   // What this thread's monitors and background commands reported, and the provider's own background tasks that
-  // finished, is the work's own bookkeeping: it folds with the work (the composer shows what still runs).
+  // finished, is the work's own bookkeeping: it folds with the work (the composer shows what still runs). So does a
+  // compaction the agent made by itself.
   const notice = readSubagentNotice(msg);
-  if ((notice && (isMonitorOnlyNotice(notice) || isNoteOnlyNotice(notice))) || (!notice && readBackgroundNotice(msg))) return { kind: "message" };
+  if ((notice && (isMonitorOnlyNotice(notice) || isNoteOnlyNotice(notice))) || (!notice && readBackgroundNotice(msg)) || isWorkCompaction(msg)) return { kind: "message" };
   if (
     notice || readSettleNoticeMeta(msg) || isThreadNotice(msg) || isCompactionRow(msg) || isProviderRetryRow(msg) ||
     metadata.contextHandoff != null || metadata.contextCleared || metadata.scheduledRun != null

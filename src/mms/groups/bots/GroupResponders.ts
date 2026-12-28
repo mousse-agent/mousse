@@ -3,9 +3,18 @@ import type { Responder, ResponderCalls, ResponderChange, ResponderModel, Respon
 import { groupMessageTooLong, isGroupMessageText, type ChannelInfo, type GroupInfo, type GroupWatchEvent } from '../../../shared/groups'
 import { createSecretCodec, type SecretCodec } from '../../providers/secretCodec'
 import type { GroupSendGuard, GroupService } from '../GroupService'
+import type { GroupRights } from '../permissions/rights'
 import type { ResponderModels } from './responderModel'
 import { ResponderStore } from './responderStore'
-import { mentionsPage, posted, refusal, registered, runHere, validChange, validPause, validPlace, type Kept, type Mention, type Mentions, type SavedAs } from './responderWire'
+import { mentionsPage, posted, refusal, registered, runHere, settledReply, validChange, validPause, validPlace, type Kept, type Mention, type Mentions, type SavedAs } from './responderWire'
+
+type CheckedSession = {
+  mode: 'checked'
+  still(): boolean
+  call(method: 'groups.rights.read', input: Record<string, unknown>, signal?: AbortSignal): Promise<Record<string, unknown>>
+}
+type Authority = GroupRights | 'legacy' | CheckedSession
+const checked = (value?: Authority): value is CheckedSession => !!value && value !== 'legacy' && 'mode' in value && value.mode === 'checked'
 
 export interface GroupRespondersDeps {
   groups: Pick<GroupService, 'call' | 'managed' | 'watch' | 'unwatch'>
@@ -16,9 +25,12 @@ export interface GroupRespondersDeps {
   owner: () => string | undefined
   models: ResponderModels
   codec?: () => SecretCodec
+  /** A missing proof holds work. Checked Groups retain local limits only until the first explicit grant. */
+  rights?: (groupId: string) => Authority | undefined | Promise<Authority | undefined>
 }
 
 type Bot = Kept & { botId: string }
+type Pending = NonNullable<Kept['pending']>
 type Access = { info: GroupInfo; channel: ChannelInfo }
 
 /** A posted answer that another bot of the same person may follow up, and the person whose mention it answered. */
@@ -32,6 +44,9 @@ type Run = {
   over: AbortController
   /** Grows with each word that can change who may do what. An answer checked before it is checked again. */
   seen: number
+  authority?: Authority
+  /** Never use a roster older than one the bot has already seen. */
+  revision: bigint
   /** The `seen` its access was last read at. */
   checked?: number
   watching: boolean
@@ -44,7 +59,7 @@ type Run = {
   /** The last answer could not be made or was refused. */
   failed: boolean
   trouble?: 'connecting' | 'unavailable'
-  asking?: { memberId: string; stop: AbortController }
+  asking?: { pending: Pending; stop: AbortController }
   /** The follow-up this bot writes now, beside its own answers, and those after it. Never kept on disk. */
   following?: { handed: Handed; stop: AbortController }
   handed: Handed[]
@@ -451,6 +466,7 @@ export class GroupResponders {
       connection: `group-responder:${++this.connections}`,
       over: new AbortController(),
       seen: 0,
+      revision: 0n,
       watching: false,
       covered: false,
       listening: false,
@@ -549,18 +565,34 @@ export class GroupResponders {
     this.later(run, error instanceof Lost ? LONGEST_RETRY_MS : run.wait)
   }
 
+  private async authority(run: Run) {
+    this.mustLive(run)
+    const { seen } = run
+    const value = this.deps.rights ? await this.deps.rights(run.kept.groupId) : 'legacy'
+    this.mustLive(run)
+    if (run.seen !== seen) throw refusal('withdrawn')
+    run.authority = value
+    if (!value || (checked(value) && !value.still()) || (value === 'legacy' && (run.kept.enrolled || run.kept.pending?.proof))) throw refusal('cannot_check')
+    if (value !== 'legacy' && !run.kept.enrolled) this.commit(run, { enrolled: true })
+    return value
+  }
+
   private async turn(run: Run): Promise<void> {
+    await this.authority(run)
     if (run.checked !== run.seen || run.trouble) await this.access(run)
     if (!run.watching) await this.watch(run)
     if (run.kept.cursor === undefined) this.commit(run, { cursor: (await this.mentions(run)).head, pending: undefined })
     for (;;) {
-      if (run.kept.pending?.reply !== undefined) await this.post(run)
+      if (run.kept.pending?.reply !== undefined) await this.post(run, true)
       const page = await this.mentions(run, run.kept.cursor)
       // Written from here on is answered.
       run.listening = true
       run.begin()
-      // The server was put back to an earlier state: it counts from there.
-      if (BigInt(page.head) < BigInt(run.kept.cursor!)) this.commit(run, { cursor: page.head, pending: undefined })
+      // Only the legacy feed may start over at an older position.
+      if (BigInt(page.head) < BigInt(run.kept.cursor!)) {
+        if (await this.authority(run) !== 'legacy') throw refusal('cannot_check')
+        this.commit(run, { cursor: page.head, pending: undefined })
+      }
       if (!page.mentions.length) return
       let passed = false
       for (const mention of page.mentions) {
@@ -576,7 +608,8 @@ export class GroupResponders {
     const { groupId, channelId } = run.kept
     run.watching = true
     try {
-      const { notLive } = await this.deps.groups.watch({ groupId, channelIds: [channelId] }, run.connection, (event) => this.heard(run, event), run.over.signal)
+      const { notLive, revision } = await this.deps.groups.watch({ groupId, channelIds: [channelId] }, run.connection, (event) => this.heard(run, event), run.over.signal)
+      if (revision && BigInt(revision) > run.revision) run.revision = BigInt(revision)
       run.covered = !notLive?.channelIds.includes(channelId)
     } catch (error) {
       run.watching = false
@@ -599,7 +632,9 @@ export class GroupResponders {
         run.covered = event.channelIds.includes(channelId)
         void this.kick(run)
         return
+      case 'permissions':
       case 'revision':
+        if (event.reason === 'revision' && BigInt(event.revision) > run.revision) run.revision = BigInt(event.revision)
         run.seen++
         void this.recheck(run)
         void this.recheckFollowUp(run)
@@ -609,7 +644,7 @@ export class GroupResponders {
         run.seen++
         run.watching = false
         run.trouble ??= 'connecting'
-        if (event.error === 'access_denied') {
+        if (run.kept.enrolled || event.error === 'access_denied') {
           run.asking?.stop.abort()
           run.following?.stop.abort()
         }
@@ -622,9 +657,9 @@ export class GroupResponders {
     const { asking } = run
     if (!asking) return
     try {
-      if ((await this.permitted(run, asking.memberId)) === undefined) asking.stop.abort()
+      if ((await this.permitted(run, asking.pending)) === undefined) asking.stop.abort()
     } catch (error) {
-      if (error instanceof Lost || error instanceof Gone) asking.stop.abort()
+      if (run.kept.enrolled || error instanceof Lost || error instanceof Gone) asking.stop.abort()
     }
   }
 
@@ -644,6 +679,13 @@ export class GroupResponders {
       throw codeOf(error) === 'access_denied' ? new Lost() : error
     }
     this.mustLive(run)
+    if (found.info.groupId !== run.kept.groupId || found.channel.groupId !== run.kept.groupId ||
+        found.channel.channelId !== run.kept.channelId) throw refusal('cannot_check')
+    const revision = BigInt(found.info.revision)
+    const channelRevision = BigInt(found.channel.revision)
+    if (channelRevision > run.revision) run.revision = channelRevision
+    if (revision > run.revision) run.revision = revision
+    if (revision < run.revision || found.info.revision !== found.channel.revision) throw refusal('cannot_check')
     this.placed(run, found)
     run.closed = found.channel.adminsOnly
     run.checked = seen
@@ -658,19 +700,63 @@ export class GroupResponders {
     if (bot.inactive || !channel.memberIds.includes(memberId) || !(channel.isGeneral || channel.botIds.includes(botId))) throw new Lost()
   }
 
-  /** The `seen` at which that person may be answered, or undefined when they may not. */
-  private async permitted(run: Run, memberId: string): Promise<number | undefined> {
+  /** A saved or interrupted answer must still have the exact grant it started with. */
+  private async permitted(run: Run, question: Pick<Mention, 'memberId' | 'messageId' | 'cursor'>, textDigest?: string) {
+    const { memberId, messageId } = question
     for (let attempt = 0; attempt < TRIES; attempt++) {
       const { seen } = run
       const access = await this.access(run)
-      if (run.seen === seen) return letsAsk(run.kept, memberId) && mayAsk(access, memberId) ? seen : undefined
+      if (run.seen !== seen) continue
+      if (!mayAsk(access, memberId)) return
+      const authority = await this.authority(run)
+      const { groupId, channelId, botId, memberId: hostId, pending } = run.kept
+      const old = pending?.messageId === messageId ? pending : undefined
+      const still = () => this.alive(run) && run.seen === seen && run.authority === authority && (!checked(authority) || authority.still())
+      if (!still()) continue
+      if (authority === 'legacy') {
+        if (!letsAsk(run.kept, memberId)) return
+        return { still, proof: undefined, publish: undefined }
+      }
+      if (!run.watching) throw refusal('cannot_check')
+      if (old && (!old.proof || old.cursor !== question.cursor || old.memberId !== memberId || (textDigest && textDigest !== old.proof.textDigest))) return
+      const hash = textDigest ?? old?.proof?.textDigest
+      if (!hash) return
+      if (checked(authority)) {
+        // A notification (or a saved answer) is no proof. Re-read the signed question
+        // between the roster and rights reads, both at the same Group revision.
+        const page = await this.mentions(run, run.kept.cursor)
+        if (!still()) continue
+        const row = page.mentions.find(m => m.cursor === question.cursor)
+        if (!row || row.channelId !== channelId || row.messageId !== messageId || row.memberId !== memberId ||
+            row.truncated || createHash('sha256').update(row.text).digest('hex') !== hash) return
+        if (!row.allowed) return
+        const rights = await authority.call('groups.rights.read', { groupId, botId }, run.over.signal)
+        if (!still()) continue
+        if (rights.groupId !== groupId || rights.botId !== botId || rights.personal !== false ||
+            typeof rights.set !== 'boolean' || !Number.isSafeInteger(rights.version) ||
+            String(rights.version) !== access.info.revision) throw refusal('cannot_check')
+        if (!rights.set && !letsAsk(run.kept, memberId)) return
+        const grant = operation('checked', groupId, channelId, botId, messageId, memberId, access.info.revision, String(rights.set))
+        if (old && old.proof?.grant !== grant) return
+        return {
+          still, proof: { grant, textDigest: hash },
+          publish: (opId: string, text: string, current: () => boolean) =>
+            this.deps.groups.managed('groups.bots.reply', { groupId, botId, opId, channelId, text, replyTo: messageId }, { still: current })
+        }
+      }
+      const permit = await authority.permit({ groupId, channelId, botId, hostId, memberId, messageId, textDigest: hash }, run.over.signal)
+      this.mustLive(run)
+      if (!still()) continue
+      if (!permit || (old && old.proof?.grant !== permit.grant)) return
+      return { still, proof: { grant: permit.grant, textDigest: hash }, publish: permit.publish }
     }
     throw refusal('unavailable')
   }
 
   private async mentions(run: Run, after?: string): Promise<Mentions> {
     const { groupId, botId } = run.kept
-    const guard: GroupSendGuard = { still: () => this.alive(run) }
+    const { authority } = run
+    const guard: GroupSendGuard = { still: () => this.alive(run) && (!checked(authority) || authority.still()) }
     let reply: unknown
     try {
       reply = await this.deps.groups.managed('groups.bots.mentions', { groupId, botId, ...(after === undefined ? {} : { after }) }, guard)
@@ -680,11 +766,13 @@ export class GroupResponders {
       throw error
     }
     this.mustLive(run)
-    return mentionsPage(reply, groupId, botId, after)
+    const page = mentionsPage(reply, groupId, botId, after)
+    if (!guard.still() || page.mentions.some(row => (row.allowed !== undefined) !== checked(authority))) throw refusal('cannot_check')
+    return page
   }
 
   /** Saves how far the bot has come. */
-  private commit(run: Run, patch: Pick<Kept, 'cursor' | 'pending'>): void {
+  private commit(run: Run, patch: Pick<Kept, 'cursor' | 'pending' | 'enrolled'>): void {
     this.mustLive(run)
     const next: Bot = { ...run.kept, ...patch }
     if (!next.pending) delete next.pending
@@ -698,15 +786,17 @@ export class GroupResponders {
     const { cursor, messageId, memberId, text } = mention
     const { pending, channelId } = run.kept
     const asks = pending?.messageId === messageId ? pending.asks : 0
-    if (mention.channelId !== channelId || !letsAsk(run.kept, memberId) || !isGroupMessageText(text) || asks >= ASKS) return false
-    if ((await this.permitted(run, memberId)) === undefined) return false
+    if (mention.channelId !== channelId || mention.allowed === false || mention.truncated || !isGroupMessageText(text) || asks >= ASKS) return false
+    const permit = await this.permitted(run, mention, createHash('sha256').update(text).digest('hex'))
+    if (!permit) return false
+    if (!permit.still()) throw refusal('withdrawn')
     if (!this.offered(run.kept)) throw new NoModel()
-    const current = { cursor, messageId, memberId, asks: asks + 1 }
+    const current = { cursor, messageId, memberId, asks: asks + 1, proof: permit.proof }
     this.commit(run, { pending: current })
 
     const stop = new AbortController()
     const signal = AbortSignal.any([run.over.signal, stop.signal, AbortSignal.timeout(ANSWER_MS)])
-    run.asking = { memberId, stop }
+    run.asking = { pending: current, stop }
     let reply = ''
     try {
       reply = fitted(await untilStopped((async () => this.deps.models.reply(settingsOf(run.kept), text, signal))(), signal))
@@ -723,33 +813,44 @@ export class GroupResponders {
     }
     this.commit(run, { pending: { ...current, reply } })
     // Not for an answer that had to be posted again later, or after a restart: it may have been there for a while.
-    if (await this.post(run)) this.handOver({ from: run, memberId, messageId, answer: reply })
+    if (await this.post(run) && !permit.proof) this.handOver({ from: run, memberId, messageId, answer: reply })
     return true
   }
 
   /** Posts the answer that is kept, once whoever asked is checked again. False when it was dropped instead. */
-  private async post(run: Run): Promise<boolean> {
+  private async post(run: Run, recovering = false): Promise<boolean> {
     const { groupId, channelId, botId, pending } = run.kept
-    const { cursor, messageId, memberId, reply } = pending!
+    const { cursor, messageId, reply } = pending!
+    const opId = operation(botId, messageId)
+    const { authority } = run
+    if (recovering && checked(authority) && pending?.proof) {
+      try {
+        const status = await this.deps.groups.managed('groups.bots.reply.status', { groupId, botId, opId }, { still: () => this.alive(run) && authority.still() })
+        if (!authority.still()) throw refusal('cannot_check')
+        if (settledReply(status)) {
+          this.commit(run, { cursor, pending: undefined })
+          return false
+        }
+      } catch (error) {
+        if (codeOf(error) !== 'unknown_operation') throw error
+      }
+    }
     for (let attempt = 0; attempt < TRIES; attempt++) {
-      const seen = await this.permitted(run, memberId)
-      if (seen === undefined) {
+      const permit = await this.permitted(run, pending!)
+      if (!permit) {
         this.commit(run, { cursor, pending: undefined })
         return false
       }
       let done = true
       try {
-        posted(
-          await this.deps.groups.managed(
-            'groups.bots.reply',
-            { groupId, botId, opId: operation(botId, messageId), channelId, text: reply },
-            { still: () => this.alive(run) && run.seen === seen }
-          )
-        )
+        if (!permit.still()) continue
+        posted(permit.publish
+          ? await permit.publish(opId, reply!, permit.still)
+          : await this.deps.groups.managed('groups.bots.reply', { groupId, botId, opId, channelId, text: reply }, { still: permit.still }))
         run.failed = false
       } catch (error) {
         const code = codeOf(error)
-        if (code === 'withdrawn' && this.alive(run)) continue
+        if ((code === 'withdrawn' || code === 'stale_revision') && this.alive(run)) continue
         if (!REFUSED.has(code)) throw error
         run.failed = true
         done = false
@@ -823,10 +924,13 @@ export class GroupResponders {
   private async bothLet(to: Run, { from, memberId }: Handed): Promise<(() => boolean) | undefined> {
     for (let attempt = 0; attempt < TRIES; attempt++) {
       const seen = [from.seen, to.seen]
-      const still = () => this.alive(from) && this.alive(to) && from.seen === seen[0] && to.seen === seen[1]
+      const still = () => this.alive(from) && this.alive(to) && from.seen === seen[0] && to.seen === seen[1] &&
+        from.authority === 'legacy' && to.authority === 'legacy'
       this.mustLive(from)
+      if (await this.authority(from) !== 'legacy' || await this.authority(to) !== 'legacy') return
       const access = await this.access(to)
       this.mustLive(from)
+      if (BigInt(access.info.revision) < from.revision) throw refusal('cannot_check')
       this.placed(from, access)
       if (still()) return [from, to].every(({ kept }) => letsAsk(kept, memberId)) && mayAsk(access, memberId) ? still : undefined
     }
