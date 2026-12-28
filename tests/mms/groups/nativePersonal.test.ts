@@ -2,6 +2,8 @@ import { expect, it } from 'vitest'
 import { GroupPersonalBots, personalBotStore } from '../../../src/mms/groups/abilities/personal'
 import { digest } from '../../../src/mms/groups/abilities/inputs'
 import { nativePersonal, type NativePersonalSession } from '../../../src/mms/groups/runtime/nativePersonal'
+import { personalManagement, type PersonalManagementPort } from '../../../src/mms/groups/runtime/personalManagement'
+import { DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
 
 const groupId = 'a'.repeat(32)
 const memberId = 'b'.repeat(32)
@@ -83,6 +85,40 @@ it('does not rebuild a pending or committed operation after losing the reply and
   await expect(retry.add(choice)).resolves.toEqual({ botId })
   await expect(retry.add({ ...choice, about: 'different' })).rejects.toMatchObject({ code: 'id_conflict' })
   expect(f.writes).toHaveLength(1)
+})
+
+it('keeps a committed add unresolved until the journal and current ownership both agree', async () => {
+  const f = fixture()
+  const { session, writes } = f
+  const proof = { current: true, profileId: 'p', groupId, memberId, stay: memberId, botId, kind: 'personal' } as const
+  const port: PersonalManagementPort = {
+    ...session, stream: nativePersonal(session),
+    chat: { list: () => ({ bots: [{ id: 'mine', name: 'Scout', look: { colour: 'teal', accessory: 'glasses' } }] }) },
+    classify: async () => ({ ...proof, ownerStay: 'previous' }),
+    read: async () => { throw Error('unexpected read') },
+    save: async () => { throw Error('unexpected save') }
+  }
+  const handlers = personalManagement('p', groupId, port, {})
+  const list = await handlers['groups.personal.list']!({ groupId })
+  const choice = { ...input, snapshotId: list.snapshotId }
+  const add = handlers['groups.personal.add']!
+  await expect(add(choice)).rejects.toMatchObject({ code: 'cannot_check' })
+  expect(writes).toHaveLength(1)
+
+  session.lookup = async key => key.opId === choice.opId && key.digest === digest(choice)
+    ? { state: 'committed', botId } : { state: 'conflict' }
+  session.choices = async () => { throw Error('must not rebuild') }
+  port.classify = async () => { throw new DomainRpcError('access_denied', botId) }
+  await expect(add(choice)).rejects.toMatchObject({ code: 'cannot_check', message: 'Bot permissions could not be confirmed.' })
+  port.classify = async () => ({ ...proof, ownerStay: memberId })
+  await expect(add({ ...choice, about: 'changed' })).rejects.toMatchObject({ code: 'id_conflict' })
+  await expect(add(choice)).resolves.toEqual({ botId })
+  port.classify = async () => { port.methods = []; return { ...proof, ownerStay: memberId } }
+  await expect(add(choice)).rejects.toMatchObject({ code: 'cannot_check' })
+  port.methods = session.methods
+  port.classify = async () => { f.controller.abort(); return { ...proof, ownerStay: memberId } }
+  await expect(add(choice)).rejects.toMatchObject({ code: 'cannot_check' })
+  expect(writes).toHaveLength(1)
 })
 
 it('requires new consent if only the verified native snapshot changes', async () => {
