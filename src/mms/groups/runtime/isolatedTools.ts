@@ -192,7 +192,8 @@ export async function provisionIsolatedTools(scope: IsolatedToolScope): Promise<
       for (const pin of pins.values()) {
         if (pin.installationId !== id) continue
         const matches = tools.filter(tool => tool.toolName === pin.toolName)
-        if (matches.length !== 1 || !isDeepStrictEqual(calendarPin(pin.kind, matches[0]), pin)) {
+        const grant = sessions.get(id)?.grantId
+        if (!grant || matches.length !== 1 || !isDeepStrictEqual(calendarPin(pin.kind, matches[0], grant), pin)) {
           changed(id)
           unavailable()
         }

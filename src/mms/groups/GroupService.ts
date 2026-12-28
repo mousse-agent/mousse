@@ -19,7 +19,8 @@ import { createRoleHandlers } from './runtime/roles'
 import type { GroupAudience, GroupPermissionCalls, GroupPermissionEvent } from '../../shared/groupPermissions'
 import { DelegationWakes } from './runtime/wakes'
 import { sameReader, type OwnerSession } from './runtime/ownerSession'
-import { calendarSettings, type CalendarSettingsScope } from './runtime/calendarSettings'
+import { calendarSettings, type CalendarIdentity, type CalendarSettingsScope } from './runtime/calendarSettings'
+import { revisionFromValue } from '../integrations/revision'
 import { personalMethods, type PersonalManagementPort } from './runtime/personalManagement'
 import { PhoneReviews } from './runtime/phoneReviews'
 import { PrivateSessions, privateCapabilities, publicationCapabilities, requestOps, type Dispatch, type PrivateOp, type PublicationOp } from './runtime/session'
@@ -710,7 +711,7 @@ export class GroupService {
       calendars: identity => {
         const previous = this.calendars.get(groupId)
         const scope = session.ownerTools && session.rights ? profile.calendarOwner?.({ ...identity }) : undefined
-        const key = JSON.stringify(identity)
+        const key = revisionFromValue(identity)
         const login = scope && this.calendarLogins.get(scope)
         if (!scope || scope.ownerId !== identity.owner || scope.groupId !== groupId ||
             scope.profileId !== this.profileId || scope.isolatedProfileId === identity.nativeProfile ||
@@ -1777,6 +1778,13 @@ export class GroupService {
     if (!entry) return
     if (entry.still()) return entry.settings.handlers
     entry.close()
+  }
+
+  calendarWork(identity: CalendarIdentity,
+    ...args: Parameters<NonNullable<ReturnType<typeof calendarSettings>>['work']>) {
+    const entry = this.calendars.get(identity.groupId)
+    if (!entry || entry.key !== revisionFromValue(identity) || !entry.still()) return
+    return entry.settings.work(...args)
   }
 
   hasCalendarOwner() {

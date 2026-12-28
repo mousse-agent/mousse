@@ -31,7 +31,7 @@ export interface CalendarSignInScope extends Pick<IsolatedToolScope,
   consumeOwnerAction(action: 'connect' | 'disconnect', installationId: string, signal: AbortSignal): boolean
 }
 
-export type CalendarSession = { fetch: typeof fetch; lifetime: AbortSignal }
+export type CalendarSession = { fetch: typeof fetch; lifetime: AbortSignal; grantId: string }
 export type CalendarSignIn = ReturnType<typeof isolatedCalendarSignIn>
 export type CalendarChoice = { calendar: string; name: string; pin: Pin; digest: string }
 
@@ -117,7 +117,7 @@ export function isolatedCalendarSignIn(scope: CalendarSignInScope) {
         requireCurrent(!active.aborted)
         return response
       }
-      return { fetch: guarded, lifetime: active }
+      return { fetch: guarded, lifetime: active, grantId: session.grantId }
     }
     return { entry, server, check, load, provider, live }
   }
@@ -179,7 +179,7 @@ export function isolatedCalendarSignIn(scope: CalendarSignInScope) {
           const found = tools.filter(t => t.toolName === toolName)
           if (found.length !== 1 || target.server.deniedTools?.includes(toolName) ||
               (target.server.enabledTools?.length && !target.server.enabledTools.includes(toolName))) continue
-          const pin = calendarPin(kind, found[0])
+          const pin = calendarPin(kind, found[0], session.grantId)
           if (!pin || pin.profileId !== isolatedProfileId || pin.installationId !== id ||
               pin.configRevision !== target.server.configRevision) continue
           for (const { providerCalendarId, name } of target.entry.calendars) {
@@ -212,7 +212,9 @@ export function isolatedCalendarSignIn(scope: CalendarSignInScope) {
             !target.entry.calendars.some(c => c.providerCalendarId === providerCalendarId) ||
             calendar !== calendarResourceId(isolatedProfileId, id, providerCalendarId)) return
       }
-      return target.load()
+      const session = await target.load()
+      if (!session || !approvals.every(row => row.pin.grantId === session.grantId)) return
+      return session
     }
   }
 }

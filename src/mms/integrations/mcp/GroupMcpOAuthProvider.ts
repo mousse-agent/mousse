@@ -6,6 +6,7 @@ import { isIP } from 'node:net'
 import { isAbsolute, join } from 'node:path'
 import { Readable } from 'node:stream'
 import type { McpServerConfig } from '../../../shared/integrations'
+import { fsyncDirectorySync } from '../../data/AtomicFs'
 import { isPublicAddress } from '../../net-public/publicFetch'
 import type { SecretCodec } from '../../providers/secretCodec'
 import { mcpConfigRevision } from './connectionKey'
@@ -26,7 +27,7 @@ export interface GroupMcpOAuthOptions {
 }
 
 type Grant = { binding: string; generation: string; access: string; expires: number }
-type Transport = { fetch: typeof fetch; lifetime: AbortSignal }
+type Transport = { fetch: typeof fetch; lifetime: AbortSignal; grantId: string }
 const sessions = new Map<string, AbortController>()
 
 function unavailable(): never {
@@ -229,9 +230,10 @@ export function groupMcpOAuth(options: GroupMcpOAuthOptions) {
         requireValid(encrypted && encrypted.length > 0 && !encrypted.equals(Buffer.from(plain)) && codec.decrypt(encrypted) === plain)
         mkdirSync(dir, { recursive: true, mode: 0o700 })
         requireValid(lstatSync(dir).isDirectory())
-        writeFileSync(tmp, encrypted, { flag: 'wx', mode: 0o600 })
+        writeFileSync(tmp, encrypted, { flag: 'wx', mode: 0o600, flush: true })
         check(active)
         renameSync(tmp, path)
+        fsyncDirectorySync(dir)
       } catch {
         return unavailable()
       } finally {
@@ -267,7 +269,8 @@ export function groupMcpOAuth(options: GroupMcpOAuthOptions) {
             return unavailable()
           }
         }
-        return { fetch: authenticated, lifetime: active }
+        // A fresh grant must never silently inherit a previous account's tool selections.
+        return { fetch: authenticated, lifetime: active, grantId: digest([binding, generation]) }
       } catch {
         return undefined
       }
@@ -279,6 +282,7 @@ export function groupMcpOAuth(options: GroupMcpOAuthOptions) {
         if (!folder) return
         requireValid(folder.isDirectory())
         rmSync(path, { force: true })
+        fsyncDirectorySync(dir)
       } catch {
         return unavailable()
       }
