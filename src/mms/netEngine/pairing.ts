@@ -3084,8 +3084,8 @@ export class EnginePairing {
     }
     if (rows.some((other) => other.leaving)) return true
     const helper = this.port.helper()
-    if (helper || ofAccount) mark('asking')
-    if (!helper) return ofAccount
+    mark('asking')
+    if (!helper) return true
     try {
       const { removed } = await helper.request('account.device.remove', { identity: row.endpoint }, ACCOUNT_LEAVE_MS)
       this.at('left-account')
@@ -3095,13 +3095,9 @@ export class EnginePairing {
     } catch (error) {
       if (this.stopped || this.crashed) throw error
       const code = helperCode(error)
-      // The list was not read since the start. A pairing nothing says the Mousse ID links ends here all the same.
-      if (code === 'no_list' && !ofAccount) {
-        mark(null)
-        return false
-      }
-      // Without an answer nobody knows what the server did, or will do with a request on its way: the Remove goes on,
-      // and asks it again until it answers (`finishRemoval`).
+      // Without an answer nobody knows what the server did, or will do with a request on its way, and before its list
+      // was read nobody knows whether the Mousse ID links that device: the Remove goes on, and asks again until there
+      // is an answer (`finishRemoval`).
       if (code === undefined || UNANSWERED.has(code)) return true
       // This computer itself is off the Mousse ID by now, so nothing links the two any more. Mostly that device was
       // removing this one at the same moment, and says so now: one that is heard needs no word of this Remove.

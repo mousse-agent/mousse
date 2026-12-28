@@ -279,13 +279,31 @@ describe('Remove of a device of the Mousse ID', { timeout: 60_000 }, () => {
     await staysGone(desk, attic)
   })
 
-  it('removes a computer that is on no Mousse ID with nobody asked but the helper', async () => {
-    const desk = await computer(fabric, 'hand-desk'), attic = await computer(fabric, 'hand-attic')
+  it.each([
+    ['is on the Mousse ID, and nothing links the two', true, true],
+    ['is on the Mousse ID, and the helper was down at the press', true, false],
+    ['is on no Mousse ID', false, true]
+  ])('ends a pairing made by hand before the list was read, and asks once it is, when that computer %s', async (_, onId, up) => {
+    const name = `unread-${onId}-${up}`
+    const desk = await computer(fabric, `${name}-desk`), attic = await computer(fabric, `${name}-attic`)
     await fabric.pair(desk, attic)
-    desk.fake!.refuse(LEAVE, 'no_list')
-    await remove(desk, nodeOf(desk, attic))
-    expect(fabric.network.takenOff).not.toContain(attic.endpoint)
-    expect(listed(desk)).toEqual([])
-    expect(letIn(desk)).toEqual([])
+    const node = nodeOf(desk, attic), deskThere = nodeOf(attic, desk)
+    give(desk, node, 'full')
+    fabric.network.listUnread.add(desk.endpoint)
+    if (!up) {
+      desk.fake!.kill()
+      await eventually(() => expect(desk.mms.netEngine.status().identity).toBeUndefined())
+    }
+    await remove(desk, node)
+    // Nobody knows yet whether it is on the Mousse ID, so nothing says it is removed.
+    expect(device(desk, node)?.state).toBe('removing')
+    await eventually(() => expect(letIn(desk)).toEqual([]))
+    await expect(opens(attic, deskThere)).rejects.toBeDefined()
+
+    if (onId) accounts.push(new Account(fabric.network, [desk, attic]))
+    fabric.network.listUnread.delete(desk.endpoint)
+    await eventually(() => expect(listed(desk)).toEqual([]))
+    expect(fabric.network.takenOff.has(attic.endpoint)).toBe(onId)
+    if (onId) await staysGone(desk, attic)
   })
 })
