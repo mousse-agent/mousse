@@ -197,6 +197,21 @@ const rights = (adding: boolean) => ({
   skills: inputList(token),
   abilities: inputList(abilityChange(adding), 'abilityId')
 })
+const admission = { ...channel, ...op, ...rights(true), mousseBotId: token, snapshotId: digest }
+const admissionOptions = { privateAnswers: holders }
+
+// Keep proposed phone inputs separate from local window permissions. memberId
+// is a claim to compare with the authenticated Group binding, never authority.
+const phoneInputs = {
+  'groups.phone.personal.list': exact({ ...group, memberId: id }),
+  'groups.phone.personal.add': exact({ ...admission, memberId: id }, admissionOptions),
+  'groups.phone.personal.status': exact({ ...group, ...op, memberId: id })
+}
+
+export function validPhoneProposal(method: string, value: unknown): boolean {
+  return Object.hasOwn(phoneInputs, method) && phoneInputs[method as keyof typeof phoneInputs](value)
+}
+
 const permissionInputs: Record<GroupPermissionMethod, Rule> = {
   'groups.features': exact(group),
   'groups.audience': (v) => validAudienceInput(v) || exact({ ...channel, conversationId: id })(v),
@@ -224,7 +239,7 @@ const permissionInputs: Record<GroupPermissionMethod, Rule> = {
   'groups.tools.signIn': exact({ ...group, toolId: token, attemptId: token }),
   'groups.tools.cancel': exact({ ...group, attemptId: token }),
   'groups.tools.remove': exact({ ...group, toolId: token, ...op }),
-  'groups.personal.add': exact({ ...channel, ...op, ...rights(true), mousseBotId: token, snapshotId: digest }, { privateAnswers: holders }),
+  'groups.personal.add': exact(admission, admissionOptions),
   'groups.approvals.list': exact({}),
   'groups.approvals.decide': exact({ ...approval, digest, decision: (v) => v === 'once' || v === 'today' || v === 'reject' }),
   'groups.approvals.revise': exact({ ...approval, digest }, {
