@@ -1,10 +1,39 @@
 # Group calendar host requirements
 
 The production factory in `src/cli/daemonOwner.ts` installs the Group calendar
-host. The service launcher has no authenticated installation or signed-job
-source in this checkout, so it cannot offer Group calendars. The missing inputs
-are internal host capabilities. They cannot be supplied by a window, CLI flag,
-environment variable or personal MCP installation.
+host. Offering a calendar requires authenticated installation and job sources.
+Only the trusted host can supply those capabilities. A window, CLI flag,
+environment variable or personal MCP installation cannot supply them.
+
+## Dedicated Google Desktop client
+
+Use a Google OAuth Desktop client from a project dedicated to Group calendars.
+The host must establish that the client is dedicated. The JSON alone cannot
+prove that a personal installation has never used the same project.
+
+The storage boundary is `src/mms/groups/runtime/googleCalendarClient.ts`.
+It has no picker, account discovery or sign-in authority. A trusted in-process
+importer must obtain the file directly from an explicit owner sign-in, check
+that the same owner, Group and installation are still active after selection,
+and supply the already private `isolatedProfileRoot` and OS-protected codec.
+Keep the file contents out of window messages, logs, environment variables
+and ordinary account stores. Without that importer a fresh installation
+cannot provision a client through this module alone.
+
+1. Call `provisionGroupGoogleClient(root, codec, json)` with the downloaded
+   Desktop JSON. Only the validated client ID and secret are retained.
+   The encrypted record is bound to the canonical directory. The first complete
+   import wins. A competing import fails without replacing it. Filesystems
+   without atomic hard links cannot provision the record.
+2. Call `readGroupGoogleClient(root, codec)` to obtain the minimal Desktop JSON
+   for `groupDesktopKeyJson`. Missing, unreadable or invalid records and an
+   unavailable OS vault all return `undefined`. Keep sign-in unavailable
+   until the host can read the intended client. Never substitute personal
+   credentials or replace a record on a read failure.
+3. Obtain consent separately. The client file grants no calendar access.
+   The OAuth grant and its revocation have their own lifetime.
+
+## Managed installations and jobs
 
 - A verified managed catalogue for the dedicated Group profile. Each installation
   needs its HTTPS MCP endpoint, configuration revision, OAuth issuer, approved
