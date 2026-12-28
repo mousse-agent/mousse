@@ -143,7 +143,7 @@ export class NetDatabase {
         if (integrity.length !== 1 || Object.values(integrity[0])[0] !== 'ok')
           fail('storage_corrupt', 'Net database failed its integrity check; recovery is required.')
         if (found === 'empty') {
-          this.database.exec(STEP_2 + STEP_3 + STEP_3_ENDS + STEP_4)
+          this.database.exec(STEP_2 + STEP_3 + STEP_3_ENDS + STEP_4 + STEP_5)
           this.database.exec(`PRAGMA user_version=${NET_SCHEMA_VERSION}`)
           this.checkpoint('database.initialize.beforeCommit')
         } else if (found !== NET_SCHEMA_VERSION) {
@@ -152,7 +152,8 @@ export class NetDatabase {
             convertDevices(this.database)
             this.database.exec(STEP_3_ENDS)
           }
-          this.database.exec(STEP_4)
+          if (found < 4) this.database.exec(STEP_4)
+          this.database.exec(STEP_5)
           this.database.exec(`PRAGMA user_version=${NET_SCHEMA_VERSION}`)
           checkSchema(this.database, true)
           this.checkpoint('database.update.beforeCommit')
@@ -415,7 +416,7 @@ export class NetDatabase {
 }
 
 /** Layout of the current Net tables, also used by databases that still hold retired metadata. */
-export const NET_SCHEMA_VERSION = 4
+export const NET_SCHEMA_VERSION = 5
 
 /** The layout up to step 2. Never changed again: a new database is made by the steps an older one goes through. */
 const STEP_2 = `
@@ -472,6 +473,11 @@ DROP TABLE net_person;
 ALTER TABLE bridge_audit DROP COLUMN person;
 `
 
+const STEP_5 = `
+ALTER TABLE net_device_access ADD COLUMN full_period TEXT;
+UPDATE net_device_access SET full_period=lower(hex(randomblob(16))) WHERE level='full';
+`
+
 function schemaVersion(database: DatabaseSync): number {
   return Number(database.prepare('PRAGMA user_version').get()!.user_version)
 }
@@ -500,7 +506,7 @@ function schemaDefinitions(version: number): ReadonlyMap<string, string> {
   if (!definitions) {
     const reference = new DatabaseSync(':memory:')
     try {
-      reference.exec([STEP_2, STEP_3 + STEP_3_ENDS, STEP_4].slice(0, version - 1).join(''))
+      reference.exec([STEP_2, STEP_3 + STEP_3_ENDS, STEP_4, STEP_5].slice(0, version - 1).join(''))
       definitions = new Map(schemaObjects(reference).map((row) => [String(row.name), String(row.sql)]))
       definitionsOf.set(version, definitions)
     } finally {
@@ -511,11 +517,11 @@ function schemaDefinitions(version: number): ReadonlyMap<string, string> {
 }
 
 /** The step a database is at, its layout checked; `empty` when the caller may create it. */
-function checkSchema(database: DatabaseSync, established: boolean): 'empty' | 2 | 3 | 4 {
+function checkSchema(database: DatabaseSync, established: boolean): 'empty' | 2 | 3 | 4 | 5 {
   const version = schemaVersion(database)
   if (version > NET_SCHEMA_VERSION) fail('downgrade_unsupported', 'Net database has a newer schema.')
   if (!established && isEmptySchema(database)) return 'empty'
-  if (version !== 2 && version !== 3 && version !== 4)
+  if (version !== 2 && version !== 3 && version !== 4 && version !== 5)
     fail('unsupported_version', 'Net database has an unsupported schema version.')
 
   // Several services own additional tables in this file. Check the Net store's definitions without touching
