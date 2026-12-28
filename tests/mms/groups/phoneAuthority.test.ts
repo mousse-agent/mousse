@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import { newId, type NodeId } from '../../../src/shared/net'
-import { phoneAuthority, phoneOutcome, phoneStatus } from '../../../src/mms/groups/runtime/phoneAuthority'
+import { phoneAuthority, phoneJournal, phoneOutcome, phoneStatus } from '../../../src/mms/groups/runtime/phoneAuthority'
 import { DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
 
 const node = newId('node') as NodeId
@@ -10,6 +10,35 @@ const evidence = {
   computer: 'computer', profileId: 'profile', login: 'epoch', groupId: 'group', memberId: 'member',
   stay: 'stay', signer: 'signer'
 }
+
+it('reads the scoped queue without an invented ID and refuses incomplete or ambiguous records', async () => {
+  const auth = phoneAuthority(caller, () => evidence, false)
+  const one = { opId: 'one', mousseBotId: 'bot' }
+  const call = vi.fn().mockResolvedValueOnce({ pending: [{ ...one, private: 'hidden' }] })
+    .mockResolvedValueOnce({ pending: [one, { ...one, opId: 'two' }] }).mockResolvedValueOnce({})
+  const journal = phoneJournal(auth, call)
+  expect(await journal.pending()).toEqual([one])
+  expect(call).toHaveBeenCalledWith('groups.personal.phone.pending', {
+    groupId: evidence.groupId, phoneIdentity: auth.deviceId, binding: auth.binding
+  })
+  await expect(journal.pending()).rejects.toThrow()
+  await expect(journal.pending()).rejects.toThrow()
+})
+
+it('uses the original native deadline and never reports a failed end as a refusal', async () => {
+  const auth = phoneAuthority(caller, () => evidence, false)
+  const first = { state: 'confirm_on_computer', expires: Date.now() + 300000 }
+  const call = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(first)
+    .mockResolvedValueOnce({ state: first.state }).mockRejectedValueOnce(new Error('disk'))
+    .mockResolvedValueOnce({ state: 'added', botId: 'a'.repeat(32) })
+  const journal = phoneJournal(auth, call)
+  const reserve = () => journal.reserve('one', 'bot', 'e'.repeat(64))
+  expect(await reserve()).toEqual(first)
+  expect(await reserve()).toEqual(first)
+  expect(await reserve()).toEqual({ state: 'unknown' })
+  expect(await journal.end('one', 'declined')).toEqual({ state: 'unknown' })
+  expect(await journal.end('one', 'expired')).toEqual({ state: 'added', botId: 'a'.repeat(32) })
+})
 
 it('asks native to decide the race only on an explicit absent result, preserving the exact binding', async () => {
   const auth = phoneAuthority(caller, () => evidence, false)

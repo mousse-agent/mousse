@@ -60,11 +60,59 @@ export function phoneAuthority(caller: BridgeCaller, read: () => PhoneEvidence |
   }
 }
 
+type Authority = ReturnType<typeof phoneAuthority>
+type JournalCall = (method: string, input: Record<string, string>) => Promise<unknown>
+type Reservation = PhoneBotState & { expires?: number }
+const token = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_:.-]{1,128}$/.test(value)
+
+/** The routed caller has no confirm operation. Only local system consent may authorize that step. */
+export function phoneJournal(auth: Authority, call: JournalCall) {
+  const scope = { phoneIdentity: auth.deviceId, binding: auth.binding, groupId: auth.groupId }
+  async function request(verb: 'reserve' | 'end', fields: Record<string, string>): Promise<Reservation> {
+    try {
+      const raw = await auth.run(() => call('groups.personal.phone.' + verb, { ...scope, ...fields }))
+      auth.check()
+      const result = phoneOutcome(raw)
+      if (result.state !== 'confirm_on_computer') return result
+      const expires = raw && typeof raw === 'object' && 'expires' in raw ? raw.expires : undefined
+      if (verb !== 'reserve' || typeof expires !== 'number' || !Number.isSafeInteger(expires) ||
+          expires <= Date.now() || expires > Date.now() + 600000) return { state: 'unknown' }
+      return { state: 'confirm_on_computer', expires }
+    } catch (error) {
+      auth.check()
+      if (error instanceof DomainRpcError && error.code === 'not_available') unavailable()
+      if (verb === 'reserve' && error instanceof DomainRpcError && ['limit', 'id_conflict'].includes(error.code))
+        throw new DomainRpcError(error.code, 'Could not queue that request.')
+      return { state: 'unknown' }
+    }
+  }
+  return {
+    async pending() {
+      const reply = await auth.run(() => call('groups.personal.phone.pending', { ...scope }))
+      auth.check()
+      if (!reply || typeof reply !== 'object' || !('pending' in reply) ||
+          !Array.isArray(reply.pending) || reply.pending.length > 3) unavailable()
+      const ids = new Set<string>()
+      const bots = new Set<string>()
+      return reply.pending.map(row => {
+        if (!row || !token(row.opId) || !token(row.mousseBotId) || ids.has(row.opId) || bots.has(row.mousseBotId))
+          unavailable()
+        ids.add(row.opId)
+        bots.add(row.mousseBotId)
+        return { opId: row.opId as string, mousseBotId: row.mousseBotId as string }
+      })
+    },
+    reserve: (opId: string, mousseBotId: string, digest: string) => request('reserve', { opId, mousseBotId, digest }),
+    end: (opId: string, reason: 'declined' | 'unconfirmed' | 'stale' | 'lost' | 'expired') => request('end', { opId, reason }),
+    status: (opId: string) => phoneStatus(auth, opId, call)
+  }
+}
+
 /** Only the native transaction can decide whether a delayed add or the exclusion won. */
 export async function phoneStatus(
-  auth: ReturnType<typeof phoneAuthority>,
+  auth: Authority,
   opId: string,
-  call: (method: string, input: Record<string, string>) => Promise<unknown>
+  call: JournalCall
 ): Promise<PhoneBotState> {
   const key = { phoneIdentity: auth.deviceId, binding: auth.binding, groupId: auth.groupId, opId }
   try {
