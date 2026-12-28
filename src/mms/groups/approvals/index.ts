@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { ApprovalCard, GroupPermissionCalls } from '../../../shared/groupPermissions'
 import { emptyAnswer, prepareAnswer, visible, type Answer } from './answer'
 import {
-  card, consentDigest, DAY, digest, fail, OwnerStream,
+  card, checkReaders, consentDigest, DAY, digest, fail, OwnerStream,
   type ApprovalPorts, type Delivery, type DraftContext, type OwnerRecord, type Selection
 } from './ownerStream'
 
@@ -16,6 +16,10 @@ type Change = NonNullable<ApprovalCard['changed']>[number]
 
 function changes(before: DraftContext, after: DraftContext, once: boolean): Change[] {
   const result: Change[] = []
+  for (const [index, stay] of after.stays.entries()) {
+    const prior = before.stays.indexOf(stay)
+    if (prior >= 0 && before.audience.readers[prior].memberId !== after.audience.readers[index].memberId) fail()
+  }
   // A subset alone cannot prove a departure. A restored or late snapshot from
   // before someone joined is a subset too. Versions are local to a place.
   if (before.conversationId === after.conversationId) {
@@ -30,7 +34,7 @@ function changes(before: DraftContext, after: DraftContext, once: boolean): Chan
     digest(before.audience.bots) !== digest(after.audience.bots) ||
     before.audience.laterReadEarlier !== after.audience.laterReadEarlier ||
     before.audience.everyone !== after.audience.everyone ||
-    after.stays.some((stay, i) => before.audience.readers[before.stays.indexOf(stay)]?.memberId !== after.audience.readers[i].memberId) ||
+    after.stays.some(stay => !before.stays.includes(stay)) ||
     (!(once && after.stays.length < before.stays.length) && before.audience.version !== after.audience.version) ||
     (!once && before.stays.length !== after.stays.length)) result.push('readers')
   return result
@@ -40,6 +44,8 @@ function sameRequest(a: DraftContext, b: DraftContext): boolean {
   return a.requestId === b.requestId && a.ownerId === b.ownerId && a.groupId === b.groupId &&
     a.channelId === b.channelId && a.botId === b.botId && a.messageId === b.messageId &&
     a.askerId === b.askerId && a.started === b.started &&
+    a.stays[a.audience.readers.findIndex(r => r.memberId === a.ownerId)] ===
+      b.stays[b.audience.readers.findIndex(r => r.memberId === b.ownerId)] &&
     a.stays[a.audience.readers.findIndex(r => r.memberId === a.askerId)] ===
       b.stays[b.audience.readers.findIndex(r => r.memberId === b.askerId)]
 }
@@ -70,18 +76,10 @@ export class GroupApprovals {
     const c = structuredClone(await this.ports.current(id, structuredClone(selection), repeat))
     if (c === 'hold') fail()
     if (c === 'denied') return
-    const { audience, stays } = c
-    const readers = new Set(audience.readers.map(r => r.memberId))
+    checkReaders(c)
     if (!id || c.requestId !== id || !c.ownerId || c.ownerId !== this.ports.ownerId ||
       !Number.isSafeInteger(c.started) || c.started > this.stream.time() ||
-      !c.questionVersion || !c.rightsVersion || !c.sourceVersion || !visible(c.question) ||
-      audience.unconfirmed || !Number.isSafeInteger(audience.version) || !Number.isSafeInteger(c.lastAddition) ||
-      c.lastAddition < 0 || c.lastAddition > audience.version || audience.readers.length !== stays.length ||
-      readers.size !== stays.length || new Set(stays).size !== stays.length || stays.some(s => !s) ||
-      !readers.has(c.askerId) || !readers.has(c.ownerId) || !audience.bots.some(b => b.botId === c.botId) ||
-      !['approval', 'owner_only', 'others_source'].includes(c.release)) fail()
-    if (c.release === 'owner_only' && (!c.conversationId || audience.everyone ||
-      audience.laterReadEarlier || readers.size !== 1 || audience.bots.length !== 1)) fail()
+      !c.questionVersion || !c.rightsVersion || !c.sourceVersion || !visible(c.question)) fail()
     return c
   }
 
