@@ -1,10 +1,11 @@
-import { isAbsolute } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { McpServerConfig } from '../../../shared/integrations'
 import { resolveEffectiveMcpServers } from '../../integrations/catalog/EffectiveIntegrationResolver'
 import { groupMcpOAuth } from '../../integrations/mcp/GroupMcpOAuthProvider'
 import { revisionFromValue } from '../../integrations/revision'
 import type { SecretCodec } from '../../providers/secretCodec'
+import { assertOwnedPath } from '../../profiles/pathSafety'
 import { calendarPin } from '../abilities'
 import { calendarManager, requireCalendarEndpoint, type IsolatedToolScope } from './isolatedTools'
 
@@ -17,10 +18,12 @@ type CalendarInstallation = {
 }
 
 /** Local verified owner projection of signed public endpoints and their HTTPS issuers,
- * never a server listing or a renderer-supplied URL. System fetch cannot pin DNS.
+ * never a server listing or a renderer-supplied URL. The sealed provider pins public addresses.
  * End this scope when the installation, owner, settings or catalogue changes. */
 export interface CalendarSignInScope extends Pick<IsolatedToolScope,
   'profileId' | 'groupId' | 'isolatedProfileId' | 'isolatedProfileRoot' | 'settings' | 'lifetime' | 'active'> {
+  /** Verified owner identity. End the scope on any change of membership stay. */
+  ownerId: string
   servers: readonly McpServerConfig[]
   catalogue: readonly CalendarInstallation[]
   codec: SecretCodec
@@ -42,7 +45,7 @@ function requireCurrent(value: unknown): asserts value {
 
 /** One instance per verified Group work profile. Only connect can acquire a browser capability. */
 export function isolatedCalendarSignIn(scope: CalendarSignInScope) {
-  const { profileId, groupId, isolatedProfileId, isolatedProfileRoot, settings, codec, lifetime } = scope
+  const { profileId, groupId, isolatedProfileId, isolatedProfileRoot, settings, codec, lifetime, ownerId } = scope
   const servers = structuredClone(scope.servers)
   const catalogue = structuredClone(scope.catalogue)
   const busy = new Set<string>()
@@ -51,7 +54,7 @@ export function isolatedCalendarSignIn(scope: CalendarSignInScope) {
   function installation(id: string, signal: AbortSignal, ownerAction?: 'connect' | 'disconnect') {
     const entries = catalogue.filter(row => row.installationId === id)
     const matches = servers.filter(server => server.installationId === id)
-    requireCurrent(profileId && groupId && id && isolatedProfileId && isolatedProfileId !== profileId &&
+    requireCurrent(ownerId && profileId && groupId && id && isolatedProfileId && isolatedProfileId !== profileId &&
       isAbsolute(isolatedProfileRoot) && entries.length === 1 && matches.length === 1 &&
       !codec.plainAtRest && codec.osProtected?.() === true)
     const [entry] = entries
@@ -71,14 +74,26 @@ export function isolatedCalendarSignIn(scope: CalendarSignInScope) {
     }
     const live = AbortSignal.any([lifetime, signal, epoch.signal])
     function check() {
-      requireCurrent(!live.aborted && (ownerAction || !busy.has(id)) && codec.osProtected?.() === true &&
+      requireCurrent(!live.aborted && scope.ownerId === ownerId && (ownerAction || !busy.has(id)) && codec.osProtected?.() === true &&
         scope.active(profileId, groupId, isolatedProfileId) === true &&
         resolveEffectiveMcpServers({ servers: [server], settings: settings.get().integrations.mcp,
           actor: { kind: 'agent', agentType: 'mousse' } }).length === 1)
     }
     check()
+    // Provider sessions are otherwise keyed only by profile, Group and installation.
+    // Neither a read nor a disconnect may touch a previous owner's grant.
+    const ownerRoot = join(isolatedProfileRoot, 'owner-' + revisionFromValue(ownerId))
     const provider = groupMcpOAuth({
-      profileId, groupId, isolatedProfileId, isolatedProfileRoot, codec, server,
+      profileId, groupId, isolatedProfileId,
+      isolatedProfileRoot: assertOwnedPath(isolatedProfileRoot, ownerRoot), server,
+      // A callback can return after authority changed but before the watch aborts.
+      // Fence the provider's synchronous vault operations, including its pre-rename check.
+      codec: {
+        canEncrypt: () => codec.canEncrypt(),
+        osProtected() { check(); return codec.osProtected?.() === true },
+        encrypt(plain) { check(); return codec.encrypt(plain) },
+        decrypt(bytes) { check(); return codec.decrypt(bytes) }
+      },
       issuer: issuer.origin, lifetime: live,
       async openExternal(url) {
         check()
