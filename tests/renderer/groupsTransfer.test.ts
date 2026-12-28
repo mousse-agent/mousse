@@ -43,7 +43,7 @@ const click = async (label: string) => {
   await act(async () => button(label).click())
 }
 
-function makeBridge(opts: { role: 'owner' | 'admin' | 'member'; capabilities: readonly string[] }) {
+function makeBridge(opts: { role: 'owner' | 'admin' | 'member'; capabilities: readonly string[]; features?: readonly string[] }) {
   const base = atlas()
   const offer = vi.fn()
   const pending = vi.fn(async () => ({ groupId: 'atlas', offers: [] as unknown[] }))
@@ -55,6 +55,8 @@ function makeBridge(opts: { role: 'owner' | 'admin' | 'member'; capabilities: re
     switch (method) {
       case 'groups.capabilities':
         return { capabilities: [...opts.capabilities] }
+      case 'groups.features':
+        return { methods: opts.features ?? [] }
       case 'groups.list': {
         const res = await base['groups.list']({})
         return {
@@ -443,4 +445,35 @@ it('lets the owner start a fresh offer when the child never journaled the first 
   await click('Transfer to Sam')
   expect(bridge.offer).toHaveBeenCalledTimes(2)
   expect(bridge.offer.mock.calls[1][0].opId).not.toBe(first)
+})
+
+it.each([
+  ['has private conversations', ['groups.private.list'], true],
+  ['has none, though another Group may', [], false]
+] as const)('says before a handover that private conversations stop, only where the Group %s', async (_name, features, says) => {
+  const capabilities = [...GROUP_CHAT_METHODS, ...GROUP_TRANSFER_METHODS, 'groups.features', 'groups.private.list']
+  const words = 'Changing owners stops private conversations in this Group. You won’t be able to open them or send new replies here'
+  const told = async () => {
+    if (says) await act(() => vi.waitFor(() => expect(document.body.textContent).toContain(words)))
+    else expect(document.body.textContent).not.toContain('private conversations')
+  }
+  const owner = makeBridge({ role: 'owner', capabilities, features })
+  await mountGroup()
+  await act(() => vi.waitFor(() => expect(owner.request.mock.calls.some(([method]) => method === 'groups.features')).toBe(true)))
+  await click('Transfer ownership…')
+  await told()
+  // Saying so is all it does: the handover goes on as before.
+  expect(find('Transfer to Sam')).toBeTruthy()
+  act(() => root.unmount())
+  root = createRoot(host)
+
+  const successor = makeBridge({ role: 'member', capabilities, features })
+  successor.pending.mockResolvedValue({
+    groupId: 'atlas',
+    offers: [{ transferId: '2'.repeat(32), fromMemberId: 'mina', expectedRevision: '1', expires: Date.now() + 60_000, state: 'pending' }]
+  })
+  await mountGroup()
+  await act(() => vi.waitFor(() => expect(document.body.textContent).toContain('Accept ownership?')))
+  await told()
+  if (says) expect(document.body.textContent).toContain('as the new owner you don’t get earlier private messages')
 })
