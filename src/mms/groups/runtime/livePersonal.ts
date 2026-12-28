@@ -295,5 +295,6 @@ export async function livePersonal(live: Live, profile: PersonalProfile) {
       }
     }, method, raw)
   }
-  return { port, phone, runner, ownerKey: JSON.stringify(initial), epoch: initial.epoch, owner: initial.owner }
+  return { port, phone, runner, ownerKey: JSON.stringify(initial), epoch: initial.epoch, owner: initial.owner,
+    nativeProfile: initial.nativeProfile, verify }
 }

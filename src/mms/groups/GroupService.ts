@@ -199,6 +199,7 @@ const PIPE_VERSION = 2
 const REPLY_PARTS = 'groups.reply.parts'
 /** The client takes a request in parts, so one save can name everyone in a large Group. */
 const REQUEST_PARTS = 'groups.request.parts'
+type CalendarRead = 'groups.wake.verified' | 'groups.wake.open'
 
 function hello(value: unknown): value is { version: typeof PIPE_VERSION; capabilities: GroupCapability[] } {
   if (
@@ -317,7 +318,7 @@ class Session {
   }
 
   async call<T>(
-    method: GroupMethod | ManagedOp | PrivateOp | PublicationOp | 'groups.wake.take' | 'groups.audience',
+    method: GroupMethod | ManagedOp | PrivateOp | PublicationOp | CalendarRead | 'groups.wake.take' | 'groups.audience',
     input: unknown,
     requireChat: boolean,
     valid: (value: unknown) => value is T,
@@ -421,7 +422,7 @@ class Session {
   }
 
   private exchange<T>(
-    op: GroupMethod | ManagedOp | PrivateOp | PublicationOp | 'groups.wake.take' | 'groups.audience' | 'hello' | typeof GROUP_WATCH | typeof GROUP_UNWATCH,
+    op: GroupMethod | ManagedOp | PrivateOp | PublicationOp | CalendarRead | 'groups.wake.take' | 'groups.audience' | 'hello' | typeof GROUP_WATCH | typeof GROUP_UNWATCH,
     input: unknown,
     valid: (value: unknown) => value is T,
     hold?: Pending['hold']
@@ -1781,6 +1782,47 @@ export class GroupService {
     if (!entry) return
     if (entry.still()) return entry.settings.handlers
     entry.close()
+  }
+
+  /** Local worker only. A wake never gives the window access to sealed request inputs. */
+  async calendarSession(groupId: string, signal: AbortSignal): Promise<(OwnerSession & { nativeProfile: string }) | undefined> {
+    const offer = await this.permissionSession(groupId, signal)
+    if (!offer?.watch || !offer.ownerTools || !offer.rights || !offer.still()) return
+    const reader = await this.privateSession(groupId, signal)
+    if (!reader || reader.lifetime.aborted || !offer.still()) return
+    const owner = await this.liveOwner(groupId, offer, reader.lifetime)
+    const session = this.session
+    if (!owner || !session || !offer.still() || owner.port.lifetime.aborted) return
+    const stop = new AbortController()
+    const lifetime = AbortSignal.any([signal, owner.port.lifetime, stop.signal])
+    const actor = { memberId: owner.port.memberId, stay: owner.port.stay }
+    return {
+      profileId: this.profileId, nativeProfile: owner.nativeProfile, groupId,
+      ownerId: owner.owner, epoch: owner.epoch, actor, lifetime, now: Date.now,
+      async call(method, input, abort) {
+        if ((method !== 'groups.wake.verified' && method !== 'groups.wake.open') ||
+            !input || typeof input !== 'object' || !('groupId' in input) || input.groupId !== groupId ||
+            !('requestId' in input) || typeof input.requestId !== 'string' || !/^[0-9a-f]{32}$/.test(input.requestId) ||
+            ('fence' in input) !== (method === 'groups.wake.open') ||
+            Object.keys(input).length !== (method === 'groups.wake.open' ? 3 : 2)) throw failure('access_denied')
+        const payload = structuredClone(input)
+        const active = AbortSignal.any([lifetime, abort])
+        const still = () => !active.aborted && offer.still()
+        try {
+          await owner.verify(active)
+          const reply = await session.call(method, payload, true,
+            (value): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value),
+            { still })
+          if (!still() || reply.events.length) throw failure('cannot_check')
+          await owner.verify(active)
+          if (!still()) throw failure('cannot_check')
+          return reply.result
+        } catch (error) {
+          stop.abort()
+          throw error
+        }
+      }
+    }
   }
 
   async calendarPin(identity: CalendarIdentity, selection: {
