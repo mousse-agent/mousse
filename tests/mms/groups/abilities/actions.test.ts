@@ -58,6 +58,17 @@ it('binds both confirmations to exact recipients and title, and returns only the
   expect(deliver.mock.calls[1][1]).toEqual({ eventId: 'id' })
 })
 
+it('retries only the receipt after a completed event loses its owner acknowledgement', async () => {
+  const { run, create, agree, deliver, deps } = setup()
+  agree(await run())
+  deps.record = vi.fn().mockRejectedValueOnce(new Error('lost')).mockResolvedValue(undefined)
+  expect(await run()).toEqual({ do: 'hold' })
+  expect(deliver).not.toHaveBeenCalled()
+  expect(await run()).toEqual({ do: 'done' })
+  expect(create).toHaveBeenCalledOnce()
+  expect(deps.record).toHaveBeenCalledTimes(2)
+})
+
 it('never repeats an uncertain action or acts after a right is lost during admission', async () => {
   const { run, create, agree, deliver, deps } = setup()
   agree(await run())

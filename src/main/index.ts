@@ -49,6 +49,7 @@ import { surfaceToWindowBackground } from '../shared/accentPalette'
 import { appearanceSurfaceBase } from '../shared/themeSurfaces'
 import { startupAppearanceArgument } from '../shared/startupAppearance'
 import { homeFolderArgument } from '../shared/homeFolderArgument'
+import { KEPT_ZOOM_ARGUMENT } from '../shared/keptZoom'
 import { REMOTE_UPDATE_APP_METHODS } from '../shared/remoteUpdates'
 import { readStartupAppearance } from './startupAppearance'
 import { refreshWindowChrome } from './windowsChrome'
@@ -74,7 +75,7 @@ import { INSTALL_QUIT_DEADLINE_MS } from './updates/installGate'
 import { prepareUpdateInstall, recoverUpdateInstall } from './updates/installHandoff'
 import type { DesktopUpdater } from './updates/DesktopUpdater'
 import { setupApplicationMenu } from './applicationMenu'
-import { attachZoomShortcuts } from './zoomShortcuts'
+import { attachZoomShortcuts, keptZoomPreferences } from './zoomShortcuts'
 import { attachFileFullScreen } from './fileFullScreen'
 import { attachMenuShortcutGate } from './menu/menuShortcutGate'
 import { clearGuestShortcuts } from './menu/guestShortcutForward'
@@ -477,7 +478,8 @@ function startGuiApp(): void {
     // the blur; renderer surfaces only tint the glass.
     const useAcrylic = appearanceUsesAcrylic(appearance)
 
-    const rendererArgs = [startupAppearanceArgument(appearance), homeFolderArgument(homedir())]
+    const zoomFile = join(app.getPath('userData'), 'window-zoom.json')
+    const rendererArgs = [startupAppearanceArgument(appearance), homeFolderArgument(homedir()), KEPT_ZOOM_ARGUMENT]
     // Keep V8's memory policy local to the Linux main window. Respect explicit launcher flags.
     if (process.platform === 'linux' && !app.commandLine.hasSwitch('js-flags')) {
       rendererArgs.push('--js-flags=--memory-saver-mode')
@@ -527,6 +529,7 @@ function startGuiApp(): void {
         // SharedArrayBuffer for this window and its workers only: webview guests and other
         // windows do not inherit it, unlike the app-wide `enable-features` switch.
         enableBlinkFeatures: 'SharedArrayBuffer',
+        ...keptZoomPreferences(zoomFile),
         additionalArguments: rendererArgs
       }
     })
@@ -576,7 +579,7 @@ function startGuiApp(): void {
     createdWindow.webContents.once('destroyed', () => clearGuestShortcuts(createdWindowId))
 
     attachContextMenu(mainWindow.webContents, () => mainWindow)
-    attachZoomShortcuts(mainWindow.webContents, join(app.getPath('userData'), 'window-zoom.json'))
+    attachZoomShortcuts(mainWindow.webContents, zoomFile)
     attachFileFullScreen(mainWindow, { displayBounds: (bounds) => screen.getDisplayMatching(bounds).bounds })
     attachMenuShortcutGate(mainWindow.webContents, () => getWindowShortcuts(createdWindowId))
     // Dev-only: buffer the renderer console so Mousse tools can read it.

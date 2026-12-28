@@ -85,7 +85,7 @@ async function setUp(app, { link, code }) {
 
 const server = new OwnServer('server')
 const other = new OwnServer('other')
-let mina, jo, invite
+let mina, jo, mina2, unapproved, invite
 try {
   must(ip, 'this computer has no network address of its own')
   await server.prepare('IP:' + ip)
@@ -120,19 +120,22 @@ try {
     await until('the server can be chosen', 40_000, async () => (await dialog(mina)).includes(`Create on ${ip}`) || undefined)
     await mina.fill('Group name', 'Boat club')
     await mina.click(`Create on ${ip}:${server.port}`)
-    await mina.openChannel('Boat club', 'general')
-    await picture(mina, 'trust-4-group')
-  })
-  await check('somebody else joins from a fresh app with the invite link, after trusting the server too', async () => {
+    await until('Boat club opens', 40_000, async () =>
+      ((await mina.shows('Boat club', 'general')) && (await mina.transcript()) !== null) || undefined)
+    // offerInvite opens "Invite people" automatically on a new Group; take the link and close it before clicking the sidebar.
     invite = await until('there is an invite link', 40_000, async () => {
       const link = await mina.field('Invite link')
       if (link) return link
       if (!(await dialog(mina))) await mina.click('Invite people').catch(() => {})
     })
-    await mina.click('Done')
+    await mina.click('Done', 20_000, '[role="dialog"]')
+    await mina.openChannel('Boat club', 'general')
+    await picture(mina, 'trust-4-group')
+  })
+  await check('somebody else joins from a fresh app with the invite link, after trusting the server too', async () => {
     jo = await fresh('jo')
     await jo.click('Create or Join')
-    await jo.click('Join a Group').catch(() => {})
+    if (await jo.has('Join a Group')) await jo.click('Join a Group')
     await jo.fill('Group invitation', invite)
     await jo.click('Review invitation')
     await says(jo, 'You haven’t used this server before')
@@ -144,13 +147,83 @@ try {
     await jo.click('Join')
     await says(jo, 'Waiting for approval')
     await picture(jo, 'trust-5-waiting')
-    const comparison = await jo.js(`document.querySelector('[role=dialog] code').textContent`)
+    const comparison = await jo.js(`document.querySelector('[role=dialog] code')?.textContent?.trim()`)
+    must(comparison, 'the join dialog shows no code')
     shown = mina
     await mina.letIn('Jo', comparison.replace(/\s/g, ''))
     shown = jo
     await jo.click('Check status')
     await jo.openChannel('Boat club', 'general')
     await picture(jo, 'trust-6-joined')
+  })
+  await check('a second computer is added with a device link, counts as one member, and an unapproved app cannot open the Group', async () => {
+    shown = mina
+    await mina.click('Group settings')
+    if (!(await mina.has('Add a device'))) await mina.click('Advanced')
+    await mina.click('Add a device')
+    const deviceLink = await until('there is a device link', 20_000, async () => (await mina.field('Device link')) || undefined)
+    const serverFp = await mina.js(`document.querySelector('aside[aria-label="Group settings"] code')?.textContent?.trim()`)
+    must(serverFp && /^[a-f0-9]{64}$/i.test(serverFp), 'Mina does not show the server fingerprint')
+
+    mina2 = await fresh('mina2')
+    await mina2.click('Create or Join')
+    if (await mina2.has('Join a Group')) await mina2.click('Join a Group')
+    await mina2.fill('Group invitation', deviceLink)
+    await mina2.click('Review invitation')
+    await says(mina2, 'Review device link')
+    await says(mina2, 'You haven’t used this server before')
+    must((await dialog(mina2)).includes(serverFp), 'the device link names another server fingerprint')
+    await mina2.click('Continue')
+    await says(mina2, 'Trust this server?')
+    await mina2.armConsent()
+    await mina2.click('Trust server')
+    await says(mina2, 'Waiting for approval')
+    await picture(mina2, 'trust-device-waiting')
+    const deviceCode = await until('the second computer shows its code', 20_000, async () => (await mina2.js(`document.querySelector('[role=dialog] code')?.textContent?.trim()`)) || undefined)
+    const groupedCode = deviceCode.replace(/\s/g, '').toUpperCase().match(/.{1,4}/g)?.join(' ') ?? ''
+    must(groupedCode, 'the second computer code is empty')
+
+    shown = mina
+    await mina.click('Check requests')
+    await mina.click('Add device with code ' + groupedCode)
+    await until('the second device is approved', 30_000, async () => ((await mina.has('Add device with code ' + groupedCode)) ? undefined : true))
+    await mina.click('Close Group settings')
+
+    shown = mina2
+    await mina2.click('Check status')
+    await mina2.openChannel('Boat club', 'general')
+    await picture(mina2, 'trust-device-joined')
+
+    const { groups } = await mina.request('groups.list', {})
+    const club = groups.find((g) => g.name === 'Boat club')
+    must(club, 'Boat club is missing from groups.list')
+    const info = await mina.request('groups.info', { groupId: club.groupId })
+    must(info.members.length === 2, `Mina should still count as one member (expected 2, got ${info.members.length})`)
+
+    shown = mina
+    await mina.click('Group settings')
+    if (!(await mina.has('Add a device'))) await mina.click('Advanced')
+    await mina.click('Add a device')
+    const unusedLink = await until('there is another device link', 20_000, async () => (await mina.field('Device link')) || undefined)
+    await mina.click('Close Group settings')
+
+    unapproved = await fresh('unapproved')
+    await unapproved.click('Create or Join')
+    if (await unapproved.has('Join a Group')) await unapproved.click('Join a Group')
+    await unapproved.fill('Group invitation', unusedLink)
+    await unapproved.click('Review invitation')
+    await says(unapproved, 'Review device link')
+    await unapproved.click('Continue')
+    await says(unapproved, 'Trust this server?')
+    await unapproved.armConsent()
+    await unapproved.click('Trust server')
+    await says(unapproved, 'Waiting for approval')
+    await unapproved.click('Check status')
+    await says(unapproved, 'Waiting for approval')
+    const unseen = await unapproved.request('groups.list', {})
+    must(!unseen.groups.some((g) => g.name === 'Boat club'), 'an unapproved app lists Boat club')
+    const refused = await unapproved.request('groups.info', { groupId: club.groupId }).then(() => false, () => true)
+    must(refused, 'an unapproved app can read Boat club')
   })
   await check('the server is still known after both the app and the server start again', async () => {
     shown = mina
@@ -169,7 +242,7 @@ try {
     await mina.click('Create or Join')
     await mina.click('selfhost your spaces')
     await setUp(mina, await other.setup())
-    await says(mina, 'identity has changed')
+    await says(mina, 'match a server you already trust')
     must(!(await mina.has('Connect')) && !(await mina.has('Trust server')), 'it offers to go on')
     await picture(mina, 'trust-7-changed')
     await other.stop()
@@ -181,11 +254,11 @@ try {
 } catch (error) {
   console.log('stopped:', error.message)
 } finally {
-  for (const one of [mina, jo, server, other]) await one?.stop().catch((error) => console.log('it did not end:', error.message))
+  for (const one of [mina, jo, mina2, unapproved, server, other]) await one?.stop().catch((error) => console.log('it did not end:', error.message))
   writeFileSync(join(out, 'trust-log.txt'), said)
   writeFileSync(join(out, 'trust-results.json'), JSON.stringify(results, null, 2))
   rmSync(folder, { recursive: true, force: true })
 }
 const passed = results.filter((r) => r.passed).length
-console.log(`${passed} of 6 passed`)
-process.exitCode = passed === 6 ? 0 : 1
+console.log(`${passed} of 7 passed`)
+process.exitCode = passed === 7 ? 0 : 1

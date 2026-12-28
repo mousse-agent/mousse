@@ -1,5 +1,6 @@
 import { lstatSync, readFileSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import type { GroupCalendarProvider } from '../../../shared/groupPermissions'
 import { atomicWriteFileSync, fsyncDirectorySync } from '../../data/AtomicFs'
 import { ensurePrivateDirectory } from '../../data/privateAcl'
@@ -12,12 +13,17 @@ import type { PersonalCatalogue } from '../abilities/personal'
 import { validPermissionInput } from '../validation'
 import { calendarResourceId, isolatedCalendarSignIn, type CalendarSignInScope } from './isolatedSignIn'
 import { requireCalendarEndpoint, type IsolatedToolScope } from './isolatedTools'
+import { googleCalendarTool } from './googleCalendarTools'
 
 export const calendarMethods = [
   'groups.tools.list', 'groups.tools.signIn', 'groups.tools.cancel', 'groups.tools.remove'
 ] as const
 
 export interface CalendarSettingsScope extends CalendarSignInScope {
+  provisionGoogleClient?(signal: AbortSignal): Promise<boolean>
+  google?: import('./calendarCatalogue').GoogleCalendarOffer
+  identity?: CalendarIdentity
+  profileRoot?: string
   /** Stop workers and durably invalidate this installation's saved selections before
    * replacing or removing the account. Throw if either cannot be guaranteed. */
   revoke(installationId: string): void
@@ -99,12 +105,14 @@ function createSettings(scope: CalendarSettingsScope) {
   const lifetime = AbortSignal.any([scope.lifetime, stop.signal])
   const close = () => stop.abort()
   const providers = new Map<string, Provider>()
+  const google = scope.google
   const catalogue = structuredClone(scope.catalogue)
   const servers = structuredClone(scope.servers.filter(s =>
     catalogue.some(entry => entry.installationId === s.installationId)))
   if (!profileId || !ownerId || !isolatedProfileId || isolatedProfileId === profileId ||
       !isAbsolute(isolatedProfileRoot) || !validPermissionInput('groups.tools.list', { groupId }) ||
-      !catalogue.length || typeof scope.consumeOwnerAction !== 'function' ||
+      (google ? scope.servers.length || catalogue.length : !catalogue.length) ||
+      typeof scope.consumeOwnerAction !== 'function' ||
       typeof scope.openExternal !== 'function' || typeof scope.revoke !== 'function') return
 
   function current(signal: AbortSignal) {
@@ -113,14 +121,21 @@ function createSettings(scope: CalendarSettingsScope) {
         scope.isolatedProfileId !== isolatedProfileId || scope.isolatedProfileRoot !== isolatedProfileRoot ||
         scope.active(profileId, groupId, isolatedProfileId) !== true || codec.plainAtRest ||
         !codec.canEncrypt() || codec.osProtected?.() !== true ||
-        scope.settings !== settings || scope.codec !== codec ||
-        resolveEffectiveMcpServers({ servers, settings: settings.get().integrations.mcp,
-          actor: { kind: 'agent', agentType: 'mousse' } }).length !== servers.length) {
+        scope.settings !== settings || scope.codec !== codec || scope.google !== google ||
+        (google ? google.lifetime.aborted || !google.current() :
+          resolveEffectiveMcpServers({ servers, settings: settings.get().integrations.mcp,
+            actor: { kind: 'agent', agentType: 'mousse' } }).length !== servers.length)) {
       close()
       fail()
     }
   }
   current(lifetime)
+  if (google) {
+    const { installationId, record } = google
+    const toolId = revisionFromValue(['group-calendar-provider', profileId, groupId, isolatedProfileId,
+      ownerId, installationId, record.sha256, 'https://accounts.google.com'])
+    providers.set(toolId, { toolId, name: 'Google Calendar (primary)', installationId })
+  }
   const ids = new Set<string>()
   for (const entry of catalogue) {
     const { installationId, issuer, calendars, tools } = entry
@@ -274,6 +289,8 @@ function createSettings(scope: CalendarSettingsScope) {
       isolatedProfileId, lifetime: period,
       installation(resourceId) {
         current(period)
+        if (google && resourceId === calendarResourceId(isolatedProfileId, google.installationId, 'primary'))
+          return { isolatedProfileId, installationId: google.installationId, providerCalendarId: 'primary' }
         for (const { installationId, calendars } of catalogue) {
           for (const { providerCalendarId } of calendars) {
             if (calendarResourceId(isolatedProfileId, installationId, providerCalendarId) === resourceId)
@@ -308,6 +325,22 @@ function createSettings(scope: CalendarSettingsScope) {
     const { lifetime: period } = personal()
     const { calendar, pin } = structuredClone(selected)
     if (!pin.grantId || pin.profileId !== isolatedProfileId) return
+    if (google) {
+      if (pin.installationId !== google.installationId ||
+          calendarResourceId(isolatedProfileId, google.installationId, 'primary') !== calendar) return
+      const expected = googleCalendarTool(google, pin.kind, pin.grantId)
+      if (!isDeepStrictEqual(expected.pin, pin)) return
+      const work: IsolatedToolScope = {
+        profileId, groupId, isolatedProfileId, isolatedProfileRoot, settings, bindings, signIn, google, lifetime: period,
+        approvals: [{ calendar, pin, server: expected.server, providerCalendarId: 'primary' }],
+        active(p, g, id) {
+          if (p !== profileId || g !== groupId || id !== isolatedProfileId || period.aborted) return false
+          current(period)
+          return true
+        }
+      }
+      return signIn.googleSession(work, period) ? work : undefined
+    }
     const server = servers.find(row => row.installationId === pin.installationId)
     const entry = catalogue.find(row => row.installationId === pin.installationId)
     if (!server || server.configRevision !== pin.configRevision ||

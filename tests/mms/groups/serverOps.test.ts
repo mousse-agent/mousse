@@ -108,6 +108,7 @@ describe('private server operations (D4)', () => {
     const add = { action: 'add', operationId: 'n1', group: 'f'.repeat(32), memberId } as const
     expect(validReply('groups.devices', add, { operationId: 'n1', state: 'pending', requestId, comparison: 'ab', expires: 1 })).toBe(true)
     expect(validReply('groups.devices', add, { operationId: 'n2', state: 'added', groupId })).toBe(false)
+    const locator = 'mousse://spaces/device#msd2_test'
     const linked = { action: 'add', operationId: 'n1', locator } as const
     expect(validInput('groups.devices', linked)).toBe(true)
     // A link or the IDs, never both: which of them is meant would not be clear.
@@ -117,8 +118,29 @@ describe('private server operations (D4)', () => {
     expect(validReply('groups.devices', linked, { operationId: 'n2', state: 'added', groupId })).toBe(false)
     const read = { kind: 'device', host: 'https://spaces.example', fingerprint: 'ab'.repeat(32), expires: 1, trust: 'new' }
     expect(validReply('groups.join.preview', { locator }, read)).toBe(true)
-    const { trust: _, ...untold } = read
-    expect(validReply('groups.join.preview', { locator }, untold)).toBe(false)
+    const { trust: _, ...older } = read
+    expect(validReply('groups.join.preview', { locator }, older)).toBe(true)
+    expect(validReply('groups.join.preview', { locator }, { ...read, trust: 'trusted' })).toBe(false)
+  })
+
+  it.each(['invalid_name', 'pairing_failed'])('keeps the native session usable after %s', async code => {
+    const child = new Child()
+    const groups = new GroupService('p', 'home', vi.fn(), () => child)
+    try {
+      const input = { action: 'list', groupId } as const
+      const pending = groups.call('groups.devices', input)
+      child.receive({ re: 1, result: { version: 2, capabilities: all } })
+      await tick()
+      child.receive({ re: 2, error: code })
+      await expect(pending).rejects.toMatchObject({ code })
+      const next = groups.call('groups.devices', input)
+      await tick()
+      const result = { groupId, group: 'f'.repeat(32), memberId, devices: [], requests: [] }
+      child.receive({ re: 3, result })
+      await expect(next).resolves.toEqual(result)
+    } finally {
+      await groups.close()
+    }
   })
 
   it('asks which private server to use and keeps it on a device add, even when the client refuses it', async () => {

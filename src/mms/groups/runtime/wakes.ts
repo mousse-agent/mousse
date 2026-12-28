@@ -75,7 +75,8 @@ export class DelegationWakes {
           const value = await take(wakeId, signal)
           if (signal.aborted || !ports.active(profile, group) || !record(value) ||
               value.groupId !== group || value.requestId !== request || value.wakeId !== wakeId ||
-              Object.keys(value).length !== 6 || !record(value.signed) || !record(value.selection) ||
+              Object.keys(value).length !== 8 || !record(value.signed) || !record(value.selection) ||
+              !record(value.snapshot) || !Array.isArray(value.confirmations) ||
               typeof value.expires !== 'number' || !Number.isSafeInteger(value.expires)) return
           expires = value.expires
           const remaining = expires - Date.now()

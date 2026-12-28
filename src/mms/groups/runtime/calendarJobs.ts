@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { revisionFromValue } from '../../integrations/revision'
 import type { GroupService } from '../GroupService'
@@ -287,7 +288,10 @@ export function createCalendarJobs(resolve: (profileId: string) => Promise<{ gro
             if (profile !== profileId || group !== groupId || request !== requestId || abort.aborted || !valid()) return
             const scope = AbortSignal.any([active, abort])
             await refresh(scope)
-            const job = { signed: structuredClone(signed), lifetime: scope, expires: first.expires }
+            const job = {
+              signed: structuredClone(signed), lifetime: scope, expires: first.expires,
+              snapshot: structuredClone(latest.snapshot), confirmations: structuredClone(first.confirmations)
+            }
             if (signed.kind === 'run') return job
             const header = signed.header
             let verified = false
@@ -320,8 +324,8 @@ export function createCalendarJobs(resolve: (profileId: string) => Promise<{ gro
             requireJob(isDeepStrictEqual(snapshot, execution(latest.snapshot, signed)))
             return structuredClone(latest.confirmations)
           },
-          // Diagnostic only. The publication journal owns action recovery.
-          // No owner-stream write method is exposed by the calendar session.
+          // A retry after a lost acknowledgement must address the original row.
+          // The action journal independently prevents repeating a provider write.
           record(receipt) {
             check()
             const { slip, steps } = execution(latest.snapshot, signed).request
@@ -335,6 +339,16 @@ export function createCalendarJobs(resolve: (profileId: string) => Promise<{ gro
                 rightsVersion: fence.rightsVersion, sourceVersion: fence.sourceVersion,
                 audienceVersion: fence.audienceVersion
               }))
+            const saved = structuredClone(receipt)
+            const opId = digest(['group-ability-receipt-v1', saved])
+            const id = createHash('sha256').update(opId).digest('hex').slice(0, 32)
+            return owner.call('groups.owner.receipts.record', { groupId, opId, receipt: saved }, active).then(row => {
+              check()
+              requireJob(row && typeof row === 'object' && 'id' in row && row.id === id &&
+                'receipt' in row && isDeepStrictEqual(row.receipt, saved) &&
+                'botId' in row && typeof row.botId === 'string' && botIds.includes(row.botId) &&
+                'visibility' in row && (row.visibility === 'owner_only' || row.visibility === 'conversation'))
+            })
           }
         }
       }

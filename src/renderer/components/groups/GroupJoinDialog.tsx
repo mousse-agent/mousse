@@ -7,7 +7,7 @@ import { type JoinSession, useGroupsStore, validName } from '../../stores/groups
 import { linkResultText } from '../netEngine/plusRows'
 import { openPlusPage, plusWhenOn, startPlusSignIn } from '../netEngine/usePlusAccount'
 import { GroupFact, GroupPane } from './GroupPane'
-import { trustRefused } from './groupReview'
+import { grouped, trustRefused } from './groupReview'
 import { ServerToTrust } from './ServerToTrust'
 import { useGroupJoin } from './useGroupJoin'
 import '../../styles/groups.css'
@@ -310,7 +310,7 @@ export function GroupJoinPane({ session, close, shown, engine }: {
           {preview.kind === 'standalone' && (
             <p>
               {trust === 'changed'
-                ? 'This is the fingerprint in the invitation. You trusted another one for this server.'
+                ? 'This is the fingerprint in the link.'
                 : device
                   ? 'Check this fingerprint with the one your other device shows.'
                   : 'Check this fingerprint with the person who invited you.'}
@@ -383,7 +383,7 @@ export function GroupJoinPane({ session, close, shown, engine }: {
               {device
                 ? 'On your other device, open this Group’s settings and check requests. Add this computer only if the code is the same.'
                 : 'Compare this code with a Group admin through a trusted channel.'}
-              <code dir="ltr">{pending.comparison}</code>
+              <code dir="ltr">{device ? grouped(pending.comparison) : pending.comparison}</code>
             </p>
           )}
           {wait && <p>Check status after {new Date(pending.retryAt!).toLocaleTimeString()}.</p>}

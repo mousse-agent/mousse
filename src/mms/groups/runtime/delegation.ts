@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { CalendarCall, Fence, ReturnedAbility, Snapshot } from '../abilities'
+import type { Confirmation } from '../permissions/policyTypes'
 import { hold } from '../abilities/execute'
 import { digest, exactCall } from '../abilities/inputs'
 import { groupAbilities, type AbilityPorts } from './abilities'
@@ -26,6 +27,8 @@ export interface DelegationSource {
     lifetime: AbortSignal
     /** Required when binding a native wake to its independently verified job. */
     expires?: number
+    snapshot?: Snapshot
+    confirmations?: readonly Confirmation[]
     signed: SignedDispatch
     response?: ReturnedAbility
   } | undefined>

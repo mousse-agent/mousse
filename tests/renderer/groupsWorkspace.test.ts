@@ -5353,7 +5353,7 @@ it.each([
   ['unavailable', 'Could not reach this server', 'Continue'],
   ['expired', 'took too long', 'Continue'],
   ['blocked_address', 'can’t connect to this address', 'Continue'],
-  ['changed', 'identity has changed', 'Review invitation'],
+  ['changed', 'match a server you already trust', 'Review invitation'],
   ['trust_failed', 'not the one the link names', 'Review invitation']
 ])('says why a new server was not trusted (%s), and where to go on', async (errorCode, words, next) => {
   const { port, confirm } = joinNewServer()
@@ -5388,7 +5388,7 @@ it('offers no way on when the server of an invitation has another identity than 
   const { confirm } = joinNewServer('changed')
   await mount()
   await reviewInvitation()
-  expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('identity has changed')
+  expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('match a server you already trust')
   expect(find('Continue')).toBeUndefined()
   expect(find('Trust server')).toBeUndefined()
   await click('Back')
@@ -5435,7 +5435,7 @@ it('adds this computer from a device link: no name is asked, and the other devic
   await click('Continue')
   expect(join).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ candidateId: 'c1' }))
   expect(document.body.querySelector('input[aria-label="Display name"]')).toBeNull()
-  expect(document.body.textContent).toContain('A74B91F32E8D')
+  expect(document.body.textContent).toContain('A74B 91F3 2E8D')
   expect(document.body.textContent).toContain('On your other device')
   expect(document.body.textContent).not.toContain('Group admin')
   await click('Check status')
@@ -5455,7 +5455,7 @@ it('asks to trust a new server before this computer asks to be added there', asy
   expect(join).not.toHaveBeenCalled()
   await click('Trust server')
   expect(join).toHaveBeenCalledOnce()
-  expect(document.body.textContent).toContain('A74B91F32E8D')
+  expect(document.body.textContent).toContain('A74B 91F3 2E8D')
 })
 
 it('takes another code only once the first ran out, and stopping leaves nothing behind', async () => {
@@ -5471,12 +5471,16 @@ it('takes another code only once the first ran out, and stopping leaves nothing 
   status.mockImplementationOnce(pending('b'.repeat(12), 600e3))
   await click('Check status')
   expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('Could not confirm your request')
-  expect(document.body.textContent).toContain('a'.repeat(12))
+  expect(document.body.textContent).toContain('AAAA AAAA AAAA')
   await act(async () => useGroupsStore.setState((s) => ({ pendingJoin: { ...s.pendingJoin!, expires: Date.now() - 1 } })))
-  expect(document.body.textContent).toContain('This code has run out')
+  // The dialog's own timer tells it.
+  await vi.waitFor(async () => {
+    await act(async () => {})
+    expect(document.body.textContent).toContain('This code has run out')
+  })
   status.mockImplementationOnce(pending('b'.repeat(12), 600e3))
   await click('Check again')
-  expect(document.body.textContent).toContain('b'.repeat(12))
+  expect(document.body.textContent).toContain('BBBB BBBB BBBB')
   await click('Stop waiting')
   expect(cancel).toHaveBeenCalled()
   expect(useGroupsStore.getState().pendingJoin).toBeNull()

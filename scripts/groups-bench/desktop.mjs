@@ -283,6 +283,28 @@ export class Desktop {
     return link
   }
 
+  /** After a restart of an app that was entered before: no setup screen comes any more. */
+  async enterAgain() {
+    await this.click('Chats')
+  }
+
+  /**
+   * Makes a Group on a private server through the app's own dialog, as a person who self-hosts does: the server's
+   * setup link and code claim creator rights, then the Group is made there by the app's own Groups client.
+   */
+  async makeServerGroup(name, { link, code }) {
+    await this.click('Create or Join')
+    await this.click('Create a Group')
+    await this.click('selfhost your spaces')
+    await this.fill('Setup link', link)
+    await this.fill('Setup code', code)
+    await this.click('Review server')
+    await this.click('Connect', 30_000)
+    await this.fill('Group name', name)
+    const create = await until('the desktop offers to create the Group on the server', 30_000, async () => (await this.js(`[...document.querySelectorAll('button')].find((x) => x.textContent.trim().startsWith('Create on ') && x.checkVisibility() && !x.disabled)?.textContent.trim() ?? null`)) ?? undefined)
+    await this.click(create)
+  }
+
   /** Lets somebody in who asked with the invite link, if the app shows the same code as they see. */
   async letIn(name, comparison) {
     await this.click('Group settings')
