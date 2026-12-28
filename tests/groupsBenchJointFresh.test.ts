@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it, onTestFinished } from 'vitest'
-import { __test, addFresh, APP, FRESH_NEEDS, freshLacking, freshParts, phoneKept, privateAddress, readLocator, serverDevices, serverFingerprint, serverJoinRequests, withWrongFingerprint, writeLocator } from '../scripts/groups-bench/joint-fresh.mjs'
+import { __test, addFresh, APP, FRESH_NEEDS, freshLacking, freshParts, phoneKept, privateAddress, readLocator, serverDeviceIds, serverDevices, serverFingerprint, serverJoinRequests, serverMemberPresent, withWrongFingerprint, writeLocator } from '../scripts/groups-bench/joint-fresh.mjs'
 import { notOffered } from '../scripts/groups-bench/joint.mjs'
 
 const folder = () => {
@@ -175,5 +175,30 @@ describe('what a fresh scenario needs, as notOffered reads it', () => {
   })
   it('every action the steps name has its parts', () => {
     expect(Object.keys(FRESH_NEEDS)).toEqual(expect.arrayContaining(['fresh.clean-app', 'phone.kept', 'server.join-requests', 'server.reads', 'impostor.contacts']))
+  })
+})
+
+describe('losing access after a fresh join, as the server holds it', () => {
+  function withMembers(rows: [string, number][]) {
+    const data = serverData({ devices: [[OWNER, 0], [OWNER, 1], [OWNER, 0]] })
+    const db = new DatabaseSync(join(data, 'spaces', GROUP, 'space.sqlite'))
+    db.exec("CREATE TABLE members (id BLOB PRIMARY KEY, display TEXT NOT NULL, role TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1)")
+    rows.forEach(([name, active], at) => db.prepare("INSERT INTO members VALUES (?, ?, 'member', ?)").run(Buffer.from([at]), name, active))
+    db.close()
+    return data
+  }
+  it('a removed member is no longer present; one of the same name who is active is', () => {
+    expect(serverMemberPresent(withMembers([['Jo', 0]]), GROUP, 'Jo')).toBe(false)
+    expect(serverMemberPresent(withMembers([['Jo', 0], ['Mina', 1]]), GROUP, 'Mina')).toBe(true)
+    expect(serverMemberPresent(withMembers([]), GROUP, 'Jo')).toBe(false)
+  })
+  it("lists only the owner's devices that are not revoked, by the hex ID the desktop shortens", () => {
+    expect(serverDeviceIds(withMembers([]), GROUP, OWNER)).toEqual(['00', '02'])
+  })
+  it('each removal scenario needs its desktop control and the server reading, and the phone its airplane mode', () => {
+    for (const [action, part] of [['fresh.remove-member', 'fresh.removeMember'], ['fresh.remove-device', 'fresh.removeDevice'], ['server.member', 'fresh.memberPresent'], ['owner.keeps-access', 'fresh.ownerReads'], ['fresh.phone-offline', 'phone.setAirplane']]) {
+      expect((FRESH_NEEDS as Record<string, string[]>)[action]).toContain(part)
+    }
+    expect(notOffered({ kind: 'fresh', steps: [['fresh.remove-device'], ['owner.keeps-access']] }, {}, { fresh: { deviceLink: async () => '' } })).toEqual(['the bench has no fresh.removeDevice', 'the bench has no fresh.ownerReads'])
   })
 })

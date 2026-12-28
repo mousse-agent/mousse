@@ -112,7 +112,9 @@ export function runJoint({ phone: given, only, avd }) {
 async function joint({ checkout, only, avd }) {
   const half = await phoneHalf(checkout)
   // A fresh install has a world of its own, with no profile on the phone: it runs only when named, and alone.
-  const isFresh = (name) => name.startsWith('fresh-')
+  const namedOnly = new Set((half.NAMED_ONLY ?? []).map((one) => one.name))
+  half.SCENARIOS = [...half.SCENARIOS, ...(half.NAMED_ONLY ?? [])]
+  const isFresh = (name) => namedOnly.has(name)
   const names = chosen(half.SCENARIOS, only).filter((name) => only !== undefined || !isFresh(name))
   const fresh = names.some(isFresh)
   if (fresh && !names.every(isFresh)) throw new Missing('the fresh-install scenarios run alone (--only fresh-…): their phone has no Groups profile, which no other scenario can start from')

@@ -54,6 +54,14 @@ function space(data, group, sql, ...args) {
 /** Join requests the server holds for the Group, not turned down: its own `pending` table. */
 export const serverJoinRequests = (data, group) => space(data, group, 'SELECT count(*) AS n FROM pending WHERE denied = 0')[0].n
 
+/** Whether a member of that name is in the Group and active: the server's own `members` table. */
+export const serverMemberPresent = (data, group, name) =>
+  space(data, group, 'SELECT count(*) AS n FROM members WHERE display = ? AND active = 1', name)[0].n > 0
+
+/** The IDs of one member's devices, not revoked, as the desktop shortens them (first 8 hex digits). */
+export const serverDeviceIds = (data, group, memberId) =>
+  space(data, group, 'SELECT lower(hex(id)) AS id FROM devices WHERE hex(member_id) = ? AND NOT revoked', memberId.toUpperCase()).map((row) => row.id)
+
 /** The devices of one member, not revoked: the server's own `devices` table. */
 export const serverDevices = (data, group, memberId) =>
   space(data, group, 'SELECT count(*) AS n FROM devices WHERE hex(member_id) = ? AND NOT revoked', memberId.toUpperCase())[0].n
@@ -242,6 +250,29 @@ export async function addFresh({ world, up, desktop, server, step }) {
       await desktop.letIn(requests[0].displayName, requests[0].comparison)
     },
     devices: async () => serverDevices(server.data, group, world.members[world.place.owner]),
+    memberPresent: async (name) => serverMemberPresent(server.data, group, name),
+    /** Mina removes that person in the desktop: People & requests, the person's Remove, then Remove from Group. */
+    async removeMember(name) {
+      await desktop.armConsent()
+      await desktop.openChannel(world.place.group, world.place.channel)
+      await desktop.click('Group settings')
+      await desktop.click('People & requests')
+      await desktop.click('Remove ' + name)
+      await desktop.click('Remove from Group')
+      await desktop.click('Close Group settings')
+    },
+    /** Mina removes the phone in Your devices: the device the approval added, as the server lists it. */
+    async removeDevice() {
+      const added = phoneDevice ?? (() => { throw new Failed('no device of the phone was added in this scenario') })()
+      await desktop.armConsent()
+      await desktop.openChannel(world.place.group, world.place.channel)
+      await desktop.click('Group settings')
+      await desktop.click('Advanced')
+      await desktop.click('Remove device ' + added.slice(0, 8))
+      await desktop.click('Close Group settings')
+    },
+    /** The owner's other device, the desktop, still reads the Group. */
+    ownerReads: () => desktop.request('groups.info', { groupId: group }).then((info) => !!info?.revision, () => false),
     contacts: lacking("what the other server was sent beyond the handshake: the server program logs no requests the bench can count, and the link is encrypted"),
     reads: lacking("how many reads the server served the phone: the server keeps no count of them, only read positions (member_reads), which move when a person marks a message read, not when it is fetched"),
     /** Another server behind the phone's server address, until the scenario ends: key or cert 'other'. */
@@ -272,7 +303,9 @@ export async function addFresh({ world, up, desktop, server, step }) {
     reviewTtlMs: 5 * 60_000,
   }
   /** Mina adds the phone as her device on the desktop, if it shows the code the desktop lists (SIMULATED confirmation). */
+  let phoneDevice
   async function approveDevice() {
+    const before = new Set(serverDeviceIds(server.data, group, world.members[world.place.owner]))
     const { requests = [] } = await desktop.request('groups.devices', { groupId: group, action: 'list' })
     if (requests.length !== 1) throw new Failed(`the desktop lists ${requests.length} device request(s), not one`)
     const code = requests[0].comparison.toUpperCase()
@@ -284,6 +317,7 @@ export async function addFresh({ world, up, desktop, server, step }) {
     await desktop.click('Advanced')
     await desktop.click('Add device with code ' + code.match(/.{1,4}/g).join(' '))
     await desktop.click('Close Group settings')
+    phoneDevice = await until('the server lists the phone as a device of the owner', 30_000, () => serverDeviceIds(server.data, group, world.members[world.place.owner]).find((id) => !before.has(id)))
   }
   world.fresh = fresh
   world.server = { ...world.server, messages: ({ channelId }) => serverMessages(server.data, group, channelId) }
@@ -294,6 +328,8 @@ export async function addFresh({ world, up, desktop, server, step }) {
   }
   phone.openUrl ??= (url) => phone.adb(['shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', JSON.stringify(url), APP])
   phone.kept ??= () => phoneKept(phone, { folder: tmpdir() })
+  // The phone alone loses its network, so the desktop, behind the same fault proxy, stays connected.
+  phone.setAirplane ??= (on) => phone.shell(`cmd connectivity airplane-mode ${on ? 'enable' : 'disable'}`)
   world.freshCleanup = async () => {
     if (impostor?.running()) await impostor.stop()
   }
@@ -314,6 +350,12 @@ export const FRESH_NEEDS = {
   'server.reads': ['fresh.reads'],
   'server.messages': ['server.messages'],
   'impostor.contacts': ['fresh.contacts'],
+  'fresh.remove-member': ['fresh.removeMember'],
+  'fresh.remove-device': ['fresh.removeDevice', 'fresh.deviceLink'],
+  'fresh.phone-offline': ['phone.setAirplane'],
+  'fresh.phone-online': ['phone.setAirplane'],
+  'server.member': ['fresh.memberPresent'],
+  'owner.keeps-access': ['fresh.ownerReads'],
 }
 
 /** The parts an action needs by its arguments, which NEEDS can't say: which link, and a device approval. */
