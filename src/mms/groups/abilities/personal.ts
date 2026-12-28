@@ -149,6 +149,10 @@ export class GroupPersonalBots {
 
   async list({ groupId }: List[0]): Promise<List[1]> {
     const snapshot = await this.store.list(groupId)
+    return GroupPersonalBots.choices(snapshot, groupId)
+  }
+
+  static choices(snapshot: PersonalCatalogue, groupId: string): List[1] {
     const abilities = catalogue(snapshot, groupId)
     return {
       snapshotId: admissionSnapshot(snapshot), rolesVersion: snapshot.rolesVersion,

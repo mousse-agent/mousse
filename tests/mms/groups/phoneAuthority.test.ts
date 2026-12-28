@@ -1,6 +1,8 @@
 import { expect, it, vi } from 'vitest'
 import { newId, type NodeId } from '../../../src/shared/net'
 import { phoneAuthority, phoneJournal, phoneOutcome, phoneStatus } from '../../../src/mms/groups/runtime/phoneAuthority'
+import { phoneList } from '../../../src/mms/groups/runtime/phoneList'
+import type { PersonalCatalogue } from '../../../src/mms/groups/abilities/personal'
 import { DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
 
 const node = newId('node') as NodeId
@@ -10,6 +12,39 @@ const evidence = {
   computer: 'computer', profileId: 'profile', login: 'epoch', groupId: 'group', memberId: 'member',
   stay: 'stay', signer: 'signer'
 }
+
+it('rejects partial native pages even if the visible queue is empty', async () => {
+  const auth = phoneAuthority(caller, () => evidence, false)
+  for (const extra of [{ partial: true }, { next: 'cursor' }]) {
+    const journal = phoneJournal(auth, async () => ({ pending: [], ...extra }))
+    await expect(journal.pending()).rejects.toMatchObject({ code: 'not_available' })
+  }
+})
+
+it('returns a complete phone list without private skill text, account labels or unrelated role data', async () => {
+  const auth = phoneAuthority(caller, () => evidence, false)
+  const journal = phoneJournal(auth, async () => ({ pending: [] }))
+  const snapshot: PersonalCatalogue = {
+    current: true, groupId: 'group', rolesVersion: 7, nativeSnapshotId: 'd'.repeat(64),
+    owner: 'stay', groupOwner: 'stay', members: [{ memberId: 'member', stay: 'stay' }],
+    roles: [{ id: 'design', joins: [{ role: 'design', stay: 'stay', joinId: 'join' }] }],
+    bots: [{ mousseBotId: 'one', name: 'Pip', joined: false }],
+    enabled: ['free_busy'], skills: [{ id: 'plan', name: 'Plan', text: 'PRIVATE' }],
+    calendars: [{ id: 'cal', name: 'Work', tools: { free_busy: { account: 'PRIVATE', name: 'Calendar', digest: 'a'.repeat(64) } } }]
+  }
+  const role = { roleId: 'design', name: 'Design', memberIds: ['member'], extra: 'PRIVATE' }
+  const roles = { groupId: 'group', version: 7, canEdit: false, roles: [role] }
+  const read = () => phoneList(auth, journal, async () => snapshot, async () => roles)
+  const reply = await read()
+  expect(reply.pending).toEqual([])
+  expect(reply.bots[0]?.name).toBe('Pip')
+  expect(JSON.stringify(reply)).not.toContain('PRIVATE')
+  role.memberIds = []
+  await expect(read()).rejects.toThrow()
+  role.memberIds = ['member']
+  roles.version++
+  await expect(read()).rejects.toThrow()
+})
 
 it('reads the scoped queue without an invented ID and refuses incomplete or ambiguous records', async () => {
   const auth = phoneAuthority(caller, () => evidence, false)

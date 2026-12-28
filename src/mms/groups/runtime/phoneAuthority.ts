@@ -41,7 +41,7 @@ export function phoneAuthority(caller: BridgeCaller, read: () => PhoneEvidence |
     const deviceId = digest('groups-phone-device-v1', e.computer, e.device)
     const binding = digest('groups-phone-request-v1', deviceId, e.profileId, e.node, e.user,
       e.pairing, e.period, e.login, e.groupId, e.memberId, e.stay, e.signer)
-    return { deviceId, binding, groupId: e.groupId }
+    return { deviceId, binding, groupId: e.groupId, memberId: e.memberId, stay: e.stay }
   }
   const initial = current()
   function check() {
@@ -91,6 +91,7 @@ export function phoneJournal(auth: Authority, call: JournalCall) {
       const reply = await auth.run(() => call('groups.personal.phone.pending', { ...scope }))
       auth.check()
       if (!reply || typeof reply !== 'object' || !('pending' in reply) ||
+          Object.keys(reply).some(key => key !== 'pending') ||
           !Array.isArray(reply.pending) || reply.pending.length > 3) unavailable()
       const ids = new Set<string>()
       const bots = new Set<string>()
