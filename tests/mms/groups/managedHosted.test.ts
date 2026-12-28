@@ -9,7 +9,7 @@ import { GroupService } from '../../../src/mms/groups/GroupService'
 import { decodeCbor, encodeCbor, type CborMap, type CborValue } from '../../../src/mms/groups/hosted/cbor'
 import { HostedGroups, SpacesTransportError, type SpacesRoute } from '../../../src/mms/groups/hosted/HostedGroups'
 import { hostedCall } from '../../../src/mms/groups/hosted/methods'
-import { provisionHostedProfile, publishExclusive } from '../../../src/mms/groups/pipe'
+import { provisionEmptyProfile, provisionHostedProfile, publishExclusive } from '../../../src/mms/groups/pipe'
 import { childOrigin, ManagedHosted, readIssuers, UNREAD_GROUP_NAME } from '../../../src/mms/groups/hosted/ManagedHosted'
 import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
 
@@ -133,10 +133,10 @@ function pinned(home: string, plusIssuers?: string[]) {
   const profile = { version: 1, profileId: '9'.repeat(32), ...(plusIssuers ? { plusIssuers } : {}) }
   writeFileSync(join(home, 'groups', 'profile.json'), JSON.stringify(profile))
 }
-function setup(answer: ConstructorParameters<typeof Child>[0], options?: Parameters<typeof helper>[0]) {
+function setup(answer: ConstructorParameters<typeof Child>[0], options?: Parameters<typeof helper>[0], caps = CAPS) {
   const dir = mkdtempSync(join(tmpdir(), 'managed-'))
   dirs.push(dir)
-  const child = new Child(answer)
+  const child = new Child(answer, caps)
   const plus = helper(options)
   const groups = new GroupService('p', dir, () => undefined, () => child, () => true, () => true)
   // A chat profile that pins Plus's issuer keys: hosted Groups are ready.
@@ -638,6 +638,24 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     expect(child.ops().filter((op) => op === 'groups.issuers.set')).toHaveLength(1)
   })
 
+  it('opens without a trusted server and later acknowledges Plus issuers without replacing the profile', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'empty-groups-'))
+    dirs.push(home)
+    expect(provisionEmptyProfile(home)).toBe(true)
+    const path = join(home, 'groups', 'profile.json')
+    const original = readFileSync(path, 'utf8')
+    expect(JSON.parse(original)).toEqual({ version: 1, profileId: expect.stringMatching(/^[a-f0-9]{32}$/) })
+    expect(provisionEmptyProfile(home)).toBe(false)
+    const child = new Child(req => req.op === 'groups.issuers.set'
+      ? { result: { generation: req.input.generation } } : { error: 'unsupported' })
+    const groups = new GroupService('p', home, () => undefined, () => child, () => true)
+    const managed = new ManagedHosted(join(home, 'groups', 'managed.json'), helper().transport, groups, home,
+      async () => ({ generation: 3, issuers: [SERVER] }))
+    expect(await managed.on()).toBe(true)
+    expect(child.requests.find(row => row.op === 'groups.issuers.set')?.input).toEqual({ issuers: [SERVER], generation: 3 })
+    expect(readFileSync(path, 'utf8')).toBe(original)
+  })
+
   it('offers invitations on a loopback profile only once the client acknowledges the Plus keys', async () => {
     const home = mkdtempSync(join(tmpdir(), 'mixed-'))
     dirs.push(home)
@@ -1056,13 +1074,111 @@ describe('hosted Groups through the chat Group client (D3)', () => {
   const fingerprint = (key: string) => createHash('sha256').update(Buffer.from(key, 'hex')).digest('hex')
   const botKeyHash = fingerprint(botPublicKey)
   const need = { ev: 'pass.needed', purpose: 'bot', groupId: GROUP, spaceId: SPACE, botKeyHash, botPublicKey }
-  async function botSetup(answer: ConstructorParameters<typeof Child>[0]) {
-    const run = setup(answer)
+  async function botSetup(answer: ConstructorParameters<typeof Child>[0], caps = CAPS) {
+    const run = setup(answer, undefined, caps)
     const link = { gen: 1, account: createHash('sha256').update('acct').digest('hex').slice(0, 32) }
     Object.assign(run.plus.transport, { linkGeneration: () => link.gen, account: () => link.account })
     await run.managed.onLinkChanged(link.gen, true, 'acct')
     return { ...run, link }
   }
+
+  // Hand-authored client frames. A cold approval is refused before it acts until both passes are supplied.
+  const memberNeed = { ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE, devicePublicKey: DEVICE }
+  const decide = 'groups.approvals.decide'
+  const decision = { approvalId: OP, opId: 'a'.repeat(32), digest: 'b'.repeat(64), decision: 'once' }
+  async function coldApproval(events: Frame[], fail?: (req: Req) => string | undefined) {
+    const supplied = new Set<unknown>()
+    const run = await botSetup((req) => {
+      if (req.op === 'groups.pass.supply') {
+        supplied.add(req.input.purpose)
+        return { result: {}, error: fail?.(req) }
+      }
+      if (req.op !== decide) return { error: 'unsupported' }
+      if (!supplied.has('open') || !supplied.has('bot')) return { events, error: 'pass_required' }
+      return { result: { approvalId: OP, state: 'sent' }, error: fail?.(req) }
+    }, [...CAPS, decide])
+    const session = await run.groups.approvalSession()
+    if (!session) throw Error('No approval session')
+    return {
+      ...run,
+      approve: () => session.call(decide, decision, new AbortController().signal),
+      attempts: () => run.child.requests.filter((req) => req.op === decide).map((req) => req.input),
+      passes: () => run.child.requests.filter((req) => req.op === 'groups.pass.supply').map((req) => req.input.purpose)
+    }
+  }
+
+  it('supplies both keys before the cold approval and never repeats a lost acknowledgement', async () => {
+    for (const lost of [undefined, 'groups.pass.supply', decide]) {
+      const run = await coldApproval([memberNeed, need], (req) => req.op === lost ? 'unavailable' : undefined)
+      try {
+        if (lost) await expect(run.approve()).rejects.toMatchObject({ code: lost === decide ? 'unavailable' : 'pass_required' })
+        else await expect(run.approve()).resolves.toMatchObject({ approvalId: OP, state: 'sent' })
+        const interrupted = lost === 'groups.pass.supply'
+        expect(run.passes()).toEqual(interrupted ? ['open'] : ['open', 'bot'])
+        expect(run.attempts()).toEqual(interrupted ? [decision] : [decision, decision])
+      } finally {
+        run.managed.dispose()
+      }
+    }
+  })
+
+  it('drops the queued member pass if the account changes after the bot pass', async () => {
+    const run = await coldApproval([need, memberNeed])
+    const post = run.plus.transport.post
+    vi.spyOn(run.plus.transport, 'post').mockImplementation(async (route, body) => {
+      const reply = await post(route, body)
+      if (route === 'resolve' && (decodeCbor(body) as CborMap).get(4) === 'open') {
+        let waiting = true
+        run.groups.setGate(() => {
+          if (!waiting) return
+          waiting = false
+          return Promise.resolve().then(() => { run.link.account = 'other' })
+        })
+      }
+      return reply
+    })
+    try {
+      await expect(run.approve()).rejects.toMatchObject({ code: 'stale_generation' })
+      expect(run.passes()).toEqual(['bot'])
+      expect(run.attempts()).toEqual([decision])
+    } finally {
+      run.managed.dispose()
+    }
+  })
+
+  it('checks the whole batch before resolving a member key and recovers on a fresh owner session', async () => {
+    const run = await coldApproval([memberNeed, need])
+    const account = run.link.account
+    try {
+      run.link.account = 'other'
+      await expect(run.approve()).rejects.toMatchObject({ code: 'stale_generation' })
+      expect(run.plus.posted.filter(({ route }) => route === 'resolve')).toHaveLength(0)
+      expect(run.passes()).toEqual([])
+      run.link.account = account
+      const fresh = await run.groups.approvalSession()
+      if (!fresh) throw Error('No approval session')
+      await expect(fresh.call(decide, decision, new AbortController().signal)).resolves.toMatchObject({ state: 'sent' })
+      expect(run.passes()).toEqual(['open', 'bot'])
+    } finally {
+      run.managed.dispose()
+    }
+  })
+
+  it('does not proceed with only a member pass after Plus revokes the bot', async () => {
+    const run = await coldApproval([memberNeed, need])
+    const post = run.plus.transport.post
+    vi.spyOn(run.plus.transport, 'post').mockImplementation(async (route, body) =>
+      route === 'resolve' && (decodeCbor(body) as CborMap).get(4) === 'bot'
+        ? { status: 403, body: encodeCbor(new Map([[1, 'revoked']])) }
+        : post(route, body))
+    try {
+      await expect(run.approve()).rejects.toMatchObject({ code: 'access_denied' })
+      expect(run.passes()).toEqual(['open'])
+      expect(run.attempts()).toEqual([decision])
+    } finally {
+      run.managed.dispose()
+    }
+  })
 
   it('supplies a hosted bot pass, retries the read and renews the pass beside its result', async () => {
     const supplies: Frame[] = []

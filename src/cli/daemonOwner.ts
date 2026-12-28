@@ -11,6 +11,8 @@ import { resolveMousseHome } from './paths'
 import { startupPhase } from '../mms/startup/startupTiming'
 import type { MousseMainService } from './contract'
 import type { MmsOptions } from './contract'
+import { daemonCalendarOwner, type CalendarInstallations } from '../mms/groups/runtime/calendarHost'
+import type { CalendarJobs } from '../mms/groups/runtime/calendarWorker'
 
 /**
  * Create and optionally start the exclusive daemon-owned MousseMainService.
@@ -21,17 +23,24 @@ export async function createDaemonOwner(
   globals: Pick<CliGlobals, 'homeDir' | 'mode' | 'provider' | 'model' | 'apiKey'>,
   opts?: {
     start?: boolean
+    calendarInstallations?: CalendarInstallations
+    calendarLifetime?: AbortSignal
+    calendarJobs?: CalendarJobs
     /** See `MmsOptions.ownerToken`. */
     ownerToken?: string
   }
 ): Promise<{ homeDir: string; mms: MousseMainService }> {
   const homeDir = resolveMousseHome(globals.homeDir || undefined)
   const { MousseMainService } = await startupPhase('create.loadCode', () => import('../mms/MousseMainService'))
+  const { createCalendarCatalogue } = await import('../mms/groups/runtime/calendarCatalogue')
+  const calendar = createCalendarCatalogue(opts?.calendarInstallations, opts?.calendarLifetime ?? new AbortController().signal)
   const createOpts: MmsOptions = {
     homeDir,
     repoRoot: process.cwd(),
     headless: true,
     ownerKind: 'daemon',
+    groupCalendarOwner: daemonCalendarOwner(calendar.installations),
+    groupCalendarJobs: opts?.calendarJobs && calendar.guard(opts.calendarJobs),
     ownerToken: opts?.ownerToken,
     version: process.env.MOUSSE_VERSION ?? process.env.npm_package_version
   }

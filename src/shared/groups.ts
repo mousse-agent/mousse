@@ -181,6 +181,7 @@ export type GroupCalls = {
 } & GroupEditCalls &
   GroupBotCalls &
   GroupServerCalls &
+  GroupTrustCalls &
   GroupTransferCalls
 export type GroupMethod = keyof GroupCalls
 export const GROUP_CHAT_METHODS = [
@@ -216,9 +217,14 @@ export type ChildJoinResult =
   | { operationId: string; state: 'retry' }
   /** Status only, for a hosted join: the application's reply was lost before any receipt. Only joining again sends it. */
   | { operationId: string; state: 'replay' }
-/** A private server's invitation names it; a Mousse Plus one names no server. */
+/**
+ * What this profile knows about the server a link names. `changed`: it trusts that server with another identity, and
+ * never replaces it. A link alone never makes a server `known`.
+ */
+export type ServerTrust = 'known' | 'new' | 'changed'
+/** A private server's invitation names it; a Mousse Plus one names no server. An older client has no `trust`. */
 export type ChildJoinPreview =
-  | { kind: 'standalone'; host: string; fingerprint: string; expires: number }
+  | { kind: 'standalone'; host: string; fingerprint: string; expires: number; trust?: ServerTrust }
   | { kind: 'managed'; expires: number }
 export type ChannelEditInput = ChannelEdit
 export type PermissionsInput = Edit & Pick<GroupSummary, 'membersCanAddChannels' | 'membersCanInvite'>
@@ -410,11 +416,13 @@ export type DeviceList = Group & {
   next?: string
 }
 export type DevicesInput =
+  | (Group & { action: 'link' })
   | (Group & { action: 'list'; cursor?: string; revoked?: boolean })
   | (Edit & { action: 'approve'; requestId: string })
   | (Edit & { action: 'revoke'; deviceId: string })
   | { action: 'add'; operationId: string; group: string; memberId: string; server?: string }
 export type DevicesResult =
+  | (Group & { locator: string; expires: number })
   | DeviceList
   | (Revision & { deviceId: string })
   | Revision
@@ -429,7 +437,13 @@ export type GroupServerCalls = {
   'groups.protect': [{ value: string }, { codeHandle: string }]
   'groups.connect': [
     { intent: 'create'; locator: 'server_link'; codeHandle: string },
-    { candidateId: string; host: string; fingerprint: string; trust: 'verified' | 'mismatch'; capabilities: ['create'] }
+    {
+      candidateId: string
+      host: string
+      fingerprint: string
+      trust: 'verified' | 'mismatch' | Exclude<ServerTrust, 'known'>
+      capabilities: ['create']
+    }
   ]
   'groups.confirm': [
     { operationId: string; decision: 'connect'; candidateId: string },
@@ -447,6 +461,22 @@ export const GROUP_SERVER_METHODS = [
   'groups.status',
   'groups.devices'
 ] as const satisfies readonly (keyof GroupServerCalls)[]
+
+/** What a private server itself answered, before anybody trusts it. */
+export type ReviewedServer = { host: string; fingerprint: string; network: 'public' | 'private'; expires: number }
+/**
+ * Trusting a private server this profile doesn't know, from a setup, Join or device link. `review` contacts the server
+ * and saves nothing. `trust` saves exactly the reviewed one, and only after the system's own confirmation. The same
+ * operation again answers what it did.
+ */
+export type GroupTrustCalls = {
+  'groups.server.review': [{ locator: string }, ReviewedServer & { candidateId: string }]
+  'groups.server.trust': [{ operationId: string; candidateId: string; fingerprint: string }, { state: 'trusted' }]
+}
+export const GROUP_TRUST_METHODS = [
+  'groups.server.review',
+  'groups.server.trust'
+] as const satisfies readonly (keyof GroupTrustCalls)[]
 
 export type MemberInvite = Group & {
   inviteId: string
@@ -515,7 +545,7 @@ export type ServerCandidate = {
   candidateId: string
   host: string
   fingerprint: string
-  trust: 'verified' | 'unverified' | 'mismatch'
+  trust: 'verified' | 'unverified' | 'mismatch' | Exclude<ServerTrust, 'known'>
   capabilities: string[]
 }
 
@@ -530,7 +560,10 @@ export type JoinPreview = Readonly<
   {
     candidateId: string
     expires: number
-  } & ({ kind: 'managed' } | { kind: 'standalone'; host: string; fingerprint: string })
+  } & (
+    | { kind: 'managed' }
+    | { kind: 'standalone'; host: string; fingerprint: string; trust?: Exclude<ServerTrust, 'known'> }
+  )
 >
 
 export type GroupJoinRequest = Readonly<Operation & { candidateId: string; displayName: string }>
@@ -546,7 +579,8 @@ export type JoinResult = JoinBinding &
 /**
  * Optional applicant capability. Connect consumes a protected input and parses
  * only a member invitation, locally. No resolution, trust changes or contact
- * until confirm. Bind the opaque candidate to the complete reviewed destination
+ * until confirm. For a server that is `new`, `connect` only asks it who it is and
+ * answers `trust`; nothing is saved before `decision: 'trust'`. Bind the opaque candidate to the complete reviewed destination
  * and Group. Never redirect. Sign-in is only for the configured managed route.
  * The adapter owns key proofs, receipt verification and the operation journal.
  * Status and cancellation are scoped to that same applicant and candidate.
@@ -560,8 +594,9 @@ export interface GroupJoinAdapter {
     JoinPreview
   >
   'groups.confirm': Method<
-    JoinBinding & ({ decision: 'connect' } | { decision: 'sign_in'; codeHandle?: string }),
-    JoinBinding & Prepared
+    JoinBinding &
+      ({ decision: 'connect' } | { decision: 'trust'; fingerprint: string } | { decision: 'sign_in'; codeHandle?: string }),
+    JoinBinding & (Prepared | AskTrust)
   >
   'groups.join': Method<GroupJoinRequest, JoinResult>
   // A matching 'retry' proves no application was sent and no earlier attempt
@@ -571,6 +606,8 @@ export interface GroupJoinAdapter {
   'groups.cancel': Method<{ operationId: string }, { state: 'cancelled'; operationId: string }>
 }
 
+/** This server is new here: the person has to trust it, by the fingerprint shown, before anything goes on. */
+export type AskTrust = { state: 'trust'; server: ReviewedServer }
 export type Prepared = { state: 'ready' } | { state: 'sign_in' } | { state: 'failed'; errorCode?: string }
 
 /**
@@ -600,9 +637,10 @@ export interface GroupCreationAdapter {
     CreationOperation &
       (
         | { decision: 'connect'; candidateId: string }
+        | { decision: 'trust'; candidateId: string; fingerprint: string }
         | { decision: 'sign_in'; codeHandle?: string }
       ),
-    Prepared & { serverHandle?: string }
+    (Prepared & { serverHandle?: string }) | AskTrust
   >
   'groups.cancel': Method<CreationOperation, CancelCreation>
   'groups.create': Method<GroupCreateRequest, CreationResult>

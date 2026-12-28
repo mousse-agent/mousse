@@ -8,7 +8,7 @@ import type {
 import type { GroupDraftCalls, PrivateDraftEdit } from '../../../shared/groupPrivateDrafts'
 import type { GroupPage, GroupReceipt } from '../../../shared/groups'
 import { DomainRpcError } from '../../protocol/domainRegistry'
-import { validPermissionInput, validReply } from '../validation'
+import { validPermissionInput, validPrivateOpenReply, validReply } from '../validation'
 import { privateDrafts, validDraftInput } from './drafts'
 
 type Input<M extends keyof GroupPermissionCalls> = GroupPermissionCalls[M][0]
@@ -123,6 +123,15 @@ async function conversationFor(group: ConfirmedGroup, id: string, channelId?: st
   return visible(group, await group.conversation(id, channelId), id, channelId)
 }
 
+/**
+ * The sealed client names the send behind each message. A window is told that only of sends it asks about, and here it asks
+ * about none: it knows its own by their receipts.
+ */
+function withoutSendIds(page: GroupPage): GroupPage {
+  if (!Array.isArray(page?.messages)) refuse()
+  return { ...page, messages: page.messages.map(({ clientMessageId: _, ...message }) => message) }
+}
+
 async function read(
   method: 'groups.private.open' | 'groups.private.history',
   group: ConfirmedGroup,
@@ -132,7 +141,8 @@ async function read(
   if (!validPermissionInput(method, input)) refuse()
   const place = await conversationFor(group, input.conversationId)
   if (signal.aborted) refuse()
-  const { conversationId, audienceVersion, excludedThrough, page } = await group.page(input, signal)
+  const { conversationId, audienceVersion, excludedThrough, page: raw } = await group.page(input, signal)
+  const page = withoutSendIds(raw)
   const channel = { groupId: input.groupId, channelId: place.channelId }
   if (
     signal.aborted ||
@@ -140,7 +150,9 @@ async function read(
     audienceVersion !== place.audience.version ||
     typeof excludedThrough !== 'string' ||
     !/^(0|[1-9]\d{0,18})$/.test(excludedThrough) ||
-    !validReply('before' in input ? 'groups.history' : 'groups.open', { ...input, ...channel }, page) ||
+    !('before' in input
+      ? validReply('groups.history', { ...input, ...channel }, page)
+      : validPrivateOpenReply({ ...input, ...channel }, page)) ||
     BigInt(page.floor ?? '0') < BigInt(excludedThrough) ||
     page.messages.some((message) => message.messageId === place.under)
   )
@@ -250,7 +262,7 @@ export function privateHandlers(
         // Native errors may contain input, keys or details about a conversation the caller cannot open.
         if (
           error instanceof DomainRpcError &&
-          ['readers_changed', 'stale_revision', 'not_available', 'id_conflict'].includes(error.code)
+          ['readers_changed', 'readers_not_ready', 'stale_revision', 'not_available', 'id_conflict'].includes(error.code)
         )
           refuse(error.code)
         refuse()

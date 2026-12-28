@@ -158,7 +158,15 @@ export function privateRuntime(
     check(requested === groupId && id(groupId))
     async function request<T>(method: string, input: unknown): Promise<T> {
       check(!signal.aborted)
-      const result = await call(method, input, signal)
+      let result: unknown
+      try {
+        result = await call(method, input, signal)
+      } catch (error) {
+        // A refusal from the previous login or watch must not describe the
+        // current readers, or trigger recovery against a replacement session.
+        check(!signal.aborted)
+        throw error
+      }
       check(!signal.aborted)
       return result as T
     }
@@ -167,8 +175,11 @@ export function privateRuntime(
       memberId: string
       ownerId: string
       channelIds: string[]
+      partial?: boolean
+      next?: unknown
     }>('groups.private.channels', { groupId })
     const { memberId, ownerId, channelIds } = channels
+    check((channels.partial === undefined || channels.partial === false) && channels.next === undefined)
     check(channels.groupId === groupId && id(memberId) && id(ownerId))
     check(
       Array.isArray(channelIds) &&
@@ -199,6 +210,22 @@ export function privateRuntime(
       return rows
     }
 
+    // Keep the checked recipients through commit and lost-reply recovery.
+    // A fresh exact retry gets its own snapshot and consults status first.
+    let previous: GroupAudience | undefined
+    let publishing = false
+    function observe(value: GroupAudience) {
+      if (previous && (publishing || previous.version === value.version)) {
+        const members = new Set(previous.readers.map((reader) => reader.memberId))
+        const bots = new Set(previous.bots.map((bot) => bot.botId))
+        check(previous.version === value.version)
+        check(members.size === value.readers.length && value.readers.every((r) => members.has(r.memberId)))
+        check(bots.size === value.bots.length && value.bots.every((b) => bots.has(b.botId)))
+      }
+      previous = value
+      return value
+    }
+
     const group: ConfirmedGroup = {
       groupId,
       memberId,
@@ -217,13 +244,16 @@ export function privateRuntime(
         check(id(key))
         for (const channelId of knownChannel ? [knownChannel] : channelIds) {
           const found = (await list(channelId)).find((item) => item.conversationId === key)
-          if (found) return found
+          if (found) {
+            observe(found.audience)
+            return found
+          }
         }
         return undefined
       },
       async preview(input) {
         check(channelIds.includes(input.channelId))
-        return readers(await request<GroupAudience>('groups.private.preview', input))
+        return observe(readers(await request<GroupAudience>('groups.private.preview', input)))
       },
       async page(input) {
         const floor = floors.get(input.conversationId)
@@ -234,15 +264,32 @@ export function privateRuntime(
         const pageFloor = result.page.floor ?? '0'
         check(typeof pageFloor === 'string' && /^(0|[1-9]\d{0,18})$/.test(pageFloor))
         check(BigInt(pageFloor) >= BigInt(floor))
-        return result
+        // Rust attaches this device's journal IDs to its own replies, including
+        // the first send. Private reads never request or expose that metadata.
+        // Keep the ordinary page validator strict for every other field.
+        const limit = 'after' in input && input.after !== undefined ? 64 : 12
+        check(Array.isArray(result.page.messages) && result.page.messages.length <= limit)
+        const local = new Set<string>()
+        const messages = result.page.messages.map((message) => {
+          if (!Object.hasOwn(message, 'clientMessageId')) return message
+          const { clientMessageId, ...visible } = message
+          check(id(clientMessageId) && !local.has(clientMessageId))
+          check(visible.memberId === memberId && visible.botId === undefined)
+          local.add(clientMessageId)
+          return visible
+        })
+        return { ...result, page: { ...result.page, messages } }
       },
       lookup(intent) {
+        if (intent.kind === 'start') check(channelIds.includes(intent.input.channelId))
         const opId = intent.kind === 'people' ? intent.input.opId : intent.input.clientMessageId
         return request<ConfirmedChange | null>('groups.private.status', { groupId, opId })
       },
       publish(intent) {
         const method = `groups.private.${intent.kind}` as const
         check(validPermissionInput(method, intent.input))
+        if (intent.kind === 'people') previous = undefined
+        else publishing = true
         return request<ConfirmedChange>(method, intent.input)
       },
       async drafts(channel, edit) {

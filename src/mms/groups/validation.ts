@@ -280,10 +280,13 @@ const joinResult: Rule = (v) =>
   exact({ ...joinOp, state: (s) => s === 'failed', errorCode: (c) => c === 'closed' })(v) ||
   exact({ ...joinOp, state: (s) => s === 'cancelled' })(v)
 // `floor`: retention removed messages up to that sequence (newer clients send it only when there are any).
-const page = exact(
-  { ...channel, head: count, messages: list(exact(messageFields, { ...messageDetails, clientMessageId: id }), 'messageId', 12) },
+const pageWith = (max: number) => exact(
+  { ...channel, head: count, messages: list(exact(messageFields, { ...messageDetails, clientMessageId: id }), 'messageId', max) },
   { floor: count, maxRead: count }
 )
+const page = pageWith(12)
+// `groups.private.open` with an explicit `after` cursor returns up to `CONTINUATION` (64) messages.
+const continuationPage = pageWith(64)
 /** A page names only sends it was asked about, each once, and none of them is a bot's message. */
 function namesAsked(input: unknown, value: unknown) {
   const { clientMessageIds: asked = [] } = input as GroupCalls['groups.open'][0]
@@ -369,7 +372,8 @@ const editOutputs = {
   'groups.delete': revision,
   // A Mousse Plus invitation names no server: Plus finds its node when the join asks for a pass.
   'groups.join.preview': (v) =>
-    exact({ kind: (k) => k === 'standalone', host, fingerprint: hex, expires: millis })(v) ||
+    exact({ kind: (k) => k === 'standalone', host, fingerprint: hex, expires: millis },
+      { trust: t => t === 'known' || t === 'new' || t === 'changed' })(v) ||
     exact({ kind: (k) => k === 'managed', expires: millis })(v),
   'groups.join': joinResult,
   // `retry`: the server holds no request for a join whose reply was lost (newer clients).
@@ -409,6 +413,7 @@ const serverInputs = {
   'groups.create': exact({ ...op, target: exact({ serverHandle: handle }), name, displayName: name }),
   'groups.status': exact(deviceOp),
   'groups.devices': (v: unknown) =>
+    exact({ ...group, action: a => a === 'link' })(v) ||
     exact({ ...group, action: (a) => a === 'list' }, { cursor: id, revoked: flag })(v) ||
     exact({ ...edit, action: (a) => a === 'approve', requestId: id })(v) ||
     exact({ ...edit, action: (a) => a === 'revoke', deviceId: id })(v) ||
@@ -420,7 +425,7 @@ const serverOutputs = {
     candidateId: handle,
     host,
     fingerprint,
-    trust: (t) => t === 'verified' || t === 'mismatch',
+    trust: (t) => t === 'verified' || t === 'mismatch' || t === 'new' || t === 'changed',
     capabilities: (c) => Array.isArray(c) && c.length === 1 && c[0] === 'create'
   }),
   'groups.confirm': (v: unknown) =>
@@ -429,6 +434,7 @@ const serverOutputs = {
   'groups.create': creationState,
   'groups.status': (v: unknown) => creationState(v) || exact({ state: (s) => s === 'retry' })(v),
   'groups.devices': (v: unknown) =>
+    exact({ ...group, locator, expires: millis })(v) ||
     exact(
       {
         ...group,
@@ -528,6 +534,8 @@ export const validUnsentInput = <M extends GroupUnsentMethod>(method: M, value: 
   Object.hasOwn(unsentInputs, method) && unsentInputs[method](value)
 
 const inputs: Record<GroupMethod, Rule> = {
+  'groups.server.review': exact({ locator }),
+  'groups.server.trust': exact({ operationId: token, candidateId: hex, fingerprint }),
   ...editInputs,
   ...botInputs,
   ...serverInputs,
@@ -540,6 +548,8 @@ const inputs: Record<GroupMethod, Rule> = {
 }
 export const methods = Object.keys(inputs) as GroupMethod[]
 const outputs: Record<GroupMethod, Rule> = {
+  'groups.server.review': exact({ candidateId: hex, host, fingerprint, network: n => n === 'public' || n === 'private', expires: millis }),
+  'groups.server.trust': exact({ state: s => s === 'trusted' }),
   'groups.list': exact({ groups: list((v) => exact(summary)(v) || discoveredSummary(v) || unreachableSummary(v), 'groupId') }, { next: cursor }),
   'groups.info': exact({
     ...summary,
@@ -596,6 +606,7 @@ export function validReply<M extends GroupMethod>(
 ): value is GroupCalls[M][1] {
   const input = anyInput as GroupCalls[(typeof GROUP_CHAT_METHODS)[number]][0]
   if (!outputs[method](value)) return false
+  if (method === 'groups.server.review' || method === 'groups.server.trust') return true
   if ((method === 'groups.open' || method === 'groups.history') && !(aboveFloor(value) && namesAsked(anyInput, value))) return false
   if (Object.hasOwn(editOutputs, method)) return validEdit(method as keyof GroupEditCalls, anyInput, value)
   if (Object.hasOwn(botOutputs, method)) return !('groupId' in (value as object)) || (value as { groupId: string }).groupId === (anyInput as { groupId: string }).groupId
@@ -623,17 +634,32 @@ export function validReply<M extends GroupMethod>(
       : result.name.toLowerCase() !== 'general'
   if ('clientMessageId' in result)
     return 'clientMessageId' in input && result.clientMessageId === input.clientMessageId
-  const after = 'after' in input && input.after !== undefined ? BigInt(input.after) : undefined
+  return validOpenSequence('after' in input ? input.after : undefined, result)
+}
+
+function validOpenSequence(after: string | undefined, result: GroupCalls['groups.open'][1]) {
+  const cursor = after !== undefined ? BigInt(after) : undefined
   const head = BigInt(result.head)
   // Without a cursor an empty page is a channel with nothing left: no messages, or all removed by retention.
-  const floor = 'floor' in result && result.floor !== undefined ? BigInt(result.floor) : 0n
+  const floor = result.floor !== undefined ? BigInt(result.floor) : 0n
   // A cursor below the floor starts at the floor.
-  if (!result.messages.length) return head === (after === undefined || after < floor ? floor : after)
+  if (!result.messages.length) return head === (cursor === undefined || cursor < floor ? floor : cursor)
   const start = head - BigInt(result.messages.length)
   return (
-    (after === undefined || start === (after < floor ? floor : after)) &&
+    (cursor === undefined || start === (cursor < floor ? floor : cursor)) &&
     result.messages.every((item, i) => BigInt(item.sequence) === start + BigInt(i + 1))
   )
+}
+
+/** Private `open` returns up to 12 messages without a cursor, and up to 64 on an explicit `after` continuation. */
+export function validPrivateOpenReply(
+  input: { groupId: string; channelId: string; after?: string; clientMessageIds?: string[] },
+  value: unknown
+): value is GroupCalls['groups.open'][1] {
+  const rule = input.after !== undefined ? continuationPage : page
+  if (!rule(value) || !aboveFloor(value) || !namesAsked(input, value)) return false
+  const result = value as GroupCalls['groups.open'][1]
+  return result.groupId === input.groupId && result.channelId === input.channelId && validOpenSequence(input.after, result)
 }
 
 // Replies echo what they answer: the same Group, channel, operation or a contiguous older page.
@@ -690,7 +716,8 @@ export const validWatchInput = exact({ ...group, channelIds: (v) => list(id)(v) 
 const watchTag = { watchId: (v: unknown) => typeof v === 'string' && /^[1-9]\d{0,19}$/.test(v) }
 const watchAck = exact(
   { ...group, channels: list(exact({ channelId: id, head: count }, { maxRead: count, floor: count }), 'channelId') },
-  { ...watchTag, revision: count, notLive: exact({ channelIds: (v) => list(id)(v) && (v as unknown[]).length > 0, reason: (v) => v === 'server_update' }) }
+  // `private`: this Group has private conversations on this watch. Whether one may be read is asked of each call anyway.
+  { ...watchTag, revision: count, private: (v) => v === true, notLive: exact({ channelIds: (v) => list(id)(v) && (v as unknown[]).length > 0, reason: (v) => v === 'server_update' }) }
 )
 /** The client's `groups.watch` reply: the same Group, and every channel asked for, covered or named as not live. */
 export function validWatchAck(input: GroupWatchInput, value: unknown): value is { groupId: string; channels: { channelId: string; head: string; maxRead?: string; floor?: string }[]; watchId?: string; revision?: string; notLive?: GroupNotLive } {
@@ -757,6 +784,8 @@ function validServer(method: keyof GroupServerCalls, input: unknown, value: unkn
   if (method !== 'groups.devices') return true
   if ('operationId' in r && r.operationId !== i.operationId) return false
   switch (i.action) {
+    case 'link':
+      return 'locator' in r && r.groupId === i.groupId
     case 'list':
       return 'devices' in r && r.groupId === i.groupId && (!('next' in r) || r.next !== i.cursor)
     case 'approve':

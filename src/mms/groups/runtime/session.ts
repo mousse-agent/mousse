@@ -3,6 +3,7 @@ import { DomainRpcError } from '../../protocol/domainRegistry'
 import { digest } from '../abilities/inputs'
 import { validPermissionInput } from '../validation'
 import { publicationMethods } from './nativePublication'
+import { approvalDispatchInput } from './nativeApprovals'
 
 // Neither the channel audience nor the owner's draft stream is a private conversation operation.
 const operations = [
@@ -116,11 +117,11 @@ function filteredSession(methods: readonly FilteredOp[], lifetime: AbortSignal, 
       if (live.aborted) refuse()
       const copy = structuredClone(input)
       try {
-        const result = await dispatch(op, copy, live)
+        const result = await dispatch(op, approvalDispatchInput(op, copy), live)
         if (live.aborted || !filteredReply(op, copy, result)) refuse()
         return result
       } catch (error) {
-        if (!live.aborted && !(error instanceof DomainRpcError && ['busy', 'id_conflict', 'invalid_request'].includes(error.code)))
+        if (!live.aborted && !(error instanceof DomainRpcError && ['busy', 'id_conflict', 'invalid_request', 'approval_void', 'expired'].includes(error.code)))
           revoke()
         throw error
       }
@@ -144,7 +145,7 @@ export class PrivateSessions {
     return () => { this.listeners.delete(tell) }
   }
 
-  invalidate(groupId: string) {
+  invalidate(groupId: string, reason?: DomainRpcError) {
     this.invalidatePublication(groupId)
     this.revokeOwner?.(groupId)
     this.invalidateRequests(groupId)
@@ -154,7 +155,7 @@ export class PrivateSessions {
     const reader = this.readers.get(groupId)
     if (!reader) return
     this.readers.delete(groupId)
-    reader.controller.abort()
+    reader.controller.abort(reason)
     if (reader.verified) {
       this.notify(groupId)
       this.notify(groupId, undefined, undefined, 'rights')
@@ -204,7 +205,8 @@ export class PrivateSessions {
     try {
       const offer = await dispatch('groups.features', { groupId }, lifetime)
       if (lifetime.aborted) return
-      if (!object(offer) || Object.keys(offer).some(key => !['methods', 'private', 'groupId'].includes(key)) ||
+      if (!object(offer) || Object.keys(offer).some(key => !['methods', 'private', 'groupId', 'ownerTools'].includes(key)) ||
+          (offer.ownerTools !== undefined && typeof offer.ownerTools !== 'boolean') ||
           (offer.groupId !== undefined && offer.groupId !== groupId) ||
           (offer.private !== undefined && typeof offer.private !== 'boolean') ||
           !Array.isArray(offer.methods) || !offer.methods.every(key => typeof key === 'string') ||
@@ -310,6 +312,7 @@ export class PrivateSessions {
   }
 
   async open(groupId: string, signal: AbortSignal | undefined, dispatch: Dispatch) {
+    if (signal?.aborted || !validPermissionInput('groups.features', { groupId })) return undefined
     const reader: Reader = this.readers.get(groupId) ?? { controller: new AbortController(), verified: false }
     this.readers.set(groupId, reader)
     const lifetime = signal ? AbortSignal.any([signal, reader.controller.signal]) : reader.controller.signal
@@ -320,17 +323,20 @@ export class PrivateSessions {
       const offer = await dispatch('groups.features', { groupId }, lifetime)
       if (lifetime.aborted) refuse()
       const methods = offer?.methods
-      // Native offers these only after the private-v0 echo for this Group, behind the
-      // sealed client and the Group's signed authority mode. Native checks each release.
-      if (!Array.isArray(methods) || !methods.every(key => typeof key === 'string') ||
+      // The native proof and the complete method set must arrive together on
+      // this watch. A handover hint alone cannot authorize a private operation.
+      if (offer?.private !== true || offer.partial !== undefined || offer.next !== undefined ||
+          (offer.groupId !== undefined && offer.groupId !== groupId) ||
+          !Array.isArray(methods) || !methods.every(key => typeof key === 'string') ||
+          new Set(methods).size !== methods.length ||
           !operations.every(key => methods.includes(key))) {
         revoke()
         return undefined
       }
       reader.verified = true
-    } catch (error) {
+    } catch {
       if (!signal?.aborted || !reader.verified) revoke()
-      throw error
+      refuse()
     }
     const call = async (method: string, input: unknown, abort: AbortSignal) => {
       const op = operations.find(key => key === method)
@@ -342,8 +348,10 @@ export class PrivateSessions {
         if (live.aborted) refuse()
         return result
       } catch (error) {
-        if (!live.aborted && error instanceof DomainRpcError &&
-            ['cannot_check', 'access_denied', 'stale_revision', 'readers_changed', 'trust_failed',
+        // Only the refusal that revoked this reader can survive its own abort.
+        if (live.aborted && (abort.aborted || signal?.aborted || !(error instanceof DomainRpcError) || live.reason !== error)) refuse()
+        if (error instanceof DomainRpcError &&
+            ['cannot_check', 'access_denied', 'stale_revision', 'readers_changed', 'owner_changed', 'trust_failed',
               'reset_required', 'update_required', 'unsupported', 'pass_required', 'stale_generation'].includes(error.code)) revoke()
         throw error
       }

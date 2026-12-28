@@ -24,6 +24,10 @@ export interface GroupRespondersDeps {
   /** Whose Groups the client holds now (`ManagedHosted.groupsOwner`). Undefined while that can't be told. */
   owner: () => string | undefined
   models: ResponderModels
+  route?: (id: string) => Pick<ResponderSettings, 'instanceId' | 'model'> | undefined
+  personal?: (binding: NonNullable<Kept['personal']>, asker: string, signal: AbortSignal) =>
+    Promise<{ pin: string; instructions: string } | undefined>
+  recoverPersonal?: (groupId: string, botId: string, signal: AbortSignal) => Promise<NonNullable<Kept['personal']> | undefined>
   codec?: () => SecretCodec
   /** A missing proof holds work. Runner preferences never establish authority. */
   rights?: (groupId: string) => Authority | undefined | Promise<Authority | undefined>
@@ -38,6 +42,8 @@ type Access = { info: GroupInfo; channel: ChannelInfo }
 /** One bot with one version of its settings. A save or pause replaces it, and nothing of the old one goes on. */
 type Run = {
   kept: Bot
+  /** A restored personal cursor must first be matched to the native owner. */
+  restoreOwner?: boolean
   /** Its name on the Group's watch. */
   connection: string
   over: AbortController
@@ -156,9 +162,35 @@ export class GroupResponders {
   /** Pauses the disk does not say yet, by bot ID. They hold until Mousse closes. */
   private readonly unkept = new Map<string, Bot>()
   private reload?: NodeJS.Timeout
+  private discovering?: AbortController
 
   constructor(private readonly deps: GroupRespondersDeps) {
     this.store = new ResponderStore(deps.root, deps.profileId, deps.codec ?? createSecretCodec)
+  }
+
+  async admitted(personal: NonNullable<Kept['personal']>) {
+    const { groupId, channelId, memberId, botId, admission, mousseBotId } = personal
+    const { account } = this.mine()
+    const existing = this.runs.get(botId)
+    if (existing) {
+      // A phone status replay may arrive while startup is waiting for the
+      // same owner record. Wake that run without resetting its cursor.
+      const saved = existing.kept.personal
+      if (saved && isAt(existing.kept, personal) && saved.owner === personal.owner &&
+          saved.mousseBotId === mousseBotId && saved.opId === personal.opId && existing.trouble)
+        void this.kick(existing)
+      return
+    }
+    // Establish the feed cursor even if this device has no model yet.
+    const route = this.deps.route?.(mousseBotId) ?? { instanceId: '', model: '' }
+    const opId = operation('personal', botId)
+    const bot: Bot = {
+      v: 1, profile: this.deps.profileId, account, groupId, channelId, memberId, botId, opId,
+      personal, name: admission.name, instructions: '', allowed: [memberId], instanceId: route.instanceId, model: route.model,
+      enrolled: true, expectedRevision: '0', enabled: true, saves: [{ opId, request: opId }]
+    }
+    this.keep(bot)
+    await this.adopt(bot).begun
   }
 
   /** At startup, and after a link changed. */
@@ -190,7 +222,8 @@ export class GroupResponders {
     if (account !== this.account) {
       this.release()
       try {
-        for (const kept of this.store.load(account)) if (kept.botId) this.adopt(this.unkept.get(kept.botId) ?? (kept as Bot))
+        for (const kept of this.store.load(account)) if (kept.botId)
+          this.adopt(this.unkept.get(kept.botId) ?? (kept as Bot), true)
         this.account = account
       } catch {
         // The keyring can be locked for a while after a start.
@@ -201,10 +234,50 @@ export class GroupResponders {
     }
     for (const run of this.runs.values()) if (this.unkept.has(run.kept.botId)) this.tryKeep(run.kept)
     for (const run of this.runs.values()) if (run.kept.enabled && !run.turn && (run.trouble || !run.watching)) void this.kick(run)
+    if (this.deps.recoverPersonal && !this.discovering) {
+      const scan = this.discovering = new AbortController()
+      void this.discover(account, scan.signal).catch(() => {
+        // A lost session or unavailable list can be retried on the next wake.
+      }).finally(() => {
+        if (this.discovering === scan) this.discovering = undefined
+      })
+    }
+  }
+
+  /** A committed add can outlive both the request and this process. Only
+   * look up bots whose key is here and for which no runner was restored. */
+  private async discover(account: string, signal: AbortSignal) {
+    const still = () => !signal.aborted && this.started && this.account === account && this.owner() === account
+    const seen = new Set<string>()
+    let cursor: string | undefined
+    do {
+      const page = await this.deps.groups.call('groups.list', cursor ? { cursor } : {}, signal, true, { still })
+      for (const group of page.groups) {
+        if (!still()) return
+        if (group.discovered || group.unreachable || group.joinedId) continue
+        const { groupId } = group
+        try {
+          const bots = runHere(await this.deps.groups.managed('groups.bots.list', { groupId }, { still }), groupId)
+          for (const botId of bots) {
+            if (!still()) return
+            if (this.runs.has(botId)) continue
+            const binding = await this.deps.recoverPersonal?.(groupId, botId, signal).catch(() => undefined)
+            if (still() && binding?.groupId === groupId && binding.botId === botId && binding.memberId === group.myMemberId)
+              await this.admitted(binding)
+          }
+        } catch {
+          // One inaccessible Group must not prevent recovery in the next.
+        }
+      }
+      cursor = page.next
+      if (!cursor || seen.has(cursor)) return
+      seen.add(cursor)
+    } while (still())
   }
 
   /** This profile left or deleted that Group. */
   left(groupId: string): void {
+    this.discovering?.abort()
     for (const run of [...this.runs.values()]) if (run.kept.groupId === groupId) this.forget(run)
     try {
       this.store.deleteGroup(groupId)
@@ -223,7 +296,7 @@ export class GroupResponders {
     if (!still()) throw refusal('unavailable')
     if (info.myMemberId !== at.memberId) throw refusal('access_denied')
     for (const run of known) if (this.current(run) && !info.bots.some((bot) => bot.botId === run.kept.botId)) this.forget(run)
-    const bots = [...this.runs.values()].filter((run) => isAt(run.kept, at)).map((run): Responder => {
+    const bots = [...this.runs.values()].filter((run) => !run.kept.personal && isAt(run.kept, at)).map((run): Responder => {
       const { botId, name, instructions, instanceId, model, allowed, everyone, followUp } = run.kept
       return {
         botId,
@@ -271,7 +344,7 @@ export class GroupResponders {
     if (!validPause(input)) throw refusal('invalid_params')
     this.mine(input.account)
     const run = this.runs.get(input.botId)
-    if (!run || !isAt(run.kept, input)) throw refusal('not_found')
+    if (!run || run.kept.personal || !isAt(run.kept, input)) throw refusal('not_found')
     const { botId, saves } = run.kept
     // What was asked before and is not done must not turn it on again.
     const over = [...(this.open.get(botId) ?? [])].map(([opId, request]): SavedAs => ({ opId, request, edit: true, over: true }))
@@ -292,7 +365,7 @@ export class GroupResponders {
     if (!still()) throw refusal('unavailable')
     const { opId } = change
     const asked: SavedAs = { opId, request: requestOf(change), ...(change.botId ? { edit: true as const } : {}) }
-    const here = [...this.runs.values()].filter((run) => isAt(run.kept, change))
+    const here = [...this.runs.values()].filter((run) => !run.kept.personal && isAt(run.kept, change))
     const repeats = here.find((run) => savedBy(run.kept, opId))
     let made = change.botId ? here.find((run) => run.kept.botId === change.botId) : (repeats ?? here.find((run) => run.kept.unfinished && run.kept.name === change.name))
     if (change.botId && !made) throw refusal('not_found')
@@ -456,13 +529,14 @@ export class GroupResponders {
   }
 
   /** The bot goes on with these settings, and the ones before are over. */
-  private adopt(kept: Bot): Run {
+  private adopt(kept: Bot, restored = false): Run {
     const old = this.runs.get(kept.botId)
     if (old) this.retire(old)
     let begin = () => {}
     const begun = new Promise<void>((resolve) => (begin = resolve))
     const run: Run = {
       kept,
+      restoreOwner: restored && !!kept.personal && !!this.deps.recoverPersonal,
       connection: `group-responder:${++this.connections}`,
       over: new AbortController(),
       seen: 0,
@@ -502,6 +576,8 @@ export class GroupResponders {
   }
 
   private release(): void {
+    this.discovering?.abort()
+    this.discovering = undefined
     this.life = {}
     clearTimeout(this.reload)
     for (const run of [...this.runs.values()]) this.drop(run)
@@ -569,6 +645,7 @@ export class GroupResponders {
     const value = await this.deps.rights?.(run.kept.groupId)
     this.mustLive(run)
     if (run.seen !== seen) throw refusal('withdrawn')
+    if (run.kept.personal && !checked(value)) throw refusal('cannot_check')
     if (!value || typeof value !== 'object' || (checked(value) ? !value.still() : typeof value.permit !== 'function')) throw refusal('cannot_check')
     run.authority = value
     if (!run.kept.enrolled) this.commit(run, { enrolled: true })
@@ -578,7 +655,12 @@ export class GroupResponders {
   private async turn(run: Run): Promise<void> {
     await this.authority(run)
     if (run.checked !== run.seen || run.trouble) await this.access(run)
-    if (!run.watching) await this.watch(run)
+    if (!run.watching) {
+      await this.watch(run)
+      // Opening the first watch changes the scope of the permission session.
+      if (checked(run.authority) && !run.authority.still()) await this.authority(run)
+    }
+    if (run.restoreOwner) await this.restoreOwner(run)
     if (run.kept.cursor === undefined) this.commit(run, { cursor: (await this.mentions(run)).head, pending: undefined })
     for (;;) {
       if (run.kept.pending?.reply !== undefined) await this.post(run, true)
@@ -596,6 +678,29 @@ export class GroupResponders {
       }
       if (passed) this.commit(run, {})
     }
+  }
+
+  private async restoreOwner(run: Run) {
+    const { personal, groupId, botId, channelId, memberId } = run.kept
+    const { authority, seen } = run
+    if (!personal || !checked(authority)) throw refusal('cannot_check')
+    const fresh = await this.deps.recoverPersonal?.(groupId, botId, run.over.signal)
+    this.mustLive(run)
+    if (!fresh || seen !== run.seen || !authority.still() || fresh.groupId !== groupId ||
+        fresh.channelId !== channelId || fresh.botId !== botId || fresh.memberId !== memberId ||
+        fresh.mousseBotId !== personal.mousseBotId || fresh.owner !== personal.owner ||
+        fresh.opId !== personal.opId || fresh.admission.owner !== personal.admission.owner)
+      throw refusal('cannot_check')
+    const next = { ...run.kept, personal: fresh, name: fresh.admission.name }
+    if (fresh.epoch !== personal.epoch) {
+      // No pending response or unread question crosses the login boundary.
+      // Re-prime from the live head even if the earlier watch stayed online.
+      delete next.pending
+      delete next.cursor
+    }
+    this.keep(next)
+    run.kept = next
+    run.restoreOwner = false
   }
 
   private async watch(run: Run): Promise<void> {
@@ -717,7 +822,29 @@ export class GroupResponders {
         const row = page.mentions.find(m => m.cursor === question.cursor)
         if (!row || row.channelId !== channelId || row.messageId !== messageId || row.memberId !== memberId ||
             row.truncated || createHash('sha256').update(row.text).digest('hex') !== hash) return
-        if (!row.allowed) return
+        if (row.allowed !== true) return
+        const { personal } = run.kept
+        if (personal) {
+          const selected = this.deps.route?.(personal.mousseBotId)
+          if (!selected || !this.offered(selected)) throw new NoModel()
+          const { instanceId, model } = selected
+          const route = () => {
+            const current = this.deps.route?.(personal.mousseBotId)
+            return current?.instanceId === instanceId && current.model === model && this.offered(selected)
+          }
+          const proof = await this.deps.personal?.(personal, memberId, run.over.signal)
+          if (!still()) continue
+          if (!proof) return
+          if (!route()) throw new NoModel()
+          const grant = operation('personal', groupId, channelId, botId, messageId, memberId, access.info.revision, proof.pin, instanceId, model)
+          if (old && old.proof?.grant !== grant) return
+          run.kept = { ...run.kept, instanceId, model }
+          return {
+            still: () => still() && route(), proof: { grant, textDigest: hash }, instructions: proof.instructions,
+            publish: (opId: string, text: string, current: () => boolean) =>
+              this.deps.groups.managed('groups.bots.reply', { groupId, botId, opId, channelId, text, replyTo: messageId }, { still: current })
+          }
+        }
         const rights = await authority.call('groups.rights.read', { groupId, botId }, run.over.signal)
         if (!still()) continue
         if (rights.groupId !== groupId || rights.botId !== botId || rights.personal !== false ||
@@ -732,6 +859,7 @@ export class GroupResponders {
             this.deps.groups.managed('groups.bots.reply', { groupId, botId, opId, channelId, text, replyTo: messageId }, { still: current })
         }
       }
+      if (run.kept.personal) return
       const permit = await authority.permit({ groupId, channelId, botId, hostId, memberId, messageId, textDigest: hash }, run.over.signal)
       this.mustLive(run)
       if (!still()) continue
@@ -755,7 +883,10 @@ export class GroupResponders {
     }
     this.mustLive(run)
     const page = mentionsPage(reply, groupId, botId, after)
-    if (!guard.still() || page.mentions.some(row => (row.allowed !== undefined) !== checked(authority))) throw refusal('cannot_check')
+    if (!guard.still()) throw refusal('cannot_check')
+    // A personal row without a decision cannot become a fresh question if
+    // a grant is added later. Other rows in this page can still be answered.
+    if (!run.kept.personal && page.mentions.some(row => (row.allowed !== undefined) !== checked(authority))) throw refusal('cannot_check')
     return page
   }
 
@@ -774,6 +905,7 @@ export class GroupResponders {
     const { cursor, messageId, memberId, text } = mention
     const { pending, channelId } = run.kept
     const asks = pending?.messageId === messageId ? pending.asks : 0
+    if (run.kept.personal && mention.allowed !== true) return false
     if (mention.channelId !== channelId || mention.allowed === false || mention.truncated || !isGroupMessageText(text) || asks >= ASKS) return false
     const permit = await this.permitted(run, mention, createHash('sha256').update(text).digest('hex'))
     if (!permit) return false
@@ -787,7 +919,10 @@ export class GroupResponders {
     run.asking = { pending: current, stop }
     let reply = ''
     try {
-      reply = fitted(await untilStopped((async () => this.deps.models.reply(settingsOf(run.kept), text, signal))(), signal))
+      reply = fitted(await untilStopped((async () => this.deps.models.reply({
+        ...settingsOf(run.kept),
+        instructions: permit.instructions ?? run.kept.instructions
+      }, text, signal))(), signal))
     } catch (error) {
       this.mustLive(run)
       if (!stop.signal.aborted) console.warn('[groups] a bot could not answer', { code: codeOf(error) ?? (error as Error)?.name })
@@ -852,7 +987,7 @@ export class GroupResponders {
   /** The bot chosen to follow this one up: another one of the same person, run here, in this channel. */
   private follower({ kept }: { kept: ResponderPlace & Pick<Kept, 'account' | 'followUp'> & { botId?: string } }, info?: GroupInfo): Run | undefined {
     const to = kept.followUp ? this.runs.get(kept.followUp) : undefined
-    if (!to || to.kept.botId === kept.botId || to.kept.account !== kept.account || !isAt(to.kept, kept)) return undefined
+    if (!to || to.kept.personal || to.kept.botId === kept.botId || to.kept.account !== kept.account || !isAt(to.kept, kept)) return undefined
     return !info || info.bots.some((bot) => bot.botId === to.kept.botId && bot.ownerMemberId === kept.memberId) ? to : undefined
   }
 }

@@ -53,6 +53,8 @@ export function bindDelegation(wakes: DelegationWakes, profileId: string, resolv
     if (!current()) return
     const job = await source.verified(profileId, groupId, requestId, session)
     if (!job || !current() || job.lifetime.aborted) return
+    const expires = job.expires
+    if (typeof expires !== 'number' || !Number.isSafeInteger(expires) || expires <= Date.now()) return
     const lifetime = AbortSignal.any([session, job.lifetime])
     const signed = structuredClone(job.signed)
     const { request, fence, call } = signed
@@ -134,7 +136,8 @@ export function bindDelegation(wakes: DelegationWakes, profileId: string, resolv
       ports,
       async open(value, abort) {
         // DelegationWakes has already checked the envelope's Group, request and wake IDs.
-        const envelope = value as { signed: unknown; selection: unknown }
+        const envelope = value as { signed: unknown; selection: unknown; expires: unknown }
+        if (envelope.expires !== expires || expires <= Date.now()) return
         const { profileId: _profile, ...native } = signed
         if (native.kind === 'run') Reflect.deleteProperty(native, 'isolatedProfileId')
         if (abort.aborted || !isDeepStrictEqual(envelope.signed, native) ||

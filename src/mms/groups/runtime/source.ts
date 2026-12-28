@@ -117,12 +117,25 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
       let scoped = requests && !requests.lifetime.aborted
         ? { ...roles, ...nativeRequestHandlers(groupId, requests) }
         : roles
-      const personal = session.rights && sealed && !sealed.lifetime.aborted
-        ? groups.personalOwner(groupId) ?? (session.personal.length
-          ? (await groups.liveOwner?.(groupId, session, sealed.lifetime))?.port : undefined)
-        : undefined
+      const registered = session.rights && sealed && !sealed.lifetime.aborted ? groups.personalOwner(groupId) : undefined
+      const owner = !registered && session.rights && sealed && !sealed.lifetime.aborted && session.personal.length
+        ? await groups.liveOwner?.(groupId, session, sealed.lifetime) : undefined
+      const personal = registered ?? owner?.port
       if (personal) {
-        scoped = personalManagement(id, groupId, personal, scoped)
+        scoped = personalManagement(id, groupId, personal, scoped, owner && session.watch ? {
+          watch: session.watch, ownerKey: owner.ownerKey, still: session.still,
+          async renew(abort) {
+            const next = await groups.permissionSession(groupId, abort)
+            if (!next?.watch || next.watch !== session.watch || !next.still() || !next.rights ||
+                session.personal.some(key => !next.personal.includes(key)) ||
+                session.methods.some(key => !next.methods.includes(key))) return
+            const reader = await groups.privateSession(groupId, abort)
+            if (!reader || reader.lifetime.aborted || !next.still()) return
+            const renewed = await groups.liveOwner(groupId, next, reader.lifetime)
+            if (!renewed || renewed.ownerKey !== owner.ownerKey || !next.still()) return
+            return { watch: next.watch, ownerKey: renewed.ownerKey, port: renewed.port, still: next.still }
+          }
+        } : undefined)
         for (const key of personalMethods) if (!session.personal.includes(key)) delete scoped[key]
         for (const key of ['groups.rights.read', 'groups.rights.save'] as const)
           if (!session.methods.includes(key)) delete scoped[key]

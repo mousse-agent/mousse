@@ -10,8 +10,8 @@ import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { GroupPermissionHandlers } from '../registerPermissions'
 import type { PersonalCatalogue } from '../abilities/personal'
 import { validPermissionInput } from '../validation'
-import { isolatedCalendarSignIn, type CalendarSignInScope } from './isolatedSignIn'
-import { requireCalendarEndpoint } from './isolatedTools'
+import { calendarResourceId, isolatedCalendarSignIn, type CalendarSignInScope } from './isolatedSignIn'
+import { requireCalendarEndpoint, type IsolatedToolScope } from './isolatedTools'
 
 export const calendarMethods = [
   'groups.tools.list', 'groups.tools.signIn', 'groups.tools.cancel', 'groups.tools.remove'
@@ -33,6 +33,7 @@ export type CalendarOwner = (identity: CalendarIdentity) => CalendarSettingsScop
 export type PersonalCalendars = {
   isolatedProfileId: string
   lifetime: AbortSignal
+  installation(resourceId: string): { isolatedProfileId: string; installationId: string; providerCalendarId: string }
   choices(signal: AbortSignal): Promise<PersonalCatalogue['calendars']>
 }
 
@@ -271,6 +272,16 @@ function createSettings(scope: CalendarSettingsScope) {
     current(period)
     return {
       isolatedProfileId, lifetime: period,
+      installation(resourceId) {
+        current(period)
+        for (const { installationId, calendars } of catalogue) {
+          for (const { providerCalendarId } of calendars) {
+            if (calendarResourceId(isolatedProfileId, installationId, providerCalendarId) === resourceId)
+              return { isolatedProfileId, installationId, providerCalendarId }
+          }
+        }
+        return fail()
+      },
       choices: signal => guarded(groupId, AbortSignal.any([period, signal]), async live => {
         const rows = new Map<string, PersonalCatalogue['calendars'][number]>()
         for (const { installationId } of providers.values()) {
@@ -290,5 +301,29 @@ function createSettings(scope: CalendarSettingsScope) {
       })
     }
   }
-  return { handlers, signIn, personal, close }
+  // Only an already selected, authenticated owner pin can be used by the worker.
+  // The worker still verifies the signed selection and checks the grant at dispatch.
+  function work(bindings: IsolatedToolScope['bindings'],
+    selected: Pick<IsolatedToolScope['approvals'][number], 'calendar' | 'pin'>): IsolatedToolScope | undefined {
+    const { lifetime: period } = personal()
+    const { calendar, pin } = structuredClone(selected)
+    if (!pin.grantId || pin.profileId !== isolatedProfileId) return
+    const server = servers.find(row => row.installationId === pin.installationId)
+    const entry = catalogue.find(row => row.installationId === pin.installationId)
+    if (!server || server.configRevision !== pin.configRevision ||
+        !entry?.tools.some(tool => tool.kind === pin.kind && tool.toolName === pin.toolName)) return
+    const match = entry.calendars.find(row =>
+      calendarResourceId(isolatedProfileId, pin.installationId, row.providerCalendarId) === calendar)
+    if (!match) return
+    return {
+      profileId, groupId, isolatedProfileId, isolatedProfileRoot, settings, bindings, signIn, lifetime: period,
+      approvals: [{ calendar, pin, server: structuredClone(server), providerCalendarId: match.providerCalendarId }],
+      active(p, g, id) {
+        if (p !== profileId || g !== groupId || id !== isolatedProfileId || period.aborted) return false
+        current(period)
+        return true
+      }
+    }
+  }
+  return { handlers, signIn, personal, work, close }
 }

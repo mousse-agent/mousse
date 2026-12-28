@@ -103,10 +103,10 @@ describe('thread expiry', () => {
   }, 60_000)
 
   it('checks the times it is given, and keeps a subagent with its root', async () => {
-    const created = (await gui('threads.create', { name: 'Timed', expiresAt: new Date(Date.now() + 86_400_000).toISOString(), expiryStopsRun: true })) as { thread: { id: string; expiresAt?: string; expiryStopsRun?: true } }
+    const created = (await gui('threads.create', { name: 'Timed', expiryMs: 86_400_000, expiryStopsRun: true })) as { thread: { id: string; expiresAt?: string; expiryStopsRun?: true } }
     expect(created.thread.expiresAt).toBeDefined()
     expect(created.thread.expiryStopsRun).toBe(true)
-    await expect(gui('threads.create', { name: 'Past', expiresAt: new Date(Date.now() - 1000).toISOString() })).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(gui('threads.create', { name: 'Past', expiryMs: -1000 })).rejects.toMatchObject({ code: 'invalid_params' })
     await expect(gui('threads.setExpiry', { threadId: created.thread.id, expiresAt: new Date(Date.now() + 400 * 86_400_000).toISOString() })).rejects.toMatchObject({ code: 'invalid_params' })
     await expect(gui('threads.setExpiry', { threadId: created.thread.id, expiresAt: 'tomorrow' })).rejects.toMatchObject({ code: 'invalid_params' })
     const removed = (await gui('threads.setExpiry', { threadId: created.thread.id, expiresAt: null })) as { thread: { expiresAt?: string; expiryStopsRun?: true } }

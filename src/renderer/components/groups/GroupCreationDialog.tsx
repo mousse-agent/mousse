@@ -10,6 +10,7 @@ import {
 import { useGroupCreations } from '../../stores/groupCreations'
 import { Select } from '../ui/Select'
 import { GroupFact, GroupPane } from './GroupPane'
+import { ServerToTrust } from './ServerToTrust'
 import { useGroupCreation } from './useGroupCreation'
 import '../../styles/groups.css'
 
@@ -17,6 +18,7 @@ const titles = {
   draft: undefined,
   link: 'Connect your server',
   review: 'Confirm your server',
+  trust: 'Trust this server?',
   signIn: 'Sign in to create your Group'
 }
 
@@ -32,7 +34,7 @@ export function GroupCreationPane({
   close: () => void
 }) {
   const flow = useGroupCreation(session, close)
-  const { step, busy, server, candidate, input, codeInput, error } = flow
+  const { step, busy, server, candidate, asked, input, codeInput, error } = flow
   const projects = useLocalProjects()
   const online = useGroupsStore((s) => s.online)
   const [usage, setUsage] = useState<{used: number; limit: number}>()
@@ -127,6 +129,7 @@ export function GroupCreationPane({
     ),
     link: <p>Paste the setup link and code from your server.</p>,
     review: undefined,
+    trust: undefined,
     signIn: (
       <p>Signing in links this device to your account so you can create and open Groups here.</p>
     )
@@ -153,7 +156,8 @@ export function GroupCreationPane({
             </>
           )}
           {step === 'link' && action('Review server', flow.discover)}
-          {step === 'review' && action('Connect', flow.confirm)}
+          {step === 'review' && action('Connect', () => flow.confirm())}
+          {step === 'trust' && action('Trust server', () => flow.confirm(true))}
           {step === 'signIn' && (
             <>
               <button
@@ -242,8 +246,12 @@ export function GroupCreationPane({
           <p>Check that this key matches the one your server shows.</p>
           <code>{candidate.fingerprint}</code>
           <p>You can create Groups here. Server operators can read messages.</p>
+          {candidate.trust === 'new' && (
+            <p>You haven’t used this server before. Connect to ask it who it is. Nothing is saved yet.</p>
+          )}
         </>
       )}
+      {step === 'trust' && asked && <ServerToTrust server={asked} from="your server" />}
       {step === 'signIn' && secret('Paste code', () => flow.signIn(true))}
       {error && <p role="alert">{error}</p>}
       <div role="status" className="group-create-status">

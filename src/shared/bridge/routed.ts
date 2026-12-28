@@ -1011,16 +1011,18 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // own, and the thread gets the nearest stricter one its model has. Neither key is ever dropped. A chat made early
   // (`prepare`) may leave both out: its mode is a choice until its first turn starts (`permissionModeSettled`), and the
   // first message's `expect.permissionMode` is that choice.
+  // Version 11: `requestId`, a window's: the chat's id follows from it (`threadIdOfRequest`), so asking again after a lost
+  // answer finds the same chat. Never droppable: without it a second one would be made.
   'threads.create': write(
     'computer',
-    ['name', 'projectId', 'worktreeEnabled', 'startedFromProjectId', ROUTED_AGENT_KEY, 'hidden', 'subagent', 'baseBranch', 'readOnly', 'prepare', 'model', 'permissionMode'],
+    ['name', 'projectId', 'worktreeEnabled', 'startedFromProjectId', ROUTED_AGENT_KEY, 'hidden', 'subagent', 'baseBranch', 'readOnly', 'prepare', 'model', 'permissionMode', 'requestId'],
     // A window here may also say which bot answers (`answeredAs`); another computer may not (it is not a key here).
     { ...THREAD_AND_PROJECT, params: { bots: ['answeredAs.botId'] } },
     {
       via: 'backend',
       required: ['name'],
-      version: ROUTED_AGENT_METHODS['threads.create'],
-      since: { [ROUTED_AGENT_KEY]: ROUTED_AGENT_METHODS['threads.create'], hidden: 3, subagent: 4, baseBranch: 6, readOnly: 7, prepare: 8, model: 10, permissionMode: 10 }
+      version: 11,
+      since: { [ROUTED_AGENT_KEY]: ROUTED_AGENT_METHODS['threads.create'], hidden: 3, subagent: 4, baseBranch: 6, readOnly: 7, prepare: 8, model: 10, permissionMode: 10, requestId: 11 }
     }
   ),
   'projects.rename': write('project', ['projectId', 'name'], THREAD_AND_PROJECT, { required: ['name'] }),

@@ -335,7 +335,7 @@ export type GroupPermissionCalls = GroupDraftCalls & {
   'groups.tools.signIn': [Group & { toolId: string; attemptId: string }, GroupCalendarProvider]
   'groups.tools.cancel': [Group & { attemptId: string }, Record<string, never>]
   'groups.tools.remove': [Group & { toolId: string; opId: string }, Record<string, never>]
-  'groups.personal.add': [Channel & Omit<BotRightsChange, 'botId' | 'rolesVersion'> & { mousseBotId: string; snapshotId: string; opId: string }, { botId: string }]
+  'groups.personal.add': [Channel & Omit<BotRightsChange, 'botId' | 'rolesVersion'> & { mousseBotId: string; snapshotId: string; opId: string }, { botId: string; placed?: boolean; placement?: 'pending' | 'refused' }]
 
   /** For the windows of this computer alone, never routed: what waits here, of every Group, and what can't be told yet. */
   'groups.phone.review.list': [Record<string, never>, { requests: PhoneBotReview[] }]
@@ -371,11 +371,12 @@ export const GROUP_PERMISSION_METHODS = [
 
 /** Only a direct action in the local app may authorize these changes. */
 export const GROUP_CONSENT_METHODS: ReadonlySet<string> = new Set([
+  'groups.server.trust',
   'groups.roles.save', 'groups.roles.remove', 'groups.rights.save', 'groups.rights.agree',
   'groups.personal.add', 'groups.phone.review.confirm', 'groups.approvals.decide', 'groups.approvals.revise', 'groups.approvals.end',
   'groups.requests.confirm', 'groups.requests.mine',
   'groups.tools.signIn', 'groups.tools.remove'
-] satisfies GroupPermissionMethod[])
+] satisfies (GroupPermissionMethod | 'groups.server.trust')[])
 
 /**
  * Whether one of these changes needs the system's own check (Touch ID, Windows Hello) beside the press in Mousse. A plain
@@ -408,6 +409,6 @@ export type GroupMessageMark = {
 
 /**
  * Refusals a window has words for, beside those of every Group request. `not_confirmed`: the person did not confirm it
- * with the system, so it was never sent.
+ * with the system, so it was never sent. `readers_not_ready`: somebody chosen has no device yet that could open it.
  */
-export type GroupPermissionCode = 'not_confirmed' | 'readers_changed' | 'stale_revision' | 'not_available' | 'cannot_check' | 'approval_void' | 'expired'
+export type GroupPermissionCode = 'not_confirmed' | 'readers_changed' | 'readers_not_ready' | 'stale_revision' | 'not_available' | 'cannot_check' | 'approval_void' | 'expired'

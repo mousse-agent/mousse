@@ -177,6 +177,9 @@ import { NetEngineService } from './netEngine/NetEngineService'
 import { fullDevices } from './netEngine/fullDevices'
 import { loginStartQuestion } from './netEngine/loginStart'
 import { GroupService } from './groups/GroupService'
+import { managedCalendarOwner } from './groups/runtime/managedCalendar'
+import { personalAnswer } from './groups/runtime/personalAnswer'
+import { bindCalendarWorker } from './groups/runtime/calendarWorker'
 import { digest as groupChoiceDigest } from './groups/abilities/inputs'
 import { GroupResponders } from './groups/bots/GroupResponders'
 import { responderModels } from './groups/bots/responderModel'
@@ -1996,15 +1999,13 @@ export class MmsProfileServices {
       })
     })
     this.platform.onDispose(() => this.groups.close())
+    if (this.personalBots && opts?.groupCalendarOwner && opts.groupCalendarJobs)
+      this.platform.onDispose(bindCalendarWorker(this.groups, opts.groupCalendarJobs))
     if (this.personalBots) this.groups.setPersonalProfile({
       chat: this.personalBots.service,
-      calendarOwner: identity => {
-        if (identity.profileId !== this.profileId) return
-        const scope = opts?.groupCalendarOwner?.(identity)
-        if (scope && scope.settings !== this.settings &&
-            !pathsOverlap(canonicalPathSync(scope.isolatedProfileRoot), canonicalPathSync(this.homeDir)))
-          return scope
-      },
+      admitted: binding => this.groupResponders.admitted(binding),
+      calendarOwner: opts?.groupCalendarOwner && managedCalendarOwner(
+        this.installationHome, this.homeDir, this.profileId, opts.groupCalendarOwner),
       choices: async signal => {
         const registry = await this.skillsRegistry.discover({ refresh: true })
         const skills = []
@@ -2066,6 +2067,31 @@ export class MmsProfileServices {
       profileId: this.profileId,
       groups: this.groups,
       models: responderModels(harness),
+      recoverPersonal: this.personalBots ? async (groupId, botId, signal) => {
+        const session = await this.groups.permissionSession(groupId, signal)
+        if (!session?.still() || !session.rights) return
+        const live = await this.groups.liveOwner(groupId, session, signal)
+        const record = await live?.runner(botId, signal)
+        if (session.still()) return record?.binding
+        return undefined
+      } : undefined,
+      route: id => {
+        const row = this.personalBotStore?.registry(id)
+        const selection = row?.model?.rows?.talk ?? row?.model?.selection
+        if (row && !row.deletedAt && !row.pausedReason && !row.pausedUntil && selection)
+          return { instanceId: selection.instanceId, model: selection.model }
+        return undefined
+      },
+      personal: async (binding, asker, signal) => {
+        const { groupId } = binding
+        const session = await this.groups.permissionSession(groupId, signal)
+        if (!session?.still() || !session.rights) return
+        const live = await this.groups.liveOwner(groupId, session, signal)
+        if (!live) return
+        const proof = await personalAnswer(binding, asker, live, signal)
+        if (session.still()) return proof
+        return undefined
+      },
       owner: () => {
         if (this.requests.stopping) return undefined
         const owner = managedHosted.groupsOwner()

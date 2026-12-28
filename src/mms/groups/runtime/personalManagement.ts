@@ -4,6 +4,7 @@ import { GroupPersonalBots, personalBotStore, type PersonalOwnerStream } from '.
 import type { GroupPermissionHandlers } from '../registerPermissions'
 import { validPermissionInput } from '../validation'
 import { createPersonalRightsHandlers, type PersonalRightsPort } from './personalRights'
+import { readPlacement } from './nativePersonal'
 
 export const personalMethods = ['groups.personal.list', 'groups.personal.add'] as const
 type Rights = 'groups.rights.read' | 'groups.rights.save'
@@ -28,6 +29,20 @@ export interface PersonalManagementPort extends PersonalRightsPort {
   classify(botId: string, signal: AbortSignal): Promise<Classification | undefined>
 }
 
+/** A permission event can retire the reader while its own write returns.
+ * Only the composition can prove continuity of the watch and native login. */
+export interface PersonalRenewal {
+  watch: object
+  ownerKey: string
+  still(): boolean
+  renew(signal: AbortSignal): Promise<{
+    watch: object
+    ownerKey: string
+    port: PersonalManagementPort
+    still(): boolean
+  } | undefined>
+}
+
 function check(ok: unknown, code = 'cannot_check'): asserts ok {
   if (!ok) throw new DomainRpcError(code, 'Bot permissions could not be confirmed.')
 }
@@ -35,7 +50,7 @@ function check(ok: unknown, code = 'cannot_check'): asserts ok {
 const id = (value: string) => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value)
 
 export function personalManagement(profileId: string, groupId: string, port: PersonalManagementPort,
-  ordinary: GroupPermissionHandlers): GroupPermissionHandlers {
+  ordinary: GroupPermissionHandlers, renewal?: PersonalRenewal): GroupPermissionHandlers {
   const { memberId, stay, lifetime } = port
   const methods = new Set(port.methods)
   const handlers = { ...ordinary }
@@ -44,12 +59,13 @@ export function personalManagement(profileId: string, groupId: string, port: Per
     port.groupId === groupId && port.memberId === memberId && port.stay === stay
   if (!profileId || !id(groupId) || !id(memberId) || typeof stay !== 'string' || !stay.trim() || !bound()) return handlers
 
-  async function run<T>(caller: AbortSignal | undefined, action: (signal: AbortSignal) => Promise<T>) {
+  async function run<T>(caller: AbortSignal | undefined, action: (signal: AbortSignal) => Promise<T>,
+    deliver = bound) {
     const signal = caller ? AbortSignal.any([caller, lifetime]) : lifetime
     check(bound() && !signal.aborted)
     try {
       const result = await action(signal)
-      check(bound() && !signal.aborted)
+      check(!caller?.aborted && deliver())
       return result
     } catch (error) {
       const code = bound() && !signal.aborted && error instanceof DomainRpcError &&
@@ -59,17 +75,17 @@ export function personalManagement(profileId: string, groupId: string, port: Per
     }
   }
 
-  async function classify(botId: string, signal: AbortSignal) {
-    check(bound() && !signal.aborted)
-    const proof = await port.classify(botId, signal)
-    check(bound() && !signal.aborted && proof?.current === true && proof.profileId === profileId &&
+  async function classify(botId: string, signal: AbortSignal, reader = port, live = bound) {
+    check(live() && !signal.aborted)
+    const proof = await reader.classify(botId, signal)
+    check(live() && !signal.aborted && proof?.current === true && proof.profileId === profileId &&
       proof.groupId === groupId && proof.memberId === memberId && proof.stay === stay && proof.botId === botId)
     if (proof.kind === 'personal') check(proof.ownerStay === stay, 'access_denied')
     else check(proof.kind === 'group' && !('ownerStay' in proof))
     return proof.kind
   }
 
-  const personal = createPersonalRightsHandlers({
+  const original: PersonalRightsPort = {
     profileId, groupId, lifetime,
     async read(input, signal) {
       const snapshot = await port.read(input, signal)
@@ -78,25 +94,91 @@ export function personalManagement(profileId: string, groupId: string, port: Per
     },
     async save(input, signal) {
       check(await classify(input.botId, signal) === 'personal' && port.methods.includes('groups.rights.save'))
+      check(!signal.aborted && bound() && (!renewal || renewal.still()))
       return port.save(input, signal)
     }
-  })
+  }
+  const personal = createPersonalRightsHandlers(original)
+
+  // Keep the write on the original binding. Only a confirmed native receipt
+  // unlocks a new reader, never a second write or a retry on an unverified bot.
+  async function confirmSave(edit: GroupPermissionCalls['groups.rights.save'][0], signal: AbortSignal,
+    caller: AbortSignal | undefined, scope: PersonalRenewal) {
+    const { watch, ownerKey } = scope
+    const request = caller ?? new AbortController().signal
+    const originalLive = () => bound() && scope.still() && !signal.aborted &&
+      scope.watch === watch && scope.ownerKey === ownerKey
+    check(watch && ownerKey && originalLive() && port.methods.includes('groups.rights.read'))
+    let committed = false
+    let deliver = originalLive
+    const save = createPersonalRightsHandlers({
+      profileId, groupId, lifetime: request,
+      async save(input) {
+        check(originalLive())
+        const receipt = await original.save(input, signal)
+        committed = true
+        return receipt
+      },
+      async read(input) {
+        if (!committed) return original.read(input, signal)
+        // A single commit may produce a rights event and a revision event.
+        // Retry only a reader that expired while fetching its projection.
+        for (let left = 4; left && !request.aborted; left--) {
+          // Losing the lifetime alone (e.g. calendar logout) is not a permission event.
+          const reader = scope.still() ? { watch, ownerKey, port, still: originalLive } : await scope.renew(request)
+          check(reader && reader.watch === watch && reader.ownerKey === ownerKey)
+          const next = reader.port
+          const period = next.lifetime
+          const abort = AbortSignal.any([request, period])
+          const live = () => !abort.aborted && reader.still() && reader.watch === watch &&
+            reader.ownerKey === ownerKey && reader.port === next && next.lifetime === period && next.profileId === profileId &&
+            next.groupId === groupId && next.memberId === memberId && next.stay === stay &&
+            [...methods].every(method => next.methods.includes(method))
+          if (!reader.still()) continue
+          check(live())
+          try {
+            check(await classify(input.botId, abort, next, live) === 'personal')
+            const snapshot = await next.read(input, abort)
+            check(live() && snapshot.memberId === memberId && snapshot.rolesVersion === edit.rolesVersion)
+            check(await classify(input.botId, abort, next, live) === 'personal')
+            deliver = live
+            return snapshot
+          } catch (error) {
+            if (reader.still() || request.aborted) throw error
+          }
+        }
+        throw new DomainRpcError('cannot_check', 'Bot permissions could not be confirmed.')
+      }
+    })['groups.rights.save']!
+    const result = await save(edit, request)
+    check(deliver())
+    return { result, deliver }
+  }
 
   function route<M extends Rights>(method: M) {
-    return (input: GroupPermissionCalls[M][0], caller?: AbortSignal) => run(caller, async signal => {
-      check(validPermissionInput(method, input) && input.groupId === groupId, 'invalid_params')
-      const copy = structuredClone(input)
-      const { botId } = copy
-      const kind = await classify(botId, signal)
-      const selected = kind === 'personal' ? personal : ordinary
-      if (kind === 'personal') check(methods.has(method) && port.methods.includes(method), 'not_available')
-      const handle = selected[method] as ((p: GroupPermissionCalls[M][0], s: AbortSignal) => Promise<BotRights>) | undefined
-      check(handle, 'not_available')
-      const result = await handle(copy, signal)
-      check(result.groupId === groupId && result.botId === botId && result.personal === (kind === 'personal'))
-      check(await classify(botId, signal) === kind && (kind === 'group' || port.methods.includes(method)))
-      return result
-    })
+    return (input: GroupPermissionCalls[M][0], caller?: AbortSignal) => {
+      let deliver = bound
+      return run(caller, async signal => {
+        check(validPermissionInput(method, input) && input.groupId === groupId, 'invalid_params')
+        const copy = structuredClone(input)
+        const { botId } = copy
+        const kind = await classify(botId, signal)
+        const selected = kind === 'personal' ? personal : ordinary
+        if (kind === 'personal') check(methods.has(method) && port.methods.includes(method), 'not_available')
+        if (kind === 'personal' && renewal && method === 'groups.rights.save') {
+          check(validPermissionInput('groups.rights.save', copy))
+          const confirmed = await confirmSave(copy, signal, caller, renewal)
+          deliver = confirmed.deliver
+          return confirmed.result
+        }
+        const handle = selected[method] as ((p: GroupPermissionCalls[M][0], s: AbortSignal) => Promise<BotRights>) | undefined
+        check(handle, 'not_available')
+        const result = await handle(copy, signal)
+        check(result.groupId === groupId && result.botId === botId && result.personal === (kind === 'personal'))
+        check(await classify(botId, signal) === kind && (kind === 'group' || port.methods.includes(method)))
+        return result
+      }, () => deliver())
+    }
   }
   if (ordinary['groups.rights.read'] || methods.has('groups.rights.read')) handlers['groups.rights.read'] = route('groups.rights.read')
   if (ordinary['groups.rights.save'] || methods.has('groups.rights.save')) handlers['groups.rights.save'] = route('groups.rights.save')
@@ -121,12 +203,13 @@ export function personalManagement(profileId: string, groupId: string, port: Per
   })
   if (methods.has('groups.personal.add')) handlers['groups.personal.add'] = (input, caller) => run(caller, async signal => {
     check(validPermissionInput('groups.personal.add', input) && input.groupId === groupId, 'invalid_params')
-    const { botId } = await bots('groups.personal.add', signal).add(input)
+    const result = await bots('groups.personal.add', signal).add(input)
+    const { botId } = result
     // The add has already returned a receipt. A failed disclosure check cannot
     // settle it as refused. Keep the operation ID for an exact journal retry.
     check(id(botId) && await classify(botId, signal).catch(() => undefined) === 'personal' &&
       port.methods.includes('groups.personal.add'))
-    return { botId }
+    return { botId, ...readPlacement(result) }
   })
   return handlers
 }

@@ -19,11 +19,12 @@ import { createRoleHandlers } from './runtime/roles'
 import type { GroupAudience, GroupPermissionCalls, GroupPermissionEvent } from '../../shared/groupPermissions'
 import { DelegationWakes } from './runtime/wakes'
 import { sameReader, type OwnerSession } from './runtime/ownerSession'
-import { calendarSettings, type CalendarSettingsScope } from './runtime/calendarSettings'
+import { calendarSettings, type CalendarIdentity, type CalendarSettingsScope } from './runtime/calendarSettings'
+import { revisionFromValue } from '../integrations/revision'
 import { personalMethods, type PersonalManagementPort } from './runtime/personalManagement'
 import { PhoneReviews } from './runtime/phoneReviews'
 import { PrivateSessions, privateCapabilities, publicationCapabilities, requestOps, type Dispatch, type PrivateOp, type PublicationOp } from './runtime/session'
-import { command, groupClientInstalled, groupServerLocalOnly, groupProfileProvisioned, Replies, spawnGroupClient, type GroupChild } from './pipe'
+import { command, groupClientInstalled, groupServerLocalOnly, groupProfileProvisioned, provisionEmptyProfile, Replies, spawnGroupClient, type GroupChild } from './pipe'
 import type { GroupMessageCache } from './messageCache'
 import type { UnsentMessages } from './unsentMessages'
 import { chatMethods, methods, readChannelAudience, validAudienceInput, validCachedInput, validInput, validReply, validUnwatchReply, validWatchAck, validWatchInput, watchEvent } from './validation'
@@ -39,12 +40,18 @@ const errors = new Set([
   'busy',
   'stale_revision',
   'readers_changed',
+  'readers_not_ready',
+  'approval_void',
+  'owner_changed',
   'cannot_check',
   'not_available',
   'earlier_access',
   'id_conflict',
   'limit',
   'trust_failed',
+  'changed',
+  'blocked_address',
+  'not_confirmed',
   'storage_unavailable',
   // Group management: a page or operation this client cannot use with this server.
   'update_required',
@@ -196,6 +203,7 @@ const PIPE_VERSION = 2
 const REPLY_PARTS = 'groups.reply.parts'
 /** The client takes a request in parts, so one save can name everyone in a large Group. */
 const REQUEST_PARTS = 'groups.request.parts'
+type CalendarRead = 'groups.wake.verified' | 'groups.wake.open'
 
 function hello(value: unknown): value is { version: typeof PIPE_VERSION; capabilities: GroupCapability[] } {
   if (
@@ -314,7 +322,7 @@ class Session {
   }
 
   async call<T>(
-    method: GroupMethod | ManagedOp | PrivateOp | PublicationOp | 'groups.wake.take' | 'groups.audience',
+    method: GroupMethod | ManagedOp | PrivateOp | PublicationOp | CalendarRead | 'groups.wake.take' | 'groups.audience',
     input: unknown,
     requireChat: boolean,
     valid: (value: unknown) => value is T,
@@ -418,7 +426,7 @@ class Session {
   }
 
   private exchange<T>(
-    op: GroupMethod | ManagedOp | PrivateOp | PublicationOp | 'groups.wake.take' | 'groups.audience' | 'hello' | typeof GROUP_WATCH | typeof GROUP_UNWATCH,
+    op: GroupMethod | ManagedOp | PrivateOp | PublicationOp | CalendarRead | 'groups.wake.take' | 'groups.audience' | 'hello' | typeof GROUP_WATCH | typeof GROUP_UNWATCH,
     input: unknown,
     valid: (value: unknown) => value is T,
     hold?: Pending['hold']
@@ -705,12 +713,13 @@ export class GroupService {
     if (!profile || !methods || !admissionOps.every(op => methods.includes(op))) return
     let release: (() => void) | undefined
     return livePersonal({
-      profileId: this.profileId, groupId, lifetime, methods,
+      profileId: this.profileId, groupId, lifetime,
+      methods: session.ownerTools && session.rights ? [...methods, 'groups.owner.tools.observe'] : methods,
       current: () => session.still() && this.personalProfile === profile,
       calendars: identity => {
         const previous = this.calendars.get(groupId)
         const scope = session.ownerTools && session.rights ? profile.calendarOwner?.({ ...identity }) : undefined
-        const key = JSON.stringify(identity)
+        const key = revisionFromValue(identity)
         const login = scope && this.calendarLogins.get(scope)
         if (!scope || scope.ownerId !== identity.owner || scope.groupId !== groupId ||
             scope.profileId !== this.profileId || scope.isolatedProfileId === identity.nativeProfile ||
@@ -863,6 +872,10 @@ export class GroupService {
   /** Whether this app ships the chat Group client, whether or not this profile has a chat profile yet. */
   clientShipped(): boolean {
     return this.installed()
+  }
+
+  prepareLocalProfile() {
+    if (!this.disposed && this.clientShipped() && !this.clientInstalled()) provisionEmptyProfile(this.home)
   }
 
   private readonly changed = (reason: 'send' | 'open' | 'list' | 'disconnect' = 'disconnect') => {
@@ -1204,6 +1217,20 @@ export class GroupService {
       else this.readers.permissionsChanged(groupId, value.what)
       return true
     }
+    if (value.ev === 'groups.changed' && value.reason === 'permissions' && value.what === 'features') {
+      const { groupId, watchId } = value
+      if (session !== this.session) return true
+      if (typeof groupId !== 'string' || !ID.test(groupId) ||
+          (watchId !== undefined && (typeof watchId !== 'string' || !/^[1-9]\d{0,19}$/.test(watchId))) ||
+          Object.keys(value).some(key => !['ev', 'reason', 'what', 'groupId', 'watchId'].includes(key)))
+        return false
+      const watch = this.watches.get(groupId)
+      if (!watch || watch.session !== session || (watchId !== undefined && watchId !== watch.watchId)) return true
+      watch.permissionEpoch = Symbol()
+      if (!watchId || !this.liveReaderWatch(watch)) this.readers.invalidate(groupId)
+      else this.readers.permissionsChanged(groupId, 'rights')
+      return true
+    }
     // Private changes never enter the ordinary Group broadcast, message cache or mention path.
     if (value.ev === 'groups.changed' && value.reason === 'permissions' && value.what === 'private') {
       if (session !== this.session) return true
@@ -1515,9 +1542,11 @@ export class GroupService {
         return result
       } catch (error) {
         if (!(error instanceof Refused)) throw error
-        if (this.session === session && input && typeof input === 'object' && 'groupId' in input &&
-            typeof input.groupId === 'string' && ['access_denied', 'stale_revision', 'readers_changed', 'reset_required', 'trust_failed'].includes(error.code))
-          this.readers.invalidate(input.groupId)
+        const refusal = failure(error.code)
+        if (this.session === session && (!op.startsWith('groups.private.') || !guard || !withdrawn(guard)) &&
+            input && typeof input === 'object' && 'groupId' in input &&
+            typeof input.groupId === 'string' && ['access_denied', 'stale_revision', 'readers_changed', 'owner_changed', 'reset_required', 'trust_failed'].includes(error.code))
+          this.readers.invalidate(input.groupId, refusal)
         // Older clients reject the extra field. Only repeat this read, never drop the server from an add.
         if (deviceList && sent !== input && error.code === 'invalid_request') {
           sent = input
@@ -1550,7 +1579,7 @@ export class GroupService {
         if (renewed && without('access_denied')) continue
         if (error.code === 'busy') console.warn('[groups] server busy', { op })
         // Only the fixed code leaves this process; events stay here.
-        throw failure(error.code)
+        throw refusal
       }
     }
   }
@@ -1777,6 +1806,73 @@ export class GroupService {
     if (!entry) return
     if (entry.still()) return entry.settings.handlers
     entry.close()
+  }
+
+  /** Local worker only. A wake never gives the window access to sealed request inputs. */
+  async calendarSession(groupId: string, signal: AbortSignal): Promise<(OwnerSession & { nativeProfile: string }) | undefined> {
+    const offer = await this.permissionSession(groupId, signal)
+    if (!offer?.watch || !offer.ownerTools || !offer.rights || !offer.still()) return
+    const reader = await this.privateSession(groupId, signal)
+    if (!reader || reader.lifetime.aborted || !offer.still()) return
+    const owner = await this.liveOwner(groupId, offer, reader.lifetime)
+    const session = this.session
+    if (!owner || !session || !offer.still() || owner.port.lifetime.aborted) return
+    const stop = new AbortController()
+    const lifetime = AbortSignal.any([signal, owner.port.lifetime, stop.signal])
+    const actor = { memberId: owner.port.memberId, stay: owner.port.stay }
+    return {
+      profileId: this.profileId, nativeProfile: owner.nativeProfile, groupId,
+      ownerId: owner.owner, epoch: owner.epoch, actor, lifetime, now: Date.now,
+      async call(method, input, abort) {
+        if ((method !== 'groups.wake.verified' && method !== 'groups.wake.open') ||
+            !input || typeof input !== 'object' || !('groupId' in input) || input.groupId !== groupId ||
+            !('requestId' in input) || typeof input.requestId !== 'string' || !/^[0-9a-f]{32}$/.test(input.requestId) ||
+            ('fence' in input) !== (method === 'groups.wake.open') ||
+            Object.keys(input).length !== (method === 'groups.wake.open' ? 3 : 2)) throw failure('access_denied')
+        const payload = structuredClone(input)
+        const active = AbortSignal.any([lifetime, abort])
+        const still = () => !active.aborted && offer.still()
+        try {
+          await owner.verify(active)
+          const reply = await session.call(method, payload, true,
+            (value): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value),
+            { still })
+          if (!still() || reply.events.length) throw failure('cannot_check')
+          await owner.verify(active)
+          if (!still()) throw failure('cannot_check')
+          return reply.result
+        } catch (error) {
+          stop.abort()
+          throw error
+        }
+      }
+    }
+  }
+
+  async calendarPin(identity: CalendarIdentity, selection: {
+    resourceId: string; isolatedProfileId: string; installationId: string; digest: string
+  }, signal: AbortSignal) {
+    const { groupId } = identity
+    const entry = this.calendars.get(groupId)
+    const { resourceId, isolatedProfileId, installationId, digest } = selection
+    if (!entry || signal.aborted || entry.key !== revisionFromValue(identity) || !entry.still() ||
+        entry.scope.isolatedProfileId !== isolatedProfileId || !installationId) return
+    const period = entry.settings.personal()
+    const live = AbortSignal.any([signal, period.lifetime])
+    if (live.aborted || period.installation(resourceId).installationId !== installationId) return
+    const choices = await entry.settings.signIn.discover(installationId, live)
+    if (live.aborted || this.calendars.get(groupId) !== entry || !entry.still()) return
+    const matches = choices?.filter(row => row.calendar === resourceId && row.digest === digest &&
+      row.pin.installationId === installationId && row.pin.profileId === isolatedProfileId &&
+      row.pin.grantId && revisionFromValue(row.pin) === digest)
+    if (matches?.length === 1) return { calendar: resourceId, pin: structuredClone(matches[0].pin) }
+  }
+
+  calendarWork(identity: CalendarIdentity,
+    ...args: Parameters<NonNullable<ReturnType<typeof calendarSettings>>['work']>) {
+    const entry = this.calendars.get(identity.groupId)
+    if (!entry || entry.key !== revisionFromValue(identity) || !entry.still()) return
+    return entry.settings.work(...args)
   }
 
   hasCalendarOwner() {

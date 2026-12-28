@@ -156,6 +156,19 @@ it('sends nothing to readers the person has not seen, and gives the words back',
   expect(open).toEqual([])
 })
 
+it('says that somebody chosen can’t read it yet, and keeps the words behind the lock', async () => {
+  await start('priya')
+  await press('Private')
+  await choose('Scout')
+  await type('Ask privately', 'Are you around?')
+  service.fail.set('groups.private.start', { code: 'readers_not_ready' })
+  await enter('Ask privately')
+  await until(() => expect(text()).toContain('hasn’t opened this Group on a device yet, so they couldn’t read this. Nothing was sent.'))
+  expect(text()).not.toContain('Can’t confirm yet')
+  expect(box('Ask privately')!.value).toBe('Are you around?')
+  expect(open).toEqual([])
+})
+
 it('sends nothing privately while the Group’s server is away, as somebody may be added meanwhile', async () => {
   await start('priya')
   await until(() => expect(replies()).toBeTruthy())
@@ -339,6 +352,7 @@ it('shows a changed card before anything can be allowed', async () => {
   await press('Allow Once')
   await until(() => expect(text()).toContain('Something changed, so this was not sent.'))
   expect(button('Allow Once')).toBeUndefined()
+  Object.assign(service.cards[0], { state: 'open' })
   await press('Check again')
   await until(() => expect(button('Allow Once')).toBeTruthy())
   expect(sent('groups.approvals.decide')).toMatchObject([{ digest: 'd1' }])

@@ -14,6 +14,7 @@ import type { LlmProviderOption, MousseSettings } from '../../src/shared/setting
 import type { Thread } from '../../src/shared/types'
 import { resetComputerModelsForTest } from '../../src/renderer/lib/computerModels'
 import { model, snapshot } from '../providerSnapshotFixture'
+import { idOfCreate } from './requestedThread'
 import { act } from './testAct'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -58,6 +59,8 @@ let host: HTMLElement
 /** The thread as the computer that runs it has it, by id. */
 let daemon: Map<string, Thread>
 let calls: Array<[string, ...unknown[]]>
+/** The thread made last. */
+let made: string | undefined
 
 const record = (name: string, ...args: unknown[]) => calls.push([name, ...structuredClone(args)])
 /** One write of a thread's model or mode: its settings revision moves on. */
@@ -91,12 +94,13 @@ function stubBridge(where: Where, accounts: 1 | 2): void {
         return write(id, { modelOverride: selection })
       },
       // Made with the model it is given, else the first account's, as the profile's last-used one.
-      create: async (_name: unknown, projectId: string, opts: { model?: Thread['modelOverride']; node?: string; started?: boolean }) => {
+      create: async (_name: unknown, projectId: string, opts: { model?: Thread['modelOverride']; node?: string; started?: boolean; requestId?: string }) => {
         record('create', projectId, opts)
-        const id = opts.node ? `${opts.node}:thread-made` : 'thread-made'
-        const made = { id, name: 'New Chat', projectId, createdAt: now, updatedAt: now, settingsRevision: 0, modelOverride: opts.model ?? FIRST_MODEL, ...(opts.node ? { node: opts.node } : {}), ...(opts.started ? { startedAt: now, firstSendPending: true } : {}) } as unknown as Thread
-        daemon.set(id, made)
-        return made
+        const id = await idOfCreate(opts)
+        made = id
+        const thread = { id, name: 'New Chat', projectId, createdAt: now, updatedAt: now, settingsRevision: 0, modelOverride: opts.model ?? FIRST_MODEL, ...(opts.node ? { node: opts.node } : {}), ...(opts.started ? { startedAt: now, firstSendPending: true } : {}) } as unknown as Thread
+        daemon.set(id, thread)
+        return thread
       },
       get: async (id: string) => daemon.get(id) ?? null,
       select: async () => undefined,
@@ -211,6 +215,7 @@ beforeEach(async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   Element.prototype.scrollIntoView ??= () => {}
   daemon = new Map()
+  made = undefined
   calls = []
   resetComputerModelsForTest()
   // Each test reads this computer's listing afresh.
@@ -256,7 +261,6 @@ describe.each(WHERE)('the second account picked for a new chat on %s', (where) =
     const shown = buttonText()
 
     await send('Fix the build')
-    const made = [...daemon.keys()].find((id) => id.endsWith('thread-made'))
     expect(made, 'a thread was made').toBeDefined()
     expect(daemon.get(made!)?.modelOverride).toMatchObject({ instanceId: SECOND, model: 'gemini-4-neon' })
     const sent = calls.find((call) => call[0] === 'send')!

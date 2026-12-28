@@ -735,6 +735,8 @@ function AddSheet({ view, onClose }: { view: GroupView; onClose(): void }) {
   const [sent, setSent] = useState<Omit<GroupPermissionCalls['groups.personal.add'][0], 'opId'> | undefined>(left)
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState(left ? CANT_CONFIRM : '')
+  /** Added, but not put in the chosen channel yet. Shows Close only so it is never added again. */
+  const [added, setAdded] = useState<{ botName: string; placement: 'pending' | 'refused' }>()
   const place = sent ? group.channels.find((c) => c.channelId === sent.channelId) : channel
   // One that was sent may count as joined already, before this window was told that it went through.
   const bots = value?.bots.filter((b) => !b.joined || b.mousseBotId === sent?.mousseBotId) ?? []
@@ -763,20 +765,37 @@ function AddSheet({ view, onClose }: { view: GroupView; onClose(): void }) {
     }
     void useGroupsStore.getState().reread()
     permissionsChanged({ groupId, what: 'audience' })
+    if (answer.done.placed === false && answer.done.placement) {
+      setSent(undefined)
+      return setAdded({ botName: bot.name, placement: answer.done.placement })
+    }
     onClose()
   }
+  const where = place ? `#${place.name}` : 'that channel'
   return (
     <SheetFrame
-      title={place ? 'Add your bot to #' + place.name : 'Add your bot'}
+      title={added ? `${added.botName} added` : place ? 'Add your bot to #' + place.name : 'Add your bot'}
       busy={busy}
       onClose={onClose}
       footer={
-        <button type="button" className="settings-btn ui-btn-primary" disabled={busy || !online || !now || changed || !!missing} onClick={() => void add()}>
-          {sent ? 'Try again' : `Add ${bot?.name ?? 'bot'}`}
-        </button>
+        added ? (
+          <button type="button" className="settings-btn" onClick={onClose}>
+            Close
+          </button>
+        ) : (
+          <button type="button" className="settings-btn ui-btn-primary" disabled={busy || !online || !now || changed || !!missing} onClick={() => void add()}>
+            {sent ? 'Try again' : `Add ${bot?.name ?? 'bot'}`}
+          </button>
+        )
       }
     >
-      {!value ? (
+      {added ? (
+        <p role="status">
+          {added.placement === 'pending'
+            ? `${added.botName} was added, but it isn’t in ${where} yet.`
+            : `${added.botName} was added, but it couldn’t be put in ${where}. You can add it there from the channel.`}
+        </p>
+      ) : !value ? (
         failed ? <p role="alert">Can’t show your bots right now.</p> : <DelayedLoader size="small" label="Loading" />
       ) : !bots.length ? (
         <p>All of your bots are here already.</p>
@@ -827,8 +846,8 @@ function AddSheet({ view, onClose }: { view: GroupView; onClose(): void }) {
           )}
         </>
       )}
-      {missing && !problem && <p role="status">{missing}</p>}
-      {problem && <p role="alert">{problem}</p>}
+      {!added && missing && !problem && <p role="status">{missing}</p>}
+      {!added && problem && <p role="alert">{problem}</p>}
     </SheetFrame>
   )
 }

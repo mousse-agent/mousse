@@ -5314,6 +5314,122 @@ it('returns to the link with a clear message when the setup code is refused', as
   expect(button('Review server')).toBeTruthy()
 })
 
+const newServer = { host: 'groups.example', fingerprint: 'ab'.repeat(32), network: 'private' as const, expires: Date.now() + 3600e3 }
+function joinNewServer(trust: 'new' | 'changed' = 'new') {
+  const port = enableJoin(api)
+  port['groups.connect'] = async () => ({
+    kind: 'standalone', candidateId: 'c1', expires: Date.now() + 3600e3, host: newServer.host, fingerprint: newServer.fingerprint, trust
+  })
+  const confirm = vi.fn(async (input: Parameters<typeof port['groups.confirm']>[0]) => {
+    const { operationId, candidateId, decision } = input
+    return decision === 'connect'
+      ? { operationId, candidateId, state: 'trust' as const, server: newServer }
+      : { operationId, candidateId, state: 'ready' as const }
+  })
+  port['groups.confirm'] = confirm
+  return { port, confirm }
+}
+
+it('trusts a new private server only from what it answered, and then goes on to the name', async () => {
+  const { confirm } = joinNewServer()
+  await mount()
+  await reviewInvitation()
+  expect(document.body.textContent).toContain('You haven’t used this server before')
+  expect(find('Trust server')).toBeUndefined()
+  await click('Continue')
+  expect(document.body.textContent).toContain('Trust this server?')
+  expect(document.body.textContent).toContain('on your own network')
+  expect(document.body.textContent).toContain(newServer.fingerprint)
+  expect(find('Join')).toBeUndefined()
+  await click('Trust server')
+  expect(confirm.mock.calls.map(([input]) => input.decision)).toEqual(['connect', 'trust'])
+  expect(confirm.mock.calls[1][0]).toMatchObject({ fingerprint: newServer.fingerprint })
+  expect(button('Join')).toBeTruthy()
+})
+
+it.each([
+  ['not_confirmed', 'was not confirmed', 'Continue'],
+  ['unavailable', 'Could not reach this server', 'Continue'],
+  ['expired', 'took too long', 'Continue'],
+  ['blocked_address', 'can’t connect to this address', 'Continue'],
+  ['changed', 'identity has changed', 'Review invitation'],
+  ['trust_failed', 'not the one the link names', 'Review invitation']
+])('says why a new server was not trusted (%s), and where to go on', async (errorCode, words, next) => {
+  const { port, confirm } = joinNewServer()
+  const join = vi.spyOn(port, 'groups.join')
+  await mount()
+  await reviewInvitation()
+  await click('Continue')
+  confirm.mockImplementationOnce(async ({ operationId, candidateId }) => ({ operationId, candidateId, state: 'failed', errorCode }) as never)
+  await click('Trust server')
+  expect(document.body.querySelector('[role="alert"]')?.textContent).toContain(words)
+  expect(button(next)).toBeTruthy()
+  expect(find('Join')).toBeUndefined()
+  expect(join).not.toHaveBeenCalled()
+})
+
+it('checks a new server again when the answer to trusting it was lost', async () => {
+  const { confirm } = joinNewServer()
+  await mount()
+  await reviewInvitation()
+  await click('Continue')
+  confirm.mockRejectedValueOnce(new Error())
+  await click('Trust server')
+  expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('Could not tell whether this server was added')
+  expect(find('Trust server')).toBeUndefined()
+  // It was saved: nobody is asked a second time.
+  confirm.mockImplementationOnce(async ({ operationId, candidateId }) => ({ operationId, candidateId, state: 'ready' }))
+  await click('Continue')
+  expect(button('Join')).toBeTruthy()
+})
+
+it('offers no way on when the server of an invitation has another identity than the trusted one', async () => {
+  const { confirm } = joinNewServer('changed')
+  await mount()
+  await reviewInvitation()
+  expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('identity has changed')
+  expect(find('Continue')).toBeUndefined()
+  expect(find('Trust server')).toBeUndefined()
+  await click('Back')
+  expect(button('Review invitation')).toBeTruthy()
+  expect(confirm).not.toHaveBeenCalled()
+})
+
+it('refuses to show a server for trust that is not the one in the invitation', async () => {
+  const { confirm } = joinNewServer()
+  confirm.mockImplementationOnce(async ({ operationId, candidateId }) => ({
+    operationId, candidateId, state: 'trust', server: { ...newServer, fingerprint: 'cd'.repeat(32) }
+  }))
+  await mount()
+  await reviewInvitation()
+  await click('Continue')
+  expect(find('Trust server')).toBeUndefined()
+  expect(document.body.textContent).toContain('not the one the link names')
+})
+
+it('trusts a new server of its own before pairing, and Back from there trusts nothing', async () => {
+  const port = await startCreation()
+  port['groups.connect'] = async () => ({ candidateId: 'c1', host: newServer.host, fingerprint: newServer.fingerprint, trust: 'new', capabilities: ['create'] })
+  const confirm = vi.fn(async (input: Parameters<typeof port['groups.confirm']>[0]) =>
+    input.decision === 'connect' ? { state: 'trust' as const, server: newServer } : { state: 'ready' as const, serverHandle: 'own' })
+  port['groups.confirm'] = confirm
+  const link = async () => {
+    await type('Setup link', crypto.randomUUID())
+    await type('Setup code', '123456')
+    await click('Review server')
+    await click('Connect')
+  }
+  await click('selfhost your spaces')
+  await link()
+  expect(document.body.textContent).toContain('Trust this server?')
+  await click('Back')
+  expect(button('Review server')).toBeTruthy()
+  expect(confirm.mock.calls.map(([input]) => input.decision)).toEqual(['connect'])
+  await link()
+  await click('Trust server')
+  expect(button('Create on ' + newServer.host)).toBeTruthy()
+})
+
 it('hides your own server when the client does not offer pairing', async () => {
   const port = api.enableCreation()
   delete port.servers

@@ -1,9 +1,10 @@
 import type { AbilityResource, BotRights, GroupRoles } from '../../../shared/groupPermissions'
 import { DomainRpcError, type BridgeCaller } from '../../protocol/domainRegistry'
 import { GroupPersonalBots, personalBotStore } from '../abilities/personal'
-import { nativePersonal, type NativePersonalSession } from './nativePersonal'
+import { nativePersonal, readPlacement, type NativePersonalSession } from './nativePersonal'
 import { phoneAuthority, phoneJournal, phoneOutcome, type PhoneEvidence } from './phoneAuthority'
 import { phoneRequest } from './phoneRequests'
+import { validRunner } from './personalAnswer'
 import type { PhoneReviews } from './phoneReviews'
 import type { PersonalManagementPort } from './personalManagement'
 import type { CalendarIdentity, CalendarOwner, PersonalCalendars } from './calendarSettings'
@@ -13,9 +14,16 @@ export const admissionOps = ['groups.owner.session', 'groups.personal.list', 'gr
 export const phoneOps = ['groups.personal.phone.reserve', 'groups.personal.phone.pending',
   'groups.personal.phone.status', 'groups.personal.phone.expire', 'groups.personal.phone.end',
   'groups.personal.phone.confirm', 'groups.personal.phone.revoke'] as const
-export type PersonalOp = typeof admissionOps[number] | typeof phoneOps[number] | 'groups.rights.read' | 'groups.rights.save'
+export type PersonalOp = typeof admissionOps[number] | typeof phoneOps[number] | 'groups.rights.read' | 'groups.rights.save' |
+  'groups.owner.tools.observe'
 export type PersonalProfile = Pick<PersonalManagementPort, 'chat'> & Pick<NativePersonalSession, 'choices'> & {
+  admitted?(binding: PersonalBinding): Promise<void>
   calendarOwner?: CalendarOwner
+}
+export type PersonalBinding = {
+  groupId: string; channelId: string; botId: string; mousseBotId: string; opId: string
+  memberId: string; epoch: string; owner: string
+  admission: import('../abilities/personal').PersonalAdmission
 }
 export type PhonePeer = {
   caller: BridgeCaller
@@ -55,8 +63,13 @@ function ownerRights(row: Record<string, unknown>, choices: Awaited<ReturnType<P
   const abilities = row.abilities.map(ability => {
     check(ability && typeof ability === 'object')
     if (ability.scope === undefined) {
-      check(ability.tools === undefined)
-      return ability
+      if (ability.tools === undefined) return ability
+      // Native personal_rights::project omits an empty scope while still emitting tools: [].
+      check((ability.abilityId === 'free_busy' || ability.abilityId === 'create_event') &&
+        Array.isArray(ability.tools) && ability.tools.length === 0)
+      const rest = { ...ability }
+      delete rest.tools
+      return rest
     }
     check(Array.isArray(ability.scope) && (ability.tools === undefined || Array.isArray(ability.tools)))
     const pins = new Map<string, string>()
@@ -74,7 +87,11 @@ function ownerRights(row: Record<string, unknown>, choices: Awaited<ReturnType<P
     check(!pins.size)
     return { ...ability, scope }
   })
-  return { ...row, skills, abilities } as BotRights
+  // Keep native runner details, including sealed skill text, out of the rights snapshot.
+  const { groupId, botId, version, set, about, privateAnswers, groupOwner, agreements } = row
+  return { groupId, botId, version, personal: true, canEdit: true, about, skills, abilities,
+    groupOwner, agreements, ...(set !== undefined && { set }),
+    ...(privateAnswers !== undefined && { privateAnswers }) } as BotRights
 }
 
 /** Compare native identities only with native identities. The desktop profile
@@ -113,7 +130,40 @@ export async function livePersonal(live: Live, profile: PersonalProfile) {
     await verify(signal)
     const allowed = () => current() && !signal.aborted && (!guard || guard())
     check(allowed())
-    try { return await live.send(op, input, signal, allowed) } finally { await verify(signal) }
+    // A save can invalidate its own epoch. Only its version goes to the
+    // confirmation reader, which must establish the original identity again.
+    try { return await live.send(op, input, signal, allowed) } finally {
+      if (op !== 'groups.rights.save' || current()) await verify(signal)
+    }
+  }
+  async function startResponder(binding: PersonalBinding, signal: AbortSignal) {
+    if (!profile.admitted) return
+    // Native admission has committed. A local runner failure leaves the bot
+    // silent, but cannot undo that commit or justify a second admission.
+    try { await profile.admitted(binding) } catch {
+      console.warn('[Groups] Could not start the admitted personal bot.')
+    }
+    await verify(signal)
+  }
+  // Internal only. Never pass this projection through the management port.
+  async function runner(botId: string, signal: AbortSignal, guard?: () => boolean) {
+    const row = await call('groups.rights.read', { groupId, botId, includeRunner: true }, signal, guard)
+    if (row.groupId !== groupId || row.botId !== botId || row.personal !== true || row.canEdit !== true ||
+        row.set !== true || typeof row.version !== 'number' || !Number.isSafeInteger(row.version) || row.version < 1 ||
+        typeof row.rolesVersion !== 'number' || !Number.isSafeInteger(row.rolesVersion) || row.rolesVersion < 0) return
+    if (!validRunner(row.runner) || (guard && !guard())) return
+    const { mousseBotId, opId, channelId, admission } = row.runner
+    if (admission.owner !== stay || admission.about !== row.about) return
+    const binding: PersonalBinding = { groupId, memberId, botId, channelId, mousseBotId, opId,
+      admission, epoch: initial.epoch, owner: initial.owner }
+    return { binding, version: row.version, rolesVersion: row.rolesVersion }
+  }
+  async function restore(botId: string, opId: string, signal: AbortSignal, guard?: () => boolean) {
+    if (!profile.admitted) return
+    const record = await runner(botId, signal, guard).catch(() => undefined)
+    check(current() && !signal.aborted && (!guard || guard()))
+    if (record?.binding.opId === opId) await startResponder(record.binding, signal)
+    await verify(signal)
   }
   const stream = nativePersonal({
     profileId, memberId, stay, groupId, methods, lifetime, current,
@@ -129,11 +179,24 @@ export async function livePersonal(live: Live, profile: PersonalProfile) {
     },
     async call(method, input, signal) {
       check(method === 'groups.personal.list' || method === 'groups.personal.add')
-      return call(method, input as Record<string, unknown>, signal)
+      const result = await call(method, input as Record<string, unknown>, signal)
+      if (method === 'groups.personal.add' && hex(result.botId) &&
+          Object.keys(result).every(key => key === 'botId' || key === 'placed' || key === 'placement')) {
+        readPlacement(result)
+        const { channelId, mousseBotId, opId, admission } = input as PersonalBinding
+        await startResponder({ groupId, channelId, mousseBotId, opId, admission, botId: result.botId,
+          memberId, epoch: initial.epoch, owner: initial.owner }, signal)
+      }
+      return result
     },
     async lookup(key, signal) {
       const result = await call('groups.personal.status', key, signal)
-      if (result.state === 'committed' && hex(result.botId)) return { state: 'committed', botId: result.botId }
+      if (result.state === 'committed' && hex(result.botId)) {
+        check(Object.keys(result).every(key => key === 'state' || key === 'botId' || key === 'placed' || key === 'placement'))
+        const placed = readPlacement(result)
+        await restore(result.botId, key.opId, signal)
+        return { state: 'committed', botId: result.botId, ...placed }
+      }
       check(result.state === 'absent' || result.state === 'pending' || result.state === 'conflict')
       check(Object.keys(result).length === 1)
       return { state: result.state }
@@ -154,10 +217,26 @@ export async function livePersonal(live: Live, profile: PersonalProfile) {
       check(row.personal === true && row.canEdit === true, 'access_denied')
       const choices = await stream.list(groupId)
       check(row.rolesVersion === undefined || row.rolesVersion === choices.rolesVersion, 'stale_revision')
+      const rights = ownerRights(row, choices)
+      // Only the locally discovered pin goes into the native owner journal.
+      // Never substitute the saved digest when the live account disappeared.
+      if (calendars) for (const ability of rights.abilities) {
+        const { abilityId } = ability
+        if (abilityId !== 'free_busy' && abilityId !== 'create_event') continue
+        for (const { id: resourceId, tools } of choices.calendars) {
+          const digest = tools?.[abilityId]?.digest
+          if (!digest) continue
+          const observed = await call('groups.owner.tools.observe', {
+            groupId, botId: input.botId, abilityId, resourceId, digest, ...calendars.installation(resourceId)
+          }, signal)
+          check(typeof observed.paused === 'boolean')
+          if (observed.paused) ability.paused = 'changed'
+        }
+      }
       await verify(signal)
       const rolesVersion = choices.rolesVersion
       return { current: true, profileId, memberId, botOwnerId: memberId, rolesVersion,
-        rights: ownerRights(row, choices), calendars: choices.calendars, isolatedProfileId: calendars?.isolatedProfileId }
+        rights, calendars: choices.calendars, isolatedProfileId: calendars?.isolatedProfileId }
     },
     async save(input, signal) {
       const row = await call('groups.rights.save', input, signal)
@@ -179,10 +258,17 @@ export async function livePersonal(live: Live, profile: PersonalProfile) {
     const authorized = () => {
       try { auth.check(); return true } catch { return false }
     }
-    const journalCall = (method: string, params: Record<string, string>) => {
+    const journalCall = async (method: string, params: Record<string, string>) => {
       const op = phoneOps.find(candidate => candidate === method)
       check(op && op !== 'groups.personal.phone.confirm' && op !== 'groups.personal.phone.revoke')
-      return call(op, params, signal, authorized)
+      const result = await call(op, params, signal, authorized)
+      if ((op === 'groups.personal.phone.status' || op === 'groups.personal.phone.expire') &&
+          result.state === 'added' && hex(result.botId)) {
+        auth.check()
+        await restore(result.botId, params.opId, signal, authorized)
+        auth.check()
+      }
+      return result
     }
     live.track?.(peer.lifetime, auth.binding, auth.deviceId)
     const catalogue = () => personalBotStore(profile.chat, stream).list(groupId)
@@ -209,9 +295,15 @@ export async function livePersonal(live: Live, profile: PersonalProfile) {
           groupId, opId, phoneIdentity: auth.deviceId, binding: auth.binding, add
         }, signal, authorized)
         auth.check()
+        if (result.state === 'added' && hex(result.botId)) await startResponder({
+          groupId, channelId: input.channelId, mousseBotId: input.mousseBotId, opId, admission,
+          botId: result.botId, memberId, epoch: initial.epoch, owner: initial.owner
+        }, signal)
+        auth.check()
         return phoneOutcome(result)
       }
     }, method, raw)
   }
-  return { port, phone }
+  return { port, phone, runner, ownerKey: JSON.stringify(initial), epoch: initial.epoch, owner: initial.owner,
+    nativeProfile: initial.nativeProfile, verify }
 }
