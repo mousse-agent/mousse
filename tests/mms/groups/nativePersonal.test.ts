@@ -85,6 +85,17 @@ it('does not rebuild a pending or committed operation after losing the reply and
   expect(f.writes).toHaveLength(1)
 })
 
+it('requires new consent if only the verified native snapshot changes', async () => {
+  const f = fixture()
+  const choice = await f.choice()
+  f.roster.snapshotId = '9'.repeat(64)
+  await expect(f.service.add(choice)).rejects.toMatchObject({ code: 'stale_revision' })
+  expect(f.writes).toEqual([])
+  const reviewed = await f.choice()
+  await expect(f.service.add({ ...reviewed, opId: 'fresh' })).resolves.toEqual({ botId })
+  expect(f.writes).toMatchObject([{ snapshotId: f.roster.snapshotId }])
+})
+
 it('requires renewed consent for changed skill text or a new role join at the same version', async () => {
   const f = fixture()
   const first = await f.choice()

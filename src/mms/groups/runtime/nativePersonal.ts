@@ -77,7 +77,9 @@ function roster(value: unknown, groupId: string, memberId: string, stay: string)
   check(new Set(roles.map(r => r.id)).size === roles.length)
   const joined = Array.from(value.joined, (bot: unknown) => { check(token(bot)); return bot })
   check(new Set(joined).size === joined.length)
-  return { snapshotId, catalogue: { current: true, groupId, rolesVersion, owner: stay, groupOwner, members, roles, joined } }
+  return { snapshotId, catalogue: {
+    current: true, groupId, rolesVersion, nativeSnapshotId: snapshotId, owner: stay, groupOwner, members, roles, joined
+  } }
 }
 
 export function nativePersonal(session: NativePersonalSession): PersonalOwnerStream {

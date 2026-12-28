@@ -11,6 +11,8 @@ type Add = GroupPermissionCalls['groups.personal.add']
 /** Owner-local, Group-safe catalogue. The bot's private profile is never a source of instructions. */
 export type PersonalCatalogue = {
   current: boolean
+  /** Bound into the desktop consent digest, never exposed separately to the window. */
+  nativeSnapshotId?: string
   rolesVersion: number
   groupId: string
   owner: string // stay
@@ -136,6 +138,7 @@ function admissionSnapshot(snapshot: PersonalCatalogue): string {
   if (!Number.isSafeInteger(rolesVersion) || rolesVersion < 0)
     throw new DomainRpcError('cannot_check', 'Cannot check the role list.')
   return digest({
+    nativeSnapshotId: snapshot.nativeSnapshotId,
     groupId, owner, groupOwner, rolesVersion, members, roles, enabled, calendars, skills,
     bots: bots.map(({ mousseBotId, name, look, joined }) => ({ mousseBotId, name, look, joined }))
   })
