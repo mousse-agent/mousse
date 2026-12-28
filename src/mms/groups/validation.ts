@@ -184,18 +184,19 @@ const holders = inputList((v) => person(v) || namedRole(v) || everyone(v), undef
 const abilityShape = exact({ abilityId: token, version, to: holders }, {
   scope: inputList(token), tools: inputList(exact({ id: token, digest }), 'id'), alone: flag
 })
-const abilityChange: Rule = value => {
+const abilityChange = (adding: boolean): Rule => value => {
   if (!abilityShape(value)) return false
   const { abilityId, to, scope, tools } = value as GroupPermissionCalls['groups.rights.save'][0]['abilities'][number]
   if (abilityId !== 'free_busy' && abilityId !== 'create_event') return tools === undefined
-  if (!scope?.length) return !to.length && (tools === undefined || (!!scope && !tools.length))
-  return tools?.length === scope.length && tools.every(tool => scope.includes(tool.id))
+  if (!scope) return tools === undefined && (!adding || !to.length)
+  if (adding && ((!scope.length && to.length) || (tools?.length ?? 0) !== scope.length)) return false
+  return (tools ?? []).every(tool => scope.includes(tool.id))
 }
-const rights = {
+const rights = (adding: boolean) => ({
   about: (v: unknown) => typeof v === 'string' && v.length <= 2000 && !/[\u0000\p{Cs}]/u.test(v),
   skills: inputList(token),
-  abilities: inputList(abilityChange, 'abilityId')
-}
+  abilities: inputList(abilityChange(adding), 'abilityId')
+})
 const permissionInputs: Record<GroupPermissionMethod, Rule> = {
   'groups.features': exact(group),
   'groups.audience': (v) => validAudienceInput(v) || exact({ ...channel, conversationId: id })(v),
@@ -216,10 +217,10 @@ const permissionInputs: Record<GroupPermissionMethod, Rule> = {
   'groups.roles.save': exact({ ...revisionChange, name, memberIds: people.memberIds }, { roleId: id }),
   'groups.roles.remove': exact({ ...revisionChange, roleId: id }),
   'groups.rights.read': exact({ ...group, botId: id }),
-  'groups.rights.save': exact({ ...revisionChange, ...rights, botId: id }, { privateAnswers: holders }),
+  'groups.rights.save': exact({ ...revisionChange, ...rights(false), botId: id }, { privateAnswers: holders }),
   'groups.rights.agree': exact({ ...revisionChange, botId: id, agreementId: token, yes: flag }),
   'groups.personal.list': exact(group),
-  'groups.personal.add': exact({ ...channel, ...op, ...rights, mousseBotId: token }, { privateAnswers: holders }),
+  'groups.personal.add': exact({ ...channel, ...op, ...rights(true), mousseBotId: token }, { privateAnswers: holders }),
   'groups.approvals.list': exact({}),
   'groups.approvals.decide': exact({ ...approval, digest, decision: (v) => v === 'once' || v === 'today' || v === 'reject' }),
   'groups.approvals.revise': exact({ ...approval, digest }, {

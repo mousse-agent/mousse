@@ -23,7 +23,9 @@ export interface PersonalRightsSnapshot {
 }
 
 /** Install only for a verified owner stream. Native must resolve exact retries before
- * checking expectedVersion and atomically check owner, Group, grants and live pins.
+ * checking expectedVersion and atomically check owner, Group, grants and supplied pins.
+ * A retained ID without a digest preserves its stored pin and stays disabled.
+ * Return an empty live catalogue when discovery is offline, without losing saved scope.
  * Never fall back to Group admin rights if the owner cannot be confirmed. */
 export interface PersonalRightsPort {
   profileId: string
@@ -108,7 +110,6 @@ function project(snapshot: PersonalRightsSnapshot, target: Read, profileId: stri
     }
     requireValid(abilityId === 'free_busy' || abilityId === 'create_event')
     const choices = resources(abilityId, a.scope ?? [], calendars)
-    requireValid(!to.length || choices.scope.some(item => item.on))
     if (a.paused) choices.paused = 'changed'
     if (abilityId === 'free_busy') {
       requireValid(a.kind === 'read' && a.alone === undefined)
@@ -158,16 +159,26 @@ function checkChoice(edit: Save, rights: BotRights, committed: boolean) {
     if (ability.kind === 'answer') check(choice.scope === undefined && choice.tools === undefined)
     const scope = choice.scope ?? []
     const pins = choice.tools ?? []
-    check(scope.length === pins.length && unique(scope))
+    check(unique(scope) && pins.every(pin => scope.includes(pin.id)))
+    if (!committed && ability.kind !== 'answer' && !pins.length) {
+      // Clearing the final resource must not require resetting existing holders.
+      // An empty or entirely dormant scope cannot grant anyone new access.
+      const existing = subjects(ability.to)
+      requireValid(to.every(subject => existing.includes(subject)) &&
+        (!choice.alone || ability.alone === true), 'invalid_params')
+    }
     for (const key of scope) {
       const pin = pins.find(p => p.id === key)
-      const live = ability.scope?.find(resource => resource.id === key)?.tool
-      // A previous digest never authorizes a changed tool. Every retained selection
-      // needs its exact current digest in this owner edit, even after a partial removal.
-      check(!!pin && !!live && pin.digest === live.digest)
+      const resource = ability.scope?.find(item => item.id === key)
+      if (!pin) {
+        requireValid(resource?.on, committed ? 'cannot_check' : 'invalid_params')
+        if (committed) check(!resource.tool || resource.tool.changed === true || ability.paused === 'changed')
+        continue
+      }
+      check(resource?.tool?.digest === pin.digest && (!committed || !resource?.tool?.changed))
     }
     if (committed) {
-      check(!ability.paused && same(to, subjects(ability.to)) && !!choice.alone === !!ability.alone)
+      check(same(to, subjects(ability.to)) && !!choice.alone === !!ability.alone)
       check(same(scope, (ability.scope ?? []).filter(item => item.on).map(item => item.id)))
     }
   }
@@ -182,6 +193,9 @@ export function createPersonalRightsHandlers(port: PersonalRightsPort): GroupPer
       requireValid(!signal.aborted)
       return {
         rights: project(snapshot, input, profileId),
+        stored: new Map(snapshot.rights.abilities.flatMap(a =>
+          (a.scope ?? []).filter(item => item.on).map(item =>
+            [a.abilityId + ':' + item.id, item.tool?.digest] as const))),
         memberId: snapshot.memberId, installation: snapshot.isolatedProfileId
       }
     } catch (error) {
@@ -203,12 +217,10 @@ export function createPersonalRightsHandlers(port: PersonalRightsPort): GroupPer
       const edit = structuredClone(input)
       const target = { groupId, botId: edit.botId }
       const before = await read(target, signal)
-      // A lost reply may already have advanced the version. Only attempt an exact
-      // replay of the visible result, never rebase an old edit onto a new revision.
-      requireValid(before.rights.version >= edit.expectedVersion, 'stale_revision')
-      if (before.rights.version !== edit.expectedVersion) {
-        try { checkChoice(edit, before.rights, true) } catch { requireValid(false, 'stale_revision') }
-      } else checkChoice(edit, before.rights, false)
+      // The native journal resolves an old operation ID before checking the
+      // expected version. Never rebase it or require a live tool to find a receipt.
+      requireValid(before.rights.version >= edit.expectedVersion)
+      if (before.rights.version === edit.expectedVersion) checkChoice(edit, before.rights, false)
       requireValid(!signal.aborted)
       let receipt: { version: number }
       try {
@@ -222,10 +234,20 @@ export function createPersonalRightsHandlers(port: PersonalRightsPort): GroupPer
       try {
         requireValid(Number.isSafeInteger(receipt.version) && receipt.version > edit.expectedVersion)
         const after = await read(target, signal)
+        const approves = edit.abilities.some(a => a.tools?.length)
         requireValid(!signal.aborted && after.memberId === before.memberId &&
-          after.installation === before.installation && after.rights.groupOwner === before.rights.groupOwner &&
+          (!approves || after.installation === before.installation) && after.rights.groupOwner === before.rights.groupOwner &&
           after.rights.version === receipt.version)
         checkChoice(edit, after.rights, true)
+        for (const ability of edit.abilities) {
+          for (const id of ability.scope ?? []) {
+            const key = ability.abilityId + ':' + id
+            const approval = ability.tools?.find(pin => pin.id === id)
+            requireValid(after.stored.has(key) && (approval
+              ? after.stored.get(key) === approval.digest
+              : before.stored.has(key) && after.stored.get(key) === before.stored.get(key)))
+          }
+        }
         return after.rights
       } catch {
         // The write may have committed. Never fabricate a successful projection from the edit.
