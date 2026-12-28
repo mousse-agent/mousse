@@ -254,7 +254,7 @@ jobs:
           node scripts/nightly-release-assets.mjs upload --tag "v$VERSION" --version "$VERSION" --dir dist --only-feeds --require-assets "$required"
 
   # The other uploads: each waits for its own build, the Linux checks and its own platform's checks, then
-  # uploads its files and after them its update feed, if it has one (Windows on arm64 and the CLIs do not).
+  # uploads its files and after them its update feed, if it has one (the CLIs do not; Windows has one for both architectures, below).
   publish-linux-arm64:
     name: Upload Linux arm64
     needs: [resolve, publish, checks-linux, package-linux-arm64]
@@ -332,6 +332,52 @@ jobs:
           name: mousse-windows-arm64-app
           path: dist
       - run: node scripts/nightly-release-assets.mjs upload --tag "v$VERSION" --version "$VERSION" --dir dist
+
+  # Both Windows architectures read this one feed, so it waits until the arm64 upload has ended too: a feed without the
+  # arm64 installer moves an arm64 Mousse to the x64 app. If arm64 failed, x64 still gets its update.
+  publish-feed-windows:
+    name: Publish Windows feed
+    needs: [resolve, publish-windows-x64, publish-windows-arm64]
+    if: ${{ !cancelled() && needs.publish-windows-x64.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.resolve.outputs.version }}
+      ARM64: ${{ needs.publish-windows-arm64.result }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/mac-update-feed.mjs
+            scripts/nightly-release-assets.mjs
+            scripts/windows-update-feed.mjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24.20.0'
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: windows-feed-*
+          path: feed
+          merge-multiple: true
+      - name: Write and upload the feed
+        run: |
+          mkdir dist
+          feeds=(feed/windows-feed-x64.json)
+          required="Mousse.Setup.$VERSION.exe,Mousse.Setup.$VERSION.exe.blockmap"
+          if [ "$ARM64" = success ]; then
+            feeds+=(feed/windows-feed-arm64.json)
+            required="$required,Mousse.Setup.$VERSION-arm64.exe,Mousse.Setup.$VERSION-arm64.exe.blockmap"
+          else
+            echo "::warning::The Windows feed names x64 only: the arm64 upload ended with $ARM64"
+          fi
+          node scripts/windows-update-feed.mjs dist/nightly.yml "${feeds[@]}"
+          node scripts/nightly-release-assets.mjs upload --tag "v$VERSION" --version "$VERSION" --dir dist --only-feeds --require-assets "$required"
 
   publish-windows-cli-x64:
     name: Upload Windows CLI x64
@@ -439,6 +485,7 @@ jobs:
       - publish-linux-arm64
       - publish-windows-x64
       - publish-windows-arm64
+      - publish-feed-windows
       - publish-windows-cli-x64
       - publish-windows-cli-arm64
       - publish-mac-arm64
