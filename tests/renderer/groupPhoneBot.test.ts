@@ -5,7 +5,7 @@
  */
 import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PhoneBotRequest } from '../../src/renderer/components/groups/GroupPhoneBot'
 import { atlas } from '../fixtures/groups/atlas'
 import { permissions } from '../fixtures/groups/permissions'
@@ -249,4 +249,23 @@ it('shows and adds nothing once this person may not add bots here any more', asy
   await until(() => expect(text()).toContain('Can’t show this right now.'))
   expect(text()).not.toContain('Design')
   expect(find('Add bot')!.disabled).toBe(true)
+})
+
+/**
+ * Still to be met before the app may open this sheet (docs/plans/groups-phone-admission.md, #4323, not approved yet). Only
+ * the service can say that nothing was added: once its reconciled journal found no add and kept, in the same step, that
+ * none may follow. Until then the sheet's own clock, a change it sees and a system check that was not passed prove
+ * nothing. The tests above for these three hold the draft's words, "Nothing was added", and change with it.
+ */
+describe('once the service keeps a lasting end', () => {
+  it.todo('takes Add away when its time is over, and says that nothing was added only after the end was kept')
+  it.todo('takes Add away when something changed, and says that nothing was added only after the end was kept')
+  it.todo('says that nothing was added after a system check that was not passed only after the end was kept')
+  it.todo('closes after Decline only when the end was kept')
+  it.todo('says that it can’t tell when the end could not be read or kept, and never that nothing was added')
+  it.todo('shows the bot as added when the add won over Decline, the end of its time or a change')
+  it.todo('closes at once when the watch of the Group is lost, and shows nothing of the request until the service hands it over again')
+  it.todo('takes no answer that comes after the watch was lost, and shows neither an end nor an add from it')
+  it.todo('closes at once when the phone loses Full access, and stays closed when it gets it back')
+  it.todo('adds nothing with “Try again” in a window that outlived a restart of the service, once the end was kept')
 })
