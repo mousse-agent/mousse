@@ -1,10 +1,10 @@
-import { useId, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import type { ApprovalCard, ApprovalDecision } from '../../../shared/groupPermissions'
 import { AlertTriangle, FileText, X } from '../../lib/icons'
 import { changePermissions, permissionsChanged, showCard } from '../../stores/groupPermissions'
 import { useServerAway } from './GroupAudience'
 import { willRead } from './readerWords'
-import { CANT_CONFIRM, refusedWords } from './groupNotices'
+import { CANT_CONFIRM, readAtEnd, refusedWords } from './groupNotices'
 
 const size = (bytes: number) =>
   bytes < 1000 ? `${bytes} B` : bytes < 1e6 ? `${Math.round(bytes / 1000)} KB` : `${(bytes / 1e6).toFixed(1)} MB`
@@ -26,11 +26,15 @@ export function GroupApprovalCard({ card, me, botName }: { card: ApprovalCard; m
   /** What was pressed and never answered: only that can be sent again. */
   const [waiting, setWaiting] = useState<ApprovalDecision | 'revise'>()
   const [problem, setProblem] = useState('')
+  /** Not taken as it was, by the card it was said of: another card says itself what changed. */
+  const [declined, setDeclined] = useState<{ digest: string; words: string }>()
   const [editing, setEditing] = useState<string>()
   const [fewer, setFewer] = useState<string[]>()
   const title = useId()
   const away = useServerAway()
-  const { approvalId, digest, audience } = card
+  const { approvalId, digest, audience, groupId, state } = card
+  const end = state === 'today' ? card.until : state === 'open' || state === 'nothing' ? card.expires : undefined
+  useEffect(() => readAtEnd(groupId, 'approvals', end), [groupId, end])
   const settled = (answer: Awaited<ReturnType<typeof changePermissions<'groups.approvals.decide' | 'groups.approvals.revise' | 'groups.approvals.end'>>>, what: typeof waiting) => {
     setBusy(false)
     if ('unknown' in answer) {
@@ -41,17 +45,27 @@ export function GroupApprovalCard({ card, me, botName }: { card: ApprovalCard; m
     if ('refused' in answer && answer.refused === 'not_confirmed') return setProblem(waiting ? CANT_CONFIRM : refusedWords(answer.refused))
     setWaiting(undefined)
     if ('refused' in answer) {
-      setProblem(answer.refused === 'approval_void' || answer.refused === 'expired' ? '' : refusedWords(answer.refused))
+      const { refused } = answer
+      if (refused === 'approval_void' && what)
+        setDeclined({
+          digest,
+          words: editing === undefined ? 'This can’t be done with this card. Nothing was sent.' : 'This text can’t be used as it is. Nothing was sent. Take out hidden or unusual characters.'
+        })
+      else if (refused === 'stale_revision') setProblem('This card just changed. Check it before you try again.')
+      else if (refused !== 'approval_void' && refused !== 'expired') setProblem(refusedWords(refused))
       // Whatever it is now, the service has it.
       return permissionsChanged({ groupId: card.groupId, what: 'approvals' })
     }
     setEditing(undefined)
     setFewer(undefined)
     showCard(answer.done)
+    // It took the place of this one, which the list still has.
+    if (answer.done.approvalId !== approvalId) permissionsChanged({ groupId, what: 'approvals' })
   }
   const begin = () => {
     setBusy(true)
     setProblem('')
+    setDeclined(undefined)
   }
   async function decide(decision: ApprovalDecision) {
     begin()
@@ -80,14 +94,29 @@ export function GroupApprovalCard({ card, me, botName }: { card: ApprovalCard; m
         {problem && <p role="alert">{problem}</p>}
       </div>
     )
-  if (card.state === 'sending') return <div className="group-request"><p role="status">Sending your answer…</p></div>
+  if (card.state === 'sending')
+    return (
+      <div className="group-request">
+        <p role="status">Sending your answer…</p>
+        {/* Its answer was lost, and the same press sent again is what finishes it. */}
+        {(waiting === 'once' || waiting === 'today') && (
+          <span className="group-request-does">
+            <button type="button" disabled={busy} onClick={() => void decide(waiting)}>
+              Try again
+            </button>
+          </span>
+        )}
+        {problem && <p role="alert">{problem}</p>}
+      </div>
+    )
   if (card.state !== 'open' && card.state !== 'nothing' && card.state !== 'void') return null
 
   const off = (what: ApprovalDecision | 'revise') => busy || (waiting !== undefined && waiting !== what)
   // Names that may be old are not shown, and nothing goes to readers nobody can name.
   const known = !audience.unconfirmed && !away
   // Where everyone reads it, the service may leave the names out: there is nobody to take off a list.
-  const removable = !known || audience.everyone ? [] : audience.readers.filter((r) => (r.why === 'chosen' || r.why === 'member') && r.memberId !== card.askerId)
+  // Nor in a channel: people who join later read it too, and the service takes no smaller choice there.
+  const removable = !known || audience.everyone || audience.laterReadEarlier ? [] : audience.readers.filter((r) => (r.why === 'chosen' || r.why === 'member') && r.memberId !== card.askerId)
   const readers = fewer ? { ...audience, readers: audience.readers.filter((r) => !fewer.includes(r.memberId)) } : audience
   const nothing = card.state === 'nothing'
   return (
@@ -229,7 +258,7 @@ export function GroupApprovalCard({ card, me, botName }: { card: ApprovalCard; m
           )}
         </>
       )}
-      {problem && <p role="alert">{problem}</p>}
+      {(problem || declined?.digest === digest) && <p role="alert">{problem || declined!.words}</p>}
     </section>
   )
 }
