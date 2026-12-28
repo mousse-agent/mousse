@@ -102,11 +102,12 @@ function fakeExtensions(installed: ExtensionSummary[]) {
     addRegistry: vi.fn(),
     removeRegistry: vi.fn(),
     connections: vi.fn(async () => connections),
-    setConnection: vi.fn(async (request: { kind?: string; botId?: string; connected?: boolean; accounts?: string[] | null }) => {
+    setConnection: vi.fn(async (request: { kind?: string; botId?: string; connected?: boolean; accounts?: string[] | null; threadPolicy?: ExtensionConnectionsView['threadPolicy'] }) => {
       const { accounts } = request
       if (request.kind === 'accounts') connections = request.botId
         ? { ...connections, bots: connections.bots.map((bot) => (bot.botId === request.botId ? { ...bot, accounts: accounts ?? undefined } : bot)) }
         : { ...connections, threadAccounts: accounts ?? undefined }
+      else if (request.kind === 'threadPolicy') connections = { ...connections, threadPolicy: request.threadPolicy! }
       else connections = { ...connections, bots: connections.bots.map((bot) => bot.botId === request.botId ? { ...bot, connected: Boolean(request.connected) } : bot) }
       return connections
     }),
@@ -846,6 +847,16 @@ describe('An accounts setting', () => {
       await pick(EMAILS[0]!)
       expect([box('Threads')!.textContent, box('Threads')!.title]).toEqual(['1 account', EMAILS[2]])
       expect(host.querySelector('[role="alert"]')!.textContent).toContain('not connected')
+    })
+
+    it('threads are switched on and off like a bot', async () => {
+      await openAccounts([row(EMAILS[0]!)])
+      const threads = () => host.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Threads"]')!
+      expect(threads().getAttribute('aria-checked')).toBe('true')
+      await click(threads()); await flush()
+      expect(threads().getAttribute('aria-checked')).toBe('false')
+      await click(threads()); await flush()
+      expect(sent()).toEqual(['off', 'all'].map((threadPolicy) => ({ extensionId: 'acme.studio', kind: 'threadPolicy', threadPolicy })))
     })
 
     it('is there only when there is a choice: two accounts, or a limit', async () => {
