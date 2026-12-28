@@ -1,5 +1,5 @@
 ﻿import { expect, it } from 'vitest'
-import { personalAnswer } from '../../../src/mms/groups/runtime/personalAnswer'
+import { personalAnswer, privateAnswerPin } from '../../../src/mms/groups/runtime/personalAnswer'
 import type { PersonalBinding } from '../../../src/mms/groups/runtime/livePersonal'
 
 it('binds the answer to the sealed selection, device, exact join and current version', async () => {
@@ -25,6 +25,25 @@ it('binds the answer to the sealed selection, device, exact join and current ver
   const proof = () => personalAnswer(binding, 'asker', live as unknown as Parameters<typeof personalAnswer>[2], stop.signal)
   const original = await proof()
   expect(original?.instructions).toBe('public\nchosen')
+  const privatePin = (asker = 'asker') => privateAnswerPin(binding, asker,
+    live as unknown as Parameters<typeof privateAnswerPin>[2], stop.signal)
+  roster.enabled.push('private_answers')
+  roster.members.push({ memberId: 'me', stay: 'me' })
+  Object.assign(rights, { privateAnswers: [{ kind: 'role', roleId: 'role' }] })
+  expect(await privatePin()).toBeUndefined()
+  record.binding.admission = { ...binding.admission, grants: [...binding.admission.grants,
+    { ability: 'private_answers', abilityVersion: 1, to: [{ role: 'role' }], scope: [], groupOwner: 'me', agreed: [join] }] }
+  expect(await privatePin('me')).toBeUndefined()
+  const allowed = await privatePin()
+  expect(typeof allowed).toBe('string')
+  Object.assign(rights, { privateAnswers: [] })
+  expect(await privatePin()).toBeUndefined()
+  Object.assign(rights, { privateAnswers: [{ kind: 'role', roleId: 'role' }] })
+  roster.roles[0].joins[0].joinId = 'rejoined'
+  expect(await privatePin()).toBeUndefined()
+  roster.roles[0].joins[0].joinId = 'then'
+  expect(await privatePin()).toBe(allowed)
+  record.binding.admission = structuredClone(binding.admission)
   present = false
   expect(await proof()).toBeUndefined()
   present = true

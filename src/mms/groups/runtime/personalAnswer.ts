@@ -80,6 +80,22 @@ const enabled = (skill: { id: string; on?: boolean }) => skill.on !== false
  * supply the words and joins used for an answer. */
 export async function personalAnswer(binding: PersonalBinding, asker: string,
   live: Awaited<ReturnType<typeof livePersonal>>, signal: AbortSignal) {
+  const proof = await permitted(binding, asker, live, signal, 'answer')
+  if (!proof || signal.aborted || live.port.lifetime.aborted) return
+  const { pin, admission } = proof
+  return { pin, instructions: [admission.about, ...admission.skills.filter(enabled).map(s => s.text)].join('\n') }
+}
+
+/** Private notes need their own explicit holder, even for the bot owner.
+ * Never pass Group instructions or skills to the isolated model. */
+export async function privateAnswerPin(binding: PersonalBinding, asker: string,
+  live: Awaited<ReturnType<typeof livePersonal>>, signal: AbortSignal) {
+  const proof = await permitted(binding, asker, live, signal, 'private_answers')
+  if (proof && !signal.aborted && !live.port.lifetime.aborted) return proof.pin
+}
+
+async function permitted(binding: PersonalBinding, asker: string,
+  live: Awaited<ReturnType<typeof livePersonal>>, signal: AbortSignal, ability: 'answer' | 'private_answers') {
   const { port } = live
   const { groupId, memberId, mousseBotId, botId } = binding
   const currentOwner = () => live.epoch === binding.epoch && live.owner === binding.owner &&
@@ -104,12 +120,12 @@ export async function personalAnswer(binding: PersonalBinding, asker: string,
   const current = await port.stream.list(groupId)
   if (!currentOwner() || !current.current || current.groupId !== groupId ||
       current.owner !== admission.owner || !current.joined.includes(mousseBotId) ||
-      current.rolesVersion !== snapshot.rolesVersion || !current.enabled.includes('answer') ||
+      current.rolesVersion !== snapshot.rolesVersion || !current.enabled.includes(ability) ||
       !port.chat.list().bots.some(b => b.id === mousseBotId) ||
       rights.skills.length !== admission.skills.length || rights.abilities.filter(a => a.abilityId === 'answer').length !== 1 ||
       !admission.skills.every(s => rights.skills.some(r => r.on === enabled(s) && r.id === s.id) &&
         (!enabled(s) || current.skills.some(r => r.id === s.id && r.text === s.text)))) return
-  const grant = admission.grants.find(g => g.ability === 'answer')
+  const grant = admission.grants.find(g => g.ability === ability)
   const answer = rights.abilities.find(a => a.abilityId === 'answer')
   const member = current.members.find(m => m.memberId === asker)
   if (!grant || grant.abilityVersion !== 1 || !answer || answer.version !== 1 || answer.paused ||
@@ -117,8 +133,9 @@ export async function personalAnswer(binding: PersonalBinding, asker: string,
       rights.groupOwner !== current.groupOwner) return
   // Native may_answer includes the bot owner independently of the chosen
   // additional holders. The caller also requires a live allowed row on each read.
-  const own = asker === memberId && member.stay === admission.owner
-  const allowed = own || grant.to.some(holder => answer.to.some(h => {
+  const own = ability === 'answer' && asker === memberId && member.stay === admission.owner
+  const holders = ability === 'answer' ? answer.to : rights.privateAnswers
+  const allowed = own || grant.to.some(holder => holders?.some(h => {
     if (holder === 'everyone') return h.kind === 'everyone'
     if ('person' in holder) return h.kind === 'person' && h.memberId === asker && holder.person === asker && holder.stay === member.stay
     return h.kind === 'role' && h.roleId === holder.role && grant.agreed?.some(j =>
@@ -130,5 +147,5 @@ export async function personalAnswer(binding: PersonalBinding, asker: string,
   // signed version and exact sealed choices once more before returning text.
   const latest = await live.runner(botId, signal)
   if (!currentOwner() || !latest || digest(latest) !== pin) return
-  return { pin, instructions: [admission.about, ...admission.skills.filter(enabled).map(s => s.text)].join('\n') }
+  return { pin, admission }
 }
