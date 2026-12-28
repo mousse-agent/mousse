@@ -9,6 +9,10 @@ import { Checkbox } from '../../ui/Tick'
 const list = (names: readonly string[]): string =>
   names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
 
+/** Whether the answer to a Remove still lists the device: the page shows it as Removing until it is gone. */
+const stillThere = (answer: unknown, node: string): boolean =>
+  !!(answer as { devices?: Array<{ node?: string; device?: string }> }).devices?.some((item) => (item.node ?? item.device) === node)
+
 /**
  * The page's one Remove: "I don't want this device any more". It ends the link here and on the device; where other
  * computers of this owner have the device too, one tick takes it off them as well. A device of the Mousse ID leaves
@@ -39,7 +43,7 @@ export function RemoveBox({ view, onClose }: { view: DeviceView; onClose: () => 
     onClose()
     const everywhere = also && hosts.length ? { hosts: hosts.map(({ host, grant }) => ({ host, grant })) } : {}
     void page.change(
-      `${name} is removed`,
+      (answer) => (stillThere(answer, node) ? undefined : `${name} is removed`),
       place.node ? { method: 'deviceAccess.remove', params: { node: place.node, device: node } } : view.legacy ? { method: 'bridge.revoke', params: { node } } : { method: 'netEngine.remove', params: { node, ...everywhere } }
     )
   }

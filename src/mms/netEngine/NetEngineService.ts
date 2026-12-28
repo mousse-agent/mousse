@@ -2372,9 +2372,16 @@ export class NetEngineService implements EngineDirectoryPort {
   /** Remove in this computer's own Devices: off the owner's Mousse ID as well (`leaveAccount`). */
   async removeOwn(node: NodeId, ask: () => void, before?: () => Promise<void>): Promise<void> {
     const left = this.isEngine(node) && (await this.require().pairing.leaveAccount(node))
-    await before?.()
-    // Off the Mousse ID, it is removed whatever it runs here since.
+    let failed: { error: unknown } | undefined
+    try {
+      await before?.()
+    } catch (error) {
+      if (!left) throw error
+      failed = { error }
+    }
+    // Off the Mousse ID, it is removed here whatever it runs since, and also when `before` failed.
     await this.endDevice(node, left ? undefined : ask)
+    if (failed) throw failed.error
   }
 
   /** Whether a device paired by hand is on the owner's Mousse ID too. */
@@ -3003,6 +3010,7 @@ export class NetEngineService implements EngineDirectoryPort {
       teardown: (node) => this.teardown(node),
       endServing: (node) => this.endInbound(node),
       stopServing: (node) => this.stopServing(node),
+      servesAgain: (node) => this.tellAccess(node),
       told: (node, ended) => access.told(node, ended),
       give: (node, access) => this.give(node, access),
       // A row that became a Plus computer's: its managed relay may now be allowed without asking.
@@ -3136,6 +3144,7 @@ export class NetEngineService implements EngineDirectoryPort {
     this.started = { rt, peers, sessions, timer, revocations, pairing, access, editor, release }
     peers.sweep()
     net.setEngineAuthorizer((name, caller) => this.authorizeEngine(name, caller))
+    rt.access.held = (node) => !!peers.get(node)?.leaving
     net.setEngineNamed((identity) => this.nodeOfEndpoint(identity))
     net.setEngineReach((node) => this.reachFor(node))
     net.setEngineEditor({
@@ -3386,6 +3395,7 @@ export class NetEngineService implements EngineDirectoryPort {
     this.lanAccess.reset()
     clearInterval(started.timer)
     this.options.net.setEngineAuthorizer(undefined)
+    started.rt.access.held = () => false
     started.sessions.closeAll('stopped')
   }
 

@@ -54,6 +54,8 @@ export class AccessGate {
   revokeDevice: (moved: AccessMoved) => Promise<void> = async () => {}
   /** Whether `node` is a phone. */
   isPhone: (node: NodeId) => boolean = () => false
+  /** Whether `node` is being removed here: it may do nothing meanwhile, and keeps its mode in case it stays. */
+  held: (node: NodeId) => boolean = () => false
 
   constructor(
     private readonly options: {
@@ -64,8 +66,7 @@ export class AccessGate {
 
   /** What a call may do: what each device it came from may, at most. */
   of({ node, startedFrom }: AccessCaller): Access {
-    const { devices } = this.options
-    return startedFrom?.length ? lowestAccess([node, ...startedFrom].map((each) => (each ? devices.of(each) : NO_ACCESS))) : devices.of(node)
+    return startedFrom?.length ? lowestAccess([node, ...startedFrom].map((each) => (each ? this.modeOf(each) : NO_ACCESS))) : this.modeOf(node)
   }
 
   /** What the caller may do, if it may open `name` over `network` now; else it throws, and the refusal is logged. */
@@ -115,7 +116,11 @@ export class AccessGate {
   }
 
   private isFull(node: NodeId): boolean {
-    return this.options.devices.of(node).level === 'full'
+    return this.modeOf(node).level === 'full'
+  }
+
+  private modeOf(node: NodeId): Access {
+    return this.held(node) ? NO_ACCESS : this.options.devices.of(node)
   }
 
   /** The devices in `starter`: a phone with Full is a remote control of this computer, so it is this computer. */

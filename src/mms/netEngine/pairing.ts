@@ -96,6 +96,8 @@ export interface PairingPort {
   endServing?(node: NodeId): void
   /** Ends what runs here for `node` at once; its connections stay, so it can still be told why. */
   stopServing?(node: NodeId): void
+  /** What `node` may do here holds again: it is told, and opens again what `stopServing` ended. */
+  servesAgain?(node: NodeId): void
   /** Says to `node` what holds here now (`ended`: the pairing is removed), and waits a moment: whether it heard. */
   told?(node: NodeId, ended?: boolean): Promise<boolean>
   /** Saves the mode picked for `node` in Allow, before the helper's grant serves it. */
@@ -3067,8 +3069,14 @@ export class EnginePairing {
     const { peers } = this.port
     const rows = peers.rowsOfDevice(row).filter((other) => isServingState(other.state))
     const ofAccount = rows.some((other) => other.source === 'account' || other.accountGrant !== undefined)
+    // From the press on it is served nothing (`AccessGate.held`), and again as before once the mark is off.
     const mark = (leaving: 'asking' | 'left' | null): void => {
-      for (const { localId } of rows) if (peers.serving(localId)) peers.update(localId, { leaving })
+      for (const { localId } of rows) {
+        if (leaving && !peers.serving(localId)) continue
+        peers.update(localId, { leaving })
+        if (leaving) this.port.stopServing?.(localId)
+        else this.port.servesAgain?.(localId)
+      }
     }
     if (rows.some((other) => other.leaving)) return true
     const helper = this.port.helper()
@@ -3092,6 +3100,8 @@ export class EnginePairing {
       // and asks it again until it answers (`finishRemoval`).
       if (code === undefined || UNANSWERED.has(code)) return true
       mark(null)
+      // What the account's list said of it meanwhile was not carried out.
+      void this.reconcileGrants(helper, true).catch(() => undefined)
       throw accountLeaveError(code, row.name)
     }
   }
@@ -3478,9 +3488,9 @@ export class EnginePairing {
   private async removing(rows: EnginePeerRow[]): Promise<void> {
     const { peers } = this.port
     // Only a device this computer uses can be reached to hear it later: one that only used this one finds itself refused.
-    // One only the Mousse ID linked hears it from that.
+    // One only the Mousse ID linked hears it from that. One of a Remove pressed again is still owed it.
     const owed = rows
-      .filter((row) => directionOf(row) !== 'in' && row.source !== 'account' && isPairedState(row.state) && row.state !== 'awaiting_pairback')
+      .filter((row) => row.telling !== undefined || (directionOf(row) !== 'in' && row.source !== 'account' && isPairedState(row.state) && row.state !== 'awaiting_pairback'))
       .map((row) => row.localId)
     peers.markRemoving(rows.map((row) => row.localId), { telling: owed })
     for (const { localId } of rows) {
@@ -3569,7 +3579,7 @@ export class EnginePairing {
       // Its grant comes from the Mousse ID account: the helper never removes it here. The row is what it was, never
       // left `removing`.
       if (helperCode(error) === 'managed_by_account') {
-        this.port.peers.advance(row.localId, ['removing'], { state: row.retired ? 'key_replaced' : 'connected' })
+        this.port.peers.advance(row.localId, ['removing'], { state: row.retired ? 'key_replaced' : 'connected', leaving: null })
         this.port.changed()
         throw managedByAccount()
       }

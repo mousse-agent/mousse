@@ -80,8 +80,16 @@ describe('Remove of a device of the Mousse ID', { timeout: 60_000 }, () => {
     const node = nodeOf(desk, attic)
     give(desk, node, 'full')
     const before = stored(desk, node)
+    const answer = desk.fake!.hold(LEAVE)
+    const pressed = remove(desk, node)
+    void pressed.catch(() => undefined)
+    await eventually(() => expect(desk.fake!.held(LEAVE)).toBe(1))
+    // It is served nothing from the press on, and keeps its mode.
+    await expect(opens(attic, nodeOf(attic, desk))).rejects.toBeDefined()
+    expect(modeHere(desk, node as never)).toMatchObject({ level: 'full' })
     desk.fake!.refuse(LEAVE, 'rate_limited')
-    await expect(remove(desk, node)).rejects.toMatchObject({ message: expect.stringMatching(/ is still here: too many devices left your Mousse ID in the last hour\. Try again later\.$/) })
+    answer()
+    await expect(pressed).rejects.toMatchObject({ message: expect.stringMatching(/ is still here: too many devices left your Mousse ID in the last hour\. Try again later\.$/) })
     // Its name may come in meanwhile.
     expect(stored(desk, node)).toEqual({ ...before, name: expect.any(String) })
     expect(letIn(desk)).toContain(attic.endpoint)
@@ -111,6 +119,62 @@ describe('Remove of a device of the Mousse ID', { timeout: 60_000 }, () => {
     expect(device(desk, node)?.state).toBe('removing')
     desk.fake!.answer(LEAVE, () => fabric.network.takeOff(desk.fake!, attic.endpoint))
     await staysGone(desk, attic)
+  })
+
+  it('goes on when taking it off the other computers fails, and says that after', async () => {
+    const { desk, attic } = await linked('also', true)
+    const node = nodeOf(desk, attic), deskThere = nodeOf(attic, desk)
+    give(desk, node, 'full')
+    desk.fake!.answer('removal.confirm', () => ({ error: 'forbidden', reason: 'refused by the test' }))
+    await expect(desk.dispatch('netEngine.remove', { node, hosts: [{ host: 'f'.repeat(64), grant: 4 }] }, true)).rejects.toBeDefined()
+    expect(listed(desk)).toEqual([])
+    await expect(opens(attic, deskThere)).rejects.toBeDefined()
+    await staysGone(desk, attic)
+  })
+
+  it('drops a computer that signed out while the server refused to take it off', async () => {
+    const { desk, attic, account } = await linked('meanwhile', false)
+    const answer = desk.fake!.hold(LEAVE)
+    const pressed = remove(desk, nodeOf(desk, attic))
+    void pressed.catch(() => undefined)
+    await eventually(() => expect(desk.fake!.held(LEAVE)).toBe(1))
+    account.signOut(attic)
+    desk.fake!.emit({ ev: 'account' })
+    await sleep(500)
+    desk.fake!.refuse(LEAVE, 'rate_limited')
+    answer()
+    await expect(pressed).rejects.toBeDefined()
+    await eventually(() => expect(rowFor(desk, attic)?.state).toBe('ended'))
+  })
+
+  it('still owes the other computer to hear of it when Remove is pressed again', async () => {
+    const { desk, attic } = await linked('twice', true)
+    const node = nodeOf(desk, attic)
+    desk.fake!.answer(LEAVE, () => ({ error: 'unreachable', reason: 'no answer in time' }))
+    await fabric.away(attic)
+    await remove(desk, node)
+    expect(stored(desk, node)).toMatchObject({ state: 'removing', telling: expect.anything() })
+    await remove(desk, node)
+    expect(stored(desk, node)).toMatchObject({ state: 'removing', telling: expect.anything() })
+  })
+
+  it('links two computers again that were each removed on the other at once', async () => {
+    const { desk, attic, account } = await linked('both-press', true)
+    const node = nodeOf(desk, attic)
+    const answer = desk.fake!.hold(LEAVE)
+    void remove(desk, node).catch(() => undefined)
+    await eventually(() => expect(desk.fake!.held(LEAVE)).toBe(1))
+    await remove(attic, nodeOf(attic, desk))
+    await eventually(() => expect(stored(desk, node)?.state).not.toBe('connected'))
+    desk.fake!.refuse(LEAVE, 'forbidden')
+    answer()
+    await eventually(() => expect(stored(desk, node)?.state).toBe('ended'))
+    expect(stored(desk, node)?.leaving).toBeUndefined()
+
+    account.signIn(desk, attic)
+    await eventually(() => {
+      for (const [on, other] of [[desk, attic], [attic, desk]] as const) expect(rowFor(on, other)).toMatchObject({ state: 'connected', source: 'account' })
+    })
   })
 
   it('leaves a computer that signs in again Off here', async () => {

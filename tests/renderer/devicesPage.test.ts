@@ -16,7 +16,7 @@ import { button, choice, click, daemon, device, flush, LINK, mount, part, pick, 
 
 const { EngineDevicesSection } = await import('../../src/renderer/components/netEngine/EngineDevicesSection')
 const { AskHost } = await import('../../src/renderer/components/netEngine/AskHost')
-const { dismissToast, ToastHost } = await import('../../src/renderer/components/ui/Toast')
+const { dismissToast, isToastShown, ToastHost } = await import('../../src/renderer/components/ui/Toast')
 const { BugReportDialogHost } = await import('../../src/renderer/components/bugReports/BugReportDialog')
 
 afterEach(unmount)
@@ -464,6 +464,19 @@ describe('Remove', () => {
     await click(button('Unlink Studio…'))
     await click(button('Unlink', part('Unlink Studio')))
     expect(document.body.textContent).not.toContain(why)
+  })
+
+  it.each([
+    ['once it is', undefined, true],
+    ['but not while the page still shows it as Removing', 'removing', false]
+  ] as const)('says that it is removed %s', async (_, state, said) => {
+    const devices = [device({ node: 'n1', name: 'Studio', fromAccount: true })]
+    daemon({ devices }, { 'netEngine.remove': () => ({ devices: state ? [{ ...devices[0], state }] : [] }) })
+    dismissToast()
+    await page()
+    await click(button('Unlink Studio…'))
+    await click(button('Unlink', part('Unlink Studio')))
+    expect(isToastShown('devices-change')).toBe(said)
   })
 
   it('says that one paired by hand leaves the Mousse ID too, when it is on it', async () => {
