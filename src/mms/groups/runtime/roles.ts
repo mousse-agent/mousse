@@ -56,7 +56,13 @@ function readRights(value: unknown, groupId: string, botId: string): BotRights &
       value.groupId !== groupId || value.botId !== botId || value.personal !== false ||
       typeof value.canEdit !== 'boolean' || typeof value.set !== 'boolean' ||
       typeof value.groupOwner !== 'string' || !/^[a-f0-9]{32}$/.test(value.groupOwner) ||
-      !Array.isArray(value.abilities) || value.abilities.length !== 1) fail('cannot_check')
+      !Array.isArray(value.abilities)) fail('cannot_check')
+  if (!value.canEdit && value.set && value.abilities.length === 0) {
+    if (typeof value.version !== 'number' || !Number.isSafeInteger(value.version) || value.version < 0) fail('cannot_check')
+    return { groupId, botId, groupOwner: value.groupOwner, version: value.version, personal: false,
+      canEdit: false, set: true, about: '', skills: [], agreements: [], abilities: [] }
+  }
+  if (value.abilities.length !== 1) fail('cannot_check')
   const a = value.abilities[0]
   if (!fields(a, 'abilityId', 'kind', 'version', 'to') || a.kind !== 'answer' || a.abilityId !== 'answer' ||
       a.version !== 1) fail('cannot_check')
@@ -66,7 +72,7 @@ function readRights(value: unknown, groupId: string, botId: string): BotRights &
   }
   if (!validPermissionInput('groups.rights.save', edit)) fail('cannot_check')
   const to = edit.abilities[0].to
-  if (!unique(to) || (!value.set && to.length)) fail('cannot_check')
+  if (!unique(to) || ((!value.set || !value.canEdit) && to.length)) fail('cannot_check')
   return {
     groupId, botId, version: edit.expectedVersion, personal: false, groupOwner: value.groupOwner,
     set: value.set, canEdit: value.canEdit, about: '', skills: [], agreements: [],
