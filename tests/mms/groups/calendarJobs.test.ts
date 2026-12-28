@@ -75,7 +75,7 @@ it('never falls back to a wake or a signed route without verified policy state',
   expect(groups.calendarPin).not.toHaveBeenCalled()
 })
 
-it('opens only a verified sealed return at its signed destination, and drops mismatched or late bytes', async () => {
+async function sealedReturn() {
   const { owner, job, projection, fence, stop, login } = setup()
   const data = { eventId: 'confirmed-event' }
   const { call, request } = projection.signed
@@ -91,7 +91,7 @@ it('opens only a verified sealed return at its signed destination, and drops mis
       from: [{ right: 'target-calendar', ability: call.ability, resource }] }
   }
   const returned = { ...projection, signed: { ...projection.signed, kind: 'receive', header } }
-  const open = vi.fn(async () => data)
+  const open = vi.fn(async (): Promise<unknown> => ({ data, item: header.item }))
   owner.call.mockImplementation(async (op, input) => {
     if (op === 'groups.wake.verified') return structuredClone(returned)
     if (op === 'groups.wake.open' && digest(input) === digest({ groupId, requestId, fence })) return open()
@@ -100,18 +100,35 @@ it('opens only a verified sealed return at its signed destination, and drops mis
   const resolved = await job()
   const result = await resolved!.source.verified(profileId, groupId, requestId, stop.signal)
   const response = result!.response!
-  expect(response.verified(projection.snapshot)).toEqual(header)
+  return { response, projection, header, fence, open, data, login }
+}
+
+it('opens the verified sealed return once at its signed destination', async () => {
+  const { response, projection, header, fence, open, data } = await sealedReturn()
   expect(response.verified({ ...projection.snapshot, localBot: 'other' })).toBeUndefined()
+  await expect(response.open(fence)).rejects.toThrow()
+  expect(response.verified(projection.snapshot)).toEqual(header)
   await expect(response.open({ ...fence, step: 'another' })).rejects.toThrow()
   expect(open).not.toHaveBeenCalled()
   await expect(response.open(fence)).resolves.toEqual(data)
-  open.mockResolvedValueOnce({ eventId: 'different-event' })
   await expect(response.open(fence)).rejects.toThrow()
+  expect(open).toHaveBeenCalledTimes(1)
+})
+
+it.each(['raw', 'source', 'content', 'extra', 'late'])('drops a %s sealed reply', async reason => {
+  const { response, projection, header, fence, open, data, login } = await sealedReturn()
+  expect(response.verified(projection.snapshot)).toEqual(header)
   open.mockImplementationOnce(async () => {
+    const { item } = header
+    if (reason === 'raw') return data
+    if (reason === 'source') return { data, item: { ...item, from: [] } }
+    if (reason === 'content') return { data: { eventId: 'different-event' }, item }
+    if (reason === 'extra') return { data, item, private: true }
     login.abort()
-    return data
+    return { data, item }
   })
   await expect(response.open(fence)).rejects.toThrow()
+  expect(open).toHaveBeenCalledTimes(1)
 })
 
 it('does not discover a tool for an unverified, stale, cross-request or reassigned job', async () => {

@@ -123,8 +123,12 @@ async function lookup(owner: Session, key: Key, signal: AbortSignal): Promise<Pr
 async function openSealed(owner: Session, key: Key, signed: Extract<Signed, { kind: 'receive' }>,
   signal: AbortSignal): ReturnType<ReturnedAbility['open']> {
   signal.throwIfAborted()
-  const result = await owner.call('groups.wake.open', { ...key, fence: structuredClone(signed.fence) }, signal)
+  const reply = await owner.call('groups.wake.open', { ...key, fence: structuredClone(signed.fence) }, signal)
   signal.throwIfAborted()
+  requireJob(reply && typeof reply === 'object' && !Array.isArray(reply) &&
+    'data' in reply && 'item' in reply && Object.keys(reply).length === 2 &&
+    isDeepStrictEqual(reply.item, signed.header.item))
+  const result = reply.data
   requireJob(result && typeof result === 'object' && !Array.isArray(result) && Object.keys(result).length === 1)
   if (signed.call.ability === 'create_event') {
     requireJob('eventId' in result && typeof result.eventId === 'string' &&
@@ -218,6 +222,7 @@ export function createCalendarJobs(resolve: (profileId: string) => Promise<{ gro
         }
       }
       const selection = structuredClone(approved)
+      let opened = false
       return {
         identity: { ...identity }, owner, selection,
         current: id => id === identity.owner && valid(),
@@ -231,12 +236,15 @@ export function createCalendarJobs(resolve: (profileId: string) => Promise<{ gro
             const job = { signed: structuredClone(signed), lifetime: scope }
             if (signed.kind === 'run') return job
             const header = signed.header
+            let verified = false
             const response: ReturnedAbility = {
               verified(snapshot) {
-                if (!scope.aborted && valid() && isDeepStrictEqual(snapshot, latest.snapshot)) return structuredClone(header)
+                verified = !opened && !scope.aborted && valid() && isDeepStrictEqual(snapshot, latest.snapshot)
+                if (verified) return structuredClone(header)
               },
               async open(actual) {
-                requireJob(!scope.aborted && isDeepStrictEqual(actual, fence))
+                requireJob(verified && !opened && !scope.aborted && isDeepStrictEqual(actual, fence))
+                opened = true
                 await refresh(scope)
                 const data = await openSealed(owner, key, signed, scope)
                 requireJob(!scope.aborted && valid() && digest(data) === header.content)
