@@ -119,21 +119,25 @@ export function ThreadSideCard() {
   // Written on the pane, not passed up: the width follows the window while it is
   // resized, and nothing above the pane needs to render for it.
   const columnWidth = chatColumnWidth(useChatWidth())
-  const reservedWidth = !overlay && keepsRoom && threadWidth !== null ? sideCardReservedWidth(threadWidth, columnWidth) : 0
+  const cardRoom = !overlay && threadWidth !== null ? sideCardReservedWidth(threadWidth, columnWidth) : 0
+  const reservedWidth = keepsRoom ? cardRoom : 0
+  // The panel's slide, in or out, passes the column's place beside the card, and the column stays there until the panel
+  // reaches it. Opening, that is while the card fades out.
+  const besideRoom = keepsRoom || (mounted && mainAreaOpen) ? cardRoom : 0
   useLayoutEffect(() => {
     const pane = layerRef.current?.parentElement
     if (!pane) return
     // The widths the composer and the transcript will have beside the card: the pane has a margin at its right edge, and
-    // the transcript also gives up its scrollbar. Read here, before anything is written, as the panel starts to close.
-    const beside = threadWidth !== null && reservedWidth > 0
-      ? threadWidth - (parseFloat(getComputedStyle(pane).marginRight) || 0) - reservedWidth
+    // the transcript also gives up its scrollbar. Read here, before anything is written, as the panel starts to move.
+    const beside = threadWidth !== null && besideRoom > 0
+      ? threadWidth - (parseFloat(getComputedStyle(pane).marginRight) || 0) - besideRoom
       : null
     const transcript = beside === null ? null : pane.querySelector<HTMLElement>('.an-message-list')
     const scrollbar = transcript ? transcript.offsetWidth - transcript.clientWidth : 0
     pane.style.setProperty('--side-card-reserved', `${reservedWidth}px`)
     pane.style.setProperty('--side-card-column-width', beside === null ? '' : `${beside}px`)
     pane.style.setProperty('--side-card-scrollbar', `${scrollbar}px`)
-  }, [reservedWidth, threadWidth])
+  }, [reservedWidth, besideRoom, threadWidth])
   useLayoutEffect(() => {
     const pane = layerRef.current?.parentElement
     return () => {

@@ -759,6 +759,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In a long message, starting a new list item with Shift+Enter now scrolls the message box to it. Before, it stayed hidden until you typed.
 - After a turn, its "Context compacted" lines fold into the work behind "Worked for", where they happened. One you start yourself stays in view.
 - The conversation no longer jumps in width when the side panel opens at another width than the last one.
+- With Thread details open, the conversation no longer jumps to the right as the side panel opens. It stays put until the panel reaches it.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 
