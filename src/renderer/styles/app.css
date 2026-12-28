@@ -420,9 +420,16 @@ html.platform-darwin .titlebar-left {
 }
 
 /* Opening and closing, the panel slides in from the right edge as it fades, and the conversation eases to its new
-   width. The panel keeps its own width (KeepMounted's last measured one) the whole way, so its content never
-   reflows: a negative right margin of that width is what hands the room to the conversation. Hidden at once when
-   it goes for another reason (Chats), and still with motion off (--ui-dur-slow is 0). */
+   width. The panel keeps its own width the whole way, so its content never reflows: a negative right margin of that
+   width is what hands the room to the conversation. The slide is of --panel-out, the share of the width still outside,
+   and not of the margin: a thread can bring another panel width, and the slide has to start a whole one of those out.
+   Hidden at once when it goes for another reason (Chats), and still with motion off (--ui-dur-slow is 0). */
+@property --panel-out {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 0;
+}
+
 .app-workspace:has(> .main-area) {
   overflow-x: clip;
 }
@@ -455,17 +462,20 @@ html.platform-darwin .titlebar-left {
 }
 
 .main-area:not(.keep-mounted-layout-inactive) {
+  margin-right: calc(-1 * var(--panel-out) * var(--main-area-width));
   transition:
-    margin-right var(--ui-dur-slow) var(--ui-collapse-ease),
+    --panel-out var(--ui-dur-slow) var(--ui-collapse-ease),
     opacity var(--ui-dur-slow) ease;
 }
 
 .main-area.keep-mounted-layout-inactive,
 .main-area.is-closing {
-  margin-right: calc(-1 * var(--keep-mounted-width, 480px));
+  --panel-out: 1;
 }
 
+/* Closing, the width it really has: a narrow window makes it less than the saved one. */
 .main-area.is-closing {
+  margin-right: calc(-1 * var(--panel-out) * var(--keep-mounted-width));
   opacity: 0;
   pointer-events: none;
 }

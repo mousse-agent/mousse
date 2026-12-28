@@ -37,6 +37,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Reinstall on a broken Claude Code now works when the broken copy comes first on your PATH. Before, Mousse kept finding the broken one.
 - Messages that arrive as a new Group channel opens now show up right away.
 - Groups have more time to open after an update, so a large history is less likely to interrupt startup.
+- A new chat no longer gets stuck when its computer does not answer and you switch profiles and come back. If your first message never arrived, it is back in the message box.
 - Notifications now fit beside the message box when there is room. Clear all keeps update countdowns and editor notices visible.
 - When a thread on another of your computers finishes while it is open there, this computer now says Finished. Before, it could say Stopped.
 - When a server's answer gets lost, setting up or cancelling a Group now finishes by itself. Mousse also asks before it removes a Group that could not be set up.
@@ -759,6 +760,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - What you hand back from an applet with its own button now goes straight into your message, with nothing to confirm first.
 - In a long message, starting a new list item with Shift+Enter now scrolls the message box to it. Before, it stayed hidden until you typed.
 - After a turn, its "Context compacted" lines fold into the work behind "Worked for", where they happened. One you start yourself stays in view.
+- The conversation no longer jumps in width when the side panel opens at another width than the last one.
+- With Thread details open, the conversation no longer jumps to the right as the side panel opens. It stays put until the panel reaches it.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

@@ -40,14 +40,16 @@ async function main() {
     await delay(500)
     const { frames, errors } = await execute<{ frames: unknown[]; errors: string[] }>('qa.stop()')
     await execute('qa.openSubagent()')
-    await until('Boolean(document.querySelector(\'button[aria-label="Close Subagent"]\')) && !document.querySelector(\'[data-mousse="side-card"]\')')
+    await until('Boolean(document.querySelector(\'button[aria-label="Close Subagent"]\')) && !document.querySelector(\'[data-mousse="side-card"]\') && qa.still()')
     // Keep the usual reduced-motion setup for warm start and enable motion only for the panel slide.
     window.webContents.debugger.attach()
     await window.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] })
     const slide = await execute<Record<string, unknown>>('qa.closeSubagent()')
-    await until('Boolean(document.querySelector(\'main[data-mousse="panel"][inert]\'))')
+    // Closed, with the thread details card back and the column beside it.
+    await until('Boolean(document.querySelector(\'main[data-mousse="panel"][inert]\')) && Boolean(document.querySelector(\'[data-mousse="side-card"][data-shown="true"]\')) && qa.still()')
     const after = await execute('qa.columnWidths()')
-    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ frames, pageErrors: errors, rendererErrors, slide: { ...slide, after } }))
+    const opening = await execute('qa.openPanel()')
+    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ frames, pageErrors: errors, rendererErrors, slide: { ...slide, after }, opening }))
   } finally {
     window.destroy()
     server.close()
