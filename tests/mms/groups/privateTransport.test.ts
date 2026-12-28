@@ -144,6 +144,35 @@ function native() {
 }
 
 describe('private native dispatch', () => {
+  it('keeps exact authorized totals and distinct people and bots, never the parent or author metadata', async () => {
+    const { connect, dispatch, row, epoch } = native()
+    const under = id('e')
+    const botId = id('d')
+    const repliers = [{ memberId, botId }, { memberId }]
+    const answer = { ...row, under, count: 41, head: '65', repliers: [{ ...repliers[0], text: 'secret' }, { memberId }] }
+    dispatch['groups.private.list'] = () => ({ conversations: [answer] })
+    const list = connect()['groups.private.list']
+    await expect(list(channel)).resolves.toEqual({ conversations: [{ ...answer, repliers }] })
+    dispatch['groups.private.list'] = () => {
+      epoch.abort()
+      return { conversations: [answer] }
+    }
+    await expect(list(channel)).rejects.toMatchObject({ code: 'cannot_check' })
+  })
+
+  it('refuses partial reply summaries and invalid or repeated identities', async () => {
+    const { connect, dispatch, row } = native()
+    const list = connect()['groups.private.list']
+    for (const change of [{ partial: true }, { repliers: [] }, { repliers: [{ memberId: 'bad' }] },
+      { repliers: [{ memberId }, { memberId: ownerId }] },
+      { count: 2, repliers: [{ memberId, botId: id('d') }, { memberId: ownerId, botId: id('d') }] }]) {
+      dispatch['groups.private.list'] = () => ({
+        conversations: [{ ...row, under: id('e'), repliers: [{ memberId }], ...change }]
+      })
+      await expect(list(channel)).rejects.toMatchObject({ code: 'cannot_check' })
+    }
+  })
+
   it('opens only an authorized channel, omits previews and rechecks before delivering history', async () => {
     const { connect, dispatch, row, page } = native()
     const handlers = connect()

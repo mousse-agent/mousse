@@ -68,7 +68,8 @@ function readers(value: GroupAudience): GroupAudience {
   }
 }
 
-function row(value: PrivateConversation, groupId: string, channelId: string): PrivateConversation {
+function row(value: PrivateConversation & { repliers?: { memberId: string; botId?: string }[]; partial?: boolean },
+  groupId: string, channelId: string): PrivateConversation {
   const { conversationId, startedBy, under, head, count: total, unread, readsFrom, last } = value
   check(
     value.groupId === groupId &&
@@ -79,6 +80,21 @@ function row(value: PrivateConversation, groupId: string, channelId: string): Pr
   check(under === undefined || id(under))
   check(typeof head === 'string' && /^(0|[1-9]\d{0,18})$/.test(head))
   check(count(total) && count(unread) && unread <= total)
+  check(value.partial === undefined || value.partial === false)
+  // Only the sealed list knows who actually replied. Neither the audience nor a page is a substitute.
+  const authors = new Set<string>()
+  if (value.repliers !== undefined) {
+    check(Array.isArray(value.repliers) && value.repliers.length <= total)
+    check(total === 0 || value.repliers.length > 0)
+  }
+  const repliers = value.repliers?.map(({ memberId, botId }) => {
+    check(id(memberId) && (botId === undefined || id(botId)))
+    const key = botId ? 'bot:' + botId : 'person:' + memberId
+    check(!authors.has(key))
+    authors.add(key)
+    return botId ? { memberId, botId } : { memberId }
+  })
+  if (repliers) check(authors.size === repliers.length)
   check(last === undefined || (id(last.memberId) && (last.botId === undefined || id(last.botId))))
   check(
     readsFrom === undefined ||
@@ -92,6 +108,7 @@ function row(value: PrivateConversation, groupId: string, channelId: string): Pr
     startedBy,
     head,
     count: total,
+    ...(repliers && { repliers }),
     unread,
     audience: readers(value.audience),
     ...(last && {
@@ -133,11 +150,11 @@ export function privateRuntime(groupId: string, lifetime: AbortSignal, call: Dis
 
     async function list(channelId: string) {
       check(channelIds.includes(channelId))
-      const { conversations } = await request<{ conversations: PrivateConversation[] }>(
+      const { conversations, partial } = await request<{ conversations: PrivateConversation[]; partial?: boolean }>(
         'groups.private.list',
         { groupId, channelId }
       )
-      check(Array.isArray(conversations))
+      check(Array.isArray(conversations) && (partial === undefined || partial === false))
       const rows = conversations.map((item) => row(item, groupId, channelId))
       check(new Set(rows.map((item) => item.conversationId)).size === rows.length)
       return rows
