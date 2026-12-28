@@ -1153,7 +1153,9 @@ describe('Stop and process lifetime', () => {
       vi.doMock('@anthropic-ai/claude-agent-sdk', () => ({
         query: (input: Parameters<FakeClaudeCli['query']>[0]) => {
           ;(input.options as { onProcessSpawned?: (pid: number, info: object) => void }).onProcessSpawned?.(claude.pid!, { spawnSyncMs: 1 })
-          return cli.query(input)
+          // Its wrapper of the process has no pid, but says whether it exited.
+          const wrapper = { get exitCode() { return claude.exitCode }, get signalCode() { return claude.signalCode } }
+          return Object.assign(cli.query(input), { transport: { process: wrapper } })
         }
       }))
       try {

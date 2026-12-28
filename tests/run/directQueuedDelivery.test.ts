@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import * as executionLease from '../../src/mms/queue/ThreadExecutionLease'
 import { Reconciler } from '../../src/mms/run/Reconciler'
 import type { EffectRecord } from '../../src/mms/run/types'
-import { holdTurnStarts, phase6Daemon, waitFor } from './phase6Fixture'
+import { holdTurnStarts, kill, phase6Daemon, waitFor } from './phase6Fixture'
 import { useSubagentWorld } from './subagentWorld'
 
 describe('durable delivery of a queued subagent result (issue #142)', () => {
@@ -99,6 +99,67 @@ describe('durable delivery of a queued subagent result (issue #142)', () => {
     w.reconciler.runOnce()
     expect(w.noticeTurns()).toHaveLength(1)
     expect(w.d.engine.listRuns(w.parent.id).filter((run) => run.source === 'wake')).toEqual([])
+  })
+
+  it.each([
+    // Its rows are still the item's: only the item can deliver them.
+    { step: 'before its turn is recorded', at: 'startTurn', rows: 'delivered' },
+    // Its rows went with the dead start: rule 4 delivers them, and the item, with nothing left to say, goes.
+    { step: 'as its turn takes the message', at: 'acceptTurnUserInput', rows: 'pending' }
+  ])('killed with the item claimed, $step: the result reaches the parent once after the restart', async ({ at, rows }) => {
+    const w = await queued()
+    const home = dirname(w.d.engine.store.db.directory)
+    await kill(home, w.d, at, () => { void w.drain() })
+
+    const restarted = phase6Daemon(home, [w.adapter], { pid: 2, orchestratorBoot: true })
+    try {
+      expect(restarted.engine.queue.list(w.parent.id).map((item) => item.state)).toEqual(['pending'])
+      expect(restarted.engine.inbox.get(w.row.inboxId)!.status).toBe(rows)
+      restarted.orch.scheduleStartupQueueRecovery()
+      new Reconciler({ store: restarted.engine.store, outbox: restarted.engine.outbox, tools: restarted.engine.tools, capabilitiesFor: (id) => restarted.orch.capabilitiesForThread(id) }).runOnce()
+      await waitFor(() => restarted.engine.inbox.get(w.row.inboxId)!.status === 'acknowledged' && restarted.engine.queue.list(w.parent.id).length === 0, 'the result to be read')
+      expect(w.noticeTurns()).toHaveLength(1)
+      expect(restarted.engine.delegations.get(w.out.first.delegationId)!.status).toBe('acknowledged')
+      expect(restarted.engine.listRuns(w.parent.id).filter((run) => run.status === 'queued')).toEqual([])
+    } finally {
+      await restarted.stop()
+    }
+  })
+
+  // Earlier versions left a hidden message a killed daemon had claimed waiting for a Resend nobody was shown.
+  it.each([
+    { over: 'nobody has read it', turns: 1 },
+    { over: 'the parent has read it since', turns: 0 },
+    { over: 'the parent is archived', turns: 0 }
+  ])('a result an earlier version left stuck, when $over: it runs $turns turns after the update', async ({ over, turns }) => {
+    const w = await queued()
+    const home = dirname(w.d.engine.store.db.directory)
+    w.d.engine.queue.markProviderOwned(w.item.id, w.d.engine.queue.dispatch(w.item.id)!)
+    w.d.engine.store.db.statement("UPDATE queue_messages SET state = 'uncertain'").run()
+    if (over === 'the parent has read it since') w.d.engine.inbox.markAcknowledged([w.row.inboxId])
+    if (over === 'the parent is archived') await w.d.orch.archiveThread(w.parent.id, true, { waitForStop: true })
+    await w.d.crash()
+
+    const updated = phase6Daemon(home, [w.adapter], { pid: 2, orchestratorBoot: true })
+    try {
+      const before = w.adapter.turns.length
+      updated.orch.scheduleStartupQueueRecovery()
+      new Reconciler({ store: updated.engine.store, outbox: updated.engine.outbox, tools: updated.engine.tools, capabilitiesFor: (id) => updated.orch.capabilitiesForThread(id) }).runOnce()
+      if (over !== 'the parent is archived') await waitFor(() => updated.engine.queue.list(w.parent.id).length === 0, 'the item to go')
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      expect(w.noticeTurns()).toHaveLength(turns)
+      expect(w.adapter.turns).toHaveLength(before + turns)
+      expect(updated.engine.inbox.get(w.row.inboxId)!.status).toBe('acknowledged')
+      // Brought back later, an archived thread's message has nothing left to say either.
+      if (over === 'the parent is archived') {
+        await updated.orch.archiveThread(w.parent.id, false)
+        ;(updated.orch as any).scheduleQueueDrain(updated.orch.getOrCreateSession(w.parent.id))
+        await waitFor(() => updated.engine.queue.list(w.parent.id).length === 0, 'the item to go')
+        expect(w.adapter.turns).toHaveLength(before)
+      }
+    } finally {
+      await updated.stop()
+    }
   })
 
   it('a turn cut off by a shutdown gives the rows back, and rule 4 delivers them once after boot', async () => {
