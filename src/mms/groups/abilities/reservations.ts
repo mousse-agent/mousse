@@ -24,7 +24,7 @@ export function reservations(journal: ActionJournal): Pick<AbilityWork, 'reserve
       let row = await journal.read(id)
       if (row === undefined) {
         const pending = { digest: key.digest, attempt: randomUUID() }
-        if (await journal.append(id, undefined, pending)) {
+        if (await journal.append(id, undefined, pending) === true) {
           winner = { id, pending }
           return 'new'
         }
@@ -40,7 +40,13 @@ export function reservations(journal: ActionJournal): Pick<AbilityWork, 'reserve
         throw new Error('Missing action reservation')
       const { pending } = winner
       winner = undefined
-      if (!await journal.append(id, pending, { ...pending, eventId }))
+      try {
+        if (await journal.append(id, pending, { ...pending, eventId }) === true) return
+      } catch {
+        // A lost acknowledgement is recoverable only from this exact sealed attempt.
+      }
+      const row = await journal.read(id)
+      if (!row || row.attempt !== pending.attempt || row.digest !== pending.digest || row.eventId !== eventId)
         throw new Error('Action receipt unavailable')
     }
   }
