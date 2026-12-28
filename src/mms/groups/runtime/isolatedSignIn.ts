@@ -133,8 +133,11 @@ export function isolatedCalendarSignIn(scope: CalendarSignInScope) {
       epochs.get(id)?.abort()
       epochs.delete(id)
       const next = installation(id, live, action)
+      // Discard the previous protected grant before replacement. An interrupted
+      // sign-in must never reactivate the old account after restart.
+      await next.provider.disconnect()
+      next.check()
       if (action === 'connect') await next.provider.connect(next.live)
-      else await next.provider.disconnect()
       next.check()
       return Boolean(await next.load()) === (action === 'connect')
     } catch {

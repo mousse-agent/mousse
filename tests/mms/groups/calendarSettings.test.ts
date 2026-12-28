@@ -10,6 +10,17 @@ import { authorizeMcpOAuth } from '../../../src/mms/integrations/mcp/McpOAuthPro
 import { GroupService } from '../../../src/mms/groups/GroupService'
 import { managedCalendarOwner } from '../../../src/mms/groups/runtime/managedCalendar'
 import * as codecs from '../../../src/mms/providers/secretCodec'
+import { createDaemonOwner } from '../../../src/cli/daemonOwner'
+import type { MmsOptions } from '../../../src/mms/MmsOptions'
+import { CHAT_CAPABILITY } from '../../../src/shared/chats'
+import { INTEGRATION_CAPABILITY } from '../../../src/shared/integrationPlatform'
+import { DomainHandlerRegistry } from '../../../src/mms/protocol/domainRegistry'
+import type { HandlerContext } from '../../../src/mms/protocol/handlers'
+import { registerGroupMethods } from '../../../src/mms/groups/registerMethods'
+import { registerIntegrationMethods, type IntegrationDomainServices } from '../../../src/mms/integrations/registerMethods'
+
+const create = vi.hoisted(() => vi.fn(async (_options: MmsOptions) => ({ providerAuth: { async init() {} } })))
+vi.mock('../../../src/mms/MousseMainService', () => ({ MousseMainService: { create } }))
 import { admissionOps } from '../../../src/mms/groups/runtime/livePersonal'
 import { personalManagement } from '../../../src/mms/groups/runtime/personalManagement'
 
@@ -34,6 +45,7 @@ function checkpoint() {
 }
 
 afterEach(() => {
+  vi.unstubAllEnvs()
   vi.restoreAllMocks()
   vi.resetAllMocks()
   for (const path of temporary.splice(0)) rmSync(path, { recursive: true, force: true })
@@ -100,9 +112,15 @@ it('binds only watched owner choices, retains exact saved pins and invalidates o
   const groups = new GroupService(scope.profileId, profile, vi.fn(), () => undefined)
   const binding = vi.spyOn(groups, 'bindCalendarOwner')
   const codec = vi.spyOn(codecs, 'createSecretCodec').mockReturnValue({ ...scope.codec, plainAtRest: true })
-  const calendarOwner = managedCalendarOwner(scope.isolatedProfileRoot, profile, scope.profileId, () => scope)
+  vi.stubEnv('MOUSSE_HOME', scope.isolatedProfileRoot)
+  const globals = { homeDir: '', mode: 'text' as const }
+  await createDaemonOwner(globals, { start: false })
+  await createDaemonOwner(globals, { start: false, calendarInstallations: () => scope })
+  const calendarOwner = managedCalendarOwner(scope.isolatedProfileRoot, profile, scope.profileId,
+    create.mock.calls[1][0].groupCalendarOwner!)
   const reader = { profileId: scope.profileId, groupId, nativeProfile: identity.profileId, owner: scope.ownerId,
     epoch: identity.epoch, ...identity.actor }
+  expect(create.mock.calls[0][0].groupCalendarOwner!(reader)).toBeUndefined()
   expect(calendarOwner(reader)).toBeUndefined()
   codec.mockReturnValue(scope.codec)
   const managed = calendarOwner(reader)!
@@ -145,13 +163,37 @@ it('binds only watched owner choices, retains exact saved pins and invalidates o
   expect(callback).not.toHaveBeenCalled()
   const tools = groups.calendarOwner(groupId)!
   const { toolId } = (await tools['groups.tools.list']({ groupId })).providers[0]
+  const domains = new DomainHandlerRegistry()
+  const methods = ['groups.tools.signIn', 'groups.tools.remove'] as const
+  registerGroupMethods(domains, async () => groups, undefined, undefined, undefined, {
+    methods, available: async () => methods, subscribe: () => () => {}, resolve: async () => tools
+  })
+  registerIntegrationMethods(domains, async profileId => ({ profileId } as IntegrationDomainServices))
+  const emit = vi.fn(async (_type: string, data: unknown) => {
+    const { attemptId } = data as { attemptId: string }
+    const ack = { attemptId, opened: true }
+    const other = { ...context, connection: { ...context.connection!, id: 'other' } }
+    await expect(domains.dispatch(other, 'mcp.authBrowserResult', ack)).rejects.toThrow()
+    await domains.dispatch(context, 'mcp.authBrowserResult', ack)
+    await expect(domains.dispatch(context, 'mcp.authBrowserResult', ack)).rejects.toThrow()
+  })
+  const context = { connection: {
+    id: 'desktop', clientType: 'gui', binding: { profileId: scope.profileId, epoch: 1 },
+    capabilities: new Set([CHAT_CAPABILITY, INTEGRATION_CAPABILITY]),
+    lifetime: new AbortController().signal, emitConnectionEvent: emit
+  } } as HandlerContext
+  callback.mockImplementation(async () => managed.openExternal('https://auth.example.invalid/consent'))
+  const connect = (attemptId: string) => domains.dispatch(context, 'groups.tools.signIn', { groupId, toolId, attemptId })
+  await expect(tools['groups.tools.signIn']({ groupId, toolId, attemptId: 'direct' })).rejects.toThrow()
+  expect(callback).not.toHaveBeenCalled()
   const times = { start: { type: 'integer' }, end: { type: 'integer' } }
   const descriptor = { installationId: 'managed', toolName: 'availability', providerName: 'available',
     profileId: 'isolated', configRevision: scope.servers[0].configRevision,
     inputSchema: { type: 'object', properties: { ...times, calendarId: { type: 'string' } } },
     outputSchema: { type: 'object', properties: { busy: { type: 'array', items: { properties: times } } } } }
   listTools.mockResolvedValue([descriptor])
-  await tools['groups.tools.signIn']({ groupId, toolId, attemptId: 'login' })
+  await connect('login')
+  expect(emit).toHaveBeenCalledOnce()
   await expect(offline()).rejects.toThrow()
   const read = await open()
   const resource = (await read()).abilities[0].scope![0]
@@ -179,15 +221,15 @@ it('binds only watched owner choices, retains exact saved pins and invalidates o
   listTools.mockImplementationOnce(async () => { started.resolve(); await finish.promise; return [descriptor] })
   const late = expect(read()).rejects.toThrow()
   await started.promise
-  await tools['groups.tools.remove']({ groupId, toolId, opId: 'remove' })
+  await domains.dispatch(context, 'groups.tools.remove', { groupId, toolId, opId: 'remove' })
   expect(work.lifetime.aborted).toBe(true)
   expect(transport?.lifetime.aborted).toBe(true)
   finish.resolve()
   await late
-  expect(scope.revoke).toHaveBeenCalledTimes(2)
+  expect(scope.revoke).not.toHaveBeenCalled()
   const removed = await open()
   expect((await removed()).abilities[0].paused).toBe('changed')
-  await tools['groups.tools.signIn']({ groupId, toolId, attemptId: 'replacement' })
+  await connect('replacement')
   const replacement = await open()
   const stale = groups.calendarWork(reader, grants, selection)!
   expect(await stale.signIn.session(stale, stale.approvals[0].server, stale.approvals, stale.lifetime)).toBeUndefined()

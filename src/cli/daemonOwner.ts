@@ -11,6 +11,7 @@ import { resolveMousseHome } from './paths'
 import { startupPhase } from '../mms/startup/startupTiming'
 import type { MousseMainService } from './contract'
 import type { MmsOptions } from './contract'
+import { daemonCalendarOwner, type CalendarInstallations } from '../mms/groups/runtime/calendarHost'
 
 /**
  * Create and optionally start the exclusive daemon-owned MousseMainService.
@@ -21,6 +22,7 @@ export async function createDaemonOwner(
   globals: Pick<CliGlobals, 'homeDir' | 'mode' | 'provider' | 'model' | 'apiKey'>,
   opts?: {
     start?: boolean
+    calendarInstallations?: CalendarInstallations
     /** See `MmsOptions.ownerToken`. */
     ownerToken?: string
   }
@@ -32,6 +34,7 @@ export async function createDaemonOwner(
     repoRoot: process.cwd(),
     headless: true,
     ownerKind: 'daemon',
+    groupCalendarOwner: daemonCalendarOwner(opts?.calendarInstallations),
     ownerToken: opts?.ownerToken,
     version: process.env.MOUSSE_VERSION ?? process.env.npm_package_version
   }

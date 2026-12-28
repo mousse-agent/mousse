@@ -6,6 +6,7 @@ import { DomainRpcError, type DomainConnectionContext, type DomainHandlerRegistr
 import type { GroupService } from './GroupService'
 import type { LargeReplies } from './largeReplies'
 import { validPermissionInput } from './validation'
+import { calendarAction } from './runtime/calendarHost'
 
 type Method = Exclude<GroupPermissionMethod, 'groups.features'>
 type Input<M extends GroupPermissionMethod> = GroupPermissionCalls[M][0]
@@ -178,7 +179,12 @@ export function registerPermissions(
         const key = method as Method
         const call = handlers[key] as Handler<Method> | undefined
         if (!available.includes(key) || !call) throw new DomainRpcError('not_available', 'Group request unavailable')
-        const result = await call(params as Input<Method>, c.lifetime)
+        const invoke = () => call(params as Input<Method>, c.lifetime)
+        const result = (method === 'groups.tools.signIn' || method === 'groups.tools.remove') &&
+          groupId && 'toolId' in params
+          ? await calendarAction(c, binding, method === 'groups.tools.signIn' ? 'connect' : 'disconnect',
+            groupId, params.toolId, invoke)
+          : await invoke()
         check()
         // A Group can revoke access while the window stays open. The connection's part cache
         // cannot recheck that permission, so these responses must fit a single envelope.
