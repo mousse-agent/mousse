@@ -2,6 +2,19 @@
   "version": 1,
   "claims": [
     {
+      "task": "applet-input",
+      "session": "pc-0db3bc-3d57e7",
+      "machine": "pc-0db3bc",
+      "branch": "applet-input",
+      "paths": [
+        "src/renderer/components/applets",
+        "src/main/applets",
+        "src/shared/appletGuidance.ts"
+      ],
+      "claimedAt": "2026-12-28T05:46:58.505Z",
+      "expiresAt": "2026-12-28T07:46:58.505Z"
+    },
+    {
       "task": "bot-persistent-workers",
       "session": "pc-0db3bc-f783c5",
       "machine": "pc-0db3bc",
