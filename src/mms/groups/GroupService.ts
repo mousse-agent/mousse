@@ -1479,7 +1479,11 @@ export class GroupService {
     const still = () => !this.disposed && !signal?.aborted && this.era === era && this.session === session
     const caps = await session.listed()
     if (!still()) throw failure()
-    if (!caps.includes('groups.features')) return undefined
+    if (!caps.includes('groups.features')) {
+      if (caps.some(key => key === 'groups.rights.answer' || key === 'groups.bots.reply.checked' || key.startsWith('groups.rights.')))
+        throw failure('cannot_check')
+      return undefined
+    }
     const reply = await this.clientRequest('groups.features', { groupId }, { still })
     if (!still()) throw failure()
     const offered = reply.methods
@@ -1498,7 +1502,19 @@ export class GroupService {
       if (!current()) throw failure()
       return result
     }
-    return { methods, roles, rights, call, still }
+    const legacy = !offered.some(key => key.startsWith('groups.rights.') || key.startsWith('groups.roles.'))
+    return { methods, roles, rights, call, still, legacy }
+  }
+
+  /** Only a successful negotiation can select the old runner list. Enrolled bots also
+   * refuse legacy authority in GroupResponders, including after a client restart. */
+  async responderRights(groupId: string) {
+    const session = await this.permissionSession(groupId)
+    if (!session) return 'legacy' as const
+    if (!session.still()) throw failure('cannot_check')
+    if (session.legacy) return 'legacy' as const
+    if (!session.rights) throw failure('cannot_check')
+    return { mode: 'checked' as const, still: session.still, call: session.call }
   }
 
   async audience(place: GroupPermissionCalls['groups.audience'][0], signal?: AbortSignal): Promise<GroupAudience> {

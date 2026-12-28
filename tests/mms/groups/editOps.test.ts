@@ -34,6 +34,38 @@ class Child extends EventEmitter {
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 describe('Groups hello negotiation', () => {
+  it('holds replies on partial rights support and binds recovery to the live client', async () => {
+    const child = new Child()
+    const groups = new GroupService('p', 'home', vi.fn(), () => child)
+    const first = groups.responderRights(groupId)
+    child.receive({ re: 1, result: { version: 2, capabilities: [
+      ...all, 'groups.features', 'groups.rights.answer', 'groups.bots.reply.checked', 'groups.rights.read'
+    ] } })
+    await tick()
+    child.receive({ re: 2, result: { methods: ['groups.roles.list'] } })
+    await expect(first).rejects.toMatchObject({ code: 'cannot_check' })
+    const next = groups.responderRights(groupId)
+    await tick()
+    child.receive({ re: 3, result: { methods: ['groups.rights.read'] } })
+    const authority = await next
+    if (authority === 'legacy') throw new Error('missing checked session')
+    expect(authority.still()).toBe(true)
+    await groups.retire()
+    expect(authority.still()).toBe(false)
+    await expect(authority.call('groups.rights.read', { groupId })).rejects.toMatchObject({ code: 'unavailable' })
+    expect(child.requests).toHaveLength(3)
+    await groups.close()
+  })
+
+  it('keeps legacy responders available on an older client without rights', async () => {
+    const child = new Child()
+    const groups = new GroupService('p', 'home', vi.fn(), () => child)
+    const result = groups.responderRights(groupId)
+    child.receive({ re: 1, result: { version: 2, capabilities: all } })
+    await expect(result).resolves.toBe('legacy')
+    await groups.close()
+  })
+
   it('narrows the client offer per Group and drops a rights reply after the window leaves', async () => {
     const child = new Child()
     const groups = new GroupService('p', 'home', vi.fn(), () => child)
