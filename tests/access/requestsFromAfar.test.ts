@@ -8,7 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { DevicesHost } from '../../src/mms/bridge/routed/devicesHost'
 import { GRANT_ROLE } from '../../src/mms/netEngine/roles'
 import type { RemoteAsk, RemoteDevicesView } from '../../src/shared/bridge/remoteDevices'
-import type { NodeId } from '../../src/shared/net'
+import { NetError, type NodeId } from '../../src/shared/net'
 import { codeOf, eventually, rowFor, type Computer } from '../netEngine/checks/harness'
 import { computer, device as linkOf, fabricOf, peersOf } from '../netEngine/linkStateKit'
 import { give, modeHere } from './modes'
@@ -128,6 +128,43 @@ describe('a device that used an invitation of that computer', () => {
     expect(mac.fake!.requests.at(-1)).toMatchObject({ op: 'invite.cancel', invitation: (approval as { invitation?: string }).invitation })
   }, 60_000)
 
+  it('is not turned away by a no to the question once it has its yes', async () => {
+    const { ask, approval } = await newcomer('asks-crossed')
+    const status = mac.mms.netEngine.status()
+    vi.spyOn(mac.mms.netEngine, 'status').mockReturnValue({ ...status, approvals: [{ ...approval, kind: 'direct', state: 'connected', decision: 'allowed' } as typeof approval] })
+    const cancel = vi.spyOn(mac.mms.netEngine.pairing(), 'cancelInvite')
+    // The page on the other computer still shows the question.
+    expect(await answer({ request: ask.request })).toBe('no_request')
+    expect(cancel).not.toHaveBeenCalled()
+    vi.restoreAllMocks()
+    expect(await answer({ request: ask.request })).toBe('done')
+  }, 60_000)
+
+  it('is answered by no computer that is being removed there, and told to none', async () => {
+    const { ask } = await newcomer('asks-leaving')
+    const leaving = (value: 'asking' | null) => peersOf(mac).update(pcThere, { leaving: value })
+    const approve = vi.spyOn(mac.mms.netEngine.pairing(), 'approve')
+    vi.spyOn(mac.mms.netEngine, 'tellName').mockImplementation(async () => leaving('asking'))
+    await expect(host().answer(pcThere, { request: ask.request, access: FULL })).rejects.toMatchObject({ code: 'rate_limited' })
+    expect(approve).not.toHaveBeenCalled()
+    expect(await host().read(pcThere)).toMatchObject({ devices: [], asks: [] })
+    expect(await mac.mms.deviceAccess.list(pcThere)).toEqual({ devices: [], tickable: [] })
+    vi.restoreAllMocks()
+    // It stays after all.
+    leaving(null)
+    expect(await answer({ request: ask.request })).toBe('done')
+  }, 60_000)
+
+  it('is told to no computer whose key isn’t known there, as it could be the one that asks', async () => {
+    const { joined, ask } = await newcomer('asks-unknown')
+    vi.spyOn(mac.mms.netEngine, 'endpointOf').mockReturnValue(undefined)
+    expect((await host().read(pcThere)).asks).toEqual([])
+    await expect(host().answer(pcThere, { request: ask.request, access: FULL })).rejects.toMatchObject({ details: { reason: 'no_request' } })
+    vi.restoreAllMocks()
+    expect(await answer({ request: ask.request })).toBe('done')
+    await joined
+  }, 60_000)
+
   it('is no request the device that asks can answer itself', async () => {
     const { joined, ask, approval } = await newcomer('asks-self')
     // The same device pairs anew from the computer that has Full.
@@ -152,10 +189,12 @@ describe('a phone of the Mousse ID', () => {
     const account = mac.mms.netEngine.plus.account as unknown as { helper: { request(op: string, fields?: unknown): Promise<unknown> }; shares(): boolean; computers: unknown[] }
     const before = account.helper.request.bind(account.helper)
     const told: unknown[] = []
+    let refusal: (() => Error | Promise<Error>) | undefined
     vi.spyOn(account, 'shares').mockReturnValue(true)
     vi.spyOn(account.helper, 'request').mockImplementation(async (op, fields) => {
       if (op === 'approval.answer') {
         told.push(fields)
+        if (refusal) throw await refusal()
         return { shared: 0 }
       }
       if (op === 'account.devices') return { members: [{ identity: 'cc'.repeat(32), kind: 'computer', platform: 'linux', endpoint: OTHER, label: 'Studio' }, { identity: PHONE, kind: 'client', platform: 'android', endpoint: ENDPOINT }] }
@@ -171,7 +210,7 @@ describe('a phone of the Mousse ID', () => {
     vi.spyOn(mac.mms.netEngine, 'status').mockImplementation(() => ({ ...status(), plus: { state: 'connected' } as never }))
     mac.fake!.emit({ ev: 'approval', ...CARD })
     await mac.mms.netEngine.plus.account.refresh()
-    return { ask: await theAsk('account'), told }
+    return { ask: await theAsk('account'), told, refuse: (next: () => Error | Promise<Error>) => void (refusal = next) }
   }
 
   it('is allowed on that computer alone, and told without its keys', async () => {
@@ -187,6 +226,59 @@ describe('a phone of the Mousse ID', () => {
     expect(told).toEqual([{ request: REQUEST, yes: true, role: GRANT_ROLE }])
     expect(await asks()).toEqual([])
     expect(await answer({ request: ask.request, access: FULL })).toBe('no_request')
+  }, 60_000)
+
+  /** What the phone may do on `mac` before its row is written. */
+  const kept = () => {
+    const id = peersOf(mac).reserved(`account:${PHONE}`)
+    return id && modeHere(mac, id)
+  }
+
+  it('that was answered there keeps what it was given, while that computer still lists it as waiting', async () => {
+    const { ask, told } = await asking()
+    await mac.dispatch('netEngine.account.answer', { request: REQUEST, choice: 'allow', access: { level: 'read' } }, true)
+    expect(await answer({ request: ask.request, access: FULL })).toBe('no_request')
+    // Nor from a window there that still shows it.
+    await expect(mac.dispatch('netEngine.account.answer', { request: REQUEST, choice: 'allow', access: FULL }, true)).rejects.toMatchObject({ details: { reason: 'no_request' } })
+    expect(told).toHaveLength(1)
+    expect(kept()).toMatchObject({ level: 'read' })
+    expect(await asks()).toEqual([])
+  }, 60_000)
+
+  it('is given nothing by an answer that is refused, whatever it had', async () => {
+    const id = `account:${PHONE}`
+    const refusal = (code: string) => new NetError('bad_request', code, { details: { helper: code } })
+    for (const had of [undefined, 'read'] as const) {
+      const { ask, refuse, told } = await asking()
+      const peers = peersOf(mac)
+      peers.dropAccountReservation(id)
+      if (had) give(mac, peers.pendingAccess(id), had)
+      // Another computer of the Mousse ID let it in first, on its own terms: the helper says so before it refuses.
+      let meanwhile: unknown
+      refuse(async () => {
+        expect(kept()).toMatchObject({ level: 'full' })
+        mac.fake!.emit({ ev: 'approval.ended', kind: 'account', request: REQUEST, reason: 'allowed', by: OTHER })
+        await eventually(() => expect(mac.mms.netEngine.status().approvals).toEqual([]))
+        meanwhile = kept()?.level
+        return refusal('no_request')
+      })
+      expect(await answer({ request: ask.request, access: FULL }), String(had)).toBe('no_request')
+      expect(meanwhile, String(had)).toBe(had)
+      expect(told).toHaveLength(1)
+      expect(kept()?.level, String(had)).toBe(had)
+      vi.restoreAllMocks()
+
+      const again = await asking()
+      again.refuse(() => refusal('stale'))
+      expect(await answer({ request: again.ask.request, access: FULL }), String(had)).toBe('stale')
+      expect(kept()?.level, String(had)).toBe(had)
+      vi.restoreAllMocks()
+    }
+    // Done but not saved: it is in, so it keeps the mode it was given.
+    const last = await asking()
+    last.refuse(() => refusal('store_failed'))
+    expect(await answer({ request: last.ask.request, access: FULL })).toBe('store_failed')
+    expect(kept()).toMatchObject({ level: 'full' })
   }, 60_000)
 
   it('is blocked by a no, as on that computer’s own page', async () => {
@@ -236,6 +328,55 @@ describe('a paired device that asks for more', () => {
     expect(modeHere(mac, deskThere).level).toBe('read')
     give(mac, pcThere, 'full')
     expect(await answer({ request: ask.request })).toBe('done')
+  }, 60_000)
+
+  it('gets no yes that waited, once the request was answered or taken back meanwhile', async () => {
+    const access = mac.mms.netEngine.access() as unknown as { granting: Map<NodeId, Promise<void>> }
+    const local = (request: string, given?: { level: 'read' | 'full' }) => {
+      const raw = mac.mms.netEngine.status().accessAsks![0]!
+      return outcome(mac.dispatch('netEngine.access.answer', { node: raw.node, request, yes: !!given, ...(given ? { access: given } : {}) }, true))
+    }
+    const ends: Array<[string, (request: string) => Promise<unknown>]> = [
+      ['answered with a no', (request) => local(request)],
+      ['taken back', async () => {
+        await desk.dispatch('netEngine.access.cancel', { node: macOnDesk }, true)
+        await eventually(() => expect(mac.mms.netEngine.status().accessAsks ?? []).toEqual([]))
+      }]
+    ]
+    for (const [how, end] of ends) {
+      give(mac, deskThere, 'read')
+      await askFull()
+      const ask = await theAsk('access')
+      const raw = mac.mms.netEngine.status().accessAsks![0]!.request
+      const first = Promise.withResolvers<void>()
+      access.granting.set(deskThere, first.promise)
+      const afar = answer({ request: ask.request, access: FULL }), window = local(raw, { level: 'full' })
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      await end(raw)
+      access.granting.delete(deskThere)
+      first.resolve()
+      expect([await afar, await window], how).not.toContain('done')
+      expect(modeHere(mac, deskThere).level, how).toBe('read')
+      await eventually(() => expect(linkOf(desk, macOnDesk)?.access.there).toMatchObject({ kind: 'level' }))
+      await desk.dispatch('netEngine.access.cancel', { node: macOnDesk }, true)
+    }
+  }, 60_000)
+
+  it('gets the first of two yeses that waited together, and the other is refused', async () => {
+    give(mac, deskThere, 'read')
+    await askFull()
+    await theAsk('access')
+    const { node, request } = mac.mms.netEngine.status().accessAsks![0]!
+    const engine = mac.mms.netEngine.access() as unknown as { granting: Map<NodeId, Promise<void>> }
+    const first = Promise.withResolvers<void>()
+    engine.granting.set(deskThere, first.promise)
+    const both = (['read', 'full'] as const).map((level) => outcome(mac.mms.netEngine.access().answer(node as NodeId, request, true, { level })))
+    engine.granting.delete(deskThere)
+    first.resolve()
+    expect((await Promise.all(both)).filter((one) => one === 'done')).toHaveLength(1)
+    expect(await both[0]).toBe('done')
+    expect(modeHere(mac, deskThere).level).toBe('read')
+    await eventually(() => expect(linkOf(desk, macOnDesk)?.access.there).toMatchObject({ ask: { state: 'none' } }))
   }, 60_000)
 
   it('can’t answer its own', async () => {

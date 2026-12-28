@@ -20,12 +20,13 @@ export function AskList({
   refuse?: (ask: DeviceAsk) => { noWords: string; onNo: () => void } | undefined
   onDone: (yes: boolean) => void
 }) {
-  const { act, busy, place } = usePage()
+  const { act, fail, busy, place } = usePage()
   return asks.map((ask) => {
     if (!ask.letting)
       return (
         <section key={ask.request} className="dp-ask" aria-label={ask.name}>
-          <AskBox ask={ask} access={access} status={status} {...refuse?.(ask)} onDone={onDone} />
+          {/* An answer that came too late takes its box away: the page says why. */}
+          <AskBox ask={ask} access={access} status={status} {...refuse?.(ask)} onError={fail} onDone={onDone} />
         </section>
       )
     const cancel = answerCall(ask, undefined, { there: place.node })

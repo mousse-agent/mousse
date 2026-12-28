@@ -57,13 +57,16 @@ const told = (devices: NetEngineDevice[], more: Partial<PeerRow> = {}, waiting: 
   new DevicesHost({
     peers: { nodes: async () => ({ nodes: rowsOf(devices, more) }) },
     netEngine: { on: () => true, status: () => status(devices, waiting), endpointOf: (node: string) => `key of ${node}` },
-    net: { openedRuntime: () => ({ devices: { of: () => ({ level: 'full' }) } }) }
+    deviceAccess: { mayChange: () => true }
   } as never).read('nod_pc' as NodeId)
 
 let view: AccessView
 let links: RemoteDevicesView
 let page: ReturnType<typeof daemon>
 let activity: DeviceActivity | undefined
+/** What Mac mini refuses. */
+let failing: Partial<Record<'devices.read' | 'devices.answer', () => Promise<never>>>
+const refusal = (code: string, message = code) => () => Promise.reject(Object.assign(new Error(message), { code }))
 const lists = (devices: string) =>
   useComputerProjectsStore.setState({
     lists: Object.fromEntries(['nod_mac', 'nod_old', 'nod_read'].map((node) => [node, { node, kind: 'ready', revision: 1, live: true, ...(node === 'nod_old' ? {} : { devices }) }])) as never
@@ -72,13 +75,13 @@ const thisOne = () => {
   const there = () => view
   page = daemon({ devices: COMPUTERS }, {
     'deviceAccess.list': (params) => (params.node ? view : { devices: [], tickable: [] }),
-    'devices.read': () => links,
+    'devices.read': () => failing['devices.read']?.() ?? links,
     'deviceAccess.set': there,
     'deviceAccess.remove': there,
     'deviceAccess.activity': () => activity ?? Promise.reject(new Error('offline')),
     'deviceAccess.clearRules': ({ ruleId }) => ({ removed: 1, rules: ruleId ? activity!.rules.filter(({ rule }) => rule.id !== ruleId) : [] }),
     'devices.way': () => ({ ok: true }),
-    'devices.answer': () => ({ ok: true }),
+    'devices.answer': () => failing['devices.answer']?.() ?? { ok: true },
     'devices.ask': () => ({ ok: true }),
     'bridge.nodes': () => ({ nodes: COMPUTERS.map(({ node, name }) => ({ node, name, self: false, revoked: false, caps: ['read'], kind: 'computer', state: 'open', source: 'engine', computerStatus: ONLINE })) })
   })
@@ -91,6 +94,7 @@ beforeEach(async () => {
   const mode = (level: 'off' | 'read') => ({ access: { here: { level, change: 'now' as const } } })
   links = await told([device({ node: LAPTOP, name: 'Laptop', ...mode('read') }), device({ node: 'nod_tab', name: 'Tablet', deviceKind: 'phone', online: false, ...mode('off') })])
   activity = undefined
+  failing = {}
   thisOne()
 })
 afterEach(unmount)
@@ -457,6 +461,32 @@ describe('the requests that wait on another computer', () => {
     ])
     expect(['netEngine.approve', 'netEngine.account.answer', 'netEngine.access.answer'].flatMap(sent)).toEqual([])
     expect(isToastShown('devices-change')).toBe(true)
+  })
+
+  it('say on the page why an answer came too late, as its box is gone by then', async () => {
+    await shown()
+    failing = { 'devices.answer': refusal('bad_request', 'That request has ended.') }
+    links = { ...links, asks: links.asks.filter(({ name }) => name !== 'Studio') }
+    await click(choice('Full', box('Studio')))
+    await click(button('Allow', box('Studio')))
+    expect(box('Studio')).toBeUndefined()
+    expect([...document.querySelectorAll('[role="alert"]')].map(text)).toEqual(['That request has ended.'])
+    failing = {}
+    await click(button('Don’t allow', box('Laptop')))
+    expect(document.querySelector('[role="alert"]')).toBeNull()
+  })
+
+  it('go once that computer says this one may not see them, not when it can’t be asked', async () => {
+    await shown()
+    const readAgain = async (code: string) => {
+      failing = { 'devices.read': refusal(code) }
+      await act(async () => void window.dispatchEvent(new Event('focus')))
+      await flush()
+    }
+    await readAgain('computer_offline')
+    expect(boxes()).toHaveLength(3)
+    await readAgain('computer_forbidden')
+    expect(boxes()).toEqual([])
   })
 
   it('say which one is being let in, and take that back', async () => {

@@ -91,7 +91,7 @@ export interface RemoteDevicesView {
  * A request that waits there, by an id made for telling it: the one the engine gives a phone of the Mousse ID holds its
  * keys. Never its keys or its invitation. One of the older network (`held`) is answered on that computer only.
  */
-export type RemoteAsk = Omit<DeviceAsk, 'identity' | 'invitation' | 'joined'>
+export type RemoteAsk = Pick<DeviceAsk, 'kind' | 'node' | 'request' | 'name' | 'profile' | 'phone' | 'platform' | 'shortId' | 'wants' | 'letting'>
 
 /** `devices.answer`: one open request by its id, and what the device may do from now on, or a no without it. */
 export interface AskAnswer {

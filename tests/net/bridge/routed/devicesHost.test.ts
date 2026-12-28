@@ -39,7 +39,7 @@ function setup() {
   const host = new DevicesHost({
     peers: { nodes: async () => (await reading, { nodes: rows }) },
     netEngine: { on: () => !!status, status: () => status, endpointOf: (node: NodeId) => `key of ${node}` },
-    net: { openedRuntime: () => ({ devices: { of: () => now } }) }
+    deviceAccess: { mayChange: () => now.level === 'full' }
   } as never)
   return {
     host,

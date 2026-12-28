@@ -30,7 +30,7 @@ export class DevicesHost {
   async read(caller: NodeId): Promise<RemoteDevicesView> {
     const devices = await this.devices()
     // Looked up after the wait: a device that lost Full in between reads nothing.
-    const full = this.services.net.openedRuntime()?.devices.of(caller).level === 'full'
+    const full = this.services.deviceAccess.mayChange(caller)
     return { now: Date.now(), about: { version: mousseVersion(), platform: process.platform }, devices: full ? devices : [], asks: full ? this.asks(caller).map(({ told }) => told) : [] }
   }
 
@@ -77,8 +77,6 @@ export class DevicesHost {
         await netEngine.pairing().approve(found.request, yes, access)
       } else if (found.kind === 'account') {
         await netEngine.plus.account.answer(found.request, yes ? 'allow' : 'block', access)
-        // Until the account is read again the phone still counts as waiting.
-        await netEngine.plus.account.refresh()
       } else await netEngine.access().answer(found.node as NodeId, found.request, yes, access, ask)
     } catch (error) {
       const code = helperCode(error)
@@ -103,21 +101,17 @@ export class DevicesHost {
     return { ok: true }
   }
 
-  /** The requests that wait here, each with what `caller` is told of it: never one of its own, which it can't answer. */
+  /**
+   * The requests that wait here, each with what `caller` is told of it: never one of its own, which it can't answer, so
+   * none at all to one whose key isn't known here (the older network).
+   */
   private asks(caller?: NodeId): Array<{ open: DeviceAsk; told: RemoteAsk }> {
     const { netEngine } = this.services
-    const own = ({ kind, node, identity }: DeviceAsk): boolean => {
-      const key = caller && netEngine.endpointOf(caller)
-      return !!key && key === (kind === 'access' ? netEngine.endpointOf(node as NodeId) : identity)
-    }
-    return engineAsks(this.engine())
-      .filter((open) => !own(open))
-      .map((open) => {
-        const { identity, invitation: _invitation, joined: _joined, ...told } = open
-        const request = createHash('sha256').update(`${open.node}\n${open.request}`).digest('hex').slice(0, 32)
-        const shortId = open.shortId ?? (identity && groupedId(shortDeviceId(identity)))
-        return { open, told: { ...told, request, node: open.kind === 'access' ? open.node : askNode(request), ...(shortId ? { shortId } : {}) } }
-      })
+    const asks = engineAsks(this.engine())
+    if (!asks.length || caller === undefined) return asks.map((open) => ({ open, told: askOf(open) }))
+    const key = netEngine.endpointOf(caller)
+    const keyOf = ({ kind, node, identity }: DeviceAsk) => (kind === 'access' ? netEngine.endpointOf(node as NodeId) : identity)
+    return key ? asks.filter((open) => keyOf(open) !== key).map((open) => ({ open, told: askOf(open) })) : []
   }
 
   private async step(caller: NodeId, found: NetEngineDevice, status: NetEngineStatus | undefined, step: WayStep, way: DeviceWay | undefined, ask: () => void): Promise<void> {
@@ -251,6 +245,28 @@ const rowOf = (node: string, name: string | undefined, phone: boolean, online: b
   ...(row?.update ? { update: { channel: row.update.channel, self: row.update.self } } : {}),
   ...(row?.lastSeenAt === undefined ? {} : { lastSeenAt: row.lastSeenAt })
 })
+
+/**
+ * A request as another computer hears of it, named fields only as for `linkOf`. Its id is another one once the device has
+ * its yes, so a no to the question ends no invitation that was answered meanwhile.
+ */
+function askOf(ask: DeviceAsk): RemoteAsk {
+  const { kind, name, profile, phone, platform, identity, wants, letting } = ask
+  const request = createHash('sha256').update(`${ask.node}\n${ask.request}\n${!!letting}`).digest('hex').slice(0, 32)
+  const shortId = ask.shortId ?? (identity && groupedId(shortDeviceId(identity)))
+  return {
+    kind,
+    node: kind === 'access' ? ask.node : askNode(request),
+    request,
+    name,
+    phone,
+    ...(profile ? { profile } : {}),
+    ...(platform ? { platform } : {}),
+    ...(shortId ? { shortId } : {}),
+    ...(wants ? { wants } : {}),
+    ...(letting ? { letting } : {})
+  }
+}
 
 /** A pairing as another computer hears of it: named fields only, so nothing new travels unless it is added here. */
 function linkOf(device: NetEngineDevice): RemoteLink {

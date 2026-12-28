@@ -31,6 +31,7 @@ export function AskBox({
   titled = true,
   noWords = 'Don’t allow',
   onNo,
+  onError,
   onDone
 }: {
   ask: DeviceAsk
@@ -41,6 +42,8 @@ export function AskBox({
   noWords?: string
   /** What a no does instead of an answer. */
   onNo?: () => void
+  /** Shows why an answer failed, `''` once another starts. The box says it itself without this. */
+  onError?: (words: string) => void
   onDone: (yes: boolean) => void
 }) {
   // It is asked right here: no notification for it.
@@ -48,7 +51,8 @@ export function AskBox({
   const place = usePlace()
   const [left, setLeft] = useState<ReadonlySet<string>>(new Set())
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+  const [error, setOwnError] = useState('')
+  const setError = onError ?? setOwnError
   const { question, access } = useMode(view?.tickable, busy)
   const now = ask.kind === 'access' ? rowOf(view, [ask.node]) : undefined
   const computers = ask.kind === 'account' ? (status?.account?.computers ?? []) : []
