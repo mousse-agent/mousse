@@ -1,7 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { lookup } from 'node:dns/promises'
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { request as requestHttps } from 'node:https'
+import { isIP } from 'node:net'
 import { isAbsolute, join } from 'node:path'
+import { Readable } from 'node:stream'
 import type { McpServerConfig } from '../../../shared/integrations'
+import { isPublicAddress } from '../../net-public/publicFetch'
 import type { SecretCodec } from '../../providers/secretCodec'
 import { mcpConfigRevision } from './connectionKey'
 import { authorizeMcpOAuth, FileMcpOAuthProvider, type OpenExternalFn } from './McpOAuthProvider'
@@ -35,7 +40,59 @@ function requireValid(ok: unknown): asserts ok {
 function https(value: string) {
   const url = new URL(value)
   requireValid(url.protocol === 'https:' && !url.username && !url.password && !url.hash && !url.search)
+  requireValid(!isIP(url.hostname) && !url.hostname.startsWith('[') && url.hostname.includes('.') &&
+    !/(?:^|\.)(?:localhost|local|internal|home|lan|arpa)\.?$/i.test(url.hostname) && !url.hostname.endsWith('.'))
   return url
+}
+
+async function publicAddress(url: URL, signal: AbortSignal) {
+  requireValid(!signal.aborted)
+  const addresses = await lookup(url.hostname, { all: true })
+  requireValid(!signal.aborted && addresses.length && addresses.every(a => isPublicAddress(a.address)))
+  return addresses[0]
+}
+
+// Pin the TLS connection to the approved resolution, retaining the signed host
+// for SNI and certificate validation. publicFetch only supports GET and HEAD.
+async function send(request: Request, signal: AbortSignal, authorize?: () => string): Promise<Response> {
+  const url = https(request.url)
+  const active = AbortSignal.any([signal, request.signal])
+  const address = await publicAddress(url, active)
+  const body = request.body ? Buffer.from(await request.arrayBuffer()) : undefined
+  requireValid(!active.aborted)
+  const headers = new Headers(request.headers)
+  for (const key of ['host', 'cookie', 'proxy-authorization', 'transfer-encoding', 'content-length', 'connection', 'upgrade'])
+    requireValid(!headers.has(key))
+  headers.set('accept-encoding', 'identity')
+  if (body) headers.set('content-length', String(body.length))
+  if (authorize) headers.set('authorization', 'Bearer ' + authorize())
+  return new Promise((resolve, reject) => {
+    const req = requestHttps(url, {
+      agent: false, family: address.family, signal: active, method: request.method,
+      headers: Object.fromEntries(headers), lookup: (_host, _opts, done) => done(null, address.address, address.family)
+    }, response => {
+      const status = response.statusCode ?? 0
+      if (active.aborted || status < 200 || (status >= 300 && status < 400)) {
+        response.destroy()
+        reject(new Error('Group request unavailable'))
+        return
+      }
+      try {
+        const result = new Headers()
+        for (const [key, value] of Object.entries(response.headers)) {
+          if (typeof value === 'string' && key !== 'set-cookie') result.set(key, value)
+        }
+        const empty = status === 204 || status === 205
+        if (empty) response.resume()
+        resolve(new Response(empty ? null : Readable.toWeb(response) as ReadableStream<Uint8Array>, { status, headers: result }))
+      } catch (error) {
+        response.destroy()
+        reject(error)
+      }
+    })
+    req.on('error', reject)
+    req.end(body)
+  })
 }
 
 function digest(parts: unknown[]) {
@@ -56,6 +113,8 @@ function validate(server: McpServerConfig, profile: string) {
     !server.command && !server.cwd && !server.args?.length && !Object.keys(server.headers ?? {}).length &&
     !Object.keys(server.env ?? {}).length && server.auth?.clientSecret === undefined)
   const config = { ...server, configRevision: undefined }
+  const scopes = server.auth?.scopes ?? []
+  requireValid(Array.isArray(scopes) && scopes.every(scope => typeof scope === 'string' && /^[!#-\[\]-~]+$/.test(scope)))
   requireValid(server.configRevision === mcpConfigRevision(config) ||
     server.configRevision === mcpConfigRevision({ ...config, authMode: undefined }))
   return https(server.url)
@@ -100,6 +159,7 @@ function signIn(server: McpServerConfig, endpoint: URL, issuer: URL, signal: Abo
       params.get('redirect_uri') === provider.redirectUrl && params.get('response_type') === 'code' &&
       params.get('code_challenge_method') === 'S256' && params.get('code_challenge') &&
       (params.get('scope') ?? '') === scopes.join(' '))
+    await publicAddress(url, signal)
     await open(value)
   }, signal)
   const fetchFn: typeof fetch = async (input, init) => {
@@ -111,7 +171,7 @@ function signIn(server: McpServerConfig, endpoint: URL, issuer: URL, signal: Abo
       requireValid(request.method === 'POST' && (url.href === token || url.href === register))
     }
     requireValid(!signal.aborted)
-    return fetch(request, { redirect: 'error', credentials: 'omit', signal: AbortSignal.any([request.signal, signal]) })
+    return send(request, signal)
   }
   return authorizeMcpOAuth(provider, { signal, fetchFn, scope: scopes.join(' ') })
 }
@@ -158,13 +218,15 @@ export function groupMcpOAuth(options: GroupMcpOAuthOptions) {
         check(active)
         const tokens = provider.tokens()
         requireValid(tokens && tokens.token_type.toLowerCase() === 'bearer' &&
+          (!tokens.scope || tokens.scope.split(' ').every(scope => server.auth?.scopes?.includes(scope))) &&
           /^[A-Za-z0-9._~+/-]+=*$/.test(tokens.access_token) && tokens.expires_in &&
           Number.isSafeInteger(tokens.expires_in) && tokens.expires_in > 0)
         const expires = Date.now() + tokens.expires_in * 1000
         requireValid(Number.isSafeInteger(expires))
         const grant: Grant = { binding, generation: randomUUID(), access: tokens.access_token, expires }
-        const encrypted = codec.encrypt(JSON.stringify(grant))
-        requireValid(encrypted?.length)
+        const plain = JSON.stringify(grant)
+        const encrypted = codec.encrypt(plain)
+        requireValid(encrypted && encrypted.length > 0 && !encrypted.equals(Buffer.from(plain)) && codec.decrypt(encrypted) === plain)
         mkdirSync(dir, { recursive: true, mode: 0o700 })
         requireValid(lstatSync(dir).isDirectory())
         writeFileSync(tmp, encrypted, { flag: 'wx', mode: 0o600 })
@@ -188,15 +250,18 @@ export function groupMcpOAuth(options: GroupMcpOAuthOptions) {
             const request = new Request(input, init)
             requireValid(request.url === endpoint.href && ['GET', 'POST', 'DELETE'].includes(request.method) &&
               !['authorization', 'proxy-authorization', 'cookie', 'host'].some(name => request.headers.has(name)))
-            const current = read(active)
-            requireValid(current.generation === generation)
-            const headers = new Headers(request.headers)
-            headers.set('Authorization', 'Bearer ' + current.access)
-            const response = await fetch(request, {
-              headers, redirect: 'error', credentials: 'omit', signal: AbortSignal.any([request.signal, active])
+            const response = await send(request, active, () => {
+              const current = read(active)
+              requireValid(current.generation === generation)
+              return current.access
             })
             check(active)
             requireValid(read(active).generation === generation && !response.redirected)
+            if (response.status === 401) {
+              invalidate(path)
+              rmSync(path, { force: true })
+              unavailable()
+            }
             return response
           } catch {
             return unavailable()
