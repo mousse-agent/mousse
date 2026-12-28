@@ -138,7 +138,7 @@ function columnWidths() {
     const panel = close.closest<HTMLElement>('main')!
     flushSync(() => close.click())
     getComputedStyle(panel).marginRight
-    const slide = panel.getAnimations().find(animation => animation instanceof CSSTransition && animation.transitionProperty === 'margin-right')
+    const slide = panel.getAnimations().find(animation => animation instanceof CSSTransition && animation.transitionProperty === '--panel-out')
     if (!slide) throw new Error('Closing the tab did not start the panel slide')
     slide.pause()
     const duration = Number(slide.effect!.getComputedTiming().duration)
@@ -149,6 +149,8 @@ function columnWidths() {
     slide.finish()
     return { before, during }
   },
+  // Every slide and width transition in the workspace has ended: the widths are the ones the layout keeps.
+  still: () => !document.querySelector('.app-workspace')!.getAnimations({ subtree: true }).some(animation => animation instanceof CSSTransition),
   columnWidths
 }
 void import('../../../src/renderer/main')

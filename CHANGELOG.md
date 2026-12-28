@@ -773,6 +773,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - What you hand back from an applet with its own button now goes straight into your message, with nothing to confirm first.
 - In a long message, starting a new list item with Shift+Enter now scrolls the message box to it. Before, it stayed hidden until you typed.
 - After a turn, its "Context compacted" lines fold into the work behind "Worked for", where they happened. One you start yourself stays in view.
+- The conversation no longer jumps in width when the side panel opens at another width than the last one.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 
