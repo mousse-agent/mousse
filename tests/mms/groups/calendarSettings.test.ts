@@ -164,9 +164,11 @@ it('binds only watched owner choices, retains exact saved pins and invalidates o
   const tools = groups.calendarOwner(groupId)!
   const { toolId } = (await tools['groups.tools.list']({ groupId })).providers[0]
   const domains = new DomainHandlerRegistry()
-  const methods = ['groups.tools.signIn', 'groups.tools.remove'] as const
+  const methods = ['groups.tools.signIn', 'groups.tools.remove', 'groups.tools.list'] as const
+  let ready = false
   registerGroupMethods(domains, async () => groups, undefined, undefined, undefined, {
-    methods, available: async () => methods, subscribe: () => () => {}, resolve: async () => tools
+    methods, available: async () => ready ? methods : [], subscribe: () => () => {},
+    resolve: async () => { ready = true; return tools }
   })
   registerIntegrationMethods(domains, async profileId => ({ profileId } as IntegrationDomainServices))
   const emit = vi.fn(async (_type: string, data: unknown) => {
@@ -182,6 +184,8 @@ it('binds only watched owner choices, retains exact saved pins and invalidates o
     capabilities: new Set([CHAT_CAPABILITY, INTEGRATION_CAPABILITY]),
     lifetime: new AbortController().signal, emitConnectionEvent: emit
   } } as HandlerContext
+  vi.spyOn(groups, 'capabilities').mockResolvedValue([])
+  await expect(domains.dispatch(context, 'groups.features', { groupId })).resolves.toEqual({ methods })
   callback.mockImplementation(async () => managed.openExternal('https://auth.example.invalid/consent'))
   const connect = (attemptId: string) => domains.dispatch(context, 'groups.tools.signIn', { groupId, toolId, attemptId })
   await expect(tools['groups.tools.signIn']({ groupId, toolId, attemptId: 'direct' })).rejects.toThrow()

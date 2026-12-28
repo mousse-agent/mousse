@@ -165,7 +165,12 @@ export function registerPermissions(
         const handlers = source && (available.length || method === 'groups.features') ? await source.resolve(profile, groupId, c.lifetime) : {}
         check()
         if (method === 'groups.features') {
-          const methods = available.filter((key) => key !== 'groups.audience' && typeof handlers[key] === 'function')
+          // Resolving the verified owner can create the first calendar binding.
+          // Recheck its profile offer before returning it on this first request.
+          const offered = handlers['groups.tools.list'] && !available.includes('groups.tools.list')
+            ? await availableMethods(source, profile, c.lifetime) : available
+          check()
+          const methods = offered.filter((key) => key !== 'groups.audience' && typeof handlers[key] === 'function')
           const caps = await groups.capabilities(c.lifetime)
           check()
           if (caps.includes('groups.audience')) {
