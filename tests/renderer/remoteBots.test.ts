@@ -1733,7 +1733,7 @@ describe('a picture a bot of another computer names in its words by its full pat
     expect(vi.mocked(fake.client.remoteWebPicture).mock.calls).toEqual([[BOT, 'm1', address, hash, 320]])
     expect(fake.calls.filter(([name]) => name === 'webPicture')).toEqual([])
     const shown = host.querySelector<HTMLElement>('img[alt="Ferry"]')!.parentElement!
-    expect([shown.style.width, shown.style.height]).toEqual(['320px', '240px'])
+    expect([shown.style.width, shown.style.aspectRatio]).toEqual(['320px', '320 / 240'])
     // Its copy here, read as a file of this computer is.
     expect(readAsset.mock.calls.some((call) => String(call[0]).endsWith(`web-${hash.slice(0, 16)}.png`))).toBe(true)
     // Opened, the picture itself, by the same hash.
@@ -1757,14 +1757,14 @@ describe('a picture a bot of another computer names in its words by its full pat
     expect(link.getAttribute('href')).toBe(address)
     const box = link.parentElement!
     expect(box.classList.contains('bot-image')).toBe(true)
-    expect([box.style.width, box.style.height]).toEqual(['320px', '240px'])
+    expect([box.style.width, box.style.aspectRatio]).toEqual(['320px', '320 / 240'])
   })
 
   it('asks for a small picture at the smallest width that computer draws, never one it refuses', async () => {
     const hash = 'e'.repeat(64)
     await open(maker(), [message(1, { text: `An icon:\n\n![Icon](${FOLDER}\\mocks\\icon.png)`, pictures: { 'mocks/icon.png': { width: 16, height: 16, hash } } })])
     await settle()
-    // Its box is 32 CSS pixels at the least; that computer draws 64 at the least.
+    // It is drawn 16 CSS pixels wide in its line; that computer draws 64 at the least.
     expect(vi.mocked(fake.client.remoteFile).mock.calls).toEqual([[BOT, 'mocks/icon.png', hash, 64, undefined]])
   })
 

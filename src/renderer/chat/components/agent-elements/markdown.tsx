@@ -278,6 +278,24 @@ function withoutBreaksBetweenBlocks(children: ReactNode): ReactNode {
   );
 }
 
+const tagOf = (part: ReactNode) => (isValidElement<{ node?: { tagName?: unknown } }>(part) ? part.props.node?.tagName ?? part.type : undefined);
+
+/**
+ * A picture stands on a line of its own, so the line break the source has beside it is that line's end. Prose draws a
+ * newline as a break (see above), which would leave an empty line there.
+ */
+function withoutBreaksAtPictures(children: ReactNode): ReactNode {
+  const parts = Children.toArray(children);
+  if (!parts.some((part) => tagOf(part) === "img")) return children;
+  return parts.flatMap((part, index) => {
+    const after = tagOf(parts[index - 1]) === "img";
+    if (after && tagOf(part) === "br") return [];
+    if (typeof part !== "string") return [part];
+    const start = after || (tagOf(parts[index - 1]) === "br" && tagOf(parts[index - 2]) === "img") ? part.replace(/^\s+/, " ") : part;
+    return [tagOf(parts[index + 1]) === "img" ? start.replace(/\s+$/, " ") : start];
+  });
+}
+
 const ALERT_KINDS = {
   note: "Note",
   tip: "Tip",
@@ -520,7 +538,7 @@ const markdownComponents: Components = {
   ),
   p: ({ children, ...props }) => (
     <p className="an-md-p" {...props}>
-      {children}
+      {withoutBreaksAtPictures(children)}
     </p>
   ),
   ul: ({ children, className, ...props }) => (
@@ -535,7 +553,7 @@ const markdownComponents: Components = {
   ),
   li: ({ children, className, node, ...props }) => (
     <li {...props} className={cn("an-md-li", className)} data-checked={isTickedTask(node) ? "" : undefined}>
-      {withoutBreaksBetweenBlocks(children)}
+      {withoutBreaksBetweenBlocks(withoutBreaksAtPictures(children))}
     </li>
   ),
   // Inline code is plain text on a light tint: no border and no token colours, so it reads as part
