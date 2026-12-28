@@ -4,7 +4,7 @@ import type { GroupInfo } from '../../../shared/groups'
 import type { Responder, ResponderModel } from '../../../shared/groupResponders'
 import { Bot, Eye, Lock, Monitor, Pause, Pencil, Play, RefreshCw, Trash2, Users } from '../../lib/icons'
 import { normalizeName, useGroupsStore, validName, type GroupView } from '../../stores/groupsStore'
-import { useOffered } from '../../stores/groupPermissions'
+import { useGroupPermissions, useOffered, type PendingRightsStatus } from '../../stores/groupPermissions'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
 import { Select } from '../ui/Select'
@@ -26,6 +26,14 @@ const STATES: Record<Responder['state'], { text: string; tone?: string }> = {
   paused: { text: 'Paused' },
   unavailable: { text: 'Can’t answer now', tone: 'settings-status-warn' },
   not_set_up: { text: 'Not set up on this computer', tone: 'settings-status-warn' }
+}
+
+const RIGHTS_STATUS: Record<PendingRightsStatus, { text: string; tone?: string }> = {
+  saving: { text: 'Saving…' },
+  failed: { text: 'Not saved yet', tone: 'settings-status-warn' },
+  conflict: { text: 'Needs review', tone: 'settings-status-warn' },
+  unknown: { text: 'Not confirmed yet', tone: 'settings-status-warn' },
+  refused: { text: 'Couldn’t save', tone: 'settings-status-warn' }
 }
 
 /** The bots here. Those this computer runs for this person say how they are, and can be changed or paused. */
@@ -54,6 +62,7 @@ export function GroupBots({
   const { group } = view
   const { listed, failed, busy, alert, online } = responders
   const offers = useOffered(group.groupId)
+  const pendingRights = useGroupPermissions((s) => s.pendingRights)
   // Everyone can see what a bot can do for them. The sheet itself says whether anything can be changed.
   const canOpen = (b: GroupInfo['bots'][number]) => offers('groups.rights.read') && !b.inactive
   const marks = sameNames(bots.map((b) => ({ id: b.botId, name: b.name })))
@@ -66,10 +75,17 @@ export function GroupBots({
             : undefined
         const unrun = mine?.state === 'not_set_up'
         const state = mine && STATES[mine.state]
+        const rightsState = !b.inactive ? pendingRights.get(JSON.stringify([group.groupId, b.botId])) : undefined
+        const rightsNote = rightsState && RIGHTS_STATUS[rightsState.status]
         const model = mine && !unrun && listed?.models.find((m) => modelKey(m) === modelKey(mine))
         const mark = marks.get(b.botId)
         const called = mark ? `${b.name}, ID ${mark}` : b.name
         const about = [
+          rightsNote && (
+            <span role="status" className={rightsNote.tone}>
+              {rightsNote.text}
+            </span>
+          ),
           state && (
             <span role="status" className={state.tone}>
               {state.text}
