@@ -164,6 +164,7 @@ const DEVICE_ACCESS: Phrase = phrase('Changed what a device may do here', 'chang
 const DEVICE_WAY: Phrase = phrase('Changed how a device connects', 'changed how a device connects', 'changed how devices connect {n} times')
 const DEVICE_ANSWER: Phrase = phrase('Answered a device that asked for access', 'answered a device that asked for access', 'answered {n} requests for access')
 const DEVICE_ASK: Phrase = phrase('Changed a request for access', 'changed a request for access', 'changed requests for access {n} times')
+const DEVICE_UPDATE: Phrase = phrase('Changed a device’s update', 'changed a device’s update', 'changed device updates {n} times')
 const DEVICE_REMOVE: Phrase = phrase('Removed a device', 'removed a device', 'removed {n} devices')
 const SECRET_SHARE: Phrase = phrase('Shared secrets with a thread', 'shared secrets with a thread', 'shared secrets with threads {n} times')
 const SECRET_REVOKE: Phrase = phrase('Revoked shared secrets', 'revoked shared secrets', 'revoked shared secrets {n} times')
@@ -343,6 +344,7 @@ const PHRASES: Record<string, Phrase> = {
   'devices.way': DEVICE_WAY,
   'devices.answer': DEVICE_ANSWER,
   'devices.ask': DEVICE_ASK,
+  'devices.update': DEVICE_UPDATE,
   'deviceAccess.clearRules': RULES,
   'secrets.share': SECRET_SHARE,
   'secrets.shares.revoke': SECRET_REVOKE,

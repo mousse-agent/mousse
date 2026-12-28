@@ -4006,8 +4006,8 @@ export class NetEngineService implements EngineDirectoryPort {
    * Only a computer this one uses (its client here) can be asked, and only as its status lets a call through
    * (`updateThereGated`).
    */
-  async updateThere(params: UpdateThereParams): Promise<unknown> {
-    return updateThereGated(this.gate(), params, (node) => this.askPeerInfo(node))
+  async updateThere(params: UpdateThereParams, ask?: () => void): Promise<unknown> {
+    return updateThereGated(this.gate(), params, (node) => this.askPeerInfo(node), ask)
   }
   /** What each other computer lets this one do there, as it last said. */
   private readonly accessHeard = new HeardAccess({

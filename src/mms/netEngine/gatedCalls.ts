@@ -21,15 +21,18 @@ export interface StatusGate {
  * `net.update.there` for a pairing, through the gate. Every step needs the computer reachable now: a computer cut off
  * for its version is not updated over the link (no session is used then); it is updated over SSH or on itself, as its
  * row in Devices says. `refresh` and `version` ask it what it runs (`askInfo`, the status's own fact source, which
- * keeps the answer); the `update.*` steps go to its update service.
+ * keeps the answer); the `update.*` steps go to its update service. `ask` is called after the wait, right before a step
+ * is sent: it throws when nobody may ask for it any more.
  */
 export async function updateThereGated(
   gate: StatusGate,
   params: UpdateThereParams,
-  askInfo: (node: NodeId) => Promise<{ version: string; update?: unknown } | undefined>
+  askInfo: (node: NodeId) => Promise<{ version: string; update?: unknown } | undefined>,
+  ask?: () => void
 ): Promise<unknown> {
   const node = params.node as NodeId
   const client = await gate.reach(node)
+  ask?.()
   if (params.step === 'refresh' || params.step === 'version') {
     const info = await askInfo(node)
     if (params.step === 'refresh') return { ok: true }

@@ -753,6 +753,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A picture an agent or a bot shows in a reply now stays in the chat, here and on your other computers, also after its file is deleted or drawn anew. Before, it was gone or changed with the file.
 - When Mousse crashes just as a queued message starts, the message now runs after the restart. Before, it waited for Resend, and a goal, a subagent's result or a thread going on after a usage limit could stay stuck.
 - On another computer's Devices page you can now answer what waits there: a new device, a phone on its Mousse ID, or a device that asks for more. That computer can also ask its devices for Full from there.
+- On another computer's Devices page you can now update its devices to the version it runs, or put back the version a device kept. Going back now works on your own Devices page as well.
 - On Linux and macOS, Stop no longer sometimes leaves a hung Claude Code running.
 - On Windows computers with an ARM processor, updates now keep the ARM version of Mousse. Before, an update replaced it with the slower x64 version.
 - What you hand back from an applet with its own button now goes straight into your message, with nothing to confirm first.

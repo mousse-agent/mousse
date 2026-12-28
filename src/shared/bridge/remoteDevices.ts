@@ -2,7 +2,7 @@
  * How a computer is connected to each of its devices, for its Devices page as another computer shows it (`devices.read`).
  * What each may do there is `deviceAccess.list` (`shared/access.ts`). Whoever reads the one reads the other, and changes
  * both: what a device may do (`deviceAccess.*`), the ways to it (`devices.way`), what waits for a yes there
- * (`devices.answer`) and what that computer asks for (`devices.ask`).
+ * (`devices.answer`), what that computer asks for (`devices.ask`) and which version a device runs (`devices.update`).
  */
 import type { AskedLevel, GivenAccess } from '../access'
 import type { DeviceAsk } from '../netEngine/asks'
@@ -66,7 +66,10 @@ export interface RemoteDevice {
   olderThanThis?: boolean
   newerThanThis?: boolean
   otherChannel?: boolean
-  update?: Pick<SelfUpdateReport, 'channel' | 'self'>
+  /** Never why it can't update itself: those are its own words, which can name a path. */
+  update?: Pick<SelfUpdateReport, 'channel' | 'self' | 'requests' | 'rollback'>
+  /** It is the computer that reads this, or could be: that one is updated on itself. */
+  caller?: true
   lastSeenAt?: number
   /** It can be removed from here: not a device on that computer's Mousse ID, which only its owner takes off that. */
   removable?: true
@@ -118,3 +121,17 @@ export interface WayChange {
   way?: DeviceWay
 }
 export const namesWay = (step: WayStep): boolean => step !== 'automatic' && step !== 'retry'
+
+/** What `devices.update` does: get the version that computer runs, or the one the device kept, ready there; then install it, or not. */
+export const UPDATE_STEPS = ['update', 'back', 'install', 'cancel'] as const
+/**
+ * `devices.update`, whose steps never name a version, and are answered with a `RemoteUpdateStatus`. The last two name the
+ * request (`job`) the first two were answered with; `install` says how many running turns were confirmed.
+ * `devices.updateStatus` tells how far that request is, or without one asks the device again what it runs.
+ */
+export interface UpdateChange {
+  device: string
+  do: (typeof UPDATE_STEPS)[number]
+  job?: string
+  runningTurns?: number
+}

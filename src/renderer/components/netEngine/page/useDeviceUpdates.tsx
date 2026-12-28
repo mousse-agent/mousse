@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { SshRecordView } from '../../../../shared/net/local'
-import { refreshComputers } from '../../../lib/computers'
+import { levelThere } from '../../../lib/levelThere'
 import { versionTag, type Device } from '../../../lib/netDevices'
 import { RemoteUpdateDialog } from '../../devices/RemoteUpdateDialog'
 import { UpdateRemoteDialog } from '../../devices/SshRecordDialogs'
 import { computerUpdateWay } from '../computerUpdate'
 import type { VersionAction } from './DetailsBox'
-import type { DeviceView } from './deviceView'
+import type { DeviceRow, DeviceView } from './deviceView'
+import { updateCall } from './updateCall'
 import { shortVersion } from './versions'
 
 /** What can be done about a device's version from here. */
@@ -19,8 +20,13 @@ export interface DeviceUpdate {
   note?: string
 }
 
-/** Updating other computers from the page: over SSH, by asking their app, or where to do it by hand. */
-export function useDeviceUpdates(devices: readonly Device[], current: string | undefined, reload: () => void) {
+type UpdateRow = DeviceRow & Pick<Device, 'node' | 'name' | 'state'>
+
+/**
+ * Updating other computers from the page: over SSH, by asking their app, or where to do it by hand. On the page of
+ * another computer (`at`), that one asks them, for its own version `current`.
+ */
+export function useDeviceUpdates(devices: readonly UpdateRow[], current: string | undefined, reload: () => void, at?: string) {
   const [updating, setUpdating] = useState<{ node: string; name: string; version: string; runs?: string; rollback?: boolean }>()
   const [overSsh, setOverSsh] = useState<{ record: SshRecordView; name: string }>()
   const [checks, setChecks] = useState<Record<string, 'checking' | 'same' | 'failed'>>({})
@@ -37,12 +43,12 @@ export function useDeviceUpdates(devices: readonly Device[], current: string | u
     )
     if (!quiet.length) return
     for (const device of quiet) asked.current.add(device.node)
-    void Promise.allSettled(quiet.map((device) => window.mousse.platformRequest.request('net.update.there', { node: device.node, step: 'refresh' }))).then(reload)
-  }, [devices, current, reload])
+    void Promise.allSettled(quiet.map((device) => updateCall(at, { node: device.node, step: 'refresh' }))).then(reload)
+  }, [devices, current, reload, at])
 
   const check = async (node: string) => {
     setChecks((now) => ({ ...now, [node]: 'checking' }))
-    const answer = await window.mousse.platformRequest.request('net.update.there', { node, step: 'version' }).then(
+    const answer = await updateCall(at, { node, step: 'version' }).then(
       () => 'same' as const,
       () => 'failed' as const
     )
@@ -50,12 +56,15 @@ export function useDeviceUpdates(devices: readonly Device[], current: string | u
     setChecks((now) => ({ ...now, [node]: answer }))
   }
 
-  const updateOf = (view: DeviceView, record?: SshRecordView): DeviceUpdate => {
-    const { row, name, node } = view
+  const updateOf = (view: DeviceView, row: UpdateRow | undefined, record?: SshRecordView): DeviceUpdate => {
+    const { name, node } = view
     const cut = view.engine?.needsUpdate
     if (!row || view.phone || cut?.who === 'here') return {}
-    const way = computerUpdateWay(row, { name, current, record, canAsk: view.outside === 'on', refused: !!cut })
-    const kept = row.update?.requests ? row.update.rollback : undefined
+    // One known to give less than Full would refuse: it isn't asked.
+    const level = view.engine?.access.there && levelThere(view.engine.access.there)
+    const canAsk = view.outside === 'on' && (!level || level === 'full')
+    const way = computerUpdateWay(row, { name, current, record, canAsk, refused: !!cut })
+    const kept = canAsk && row.state === 'open' && row.update?.requests ? row.update.rollback : undefined
     const back: VersionAction | undefined = kept
       ? {
           label: `Go back to ${shortVersion(kept)}`,
@@ -92,16 +101,17 @@ export function useDeviceUpdates(devices: readonly Device[], current: string | u
           version={updating.version}
           runs={devices.find((item) => item.node === updating.node)?.version}
           rollback={updating.rollback}
+          at={at}
           onClose={() => {
             setUpdating(undefined)
-            void refreshComputers()
+            reload()
           }}
         />
       )}
       {overSsh && <UpdateRemoteDialog record={overSsh.record} name={overSsh.name} onClose={() => setOverSsh(undefined)} onDone={reload} />}
     </>
   )
-  /** A device cut off for its version can't answer an update any more: what was open for it closes. */
-  const cut = (nodes: ReadonlySet<string>) => updating && nodes.has(updating.node) && setUpdating(undefined)
+  /** A device cut off for its version can't answer an update any more: what was open for it closes, or for any without `nodes`. */
+  const cut = (nodes?: ReadonlySet<string>) => updating && nodes?.has(updating.node) !== false && setUpdating(undefined)
   return { updateOf, dialogs, cut }
 }

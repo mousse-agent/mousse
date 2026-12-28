@@ -23,7 +23,7 @@ export type PlatformRequestMethod = keyof import('./groupResponders').ResponderC
   | AutomationsMethod
   | RolloutMethod
   | AccessMethod
-  | 'devices.read' | 'devices.way' | 'devices.answer' | 'devices.ask'
+  | 'devices.read' | 'devices.way' | 'devices.answer' | 'devices.ask' | 'devices.update' | 'devices.updateStatus'
   | SecretMethod
   | ComputerUseMethod
   | SourceControlMethod | 'projects.setSettings' | 'projects.quickActions' | 'projects.open' | 'quickActions.get' | 'quickActions.change'

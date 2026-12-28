@@ -34,6 +34,10 @@ type AccessThereNow =
 /** What this computer may do on the other one, which only the other one decides, and what this computer asked it for. */
 export type AccessThere = AccessThereNow & { ask: AccessAsk }
 
+/** The level in it, as far as that is known, whatever stands in the way of using the other computer now. */
+export const levelThere = (there: AccessThere): Level | undefined =>
+  there.kind === 'level' ? there.level : there.kind === 'offline' || there.kind === 'reading' ? there.last : undefined
+
 /** What the other computer (or a phone) may do on this one. This computer decides it. */
 export interface AccessHere {
   /** Nobody has picked a mode for it yet, so it is Off. */

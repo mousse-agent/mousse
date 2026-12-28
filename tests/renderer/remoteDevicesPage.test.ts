@@ -56,7 +56,7 @@ const rowsOf = (devices: NetEngineDevice[], more: Partial<PeerRow>): PeerRow[] =
 const told = (devices: NetEngineDevice[], more: Partial<PeerRow> = {}, waiting: Partial<NetEngineStatus> = {}): Promise<RemoteDevicesView> =>
   new DevicesHost({
     peers: { nodes: async () => ({ nodes: rowsOf(devices, more) }) },
-    netEngine: { on: () => true, status: () => status(devices, waiting), endpointOf: (node: string) => `key of ${node}` },
+    netEngine: { on: () => true, status: () => status(devices, waiting), endpointOf: (node: string) => `key of ${node}`, isEngine: () => false },
     deviceAccess: { mayChange: () => true }
   } as never).read('nod_pc' as NodeId)
 
@@ -83,6 +83,8 @@ const thisOne = () => {
     'devices.way': () => ({ ok: true }),
     'devices.answer': () => failing['devices.answer']?.() ?? { ok: true },
     'devices.ask': () => ({ ok: true }),
+    'devices.update': (params) => ({ job: 'job-1', runningTurns: 2, phase: params.do === 'install' ? 'countdown' : params.do === 'cancel' ? 'cancelled' : 'preparing' }),
+    'devices.updateStatus': ({ job }) => (job ? { job, runningTurns: 2, phase: 'ready' } : { ok: true }),
     'bridge.nodes': () => ({ nodes: COMPUTERS.map(({ node, name }) => ({ node, name, self: false, revoked: false, caps: ['read'], kind: 'computer', state: 'open', source: 'engine', computerStatus: ONLINE })) })
   })
   // What each computer's lists said: Old PC's don't name this page (older Mousse).
@@ -518,5 +520,84 @@ describe('the requests that wait on another computer', () => {
     await click(button('Cancel'))
     expect(sent('devices.ask').at(-1)).toEqual(asked)
     expect(['netEngine.access.ask', 'netEngine.access.cancel'].flatMap(sent)).toEqual([])
+  })
+})
+
+describe('updating a device of another computer', () => {
+  const BEHIND: Partial<PeerRow> = { version: '0.1.4', olderThanThis: true, update: { channel: 'stable', self: true, requests: true, rollback: '0.1.2' } }
+  const laptop = (level: 'read' | 'full' = 'full') =>
+    device({ node: LAPTOP, name: 'Laptop', access: { there: { kind: 'level', level, raise: [], ask: { state: 'none' } }, here: { level: 'read', change: 'now' } } })
+  const shown = async (row: Partial<PeerRow> = BEHIND, more: Partial<RemoteDevicesView['devices'][number]> = {}, one = laptop()) => {
+    const answer = await told([one], row)
+    links = { ...answer, about: { version: '0.1.5', platform: 'linux' }, devices: answer.devices.map((item) => ({ ...item, ...more })) }
+    await pick()
+    await open(LAPTOP)
+    await click(button('About Laptop'))
+  }
+  const about = () => popup('About Laptop')
+  const offered = () => [...(about()?.querySelectorAll('button') ?? [])].map(text).filter((label) => /^(Update|Go back|Check again)/.test(label))
+  const dialog = () => [...document.querySelectorAll('[role="dialog"]')].find((item) => /^(Update|Roll back) Laptop/.test(text(item)))
+  const asked = { node: 'nod_mac', device: LAPTOP }
+  /** The dialog asks how far it is about once a second. */
+  const nextStatus = async () => {
+    const before = sent('devices.updateStatus').length
+    await vi.waitFor(() => expect(sent('devices.updateStatus').length).toBeGreaterThan(before), { timeout: 3_000 })
+    await flush()
+  }
+
+  it('is asked of that computer without a version, and installed with the turns that were shown', async () => {
+    await shown()
+    expect(offered()).toEqual(['Update to 0.1.5'])
+    await click(button('Update'))
+    expect(text(dialog())).toContain('Update Laptop to 0.1.5?')
+    expect(sent('devices.update')).toEqual([{ ...asked, do: 'update' }])
+    await nextStatus()
+    expect(text(dialog())).toContain('2 running turns on Laptop will stop.')
+    expect(sent('devices.updateStatus')).toEqual([{ ...asked, job: 'job-1' }])
+    await click(button('Install', dialog()))
+    expect(sent('devices.update').at(-1)).toEqual({ ...asked, do: 'install', job: 'job-1', runningTurns: 2 })
+    expect(sent('net.update.there')).toEqual([])
+  })
+
+  it('goes back to the version it kept, and closing before Install takes that back', async () => {
+    await shown({ ...BEHIND, version: '0.1.5', olderThanThis: false })
+    expect(offered()).toEqual(['Go back to 0.1.2'])
+    await click(button('Go back to 0.1.2', about()))
+    expect(text(dialog())).toContain('Roll back Laptop to 0.1.2?')
+    await click(dialog()!.querySelector<HTMLElement>('button[aria-label="Close"]'))
+    expect(sent('devices.update')).toEqual([{ ...asked, do: 'back' }, { ...asked, do: 'cancel', job: 'job-1' }])
+  })
+
+  it('closes once this computer lost Full there', async () => {
+    await shown()
+    await click(button('Update'))
+    expect(dialog()).toBeTruthy()
+    failing = { 'devices.read': refusal('computer_forbidden') }
+    await act(async () => void window.dispatchEvent(new Event('focus')))
+    await flush()
+    expect(dialog()).toBeUndefined()
+  })
+
+  it.each<[string, () => Promise<void>]>([
+    ['this computer itself', () => shown(BEHIND, { caller: true })],
+    ['one of the older network, which it may update over SSH', () => shown(BEHIND, { link: undefined, ways: undefined })],
+    ['one it has only Read-only on', () => shown(BEHIND, {}, laptop('read'))],
+    ['one that is offline', () => shown(BEHIND, {}, { ...laptop(), online: false, state: 'offline' })]
+  ])('is not offered for %s', async (_what, open) => {
+    await open()
+    expect(about()).toBeTruthy()
+    expect(offered()).toEqual([])
+    expect(button('Update')).toBeUndefined()
+    expect([...sent('devices.update'), ...sent('devices.updateStatus')]).toEqual([])
+  })
+
+  it('asks a device that takes no updates once by itself, and again by Check again', async () => {
+    await shown({ ...BEHIND, update: { channel: 'stable', self: true } })
+    expect(offered()).toEqual(['Check again'])
+    expect(button('Update')).toBeUndefined()
+    expect(sent('devices.updateStatus')).toEqual([asked])
+    await click(button('Check again'))
+    expect(sent('devices.updateStatus')).toEqual([asked, asked])
+    expect(sent('net.update.there')).toEqual([])
   })
 })

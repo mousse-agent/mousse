@@ -98,7 +98,7 @@ const keys: Record<NetLocalMethod, readonly string[]> = {
   'bridge.disconnect': ['node'],
   'bridge.allow': ['node', 'access'],
   'bridge.access.there': ['node'],
-  'net.update.there': ['node', 'step', 'version', 'rollout', 'job', 'runningTurns'],
+  'net.update.there': ['node', 'step', 'version', 'rollout', 'job', 'runningTurns', 'rollback'],
   'bridge.editorServer': ['system']
 }
 const SSH_ID = /^[A-Za-z0-9_-]{1,64}$/u
