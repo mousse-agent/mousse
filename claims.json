@@ -272,6 +272,20 @@
       ],
       "claimedAt": "2026-12-27T22:55:41.628Z",
       "expiresAt": "2026-12-28T07:39:50.827Z"
+    },
+    {
+      "task": "quick-actions-by-id",
+      "session": "pc-0db3bc-09e80c",
+      "machine": "pc-0db3bc",
+      "branch": "quick-actions-by-id",
+      "paths": [
+        "src/renderer/lib/executeQuickAction.ts",
+        "src/renderer/lib/newChatSends.ts",
+        "src/renderer/stores/appStore.ts",
+        "src/renderer/lib/newThread.ts"
+      ],
+      "claimedAt": "2026-12-28T07:17:28.695Z",
+      "expiresAt": "2026-12-28T11:17:28.695Z"
     }
   ]
 }
