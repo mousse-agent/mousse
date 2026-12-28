@@ -2064,6 +2064,14 @@ export class MmsProfileServices {
       profileId: this.profileId,
       groups: this.groups,
       models: responderModels(harness),
+      recoverPersonal: this.personalBots ? async (groupId, botId, signal) => {
+        const session = await this.groups.permissionSession(groupId, signal)
+        if (!session?.still() || !session.rights) return
+        const live = await this.groups.liveOwner(groupId, session, signal)
+        const record = await live?.runner(botId, signal)
+        if (session.still()) return record?.binding
+        return undefined
+      } : undefined,
       route: id => {
         const row = this.personalBotStore?.registry(id)
         const selection = row?.model?.rows?.talk ?? row?.model?.selection

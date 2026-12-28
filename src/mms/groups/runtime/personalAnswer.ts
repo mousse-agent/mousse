@@ -1,19 +1,26 @@
 import type { PersonalBinding, livePersonal } from './livePersonal'
 import { digest } from '../abilities/inputs'
 
-/** v1 binds the exact sealed admission. Later saves omit the consented joins
- * and skill text from the projection, so the old admission cannot authorize them. */
+/** The local binding identifies the bot. Only the current sealed choices
+ * supply the words and joins used for an answer. */
 export async function personalAnswer(binding: PersonalBinding, asker: string,
   live: Awaited<ReturnType<typeof livePersonal>>, signal: AbortSignal) {
   const { port } = live
-  const { groupId, memberId, mousseBotId, botId, admission } = binding
+  const { groupId, memberId, mousseBotId, botId } = binding
   if (live.epoch !== binding.epoch || live.owner !== binding.owner || port.memberId !== memberId ||
-      port.stay !== admission.owner || port.groupId !== groupId || signal.aborted || port.lifetime.aborted) return
+      port.stay !== binding.admission.owner || port.groupId !== groupId || signal.aborted || port.lifetime.aborted) return
+  const record = await live.runner(botId, signal)
+  if (!record || record.binding.channelId !== binding.channelId || record.binding.opId !== binding.opId ||
+      record.binding.mousseBotId !== mousseBotId || record.binding.botId !== botId ||
+      record.binding.owner !== binding.owner || record.binding.epoch !== binding.epoch ||
+      record.binding.groupId !== groupId || record.binding.memberId !== memberId) return
+  const { admission } = record.binding
   const snapshot = await port.read({ groupId, botId }, signal)
   if (!snapshot?.current || snapshot.botOwnerId !== memberId || snapshot.memberId !== memberId) return
   const { rights } = snapshot
   if (rights.groupId !== groupId || rights.botId !== botId || rights.personal !== true || !rights.canEdit ||
-      rights.set !== true || rights.version !== 1 || rights.about !== admission.about) return
+      rights.set !== true || rights.version !== record.version || rights.about !== admission.about ||
+      snapshot.rolesVersion !== record.rolesVersion) return
   const current = await port.stream.list(groupId)
   if (signal.aborted || port.lifetime.aborted || !current.current || current.groupId !== groupId ||
       current.owner !== admission.owner || !current.joined.includes(mousseBotId) ||
@@ -35,5 +42,8 @@ export async function personalAnswer(binding: PersonalBinding, asker: string,
       j.role === holder.role && j.stay === member.stay && current.roles.some(r =>
         r.id === j.role && r.joins.some(now => now.stay === j.stay && now.joinId === j.joinId)))
   }))
-  if (allowed) return digest([binding, current.rolesVersion])
+  if (allowed) return {
+    pin: digest(record),
+    instructions: [admission.about, ...admission.skills.map(s => s.text)].join('\n')
+  }
 }
