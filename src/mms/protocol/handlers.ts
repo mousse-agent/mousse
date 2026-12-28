@@ -16,7 +16,7 @@ import { MAX_OFFER_CHARS } from '../../shared/bots/personal/offers'
 import { isBotRef } from '../bots/marks/BotMarksStore'
 import { requestWorkScope } from '../execution/workScope'
 import { agentMessageWords } from '../../shared/agentMessageWords'
-import { expiryRefusal, isThreadExpired } from '../../shared/threadExpiry'
+import { expiresAtAfter, expiryRefusal, isThreadExpired, MAX_EXPIRY_MS, MIN_EXPIRY_MS } from '../../shared/threadExpiry'
 import { hideRefusal, type ThreadHide } from '../../shared/threadHide'
 import { MAX_GOAL_TEXT } from '../../shared/threadGoal'
 import { isRestoreReview, PROMPT_HISTORY_VIEW, promptHistoryOf, type RestoreReview } from '../../shared/promptHistory'
@@ -68,6 +68,7 @@ import { botTerminalOwner, type BotTerminalCreated } from '../../shared/bots/per
 import { isBotId } from '../bots/definitions/BotDefinitionStore'
 import { privateThreadOf } from '../automations/sharedAutomations'
 import { UUID_PATTERN } from '../../shared/agents/schema'
+import { threadIdOfRequest } from '../../shared/newThreadId'
 import { AGENT_JOB_LIMIT_RANGES, AGENT_JOB_LIMIT_SETTINGS, type AgentJobLimitKey } from '../../shared/agentJobLimits'
 import type { MousseConfigStore } from '../config/MousseConfigStore'
 import { OwnerNameRefused } from '../settings/OwnerAddress'
@@ -182,6 +183,7 @@ import { usageHistoryReader } from '../usageHistory/usageHistoryReader'
 import { nameUsageProjects, projectRepositoryKeys } from '../usageHistory/usageProjects'
 import { USAGE_AGENT_LABELS, USAGE_HISTORY_RANGES, type UsageAgentId } from '../../shared/usageHistory'
 import { abortKeptNotice, keepCopy, KeepCopyRefusedError, keptCopyNotice, keptCopyWindowMs, projectKeptFilesOwner, registerProjectKeptFilesFolder, type KeptCopy } from '../actions/keptCopies'
+import { isDeepStrictEqual } from 'node:util'
 import { randomUUID } from 'node:crypto'
 import { ManagedConflictService } from '../actions/ManagedConflictService'
 import { cancelPendingIntegrations } from '../agents/ChildAgentIntegrationService'
@@ -258,6 +260,8 @@ export interface HandlerContext {
   routedAgent?: true
   /** The mode a thread it makes has when the call names none (`threads.create`): its agent's own, or the project's default. */
   newThreadMode?: PermissionMode
+  /** The other computer whose window makes the thread (`threads.create`), set by the backend. */
+  askedBy?: NodeId
   globalSequence: () => number
   /** Optional: push a protocol event while a handler is running (e.g. auth prompts). */
   emitEvent?: (type: ProtocolEventType, data: unknown, threadId?: string) => void
@@ -2412,11 +2416,34 @@ function fromLocalWindow(ctx: HandlerContext): boolean {
   return ctx.connection?.clientType === 'gui' && !ctx.connection.bridgeCaller
 }
 
+/**
+ * The thread a window's create request (`requestId`) already made, or undefined with the id it is to be made under. The
+ * id follows from the request (`threadIdOfRequest`), so asking again after a lost answer makes no second thread. The
+ * same request comes from the same computer and is for the same thread: `made`, what it is made with that its first
+ * message does not bring (`newChatPlace`). Any other, and one whose thread was deleted, is refused.
+ */
+function threadOfRequest(ctx: HandlerContext, id: string, requestId: string, made: Record<string, unknown>): Thread | undefined {
+  const { store } = ctx.mms.runEngine
+  const request = JSON.parse(JSON.stringify({ by: ctx.askedBy, ...made }))
+  const receipt = store.getReceipt(requestId)
+  const thread = ctx.mms.threads.getThread(id)
+  if (receipt
+    ? receipt.commandKind !== 'threads.create' || !isDeepStrictEqual(receipt.result, request) || (!thread && ctx.mms.threads.lifecycleStore.get(id))
+    : thread) throw new DomainRpcError('create_request_used', 'This chat could not be started. Send it again.')
+  if (!receipt) store.putReceipt({ clientRequestId: requestId, threadId: id, commandKind: 'threads.create', status: 'accepted', result: request, createdAt: new Date().toISOString() })
+  return thread
+}
+
 /** A reservation comes from a server-owned local operation and is never read from RPC parameters. */
 async function createThread(ctx: HandlerContext, params: unknown, reservation?: { id: string; check: () => void }) {
   const p = isObject(params) ? params : {}
   const name = asString(p.name, 'name', 512)
   const projectId = asOptionalString(p.projectId, 256)
+  // Only a window, here or on another computer, shows its chat before it is made.
+  const requestId = asOptionalString(p.requestId, 36)
+  if (requestId !== undefined && (reservation || !UUID_PATTERN.test(requestId) || !(ctx.askedBy || fromLocalWindow(ctx))))
+    throw new DomainRpcError('invalid_params', "requestId must be a window's new UUID")
+  const requestedId = requestId && await threadIdOfRequest(requestId)
   const answer = asThreadAnsweredAs(p.answeredAs)
   if (answer && (projectId || (!reservation && !connectionIsLocal(ctx.connection))))
     throw new DomainRpcError('invalid_params', 'A thread answered as a bot must be in No project on this computer.')
@@ -2430,14 +2457,14 @@ async function createThread(ctx: HandlerContext, params: unknown, reservation?: 
   const incognito = asOptionalBoolean(p.incognito, 'incognito') === true
   if (incognito && (!fromLocalWindow(ctx) || reservation))
     throw new DomainRpcError('invalid_params', 'An incognito chat can only be started from a Mousse window on its own computer')
-  if (incognito && (projectId || answer || p.expiresAt !== undefined || p.baseBranch !== undefined || p.worktreeEnabled === true))
+  if (incognito && (projectId || answer || p.expiryMs !== undefined || p.baseBranch !== undefined || p.worktreeEnabled === true))
     throw new DomainRpcError('invalid_params', 'An incognito chat has no project, worktree, bot or expiry')
-  const expiresAt = asOptionalString(p.expiresAt, 64)
+  // Counted from now, when the chat is made.
+  const expiryMs = asOptionalBoundedInt(p.expiryMs, 'expiryMs', { min: MIN_EXPIRY_MS, max: MAX_EXPIRY_MS })
+  const expiresAt = expiryMs === undefined ? undefined : expiresAtAfter(expiryMs)
   const expiryStopsRun = asOptionalBoolean(p.expiryStopsRun, 'expiryStopsRun') === true
   // A chat made to send a message is listed at once, instead of when that message arrives.
   const started = asOptionalBoolean(p.started, 'started') === true
-  const expiryProblem = expiresAt === undefined ? undefined : expiryRefusal(expiresAt)
-  if (expiryProblem) throw new DomainRpcError('invalid_params', expiryProblem)
   const projectPath = projectId
     ? ctx.mms.projects.getProject(projectId)?.path
     : undefined
@@ -2475,8 +2502,13 @@ async function createThread(ctx: HandlerContext, params: unknown, reservation?: 
   const defaultMode = ctx.newThreadMode ?? (ctx.connection?.clientType === 'gui' && !ctx.connection.bridgeCaller && isPermissionMode(projectMode) ? projectMode : remembered.permissionMode)
   const mode = pickedMode ?? (defaultMode && (ctx.mms.harness?.fitPermissionMode(model?.instanceId, defaultMode, projectPath) ?? defaultMode))
   reservation?.check()
+  const madeBefore = requestId && requestedId && threadOfRequest(ctx, requestedId, requestId, { projectId, localOnly, incognito, worktreeEnabled, baseBranch, expiryMs, expiryStopsRun })
+  if (madeBefore) {
+    const { threads, version } = ctx.mms.threads.listAllThreadsVersioned()
+    return { thread: madeBefore, threads: listedThreadsFor(ctx, threads), version }
+  }
   const thread = ctx.mms.threads.createThread(name, projectId, projectPath, {
-    id: reservation?.id,
+    id: reservation?.id ?? requestedId,
     worktreeEnabled: worktreeEnabled ?? remembered.worktreeEnabled, localOnly: localOnly || incognito, expiresAt, expiryStopsRun,
     ...(incognito ? { incognito } : {}),
     ...(started ? { started, firstSendPending: true } : {}),

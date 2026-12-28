@@ -17,9 +17,9 @@ export function draftedThreadIds(key: string): ReadonlySet<string> {
   return new Set(key ? key.split('\n') : [])
 }
 
-/** An unsent new chat's row title: its draft on one line. */
+/** An unsent new chat's row title: its draft on one line; the name of a new thread for one with only files. */
 export function unsentChatTitle(draft: string | undefined): string {
-  return (draft ?? '').replace(/\s+/g, ' ').trim().slice(0, 200)
+  return (draft ?? '').replace(/\s+/g, ' ').trim().slice(0, 200) || 'New Chat'
 }
 
 /**

@@ -5,6 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import type { LlmProviderOption, MousseSettings } from '../../src/shared/settings'
 import type { Project, Thread } from '../../src/shared/types'
 import { model, snapshot } from '../providerSnapshotFixture'
+import { idOfCreate } from './requestedThread'
 import { act } from './testAct'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -162,7 +163,8 @@ const OPUS = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 
  * thread's mode. Calls are recorded in order, so a test can check what the first turn runs with.
  */
 function daemonForSend(made: Thread, options: {
-  select?: number
+  /** How many sends that computer refuses before it takes one. */
+  refuses?: number
   /** That computer is too old to set settings conditionally. */
   outdated?: boolean
   /** Runs synchronously when the new thread is opened, right after it was made, as another window's update could. */
@@ -177,26 +179,24 @@ function daemonForSend(made: Thread, options: {
 } = {}) {
   const calls: Array<[string, ...unknown[]]> = []
   let current: Thread = { settingsRevision: 0, ...made }
-  let selectFailures = options.select ?? 0
+  let refusals = options.refuses ?? 0
   /** One write of the model or mode, by any route: the revision moves on. */
   const write = (patch: Partial<Thread>) => { current = { ...current, ...patch, settingsRevision: (current.settingsRevision ?? 0) + 1 } }
   bridge.threads = {
     // Made with the model and permission mode the composer names, as the daemon does.
     create: vi.fn(async (...args: unknown[]) => {
       calls.push(['create', ...args])
-      const opts = (args[2] ?? {}) as { model?: Thread['modelOverride']; permissionMode?: Thread['permissionMode']; started?: boolean }
-      current = { ...current, ...(opts.model ? { modelOverride: opts.model } : {}), ...(opts.permissionMode ? { permissionMode: opts.permissionMode } : {}) }
+      const opts = (args[2] ?? {}) as { model?: Thread['modelOverride']; permissionMode?: Thread['permissionMode']; started?: boolean; requestId?: string; node?: string }
+      current = { ...current, id: await idOfCreate(opts, current.id), ...(opts.model ? { modelOverride: opts.model } : {}), ...(opts.permissionMode ? { permissionMode: opts.permissionMode } : {}) }
       // Made for a send: listed at once, and its first message must be bound (`Thread.firstSendPending`).
       if (opts.started) current = { ...current, startedAt: '2026-11-10T00:00:01Z', firstSendPending: true }
       return current
     }),
     get: vi.fn(async () => current),
-    // A setup step after the thread was made can fail; the person sends again.
     select: vi.fn(async () => {
       const hook = options.afterCreate
       options.afterCreate = undefined
       hook?.()
-      if (selectFailures > 0) { selectFailures -= 1; throw new Error('The service did not answer.') }
     }),
     applyModel: vi.fn(async (id: string, model: Thread['modelOverride'], ifRevision: number) => {
       calls.push(['applyModel', id, model, ifRevision])
@@ -220,6 +220,10 @@ function daemonForSend(made: Thread, options: {
       if (bound && (bound.permissionMode !== runsIn || (bound.settingsRevision !== undefined && bound.settingsRevision !== (current.settingsRevision ?? 0)) || (bound.model && current.modelOverride && bound.model.model !== current.modelOverride.model))) {
         calls.push(['refused', 'thread_settings_changed'])
         return { requestAcknowledged: false, error: { code: 'thread_settings_changed', message: 'changed' } }
+      }
+      if (refusals > 0) {
+        refusals -= 1
+        return { requestAcknowledged: false, error: { code: 'internal', message: 'Not this time.' } }
       }
       const running = options.running?.() ?? false
       // A bound send never waits in the queue.
@@ -275,17 +279,14 @@ describe('the first send of a new chat runs with what the composer shows', () =>
       composerWorkspaceDrafts: { draft: { projectId: 'remembers', worktreeEnabled: true, worktreePicked: true } }
     })
     const daemon = daemonForSend(threadRow('made', { worktreeEnabled: true, modelOverride: OPUS }))
-    // As main answers the service's refusal, so the window gets its code.
-    const setWorktreeEnabled = vi.fn(async () => ({ ok: false, code: 'worktree_locked', message: 'Worktree mode is locked once a workspace is provisioned.' }))
-    bridge.threads.setWorktreeEnabled = setWorktreeEnabled
     await mountComposer()
 
     await send('Fix the parser')
-    expect(setWorktreeEnabled).toHaveBeenCalledWith('draft', true, true)
     const create = daemon.calls.find((call) => call[0] === 'create')
     expect(create?.[3]).toMatchObject({ worktreeEnabled: true })
     expect(daemon.sentWith()).toBeDefined()
-    expect(useAppStore.getState().activeThreadId).toBe('made')
+    expect(useAppStore.getState().activeThreadId).toBe(daemon.current().id)
+    expect(daemon.current().id).not.toBe('draft')
   })
 
   it('a worktree from another branch makes a new thread, so an older empty Ask thread shows and runs in the project mode', async () => {
@@ -391,7 +392,7 @@ describe('a file attached before the chat has a thread', () => {
       projects: [project('remembers')], threads: [], activeThreadId: null, messages: [],
       composerWorkspaceDrafts: { __blank__: { projectId: 'remembers', worktreeEnabled: false } }
     })
-    daemonForSend(threadRow('made', { modelOverride: OPUS }))
+    const daemon = daemonForSend(threadRow('made', { modelOverride: OPUS }))
     let gone = true
     bridge.fileDrag = { pathOf: () => '/Downloads/report.pdf' }
     bridge.threads.attachmentPath = async () => '/Downloads/report.pdf'
@@ -415,8 +416,9 @@ describe('a file attached before the chat has a thread', () => {
     gone = false
     await send('Sum this up')
     const [threadId, request] = vi.mocked(bridge.orchestrator.sendToThread as (...args: unknown[]) => unknown).mock.calls[0] as [string, { content: string }]
-    expect(threadId).toBe('made')
-    expect(request.content).toBe('Sum this up\n\n[Attached files: report.pdf (/kept/made/report.pdf)]')
+    expect(threadId).toBe(daemon.current().id)
+    expect(request.content).toBe(`Sum this up\n\n[Attached files: report.pdf (/kept/${threadId}/report.pdf)]`)
+    expect(daemon.calls.filter((call) => call[0] === 'create')).toHaveLength(1)
   })
 })
 
@@ -481,7 +483,7 @@ describe("a chat that runs in the profile's permission mode", () => {
 
 describe('a first send that fails after its thread was made (review reproductions)', () => {
   /** Global default Full access; the project remembered Ask; a new chat in it. */
-  async function askChatUnderFullDefault(failures: { select?: number }) {
+  async function askChatUnderFullDefault(failures: { refuses?: number }) {
     defaultMode = 'full'
     await listModels(['remembers'])
     const { useAppStore } = await import('../../src/renderer/stores/appStore')
@@ -497,10 +499,9 @@ describe('a first send that fails after its thread was made (review reproduction
     return daemon
   }
 
-  it('a setup step that fails after the thread was made: the retry reuses the thread and still runs in Ask', async () => {
-    const daemon = await askChatUnderFullDefault({ select: 1 })
+  it('a send refused after the thread was made: the retry reuses the thread and still runs in Ask', async () => {
+    const daemon = await askChatUnderFullDefault({ refuses: 1 })
     await send('Fix the parser')
-    // Nothing was sent: opening the new thread failed after it was made.
     expect(daemon.sentWith()).toBeUndefined()
     expect(permissionChip()).toBe('Permissions: Ask before acting')
 
@@ -509,13 +510,13 @@ describe('a first send that fails after its thread was made (review reproduction
     expect(daemon.sentWith()).toEqual(['ask', 'opus'])
   })
 
-  it('the retry of a chat that is listed already (its selection failed) binds its first message, so Full set elsewhere runs nothing', async () => {
-    const daemon = await askChatUnderFullDefault({ select: 1 })
+  it('the retry of a chat that is listed already (its first send was refused) binds its first message, so Full set elsewhere runs nothing', async () => {
+    const daemon = await askChatUnderFullDefault({ refuses: 1 })
     await send('Fix the parser')
     expect(daemon.sentWith()).toBeUndefined()
     // The chat is listed now (made for a send), so it is no longer a "new chat" here.
     const { useAppStore } = await import('../../src/renderer/stores/appStore')
-    expect(useAppStore.getState().threads.find((entry) => entry.id === 'made')?.firstSendPending).toBe(true)
+    expect(useAppStore.getState().threads.find((entry) => entry.id === daemon.current().id)?.firstSendPending).toBe(true)
     // Another window switches it to Full access before this retry is admitted; this window has not heard yet.
     daemon.writeElsewhere({ permissionMode: 'full' })
     await send('Fix the parser')
@@ -541,8 +542,9 @@ describe('a first send that fails after its thread was made (review reproduction
     expect(daemon.sentWith()).toEqual(['ask', 'opus'])
     // The first turn is admitted and making its worktree; its message is not saved yet, so the flag is still set.
     turnRunning = true
-    useAppStore.setState({ threadActivity: { made: 'processing' } })
-    expect(useAppStore.getState().threads.find((entry) => entry.id === 'made')?.firstSendPending).toBe(true)
+    useAppStore.setState({ threadActivity: { [daemon.current().id]: 'processing' } })
+    useAppStore.getState().upsertThread(daemon.current())
+    expect(useAppStore.getState().threads.find((entry) => entry.id === daemon.current().id)?.firstSendPending).toBe(true)
     await send('And the lexer')
     expect(daemon.calls.some((call) => call[0] === 'refused')).toBe(false)
     expect(daemon.calls.filter((call) => call[0] === 'queued')).toHaveLength(1)
@@ -683,7 +685,7 @@ describe('a new chat on another computer gets its settings in the same send, or 
     }, { computerDefault: 'ask', pick: 'Full access' })
     await send('Fix the parser')
     // The window's store has the newer thread by now; the send is still bound to the revision creation answered with.
-    expect(useAppStore.getState().threads.find((thread) => thread.id === `${NODE}:made`)?.settingsRevision).toBe(1)
+    expect(useAppStore.getState().threads.find((thread) => thread.id === daemon.current().id)?.settingsRevision).toBe(1)
     expect(daemon.calls.find((call) => call[0] === 'send')).toBeUndefined()
   })
 })

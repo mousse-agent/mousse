@@ -13,6 +13,7 @@ import { useActiveProjectLocation } from '../../hooks/useActiveProjectPath'
 import { useTransientError } from '../../hooks/useTransientError'
 import { FloatingPortal } from '../../lib/floatingLayer'
 import { ChevronDown, Code2, Folder } from '../../lib/icons'
+import { shownServiceThread } from '../../lib/newChats'
 import { useAppStore } from '../../stores/appStore'
 import { loadEditors, refreshEditors, useEditorsStore } from '../../stores/editorsStore'
 import { UNKNOWN_COMPUTER_NAME, useComputer, useComputers } from '../../lib/computers'
@@ -55,7 +56,7 @@ export function OpenInEditor({ compact = false }: { compact?: boolean } = {}) {
   const profileId = useAppStore((s) => s.profileId)
   const editors = useEditorsStore((s) => s.editors)
   // The thread's id and computer only: a new copy of its row (a model or level saved) does not draw the button again.
-  const threadId = useAppStore((s) => s.threads.find((entry) => entry.id === s.activeThreadId)?.id)
+  const threadId = useAppStore(shownServiceThread)
   const node = useAppStore((s) => s.threads.find((entry) => entry.id === s.activeThreadId)?.node)
   const computer = useComputer(node)
   const [lastId, setLastId] = useState<string | null>(() => loadLastEditorId(profileId))
