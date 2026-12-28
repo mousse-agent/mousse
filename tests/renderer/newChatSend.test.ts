@@ -218,12 +218,16 @@ async function open(workspace: Record<string, unknown> = {}, projects = [project
   store.setState({
     projects, threads: [other], activeThreadId: null, messages: [], composerWorkspaceDrafts: { __blank__: { projectId: 'p1', worktreeEnabled: false, ...workspace } }
   })
+  await showApp()
+  return store
+}
+
+async function showApp(): Promise<void> {
   const { OrchestratorChat } = await import('../../src/renderer/components/OrchestratorChat')
   const { ThreadsSidebar } = await import('../../src/renderer/components/ThreadsSidebar')
   const { ToastHost } = await import('../../src/renderer/components/ui/Toast')
   await act(async () => root.render(createElement(Fragment, null, createElement(ThreadsSidebar), createElement(OrchestratorChat), createElement(ToastHost))))
   await settle()
-  return store
 }
 
 // Loading the app can take longer than a test may, so it has its own time.
@@ -681,12 +685,42 @@ describe('a quick action in a chat that has started', () => {
     expect(store.getState().messages).toEqual([])
   })
 
-  it('refused says why above the box, where its words are', async () => {
+  it.each([['a started chat', true], ['a new chat', false]])('stopped in %s before the service has shown a turn, has its words back and did not fail', async (_where, started) => {
+    setUp()
+    const store = await open()
+    const { action, press } = await actionsList()
+    if (started) await act(async () => store.getState().switchToThread('other'))
+    expect(await press(action('Review this'))).toMatchObject({ phase: 'running' })
+    await stop()
+    expect(input().value).toBe('Review this')
+    const { useQuickActionsStore } = await import('../../src/renderer/stores/quickActionsStore')
+    expect(useQuickActionsStore.getState().runs[PROFILE]).toMatchObject({ phase: 'done' })
+  })
+
+  it('cannot be pressed until the chat that sends it is on screen', async () => {
+    const store = await open()
+    const { ThreadSideCard } = await import('../../src/renderer/components/sideCard/ThreadSideCard')
+    const { useQuickActionsStore } = await import('../../src/renderer/stores/quickActionsStore')
+    const { action } = await actionsList()
+    useQuickActionsStore.setState({ profileId: PROFILE, actions: [action('Review this')] })
+    store.setState({ sideCardFits: true, sideCardOn: true, mainAreaOpen: false, workspaceReady: false })
+    const card = document.body.appendChild(document.createElement('div'))
+    const cardRoot = createRoot(card)
+    await act(async () => cardRoot.render(createElement(ThreadSideCard)))
+    await settle()
+    const button = () => card.querySelector('.side-card-action-run')!
+    expect(button().closest('[inert]')).not.toBeNull()
+    await act(async () => store.setState({ workspaceReady: true }))
+    expect(button().closest('[inert]')).toBeNull()
+    act(() => cardRoot.unmount())
+  })
+
+  it('refused says why above the box, where its words are, and in its row', async () => {
     service.before.send = () => { throw Object.assign(new Error('The model changed.'), { code: 'thread_settings_changed' }) }
     const store = await open()
     const { action, press } = await actionsList()
     await act(async () => store.getState().switchToThread('other'))
-    expect(await press(action('Review this'))).toMatchObject({ phase: 'error', message: 'Failed to send message.' })
+    expect(await press(action('Review this'))).toMatchObject({ phase: 'error', message: 'Not sent: settings changed. Check and send again.' })
     expect(host.textContent).toContain('Not sent: settings changed. Check and send again.')
     expect(input().value).toBe('Review this')
   })
@@ -725,7 +759,12 @@ describe('a quick action to a computer that does not answer', () => {
     const bridge = (window as unknown as { mousse: { platformRequest: { request: (method: string, params: object) => Promise<unknown> } } }).mousse.platformRequest
     const request = bridge.request
     let answers = false
-    bridge.request = (method, params) => method === 'orchestrator.sendAccepted' && !answers ? Promise.reject(new Error('Offline')) : request(method, params)
+    bridge.request = async (method, params) => {
+      if (method !== 'orchestrator.sendAccepted') return request(method, params)
+      if (!answers) throw new Error('Offline')
+      // Another profile knows nothing of it.
+      return store.getState().profileId === PROFILE ? request(method, params) : { accepted: false }
+    }
     service.threads.set(there.id, there)
     const wait = () => { if (parseQualifiedId(store.getState().activeThreadId ?? '')) lost() }
     if (took) service.after.send = wait
@@ -793,6 +832,31 @@ describe('a quick action to a computer that does not answer', () => {
     // Known now: pressed again it goes.
     await press(review)
     expect(sends('Review this')).toHaveLength(2)
+  })
+
+  // The same for a typed first message: both wait in the line of their chat.
+  it.each([
+    ['typed', true], ['a quick action', true], ['typed', false], ['a quick action', false]
+  ] as const)('as the first message of a new chat (%s; that computer took it: %s), settled while another profile is open, does not hold back the next one', async (how, took) => {
+    const { store, online } = await offline(took)
+    if (how === 'typed') await send('First')
+    else await (await actionsList()).press((await actionsList()).action('First'))
+    await settle()
+    const id = store.getState().activeThreadId!
+    // Each profile has a chat component of its own (`App`).
+    await act(async () => { store.getState().activateProfile('prf_other'); root.render(null) })
+    await online()
+    await act(async () => {
+      store.getState().activateProfile(PROFILE)
+      store.setState({ profileReady: true, workspaceReady: true })
+      store.getState().setThreads([other, there, service.threads.get(id)!])
+      store.getState().switchToThread(id)
+    })
+    await showApp()
+    expect(input().value).toBe(took ? '' : 'First')
+    await send(took ? 'Hello' : 'First\n\nHello')
+    await settle()
+    expect(service.taken.map(({ threadId, content }) => [threadId, content])).toEqual((took ? ['First', 'Hello'] : ['First\n\nHello']).map((content) => [id, content]))
   })
 })
 

@@ -125,6 +125,7 @@ interface MessageBoxSend {
   firstPrompt?: { id: string; at: string; taken: boolean }
   onUnsent: () => void
   onAdmitted?: () => void
+  onRefused?: (error?: unknown) => void
   turn?: 'first'
   leaves?: () => boolean
 }
@@ -134,7 +135,7 @@ export const messageBox: { send?: (threadId: string, content: string, mode: Chat
 
 /**
  * Sends an action's message as the message box does, and answers once the service has it or may have it: the run belongs
- * to the click. What becomes of the message later is said and settled as for a typed one.
+ * to the click. What becomes of the message later is said and settled as for a typed one. Stopped before that, it did not fail.
  */
 async function sendMessage(threadId: string, content: string, mode: ChatMode, options: MessageBoxSend): Promise<void> {
   const node = parseQualifiedId(threadId)?.node
@@ -143,7 +144,8 @@ async function sendMessage(threadId: string, content: string, mode: ChatMode, op
       options.onAdmitted?.()
       resolve()
     }
-    messageBox.send!(threadId, content, mode, { ...options, onAdmitted }).then((sent) => {
+    const onRefused = (error?: unknown) => error ? reject(error) : resolve()
+    messageBox.send!(threadId, content, mode, { ...options, onAdmitted, onRefused }).then((sent) => {
       if (sent === false) options.onUnsent()
       else if (sent !== 'uncertain') onAdmitted()
       const name = node ? useComputersStore.getState().byNode[node]?.name ?? UNKNOWN_COMPUTER_NAME : 'Mousse'
