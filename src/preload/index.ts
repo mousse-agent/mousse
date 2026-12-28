@@ -1981,8 +1981,8 @@ const api = {
       ipcRenderer.on('notifications:openBot', handler)
       return () => ipcRenderer.removeListener('notifications:openBot', handler)
     },
-    /** A Group message's notification was clicked: open its channel. */
-    onOpenGroup: (cb: (at: { groupId: string; channelId: string }) => void): (() => void) => {
+    /** A Group message's notification was clicked: open its channel, and the private conversation it is in. */
+    onOpenGroup: (cb: (at: { groupId: string; channelId: string; conversationId?: string }) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, at: Parameters<typeof cb>[0]) => cb(at)
       ipcRenderer.on('notifications:openGroup', handler)
       return () => ipcRenderer.removeListener('notifications:openGroup', handler)
