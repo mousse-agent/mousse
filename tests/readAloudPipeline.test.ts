@@ -143,7 +143,7 @@ describe('markdownToSpeechChunks (single pure pipeline)', () => {
       ['Read pages 2—3.', 'Read pages two to three.'],
       ['Use 5 - 9 workers.', 'Use five to nine workers.'],
       ['Wait 0.5 - 1.5 seconds.', 'Wait zero point five — one point five seconds.'],
-      ['From 10:30 - 11:00.', "From ten thirty — eleven o'clock."],
+      ['From 10:30 - 11:00.', "From ten thirty to eleven o'clock."],
       ['Er sagte „ja“ dazu.', 'Er sagte "ja" dazu.'],
       ['A 27" monitor and a "big" desk.', 'A twenty-seven" monitor and a "big" desk.'],
       ['He said “ship it” and we did.', 'He said "ship it" and we did.'],
@@ -152,6 +152,24 @@ describe('markdownToSpeechChunks (single pure pipeline)', () => {
       ['Wait —, then go.', 'Wait — then go.'],
       ['Done — . Next.', 'Done. Next.'],
       ['Cached (about 2 seconds) and logged.', 'Cached, about two seconds, and logged.']
+    ]
+    for (const [markdown, spoken] of rows) expect(markdownToSpeechText(markdown), markdown).toBe(spoken)
+  })
+
+  it('says times, scores, units and dates as people do, and keeps the word after them apart', () => {
+    const rows: Array<[string, string]> = [
+      ['Between 9:30 and 10:15 tomorrow.', 'Between nine thirty and ten fifteen tomorrow.'],
+      ['**9:30** gym', 'nine thirty gym.'],
+      ['At 6:05 am, or 6:05am, or 6.05 am today.', 'At six oh five am, or six oh five am, or six oh five am today.'],
+      ['Sleep 11:00-7:30.', "Sleep eleven o'clock to seven thirty."],
+      ['Meet 9:30 pm – 10:30 pm.', 'Meet nine thirty pm to ten thirty pm.'],
+      ['It was 7/10, open 24/7, on 28/12.', 'It was seven out of ten, open twenty-four seven, on twenty-eight twelve.'],
+      ['Use 2/3 cup and 1/2 spoon.', 'Use two thirds cup and one half spoon.'],
+      ['₹1,500/month for 3-4 min.', 'one thousand five hundred rupees per month for three to four minutes.'],
+      ['30g protein, 1 L water, 10k steps.', 'thirty grams protein, one liter water, ten thousand steps.'],
+      ['A 4K screen on 5G.', 'A 4K screen on 5G.'],
+      ['Due Dec 28.', 'Due December twenty-eighth.'],
+      ['Hmm, the 9:30 one. Mm-hmm.', 'the nine thirty one.']
     ]
     for (const [markdown, spoken] of rows) expect(markdownToSpeechText(markdown), markdown).toBe(spoken)
   })

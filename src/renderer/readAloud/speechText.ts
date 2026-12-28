@@ -163,6 +163,13 @@ const UNITS: Record<string, string> = {
   mph: 'miles per hour', kph: 'kilometers per hour', fps: 'frames per second', ms: 'milliseconds', ns: 'nanoseconds',
   'µs': 'microseconds', s: 'seconds', '°c': 'degrees Celsius', '°f': 'degrees Fahrenheit'
 }
+/** By case, unlike `UNITS`: 5G and 4K are names. */
+const EVERYDAY_UNITS: Record<string, readonly [one: string, more: string]> = {
+  k: ['thousand', 'thousand'], g: ['gram', 'grams'], l: ['liter', 'liters'], L: ['liter', 'liters'],
+  min: ['minute', 'minutes'], mins: ['minute', 'minutes'], hr: ['hour', 'hours'], hrs: ['hour', 'hours']
+}
+/** A sound of thought. A voice spells it out or moans it, so it is left to the screen. */
+const HUM_RE = /(?<![\p{L}\p{N}'’-])(?:h+m+|m{2,}|mm-?hmm|mhm)(?![\p{L}\p{N}'’-])[,.!…—-]*\s*/giu
 const SHORT_FORMS: Record<string, string> = {
   idk: "I don't know", imo: 'in my opinion', imho: 'in my humble opinion', tbh: 'to be honest', btw: 'by the way',
   fyi: 'for your information', afaik: 'as far as I know', asap: 'as soon as possible', lgtm: 'looks good to me',
@@ -275,7 +282,7 @@ function durationToWords(raw: string): string {
 }
 
 function expandEnglishPhrasing(input: string): string {
-  let text = input
+  let text = input.replace(HUM_RE, '')
   // ISO dates before generic ranges/numbers: 2026-11-12 -> November twelfth, twenty twenty-six
   text = text.replace(/\b(20\d{2}|19\d{2})-(0?[1-9]|1[0-2])-(0?[1-9]|[12]\d|3[01])\b/g, (_m, y, mo, d) => {
     const month = MONTHS[Number(mo)]
@@ -290,18 +297,28 @@ function expandEnglishPhrasing(input: string): string {
     const month = names[mo.toLowerCase()]
     return month ? `${month} ${ordinalWords(Number(d))}` : _m
   })
+  // Month + day: Dec 28 -> December twenty-eighth
+  text = text.replace(/\b(Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)\.?\s+(3[01]|[12]\d|0?[1-9])\b(?![:.]\d)/g, (_m, mo, d) =>
+    `${MONTHS.find((month) => month.startsWith(mo.slice(0, 3)))} ${ordinalWords(Number(d))}`)
   // Compact durations: 3h3m59s, 2m30s, 45s
   text = text.replace(/\b(?=\d+[hms])(\d+h)?(\d+m)?(\d+s)?\b/gi, (match) => (match.length >= 2 && /[hm]/i.test(match) ? durationToWords(match) : match))
   // Dimensions: 1280×720 or 1280x720
   text = text.replace(/\b(\d+)\s*[×x]\s*(\d+)\b/gi, (_m, a, b) => `${numberToWords(Number(a))} by ${numberToWords(Number(b))}`)
-  // Times: 10:30, 3:05 pm, 7:00
-  text = text.replace(/\b(\d{1,2}):(\d{2})(?::\d{2})?\s*(am|pm)?\b/gi, (_m, h, min, ap) => {
+  // A range of times: 10:30-11:00 -> ten thirty to eleven o'clock
+  text = text.replace(/\b(\d{1,2}:\d{2}(?:\s*[ap]m)?)\s*[-–—]\s*(?=\d{1,2}:\d{2}\b)/gi, '$1 to ')
+  // Times: 10:30, 3:05 pm, 7:00, 9.30am. The space after a time without am or pm belongs to the next word.
+  text = text.replace(/\b(\d{1,2})(?::(\d{2})(?::\d{2})?(?:\s*([ap]m))?|\.([0-5]\d)\s*([ap]m))\b/gi, (_m, h, colonMin, colonAp, dotMin, dotAp) => {
+    const min = colonMin ?? dotMin
+    const ap = colonAp ?? dotAp
     const hour = numberToWords(Number(h))
     const m = Number(min)
     const tail = ap ? ` ${ap.toLowerCase()}` : ''
     if (m === 0) return ap ? `${hour}${tail}` : `${hour} o'clock`
     return `${hour} ${m < 10 ? `oh ${numberToWords(m)}` : numberToWords(m)}${tail}`
   })
+  // Rates: ₹1,500/month, 60 km/hour
+  text = text.replace(/(?<=\d\s?[a-z]*)\s*\/\s*(second|minute|hour|day|night|week|month|year|person|serving)\b/gi, ' per $1')
+  text = text.replace(/(?<![a-zA-Z\d.])(\d+(?:\.\d+)?)\s?(k|g|l|L|mins?|hrs?)(?![a-zA-Z\d])/g, (_m, n, unit) => `${n} ${EVERYDAY_UNITS[unit][n === '1' ? 0 : 1]}`)
   // Currency: $5.50, $1,000,000, £1.01
   text = text.replace(new RegExp(String.raw`([$€£¥₹₩₿])\s*(${NUMBER})\s*([KMBT])?(?![a-zA-Z\d])`, 'g'), (_m, sym, amt, sfx) => {
     const unit = CURRENCY[sym] ?? ''
@@ -329,6 +346,10 @@ function expandEnglishPhrasing(input: string): string {
     const num = Number(n)
     const den = Number(d)
     if (den === 0) return m
+    if (num === 24 && den === 7) return 'twenty-four seven'
+    // A score or a count (7/10, 12/15, 5/5), not a fraction. A larger first number is neither: a date, a ratio.
+    if (num > den && den > 4) return `${numberToWords(num)} ${numberToWords(den)}`
+    if (num === den || den > 8 || den === 5) return `${numberToWords(num)} out of ${numberToWords(den)}`
     if (den === 2) return `${numberToWords(num)} ${num === 1 ? 'half' : 'halves'}`
     if (den === 4) return `${numberToWords(num)} ${num === 1 ? 'quarter' : 'quarters'}`
     return `${numberToWords(num)} ${ordinalWords(den)}${num === 1 ? '' : 's'}`
