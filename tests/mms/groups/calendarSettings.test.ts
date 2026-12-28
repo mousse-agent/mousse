@@ -112,7 +112,9 @@ it('binds only watched owner choices, retains exact saved pins and invalidates o
   })
   const session = { over: false }
   const saved: { id: string; digest: string }[] = []
-  const native = async (op: string) => {
+  const observe = vi.fn((_input: unknown) => ({ paused: false }))
+  const native = async (op: string, input: unknown) => {
+    if (op === 'groups.owner.tools.observe') return observe(input)
     if (op === 'groups.owner.session') return structuredClone(identity)
     if (op === 'groups.personal.list') return { groupId, current: true, owner: memberId,
       groupOwner: memberId, members: [identity.actor], roles: [], rolesVersion: 1, joined: [], snapshotId: '6'.repeat(64) }
@@ -139,6 +141,7 @@ it('binds only watched owner choices, retains exact saved pins and invalidates o
   expect(groups.hasCalendarOwner()).toBe(false)
   const offline = await open()
   expect((await offline()).abilities[0].scope).toEqual([])
+  expect(observe).not.toHaveBeenCalled()
   expect(callback).not.toHaveBeenCalled()
   const tools = groups.calendarOwner(groupId)!
   const { toolId } = (await tools['groups.tools.list']({ groupId })).providers[0]
@@ -155,6 +158,10 @@ it('binds only watched owner choices, retains exact saved pins and invalidates o
   expect(resource).toMatchObject({ name: 'Work', on: false, tool: { name: 'availability' } })
   expect(resource.id).toMatch(/^[a-f0-9]{64}$/)
   saved.push({ id: resource.id, digest: resource.tool!.digest })
+  expect(observe).toHaveBeenCalledWith({ groupId, botId, abilityId: 'free_busy', resourceId: resource.id,
+    digest: resource.tool!.digest, isolatedProfileId: 'isolated', installationId: 'managed', providerCalendarId: 'private' })
+  observe.mockReturnValueOnce({ paused: true })
+  expect((await read()).abilities[0].paused).toBe('changed')
   const login = binding.mock.results[0].value!.signIn
   const [selection] = (await login.discover('managed', scope.lifetime))!
   expect(selection.digest).toEqual(resource.tool!.digest)

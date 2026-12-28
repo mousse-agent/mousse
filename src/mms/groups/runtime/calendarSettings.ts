@@ -33,6 +33,7 @@ export type CalendarOwner = (identity: CalendarIdentity) => CalendarSettingsScop
 export type PersonalCalendars = {
   isolatedProfileId: string
   lifetime: AbortSignal
+  installation(resourceId: string): { isolatedProfileId: string; installationId: string; providerCalendarId: string }
   choices(signal: AbortSignal): Promise<PersonalCatalogue['calendars']>
 }
 
@@ -271,6 +272,16 @@ function createSettings(scope: CalendarSettingsScope) {
     current(period)
     return {
       isolatedProfileId, lifetime: period,
+      installation(resourceId) {
+        current(period)
+        for (const { installationId, calendars } of catalogue) {
+          for (const { providerCalendarId } of calendars) {
+            if (calendarResourceId(isolatedProfileId, installationId, providerCalendarId) === resourceId)
+              return { isolatedProfileId, installationId, providerCalendarId }
+          }
+        }
+        return fail()
+      },
       choices: signal => guarded(groupId, AbortSignal.any([period, signal]), async live => {
         const rows = new Map<string, PersonalCatalogue['calendars'][number]>()
         for (const { installationId } of providers.values()) {
