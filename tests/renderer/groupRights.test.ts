@@ -245,6 +245,26 @@ it('adds one of the person’s own bots once, with only what was given, also whe
   })
 })
 
+it('gives nothing to somebody who left before it was saved, and keeps what the service itself names', async () => {
+  await start('sam', 'scout')
+  await until(() => expect(ability('Create events')).toBeTruthy())
+  await press('Choose', ability('Create events'))
+  await press('Add a role or a person: Create events')
+  await press('Leo')
+  // Leo leaves, and the list of roles that is here does not have Design yet, which this bot's rights name.
+  service.roles.roles = service.roles.roles.filter((r) => r.roleId !== 'design')
+  const view = useGroupsStore.getState().view!
+  await act(async () => {
+    permissionsChanged({ groupId: 'atlas', what: 'roles' })
+    root.render(createElement(GroupBotSheet, { view: { ...view, group: { ...view.group, members: view.group.members.filter((m) => m.memberId !== 'leo') } } }))
+  })
+  await until(() => expect(service.calls.filter((c) => c.method === 'groups.roles.list').length).toBeGreaterThan(1))
+  await press('Save')
+  await until(() => expect(dialog()).toBeNull())
+  expect(saves()).toHaveLength(1)
+  expect([given('event'), given('free')]).toEqual([[], [{ kind: 'role', roleId: 'design' }]])
+})
+
 it('makes a role without somebody who left while it was written', async () => {
   await start('ana')
   await until(() => expect(find('Edit Finance')).toBeTruthy())
@@ -261,4 +281,53 @@ it('shows only the changes to a role that the service offers', async () => {
   await start('ana', undefined, ['groups.roles.save'])
   await until(() => expect(find('Delete Design')).toBeTruthy())
   expect([find('Add role'), find('Edit Design')]).toEqual([undefined, undefined])
+})
+
+it('asks nothing about a role that its owner could not answer here', async () => {
+  await start('sam', 'scout', ['groups.rights.agree'])
+  await until(() => expect(find('Save')).toBeTruthy())
+  expect(dialog()!.textContent).not.toContain('Kim joined Design')
+})
+
+it('shows the whole record a page at a time, with each ability in words', async () => {
+  await start('sam', 'scout')
+  const line = (id: string, ability: string) => ({ id, at: Date.now(), askerId: 'priya', botIds: ['scout'], ability, result: 'read' })
+  const asked: unknown[] = []
+  await act(async () =>
+    linkPermissions((async (method: string, input: { cursor?: string }) => {
+      if (method !== 'groups.receipts.list') return service.request(method, input)
+      asked.push(input.cursor)
+      return input.cursor ? { receipts: [line('2', 'create_event')] } : { receipts: [line('1', 'free_busy')], next: 'later' }
+    }) as never, service.offered)
+  )
+  await until(() => expect(find('Record')).toBeTruthy())
+  await press('Record')
+  const lines = () => [...dialog()!.querySelectorAll('.group-record span')].map((l) => l.textContent)
+  await until(() => expect(lines()).toEqual(['Priya · See when I’m free']))
+  await press('Show more')
+  await until(() => expect(lines()).toEqual(['Priya · See when I’m free', 'Priya · Create an event']))
+  expect(find('Show more')).toBeUndefined()
+  expect(asked).toEqual([undefined, 'later'])
+})
+
+it('adds nothing more once the bot that was refused is here already', async () => {
+  await start('sam')
+  let joined = false
+  await act(async () =>
+    linkPermissions((async (method: string, input: unknown) => {
+      if (method === 'groups.personal.add') {
+        joined = true
+        throw Object.assign(new Error(), { code: 'not_available' })
+      }
+      const answer = (await service.request(method, input)) as { bots: { mousseBotId: string; joined: boolean }[] }
+      if (method === 'groups.personal.list') for (const b of answer.bots) b.joined ||= joined && b.mousseBotId === 'own'
+      return answer
+    }) as never, service.offered)
+  )
+  await act(async () => (openBotSheet({ groupId: 'atlas', add: true }), root.render(createElement(GroupBotSheet, { view: useGroupsStore.getState().view! }))))
+  await until(() => expect(document.body.querySelector('[aria-label="Your bot"]')).toBeTruthy())
+  await act(async () => document.body.querySelector<HTMLElement>('[aria-label="Your bot"]')!.click())
+  await act(async () => document.body.querySelector<HTMLElement>('[role="option"]')!.click())
+  await press('Add Travel planner')
+  await until(() => expect(find('Add bot')?.disabled).toBe(true))
 })

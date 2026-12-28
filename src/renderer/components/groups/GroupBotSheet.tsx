@@ -16,7 +16,7 @@ import { ChipPicker, type ChipItem } from './ChipPicker'
 import { RosterAvatar } from './GroupEditors'
 import { parseWireBotLook } from './groupBotLooks'
 import { GroupFact } from './GroupPane'
-import { CANT_CONFIRM, CHANGED_AT_ONCE, GROUP_CHANGED, refusedWords } from './groupNotices'
+import { abilityWords, CANT_CONFIRM, CHANGED_AT_ONCE, GROUP_CHANGED, refusedWords } from './groupNotices'
 import { sameNames } from './sameNames'
 
 /** The bot whose sheet is open, or that one of this person's own is being added. */
@@ -107,6 +107,24 @@ const changeOf = ({ about, skills, abilities, privateAnswers }: Form, personal: 
   })),
   ...(privateAnswers ? { privateAnswers } : {})
 })
+
+/**
+ * As it is on screen: somebody who left, or a role that was deleted, while this was open is not shown there any more, and
+ * the service takes no change that names them. Whoever the service itself names stays: it knows them.
+ */
+function asShown(form: Form, { group }: GroupView, roles: GroupRole[] | undefined, said?: Form): Form {
+  const here = (to: RightHolder[], before: RightHolder[] = []) =>
+    to.filter((h) =>
+      h.kind === 'everyone' ||
+      before.some((b) => holderId(b) === holderId(h)) ||
+      (h.kind === 'role' ? !roles || roles.some((r) => r.roleId === h.roleId) : group.members.some((m) => m.memberId === h.memberId))
+    )
+  return {
+    ...form,
+    abilities: form.abilities.map((a) => ({ ...a, to: here(a.to, said?.abilities.find((b) => b.abilityId === a.abilityId)?.to) })),
+    ...(form.privateAnswers ? { privateAnswers: here(form.privateAnswers, said?.privateAnswers) } : {})
+  }
+}
 
 function Question({ title, note, children }: { title: string; note?: ReactNode; children: ReactNode }) {
   const id = useId()
@@ -250,21 +268,32 @@ function SheetToRead({ form, owner, chooses }: {
   )
 }
 
-/** What was read, done and refused. It has no content. */
-function BotRecord({ view, botId }: { view: GroupView; botId: string }) {
-  const { value, failed } = useGroupRead('groups.receipts.list', { groupId: view.group.groupId, botId })
+/** What was read, done and refused, a page at a time. It has no content. */
+function BotRecord({ view, botId, cursor }: { view: GroupView; botId: string; cursor?: string }) {
+  const { value, failed } = useGroupRead('groups.receipts.list', { groupId: view.group.groupId, botId, ...(cursor ? { cursor } : {}) })
+  /** The page after this one that was asked for. */
+  const [more, setMore] = useState<string>()
   const name = (id: string) => view.group.members.find((m) => m.memberId === id)?.name ?? 'Former member'
   if (!value) return failed ? <p>Can’t show this right now.</p> : <DelayedLoader size="small" label="Loading" />
-  if (!value.receipts.length) return <p>Nothing yet.</p>
+  if (!value.receipts.length) return cursor ? null : <p>Nothing yet.</p>
   return (
-    <ul className="group-record">
-      {value.receipts.map((r) => (
-        <li key={r.id}>
-          <span>{name(r.askerId)} · {r.ability}</span>
-          <small>{RESULTS[r.result]} · {new Date(r.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</small>
-        </li>
+    <>
+      <ul className="group-record">
+        {value.receipts.map((r) => (
+          <li key={r.id}>
+            <span>{name(r.askerId)} · {abilityWords(r.ability)}</span>
+            <small>{RESULTS[r.result]} · {new Date(r.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</small>
+          </li>
+        ))}
+      </ul>
+      {value.next && (more === value.next ? (
+        <BotRecord view={view} botId={botId} cursor={more} />
+      ) : (
+        <button type="button" className="group-approval-quiet" onClick={() => setMore(value.next)}>
+          Show more
+        </button>
       ))}
-    </ul>
+    </>
   )
 }
 
@@ -360,7 +389,7 @@ function EditSheet({ view, botId, onClose }: { view: GroupView; botId: string; o
   }
   async function save() {
     if (!form || !rights) return
-    const change = sent ?? { botId, expectedVersion: rights.version, ...changeOf(form, rights.personal) }
+    const change = sent ?? { botId, expectedVersion: rights.version, ...changeOf(asShown(form, view, listed?.roles, rights), rights.personal) }
     setBusy(true)
     setProblem('')
     const answer = await changePermissions('groups.rights.save', botId, { groupId, ...change })
@@ -408,7 +437,7 @@ function EditSheet({ view, botId, onClose }: { view: GroupView; botId: string; o
         )
       ) : (
         <>
-          {rights.agreements.map((a) => (
+          {offers('groups.rights.agree') && rights.agreements.map((a) => (
             <Agreement
               key={a.agreementId}
               view={view}
@@ -458,7 +487,7 @@ function AddSheet({ view, onClose }: { view: GroupView; onClose(): void }) {
   const { groupId } = group
   const online = useGroupsStore((s) => s.online)
   const offers = useOffered(groupId)
-  const { value, failed } = useGroupRead('groups.personal.list', { groupId })
+  const { value, failed, reload } = useGroupRead('groups.personal.list', { groupId })
   const { value: listed } = useGroupRead('groups.roles.list', offers('groups.roles.list') ? { groupId } : undefined)
   const [chosen, setChosen] = useState('')
   const [form, setForm] = useState<Form>()
@@ -469,12 +498,12 @@ function AddSheet({ view, onClose }: { view: GroupView; onClose(): void }) {
   // One that was sent may count as joined already, before this window was told that it went through.
   const bots = value?.bots.filter((b) => !b.joined || b.mousseBotId === sent?.mousseBotId) ?? []
   const bot = bots.find((b) => b.mousseBotId === chosen)
-  const now = form ?? (value && bot && { ...formOf(value.template), about: bot.about })
+  const now = bot && (form ?? (value && { ...formOf(value.template), about: bot.about }))
   async function add() {
     if (!now || !bot) return
     setBusy(true)
     setProblem('')
-    const change = sent ?? { groupId, channelId: channel.channelId, mousseBotId: bot.mousseBotId, ...changeOf(now, true) }
+    const change = sent ?? { groupId, channelId: channel.channelId, mousseBotId: bot.mousseBotId, ...changeOf(asShown(now, view, listed?.roles), true) }
     const answer = await changePermissions('groups.personal.add', bot.mousseBotId, change)
     setBusy(false)
     if ('unknown' in answer) {
@@ -482,7 +511,11 @@ function AddSheet({ view, onClose }: { view: GroupView; onClose(): void }) {
       return setProblem(CANT_CONFIRM)
     }
     if ('refused' in answer) {
-      if (answer.refused !== 'not_confirmed') setSent(undefined)
+      if (answer.refused !== 'not_confirmed') {
+        setSent(undefined)
+        // It may be here already, from another of this person's computers.
+        reload()
+      }
       return setProblem(sent && answer.refused === 'not_confirmed' ? CANT_CONFIRM : refusedWords(answer.refused))
     }
     void useGroupsStore.getState().reread()
