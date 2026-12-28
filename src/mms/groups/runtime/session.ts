@@ -1,6 +1,8 @@
 import type { GroupPermissionEvent } from '../../../shared/groupPermissions'
 import { DomainRpcError } from '../../protocol/domainRegistry'
+import { digest } from '../abilities/inputs'
 import { validPermissionInput } from '../validation'
+import { publicationMethods } from './nativePublication'
 
 // Neither the channel audience nor the owner's draft stream is a private conversation operation.
 const operations = [
@@ -12,12 +14,54 @@ export const requestOps = ['groups.requests.list', 'groups.requests.cancel', 'gr
 export const approvalOps = ['groups.approvals.list', 'groups.approvals.decide', 'groups.approvals.revise', 'groups.approvals.end'] as const
 type FilteredOp = typeof requestOps[number] | typeof approvalOps[number]
 export type PrivateOp = Operation | 'groups.features' | FilteredOp
+export type PublicationOp = typeof publicationMethods[number]
+type PublicationDispatch = (op: PublicationOp | 'groups.features', input: unknown, signal: AbortSignal) => Promise<unknown>
 export type Dispatch = (op: PrivateOp, input: unknown, signal: AbortSignal) => Promise<Record<string, unknown> | null>
 type Listener = (event: GroupPermissionEvent) => void
 type Reader = { controller: AbortController; verified: boolean }
 
 export function privateCapabilities(caps: readonly string[]): boolean {
   return ['groups.features', ...operations].every(key => caps.includes(key))
+}
+
+export function publicationCapabilities(caps: readonly string[]): boolean {
+  return privateCapabilities(caps) && publicationMethods.every(key => caps.includes(key))
+}
+
+function object(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+
+function hex(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
+}
+
+// nativePublication pins the signed fence and validates message contents. The pipe
+// also checks the Group and derived operation before queueing any private bytes.
+function publicationInput(op: PublicationOp, input: unknown, groupId: string) {
+  if (!object(input)) return false
+  if (op === 'groups.owner.publication.commit') {
+    const { fence, message } = input
+    if (!object(fence) || fence.group !== groupId || !object(message) ||
+        typeof fence.requestId !== 'string' || !fence.requestId ||
+        typeof fence.step !== 'string' || !fence.step ||
+        !object(fence.route) || fence.route.do !== 'go' ||
+        typeof message.kind !== 'string' || !['answer', 'pass', 'result'].includes(message.kind)) return false
+    const key = (kind: string) => digest(['group-ability', groupId, fence.requestId, fence.step, kind])
+    return input.opId === key(message.kind) && input.commitment === digest({ fence, message }) &&
+      (message.kind === 'pass' ? Object.keys(input).length === 4 :
+        input.legacyOpId === key('reply') && Object.keys(input).length === 5)
+  }
+  if (input.groupId !== groupId) return false
+  if (op === 'groups.owner.publication.lookup') return hex(input.opId) && Object.keys(input).length === 2
+  if (!hex(input.id)) return false
+  if (op === 'groups.owner.journal.read') return Object.keys(input).length === 2
+  const { expected, next } = input
+  if (!object(next) || !hex(next.digest) || typeof next.attempt !== 'string' || !next.attempt.trim()) return false
+  if (!Object.hasOwn(input, 'expected')) return Object.keys(input).length === 3 && Object.keys(next).length === 2
+  return Object.keys(input).length === 4 && object(expected) && Object.keys(expected).length === 2 &&
+    expected.digest === next.digest && expected.attempt === next.attempt &&
+    Object.keys(next).length === 3 && typeof next.eventId === 'string' && /^[A-Za-z0-9_-]{1,256}$/.test(next.eventId)
 }
 
 function refuse(code = 'cannot_check'): never {
@@ -89,6 +133,7 @@ function filteredSession(methods: readonly FilteredOp[], lifetime: AbortSignal, 
 export class PrivateSessions {
   constructor(private readonly revokeOwner?: (groupId?: string) => void) {}
   private readonly readers = new Map<string, Reader>()
+  private readonly publishers = new Map<string, AbortController>()
   private readonly requests = new Map<string, { controller: AbortController; methods?: readonly (typeof requestOps[number])[] }>()
   private approvals?: AbortController
   private approvalReader = false
@@ -100,6 +145,7 @@ export class PrivateSessions {
   }
 
   invalidate(groupId: string) {
+    this.invalidatePublication(groupId)
     this.revokeOwner?.(groupId)
     this.invalidateRequests(groupId)
     // A Group revision invalidates any in-flight profile snapshot, but the signed-in
@@ -136,9 +182,61 @@ export class PrivateSessions {
 
   clear() {
     this.revokeOwner?.()
+    for (const id of [...this.publishers.keys()]) this.invalidatePublication(id)
     this.invalidateApprovals()
     for (const id of [...this.requests.keys()]) this.invalidateRequests(id)
     for (const id of [...this.readers.keys()]) this.invalidate(id)
+  }
+
+  invalidatePublication(groupId: string) {
+    const controller = this.publishers.get(groupId)
+    this.publishers.delete(groupId)
+    controller?.abort()
+  }
+
+  async publication(groupId: string, signal: AbortSignal | undefined, dispatch: PublicationDispatch) {
+    const controller = this.publishers.get(groupId) ?? new AbortController()
+    this.publishers.set(groupId, controller)
+    const lifetime = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal
+    const revoke = () => {
+      if (this.publishers.get(groupId) === controller) this.invalidatePublication(groupId)
+    }
+    try {
+      const offer = await dispatch('groups.features', { groupId }, lifetime)
+      if (lifetime.aborted) return
+      if (!object(offer) || Object.keys(offer).some(key => !['methods', 'private', 'groupId'].includes(key)) ||
+          (offer.groupId !== undefined && offer.groupId !== groupId) ||
+          (offer.private !== undefined && typeof offer.private !== 'boolean') ||
+          !Array.isArray(offer.methods) || !offer.methods.every(key => typeof key === 'string') ||
+          new Set(offer.methods).size !== offer.methods.length || !publicationCapabilities(offer.methods)) {
+        revoke()
+        return
+      }
+    } catch {
+      if (!signal?.aborted) revoke()
+      return
+    }
+    const methods = Object.freeze([...publicationMethods])
+    return {
+      lifetime, methods,
+      async call(method: string, input: unknown, abort: AbortSignal) {
+        const op = methods.find(key => key === method)
+        const live = AbortSignal.any([lifetime, abort])
+        if (live.aborted || !op) refuse()
+        const copy = structuredClone(input)
+        if (!publicationInput(op, copy, groupId)) refuse('access_denied')
+        try {
+          const result = await dispatch(op, copy, live)
+          if (live.aborted) refuse()
+          return result
+        } catch (error) {
+          // A lost acknowledgement can be looked up under the same live authority.
+          if (!live.aborted && !(error instanceof DomainRpcError &&
+              ['busy', 'uncertain', 'id_conflict', 'invalid_request'].includes(error.code))) revoke()
+          refuse()
+        }
+      }
+    }
   }
 
   private invalidateRequests(groupId: string) {

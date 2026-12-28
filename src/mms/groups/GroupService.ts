@@ -17,7 +17,7 @@ import { validPermissionInput } from './validation'
 import type { GroupAudience, GroupPermissionCalls, GroupPermissionEvent } from '../../shared/groupPermissions'
 import { DelegationWakes } from './runtime/wakes'
 import { calendarSettings, type CalendarSettingsScope } from './runtime/calendarSettings'
-import { PrivateSessions, privateCapabilities, requestOps, type Dispatch, type PrivateOp } from './runtime/session'
+import { PrivateSessions, privateCapabilities, publicationCapabilities, requestOps, type Dispatch, type PrivateOp, type PublicationOp } from './runtime/session'
 import { command, groupClientInstalled, groupServerLocalOnly, groupProfileProvisioned, Replies, spawnGroupClient, type GroupChild } from './pipe'
 import type { GroupMessageCache } from './messageCache'
 import type { UnsentMessages } from './unsentMessages'
@@ -306,7 +306,7 @@ class Session {
   }
 
   async call<T>(
-    method: GroupMethod | ManagedOp | PrivateOp | 'groups.wake.take' | 'groups.audience',
+    method: GroupMethod | ManagedOp | PrivateOp | PublicationOp | 'groups.wake.take' | 'groups.audience',
     input: unknown,
     requireChat: boolean,
     valid: (value: unknown) => value is T,
@@ -410,7 +410,7 @@ class Session {
   }
 
   private exchange<T>(
-    op: GroupMethod | ManagedOp | PrivateOp | 'groups.wake.take' | 'groups.audience' | 'hello' | typeof GROUP_WATCH | typeof GROUP_UNWATCH,
+    op: GroupMethod | ManagedOp | PrivateOp | PublicationOp | 'groups.wake.take' | 'groups.audience' | 'hello' | typeof GROUP_WATCH | typeof GROUP_UNWATCH,
     input: unknown,
     valid: (value: unknown) => value is T,
     hold?: Pending['hold']
@@ -1062,8 +1062,12 @@ export class GroupService {
       }, current)
     }
     if (session === this.session && typeof value.groupId === 'string' &&
-        (value.reason === 'permissions' || value.reason === 'revision' || value.reason === 'ended'))
+        (value.reason === 'permissions' || value.reason === 'revision' || value.reason === 'ended')) {
       this.delegationWakes.invalidate(value.groupId)
+      const watch = this.watches.get(value.groupId)
+      if (watch?.session === session && (!value.watchId || value.watchId === watch.watchId))
+        this.readers.invalidatePublication(value.groupId)
+    }
     if (value.ev === 'groups.changed' && value.reason === 'permissions' &&
         (value.what === 'requests' || value.what === 'approvals')) {
       if (session !== this.session || session.over || this.disposed) return true
@@ -1179,6 +1183,7 @@ export class GroupService {
   }
 
   private acked(watch: Watch, ack: WatchAck) {
+    if (watch.watchId && watch.watchId !== ack.watchId) this.readers.invalidatePublication(watch.input.groupId)
     if (watch.revision !== undefined && watch.revision !== ack.revision) this.readers.invalidate(watch.input.groupId)
     watch.channels = ack.channels
     watch.revision = ack.revision
@@ -1634,6 +1639,17 @@ export class GroupService {
     return undefined
   }
 
+  /** Local signed ability dispatch only. No hosted pass negotiation or automatic replay. */
+  async publicationSession(groupId: string, signal?: AbortSignal) {
+    const watch = this.watches.get(groupId)
+    if (!this.profileId || signal?.aborted || !watch || !this.liveReaderWatch(watch)) return undefined
+    const { session, watchId, revision } = watch
+    const scope = await this.readerScope(groupId, signal, publicationCapabilities).catch(() => undefined)
+    if (!scope || session !== this.session || watch !== this.watches.get(groupId) ||
+        watchId !== watch.watchId || revision !== watch.revision) return undefined
+    return this.readers.publication(groupId, signal, scope.local)
+  }
+
   async requestSession(groupId: string, signal?: AbortSignal) {
     const scope = await this.readerScope(groupId, signal, caps =>
       caps.includes('groups.features') && requestOps.some(key => caps.includes(key)))
@@ -1672,7 +1688,7 @@ export class GroupService {
         this.liveReaderWatch(watch) && watch.watchId === watchId && watch.revision === revision
       if (!scoped()) return undefined
     }
-    const dispatch: Dispatch = async (op, input, abort) => {
+    const run = async <T>(abort: AbortSignal, send: (guard: GroupSendGuard) => Promise<T>) => {
       const live = () => scoped() && !abort.aborted
       if (!live()) throw failure()
       for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait, abort)
@@ -1681,17 +1697,36 @@ export class GroupService {
       if (slots.active >= 8) throw failure('busy')
       slots.active++
       try {
-        // An absent receipt is distinct from failure to confirm an operation.
-        const valid = (v: unknown): v is Record<string, unknown> | null =>
-          (op === 'groups.private.status' && v === null) || (!!v && typeof v === 'object' && !Array.isArray(v))
-        const result = await this.passing(session, op, input, groupId !== undefined, valid, { still: live })
+        const result = await send({ still: live })
         if (!live()) throw failure()
         return result
       } finally {
         slots.active--
       }
     }
-    return { caps, dispatch }
+    const dispatch: Dispatch = (op, input, abort) => run(abort, guard => {
+      // An absent receipt is distinct from failure to confirm an operation.
+      const valid = (v: unknown): v is Record<string, unknown> | null =>
+        (op === 'groups.private.status' && v === null) || (!!v && typeof v === 'object' && !Array.isArray(v))
+      return this.passing(session, op, input, groupId !== undefined, valid, guard)
+    })
+    const local = (op: PublicationOp | 'groups.features', input: unknown, abort: AbortSignal) =>
+      run(abort, async guard => {
+        const reply = await session.call(op, input, true,
+          (value): value is Record<string, unknown> | 'absent' | 'unknown' | 'stale' =>
+            (!!value && typeof value === 'object' && !Array.isArray(value)) ||
+            (op === 'groups.owner.publication.lookup' && (value === 'absent' || value === 'unknown')) ||
+            (op === 'groups.owner.publication.commit' && value === 'stale'), guard).catch((error: unknown) => {
+          // A lost native acknowledgement on a still-live pipe permits only the
+          // adapter's receipt lookup. Never renew a pass or retry the write here.
+          if (error instanceof Refused && error.code === 'unavailable' && !error.events.length && guard.still())
+            throw failure('uncertain')
+          throw error
+        })
+        if (reply.events.length) throw failure('access_denied')
+        return reply.result
+      })
+    return { caps, dispatch, local }
   }
 
   /** Bind the server's offer and subsequent operations to one Group on one client connection. */
