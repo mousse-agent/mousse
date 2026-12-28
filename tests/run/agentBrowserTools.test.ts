@@ -32,6 +32,8 @@ function fakeHost(transport: BrowserHostTransport, options: { holdList?: boolean
   let listGate: Promise<void> | undefined = options.holdList ? new Promise((resolve) => { listRelease = resolve }) : undefined
   let forgetGate: Promise<void> | undefined
   let captureGate: Promise<void> | undefined
+  /** Tabs whose picture is being taken: a hidden one takes no input meanwhile, as Electron main has it. */
+  const taking = new Set<string>()
   let readGate: Promise<void> | undefined
   const downloads = new Map<string, import('../../src/shared/browserHostTransport').BrowserHostDownloads>()
   const pageText = new Map<string, { text: string; truncated?: boolean }>()
@@ -80,7 +82,9 @@ function fakeHost(transport: BrowserHostTransport, options: { holdList?: boolean
         case 'captureFrame': {
           captureCount += 1
           captureObserveFlags.push(message.params.observe === true)
+          taking.add(message.params.tabId)
           if (captureGate) await captureGate
+          taking.delete(message.params.tabId)
           const tab = tabs.find((entry) => entry.id === message.params.tabId)
           if (!tab) return fail('invalid_request', 'No such tab')
           if (captureError) return fail(captureError.code, captureError.message)
@@ -150,6 +154,7 @@ function fakeHost(transport: BrowserHostTransport, options: { holdList?: boolean
         case 'sendInput': {
           const tab = tabs.find((entry) => entry.id === message.params.tabId)
           if (!tab || tab.documentVersion !== message.params.documentVersion) return fail('stale_document', 'The page changed')
+          if (taking.has(tab.id)) return fail('busy', 'Capture in progress')
           if (held) await held
           // As Electron main does: a cancelled input is never dispatched.
           if (cancels.includes(requestId)) return
@@ -865,6 +870,41 @@ describe('agent browser tools', () => {
     const { call, start } = await setup()
     await start('remote')
     expect(refusalOf(await call('remote', 'browser_open'))).toMatchObject({ refused: { code: 'scope_denied', message: expect.stringMatching(/another computer/) } })
+  })
+
+  it('looks and acts while a device watches: each waits for the picture on its way, and a takeover meanwhile sends nothing', async () => {
+    const { ok, call, start, host, transport } = await setup()
+    await start('bot-home')
+    await ok('bot-home', 'browser_open')
+    await ok('bot-home', 'browser_observe')
+    // The device's next picture of the tab is on its way when the agent calls.
+    const during = async (name: string, args: Record<string, unknown> = {}) => {
+      host.holdCapture()
+      const picture = transport.captureFrame('bot-home', 'tab-1')
+      const answer = call('bot-home', name, args)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      return { picture, answer }
+    }
+    const act = { action: 'key', key: 'Enter' }
+
+    const look = await during('browser_observe')
+    host.releaseCapture()
+    expect(JSON.parse((await look.answer).text)).toMatchObject({ actionable: true, imageStatus: 'ok' })
+    await expect(look.picture).resolves.toMatchObject({ tabId: 'tab-1' })
+
+    const press = await during('browser_act', act)
+    expect(host.inputs).toEqual([])
+    host.releaseCapture()
+    expect(refusalOf(await press.answer)).toBeUndefined()
+    expect(host.inputs).toEqual([expect.objectContaining({ input: { kind: 'key', key: 'Enter' } })])
+    await press.picture
+
+    const late = await during('browser_act', act)
+    await phone(transport, (thread) => thread === 'bot-home').take('tab-1')
+    expect(refusalOf(await late.answer)?.message).toMatch(/taken over/)
+    host.releaseCapture()
+    await late.picture
+    expect(host.inputs).toHaveLength(1)
   })
 
   it('a person\'s takeover cancels pending input and pauses the tab until hand-back and a fresh observation', async () => {
