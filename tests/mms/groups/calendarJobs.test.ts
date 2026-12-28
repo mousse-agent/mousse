@@ -79,6 +79,10 @@ it('opens only a verified sealed return at its signed destination, and drops mis
   const { owner, job, projection, fence, stop, login } = setup()
   const data = { eventId: 'confirmed-event' }
   const { call, request } = projection.signed
+  const { state } = projection.snapshot
+  state.bots = [...state.bots, { id: 'target', owner: 'sam', operators: ['sam'], paused: false }]
+  state.abilities = [...state.abilities, { ...state.abilities[2], bot: 'target' }]
+  state.rights = [...state.rights, { ...state.rights[2], bot: 'target', id: 'target-calendar' }]
   const header = {
     call, content: digest(data),
     steps: [{ kind: 'pass', previous: requestId, id: 'step', to: 'target',
@@ -113,6 +117,8 @@ it('opens only a verified sealed return at its signed destination, and drops mis
 it('does not discover a tool for an unverified, stale, cross-request or reassigned job', async () => {
   for (const change of [
     (s: ReturnType<typeof setup>) => { s.projection.snapshot.state.current = false },
+    (s: ReturnType<typeof setup>) => { s.projection.snapshot.state.rights[2].scope = [] },
+    (s: ReturnType<typeof setup>) => { s.projection.snapshot.state.rights[2].alone = false },
     (s: ReturnType<typeof setup>) => { s.projection.snapshot.request.verified = false },
     (s: ReturnType<typeof setup>) => { s.projection.requestId = 'other' },
     (s: ReturnType<typeof setup>) => { s.projection.signed.fence.sourceVersion = 'changed' },

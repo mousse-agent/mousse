@@ -5,6 +5,7 @@ import type { CalendarBindings, ReturnedAbility, Snapshot } from '../abilities'
 import { digest, exactCall } from '../abilities/inputs'
 import { freeBusy } from '../abilities/calendar'
 import { fenceFor } from '../abilities/execute'
+import { decide } from '../permissions/decision'
 import { botById, hasAuthority, member } from '../permissions/provenance'
 import type { Confirmation } from '../permissions/policyTypes'
 import type { CalendarJobs } from './calendarWorker'
@@ -64,19 +65,33 @@ function bindPin(signed: Signed, selected: Job['selection'], current: () => bool
   }
 }
 
-function checkSnapshot(snapshot: Snapshot, identity: CalendarIdentity, requestId: string, signed: Signed) {
+function checkSnapshot(snapshot: Snapshot, identity: CalendarIdentity, requestId: string, signed: Signed,
+  confirmed: readonly Confirmation[]) {
   const { state, request, localBot } = snapshot
   const { slip } = request
   const bot = botById(state, localBot)
   requireJob(hasAuthority(state) && state.group === identity.groupId &&
     member(state, identity.stay)?.memberId === identity.memberId &&
-    bot && !bot.paused && (bot.owner === identity.stay ||
+    bot && bot.paused === false && (bot.owner === identity.stay ||
       (bot.owner === undefined && bot.operators?.includes(identity.stay))) &&
     request.verified === true && request.session === 'group' && slip.id === requestId &&
     slip.group === state.group && request.read.some(item => item.id === slip.question && item.wordsBy === slip.asker) &&
     signed.localBot === localBot && isDeepStrictEqual(request, signed.request) &&
     signed.fence.route.do === 'go' && signed.fence.route.place === slip.place &&
     isDeepStrictEqual(signed.fence, fenceFor(snapshot, signed.fence.route)))
+  // Do not probe the installation for a request that lost the right. The
+  // delegated worker repeats this decision at the actual effect and delivery.
+  let target = slip.bot
+  for (const step of request.steps) if (step.kind === 'pass') target = step.to
+  requireJob(target === localBot)
+  const { ability, resource } = signed.call
+  const use = { ability, resource, input: digest(signed.call), confirmed }
+  const route = decide(state, request, signed.kind === 'receive'
+    ? { do: 'read', item: signed.header.item }
+    : signed.to !== undefined
+      ? { do: 'pass', to: signed.to, ...use }
+      : { do: ability === 'free_busy' ? 'use' : 'act', ...use })
+  requireJob(route.do === 'go' && isDeepStrictEqual(route, signed.fence.route))
 }
 
 type NativeSigned = Omit<Extract<Signed, { kind: 'run' }>, 'profileId' | 'isolatedProfileId'> |
@@ -137,7 +152,7 @@ function dispatch(projection: Projection, identity: CalendarIdentity, requestId:
   const job: Signed = signed.kind === 'run'
     ? { ...signed, profileId, isolatedProfileId }
     : { ...signed, profileId }
-  checkSnapshot(snapshot, identity, requestId, job)
+  checkSnapshot(snapshot, identity, requestId, job, confirmations)
   return job
 }
 
