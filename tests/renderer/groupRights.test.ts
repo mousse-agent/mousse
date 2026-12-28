@@ -17,7 +17,7 @@ vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 const { GroupBotSheet, openBotSheet } = await import('../../src/renderer/components/groups/GroupBotSheet')
 const { GroupRoles } = await import('../../src/renderer/components/groups/GroupRoles')
 const { useGroupsStore } = await import('../../src/renderer/stores/groupsStore')
-const { linkPermissions, permissionsChanged } = await import('../../src/renderer/stores/groupPermissions')
+const { linkPermissions, permissionsChanged, resetPermissions, useGroupPermissions } = await import('../../src/renderer/stores/groupPermissions')
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 let host: HTMLElement, root: Root, service: ReturnType<typeof permissions>
@@ -331,9 +331,119 @@ it('requires a fresh choice after a role change during admission', async () => {
   await press('Everyone', ability('Answer questions'))
   service.roles.version++
   await act(async () => permissionsChanged({ groupId: 'atlas', what: 'roles' }))
-  await until(() => expect(find('Choose again')).toBeTruthy())
+  await until(() => expect(find('Go on')).toBeTruthy())
   expect(find('Add Travel planner')!.disabled).toBe(true)
   expect(service.calls.some(c => c.method === 'groups.personal.add')).toBe(false)
+  // What was chosen is still there to be checked, and goes out for the Group as it was checked.
+  await press('Go on')
+  await press('Add Travel planner')
+  const added = service.calls.filter((c) => c.method === 'groups.personal.add').map((c) => c.input)
+  expect(added).toHaveLength(1)
+  expect(added[0]).toMatchObject({ snapshotId: service.roles.version.toString(16).padStart(64, '0'), abilities: [{ abilityId: 'answer', to: [{ kind: 'everyone' }] }, {}, {}] })
+})
+
+it('finishes adding a bot as it was sent when the sheet was closed and the connection was lost in between', async () => {
+  const add = async () => {
+    await act(async () => (openBotSheet({ groupId: 'atlas', add: true }), root.render(createElement(GroupBotSheet, { view: useGroupsStore.getState().view! }))))
+    await until(() => expect(document.body.querySelector('[aria-label="Your bot"]')).toBeTruthy())
+  }
+  const added = () => service.calls.filter((c) => c.method === 'groups.personal.add').map((c) => c.input as { opId: string; snapshotId: string })
+  await start('sam')
+  await add()
+  await act(async () => document.body.querySelector<HTMLElement>('[aria-label="Your bot"]')!.click())
+  await act(async () => document.body.querySelector<HTMLElement>('[role="option"]')!.click())
+  await press('Choose', ability('Answer questions'))
+  await press('Add a role or a person: Answer questions')
+  await press('Design')
+  service.fail.set('groups.personal.add', { code: 'timeout', lost: true })
+  await press('Add Travel planner')
+  await until(() => expect(find('Try again')).toBeTruthy())
+  await press('Close')
+  // Kim joins Design meanwhile. What was agreed to is finished, and nothing is agreed to for Kim.
+  service.roles.roles[0]!.memberIds.push('kim')
+  service.roles.version++
+  await act(async () => resetPermissions())
+  await add()
+  await until(() => expect(find('Try again')).toBeTruthy())
+  expect(dialog()!.textContent).toContain('Can’t confirm yet')
+  await press('Try again')
+  await until(() => expect(dialog()).toBeNull())
+  expect(added()).toHaveLength(2)
+  expect(added()[1]).toEqual(added()[0])
+})
+
+it('says who is in a role that is given something of a personal bot, and asks again when the roles changed', async () => {
+  await start('sam', 'scout')
+  await until(() => expect(ability('Create events')).toBeTruthy())
+  await press('Choose', ability('Answer questions'))
+  await press('Add a role or a person: Answer questions')
+  await press('Finance')
+  expect(dialog()!.textContent).toContain('Finance now: Leo, Priya.')
+  const before = service.roles.version
+  service.roles.roles[1]!.memberIds.push('kim')
+  service.roles.version++
+  await act(async () => permissionsChanged({ groupId: 'atlas', what: 'roles' }))
+  await until(() => expect(dialog()!.textContent).toContain('Finance now: Leo, Priya, Kim.'))
+  expect(find('Save')!.disabled).toBe(true)
+  await press('Go on')
+  service.fail.set('groups.rights.save', { code: 'timeout', lost: true })
+  await press('Save')
+  await until(() => expect(find('Try again')).toBeTruthy())
+  // Once more meanwhile: the retry is the same change, for the roles that were seen.
+  service.roles.version++
+  await act(async () => (resetPermissions(), permissionsChanged({ groupId: 'atlas', what: 'roles' })))
+  await until(() => expect(find('Try again')?.disabled).toBe(false))
+  await press('Try again')
+  await until(() => expect(dialog()).toBeNull())
+  const sent = saves() as unknown as { opId: string; rolesVersion?: number }[]
+  expect(sent).toHaveLength(2)
+  expect(sent[1]).toEqual(sent[0])
+  expect(sent[0]!.rolesVersion).toBe(before + 1)
+})
+
+it('sends no version of the roles for a bot of the Group', async () => {
+  await start('ana', 'ledger')
+  await until(() => expect(ability('Answer questions')).toBeTruthy())
+  await press('Nobody', ability('Answer questions'))
+  await press('Save')
+  await until(() => expect(dialog()).toBeNull())
+  expect(saves()[0]).not.toHaveProperty('rolesVersion')
+})
+
+it('shows nobody who can use a bot to somebody who is no admin any more, also when a save is answered late', async () => {
+  await start('ana', 'ledger')
+  await until(() => expect(ability('Answer questions')).toBeTruthy())
+  await press('Choose', ability('Answer questions'))
+  await press('Add a role or a person: Answer questions')
+  await press('Kim')
+  expect(find('Remove Kim')).toBeTruthy()
+  const { request } = service
+  let answer: (() => void) | undefined
+  const held = new Promise<void>((resolve) => (answer = resolve))
+  linkPermissions((async (method: string, input: unknown) => {
+    const done = await request(method, input)
+    if (method === 'groups.rights.save') await held
+    return done
+  }) as never, service.offered)
+  await until(() => expect(find('Save')?.disabled).toBe(false))
+  await press('Save')
+  // Another owner now, and an ordinary member here.
+  service.rights.set('ledger', { ...service.rights.get('ledger')!, canEdit: false })
+  const { view } = useGroupsStore.getState()
+  const group = { ...view!.group, role: 'member' as const }
+  const reads = () => service.calls.filter((c) => c.method === 'groups.rights.read').length
+  const asked = reads()
+  await act(async () => {
+    useGroupsStore.setState({ view: { ...view!, group } })
+    root.render(createElement(GroupBotSheet, { view: { ...view!, group } }))
+  })
+  await until(() => expect(reads()).toBeGreaterThan(asked))
+  expect(find('Remove Kim')).toBeUndefined()
+  await act(async () => answer!())
+  const kept = JSON.stringify([...useGroupPermissions.getState().entries.values()].filter((e) => e.method === 'groups.rights.read'))
+  expect(kept).not.toContain('kim')
+  expect(kept).not.toContain('finance')
+  expect(document.body.textContent).not.toContain('Finance')
 })
 
 it('adds nothing more once the bot that was refused is here already', async () => {
