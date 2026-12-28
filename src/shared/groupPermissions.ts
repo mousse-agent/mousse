@@ -229,7 +229,8 @@ export type GroupPermissionCalls = GroupDraftCalls & {
 
   /** Who would read a private conversation with these, before a word of it is written. */
   'groups.private.preview': [Channel & PrivateWith & { under?: string }, GroupAudience]
-  'groups.private.list': [Channel, { conversations: PrivateConversation[] }]
+  /** Without `channelId`: those of every channel of the Group, for unread counts of what is not open. */
+  'groups.private.list': [Group & { channelId?: string }, { conversations: PrivateConversation[] }]
   'groups.private.start': [Channel & PrivateWith & PrivateSend & { under?: string }, { conversation: PrivateConversation; receipt: GroupReceipt }]
   'groups.private.open': [PrivatePlace & { after?: string }, GroupPage]
   'groups.private.history': [PrivatePlace & { before: string }, GroupPage]
@@ -301,6 +302,7 @@ export function needsSystemConsent(method: string, params: unknown): boolean {
 export type GroupPermissionEvent = Group & {
   reason: 'permissions'
   what: 'audience' | 'private' | 'requests' | 'roles' | 'rights' | 'approvals'
+  /** Where, when it is about one place this person can read. */
   channelId?: string
   conversationId?: string
 }

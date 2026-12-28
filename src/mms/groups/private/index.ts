@@ -12,7 +12,7 @@ import { validReply } from '../validation'
 import { privateDrafts, validDraftInput } from './drafts'
 
 type Input<M extends keyof GroupPermissionCalls> = GroupPermissionCalls[M][0]
-type Channel = Input<'groups.private.list'>
+type Channel = Input<'groups.private.drafts.list'>
 type Read = Input<'groups.private.open'> | Input<'groups.private.history'>
 export type PrivateChange =
   | { kind: 'start'; input: Input<'groups.private.start'> }
@@ -35,7 +35,8 @@ export interface ConfirmedGroup {
   ownerId: string
   lifetime: AbortSignal
   preview(input: Input<'groups.private.preview'>): GroupAudience
-  list(channelId: string): string[]
+  /** Those this reader can open now, in one channel or in all of the Group's that they can read. */
+  list(channelId?: string): string[]
   conversation(id: string): PrivateConversation | undefined
   page(
     input: Read,
