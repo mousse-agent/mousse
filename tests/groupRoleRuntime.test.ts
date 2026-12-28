@@ -1,0 +1,105 @@
+import { isDeepStrictEqual } from 'node:util'
+import { expect, it } from 'vitest'
+import { createRoleHandlers, type RoleRuntime } from '../src/mms/groups/runtime/roles'
+import { DomainRpcError } from '../src/mms/protocol/domainRegistry'
+
+const groupId = 'a'.repeat(32)
+const botId = 'b'.repeat(32)
+const roleId = 'c'.repeat(32)
+const groupOwner = 'd'.repeat(32)
+const change = { groupId, expectedVersion: 6, opId: 'edit' }
+const role = { roleId, name: 'Design', memberIds: [groupOwner] }
+const roles = { groupId, version: 7, roles: [role], canEdit: true }
+const answer = { abilityId: 'answer', version: 1, to: [{ kind: 'role' as const, roleId }] }
+const save = { ...change, botId, about: '', skills: [], abilities: [answer] }
+const rights = {
+  groupId, botId, groupOwner, version: 7, personal: false, canEdit: true, set: true,
+  abilities: [{ ...answer, kind: 'answer' }]
+}
+const runtime = (call: RoleRuntime['call'], options: Partial<RoleRuntime> = {}) =>
+  createRoleHandlers({ groupId, roles: true, rights: true, call,
+    current: async () => ({ revision: '7', botIds: [botId] }), ...options })
+
+it('keeps legacy runners distinct from explicitly granting nobody, with catalogue version independent of revision', async () => {
+  for (const set of [false, true]) {
+    const handlers = runtime(async () => ({ ...rights, set, abilities: [{ ...rights.abilities[0], to: [] }] }), { roles: false })
+    expect(handlers['groups.roles.save']).toBeUndefined()
+    await expect(handlers['groups.rights.read']!({ groupId, botId })).resolves.toMatchObject({
+      set, version: 7, about: '', skills: [], agreements: [],
+      abilities: [{ version: 1, kind: 'answer', name: 'Answer questions', to: [] }]
+    })
+  }
+})
+
+it('refuses unsupported edits and other Groups before they reach the native writer', async () => {
+  let writes = 0
+  const handlers = runtime(async () => { writes++; return rights })
+  for (const patch of [
+    { groupId: roleId }, { about: 'new' }, { skills: ['extra'] }, { privateAnswers: [] },
+    { abilities: [{ ...answer, alone: false }] }, { abilities: [{ ...answer, scope: [] }] },
+    { abilities: [{ ...answer, version: 2 }] }, { abilities: [{ ...answer, to: [...answer.to, ...answer.to] }] }
+  ]) await expect(handlers['groups.rights.save']!({ ...save, ...patch })).rejects.toBeInstanceOf(DomainRpcError)
+  expect(writes).toBe(0)
+})
+
+it('rejects unconfirmed native state instead of presenting it as editable', async () => {
+  for (const patch of [
+    { botId: roleId }, { groupId: roleId }, { personal: true }, { set: undefined }, { groupOwner: '' },
+    { version: '7' }, { version: 2 ** 53 }, { instructions: 'private' },
+    { abilities: [{ ...rights.abilities[0], version: 2 }] },
+    { abilities: [{ ...rights.abilities[0], to: [{ kind: 'role', roleId: '' }] }] }
+  ]) await expect(runtime(async () => ({ ...rights, ...patch }))['groups.rights.read']!({ groupId, botId }))
+    .rejects.toMatchObject({ code: 'cannot_check' })
+  for (const list of [[role, role], [{ ...role, memberIds: [botId, botId] }], [{ ...role, name: '' }]])
+    await expect(runtime(async () => ({ ...roles, roles: list }))['groups.roles.list']!({ groupId }))
+      .rejects.toMatchObject({ code: 'cannot_check' })
+})
+
+it('withholds a result after revocation, removal, a revision change or a cancelled connection', async () => {
+  for (const snapshot of [{ revision: '8', botIds: [botId] }, { revision: '7', botIds: [] }])
+    await expect(runtime(async () => rights, { current: async () => snapshot })['groups.rights.read']!({ groupId, botId }))
+      .rejects.toMatchObject({ code: 'stale_revision' })
+  const revoked = runtime(async () => roles, { current: async () => { throw new DomainRpcError('access_denied', '') } })
+  await expect(revoked['groups.roles.save']!({ ...change, ...role })).rejects.toMatchObject({ code: 'access_denied' })
+  const controller = new AbortController()
+  const closing = runtime(async () => { controller.abort(); return roles })
+  await expect(closing['groups.roles.list']!({ groupId }, controller.signal)).rejects.toMatchObject({ code: 'unavailable' })
+})
+
+it('matches a lost commit against the original edit even if the caller mutates it or reuses its ID', async () => {
+  const committed = { groupId, botId, opId: change.opId, expectedVersion: 6, abilities: [answer] }
+  for (const same of [true, false]) {
+    let phase = 'lost'
+    const handlers = runtime(async (method, params) => {
+      if (phase === 'lost') {
+        phase = 'unknown'
+        throw new DomainRpcError('uncertain', '')
+      }
+      if (method === 'groups.commands.status' && params.groupId === groupId && params.opId === change.opId) {
+        phase = 'found'
+        return { opId: change.opId, state: 'committed', result: rights }
+      }
+      if (phase !== 'found' || method !== 'groups.rights.save') throw new Error('blind retry')
+      if (!same || !isDeepStrictEqual(params, committed)) throw new DomainRpcError('id_conflict', '')
+      return rights
+    })
+    const input = structuredClone(save)
+    const result = handlers['groups.rights.save']!(input)
+    input.abilities[0].to.length = 0
+    if (same) await expect(result).resolves.toMatchObject({ abilities: [answer] })
+    else await expect(result).rejects.toMatchObject({ code: 'id_conflict' })
+  }
+})
+
+it('never repeats a refused removal or a write with an unconfirmed receipt', async () => {
+  for (const code of ['access_denied', 'stale_revision', 'uncertain']) {
+    let attempts = 0
+    const handlers = runtime(async (method) => {
+      if (method === 'groups.commands.status') return { opId: 'another', state: 'committed', result: roles }
+      attempts++
+      throw new DomainRpcError(code, '')
+    })
+    await expect(handlers['groups.roles.remove']!({ ...change, roleId })).rejects.toMatchObject({ code })
+    expect(attempts).toBe(1)
+  }
+})
