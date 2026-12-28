@@ -78,6 +78,7 @@ A chat folds before the next turn once it holds about 100,000 tokens, or at the 
 - **One word can correct the bot** ("Tuesday"). Today only a stop word or two words interrupt a reply.
 - **"Stop" and "status", said alone,** are answered by Mousse with no model. Approvals are never taken this way.
 - **It speaks first, then does the rest.** The bot says its answer, or a few words when it has to look something up, before it saves, logs or edits files. It says it is doing those, never that they are done. With nothing new to add it ends with `[SILENT]`, and what it said stays as the reply.
+- **Its words are spoken as it writes them,** on the desktop and on the phone.
 
 ### Fewer rules
 

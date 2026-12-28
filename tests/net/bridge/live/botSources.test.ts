@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { botsFeedSource, botStreamSource, type BotStreamsServices } from '../../../../src/mms/bridge/live/bots'
 import { LiveView, type LiveSource } from '../../../../src/mms/bridge/live/LiveView'
 import type { BotSummary } from '../../../../src/shared/bots/personal/chat'
+import type { LivePosition } from '../../../../src/shared/bridge/live'
 import type { NodeId } from '../../../../src/shared/net'
 import { botFixture, chatOf, createBot, type BotFixture } from '../../../bots/botFixture'
 
@@ -84,6 +85,60 @@ it("tells a bot's chat that its secret cards changed, never what was asked, and 
   ])
   stop()
   expect(secretRequests.listenerCount('changed')).toBe(0)
+})
+
+/** A bot that writes its reply: its chat as a reader follows it. */
+function writingBot(phone: boolean) {
+  const orchestrator = new EventEmitter()
+  const summary = { id: BOT, name: 'Penny', state: 'working', homeThreadId: 'home' }
+  const source = botStreamSource({
+    personalBots: {
+      service: { list: () => ({ bots: [summary] }), summary: () => summary, chatList: () => ({ botId: BOT, messages: [], hasMore: false }) },
+      liveActivity: () => undefined,
+      feedTelling: () => ({ readSeq: 0 }),
+      events: new EventEmitter()
+    },
+    botReach: { canReach: () => true, hiddenFor: () => undefined, isPhone: () => phone },
+    orchestrator
+  } as unknown as BotStreamsServices, READER, BOT)
+  const view = new LiveView(source)
+  const said = (event: string, message: object): void => void orchestrator.emit(event, { threadId: 'home', message })
+  let at: LivePosition | undefined
+  return {
+    writes: (id: string, content: string) => said('thread-message-updated', { id, role: 'assistant', content }),
+    calls: (id: string) => said('thread-message', { id, role: 'system', kind: 'tool_call', content: '' }),
+    /** The bot's words the reader is sent now. */
+    async read(): Promise<string[]> {
+      const { batch } = await view.batch(READER, at)
+      at = batch.at
+      return ('changes' in batch ? batch.changes : []).flatMap(({ type, data }) => (type === 'bots.reply' ? (data as { text?: string }).text ?? [] : []))
+    },
+    close: () => view.close()
+  }
+}
+
+it.each([
+  ['a phone gets only what the bot says', true, ['Adding it now.', '']],
+  ['a computer gets the words as they are, and reads the marks itself', false, ['Adding it now.\n[[ask-name]] What should I call you?', '[SILENT]']]
+])('while a bot writes, %s', async (_who, phone, shown) => {
+  const bot = writingBot(phone)
+  await bot.read()
+  bot.writes('line', 'Adding it now.\n[[ask-name]] What should I call you?')
+  const words = await bot.read()
+  bot.writes('end', '[SILENT]')
+  expect([...words, ...(await bot.read())]).toEqual(shown)
+  bot.close()
+})
+
+it('a line written just before a tool call reaches the reader to its end', async () => {
+  const bot = writingBot(true)
+  await bot.read()
+  bot.writes('line', 'Adding')
+  expect(await bot.read()).toEqual(['Adding'])
+  bot.writes('line', 'Adding it now.')
+  bot.calls('tool')
+  expect(await bot.read()).toEqual(['Adding it now.'])
+  bot.close()
 })
 
 it.each([
