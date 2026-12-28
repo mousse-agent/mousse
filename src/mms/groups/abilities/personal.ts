@@ -2,6 +2,7 @@ import type { AbilityRight, GroupPermissionCalls, RightHolder } from '../../../s
 import type { Member, Right, RoleMembership, Subject } from '../permissions/policyTypes'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import { digest } from './inputs'
+import type { BotSummary } from '../../../shared/bots/personal/chat'
 
 type List = GroupPermissionCalls['groups.personal.list']
 type Add = GroupPermissionCalls['groups.personal.add']
@@ -40,6 +41,29 @@ export interface PersonalBotStore {
    */
   admit(key: Pick<Add[0], 'groupId' | 'channelId' | 'mousseBotId' | 'opId'> & { digest: string },
     build: (snapshot: PersonalCatalogue) => PersonalAdmission): Promise<Add[1]>
+}
+
+type OwnerCatalogue = Omit<PersonalCatalogue, 'bots'> & { joined: readonly string[] }
+export interface PersonalOwnerStream {
+  list(groupId: string): Promise<OwnerCatalogue>
+  admit(key: Parameters<PersonalBotStore['admit']>[0],
+    build: (snapshot: OwnerCatalogue) => PersonalAdmission): Promise<Add[1]>
+}
+
+/** Read only names from this profile. Repeat the projection inside the owner's commit,
+ * so deleting the bot after opening the sheet also removes it from admission. */
+export function personalBotStore(chat: { list(): { bots: Pick<BotSummary, 'id' | 'name'>[] } },
+  stream: PersonalOwnerStream): PersonalBotStore {
+  function catalogue(group: string, { joined, ...snapshot }: OwnerCatalogue): PersonalCatalogue {
+    if (!snapshot.current || snapshot.groupId !== group)
+      throw new DomainRpcError('cannot_check', 'Cannot check the readers.')
+    const bots = chat.list().bots.map(({ id, name }) => ({ mousseBotId: id, name, joined: joined.includes(id) }))
+    return { ...snapshot, bots }
+  }
+  return {
+    async list(groupId) { return catalogue(groupId, await stream.list(groupId)) },
+    admit(key, build) { return stream.admit(key, snapshot => build(catalogue(key.groupId, snapshot))) }
+  }
 }
 
 function requireChoice(ok: unknown): asserts ok {
