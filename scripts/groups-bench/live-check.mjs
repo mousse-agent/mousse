@@ -268,6 +268,11 @@ try {
       const { abilities, canEdit } = await ask('groups.rights.read', { botId: mine[0].botId })
       must(!canEdit && abilities.every((a) => !a.to.length), 'Jo is told ' + JSON.stringify(abilities))
     })
+    // Joining the Group is not all: her app has to know that it went through, and who reads the channel now.
+    await until('her own app shows the bot, and who can read the channel', 30_000, async () => {
+      const now = await screen()
+      return ((outcome !== 'closed' || now.includes('Travel planner')) && !/Can’t check/.test(now)) || undefined
+    })
     await picture('8-own-bot-here')
     return outcome === 'closed' ? undefined : `placement: ${outcome}`
   })
