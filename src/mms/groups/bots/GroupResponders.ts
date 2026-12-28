@@ -13,8 +13,8 @@ type CheckedSession = {
   still(): boolean
   call(method: 'groups.rights.read', input: Record<string, unknown>, signal?: AbortSignal): Promise<Record<string, unknown>>
 }
-type Authority = GroupRights | 'legacy' | CheckedSession
-const checked = (value?: Authority): value is CheckedSession => !!value && value !== 'legacy' && 'mode' in value && value.mode === 'checked'
+type Authority = GroupRights | CheckedSession
+const checked = (value?: Authority): value is CheckedSession => !!value && typeof value === 'object' && 'mode' in value && value.mode === 'checked'
 
 export interface GroupRespondersDeps {
   groups: Pick<GroupService, 'call' | 'managed' | 'watch' | 'unwatch'>
@@ -25,7 +25,7 @@ export interface GroupRespondersDeps {
   owner: () => string | undefined
   models: ResponderModels
   codec?: () => SecretCodec
-  /** A missing proof holds work. Checked Groups retain local limits only until the first explicit grant. */
+  /** A missing proof holds work. Runner preferences never establish authority. */
   rights?: (groupId: string) => Authority | undefined | Promise<Authority | undefined>
 }
 
@@ -34,7 +34,6 @@ type Pending = NonNullable<Kept['pending']>
 type Access = { info: GroupInfo; channel: ChannelInfo }
 
 /** A posted answer that another bot of the same person may follow up, and the person whose mention it answered. */
-type Handed = { from: Run; memberId: string; messageId: string; answer: string }
 
 /** One bot with one version of its settings. A save or pause replaces it, and nothing of the old one goes on. */
 type Run = {
@@ -61,8 +60,6 @@ type Run = {
   trouble?: 'connecting' | 'unavailable'
   asking?: { pending: Pending; stop: AbortController }
   /** The follow-up this bot writes now, beside its own answers, and those after it. Never kept on disk. */
-  following?: { handed: Handed; stop: AbortController }
-  handed: Handed[]
   turn?: Promise<void>
   again: boolean
   timer?: NodeJS.Timeout
@@ -82,9 +79,7 @@ class NoModel extends Error {}
 const RETRY_MS = 3_000
 const LONGEST_RETRY_MS = 5 * 60_000
 const ANSWER_MS = 5 * 60_000
-const FOLLOW_UP_MS = 2 * 60_000
 /** Answers that wait for one bot to follow up. Any more are passed over. */
-const HANDED = 3
 /** Once more after Mousse stopped during an answer, and then no more. */
 const ASKS = 2
 const TRIES = 5
@@ -111,7 +106,6 @@ const mayAsk = ({ info, channel }: Access, memberId: string) =>
   !channel.adminsOnly && channel.memberIds.includes(memberId) && info.members.some((member) => member.memberId === memberId)
 
 /** Whom the owner lets ask. Whether they are in the channel now is `mayAsk`. */
-const letsAsk = ({ allowed, everyone }: Kept, memberId: string) => !!everyone || allowed.includes(memberId)
 
 /** What the model is told of one bot. */
 const settingsOf = ({ name, instructions, instanceId, model, allowed, everyone }: Kept): ResponderSettings =>
@@ -144,9 +138,7 @@ function untilStopped<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
  *   What came while this computer was away is.
  * - An answer is kept before it is posted, and posted under one operation. After a lost reply or a restart the client
  *   finds it by that and does not post it twice.
- * - A bot can hand its posted answers to one other bot its owner chose here (`followUp`). That one may post one message
- *   more. It gets the answer alone, and only for a person both bots answer. This is tried once, kept nowhere, and never
- *   holds up an answer to a person. A follow-up is not a mention and is not handed on, so no two bots go on together.
+ * - A saved follow-up preference never authorizes disclosure to another bot.
  */
 export class GroupResponders {
   /** By bot ID, for `account`. */
@@ -472,7 +464,6 @@ export class GroupResponders {
       listening: false,
       closed: false,
       failed: false,
-      handed: [],
       again: false,
       wait: RETRY_MS,
       begun,
@@ -485,7 +476,6 @@ export class GroupResponders {
 
   private retire(run: Run): void {
     run.over.abort()
-    run.handed = []
     clearTimeout(run.timer)
     this.deps.groups.unwatch(run.kept.groupId, run.connection)
     run.begin()
@@ -568,12 +558,12 @@ export class GroupResponders {
   private async authority(run: Run) {
     this.mustLive(run)
     const { seen } = run
-    const value = this.deps.rights ? await this.deps.rights(run.kept.groupId) : 'legacy'
+    const value = await this.deps.rights?.(run.kept.groupId)
     this.mustLive(run)
     if (run.seen !== seen) throw refusal('withdrawn')
+    if (!value || typeof value !== 'object' || (checked(value) ? !value.still() : typeof value.permit !== 'function')) throw refusal('cannot_check')
     run.authority = value
-    if (!value || (checked(value) && !value.still()) || (value === 'legacy' && (run.kept.enrolled || run.kept.pending?.proof))) throw refusal('cannot_check')
-    if (value !== 'legacy' && !run.kept.enrolled) this.commit(run, { enrolled: true })
+    if (!run.kept.enrolled) this.commit(run, { enrolled: true })
     return value
   }
 
@@ -588,11 +578,7 @@ export class GroupResponders {
       // Written from here on is answered.
       run.listening = true
       run.begin()
-      // Only the legacy feed may start over at an older position.
-      if (BigInt(page.head) < BigInt(run.kept.cursor!)) {
-        if (await this.authority(run) !== 'legacy') throw refusal('cannot_check')
-        this.commit(run, { cursor: page.head, pending: undefined })
-      }
+      if (BigInt(page.head) < BigInt(run.kept.cursor!)) throw refusal('cannot_check')
       if (!page.mentions.length) return
       let passed = false
       for (const mention of page.mentions) {
@@ -637,7 +623,6 @@ export class GroupResponders {
         if (event.reason === 'revision' && BigInt(event.revision) > run.revision) run.revision = BigInt(event.revision)
         run.seen++
         void this.recheck(run)
-        void this.recheckFollowUp(run)
         void this.kick(run)
         return
       case 'ended':
@@ -646,7 +631,6 @@ export class GroupResponders {
         run.trouble ??= 'connecting'
         if (run.kept.enrolled || event.error === 'access_denied') {
           run.asking?.stop.abort()
-          run.following?.stop.abort()
         }
         this.later(run)
     }
@@ -713,10 +697,6 @@ export class GroupResponders {
       const old = pending?.messageId === messageId ? pending : undefined
       const still = () => this.alive(run) && run.seen === seen && run.authority === authority && (!checked(authority) || authority.still())
       if (!still()) continue
-      if (authority === 'legacy') {
-        if (!letsAsk(run.kept, memberId)) return
-        return { still, proof: undefined, publish: undefined }
-      }
       if (!run.watching) throw refusal('cannot_check')
       if (old && (!old.proof || old.cursor !== question.cursor || old.memberId !== memberId || (textDigest && textDigest !== old.proof.textDigest))) return
       const hash = textDigest ?? old?.proof?.textDigest
@@ -735,7 +715,7 @@ export class GroupResponders {
         if (rights.groupId !== groupId || rights.botId !== botId || rights.personal !== false ||
             typeof rights.set !== 'boolean' || !Number.isSafeInteger(rights.version) ||
             String(rights.version) !== access.info.revision) throw refusal('cannot_check')
-        if (!rights.set && !letsAsk(run.kept, memberId)) return
+        if (!rights.set) return
         const grant = operation('checked', groupId, channelId, botId, messageId, memberId, access.info.revision, String(rights.set))
         if (old && old.proof?.grant !== grant) return
         return {
@@ -812,14 +792,13 @@ export class GroupResponders {
       return true
     }
     this.commit(run, { pending: { ...current, reply } })
-    // Not for an answer that had to be posted again later, or after a restart: it may have been there for a while.
-    if (await this.post(run) && !permit.proof) this.handOver({ from: run, memberId, messageId, answer: reply })
+    await this.post(run)
     return true
   }
 
   /** Posts the answer that is kept, once whoever asked is checked again. False when it was dropped instead. */
   private async post(run: Run, recovering = false): Promise<boolean> {
-    const { groupId, channelId, botId, pending } = run.kept
+    const { groupId, botId, pending } = run.kept
     const { cursor, messageId, reply } = pending!
     const opId = operation(botId, messageId)
     const { authority } = run
@@ -844,9 +823,7 @@ export class GroupResponders {
       let done = true
       try {
         if (!permit.still()) continue
-        posted(permit.publish
-          ? await permit.publish(opId, reply!, permit.still)
-          : await this.deps.groups.managed('groups.bots.reply', { groupId, botId, opId, channelId, text: reply }, { still: permit.still }))
+        posted(await permit.publish(opId, reply!, permit.still))
         run.failed = false
       } catch (error) {
         const code = codeOf(error)
@@ -869,82 +846,5 @@ export class GroupResponders {
     const to = kept.followUp ? this.runs.get(kept.followUp) : undefined
     if (!to || to.kept.botId === kept.botId || to.kept.account !== kept.account || !isAt(to.kept, kept)) return undefined
     return !info || info.bots.some((bot) => bot.botId === to.kept.botId && bot.ownerMemberId === kept.memberId) ? to : undefined
-  }
-
-  /** Called only with an answer to a person. It never waits, so the bot that answered goes on. */
-  private handOver(handed: Handed): void {
-    const to = this.follower(handed.from)
-    if (!to || !this.alive(to) || to.handed.length >= HANDED) return
-    to.handed.push(handed)
-    if (!to.following) void this.followUps(to)
-  }
-
-  /** One at a time. Whatever goes wrong, the follow-up is left out: it is never tried again. */
-  private async followUps(to: Run): Promise<void> {
-    for (let handed = to.handed.shift(); handed; handed = to.handed.shift()) {
-      const stop = new AbortController()
-      to.following = { handed, stop }
-      try {
-        await this.followUp(to, handed, stop)
-      } catch (error) {
-        if (codeOf(error) !== 'withdrawn') console.warn('[groups] a bot could not follow up', { code: codeOf(error) ?? (error as Error)?.name })
-      }
-    }
-    to.following = undefined
-  }
-
-  private async followUp(to: Run, handed: Handed, stop: AbortController): Promise<void> {
-    const { from, messageId, answer } = handed
-    if (!(await this.bothLet(to, handed)) || !to.listening || !to.watching || !this.offered(to.kept)) return
-    const signal = AbortSignal.any([from.over.signal, to.over.signal, stop.signal, AbortSignal.timeout(FOLLOW_UP_MS)])
-    const text = `Another Group bot, “${from.kept.name}”, just posted the answer below. Add one short follow-up in its language.\n\n${answer}`
-    const reply = fitted(await untilStopped((async () => this.deps.models.reply(settingsOf(to.kept), text, signal))(), signal))
-    if (!isGroupMessageText(reply)) return
-    const { groupId, channelId, botId } = to.kept
-    for (let attempt = 0; attempt < TRIES; attempt++) {
-      const still = await this.bothLet(to, handed)
-      if (!still) return
-      try {
-        posted(
-          await this.deps.groups.managed(
-            'groups.bots.reply',
-            { groupId, botId, opId: operation('follow-up', from.kept.botId, botId, messageId), channelId, text: reply },
-            { still: () => !stop.signal.aborted && still() }
-          )
-        )
-        return
-      } catch (error) {
-        // Not written: something changed just before, so it is checked again.
-        if (codeOf(error) !== 'withdrawn') throw error
-      }
-    }
-  }
-
-  /** Whether both bots still have their place and answer that person, and how to tell that nothing changed since. */
-  private async bothLet(to: Run, { from, memberId }: Handed): Promise<(() => boolean) | undefined> {
-    for (let attempt = 0; attempt < TRIES; attempt++) {
-      const seen = [from.seen, to.seen]
-      const still = () => this.alive(from) && this.alive(to) && from.seen === seen[0] && to.seen === seen[1] &&
-        from.authority === 'legacy' && to.authority === 'legacy'
-      this.mustLive(from)
-      if (await this.authority(from) !== 'legacy' || await this.authority(to) !== 'legacy') return
-      const access = await this.access(to)
-      this.mustLive(from)
-      if (BigInt(access.info.revision) < from.revision) throw refusal('cannot_check')
-      this.placed(from, access)
-      if (still()) return [from, to].every(({ kept }) => letsAsk(kept, memberId)) && mayAsk(access, memberId) ? still : undefined
-    }
-    return undefined
-  }
-
-  /** Stops the model when the person or either bot lost their place meanwhile. */
-  private async recheckFollowUp(to: Run): Promise<void> {
-    const { following } = to
-    if (!following) return
-    try {
-      if (!(await this.bothLet(to, following.handed))) following.stop.abort()
-    } catch (error) {
-      if (error instanceof Lost || error instanceof Gone) following.stop.abort()
-    }
   }
 }

@@ -341,6 +341,8 @@ These texts are fixed. The model can't write or change them, and gets only "not 
 
 ## 11. When things change
 
+All Groups use the same permission settings. New and missing permissions grant nothing until an authorized person explicitly assigns them. Preserve saved records and existing channel and role access. A bot's local list cannot grant **Answer questions**. A private operation requires verified current authority and never grants earlier history.
+
 **Current release limitation.** Changing owners stops private reads and sends for everyone in the Group. The new owner gets no earlier private messages. Locked drafts stay locked. Copies already delivered cannot be recalled. The handover behavior in the table below remains the goal once the service can confirm continuity and issue new keys.
 
 | Change | What happens |

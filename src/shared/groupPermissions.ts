@@ -159,8 +159,7 @@ export type BotRights = Group & {
   version: number
   personal: boolean
   /**
-   * False: nobody chose here yet, and the list kept by the person who runs this Group bot still decides who can ask it.
-   * The empty `to` says nothing then. Absent or true: what is said here holds.
+   * An unset Group bot right grants nobody access. Editors can assign it in Group settings.
    */
   set?: boolean
   /** The words the Group sees: what it can help with. */

@@ -57,11 +57,12 @@ function readRights(value: unknown, groupId: string, botId: string): BotRights &
       typeof value.canEdit !== 'boolean' || typeof value.set !== 'boolean' ||
       typeof value.groupOwner !== 'string' || !/^[a-f0-9]{32}$/.test(value.groupOwner) ||
       !Array.isArray(value.abilities)) fail('cannot_check')
-  if (!value.canEdit && value.set && value.abilities.length === 0) {
+  if (!value.canEdit && value.abilities.length === 0) {
     if (typeof value.version !== 'number' || !Number.isSafeInteger(value.version) || value.version < 0) fail('cannot_check')
     return { groupId, botId, groupOwner: value.groupOwner, version: value.version, personal: false,
-      canEdit: false, set: true, about: '', skills: [], agreements: [], abilities: [] }
+      canEdit: false, set: value.set, about: '', skills: [], agreements: [], abilities: [] }
   }
+  if (!value.canEdit && !value.set) fail('cannot_check')
   if (value.abilities.length !== 1) fail('cannot_check')
   const a = value.abilities[0]
   if (!fields(a, 'abilityId', 'kind', 'version', 'to') || a.kind !== 'answer' || a.abilityId !== 'answer' ||

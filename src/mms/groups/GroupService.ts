@@ -1595,18 +1595,13 @@ export class GroupService {
       if (!current()) throw failure()
       return result
     }
-    const legacy = !offered.some(key => key.startsWith('groups.rights.') || key.startsWith('groups.roles.'))
-    return { methods, roles, rights, call, still, legacy }
+    return { methods, roles, rights, call, still }
   }
 
-  /** Only a successful negotiation can select the old runner list. Enrolled bots also
-   * refuse legacy authority in GroupResponders, including after a client restart. */
+  /** Only a verified Group grant may authorize a reply, including after a restart. */
   async responderRights(groupId: string) {
     const session = await this.permissionSession(groupId)
-    if (!session) return 'legacy' as const
-    if (!session.still()) throw failure('cannot_check')
-    if (session.legacy) return 'legacy' as const
-    if (!session.rights) throw failure('cannot_check')
+    if (!session?.still() || !session.rights) throw failure('cannot_check')
     return { mode: 'checked' as const, still: session.still, call: session.call }
   }
 
