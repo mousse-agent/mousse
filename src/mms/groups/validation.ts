@@ -692,7 +692,8 @@ export const validWatchInput = exact({ ...group, channelIds: (v) => list(id)(v) 
 const watchTag = { watchId: (v: unknown) => typeof v === 'string' && /^[1-9]\d{0,19}$/.test(v) }
 const watchAck = exact(
   { ...group, channels: list(exact({ channelId: id, head: count }, { maxRead: count, floor: count }), 'channelId') },
-  { ...watchTag, revision: count, notLive: exact({ channelIds: (v) => list(id)(v) && (v as unknown[]).length > 0, reason: (v) => v === 'server_update' }) }
+  // `private`: this Group has private conversations on this watch. Whether one may be read is asked of each call anyway.
+  { ...watchTag, revision: count, private: (v) => v === true, notLive: exact({ channelIds: (v) => list(id)(v) && (v as unknown[]).length > 0, reason: (v) => v === 'server_update' }) }
 )
 /** The client's `groups.watch` reply: the same Group, and every channel asked for, covered or named as not live. */
 export function validWatchAck(input: GroupWatchInput, value: unknown): value is { groupId: string; channels: { channelId: string; head: string; maxRead?: string; floor?: string }[]; watchId?: string; revision?: string; notLive?: GroupNotLive } {
