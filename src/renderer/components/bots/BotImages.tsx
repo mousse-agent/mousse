@@ -37,8 +37,8 @@ export const BotWebPictureContext = createContext<BotWebPictureSource>(null)
  */
 export const BotPicturesContext = createContext<BotChatMessage['pictures']>(undefined)
 
-/** The most a picture in a message's words takes. */
-const INLINE_BOUNDS = { maxWidth: 320, maxHeight: 320 }
+/** The most a picture in a message's words takes: with a few lines of words around it, less than what folds a message (BotMessageFold.tsx). */
+const INLINE_BOUNDS = { maxWidth: 320, maxHeight: 260 }
 
 /**
  * An inline picture's box from what its message says it is, with the picture's colour until it is drawn (`--picture`);
