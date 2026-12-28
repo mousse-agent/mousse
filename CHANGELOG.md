@@ -9,6 +9,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Group bots now need a yes before they answer anyone, also those you already have. The Group owner or an admin opens Group settings, then Bots, and chooses who can use "Answer questions".
 - If a Group bot runs on another computer, update Mousse there too. Until then it can't reply.
 - If your Group is on your own server, update that server first. Until then nobody can give a bot this yes, and Group bots there don't answer.
+- "Worked for" under a bot's reply now says how long the bot really worked. Before, the time it waited for you counted too.
 - Watching a bot's or thread's browser from your phone no longer gets in the way of its work. Before, some of its looks and clicks were refused while you watched.
 - An extension's settings look like the rest of Settings: no card around the lists, and one line for each bot and for threads.
 - Extensions now have a page of their own: pictures you can open over the whole window, what they can do, what is new and what they may access. Accounts and settings are beside it, under Settings.
