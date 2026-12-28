@@ -10,6 +10,7 @@ import { GroupService } from '../../../../src/mms/groups/GroupService'
 import { LargeReplies } from '../../../../src/mms/groups/largeReplies'
 import { registerPermissions } from '../../../../src/mms/groups/registerPermissions'
 import { CHAT_CAPABILITY } from '../../../../src/shared/chats'
+import { ownerSource, type OwnerRuntime } from '../../../../src/mms/groups/runtime/owner'
 
 const hex = (n: number) => n.toString(16).padStart(32, '0')
 const groupId = hex(1)
@@ -51,6 +52,33 @@ function setup(viewer = 'sam', rows = [entry(1)]) {
   const list = receiptHandlers('profile', store)['groups.receipts.list']
   return { access, rows, current, records, store, list }
 }
+
+it('keeps owner wakes generic and drops receipts when access ends during fetch', async () => {
+  const { access, rows } = setup()
+  const controller = new AbortController()
+  let revoke = false
+  let wake!: Parameters<OwnerRuntime['subscribe']>[1]
+  const runtime = ownerSource({
+    subscribe: (_, notify) => { wake = notify; return () => {} },
+    isolatedDraft: async () => 'not_found',
+    verify: async (profileId, groupId) => ({
+      profileId, groupId, ownerId: 'sam', lifetime: controller.signal, epoch: 'login', now: () => now,
+      async call(method) {
+        if (method === 'groups.owner.access') return access
+        if (method !== 'groups.owner.receipts') throw new Error('unexpected endpoint')
+        if (revoke) controller.abort()
+        return rows
+      }
+    })
+  })
+  const event = new Promise(resolve => runtime.subscribe('profile', resolve))
+  wake({ groupId, reason: 'permissions', what: 'approvals', conversationId: 'hidden' })
+  expect(await event).toEqual({ groupId, reason: 'permissions', what: 'approvals' })
+  const list = (await runtime.resolve('profile', groupId))['groups.receipts.list']!
+  expect((await list(query)).receipts).toHaveLength(1)
+  revoke = true
+  await expect(list(query)).rejects.toMatchObject({ code: 'cannot_check' })
+})
 
 it('returns the minimized page through local dispatch and drops it when the window changes profile', async () => {
   const { store, records } = setup()
