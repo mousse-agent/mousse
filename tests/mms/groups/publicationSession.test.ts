@@ -66,6 +66,7 @@ const services: GroupService[] = []
 const lost = Symbol('lost')
 const uncertain = Symbol('uncertain')
 const expired = Symbol('pass_expired')
+const notOwned = Symbol('not_available')
 const required = Symbol('pass_required')
 afterEach(async () => {
   await Promise.all(services.splice(0).map((service) => service.close()))
@@ -98,6 +99,7 @@ function setup(caps = offer) {
           if (result === required) return receive({ re: id, error: 'pass_required' })
           if (result === uncertain) return receive({ re: id, error: 'uncertain' })
           if (result === expired) return receive({ re: id, error: 'pass_expired' })
+          if (result === notOwned) return receive({ re: id, error: 'not_available' })
           receive(result === lost ? { re: id, error: 'unavailable' } : { re: id, result })
         })
       }
@@ -297,7 +299,7 @@ it('uses the current hosted offer for journal transitions and a single receipted
   expect(broker).not.toHaveBeenCalled()
 })
 
-it.each(['rights revoked', 'link replaced', 'pass needed', 'pass expired'])(
+it.each(['rights revoked', 'link replaced', 'pass needed', 'pass expired', 'bot no longer owned'])(
   'rejects a hosted commit after dispatch when %s without renewal or replay',
   async (change) => {
     const { groups, state, receive, reply, rotate, broker } = await hosted()
@@ -305,6 +307,7 @@ it.each(['rights revoked', 'link replaced', 'pass needed', 'pass expired'])(
     const { transport } = nativePublication(fence, session)
     state.operation = (op) => {
       if (op !== 'groups.owner.publication.commit') return 'absent'
+      if (change === 'bot no longer owned') return notOwned
       if (change === 'rights revoked') {
         receive({ ev: 'groups.changed', reason: 'permissions', what: 'rights', groupId, watchId: '1' })
       } else if (change === 'link replaced') {

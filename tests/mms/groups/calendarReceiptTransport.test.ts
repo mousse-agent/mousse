@@ -220,7 +220,7 @@ it('discards a successful receipt accompanied by a new pass demand', async () =>
   expect(frames.filter(f => f.op === record)).toEqual([{ op: record, input }])
 })
 
-it.each(['access_denied', 'cannot_check', 'uncertain', 'pass_expired'])('never repeats a receipt without pre-write proof (%s)', async code => {
+it.each(['access_denied', 'not_available', 'cannot_check', 'uncertain', 'pass_expired'])('never repeats a receipt without pre-write proof (%s)', async code => {
   const { open, frames, state, broker, challenge } = await hosted()
   const session = (await open())!
   state.refuse = op => {
