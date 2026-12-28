@@ -747,6 +747,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - After a restart, threads and bots that were working all go on within seconds. Before, from the fifth on each could wait half a minute for the next.
 - You can now have up to 16 editor windows open on another computer through Mousse. Before, the fifth was refused. Update Mousse on both computers.
 - A picture an agent or a bot shows in a reply now stays in the chat, here and on your other computers, also after its file is deleted or drawn anew. Before, it was gone or changed with the file.
+- On Windows computers with an ARM processor, updates now keep the ARM version of Mousse. Before, an update replaced it with the slower x64 version.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 
