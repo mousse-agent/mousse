@@ -191,7 +191,9 @@ export function nativeRequestHandlers(groupId: string, session: Session): GroupP
         shape(result, [])
         return {} as GroupPermissionCalls[M][1]
       } catch (error) {
-        if (error instanceof DomainRpcError && ['stale_revision', 'not_available', 'id_conflict'].includes(error.code))
+        if (!signal?.aborted && !lifetime.aborted && session.lifetime === lifetime &&
+          Array.isArray(session.methods) && session.methods.includes(method) &&
+          error instanceof DomainRpcError && ['stale_revision', 'not_available', 'id_conflict', 'approval_void'].includes(error.code))
           fail(error.code)
         fail()
       }

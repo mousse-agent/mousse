@@ -137,12 +137,16 @@ function pending(value: unknown) {
  * an exact opId retry must still work after the card disappears from the list. */
 export function approvalHandlers(session: Session): GroupPermissionHandlers {
   const handlers: GroupPermissionHandlers = {}
+  const { lifetime } = session
+  if (lifetime.aborted || !Array.isArray(session.methods)) return handlers
   function bind<M extends Method>(method: M,
     read: (value: unknown, input: GroupPermissionCalls[M][0]) => GroupPermissionCalls[M][1]) {
     return async (input: GroupPermissionCalls[M][0], signal?: AbortSignal) => {
-      const active = signal ? AbortSignal.any([session.lifetime, signal]) : session.lifetime
+      const active = signal ? AbortSignal.any([lifetime, signal]) : lifetime
+      const current = () => !active.aborted && session.lifetime === lifetime &&
+        Array.isArray(session.methods) && session.methods.includes(method)
       try {
-        requireValid(!active.aborted && session.methods.includes(method) && validPermissionInput(method, input))
+        requireValid(current() && validPermissionInput(method, input))
         if (method === 'groups.approvals.revise') {
           const edit = input as GroupPermissionCalls['groups.approvals.revise'][0]
           requireValid(edit.text !== undefined || edit.memberIds || edit.withoutOthersSource)
@@ -151,17 +155,18 @@ export function approvalHandlers(session: Session): GroupPermissionHandlers {
         }
         const intent = structuredClone(input)
         const value = await session.call(method, structuredClone(intent), active)
-        requireValid(!active.aborted && session.methods.includes(method))
-        return structuredClone(read(value, intent))
+        requireValid(current())
+        const reply = structuredClone(read(value, intent))
+        requireValid(current())
+        return reply
       } catch (error) {
-        const code = !active.aborted && error instanceof DomainRpcError &&
+        const code = current() && error instanceof DomainRpcError &&
           ['approval_void', 'expired', 'id_conflict', 'stale_revision', 'not_available', 'readers_changed'].includes(error.code)
           ? error.code : 'cannot_check'
         throw new DomainRpcError(code, 'Group approval unavailable.')
       }
     }
   }
-  if (session.lifetime.aborted) return handlers
   for (const method of approvalMethods) {
     if (!session.methods.includes(method)) continue
     switch (method) {
@@ -187,7 +192,8 @@ export function approvalHandlers(session: Session): GroupPermissionHandlers {
       case 'groups.approvals.revise':
         handlers[method] = bind(method, (value, input) => {
           const c = card(value)
-          requireValid((c.state === 'open' || c.state === 'nothing') && c.digest !== input.digest)
+          requireValid((c.state === 'open' || c.state === 'nothing') &&
+            c.approvalId !== input.approvalId && c.digest !== input.digest)
           if (input.text !== undefined) requireValid(c.text === input.text)
           if (input.memberIds) {
             const selected = new Set(input.memberIds)
