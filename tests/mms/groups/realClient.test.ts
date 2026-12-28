@@ -9,8 +9,13 @@ import { privateNativeMethods } from '../../../src/mms/groups/runtime/private'
 import { groupClientInstalled, provisionHostedProfile } from '../../../src/mms/groups/pipe'
 import { GROUP_BOT_METHODS, GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS, GROUP_TRUST_METHODS } from '../../../src/shared/groups'
 
-// Smoke check against the staged native build (`node scripts/build-spaces-client.mjs`). Skipped when it is absent.
-// The profile is provisioned offline only: hello loads it, and nothing connects to a server.
+// Source-only runs may omit the native build. The live job must exercise the
+// same staged executable the desktop app will resolve, even under Vitest.
+const installed = groupClientInstalled()
+if (!installed && process.env.MOUSSE_REQUIRE_STAGED_SPACES_CLIENT === '1')
+  throw new Error('MMS could not resolve the required staged mousse-spaces-client')
+
+// All profiles are synthetic. Refusal probes use loopback only.
 const home = mkdtempSync(join(tmpdir(), 'spaces-smoke-'))
 afterAll(() => rmSync(home, { recursive: true, force: true }))
 
@@ -56,11 +61,12 @@ function provision(home: string, extraServerKey?: string) {
   file(group + '.key', secret32(owner.getPrivateKey()))
 }
 
-describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () => {
+describe.skipIf(!installed)('the staged mousse-spaces-client', () => {
   // Select the contract from the build stamp, never from the methods being tested.
   const staged = () => readFileSync(join('native', 'spaces-client', 'target', 'package', 'SPACES_COMMIT'), 'utf8').trim()
   const rolesOnly = '19eab8b332b115c8a59b0f87399c49644e29b43ecf4a7be3c394675e87f3fc9b'
   const localOnly = '4eeefc63b4be9b4b0a221bf229c575149687c7e18eda29d62f90978eff766783'
+  const v2Count = 117
   const worker = [
     'groups.owner.publication.lookup', 'groups.owner.publication.commit',
     'groups.owner.receipts', 'groups.owner.receipts.record', 'groups.owner.current', 'groups.owner.verified',
@@ -83,7 +89,10 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
       if (![rolesOnly, localOnly].includes(staged())) {
         expect(caps).toEqual(expect.arrayContaining([...GROUP_SERVER_METHODS, ...GROUP_TRUST_METHODS]))
         const listed = await groups.listed()
-        // Hello survives first trust. Group-specific offers still govern worker access.
+        // The v2 hello is complete even before first trust. Group-specific
+        // offers still govern worker access, not the helper's operation list.
+        expect(listed).toHaveLength(v2Count)
+        expect(new Set(listed).size).toBe(v2Count)
         for (const op of worker) {
           expect(listed).toContain(op)
           expect(caps).not.toContain(op)
@@ -140,7 +149,7 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
         'groups.requests.list', 'groups.requests.cancel', 'groups.requests.confirm', 'groups.requests.mine',
         'groups.approvals.list', 'groups.approvals.decide', 'groups.approvals.revise', 'groups.approvals.end'
       ] : []
-      expect(listed).toHaveLength(current ? 117 : 67 + privateOps.length + ownerOps.length)
+      expect(listed).toHaveLength(current ? v2Count : 67 + privateOps.length + ownerOps.length)
       expect(new Set(listed).size).toBe(listed.length)
       expect(listed).toContain('groups.audience')
       expect(listed).toContain('groups.features')
