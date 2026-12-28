@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest'
 import { newId, type NodeId } from '../../../src/shared/net'
-import { phoneAuthority, phoneOutcome } from '../../../src/mms/groups/runtime/phoneAuthority'
+import { phoneAuthority, phoneOutcome, phoneStatus } from '../../../src/mms/groups/runtime/phoneAuthority'
+import { DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
 
 const node = newId('node') as NodeId
 const caller = { node, user: 'owner', starter: node, fullControl: true }
@@ -9,6 +10,27 @@ const evidence = {
   computer: 'computer', profileId: 'profile', login: 'epoch', groupId: 'group', memberId: 'member',
   stay: 'stay', signer: 'signer'
 }
+
+it('asks native to decide the race only on an explicit absent result, preserving the exact binding', async () => {
+  const auth = phoneAuthority(caller, () => evidence, false)
+  const race = { state: 'added', botId: 'a'.repeat(32) }
+  const call = vi.fn().mockResolvedValueOnce({ state: 'absent', pending: [] }).mockResolvedValueOnce(race)
+  expect(await phoneStatus(auth, 'request', call)).toEqual(race)
+  const key = { phoneIdentity: auth.deviceId, binding: auth.binding, groupId: evidence.groupId, opId: 'request' }
+  expect(call.mock.calls).toEqual([['groups.personal.phone.status', key], ['groups.personal.phone.expire', key]])
+})
+
+it('never expires on an uncertain read or a different authorization and never infers a refusal on write failure', async () => {
+  const auth = phoneAuthority(caller, () => evidence, false)
+  const call = vi.fn().mockRejectedValueOnce(new Error('read')).mockResolvedValueOnce({ state: 'unknown' })
+    .mockRejectedValueOnce(new DomainRpcError('not_available', 'earlier binding'))
+    .mockResolvedValueOnce({ state: 'absent' }).mockRejectedValueOnce(new Error('write'))
+  expect(await phoneStatus(auth, 'request', call)).toEqual({ state: 'unknown' })
+  expect(await phoneStatus(auth, 'request', call)).toEqual({ state: 'unknown' })
+  await expect(phoneStatus(auth, 'request', call)).rejects.toMatchObject({ code: 'not_available' })
+  expect(await phoneStatus(auth, 'request', call)).toEqual({ state: 'unknown' })
+  expect(call.mock.calls.map(([method]) => method.split('.').pop())).toEqual(['status', 'status', 'status', 'status', 'expire'])
+})
 
 it('refuses indirect, unverified or mismatched callers before touching the journal', () => {
   const read = vi.fn(() => evidence)

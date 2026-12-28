@@ -41,7 +41,7 @@ export function phoneAuthority(caller: BridgeCaller, read: () => PhoneEvidence |
     const deviceId = digest('groups-phone-device-v1', e.computer, e.device)
     const binding = digest('groups-phone-request-v1', deviceId, e.profileId, e.node, e.user,
       e.pairing, e.period, e.login, e.groupId, e.memberId, e.stay, e.signer)
-    return { deviceId, binding }
+    return { deviceId, binding, groupId: e.groupId }
   }
   const initial = current()
   function check() {
@@ -57,6 +57,29 @@ export function phoneAuthority(caller: BridgeCaller, read: () => PhoneEvidence |
         check()
       }
     }
+  }
+}
+
+/** Only the native transaction can decide whether a delayed add or the exclusion won. */
+export async function phoneStatus(
+  auth: ReturnType<typeof phoneAuthority>,
+  opId: string,
+  call: (method: string, input: Record<string, string>) => Promise<unknown>
+): Promise<PhoneBotState> {
+  const key = { phoneIdentity: auth.deviceId, binding: auth.binding, groupId: auth.groupId, opId }
+  try {
+    const reply = await auth.run(() => call('groups.personal.phone.status', { ...key }))
+    auth.check()
+    if (reply && typeof reply === 'object' && 'state' in reply && reply.state === 'absent') {
+      const result = await auth.run(() => call('groups.personal.phone.expire', { ...key }))
+      auth.check()
+      return phoneOutcome(result)
+    }
+    return phoneOutcome(reply)
+  } catch (error) {
+    auth.check()
+    if (error instanceof DomainRpcError && error.code === 'not_available') unavailable()
+    return { state: 'unknown' }
   }
 }
 
