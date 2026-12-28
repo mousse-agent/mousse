@@ -16,8 +16,7 @@ jobs:
       fail-fast: false
       matrix:
         spaces:
-          - { name: pinned, id: 5d48b920036f91d92110d0bf054124ba2111c575487d1335b84ec728386dce82 }
-          - { name: newest, id: 1739040440803780359e6083a000840f5d1cb03db31d2707e21a673dca844716 }
+          - { name: newest, id: 87ae1371f1dee8d7deef0ac21ef43ebf696fe5dba187f5394b7b40795c62d3ca }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
