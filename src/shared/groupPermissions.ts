@@ -286,6 +286,18 @@ export const GROUP_CONSENT_METHODS: ReadonlySet<string> = new Set([
   'groups.requests.confirm', 'groups.requests.mine'
 ] satisfies GroupPermissionMethod[])
 
+/**
+ * Whether one of these changes needs the system's own check (Touch ID, Windows Hello) beside the press in Mousse. A plain
+ * no, or an end, gives nobody anything. Whatever is not exactly that needs it.
+ */
+export function needsSystemConsent(method: string, params: unknown): boolean {
+  const { decision, yes } = (params ?? {}) as { decision?: unknown; yes?: unknown }
+  if (method === 'groups.approvals.end') return false
+  if (method === 'groups.approvals.decide') return decision !== 'reject'
+  if (method === 'groups.requests.confirm' || method === 'groups.rights.agree') return yes !== false
+  return GROUP_CONSENT_METHODS.has(method)
+}
+
 /** Pushed to the windows of the people it is for, on the `groups.watch` channel. It says what to read again, nothing more. */
 export type GroupPermissionEvent = Group & {
   reason: 'permissions'
@@ -303,5 +315,8 @@ export type GroupMessageMark = {
   earlierTo?: string
 }
 
-/** Refusals a window has words for, beside those of every Group request. */
-export type GroupPermissionCode = 'readers_changed' | 'stale_revision' | 'not_available' | 'cannot_check' | 'approval_void' | 'expired'
+/**
+ * Refusals a window has words for, beside those of every Group request. `not_confirmed`: the person did not confirm it
+ * with the system, so it was never sent.
+ */
+export type GroupPermissionCode = 'not_confirmed' | 'readers_changed' | 'stale_revision' | 'not_available' | 'cannot_check' | 'approval_void' | 'expired'
