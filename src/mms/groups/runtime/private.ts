@@ -158,7 +158,15 @@ export function privateRuntime(
     check(requested === groupId && id(groupId))
     async function request<T>(method: string, input: unknown): Promise<T> {
       check(!signal.aborted)
-      const result = await call(method, input, signal)
+      let result: unknown
+      try {
+        result = await call(method, input, signal)
+      } catch (error) {
+        // A refusal from the previous login or watch must not describe the
+        // current readers, or trigger recovery against a replacement session.
+        check(!signal.aborted)
+        throw error
+      }
       check(!signal.aborted)
       return result as T
     }
@@ -167,8 +175,11 @@ export function privateRuntime(
       memberId: string
       ownerId: string
       channelIds: string[]
+      partial?: boolean
+      next?: unknown
     }>('groups.private.channels', { groupId })
     const { memberId, ownerId, channelIds } = channels
+    check((channels.partial === undefined || channels.partial === false) && channels.next === undefined)
     check(channels.groupId === groupId && id(memberId) && id(ownerId))
     check(
       Array.isArray(channelIds) &&
@@ -237,6 +248,7 @@ export function privateRuntime(
         return result
       },
       lookup(intent) {
+        if (intent.kind === 'start') check(channelIds.includes(intent.input.channelId))
         const opId = intent.kind === 'people' ? intent.input.opId : intent.input.clientMessageId
         return request<ConfirmedChange | null>('groups.private.status', { groupId, opId })
       },

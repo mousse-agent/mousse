@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
 import { privateDraftMethods, privateRuntime } from '../../../src/mms/groups/runtime/private'
 import {
   privateHandlers,
@@ -144,6 +145,44 @@ function native() {
 }
 
 describe('private native dispatch', () => {
+  it('withholds an old watch’s delayed refusal and never retries it against the new watch', async () => {
+    const { connect, dispatch, epoch } = native()
+    let release!: () => void
+    const waiting = new Promise<void>((resolve) => { release = resolve })
+    let entered!: () => void
+    const started = new Promise<void>((resolve) => { entered = resolve })
+    let lookups = 0
+    dispatch['groups.private.status'] = () => {
+      lookups++
+      return null
+    }
+    dispatch['groups.private.send'] = async () => {
+      entered()
+      await waiting
+      throw new DomainRpcError('readers_changed', send.text)
+    }
+    const pending = connect()['groups.private.send'](send)
+    await started
+    epoch.abort()
+    release()
+    await expect(pending).rejects.toMatchObject({ code: 'cannot_check' })
+    expect(lookups).toBe(1)
+  })
+
+  it('does not look up a first send for an unconfirmed channel scope', async () => {
+    const { connect, dispatch, channels } = native()
+    const start = connect()['groups.private.start']
+    const input = { ...channel, memberIds: [ownerId], botIds: [], mentions: [],
+      clientMessageId: send.clientMessageId, text: send.text, audienceVersion: 4 }
+    let lookups = 0
+    dispatch['groups.private.status'] = () => { lookups++; return null }
+    for (const change of [{ partial: true }, { next: 'more' }, { channelIds: [] }]) {
+      dispatch['groups.private.channels'] = () => ({ ...channels, ...change })
+      await expect(start(input)).rejects.toMatchObject({ code: 'cannot_check' })
+    }
+    expect(lookups).toBe(0)
+  })
+
   it('does not infer sealed draft access from conversations or a save-only offer', () => {
     const { connect } = native()
     for (const offer of [[], ['groups.private.drafts.save']]) {
