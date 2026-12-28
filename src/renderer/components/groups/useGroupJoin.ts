@@ -27,6 +27,8 @@ const terminalFailure = (code?: string) => {
   if (code === 'closed') return 'This invitation was cancelled or denied.'
   if (code === 'existing' || code === 'conflict' || code === 'already_member')
     return "You're already a member of this Group."
+  if (code === 'device_existing') return 'This computer already has this Group.'
+  if (code === 'device_access_denied') return 'This computer was not added. Make a new device link on your other device.'
   if (code === 'revoked' || code === 'used' || code === 'invite_unavailable') return unavailable
 }
 const recoverableError = (code?: string) => {
@@ -190,7 +192,7 @@ export function useGroupJoin(session: JoinSession, close: () => void, shown: boo
       if (
         invitation &&
         (field.value.length > 4096 ||
-          !/^(?:mousse:\/\/spaces\/join#)?msj2_[A-Za-z0-9_-]+$/.test(field.value))
+          !/^(?:(?:mousse:\/\/spaces\/join#)?msj2_|(?:mousse:\/\/spaces\/device#)?msd2_)[A-Za-z0-9_-]+$/.test(field.value))
       )
         throw new Error()
       const handle = port.protectInput(field.value)
@@ -232,7 +234,8 @@ export function useGroupJoin(session: JoinSession, close: () => void, shown: boo
           expires,
           host,
           fingerprint: candidate.fingerprint,
-          ...(trust && { trust })
+          ...(trust && { trust }),
+          ...(candidate.device && { device: true as const })
         })
       } else if (
         candidate.kind === 'managed' &&
@@ -324,6 +327,9 @@ export function useGroupJoin(session: JoinSession, close: () => void, shown: boo
           return back(trustRefused('trust_failed'))
         setServer(result.server)
         setStep('trust')
+      } else if (result.state === 'ready' && preview.kind === 'standalone' && preview.device) {
+        // It adds this computer to somebody who has a name already.
+        await apply({ opId: operationId, candidateId, displayName: '' }, preview, active)
       } else if (result.state === 'ready') setStep('name')
       else if (result.state === 'failed' && preview.kind === 'standalone' && preview.trust === 'new') {
         const { errorCode } = result
@@ -442,8 +448,11 @@ export function useGroupJoin(session: JoinSession, close: () => void, shown: boo
           typeof result.comparison !== 'string' ||
           !/^[a-f0-9]{12,64}$/i.test(result.comparison) ||
           !Number.isSafeInteger(result.expires) ||
-          result.expires > saved.expires ||
-          (saved.comparison && result.comparison !== saved.comparison)
+          // A device link only names where to ask. The request has its own time, and one that ran out is asked again.
+          (saved.device
+            ? result.expires <= Date.now() || result.expires > Date.now() + 86400000 ||
+              (saved.comparison && saved.expires > Date.now() && result.comparison !== saved.comparison)
+            : result.expires > saved.expires || (saved.comparison && result.comparison !== saved.comparison))
         )
           throw new Error()
         remember({
@@ -496,22 +505,25 @@ export function useGroupJoin(session: JoinSession, close: () => void, shown: boo
         throw new Error()
     }
   }
+  async function apply(asked: PendingJoin['request'], shown: JoinPreview, active: Active) {
+    const saved = {
+      request: Object.freeze(asked),
+      expires: shown.expires,
+      ...(shown.kind === 'standalone' && shown.device && { device: true as const })
+    }
+    draft.current = undefined
+    remember(saved)
+    setPreview(undefined)
+    setServer(undefined)
+    setStep('status')
+    await reconcile(saved, true, active)
+  }
   const join = (name: string) =>
     void run(async (active) => {
       const opId = draft.current
       if (!opId || !preview || groups().pendingJoin || !validName(name, false)) return
       if (preview.expires <= Date.now()) return back(expired)
-      const request = Object.freeze({
-        opId,
-        candidateId: preview.candidateId,
-        displayName: normalizeName(name)
-      })
-      const saved = { request, expires: preview.expires }
-      draft.current = undefined
-      remember(saved)
-      setPreview(undefined)
-      setStep('status')
-      await reconcile(saved, true, active)
+      await apply({ opId, candidateId: preview.candidateId, displayName: normalizeName(name) }, preview, active)
     })
   const check = () =>
     void run(async (active) => {
