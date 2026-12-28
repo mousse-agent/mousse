@@ -8,6 +8,7 @@
 import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { AbilityResource } from '../../src/shared/groupPermissions'
 import { atlas } from '../fixtures/groups/atlas'
 import { permissions, type Person } from '../fixtures/groups/permissions'
 import { act } from './testAct'
@@ -74,8 +75,8 @@ it('saves the one ability that was changed and leaves the others as they are', a
   await press('Leo')
   await press('Save')
   await until(() => expect(dialog()).toBeNull())
-  expect(given('event')).toEqual([{ kind: 'person', memberId: 'leo' }])
-  expect([given('answer'), given('free')]).toEqual([[{ kind: 'everyone' }], [{ kind: 'role', roleId: 'design' }]])
+  expect(given('create_event')).toEqual([{ kind: 'person', memberId: 'leo' }])
+  expect([given('answer'), given('free_busy')]).toEqual([[{ kind: 'everyone' }], [{ kind: 'role', roleId: 'design' }]])
 })
 
 it('never writes over what somebody else changed while the sheet was open', async () => {
@@ -84,10 +85,10 @@ it('never writes over what somebody else changed while the sheet was open', asyn
   await press('Everyone', ability('See when I’m free'))
   // On another of this person's computers it was just taken away from Design.
   const now = service.rights.get('scout')!
-  service.rights.set('scout', { ...now, version: now.version + 1, abilities: now.abilities.map((a) => (a.abilityId === 'free' ? { ...a, to: [] } : a)) })
+  service.rights.set('scout', { ...now, version: now.version + 1, abilities: now.abilities.map((a) => (a.abilityId === 'free_busy' ? { ...a, to: [] } : a)) })
   await press('Save')
   await until(() => expect(dialog()!.textContent).toContain('Someone else changed this. Nothing was saved.'))
-  expect(given('free')).toEqual([])
+  expect(given('free_busy')).toEqual([])
   expect(find('Save')!.disabled).toBe(true)
   await press('See the new version')
   await until(() => expect(find('Only me', ability('See when I’m free'))!.getAttribute('aria-checked')).toBe('true'))
@@ -153,7 +154,7 @@ it('goes on with what is being changed when something else in the Group changed'
   await until(() => expect(dialog()).toBeNull())
   expect(saves().map((s) => s.expectedVersion)).toEqual([7, 20])
   expect(new Set(saves().map((s) => s.opId)).size).toBe(2)
-  expect(given('event')).toEqual([{ kind: 'everyone' }])
+  expect(given('create_event')).toEqual([{ kind: 'everyone' }])
 })
 
 it('shows a Group bot without any grant as one that nobody can use, and grants only what is chosen', async () => {
@@ -239,7 +240,7 @@ it('adds one of the person’s own bots once, with only what was given, also whe
   expect(added[1]).toEqual(added[0])
   expect(added[0]).toMatchObject({
     mousseBotId: 'own', about: 'Finding trips and times that suit me.', privateAnswers: [],
-    abilities: [{ abilityId: 'answer', to: [{ kind: 'everyone' }] }, { abilityId: 'free', to: [] }, { abilityId: 'event', to: [] }]
+    abilities: [{ abilityId: 'answer', to: [{ kind: 'everyone' }] }, { abilityId: 'free_busy', to: [] }, { abilityId: 'create_event', to: [] }]
   })
 })
 
@@ -260,7 +261,7 @@ it('gives nothing to somebody who left before it was saved, and keeps what the s
   await press('Save')
   await until(() => expect(dialog()).toBeNull())
   expect(saves()).toHaveLength(1)
-  expect([given('event'), given('free')]).toEqual([[], [{ kind: 'role', roleId: 'design' }]])
+  expect([given('create_event'), given('free_busy')]).toEqual([[], [{ kind: 'role', roleId: 'design' }]])
 })
 
 it('makes a role without somebody who left while it was written', async () => {
@@ -328,4 +329,76 @@ it('adds nothing more once the bot that was refused is here already', async () =
   await act(async () => document.body.querySelector<HTMLElement>('[role="option"]')!.click())
   await press('Add Travel planner')
   await until(() => expect(find('Add bot')?.disabled).toBe(true))
+})
+
+const calendar = (id: string, change: Partial<AbilityResource>) => {
+  const now = service.rights.get('scout')!
+  service.rights.set('scout', { ...now, abilities: now.abilities.map((a) => (a.scope ? { ...a, scope: a.scope.map((s) => (s.id === id ? { ...s, ...change } : s)) } : a)) })
+}
+const covers = () => [...dialog()!.querySelectorAll<HTMLLabelElement>('[aria-label="What See when I’m free covers"] label')]
+const box = (name: string) => covers().find((l) => l.textContent!.startsWith(name))!.querySelector('input')!
+const tick = (name: string) => act(async () => box(name).click())
+const tools = () => service.calls.filter((c) => c.method === 'groups.rights.save').map((c) => (c.input as { abilities: { abilityId: string; scope?: string[]; tools?: unknown }[] }).abilities)
+
+it('names the tool behind each calendar, sends one digest for each that is ticked, and gives nothing to anybody by it', async () => {
+  await start('sam', 'scout')
+  await until(() => expect(covers()).toHaveLength(2))
+  expect(covers().map((l) => l.textContent)).toEqual(['WorkCalendar (sam@bakery.example)', 'FamilyCalendar (sam@home.example)'])
+  expect(dialog()!.textContent).toContain('Gets calendar, start, end. Gives back start, end, free or busy.')
+  await tick('Family')
+  await press('Save')
+  await until(() => expect(dialog()).toBeNull())
+  const [answer, free, event] = tools()[0]!
+  expect(free).toMatchObject({ scope: ['cal-work', 'cal-family'], tools: [{ id: 'cal-work', digest: 'work-1' }, { id: 'cal-family', digest: 'family-1' }] })
+  // Only what works through a calendar names one.
+  expect([answer, event].map((a) => 'tools' in a!)).toEqual([false, false])
+  expect(given('free_busy')).toEqual([{ kind: 'role', roleId: 'design' }])
+})
+
+it('allows a changed tool again only by a new tick, never by saving something else', async () => {
+  await start('sam')
+  calendar('cal-work', { tool: { name: 'Calendar', account: 'sam@bakery.example', digest: 'work-2', changed: true } })
+  const now = service.rights.get('scout')!
+  service.rights.set('scout', { ...now, abilities: now.abilities.map((a) => (a.abilityId === 'free_busy' ? { ...a, paused: 'changed' } : a)) })
+  await act(async () => (openBotSheet({ groupId: 'atlas', botId: 'scout' }), root.render(createElement(GroupBotSheet, { view: useGroupsStore.getState().view! }))))
+  await until(() => expect(dialog()!.textContent).toContain('A tool behind this has changed.'))
+  expect(dialog()!.textContent).toContain('changed since you allowed it')
+  expect(box('Work').checked).toBe(false)
+  expect(find('Save')!.disabled).toBe(true)
+  await press('Everyone', ability('Create events'))
+  // Those it was given to would have nothing.
+  expect(dialog()!.textContent).toContain('Choose what “See when I’m free” covers.')
+  expect(find('Save')!.disabled).toBe(true)
+  await tick('Work')
+  await press('Save')
+  await until(() => expect(dialog()).toBeNull())
+  expect(tools()[0]![1]).toMatchObject({ scope: ['cal-work'], tools: [{ id: 'cal-work', digest: 'work-2' }] })
+})
+
+it('keeps a chosen calendar that can’t be used now in sight, and saves only without it', async () => {
+  await start('sam')
+  calendar('cal-work', { tool: undefined })
+  await act(async () => (openBotSheet({ groupId: 'atlas', botId: 'scout' }), root.render(createElement(GroupBotSheet, { view: useGroupsStore.getState().view! }))))
+  await until(() => expect(covers()[0]?.textContent).toBe('WorkNot available now'))
+  expect(box('Work').checked).toBe(true)
+  await tick('Family')
+  expect(dialog()!.textContent).toContain('A calendar chosen for “See when I’m free” isn’t available now.')
+  expect(find('Save')!.disabled).toBe(true)
+  await tick('Work')
+  // It can't be chosen again before it is back.
+  expect(box('Work').disabled).toBe(true)
+  await press('Save')
+  await until(() => expect(dialog()).toBeNull())
+  expect(tools()[0]![1]).toMatchObject({ scope: ['cal-family'], tools: [{ id: 'cal-family', digest: 'family-1' }] })
+})
+
+it('saves nothing when the tool changed after it was shown', async () => {
+  await start('sam', 'scout')
+  await until(() => expect(covers()).toHaveLength(2))
+  await press('Everyone', ability('Create events'))
+  calendar('cal-work', { tool: { name: 'Calendar', account: 'sam@bakery.example', digest: 'work-2', changed: true } })
+  await press('Save')
+  await until(() => expect(dialog()!.textContent).toContain('Someone else changed this. Nothing was saved.'))
+  expect(given('create_event')).toEqual([])
+  expect(find('Save')!.disabled).toBe(true)
 })

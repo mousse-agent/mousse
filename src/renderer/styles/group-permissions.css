@@ -577,7 +577,7 @@
   justify-self: end;
 }
 .group-holders > :not(.settings-seg),
-.group-ability > :is(.group-ticks, .group-ability-alone, .group-ability-paused) {
+.group-ability > :is(.group-covers, .group-ability-alone, .group-ability-paused) {
   grid-column: 1 / -1;
 }
 .group-sheet-part > .group-holders {
@@ -812,4 +812,26 @@
   display: block;
   font-weight: 600;
   color: var(--text-primary);
+}
+.group-covers {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.group-covers p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.group-covers label > span {
+  display: flex;
+  flex-direction: column;
+}
+.group-covers small {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+.group-covers [data-gone] {
+  color: var(--text-secondary);
 }
