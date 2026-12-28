@@ -808,3 +808,8 @@
 .bot-you-line:has(.group-replies + .group-replies) > .bot-you-actions {
   margin-bottom: 56px;
 }
+.group-exact-step {
+  display: block;
+  font-weight: 600;
+  color: var(--text-primary);
+}

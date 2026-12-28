@@ -213,3 +213,41 @@ it('does not say that nothing was changed where the service says it of a change 
   expect(refusedWords('not_available')).toContain('Nothing was changed')
   expect(refusedWords('limit')).not.toContain('Nothing was')
 })
+
+const passing = (confirm: Partial<NonNullable<GroupRequest['confirm']>> = {}): GroupRequest => wants({
+  botId: 'scout', notice: 'confirm_passing_on',
+  confirm: {
+    digest: 'step', ability: 'free_busy', toBotId: 'ledger', as: 'asker', expires: Date.now() + 3_600_000,
+    input: [{ label: 'From', value: 'Thursday' }, { label: 'To', value: 'Friday' }],
+    receivers: [{ memberId: 'sam', name: 'Sam', why: 'bot_owner', botId: 'ledger' }, { memberId: 'ana', name: 'Ana', why: 'group_owner' }],
+    ...confirm
+  }
+})
+const line = (request: GroupRequest, me = 'priya') =>
+  act(async () => root.render(createElement(GroupRequestLine, {
+    request, me, onOpen: () => {}, group: { members: [{ memberId: 'priya', name: 'Priya' }, { memberId: 'sam', name: 'Sam' }], bots: [{ botId: 'scout', name: 'Scout' }, { botId: 'ledger', name: 'Ledger' }] } as never
+  })))
+
+it('asks before a bot passes something on with the whole step: what, with what, to which bot and who would see it', async () => {
+  await line(passing())
+  for (const words of ['Scout wants to ask Ledger this.', 'Sam (Ledger’s owner), Ana (Group owner)', 'See when I’m free', 'From', 'Thursday', 'To', 'Friday']) expect(text()).toContain(words)
+  expect([button('Ask')!.disabled, button('Don’t ask')!.disabled]).toEqual([false, false])
+})
+
+it.each<[string, Partial<NonNullable<GroupRequest['confirm']>>]>([
+  ['the bot it goes to is not known here', { toBotId: 'gone' }],
+  ['nobody is named who would see it', { receivers: [] }],
+  ['its input is not shown', { input: [] }]
+])('takes no yes for a step that is not all on screen, and still a no: %s', async (_name, confirm) => {
+  await line(passing(confirm))
+  expect(text()).toContain('Can’t check this step right now.')
+  expect([button('Ask')!.disabled, button('Don’t ask')!.disabled]).toEqual([true, false])
+})
+
+it('tells the owner of what an action uses who asked for it and exactly what it is', async () => {
+  const { confirm } = wants()
+  await line(wants({ confirm: { ...confirm!, as: 'resource_owner' } }), 'sam')
+  for (const words of ['Scout wants to do this.', 'Priya asked for it.', 'Create an event', 'Title', 'Lunch']) expect(text()).toContain(words)
+  // An action names those it reaches in its input. That nobody else would see it is no reason to refuse a yes.
+  expect(button('Allow Once')!.disabled).toBe(false)
+})
