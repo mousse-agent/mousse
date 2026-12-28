@@ -1901,11 +1901,9 @@ export class FakeHelper {
         case 'grant.revoke_local': {
           if (!this.lists('grant-revoke-local'))
             return reply({ error: 'unknown_op', reason: 'grant.revoke_local' })
-          // As the helper: only the grant goes; its peer record, approvals and completion stay.
+          // As the helper: only the grant goes; its peer record, approvals and completion stay. False: it was gone.
           const caller = this.network.revoke(this.identity, message.grant)
-          return caller === undefined
-            ? reply({ error: 'not_found', reason: 'no such grant' })
-            : reply({ removed: true })
+          return reply({ removed: caller !== undefined })
         }
         case 'config.set':
           // As the helper: the name joins and approvals send from now on.
