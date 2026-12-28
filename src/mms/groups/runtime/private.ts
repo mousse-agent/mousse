@@ -1,0 +1,196 @@
+import type { GroupAudience, PrivateConversation } from '../../../shared/groupPermissions'
+import { DomainRpcError } from '../../protocol/domainRegistry'
+import { privateHandlers, type ConfirmedChange, type ConfirmedGroup } from '../private'
+import { validPermissionInput } from '../validation'
+
+export const privateMethods = [
+  'groups.audience',
+  'groups.private.preview',
+  'groups.private.list',
+  'groups.private.open',
+  'groups.private.history',
+  'groups.private.start',
+  'groups.private.send',
+  'groups.private.people',
+  'groups.private.drafts.list',
+  'groups.private.drafts.save'
+] as const
+
+type Dispatch = (method: string, input: unknown, signal: AbortSignal) => Promise<unknown>
+
+function check(ok: unknown): asserts ok {
+  if (!ok) throw new DomainRpcError('cannot_check', 'Private Group unavailable')
+}
+
+function id(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{32}$/.test(value)
+}
+
+function count(value: unknown) {
+  return Number.isSafeInteger(value) && Number(value) >= 0
+}
+
+function name(value: unknown) {
+  return typeof value === 'string' && value.length > 0 && !/[\p{Cc}\p{Cs}]/u.test(value)
+}
+
+// Construct the public projection explicitly. In particular, no message preview, key material
+// or private log metadata may escape through the conversation list.
+function readers(value: GroupAudience): GroupAudience {
+  check(
+    value.unconfirmed === undefined && Array.isArray(value.readers) && Array.isArray(value.bots)
+  )
+  return {
+    everyone: value.everyone,
+    laterReadEarlier: value.laterReadEarlier,
+    version: value.version,
+    readers: value.readers.map(({ memberId, name: label, why, botId }) => {
+      check(
+        id(memberId) &&
+          name(label) &&
+          [
+            'you',
+            'started',
+            'chosen',
+            'member',
+            'bot_owner',
+            'runs_computer',
+            'group_owner'
+          ].includes(why)
+      )
+      check(botId === undefined || id(botId))
+      return { memberId, name: label, why, ...(botId && { botId }) }
+    }),
+    bots: value.bots.map(({ botId, name: label }) => {
+      check(id(botId) && name(label))
+      return { botId, name: label }
+    })
+  }
+}
+
+function row(value: PrivateConversation, groupId: string, channelId: string): PrivateConversation {
+  const { conversationId, startedBy, under, head, count: total, unread, readsFrom, last } = value
+  check(
+    value.groupId === groupId &&
+      value.channelId === channelId &&
+      id(conversationId) &&
+      id(startedBy)
+  )
+  check(under === undefined || id(under))
+  check(typeof head === 'string' && /^(0|[1-9]\d{0,18})$/.test(head))
+  check(count(total) && count(unread) && unread <= total)
+  check(last === undefined || (id(last.memberId) && (last.botId === undefined || id(last.botId))))
+  check(
+    readsFrom === undefined ||
+      ((readsFrom.reason === 'added' || readsFrom.reason === 'new_owner') &&
+        typeof readsFrom.at === 'string')
+  )
+  return {
+    groupId,
+    channelId,
+    conversationId,
+    startedBy,
+    head,
+    count: total,
+    unread,
+    audience: readers(value.audience),
+    ...(last && {
+      last: { memberId: last.memberId, ...(last.botId && { botId: last.botId }), text: '' }
+    }),
+    ...(under && { under }),
+    ...(readsFrom && { readsFrom: { reason: readsFrom.reason, at: readsFrom.at } })
+  }
+}
+
+/**
+ * Installed only for a profile-bound native client with verified private capabilities for this
+ * Group. The client seals before commit and rechecks access before delivery. Composition revokes
+ * lifetime on a reader/key change or loss of confirmation. No data survives between requests.
+ */
+export function privateRuntime(groupId: string, lifetime: AbortSignal, call: Dispatch) {
+  return privateHandlers(async (requested, caller) => {
+    const signal = caller ? AbortSignal.any([lifetime, caller]) : lifetime
+    check(requested === groupId && id(groupId))
+    async function request<T>(method: string, input: unknown): Promise<T> {
+      check(!signal.aborted)
+      const result = await call(method, input, signal)
+      check(!signal.aborted)
+      return result as T
+    }
+    const channels = await request<{
+      groupId: string
+      memberId: string
+      ownerId: string
+      channelIds: string[]
+    }>('groups.private.channels', { groupId })
+    const { memberId, ownerId, channelIds } = channels
+    check(channels.groupId === groupId && id(memberId) && id(ownerId))
+    check(
+      Array.isArray(channelIds) &&
+        channelIds.every(id) &&
+        new Set(channelIds).size === channelIds.length
+    )
+
+    async function list(channelId: string) {
+      check(channelIds.includes(channelId))
+      const { conversations } = await request<{ conversations: PrivateConversation[] }>(
+        'groups.private.list',
+        { groupId, channelId }
+      )
+      check(Array.isArray(conversations))
+      const rows = conversations.map((item) => row(item, groupId, channelId))
+      check(new Set(rows.map((item) => item.conversationId)).size === rows.length)
+      return rows
+    }
+
+    const group: ConfirmedGroup = {
+      groupId,
+      memberId,
+      ownerId,
+      lifetime: signal,
+      async list(channelId) {
+        if (channelId !== undefined) return list(channelId)
+        const all: PrivateConversation[] = []
+        for (const key of channelIds) {
+          for (const item of await list(key)) all.push(item)
+        }
+        check(new Set(all.map((item) => item.conversationId)).size === all.length)
+        return all
+      },
+      async conversation(key, knownChannel) {
+        check(id(key))
+        for (const channelId of knownChannel ? [knownChannel] : channelIds) {
+          const found = (await list(channelId)).find((item) => item.conversationId === key)
+          if (found) return found
+        }
+        return undefined
+      },
+      async preview(input) {
+        check(channelIds.includes(input.channelId))
+        return readers(await request<GroupAudience>('groups.private.preview', input))
+      },
+      page(input) {
+        return request('before' in input ? 'groups.private.history' : 'groups.private.open', input)
+      },
+      lookup(intent) {
+        const opId = intent.kind === 'people' ? intent.input.opId : intent.input.clientMessageId
+        return request<ConfirmedChange | null>('groups.private.status', { groupId, opId })
+      },
+      publish(intent) {
+        const method = `groups.private.${intent.kind}` as const
+        check(validPermissionInput(method, intent.input))
+        return request<ConfirmedChange>(method, intent.input)
+      },
+      async drafts(channel, edit) {
+        check(channelIds.includes(channel.channelId))
+        const { edits } = await request<{ edits: unknown[] }>(
+          edit ? 'groups.private.drafts.save' : 'groups.private.drafts.list',
+          edit ?? channel
+        )
+        check(Array.isArray(edits))
+        return edits
+      }
+    }
+    return group
+  })
+}

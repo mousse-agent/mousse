@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { privateRuntime } from '../../../src/mms/groups/runtime/private'
 import {
   privateHandlers,
   type ConfirmedGroup,
@@ -7,6 +8,7 @@ import {
 } from '../../../src/mms/groups/private'
 import type { PrivateConversation } from '../../../src/shared/groupPermissions'
 import { privateDrafts, validDraftInput } from '../../../src/mms/groups/private/drafts'
+import { validPermissionInput } from '../../../src/mms/groups/validation'
 import type { PrivateDraftEdit } from '../../../src/shared/groupPrivateDrafts'
 
 const id = (digit: string) => digit.repeat(32)
@@ -97,6 +99,126 @@ const receipt = {
   sequence: '3'
 }
 
+// The native dispatcher belongs to one profile and Group. The second channel holds the conversation.
+function native() {
+  const { epoch, row, group } = client()
+  const channels = {
+    groupId: channel.groupId,
+    memberId,
+    ownerId,
+    channelIds: [id('0'), channel.channelId]
+  }
+  const journal = new Map<string, ConfirmedChange>()
+  const edits: PrivateDraftEdit[] = []
+  const page = () => group.page(place, epoch.signal)
+  const dispatch: Record<string, (input: unknown) => unknown> = {
+    'groups.private.channels': () => channels,
+    'groups.private.list': (input) => ({
+      conversations:
+        (input as typeof channel).channelId === channel.channelId
+          ? [{ ...row, last: { memberId, text: send.text } }]
+          : []
+    }),
+    'groups.private.open': page,
+    'groups.private.history': page,
+    'groups.private.preview': () => row.audience,
+    'groups.private.status': (input) => journal.get((input as { opId: string }).opId) ?? null,
+    'groups.private.send': (value) => {
+      const input = value as typeof send
+      journal.set(input.clientMessageId, {
+        intent: { kind: 'send', input },
+        conversationId,
+        receipt
+      })
+      throw new Error(send.text)
+    },
+    'groups.private.drafts.save': (input) => {
+      edits.push(input as PrivateDraftEdit)
+      throw new Error(send.text)
+    },
+    'groups.private.drafts.list': () => ({ edits })
+  }
+  const connect = () =>
+    privateRuntime(channel.groupId, epoch.signal, async (method, input) => dispatch[method](input))
+  return { connect, dispatch, channels, row, epoch, edits, journal, page }
+}
+
+describe('private native dispatch', () => {
+  it('opens only an authorized channel, omits previews and rechecks before delivering history', async () => {
+    const { connect, dispatch, row, page } = native()
+    const handlers = connect()
+    const list = await handlers['groups.private.list']({ groupId: channel.groupId })
+    expect(list.conversations[0].last).toEqual({ memberId, text: '' })
+    await expect(handlers['groups.private.open'](place)).resolves.toMatchObject({
+      messages: [{ text: send.text }]
+    })
+    const input = { ...place, before: '4' }
+    await expect(handlers['groups.private.history'](input)).resolves.toMatchObject({ floor: '2' })
+    dispatch['groups.private.history'] = () => {
+      row.audience.version++
+      return page()
+    }
+    await expect(handlers['groups.private.history'](input)).rejects.toMatchObject({
+      code: 'cannot_check'
+    })
+  })
+
+  it('withholds drafts on revocation and never sends words to an unlisted channel or Group', async () => {
+    const { connect, dispatch, epoch, edits } = native()
+    const save = connect()['groups.private.drafts.save']
+    for (const change of [{ channelId: id('f') }, { groupId: id('f') }])
+      await expect(save({ ...first, ...change })).rejects.toMatchObject({ code: 'cannot_check' })
+    expect(edits).toHaveLength(0)
+    dispatch['groups.private.drafts.list'] = () => {
+      epoch.abort()
+      return { edits: [first] }
+    }
+    await expect(save(first)).rejects.toMatchObject({ code: 'cannot_check' })
+  })
+
+  it('recovers sends and sealed drafts across reconnects, rejecting changed intent', async () => {
+    const { connect, journal, edits } = native()
+    await expect(connect()['groups.private.drafts.save'](first)).resolves.toMatchObject({
+      drafts: [{ draft }]
+    })
+    expect(edits).toHaveLength(1)
+    await expect(connect()['groups.private.send'](send)).resolves.toEqual(receipt)
+    await expect(
+      connect()['groups.private.send']({ ...send, text: 'other' })
+    ).rejects.toMatchObject({ code: 'id_conflict' })
+    expect(journal.get(send.clientMessageId)?.intent.input).toEqual(send)
+  })
+
+  it('refuses changed readers between status lookup and commit', async () => {
+    const { connect, dispatch, row, journal } = native()
+    dispatch['groups.private.status'] = () => {
+      row.audience.version++
+      return null
+    }
+    await expect(connect()['groups.private.send'](send)).rejects.toMatchObject({
+      code: 'readers_changed'
+    })
+    expect(journal.size).toBe(0)
+  })
+
+  it('rejects a contiguous history page larger than the native limit', async () => {
+    const { connect, dispatch, page } = native()
+    const result = await page()
+    const messages = Array.from({ length: 13 }, (_, index) => ({
+      ...result.page.messages[0],
+      messageId: id(index.toString(16)),
+      sequence: String(index + 3)
+    }))
+    dispatch['groups.private.history'] = () => ({
+      ...result,
+      page: { ...result.page, head: '15', messages }
+    })
+    await expect(
+      connect()['groups.private.history']({ ...place, before: '16' })
+    ).rejects.toMatchObject({ code: 'cannot_check' })
+  })
+})
+
 function client() {
   const epoch = new AbortController()
   const row: PrivateConversation = {
@@ -129,9 +251,9 @@ function client() {
     memberId,
     ownerId,
     lifetime: epoch.signal,
-    preview: () => row.audience,
-    list: () => [conversationId],
-    conversation: (key) => (key === conversationId ? row : undefined),
+    preview: async () => row.audience,
+    list: async () => [row],
+    conversation: async (key) => (key === conversationId ? row : undefined),
     page: async () => ({ conversationId, audienceVersion: 4, excludedThrough: '2', page }),
     lookup: async () => journal[0] ?? null,
     publish: async (intent: PrivateChange) => {
@@ -167,7 +289,7 @@ describe('private desktop handlers', () => {
     expect(journal).toHaveLength(0)
     await expect(start(input)).resolves.toMatchObject({ conversation: { conversationId }, receipt })
     await expect(start({ ...input, under: id('e') })).rejects.toMatchObject({
-      code: 'cannot_check'
+      code: 'id_conflict'
     })
     expect(journal).toHaveLength(1)
   })
@@ -238,6 +360,23 @@ describe('private desktop handlers', () => {
     ).rejects.toMatchObject({ code: 'not_available' })
   })
 
+  it('lists the private conversations of all channels only when no channel is named', async () => {
+    const { handlers, group, row } = client()
+    const asked: (string | undefined)[] = []
+    group.list = async (channelId) => (asked.push(channelId), [row])
+    const { groupId } = channel
+    await expect(handlers['groups.private.list']({ groupId })).resolves.toEqual({
+      conversations: [row]
+    })
+    // One from elsewhere is never shown in this channel.
+    await expect(
+      handlers['groups.private.list']({ groupId, channelId: id('e') })
+    ).rejects.toMatchObject({ code: 'not_available' })
+    expect(asked).toEqual([undefined, id('e')])
+    expect(validPermissionInput('groups.private.list', { groupId })).toBe(true)
+    expect(validPermissionInput('groups.private.list', { groupId, channelId: '' })).toBe(false)
+  })
+
   it('neither displays nor sends to unconfirmed readers, a different set, or a list missing the owner', async () => {
     const { handlers, row, journal } = client()
     row.audience.version++
@@ -282,10 +421,30 @@ describe('private desktop handlers', () => {
     await expect(handlers['groups.private.send'](send)).resolves.toEqual(receipt)
     const retry = privateHandlers(async () => group)['groups.private.send']
     await expect(retry(send)).resolves.toEqual(receipt)
-    await expect(retry({ ...send, text: 'other' })).rejects.toMatchObject({ code: 'cannot_check' })
+    await expect(retry({ ...send, text: 'other' })).rejects.toMatchObject({ code: 'id_conflict' })
     journal[0].receipt = { ...receipt, clientMessageId: id('e') }
     await expect(retry(send)).rejects.toMatchObject({ code: 'cannot_check' })
     expect(journal).toHaveLength(1)
+  })
+
+  it('recovers a lost save only from the exact sealed edit, without writing twice', async () => {
+    const { group, handlers } = client()
+    const saved: PrivateDraftEdit[] = []
+    group.drafts = async (_, edit) => {
+      if (!edit) return saved
+      saved.push(edit)
+      throw new Error('lost reply')
+    }
+    const save = handlers['groups.private.drafts.save']
+    await expect(save(first)).resolves.toEqual({ drafts: [{ id: first.opId, draft }] })
+    expect(saved).toHaveLength(1)
+    group.drafts = async (_, edit) => {
+      if (edit) throw new Error('lost reply')
+      return saved
+    }
+    await expect(save({ ...first, draft: phone.draft })).rejects.toMatchObject({
+      code: 'cannot_check'
+    })
   })
 
   it('refuses missing save confirmations and keeps the lock on restore', async () => {

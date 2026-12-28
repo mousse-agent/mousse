@@ -190,7 +190,7 @@ const permissionInputs: Record<GroupPermissionMethod, Rule> = {
   'groups.features': exact(group),
   'groups.audience': (v) => validAudienceInput(v) || exact({ ...channel, conversationId: id })(v),
   'groups.private.preview': exact({ ...channel, ...people }, { under: id }),
-  'groups.private.list': exact(channel),
+  'groups.private.list': exact(group, { channelId: id }),
   'groups.private.start': exact({ ...channel, ...people, ...privateSend }, { under: id }),
   'groups.private.open': exact(privatePlace, { after: count }),
   'groups.private.history': exact({ ...privatePlace, before: sequence }),

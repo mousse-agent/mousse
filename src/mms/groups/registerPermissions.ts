@@ -24,15 +24,21 @@ export interface GroupPermissionSource {
   subscribe(profileId: string, tell: (event: GroupPermissionEvent) => void): () => void
 }
 
-/** Profile events never go on a Group broadcast. Only send the invalidation, even if the source carries more. */
+const isId = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{32}$/.test(v)
+
+/** Profile events never go on a Group broadcast. Only send what to read again and where, even if the source carries more. */
 export function permissionEvents(source: GroupPermissionSource) {
   const live = new WeakSet<AbortSignal>()
   return (connection: DomainConnectionContext, binding: TrustedProfileBinding, groups: GroupService) => {
     const signal = connection.lifetime
     if (!signal || signal.aborted || !connection.emitConnectionEvent || live.has(signal)) return
-    const unsubscribe = source.subscribe(binding.profileId, ({ groupId, what }) => {
+    const unsubscribe = source.subscribe(binding.profileId, ({ groupId, what, channelId, conversationId }) => {
       if (signal.aborted || connection.binding?.epoch !== binding.epoch || connection.binding.profileId !== binding.profileId) return
-      const event: GroupPermissionEvent = { groupId, reason: 'permissions', what }
+      const event: GroupPermissionEvent = {
+        groupId, reason: 'permissions', what,
+        ...(isId(channelId) ? { channelId } : {}),
+        ...(isId(channelId) && isId(conversationId) ? { conversationId } : {})
+      }
       void connection.emitConnectionEvent!('groups.watch', event, signal).catch(() => {
         if (!signal.aborted) groups.stale()
       })
