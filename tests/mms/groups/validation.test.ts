@@ -26,6 +26,13 @@ const summary = {
   channels: [general]
 }
 
+it('takes the answer to a watch of a Group with private conversations, as the client gives it', () => {
+  const answer = { groupId, channels: [{ channelId, head: '2' }], watchId: '1', revision: '5' }
+  const valid = (more: object) => validWatchAck({ groupId, channelIds: [channelId] }, { ...answer, ...more })
+  expect(valid({ private: true })).toBe(true)
+  for (const other of [{ private: false }, { private: 'yes' }, { private: true, conversations: [] }]) expect(valid(other)).toBe(false)
+})
+
 describe('Group permissions', () => {
   it('requires explicit readers, safe versions and exact private sends', () => {
     const { channelId: _channel, ...body } = send
