@@ -66,8 +66,11 @@ const says = (app, words, ms = 25_000) =>
   until(`the dialog says "${words}"`, ms, async () => ((await dialog(app)).includes(words) ? true : undefined))
 const picture = (app, name) => app.picture(join(out, name + '.png'))
 
+// Every app that was begun, also one that never got ready: what is not stopped keeps this script from ending.
+const apps = []
 async function fresh(name) {
   const app = new Desktop({ home: join(folder, name), log: log(name) })
+  apps.push(app)
   const groups = await app.makeProfile()
   must(!existsSync(join(groups, 'profile.json')), `${name} has a Groups profile before anything was asked`)
   shown = app
@@ -254,11 +257,11 @@ try {
 } catch (error) {
   console.log('stopped:', error.message)
 } finally {
-  for (const one of [mina, jo, mina2, unapproved, server, other]) await one?.stop().catch((error) => console.log('it did not end:', error.message))
+  await Promise.all([...apps, server, other].map((one) => one.stop().catch((error) => console.log('it did not end:', error.message))))
   writeFileSync(join(out, 'trust-log.txt'), said)
   writeFileSync(join(out, 'trust-results.json'), JSON.stringify(results, null, 2))
   rmSync(folder, { recursive: true, force: true })
 }
 const passed = results.filter((r) => r.passed).length
 console.log(`${passed} of 7 passed`)
-process.exitCode = passed === 7 ? 0 : 1
+process.exit(passed === 7 ? 0 : 1)

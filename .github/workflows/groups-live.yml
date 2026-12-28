@@ -109,17 +109,21 @@ jobs:
           echo "desktop $GITHUB_SHA, mousse-spaces $(cat native/spaces-client/target/package/SPACES_COMMIT)" | tee -a "$GITHUB_STEP_SUMMARY"
           server="$RUNNER_TEMP/spaces-target/x86_64-unknown-linux-gnu/release/mousse-spaces"
           mkdir -p "$RUNNER_TEMP/groups-live"
-          # Each has its own server, apps and folders.
-          node scripts/groups-bench/trust-check.mjs --server "$server" --out "$RUNNER_TEMP/groups-live" > "$RUNNER_TEMP/groups-trust.txt" 2>&1 & trust=$!
+          set -o pipefail
+          # Each has its own server, apps and folders, and its own time. What it says is in the log as it happens, and kept.
+          check() {
+            timeout --kill-after=30s 10m node "scripts/groups-bench/$1-check.mjs" --server "$server" --out "$RUNNER_TEMP/groups-live" 2>&1 |
+              sed -u "s/^/[$1] /" | tee "$RUNNER_TEMP/groups-live/$1.txt"
+          }
+          check trust & trust=$!
           failed=0
-          node scripts/groups-bench/live-check.mjs --server "$server" --out "$RUNNER_TEMP/groups-live" > "$RUNNER_TEMP/groups-live.txt" 2>&1 || failed=1
+          check live || failed=1
           wait "$trust" || failed=1
-          for part in live trust; do echo "== $part"; cat "$RUNNER_TEMP/groups-$part.txt"; done
           exit "$failed"
       - name: Say what held
         if: always()
         run: |
-          { echo '```'; cat "$RUNNER_TEMP/groups-live.txt" "$RUNNER_TEMP/groups-trust.txt" 2>/dev/null || echo 'It did not get to the check.'; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo '```'; cat "$RUNNER_TEMP/groups-live/live.txt" "$RUNNER_TEMP/groups-live/trust.txt" 2>/dev/null || echo 'It did not get to the check.'; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

@@ -280,4 +280,4 @@ try {
 }
 const failed = results.filter((r) => !r.passed)
 console.log(failed.length ? `${failed.length} of ${results.length} failed` : `all ${results.length} passed`)
-process.exitCode = failed.length || !results.some((r) => r.name.startsWith('one of her own bots')) ? 1 : 0
+process.exit(failed.length || !results.some((r) => r.name.startsWith('one of her own bots')) ? 1 : 0)
