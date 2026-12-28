@@ -310,6 +310,18 @@
       ],
       "claimedAt": "2026-12-28T08:16:10.228Z",
       "expiresAt": "2026-12-28T16:16:10.228Z"
+    },
+    {
+      "task": "zoom-first-frame",
+      "session": "pc-0db3bc-87df95",
+      "machine": "pc-0db3bc",
+      "branch": "zoom-first-frame",
+      "paths": [
+        "src/main/zoomShortcuts.ts",
+        "tests/windowZoom-electron.test.ts"
+      ],
+      "claimedAt": "2026-12-28T09:00:56.728Z",
+      "expiresAt": "2026-12-28T11:00:56.728Z"
     }
   ]
 }
