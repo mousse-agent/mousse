@@ -70,7 +70,7 @@ The bot is asked for one to three short lines, in replies and in reports, and th
 
 ### Keeping the chat short
 
-When the provider's cache has expired and the chat is over about 100,000 tokens (a starting value), the chat folds before the next turn: a summary, the newest messages word for word, and the list of requests. The old text would have to be read again in full at that moment anyway. Folding already exists for a full window (`chatEpochEnd`), so this is one more reason to do it, not a new mechanism.
+A chat folds before the next turn once it holds about 100,000 tokens, or at the model window's own limit when that is lower (`BOT_CHAT_FOLD_TOKENS`, `chatEpochEnd`): a summary, the newest messages word for word, and the list of requests. The summary is written in the background from 80% of the way, so the turn that folds doesn't wait for it.
 
 ### Voice
 
