@@ -177,6 +177,7 @@ import { NetEngineService } from './netEngine/NetEngineService'
 import { fullDevices } from './netEngine/fullDevices'
 import { loginStartQuestion } from './netEngine/loginStart'
 import { GroupService } from './groups/GroupService'
+import { personalAnswer } from './groups/runtime/personalAnswer'
 import { digest as groupChoiceDigest } from './groups/abilities/inputs'
 import { GroupResponders } from './groups/bots/GroupResponders'
 import { responderModels } from './groups/bots/responderModel'
@@ -1998,6 +1999,7 @@ export class MmsProfileServices {
     this.platform.onDispose(() => this.groups.close())
     if (this.personalBots) this.groups.setPersonalProfile({
       chat: this.personalBots.service,
+      admitted: binding => this.groupResponders.admitted(binding),
       calendarOwner: identity => {
         if (identity.profileId !== this.profileId) return
         const scope = opts?.groupCalendarOwner?.(identity)
@@ -2066,6 +2068,23 @@ export class MmsProfileServices {
       profileId: this.profileId,
       groups: this.groups,
       models: responderModels(harness),
+      route: id => {
+        const row = this.personalBotStore?.registry(id)
+        const selection = row?.model?.rows?.talk ?? row?.model?.selection
+        if (row && !row.deletedAt && !row.pausedReason && !row.pausedUntil && selection)
+          return { instanceId: selection.instanceId, model: selection.model }
+        return undefined
+      },
+      personal: async (binding, asker, signal) => {
+        const { groupId } = binding
+        const session = await this.groups.permissionSession(groupId, signal)
+        if (!session?.still() || !session.rights) return
+        const live = await this.groups.liveOwner(groupId, session, signal)
+        if (!live) return
+        const proof = await personalAnswer(binding, asker, live, signal)
+        if (session.still()) return proof
+        return undefined
+      },
       owner: () => {
         if (this.requests.stopping) return undefined
         const owner = managedHosted.groupsOwner()
