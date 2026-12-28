@@ -2,7 +2,15 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Check, Plus, X } from '../../lib/icons'
 import { SearchField } from './GroupEditors'
 
-export type ChipItem = { id: string; name: string; mark?: string; leading?: ReactNode; detail?: string }
+export type ChipItem = {
+  id: string
+  name: string
+  mark?: string
+  leading?: ReactNode
+  detail?: string
+  /** Stands for several others: it is ticked in the menu, and those have the chips. */
+  several?: true
+}
 const called = ({ name, mark }: ChipItem) => (mark ? `${name}, ID ${mark}` : name)
 
 /** Chosen ones as chips, and a menu to tick more. Each tick counts at once, so closing the menu any way keeps them. */
@@ -32,7 +40,7 @@ export function ChipPicker({ items, chosen, onToggle, disabled, label, open: alw
   return (
     <div className="group-chips" ref={root}>
       {items
-        .filter((item) => chosen.includes(item.id))
+        .filter((item) => !item.several && chosen.includes(item.id))
         .map((item) => (
           <button key={item.id} type="button" className="group-chip" disabled={disabled} title="Remove" aria-label={'Remove ' + called(item)} onClick={() => onToggle(item.id)}>
             {item.name}

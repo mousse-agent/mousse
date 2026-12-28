@@ -81,6 +81,8 @@ if (asked && params.get('ask') === 'passing')
 if (asked && params.get('ask') === 'other')
   for (const [opId, text, botId] of [['d-1', 'What would the new price mean for my budget?', 'ledger'], ['d-2', 'Can we talk before Thursday?', 'scout']])
     asked.edits.push({ groupId: 'atlas', channelId: 'design', opId, replaces: null, draft: { locked: true, text, mentions: [], memberIds: [], botIds: [botId], audienceVersion: 1 } })
+// `unread=2`: private messages that were not read yet.
+if (asked && params.has('unread')) asked.held.get('p-prices')!.conversation.unread = Number(params.get('unread'))
 const replies = chat && !allowed && sampleReplies(chat, timed(posterReplies(now)))
 // The sample service of Group bots: `bots` shows each state, `bot-add` and `bot-edit` open the dialog, `many=1` fills it.
 const sampleBots = responders(api)

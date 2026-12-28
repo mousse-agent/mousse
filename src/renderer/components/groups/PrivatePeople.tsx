@@ -1,5 +1,7 @@
 import type { PrivateWith } from '../../../shared/groupPermissions'
 import type { GroupView } from '../../stores/groupsStore'
+import { Users } from '../../lib/icons'
+import { useGroupRead, useOffered } from '../../stores/groupPermissions'
 import { ChipPicker, type ChipItem } from './ChipPicker'
 import { RosterAvatar } from './GroupEditors'
 import { parseWireBotLook } from './groupBotLooks'
@@ -21,13 +23,31 @@ export function PrivatePeople({ view: { group, channel }, to, mentioned, there, 
   const bots = group.bots.filter((b) => !b.inactive && channel.botIds.includes(b.botId) && !out.has(b.botId))
   const people = group.members.filter((m) => !out.has(m.memberId))
   const marks = sameNames([...bots.map((b) => ({ id: b.botId, name: b.name })), ...people.map((m) => ({ id: m.memberId, name: m.name }))])
+  // A role adds the people who are in it now, each by name: who joins it later does not come in.
+  const offered = useOffered(group.groupId)('groups.roles.list')
+  const { value: listed } = useGroupRead('groups.roles.list', offered ? { groupId: group.groupId } : undefined)
+  const ids = new Set(people.map((m) => m.memberId))
+  const roles = new Map(listed?.roles.flatMap((r) => {
+    const members = r.memberIds.filter((id) => ids.has(id))
+    return members.length ? [['role:' + r.roleId, { name: r.name, members }] as const] : []
+  }))
+  const whole = [...roles].filter(([, r]) => r.members.every((id) => to.memberIds.includes(id))).map(([id]) => id)
   const items: ChipItem[] = [
     ...bots.map((b) => ({ id: b.botId, name: b.name, mark: marks.get(b.botId), leading: <RosterAvatar name={b.name} bot look={parseWireBotLook(b.look)} /> })),
+    ...[...roles].map(([id, r]) => ({
+      id, name: r.name, several: true as const, detail: r.members.map((m) => people.find((p) => p.memberId === m)!.name).join(', '),
+      leading: <span className="group-initial"><Users size={14} /></span>
+    })),
     ...people.map((m) => ({ id: m.memberId, name: m.name, mark: marks.get(m.memberId), leading: <RosterAvatar name={m.name} /> }))
   ]
   const toggle = (id: string) => {
+    const role = roles.get(id)
+    if (role) {
+      const others = to.memberIds.filter((one) => !role.members.includes(one))
+      return onChange({ ...to, memberIds: whole.includes(id) ? others : [...others, ...role.members] })
+    }
     const kind = bots.some((b) => b.botId === id) ? 'botIds' : 'memberIds'
     onChange({ ...to, [kind]: to[kind].includes(id) ? to[kind].filter((one) => one !== id) : [...to[kind], id] })
   }
-  return <ChipPicker items={items} chosen={[...to.botIds, ...to.memberIds]} onToggle={toggle} disabled={disabled} label="Add a bot or a person" open={open} />
+  return <ChipPicker items={items} chosen={[...to.botIds, ...to.memberIds, ...whole]} onToggle={toggle} disabled={disabled} label="Add a bot or a person" open={open} />
 }
