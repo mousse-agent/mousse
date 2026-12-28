@@ -168,6 +168,14 @@ export class GroupResponders {
     this.wake()
   }
 
+  /** A rights-only update can arrive before the ordinary Group revision. */
+  permissionsChanged(groupId: string): void {
+    for (const run of this.runs.values()) {
+      if (run.kept.groupId !== groupId || !this.alive(run)) continue
+      this.heard(run, { groupId, reason: 'permissions', what: 'rights' })
+    }
+  }
+
   /** Stops every answer at once. What is kept stays for this account. */
   stop(): void {
     this.started = false

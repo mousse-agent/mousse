@@ -2044,6 +2044,9 @@ export class MmsProfileServices {
         return current === owner ? owner : undefined
       }
     })
+    const offPermissions = this.groups.subscribePrivate(({ groupId, what }) => {
+      if (what === 'roles' || what === 'rights') this.groupResponders.permissionsChanged(groupId)
+    })
     const offLinkChange = this.netEngine.plus.onLinkChange((gen, linked, account) => {
       this.groupResponders.stop()
       groupMessages.setAccount(linked ? account : null)
@@ -2054,6 +2057,7 @@ export class MmsProfileServices {
     })
     const offGroups = this.netEngine.plus.onGroups((heard) => managedHosted.heardFromPlus(heard))
     this.platform.onDispose(() => {
+      offPermissions()
       offLinkChange()
       offGroups()
       managedHosted.dispose()
