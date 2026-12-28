@@ -93,7 +93,7 @@ function Holders({ view, roles, to, onChange, personal, disabled, none, label }:
 type Form = Pick<BotRights, 'about' | 'skills' | 'abilities' | 'privateAnswers'>
 const formOf = ({ about, skills, abilities, privateAnswers }: Form): Form => ({ about, skills, abilities, ...(privateAnswers ? { privateAnswers } : {}) })
 /** Those that work through a tool set up for Group work. */
-const CALENDARS = new Set(['free_busy', 'calendar_details', 'create_event'])
+const CALENDARS = new Set(['free_busy', 'create_event'])
 /**
  * Why this can't be saved: somebody new would be given what covers nothing. Taking away is never held up, whatever else in
  * the sheet doesn't work now.
