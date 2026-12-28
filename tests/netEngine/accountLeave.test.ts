@@ -177,12 +177,22 @@ describe('Remove of a device of the Mousse ID', { timeout: 60_000 }, () => {
     })
   })
 
-  it('goes on when the other computer took this one off at the same moment', async () => {
-    const { desk, attic } = await linked('crossed', true)
-    const node = nodeOf(desk, attic)
+  it('goes on when the other computer took this one off at the same moment, and links the two as soon as both sign in again', async () => {
+    const { desk, attic, account } = await linked('crossed', true)
+    // Neither can call the other to tell it of its Remove, for which it holds a record of it.
+    for (const on of [desk, attic]) on.fake!.hold('dial')
+    const release = [desk, attic].map((on) => on.fake!.hold(LEAVE))
+    const pressed = [remove(desk, nodeOf(desk, attic)), remove(attic, nodeOf(attic, desk))]
+    await eventually(() => expect([desk, attic].map((on) => on.fake!.held(LEAVE))).toEqual([1, 1]))
     desk.fake!.refuse(LEAVE, 'not_linked')
-    await remove(desk, node)
-    await eventually(() => expect(listed(desk)).toEqual([]))
+    for (const go of release) go()
+    await Promise.all(pressed)
+    await eventually(() => expect([listed(desk), listed(attic)]).toEqual([[], []]))
+
+    account.signIn(desk, attic)
+    await eventually(() => {
+      for (const [on, other] of [[desk, attic], [attic, desk]] as const) expect(rowFor(on, other)).toMatchObject({ state: 'connected', source: 'account' })
+    })
   })
 
   it('leaves a computer that signs in again Off here', async () => {

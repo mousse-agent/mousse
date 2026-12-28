@@ -2188,8 +2188,9 @@ export class EnginePairing {
    * The helper never links a computer of the Mousse ID by itself while it holds a record of one: that is a pairing made
    * by hand to it. A record no pairing here uses (versions up to 23 December 2026 left one when a computer let in by an
    * Allow signed out) keeps the two apart for good, so it goes. Nobody's Remove leaves one: that forgets the record
-   * first, and until it has, or while the account's grant is refused here, the row says so. Only once every row is
-   * written, and never while a pairing is being made, which may have its record before its row.
+   * first, and until it has, or while the account's grant is refused here, the row says so. A device still to hear of its
+   * Remove has one, and signed in to the Mousse ID again since when that names it: it is linked now, not told. Only once
+   * every row is written, and never while a pairing is being made, which may have its record before its row.
    */
   private async forgetUnused(helper: EngineHelper): Promise<void> {
     const { peers } = this.port
@@ -2199,7 +2200,7 @@ export class EnginePairing {
     const unused = (identity: string): boolean =>
       on() && !this.pairingNow() &&
       !peers.all().some((row) => row.endpoint === identity &&
-        (!over(row) || row.telling !== undefined || row.forgetting))
+        (!over(row) || row.forgetting))
     if (!on()) return
     const listed = await helper.request('peers.list')
     const records = (Array.isArray(listed.peers) ? listed.peers : []).map((peer: { identity?: unknown } | null) => peer?.identity)
