@@ -751,6 +751,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - On Linux and macOS, Stop no longer sometimes leaves a hung Claude Code running.
 - On Windows computers with an ARM processor, updates now keep the ARM version of Mousse. Before, an update replaced it with the slower x64 version.
 - What you hand back from an applet with its own button now goes straight into your message, with nothing to confirm first.
+- After a turn, its "Context compacted" lines fold into the work behind "Worked for", where they happened. One you start yourself stays in view.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 
