@@ -1,8 +1,7 @@
 // @vitest-environment jsdom
 /**
- * How a window asks what it shows of permissions. The Groups client takes eight requests at a time: a window that asks
- * for the same thing from many places leaves no room for the messages. Inputs: many places at once, one that comes while
- * the answer is on its way, a change meanwhile, failures that pass and refusals that don't, and nobody looking.
+ * How a window asks what it shows of permissions. The Groups client takes eight requests at a time, for all windows, and
+ * a window that asks for the same thing from many places leaves no room for the messages.
  */
 import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -12,18 +11,19 @@ import { act } from './testAct'
 const permissions = await import('../../src/renderer/stores/groupPermissions')
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 let host: HTMLElement, root: Root
-let asked: { resolve(value: unknown): void; reject(error: unknown): void }[]
-const answer = (n: number, methods: string[]) => act(async () => asked[n].resolve({ methods }))
-const fail = (n: number, code: string) => act(async () => asked[n].reject(Object.assign(new Error(), { code })))
-const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
-const Place = () => createElement('i', null, permissions.useOffered('atlas')('groups.private.start') ? 'yes' : 'no')
+let asked: ((methods: string[]) => Promise<void>)[]
+/** While this is set the client has no room, and refuses at once. */
+let refuses: string | undefined
+const Place = () => createElement('i', null, permissions.useOffered('atlas')('groups.audience') ? 'yes' : 'no')
 const places = (n: number) => act(async () => root.render(Array.from({ length: n }, (_, i) => createElement(Place, { key: i }))))
-const shown = () => host.textContent
 
 beforeEach(() => {
-  vi.useFakeTimers()
   asked = []
-  permissions.linkPermissions((() => new Promise((resolve, reject) => asked.push({ resolve, reject }))) as never, ['groups.features', 'groups.private.start'])
+  refuses = undefined
+  permissions.linkPermissions((() => new Promise((resolve, reject) => {
+    asked.push((methods) => act(async () => resolve({ methods })))
+    if (refuses) reject(Object.assign(new Error(), { code: refuses }))
+  })) as never, ['groups.features', 'groups.audience'])
   host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
 })
@@ -31,7 +31,6 @@ afterEach(async () => {
   await act(async () => root.unmount())
   permissions.linkPermissions(undefined)
   host.remove()
-  vi.useRealTimers()
 })
 
 it('asks once for all places, also for one that comes while the answer is on its way', async () => {
@@ -39,56 +38,153 @@ it('asks once for all places, also for one that comes while the answer is on its
   expect(asked).toHaveLength(1)
   await places(13)
   expect(asked).toHaveLength(1)
-  await answer(0, ['groups.private.start'])
-  expect(shown()).toBe('yes'.repeat(13))
+  await asked[0](['groups.audience'])
+  expect(host.textContent).toBe('yes'.repeat(13))
 })
 
-it('asks again for a change that was told while an older answer was on its way, and shows the newer one', async () => {
+it('asks again for a change told while an answer was on its way, and shows the newer one', async () => {
   await places(3)
   await act(async () => permissions.permissionsChanged({ groupId: 'atlas', what: 'rights' }))
   expect(asked).toHaveLength(2)
-  await answer(1, [])
-  await answer(0, ['groups.private.start'])
-  expect(shown()).toBe('nonono')
+  await asked[1]([])
+  await asked[0](['groups.audience'])
+  expect(host.textContent).toBe('nonono')
 })
 
-it.each(['busy', 'cannot_check', 'timeout'])('tries again by itself after %s, with growing pauses, and only while it is shown', async (code) => {
-  await places(2)
-  await fail(0, code)
-  await pass(1000)
-  expect(asked).toHaveLength(1)
-  await pass(1500)
-  expect(asked).toHaveLength(2)
-  await fail(1, code)
-  await pass(3000)
-  expect(asked).toHaveLength(2)
-  await pass(4000)
-  expect(asked).toHaveLength(3)
-  await answer(2, ['groups.private.start'])
-  expect(shown()).toBe('yesyes')
-  await pass(120_000)
-  expect(asked).toHaveLength(3)
-
-  await act(async () => permissions.permissionsMissed('atlas'))
-  await fail(3, code)
+it.each([
+  ['access to the Group is lost', () => permissions.forgetPermissions('atlas')],
+  ['the connection or the account changes', () => permissions.resetPermissions()],
+  ['word was missed', () => permissions.permissionsMissed('atlas', true)]
+])('still asks for a place that comes after %s', async (_, happens) => {
+  await places(1)
   await places(0)
-  await pass(120_000)
-  expect(asked).toHaveLength(4)
+  await act(async () => happens())
+  await places(2)
+  expect(asked).toHaveLength(2)
+  await asked[1](['groups.audience'])
+  await asked[0]([])
+  expect(host.textContent).toBe('yesyes')
 })
 
-it('takes a refusal as the answer', async () => {
-  await places(1)
-  await fail(0, 'access_denied')
-  await pass(120_000)
+const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+it.each(['busy', 'cannot_check', 'timeout'])('asks rarely while it is refused with %s, and has the answer once there is room', async (code) => {
+  vi.useFakeTimers()
+  try {
+    refuses = code
+    await places(12)
+    await pass(1999)
+    expect(asked).toHaveLength(1)
+    await pass(10 * 60_000)
+    // Ten minutes without room: a dozen requests from this window, not hundreds.
+    expect(asked.length).toBeGreaterThan(5)
+    expect(asked.length).toBeLessThan(16)
+    expect(host.textContent).toBe('no'.repeat(12))
+    refuses = undefined
+    await pass(60_000)
+    await asked.at(-1)!(['groups.audience'])
+    expect(host.textContent).toBe('yes'.repeat(12))
+    const settled = asked.length
+    await pass(10 * 60_000)
+    expect(asked).toHaveLength(settled)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('takes a refusal of access as the answer, and asks nothing for places nobody sees or for the account before', async () => {
+  vi.useFakeTimers()
+  try {
+    refuses = 'access_denied'
+    await places(1)
+    await pass(10 * 60_000)
+    expect(asked).toHaveLength(1)
+    refuses = 'busy'
+    await act(async () => permissions.permissionsMissed('atlas', true))
+    await places(0)
+    await pass(10 * 60_000)
+    expect(asked).toHaveLength(2)
+    await places(1)
+    expect(asked).toHaveLength(3)
+    refuses = undefined
+    await act(async () => permissions.resetPermissions())
+    await asked[3]([])
+    await pass(10 * 60_000)
+    expect(asked).toHaveLength(4)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('lets what the window needs first go first: its Groups, their details and messages', async () => {
+  const messages = Promise.withResolvers<void>()
+  const details = Promise.withResolvers<void>()
+  void permissions.goesFirst(messages.promise)
+  void permissions.goesFirst(details.promise).catch(() => {})
+  await places(3)
+  expect(asked).toHaveLength(0)
+  await act(async () => messages.resolve())
+  expect(asked).toHaveLength(0)
+  // One that failed is over too.
+  await act(async () => details.reject(new Error()))
   expect(asked).toHaveLength(1)
 })
 
-it('keeps nothing waiting for the account before', async () => {
+it('is not held up by a request of the profile, account or connection before that never ended', async () => {
+  const never = Promise.withResolvers<void>()
+  void permissions.goesFirst(never.promise)
   await places(1)
-  await fail(0, 'busy')
+  expect(asked).toHaveLength(0)
   await act(async () => permissions.resetPermissions())
+  expect(asked).toHaveLength(1)
+  // When it ends after all, it makes no room that was not taken.
+  const messages = Promise.withResolvers<void>()
+  void permissions.goesFirst(messages.promise)
+  await act(async () => never.resolve())
+  await act(async () => permissions.permissionsMissed('atlas', true))
+  expect(asked).toHaveLength(1)
+  await act(async () => messages.resolve())
   expect(asked).toHaveLength(2)
-  await answer(1, [])
-  await pass(120_000)
-  expect(asked).toHaveLength(2)
+})
+
+it('asks nothing that waited once it is old, or nobody looks any more', async () => {
+  const messages = Promise.withResolvers<void>()
+  void permissions.goesFirst(messages.promise)
+  await places(1)
+  await act(async () => permissions.permissionsMissed('atlas', true))
+  await act(async () => permissions.resetPermissions())
+  await act(async () => messages.resolve())
+  expect(asked).toHaveLength(1)
+  await asked[0](['groups.audience'])
+  expect(host.textContent).toBe('yes')
+})
+
+it('never shares an answer between channels or Groups', async () => {
+  const Line = ({ groupId, channelId }: { groupId: string; channelId: string }) => {
+    const { value } = permissions.useGroupRead('groups.audience', { groupId, channelId })
+    return createElement('i', null, value ? `${groupId}/${channelId}:${value.version} ` : '- ')
+  }
+  const questions: { groupId: string; channelId: string }[] = []
+  permissions.linkPermissions((async (_: string, input: { groupId: string; channelId: string }) => ({ version: questions.push(input) })) as never, ['groups.audience'])
+  const lines = [['atlas', 'design'], ['atlas', 'design'], ['atlas', 'general'], ['other', 'general']]
+  await act(async () => root.render(lines.map(([groupId, channelId], i) => createElement(Line, { key: i, groupId, channelId }))))
+  expect(questions).toHaveLength(3)
+  expect(host.textContent).toBe('atlas/design:1 atlas/design:1 atlas/general:2 other/general:3 ')
+})
+
+it('asks one question at a time, so many of them never fill the client', async () => {
+  let active = 0, most = 0
+  const kinds = ['groups.features', 'groups.audience', 'groups.roles.list', 'groups.private.list', 'groups.requests.list'] as const
+  permissions.linkPermissions((async () => {
+    most = Math.max(most, ++active)
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    active--
+    return {}
+  }) as never, kinds)
+  const One = ({ method }: { method: (typeof kinds)[number] }) => {
+    const { value } = permissions.useGroupRead(method, { groupId: 'atlas', channelId: 'design' } as never)
+    return createElement('i', null, value ? 'yes' : 'no')
+  }
+  await act(async () => root.render(kinds.map((method) => createElement(One, { key: method, method }))))
+  await act(() => vi.waitFor(() => expect(host.textContent).toBe('yes'.repeat(5))))
+  expect(most).toBe(1)
 })

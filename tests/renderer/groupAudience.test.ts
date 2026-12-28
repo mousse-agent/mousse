@@ -96,7 +96,7 @@ it('names nobody while the Group’s server is away, and asks again before it do
   link()
   await open()
   await waiting[0].answer(readers(1, YOU, SAM))
-  const live = createStore<{ live: string }>(() => ({ live: 'on' }))
+  const live = createStore<{ live: string; read?: unknown }>(() => ({ live: 'on', read: useGroupsStore.getState().view }))
   const Line = () => {
     const audience = useChannelAudience(useGroupsStore((s) => s.view)!)
     return createElement('p', { className: 'chat-conversation-header' }, audience ? audience.readers.map((r) => r.name).join() : UNKNOWN)
@@ -116,6 +116,46 @@ it('names nobody while the Group’s server is away, and asks again before it do
   expect(line()).toBe(UNKNOWN)
   await waiting.at(-1)!.answer(readers(2, YOU, SAM, JO))
   expect(line()).toBe('Mina,Sam,Jo')
+})
+
+it('asks for the readers only once the messages of the channel are there', async () => {
+  const { waiting, link } = service()
+  link()
+  await open()
+  await act(async () => root.render(null))
+  await act(async () => permissions.forgetPermissions('atlas'))
+  const chat = createStore<{ live: string; read?: unknown; told?: object }>(() => ({ live: 'on' }))
+  const Line = () => {
+    const audience = useChannelAudience(useGroupsStore((s) => s.view)!)
+    return createElement('p', { className: 'chat-conversation-header' }, audience ? audience.readers.map((r) => r.name).join() : UNKNOWN)
+  }
+  const asks = waiting.length
+  await act(async () => {
+    useGroupsStore.setState({ chat: { store: chat } as never })
+    root.render(createElement(Line))
+  })
+  // Another channel's messages are no answer for this one's.
+  const { view } = useGroupsStore.getState()
+  await act(async () => chat.setState({ read: { ...view } }))
+  expect(waiting).toHaveLength(asks)
+  // Nor are its own, while the Group is known to be another one by now.
+  await act(async () => chat.setState({ read: view, told: { groupId: 'atlas', revision: String(BigInt(view!.group.revision) + 1n) } }))
+  expect(waiting).toHaveLength(asks)
+  await act(async () => chat.setState({ told: { groupId: 'atlas', revision: view!.group.revision } }))
+  expect(waiting).toHaveLength(asks + 1)
+  await waiting.at(-1)!.answer(readers(1, YOU, JO))
+  expect(line()).toBe('Mina,Jo')
+})
+
+it('takes the names away as soon as the people changed, before the new answer is there', async () => {
+  const { waiting, link } = service()
+  link()
+  await open()
+  await waiting[0].answer(readers(1, YOU, SAM))
+  await act(async () => permissions.permissionsMissed('atlas'))
+  expect(line()).toContain(UNKNOWN)
+  await waiting[1].answer(readers(2, YOU))
+  expect(line()).not.toContain('Sam')
 })
 
 it('says on a bot’s sheet who can read its answers, and that it can’t when it can’t', async () => {

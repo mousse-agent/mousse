@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { createStore } from 'zustand/vanilla'
 import { joinGroupHistory, type GroupHistory } from '../../shared/groupHistory'
-import { GROUP_CACHED, GROUP_SENT_IDS, GROUP_TRANSFER_METHODS, isGroupMessageText } from '../../shared/groups'
+import { GROUP_CACHED, GROUP_CHAT_METHODS, GROUP_SENT_IDS, GROUP_TRANSFER_METHODS, isGroupMessageText } from '../../shared/groups'
 import type {
   GroupCachedInput,
   GroupCachedReply,
@@ -30,7 +30,7 @@ import type {
   TransferOfferResult,
   TransferStatusInput
 } from '../../shared/groups'
-import { forgetAccount, forgetPermissions, linkPermissions, permissionsChanged, permissionsMissed, resetPermissions } from './groupPermissions'
+import { forgetAccount, forgetPermissions, goesFirst, linkPermissions, permissionsChanged, permissionsMissed, resetPermissions } from './groupPermissions'
 import { privateDraftChanged } from './privateDrafts'
 import { useGroupsStore, type GroupsState, type GroupView, summaryOf } from './groupsStore'
 import { afterRevision, otherGroups } from './otherGroups'
@@ -113,6 +113,10 @@ function conversation(
     owner: undefined as string | undefined,
     /** Drafts of a Group shown are kept out of reach until the Groups were listed again. */
     holding: false,
+    /** The view whose messages its server gave last. A Group read again is another view, and its messages are read again. */
+    read: undefined as GroupView | undefined,
+    /** The newest revision told of the Group on screen: until its details are as new, they are not what it is now. */
+    told: undefined as { groupId: string; revision: string } | undefined,
     revision: 0,
     // Live updates of the open Group: `reconnecting` after its watch failed or ended unexpectedly.
     // `full`: the client already watches as many Groups as it can.
@@ -657,6 +661,7 @@ function conversation(
       failing?.retry.stop()
       try {
         await this.readNew(view, latest)
+        if (current(view) && store.getState().read !== view) store.setState({ read: view })
       } catch (error) {
         if (!current(view)) throw error
         const retry = failing?.retry ?? readRetry(invalidate)
@@ -799,6 +804,9 @@ export type ChatPort = Pick<
     edits: ReadonlySet<ChatEdit>
   }
 
+/** What takes a place at the Groups client, and is needed before anything is said about it. */
+const FIRST: ReadonlySet<string> = new Set([...GROUP_CHAT_METHODS, 'groups.history'])
+
 /** The Group client or the service can't answer now. Any other failure of `groups.capabilities` or `groups.hosted.state` is an older service's. */
 /** How a service from before a method answers it. */
 const NOT_ASKED_YET = new Set<unknown>(['method_not_found', 'method_not_available', 'unknown_method', 'unsupported'])
@@ -836,8 +844,8 @@ export function profileGroups(profile: string) {
   ): Promise<Calls[M][1]> {
     const token = generation
     if (!current() || !ready) throw offline()
-    const result = await window.mousse.platformRequest
-      .request<Calls[M][1]>(method, input)
+    const request = window.mousse.platformRequest.request<Calls[M][1]>(method, input)
+    const result = await (FIRST.has(method) ? goesFirst(request) : request)
       .catch((error: unknown) => {
         const code = (error as { code?: string })?.code
         if (
@@ -1071,6 +1079,7 @@ export function profileGroups(profile: string) {
         // the channel too, how far it was read elsewhere, and what an ownership offer came to.
         const missed = interrupted
         interrupted = false
+        if (missed && revision !== undefined) chat.store.setState({ told: { groupId: target, revision } })
         if (missed) permissionsMissed(target, true)
         // What could not be read on the way is read now.
         opening()
@@ -1250,7 +1259,10 @@ export function profileGroups(profile: string) {
     if (!current() || !watchable || state().chat !== chat) return
     if (event.reason === 'permissions') return permissionsChanged(event)
     // Who is in the Group or its channels decides who can read them.
-    if (event.reason === 'revision') permissionsMissed(event.groupId)
+    if (event.reason === 'revision') {
+      if (event.groupId === watching) chat.store.setState({ told: { groupId: event.groupId, revision: event.revision } })
+      permissionsMissed(event.groupId)
+    }
     if (event.reason === 'coverage') {
       noteCoverage(event.groupId, event.notLive)
       if (event.groupId !== watching || !covered) return

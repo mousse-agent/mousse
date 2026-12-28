@@ -20,11 +20,18 @@ export function useServerAway(): boolean {
 export function useChannelAudience(view: GroupView): GroupAudience | undefined {
   const { group, channel } = view
   const online = useGroupsStore((s) => s.online)
+  const chat = useGroupsStore((s) => s.chat)
   const away = useServerAway()
-  const offered = useOffered(group.groupId)('groups.audience')
+  // The messages come first: until those of this channel, as it is now, are there, nobody is asked who can read them.
+  const ready = useSyncExternalStore(chat?.store.subscribe ?? never, () => {
+    if (!chat) return true
+    const { read, told } = chat.store.getState()
+    return read === view && !(told?.groupId === group.groupId && BigInt(told.revision) > BigInt(group.revision))
+  })
+  const offered = useOffered(group.groupId, ready)('groups.audience')
   const asks = useGroupPermissions((s) => s.offered.has('groups.audience') && s.offered.has('groups.features'))
-  const { value: features } = useGroupRead('groups.features', { groupId: group.groupId })
-  const { value } = useGroupRead('groups.audience', offered ? { groupId: group.groupId, channelId: channel.channelId } : undefined)
+  const { value: features } = useGroupRead('groups.features', { groupId: group.groupId }, ready)
+  const { value } = useGroupRead('groups.audience', offered ? { groupId: group.groupId, channelId: channel.channelId } : undefined, ready)
   if (!online || away) return undefined
   // Whether this Group's service can tell is not known yet.
   if (asks && !features) return undefined
