@@ -1123,6 +1123,8 @@ export function profileGroups(profile: string) {
   /** `keep`: the Group is still listed, so its watch goes on for its unread counts. */
   function unwatch(keep = false) {
     const groupId = watching
+    // A later visit starts a new watch and cannot tell what this one missed.
+    if (interrupted && groupId) permissionsMissed(groupId, true)
     const coveredThen = covered ?? []
     const kept = keep && covered && state().groups.find((g) => g.groupId === groupId && !g.unreachable)
     clearWatchRetry()

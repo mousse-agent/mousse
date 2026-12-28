@@ -7931,6 +7931,40 @@ it.each([
   }
 })
 
+it('waits for fresh readers when returning to a Group left with a full watch', async () => {
+  const fresh = held<void>()
+  let changed = false
+  const { push } = profileClient(['groups.list', 'groups.features', 'groups.audience'], [], {
+    watch: true,
+    audience: async ({ channelId }) => {
+      const returning = changed && channelId === 'design'
+      if (returning) await fresh.promise
+      const reader = returning ? { memberId: 'sam', name: 'Sam' } : { memberId: 'jo', name: 'Jo' }
+      return { version: returning ? 2 : 1, everyone: false, readers: [{ ...reader, why: 'member' }], bots: [], laterReadEarlier: true }
+    }
+  })
+  const header = () => document.body.querySelector('.group-audience')?.textContent
+  vi.useFakeTimers()
+  try {
+    await openDesign()
+    await act(async () => vi.advanceTimersByTimeAsync(100))
+    expect(header()).toContain('Jo can read this')
+    await push({ groupId: 'atlas', reason: 'ended', error: 'limit' })
+    expect(header()).toContain('Can’t check')
+    changed = true
+    await act(async () => useChatsStore.getState().openGroup('second', 'general'))
+    await act(async () => vi.advanceTimersByTimeAsync(100))
+    expect(useGroupsStore.getState().target?.groupId).toBe('second')
+    await act(async () => useChatsStore.getState().openGroup('atlas', 'design'))
+    await act(async () => vi.advanceTimersByTimeAsync(100))
+    expect(header()).toContain('Can’t check')
+    await fresh.release()
+    expect(header()).toContain('Sam can read this')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it('waits for a word when the live updates start and are refused again and again', async () => {
   const { request, push } = profileClient(undefined, [], { watch: true })
   vi.useFakeTimers()
