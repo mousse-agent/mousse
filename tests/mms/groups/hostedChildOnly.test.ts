@@ -65,13 +65,14 @@ describe('a fresh profile can reach hosted creation', () => {
   const local = {
     connection: { id: 'w', clientType: 'gui', capabilities: new Set([CHAT_CAPABILITY]), binding: { profileId: 'one', epoch: 1 } }
   }
-  function dispatch(available: boolean, provisioned: boolean) {
+  function dispatch(available: boolean, provisioned: boolean, { shipped = true, clientType = 'gui' } = {}) {
     const domains = new DomainHandlerRegistry()
     const start = vi.fn(() => undefined)
-    const groups = new GroupService('one', '', vi.fn(), start, () => true, () => provisioned)
+    const groups = new GroupService('one', '', vi.fn(), start, () => shipped, () => provisioned)
     const hosted = { state: async () => ({ available, linked: false, recoveryScope: 's', displayName: 'Ana' }) }
     registerGroupMethods(domains, async () => groups, async () => hosted as never)
-    return { list: () => domains.dispatch(local as never, 'groups.list', {}), start }
+    const asking = { connection: { ...local.connection, clientType } }
+    return { list: () => domains.dispatch(asking as never, 'groups.list', {}), start }
   }
 
   it('lists no Groups yet, without starting the client, while the helper serves Plus Spaces and no chat profile exists', async () => {
@@ -80,9 +81,18 @@ describe('a fresh profile can reach hosted creation', () => {
     expect(start).not.toHaveBeenCalled()
   })
 
-  it('keeps the list failure without Plus Spaces', async () => {
-    const { list } = dispatch(false, false)
-    await expect(list()).rejects.toMatchObject({ code: 'unavailable' })
+  it('lets the window of a fresh install go on without Plus Spaces, and starts nothing for its list', async () => {
+    const { list, start } = dispatch(false, false)
+    expect(await list()).toEqual({ groups: [] })
+    expect(start).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['another client asks', false, { clientType: 'cli' }],
+    ['the app ships no Groups client', false, { shipped: false }],
+    ['there is a profile whose client does not start', true, {}]
+  ])('keeps the list failure without Plus Spaces when %s', async (_, provisioned, how) => {
+    await expect(dispatch(false, provisioned, how).list()).rejects.toMatchObject({ code: 'unavailable' })
   })
 
   it('triggers debounced hosted discovery on GUI first-page groups.list only', async () => {

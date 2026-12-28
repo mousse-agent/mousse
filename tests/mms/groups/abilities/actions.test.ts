@@ -58,10 +58,22 @@ it('binds both confirmations to exact recipients and title, and returns only the
   expect(deliver.mock.calls[1][1]).toEqual({ eventId: 'id' })
 })
 
+it('retries only the receipt after a completed event loses its owner acknowledgement', async () => {
+  const { run, create, agree, deliver, deps } = setup()
+  agree(await run())
+  deps.record = vi.fn().mockRejectedValueOnce(new Error('lost')).mockResolvedValue(undefined)
+  expect(await run()).toEqual({ do: 'hold' })
+  expect(deliver).not.toHaveBeenCalled()
+  expect(await run()).toEqual({ do: 'done' })
+  expect(create).toHaveBeenCalledOnce()
+  expect(deps.record).toHaveBeenCalledTimes(2)
+})
+
 it('never repeats an uncertain action or acts after a right is lost during admission', async () => {
-  const { run, create, agree, deliver } = setup()
+  const { run, create, agree, deliver, deps } = setup()
   agree(await run())
   create.mockRejectedValueOnce(new Error('lost result'))
+  deps.record = () => { throw new Error('owner no longer available') }
   expect(await run()).toEqual({ do: 'unknown' })
   expect(await run()).toEqual({ do: 'unknown' })
   expect(create).toHaveBeenCalledTimes(1)
@@ -99,8 +111,11 @@ it('passes only exact arguments, checks the chain again on the receiver and carr
   const ask = await send()
   expect(ask).toMatchObject({ do: 'ask', confirmation: { receivers: expect.arrayContaining(['kim', 'ana']) } })
   agree(ask)
+  const stale = { ...confirmed[0], receivers: ['previous-operator'] }
+  confirmed.unshift(stale)
   expect(await send()).toEqual({ do: 'done' })
   expect(pass).toHaveBeenCalledTimes(1)
+  expect(pass.mock.calls[0][3]).toEqual([confirmed[1]])
   expect(JSON.stringify(pass.mock.calls)).not.toContain(question)
   snapshot.localBot = 'target'
   const step = { kind: 'pass' as const, previous: 'req', id: 'next', to: 'target', ability: call.ability,

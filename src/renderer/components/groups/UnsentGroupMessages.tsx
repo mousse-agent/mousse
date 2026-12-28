@@ -9,7 +9,7 @@ import { Modal } from '../ui/Modal'
 import { showToast } from '../ui/Toast'
 
 /** Takes a message back, and says so when it could not be deleted: it would be sent after a restart. */
-export function removeUnsent(chat: Pick<ProfileChat, 'outbox'>, channel: string, id: string) {
+export function removeUnsent(chat: { outbox: { remove(channel: string, id: string): Promise<boolean> } }, channel: string, id: string) {
   void chat.outbox.remove(channel, id).then((removed) => {
     if (!removed) showToast({ key: 'groups.remove', tone: 'attention', message: 'Mousse couldn’t remove the message from this computer. Try again.' })
   })

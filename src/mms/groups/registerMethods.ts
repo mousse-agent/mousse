@@ -38,6 +38,8 @@ const refs: Record<GroupMethod, MethodRefs> = {
   'groups.bots.pending': { result: { text: ['bots[].name'] } },
   // Private server (D4). The setup link and code go only to the client, and only `groups.protect` carries them.
   'groups.protect': 'none',
+  'groups.server.review': 'none',
+  'groups.server.trust': 'none',
   'groups.connect': 'none',
   'groups.confirm': 'none',
   'groups.create': 'none',
@@ -73,8 +75,11 @@ export function registerGroupMethods(
 ) {
   // A profile with no chat profile yet has no client to list from. While the helper serves Plus Spaces it lists no
   // Groups (nothing failed), so the window still offers creating a hosted Group, which provisions the chat profile.
-  const noGroupsYet = async (profileId: string, groups: GroupService, params: unknown) => {
+  // A window of a fresh install has none yet either: it goes on to ask what the client offers, which prepares the profile,
+  // so that a private server can be used without Mousse's networking. The list itself prepares and starts nothing.
+  const noGroupsYet = async (profileId: string, groups: GroupService, params: unknown, window: boolean) => {
     if ((params as { cursor?: unknown })?.cursor !== undefined || groups.clientInstalled()) return false
+    if (window && groups.clientShipped()) return true
     try {
       const hosted = await resolveHosted?.(profileId)
       return (await hosted?.state())?.available === true
@@ -106,6 +111,10 @@ export function registerGroupMethods(
         )
           throw new DomainRpcError('access_denied', 'A local connection is required')
         const lifetime = connection?.lifetime
+        const trust = method === 'groups.server.review' || method === 'groups.server.trust'
+        const currentWindow = () => connection?.clientType === 'gui' && !lifetime?.aborted &&
+          connection.binding?.profileId === binding.profileId && connection.binding.epoch === binding.epoch
+        if (trust && !currentWindow()) throw new DomainRpcError('access_denied', 'A local window is required')
         if (lifetime?.aborted) throw new DomainRpcError('unavailable', 'Connection closed')
         let groups: GroupService
         try {
@@ -127,7 +136,8 @@ export function registerGroupMethods(
             .catch(() => undefined)
         }
         // It can wait behind other requests, and the window be hidden meanwhile.
-        const guard: [] | [GroupSendGuard] = method === 'groups.open' && connection ? [{ still: () => groups.seen(connection.id) }] : []
+        const guard: [] | [GroupSendGuard] = trust ? [{ still: currentWindow }]
+          : method === 'groups.open' && connection ? [{ still: () => groups.seen(connection.id) }] : []
         // A bot can only be taken out of a channel. One that is in it stays, so an edit of its people names it.
         const { channelId, botIds } = params as { channelId?: string; botIds?: string[] }
         if (method === 'groups.channels.update' && botIds?.length) {
@@ -135,7 +145,7 @@ export function registerGroupMethods(
           if (!botIds.every((id) => now.botIds.includes(id))) throw new DomainRpcError('access_denied', 'No bot can be added to a channel')
         }
         const result =
-          method === 'groups.list' && (await noGroupsYet(binding.profileId, groups, params))
+          method === 'groups.list' && (await noGroupsYet(binding.profileId, groups, params, connection?.clientType === 'gui'))
             ? { groups: [] }
             : await groups.call(method, params, lifetime, connection?.clientType === 'gui', ...guard)
         if (method === 'groups.delete' || method === 'groups.leave') {
@@ -146,7 +156,7 @@ export function registerGroupMethods(
             console.warn('the bots of a Group that was left could not be unbound', error instanceof Error ? error.message : String(error))
           }
         }
-        if (lifetime?.aborted) throw new DomainRpcError('unavailable', 'Connection closed')
+        if (lifetime?.aborted || (trust && !currentWindow())) throw new DomainRpcError('unavailable', 'Connection closed')
         return LISTS.has(method) ? large.answer(connection, result) : result
       }
     })
@@ -203,10 +213,13 @@ export function registerGroupCapabilities(
       } catch {
         throw new DomainRpcError('unavailable', 'Group profile unavailable')
       }
+      if (groups.profileId !== binding.profileId) throw new DomainRpcError('profile_mismatch', 'Group profile changed')
       if (!groups.clientInstalled() && groups.clientShipped() && resolveHosted)
         await (await resolveHosted(binding.profileId)).provision().catch(() => undefined)
+      if (connection?.clientType === 'gui' && !connection.lifetime?.aborted &&
+          connection.binding?.profileId === binding.profileId && connection.binding.epoch === binding.epoch &&
+          !groups.clientInstalled() && groups.clientShipped()) groups.prepareLocalProfile()
       if (!groups.clientInstalled()) return { capabilities: [] } satisfies GroupCapabilities
-      if (groups.profileId !== binding.profileId) throw new DomainRpcError('profile_mismatch', 'Group profile changed')
       const capabilities = [...await groups.capabilities(connection?.lifetime)]
       if (connection?.clientType === 'gui' && permissions) {
         const offered = await availableMethods(permissions, binding.profileId, connection.lifetime)

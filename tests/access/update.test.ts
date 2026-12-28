@@ -1,5 +1,5 @@
 /**
- * The network database's steps 3 and 4 (`net/store/database.ts`): a database of step 2, with every kind of switch a device
+ * The network database's steps 3 through 5 (`net/store/database.ts`): a database of step 2, with every kind of switch a device
  * could have and devices of both networks, or one of step 3, where a mode was a person's, becomes one with a mode for
  * each device in one transaction, and no device may do more after it than before. `fixtures/net-step-2.sql` is the
  * oldest layout, kept as it was.
@@ -81,6 +81,58 @@ function old({ workOnThreads }: { workOnThreads?: boolean } = {}) {
   }
 }
 
+it('upgrades step 4 atomically and assigns a period only to existing Full grants', () => {
+  const before = old()
+  const phone = before.pair('engine', { phone: true })
+  const reader = before.pair('net', { phone: true })
+  const { net, devices } = before.update()
+  devices.set([phone], { level: 'full' })
+  devices.set([reader], { level: 'read' })
+  net.database.exec('ALTER TABLE net_device_access DROP COLUMN full_period; PRAGMA user_version=4')
+  net.close()
+  expect(() => new NetDatabase({ profileDir: before.home, fault: (point) => {
+    if (point === 'database.update.beforeCommit') throw new Error('stopped')
+  } })).toThrow('stopped')
+  const db = new DatabaseSync(before.path)
+  try {
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 4 })
+    expect(db.prepare('PRAGMA table_info(net_device_access)').all().map(row => row.name)).not.toContain('full_period')
+  } finally {
+    db.close()
+  }
+  const reopened = new NetDatabase({ profileDir: before.home })
+  cleanups.push(() => reopened.close())
+  const live = new SqliteDeviceAccess(reopened)
+  expect(live.fullAccessPeriod(phone)).toMatch(/^[a-f0-9]{32}$/)
+  expect(live.fullAccessPeriod(reader)).toBeUndefined()
+  expect(live.of(reader).level).toBe('read')
+})
+
+it('preserves a phone approval period across restart but never across losing Full access', () => {
+  const before = old()
+  const node = before.pair('engine', { phone: true })
+  const { devices } = before.update()
+  devices.set([node], { level: 'full' })
+  const first = devices.fullAccessPeriod(node)
+  expect(first).toMatch(/^[a-f0-9]{32}$/)
+  devices.set([node], { level: 'full' })
+  expect(devices.fullAccessPeriod(node)).toBe(first)
+  const reopened = new NetDatabase({ profileDir: before.home })
+  cleanups.push(() => reopened.close())
+  const live = new SqliteDeviceAccess(reopened)
+  expect(live.fullAccessPeriod(node)).toBe(first)
+  devices.set([node], { level: 'read' })
+  expect(live.fullAccessPeriod(node)).toBeUndefined()
+  devices.set([node], { level: 'full' })
+  const second = live.fullAccessPeriod(node)
+  expect(second).toBeTruthy()
+  expect(second).not.toBe(first)
+  devices.forget([node])
+  expect(live.fullAccessPeriod(node)).toBeUndefined()
+  devices.set([node], { level: 'full' })
+  expect(live.fullAccessPeriod(node)).not.toBe(second)
+})
+
 it.each(['engine', 'net'] as const)('gives each device of the %s networking what it had, at most: Full only where it could run anything', (network) => {
   const before = old()
   const pairs = EVERY.map((fields) => {
@@ -92,7 +144,7 @@ it.each(['engine', 'net'] as const)('gives each device of the %s networking what
   for (const { node, fields } of pairs)
     expect(devices.of(node), JSON.stringify(fields)).toEqual({ level: fields.blocked ? 'off' : fields.work && fields.mode === 'full' ? 'full' : 'read', projects: null })
   expect(devices.nodes()).toHaveLength(pairs.length)
-  expect(net.database.prepare('PRAGMA user_version').get()).toEqual({ user_version: 4 })
+  expect(net.database.prepare('PRAGMA user_version').get()).toEqual({ user_version: 5 })
   // The old switches are gone, and the result is the layout a new database has.
   net.close()
   expect(() => new NetDatabase({ profileDir: before.home }).close()).not.toThrow()

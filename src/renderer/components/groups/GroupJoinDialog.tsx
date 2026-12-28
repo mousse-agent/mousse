@@ -7,12 +7,15 @@ import { type JoinSession, useGroupsStore, validName } from '../../stores/groups
 import { linkResultText } from '../netEngine/plusRows'
 import { openPlusPage, plusWhenOn, startPlusSignIn } from '../netEngine/usePlusAccount'
 import { GroupFact, GroupPane } from './GroupPane'
+import { grouped, trustRefused } from './groupReview'
+import { ServerToTrust } from './ServerToTrust'
 import { useGroupJoin } from './useGroupJoin'
 import '../../styles/groups.css'
 
 const titles = {
   paste: undefined,
   review: 'Review invitation',
+  trust: 'Trust this server?',
   signIn: 'Sign in to join this Group',
   name: 'Choose your name',
   status: undefined,
@@ -115,7 +118,10 @@ export function GroupJoinPane({ session, close, shown, engine }: {
   engine?: NetEngineStatus
 }) {
   const flow = useGroupJoin(session, close, shown, engine)
-  const { step, busy, input, preview, pending, error } = flow
+  const { step, busy, input, preview, server, pending, error } = flow
+  const trust = preview?.kind === 'standalone' ? preview.trust : undefined
+  // The link adds this computer to somebody who is in the Group: nobody new joins, and only they approve it.
+  const device = (preview?.kind === 'standalone' && !!preview.device) || !!pending?.device
   const turnOn = preview?.kind === 'managed' && plusWhenOn(engine)
   const turning = useGroupsNetworking((s) => s.busy)
   const online = useGroupsStore((s) => s.online)
@@ -221,6 +227,7 @@ export function GroupJoinPane({ session, close, shown, engine }: {
       </>
     ),
     review: undefined,
+    trust: undefined,
     signIn: (
       <>
         <p>Sign in to link this device to your account. You’ll choose a name before joining.</p>
@@ -239,17 +246,18 @@ export function GroupJoinPane({ session, close, shown, engine }: {
   }
   return (
     <GroupPane
-      title={titles[step]}
+      title={device && step === 'review' ? 'Review device link' : titles[step]}
       onBack={preview && (() => flow.back())}
       about={about[step]}
       footer={
         <>
           {step === 'paste' && action('Review invitation', flow.review)}
-          {step === 'review' && action(
+          {step === 'review' && trust !== 'changed' && action(
             turnOn ? 'Connect to Mousse' : 'Continue',
             () => flow.confirm(),
             disabled || (preview?.kind === 'managed' && turning)
           )}
+          {step === 'trust' && action('Trust server', () => flow.confirm('trust'))}
           {step === 'signIn' && (
             <>
               <button
@@ -272,11 +280,11 @@ export function GroupJoinPane({ session, close, shown, engine }: {
                   disabled={disabled || cancelWait}
                   onClick={flow.cancel}
                 >
-                  Cancel request
+                  {device ? 'Stop waiting' : 'Cancel request'}
                 </button>
               )}
               {action(
-                pending?.uncertain
+                pending?.uncertain || (device && expired)
                   ? 'Check again'
                   : pending?.retry && !expired
                     ? 'Apply again'
@@ -293,7 +301,7 @@ export function GroupJoinPane({ session, close, shown, engine }: {
       {step === 'paste' && (
         <>
           {secret('Group invitation', flow.review)}
-          <p>Paste an invitation link or code. You can review it offline.</p>
+          <p>Paste an invitation link or code, or a device link from your other device. You can review it offline.</p>
         </>
       )}
       {step === 'review' && preview && (
@@ -301,18 +309,27 @@ export function GroupJoinPane({ session, close, shown, engine }: {
           {host}
           {preview.kind === 'standalone' && (
             <p>
-              Check this fingerprint with the person who invited you.
+              {trust === 'changed'
+                ? 'This is the fingerprint in the link.'
+                : device
+                  ? 'Check this fingerprint with the one your other device shows.'
+                  : 'Check this fingerprint with the person who invited you.'}
               <code dir="ltr">{preview.fingerprint}</code>
             </p>
           )}
-          {readers}
-          {turnOn ? (
+          {trust === 'changed' ? <p role="alert">{trustRefused('changed')}</p> : readers}
+          {trust === 'changed' ? null : trust === 'new' ? (
+            <p>You haven’t used this server before. Continue to ask it who it is. Nothing is saved yet.</p>
+          ) : device ? (
+            <p>Continue to ask to add this computer. You approve it on your other device.</p>
+          ) : turnOn ? (
             <p>Connecting also lets devices you’ve paired reach this computer.</p>
           ) : (
             <p>Continue to contact {preview.kind === 'managed' ? 'Mousse' : 'this server'}.</p>
           )}
         </>
       )}
+      {step === 'trust' && server && <ServerToTrust server={server} message={message} from={device ? 'your other device' : 'the person who invited you'} />}
       {flow.waiting && <p role="status">Finish signing in to continue.</p>}
       {step === 'signIn' && secret('Paste code', flow.submitCode)}
       {step === 'name' && (
@@ -351,7 +368,9 @@ export function GroupJoinPane({ session, close, shown, engine }: {
               {pending.uncertain
                 ? 'Your request may be waiting for approval. It cannot be withdrawn yet. Check again later.'
                 : expired
-                ? 'The invitation has expired. Check whether your request was approved.'
+                ? device
+                  ? 'This code has run out. Check again to get a new one.'
+                  : 'The invitation has expired. Check whether your request was approved.'
                 : pending.comparison
                   ? 'Waiting for approval'
                   : pending.retry
@@ -361,8 +380,10 @@ export function GroupJoinPane({ session, close, shown, engine }: {
           )}
           {!pending.withdrawalUnconfirmed && !expired && pending.comparison && (
             <p>
-              Compare this code with a Group admin through a trusted channel.
-              <code dir="ltr">{pending.comparison}</code>
+              {device
+                ? 'On your other device, open this Group’s settings and check requests. Add this computer only if the code is the same.'
+                : 'Compare this code with a Group admin through a trusted channel.'}
+              <code dir="ltr">{device ? grouped(pending.comparison) : pending.comparison}</code>
             </p>
           )}
           {wait && <p>Check status after {new Date(pending.retryAt!).toLocaleTimeString()}.</p>}

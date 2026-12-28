@@ -691,6 +691,39 @@ describe('a message in a Group', () => {
     expect(electron.preloadInvoke).not.toHaveBeenCalled()
   })
 
+  it('trusts only the server reviewed in this window after a fresh system confirmation', async () => {
+    const candidate = { host: 'groups.example', fingerprint: 'f'.repeat(64), candidateId: 'a'.repeat(32),
+      network: 'public', expires: Date.now() + 60_000 }
+    const review = () => invoke('platform:request', main, { method: 'groups.server.review', params: { locator: 'test' } })
+    const params = { operationId: 'trust-1', candidateId: candidate.candidateId, fingerprint: candidate.fingerprint }
+    const trust = (input = params) => invoke('platform:request', main, { method: 'groups.server.trust', params: input })
+    const writes: unknown[] = []
+    request.mockImplementation(async (method, input): Promise<any> => {
+      if (method === 'groups.capabilities') return { capabilities: ['groups.server.review', 'groups.server.trust'] }
+      if (method === 'groups.server.review') return candidate
+      if (method === 'groups.server.trust') writes.push(input)
+      return { state: 'trusted' }
+    })
+    main.focused = true
+    await expect(trust()).resolves.toMatchObject({ ok: false })
+    await review()
+    await expect(trust({ ...params, fingerprint: 'b'.repeat(64) })).resolves.toMatchObject({ ok: false })
+    groupConsent.mockResolvedValueOnce(false)
+    await expect(trust()).resolves.toMatchObject({ ok: false })
+    expect(groupConsent).toHaveBeenLastCalledWith(main, expect.objectContaining({ network: 'public' }))
+    candidate.network = 'private'
+    await review()
+    groupConsent.mockImplementationOnce(async () => { await review(); return true })
+    await expect(trust()).resolves.toMatchObject({ ok: false })
+    expect(writes).toEqual([])
+    groupConsent.mockResolvedValueOnce(true)
+    await expect(trust()).resolves.toMatchObject({ ok: true })
+    expect(groupConsent).toHaveBeenLastCalledWith(main, expect.objectContaining({ network: 'private' }))
+    await expect(trust()).resolves.toMatchObject({ ok: false })
+    expect(writes).toEqual([params])
+    groupConsent.mockClear()
+  })
+
   it('requires the focused main window and fresh native consent before a Group role change', async () => {
     const method = 'groups.roles.remove'
     const params = { groupId: at.groupId, roleId: 'c'.repeat(32), expectedVersion: 2, opId: 'remove' }

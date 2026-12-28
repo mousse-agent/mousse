@@ -160,7 +160,8 @@ import { NotificationThreadIndex } from '../notifications/threadNotificationTarg
 import { seenReporter, showsDone } from './threadSeen'
 import { playThreadCompletionSound } from '../notifications/completionSound'
 import { VoiceChatQuiet } from '../notifications/voiceChatQuiet'
-import { GroupAlerts, notificationBody } from '../notifications/groupAlerts'
+import { GroupAlerts, notificationBody, type GroupAlert } from '../notifications/groupAlerts'
+import { GroupPrivateAlerts } from '../notifications/groupPrivateAlerts'
 import { AttentionCounts, showAttentionCount } from '../attentionBadge'
 import type {
   CreateScheduledJobInput,
@@ -254,7 +255,7 @@ import type {
 } from '../../shared/github'
 
 const GROUP_ACCESS_METHODS: ReadonlySet<string> = new Set(['groups.channels.create', 'groups.channels.update'])
-const GROUP_WINDOW_METHODS: ReadonlySet<string> = new Set(GROUP_PERMISSION_METHODS)
+const GROUP_WINDOW_METHODS: ReadonlySet<string> = new Set([...GROUP_PERMISSION_METHODS, 'groups.server.review', 'groups.server.trust'])
 
 
 export interface GuiIpcServices {
@@ -325,6 +326,8 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...GROUP_PERMISSION_METHODS,
   ...GROUP_EDIT_METHODS,
   ...GROUP_SERVER_METHODS,
+  'groups.server.review',
+  'groups.server.trust',
   ...GROUP_TRANSFER_METHODS,
   ...GROUP_BOT_NOTES_METHODS,
   ...RESPONDER_METHODS,
@@ -690,6 +693,12 @@ export function registerGuiIpc(
     }
   }
 
+  // Bind the native review to this exact window frame, profile and request.
+  // A later review supersedes any earlier prompt, even if it finishes first.
+  const serverReviews = new WeakMap<object, {
+    current(): boolean
+    candidate?: import('../../shared/groups').ReviewedServer & { candidateId: string }
+  }>()
   registerHandler('platform:request', async (event, request: unknown): Promise<PlatformResponse<unknown>> => {
     try {
       if (!request || typeof request !== 'object' || Array.isArray(request)) {
@@ -718,17 +727,36 @@ export function registerGuiIpc(
         const now = guiMms.getWindowBindingForSender(event.sender.id)
         return binding && now?.profileId === binding.profileId && now.epoch === binding.epoch
       }
+      let reviewed: ReturnType<typeof serverReviews.get>
       if (GROUP_WINDOW_METHODS.has(method)) {
         const window = BrowserWindow.getAllWindows().find((win) => win.webContents === event.sender)
         const frame = event.senderFrame
         const current = () => window && !window.isDestroyed() && windows.roleOf(window) !== 'pill' &&
           frame && frame === window.webContents.mainFrame && sameProfile()
         if (!window || !current()) throw new PlatformRequestError('access_denied', 'A local window is required')
+        if (method === 'groups.server.review') {
+          reviewed = { current: () => !!current() }
+          serverReviews.set(event.sender, reviewed)
+        }
         if (GROUP_CONSENT_METHODS.has(method)) {
+          const trust = method === 'groups.server.trust'
+          const review = trust ? serverReviews.get(event.sender) : undefined
+          const candidate = review?.candidate
+          const matches = () => !!candidate && review === serverReviews.get(event.sender) &&
+            review?.current() && candidate.expires > Date.now()
+          if (trust) {
+            const input = params as { candidateId?: unknown; fingerprint?: unknown }
+            if (!review || !candidate || !matches() || candidate.candidateId !== input?.candidateId ||
+                candidate.fingerprint !== input?.fingerprint)
+              throw new PlatformRequestError('not_confirmed', 'Review this server again')
+            review.candidate = undefined
+          }
           const { capabilities } = await guiMms.request<{ capabilities: string[] }>('groups.capabilities', {})
           if (!capabilities.includes(method)) throw new PlatformRequestError('not_available', 'Group request unavailable')
-          const confirmed = window.isFocused() && (!needsSystemConsent(method, params) || (await confirmGroupChange(window) && window.isFocused()))
-          if (!current()) throw new PlatformRequestError('unavailable', 'Window changed')
+          if (!current() || (trust && !matches())) throw new PlatformRequestError('unavailable', 'Window changed')
+          const confirmed = window.isFocused() && (!needsSystemConsent(method, params) ||
+            (await confirmGroupChange(window, candidate) && window.isFocused()))
+          if (!current() || (trust && !matches())) throw new PlatformRequestError('unavailable', 'Window changed')
           if (!confirmed) throw new PlatformRequestError('not_confirmed', 'Group change was not confirmed')
         }
       }
@@ -748,6 +776,12 @@ export function registerGuiIpc(
       const answeredFor = guiMms.getWindowBinding()?.profileId
       if (GROUP_WINDOW_METHODS.has(method) && !sameProfile())
         throw new PlatformRequestError('unavailable', 'Window changed')
+      if (reviewed) {
+        if (!reviewed.current() || serverReviews.get(event.sender) !== reviewed)
+          throw new PlatformRequestError('unavailable', 'Server review changed')
+        const { host, fingerprint, candidateId, expires, network } = value as NonNullable<typeof reviewed.candidate>
+        reviewed.candidate = { host, fingerprint, candidateId, expires, network }
+      }
       if (method === 'netEngine.status' && (askedFor ?? answeredFor) === answeredFor) warmStart?.noteAccount(answeredFor, value)
       return {
         ok: true,
@@ -1154,32 +1188,46 @@ export function registerGuiIpc(
   const groupBanners = new Set<Notification>()
   const showsProfile = (win: BrowserWindow, profileId: string): boolean =>
     !win.isDestroyed() && guiMms.getWindowBindingForSender(win.webContents.id)?.profileId === profileId
+  const askGroups = (win: BrowserWindow, method: string, params: object): Promise<unknown> => guiMms.runWithSender(win.webContents, async () =>
+    wholeGroupReply(await guiMms.request(method, params), (input) => guiMms.request(GROUP_REPLY_PART, input)))
   const groupAlerts = new GroupAlerts<BrowserWindow>({
-    request: (win, method, params) => guiMms.runWithSender(win.webContents, async () =>
-      wholeGroupReply(await guiMms.request(method, params), (input) => guiMms.request(GROUP_REPLY_PART, input))),
+    request: askGroups,
     wanted: (win, profileId) => showsProfile(win, profileId) && Notification.isSupported() &&
       (windowSettings.get(win.webContents.id) ?? settings.get()).notifications?.groupMessages !== false,
     viewing: (profileId, groupId, channelId) => BrowserWindow.getAllWindows().some((win) =>
       showsProfile(win, profileId) && win.isFocused() && viewedGroups.get(win.webContents.id) === groupChannel(groupId, channelId)),
-    show: (win, profileId, { groupId, channelId, title, body }) => {
-      const audible = threadNotificationChannels((windowSettings.get(win.webContents.id) ?? settings.get()).notifications, 'completed').sound
-      const notification = new Notification({ title, body: notificationBody(body),
-        silent: !audible || process.platform === 'win32', ...(audible && process.platform === 'darwin' ? { sound: 'Ping' } : {}) })
-      notification.on('click', () => {
-        groupBanners.delete(notification)
-        if (win.isDestroyed()) return
-        if (win.isMinimized()) win.restore()
-        win.show()
-        win.focus()
-        if (showsProfile(win, profileId)) win.webContents.send('notifications:openGroup', { groupId, channelId })
-      })
-      notification.on('close', () => { groupBanners.delete(notification) })
-      groupBanners.add(notification)
-      if (groupBanners.size > 50) groupBanners.delete(groupBanners.values().next().value!)
-      notification.show()
-      if (audible && process.platform === 'win32') playThreadCompletionSound()
-    }
+    show: showGroupAlert
   })
+  const privateAlerts = new GroupPrivateAlerts<BrowserWindow>({
+    request: askGroups,
+    wanted: (win, profileId, kind) => {
+      const { notifications } = windowSettings.get(win.webContents.id) ?? settings.get()
+      return showsProfile(win, profileId) && Notification.isSupported() &&
+        (kind === 'private' ? notifications?.groupMessages !== false : threadNotificationChannels(notifications, 'question').system)
+    },
+    // What waits for an OK is in the list beside every page.
+    viewing: (profileId, at) => BrowserWindow.getAllWindows().some((win) => showsProfile(win, profileId) && win.isFocused() &&
+      (!at || viewedGroups.get(win.webContents.id) === groupChannel(at.groupId, at.channelId))),
+    show: showGroupAlert
+  })
+  function showGroupAlert(win: BrowserWindow, profileId: string, { title, body, ...at }: GroupAlert): void {
+    const audible = threadNotificationChannels((windowSettings.get(win.webContents.id) ?? settings.get()).notifications, 'completed').sound
+    const notification = new Notification({ title, body: notificationBody(body),
+      silent: !audible || process.platform === 'win32', ...(audible && process.platform === 'darwin' ? { sound: 'Ping' } : {}) })
+    notification.on('click', () => {
+      groupBanners.delete(notification)
+      if (win.isDestroyed()) return
+      if (win.isMinimized()) win.restore()
+      win.show()
+      win.focus()
+      if (showsProfile(win, profileId)) win.webContents.send('notifications:openGroup', at)
+    })
+    notification.on('close', () => { groupBanners.delete(notification) })
+    groupBanners.add(notification)
+    if (groupBanners.size > 50) groupBanners.delete(groupBanners.values().next().value!)
+    notification.show()
+    if (audible && process.platform === 'win32') playThreadCompletionSound()
+  }
 
   /** Another of the user's computers opened its editor on this one for the first time (an SSH login here): a desktop notification. */
   const notifyRemoteEditor = (device: string): void => {
@@ -1616,7 +1664,10 @@ export function registerGuiIpc(
     const forward = windowConnectionEventChannel(event, isPill)
     if (!forward) return
     win.webContents.send(forward.channel, forward.payload)
-    if (event.type === 'groups.watch') groupAlerts.heard(win, binding.profileId, event.data as GroupWatchEvent)
+    if (event.type === 'groups.watch') {
+      groupAlerts.heard(win, binding.profileId, event.data as GroupWatchEvent)
+      privateAlerts.heard(win, binding.profileId, event.data as GroupWatchEvent)
+    }
   })
   // A window's call reached a method that stays on the computer it is called on, with a thread of another computer:
   // the window that made it shows which computer the action happens on (`GuiMmsController.request`), unless it has
@@ -1695,7 +1746,10 @@ export function registerGuiIpc(
         const { groupId, channelId, before } = event.data as GroupForgotten
         target('groups:forgotten', { profileId: binding.profileId, groupId, channelId, before })
         // Only messages past their time (`before`) says nothing about access.
-        if (before === undefined) groupAlerts.hush(binding.profileId, groupId, channelId)
+        if (before === undefined) {
+          groupAlerts.hush(binding.profileId, groupId, channelId)
+          privateAlerts.hush()
+        }
       }
     }
     const activity = activityForWindow(win, binding.profileId)

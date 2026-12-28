@@ -1,0 +1,890 @@
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+import { create } from 'zustand'
+import type { AbilityRight, BotRights, BotRightsChange, GroupCalendarProvider, GroupPermissionCalls, GroupReceiptLine, GroupRole, RightAgreement, RightHolder } from '../../../shared/groupPermissions'
+import { DEFAULT_BOT_LOOK } from '../../../shared/bots/personal/look'
+import { Eye, Lock, Users } from '../../lib/icons'
+import { changePermissions, isRefusal, leftOpen, onPermissionsForgotten, permissionCall, permissionsChanged, showPermission, useGroupRead, useOffered, type Changed } from '../../stores/groupPermissions'
+import { useGroupsStore, type GroupView } from '../../stores/groupsStore'
+import { Segmented, Switch } from '../settings/SettingsRow'
+import { DelayedLoader } from '../ui/DelayedLoader'
+import { Modal } from '../ui/Modal'
+import { Select } from '../ui/Select'
+import { Checkbox } from '../ui/Tick'
+import { BotFace } from '../bots/face/BotFace'
+import { ChipPicker, type ChipItem } from './ChipPicker'
+import { RosterAvatar } from './GroupEditors'
+import { parseWireBotLook } from './groupBotLooks'
+import { GroupFact } from './GroupPane'
+import { abilityWords, CANT_CONFIRM, CHANGED_AT_ONCE, GROUP_CHANGED, refusedWords } from './groupNotices'
+import { sameNames } from './sameNames'
+
+/** The bot whose sheet is open, or that one of this person's own is being added: here, or as asked for on their phone. */
+type SheetAt = { groupId: string; botId: string } | { groupId: string; add: true } | { groupId: string; reviewId: string }
+export const useBotSheet = create<{ at?: SheetAt; adding?: boolean }>(() => ({}))
+export const openBotSheet = (at: SheetAt | undefined) => useBotSheet.setState({ at, adding: false })
+onPermissionsForgotten(({ account }) => {
+  if (account && useBotSheet.getState().at) openBotSheet(undefined)
+})
+
+const ABOUT_MAX = 2000
+export const privateAnswerNotice = 'If you choose yourself by name, your bot can answer you directly when only you and the bot are in the conversation. Sharing with anyone else needs your OK.'
+const holderId = (h: RightHolder) => (h.kind === 'everyone' ? 'everyone' : h.kind === 'role' ? 'role:' + h.roleId : 'person:' + h.memberId)
+const holder = (id: string): RightHolder =>
+  id.startsWith('role:') ? { kind: 'role', roleId: id.slice(5) } : { kind: 'person', memberId: id.slice(7) }
+
+/** Who may use one ability: only the owner, everyone, or the roles and people chosen. There are no exceptions to write. */
+function Holders({ view, roles, to, onChange, personal, includeSelf, disabled, none, label }: {
+  view: GroupView
+  roles: GroupRole[]
+  to: RightHolder[]
+  onChange(to: RightHolder[]): void
+  personal: boolean
+  includeSelf?: boolean
+  disabled: boolean
+  /** What nobody chosen is called. */
+  none: string
+  label: string
+}) {
+  const everyone = to.some((h) => h.kind === 'everyone')
+  const [choosing, setChoosing] = useState(false)
+  const chosen = to.filter((h) => h.kind !== 'everyone')
+  const value = everyone ? 'everyone' : choosing || chosen.length ? 'choose' : 'none'
+  const { members } = view.group
+  const marks = sameNames(members.map((m) => ({ id: m.memberId, name: m.name })))
+  const names = (role: GroupRole) => role.memberIds.map((id) => members.find((m) => m.memberId === id)?.name).filter(Boolean).join(', ')
+  const items: ChipItem[] = [
+    ...roles.map((r) => ({ id: 'role:' + r.roleId, name: r.name, detail: names(r) || 'Nobody yet', leading: <span className="group-initial"><Users size={14} /></span> })),
+    ...members
+      .filter((m) => m.memberId !== view.group.myMemberId || !personal || includeSelf)
+      .map((m) => ({ id: 'person:' + m.memberId,
+        name: includeSelf && m.memberId === view.group.myMemberId ? m.name + ' (you)' : m.name,
+        mark: marks.get(m.memberId), leading: <RosterAvatar name={m.name} /> }))
+  ]
+  const ids = chosen.map(holderId)
+  // Somebody who left has no name to show, and nothing that was given to them.
+  const gone = ids.filter((id) => !items.some((i) => i.id === id))
+  const picked = roles.filter((r) => ids.includes('role:' + r.roleId))
+  /** A yes covers who is in it now, so that is said, also of somebody whose name isn't here yet. */
+  const now = (role: GroupRole) => role.memberIds.map((id) => members.find((m) => m.memberId === id)?.name ?? 'somebody new').join(', ') || 'nobody yet'
+  return (
+    <div className="group-holders">
+      <Segmented
+        ariaLabel={label}
+        disabled={disabled}
+        value={value}
+        onChange={(next) => {
+          setChoosing(next === 'choose')
+          onChange(next === 'everyone' ? [{ kind: 'everyone' }] : [])
+        }}
+        options={[
+          { value: 'none', label: none },
+          { value: 'choose', label: 'Choose' },
+          { value: 'everyone', label: 'Everyone' }
+        ]}
+      />
+      {value === 'choose' && (
+        <>
+          <ChipPicker
+            items={items}
+            chosen={ids}
+            label={'Add a role or a person: ' + label}
+            disabled={disabled}
+            onToggle={(id) => onChange(ids.includes(id) ? chosen.filter((h) => holderId(h) !== id) : [...chosen.filter((h) => !gone.includes(holderId(h))), holder(id)])}
+          />
+          {personal && !!picked.length && <p>{picked.map((r) => `${r.name} now: ${now(r)}.`).join(' ')} You are asked about anyone who joins later.</p>}
+        </>
+      )}
+    </div>
+  )
+}
+
+type Form = Pick<BotRights, 'about' | 'skills' | 'abilities' | 'privateAnswers'>
+const formOf = ({ about, skills, abilities, privateAnswers }: Form): Form => ({ about, skills, abilities, ...(privateAnswers ? { privateAnswers } : {}) })
+/** Those that work through a tool set up for Group work. */
+const CALENDARS = new Set(['free_busy', 'create_event'])
+/**
+ * Why this can't be saved: somebody new would be given what covers nothing. Taking away is never held up, whatever else in
+ * the sheet doesn't work now.
+ */
+function unfinished({ abilities }: Form, said?: Form): string | undefined {
+  const empty = abilities.find(({ abilityId, to, scope }) => {
+    const before = said?.abilities.find((a) => a.abilityId === abilityId)?.to ?? []
+    return scope && !scope.some((s) => s.on) && to.some((h) => !before.some((b) => holderId(b) === holderId(h)))
+  })
+  return empty && `Choose what “${empty.name}” covers.`
+}
+/**
+ * What is being changed, with the calendars there are now: signing in brings some, and a tool can go or change meanwhile.
+ * A yes holds only for the tool it was given to. New ones start without one.
+ */
+function live(form: Form, said: Form): Form {
+  return {
+    ...form,
+    abilities: said.abilities.map((now) => {
+      const mine = form.abilities.find((a) => a.abilityId === now.abilityId)
+      if (!mine) return now
+      return {
+        ...now, to: mine.to, ...(mine.alone === undefined ? {} : { alone: mine.alone }),
+        ...(now.scope
+          ? {
+              scope: now.scope.map((s) => {
+                const chosen = mine.scope?.find((one) => one.id === s.id)
+                if (!chosen) return s
+                if (!chosen.on) return { ...s, on: false }
+                return chosen.tool?.digest === s.tool?.digest ? { ...s, on: true, ...(chosen.tool ? { tool: chosen.tool } : {}) } : s
+              })
+            }
+          : {})
+      }
+    })
+  }
+}
+/**
+ * Whether they say the same, whichever version of the Group each was read at. Which calendars there are to choose, and
+ * how their tools are, is not somebody's change (`live`).
+ */
+const alike = (a: BotRights, b: BotRights) => {
+  const said = (rights: BotRights) => {
+    const { abilities, ...rest } = formOf(rights)
+    return JSON.stringify([rest, abilities.map(({ abilityId, version, to, alone, scope }) => [abilityId, version, to, alone, scope?.filter((s) => s.on).map((s) => s.id)])])
+  }
+  return said(a) === said(b)
+}
+const changeOf = ({ about, skills, abilities, privateAnswers }: Form, personal: boolean): Omit<BotRightsChange, 'groupId' | 'botId'> => ({
+  // A Group bot's words are not changed here, and go back as they were read.
+  about: personal ? about.trim() : about,
+  skills: skills.filter((s) => s.on).map((s) => s.id),
+  abilities: abilities.map(({ abilityId, version, to, scope, alone }) => ({
+    abilityId, version, to,
+    ...(scope ? { scope: scope.filter((s) => s.on).map((s) => s.id) } : {}),
+    // A yes names the tool exactly as it is shown. One that can't be used or changed is kept without a yes: it stays off.
+    ...(scope && CALENDARS.has(abilityId)
+      ? { tools: scope.flatMap((s) => (s.on && s.tool && !s.tool.changed ? [{ id: s.id, digest: s.tool.digest }] : [])) }
+      : {}),
+    ...(alone === undefined ? {} : { alone })
+  })),
+  ...(privateAnswers ? { privateAnswers } : {})
+})
+
+/**
+ * As it is on screen: somebody who left, or a role that was deleted, while this was open is not shown there any more, and
+ * the service takes no change that names them. Whoever the service itself names stays: it knows them.
+ */
+function asShown(form: Form, { group }: GroupView, roles: GroupRole[] | undefined, said?: Form): Form {
+  const here = (to: RightHolder[], before: RightHolder[] = []) =>
+    to.filter((h) =>
+      h.kind === 'everyone' ||
+      before.some((b) => holderId(b) === holderId(h)) ||
+      (h.kind === 'role' ? !roles || roles.some((r) => r.roleId === h.roleId) : group.members.some((m) => m.memberId === h.memberId))
+    )
+  return {
+    ...form,
+    abilities: form.abilities.map((a) => ({ ...a, to: here(a.to, said?.abilities.find((b) => b.abilityId === a.abilityId)?.to) })),
+    ...(form.privateAnswers ? { privateAnswers: here(form.privateAnswers, said?.privateAnswers) } : {})
+  }
+}
+
+/** The same choices as they were sent, on what there is now. */
+function formSent({ about, skills, abilities, privateAnswers }: Omit<BotRightsChange, 'groupId' | 'botId'>, on: Form): Form {
+  return {
+    about,
+    skills: on.skills.map((s) => ({ ...s, on: skills.includes(s.id) })),
+    abilities: on.abilities.map((a) => {
+      const mine = abilities.find((b) => b.abilityId === a.abilityId)
+      if (!mine) return a
+      return {
+        ...a, to: mine.to, ...(mine.alone === undefined ? {} : { alone: mine.alone }),
+        ...(a.scope ? { scope: a.scope.map((s) => ({ ...s, on: !!mine.scope?.includes(s.id) })) } : {})
+      }
+    }),
+    ...(privateAnswers ? { privateAnswers } : {})
+  }
+}
+
+/** The roles something is given to here. */
+function chosenRoles({ abilities, privateAnswers }: Form, roles: GroupRole[]): GroupRole[] {
+  const chosen = new Set([...abilities.flatMap((a) => a.to), ...(privateAnswers ?? [])].flatMap((h) => (h.kind === 'role' ? [h.roleId] : [])))
+  return roles.filter((r) => chosen.has(r.roleId))
+}
+
+export function Question({ title, note, children }: { title: string; note?: ReactNode; children: ReactNode }) {
+  const id = useId()
+  return (
+    <section className="group-sheet-part" aria-labelledby={id}>
+      <h4 id={id}>{title}</h4>
+      {note && <p>{note}</p>}
+      {children}
+    </section>
+  )
+}
+
+/**
+ * What an ability covers, and through which tool. Choosing one gives it to nobody: that is chosen beside it. One that was
+ * chosen and can't be used now stays in sight and stays off. It holds up nothing else.
+ */
+function Covers({ ability: { abilityId, name, to, scope, fields }, always, disabled, onChange }: {
+  ability: AbilityRight
+  /** The owner of a personal bot uses it too, so it counts also when nobody else does. */
+  always: boolean
+  disabled: boolean
+  onChange(scope: NonNullable<AbilityRight['scope']>): void
+}) {
+  if (!scope?.length || !(always || to.length || scope.some((s) => s.on))) return null
+  const calendars = CALENDARS.has(abilityId)
+  /** A yes to one as it is shown now, also when it changed. */
+  const allow = (id: string) =>
+    onChange(scope.map((one) => (one.id === id ? { ...one, on: true, ...(one.tool ? { tool: { ...one.tool, changed: undefined } } : {}) } : one)))
+  return (
+    <div className="group-covers">
+      <div className="group-ticks" role="group" aria-label={`What ${name} covers`}>
+        {scope.map((s) => {
+          const gone = calendars && !s.tool
+          const from = s.tool && s.tool.name + (s.tool.account ? ` (${s.tool.account})` : '')
+          const changed = s.on && s.tool?.changed
+          return (
+            <div key={s.id}>
+            <label data-gone={gone || undefined}>
+              <Checkbox
+                checked={s.on}
+                disabled={disabled || (gone && !s.on)}
+                onChange={(e) => (e.target.checked ? allow(s.id) : onChange(scope.map((one) => (one.id === s.id ? { ...one, on: false } : one))))}
+              />
+              <span>
+                {s.name}
+                {(from || gone) && <small>{gone ? (s.on ? 'Not available now, so it is off' : 'Not available now') : changed ? `${from}, changed since you allowed it` : from}</small>}
+              </span>
+            </label>
+            {changed && (
+              <button type="button" className="group-approval-quiet" aria-label={`Allow ${s.name} again for ${name}`} disabled={disabled} onClick={() => allow(s.id)}>
+                Allow again
+              </button>
+            )}
+            </div>
+          )
+        })}
+      </div>
+      {fields && <p>Gets {fields.input.join(', ')}. Gives back {fields.output.join(', ')}.</p>}
+      {calendars && <p>These are only the calendars set up for Group work. Ticking one gives it to nobody: who can use it is chosen above.</p>}
+    </div>
+  )
+}
+
+const STATES: Record<GroupCalendarProvider['state'], string> = {
+  ready: 'Connected', needs_sign_in: 'Not signed in', unreachable: 'Can’t be reached now', no_calendar: 'No calendar in this account'
+}
+/**
+ * The calendars this person signs in to for what their bots do in Groups, apart from their own connections. Only those
+ * Mousse knows are there: no address to type. Being signed in gives nobody anything, and allows no changed tool again.
+ */
+function GroupCalendars({ groupId, disabled, onChanged }: { groupId: string; disabled: boolean; onChanged(): void }) {
+  const offers = useOffered(groupId)
+  const offered = offers('groups.tools.list') && offers('groups.tools.signIn') && offers('groups.tools.cancel')
+  const { value, reload } = useGroupRead('groups.tools.list', offered ? { groupId } : undefined)
+  const [attempt, setAttempt] = useState<{ toolId: string; attemptId: string }>()
+  const [leaving, setLeaving] = useState<string>()
+  const [busy, setBusy] = useState(false)
+  const [problem, setProblem] = useState('')
+  /** The sign-in going on. An answer to any other one is not looked at. */
+  const going = useRef<string | undefined>(undefined)
+  const cancel = useCallback(async () => {
+    const attemptId = going.current
+    going.current = undefined
+    if (attemptId !== undefined) await permissionCall('groups.tools.cancel', { groupId, attemptId }).catch(() => {})
+  }, [groupId])
+  // Nobody waits for it any more.
+  useEffect(() => () => void cancel(), [cancel])
+  const again = () => {
+    reload()
+    onChanged()
+  }
+  async function signIn(toolId: string) {
+    const attemptId = crypto.randomUUID().replaceAll('-', '')
+    going.current = attemptId
+    setAttempt({ toolId, attemptId })
+    setProblem('')
+    let words = ''
+    try {
+      await permissionCall('groups.tools.signIn', { groupId, toolId, attemptId })
+    } catch (error) {
+      const code = (error as { code?: string } | null)?.code
+      words = code === 'not_confirmed' ? refusedWords(code) : isRefusal(code) ? 'This sign-in didn’t work. Nothing was connected.' : 'Can’t tell whether this sign-in worked. What is connected now is shown here.'
+    }
+    if (going.current !== attemptId) return
+    going.current = undefined
+    setAttempt(undefined)
+    setProblem(words)
+    // Also after a failure: what is there now is what the service says.
+    again()
+  }
+  async function remove(toolId: string) {
+    setBusy(true)
+    setProblem('')
+    const answer = await changePermissions('groups.tools.remove', toolId, { groupId, toolId })
+    setBusy(false)
+    if ('unknown' in answer) setProblem(CANT_CONFIRM)
+    else if ('refused' in answer) setProblem(refusedWords(answer.refused))
+    else setLeaving(undefined)
+    again()
+  }
+  const providers = value?.providers ?? []
+  if (!attempt && (!offered || !providers.length)) return null
+  const off = disabled || busy || !!attempt
+  return (
+    <Question title="Calendars for Group work" note="Used only for what your bots do in Groups. Your own connections are never used here. Signing in gives a calendar to nobody.">
+      <ul className="group-calendars">
+        {providers.map(({ toolId, name, state, account }) => {
+          const signing = attempt?.toolId === toolId
+          return (
+            <li key={toolId}>
+              <span>
+                <strong>{name}</strong>
+                <small role="status">{signing ? 'Finish signing in in your browser.' : [account, STATES[state]].filter(Boolean).join(' · ')}</small>
+              </span>
+              {signing ? (
+                <button type="button" className="settings-btn" onClick={() => (setAttempt(undefined), void cancel().then(again))}>
+                  Cancel
+                </button>
+              ) : state === 'needs_sign_in' ? (
+                <button type="button" className="settings-btn" aria-label={'Sign in to ' + name} disabled={off} onClick={() => void signIn(toolId)}>
+                  Sign in
+                </button>
+              ) : (
+                offers('groups.tools.remove') && leaving !== toolId && (
+                  <button type="button" className="settings-btn" aria-label={'Disconnect ' + name} disabled={off} onClick={() => setLeaving(toolId)}>
+                    Disconnect
+                  </button>
+                )
+              )}
+              {leaving === toolId && !signing && state !== 'needs_sign_in' && (
+                <div className="group-calendars-leave">
+                  <p>This computer forgets the sign-in, and calendars from {name} stop working for your bots. To end Mousse’s access altogether, remove it in your {name} account too.</p>
+                  <button type="button" className="settings-btn" disabled={busy} onClick={() => setLeaving(undefined)}>
+                    Keep
+                  </button>
+                  <button type="button" className="settings-btn danger" aria-label={'Disconnect ' + name + ' now'} disabled={off} onClick={() => void remove(toolId)}>
+                    Disconnect
+                  </button>
+                </div>
+              )}
+            </li>
+          )
+        })}
+      </ul>
+      {problem && <p role="alert">{problem}</p>}
+    </Question>
+  )
+}
+
+/** The three questions of a bot's sheet. Presets only: nothing here is suggested by a bot. */
+function SheetForm({ view, form, rights, roles, disabled, onChange }: {
+  view: GroupView
+  form: Form
+  rights: Pick<BotRights, 'personal' | 'groupOwner'>
+  roles: GroupRole[]
+  disabled: boolean
+  onChange(form: Form): void
+}) {
+  const { personal } = rights
+  const { myMemberId, members } = view.group
+  const owner = rights.groupOwner !== myMemberId && members.find((m) => m.memberId === rights.groupOwner)?.name
+  const ability = (id: string, next: Partial<AbilityRight>) =>
+    onChange({ ...form, abilities: form.abilities.map((a) => (a.abilityId === id ? { ...a, ...next } : a)) })
+  return (
+    <>
+      {!personal ? form.about && <p className="group-sheet-about">{form.about}</p> : (
+      <Question title="What can it help with?" note="The Group sees this. Its instructions, memory and files stay with you.">
+        <textarea aria-label="What can it help with?" rows={2} maxLength={ABOUT_MAX} placeholder="e.g. Finding a time with me" value={form.about} disabled={disabled} onChange={(e) => onChange({ ...form, about: e.target.value })} />
+        {!!form.skills.length && (
+          <div className="group-ticks" role="group" aria-label="Skills it brings along">
+            {form.skills.map((skill) => (
+              <label key={skill.id}>
+                <Checkbox
+                  checked={skill.on}
+                  disabled={disabled}
+                  onChange={(e) => onChange({ ...form, skills: form.skills.map((s) => (s.id === skill.id ? { ...s, on: e.target.checked } : s)) })}
+                />
+                {skill.name}
+              </label>
+            ))}
+          </div>
+        )}
+      </Question>
+      )}
+      <Question
+        title="Who can use it?"
+        note={owner ? `Where it isn’t Everyone, ${owner} reads the answers too, as Group owner.` : undefined}
+      >
+        {form.abilities.map((a) => (
+          <div key={a.abilityId} className="group-ability">
+            <div>
+              <strong>{a.name}</strong>
+              <span>{a.about}</span>
+            </div>
+            <Holders
+              view={view}
+              roles={roles}
+              personal={personal}
+              label={a.name}
+              none={personal ? 'Only me' : 'Nobody'}
+              to={a.to}
+              disabled={disabled}
+              onChange={(to) => ability(a.abilityId, { to })}
+            />
+            {a.paused && (
+              <p className="group-ability-paused">
+                {a.scope?.some((s) => s.tool?.changed) ? 'A tool behind this has changed. It stays off until you allow it again.' : 'What this gives has changed. Nobody can use it until you save this.'}
+              </p>
+            )}
+            <Covers ability={a} always={personal} disabled={disabled} onChange={(scope) => ability(a.abilityId, { scope })} />
+            {a.kind === 'act' && a.alone !== undefined && !!a.to.length && (
+              <div className="group-ability-alone">
+                <span>Runs without a yes when only their own words asked for it</span>
+                <Switch label={`${a.name} runs without a yes`} checked={a.alone} disabled={disabled} onChange={(alone) => ability(a.abilityId, { alone })} />
+              </div>
+            )}
+          </div>
+        ))}
+        {!form.abilities.length && <p>It has no abilities to give yet.</p>}
+      </Question>
+      {form.privateAnswers && (
+        <Question title="Who may ask for an answer from my private notes?" note={privateAnswerNotice}>
+          <Holders
+            includeSelf
+            view={view}
+            roles={roles}
+            personal={personal}
+            label="Answers from my private notes"
+            none="Nobody"
+            to={form.privateAnswers}
+            disabled={disabled}
+            onChange={(privateAnswers) => onChange({ ...form, privateAnswers })}
+          />
+        </Question>
+      )}
+    </>
+  )
+}
+
+const RESULTS: Record<GroupReceiptLine['result'], string> = {
+  read: 'Answered', done: 'Done', refused: 'Refused', unknown: 'May have gone through', sent_with_ok: 'Sent with your OK'
+}
+/** For somebody who can't change it: what it helps with, and what they can use. Who else can is not theirs to know. */
+function SheetToRead({ form, owner }: { form: Form; owner?: string }) {
+  const usable = form.abilities.filter((a) => !a.paused)
+  return (
+    <>
+      {form.about && <p className="group-sheet-about">{form.about}</p>}
+      <Question title="What you can use" note={owner && `This is ${owner}’s bot, so ${owner} reads every conversation here that it is in.`}>
+        {usable.map((a) => (
+          <div key={a.abilityId} className="group-ability">
+            <div>
+              <strong>{a.name}</strong>
+              <span>{a.about}</span>
+            </div>
+          </div>
+        ))}
+        {!usable.length && <p>Nothing yet.</p>}
+      </Question>
+    </>
+  )
+}
+
+/** What was read, done and refused, a page at a time. It has no content. */
+function BotRecord({ view, botId, cursor }: { view: GroupView; botId: string; cursor?: string }) {
+  const { value, failed } = useGroupRead('groups.receipts.list', { groupId: view.group.groupId, botId, ...(cursor ? { cursor } : {}) })
+  /** The page after this one that was asked for. */
+  const [more, setMore] = useState<string>()
+  const name = (id: string) => view.group.members.find((m) => m.memberId === id)?.name ?? 'Former member'
+  if (!value) return failed ? <p>Can’t show this right now.</p> : <DelayedLoader size="small" label="Loading" />
+  if (!value.receipts.length) return cursor ? null : <p>Nothing yet.</p>
+  return (
+    <>
+      <ul className="group-record">
+        {value.receipts.map((r) => (
+          <li key={r.id}>
+            <span>{name(r.askerId)} · {abilityWords(r.ability)}</span>
+            <small>{RESULTS[r.result]} · {new Date(r.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</small>
+          </li>
+        ))}
+      </ul>
+      {value.next && (more === value.next ? (
+        <BotRecord view={view} botId={botId} cursor={more} />
+      ) : (
+        <button type="button" className="group-approval-quiet" onClick={() => setMore(value.next)}>
+          Show more
+        </button>
+      ))}
+    </>
+  )
+}
+
+/** One question for the owner of a bot, about somebody who came in through a role or as the Group's new owner. */
+function Agreement({ view, agreement, botName, busy, onAnswer }: {
+  view: GroupView
+  agreement: RightAgreement & { roleName?: string }
+  botName: string
+  busy: boolean
+  onAnswer(yes: boolean): void
+}) {
+  const who = view.group.members.find((m) => m.memberId === agreement.memberId)?.name ?? 'Somebody'
+  const role = agreement.roleName ?? 'a role'
+  return (
+    <div className="group-agreement" role="group" aria-label={`${who} and ${botName}`}>
+      <p>
+        {agreement.kind === 'joined_role'
+          ? `${who} joined ${role}. Let them use what ${role} can use with ${botName}?`
+          : `${who} is the Group owner now and would read ${botName}’s answers. Is that all right?`}
+      </p>
+      <span>
+        <button type="button" className="settings-btn" disabled={busy} onClick={() => onAnswer(false)}>
+          No
+        </button>
+        <button type="button" className="settings-btn" disabled={busy} onClick={() => onAnswer(true)}>
+          Yes
+        </button>
+      </span>
+    </div>
+  )
+}
+
+export function SheetFrame({ title, busy, footer, onClose, children }: { title: string; busy: boolean; footer: ReactNode; onClose(): void; children: ReactNode }) {
+  return createPortal(
+    <Modal
+      open
+      title={title}
+      className="group-dialog group-sheet settings-scope"
+      closeDisabled={busy}
+      onClose={() => {
+        if (!busy) onClose()
+      }}
+      footer={footer}
+    >
+      {children}
+    </Modal>,
+    document.body
+  )
+}
+
+function EditSheet({ view, botId, onClose }: { view: GroupView; botId: string; onClose(): void }) {
+  const { groupId } = view.group
+  const online = useGroupsStore((s) => s.online)
+  const offers = useOffered(groupId)
+  const { value: rights, failed, reload } = useGroupRead('groups.rights.read', { groupId, botId })
+  const { value: listed } = useGroupRead('groups.roles.list', offers('groups.roles.list') ? { groupId } : undefined)
+  /** `from`: the sheet as it was when this was begun. `rolesVersion`: that of the roles as they were looked at. */
+  const [edited, setEdited] = useState<{ from: BotRights; form: Form; rolesVersion?: number }>()
+  /** Sent, and never answered: it is finished first, exactly as it was sent. */
+  const [sent, setSent] = useState<(Omit<BotRightsChange, 'groupId'> & { expectedVersion: number }) | undefined>(() => leftOpen('groups.rights.save', { groupId, botId }))
+  const [busy, setBusy] = useState(false)
+  const [problem, setProblem] = useState(sent ? CANT_CONFIRM : '')
+  const [record, setRecord] = useState(false)
+  const alert = useRef<HTMLParagraphElement>(null)
+  useEffect(() => {
+    if (problem) alert.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [problem])
+  const bot = view.group.bots.find((b) => b.botId === botId)
+  // Taken out of the Group meanwhile.
+  useEffect(() => {
+    if (!bot) onClose()
+  }, [bot, onClose])
+  // Who can use it was shown to somebody who may change it. Nothing of that stays with one who may not any more.
+  const ended = !!rights && !rights.canEdit
+  useEffect(() => {
+    if (!ended) return
+    setEdited(undefined)
+    setSent(undefined)
+    setProblem('')
+  }, [ended])
+  if (!bot) return null
+  const form = ended ? formOf(rights) : sent ? rights && formSent(sent, formOf(rights)) : edited ? (rights ? live(edited.form, rights) : edited.form) : rights && formOf(rights)
+  const missing = form && edited && !sent ? unfinished(form, rights) : undefined
+  // Another sheet meanwhile is shown before saving. Any change in the Group makes a newer version, also one that leaves
+  // this sheet as it was: that is no reason to begin again.
+  const outdated = !!edited && !!rights && !sent && !alike(edited.from, rights)
+  const canEdit = !!rights?.canEdit && offers('groups.rights.save')
+  // A yes to a role is one to who was in it then. Also somebody who left and came back is another one, under the same name.
+  const recheck = rights?.personal && edited && !sent && listed && listed.version !== edited.rolesVersion ? chosenRoles(edited.form, listed.roles) : []
+  const settle = (answer: Changed<'groups.rights.save' | 'groups.rights.agree'>, saved: boolean) => {
+    setBusy(false)
+    if ('unknown' in answer) return setProblem(CANT_CONFIRM)
+    if ('refused' in answer) {
+      if (answer.refused === 'not_confirmed') return setProblem(sent && saved ? CANT_CONFIRM : refusedWords(answer.refused))
+      if (saved) setSent(undefined)
+      reload()
+      return setProblem(refusedWords(answer.refused))
+    }
+    const shown = showPermission('groups.rights.read', { groupId, botId }, answer.done)
+    permissionsChanged({ groupId, what: 'approvals' })
+    if (saved) onClose()
+    // Only the answer changed: what is being edited goes on from the version it made.
+    else if (shown) setEdited((now) => now && { ...now, from: answer.done })
+  }
+  async function save() {
+    if (!form || !rights) return
+    const change = sent ?? {
+      botId, expectedVersion: rights.version,
+      ...(rights.personal ? { rolesVersion: listed?.version } : {}),
+      ...changeOf(asShown(form, view, listed?.roles, rights), rights.personal)
+    }
+    setBusy(true)
+    setProblem('')
+    const answer = await changePermissions('groups.rights.save', botId, { groupId, ...change })
+    if ('unknown' in answer) setSent(change)
+    settle(answer, true)
+  }
+  async function agree(agreementId: string, yes: boolean) {
+    setBusy(true)
+    setProblem('')
+    settle(await changePermissions('groups.rights.agree', agreementId, { groupId, botId, expectedVersion: rights!.version, agreementId, yes }), false)
+  }
+  const roles = listed?.roles ?? []
+  // The record is for the bot's owner and the Group owner.
+  const mayAudit = offers('groups.receipts.list') && (bot.ownerMemberId === view.group.myMemberId || rights?.groupOwner === view.group.myMemberId)
+  return (
+    <SheetFrame
+      title={bot.name}
+      busy={busy}
+      onClose={onClose}
+      footer={
+        <>
+          {outdated && (
+            <button type="button" className="settings-btn" onClick={() => (setEdited(undefined), setProblem(''))}>
+              See the new version
+            </button>
+          )}
+          {canEdit && (
+            <button type="button" className="settings-btn ui-btn-primary" disabled={busy || !online || outdated || !!recheck.length || (!!rights?.personal && !sent && !listed) || !!missing || (!edited && !sent && !rights?.abilities.some((a) => a.paused && !a.scope?.some((s) => s.tool?.changed)))} onClick={() => void save()}>
+              {sent ? 'Try again' : 'Save'}
+            </button>
+          )}
+        </>
+      }
+    >
+      {!form || !rights ? (
+        failed ? (
+          <p role="alert">
+            Can’t show this right now.{' '}
+            <button type="button" className="group-approval-quiet" onClick={reload}>
+              Try again
+            </button>
+          </p>
+        ) : (
+          <DelayedLoader size="small" label="Loading" />
+        )
+      ) : (
+        <>
+          {offers('groups.rights.agree') && rights.agreements.map((a) => (
+            <Agreement
+              key={a.agreementId}
+              view={view}
+              agreement={{ ...a, roleName: roles.find((r) => r.roleId === a.roleId)?.name }}
+              botName={bot.name}
+              busy={busy || !online || !canEdit}
+              onAnswer={(yes) => void agree(a.agreementId, yes)}
+            />
+          ))}
+          {canEdit ? (
+            <SheetForm
+              view={view}
+              form={form}
+              rights={rights}
+              roles={roles}
+              disabled={busy || !!sent}
+              onChange={(next) => setEdited({ from: edited?.from ?? rights, form: next, rolesVersion: edited ? edited.rolesVersion : listed?.version })}
+            />
+          ) : (
+            <SheetToRead
+              form={rights.set === false ? { ...form, abilities: [] } : form}
+              owner={rights.personal && bot.ownerMemberId !== view.group.myMemberId ? view.group.members.find((m) => m.memberId === bot.ownerMemberId)?.name : undefined} />
+          )}
+          {canEdit && rights.personal && bot.ownerMemberId === view.group.myMemberId && <GroupCalendars groupId={groupId} disabled={busy || !!sent || !online} onChanged={reload} />}
+          {mayAudit && (
+            <section className="group-sheet-part">
+              <button type="button" className="group-approval-quiet" aria-expanded={record} onClick={() => setRecord((open) => !open)}>
+                Record
+              </button>
+              {record && <BotRecord view={view} botId={botId} />}
+            </section>
+          )}
+          {missing && !outdated && !problem && <p role="status">{missing}</p>}
+          {!!recheck.length && !outdated && !problem && (
+            <p role="alert">
+              The Group just changed. Check who is in {recheck.map((r) => r.name).join(' and ')} above before you save.{' '}
+              <button type="button" className="group-approval-quiet" onClick={() => setEdited((now) => now && { ...now, rolesVersion: listed?.version })}>
+                Go on
+              </button>
+            </p>
+          )}
+          {(problem || outdated) && (
+            <p ref={alert} role="alert">
+              {problem === CHANGED_AT_ONCE && !outdated ? GROUP_CHANGED : problem || CHANGED_AT_ONCE}
+            </p>
+          )}
+        </>
+      )}
+    </SheetFrame>
+  )
+}
+
+/** Adds one of this person's own bots, with the same sheet. It starts fresh: nothing it knows comes along. */
+function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void; offered: boolean }) {
+  const { group, channel } = view
+  const { groupId } = group
+  const online = useGroupsStore((s) => s.online)
+  const offers = useOffered(groupId)
+  const { value, failed, reload } = useGroupRead('groups.personal.list', offered ? { groupId } : undefined)
+  const { value: listed, reload: readRoles } = useGroupRead('groups.roles.list', offered && offers('groups.roles.list') ? { groupId } : undefined)
+  const [left] = useState(() => leftOpen('groups.personal.add', { groupId }))
+  const [chosen, setChosen] = useState(left?.mousseBotId ?? '')
+  const [snapshotId, setSnapshotId] = useState('')
+  const [form, setForm] = useState<Form>()
+  /** Sent, and never answered: it is finished first, exactly as it was sent. */
+  const [sent, setSent] = useState<Omit<GroupPermissionCalls['groups.personal.add'][0], 'opId'> | undefined>(left)
+  const busy = useBotSheet(s => !!s.adding)
+  const [problem, setProblem] = useState(left ? CANT_CONFIRM : '')
+  /** Added, but not put in the chosen channel yet. Shows Close only so it is never added again. */
+  const [added, setAdded] = useState<{ botName: string; placement: 'pending' | 'refused' }>()
+  const place = sent ? group.channels.find((c) => c.channelId === sent.channelId) : channel
+  // One that was sent may count as joined already, before this window was told that it went through.
+  const bots = value?.bots.filter((b) => !b.joined || b.mousseBotId === sent?.mousseBotId) ?? []
+  const bot = bots.find((b) => b.mousseBotId === chosen)
+  const now = bot && value && (sent ? formSent(sent, value.template) : live(form ?? { ...formOf(value.template), about: bot.about }, value.template))
+  const changed = !!bot && !sent && (!snapshotId || snapshotId !== value?.snapshotId || listed?.version !== value?.rolesVersion)
+  const missing = now && !sent ? unfinished(now) : undefined
+  async function add() {
+    const { at, adding } = useBotSheet.getState()
+    if (!offered || !at || !('add' in at) || at.groupId !== groupId || adding || !now || !bot || changed) return
+    useBotSheet.setState({ adding: true })
+    setProblem('')
+    const change = sent ?? { snapshotId, groupId, channelId: channel.channelId, mousseBotId: bot.mousseBotId, ...changeOf(asShown(now, view, listed?.roles), true) }
+    const answer = await changePermissions('groups.personal.add', bot.mousseBotId, change)
+    if (useBotSheet.getState().at !== at) return
+    useBotSheet.setState({ adding: false })
+    if ('unknown' in answer) {
+      setSent(change)
+      return setProblem(CANT_CONFIRM)
+    }
+    if ('refused' in answer) {
+      if (answer.refused !== 'not_confirmed') {
+        setSent(undefined)
+        // It may be here already, from another of this person's computers.
+        reload()
+      }
+      return setProblem(sent && answer.refused === 'not_confirmed' ? CANT_CONFIRM : refusedWords(answer.refused))
+    }
+    void useGroupsStore.getState().reread()
+    permissionsChanged({ groupId, what: 'audience' })
+    if (answer.done.placed === false && answer.done.placement) {
+      setSent(undefined)
+      return setAdded({ botName: bot.name, placement: answer.done.placement })
+    }
+    onClose()
+  }
+  // Admission itself can invalidate the offer. Hide the form during that
+  // refresh without turning a pending operation into a retry on remount.
+  if (busy) return (
+    <SheetFrame title="Adding your bot" busy footer={null} onClose={onClose}>
+      <DelayedLoader size="small" label="Adding your bot" />
+    </SheetFrame>
+  )
+  if (!offered) return null
+  const where = place ? `#${place.name}` : 'that channel'
+  return (
+    <SheetFrame
+      title={added ? `${added.botName} added` : place ? 'Add your bot to #' + place.name : 'Add your bot'}
+      busy={busy}
+      onClose={onClose}
+      footer={
+        added ? (
+          <button type="button" className="settings-btn" onClick={onClose}>
+            Close
+          </button>
+        ) : (
+          <button type="button" className="settings-btn ui-btn-primary" disabled={busy || !online || !now || changed || !!missing} onClick={() => void add()}>
+            {sent ? 'Try again' : `Add ${bot?.name ?? 'bot'}`}
+          </button>
+        )
+      }
+    >
+      {added ? (
+        <p role="status">
+          {added.placement === 'pending'
+            ? `${added.botName} was added, but it isn’t in ${where} yet.`
+            : `${added.botName} was added, but it couldn’t be put in ${where}. You can add it there from the channel.`}
+        </p>
+      ) : !value ? (
+        failed ? <p role="alert">Can’t show your bots right now.</p> : <DelayedLoader size="small" label="Loading" />
+      ) : !bots.length ? (
+        <p>All of your bots are here already.</p>
+      ) : (
+        <>
+          <Select
+            ariaLabel="Your bot"
+            placeholder="Choose a bot"
+            value={chosen}
+            disabled={busy || !!sent}
+            onChange={(id) => (setChosen(id), setSnapshotId(value.snapshotId), setForm(undefined), setProblem(''))}
+            options={bots.map((b) => ({
+              value: b.mousseBotId,
+              textValue: b.name,
+              label: (
+                <span className="group-own-bot">
+                  <BotFace look={parseWireBotLook(b.look) ?? DEFAULT_BOT_LOOK} state="idle" size={20} view="head" still />
+                  {b.name}
+                </span>
+              )
+            }))}
+          />
+          {changed && (
+            <p role="alert">
+              Something changed while this was open. Check what is chosen below before you add it.{' '}
+              <button
+                type="button"
+                className="group-approval-quiet"
+                disabled={busy}
+                onClick={() => {
+                  setProblem('')
+                  if (listed?.version === value.rolesVersion) return setSnapshotId(value.snapshotId)
+                  reload()
+                  readRoles()
+                }}
+              >
+                Go on
+              </button>
+            </p>
+          )}
+          {now && (
+            <>
+              <GroupFact icon={Eye}>You read every conversation here that it is in, and its readers see your name.</GroupFact>
+              <GroupFact icon={Lock}>What it reads here stays with this Group.</GroupFact>
+              <SheetForm view={view} form={now} rights={value.template} roles={listed?.roles ?? []} disabled={busy || !!sent} onChange={setForm} />
+              <GroupCalendars groupId={groupId} disabled={busy || !!sent || !online} onChanged={reload} />
+            </>
+          )}
+        </>
+      )}
+      {!added && missing && !problem && <p role="status">{missing}</p>}
+      {!added && problem && <p role="alert">{problem}</p>}
+    </SheetFrame>
+  )
+}
+
+export function GroupBotSheet({ view }: { view: GroupView }) {
+  const at = useBotSheet((s) => s.at)
+  const adding = useBotSheet((s) => s.adding)
+  const offers = useOffered(view.group.groupId)
+  const close = useRef(() => openBotSheet(undefined)).current
+  const here = at?.groupId === view.group.groupId ? at : undefined
+  // Another Group is on screen.
+  useEffect(() => {
+    if (at && !here) close()
+  }, [at, here, close])
+  // `GroupPhoneBot` shows that one.
+  if (!here || 'reviewId' in here) return null
+  if ('add' in here) {
+    const offered = offers('groups.personal.add')
+    return offered || adding ? <AddSheet view={view} onClose={close} offered={offered} /> : null
+  }
+  return offers('groups.rights.read') ? <EditSheet key={here.botId} view={view} botId={here.botId} onClose={close} /> : null
+}

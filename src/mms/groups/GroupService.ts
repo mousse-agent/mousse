@@ -13,9 +13,19 @@ import {
   type GroupWatchReply
 } from '../../shared/groups'
 import { DomainRpcError } from '../protocol/domainRegistry'
-import { validPermissionInput } from './validation'
-import type { GroupAudience, GroupPermissionCalls } from '../../shared/groupPermissions'
-import { command, groupClientInstalled, groupServerLocalOnly, groupProfileProvisioned, Replies, spawnGroupClient, type GroupChild } from './pipe'
+import { validPermissionInput, validPhoneProposal } from './validation'
+import { admissionOps, livePersonal, phoneOps, type PersonalOp, type PersonalProfile, type PhonePeer } from './runtime/livePersonal'
+import { draftOps, nativeDraft, type DraftOp } from './runtime/nativeDraft'
+import { createRoleHandlers } from './runtime/roles'
+import type { GroupAudience, GroupPermissionCalls, GroupPermissionEvent } from '../../shared/groupPermissions'
+import { DelegationWakes } from './runtime/wakes'
+import { sameReader, type OwnerSession } from './runtime/ownerSession'
+import { calendarSettings, type CalendarIdentity, type CalendarSettingsScope } from './runtime/calendarSettings'
+import { revisionFromValue } from '../integrations/revision'
+import { personalMethods, type PersonalManagementPort } from './runtime/personalManagement'
+import { PhoneReviews } from './runtime/phoneReviews'
+import { PrivateSessions, approvalOps, privateCapabilities, publicationCapabilities, requestOps, type Dispatch, type PrivateOp, type PublicationOp } from './runtime/session'
+import { command, groupClientInstalled, groupServerLocalOnly, groupProfileProvisioned, provisionEmptyProfile, Replies, spawnGroupClient, type GroupChild } from './pipe'
 import type { GroupMessageCache } from './messageCache'
 import type { UnsentMessages } from './unsentMessages'
 import { chatMethods, methods, readChannelAudience, validAudienceInput, validCachedInput, validInput, validReply, validUnwatchReply, validWatchAck, validWatchInput, watchEvent } from './validation'
@@ -25,15 +35,26 @@ export type { GroupWatchEvent } from '../../shared/groups'
 const errors = new Set([
   'invalid',
   'invalid_request',
+  'invalid_name',
+  'pairing_failed',
   'unavailable',
   'unsupported',
   'access_denied',
   'busy',
   'stale_revision',
+  'readers_changed',
+  'readers_not_ready',
+  'approval_void',
+  'owner_changed',
   'cannot_check',
+  'not_available',
+  'earlier_access',
   'id_conflict',
   'limit',
   'trust_failed',
+  'changed',
+  'blocked_address',
+  'not_confirmed',
   'storage_unavailable',
   // Group management: a page or operation this client cannot use with this server.
   'update_required',
@@ -69,9 +90,10 @@ export const MANAGED_OPS = ['groups.create', 'groups.create.status', 'groups.pas
 // Only the local responder service uses the bot key. None of these calls is in the window's method list.
 type ResponderOp = 'groups.bots.register' | 'groups.bots.list' | 'groups.bots.mentions' | 'groups.bots.reply' | 'groups.bots.reply.status'
 const roleOps = ['groups.roles.list', 'groups.roles.save', 'groups.roles.remove'] as const
-const rightOps = ['groups.rights.read', 'groups.rights.save'] as const
+const rightOps = ['groups.rights.read', 'groups.rights.save', 'groups.rights.agree', 'groups.receipts.list'] as const
 const permissionOps = [...roleOps, ...rightOps, 'groups.features', 'groups.commands.status'] as const
 export type ManagedOp =
+  | PersonalOp
   | (typeof permissionOps)[number]
   | ResponderOp
   | (typeof MANAGED_OPS)[number]
@@ -184,6 +206,8 @@ const PIPE_VERSION = 2
 const REPLY_PARTS = 'groups.reply.parts'
 /** The client takes a request in parts, so one save can name everyone in a large Group. */
 const REQUEST_PARTS = 'groups.request.parts'
+const calendarOperations = ['groups.wake.verified', 'groups.wake.open', 'groups.owner.receipts.record'] as const
+type CalendarOperation = typeof calendarOperations[number]
 
 function hello(value: unknown): value is { version: typeof PIPE_VERSION; capabilities: GroupCapability[] } {
   if (
@@ -199,7 +223,8 @@ function hello(value: unknown): value is { version: typeof PIPE_VERSION; capabil
   // Keep unknown operation names in the child's list. Windows get only the operations they can use.
   return (
     Array.isArray(caps) &&
-    caps.length <= 64 &&
+    // Private operations and proof capabilities share this bounded list with chat and roles.
+    caps.length <= 128 &&
     new Set(caps).size === caps.length &&
     caps.every((cap) => typeof cap === 'string' && cap.length <= 64 && /^groups(?:\.[a-z][a-z0-9_]*)+$/u.test(cap))
   )
@@ -301,7 +326,7 @@ class Session {
   }
 
   async call<T>(
-    method: GroupMethod | ManagedOp | 'groups.audience',
+    method: GroupMethod | ManagedOp | PrivateOp | PublicationOp | CalendarOperation | DraftOp | 'groups.wake.take' | 'groups.audience',
     input: unknown,
     requireChat: boolean,
     valid: (value: unknown) => value is T,
@@ -405,7 +430,7 @@ class Session {
   }
 
   private exchange<T>(
-    op: GroupMethod | ManagedOp | 'groups.audience' | 'hello' | typeof GROUP_WATCH | typeof GROUP_UNWATCH,
+    op: GroupMethod | ManagedOp | PrivateOp | PublicationOp | CalendarOperation | DraftOp | 'groups.wake.take' | 'groups.audience' | 'hello' | typeof GROUP_WATCH | typeof GROUP_UNWATCH,
     input: unknown,
     valid: (value: unknown) => value is T,
     hold?: Pending['hold']
@@ -472,7 +497,7 @@ class Session {
     // when one is waiting, or is answered directly by the pass broker when idle (e.g. live-watch renewal).
     if (value && typeof value === 'object' && !Array.isArray(value) && 'ev' in value && !('re' in value)) {
       const raw = value as Record<string, unknown>
-      const event = raw.ev === 'groups.changed' ? undefined : passNeeded(raw, this.events.linkGeneration)
+      const event = raw.ev === 'groups.changed' || raw.ev === 'groups.wake' ? undefined : passNeeded(raw, this.events.linkGeneration)
       if (event) {
         const request = this.queue[0]
         if (this.timer && request) {
@@ -586,6 +611,8 @@ type Watch = {
   // The channel on screen of each window that has one, the latest last.
   shown: Map<string, string>
   ready: Promise<void>
+  // A permission event can invalidate a pending editor read without changing the revision.
+  permissionEpoch?: symbol
   // The client goes on with it, and with more channels, without missing anything.
   resumes?: boolean
   // Set while it is replaced by one with more channels: the old one's tag, whose end is not this watch's.
@@ -639,6 +666,118 @@ type WatchFrom = Pick<GroupWatchReply, 'channels' | 'revision'>
 
 export class GroupService {
   private session?: Session
+  readonly phoneReviews = new PhoneReviews()
+  private personalProfile?: PersonalProfile
+  private readonly calendarLogins = new WeakMap<CalendarSettingsScope, string>()
+  private readonly trackedPhones = new WeakMap<AbortSignal, Set<string>>()
+
+  setPersonalProfile(profile: PersonalProfile) {
+    if (this.personalProfile !== profile) this.stopDrafts()
+    if (this.personalProfile !== profile) for (const entry of this.calendars.values()) entry.close()
+    this.personalProfile = profile
+  }
+
+  async phoneAvailable() {
+    if (!this.personalProfile || this.disposed) return false
+    const caps = await this.listed()
+    return privateCapabilities(caps) && [...admissionOps, ...phoneOps, 'groups.roles.list',
+      'groups.rights.read', 'groups.rights.save'].every(key => caps.includes(key))
+  }
+
+  async phoneRequest(method: string, raw: unknown, peer: PhonePeer) {
+    if (!validPhoneProposal(method, raw) || peer.agent !== false || peer.caller.fullControl !== true ||
+        peer.caller.starter !== peer.caller.node || peer.lifetime.aborted || !peer.evidence()) throw failure('not_available')
+    const input = structuredClone(raw) as { groupId: string }
+    const { groupId } = input
+    const session = await this.permissionSession(groupId, peer.lifetime)
+    if (!session?.still() || !session.roles || !session.rights) throw failure('not_available')
+    const reader = await this.privateSession(groupId, peer.lifetime)
+    if (!reader || reader.lifetime.aborted) throw failure('not_available')
+    const owner = await this.liveOwner(groupId, session, reader.lifetime)
+    if (!owner) throw failure('not_available')
+    const roles = createRoleHandlers({
+      ...session, groupId,
+      current: async signal => {
+        const info = await this.call('groups.info', { groupId }, signal, true)
+        if (info.groupId !== groupId || !session.still() ||
+            (session.watchRevision !== undefined && BigInt(info.revision) < BigInt(session.watchRevision)))
+          throw failure('cannot_check')
+        return { revision: info.revision, role: info.role, botIds: [] }
+      }
+    })
+    const list = roles['groups.roles.list']
+    if (!list) throw failure('not_available')
+    return owner.phone(this.phoneReviews, peer, method, input, () => list({ groupId }, reader.lifetime))
+  }
+
+  async liveOwner(groupId: string, session: {
+    ownerTools?: boolean; rights?: boolean; personalOps?: readonly string[]; still(): boolean
+  }, lifetime: AbortSignal, draftOnly = false) {
+    const profile = this.personalProfile
+    const methods = session.personalOps
+    if (!profile || !methods || !admissionOps.every(op => methods.includes(op))) return
+    let release: (() => void) | undefined
+    return livePersonal({
+      profileId: this.profileId, groupId, lifetime,
+      methods: session.ownerTools && session.rights ? [...methods, 'groups.owner.tools.observe'] : methods,
+      current: () => session.still() && this.personalProfile === profile,
+      calendars: identity => {
+        if (draftOnly) return
+        const previous = this.calendars.get(groupId)
+        const scope = session.ownerTools && session.rights ? profile.calendarOwner?.({ ...identity }) : undefined
+        const key = revisionFromValue(identity)
+        const login = scope && this.calendarLogins.get(scope)
+        if (!scope || scope.ownerId !== identity.owner || scope.groupId !== groupId ||
+            scope.profileId !== this.profileId || scope.isolatedProfileId === identity.nativeProfile ||
+            (login !== undefined && login !== key)) {
+          previous?.close()
+          return
+        }
+        if (previous?.scope !== scope || previous.key !== key || !previous.still()) {
+          previous?.close()
+          if (!this.bindCalendarOwner(scope, key)) return
+          this.calendarLogins.set(scope, key)
+        }
+        const entry = this.calendars.get(groupId)
+        release = entry?.close
+        return entry?.settings.personal()
+      },
+      invalidateCalendars: () => release?.(),
+      send: (op, input, signal, guard) => this.clientRequest(op, input, {
+        still: () => !signal.aborted && !lifetime.aborted && session.still() && this.personalProfile === profile &&
+          (!guard || guard())
+      }),
+      track: (period, binding, phoneIdentity) => {
+        const tracked = this.trackedPhones.get(period) ?? new Set<string>()
+        if (tracked.has(binding) || period.aborted) return
+        this.trackedPhones.set(period, tracked)
+        tracked.add(binding)
+        period.addEventListener('abort', () => {
+          if (this.disposed || this.personalProfile !== profile) return
+          void this.clientRequest('groups.personal.phone.revoke', { binding, phoneIdentity, groupIds: [groupId] })
+            .catch(() => this.readers.invalidate(groupId))
+        }, { once: true })
+      }
+    }, profile)
+  }
+  private readonly personalOwners = new Map<string, { port: PersonalManagementPort; close(): void }>()
+  private readonly calendars = new Map<string, {
+    scope: CalendarSettingsScope
+    key: string
+    settings: NonNullable<ReturnType<typeof calendarSettings>>
+    still: () => boolean
+    close: () => void
+  }>()
+  private readonly readers = new PrivateSessions(groupId => {
+    if (groupId === undefined) {
+      for (const owner of this.personalOwners.values()) owner.close()
+      for (const entry of this.calendars.values()) entry.close()
+    } else {
+      this.personalOwners.get(groupId)?.close()
+      this.calendars.get(groupId)?.close()
+    }
+  })
+  readonly delegationWakes: DelegationWakes
   private readonly watches = new Map<string, Watch>()
   private readonly passQueues = new Map<Session, { chain: Promise<void>; pending: number }>()
   private readonly discoveredIds = new Set<string>()
@@ -666,7 +805,9 @@ export class GroupService {
     private readonly start: (home: string) => GroupChild | undefined = spawnGroupClient,
     private readonly installed: () => boolean = groupClientInstalled,
     private readonly provisioned: (home: string) => boolean = groupProfileProvisioned
-  ) {}
+  ) {
+    this.delegationWakes = new DelegationWakes(profileId)
+  }
 
   private broker?: PassBrokerFn
   private hostedInvites?: () => boolean
@@ -717,6 +858,9 @@ export class GroupService {
    */
   async retire(): Promise<void> {
     this.era++
+    this.stopDrafts()
+    this.delegationWakes.invalidate()
+    this.readers.clear()
     this.discoveredIds.clear()
     // An ending client tells the windows itself. An idle one keeps running, so they are told here.
     if (!this.slots.active && !this.watches.size) return this.changed()
@@ -735,6 +879,10 @@ export class GroupService {
   /** Whether this app ships the chat Group client, whether or not this profile has a chat profile yet. */
   clientShipped(): boolean {
     return this.installed()
+  }
+
+  prepareLocalProfile() {
+    if (!this.disposed && this.clientShipped() && !this.clientInstalled()) provisionEmptyProfile(this.home)
   }
 
   private readonly changed = (reason: 'send' | 'open' | 'list' | 'disconnect' = 'disconnect') => {
@@ -897,7 +1045,10 @@ export class GroupService {
             queueMicrotask(() => this.mayWorkNow(input.groupId))
           },
           (error: unknown) => {
-            if (this.watches.get(input.groupId) === created) this.watches.delete(input.groupId)
+            if (this.watches.get(input.groupId) === created) {
+              this.readers.invalidate(input.groupId)
+              this.watches.delete(input.groupId)
+            }
             throw error
           }
         )
@@ -950,6 +1101,9 @@ export class GroupService {
 
   /** A change could not reach a window: every window of this profile reads its Groups again. */
   stale() {
+    this.stopDrafts()
+    this.delegationWakes.invalidate()
+    this.readers.clear()
     this.changed('disconnect')
   }
 
@@ -987,6 +1141,7 @@ export class GroupService {
   // keeps the watch until it ends it, and a later window reuses it.
   private release(groupId: string, watch: Watch) {
     if (watch.windows.size || watch.leaving) return
+    this.readers.invalidate(groupId)
     watch.leaving = new Promise<void>((resolve) => (watch.left = resolve))
     const finish = () => {
       if (this.watches.get(groupId) === watch) this.watches.delete(groupId)
@@ -1017,7 +1172,154 @@ export class GroupService {
     }
   }
 
+  private readonly draftJobs = new Map<string, { groupId: string; stop: AbortController }>()
+  private readonly draftQueues = new WeakMap<Session, Promise<void>>()
+
+  private stopDrafts(groupId?: string) {
+    for (const [id, job] of this.draftJobs) {
+      if (groupId && job.groupId !== groupId) continue
+      this.draftJobs.delete(id)
+      job.stop.abort()
+    }
+  }
+
+  private startDraft(session: Session, groupId: string, jobId: string) {
+    const profile = this.personalProfile
+    const open = profile?.drafts
+    if (!open || this.draftJobs.has(jobId)) return
+    const generation = this.linkGeneration?.()
+    const stop = new AbortController()
+    const job = { groupId, stop }
+    this.draftJobs.set(jobId, job)
+    const current = () => !stop.signal.aborted && !this.disposed && this.session === session && !session.over &&
+      this.personalProfile === profile && generation === this.linkGeneration?.()
+    // A restart can announce many jobs before hello returns. Keep them off
+    // the serial reader and avoid exhausting the client's request slots.
+    const previous = this.draftQueues.get(session) ?? Promise.resolve()
+    const watch = this.watches.get(groupId)
+    const task = previous.then(async () => {
+      if (!current()) return
+      // The native restart scan emits draft notices before the watch reply.
+      // Wait off the reader and never use a replacement watch for this notice.
+      if (watch && !watch.watchId) await watch.ready
+      if (!current() || (watch && this.watches.get(groupId) !== watch)) return
+      const offer = await this.permissionSession(groupId, stop.signal)
+      if (!offer?.draftWorker || !offer.still() || !current()) return
+      const owner = await this.liveOwner(groupId, offer, stop.signal, true)
+      if (!owner) return
+      const still = () => current() && offer.still()
+      if (!still()) return
+      await nativeDraft(groupId, jobId, open(), owner, still, async (op, input, guard) => {
+        const reply = await session.call(op, input, true,
+          (v): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v) &&
+            (op === draftOps[0] || !Object.keys(v).length), { still: () => still() && guard() })
+        if (!still() || reply.events.length) throw failure()
+        return reply.result
+      })
+    }).catch(() => {
+      // No logs or retries of uncertain writes. Native retains unresolved jobs.
+    }).finally(() => {
+      if (this.draftJobs.get(jobId) === job) this.draftJobs.delete(jobId)
+      stop.abort()
+    })
+    this.draftQueues.set(session, task)
+  }
+
   private pushed(session: Session, value: Record<string, unknown>): boolean {
+    if (value.ev === 'groups.approvals.draft.needed') {
+      const { groupId, jobId } = value
+      if (Object.keys(value).length !== 3 || typeof groupId !== 'string' || !HANDLE.test(groupId) ||
+          typeof jobId !== 'string' || !ID.test(jobId)) return false
+      if (this.session === session && !this.disposed) this.startDraft(session, groupId, jobId)
+      return true
+    }
+    if (value.ev === 'groups.wake') {
+      if (session !== this.session || this.disposed) return true
+      const groupId = value.groupId
+      if (typeof groupId !== 'string') return false
+      const era = this.era
+      const generation = this.linkGeneration?.()
+      const current = () => this.era === era && this.session === session && !session.over &&
+        !this.disposed && generation === this.linkGeneration?.()
+      return this.delegationWakes.accept(value, async (wakeId, signal) => {
+        const entry = this.calendars.get(groupId)
+        const still = () => !signal.aborted && current() && (!entry ||
+          (this.calendars.get(groupId) === entry && entry.still()))
+        if (!still()) throw failure()
+        for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait, signal)
+        if (!still()) throw failure()
+        const reply = await this.workerCall(session, groupId, { still }, 'calendar',
+          entry && (identity => entry.key === revisionFromValue(identity)),
+          guard => session.call('groups.wake.take', { wakeId }, true,
+            (v): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v), guard))
+        if (!still() || reply.events.length) throw failure()
+        return reply.result
+      }, current)
+    }
+    if (session === this.session && typeof value.groupId === 'string' &&
+        (value.reason === 'permissions' || value.reason === 'revision' || value.reason === 'ended')) {
+      this.delegationWakes.invalidate(value.groupId)
+      if (value.what !== 'approvals') this.stopDrafts(value.groupId)
+      const watch = this.watches.get(value.groupId)
+      if (watch?.session === session && (!value.watchId || value.watchId === watch.watchId))
+        this.readers.invalidatePublication(value.groupId)
+    }
+    if (value.ev === 'groups.changed' && value.reason === 'permissions' &&
+        (value.what === 'requests' || value.what === 'approvals')) {
+      if (session !== this.session || session.over || this.disposed) return true
+      const { groupId, watchId, what } = value
+      if (typeof groupId !== 'string' || !ID.test(groupId)) return false
+      if (what === 'approvals') {
+        // A Group broadcast never establishes ownership. Only the profile stream can wake cards.
+        if (watchId === undefined) this.readers.filteredChange(groupId, what)
+      } else {
+        const watch = this.watches.get(groupId)
+        if (!watch || watch.session !== session || (watchId && watchId !== watch.watchId)) return true
+        if (!watchId || !this.liveReaderWatch(watch)) this.readers.invalidate(groupId)
+        else this.readers.filteredChange(groupId, what)
+      }
+      return true
+    }
+    if (value.ev === 'groups.changed' && value.reason === 'permissions' &&
+        (value.what === 'rights' || value.what === 'roles')) {
+      const { groupId, watchId } = value
+      if (session !== this.session) return true
+      if (typeof groupId !== 'string' || !ID.test(groupId)) return false
+      const watch = this.watches.get(groupId)
+      if (!watch || watch.session !== session || (watchId && watchId !== watch.watchId)) return true
+      watch.permissionEpoch = Symbol()
+      if (!watchId || !this.liveReaderWatch(watch)) this.readers.invalidate(groupId)
+      else this.readers.permissionsChanged(groupId, value.what)
+      return true
+    }
+    if (value.ev === 'groups.changed' && value.reason === 'permissions' && value.what === 'features') {
+      const { groupId, watchId } = value
+      if (session !== this.session) return true
+      if (typeof groupId !== 'string' || !ID.test(groupId) ||
+          (watchId !== undefined && (typeof watchId !== 'string' || !/^[1-9]\d{0,19}$/.test(watchId))) ||
+          Object.keys(value).some(key => !['ev', 'reason', 'what', 'groupId', 'watchId'].includes(key)))
+        return false
+      const watch = this.watches.get(groupId)
+      if (!watch || watch.session !== session || (watchId !== undefined && watchId !== watch.watchId)) return true
+      watch.permissionEpoch = Symbol()
+      if (!watchId || !this.liveReaderWatch(watch)) this.readers.invalidate(groupId)
+      else this.readers.permissionsChanged(groupId, 'rights')
+      return true
+    }
+    // Private changes never enter the ordinary Group broadcast, message cache or mention path.
+    if (value.ev === 'groups.changed' && value.reason === 'permissions' && value.what === 'private') {
+      if (session !== this.session) return true
+      const { groupId, watchId, channelId } = value
+      if (typeof groupId !== 'string' || !ID.test(groupId)) return false
+      const watch = this.watches.get(groupId)
+      if (!watch || watch.session !== session) return true
+      if (watchId !== undefined && watchId !== watch.watchId) return true
+      if (!this.liveReaderWatch(watch) || !watchId ||
+          (channelId !== undefined && !watch.channels.some(channel => channel.channelId === channelId)))
+        this.readers.invalidate(groupId)
+      else this.readers.pushed(groupId, value)
+      return true
+    }
     const parsed = watchEvent(value)
     if (!parsed) return false
     if (parsed === 'ignore') {
@@ -1040,6 +1342,7 @@ export class GroupService {
         : pushed
     // Another watch of this Group (an old one ending): not this one's.
     if (watchId && watch.watchId && watchId !== watch.watchId) return true
+    if (event.reason === 'revision' || event.reason === 'ended') this.readers.invalidate(event.groupId)
     if (event.reason === 'ended' && event.error === 'access_denied') this.remember((messages) => messages.forget(event.groupId))
     if ((event.reason === 'message' || event.reason === 'read') && !watch.channels.some((c) => c.channelId === event.channelId))
       return true
@@ -1080,6 +1383,7 @@ export class GroupService {
       if (event.reason === 'read') channel.maxRead = event.maxRead
       else if (BigInt(event.head) > BigInt(channel.head)) channel.head = event.head
     } else if (event.reason === 'revision') {
+      watch.permissionEpoch = Symbol()
       watch.revision = event.revision
       const gone = event.channelsRemoved
       if (!gone?.length) return
@@ -1091,6 +1395,9 @@ export class GroupService {
   }
 
   private acked(watch: Watch, ack: WatchAck) {
+    watch.permissionEpoch = Symbol()
+    if (watch.watchId && watch.watchId !== ack.watchId) this.readers.invalidatePublication(watch.input.groupId)
+    if (watch.revision !== undefined && watch.revision !== ack.revision) this.readers.invalidate(watch.input.groupId)
     watch.channels = ack.channels
     watch.revision = ack.revision
     watch.notLive = ack.notLive
@@ -1201,6 +1508,7 @@ export class GroupService {
   private rewatch(session: Session, watch: Watch, endCode: string, first: () => Promise<void>, then?: GroupWatchEvent) {
     const { groupId } = watch.input
     watch.renewing = true
+    this.readers.invalidate(groupId)
     watch.ready = (async () => {
       try {
         await first()
@@ -1241,6 +1549,7 @@ export class GroupService {
         }, was)
       } catch (error) {
         if (this.watches.get(groupId) !== watch) return
+        this.readers.invalidate(groupId)
         this.watches.delete(groupId)
         watch.left?.()
         if (watch.windows.size && !watch.leaving) {
@@ -1255,6 +1564,9 @@ export class GroupService {
   }
 
   private ended(session: Session) {
+    if (this.session === session) this.stopDrafts()
+    if (this.session === session) this.delegationWakes.invalidate()
+    if (this.session === session) this.readers.clear()
     this.passQueues.delete(session)
     for (const [groupId, watch] of [...this.watches]) {
       if (watch.session !== session) continue
@@ -1289,7 +1601,7 @@ export class GroupService {
    */
   private async passing<T>(
     session: Session,
-    op: GroupMethod | ManagedOp | 'groups.audience',
+    op: GroupMethod | ManagedOp | PrivateOp | 'groups.audience',
     input: unknown,
     requireChat: boolean,
     valid: (value: unknown) => value is T,
@@ -1306,6 +1618,11 @@ export class GroupService {
         return result
       } catch (error) {
         if (!(error instanceof Refused)) throw error
+        const refusal = failure(error.code)
+        if (this.session === session && (!op.startsWith('groups.private.') || !guard || !withdrawn(guard)) &&
+            input && typeof input === 'object' && 'groupId' in input &&
+            typeof input.groupId === 'string' && ['access_denied', 'stale_revision', 'readers_changed', 'owner_changed', 'reset_required', 'trust_failed'].includes(error.code))
+          this.readers.invalidate(input.groupId, refusal)
         // Older clients reject the extra field. Only repeat this read, never drop the server from an add.
         if (deviceList && sent !== input && error.code === 'invalid_request') {
           sent = input
@@ -1325,7 +1642,10 @@ export class GroupService {
           } catch (refusal) {
             const { code: refusalCode, everyGroup } = (refusal ?? {}) as { code?: string; everyGroup?: boolean }
             if (!everyGroup && refusalCode !== 'stale_generation' && without(refusalCode)) continue
-            if (refusalCode && TERMINAL_DENIAL_CODES.has(refusalCode)) throw failure('access_denied')
+            if (refusalCode && TERMINAL_DENIAL_CODES.has(refusalCode)) {
+              if (this.session === session && event?.groupId) this.readers.invalidate(event.groupId)
+              throw failure('access_denied')
+            }
             if (refusalCode === 'stale_generation') throw failure('stale_generation')
             throw failure('pass_required')
           }
@@ -1335,7 +1655,7 @@ export class GroupService {
         if (renewed && without('access_denied')) continue
         if (error.code === 'busy') console.warn('[groups] server busy', { op })
         // Only the fixed code leaves this process; events stay here.
-        throw failure(error.code)
+        throw refusal
       }
     }
   }
@@ -1468,15 +1788,384 @@ export class GroupService {
     return this.clientRequest(op, input, guard)
   }
 
+  subscribePrivate(tell: (event: GroupPermissionEvent) => void): () => void {
+    const readers = this.readers.subscribe(tell)
+    const reviews = this.phoneReviews.subscribe(tell)
+    return () => { readers(); reviews() }
+  }
+
+  private liveReaderWatch(watch: Watch): boolean {
+    return !!watch.watchId && watch.revision !== undefined && watch.windows.size > 0 &&
+      !watch.leaving && !watch.renewing && !watch.replacing && !watch.notLive
+  }
+
+  /** Bind the authenticated owner stream independently of calendar availability.
+   * A replacement must also revoke calls holding the previous port. */
+  async bindPersonalOwner(port: PersonalManagementPort) {
+    const { groupId, profileId, lifetime, memberId, stay } = port
+    if (profileId !== this.profileId || this.disposed || lifetime.aborted) return
+    const previous = this.personalOwners.get(groupId)
+    const reader = await this.privateSession(groupId, lifetime)
+    if (!reader || reader.lifetime.aborted || this.personalOwners.get(groupId) !== previous ||
+        port.profileId !== profileId || port.groupId !== groupId || port.memberId !== memberId ||
+        port.stay !== stay || port.lifetime !== lifetime) return
+    this.personalOwners.get(groupId)?.close()
+    const stop = new AbortController()
+    const close = () => {
+      reader.lifetime.removeEventListener('abort', close)
+      if (this.personalOwners.get(groupId)?.close === close) this.personalOwners.delete(groupId)
+      stop.abort()
+    }
+    const bound: PersonalManagementPort = {
+      get groupId() { return port.groupId },
+      get profileId() { return port.profileId },
+      get memberId() { return port.memberId },
+      get stay() { return port.stay === stay && port.memberId === memberId && port.lifetime === lifetime ? stay : '' },
+      get methods() { return port.methods },
+      lifetime: stop.signal, chat: port.chat, stream: port.stream,
+      classify: port.classify.bind(port), read: port.read.bind(port), save: port.save.bind(port)
+    }
+    this.personalOwners.set(groupId, { port: bound, close })
+    reader.lifetime.addEventListener('abort', close, { once: true })
+    if (reader.lifetime.aborted) close()
+    return close
+  }
+
+  personalOwner(groupId: string) {
+    return this.personalOwners.get(groupId)?.port
+  }
+
+  /** Installed only by the local owner service. A Group offer cannot supply
+   * providers, credentials or the authority to start an interactive login. */
+  bindCalendarOwner(scope: CalendarSettingsScope, key = '') {
+    const { groupId, profileId, ownerId, isolatedProfileId, lifetime } = scope
+    const watch = this.watches.get(groupId)
+    if (profileId !== this.profileId || !watch || !this.liveReaderWatch(watch)) return
+    const { session, watchId, revision, permissionEpoch } = watch
+    const generation = this.linkGeneration?.()
+    const still = () => !this.disposed && !lifetime.aborted && session === this.session &&
+      !session.over && generation === this.linkGeneration?.() && watch === this.watches.get(groupId) &&
+      this.liveReaderWatch(watch) && watch.watchId === watchId && watch.revision === revision &&
+      watch.permissionEpoch === permissionEpoch && scope.ownerId === ownerId &&
+      scope.groupId === groupId && scope.profileId === profileId && scope.isolatedProfileId === isolatedProfileId &&
+      scope.lifetime === lifetime && scope.active(profileId, groupId, isolatedProfileId)
+    this.calendars.get(groupId)?.close()
+    if (!still()) return
+    const settings = calendarSettings({
+      ...scope,
+      active: (profile, group, isolated) => profile === profileId && group === groupId &&
+        isolated === isolatedProfileId && still(),
+      revoke: installation => {
+        this.delegationWakes.invalidate(groupId)
+        scope.revoke(installation)
+      }
+    })
+    if (!settings) return
+    const close = () => {
+      lifetime.removeEventListener('abort', close)
+      if (this.calendars.get(groupId)?.settings !== settings) return
+      this.calendars.delete(groupId)
+      this.delegationWakes.invalidate(groupId)
+      settings.close()
+    }
+    this.calendars.set(groupId, { settings, still, close, scope, key })
+    lifetime.addEventListener('abort', close, { once: true })
+    if (!still()) {
+      close()
+      return
+    }
+    return { signIn: settings.signIn, close }
+  }
+
+  calendarOwner(groupId: string) {
+    const entry = this.calendars.get(groupId)
+    if (!entry) return
+    if (entry.still()) return entry.settings.handlers
+    entry.close()
+  }
+
+  // Only pass_required proves the native worker stopped before writing. These
+  // operations open one enrolled member session, never a join or bot session.
+  private async workerCall<T>(session: Session, groupId: string, guard: GroupSendGuard,
+    scope: 'calendar' | 'publication' | 'features',
+    matches: ((identity: CalendarIdentity) => boolean) | undefined, send: (guard: GroupSendGuard) => Promise<T>): Promise<T> {
+    const broker = this.broker
+    const generation = this.linkGeneration
+    const before = generation?.()
+    const current = () => broker === this.broker && generation === this.linkGeneration &&
+      before === generation?.() && !withdrawn(guard)
+    try {
+      return await send(guard)
+    } catch (error) {
+      if (!(error instanceof Refused) || error.code !== 'pass_required' || error.events.length !== 1 ||
+          !broker || !matches || before === undefined || !current()) throw error
+      const [event] = error.events
+      if (event.purpose !== 'open' || event.groupId !== groupId || !event.spaceId ||
+          event.creationOpId || event.joinOpId) throw error
+      try {
+        await broker(error.events)
+        if (!current()) throw failure()
+        // Proof reads cannot themselves renew or carry an unrelated pass event.
+        const read = async (op: 'groups.features' | 'groups.owner.session') => {
+          const reply = await session.call(op, { groupId }, true,
+            (v): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v),
+            { still: current })
+          if (!current() || reply.events.length) throw failure()
+          return reply.result
+        }
+        if (scope !== 'features') {
+          const offer = await read('groups.features')
+          const methods = offer.methods
+          if (offer.private !== true || (offer.groupId !== undefined && offer.groupId !== groupId) ||
+              offer.partial !== undefined || offer.next !== undefined || !Array.isArray(methods) ||
+              !methods.every(key => typeof key === 'string') || new Set(methods).size !== methods.length ||
+              !privateCapabilities(methods)) throw failure()
+          if (scope === 'publication') {
+            if (!publicationCapabilities(methods)) throw failure()
+          } else if (offer.ownerTools !== true || !['groups.owner.tools.observe', 'groups.rights.read',
+            ...admissionOps.filter(op => op !== 'groups.owner.session'), 'groups.wake.take',
+            ...calendarOperations].every(op => methods.includes(op))) throw failure()
+        }
+        const row = await read('groups.owner.session')
+        const actor = row.actor as Record<string, unknown> | undefined
+        if (row.groupId !== groupId || typeof row.profileId !== 'string' || !ID.test(row.profileId) ||
+            typeof row.ownerId !== 'string' || !/^[a-f0-9]{64}$/.test(row.ownerId) ||
+            typeof row.epoch !== 'string' || !/^[a-f0-9]{64}$/.test(row.epoch) ||
+            typeof actor?.memberId !== 'string' || !ID.test(actor.memberId) ||
+            typeof actor.stay !== 'string' || !ID.test(actor.stay) ||
+            !matches({ profileId: this.profileId, groupId, nativeProfile: row.profileId,
+              owner: row.ownerId, epoch: row.epoch, memberId: actor.memberId, stay: actor.stay }) ||
+            !current()) throw failure()
+      } catch {
+        throw failure('cannot_check')
+      }
+      const result = await send({ still: current })
+      if (!current()) throw failure('cannot_check')
+      return result
+    }
+  }
+
+  /** Local worker only. A wake never gives the window access to sealed request inputs. */
+  async calendarSession(groupId: string, signal: AbortSignal): Promise<(OwnerSession & { nativeProfile: string }) | undefined> {
+    const offer = await this.permissionSession(groupId, signal)
+    if (!offer?.watch || !offer.ownerTools || !offer.calendarWorker || !offer.rights || !offer.still()) return
+    const reader = await this.privateSession(groupId, signal)
+    if (!reader || reader.lifetime.aborted || !offer.still()) return
+    const profile = this.personalProfile
+    const owner = await this.liveOwner(groupId, offer, reader.lifetime)
+    const session = this.session
+    if (!owner || !session || !offer.still() || owner.port.lifetime.aborted) return
+    const stop = new AbortController()
+    const lifetime = AbortSignal.any([signal, owner.port.lifetime, stop.signal])
+    const actor = { memberId: owner.port.memberId, stay: owner.port.stay }
+    return {
+      profileId: this.profileId, nativeProfile: owner.nativeProfile, groupId,
+      ownerId: owner.owner, epoch: owner.epoch, actor, lifetime, now: Date.now,
+      call: async (method, input, abort) => {
+        if (!input || typeof input !== 'object' || !('groupId' in input) || input.groupId !== groupId)
+          throw failure('access_denied')
+        if (method === 'groups.owner.receipts.record') {
+          if (Object.keys(input).length !== 3 || !('opId' in input) || typeof input.opId !== 'string' ||
+              !/^[0-9a-f]{64}$/.test(input.opId) || !('receipt' in input) || !input.receipt ||
+              typeof input.receipt !== 'object' || !('group' in input.receipt) || input.receipt.group !== groupId)
+            throw failure('access_denied')
+        } else if ((method !== 'groups.wake.verified' && method !== 'groups.wake.open') ||
+            !('requestId' in input) || typeof input.requestId !== 'string' || !/^[0-9a-f]{32}$/.test(input.requestId) ||
+            ('fence' in input) !== (method === 'groups.wake.open') ||
+            Object.keys(input).length !== (method === 'groups.wake.open' ? 3 : 2)) throw failure('access_denied')
+        const payload = structuredClone(input)
+        const active = AbortSignal.any([lifetime, abort])
+        const still = () => !active.aborted && offer.still() && this.personalProfile === profile &&
+          actor.memberId === owner.port.memberId && actor.stay === owner.port.stay
+        try {
+          await owner.verify(active)
+          const reply = await this.workerCall(session, groupId, { still }, 'calendar',
+            identity => identity.nativeProfile === owner.nativeProfile && identity.owner === owner.owner &&
+              identity.epoch === owner.epoch && identity.memberId === owner.port.memberId && identity.stay === owner.port.stay,
+            guard => session.call(method, payload, true,
+              (value): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value),
+              guard))
+          if (!still() || reply.events.length) throw failure('cannot_check')
+          await owner.verify(active)
+          if (!still()) throw failure('cannot_check')
+          return reply.result
+        } catch (error) {
+          stop.abort()
+          throw error
+        }
+      }
+    }
+  }
+
+  async calendarPin(identity: CalendarIdentity, selection: {
+    resourceId: string; isolatedProfileId: string; installationId: string; digest: string
+  }, signal: AbortSignal) {
+    const { groupId } = identity
+    const entry = this.calendars.get(groupId)
+    const { resourceId, isolatedProfileId, installationId, digest } = selection
+    if (!entry || signal.aborted || entry.key !== revisionFromValue(identity) || !entry.still() ||
+        entry.scope.isolatedProfileId !== isolatedProfileId || !installationId) return
+    const period = entry.settings.personal()
+    const live = AbortSignal.any([signal, period.lifetime])
+    if (live.aborted || period.installation(resourceId).installationId !== installationId) return
+    const choices = await entry.settings.signIn.discover(installationId, live)
+    if (live.aborted || this.calendars.get(groupId) !== entry || !entry.still()) return
+    const matches = choices?.filter(row => row.calendar === resourceId && row.digest === digest &&
+      row.pin.installationId === installationId && row.pin.profileId === isolatedProfileId &&
+      row.pin.grantId && revisionFromValue(row.pin) === digest)
+    if (matches?.length === 1) return { calendar: resourceId, pin: structuredClone(matches[0].pin) }
+  }
+
+  calendarWork(identity: CalendarIdentity,
+    ...args: Parameters<NonNullable<ReturnType<typeof calendarSettings>>['work']>) {
+    const entry = this.calendars.get(identity.groupId)
+    if (!entry || entry.key !== revisionFromValue(identity) || !entry.still()) return
+    return entry.settings.work(...args)
+  }
+
+  hasCalendarOwner() {
+    for (const groupId of this.calendars.keys()) if (this.calendarOwner(groupId)) return true
+    return false
+  }
+
+  async privateSession(groupId: string, signal?: AbortSignal) {
+    const scope = await this.readerScope(groupId, signal, privateCapabilities)
+    if (scope) return this.readers.open(groupId, signal, scope.dispatch)
+    return undefined
+  }
+
+  /** Composition supplies the verified Group-scoped owner session. A live watch
+   * proves access to the Group, but cannot establish who owns the sealed stream. */
+  async publicationSession(groupId: string, owner: OwnerSession | undefined, signal?: AbortSignal) {
+    const watch = this.watches.get(groupId)
+    if (!this.profileId || signal?.aborted || !watch || !this.liveReaderWatch(watch)) return undefined
+    if (!owner || owner.profileId !== this.profileId || owner.groupId !== groupId ||
+        typeof owner.ownerId !== 'string' || !owner.ownerId.trim() ||
+        typeof owner.epoch !== 'string' || !owner.epoch.trim() ||
+        !(owner.lifetime instanceof AbortSignal) || owner.lifetime.aborted ||
+        typeof owner.call !== 'function' || typeof owner.now !== 'function' ||
+        typeof owner.actor?.memberId !== 'string' || !owner.actor.memberId.trim() ||
+        typeof owner.actor.stay !== 'string' || !owner.actor.stay.trim()) return undefined
+    const { profileId, ownerId, epoch, lifetime, call, now } = owner
+    const pinned = { profileId, groupId, ownerId, epoch, lifetime, call, now, actor: structuredClone(owner.actor) }
+    const changed = new AbortController()
+    const active = AbortSignal.any([pinned.lifetime, changed.signal, ...(signal ? [signal] : [])])
+    const authenticated = () => {
+      if (active.aborted) return false
+      if (this.profileId === profileId && owner.lifetime === pinned.lifetime && sameReader(pinned, owner)) return true
+      changed.abort()
+      return false
+    }
+    const { session, watchId, revision } = watch
+    const scope = await this.readerScope(groupId, active, publicationCapabilities, authenticated, pinned).catch(() => undefined)
+    if (!scope || session !== this.session || watch !== this.watches.get(groupId) ||
+        watchId !== watch.watchId || revision !== watch.revision || !authenticated()) return undefined
+    const publisher = await this.readers.publication(groupId, active, scope.local)
+    if (!publisher || publisher.lifetime.aborted || !authenticated()) return undefined
+    return Object.freeze({ profileId, groupId, ownerId, epoch, ...publisher })
+  }
+
+  async requestSession(groupId: string, signal?: AbortSignal) {
+    const scope = await this.readerScope(groupId, signal, caps =>
+      caps.includes('groups.features') && requestOps.some(key => caps.includes(key)))
+    if (scope) return this.readers.requested(groupId, scope.caps, signal, scope.dispatch)
+    return undefined
+  }
+
+  async approvalSession(signal?: AbortSignal) {
+    // This client's profile-local offer is independent of whichever Group a window shows.
+    const scope = await this.readerScope(undefined, signal, () => true)
+    if (scope) return this.readers.owner(scope.caps, signal, scope.dispatch)
+    return undefined
+  }
+
+  private async readerScope(groupId: string | undefined, signal: AbortSignal | undefined,
+    enabled: (caps: readonly string[]) => boolean, authenticated?: () => boolean, publisher?: OwnerSession) {
+    if (groupId !== undefined && !validPermissionInput('groups.features', { groupId })) throw failure('invalid_params')
+    if (this.disposed || signal?.aborted) throw failure()
+    const era = this.era
+    const generation = this.linkGeneration?.()
+    for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait, signal)
+    if (this.disposed || signal?.aborted || era !== this.era) throw failure()
+    const session = this.connect()
+    const still = () => !this.disposed && !signal?.aborted && this.era === era && this.session === session &&
+      !session.over && generation === this.linkGeneration?.() && (!authenticated || authenticated())
+    const caps = await session.listed()
+    if (!still()) throw failure()
+    if (!enabled(caps)) return undefined
+    let scoped = still
+    if (groupId !== undefined) {
+      const watch = this.watches.get(groupId)
+      if (!watch || watch.session !== session) return undefined
+      await watch.ready
+      const { watchId, revision } = watch
+      scoped = () => still() && watch === this.watches.get(groupId) &&
+        this.liveReaderWatch(watch) && watch.watchId === watchId && watch.revision === revision
+      if (!scoped()) return undefined
+    }
+    const run = async <T>(abort: AbortSignal, send: (guard: GroupSendGuard) => Promise<T>) => {
+      const live = () => scoped() && !abort.aborted
+      if (!live()) throw failure()
+      for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait, abort)
+      if (!live()) throw failure()
+      const slots = this.slots
+      if (slots.active >= 8) throw failure('busy')
+      slots.active++
+      try {
+        const result = await send({ still: live })
+        if (!live()) throw failure()
+        return result
+      } finally {
+        slots.active--
+      }
+    }
+    const dispatch: Dispatch = (op, input, abort) => run(abort, guard => {
+      // An absent receipt is distinct from failure to confirm an operation.
+      const valid = (v: unknown): v is Record<string, unknown> | null =>
+        (op === 'groups.private.status' && v === null) || (!!v && typeof v === 'object' && !Array.isArray(v))
+      return this.passing(session, op, input, groupId !== undefined, valid, guard)
+    })
+    const local = (op: PublicationOp | 'groups.features', input: unknown, abort: AbortSignal) =>
+      run(abort, async guard => {
+        if (!groupId || !publisher) throw failure('access_denied')
+        const reply = await this.workerCall(session, groupId, guard,
+          op === 'groups.features' ? 'features' : 'publication',
+          identity => identity.owner === publisher.ownerId && identity.epoch === publisher.epoch &&
+            identity.memberId === publisher.actor?.memberId && identity.stay === publisher.actor.stay,
+          live => session.call(op, input, true,
+            (value): value is Record<string, unknown> | 'absent' | 'unknown' | 'stale' =>
+              (!!value && typeof value === 'object' && !Array.isArray(value)) ||
+              (op === 'groups.owner.publication.lookup' && (value === 'absent' || value === 'unknown')) ||
+              (op === 'groups.owner.publication.commit' && value === 'stale'), live)).catch((error: unknown) => {
+          // A lost native acknowledgement on a still-live pipe permits only the
+          // adapter's receipt lookup. Never renew a pass or retry the write here.
+          if (error instanceof Refused && error.code === 'unavailable' && !error.events.length && guard.still())
+            throw failure('uncertain')
+          throw error
+        })
+        if (reply.events.length) throw failure('access_denied')
+        return reply.result
+      })
+    return { caps, dispatch, local }
+  }
+
   /** Bind the server's offer and subsequent operations to one Group on one client connection. */
   async permissionSession(groupId: string, signal?: AbortSignal) {
     if (!validPermissionInput('groups.features', { groupId })) throw failure('invalid_params')
     if (this.disposed || signal?.aborted) throw failure()
-    for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait, signal)
-    if (this.disposed || signal?.aborted) throw failure()
+    // Responders can run without a window. A session that started with a
+    // watch must never fall back to that path after losing its watch.
+    const watch = this.watches.get(groupId)
+    const permissionEpoch = watch?.permissionEpoch
+    const watchRevision = watch?.revision
     const era = this.era
+    const generation = this.linkGeneration?.()
+    for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait, signal)
+    if (this.disposed || signal?.aborted || era !== this.era) throw failure()
     const session = this.connect()
-    const still = () => !this.disposed && !signal?.aborted && this.era === era && this.session === session
+    const still = () => !this.disposed && !signal?.aborted && this.era === era && this.session === session &&
+      !session.over && generation === this.linkGeneration?.() && watch === this.watches.get(groupId) &&
+      (!watch || (watch.session === session && this.liveReaderWatch(watch) && watch.permissionEpoch === permissionEpoch))
     const caps = await session.listed()
     if (!still()) throw failure()
     if (!caps.includes('groups.features')) {
@@ -1487,7 +2176,9 @@ export class GroupService {
     const reply = await this.clientRequest('groups.features', { groupId }, { still })
     if (!still()) throw failure()
     const offered = reply.methods
-    if (!Array.isArray(offered) || !offered.every(key => typeof key === 'string')) throw failure('cannot_check')
+    if (reply.partial !== undefined || reply.next !== undefined ||
+        (reply.groupId !== undefined && reply.groupId !== groupId) ||
+        !Array.isArray(offered) || !offered.every(key => typeof key === 'string')) throw failure('cannot_check')
     const enabled = (key: string) => caps.includes(key) && offered.includes(key)
     const roles = caps.includes('groups.roles') && enabled('groups.roles.list')
     const rights = caps.includes('groups.rights.answer') && caps.includes('groups.bots.reply.checked') && enabled('groups.rights.read')
@@ -1502,18 +2193,27 @@ export class GroupService {
       if (!current()) throw failure()
       return result
     }
-    const legacy = !offered.some(key => key.startsWith('groups.rights.') || key.startsWith('groups.roles.'))
-    return { methods, roles, rights, call, still, legacy }
+    // Handover risk can be known even without a live reader watch. This is
+    // informational only. The separate private session authorizes each call.
+    const privateEnabled = typeof reply.private === 'boolean' ? reply.private : undefined
+    return { methods, roles, rights, call, still, privateEnabled,
+      draftWorker: rights && privateEnabled === true && privateCapabilities(caps) && privateCapabilities(offered) &&
+        draftOps.every(enabled) && approvalOps.every(enabled) && new Set(offered).size === offered.length,
+      ownerTools: reply.ownerTools === true && enabled('groups.owner.tools.observe'),
+      // A mixed profile can advertise local worker methods that this Group cannot use.
+      calendarWorker: enabled('groups.wake.take') && calendarOperations.every(enabled),
+      ...(watchRevision !== undefined ? { watchRevision } : {}),
+      // Only to tell whether a later session is on this very watch.
+      watch: watch as object | undefined,
+      personal: personalMethods.filter(enabled),
+      personalOps: [...admissionOps, ...phoneOps, ...rightOps].filter(key =>
+        key === 'groups.owner.session' ? caps.includes(key) : enabled(key)) }
   }
 
-  /** Only a successful negotiation can select the old runner list. Enrolled bots also
-   * refuse legacy authority in GroupResponders, including after a client restart. */
+  /** Only a verified Group grant may authorize a reply, including after a restart. */
   async responderRights(groupId: string) {
     const session = await this.permissionSession(groupId)
-    if (!session) return 'legacy' as const
-    if (!session.still()) throw failure('cannot_check')
-    if (session.legacy) return 'legacy' as const
-    if (!session.rights) throw failure('cannot_check')
+    if (!session?.still() || !session.rights) throw failure('cannot_check')
     return { mode: 'checked' as const, still: session.still, call: session.call }
   }
 
@@ -1560,7 +2260,8 @@ export class GroupService {
         if (clear) this.discoveredIds.clear()
         return result
       }
-      const needsChat = op === 'groups.audience' || permissionOps.some(key => key === op)
+      const needsChat = op === 'groups.audience' || permissionOps.some(key => key === op) ||
+        admissionOps.some(key => key === op) || phoneOps.some(key => key === op)
       const result = await this.passing(session, op, input, needsChat, valid, guard)
       if (needsChat && session !== this.session) throw failure()
       return result
@@ -1571,6 +2272,10 @@ export class GroupService {
 
   async close(): Promise<void> {
     this.disposed = true
+    this.stopDrafts()
+    this.phoneReviews.clear()
+    this.delegationWakes.invalidate()
+    this.readers.clear()
     clearTimeout(this.reviving)
     await this.session?.close()
   }

@@ -35,6 +35,58 @@ class Child extends EventEmitter {
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 describe('Groups hello negotiation', () => {
+  it('requires the full worker offer in both hello and this Group, including after a grant changes', async () => {
+    const worker = ['groups.wake.take', 'groups.wake.verified', 'groups.wake.open', 'groups.owner.receipts.record']
+    for (const hello of [worker, worker.slice(0, -1)]) {
+      const child = new Child()
+      const groups = new GroupService('p', 'home', vi.fn(), () => child)
+      const ready = groups.listed()
+      await tick()
+      child.receive({ re: 1, result: { version: 2, capabilities: [...all, 'groups.features', ...hello] } })
+      await ready
+      for (const invalid of [{ partial: true }, { next: 'page' }, { groupId: 'f'.repeat(32) }]) {
+        const session = groups.permissionSession(groupId)
+        await tick()
+        const request = child.requests.at(-1)!
+        expect(request.op).toBe('groups.features')
+        child.receive({ re: request.id, result: { methods: worker, ...invalid } })
+        await expect(session).rejects.toMatchObject({ code: 'cannot_check' })
+      }
+      for (const methods of [worker, ...worker.map(op => worker.filter(key => key !== op)), worker]) {
+        const session = groups.permissionSession(groupId)
+        await tick()
+        const request = child.requests.at(-1)!
+        expect(request.op).toBe('groups.features')
+        child.receive({ re: request.id, result: { methods } })
+        expect((await session)?.calendarWorker).toBe(hello === worker && methods === worker)
+      }
+      await groups.close()
+    }
+  })
+
+  it('requires both the native observation method and this Group’s explicit owner tools flag', async () => {
+    const child = new Child()
+    const groups = new GroupService('p', 'home', vi.fn(), () => child)
+    const source = groupPermissionSource(async () => groups)
+    const observe = 'groups.owner.tools.observe'
+    vi.spyOn(groups, 'hasCalendarOwner').mockReturnValue(true)
+    const available = source.available('p')
+    await tick()
+    child.receive({ re: 1, result: { version: 2, capabilities: [...all, 'groups.features', observe,
+      'groups.rights.answer', 'groups.bots.reply.checked', 'groups.rights.read'] } })
+    await expect(available).resolves.toContain('groups.tools.list')
+    for (const row of [{ methods: [observe], ownerTools: true }, { methods: [observe] },
+      { methods: [], ownerTools: true }, { methods: [observe], ownerTools: 'true' }]) {
+      const session = groups.permissionSession(groupId)
+      await tick()
+      const request = child.requests.at(-1)!
+      expect(request.op).toBe('groups.features')
+      child.receive({ re: request.id, result: row })
+      expect((await session)?.ownerTools).toBe(row.ownerTools === true && row.methods.includes(observe))
+    }
+    await groups.close()
+  })
+
   it('checks the Group offer again before delivering a native role list', async () => {
     const child = new Child()
     const groups = new GroupService('p', 'home', vi.fn(), () => child)
@@ -51,7 +103,7 @@ describe('Groups hello negotiation', () => {
       expect(request.op).toBe(op)
       child.receive({ re: request.id, result })
     }
-    const result = { groupId, version: 7, roles: [], canEdit: false }
+    const result = { groupId, version: 7, roles: [], canEdit: true }
     for (const revoked of [true, false]) {
       const handlers = source.resolve('p', groupId)
       await reply('groups.features', { methods: [list] })
@@ -64,7 +116,68 @@ describe('Groups hello negotiation', () => {
       })
       await reply('groups.features', { methods: revoked ? [] : [list] })
       if (revoked) await expect(read).rejects.toMatchObject({ code: 'cannot_check' })
-      else await expect(read).resolves.toEqual(result)
+      else await expect(read).resolves.toEqual({ ...result, canEdit: false })
+    }
+    await groups.close()
+  })
+
+  it('releases holder details only for an editor on the original current watch', async () => {
+    const child = new Child()
+    const groups = new GroupService('p', 'home', vi.fn(), () => child)
+    const source = groupPermissionSource(async () => groups)
+    const botId = 'e'.repeat(32)
+    const read = 'groups.rights.read'
+    const features = { methods: [read] }
+    const holder = { kind: 'person', memberId }
+    const rights = {
+      groupId, botId, groupOwner: memberId, version: 7, personal: false, canEdit: true, set: true,
+      abilities: [{ kind: 'answer', abilityId: 'answer', version: 1, to: [holder] }]
+    }
+    async function reply(op: string, result: unknown) {
+      await tick()
+      const request = child.requests.at(-1)!
+      expect(request.op).toBe(op)
+      child.receive({ re: request.id, result })
+    }
+    const watch = groups.watch({ groupId, channelIds: [channelId] }, 'window', vi.fn())
+    await reply('hello', { version: 2, capabilities: [
+      ...all, 'groups.watch', 'groups.watch.resume', 'groups.unwatch',
+      'groups.features', 'groups.rights.answer', 'groups.bots.reply.checked', read
+    ] })
+    await reply('groups.watch', { groupId, channels: [{ channelId, head: '1' }], revision: '7', watchId: '1' })
+    await watch
+    // The member runs the bot. Its old editor reply must still be withheld.
+    for (const change of ['demotion', 'rights', 'roles', 'replacement', 'current', 'revision', 'behind', 'ended']) {
+      const pending = source.resolve('p', groupId)
+      await reply('groups.features', features)
+      const handlers = await pending
+      if (change === 'replacement') {
+        // Widening reuses the watch object. Even a reused native tag cannot revive a handler.
+        const wider = groups.watch({ groupId, channelIds: [channelId, inviteId] }, 'window', vi.fn())
+        await reply('groups.unwatch', { groupId, unwatched: true })
+        await reply('groups.watch', { groupId, revision: '7', watchId: '1',
+          channels: [channelId, inviteId].map(channelId => ({ channelId, head: '1' })) })
+        await wider
+        await expect(handlers[read]!({ groupId, botId })).rejects.toMatchObject({ code: 'cannot_check' })
+        continue
+      }
+      const result = handlers[read]!({ groupId, botId })
+      const version = change === 'ended' ? 8 : 7
+      await reply(read, { ...rights, version })
+      const role = change === 'demotion' ? 'member' : 'admin'
+      await reply('groups.info', {
+        groupId, name: 'Atlas', myMemberId: memberId, revision: String(version), role, retentionDays: 0,
+        membersCanAddChannels: false, membersCanInvite: false, members: [{ memberId, name: 'Sam', role }],
+        channels: [{ channelId, name: 'general', isGeneral: true, unread: 0 }],
+        bots: [{ botId, name: 'Scout', ownerMemberId: memberId, online: true }]
+      })
+      await reply('groups.features', features)
+      const push = { ev: 'groups.changed', groupId, watchId: '1' }
+      if (change === 'rights' || change === 'roles') child.receive({ ...push, reason: 'permissions', what: change })
+      if (change === 'revision') child.receive({ ...push, reason: 'revision', revision: '8' })
+      if (change === 'ended') child.receive({ ...push, reason: 'ended', error: 'access_denied' })
+      if (change === 'current') await expect(result).resolves.toMatchObject({ abilities: [{ to: [holder] }] })
+      else await expect(result, change).rejects.toMatchObject({ code: 'cannot_check' })
     }
     await groups.close()
   })
@@ -83,7 +196,7 @@ describe('Groups hello negotiation', () => {
     await tick()
     child.receive({ re: 3, result: { methods: ['groups.rights.read'] } })
     const authority = await next
-    if (authority === 'legacy') throw new Error('missing checked session')
+    expect(authority.mode).toBe('checked')
     expect(authority.still()).toBe(true)
     await groups.retire()
     expect(authority.still()).toBe(false)
@@ -92,12 +205,12 @@ describe('Groups hello negotiation', () => {
     await groups.close()
   })
 
-  it('keeps legacy responders available on an older client without rights', async () => {
+  it('refuses to authorize replies on an older client without checked rights', async () => {
     const child = new Child()
     const groups = new GroupService('p', 'home', vi.fn(), () => child)
     const result = groups.responderRights(groupId)
     child.receive({ re: 1, result: { version: 2, capabilities: all } })
-    await expect(result).resolves.toBe('legacy')
+    await expect(result).rejects.toMatchObject({ code: 'cannot_check' })
     await groups.close()
   })
 

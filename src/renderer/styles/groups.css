@@ -70,7 +70,14 @@
   margin-left: auto;
   color: var(--text-secondary);
 }
-.group-link > .group-not-live + small {
+.group-link > .group-unread-private {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+.group-link > .group-unread-private + small,
+.group-link > .group-not-live ~ small {
   margin-left: 0;
 }
 .group-link > .group-pending {

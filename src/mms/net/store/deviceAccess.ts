@@ -35,6 +35,12 @@ export class SqliteDeviceAccess {
     this.byNode = this.read()
   }
 
+  /** Read through to disk so a revoke followed by a new grant cannot revive an old confirmation. */
+  fullAccessPeriod(node: NodeId): string | undefined {
+    const period = this.db.database.prepare("SELECT full_period FROM net_device_access WHERE node=? AND level='full'").get(node)?.full_period
+    return typeof period === 'string' && /^[a-f0-9]{32}$/.test(period) ? period : undefined
+  }
+
   of(node: NodeId): Access {
     return this.byNode.get(node) ?? NO_ACCESS
   }
@@ -110,8 +116,12 @@ export function accessIn(db: NetDatabase, node: NodeId): Access | undefined {
 }
 export function give(db: NetDatabase, node: NodeId, { level, projects }: Access): void {
   db.database
-    .prepare('INSERT INTO net_device_access(node,level,projects) VALUES(?,?,?) ON CONFLICT(node) DO UPDATE SET level=excluded.level,projects=excluded.projects')
-    .run(node, level, level === 'read' && projects ? JSON.stringify(projects) : null)
+    .prepare(`INSERT INTO net_device_access(node,level,projects,full_period)
+      VALUES(?,?,?,CASE WHEN ?='full' THEN lower(hex(randomblob(16))) END)
+      ON CONFLICT(node) DO UPDATE SET level=excluded.level,projects=excluded.projects,
+        full_period=CASE WHEN excluded.level='full' AND net_device_access.level='full'
+          THEN coalesce(net_device_access.full_period,excluded.full_period) ELSE excluded.full_period END`)
+    .run(node, level, level === 'read' && projects ? JSON.stringify(projects) : null, level)
 }
 export function forgetAccess(db: NetDatabase, node: NodeId): boolean {
   return Number(db.database.prepare('DELETE FROM net_device_access WHERE node=?').run(node).changes) === 1

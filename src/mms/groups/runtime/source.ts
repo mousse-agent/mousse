@@ -1,9 +1,18 @@
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { GroupService } from '../GroupService'
 import type { GroupPermissionSource } from '../registerPermissions'
-import { createRoleHandlers } from './roles'
+import { privateMethods, privateRuntime } from './private'
+import { createRoleHandlers, type RoleRuntime } from './roles'
+import { privateCapabilities } from './session'
+import { approvalMethods, approvalHandlers } from './nativeApprovals'
+import { requestMethods, nativeRequestHandlers } from './nativeRequests'
+import { calendarMethods } from './calendarSettings'
+import { personalManagement, personalMethods } from './personalManagement'
+import { reviewMethods } from './phoneReviews'
+import { nativeRecords, recordMethods } from './nativeRecords'
 
-const methods = ['groups.roles.list', 'groups.roles.save', 'groups.roles.remove', 'groups.rights.read', 'groups.rights.save'] as const
+const roleMethods = ['groups.roles.list', 'groups.roles.save', 'groups.roles.remove', 'groups.rights.read', 'groups.rights.save'] as const
+const validId = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value)
 
 export function groupPermissionSource(profile: (id: string) => Promise<GroupService>): GroupPermissionSource {
   async function service(id: string, signal?: AbortSignal) {
@@ -12,33 +21,152 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
     return groups
   }
   return {
-    methods,
-    // Stage 3 changes arrive on the existing Group revision watch.
-    subscribe: () => () => {},
+    methods: [...roleMethods, ...privateMethods, ...approvalMethods, ...requestMethods, ...calendarMethods, ...personalMethods, ...reviewMethods, ...recordMethods],
+    subscribe(id, tell) {
+      // The window can close before its profile has finished opening.
+      let closed = false
+      let unsubscribe: (() => void) | undefined
+      void service(id).then(groups => {
+        if (closed) return
+        const stop = groups.subscribePrivate(({ groupId, reason, what, channelId, conversationId }) => {
+          if (closed || groups.profileId !== id || reason !== 'permissions' || !validId(groupId)) return
+          if (what === 'rights' || what === 'roles' || what === 'requests' || what === 'approvals' || what === 'phone') {
+            tell({ groupId, reason, what })
+            return
+          }
+          if (what !== 'private') return
+          // Only the reader's verified event carries a location. Never fill one
+          // in from an earlier event when the service invalidates a session.
+          const located = validId(channelId) && (conversationId === undefined || validId(conversationId))
+          tell({
+            groupId, reason, what,
+            ...(located ? { channelId } : {}),
+            ...(located && conversationId ? { conversationId } : {})
+          })
+        })
+        if (closed) stop()
+        else unsubscribe = stop
+      }).catch(() => {
+        // A closed or replaced profile cannot supply notifications.
+      })
+      return () => {
+        if (closed) return
+        closed = true
+        unsubscribe?.()
+      }
+    },
     async available(id, signal) {
-      const caps = await (await service(id, signal)).listed()
-      if (signal?.aborted || !caps.includes('groups.features')) return []
+      const groups = await service(id, signal)
+      const caps = await groups.listed()
+      if (signal?.aborted) return []
+      const approvals = approvalMethods.filter(key => caps.includes(key))
+      if (!caps.includes('groups.features')) return approvals
       const roles = caps.includes('groups.roles') && caps.includes('groups.roles.list')
       const rights = caps.includes('groups.rights.answer') && caps.includes('groups.bots.reply.checked') && caps.includes('groups.rights.read')
-      return methods.filter(key => caps.includes(key) && (key.startsWith('groups.roles.') ? roles : rights))
+      const offered = [
+        ...approvals,
+        ...(groups.phoneReviews?.active() ? reviewMethods : []),
+        ...(rights && caps.includes('groups.owner.tools.observe') && groups.hasCalendarOwner() ? calendarMethods : []),
+        ...requestMethods.filter(key => caps.includes(key)),
+        ...roleMethods.filter(key => caps.includes(key) && (key.startsWith('groups.roles.') ? roles : rights))
+      ]
+      if (!privateCapabilities(caps)) return offered
+      // private-v0 stores drafts on this device. Only an owner stream can offer sync.
+      return [...offered, ...privateMethods, ...(rights ? [...personalMethods, ...recordMethods].filter(key => caps.includes(key)) : [])]
     },
     async resolve(id, groupId, signal) {
-      if (!groupId) return {}
       const groups = await service(id, signal)
+      if (!groupId) {
+        const owner = await groups.approvalSession(signal)
+        return { ...groups.phoneReviews?.handlers, ...(owner && !owner.lifetime.aborted ? approvalHandlers(owner) : {}) }
+      }
       const session = await groups.permissionSession(groupId, signal)
       if (!session?.still()) return {}
-      return createRoleHandlers({
+      // The profile offer alone never authorizes a private call. Bind each
+      // resolution to this Group's live proof, including reads after a wake.
+      const [sealed, requests] = await Promise.all([
+        groups.privateSession(groupId, signal).catch(() => undefined),
+        groups.requestSession(groupId, signal).catch(() => undefined)
+      ])
+      if (signal?.aborted || !session.still()) return {}
+      type Session = NonNullable<Awaited<ReturnType<typeof groups.permissionSession>>>
+      const bound = (session: Session): RoleRuntime => ({
         groupId, ...session,
+        async renew(abort) {
+          // One change is told in more than one event, and the next can come while this asks.
+          for (let left = 4; session.watch && left && !abort?.aborted; left--) {
+            const next = await groups.permissionSession(groupId, abort).catch(() => undefined)
+            if (!next) continue
+            if (next.watch !== session.watch) return undefined
+            if (next.still()) return bound(next)
+          }
+          return undefined
+        },
         async current(abort) {
           if (!session.still()) throw new DomainRpcError('unavailable', 'Group session ended')
           const info = await groups.call('groups.info', { groupId }, abort, true)
-          const latest = await groups.permissionSession(groupId, abort)
+          const latest = await groups.permissionSession(groupId, abort).catch(() => undefined)
           if (!session.still() || !latest?.still() || info.groupId !== groupId ||
+              (session.watchRevision !== undefined && BigInt(info.revision) < BigInt(session.watchRevision)) ||
               session.methods.some(method => !latest.methods.includes(method)))
             throw new DomainRpcError('cannot_check', 'Group permissions changed')
-          return { revision: info.revision, botIds: info.bots.filter(bot => !bot.inactive).map(bot => bot.botId) }
+          return { revision: info.revision, role: info.role, botIds: info.bots.filter(bot => !bot.inactive).map(bot => bot.botId) }
         }
       })
+      const roles = createRoleHandlers(bound(session))
+      let scoped = requests && !requests.lifetime.aborted
+        ? { ...roles, ...nativeRequestHandlers(groupId, requests) }
+        : roles
+      const registered = session.rights && sealed && !sealed.lifetime.aborted ? groups.personalOwner(groupId) : undefined
+      const owner = !registered && session.rights && sealed && !sealed.lifetime.aborted && session.personal.length
+        ? await groups.liveOwner?.(groupId, session, sealed.lifetime) : undefined
+      const personal = registered ?? owner?.port
+      if (personal) {
+        scoped = personalManagement(id, groupId, personal, scoped, owner && session.watch ? {
+          watch: session.watch, ownerKey: owner.ownerKey, still: session.still,
+          async renew(abort) {
+            const next = await groups.permissionSession(groupId, abort)
+            if (!next?.watch || next.watch !== session.watch || !next.still() || !next.rights ||
+                session.personal.some(key => !next.personal.includes(key)) ||
+                session.methods.some(key => !next.methods.includes(key))) return
+            const reader = await groups.privateSession(groupId, abort)
+            if (!reader || reader.lifetime.aborted || !next.still()) return
+            const renewed = await groups.liveOwner(groupId, next, reader.lifetime)
+            if (!renewed || renewed.ownerKey !== owner.ownerKey || !next.still()) return
+            return { watch: next.watch, ownerKey: renewed.ownerKey, port: renewed.port, still: next.still }
+          }
+        } : undefined)
+        for (const key of personalMethods) if (!session.personal.includes(key)) delete scoped[key]
+        for (const key of ['groups.rights.read', 'groups.rights.save'] as const)
+          if (!session.methods.includes(key)) delete scoped[key]
+        // A bot must remain manageable after admission.
+        if (!scoped['groups.personal.list'] || !scoped['groups.rights.read'] || !scoped['groups.rights.save'] ||
+            !personal.methods.includes('groups.rights.read') || !personal.methods.includes('groups.rights.save'))
+          delete scoped['groups.personal.add']
+      } else if (session.personal.length && scoped['groups.rights.save']) {
+        // Without an owner stream, only an explicitly ordinary bot may use
+        // the ordinary writer. Its reader rejects personal or unknown kinds.
+        const save = scoped['groups.rights.save']
+        const read = scoped['groups.rights.read']
+        if (!read) delete scoped['groups.rights.save']
+        else scoped['groups.rights.save'] = async (input, abort) => {
+          const edit = structuredClone(input)
+          const proof = await read({ groupId, botId: edit.botId }, abort)
+          if (proof.personal !== false || !proof.canEdit || !session.still() || abort?.aborted)
+            throw new DomainRpcError('cannot_check', 'Bot permissions could not be confirmed.')
+          return save(edit, abort)
+        }
+      }
+      if (!sealed || sealed.lifetime.aborted) {
+        return session.privateEnabled === undefined ? scoped : { ...scoped, privateEnabled: session.privateEnabled }
+      }
+      const lifetime = signal ? AbortSignal.any([signal, sealed.lifetime]) : sealed.lifetime
+      const handlers = privateRuntime(groupId, lifetime, sealed.call)
+      if (personal && scoped['groups.personal.add'] && groups.phoneReviews?.active(groupId))
+        Object.assign(scoped, groups.phoneReviews.handlers)
+      const calendar = session.ownerTools && session.rights ? groups.calendarOwner(groupId) : undefined
+      const records = nativeRecords(groupId, session, lifetime, personal ? scoped['groups.rights.read'] : undefined)
+      return { ...scoped, ...handlers, ...calendar, ...records }
     }
   }
 }

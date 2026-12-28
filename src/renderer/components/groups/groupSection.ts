@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import { useChatsStore } from '../../stores/chatsStore'
 import { useGroupsStore, type Panel } from '../../stores/groupsStore'
 
-export type GroupSection = 'general' | 'people' | 'bots' | 'permissions' | 'advanced'
+export type GroupSection = 'general' | 'people' | 'roles' | 'bots' | 'permissions' | 'advanced'
 
 /** The part of Group settings that is open. */
 export const useGroupSection = create<{ section: GroupSection }>(() => ({ section: 'general' }))

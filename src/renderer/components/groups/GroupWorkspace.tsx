@@ -1,13 +1,19 @@
-import { useRef, type ReactNode } from 'react'
-import { Hash, Lock, Settings, UserPlus, Users, X } from '../../lib/icons'
+import { useEffect, useRef, type ReactNode } from 'react'
+import { Hash, Lock, MessageLock, Settings, UserPlus, Users, X } from '../../lib/icons'
 import { canCreate, offers, type EditMethod, useGroupsStore, type GroupView } from '../../stores/groupsStore'
+import { useOffered, usePrivateList } from '../../stores/groupPermissions'
+import { openPrivate, usePrivate } from '../../stores/privateConversations'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
-import { AudienceLine, because, CANT_CHECK, useChannelAudience } from './GroupAudience'
+import { AudienceLine, useChannelAudience, useServerAway } from './GroupAudience'
+import { because, CANT_CHECK } from './readerWords'
+import { GroupBotSheet } from './GroupBotSheet'
+import { GroupPhoneBot } from './GroupPhoneBot'
 import { ChannelEditor, RosterAvatar } from './GroupEditors'
 import { GroupInvitationDialog } from './GroupInvitationDialog'
 import { ChannelErrorBar, GroupChannelPreview, GroupConversation, type UnderMessage } from './GroupConversation'
 import { GroupBots, useBotSetup } from './GroupResponders'
 import { GroupSettings, GroupSwitch } from './GroupSettings'
+import { PrivatePanel } from './PrivateConversations'
 import { useGroupSection } from './groupSection'
 import { onPanelEscape, usePanelFocus } from './groupPanel'
 import '../../styles/groups.css'
@@ -237,6 +243,19 @@ function GroupWorkspaceContent({
   const bots = group.bots.filter((b) => channel.botIds.includes(b.botId))
   const audience = useChannelAudience(view)
   const invitations = useGroupsStore((s) => s.invitations)
+  const privately = useOffered(group.groupId)('groups.private.list')
+  const { conversations, failed: unlisted, behind } = usePrivateList(group.groupId, channel.channelId, privately)
+  const away = useServerAway()
+  const unread = unlisted || behind || away ? 0 : (conversations?.reduce((sum, c) => sum + c.unread, 0) ?? 0)
+  const at = usePrivate((s) => s.at)
+  // One panel at a time: opening one closes the other.
+  useEffect(() => {
+    if (panel) openPrivate(undefined)
+  }, [panel])
+  useEffect(() => {
+    if (at) show(null)
+  }, [at, show])
+  const message = (id: string) => chat?.store.getState().history.get(chat.key(view))?.messages.find((m) => m.messageId === id)
   const canInviteHere = !!invitations?.allowed(view)
   return (
     <main className="chat-workspace group-workspace settings-scope" aria-label="Chats workspace">
@@ -265,6 +284,19 @@ function GroupWorkspaceContent({
                 onClick={() => show('invite')}
               >
                 <UserPlus size={16} />
+              </button>
+            )}
+            {/* The same for everyone who can ask privately, so it says nothing about anybody else. */}
+            {privately && (
+              <button
+                className="settings-icon-btn group-private-open"
+                title="Private conversations"
+                aria-label={'Private conversations' + (unread ? `, ${unread} unread` : '')}
+                aria-expanded={!!at}
+                onClick={() => openPrivate(at ? undefined : { groupId: group.groupId, channelId: channel.channelId })}
+              >
+                <MessageLock size={16} />
+                {unread > 0 && <small aria-hidden="true">{unread}</small>}
               </button>
             )}
             <button
@@ -317,11 +349,14 @@ function GroupWorkspaceContent({
       </section>}
       {(panel === 'channel' || panel === 'access') && <InfoPanel view={view} />}
       {!settings && beside}
+      {!settings && !panel && chat && <PrivatePanel chat={chat} view={view} message={message} />}
       {panel === 'create' && canCreate(group) && <ChannelEditor view={view} creating />}
       {panel === 'access' && channel.canManage && !channel.isGeneral && (
         <ChannelEditor view={view} creating={false} />
       )}
       {panel === 'invite' && <GroupInvitationDialog view={view} />}
+      <GroupBotSheet view={view} />
+      <GroupPhoneBot view={view} />
     </main>
   )
 }

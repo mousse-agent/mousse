@@ -123,7 +123,7 @@ export function atlasChat(
           return api['groups.info'](input)
         case 'groups.channels.info': {
           const channel = await api['groups.channels.info'](input)
-          return { ...channel, memberIds: (await api['groups.info']({ groupId })).members.map((m) => m.memberId), botIds: [] }
+          return { ...channel, memberIds: (await api['groups.info']({ groupId })).members.map((m) => m.memberId), botIds: (await api['groups.info']({ groupId })).bots.map((b) => b.botId) }
         }
         case 'groups.open': {
           const { after = '0' } = input as { after?: string }
