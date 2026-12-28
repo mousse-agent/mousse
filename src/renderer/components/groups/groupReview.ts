@@ -13,6 +13,9 @@ export function displayServerHost(host: string) {
   }
 }
 
+/** A comparison code, grouped in fours so that it is the same to the eye on both devices. */
+export const grouped = (code: string) => code.toUpperCase().match(/.{1,4}/g)?.join(' ') ?? code
+
 /** The system asks the person to confirm, who may first compare the fingerprint with somebody. */
 export const CONFIRM_MS = 5 * 60_000
 

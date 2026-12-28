@@ -4,9 +4,7 @@ import { Trash2 } from '../../lib/icons'
 import { useGroupsStore, type GroupView } from '../../stores/groupsStore'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { CopyButton } from '../settings/IconButtons'
-
-/** A comparison code, grouped in fours so two people can read it to each other. */
-const grouped = (code: string) => code.toUpperCase().match(/.{1,4}/g)?.join(' ') ?? code
+import { grouped } from './groupReview'
 
 /**
  * This member's devices in a Group (private server or hosted), and devices asking to be added on private servers
