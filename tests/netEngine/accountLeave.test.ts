@@ -306,4 +306,53 @@ describe('Remove of a device of the Mousse ID', { timeout: 60_000 }, () => {
     expect(fabric.network.takenOff.has(attic.endpoint)).toBe(onId)
     if (onId) await staysGone(desk, attic)
   })
+
+  it.each([
+    ['before the list was read', false, false],
+    ['with the answer lost', true, false],
+    ['before the list was read, and joined from here', false, true]
+  ])('stops asking once the device is paired again, removed %s', async (_, onId, joins) => {
+    const name = `repaired-${onId}-${joins}`
+    const { desk, attic } = onId ? await linked(name, true) : { desk: await computer(fabric, `${name}-desk`), attic: await computer(fabric, `${name}-attic`) }
+    if (onId) desk.fake!.answer(LEAVE, () => ({ error: 'unreachable', reason: 'no answer in time' }))
+    else {
+      await fabric.pair(desk, attic)
+      fabric.network.listUnread.add(desk.endpoint)
+    }
+    const old = nodeOf(desk, attic)
+    await remove(desk, old)
+    expect(device(desk, old)?.state).toBe('removing')
+    const paired = joins ? fabric.pair(attic, desk) : fabric.pair(desk, attic)
+    void paired.catch(() => undefined)
+    await eventually(() => expect(peersOf(desk).all().some((row) => row.endpoint === attic.endpoint && row.state === 'connected')).toBe(true))
+
+    // The server can be asked from here on.
+    if (onId) desk.fake!.answer(LEAVE, () => fabric.network.takeOff(desk.fake!, attic.endpoint))
+    else accounts.push(new Account(fabric.network, [desk, attic]))
+    fabric.network.listUnread.delete(desk.endpoint)
+    await eventually(() => expect(stored(desk, old)?.state).not.toBe('removing'))
+    await sleep(500)
+    expect(fabric.network.takenOff.has(attic.endpoint)).toBe(false)
+    await paired
+    expect(listed(desk)).toHaveLength(1)
+    expect(await opens(attic, nodeOf(attic, desk))).toBeTruthy()
+  })
+
+  it.each([
+    ['key_changed', true],
+    ['unsupported', true],
+    ['error', false]
+  ])('ends the Remove of a device nothing says the Mousse ID links when no list will come: %s', async (state, ends) => {
+    const desk = await computer(fabric, `never-${state}-desk`), attic = await computer(fabric, `never-${state}-attic`)
+    await fabric.pair(desk, attic)
+    fabric.network.listUnread.add(desk.endpoint)
+    desk.fake!.answer('account.status', () => ({ state }))
+    const node = nodeOf(desk, attic)
+    await remove(desk, node)
+    await sleep(500)
+    expect(listed(desk)).toEqual(ends ? [] : [node])
+    expect(letIn(desk)).toEqual([])
+    fabric.network.listUnread.delete(desk.endpoint)
+    await eventually(() => expect(listed(desk)).toEqual([]))
+  })
 })
