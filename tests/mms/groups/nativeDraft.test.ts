@@ -23,7 +23,7 @@ afterEach(async () => {
 })
 
 type Mode = 'ok' | 'missing' | 'unavailable' | 'changed' | 'empty' | 'revoked' | 'owner' | 'expired' |
-  'runner' | 'source' | 'rights' | 'key' | 'unsupported' | 'device' | 'legacy' | 'member'
+  'runner' | 'source' | 'rights' | 'key' | 'unsupported' | 'device' | 'legacy' | 'member' | 'resume'
 
 async function setup(mode: Mode) {
   const context = {
@@ -38,6 +38,7 @@ async function setup(mode: Mode) {
       bots: [{ botId, name: 'Pip' }] }
   }
   const frames: { op: string; input: unknown }[] = []
+  let unavailable = mode === 'unavailable' || mode === 'resume'
   const receive = (value: unknown) => child.stdout.emit('data', Buffer.from(jsonFrame(value)))
   const child = Object.assign(new EventEmitter(), {
     stdout: new PassThrough(),
@@ -48,12 +49,18 @@ async function setup(mode: Mode) {
       setImmediate(() => {
         const reply = (result: unknown) => receive({ re: id, result })
         switch (op) {
-          case 'hello':
-            receive(event)
-            receive(event)
-            return reply({ version: 2, capabilities: [...GROUP_CHAT_METHODS, 'groups.owner.session',
+          case 'hello': {
+            const hello = { version: 2, capabilities: [...GROUP_CHAT_METHODS, 'groups.owner.session',
               'groups.rights.answer', 'groups.bots.reply.checked', ...methods,
-              ...(mode === 'unsupported' ? draftOps.slice(1) : draftOps)] })
+              ...(mode === 'unsupported' ? draftOps.slice(1) : draftOps)] }
+            // Rust announces pending work after the v2 reply. Also exercise
+            // a notice arriving while the first request is still in flight.
+            if (mode === 'resume') reply(hello)
+            receive(event)
+            receive(event)
+            if (mode !== 'resume') reply(hello)
+            return
+          }
           case 'groups.features': return reply({ private: true, methods: [
             ...(mode === 'missing' ? methods.slice(0, -1) : methods),
             ...(mode === 'member' ? [] : draftOps)
@@ -61,7 +68,7 @@ async function setup(mode: Mode) {
           case 'groups.owner.session': return reply({ groupId, profileId: groupId, ownerId: 'a'.repeat(64),
             epoch: 'b'.repeat(64), actor: { memberId, stay: memberId } })
           case draftOps[0]:
-            if (mode === 'unavailable') return receive({ re: id, error: 'cannot_check' })
+            if (unavailable) return receive({ re: id, error: 'cannot_check' })
             if (mode === 'legacy') {
               const { runnerDeviceId: _, ...bot } = context.bot
               return reply({ ...context, bot: { ...bot, runnerDevice: '04' + '1'.repeat(128) } })
@@ -106,9 +113,31 @@ async function setup(mode: Mode) {
   })
   const visible = await service.capabilities()
   for (const op of draftOps) expect(visible).not.toContain(op)
-  await vi.waitFor(() => expect(Reflect.get(service, 'draftJobs').size).toBe(0))
-  return { frames, model, writes: frames.filter(f => f.op === draftOps[1] || f.op === draftOps[2]) }
+  const settled = () => vi.waitFor(() => expect(Reflect.get(service, 'draftJobs').size).toBe(0))
+  await settled()
+  return {
+    frames, model,
+    get writes() { return frames.filter(f => f.op === draftOps[1] || f.op === draftOps[2]) },
+    async announceAgain() {
+      unavailable = false
+      receive(event)
+      receive(event)
+      await settled()
+    }
+  }
 }
+
+it('leaves cannot_check pending until native reannounces the job, then drafts once', async () => {
+  const job = await setup('resume')
+  const reads = () => job.frames.filter(f => f.op === draftOps[0])
+  expect(reads()).toHaveLength(1)
+  expect(job.model).not.toHaveBeenCalled()
+  expect(job.writes).toEqual([])
+  await job.announceAgain()
+  expect(job.model).toHaveBeenCalledOnce()
+  expect(reads().length).toBeGreaterThanOrEqual(3)
+  expect(job.writes).toEqual([{ op: draftOps[1], input: { jobId, text: 'At noon.', files: [] } }])
+})
 
 it('resumes once at hello without a window and supplies only the unapproved draft', async () => {
   const { frames, writes, model } = await setup('ok')
