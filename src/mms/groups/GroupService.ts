@@ -1173,6 +1173,7 @@ export class GroupService {
   }
 
   private readonly draftJobs = new Map<string, { groupId: string; stop: AbortController }>()
+  private readonly draftQueues = new WeakMap<Session, Promise<void>>()
 
   private stopDrafts(groupId?: string) {
     for (const [id, job] of this.draftJobs) {
@@ -1192,8 +1193,10 @@ export class GroupService {
     this.draftJobs.set(jobId, job)
     const current = () => !stop.signal.aborted && !this.disposed && this.session === session && !session.over &&
       this.personalProfile === profile && generation === this.linkGeneration?.()
-    // An event can arrive before the hello reply. Release the serial reader first.
-    void Promise.resolve().then(async () => {
+    // A restart can announce many jobs before hello returns. Keep them off
+    // the serial reader and avoid exhausting the client's request slots.
+    const previous = this.draftQueues.get(session) ?? Promise.resolve()
+    const task = previous.then(async () => {
       if (!current()) return
       const offer = await this.permissionSession(groupId, stop.signal)
       if (!offer?.draftWorker || !offer.still() || !current()) return
@@ -1214,6 +1217,7 @@ export class GroupService {
       if (this.draftJobs.get(jobId) === job) this.draftJobs.delete(jobId)
       stop.abort()
     })
+    this.draftQueues.set(session, task)
   }
 
   private pushed(session: Session, value: Record<string, unknown>): boolean {
