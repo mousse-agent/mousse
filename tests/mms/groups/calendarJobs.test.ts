@@ -14,9 +14,10 @@ const isolatedProfileId = 'dedicated'
 const resource = 'd'.repeat(64)
 
 function stored(input: unknown) {
-  const { opId, receipt } = input as { opId: string; receipt: { botIds: string[] } }
+  const { opId, receipt } = input as { opId: string; receipt: { asker: string } }
   return { id: createHash('sha256').update(opId).digest('hex').slice(0, 32), receipt,
-    botId: receipt.botIds[0], visibility: 'owner_only' }
+    botId: 'bot', botOwner: 'sam', groupOwner: 'ana', place: 'room', askerId: receipt.asker,
+    readers: ['sam', 'pat'], visibility: 'conversation' }
 }
 
 function setup(receive = false) {
@@ -242,8 +243,14 @@ it('reuses the receipt intent after a lost reply and refuses mismatched acknowle
   expect(first[0]).toBe('groups.owner.receipts.record')
   await expect(work.record(receipt)).resolves.toBeUndefined()
   expect(owner.call.mock.calls.at(-1)![1]).toEqual(first[1])
-  owner.call.mockResolvedValueOnce({ ...stored(first[1]), id: 'wrong' })
-  await expect(work.record(receipt)).rejects.toThrow()
+  for (const mismatch of [{ id: 'wrong' }, { botId: 'origin' }, { botOwner: 'pat' }, { groupOwner: 'sam' },
+    { place: 'elsewhere' }, { askerId: 'sam' }, { readers: ['sam'] }, { visibility: 'owner_only' }]) {
+    owner.call.mockResolvedValueOnce({ ...stored(first[1]), ...mismatch })
+    await expect(work.record(receipt)).rejects.toThrow()
+  }
+  owner.call.mockResolvedValueOnce({ ...stored(first[1]), readers: ['sam'], visibility: 'owner_only' })
+  await expect(work.record(receipt)).resolves.toBeUndefined()
+  expect(owner.call.mock.calls.at(-1)![1]).toEqual(first[1])
   expect(work.confirmations(projection.snapshot)).toEqual(projection.confirmations)
   expect(() => work.confirmations({ ...projection.snapshot, localBot: 'origin' })).toThrow()
   for (const change of [{ step: requestId }, { botIds: ['bot'] }, { asker: 'sam' },

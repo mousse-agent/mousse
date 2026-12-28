@@ -340,14 +340,20 @@ export function createCalendarJobs(resolve: (profileId: string) => Promise<{ gro
                 audienceVersion: fence.audienceVersion
               }))
             const saved = structuredClone(receipt)
+            const groupOwner = latest.snapshot.state.groupOwner
             const opId = digest(['group-ability-receipt-v1', saved])
             const id = createHash('sha256').update(opId).digest('hex').slice(0, 32)
             return owner.call('groups.owner.receipts.record', { groupId, opId, receipt: saved }, active).then(row => {
               check()
               requireJob(row && typeof row === 'object' && 'id' in row && row.id === id &&
                 'receipt' in row && isDeepStrictEqual(row.receipt, saved) &&
-                'botId' in row && typeof row.botId === 'string' && botIds.includes(row.botId) &&
-                'visibility' in row && (row.visibility === 'owner_only' || row.visibility === 'conversation'))
+                'botId' in row && row.botId === signed.localBot &&
+                'botOwner' in row && row.botOwner === identity.memberId &&
+                'groupOwner' in row && row.groupOwner === groupOwner &&
+                'place' in row && row.place === slip.place &&
+                'askerId' in row && row.askerId === slip.asker &&
+                'readers' in row && Array.isArray(row.readers) && row.readers.every(id => typeof id === 'string') &&
+                'visibility' in row && row.visibility === (row.readers.includes(slip.asker) ? 'conversation' : 'owner_only'))
             })
           }
         }
