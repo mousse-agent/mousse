@@ -352,6 +352,7 @@ it('shows a changed card before anything can be allowed', async () => {
   await press('Allow Once')
   await until(() => expect(text()).toContain('Something changed, so this was not sent.'))
   expect(button('Allow Once')).toBeUndefined()
+  Object.assign(service.cards[0], { state: 'open' })
   await press('Check again')
   await until(() => expect(button('Allow Once')).toBeTruthy())
   expect(sent('groups.approvals.decide')).toMatchObject([{ digest: 'd1' }])

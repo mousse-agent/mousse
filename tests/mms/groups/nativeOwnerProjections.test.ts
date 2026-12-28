@@ -11,7 +11,7 @@ const owner = '5'.repeat(32)
 const place = { groupId, channelId, conversationId: '6'.repeat(32) }
 const message = { ...place, messageId: '7'.repeat(32), botId, askerId }
 const digest = 'a'.repeat(64)
-const approvalId = 'first'
+const approvalId = '8'.repeat(32)
 const tap = { approvalId, opId: 'tap', digest, decision: 'once' as const }
 const edit = { approvalId, opId: 'edit', digest, text: 'Short', memberIds: [owner, askerId] }
 const answer = { groupId, requestId: 'request', opId: 'answer', digest, yes: true }
@@ -46,10 +46,10 @@ function session(call: (method: string, input: unknown) => Promise<unknown>) {
 }
 
 it('accepts only the replacement card and exact selected readers on revision', async () => {
-  const replacement = { ...card(), text: edit.text, approvalId: 'second', digest: 'b'.repeat(64), changed: ['text', 'readers'] }
+  const replacement = { ...card(), text: edit.text, approvalId: '9'.repeat(32), digest: 'b'.repeat(64), changed: ['text', 'readers'] }
   let reply = replacement
   const revise = approvalHandlers(session(async () => reply))['groups.approvals.revise']!
-  expect((await revise(edit)).approvalId).toBe('second')
+  expect((await revise(edit)).approvalId).toBe(replacement.approvalId)
   reply = { ...replacement, approvalId }
   await expect(revise(edit)).rejects.toMatchObject({ code: 'cannot_check' })
   reply = { ...replacement, audience: { ...replacement.audience, readers: [replacement.audience.readers[0]] } }
@@ -65,7 +65,7 @@ it.each(['unconfirmed', 'missing asker', 'wrong bot', 'expired', 'raw record', '
     if (defect === 'expired') bad.expires = 1
     if (defect === 'raw record') Object.assign(bad.audience.bots[0], { operations: [] })
     if (defect === 'partial Today') Object.assign(bad, { state: 'today', sentAs: message.messageId, canToday: false })
-    const list = approvalHandlers(session(async () => ({ cards: [{ ...card(), approvalId: 'good' }, bad], agreements: [] })))
+    const list = approvalHandlers(session(async () => ({ cards: [{ ...card(), approvalId: '9'.repeat(32) }, bad], agreements: [] })))
     await expect(list['groups.approvals.list']!({})).rejects.toMatchObject({ code: 'cannot_check' })
   }
 )
@@ -88,6 +88,23 @@ it('requires the original Today deadline on an ended receipt, even after midnigh
   await expect(end(input)).rejects.toMatchObject({ code: 'cannot_check' })
   reply = { ...ended, until: 9 }
   await expect(end(input)).resolves.toMatchObject({ state: 'ended', until: 9 })
+})
+
+it('accepts a void card only on a once or today decide receipt with no sentAs, canToday or until', async () => {
+  const voided = { ...card(), state: 'void', canToday: false, expires: 10 }
+  let reply: unknown = voided
+  const handlers = approvalHandlers(session(async () => reply))
+  await expect(handlers['groups.approvals.decide']!(tap)).resolves.toMatchObject({ state: 'void' })
+  await expect(handlers['groups.approvals.decide']!({ ...tap, decision: 'today' })).resolves.toMatchObject({ state: 'void' })
+  await expect(handlers['groups.approvals.decide']!({ ...tap, decision: 'reject' })).rejects.toMatchObject({ code: 'cannot_check' })
+  await expect(handlers['groups.approvals.end']!({ approvalId, opId: 'end' })).rejects.toMatchObject({ code: 'cannot_check' })
+  await expect(handlers['groups.approvals.revise']!(edit)).rejects.toMatchObject({ code: 'cannot_check' })
+  for (const bad of [{ ...voided, sentAs: message.messageId }, { ...voided, canToday: true }, { ...voided, until: 9 }]) {
+    reply = bad
+    await expect(handlers['groups.approvals.decide']!(tap)).rejects.toMatchObject({ code: 'cannot_check' })
+  }
+  reply = { cards: [voided], agreements: [] }
+  await expect(handlers['groups.approvals.list']!({})).rejects.toMatchObject({ code: 'cannot_check' })
 })
 
 it('returns only active owner cards and drops a late error after profile access is revoked', async () => {

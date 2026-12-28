@@ -280,10 +280,13 @@ const joinResult: Rule = (v) =>
   exact({ ...joinOp, state: (s) => s === 'failed', errorCode: (c) => c === 'closed' })(v) ||
   exact({ ...joinOp, state: (s) => s === 'cancelled' })(v)
 // `floor`: retention removed messages up to that sequence (newer clients send it only when there are any).
-const page = exact(
-  { ...channel, head: count, messages: list(exact(messageFields, { ...messageDetails, clientMessageId: id }), 'messageId', 12) },
+const pageWith = (max: number) => exact(
+  { ...channel, head: count, messages: list(exact(messageFields, { ...messageDetails, clientMessageId: id }), 'messageId', max) },
   { floor: count, maxRead: count }
 )
+const page = pageWith(12)
+// `groups.private.open` with an explicit `after` cursor returns up to `CONTINUATION` (64) messages.
+const continuationPage = pageWith(64)
 /** A page names only sends it was asked about, each once, and none of them is a bot's message. */
 function namesAsked(input: unknown, value: unknown) {
   const { clientMessageIds: asked = [] } = input as GroupCalls['groups.open'][0]
@@ -625,17 +628,32 @@ export function validReply<M extends GroupMethod>(
       : result.name.toLowerCase() !== 'general'
   if ('clientMessageId' in result)
     return 'clientMessageId' in input && result.clientMessageId === input.clientMessageId
-  const after = 'after' in input && input.after !== undefined ? BigInt(input.after) : undefined
+  return validOpenSequence('after' in input ? input.after : undefined, result)
+}
+
+function validOpenSequence(after: string | undefined, result: GroupCalls['groups.open'][1]) {
+  const cursor = after !== undefined ? BigInt(after) : undefined
   const head = BigInt(result.head)
   // Without a cursor an empty page is a channel with nothing left: no messages, or all removed by retention.
-  const floor = 'floor' in result && result.floor !== undefined ? BigInt(result.floor) : 0n
+  const floor = result.floor !== undefined ? BigInt(result.floor) : 0n
   // A cursor below the floor starts at the floor.
-  if (!result.messages.length) return head === (after === undefined || after < floor ? floor : after)
+  if (!result.messages.length) return head === (cursor === undefined || cursor < floor ? floor : cursor)
   const start = head - BigInt(result.messages.length)
   return (
-    (after === undefined || start === (after < floor ? floor : after)) &&
+    (cursor === undefined || start === (cursor < floor ? floor : cursor)) &&
     result.messages.every((item, i) => BigInt(item.sequence) === start + BigInt(i + 1))
   )
+}
+
+/** Private `open` returns up to 12 messages without a cursor, and up to 64 on an explicit `after` continuation. */
+export function validPrivateOpenReply(
+  input: { groupId: string; channelId: string; after?: string; clientMessageIds?: string[] },
+  value: unknown
+): value is GroupCalls['groups.open'][1] {
+  const rule = input.after !== undefined ? continuationPage : page
+  if (!rule(value) || !aboveFloor(value) || !namesAsked(input, value)) return false
+  const result = value as GroupCalls['groups.open'][1]
+  return result.groupId === input.groupId && result.channelId === input.channelId && validOpenSequence(input.after, result)
 }
 
 // Replies echo what they answer: the same Group, channel, operation or a contiguous older page.

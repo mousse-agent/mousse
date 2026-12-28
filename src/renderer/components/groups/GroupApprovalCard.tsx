@@ -184,7 +184,7 @@ export function GroupApprovalCard({ card, me, botName }: { card: ApprovalCard; m
             <p>
               <strong>Who will read this:</strong> {known ? willRead(readers, me, card.botId) : 'Can’t check right now.'}
             </p>
-            {!!removable.length && !fewer && editing === undefined && (
+            {!!removable.length && !fewer && editing === undefined && card.state !== 'void' && (
               <button type="button" className="group-approval-quiet" disabled={off('revise')} onClick={() => setFewer([])}>
                 Choose fewer
               </button>
@@ -227,7 +227,7 @@ export function GroupApprovalCard({ card, me, botName }: { card: ApprovalCard; m
               <button type="button" className="settings-btn" disabled={off('reject')} onClick={() => void decide('reject')}>
                 Reject
               </button>
-              <button type="button" className="settings-btn" disabled={off('revise')} onClick={() => void revise({})}>
+              <button type="button" className="settings-btn" disabled={busy || !!waiting} onClick={() => permissionsChanged({ groupId: card.groupId, what: 'approvals' })}>
                 Check again
               </button>
             </footer>

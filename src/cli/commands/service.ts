@@ -5,6 +5,8 @@ import { launchdJobUsesShim, MACOS_LABEL, reloadLaunchAgent, tieLaunchAgentToBun
 import type { ParsedArgs } from '../parseArgs'
 import { exitWithError, writeOutput } from '../output'
 import { createDaemonOwner } from '../daemonOwner'
+import type { CalendarInstallations } from '../../mms/groups/runtime/calendarHost'
+import type { MousseMainService } from '../contract'
 import { resolveMousseHome } from '../paths'
 import { SERVICE_HELP } from '../help'
 import {
@@ -96,6 +98,8 @@ export async function runService(args: ParsedArgs): Promise<void> {
 
 export interface DaemonForegroundOptions {
   homeDir: string
+  /** In-process verified Group projection only. Never parsed from CLI options or the environment. */
+  calendarInstallations?: CalendarInstallations
   /** Test inject: fail after protocol server construction / start. */
   failAfter?: 'protocol-start' | 'set-endpoint'
   /** When true, do not register SIGINT/SIGTERM (tests). */
@@ -157,7 +161,11 @@ export async function runDaemonForeground(opts: DaemonForegroundOptions): Promis
   let stopReason: string | undefined
   /** The service once created, before it is on `state` (while it starts). */
   let building: { noteStopCause(cause: DaemonStopCause): void } | null = null
+  const calendarLifetime = new AbortController()
+  let calendarOwner: MousseMainService | undefined
   const shutdown = async (reason: string, exitCode = 0): Promise<void> => {
+    calendarLifetime.abort()
+    calendarOwner = undefined
     memoryMonitor?.stop()
     memoryMonitor = null
     watchdog?.arm()
@@ -252,13 +260,24 @@ export async function runDaemonForeground(opts: DaemonForegroundOptions): Promis
     // A stop sent before this daemon took the home: it never takes it.
     if (await stoppedDuringStartup()) return state
 
+    const { createCalendarJobs } = await import('../../mms/groups/runtime/calendarJobs')
+    if (await stoppedDuringStartup()) return state
+    const calendarJobs = createCalendarJobs(async profileId => {
+      const owner = calendarOwner
+      if (!owner || calendarLifetime.signal.aborted) throw new Error('Calendar owner unavailable')
+      const services = await owner.getProfileServices(profileId)
+      if (owner !== calendarOwner || calendarLifetime.signal.aborted || services.profileId !== profileId ||
+          services.groups.profileId !== profileId) throw new Error('Calendar profile changed')
+      return services
+    })
     // Sole production owner construction path (kind: daemon).
     const opened = await startupPhase('create', () => createDaemonOwner(
       {
         homeDir,
         mode: 'text'
       },
-      { start: false, ownerToken }
+      { start: false, ownerToken, calendarInstallations: opts.calendarInstallations,
+        calendarLifetime: calendarLifetime.signal, calendarJobs }
     ))
     // Why a stop that comes from now on is happening reaches the service at once, even while it starts (its run engines
     // keep it until their epochs open), so a stop forced past its deadline mid-start is still recorded.
@@ -275,6 +294,7 @@ export async function runDaemonForeground(opts: DaemonForegroundOptions): Promis
     if (opened.mms.getOwnerLease()?.owner.token !== ownerToken) {
       throw new Error('Daemon started without holding the home')
     }
+    calendarOwner = opened.mms
     // This daemon holds the home now: stop requests left by daemons long gone would only be read on every poll.
     removeStaleStopRequests(homeDir, ownerToken)
 
@@ -354,6 +374,8 @@ export async function runDaemonForeground(opts: DaemonForegroundOptions): Promis
     await shutdown(isStorageFullError(err) ? STORAGE_FULL_SHUTDOWN_REASON : STARTUP_FAILED_SHUTDOWN_REASON, 1)
     return state
   } finally {
+    calendarLifetime.abort()
+    calendarOwner = undefined
     startupTimingEnd()
     releaseElectronQuit?.()
   }
