@@ -1,7 +1,7 @@
-import { isDeepStrictEqual } from 'node:util'
 import { expect, it } from 'vitest'
 import { createRoleHandlers, type RoleRuntime } from '../src/mms/groups/runtime/roles'
 import { DomainRpcError } from '../src/mms/protocol/domainRegistry'
+import { stableStringify } from '../src/shared/workflows/canonical'
 
 const groupId = 'a'.repeat(32)
 const botId = 'b'.repeat(32)
@@ -19,6 +19,12 @@ const rights = {
 const runtime = (call: RoleRuntime['call'], options: Partial<RoleRuntime> = {}) =>
   createRoleHandlers({ groupId, roles: true, rights: true, call,
     current: async () => ({ revision: '7', botIds: [botId] }), ...options })
+
+it('exposes just the verified methods and returns a read-only roster after demotion', async () => {
+  const handlers = runtime(async () => ({ ...roles, canEdit: false }), { methods: ['groups.roles.list'] })
+  expect(Object.keys(handlers)).toEqual(['groups.roles.list'])
+  await expect(handlers['groups.roles.list']!({ groupId })).resolves.toMatchObject({ canEdit: false, roles: [role] })
+})
 
 it('keeps legacy runners distinct from explicitly granting nobody, with catalogue version independent of revision', async () => {
   for (const set of [false, true]) {
@@ -80,7 +86,7 @@ it('matches a lost commit against the original edit even if the caller mutates i
         return { opId: change.opId, state: 'committed', result: rights }
       }
       if (phase !== 'found' || method !== 'groups.rights.save') throw new Error('blind retry')
-      if (!same || !isDeepStrictEqual(params, committed)) throw new DomainRpcError('id_conflict', '')
+      if (!same || stableStringify(params) !== stableStringify(committed)) throw new DomainRpcError('id_conflict', '')
       return rights
     })
     const input = structuredClone(save)
