@@ -48,7 +48,7 @@ function setup() {
   const selection = { isolatedProfileId, resourceId: resource, installationId: pin.installationId,
     digest: revisionFromValue(pin) }
   const expires = Date.now() + 60_000
-  const envelope = structuredClone({ ...ids, signed, selection, expires })
+  const envelope = structuredClone({ ...ids, signed, selection, expires, snapshot, confirmations: [] as unknown[] })
   const epoch = new AbortController()
   const grant = new AbortController()
   const close = vi.fn(async () => {})
@@ -89,7 +89,9 @@ function setup() {
     harness: { oneShot, titleListing: () => ({ entries: [] }) },
     publication: { profileId, ownerId: 'sam', groupId: ids.groupId, epoch: 'login',
       lifetime: epoch.signal, methods: publicationMethods, call: native },
-    source: { verified: async () => ({ lifetime: grant.signal, expires, signed: { ...signed, profileId, isolatedProfileId } }) },
+    source: { verified: async () => ({
+      lifetime: grant.signal, expires, snapshot, confirmations: [], signed: { ...signed, profileId, isolatedProfileId }
+    }) },
     tools: { profileId, groupId: ids.groupId, isolatedProfileId, lifetime: epoch.signal,
       bindings, active: () => true, approvals: [{ pin, calendar: resource, providerCalendarId: 'calendar' }]
     } as unknown as DelegationScope['tools']
@@ -143,8 +145,11 @@ it('recovers a failed sealed publication from the owner journal without repeatin
   expect(f.close).toHaveBeenCalledTimes(2)
 })
 
-it.each(['step', 'reader', 'selection', 'input', 'earlier expiry', 'later expiry'])('rejects changed %s before provisioning', async field => {
+it.each(['step', 'reader', 'selection', 'input', 'earlier expiry', 'later expiry', 'policy', 'confirmation', 'clock'])('rejects changed %s before provisioning', async field => {
   const f = setup()
+  if (field === 'policy') f.envelope.snapshot.state.rightsVersion = 'other'
+  if (field === 'confirmation') f.envelope.confirmations.push({})
+  if (field === 'clock') f.envelope.snapshot.state.now--
   if (field === 'earlier expiry') f.envelope.expires -= 1000
   if (field === 'later expiry') f.envelope.expires += 1000
   if (field === 'step') f.envelope.signed.fence.step = 'next'

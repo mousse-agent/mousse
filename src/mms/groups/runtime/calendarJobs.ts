@@ -287,7 +287,10 @@ export function createCalendarJobs(resolve: (profileId: string) => Promise<{ gro
             if (profile !== profileId || group !== groupId || request !== requestId || abort.aborted || !valid()) return
             const scope = AbortSignal.any([active, abort])
             await refresh(scope)
-            const job = { signed: structuredClone(signed), lifetime: scope, expires: first.expires }
+            const job = {
+              signed: structuredClone(signed), lifetime: scope, expires: first.expires,
+              snapshot: structuredClone(latest.snapshot), confirmations: structuredClone(first.confirmations)
+            }
             if (signed.kind === 'run') return job
             const header = signed.header
             let verified = false

@@ -17,6 +17,9 @@ on:
       - 'tests/renderer/groupsWorkspace.test.ts'
       - 'src/main/ipc/groupConsent.ts'
       - 'tests/mms/groups/**'
+      - 'scripts/groups-bench/**'
+      - 'scripts/groups-bench.mjs'
+      - 'tests/groupsBenchJoint.test.ts'
       - '.github/workflows/groups-live.yml'
   workflow_dispatch:
     inputs:
@@ -53,7 +56,8 @@ jobs:
       - run: npm ci
       - run: >-
           npx vitest run --maxWorkers=2
-          tests/mms/groups/ tests/guiWindowRoles.test.ts
+          tests/mms/groups/ tests/guiWindowRoles.test.ts tests/groupsBenchJoint.test.ts
+          tests/extensions/trustAndInstaller.test.ts tests/extensions/manifestAndSafety.test.ts
           tests/renderer/groupPrivate.test.ts tests/renderer/groupServiceFit.test.ts
           tests/renderer/groupPrivateReads.test.ts tests/renderer/groupRights.test.ts
           tests/renderer/serverTrust.test.ts tests/renderer/groupsWorkspace.test.ts

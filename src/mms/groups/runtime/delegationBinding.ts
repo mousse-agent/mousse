@@ -55,6 +55,9 @@ export function bindDelegation(wakes: DelegationWakes, profileId: string, resolv
     if (!job || !current() || job.lifetime.aborted) return
     const expires = job.expires
     if (typeof expires !== 'number' || !Number.isSafeInteger(expires) || expires <= Date.now()) return
+    if (!job.snapshot || !Array.isArray(job.confirmations)) return
+    const snapshot = structuredClone(job.snapshot)
+    const confirmations = structuredClone(job.confirmations)
     const lifetime = AbortSignal.any([session, job.lifetime])
     const signed = structuredClone(job.signed)
     const { request, fence, call } = signed
@@ -136,8 +139,15 @@ export function bindDelegation(wakes: DelegationWakes, profileId: string, resolv
       ports,
       async open(value, abort) {
         // DelegationWakes has already checked the envelope's Group, request and wake IDs.
-        const envelope = value as { signed: unknown; selection: unknown; expires: unknown }
+        const envelope = value as {
+          signed: unknown; selection: unknown; expires: unknown; snapshot: typeof snapshot; confirmations: unknown
+        }
         if (envelope.expires !== expires || expires <= Date.now()) return
+        // Separate native reads may advance the clock, but must agree on all policy evidence.
+        const now = envelope.snapshot?.state?.now
+        if (!Number.isSafeInteger(now) || now < snapshot.state.now || now >= expires ||
+            !isDeepStrictEqual(envelope.confirmations, confirmations) ||
+            !isDeepStrictEqual(envelope.snapshot, { ...snapshot, state: { ...snapshot.state, now } })) return
         const { profileId: _profile, ...native } = signed
         if (native.kind === 'run') Reflect.deleteProperty(native, 'isolatedProfileId')
         if (abort.aborted || !isDeepStrictEqual(envelope.signed, native) ||
