@@ -272,8 +272,15 @@ export async function runDaemonForeground(opts: DaemonForegroundOptions): Promis
           services.groups.profileId !== profileId) throw new Error('Calendar profile changed')
       return services
     }
-    const calendarJobs = opts.calendarInstallations &&
-      (await import('../../mms/groups/runtime/calendarJobs')).createCalendarJobs(resolveCalendarProfile)
+    const { googleCalendarInstallations } = await import('../../mms/groups/runtime/calendarCatalogue')
+    const calendarInstallations = opts.calendarInstallations ?? googleCalendarInstallations(profileId => {
+      const owner = calendarOwner
+      if (!owner || calendarLifetime.signal.aborted) return
+      const services = owner.profileId === profileId ? owner :
+        owner.getInstallationHost()?.liveServices().find(service => service.profileId === profileId)
+      return services?.extensions
+    }, calendarLifetime.signal)
+    const calendarJobs = (await import('../../mms/groups/runtime/calendarJobs')).createCalendarJobs(resolveCalendarProfile)
     if (await stoppedDuringStartup()) return state
     // Sole production owner construction path (kind: daemon).
     const opened = await startupPhase('create', () => createDaemonOwner(
@@ -281,7 +288,7 @@ export async function runDaemonForeground(opts: DaemonForegroundOptions): Promis
         homeDir,
         mode: 'text'
       },
-      { start: false, ownerToken, calendarInstallations: opts.calendarInstallations,
+      { start: false, ownerToken, calendarInstallations,
         calendarLifetime: calendarLifetime.signal, calendarJobs }
     ))
     // Why a stop that comes from now on is happening reaches the service at once, even while it starts (its run engines
