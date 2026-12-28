@@ -64,6 +64,8 @@ const commit = {
 const signal = new AbortController().signal
 const services: GroupService[] = []
 const lost = Symbol('lost')
+const uncertain = Symbol('uncertain')
+const expired = Symbol('pass_expired')
 afterEach(async () => {
   await Promise.all(services.splice(0).map((service) => service.close()))
 })
@@ -92,6 +94,8 @@ function setup(caps = offer) {
         done()
         queueMicrotask(() => {
           const result = reply(op, input)
+          if (result === uncertain) return receive({ re: id, error: 'uncertain' })
+          if (result === expired) return receive({ re: id, error: 'pass_expired' })
           receive(result === lost ? { re: id, error: 'unavailable' } : { re: id, result })
         })
       }
@@ -120,6 +124,141 @@ function setup(caps = offer) {
   const watch = () => groups.watch({ groupId, channelIds: [channelId] }, 'window', vi.fn())
   return { groups, watch, state, receive, reply }
 }
+
+// Synthetic Plus connection. Only the current Group offer grants publication.
+async function hosted(methods = offer) {
+  const ownerMethods = ['groups.owner.requests', 'groups.owner.commit']
+  const client = setup([...offer, ...ownerMethods, 'groups.hosted.sync'])
+  const broker = vi.fn(async () => {})
+  let generation = 7
+  client.groups.setPassBroker(broker, () => true, () => generation)
+  client.state.features = { methods: [...methods, ...ownerMethods], private: true }
+  await client.watch()
+  expect(client.reply).toHaveBeenCalledWith(
+    'groups.watch',
+    expect.objectContaining({ groupId, readSync: true })
+  )
+  return { ...client, broker, rotate: () => generation++ }
+}
+
+it('keeps hosted journal access separate from publication permission despite a full hello', async () => {
+  const { groups, reply, broker } = await hosted(
+    offer.filter((method) => !method.startsWith('groups.owner.publication.'))
+  )
+  reply.mockClear()
+  expect(await groups.publicationSession(groupId, owner())).toBeUndefined()
+  expect(reply.mock.calls).toEqual([['groups.features', { groupId }]])
+  expect(broker).not.toHaveBeenCalled()
+})
+
+it('uses the current hosted offer for journal transitions and a single receipted publication', async () => {
+  const { groups, state, reply, broker } = await hosted()
+  const session = (await groups.publicationSession(groupId, owner()))!
+  const { journal, transport } = nativePublication(fence, session)
+  const id = digest(['group-action', groupId, fence.requestId])
+  const pending = { digest: digest('action'), attempt: 'hosted' }
+  const finished = { ...pending, eventId: 'event_1' }
+  const receipt = { opId, commitment: commit.commitment }
+  let record: unknown
+  let published = false
+  state.operation = (op, input) => {
+    if (op === 'groups.owner.journal.read') return record ? { record } : {}
+    if (op === 'groups.owner.journal.append') {
+      record = (input as { next: unknown }).next
+      return { accepted: true }
+    }
+    if (op === 'groups.owner.publication.commit') {
+      published = true
+      return receipt
+    }
+    return published ? receipt : 'absent'
+  }
+  reply.mockClear()
+  expect(await journal.read(id)).toBeUndefined()
+  expect(await journal.append(id, undefined, pending)).toBe(true)
+  expect(await journal.append(id, pending, finished)).toBe(true)
+  expect(await journal.read(id)).toEqual(finished)
+  await publication(transport, () => {}).publish(fence, message.result)
+  expect(await transport.lookup(groupId, opId)).toEqual(receipt)
+  expect(reply.mock.calls).toEqual([
+    ['groups.owner.journal.read', { groupId, id }],
+    ['groups.owner.journal.append', { groupId, id, next: pending }],
+    ['groups.owner.journal.append', { groupId, id, expected: pending, next: finished }],
+    ['groups.owner.journal.read', { groupId, id }],
+    ['groups.owner.publication.lookup', { groupId, opId }],
+    ['groups.owner.publication.lookup', { groupId, opId: commit.legacyOpId }],
+    ['groups.owner.publication.commit', commit],
+    ['groups.owner.publication.lookup', { groupId, opId }]
+  ])
+  expect(broker).not.toHaveBeenCalled()
+})
+
+it.each(['rights revoked', 'link replaced', 'pass needed', 'pass expired'])(
+  'rejects a hosted commit after dispatch when %s without renewal or replay',
+  async (change) => {
+    const { groups, state, receive, reply, rotate, broker } = await hosted()
+    const session = (await groups.publicationSession(groupId, owner()))!
+    const { transport } = nativePublication(fence, session)
+    state.operation = (op) => {
+      if (op !== 'groups.owner.publication.commit') return 'absent'
+      if (change === 'rights revoked') {
+        receive({ ev: 'groups.changed', reason: 'permissions', what: 'rights', groupId, watchId: '1' })
+      } else if (change === 'link replaced') {
+        rotate()
+      } else {
+        receive({
+          ev: 'pass.needed',
+          purpose: 'open',
+          groupId,
+          spaceId: groupId,
+          devicePublicKey: '04' + '11'.repeat(64)
+        })
+        if (change === 'pass expired') return expired
+      }
+      return { opId, commitment: commit.commitment }
+    }
+    reply.mockClear()
+    await expect(publication(transport, () => {}).publish(fence, message.result)).rejects.toThrow()
+    expect(session.lifetime.aborted).toBe(true)
+    await expect(transport.lookup(groupId, opId)).rejects.toThrow()
+    expect(reply.mock.calls.map(([op]) => op)).toEqual([
+      'groups.owner.publication.lookup',
+      'groups.owner.publication.lookup',
+      'groups.owner.publication.commit'
+    ])
+    expect(broker).not.toHaveBeenCalled()
+  }
+)
+
+it('leaves an uncertain hosted write unresolved until lookup confirms the original operation', async () => {
+  const { groups, state, reply, broker } = await hosted()
+  const session = (await groups.publicationSession(groupId, owner()))!
+  const { transport } = nativePublication(fence, session)
+  const receipt = { opId, commitment: commit.commitment }
+  let written = false
+  let visible = false
+  state.operation = (op) => {
+    if (op === 'groups.owner.publication.commit') {
+      written = true
+      return uncertain
+    }
+    if (!written) return 'absent'
+    return visible ? receipt : 'unknown'
+  }
+  reply.mockClear()
+  await expect(publication(transport, () => {}).publish(fence, message.result)).rejects.toThrow(
+    'Unable to verify Group delivery'
+  )
+  expect(reply.mock.calls.at(-1)).toEqual(['groups.owner.publication.lookup', { groupId, opId }])
+  visible = true
+  expect(await transport.lookup(groupId, opId)).toEqual(receipt)
+  expect(reply.mock.calls.slice(2)).toEqual([
+    ['groups.owner.publication.commit', commit],
+    ['groups.owner.publication.lookup', { groupId, opId }],
+    ['groups.owner.publication.lookup', { groupId, opId }]
+  ])
+  expect(broker).not.toHaveBeenCalled()
+})
 
 it('does not request an offer without a verified owner for this profile and Group', async () => {
   const { groups, watch, reply } = setup()

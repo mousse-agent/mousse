@@ -192,7 +192,8 @@ try {
 
   const heads = () => as('sam', async ({ ask, group }) => JSON.stringify([group.channels.map((c) => [c.name, c.channelId]), group.revision, await ask('groups.open', { channelId: group.channels.find((c) => c.name === 'general').channelId }).then((p) => p.head)]))
   let before
-  await check('a private conversation is written and read back in the app (the client names each send)', async () => {
+  const privateMessageVisible = () => desktop.js(`[...document.querySelectorAll('.group-private article')].some((e) => e.innerText.includes(${JSON.stringify(SECRET)}))`)
+  const sent = await check('a private conversation is written and read back in the app (the client names each send)', async () => {
     before = await heads()
     await desktop.openChannel('Harbour Bakery', 'design')
     await desktop.click('Private')
@@ -207,12 +208,13 @@ try {
     await desktop.send('Input.insertText', { text: SECRET })
     await picture('4-private-draft')
     await desktop.press('Enter', 13)
-    await until('the words can be read in the conversation', 25_000, async () => (await desktop.js(`[...document.querySelectorAll('.group-private article')].some((e) => e.innerText.includes(${JSON.stringify(SECRET)}))`)) || undefined)
+    await until('the words can be read in the conversation', 25_000, async () => (await privateMessageVisible()) || undefined)
     await picture('5-private')
     return readers
   })
 
   await check('her own words are not new to her', async () => {
+    must(sent && await privateMessageVisible(), 'the sent private message must be visible before checking unread status')
     const unread = await desktop.js(`[...document.querySelectorAll('.groups-tree [aria-label*="unread"], .group-details [aria-label*="unread"]')].map((e) => e.getAttribute('aria-label')).join()`)
     must(!/private/i.test(unread), 'it says ' + unread)
   })
