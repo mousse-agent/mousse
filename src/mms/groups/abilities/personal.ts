@@ -20,7 +20,7 @@ export type PersonalCatalogue = {
   members: readonly Member[]
   roles: readonly { id: string; joins: readonly RoleMembership[] }[]
   bots: readonly { mousseBotId: string; name: string; look?: string; joined: boolean }[]
-  skills: readonly { id: string; name: string; text: string }[]
+  skills: readonly { id: string; name: string; text: string; version?: string }[]
   /** The verified owner catalogue supplies separate installation pins for reads and writes. */
   calendars: readonly { id: string; name: string; tools?: Partial<Record<'free_busy' | 'create_event', AbilityResource['tool']>> }[]
   enabled: readonly ('answer' | 'free_busy' | 'create_event' | 'private_answers')[]
@@ -170,43 +170,48 @@ export class GroupPersonalBots {
 
   async add(input: Add[0]): Promise<Add[1]> {
     const choice = structuredClone(input)
-    const { groupId, channelId, mousseBotId, opId, about, skills, abilities, privateAnswers } = choice
+    const { groupId, channelId, mousseBotId, opId, about, skills, abilities } = choice
     requireChoice([groupId, channelId, mousseBotId, opId].every(id => typeof id === 'string' && id.length))
     requireChoice(typeof about === 'string' && Array.isArray(skills) && Array.isArray(abilities))
     requireChoice(new Set(skills).size === skills.length &&
       new Set(abilities.map(a => a.abilityId)).size === abilities.length)
-    return this.store.admit({ groupId, channelId, mousseBotId, opId, snapshotId: choice.snapshotId, digest: digest(choice) }, snapshot => {
-      const available = catalogue(snapshot, groupId)
-      const bot = snapshot.bots.find(b => b.mousseBotId === mousseBotId)
-      requireChoice(bot && !bot.joined)
-      if (choice.snapshotId !== admissionSnapshot(snapshot))
-        throw new DomainRpcError('stale_revision', 'Review the current bot permissions before adding it.')
-      const grants = abilities.map(({ abilityId, version, to, scope = [], tools, alone = false }) => {
-        const entry = available.find(a => a.abilityId === abilityId)
-        if (abilityId === 'free_busy' || abilityId === 'create_event') {
-          requireChoice(new Set(scope).size === scope.length && (scope.length > 0 || !to.length) &&
-            (tools?.length ?? 0) === scope.length)
-          const pins = new Map(tools?.map(t => [t.id, t.digest]))
-          requireChoice(scope.every(id => pins.has(id)))
-          if (scope.some(id => entry?.scope?.find(s => s.id === id)?.tool?.digest !== pins.get(id)))
-            throw new DomainRpcError('stale_revision', 'The calendar tool changed.')
-        } else requireChoice(tools === undefined)
-        requireChoice(entry && version === entry.version && typeof alone === 'boolean' && (!alone || entry.kind === 'act'))
-        requireChoice(Array.isArray(scope) && scope.every(id => entry.scope?.some(s => s.id === id)))
-        return { ...grant(snapshot, abilityId, to, scope, alone), ...(tools?.length ? { tools } : {}) }
-      })
-      if (privateAnswers !== undefined) {
-        requireChoice(snapshot.enabled.includes('private_answers'))
-        grants.push(grant(snapshot, 'private_answers', privateAnswers, []))
-      }
-      return {
-        owner: snapshot.owner, name: bot.name, about, grants,
-        skills: skills.map(id => {
-          const skill = snapshot.skills.find(s => s.id === id)
-          requireChoice(skill)
-          return { id, text: skill.text }
-        })
-      }
+    return this.store.admit({ groupId, channelId, mousseBotId, opId, snapshotId: choice.snapshotId, digest: digest(choice) },
+      snapshot => GroupPersonalBots.prepare(choice, snapshot))
+  }
+
+  /** Validate the same selection before showing a phone request and again inside local admission. */
+  static prepare(choice: Add[0], snapshot: PersonalCatalogue): PersonalAdmission {
+    const { groupId, mousseBotId, about, skills, abilities, privateAnswers } = choice
+    const available = catalogue(snapshot, groupId)
+    const bot = snapshot.bots.find(b => b.mousseBotId === mousseBotId)
+    requireChoice(bot && !bot.joined)
+    if (choice.snapshotId !== admissionSnapshot(snapshot))
+      throw new DomainRpcError('stale_revision', 'Review the current bot permissions before adding it.')
+    const grants = abilities.map(({ abilityId, version, to, scope = [], tools, alone = false }) => {
+      const entry = available.find(a => a.abilityId === abilityId)
+      if (abilityId === 'free_busy' || abilityId === 'create_event') {
+        requireChoice(new Set(scope).size === scope.length && (scope.length > 0 || !to.length) &&
+          (tools?.length ?? 0) === scope.length)
+        const pins = new Map(tools?.map(t => [t.id, t.digest]))
+        requireChoice(scope.every(id => pins.has(id)))
+        if (scope.some(id => entry?.scope?.find(s => s.id === id)?.tool?.digest !== pins.get(id)))
+          throw new DomainRpcError('stale_revision', 'The calendar tool changed.')
+      } else requireChoice(tools === undefined)
+      requireChoice(entry && version === entry.version && typeof alone === 'boolean' && (!alone || entry.kind === 'act'))
+      requireChoice(Array.isArray(scope) && scope.every(id => entry.scope?.some(s => s.id === id)))
+      return { ...grant(snapshot, abilityId, to, scope, alone), ...(tools?.length ? { tools } : {}) }
     })
+    if (privateAnswers !== undefined) {
+      requireChoice(snapshot.enabled.includes('private_answers'))
+      grants.push(grant(snapshot, 'private_answers', privateAnswers, []))
+    }
+    return {
+      owner: snapshot.owner, name: bot.name, about, grants,
+      skills: skills.map(id => {
+        const skill = snapshot.skills.find(s => s.id === id)
+        requireChoice(skill)
+        return { id, text: skill.text }
+      })
+    }
   }
 }

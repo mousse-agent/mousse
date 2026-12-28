@@ -17,6 +17,10 @@ export async function phoneList(
 ) {
   const [snapshot, directoryNow, pending] = await auth.run(() => Promise.all([catalogue(), directory(), journal.pending()]))
   auth.check()
+  return { ...phoneChoices(auth, snapshot, directoryNow), pending }
+}
+
+export function phoneChoices(auth: ReturnType<typeof phoneAuthority>, snapshot: PersonalCatalogue, directoryNow: GroupRoles) {
   const { groupId, memberId, stay } = auth
   check(snapshot.current && snapshot.groupId === groupId && snapshot.owner === stay &&
     snapshot.members.some(m => m.memberId === memberId && m.stay === stay && !m.guest) &&
@@ -42,5 +46,5 @@ export async function phoneList(
   const choices = GroupPersonalBots.choices(snapshot, groupId)
   for (const ability of choices.template.abilities)
     for (const resource of ability.scope ?? []) if (resource.tool) delete resource.tool.account
-  return { ...choices, roles: { groupId, version, canEdit, roles: projected }, pending }
+  return { ...choices, roles: { groupId, version, canEdit, roles: projected } }
 }
