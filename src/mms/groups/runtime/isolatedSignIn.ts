@@ -324,10 +324,11 @@ export function isolatedCalendarSignIn(scope: SignInScope) {
         }
         if (!current()) return
         return { ...session, lifetime: active, current,
-          async fetch(url, init) {
-            requireCurrent(current())
+          async fetch(url, init, assertDispatchActive) {
+            requireCurrent(current() && typeof assertDispatchActive === 'function')
             const signal = init.signal ? AbortSignal.any([active, init.signal]) : active
-            const response = await session.fetch(url, { ...init, signal })
+            // Refresh can outlive the signed step. Recheck it at the provider POST.
+            const response = await session.fetch(url, { ...init, signal }, assertDispatchActive)
             requireCurrent(!signal.aborted && current())
             return response
           } }
