@@ -6,7 +6,7 @@ Architecture change for review before merge. Applies to desktop, phone, Plus and
 
 The access decisions D5–D8 previously required independent confirmation for restricted operations. A Group whose verified owner-signed initial record explicitly selects the local writer can use that writer without a keeper or witness. This includes private chat, approvals, personal bots and phone requests. Both clients verify the same authority through Spaces. Plus supplies the managed node and checks that the Group is still served under its current lease. A readiness response alone grants nothing.
 
-Verify the owner, Group, writer and generation independently of launch settings. Keep the signed mode fixed. Never infer local mode from an absent record, a missing setting, a failed service or an unrecognized response. A Group naming independent authorities keeps those requirements. Existing Groups retain ordinary messaging and bot replies under their current rights. A Group without verified initial authority still needs verified enrollment for protected features under D8.
+Verify the owner, Group, writer and any applicable generation independently of launch settings. Local mode identifies the writer by its original signing key and has no separate writer generation. Keep the signed mode fixed. Never infer local mode from an absent record, a missing setting, a failed service or an unrecognized response. A Group naming independent authorities keeps those requirements. Existing Groups retain ordinary messaging and bot replies under their current rights. A Group without verified initial authority still needs verified enrollment for protected features under D8.
 
 ## Live decisions
 
@@ -18,7 +18,9 @@ The phone may only request, list and check its own operation through its directl
 
 ## Ownership transfers
 
-For a Group whose signed initial record selects the local writer, keep that authority after a verified ownership transfer. The same store must verify the current owner's authorization and the active successor's signed acceptance, then record the owner and the start of the new term in one transaction. Check the current owner and term against the Group's revision and verify continuity of the original writer and generation. A term number alone cannot prove a transfer.
+For a Group whose signed initial record selects the local writer, keep that authority after a verified ownership transfer. The same store must verify the current owner's authorization and the active successor's signed acceptance for this Group, operation and prior revision. Record the transfer, owner and term in one transaction. The store checks each authorizing device against the command receipt and verifies each successor's acceptance again.
+
+After any transfer, including a return to the founder, require an unbroken chain from the founding owner to the active owner. Its last revision must equal the current term and cannot exceed the Group revision. Clients verify the chain and signed acceptances from `group.info` (field 6, keys 3 and 4, and field 7) and compare the active owner with their directory. A term number alone cannot prove a transfer. Groups transferred before the store recorded this history remain ineligible. Keeper Groups remain fenced after any transfer. See `spec/local-owner-transfer.md` in mousse-spaces.
 
 Reject earlier approvals and pending writes tied to the previous term. Earlier grants need the new owner's agreement, even if ownership later returns to the original owner. Keep receipt access limited to authorized readers. A transfer cannot enroll a Group, restore a revoked device or replace a Group's named independent authorities. If the transfer cannot be verified, keep protected operations unavailable.
 
