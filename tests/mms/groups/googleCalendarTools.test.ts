@@ -110,6 +110,24 @@ it.each(['resource', 'provider', 'pin', 'grant', 'install', 'artifact', 'profile
     expect(mcp).not.toHaveBeenCalled()
   })
 
+it.each(['pin', 'actor', 'request', 'fence'])('rejects a mismatched direct worker call (%s)', async reason => {
+  const { open, approval, post } = setup()
+  const { tools, caller } = await open()
+  const { calendar, pin } = approval
+  const expected = {
+    ...pin, grantId: reason === 'pin' ? 'other' : pin.grantId,
+    assertDispatchActive() {
+      if (reason !== 'fence') tools.bindings.assertCurrent(fence, 'free_busy', calendar, pin)
+    }
+  }
+  await expect(tools.manager.callTool(pin.providerName, { calendarId: calendar, ...interval },
+    undefined, caller.signal, {
+      kind: 'agent', agentType: 'mousse', runId: reason === 'request' ? 'other' : fence.requestId,
+      mcpServerIds: [pin.installationId], mcpToolIds: reason === 'actor' ? [] : [pin.providerName]
+    }, expected, { signIn: false })).rejects.toThrow()
+  expect(post).not.toHaveBeenCalled()
+})
+
 it('checks signed rights after refresh and before creating an event', async () => {
   const { state, open, post } = setup('create_event')
   const { create } = await open()
