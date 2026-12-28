@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { create } from 'zustand'
-import type { AbilityRight, BotRights, BotRightsChange, GroupReceiptLine, GroupRole, RightAgreement, RightHolder } from '../../../shared/groupPermissions'
+import type { AbilityRight, BotRights, BotRightsChange, GroupPermissionCalls, GroupReceiptLine, GroupRole, RightAgreement, RightHolder } from '../../../shared/groupPermissions'
+import { DEFAULT_BOT_LOOK } from '../../../shared/bots/personal/look'
 import { Eye, Lock, Users } from '../../lib/icons'
 import { changePermissions, permissionsChanged, showPermission, useGroupRead, useOffered, type Changed } from '../../stores/groupPermissions'
 import { useGroupsStore, type GroupView } from '../../stores/groupsStore'
@@ -10,8 +11,10 @@ import { DelayedLoader } from '../ui/DelayedLoader'
 import { Modal } from '../ui/Modal'
 import { Select } from '../ui/Select'
 import { Checkbox } from '../ui/Tick'
+import { BotFace } from '../bots/face/BotFace'
 import { ChipPicker, type ChipItem } from './ChipPicker'
 import { RosterAvatar } from './GroupEditors'
+import { parseWireBotLook } from './groupBotLooks'
 import { GroupFact } from './GroupPane'
 import { CANT_CONFIRM, CHANGED_AT_ONCE, GROUP_CHANGED, refusedWords } from './groupNotices'
 import { sameNames } from './sameNames'
@@ -459,21 +462,29 @@ function AddSheet({ view, onClose }: { view: GroupView; onClose(): void }) {
   const { value: listed } = useGroupRead('groups.roles.list', offers('groups.roles.list') ? { groupId } : undefined)
   const [chosen, setChosen] = useState('')
   const [form, setForm] = useState<Form>()
+  /** Sent, and never answered: it is finished first, exactly as it was sent. */
+  const [sent, setSent] = useState<Omit<GroupPermissionCalls['groups.personal.add'][0], 'opId'>>()
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState('')
-  const bots = value?.bots.filter((b) => !b.joined) ?? []
+  // One that was sent may count as joined already, before this window was told that it went through.
+  const bots = value?.bots.filter((b) => !b.joined || b.mousseBotId === sent?.mousseBotId) ?? []
   const bot = bots.find((b) => b.mousseBotId === chosen)
   const now = form ?? (value && bot && { ...formOf(value.template), about: bot.about })
   async function add() {
     if (!now || !bot) return
     setBusy(true)
     setProblem('')
-    const answer = await changePermissions('groups.personal.add', bot.mousseBotId, {
-      groupId, channelId: channel.channelId, mousseBotId: bot.mousseBotId, ...changeOf(now, true)
-    })
+    const change = sent ?? { groupId, channelId: channel.channelId, mousseBotId: bot.mousseBotId, ...changeOf(now, true) }
+    const answer = await changePermissions('groups.personal.add', bot.mousseBotId, change)
     setBusy(false)
-    if ('unknown' in answer) return setProblem(CANT_CONFIRM)
-    if ('refused' in answer) return setProblem(refusedWords(answer.refused))
+    if ('unknown' in answer) {
+      setSent(change)
+      return setProblem(CANT_CONFIRM)
+    }
+    if ('refused' in answer) {
+      if (answer.refused !== 'not_confirmed') setSent(undefined)
+      return setProblem(sent && answer.refused === 'not_confirmed' ? CANT_CONFIRM : refusedWords(answer.refused))
+    }
     void useGroupsStore.getState().reread()
     permissionsChanged({ groupId, what: 'audience' })
     onClose()
@@ -485,7 +496,7 @@ function AddSheet({ view, onClose }: { view: GroupView; onClose(): void }) {
       onClose={onClose}
       footer={
         <button type="button" className="settings-btn ui-btn-primary" disabled={busy || !online || !now} onClick={() => void add()}>
-          Add {bot?.name ?? 'bot'}
+          {sent ? 'Try again' : `Add ${bot?.name ?? 'bot'}`}
         </button>
       }
     >
@@ -499,15 +510,24 @@ function AddSheet({ view, onClose }: { view: GroupView; onClose(): void }) {
             ariaLabel="Your bot"
             placeholder="Choose a bot"
             value={chosen}
-            disabled={busy}
+            disabled={busy || !!sent}
             onChange={(id) => (setChosen(id), setForm(undefined), setProblem(''))}
-            options={bots.map((b) => ({ value: b.mousseBotId, label: b.name }))}
+            options={bots.map((b) => ({
+              value: b.mousseBotId,
+              textValue: b.name,
+              label: (
+                <span className="group-own-bot">
+                  <BotFace look={parseWireBotLook(b.look) ?? DEFAULT_BOT_LOOK} state="idle" size={20} view="head" still />
+                  {b.name}
+                </span>
+              )
+            }))}
           />
           {now && (
             <>
               <GroupFact icon={Eye}>You read every conversation here that it is in, and its readers see your name.</GroupFact>
               <GroupFact icon={Lock}>What it reads here stays with this Group.</GroupFact>
-              <SheetForm view={view} form={now} rights={value.template} roles={listed?.roles ?? []} disabled={busy} onChange={setForm} />
+              <SheetForm view={view} form={now} rights={value.template} roles={listed?.roles ?? []} disabled={busy || !!sent} onChange={setForm} />
             </>
           )}
         </>
