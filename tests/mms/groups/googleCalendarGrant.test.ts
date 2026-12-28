@@ -115,11 +115,17 @@ it('restores only the generation without starting OAuth and fails closed on loss
   const restart = { ...scope, lifetime: new AbortController().signal }
   const restored = googleCalendarGrant(restart)
   expect(restored.read()).toEqual({ generation })
+  const session = restored.session(generation)
+  expect(session.matchesPrimary('Owner@example.com')).toBe(true)
+  expect(session.matchesPrimary('other@example.com')).toBe(false)
+  expect(session.matchesPrimary('primary')).toBe(false)
+  expect(readFileSync(join(root, readdirSync(root)[0]), 'utf8')).not.toContain('owner@example.com')
   for (const change of [{ consentId: 'new' }, { installationId: 'new' }, { scopes: [busy] },
     { identity: { ...scope.identity, stay: 'new' } }, { identity: { ...scope.identity, owner: 'new' } }])
     expect(googleCalendarGrant({ ...restart, ...change }).read()).toBeUndefined()
   state.active = false
   expect(restored.read()).toBeUndefined()
+  expect(session.matchesPrimary('owner@example.com')).toBe(false)
   state.active = true
   state.protected = false
   expect(restored.read()).toBeUndefined()
@@ -155,6 +161,7 @@ it('retires old sessions across replacement and revokes the replacement locally 
   expect(grant.read()).toEqual({ generation: next.generation })
   expect(next.generation).not.toBe(first.generation)
   expect(session.lifetime.aborted).toBe(true)
+  expect(session.matchesPrimary('owner@example.com')).toBe(false)
   expect(() => grant.session(first.generation)).toThrow()
   const replacement = grant.session(next.generation)
   await grant.revoke()

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { lstatSync, readFileSync, unlinkSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
-import { checkGoogleKey } from '../../../shared/extensions/accountKeys'
+import { checkGoogleKey, normalizeAccountEmail } from '../../../shared/extensions/accountKeys'
 import type { InstalledExtensionRecord } from '../../../shared/extensions/types'
 import { atomicWriteFileSync, fsyncDirectorySync } from '../../data/AtomicFs'
 import { ExtensionAccounts, GOOGLE_ENDPOINTS, parseAccountsSecret } from '../../extensions/extensionAccounts'
@@ -36,6 +36,7 @@ export interface GoogleCalendarSession {
   generation: string
   lifetime: AbortSignal
   current(): boolean
+  matchesPrimary(email: string): boolean
   fetch(url: string, init: RequestInit, assertDispatchActive?: () => void): Promise<Response>
 }
 
@@ -61,7 +62,7 @@ class Attempt extends ExtensionSecrets {
   override takeAll(): string[] { return unavailable() }
 }
 
-type Saved = { binding: string; generation: string; token: string }
+type Saved = { binding: string; generation: string; token: string; email: string }
 
 export function googleCalendarGrant(scope: GoogleCalendarGrantScope) {
   const { identity, installationId, isolatedProfileId, codec, consentId, lifetime } = scope
@@ -112,6 +113,7 @@ export function googleCalendarGrant(scope: GoogleCalendarGrantScope) {
     requireGrant(plain)
     const saved: Saved = JSON.parse(plain)
     requireGrant(saved.binding === binding && typeof saved.generation === 'string' && saved.generation &&
+      typeof saved.email === 'string' && normalizeAccountEmail(saved.email) === saved.email &&
       typeof saved.token === 'string' && saved.token && saved.token.length <= 8192)
     return saved
   }
@@ -185,7 +187,7 @@ export function googleCalendarGrant(scope: GoogleCalendarGrantScope) {
         scopes.every(s => account.scopes.includes(s)) &&
         account.scopes.every(s => scopes.includes(s) || ['openid', 'email', 'https://www.googleapis.com/auth/userinfo.email'].includes(s)))
       const generation = randomUUID()
-      const plain = JSON.stringify({ binding, generation, token: account.refreshToken })
+      const plain = JSON.stringify({ binding, generation, token: account.refreshToken, email })
       const encrypted = codec.encrypt(plain)
       requireGrant(encrypted && encrypted.length && !encrypted.equals(Buffer.from(plain)) && codec.decrypt(encrypted) === plain)
       check(live)
@@ -228,7 +230,7 @@ export function googleCalendarGrant(scope: GoogleCalendarGrantScope) {
       check(signal)
       const saved = stored()
       requireGrant(saved && saved.generation === generation && !pending.has(path))
-      return saved.token
+      return saved
     }
     function current() {
       try {
@@ -248,6 +250,13 @@ export function googleCalendarGrant(scope: GoogleCalendarGrantScope) {
     }
     return {
       generation, installationId, lifetime: live, current,
+      matchesPrimary(email) {
+        try {
+          return typeof email === 'string' && credential(live).email === email.toLowerCase()
+        } catch {
+          return false
+        }
+      },
       async fetch(url, init, assertDispatchActive) {
         try {
           const signal = AbortSignal.any([live, ...(init.signal ? [init.signal] : []), AbortSignal.timeout(30000)])
@@ -259,7 +268,7 @@ export function googleCalendarGrant(scope: GoogleCalendarGrantScope) {
             requireGrant(id && scopes.includes(events) && url === api + 'calendars/' +
               encodeURIComponent(decodeURIComponent(id)) + '/events?sendUpdates=none')
           }
-          const token = credential(signal)
+          const { token } = credential(signal)
           const reply = await post(GOOGLE_ENDPOINTS.token, {
             grant_type: 'refresh_token', refresh_token: token, client_id: clientId, client_secret: clientSecret
           }, signal)
@@ -267,12 +276,12 @@ export function googleCalendarGrant(scope: GoogleCalendarGrantScope) {
           const access = await reply.json() as Record<string, unknown>
           requireGrant(typeof access.access_token === 'string' && /^[A-Za-z0-9._~+/-]+=*$/.test(access.access_token) &&
             typeof access.token_type === 'string' && access.token_type.toLowerCase() === 'bearer')
-          requireGrant(credential(signal) === token)
+          requireGrant(credential(signal).token === token)
           assertDispatchActive?.()
           const response = await scope.fetch(url, { method: 'POST', body, signal, redirect: 'error',
             credentials: 'omit', cache: 'no-store',
             headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + access.access_token } })
-          requireGrant(credential(signal) === token)
+          requireGrant(credential(signal).token === token)
           return response
         } catch {
           return unavailable()
