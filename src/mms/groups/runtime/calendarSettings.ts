@@ -18,6 +18,7 @@ export const calendarMethods = [
 ] as const
 
 export interface CalendarSettingsScope extends CalendarSignInScope {
+  provisionGoogleClient?(signal: AbortSignal): Promise<boolean>
   google?: import('./calendarCatalogue').GoogleCalendarOffer
   identity?: CalendarIdentity
   profileRoot?: string
