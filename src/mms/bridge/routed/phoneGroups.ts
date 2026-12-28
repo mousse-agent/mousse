@@ -49,7 +49,7 @@ const same = (a: PhoneGroupEvidence, b: PhoneGroupEvidence | undefined) =>
 export interface PhoneGroupRoutesOptions {
   groups(): Partial<PhoneGroupService> | undefined
   rpc: Pick<RpcDispatcher, 'register'>
-  access: Pick<AccessGate, 'of'>
+  access: Pick<AccessGate, 'of' | 'held'>
   devices: Pick<SqliteDeviceAccess, 'fullAccessPeriod' | 'onChange'>
   /** The pairing `node`, if it is one of this computer's and a phone; it reads the stored pairings, not what a call says. */
   phone(node: NodeId): { device: string; pairing: string } | undefined
@@ -97,7 +97,11 @@ export class PhoneGroupRoutes {
 
   /** Only of a phone that is paired with this computer itself, has Full here, and asks for itself alone. */
   private evidence({ node, startedFrom }: RpcContext['caller']): PhoneGroupEvidence | undefined {
-    if (this.closed || startedFrom?.length) return undefined
+    if (this.closed || startedFrom?.length || this.options.access.held(node)) return undefined
+    return this.binding(node)
+  }
+
+  private binding(node: NodeId): PhoneGroupEvidence | undefined {
     try {
       const phone = this.options.phone(node)
       if (!phone || this.options.access.of({ node }).level !== 'full') return undefined
@@ -111,7 +115,9 @@ export class PhoneGroupRoutes {
 
   private recheck(): void {
     for (const [node, { evidence, controller }] of [...this.lives]) {
-      if (same(evidence, this.evidence({ node } as RpcContext['caller']))) continue
+      // A pending unlink pauses use. Only a change to the underlying
+      // pairing or Full access period permanently revokes this binding.
+      if (!this.closed && same(evidence, this.binding(node))) continue
       this.lives.delete(node)
       controller.abort()
     }

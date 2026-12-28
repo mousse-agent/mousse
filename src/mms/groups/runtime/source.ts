@@ -2,13 +2,14 @@ import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { GroupService } from '../GroupService'
 import type { GroupPermissionSource } from '../registerPermissions'
 import { privateMethods, privateRuntime } from './private'
-import { createRoleHandlers } from './roles'
+import { createRoleHandlers, type RoleRuntime } from './roles'
 import { privateCapabilities } from './session'
 import { approvalMethods, approvalHandlers } from './nativeApprovals'
 import { requestMethods, nativeRequestHandlers } from './nativeRequests'
 import { calendarMethods } from './calendarSettings'
 import { personalManagement, personalMethods } from './personalManagement'
 import { reviewMethods } from './phoneReviews'
+import { nativeRecords, recordMethods } from './nativeRecords'
 
 const roleMethods = ['groups.roles.list', 'groups.roles.save', 'groups.roles.remove', 'groups.rights.read', 'groups.rights.save'] as const
 const validId = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value)
@@ -20,7 +21,7 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
     return groups
   }
   return {
-    methods: [...roleMethods, ...privateMethods, ...approvalMethods, ...requestMethods, ...calendarMethods, ...personalMethods, ...reviewMethods],
+    methods: [...roleMethods, ...privateMethods, ...approvalMethods, ...requestMethods, ...calendarMethods, ...personalMethods, ...reviewMethods, ...recordMethods],
     subscribe(id, tell) {
       // The window can close before its profile has finished opening.
       let closed = false
@@ -65,13 +66,13 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
       const offered = [
         ...approvals,
         ...(groups.phoneReviews?.active() ? reviewMethods : []),
-        ...(rights && caps.includes('ownerTools') && groups.hasCalendarOwner() ? calendarMethods : []),
+        ...(rights && caps.includes('groups.owner.tools.observe') && groups.hasCalendarOwner() ? calendarMethods : []),
         ...requestMethods.filter(key => caps.includes(key)),
         ...roleMethods.filter(key => caps.includes(key) && (key.startsWith('groups.roles.') ? roles : rights))
       ]
       if (!privateCapabilities(caps)) return offered
       // private-v0 stores drafts on this device. Only an owner stream can offer sync.
-      return [...offered, ...privateMethods, ...(rights ? personalMethods.filter(key => caps.includes(key)) : [])]
+      return [...offered, ...privateMethods, ...(rights ? [...personalMethods, ...recordMethods].filter(key => caps.includes(key)) : [])]
     },
     async resolve(id, groupId, signal) {
       const groups = await service(id, signal)
@@ -88,8 +89,19 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
         groups.requestSession(groupId, signal).catch(() => undefined)
       ])
       if (signal?.aborted || !session.still()) return {}
-      const roles = createRoleHandlers({
+      type Session = NonNullable<Awaited<ReturnType<typeof groups.permissionSession>>>
+      const bound = (session: Session): RoleRuntime => ({
         groupId, ...session,
+        async renew(abort) {
+          // One change is told in more than one event, and the next can come while this asks.
+          for (let left = 4; session.watch && left && !abort?.aborted; left--) {
+            const next = await groups.permissionSession(groupId, abort).catch(() => undefined)
+            if (!next) continue
+            if (next.watch !== session.watch) return undefined
+            if (next.still()) return bound(next)
+          }
+          return undefined
+        },
         async current(abort) {
           if (!session.still()) throw new DomainRpcError('unavailable', 'Group session ended')
           const info = await groups.call('groups.info', { groupId }, abort, true)
@@ -101,6 +113,7 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
           return { revision: info.revision, role: info.role, botIds: info.bots.filter(bot => !bot.inactive).map(bot => bot.botId) }
         }
       })
+      const roles = createRoleHandlers(bound(session))
       let scoped = requests && !requests.lifetime.aborted
         ? { ...roles, ...nativeRequestHandlers(groupId, requests) }
         : roles
@@ -139,7 +152,8 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
       if (personal && scoped['groups.personal.add'] && groups.phoneReviews?.active(groupId))
         Object.assign(scoped, groups.phoneReviews.handlers)
       const calendar = session.ownerTools && session.rights ? groups.calendarOwner(groupId) : undefined
-      return { ...scoped, ...handlers, ...calendar }
+      const records = nativeRecords(groupId, session, lifetime, personal ? scoped['groups.rights.read'] : undefined)
+      return { ...scoped, ...handlers, ...calendar, ...records }
     }
   }
 }

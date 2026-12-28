@@ -42,6 +42,25 @@ async function setup() {
 const NOT = { ok: false, error: { code: 'not_available', message: 'This request is unavailable.' } }
 
 describe("the phone's calls for a bot of its owner", () => {
+  it('suspends an outstanding confirmation while removal is pending without revoking a refused removal', async () => {
+    const t = await setup()
+    await t.call(ADD)
+    const peer = t.peers[0]!
+    const binding = peer.evidence()
+    t.f.access.held = node => node === t.f.callerNode
+    t.pairingsChanged()
+    expect(await t.routes.versions(t.caller)).toEqual({})
+    expect(peer.evidence()).toBeUndefined()
+    expect(peer.lifetime.aborted).toBe(false)
+    t.f.access.held = () => false
+    t.pairingsChanged()
+    expect(peer.evidence()).toEqual(binding)
+    t.f.access.held = () => true
+    t.phones.delete(t.f.callerNode)
+    t.pairingsChanged()
+    expect(peer.lifetime.aborted).toBe(true)
+  })
+
   it('reach the Group service with what this computer knows of the phone, and nothing the request says of it', async () => {
     const t = await setup()
     expect(await t.call(ADD, { groupId: 'g', phone: 'Somebody else', device: 'other' })).toEqual({ ok: true, result: { method: ADD } })

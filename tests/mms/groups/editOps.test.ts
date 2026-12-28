@@ -35,6 +35,29 @@ class Child extends EventEmitter {
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 describe('Groups hello negotiation', () => {
+  it('requires both the native observation method and this Group’s explicit owner tools flag', async () => {
+    const child = new Child()
+    const groups = new GroupService('p', 'home', vi.fn(), () => child)
+    const source = groupPermissionSource(async () => groups)
+    const observe = 'groups.owner.tools.observe'
+    vi.spyOn(groups, 'hasCalendarOwner').mockReturnValue(true)
+    const available = source.available('p')
+    await tick()
+    child.receive({ re: 1, result: { version: 2, capabilities: [...all, 'groups.features', observe,
+      'groups.rights.answer', 'groups.bots.reply.checked', 'groups.rights.read'] } })
+    await expect(available).resolves.toContain('groups.tools.list')
+    for (const row of [{ methods: [observe], ownerTools: true }, { methods: [observe] },
+      { methods: [], ownerTools: true }, { methods: [observe], ownerTools: 'true' }]) {
+      const session = groups.permissionSession(groupId)
+      await tick()
+      const request = child.requests.at(-1)!
+      expect(request.op).toBe('groups.features')
+      child.receive({ re: request.id, result: row })
+      expect((await session)?.ownerTools).toBe(row.ownerTools === true && row.methods.includes(observe))
+    }
+    await groups.close()
+  })
+
   it('checks the Group offer again before delivering a native role list', async () => {
     const child = new Child()
     const groups = new GroupService('p', 'home', vi.fn(), () => child)

@@ -329,7 +329,7 @@ describe('typing the address and code of a computer the Mousse ID links', { time
     await bothWork(desk, attic)
   })
 
-  it('removed here, what was paired by hand ends: the Mousse ID links the two still, and it may do nothing here', async () => {
+  it('removed here and signed in again, it is linked anew, and may do nothing here', async () => {
     const { desk, attic } = await linked('removed')
     give(desk, nodeOf(desk, attic), 'full')
     await pairByAddress(attic, desk)
@@ -337,7 +337,8 @@ describe('typing the address and code of a computer the Mousse ID links', { time
     const node = nodeOf(desk, attic)
     expect(device(desk, node)?.onAccount).toBe(true)
     await desk.dispatch('netEngine.remove', { node }, true)
-    // The helper holds no record of it any more, so the account's list lets it in by itself again.
+    await eventually(() => expect(desk.mms.netEngine.status().devices).toEqual([]))
+    fabric.network.takenOff.delete(attic.endpoint)
     lets(desk, attic, true)
     await eventually(() => expect(rowFor(desk, attic)).toMatchObject({ source: 'account', state: 'connected' }))
     expect(nodeOf(desk, attic)).not.toBe(node)

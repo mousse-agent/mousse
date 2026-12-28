@@ -80,7 +80,7 @@ export const MANAGED_OPS = ['groups.create', 'groups.create.status', 'groups.pas
 // Only the local responder service uses the bot key. None of these calls is in the window's method list.
 type ResponderOp = 'groups.bots.register' | 'groups.bots.list' | 'groups.bots.mentions' | 'groups.bots.reply' | 'groups.bots.reply.status'
 const roleOps = ['groups.roles.list', 'groups.roles.save', 'groups.roles.remove'] as const
-const rightOps = ['groups.rights.read', 'groups.rights.save'] as const
+const rightOps = ['groups.rights.read', 'groups.rights.save', 'groups.rights.agree', 'groups.receipts.list'] as const
 const permissionOps = [...roleOps, ...rightOps, 'groups.features', 'groups.commands.status'] as const
 export type ManagedOp =
   | PersonalOp
@@ -1914,8 +1914,11 @@ export class GroupService {
     // Handover risk can be known even without a live reader watch. This is
     // informational only. The separate private session authorizes each call.
     const privateEnabled = typeof reply.private === 'boolean' ? reply.private : undefined
-    return { methods, roles, rights, call, still, privateEnabled, ownerTools: enabled('ownerTools'),
+    return { methods, roles, rights, call, still, privateEnabled,
+      ownerTools: reply.ownerTools === true && enabled('groups.owner.tools.observe'),
       ...(watchRevision !== undefined ? { watchRevision } : {}),
+      // Only to tell whether a later session is on this very watch.
+      watch: watch as object | undefined,
       personal: personalMethods.filter(enabled),
       personalOps: [...admissionOps, ...phoneOps, ...rightOps].filter(key =>
         key === 'groups.owner.session' ? caps.includes(key) : enabled(key)) }

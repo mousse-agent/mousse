@@ -18,7 +18,8 @@ function integration() {
   const watch = new AbortController()
   const session = {
     rights: true, roles: false, ownerTools: false, privateEnabled: true,
-    methods: ['groups.rights.read', 'groups.rights.save'] as ('groups.rights.read' | 'groups.rights.save')[],
+    methods: ['groups.rights.read', 'groups.rights.save'] as ('groups.rights.read' | 'groups.rights.save' |
+      'groups.rights.agree' | 'groups.receipts.list')[],
     personal: [...personalMethods], still: () => !watch.signal.aborted, call: vi.fn()
   }
   vi.spyOn(service, 'permissionSession').mockResolvedValue(session)
@@ -29,6 +30,20 @@ function integration() {
   const source = groupPermissionSource(async () => service)
   return { service, session, watch, resolve: () => source.resolve('p', groupId) }
 }
+
+it('offers records per Group and requires an owner reader to decide agreements', async () => {
+  const { service, session, resolve, watch } = integration()
+  expect((await resolve())['groups.receipts.list']).toBeUndefined()
+  session.methods.push('groups.rights.agree', 'groups.receipts.list')
+  const before = await resolve()
+  expect(before['groups.rights.agree']).toBeUndefined()
+  session.call.mockResolvedValueOnce({ receipts: [] })
+  expect(await before['groups.receipts.list']!(target)).toEqual({ receipts: [] })
+  await service.bindPersonalOwner(fixture().port)
+  expect((await resolve())['groups.rights.agree']).toBeTypeOf('function')
+  watch.abort()
+  expect((await resolve())['groups.receipts.list']).toBeUndefined()
+})
 
 it('binds bot admission to both Group offers and editing the admitted bot', async () => {
   const { service, session, resolve } = integration()

@@ -480,7 +480,8 @@ export function refusalOf(ask: () => TunnelReason | undefined): TunnelReason | u
   try {
     return ask()
   } catch (error) {
-    return error instanceof AccessRefused && error.why === 'off' ? 'blocked' : 'capability'
+    // `rate_limited`: it is being removed (`AccessGate.held`).
+    return (error instanceof AccessRefused && error.why === 'off') || (error instanceof NetError && error.code === 'rate_limited') ? 'blocked' : 'capability'
   }
 }
 

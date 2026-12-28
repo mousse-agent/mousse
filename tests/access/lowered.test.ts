@@ -12,7 +12,7 @@ import { newId, type NodeId, type RpcId } from '../../src/shared/net'
 import type { AccessChange, AccessEnds, Level } from '../../src/shared/access'
 import { qualifyId } from '../../src/shared/threadRef'
 import { PROJECT_SHELL_AGENT_ID } from '../../src/shared/types'
-import { Fabric, type Computer } from '../netEngine/checks/harness'
+import { Fabric, terminalOutput, type Computer } from '../netEngine/checks/harness'
 import { give, modeHere } from './modes'
 import { NOTHING, WORK, withWork } from './theirWork'
 
@@ -94,6 +94,48 @@ describe('a device that has Full no more', () => {
     await set(desk, node, 'read')
     expect(shells.map((shell) => shell.pty.killed)).toEqual([true])
     await vi.waitFor(() => expect(service.waitingFrom([node])).toBe(0), { timeout: 15_000 })
+    work.finish()
+    await work.ended()
+  }, 90_000)
+
+  it('keeps all of it, its open terminal too, when the server refuses its Remove, and is served nothing until then', async () => {
+    const { desk, laptop, node, host } = await paired()
+    await set(desk, node, 'full')
+    const work = await withWork(desk.mms, node)
+    const shells = fabric.shells(desk)
+    const project = desk.mms.projects.openProject(fabric.folder())
+    const threadId = qualifyId(host, desk.mms.threads.createThread('Folder', project.id, project.path).id)
+    const { ptyId } = await laptop.dispatch('pty.create', { threadId, agentId: `${PROJECT_SHELL_AGENT_ID}:tab-1` })
+    const shown = (text: string) => vi.waitFor(() => expect(terminalOutput(laptop.events, ptyId)).toBe(text), { timeout: 15_000 })
+    shells[0]!.pty.say('one ')
+    await shown('one ')
+
+    const LEAVE = 'account.device.remove'
+    desk.fake!.refuse(LEAVE, 'rate_limited')
+    const answer = desk.fake!.hold(LEAVE)
+    const pressed = expect(desk.dispatch('deviceAccess.remove', { device: node }, true)).rejects.toMatchObject({ message: expect.stringContaining('is still here') })
+    await vi.waitFor(() => expect(desk.fake!.held(LEAVE)).toBe(1))
+    shells[0]!.pty.say('two ')
+    const plan = desk.mms.threads.createThread('Plan').id
+    expect(await rename(laptop, host, plan, 'First', 'key-1')).toBe('rate_limited')
+    const reads = laptop.mms.netEngine.client(host).rpc(routedNetMethod('threads.list'), {}, { id: newId('rpc') as RpcId, deadlineMs: 10_000 })
+    await expect(reads).rejects.toMatchObject({ code: 'rate_limited' })
+    expect(terminalOutput(laptop.events, ptyId)).toBe('one ')
+    answer()
+    await pressed
+
+    // What the shell printed meanwhile comes too, and it takes keys again.
+    shells[0]!.pty.say('three')
+    await shown('one two three')
+    await laptop.dispatch('pty.write', { threadId, ptyId, data: 'y' })
+    expect(shells[0]!.pty.written.at(-1)).toBe('y')
+    expect(laptop.events.filter(({ type }) => type === 'pty.exit')).toEqual([])
+    expect(endsOf(desk.mms, [node])).toEqual({ ...WORK, terminals: 1 })
+
+    // Once the server takes it off, all of it ends.
+    desk.fake!.answer(LEAVE, () => ({ removed: true }))
+    await desk.dispatch('deviceAccess.remove', { device: node }, true)
+    expect(shells[0]!.pty.killed).toBe(true)
     work.finish()
     await work.ended()
   }, 90_000)
