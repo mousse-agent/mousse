@@ -6,6 +6,7 @@ import { phoneAuthority, phoneJournal, phoneOutcome, type PhoneEvidence } from '
 import { phoneRequest } from './phoneRequests'
 import type { PhoneReviews } from './phoneReviews'
 import type { PersonalManagementPort } from './personalManagement'
+import type { CalendarIdentity, CalendarOwner, PersonalCalendars } from './calendarSettings'
 
 export const admissionOps = ['groups.owner.session', 'groups.personal.list', 'groups.personal.add',
   'groups.personal.status'] as const
@@ -13,7 +14,9 @@ export const phoneOps = ['groups.personal.phone.reserve', 'groups.personal.phone
   'groups.personal.phone.status', 'groups.personal.phone.expire', 'groups.personal.phone.end',
   'groups.personal.phone.confirm', 'groups.personal.phone.revoke'] as const
 export type PersonalOp = typeof admissionOps[number] | typeof phoneOps[number] | 'groups.rights.read' | 'groups.rights.save'
-export type PersonalProfile = Pick<PersonalManagementPort, 'chat'> & Pick<NativePersonalSession, 'choices'>
+export type PersonalProfile = Pick<PersonalManagementPort, 'chat'> & Pick<NativePersonalSession, 'choices'> & {
+  calendarOwner?: CalendarOwner
+}
 export type PhonePeer = {
   caller: BridgeCaller
   agent: boolean
@@ -27,6 +30,8 @@ type Live = {
   lifetime: AbortSignal
   methods: readonly string[]
   current(): boolean
+  calendars?(identity: CalendarIdentity): PersonalCalendars | undefined
+  invalidateCalendars?(): void
   send(op: PersonalOp, input: Record<string, unknown>, signal: AbortSignal, guard?: () => boolean): Promise<Record<string, unknown>>
   track?(lifetime: AbortSignal, binding: string, deviceId: string): void
 }
@@ -75,7 +80,8 @@ function ownerRights(row: Record<string, unknown>, choices: Awaited<ReturnType<P
 /** Compare native identities only with native identities. The desktop profile
  * names the local process and is not the signed-in native profile ID. */
 export async function livePersonal(live: Live, profile: PersonalProfile) {
-  const { groupId, profileId, lifetime, methods } = live
+  const { groupId, profileId, methods } = live
+  let lifetime = live.lifetime
   const current = () => !lifetime.aborted && live.current()
   check(current() && admissionOps.every(op => methods.includes(op)))
   async function identity(signal: AbortSignal) {
@@ -88,20 +94,39 @@ export async function livePersonal(live: Live, profile: PersonalProfile) {
   }
   const initial = await identity(lifetime)
   const { memberId, stay } = initial
+  const calendars = live.calendars?.({ profileId, groupId, ...initial })
+  if (calendars) {
+    check(calendars.isolatedProfileId.trim() && calendars.isolatedProfileId !== profileId &&
+      calendars.isolatedProfileId !== initial.nativeProfile)
+    lifetime = AbortSignal.any([lifetime, calendars.lifetime])
+  }
   async function verify(signal: AbortSignal) {
     const next = await identity(signal)
-    check(next.nativeProfile === initial.nativeProfile && next.owner === initial.owner && next.epoch === initial.epoch &&
-      next.memberId === memberId && next.stay === stay)
+    if (next.nativeProfile !== initial.nativeProfile || next.owner !== initial.owner || next.epoch !== initial.epoch ||
+        next.memberId !== memberId || next.stay !== stay) {
+      live.invalidateCalendars?.()
+      check(false)
+    }
   }
   async function call(op: PersonalOp, input: Record<string, unknown>, signal: AbortSignal, guard?: () => boolean) {
     check(methods.includes(op) && input.groupId === groupId)
     await verify(signal)
-    check(!guard || guard())
-    try { return await live.send(op, input, signal, guard) } finally { await verify(signal) }
+    const allowed = () => current() && !signal.aborted && (!guard || guard())
+    check(allowed())
+    try { return await live.send(op, input, signal, allowed) } finally { await verify(signal) }
   }
   const stream = nativePersonal({
     profileId, memberId, stay, groupId, methods, lifetime, current,
-    choices: signal => profile.choices(signal),
+    async choices(signal) {
+      const base = await profile.choices(signal)
+      const enabled = base.enabled.filter(kind => kind === 'answer' || kind === 'private_answers')
+      if (!calendars) return { skills: base.skills, enabled, calendars: [] }
+      await verify(signal)
+      const rows = await calendars.choices(signal)
+      await verify(signal)
+      const kinds = (['free_busy', 'create_event'] as const).filter(kind => rows.some(row => row.tools?.[kind]))
+      return { skills: base.skills, enabled: [...enabled, ...kinds], calendars: rows }
+    },
     async call(method, input, signal) {
       check(method === 'groups.personal.list' || method === 'groups.personal.add')
       return call(method, input as Record<string, unknown>, signal)
@@ -132,7 +157,7 @@ export async function livePersonal(live: Live, profile: PersonalProfile) {
       await verify(signal)
       const rolesVersion = choices.rolesVersion
       return { current: true, profileId, memberId, botOwnerId: memberId, rolesVersion,
-        rights: ownerRights(row, choices), calendars: choices.calendars }
+        rights: ownerRights(row, choices), calendars: choices.calendars, isolatedProfileId: calendars?.isolatedProfileId }
     },
     async save(input, signal) {
       const row = await call('groups.rights.save', input, signal)

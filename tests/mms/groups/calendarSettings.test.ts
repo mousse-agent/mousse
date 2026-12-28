@@ -7,6 +7,9 @@ import type { McpServerConfig } from '../../../src/shared/integrations'
 import { calendarSettings, type CalendarSettingsScope } from '../../../src/mms/groups/runtime/calendarSettings'
 import { mcpConfigRevision } from '../../../src/mms/integrations/mcp/connectionKey'
 import { authorizeMcpOAuth } from '../../../src/mms/integrations/mcp/McpOAuthProvider'
+import { GroupService } from '../../../src/mms/groups/GroupService'
+import { admissionOps } from '../../../src/mms/groups/runtime/livePersonal'
+import { personalManagement } from '../../../src/mms/groups/runtime/personalManagement'
 
 // Keep the actual scoped provider, vault boundary, operation files and cancellation signals.
 // Neither the OAuth browser callback nor MCP discovery may contact a server.
@@ -14,7 +17,7 @@ vi.mock('../../../src/mms/integrations/mcp/McpOAuthProvider', async importOrigin
   ...await importOriginal<typeof import('../../../src/mms/integrations/mcp/McpOAuthProvider')>(),
   authorizeMcpOAuth: vi.fn()
 }))
-const listTools = vi.hoisted(() => vi.fn(async (_id: string, _project: undefined, _signal: AbortSignal) => []))
+const listTools = vi.hoisted(() => vi.fn(async (_id: string, _project: undefined, _signal: AbortSignal): Promise<unknown[]> => []))
 vi.mock('../../../src/mms/groups/runtime/isolatedTools', async importOriginal => ({
   ...await importOriginal<typeof import('../../../src/mms/groups/runtime/isolatedTools')>(),
   calendarManager: () => ({ listTools, shutdown: async () => {} })
@@ -83,6 +86,78 @@ function fixture() {
   }
   return { scope, owner, callback, open, ...open() }
 }
+
+it('binds only watched owner choices, retains exact saved pins and invalidates old reads on removal', async () => {
+  const { scope, callback, close } = fixture()
+  close()
+  scope.ownerId = '1'.repeat(64)
+  const memberId = '2'.repeat(32), botId = '3'.repeat(32)
+  const identity = { groupId, ownerId: scope.ownerId, profileId: '4'.repeat(32),
+    epoch: '5'.repeat(64), actor: { memberId, stay: memberId } }
+  const groups = new GroupService(scope.profileId, scope.isolatedProfileRoot, vi.fn(), () => undefined)
+  const session = { over: false }
+  const saved: { id: string; digest: string }[] = []
+  const native = async (op: string) => {
+    if (op === 'groups.owner.session') return structuredClone(identity)
+    if (op === 'groups.personal.list') return { groupId, current: true, owner: memberId,
+      groupOwner: memberId, members: [identity.actor], roles: [], rolesVersion: 1, joined: [], snapshotId: '6'.repeat(64) }
+    if (op === 'groups.rights.read') return { groupId, botId, personal: true, canEdit: true,
+      groupOwner: '7'.repeat(32), set: true, version: 1, about: 'Hello', agreements: [], skills: [],
+      abilities: [{ abilityId: 'free_busy', kind: 'read', version: 1, to: [],
+        scope: saved.map(({ id }) => ({ id, on: true })), tools: saved }] }
+    throw new Error(op)
+  }
+  Object.assign(groups, { session, clientRequest: native, watches: new Map([[groupId, {
+    session, watchId: 'watch', revision: 1, windows: new Set([1])
+  }]]) })
+  groups.setPersonalProfile({
+    chat: { list: () => ({ bots: [] }) }, calendarOwner: () => scope,
+    choices: async () => ({ skills: [], calendars: [], enabled: ['answer'] })
+  })
+  async function open(ownerTools = true) {
+    const owner = await groups.liveOwner(groupId, { still: () => true, rights: true, ownerTools,
+      personalOps: [...admissionOps, 'groups.rights.read', 'groups.rights.save'] }, scope.lifetime)
+    const handlers = personalManagement(scope.profileId, groupId, owner!.port, {})
+    return () => handlers['groups.rights.read']!({ groupId, botId })
+  }
+  await open(false)
+  expect(groups.hasCalendarOwner()).toBe(false)
+  const offline = await open()
+  expect((await offline()).abilities[0].scope).toEqual([])
+  expect(callback).not.toHaveBeenCalled()
+  const tools = groups.calendarOwner(groupId)!
+  const { toolId } = (await tools['groups.tools.list']({ groupId })).providers[0]
+  const times = { start: { type: 'integer' }, end: { type: 'integer' } }
+  const descriptor = { installationId: 'managed', toolName: 'availability', providerName: 'available',
+    profileId: 'isolated', configRevision: scope.servers[0].configRevision,
+    inputSchema: { type: 'object', properties: { ...times, calendarId: { type: 'string' } } },
+    outputSchema: { type: 'object', properties: { busy: { type: 'array', items: { properties: times } } } } }
+  listTools.mockResolvedValue([descriptor])
+  await tools['groups.tools.signIn']({ groupId, toolId, attemptId: 'login' })
+  await expect(offline()).rejects.toThrow()
+  const read = await open()
+  const resource = (await read()).abilities[0].scope![0]
+  expect(resource).toMatchObject({ name: 'Work', on: false, tool: { name: 'availability' } })
+  expect(resource.id).toMatch(/^[a-f0-9]{64}$/)
+  saved.push({ id: resource.id, digest: resource.tool!.digest })
+  expect((await read()).abilities[0].scope![0]).toEqual({ ...resource, on: true })
+  listTools.mockResolvedValueOnce([{ ...descriptor, providerName: 'replaced' }])
+  expect((await read()).abilities[0].paused).toBe('changed')
+  const started = checkpoint(), finish = checkpoint()
+  listTools.mockImplementationOnce(async () => { started.resolve(); await finish.promise; return [descriptor] })
+  const late = expect(read()).rejects.toThrow()
+  await started.promise
+  await tools['groups.tools.remove']({ groupId, toolId, opId: 'remove' })
+  finish.resolve()
+  await late
+  expect(scope.revoke).toHaveBeenCalledTimes(2)
+  const removed = await open()
+  expect((await removed()).abilities[0].paused).toBe('changed')
+  identity.epoch = '8'.repeat(64)
+  await expect(removed()).rejects.toThrow()
+  expect(groups.hasCalendarOwner()).toBe(false)
+  expect(callback).toHaveBeenCalledOnce()
+})
 
 it('omits settings without a verified isolated catalogue, vault or current owner', () => {
   const { scope, callback } = fixture()

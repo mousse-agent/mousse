@@ -659,6 +659,7 @@ export class GroupService {
   private readonly trackedPhones = new WeakMap<AbortSignal, Set<string>>()
 
   setPersonalProfile(profile: PersonalProfile) {
+    if (this.personalProfile !== profile) for (const entry of this.calendars.values()) entry.close()
     this.personalProfile = profile
   }
 
@@ -695,12 +696,34 @@ export class GroupService {
     return owner.phone(this.phoneReviews, peer, method, input, () => list({ groupId }, reader.lifetime))
   }
 
-  async liveOwner(groupId: string, session: { personalOps?: readonly string[]; still(): boolean }, lifetime: AbortSignal) {
+  async liveOwner(groupId: string, session: {
+    ownerTools?: boolean; rights?: boolean; personalOps?: readonly string[]; still(): boolean
+  }, lifetime: AbortSignal) {
     const profile = this.personalProfile
     const methods = session.personalOps
     if (!profile || !methods || !admissionOps.every(op => methods.includes(op))) return
+    let release: (() => void) | undefined
     return livePersonal({
-      profileId: this.profileId, groupId, lifetime, methods, current: session.still,
+      profileId: this.profileId, groupId, lifetime, methods,
+      current: () => session.still() && this.personalProfile === profile,
+      calendars: identity => {
+        const previous = this.calendars.get(groupId)
+        const scope = session.ownerTools && session.rights ? profile.calendarOwner?.({ ...identity }) : undefined
+        const key = JSON.stringify(identity)
+        if (!scope || scope.ownerId !== identity.owner || scope.groupId !== groupId ||
+            scope.profileId !== this.profileId || scope.isolatedProfileId === identity.nativeProfile) {
+          previous?.close()
+          return
+        }
+        if (previous?.scope !== scope || previous.key !== key || !previous.still()) {
+          previous?.close()
+          if (!this.bindCalendarOwner(scope, key)) return
+        }
+        const entry = this.calendars.get(groupId)
+        release = entry?.close
+        return entry?.settings.personal()
+      },
+      invalidateCalendars: () => release?.(),
       send: (op, input, signal, guard) => this.clientRequest(op, input, {
         still: () => !signal.aborted && !lifetime.aborted && session.still() && this.personalProfile === profile &&
           (!guard || guard())
@@ -720,6 +743,8 @@ export class GroupService {
   }
   private readonly personalOwners = new Map<string, { port: PersonalManagementPort; close(): void }>()
   private readonly calendars = new Map<string, {
+    scope: CalendarSettingsScope
+    key: string
     settings: NonNullable<ReturnType<typeof calendarSettings>>
     still: () => boolean
     close: () => void
@@ -1703,16 +1728,18 @@ export class GroupService {
 
   /** Installed only by the local owner service. A Group offer cannot supply
    * providers, credentials or the authority to start an interactive login. */
-  bindCalendarOwner(scope: CalendarSettingsScope) {
+  bindCalendarOwner(scope: CalendarSettingsScope, key = '') {
     const { groupId, profileId, ownerId, isolatedProfileId, lifetime } = scope
     const watch = this.watches.get(groupId)
     if (profileId !== this.profileId || !watch || !this.liveReaderWatch(watch)) return
-    const { session, watchId, revision } = watch
+    const { session, watchId, revision, permissionEpoch } = watch
     const generation = this.linkGeneration?.()
     const still = () => !this.disposed && !lifetime.aborted && session === this.session &&
       !session.over && generation === this.linkGeneration?.() && watch === this.watches.get(groupId) &&
       this.liveReaderWatch(watch) && watch.watchId === watchId && watch.revision === revision &&
-      scope.ownerId === ownerId && scope.active(profileId, groupId, isolatedProfileId)
+      watch.permissionEpoch === permissionEpoch && scope.ownerId === ownerId &&
+      scope.groupId === groupId && scope.profileId === profileId && scope.isolatedProfileId === isolatedProfileId &&
+      scope.lifetime === lifetime && scope.active(profileId, groupId, isolatedProfileId)
     this.calendars.get(groupId)?.close()
     if (!still()) return
     const settings = calendarSettings({
@@ -1732,7 +1759,7 @@ export class GroupService {
       this.delegationWakes.invalidate(groupId)
       settings.close()
     }
-    this.calendars.set(groupId, { settings, still, close })
+    this.calendars.set(groupId, { settings, still, close, scope, key })
     lifetime.addEventListener('abort', close, { once: true })
     if (!still()) {
       close()
