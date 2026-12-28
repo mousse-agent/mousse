@@ -370,7 +370,10 @@ describe('a member on their own client', () => {
       place: async () => ({ groupId: 'g1', channelId: 'c1' }),
       request: async (op: string, input: any) => {
         if (op === 'groups.private.list') return { conversations: [{ conversationId: 'p1' }] }
-        if (op === 'groups.private.send') return sent.push(input.audienceVersion)
+        if (op === 'groups.private.send') {
+          sent.push(input.audienceVersion)
+          return { intent: 'send', conversationId: 'p1', receipt: { groupId: 'g1', channelId: 'c1', clientMessageId: input.clientMessageId, messageId: 'm2', sequence: '2' } }
+        }
         const audienceVersion = ++version
         if (audienceVersion === 1) {
           opened()
@@ -386,6 +389,29 @@ describe('a member on their own client', () => {
     await expect(prior).rejects.toThrow('newer private read')
     await bea.privateSend({ conversationId: 'p1', text: 'Noon works' })
     expect(sent).toEqual([2])
+  })
+
+  it("gives the private send's receipt from the client's real answer, and refuses an answer without one for this message", async () => {
+    const page = { conversationId: 'p1', audienceVersion: 1, page: { groupId: 'g1', channelId: 'c1', messages: [] } }
+    const answering = (answer: (input: any) => unknown) => person('Bea', {
+      place: async () => ({ groupId: 'g1', channelId: 'c1' }),
+      request: async (op: string, input: any) => (op === 'groups.private.list' ? { conversations: [{ conversationId: 'p1' }] } : op === 'groups.private.open' ? page : answer(input)),
+    })
+    const real = answering((input) => ({ intent: 'send', conversationId: 'p1', receipt: { groupId: 'g1', channelId: 'c1', clientMessageId: input.clientMessageId, messageId: 'm2', sequence: '2' } }))
+    await real.privateConversations()
+    const receipt = await real.privateSend({ conversationId: 'p1', text: 'Noon works' })
+    expect(receipt).toMatchObject({ groupId: 'g1', channelId: 'c1', messageId: 'm2', sequence: '2' })
+    for (const answer of [
+      () => ({ messageId: 'm2' }),
+      () => ({ intent: 'send', conversationId: 'p1' }),
+      () => ({ intent: 'send', conversationId: 'p1', receipt: { groupId: 'g1', channelId: 'c1', clientMessageId: 'another', messageId: 'm2', sequence: '2' } }),
+      (input: any) => ({ intent: 'send', conversationId: 'p1', receipt: { groupId: 'g1', channelId: 'c9', clientMessageId: input.clientMessageId, messageId: 'm2', sequence: '2' } }),
+      () => undefined,
+    ]) {
+      const bea = answering(answer)
+      await bea.privateConversations()
+      await expect(bea.privateSend({ conversationId: 'p1', text: 'Noon works' })).rejects.toThrow('no receipt for this message')
+    }
   })
 
   it('lists their private conversations with the messages in each, as their client gives them', async () => {
