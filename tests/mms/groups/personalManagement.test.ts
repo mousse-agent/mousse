@@ -358,6 +358,25 @@ it('looks an added bot up again when one more event ends that session too', asyn
   expect([...first.writes, ...transient.writes, ...fresh.writes]).toEqual(['add'])
 })
 
+it('reacquires a reader interrupted during the feature check without repeating the admission', async () => {
+  const { first, fresh, renewal, write } = addingAcrossEvent()
+  const renew = vi.spyOn(renewal, 'renew').mockRejectedValueOnce(new DomainRpcError('unavailable', 'revision changed'))
+  await expect(write()).resolves.toEqual({ botId, placed: true })
+  expect(renew).toHaveBeenCalledTimes(2)
+  expect([...first.writes, ...fresh.writes]).toEqual(['add'])
+})
+
+it.each([['unavailable', 4, 'cannot_check'], ['access_denied', 1, 'access_denied']] as const)(
+  'bounds confirmation after %s while acquiring the reader',
+  async (code, attempts, expected) => {
+    const { first, fresh, renewal, write } = addingAcrossEvent()
+    const renew = vi.spyOn(renewal, 'renew').mockRejectedValue(new DomainRpcError(code, 'no reader'))
+    await expect(write()).rejects.toMatchObject({ code: expected })
+    expect(renew).toHaveBeenCalledTimes(attempts)
+    expect([...first.writes, ...fresh.writes]).toEqual(['add'])
+  }
+)
+
 it.each(['journal', 'choices', 'watch', 'login', 'stay', 'methods', 'classification', 'caller', 'nothing'])(
   'leaves an added bot unconfirmed, and never adds it again, when the next session has another %s',
   async reason => {

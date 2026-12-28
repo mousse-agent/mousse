@@ -227,7 +227,15 @@ export function personalManagement(profileId: string, groupId: string, port: Per
     const { watch, ownerKey } = scope
     const request = caller ?? new AbortController().signal
     for (let left = 4; left && !request.aborted; left--) {
-      const reader = await scope.renew(request)
+      // The placement event can interrupt groups.features while the reader
+      // for the admission event is still being acquired. Only retry the read.
+      let reader
+      try {
+        reader = await scope.renew(request)
+      } catch (error) {
+        if (error instanceof DomainRpcError && error.code === 'unavailable' && !request.aborted) continue
+        throw error
+      }
       check(reader && reader.watch === watch && reader.ownerKey === ownerKey)
       const next = reader.port
       const period = next.lifetime

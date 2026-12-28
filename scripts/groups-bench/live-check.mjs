@@ -87,12 +87,16 @@ async function confirmed(button, { allowUnplaced = false } = {}) {
   await desktop.armConsent()
   await desktop.click(button)
   return until(`"${button}" is confirmed on the first press`, 25_000, async () => {
+    const ready = !allowUnplaced || await desktop.has('Add my own bot')
     const now = await dialog()
     if (/Can’t confirm|could not|Nothing was/.test(now)) throw new Failed('the dialog says: ' + now)
     if (allowUnplaced && /was added, but it (isn’t in|couldn’t be put in)/.test(now)) {
       return /isn’t in/.test(now) ? 'pending' : 'refused'
     }
-    return now ? undefined : 'closed'
+    // During a feature refresh the sheet can temporarily unmount. Wait
+    // for the permission to return before treating its absence as success.
+    if (now || !ready) return undefined
+    return 'closed'
   })
 }
 
@@ -290,10 +294,14 @@ try {
     })
     // Joining the Group is not all: her app has to know that it went through, and who reads the channel now.
     await until('her own app shows the bot, and who can read the channel', 30_000, async () => {
-      const now = await screen()
-      return ((outcome !== 'closed' || now.includes('Travel planner')) && !/Can’t check/.test(now)) || undefined
+      const sheet = await dialog()
+      if (/Can’t confirm|could not|Nothing was/.test(sheet)) throw new Failed('the dialog says: ' + sheet)
+      if (sheet) return undefined
+      const details = await desktop.js(`document.querySelector('.group-details[aria-label="Channel info"]')?.innerText ?? ''`)
+      return (/who can read/i.test(details) && (outcome !== 'closed' || details.includes('Travel planner'))) || undefined
     })
     await picture('8-own-bot-here')
+    must(!said.includes("operation: 'groups.personal.add'"), 'the app logged a failed personal admission')
     return outcome === 'closed' ? undefined : `placement: ${outcome}`
   })
   const { confirmed: yes, cancelled } = await desktop.consentAnswers()
