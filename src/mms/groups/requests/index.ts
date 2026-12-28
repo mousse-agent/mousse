@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { GroupPermissionCalls, GroupRequest } from '../../../shared/groupPermissions'
 import { DomainRpcError } from '../../protocol/domainRegistry'
+import { exactCall, fields } from '../abilities/inputs'
 import type { GroupPermissionHandlers } from '../registerPermissions'
 import { validPermissionInput } from '../validation'
 
@@ -9,6 +10,55 @@ type Mutation = 'groups.requests.cancel' | 'groups.requests.confirm' | 'groups.r
 type Operation = { [K in Mutation]: { method: K; input: GroupPermissionCalls[K][0] } }[Mutation]
 type Actor = { memberId: string; stay: string }
 type Prompt = NonNullable<GroupRequest['confirm']>
+
+function field(value: unknown): value is string {
+  return typeof value === 'string' && !!value.trim()
+}
+
+function exactInputs(p: Prompt, pass: boolean) {
+  const input = Array.from(p.input, ({ label, value }) => {
+    if (!field(label) || !field(value)) fail()
+    return { label, value }
+  })
+  if (!input.length) fail()
+  // Calendar recipients are repeated Invite fields. Reconstruct the same canonical
+  // projection used at authorization, including every recipient in signed order.
+  if (p.ability === 'create_event' || p.ability === 'free_busy') {
+    if (!pass && p.ability === 'free_busy') fail()
+    const resource = input[0].value
+    const time = { start: Date.parse(input[1]?.value), end: Date.parse(input[2]?.value) }
+    const call = exactCall(p.ability === 'create_event'
+      ? { ability: p.ability, resource, input: { ...time, title: input[3]?.value, invitees: input.slice(4).map(i => i.value) } }
+      : { ability: p.ability, resource, input: time })
+    if (!isDeepStrictEqual(input, fields(call))) fail()
+  } else if (p.ability === 'deploy') {
+    if (!input.some(i => i.label === 'target')) fail()
+  } else if (!pass || !['calendar_details', 'files', 'project_status'].includes(p.ability)) fail()
+  return input
+}
+
+/** Keep every signed input and destination. No reconstruction from a cached roster. */
+function exactPrompt(p: Prompt, pass: boolean): Prompt {
+  if (!field(p.ability) || typeof p.digest !== 'string' || !/^[a-f0-9]{64}$/.test(p.digest) ||
+      !Array.isArray(p.input) || !Array.isArray(p.receivers) ||
+      (p.as !== 'asker' && p.as !== 'resource_owner') ||
+      (pass ? !field(p.toBotId) || p.as !== 'asker' || !p.receivers.length
+        : p.toBotId !== undefined)) fail()
+  const seen = new Set<string>()
+  return {
+    digest: p.digest, ability: p.ability, as: p.as, expires: p.expires,
+    ...(pass ? { toBotId: p.toBotId } : {}),
+    input: exactInputs(p, pass),
+    receivers: Array.from(p.receivers, ({ memberId, name, why, botId }) => {
+      if (!field(memberId) || seen.has(memberId) || !field(name) ||
+          !['you', 'started', 'chosen', 'member', 'bot_owner', 'runs_computer', 'group_owner'].includes(why) ||
+          (botId !== undefined && (!field(botId) || (pass && botId !== p.toBotId)))) fail()
+      seen.add(memberId)
+      return { memberId, name, why, ...(botId === undefined ? {} : { botId }) }
+    })
+  }
+}
+
 type Status =
   | { state: 'waiting' | 'working' | 'done' | 'cancelled' }
   | { notice: 'answered_privately'; opens?: string }
@@ -103,30 +153,11 @@ function project(row: RequestRecord, actor: Actor, now: number): GroupRequest | 
     case 'confirm_passing_on': {
       const p = status.prompt
       if (actor.stay !== status.approver || (p.as === 'asker' && !asker)) return
+      if (![row.asker.memberId, row.asker.stay, row.requestId, row.channelId, row.messageId, row.botId].every(field) ||
+          (actor.stay === row.asker.stay) !== (actor.memberId === row.asker.memberId) ||
+          (conversationId !== undefined && !field(conversationId))) fail()
       if (!Number.isSafeInteger(p.expires) || now >= p.expires) return
-      if (
-        (p.as !== 'asker' && p.as !== 'resource_owner') ||
-        !/^[a-f0-9]{64}$/.test(p.digest) ||
-        !p.ability ||
-        (status.notice === 'confirm_passing_on'
-          ? !p.toBotId || p.as !== 'asker' || !p.receivers.length
-          : p.toBotId !== undefined)
-      )
-        fail()
-      view.confirm = {
-        digest: p.digest,
-        ability: p.ability,
-        as: p.as,
-        expires: p.expires,
-        ...(p.toBotId ? { toBotId: p.toBotId } : {}),
-        input: p.input.map(({ label, value }) => ({ label, value })),
-        receivers: p.receivers.map(({ memberId, name, why, botId }) => ({
-          memberId,
-          name,
-          why,
-          ...(botId ? { botId } : {})
-        }))
-      }
+      view.confirm = exactPrompt(p, status.notice === 'confirm_passing_on')
       view.can.push('confirm')
       break
     }
