@@ -3,9 +3,10 @@ import { handedFilesOf } from '../../shared/handedFiles'
 import { isThreadActivityActive, isTurnStoppable, type ChatMessage, type QueuedMessage, type ThreadActivityState, type TurnState } from '../../shared/types'
 import { assistantDisplayText } from '../chat/adapters/mousseToUI'
 import { showToast } from '../components/ui/Toast'
+import { lineTaken } from '../lib/newChatSends'
 import { isOutcomeUncertain } from '../lib/uncertainSend'
 import type { SpeechAttachments } from '../readAloud/speechText'
-import type { AppState } from '../stores/appStore'
+import { useAppStore, type AppState } from '../stores/appStore'
 import { liveTextOver, subscribeLiveText } from '../stores/liveTextStore'
 import { observeVoiceTarget, type SentWords, type WordsRead } from './observeVoiceTarget'
 import { toolCueCategory } from './processingCues'
@@ -29,9 +30,9 @@ export interface VoiceThreadSource {
 }
 
 /** The last words said in a thread that is no longer shown: they reach it, or wait in its composer. */
-async function sendToLeftThread(threadId: string | null, text: string, options?: VoiceSendOptions): Promise<void> {
+async function sendToLeftThread(profileId: string, threadId: string | null, text: string, options?: VoiceSendOptions): Promise<void> {
   try {
-    if (threadId === null) throw new Error('The conversation was closed')
+    if (threadId === null || !await lineTaken(threadId) || useAppStore.getState().profileId !== profileId) throw new Error('The conversation was closed')
     const answer = await window.mousse.orchestrator.sendToThread(threadId, {
       ...(options?.requestId ? { requestId: options.requestId } : {}), content: text, steer: true, ...(options?.spoken ? { spoken: true } : {})
     })
@@ -43,7 +44,7 @@ async function sendToLeftThread(threadId: string | null, text: string, options?:
         'orchestrator.sendAccepted', { threadId, clientRequestId: options.requestId }).catch(() => ({ accepted: false }))
       if (accepted) return
     }
-    keepUnsentWords(threadId, text)
+    keepUnsentWords(profileId, threadId, text)
     showToast({ tone: 'error', message: 'The last thing you said wasn’t sent. It’s in that chat’s composer.' })
     throw error
   }
@@ -83,7 +84,7 @@ function shownThreadVoiceTarget(pane: VoiceChatPane, followed: () => string | nu
     if (state.profileId !== profileId) throw new Error('The conversation was closed')
     if (threadId === null ? state.activeThreadId === startedOn : shown() !== null) return send(text, options)
     // The chat was left while its last words were still on their way: they go to it, never to the chat shown now.
-    await sendToLeftThread(threadId ?? startedOn, text, options)
+    await sendToLeftThread(profileId, threadId ?? startedOn, text, options)
   }, {
     getSnapshot: () => {
       const threadId = shown()

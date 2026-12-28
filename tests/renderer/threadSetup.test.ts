@@ -9,14 +9,12 @@ describe('New thread while an empty thread holds a draft', () => {
     ['without a project', undefined]
   ])('opens a fresh chat %s instead of the drafted one, and reuses it again once the draft is discarded', async (_label, projectId) => {
     const { useAppStore } = await import('../../src/renderer/stores/appStore')
-    const { usePendingThreadRows } = await import('../../src/renderer/lib/pendingThreadRows')
     const { createAndSelectThread } = await import('../../src/renderer/lib/threadActions')
     const drafted = { id: 'drafted', name: 'New Chat', projectId, createdAt: '', updatedAt: '', order: 0 } as never
     useAppStore.setState({
       profileId: 'default', threads: [drafted], activeThreadId: 'drafted', lastNewThreadProjectId: projectId ?? null,
       projects: [{ id: 'p', name: 'p', path: '/p', createdAt: '', order: 0 }], composerDrafts: { drafted: 'half a question' }
     })
-    usePendingThreadRows.setState({ rows: [], rowKeys: new Map() })
     const create = vi.fn(async () => ({ ...(drafted as object), id: 'made' }))
     vi.stubGlobal('window', { mousse: { threads: { create, select: vi.fn(async () => undefined) } } })
     await createAndSelectThread()
@@ -82,7 +80,6 @@ describe('Quick chat', () => {
 
   it('starts a thread with no project on the model used last, reuses only an empty one on it, and leaves where New thread goes', async () => {
     const { useAppStore } = await import('../../src/renderer/stores/appStore')
-    const { usePendingThreadRows } = await import('../../src/renderer/lib/pendingThreadRows')
     const { createAndSelectQuickChat } = await import('../../src/renderer/lib/threadActions')
     // Empty threads it must not reuse: one with no project on another model (Sonnet at another effort counts as another),
     // and one in a project on the right model.
@@ -98,7 +95,6 @@ describe('Quick chat', () => {
       composerWorkspaceDrafts: staged, lastUsedModel: sonnet,
       lastNewThreadProjectId: 'p', projects: [{ id: 'p', name: 'p', path: '/p', createdAt: '', order: 0 }]
     })
-    usePendingThreadRows.setState({ rows: [], rowKeys: new Map() })
     const create = vi.fn(async () => ({ id: 'made', name: 'New Chat', createdAt: '', updatedAt: '', order: 0, modelOverride: sonnet }))
     vi.stubGlobal('window', { mousse: { threads: { create, select: vi.fn(async () => undefined) } } })
 

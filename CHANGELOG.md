@@ -27,6 +27,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - On an extension's page you can now choose which of its accounts each bot, and your threads, may use.
 - Bot chats no longer fill up with lines about an extension being on or off when you switch, remove or reinstall it.
 - Uninstalling an extension without deleting its data now also keeps where your threads may use it. Before, that went back to All threads.
+- You can now take a computer or phone off your Mousse ID with Unlink or Remove in Devices, and nothing links it again. Before, you had to do it on the website.
 - Everything about an extension is now in the Extensions tab, in plain words: what it still needs, which bots can use it, its switch, and Uninstall. Skills & MCP lists only your own.
 - Uninstalling an extension with its settings and data now also takes it from your bots. Before, they could use it again as soon as it was reinstalled.
 - Your phone can make a bot and change its models again when this computer uses LM Studio, Unsloth Studio or another local model server.
@@ -166,6 +167,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When files are in the way of a thread's worktree, the thread names them. Sending again shows the same reason, not "Something went wrong".
 - An open Group stays open when its server refuses access for a moment, for example just after you took a screenshot. Its messages come back by themselves, and what you were writing stays.
 - A new chat takes its first message at once, also while its worktree is still being made. You can stop it from the first moment, and its small clock goes right away.
+- You can go on right after sending a new chat's first message: open another chat, or write the next message. Each goes to the chat you sent it in, and one that could not be sent comes back there with the reason. Before, it could stay behind as an unsent draft.
 - After you stop a chat while its worktree is being made, the next message always finishes the worktree. Before, it sometimes failed because of a file that Git had only just created, or took twice as long because Mousse was preparing a spare worktree.
 - Switching between devices and opening your Mousse ID on the Devices page is now quicker and calmer: old and new words no longer overlap, everything moves together, and all cards have the same color.
 - Opening something on another computer just as the two are paired again no longer hangs for 30 seconds. It now tells you right away that the two were paired again.
@@ -752,6 +754,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - On Windows computers with an ARM processor, updates now keep the ARM version of Mousse. Before, an update replaced it with the slower x64 version.
 - What you hand back from an applet with its own button now goes straight into your message, with nothing to confirm first.
 - In a long message, starting a new list item with Shift+Enter now scrolls the message box to it. Before, it stayed hidden until you typed.
+- After a turn, its "Context compacted" lines fold into the work behind "Worked for", where they happened. One you start yourself stays in view.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

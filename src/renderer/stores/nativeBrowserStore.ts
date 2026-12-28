@@ -4,6 +4,7 @@ import { browserThreadRefusal, type NativeBrowserEvent, type NativeBrowserState,
 import type { Thread } from '../../shared/types'
 import { addToBrowserChat } from '../services/browserChat'
 import { showToast } from '../components/ui/Toast'
+import { shownServiceThread } from '../lib/newChats'
 import { useAppStore } from './appStore'
 
 /** Key for per-thread PiP state (`pipDismissed`): scoped by profile and thread. */
@@ -176,10 +177,11 @@ export function threadHasBrowser(thread: Pick<Thread, 'id' | 'node' | 'runsOn' |
   return Boolean(thread && browserThreadRefusal(thread) === null)
 }
 
-/** The active thread, when it may have a browser here. */
+/** The active thread, when it may have a browser here; none for a chat the service has not made yet. */
 export function useBrowserThread(): string | null {
   return useAppStore((state) => {
-    const thread = state.activeThreadId ? state.threads.find((entry) => entry.id === state.activeThreadId) : undefined
+    const threadId = shownServiceThread(state)
+    const thread = threadId ? state.threads.find((entry) => entry.id === threadId) : undefined
     return thread && threadHasBrowser(thread) ? thread.id : null
   })
 }

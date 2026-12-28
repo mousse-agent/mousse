@@ -40,6 +40,8 @@ export function withDraftAppended(current: string, text: string, instead?: strin
 
 export interface UseThreadQueueOptions {
   threadId: string | null
+  /** The service does not have the thread yet: there is no list to read. */
+  unmade?: boolean
   /** A side panel owns only its thread. The main composer handles edits in other threads. */
   sidePanel?: boolean
   /** Messages just sent while a reply runs, shown until the daemon lists them. */
@@ -201,7 +203,7 @@ const EMPTY_QUEUE: QueuedMessage[] = []
 // A visible side composer can recover its own edits and keep their attachments with it.
 const sideQueueOwners = new Set<string>()
 
-export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = [], arrivedInThread, onQueueObserved, hold = null, onDraftToComposer, lastPromptId = null, lastPromptQueueItemId = null, turnSettingUp = false, replyTakesSteer = true }: UseThreadQueueOptions): ThreadQueue {
+export function useThreadQueue({ threadId, unmade = false, sidePanel = false, optimisticItems = [], arrivedInThread, onQueueObserved, hold = null, onDraftToComposer, lastPromptId = null, lastPromptQueueItemId = null, turnSettingUp = false, replyTakesSteer = true }: UseThreadQueueOptions): ThreadQueue {
   const [loadedItems, setItems] = useState<QueuedMessage[]>([])
   const recentQueues = useRef(new Map<string, QueuedMessage[]>())
   const queueObserved = useRef(onQueueObserved)
@@ -444,7 +446,7 @@ export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = 
     // Prefer the select snapshot's queue:updated so we don't race thread.snapshot with queue.list.
     // Pushes for hidden threads also reconcile sends whose acknowledgements have yet to arrive.
     let settled = false
-    if (sidePanel && threadId) sideQueueOwners.add(threadId)
+    if (sidePanel && threadId && !unmade) sideQueueOwners.add(threadId)
     const unsub = window.mousse.queue.onUpdated(({ threadId: updatedId, items: next }) => {
       if (sidePanel && updatedId !== threadId) return
       rememberQueue(updatedId, next)
@@ -460,7 +462,7 @@ export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = 
       setItems(next)
       setItemsThread(updatedId)
     })
-    if (!threadId) return unsub
+    if (!threadId || unmade) return unsub
     const early = openingList.current
     openingList.current = null
     if (early?.threadId === threadId) {
@@ -485,7 +487,7 @@ export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = 
       if (retryTimer.current !== null) window.clearTimeout(retryTimer.current)
       retryTimer.current = null
     }
-  }, [threadId, sidePanel, loadQueue, reconcileEdit, rememberQueue, holdStarting])
+  }, [threadId, unmade, sidePanel, loadQueue, reconcileEdit, rememberQueue, holdStarting])
 
   useEffect(() => {
     if (threadId && itemsThread === threadId) reconcileEdit(threadId, items)

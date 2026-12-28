@@ -101,8 +101,8 @@ export class DevicesHost {
       ...deviceLinks(paired).map(({ device, others }): RemoteDevice => ({
         ...rowOf(device.node, device.name, device.deviceKind === 'phone', device.online, rows.find((row) => row.node === device.node)),
         others: others.map((other) => other.node),
-        // The Mousse ID brought it: it is unlinked from that.
-        ...(device.fromAccount || device.automaticComputer ? {} : { removable: true as const }),
+        // On the Mousse ID, paired by hand too or not: only that computer's owner takes it off that.
+        ...(device.fromAccount || device.automaticComputer || device.onAccount ? {} : { removable: true as const }),
         link: linkOf(device),
         ways: this.ways(device, status!, settled).map(({ address: _address, own: _own, key, ...way }): RemoteWay => ({ ...way, ...(key ? { pick: true as const } : {}) })),
         tried: triedOver(device)
