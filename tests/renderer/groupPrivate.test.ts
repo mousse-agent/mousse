@@ -390,3 +390,19 @@ it('opens a private conversation beside its channel from a notification, and say
   await act(() => useChatsStore.getState().openGroupPlace({ ...at, conversationId: 'gone' }))
   await until(() => expect(host.querySelector('aside[aria-label="Private conversation"]')?.textContent).toContain('This message isn’t available.'))
 })
+
+it('adds the people a role has now, each by name, and sends only their names on', async () => {
+  await start('kim')
+  await until(() => expect(button('Private')).toBeTruthy())
+  await press('Private')
+  await type('Ask privately', 'Is the poster done?')
+  await until(() => expect(sent('groups.roles.list').length).toBeGreaterThan(0))
+  await choose('Design')
+  await until(() => expect([button('Remove Priya'), button('Remove Sam')].every(Boolean)).toBe(true))
+  // Somebody who joins the role after that was not chosen.
+  service.roles.roles[0]!.memberIds = ['priya', 'sam', 'leo']
+  await act(async () => permissionsChanged({ groupId: 'atlas', what: 'roles' }))
+  await until(() => expect(text()).toContain('Only you, Priya, Sam and Ana (Group owner)'))
+  await enter('Ask privately')
+  await until(() => expect(sent('groups.private.start')).toMatchObject([{ memberIds: ['priya', 'sam'], botIds: [] }]))
+})
