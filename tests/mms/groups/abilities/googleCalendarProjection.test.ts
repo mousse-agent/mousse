@@ -57,7 +57,10 @@ it.each(['2026-12-28', '2026-12-28T08:30:00', '2026-12-28T08:30:00.0001Z',
 it('requires the single bounded official success block and never echoes provider errors', () => {
   const job = googleCalendarProjection(calendar, read)
   const block = busy([]).content[0]
+  let nested: unknown = 'PRIVATE'
+  for (let i = 0; i < 16; i++) nested = [nested]
   for (const failed of [
+    reply({ [calendar]: { busy: [], nested } }),
     text('PRIVATE'), text('prefix ' + block.text), text('x'.repeat(262145)),
     text('{"' + calendar + '":{"busy":[1],"busy":[]}}'),
     { content: [block, block] }, { content: [{ ...block, type: 'image' }] },

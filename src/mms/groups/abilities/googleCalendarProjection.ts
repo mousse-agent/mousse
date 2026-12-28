@@ -30,6 +30,14 @@ function object(value: unknown): asserts value is Record<string, unknown> {
     !Object.hasOwn(value, 'error') && !Object.hasOwn(value, 'errors') && !Object.hasOwn(value, 'isError'))
 }
 
+// Reject excessive nesting before re-encoding. Even a small compact input can
+// expand quadratically with indentation. A Google event needs only a few levels.
+function boundDepth(value: unknown, remaining: number) {
+  if (!value || typeof value !== 'object') return
+  requireValid(remaining > 0)
+  for (const child of Object.values(value)) boundDepth(child, remaining - 1)
+}
+
 // The signed 1.0.1 server writes JSON.stringify(out, null, 2) as its only
 // success block. Require that encoding, including unique keys, before use.
 function payload(result: unknown) {
@@ -44,6 +52,7 @@ function payload(result: unknown) {
   let value: unknown
   try {
     value = JSON.parse(text)
+    boundDepth(value, 12)
     requireValid(JSON.stringify(value, null, 2) === text)
   } catch {
     // Neither provider error text nor JSON parser excerpts may reach the caller.
