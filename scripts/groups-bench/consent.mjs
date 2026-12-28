@@ -10,6 +10,8 @@
 
 /** The words of the app's own dialog, which tell it from every other (groupConsent.ts). */
 export const GROUP_CONFIRMATION = 'Confirm this Group change in Mousse?'
+/** The app's own question before it trusts a private server that is new to it, and its button. */
+const TRUST = /^Trust .+ for Groups\?$/, TRUST_BUTTON = 'Trust server'
 export const SIMULATED = 'SIMULATED system confirmation (bench stand-in, not Touch ID)'
 
 export function consentStandIn(log = (line) => console.error(line)) {
@@ -29,7 +31,8 @@ export function consentStandIn(log = (line) => console.error(line)) {
      */
     answer(name, args) {
       const options = optionsOf(args)
-      if (name === 'showMessageBox' && options?.message === GROUP_CONFIRMATION && Array.isArray(options.buttons) && options.buttons[1] === 'Confirm') {
+      const button = options?.message === GROUP_CONFIRMATION ? 'Confirm' : TRUST.test(options?.message ?? '') ? TRUST_BUTTON : undefined
+      if (name === 'showMessageBox' && button && Array.isArray(options.buttons) && options.buttons[1] === button) {
         const confirm = armed
         armed = false
         answers[confirm ? 'confirmed' : 'cancelled']++
