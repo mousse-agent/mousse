@@ -39,14 +39,15 @@ export function linkedFiles(text: string, filesFolder: string, room: number): { 
 }
 
 /**
- * The full path in `folder` a link's target names: a file there, or one that should be there (its own folder is), which the
- * message then reports as missing. Undefined for a web address, another folder's file and a relative path of some other
- * place, such as code a thread's report links.
+ * The full path in `folder` a link's target names: a file there, or one that should be there (the link gives its full
+ * path, or its own folder is there), which the message then reports as missing. Undefined for a web address, another
+ * folder's file and a relative path of some other place, such as code a thread's report links.
  */
 function placeOf(target: string, named: string, folder: string): string | undefined {
   if (!target || target.startsWith('#') || (SCHEME.test(target) && !/^file:/i.test(target))) return undefined
   let path = target
-  if (/^file:/i.test(target) || isAbsolute(target)) {
+  const whole = /^file:/i.test(target) || isAbsolute(target)
+  if (whole) {
     const full = localFilePath(target)
     if (!full) return undefined
     path = relative(named, full)
@@ -59,7 +60,7 @@ function placeOf(target: string, named: string, folder: string): string | undefi
   try {
     const stat = lstatSync(full, { throwIfNoEntry: false })
     if (stat) return stat.isDirectory() ? undefined : full
-    return realpathSync.native(dirname(full)) === dirname(full) ? full : undefined
+    return whole || realpathSync.native(dirname(full)) === dirname(full) ? full : undefined
   } catch {
     return undefined
   }

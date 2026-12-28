@@ -188,6 +188,7 @@ describe('a file linked in the bot’s message', () => {
     ['Full path: [plan]({folder}/plan.md)', 'Full path: plan', ['plan.md']],
     // It should be there and is not: carried as missing, so the message can say so.
     ['[gone](gone.md)', 'gone', ['gone.md']],
+    ['[gone]({folder}/no-such-folder/gone.md)', 'gone', ['no-such-folder/gone.md']],
     // Not the bot's to hand over, or no hand-over at all.
     ['[site](https://example.com/plan.md) [a](#plan) [mail](mailto:a@b.c)', '[site](https://example.com/plan.md) [a](#plan) [mail](mailto:a@b.c)', []],
     ['[code](src/mms/app.ts) [up](../plan.md) [etc](/etc/passwd) [dir](trips)', '[code](src/mms/app.ts) [up](../plan.md) [etc](/etc/passwd) [dir](trips)', []],
@@ -198,7 +199,7 @@ describe('a file linked in the bot’s message', () => {
     for (const name of ['plan.md', 'my plan.md', 'trips/kyoto.md']) writeFileSync(join(folder, name), 'x')
     const linked = linkedFiles(written.replace('{folder}', folder), folder, 10)
     expect(linked.text).toBe(shown)
-    expect(linked.files.map((file) => [file.path, Boolean(file.fileId)])).toEqual(names.map((name) => [join(folder, name), name !== 'gone.md']))
+    expect(linked.files.map((file) => [file.path, Boolean(file.fileId)])).toEqual(names.map((name) => [join(folder, name), !name.endsWith('gone.md')]))
   })
 })
 

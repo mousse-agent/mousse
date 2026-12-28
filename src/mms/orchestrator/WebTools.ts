@@ -211,7 +211,7 @@ export class WebTools {
     const result = mcpResult(body)
     if (result?.isError) return result
     // Exa treats the size it is asked for as a hint and Parallel takes none, so both are cut here.
-    const results = !result ? [] : provider === 'exa' ? result.text.split(/\n+---\n+/) : parallelResults(result.text, numResults)
+    const results = !result ? [] : provider === 'exa' ? result.text.split(/\n+---\n+(?=Title: )/) : parallelResults(result.text, numResults)
     return { text: withinChars(results, maxChars) || 'No search results found. Please try a different query.' }
   }
 

@@ -6,7 +6,7 @@
  * that cannot be written makes the bot stuck rather than run unrecorded (bot-context.md §4).
  */
 import { randomUUID } from 'node:crypto'
-import { readdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BotEngine } from '../../src/mms/bots/activation/BotEngine'
@@ -190,12 +190,52 @@ describe('bots.chat.send', () => {
     steer.accepted(steer.take()!.token, { messageId: 't-1', text: 'Your plan: [plan.md](plan.md)' })
     const posted = () => chatOf(f, botId).filter((row) => row.activationId === activationId && row.author === 'bot' && row.kind === 'text')
     expect(posted()).toMatchObject([{ text: 'Your plan: plan.md', replyTo: { id: message.id }, attachments: [{ name: 'plan.md' }] }])
+    // Those words are in the chat now, so the typing dots don't say them again; its next words they do.
+    const doing = (...rows: Array<[string, string]>) => {
+      f.bots.stepStarted(running.payload.threadId, () => [...rows.map(([id, content]) => ({ id, role: 'assistant' as const, content, timestamp: '' })), { id: 'step', role: 'system' as const, kind: 'tool_call' as const, content: '', timestamp: '' }], undefined)
+      return f.bots.liveActivity(botId)?.status
+    }
+    expect(doing(['t-1', 'Your plan: [plan.md](plan.md)'])).toBeUndefined()
+    expect(doing(['t-1', 'Your plan: [plan.md](plan.md)'], ['t-n', 'Writing the quiz'])).toBe('Writing the quiz')
     if (status === 'failed') {
       await f.bots.service.chatAccept({ botId, text: 'hello?', clientRequestId: `hello-${label}` })
       steer.accepted(steer.take()!.token, { messageId: 't-2', text: 'And the quiz?' })
     }
     await finish(f, running.payload, status, end)
     expect(posted().map((row) => row.text)).toEqual(replies)
+  })
+
+  it.each([
+    ['its file moved since', '', ['Your plan: plan.md']],
+    ['the turn made an applet since', '\n\n```mousse-applet\n{}\n```', ['Your plan: plan.md', '```mousse-applet\n{}\n```']]
+  ])('a reply posted before the owner\'s next message is not posted again when the turn ends on it (%s)', async (label, added, replies) => {
+    const { message } = await f.bots.service.chatAccept({ botId, text: 'Write a plan', clientRequestId: `plan-${label}` })
+    await flush()
+    const running = await start(f, message.activationId!)
+    const steer = running.prepared.steer!
+    steer.attached()
+    const drafts = join(f.bots.filesFolder(botId), 'drafts')
+    mkdirSync(drafts)
+    writeFileSync(join(drafts, 'plan.md'), 'Day 1')
+    const text = 'Your plan: [plan.md](drafts/plan.md)'
+    await f.bots.service.chatAccept({ botId, text: 'move drafts to archive', clientRequestId: `move-${label}` })
+    steer.accepted(steer.take()!.token, { messageId: 't-1', text })
+    renameSync(drafts, join(f.bots.filesFolder(botId), 'archive'))
+    await finish(f, running.payload, 'completed', { text: text + added, messageId: 't-1' })
+    expect(chatOf(f, botId).filter((row) => row.activationId === message.activationId && row.author === 'bot').map((row) => row.text)).toEqual(replies)
+  })
+
+  it('a chat cleared while its turn took in the next message gets nothing more of that turn', async () => {
+    const { message } = await f.bots.service.chatAccept({ botId, text: 'Write a plan', clientRequestId: 'plan-cleared' })
+    await flush()
+    const { steer } = (await start(f, message.activationId!)).prepared
+    steer!.attached()
+    writeFileSync(join(f.bots.filesFolder(botId), 'plan.md'), 'Day 1')
+    await f.bots.service.chatAccept({ botId, text: 'and a quiz', clientRequestId: 'quiz-cleared' })
+    const { token } = steer!.take()!
+    await f.bots.service.chatClear(botId, 'local')
+    steer!.accepted(token, { messageId: 't-1', text: 'Your plan: [plan.md](plan.md)' })
+    expect(chatOf(f, botId)).toEqual([])
   })
 
   it('a reply the owner\'s next message reached is posted when the turn then fails', async () => {

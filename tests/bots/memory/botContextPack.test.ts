@@ -93,16 +93,18 @@ describe('the pack of work the chat started', () => {
     fx.message({ botId: 'ada', id: 'r1', author: 'bot', kind: 'run_report', text: 'An old report.', activationId: 'run-0' })
     fx.message({ botId: 'ada', id: 'o2', author: 'owner', text: 'Plan the trip.', activationId: 'act-2' })
     fx.message({ botId: 'ada', id: 'o3', author: 'owner', text: 'And a packing list.', activationId: 'act-2' })
-    fx.message({ botId: 'ada', id: 'o4', author: 'owner', text: 'Something for later.', activationId: 'act-3' })
-    const pack = (several?: true) => packs.runPackNow({ botId: 'ada', activationId: 'run-1', chat: { turn: 'act-2', ...(several ? { several } : {}) } })
-    for (const text of [pack(), pack(true)]) {
+    fx.message({ botId: 'ada', id: 'o4', author: 'owner', text: 'Not read yet.', activationId: 'act-2' })
+    fx.message({ botId: 'ada', id: 'o5', author: 'owner', text: 'Something for later.', activationId: 'act-3' })
+    const pack = (asked?: string[]) => packs.runPackNow({ botId: 'ada', activationId: 'run-1', chat: { turn: 'act-2', ...(asked ? { asked } : {}) } })
+    for (const text of [pack(), pack(['o3', 'o2'])]) {
       expect(text).toContain('Question 1.')
       expect(text).toContain('An old report.')
       expect(text).not.toContain('Something for later.')
+      expect(text).not.toContain('Not read yet.')
     }
     // Its one message is the work's request itself.
     expect(pack()).not.toContain('Plan the trip.')
-    expect(pack(true)).toMatch(/Question 1\.[\s\S]*Plan the trip\.[\s\S]*And a packing list\./)
+    expect(pack(['o3', 'o2'])).toMatch(/Question 1\.[\s\S]*Plan the trip\.[\s\S]*And a packing list\./)
   })
 
   it('keeps the newest of a long chat and says where a long message goes on', () => {

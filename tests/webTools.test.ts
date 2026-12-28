@@ -67,7 +67,7 @@ describe('WebTools', () => {
   })
 
   // Exa goes over the size it is asked for (21,630 characters for 10,000, recorded 2026-12-28); Parallel takes none.
-  const exa = Array.from({ length: 4 }, (_, i) => `Title: Page ${i}\nURL: https://example.com/${i}\nHighlights:\n${'x'.repeat(i ? 7_000 : 300)}`).join('\n\n---\n\n')
+  const exa = Array.from({ length: 4 }, (_, i) => `Title: Page ${i}\nURL: https://example.com/${i}\nHighlights:\n${'x'.repeat(i ? 7_000 : 300)}${i === 2 ? '\n---\nrule'.repeat(200) : ''}`).join('\n\n---\n\n')
   it.each([['exa', undefined, 10_000], ['exa', 5_000, 5_000], ['parallel', undefined, 10_000], ['parallel', 5_000, 5_000]] as const)('%s: every result it was asked for fits the size asked for (%s)', async (provider, contextMaxCharacters, most) => {
     const fetcher = vi.fn(async () => mcpResponse(provider === 'exa' ? exa : parallel(6)))
     const { text } = await new WebTools(credentials(), fetcher as never).execute('web_search', { query: 'mousse', provider, numResults: 4, contextMaxCharacters })

@@ -3677,7 +3677,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private workChatOf(row: BotActivationRow): { chat?: BotWorkChat } {
     const from = row.trigger.kind === 'work' ? this.store.activation(row.trigger.from) : undefined
     if (from?.lane !== 'chat' || isGroupTurn(from)) return {}
-    return { chat: { turn: from.id, ...(this.ownWordsOf(from) === undefined ? { several: true as const } : {}) } }
+    return { chat: { turn: from.id, ...(this.ownWordsOf(from) === undefined ? { asked: this.readOwnerMessages(from.id) } : {}) } }
   }
 
   /** What the owner asked chat turn `row`, when it read that one message of theirs alone. */
@@ -4847,14 +4847,16 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const text = readSilentReply(withoutRuntimePlaceholder(reply.text).text).text.trim()
     if (!text) return
     try {
-      const threadId = this.store.dispatch(row.id, n)?.threadId
-      const sent = threadId && !takeNameQuestion(text).question ? this.withFiles(row, readAskComplete(text).text) : undefined
+      const dispatch = this.store.dispatch(row.id, n)
+      // The turn ended while its runtime took the message in: a Stop, or a cleared chat, which gets nothing more of it.
+      if (!dispatch || ENDED_ACTIVATION_STATUSES.has(this.store.activation(row.id)!.status)) return
+      const sent = !takeNameQuestion(text).question ? this.withFiles(row, readAskComplete(text).text) : undefined
       const replyTo = this.answeredOwnerMessageOf(row.id)
       this.store.db.transaction(() => {
         if (!sent?.handsOver) return void this.holdChatDraft(row, n, text)
         this.chat.post({
           id: replyBeforeSteerId(row.id, reply.messageId), files: sent.files, botId: row.botId, author: 'bot', kind: 'text', text: sent.text,
-          ...(replyTo ? { replyTo } : {}), activationId: row.id, lane: row.lane, threadId, transcriptMessageId: reply.messageId
+          ...(replyTo ? { replyTo } : {}), activationId: row.id, lane: row.lane, threadId: dispatch.threadId, transcriptMessageId: reply.messageId
         })
         this.clearChatDraft(row)
       })
@@ -10827,9 +10829,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // The owner watched it write those words before its last step, so `[SILENT]` after them only adds nothing: they are its
     // reply ("On it, comparing the fares.", then the work it started). No one watches a notice's turn.
     if (outcome.earlier && row.lane === 'chat' && !unattendedChatTurn(row) && isOnlySilent(outcome.text)) outcome = { ...outcome, ...outcome.earlier }
-    // Posted already, when the owner's next message came (`keepReplyBeforeSteer`): the turn added nothing to it.
+    // Posted already, when the owner's next message came (`keepReplyBeforeSteer`): that message ended there, so only an
+    // applet the turn made since is new in it.
     const sent = outcome.messageId ? this.store.message(replyBeforeSteerId(row.id, outcome.messageId)) : undefined
-    if (sent && outcome.text && this.withFiles(row, readAskComplete(outcome.text).text).text.trim() === sent.text) outcome = { ...outcome, text: '' }
+    if (sent) outcome = { ...outcome, text: outcome.text?.slice(sent.text.length).match(/^```mousse-applet$[\s\S]*/m)?.[0] ?? '' }
     if (outcome.unanswered) this.cutReplies.set(row.id, dispatch.n)
     const key = `${row.id}:${dispatch.n}`
     // A failed turn's final message is the provider's error, never the bot's words: it is not a reply. The exception is a
@@ -11049,7 +11052,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // A runtime that checks its own commands and web searches with nobody first (Codex) is only seen making them.
     if (at && (step === 'command' || step === 'search' || step === 'web_search')) this.store.markReadOutside(at.activationId)
     if (!at || (at.role !== 'home' && at.role !== 'activation') || !this.live.has(at.activationId)) return
-    const status = statusLineOf(messages())
+    const status = statusLineOf(messages(), (id) => Boolean(this.store.message(replyBeforeSteerId(at.activationId, id))))
     if (!status || this.liveStatuses.get(at.activationId) === status) return
     this.liveStatuses.set(at.activationId, status)
     this.publishActivity({ botId: at.botId, activationId: at.activationId, chip: this.liveChips.get(at.activationId)?.chip ?? null })

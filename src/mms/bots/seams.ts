@@ -370,10 +370,10 @@ export interface BotWorkModel {
   name: BotWorkModelName
 }
 
-/** The chat turn that started work. `several`: it read several messages of the owner's, so the work is given them all. */
+/** The chat turn that started work. `asked`: the owner's messages it had read, when they were several: the work is given them all. */
 export interface BotWorkChat {
   turn: string
-  several?: true
+  asked?: string[]
 }
 
 /** `work_start`'s answer: the work's id, and whether it runs now or waits behind others (their titles). */

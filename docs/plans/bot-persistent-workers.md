@@ -241,7 +241,7 @@ Real services in throwaway homes, against master `8752b138e1`, with the same mod
 | Spoken messages: median time to the first word, then to the posted reply | 2.5 s, 5.5 s | 1.2 s, 1.8 s |
 | Nine vague questions about a chat of about 950 messages | 9 of 9, 4.6 s median | 9 of 9, 4.6 s median |
 
-- **Quality.** QUALITY_LINE
+- **Quality.** About the same. Two reviewers who did not know which build wrote what compared 22 finished files (four documents and two runs of the nine-file set). One called 8 even, 7 better from this change and 7 better from master; the other called 17 even, 3 better from this change and 2 from master. Both preferred the travel plan from this change in both runs: it named restaurants that suit the allergy and used current ticket prices, where master's budget used an old one. Both preferred master's packing list in one run.
 - **Reuse.** A session plan that builds on a guide written minutes before went to the worker that wrote the guide. An unrelated meal plan sent with it got a fresh worker.
 - **Haiku** wrote the line before the work, handed longer jobs off and answered in between.
 - **Cost.** One document costs $0.28 against $0.22: the work is a conversation of its own. The ten jobs cost $1.92 and $2.56 against $0.72 and $0.96. More than half of that is the travel plan, which was delivered, then researched again for the new dates, the vegetarian guest and the allergy; master had not started it when the changes came. The rest costs about the same or less: $1.65 against $2.86 for one long job with side questions, $0.46 against $0.66 for the spoken chat, $0.62 against $0.59 for the memory check.

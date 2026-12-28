@@ -1269,7 +1269,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
       return whole || text.length <= WORK_CHAT_ROW_CHARS ? text : `${cut(text, WORK_CHAT_ROW_CHARS)} (memory_read j${row.seq} shows it all)`
     }
     const from = store.getState<number>(botId, 'window_start_seq') ?? 0
-    const asked = chat.several ? store.windowRows(botId, from).filter((row) => row.activationId === chat.turn && row.kind === 'owner_msg').map((row) => line(row, true)) : []
+    const asked = store.windowRows(botId, from).filter((row) => chat.asked?.some((id) => row.sourceKey === `bm:${id}`)).map((row) => line(row, true))
     const before = withinBudget(chatRows(botId, chat.turn, from).rows.reverse().map((row) => line(row)), BOT_RUN_PACK_BUDGET.chat).reverse()
     return before.length || asked.length ? `Recent chat (oldest first):\n${[...before, ...asked].join('\n')}` : ''
   }
