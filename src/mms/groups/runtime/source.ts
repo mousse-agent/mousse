@@ -1,7 +1,7 @@
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { GroupService } from '../GroupService'
 import type { GroupPermissionSource } from '../registerPermissions'
-import { privateDraftMethods, privateMethods, privateRuntime } from './private'
+import { privateMethods, privateRuntime } from './private'
 import { createRoleHandlers } from './roles'
 import { privateCapabilities } from './session'
 
@@ -15,7 +15,7 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
     return groups
   }
   return {
-    methods: [...roleMethods, ...privateMethods, ...privateDraftMethods],
+    methods: [...roleMethods, ...privateMethods],
     subscribe(id, tell) {
       // The window can close before its profile has finished opening.
       let closed = false
@@ -51,8 +51,8 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
       const rights = caps.includes('groups.rights.answer') && caps.includes('groups.bots.reply.checked') && caps.includes('groups.rights.read')
       const offered = roleMethods.filter(key => caps.includes(key) && (key.startsWith('groups.roles.') ? roles : rights))
       if (!privateCapabilities(caps)) return offered
-      const drafts = privateDraftMethods.every(method => caps.includes(method))
-      return [...offered, ...privateMethods, ...(drafts ? privateDraftMethods : [])]
+      // private-v0 stores drafts on this device. Only an owner stream can offer sync.
+      return [...offered, ...privateMethods]
     },
     async resolve(id, groupId, signal) {
       if (!groupId) return {}
@@ -77,8 +77,7 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
       })
       if (!sealed || sealed.lifetime.aborted) return roles
       const lifetime = signal ? AbortSignal.any([signal, sealed.lifetime]) : sealed.lifetime
-      const drafts = 'drafts' in sealed && sealed.drafts === true ? privateDraftMethods : []
-      const handlers = privateRuntime(groupId, lifetime, sealed.call, drafts)
+      const handlers = privateRuntime(groupId, lifetime, sealed.call)
       return { ...roles, ...handlers }
     }
   }
