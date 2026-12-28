@@ -1,4 +1,4 @@
-import type { GroupMessageMark, ApprovalCard, BotRights, GroupAudience, GroupPermissionCalls, GroupPermissionMethod, GroupReader, GroupRequest, GroupRoles, PendingAgreement, PrivateConversation } from '../../../src/shared/groupPermissions'
+import type { GroupMessageMark, ApprovalCard, BotRights, GroupAudience, GroupPermissionCalls, GroupPermissionMethod, GroupReader, GroupReplier, GroupRequest, GroupRoles, PendingAgreement, PrivateConversation } from '../../../src/shared/groupPermissions'
 import { GROUP_PERMISSION_METHODS } from '../../../src/shared/groupPermissions'
 import type { PrivateDraft, PrivateDraftEdit } from '../../../src/shared/groupPrivateDrafts'
 import type { GroupPage } from '../../../src/shared/groups'
@@ -29,8 +29,8 @@ export function permissions(api: ReturnType<typeof atlas>, me: Person, now = Dat
     role: me === 'ana' ? 'owner' : 'member',
     members: Object.entries(PEOPLE).map(([memberId, name]) => ({ memberId, name, role: memberId === 'ana' ? 'owner' : 'member' })),
     bots: [
-      { botId: 'scout', name: BOTS.scout, ownerMemberId: 'sam', online: true, look: undefined },
-      { botId: 'ledger', name: BOTS.ledger, ownerMemberId: 'ana', online: true, look: undefined }
+      { botId: 'scout', name: BOTS.scout, ownerMemberId: 'sam', online: true, look: 'v1|teal|glasses|mousse|round|white' },
+      { botId: 'ledger', name: BOTS.ledger, ownerMemberId: 'ana', online: true, look: 'v1|orange|none|mouse|pill|black' }
     ]
   })
   for (const c of api.group.channels) c.unread = 0
@@ -138,6 +138,16 @@ export function permissions(api: ReturnType<typeof atlas>, me: Person, now = Dat
     }
   }
   const extra: string[] = []
+  /** Each author once, by their first message. A bot is itself. */
+  const repliers = (messages: GroupPage['messages']): GroupReplier[] => {
+    const once = new Map<string, GroupReplier>()
+    for (const { memberId, botId } of messages) {
+      const id = botId ?? memberId
+      if (once.has(id)) continue
+      once.set(id, { memberId, ...(botId ? { botId } : {}) })
+    }
+    return [...once.values()]
+  }
   /** Somebody who can't change a bot's rights is told only what they can use themselves. */
   const toldTo = (all: BotRights): BotRights => {
     if (all.canEdit) return all
@@ -176,7 +186,7 @@ export function permissions(api: ReturnType<typeof atlas>, me: Person, now = Dat
       case 'groups.private.list': {
         const { groupId, channelId } = as('groups.private.list')
         const here = ({ conversation: c }: Held) => c.groupId === groupId && (channelId === undefined || c.channelId === channelId)
-        return { conversations: [...held.values()].filter((h) => here(h) && h.members.includes(me)).map((h) => ({ ...h.conversation, last: h.messages.at(-1) })) }
+        return { conversations: [...held.values()].filter((h) => here(h) && h.members.includes(me)).map((h) => ({ ...h.conversation, last: h.messages.at(-1), repliers: repliers(h.messages) })) }
       }
       case 'groups.private.start': {
         const { memberIds, botIds, audienceVersion, clientMessageId, text, under } = as('groups.private.start')
