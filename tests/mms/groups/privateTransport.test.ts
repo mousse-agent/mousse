@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import { refusedWords } from '../../../src/renderer/components/groups/groupNotices'
+import { isRefusal } from '../../../src/renderer/stores/groupPermissions'
 import { DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
 import { privateDraftMethods, privateNativeMethods, privateRuntime } from '../../../src/mms/groups/runtime/private'
 import { PrivateSessions, type Dispatch } from '../../../src/mms/groups/runtime/session'
@@ -149,7 +151,7 @@ describe('private watch readiness', () => {
   const methods = ['groups.features', 'groups.audience', ...privateNativeMethods]
   const ready = { private: true, methods }
 
-  it('starts and opens the first sealed conversation without exposing the local journal ID', async () => {
+  it('reports a missing reader device before starting and opening on explicit retry', async () => {
     const sessions = new PrivateSessions()
     const { row } = client()
     const audience = { ...row.audience, version: 1 }
@@ -157,6 +159,9 @@ describe('private watch readiness', () => {
     const firstReceipt = { ...receipt, sequence: '1' }
     const message = { memberId, messageId: receipt.messageId, sequence: '1', text: send.text }
     let enrolled = false
+    let readerReady = false
+    let starts = 0
+    let lookups = 0
     let committed: ConfirmedChange | undefined
     const dispatch: Dispatch = async (method, input) => {
       if (method === 'groups.features') return ready
@@ -167,11 +172,14 @@ describe('private watch readiness', () => {
       if (!enrolled) throw new Error('missing channel readiness')
       switch (method) {
         case 'groups.private.status':
+          lookups++
           return committed ?? null
         case 'groups.private.preview':
           return audience
         case 'groups.private.start':
           if (!validPermissionInput(method, input)) throw new Error('invalid start')
+          starts++
+          if (!readerReady) throw new DomainRpcError('readers_not_ready', send.text)
           committed = { intent: { kind: 'start', input }, conversationId, receipt: firstReceipt }
           return committed
         case 'groups.private.list':
@@ -192,10 +200,22 @@ describe('private watch readiness', () => {
     const session = (await sessions.open(channel.groupId, undefined, dispatch))!
     const handlers = privateRuntime(channel.groupId, session.lifetime, session.call)
     const { version } = await handlers['groups.private.preview'](preview)
-    const created = await handlers['groups.private.start']({
+    const input = {
       ...preview, audienceVersion: version, clientMessageId: send.clientMessageId,
       text: send.text, mentions: []
-    })
+    }
+    const failure = await handlers['groups.private.start'](input).catch((error: unknown) => error)
+    if (!(failure instanceof DomainRpcError)) throw new Error('expected a private refusal')
+    expect(failure.code).toBe('readers_not_ready')
+    expect(failure.message).not.toContain(send.text)
+    expect(isRefusal(failure.code)).toBe(true)
+    expect(refusedWords(failure.code)).toContain('Nothing was sent.')
+    expect(starts).toBe(1)
+    expect(lookups).toBe(1)
+    expect(committed).toBeUndefined()
+    readerReady = true
+    const created = await handlers['groups.private.start'](input)
+    expect(starts).toBe(2)
     expect(created.receipt).toEqual(firstReceipt)
     const opened = await handlers['groups.private.open']({
       groupId: channel.groupId, conversationId: created.conversation.conversationId
@@ -435,6 +455,58 @@ describe('private native dispatch', () => {
     })
     await expect(connect()['groups.private.send'](send)).resolves.toEqual(receipt)
     expect(attempts).toBe(1)
+  })
+
+  it.each([13, 64, 65])('checks %i own replies through the native continuation adapter', async size => {
+    const { connect, dispatch, row, epoch } = native()
+    const messages = Array.from({ length: size }, (_, index) => ({
+      memberId,
+      messageId: (index + 1).toString(16).padStart(32, '0'),
+      sequence: String(index + 3),
+      text: String(index)
+    }))
+    row.head = String(size + 2)
+    row.count = size
+    const page = { ...channel, floor: '2', head: row.head, messages }
+    const wire = messages.map((message, index) => ({
+      ...message, clientMessageId: (index + 101).toString(16).padStart(32, '0')
+    }))
+    const requests: unknown[] = []
+    dispatch['groups.private.open'] = input => {
+      requests.push(input)
+      return {
+        conversationId, audienceVersion: row.audience.version, excludedThrough: '2',
+        page: { ...page, messages: wire }
+      }
+    }
+    const open = connect()['groups.private.open']
+    const cursor = { ...place, after: '2' }
+    await expect(open(place)).rejects.toMatchObject({ code: 'cannot_check' })
+    if (size > 64) {
+      await expect(open(cursor)).rejects.toMatchObject({ code: 'cannot_check' })
+      expect(requests).toEqual([place, cursor])
+      return
+    }
+    await expect(open(cursor)).resolves.toEqual(page)
+    expect(requests).toEqual([place, cursor])
+
+    // Even beyond the initial 12, a repeated journal ID invalidates the page.
+    const last = wire[size - 1]
+    const original = last.clientMessageId
+    last.clientMessageId = wire[0].clientMessageId
+    await expect(open(cursor)).rejects.toMatchObject({ code: 'cannot_check' })
+    last.clientMessageId = original
+
+    // Expire the watch during the final list read, after fetching a valid page.
+    const list = dispatch['groups.private.list']
+    dispatch['groups.private.list'] = input => {
+      const result = list(input)
+      if (requests.length === 4) epoch.abort()
+      return result
+    }
+    await expect(open(cursor)).rejects.toMatchObject({ code: 'cannot_check' })
+    expect(epoch.signal.aborted).toBe(true)
+    expect(requests).toEqual([place, cursor, cursor, cursor])
   })
 
   it('rejects a contiguous history page larger than the native limit', async () => {

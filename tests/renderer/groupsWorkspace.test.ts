@@ -5348,8 +5348,8 @@ it('trusts a new private server only from what it answered, and then goes on to 
 })
 
 it.each([
-  ['not_confirmed', 'was not confirmed', 'Trust server'],
-  ['unavailable', 'Could not reach this server', 'Trust server'],
+  ['not_confirmed', 'was not confirmed', 'Continue'],
+  ['unavailable', 'Could not reach this server', 'Continue'],
   ['expired', 'took too long', 'Continue'],
   ['blocked_address', 'can’t connect to this address', 'Continue'],
   ['changed', 'identity has changed', 'Review invitation'],
@@ -5366,6 +5366,21 @@ it.each([
   expect(button(next)).toBeTruthy()
   expect(find('Join')).toBeUndefined()
   expect(join).not.toHaveBeenCalled()
+})
+
+it('checks a new server again when the answer to trusting it was lost', async () => {
+  const { confirm } = joinNewServer()
+  await mount()
+  await reviewInvitation()
+  await click('Continue')
+  confirm.mockRejectedValueOnce(new Error())
+  await click('Trust server')
+  expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('Could not tell whether this server was added')
+  expect(find('Trust server')).toBeUndefined()
+  // It was saved: nobody is asked a second time.
+  confirm.mockImplementationOnce(async ({ operationId, candidateId }) => ({ operationId, candidateId, state: 'ready' }))
+  await click('Continue')
+  expect(button('Join')).toBeTruthy()
 })
 
 it('offers no way on when the server of an invitation has another identity than the trusted one', async () => {

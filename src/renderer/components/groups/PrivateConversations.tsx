@@ -530,7 +530,19 @@ function Conversation({ chat, view, conversation, current, seen, about }: { chat
   const [reading, setReading] = useState(false)
   const history = page && ((older && joinGroupHistory(older, page)) || page)
   const first = history?.messages[0]
-  const more = !!first && BigInt(first.sequence) > BigInt(history.floor ?? '0') + 1n && !conversation.readsFrom && offers('groups.private.history')
+  // `history.floor` carries max(retentionFloor, readsFrom - 1) from native/MMS; fall back to `readsFrom.at - 1` if omitted.
+  const floor = BigInt(history?.floor ?? '0')
+  const validReadsFrom = !conversation.readsFrom || /^(0|[1-9]\d{0,18})$/.test(conversation.readsFrom.at)
+  const joinedBefore =
+    conversation.readsFrom && validReadsFrom && BigInt(conversation.readsFrom.at) > 0n
+      ? BigInt(conversation.readsFrom.at) - 1n
+      : 0n
+  const earliestExcluded = floor > joinedBefore ? floor : joinedBefore
+  const more =
+    !!first &&
+    validReadsFrom &&
+    BigInt(first.sequence) > earliestExcluded + 1n &&
+    offers('groups.private.history')
   async function earlier() {
     setReading(true)
     try {
@@ -647,11 +659,32 @@ function AddReaders({ view, conversation, audience, onDone }: { view: GroupView;
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState('')
   const { groupId, conversationId, channelId } = conversation
+  const offers = useOffered(groupId)
+  const previewOffered = offers('groups.private.preview')
+  const adding = to.memberIds.length + to.botIds.length > 0
+  // `groups.private.people` replaces the whole chosen set and rejects any other bot set, so send current readers + added + current bots.
+  const whole = useMemo(
+    () =>
+      audience && adding
+        ? {
+            memberIds: [...new Set([...audience.readers.map((r) => r.memberId), ...to.memberIds])].sort(),
+            botIds: [...new Set([...audience.bots.map((b) => b.botId), ...to.botIds])].sort()
+          }
+        : undefined,
+    [audience, adding, to.memberIds, to.botIds]
+  )
+  const { value: asked, failed: previewFailed, reload: reloadPreview } = useGroupRead(
+    'groups.private.preview',
+    previewOffered && whole ? { groupId, channelId, ...whole } : undefined
+  )
+  const away = useServerAway()
+  const preview = away ? undefined : asked
+  const previewReady = !previewOffered || (!!preview && !preview.unconfirmed)
   async function add() {
-    if (!audience) return
+    if (!audience || !whole || !previewReady) return
     setBusy(true)
     setProblem('')
-    const answer = await changePermissions('groups.private.people', conversationId, { groupId, conversationId, ...to, audienceVersion: audience.version })
+    const answer = await changePermissions('groups.private.people', conversationId, { groupId, conversationId, ...whole, audienceVersion: audience.version })
     setBusy(false)
     if ('unknown' in answer) return setProblem(CANT_CONFIRM)
     permissionsChanged({ groupId, what: 'audience' })
@@ -660,17 +693,32 @@ function AddReaders({ view, conversation, audience, onDone }: { view: GroupView;
     setProblem(answer.refused === 'readers_changed' ? 'The readers changed. Check them and add again.' : refusedWords(answer.refused))
   }
   // Whoever is in it already is not offered. While the readers are checked again the choice stays, and nobody is added.
-  const { readers, bots } = conversation.audience
-  const there = { memberIds: readers.map((r) => r.memberId), botIds: bots.map((b) => b.botId) }
+  const current = audience ?? conversation.audience
+  const there = { memberIds: current.readers.map((r) => r.memberId), botIds: current.bots.map((b) => b.botId) }
   return (
     <div className="group-private-add" data-channel={channelId}>
       <PrivatePeople view={view} to={to} mentioned={[]} there={there} disabled={busy} onChange={setTo} open />
+      {previewOffered && whole && (
+        preview && !preview.unconfirmed ? (
+          <PrivateReaders audience={preview} me={view.group.myMemberId} />
+        ) : (
+          <p className="group-private-readers">
+            <Lock size={13} aria-hidden="true" />
+            <span role="status">{away || previewFailed || preview?.unconfirmed ? 'Can’t check who would read this right now.' : 'Checking who would read this…'}</span>
+            {(previewFailed || preview?.unconfirmed) && (
+              <button type="button" className="group-approval-quiet" onClick={reloadPreview}>
+                Try again
+              </button>
+            )}
+          </p>
+        )
+      )}
       <p>They read from now on. What came before stays closed to them.</p>
       <span>
         <button type="button" className="settings-btn" disabled={busy} onClick={onDone}>
           Cancel
         </button>
-        <button type="button" className="settings-btn ui-btn-primary" disabled={busy || !audience || !(to.memberIds.length + to.botIds.length)} onClick={() => void add()}>
+        <button type="button" className="settings-btn ui-btn-primary" disabled={busy || !audience || !previewReady || !adding} onClick={() => void add()}>
           Add
         </button>
       </span>

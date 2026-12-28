@@ -12,7 +12,7 @@ import {
 } from '../../stores/groupsStore'
 import { offersHostedGroups, turnNetworkingOnForGroups, useGroupsNetworking } from '../../stores/groupsNetworking'
 import { plusAllowed } from '../netEngine/usePlusAccount'
-import { bounded, CONFIRM_MS, displayServerHost, trustRefused } from './groupReview'
+import { bounded, CONFIRM_MS, displayServerHost, TRUST_UNKNOWN, trustRefused } from './groupReview'
 
 type Step = 'paste' | 'review' | 'trust' | 'signIn' | 'name' | 'status' | 'finished'
 type Active = () => boolean
@@ -159,6 +159,10 @@ export function useGroupJoin(session: JoinSession, close: () => void, shown: boo
       } else if (step === 'paste' || failure(code)) {
         back(failure(code) ?? 'Enter a valid Group invitation.')
         input.current?.focus()
+      } else if (step === 'trust') {
+        setServer(undefined)
+        setStep('review')
+        setError(TRUST_UNKNOWN)
       } else {
         setError(
           step === 'signIn'
@@ -323,15 +327,13 @@ export function useGroupJoin(session: JoinSession, close: () => void, shown: boo
       } else if (result.state === 'ready') setStep('name')
       else if (result.state === 'failed' && preview.kind === 'standalone' && preview.trust === 'new') {
         const { errorCode } = result
-        // Only its review ran out, not the invitation: the server can be asked again.
-        if (errorCode === 'expired') {
+        const words = trustRefused(errorCode)
+        // The invitation is still good: the server can be asked again. Each review is good for one attempt.
+        if (words && errorCode !== 'changed' && errorCode !== 'trust_failed') {
+          setServer(undefined)
           setStep('review')
-          setError('That took too long. Continue to check the server again.')
-        } else if (errorCode === 'not_confirmed' || errorCode === 'unavailable') setError(trustRefused(errorCode)!)
-        else if (errorCode === 'blocked_address') {
-          setStep('review')
-          setError(trustRefused(errorCode)!)
-        } else back(trustRefused(errorCode) ?? failure(errorCode) ?? unavailable)
+          setError(words)
+        } else back(words ?? failure(errorCode) ?? unavailable)
       }
       else if (result.state === 'failed' && preview.kind === 'managed' && !terminalFailure(result.errorCode)) {
         stopSignIn()

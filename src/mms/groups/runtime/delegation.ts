@@ -24,6 +24,8 @@ export interface DelegationSource {
    * Return a sealed handle only for a verified response to this exact outstanding pass. */
   verified(profileId: string, groupId: string, requestId: string, signal: AbortSignal): Promise<{
     lifetime: AbortSignal
+    /** Required when binding a native wake to its independently verified job. */
+    expires?: number
     signed: SignedDispatch
     response?: ReturnedAbility
   } | undefined>

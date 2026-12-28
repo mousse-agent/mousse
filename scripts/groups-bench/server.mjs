@@ -13,6 +13,7 @@ export class Server {
   constructor({ binary, folder, log, limits = [] }) {
     this.binary = binary
     this.limits = limits
+    this.ip = '127.0.0.1'
     this.folder = folder
     this.data = join(folder, 'data')
     this.log = log
@@ -47,7 +48,7 @@ export class Server {
     this.ca = new X509Certificate(readFileSync(this.file('ca.pem'))).raw
     this.spki = createHash('sha256').update(leaf.publicKey.export({ type: 'spki', format: 'der' })).digest('hex')
     this.key = await this.keygen('server.key')
-    this.address = `127.0.0.1:${(this.port = await freePort())}`
+    this.address = `${this.ip}:${(this.port ??= await freePort())}`
   }
 
   /** With the server stopped: a Group whose owner holds `ownerKey`, and one more member. Gives their IDs. */
@@ -87,7 +88,7 @@ export class Server {
     await until('the server listens', 20_000, () => {
       if (!this.running()) throw new Failed('the server ended while starting')
       return new Promise((done) => {
-        const socket = connect(this.port, '127.0.0.1', () => (socket.destroy(), done(true)))
+        const socket = connect(this.port, this.ip, () => (socket.destroy(), done(true)))
         socket.once('error', () => done(undefined))
       })
     })

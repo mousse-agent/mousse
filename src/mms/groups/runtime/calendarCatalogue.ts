@@ -30,7 +30,7 @@ export function createCalendarCatalogue(source: CalendarInstallations | undefine
           grant.ownerId !== owner || grant.groupId !== groupId) return
       const { isolatedProfileId, lifetime: authority } = grant
       if (!isolatedProfileId || isolatedProfileId === profileId || isolatedProfileId === nativeProfile ||
-          !grant.active(profileId, groupId, isolatedProfileId)) return
+          grant.active(profileId, groupId, isolatedProfileId) !== true) return
       const servers = structuredClone(grant.servers)
       const catalogue = structuredClone(grant.catalogue)
       if (!servers.length || servers.length !== catalogue.length ||
@@ -53,7 +53,7 @@ export function createCalendarCatalogue(source: CalendarInstallations | undefine
             if (resolve({ ...snapshot }) === grant && grant.lifetime === authority &&
                 grant.ownerId === owner && grant.profileId === p && grant.groupId === g &&
                 grant.isolatedProfileId === isolated && isDeepStrictEqual(servers, grant.servers) &&
-                isDeepStrictEqual(catalogue, grant.catalogue) && grant.active(p, g, isolated) && !signal.aborted)
+                isDeepStrictEqual(catalogue, grant.catalogue) && grant.active(p, g, isolated) === true && !signal.aborted)
               return true
           } catch { /* Loss of the authenticated projection revokes existing consumers. */ }
           stop.abort()
@@ -74,13 +74,18 @@ export function createCalendarCatalogue(source: CalendarInstallations | undefine
   }
   function guard(jobs: CalendarJobs): CalendarJobs {
     return async (profileId, groupId, requestId, signal) => {
-      const entry = active.get(key(profileId, groupId))
-      if (!entry || signal.aborted) return
-      const { scope, identity } = entry
-      if (!scope.active(profileId, groupId, scope.isolatedProfileId)) return
-      const live = AbortSignal.any([signal, scope.lifetime])
+      if (!source || signal.aborted || lifetime.aborted) return
+      const id = key(profileId, groupId)
+      const before = active.get(id)
+      if (before && !before.scope.active(profileId, groupId, before.scope.isolatedProfileId)) return
+      // The first signed lookup opens liveOwner, which binds the catalogue.
+      // A warm lookup must never cross a replacement while awaiting native work.
+      const live = AbortSignal.any([signal, lifetime, ...(before ? [before.scope.lifetime] : [])])
       const job = await jobs(profileId, groupId, requestId, live)
-      if (!job || live.aborted || !isDeepStrictEqual(identity, job.identity) ||
+      const entry = active.get(id)
+      if (!job || live.aborted || !entry || (before && before !== entry)) return
+      const { scope, identity } = entry
+      if (!isDeepStrictEqual(identity, job.identity) ||
           job.selection.pin.profileId !== scope.isolatedProfileId ||
           !scope.active(profileId, groupId, scope.isolatedProfileId)) return
       return job

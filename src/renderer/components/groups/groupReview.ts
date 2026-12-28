@@ -16,6 +16,9 @@ export function displayServerHost(host: string) {
 /** The system asks the person to confirm, who may first compare the fingerprint with somebody. */
 export const CONFIRM_MS = 5 * 60_000
 
+/** The answer was lost, or its review ran out. The server is asked about again, and is known by then if it was added. */
+export const TRUST_UNKNOWN = 'Could not tell whether this server was added. Go on to check it again.'
+
 /** Why a private server was not added. Undefined for a reason that is not about trusting it. */
 export function trustRefused(code?: string): string | undefined {
   if (code === 'not_confirmed') return 'This was not confirmed, so the server was not added.'
@@ -23,6 +26,7 @@ export function trustRefused(code?: string): string | undefined {
     return 'This server’s identity has changed since you trusted it. Mousse won’t connect. Ask the person who runs it.'
   if (code === 'trust_failed') return 'This server is not the one the link names. It was not added.'
   if (code === 'blocked_address') return 'Mousse can’t connect to this address.'
+  if (code === 'expired') return 'That took too long, so the server was not added. Go on to check it again.'
   if (code === 'unavailable') return 'Could not reach this server. Check your connection and try again.'
 }
 
