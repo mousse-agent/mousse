@@ -5,14 +5,17 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { describe, expect, it, onTestFinished } from 'vitest'
+import { afterAll, describe, expect, it } from 'vitest'
 import { __test, addFresh, APP, FRESH_NEEDS, freshLacking, freshParts, phoneKept, privateAddress, readLocator, serverDeviceIds, serverDevices, serverFingerprint, serverJoinRequests, serverMemberPresent, withWrongFingerprint, writeLocator } from '../scripts/groups-bench/joint-fresh.mjs'
 import { notOffered } from '../scripts/groups-bench/joint.mjs'
 
+// Some are made for a whole group of tests, before any of them runs.
+const made: string[] = []
+afterAll(() => { for (const one of made) rmSync(one, { recursive: true, force: true }) })
 const folder = () => {
-  const made = mkdtempSync(join(process.env.GROUPS_BENCH_TEST_TMP ?? tmpdir(), 'joint-fresh-'))
-  onTestFinished(() => rmSync(made, { recursive: true, force: true }))
-  return made
+  const one = mkdtempSync(join(process.env.GROUPS_BENCH_TEST_TMP ?? tmpdir(), 'joint-fresh-'))
+  made.push(one)
+  return one
 }
 const GROUP = 'a'.repeat(32)
 const OWNER = 'b'.repeat(32)
