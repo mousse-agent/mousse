@@ -10,7 +10,7 @@ import { Desktop } from '../scripts/groups-bench/desktop.mjs'
 import { desktopSide } from '../scripts/groups-bench/joint-desktop.mjs'
 import { Server } from '../scripts/groups-bench/server.mjs'
 import { addressOf, pairPhone, setPhoneAccess, turnOnNetworking } from '../scripts/groups-bench/pairing.mjs'
-import { APPROVAL_CALLS, lacking, notOffered, ownerKeyOf, person, PHONE_ROUTES, PRIVATE_CALLS, readOffers, ROUTES_FILE, serverBots, serverPrivate, serverPrivateMessages, serverRoles } from '../scripts/groups-bench/joint.mjs'
+import { APPROVAL_CALLS, groupsOn, lacking, notOffered, ownerKeyOf, person, PHONE_ROUTES, PRIVATE_CALLS, readOffers, ROUTES_FILE, serverBots, serverPrivate, serverPrivateMessages, serverRoles } from '../scripts/groups-bench/joint.mjs'
 import { DatabaseSync } from 'node:sqlite'
 import { spawnSync } from 'node:child_process'
 import { BASIC, chosen, jointSummary, notOfferedYet, PHONE_HALF, phoneHalf, runScenarios, scenarioReport } from '../scripts/groups-bench/joint-run.mjs'
@@ -620,4 +620,12 @@ describe('a private scenario needs the server\'s message IDs', () => {
     const privately = { name: 'private-start', kind: 'private', steps: [['server.private', { conversations: 1, messages: 1 }]] }
     expect(notOffered(privately, { features: PRIVATE_CALLS }, { server: { private: () => ({}) } })).toEqual(['the bench has no server.privateMessages'])
   })
+})
+
+it('counts no Group on a server that has made no folder for them yet, and those it has', () => {
+  const data = folder()
+  expect(groupsOn(data)).toEqual([])
+  mkdirSync(join(data, 'spaces', 'ab'.repeat(16)), { recursive: true })
+  mkdirSync(join(data, 'spaces', 'not-a-group'), { recursive: true })
+  expect(groupsOn(data)).toEqual(['ab'.repeat(16)])
 })
