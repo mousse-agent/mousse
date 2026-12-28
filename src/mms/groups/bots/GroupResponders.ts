@@ -311,7 +311,77 @@ export class GroupResponders {
         state: this.stateOf(run)
       }
     })
+    const unrun = await this.unrun(at, account, info, channel, still)
+    if (!still()) throw refusal('unavailable')
+    bots.push(...unrun)
     return { account, models: this.deps.models.list().map(({ instanceId, model, label }) => ({ instanceId, model, label })), bots }
+  }
+
+  /** Owned active bots in this channel whose key is here but that have no kept responder yet. */
+  private async unrun(at: ResponderPlace, account: string, info: GroupInfo, channel: ChannelInfo, still: () => boolean): Promise<Responder[]> {
+    const candidates = info.bots.filter((bot) =>
+      bot.ownerMemberId === at.memberId &&
+      !bot.inactive &&
+      !this.runs.has(bot.botId) &&
+      (channel.isGeneral || channel.botIds.includes(bot.botId))
+    )
+    if (!candidates.length) return []
+    let kept: Kept[]
+    let local: string[]
+    try {
+      kept = this.store.forGroup(at.groupId)
+      local = runHere(await this.deps.groups.managed('groups.bots.list', { groupId: at.groupId }, { still }), at.groupId)
+    } catch {
+      return []
+    }
+    if (!still()) throw refusal('unavailable')
+    const out: Responder[] = []
+    for (const bot of candidates) {
+      if (!local.includes(bot.botId) || this.runs.has(bot.botId)) continue
+      if (kept.some((one) => one.botId === bot.botId || (!one.botId && one.account === account && isAt(one, at) && one.name === bot.name))) continue
+      if (await this.isPersonalBot(at.groupId, bot.botId)) continue
+      if (!still()) throw refusal('unavailable')
+      if (this.runs.has(bot.botId)) continue
+      out.push({
+        botId: bot.botId,
+        name: bot.name,
+        instructions: '',
+        instanceId: '',
+        model: '',
+        allowed: [at.memberId],
+        state: 'not_set_up'
+      })
+    }
+    return out
+  }
+
+  private async isPersonalBot(groupId: string, botId: string): Promise<boolean> {
+    if (this.deps.recoverPersonal) {
+      const binding = await this.deps.recoverPersonal(groupId, botId, new AbortController().signal).catch(() => undefined)
+      if (binding) return true
+    }
+    try {
+      const authority = await this.deps.rights?.(groupId)
+      if (checked(authority) && authority.still()) {
+        const rights = await authority.call('groups.rights.read', { groupId, botId })
+        if (rights.personal === true) return true
+      }
+    } catch {
+      // Without a readable rights record, rely on the personal binding check above.
+    }
+    return false
+  }
+
+  private async adoptable(change: ResponderChange, info: GroupInfo, channel: ChannelInfo, still: () => boolean): Promise<boolean> {
+    const bot = info.bots.find((one) => one.botId === change.botId)
+    if (!bot || bot.ownerMemberId !== change.memberId || bot.inactive) return false
+    if (bot.name !== change.name) throw refusal('invalid_params')
+    if (!(channel.isGeneral || channel.botIds.includes(change.botId!))) return false
+    if (this.store.forGroup(change.groupId).some((kept) => kept.botId === change.botId)) return false
+    const local = runHere(await this.deps.groups.managed('groups.bots.list', { groupId: change.groupId }, { still }), change.groupId)
+    if (!local.includes(change.botId!)) return false
+    if (await this.isPersonalBot(change.groupId, change.botId!)) return false
+    return true
   }
 
   /**
@@ -364,14 +434,15 @@ export class GroupResponders {
   private async apply(change: ResponderChange, still: () => boolean): Promise<{ botId: string }> {
     if (!still()) throw refusal('unavailable')
     const { opId } = change
-    const asked: SavedAs = { opId, request: requestOf(change), ...(change.botId ? { edit: true as const } : {}) }
     const here = [...this.runs.values()].filter((run) => !run.kept.personal && isAt(run.kept, change))
     const repeats = here.find((run) => savedBy(run.kept, opId))
     let made = change.botId ? here.find((run) => run.kept.botId === change.botId) : (repeats ?? here.find((run) => run.kept.unfinished && run.kept.name === change.name))
-    if (change.botId && !made) throw refusal('not_found')
+    if (change.botId && !made && this.runs.has(change.botId)) throw refusal('not_found')
+    const adopting = !!change.botId && !made
     if (repeats && repeats !== made) throw refusal('id_conflict')
     if (made && made.kept.name !== change.name) throw refusal(repeats ? 'id_conflict' : 'invalid_params')
-    let begun = made ? undefined : this.unanswered(change)
+    const asked: SavedAs = { opId, request: requestOf(change), ...(made ? { edit: true as const } : {}) }
+    let begun = made || adopting ? undefined : this.unanswered(change)
     const before = savedBy(made?.kept ?? begun, opId)
     if (before && before.request !== asked.request) throw refusal('id_conflict')
     if (before?.over) throw refusal('stale_revision')
@@ -379,6 +450,8 @@ export class GroupResponders {
     const { info, channel } = await this.read(change)
     if (!still()) throw refusal('unavailable')
     if (info.myMemberId !== change.memberId) throw refusal('access_denied')
+    if (adopting && !(await this.adoptable(change, info, channel, still))) throw refusal('not_found')
+    if (!still()) throw refusal('unavailable')
     if (made && !info.bots.some((bot) => bot.botId === made!.kept.botId && bot.ownerMemberId === change.memberId)) {
       if (this.current(made)) this.forget(made)
       if (change.botId || before) throw refusal('not_found')
@@ -390,10 +463,28 @@ export class GroupResponders {
     if (!before && info.revision !== change.expectedRevision) throw refusal('stale_revision')
     if (channel.adminsOnly || !channel.memberIds.includes(change.memberId)) throw refusal('access_denied')
     if (!change.allowed.every((id) => mayAsk({ info, channel }, id))) throw refusal('invalid_params')
-    if (!channel.isGeneral && !channel.canManage && !(made && channel.botIds.includes(made.kept.botId))) throw refusal('access_denied')
-    if (change.followUp && (change.followUp === made?.kept.botId || !this.follower({ kept: change }, info))) throw refusal('invalid_params')
+    const targetBotId = made?.kept.botId ?? (adopting ? change.botId : undefined)
+    if (!channel.isGeneral && !channel.canManage && !(targetBotId && channel.botIds.includes(targetBotId))) throw refusal('access_denied')
+    if (change.followUp && (change.followUp === targetBotId || !this.follower({ kept: change }, info))) throw refusal('invalid_params')
     // Paused or replaced while the Group was read.
     if (made && !this.current(made)) throw refusal('stale_revision')
+    if (adopting && this.runs.has(change.botId!)) throw refusal('stale_revision')
+
+    if (adopting) {
+      const botId = change.botId!
+      await this.join(change, botId, still)
+      if (!still() || this.runs.has(botId)) throw refusal('stale_revision')
+      const { botId: _, ...rest } = change
+      const next: Bot = { ...rest, v: 1, profile: this.deps.profileId, botId, saves: [asked], enabled: true, enrolled: true }
+      if (change.everyone) next.everyone = true
+      else delete next.everyone
+      if (change.followUp) next.followUp = change.followUp
+      else delete next.followUp
+      this.keep(next)
+      this.open.get(botId)?.delete(opId)
+      await this.adopt(next).begun
+      return { botId }
+    }
 
     // It stays off until it is in the channel. Until then each request for it is noted before it goes on.
     if (made?.kept.unfinished && !before) {

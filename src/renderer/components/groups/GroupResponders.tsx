@@ -24,7 +24,8 @@ const STATES: Record<Responder['state'], { text: string; tone?: string }> = {
   ready: { text: 'Ready', tone: 'settings-status-ok' },
   connecting: { text: 'Connecting…' },
   paused: { text: 'Paused' },
-  unavailable: { text: 'Can’t answer now', tone: 'settings-status-warn' }
+  unavailable: { text: 'Can’t answer now', tone: 'settings-status-warn' },
+  not_set_up: { text: 'Not set up on this computer', tone: 'settings-status-warn' }
 }
 
 const RIGHTS_STATUS: Record<PendingRightsStatus, { text: string; tone?: string }> = {
@@ -72,10 +73,11 @@ export function GroupBots({
           b.ownerMemberId === group.myMemberId && !b.inactive
             ? listed?.bots.find((r) => r.botId === b.botId)
             : undefined
+        const unrun = mine?.state === 'not_set_up'
         const state = mine && STATES[mine.state]
         const rightsState = !b.inactive ? pendingRights.get(JSON.stringify([group.groupId, b.botId])) : undefined
         const rightsNote = rightsState && RIGHTS_STATUS[rightsState.status]
-        const model = mine && listed?.models.find((m) => modelKey(m) === modelKey(mine))
+        const model = mine && !unrun && listed?.models.find((m) => modelKey(m) === modelKey(mine))
         const mark = marks.get(b.botId)
         const called = mark ? `${b.name}, ID ${mark}` : b.name
         const about = [
@@ -125,7 +127,18 @@ export function GroupBots({
                       <Users size={14} />
                     </button>
                   )}
-                  {mine && (<>
+                  {mine && unrun && (
+                    <button
+                      type="button"
+                      className="settings-btn"
+                      aria-label={'Set up ' + called}
+                      disabled={!online || !!busy}
+                      onClick={() => onEdit(mine)}
+                    >
+                      Set up
+                    </button>
+                  )}
+                  {mine && !unrun && (<>
                   <button
                     type="button"
                     className="settings-icon-btn"
@@ -227,6 +240,7 @@ export function GroupResponderDialog({
   }, [error])
   if (other) return null
 
+  const unrun = bot?.state === 'not_set_up'
   const ready = !saving && responders.online && (!!sent || (named && !!picked))
   async function submit() {
     if (!ready) return named ? undefined : nameField.current?.focus()
@@ -257,7 +271,7 @@ export function GroupResponderDialog({
   return createPortal(
     <Modal
       open
-      title={bot ? 'Edit ' + bot.name : 'Add a bot to #' + channel.name}
+      title={bot ? (unrun ? 'Set up ' + bot.name : 'Edit ' + bot.name) : 'Add a bot to #' + channel.name}
       className="group-dialog group-entry group-responder settings-scope"
       closeDisabled={saving}
       onClose={() => {
@@ -294,7 +308,7 @@ export function GroupResponderDialog({
             disabled={!ready}
             onClick={() => void submit()}
           >
-            {sent ? 'Try again' : !bot ? 'Add bot' : bot.state === 'paused' ? 'Save and resume' : 'Save changes'}
+            {sent ? 'Try again' : !bot ? 'Add bot' : unrun ? 'Set up bot' : bot.state === 'paused' ? 'Save and resume' : 'Save changes'}
           </button>
         }
       >
@@ -328,7 +342,7 @@ export function GroupResponderDialog({
         {!models.length ? (
           <p>None of the models on this computer can answer in a Group.</p>
         ) : (
-          bot && !picked && <p>The model it used can’t answer here now. Choose another one.</p>
+          bot && !unrun && !picked && <p>The model it used can’t answer here now. Choose another one.</p>
         )}
         <label>
           Instructions (optional)
