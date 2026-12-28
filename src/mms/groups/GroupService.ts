@@ -40,6 +40,8 @@ const errors = new Set([
   'busy',
   'stale_revision',
   'readers_changed',
+  'readers_not_ready',
+  'approval_void',
   'cannot_check',
   'not_available',
   'earlier_access',
@@ -1779,6 +1781,25 @@ export class GroupService {
     if (!entry) return
     if (entry.still()) return entry.settings.handlers
     entry.close()
+  }
+
+  async calendarPin(identity: CalendarIdentity, selection: {
+    resourceId: string; isolatedProfileId: string; installationId: string; digest: string
+  }, signal: AbortSignal) {
+    const { groupId } = identity
+    const entry = this.calendars.get(groupId)
+    const { resourceId, isolatedProfileId, installationId, digest } = selection
+    if (!entry || signal.aborted || entry.key !== revisionFromValue(identity) || !entry.still() ||
+        entry.scope.isolatedProfileId !== isolatedProfileId || !installationId) return
+    const period = entry.settings.personal()
+    const live = AbortSignal.any([signal, period.lifetime])
+    if (live.aborted || period.installation(resourceId).installationId !== installationId) return
+    const choices = await entry.settings.signIn.discover(installationId, live)
+    if (live.aborted || this.calendars.get(groupId) !== entry || !entry.still()) return
+    const matches = choices?.filter(row => row.calendar === resourceId && row.digest === digest &&
+      row.pin.installationId === installationId && row.pin.profileId === isolatedProfileId &&
+      row.pin.grantId && revisionFromValue(row.pin) === digest)
+    if (matches?.length === 1) return { calendar: resourceId, pin: structuredClone(matches[0].pin) }
   }
 
   calendarWork(identity: CalendarIdentity,

@@ -3,6 +3,7 @@ import { DomainRpcError } from '../../protocol/domainRegistry'
 import { digest } from '../abilities/inputs'
 import { validPermissionInput } from '../validation'
 import { publicationMethods } from './nativePublication'
+import { approvalDispatchInput } from './nativeApprovals'
 
 // Neither the channel audience nor the owner's draft stream is a private conversation operation.
 const operations = [
@@ -116,11 +117,11 @@ function filteredSession(methods: readonly FilteredOp[], lifetime: AbortSignal, 
       if (live.aborted) refuse()
       const copy = structuredClone(input)
       try {
-        const result = await dispatch(op, copy, live)
+        const result = await dispatch(op, approvalDispatchInput(op, copy), live)
         if (live.aborted || !filteredReply(op, copy, result)) refuse()
         return result
       } catch (error) {
-        if (!live.aborted && !(error instanceof DomainRpcError && ['busy', 'id_conflict', 'invalid_request'].includes(error.code)))
+        if (!live.aborted && !(error instanceof DomainRpcError && ['busy', 'id_conflict', 'invalid_request', 'approval_void', 'expired'].includes(error.code)))
           revoke()
         throw error
       }
