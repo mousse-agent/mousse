@@ -1,29 +1,18 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import type { AbilityRight, BotRights, GroupPermissionCalls, GroupRole, RightHolder } from '../../../shared/groupPermissions'
+import type { AbilityRight, GroupPermissionCalls, GroupRole, PhoneBotReview, PhoneBotState, RightHolder } from '../../../shared/groupPermissions'
 import { DEFAULT_BOT_LOOK } from '../../../shared/bots/personal/look'
 import { Eye, Lock, Smartphone } from '../../lib/icons'
-import { isRefusal, permissionCall, permissionsChanged, useGroupRead, useOffered } from '../../stores/groupPermissions'
+import { isRefusal, permissionCall, permissionsChanged, useGroupPermissions, useGroupRead } from '../../stores/groupPermissions'
 import { useGroupsStore, type GroupView } from '../../stores/groupsStore'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { BotFace } from '../bots/face/BotFace'
 import { parseWireBotLook } from './groupBotLooks'
-import { Question, SheetFrame } from './GroupBotSheet'
+import { openBotSheet, Question, SheetFrame, useBotSheet } from './GroupBotSheet'
 import { GroupFact } from './GroupPane'
-import { CANT_CONFIRM, refusedWords } from './groupNotices'
 import { sameNames } from './sameNames'
 
-type Input = GroupPermissionCalls['groups.personal.add'][0]
+type Input = PhoneBotReview['input']
 type Template = GroupPermissionCalls['groups.personal.list'][1]['template']
-/**
- * One of this person's own bots that they asked to add from their phone (docs/plans/groups-phone-admission.md).
- * `input`: exactly what was chosen there. `skills`: the chosen ones as this computer has them, which is what the bot gets.
- */
-export type PhoneBotRequest = {
-  phone: string
-  expires: number
-  input: Input
-  skills: { id: string; name: string; version: string; text: string }[]
-}
 
 const only = (value: object, ...keys: string[]) => Object.keys(value).every((key) => keys.includes(key))
 const once = (ids: string[]) => new Set(ids).size === ids.length
@@ -37,7 +26,7 @@ const CALENDARS = new Set(['free_busy', 'create_event'])
  * Whether the sheet below says everything that this would do. A field it doesn't know, a name it has no words for, or a
  * choice that could be meant in two ways is not guessed at: there is no yes to it.
  */
-function canShow({ input, skills }: PhoneBotRequest, template: Template, roles: GroupRole[], { members }: GroupView['group']): boolean {
+function canShow({ input, skills }: PhoneBotReview, template: Template, roles: GroupRole[], { members }: GroupView['group']): boolean {
   const people = new Set(members.map((m) => m.memberId))
   const holders = (to: RightHolder[]) =>
     once(to.map((h) => JSON.stringify(h))) &&
@@ -49,7 +38,7 @@ function canShow({ input, skills }: PhoneBotRequest, template: Template, roles: 
       return !!role && role.memberIds.every((id) => people.has(id))
     })
   return (
-    only(input, 'groupId', 'channelId', 'mousseBotId', 'opId', 'snapshotId', 'about', 'skills', 'abilities', 'privateAnswers') &&
+    only(input, 'groupId', 'channelId', 'mousseBotId', 'snapshotId', 'about', 'skills', 'abilities', 'privateAnswers') &&
     people.has(template.groupOwner) &&
     plain(input.about) &&
     once(input.skills) && input.skills.length === skills.length &&
@@ -134,7 +123,7 @@ function ChosenAbility({ ability: { abilityId, name, about, kind, version, scope
 }
 
 /** A skill as this computer has it. What it says is what the bot will be told in the Group, so it can be read here. */
-function ChosenSkill({ skill: { name, version, text } }: { skill: PhoneBotRequest['skills'][number] }) {
+function ChosenSkill({ skill: { name, version, text } }: { skill: PhoneBotReview['skills'][number] }) {
   const [open, setOpen] = useState(false)
   return (
     <li>
@@ -149,110 +138,116 @@ function ChosenSkill({ skill: { name, version, text } }: { skill: PhoneBotReques
   )
 }
 
+/** Why nothing was added. Only the service says so, and only once nothing can add it any more. */
+function refusedBecause(code: Extract<PhoneBotState, { state: 'refused' }>['code'], phone: string): string {
+  const again = `Nothing was added. Ask again on ${phone}.`
+  if (code === 'expired') return 'This ran out. ' + again
+  if (code === 'stale_revision') return 'Something changed since this was chosen. ' + again
+  if (code === 'not_confirmed') return 'This was declined or not confirmed. ' + again
+  return again
+}
+
 /**
  * The yes, on this computer, to a bot that was chosen on the phone. It says all that was chosen and changes nothing in it:
- * what is not right is asked for again there. The press sends the phone's own request, so it can never add the bot twice.
+ * what is not right is asked for again there. What became of it is what the service says, and never worked out here: the
+ * time that ran out, a change that is seen, or a question that failed, proves nothing.
  */
-export function GroupPhoneBot({ view, request, onDecline, onClose }: {
+function ReviewSheet({ view, review, reading, reload, onClose }: {
   view: GroupView
-  request: PhoneBotRequest
-  /** Ends the request for good, also after a system check that was not passed. */
-  onDecline(): Promise<void>
+  review: PhoneBotReview | undefined
+  /** The list this review was read from. Another one is a newer word. */
+  reading: object | undefined
+  reload(): void
   onClose(): void
 }) {
   const { group } = view
-  const { groupId } = group
-  // What the person is asked about is what was there when they were asked, whatever is handed in later.
-  const [{ input, phone, expires, skills }] = useState(() => structuredClone(request))
-  const [me] = useState(group.myMemberId)
   const online = useGroupsStore((s) => s.online)
-  const offers = useOffered(groupId)
-  const { value, failed } = useGroupRead('groups.personal.list', { groupId: input.groupId })
-  const { value: listed } = useGroupRead('groups.roles.list', { groupId: input.groupId })
-  const [busy, setBusy] = useState<'add' | 'decline'>()
-  /** Sent, and never answered: it may be added already, so all there is to do is finish it. */
-  const [sent, setSent] = useState(false)
-  /** It can't be added any more, and why. */
-  const [over, setOver] = useState('')
-  const [problem, setProblem] = useState('')
+  const groupId = review?.groupId ?? group.groupId
+  const catalogue = useGroupRead('groups.personal.list', { groupId })
+  const listing = useGroupRead('groups.roles.list', { groupId })
+  const offered = useGroupPermissions((s) => s.offered)
+  const [busy, setBusy] = useState(false)
+  /** What an answer to this window said, or the list as it was when an answer did not come. */
+  const [said, setSaid] = useState<PhoneBotState>()
+  const [blind, setBlind] = useState<object>()
+  const [late, setLate] = useState(false)
+  /** What is asked about can't be shown, or is not there as it was. It stays so: a yes is never carried over. */
+  const [wrong, setWrong] = useState(false)
+  const newest = useRef(reading)
+  newest.current = reading
   const here = useRef(true)
   useEffect(() => {
     here.current = true
     return () => void (here.current = false)
   }, [])
 
-  const again = `Nothing was added. Ask again on ${phone}.`
-  const ranOut = 'This ran out. ' + again
-  const changed = 'Something changed since this was chosen. ' + again
-  const bot = value?.bots.find((b) => b.mousseBotId === input.mousseBotId)
-  const place = group.channels.find((c) => c.channelId === input.channelId)
+  const { value } = catalogue
+  const listed = listing.value
+  const now: PhoneBotState['state'] | undefined = said?.state ?? (blind && blind === reading ? 'unknown' : review?.now.state)
+  const waiting = now === 'confirm_on_computer'
   const together = !!value && !!listed && value.rolesVersion === listed.version
-  /** Another Group, or another person's window: what was sent for this one is not theirs to finish. */
-  const elsewhere = input.groupId !== groupId || group.myMemberId !== me
-  const wrong =
-    elsewhere || (!!value && value.snapshotId !== input.snapshotId)
-      ? changed
-      : together && (!bot || bot.joined || !place || !canShow({ input, phone, expires, skills }, value.template, listed.roles, group))
-        ? 'This computer can’t show all that was chosen, so it can’t be added. ' + again
-        : ''
-  // Once it is wrong it stays so: a yes is never carried over to something else, or back.
+  const bot = value?.bots.find((b) => b.mousseBotId === review?.input.mousseBotId)
+  const place = group.channels.find((c) => c.channelId === review?.input.channelId)
+  const off =
+    !!review && waiting && !busy &&
+    ((!!value && value.snapshotId !== review.input.snapshotId) ||
+      (together && (!bot || bot.joined || !place || !canShow(review, value.template, listed.roles, group))))
   useEffect(() => {
-    if (wrong && !sent && !busy) setOver((before) => before || wrong)
-  }, [wrong, sent, busy])
+    if (off) setWrong(true)
+  }, [off])
+  const expires = review?.expires
   useEffect(() => {
-    if (sent || busy) return
-    const timer = setTimeout(() => setOver((before) => before || ranOut), Math.max(expires - Date.now(), 0))
+    if (expires === undefined || !waiting || busy) return
+    const timer = setTimeout(() => (setLate(true), reload()), Math.max(expires - Date.now(), 0))
     return () => clearTimeout(timer)
-  }, [expires, sent, busy, ranOut])
-  const ends = over || (sent && elsewhere ? 'This can’t be finished here. Check whether the bot is in the Group.' : sent || busy ? '' : wrong)
-  const ready = together && offers('groups.personal.add')
+  }, [expires, waiting, busy, reload])
 
-  async function add() {
+  const lost = !review || !!catalogue.failed || !!listing.failed
+  /** `unasked`: the end of a yes that was not confirmed. The person is told of that one. */
+  async function ask(method: 'groups.phone.review.confirm' | 'groups.phone.review.end', unasked = false) {
+    if (!review) return
+    const { reviewId, digest } = review
     // A computer that slept wakes with a clock that is ahead of the timer.
-    if (!sent && Date.now() >= expires) return setOver(ranOut)
-    setBusy('add')
-    setProblem('')
+    if (method === 'groups.phone.review.confirm' && Date.now() >= review.expires) return (setLate(true), reload())
+    setBusy(true)
+    let answer: PhoneBotState | undefined
     try {
-      await permissionCall('groups.personal.add', input)
+      answer = method === 'groups.phone.review.confirm'
+        ? await permissionCall(method, { groupId, reviewId, digest })
+        : await permissionCall(method, { groupId, reviewId })
     } catch (error) {
       if (!here.current) return
-      const code = (error as { code?: string } | null)?.code
-      setBusy(undefined)
-      if (code === 'not_confirmed') {
-        if (sent) return setProblem(CANT_CONFIRM)
-        setOver('This was not confirmed. ' + again)
-        // It was never sent. If this doesn't arrive either, the request runs out by itself.
-        return void onDecline().catch(() => {})
-      }
-      if (!isRefusal(code)) {
-        setSent(true)
-        return setProblem(CANT_CONFIRM)
-      }
-      return setOver(code === 'stale_revision' ? changed : code === 'expired' ? ranOut : refusedWords(code!))
+      // The system's check was not passed, so the yes was never sent. That it is over is for the service to keep.
+      if (method === 'groups.phone.review.confirm' && (error as { code?: string } | null)?.code === 'not_confirmed') return ask('groups.phone.review.end', true)
     }
+    // Closed meanwhile: the watch or the access was lost, and this answers something that is gone.
     if (!here.current) return
-    void useGroupsStore.getState().reread()
-    permissionsChanged({ groupId, what: 'audience' })
-    onClose()
-  }
-  async function decline() {
-    setBusy('decline')
-    setProblem('')
-    try {
-      await onDecline()
-    } catch {
-      if (!here.current) return
-      setBusy(undefined)
-      return setProblem('This couldn’t be declined yet. Try again.')
+    setBusy(false)
+    if (answer?.state === 'added' || answer?.state === 'refused') {
+      if (answer.state === 'added') {
+        void useGroupsStore.getState().reread()
+        permissionsChanged({ groupId, what: 'audience' })
+      }
+      // As the person wanted it, there is nothing more to say.
+      if (method === 'groups.phone.review.confirm' ? answer.state === 'added' : !unasked && answer.state === 'refused') return onClose()
+      return setSaid(answer)
     }
-    if (here.current) onClose()
+    setBlind(newest.current ?? {})
+    reload()
   }
 
+  const over = now === 'added' || now === 'refused'
+  const state = said ?? review?.now
   let body: ReactNode
-  if (ends) body = <p role="alert">{ends}</p>
-  else if (sent) body = <p>Mousse sent this and got no answer. {bot?.name ?? 'The bot'} may be here already.</p>
-  else if (!value || !listed || !bot || !together) body = failed ? <p role="alert">Can’t show this right now.</p> : <DelayedLoader size="small" label="Loading" />
+  if (state?.state === 'added') body = <p role="status">{bot?.name ?? 'The bot'} was added{place ? ` to #${place.name}` : ''}.</p>
+  else if (state?.state === 'refused') body = <p role="alert">{refusedBecause(state.code, review?.phone ?? 'your phone')}</p>
+  else if (lost || now === 'unknown') body = <p role="alert">Mousse can’t tell right now whether your bot was added.</p>
+  else if (now === 'adding') body = <p role="status">Your bot is being added.</p>
+  else if (late) body = <p role="alert">The time for this is over. Mousse is checking what became of it.</p>
+  else if (wrong || off) body = <p role="alert">Something changed, or this computer can’t show all that was chosen, so it can’t be added like this. Decline it, and ask again on {review.phone}.</p>
+  else if (!together || !bot) body = <DelayedLoader size="small" label="Loading" />
   else {
+    const { input, phone, skills } = review
     const { template } = value
     const owner = group.members.find((m) => m.memberId === template.groupOwner)
     body = (
@@ -262,11 +257,11 @@ export function GroupPhoneBot({ view, request, onDecline, onClose }: {
           {bot.name}
         </span>
         <GroupFact icon={Smartphone}>
-          You chose this on {phone}. It isn’t added yet, and can be until {new Date(expires).toLocaleTimeString([], { timeStyle: 'short' })}.
+          You chose this on {phone}. It isn’t added yet, and can be until {new Date(review.expires).toLocaleTimeString([], { timeStyle: 'short' })}.
         </GroupFact>
         <GroupFact icon={Eye}>
           You read every conversation here that it is in, and its readers see your name.
-          {owner && owner.memberId !== me && ` ${owner.name} reads its answers too, as Group owner.`}
+          {owner && owner.memberId !== group.myMemberId && ` ${owner.name} reads its answers too, as Group owner.`}
         </GroupFact>
         <GroupFact icon={Lock}>What it reads here stays with this Group.</GroupFact>
         <Question title="What the Group sees about it">
@@ -294,32 +289,64 @@ export function GroupPhoneBot({ view, request, onDecline, onClose }: {
       </>
     )
   }
+  const shown = waiting && !lost && !late && !wrong && !off && together && !!bot
   return (
     <SheetFrame
-      title={place && bot ? `Add ${bot.name} to #${place.name} in ${group.name}?` : 'Add your bot?'}
-      busy={!!busy}
+      title={shown && place ? `Add ${bot.name} to #${place.name} in ${group.name}?` : 'Your bot from your phone'}
+      busy={busy}
       onClose={onClose}
       footer={
-        ends ? (
+        over ? (
           <button type="button" className="settings-btn" onClick={onClose}>
             Close
           </button>
+        ) : lost || late || !waiting ? (
+          <button type="button" className="settings-btn" disabled={busy || !online} onClick={() => (reload(), catalogue.reload(), listing.reload())}>
+            Check again
+          </button>
         ) : (
           <>
-            {!sent && (
-              <button type="button" className="settings-btn" disabled={!!busy || !online} onClick={() => void decline()}>
-                Decline
+            <button type="button" className="settings-btn" disabled={busy || !online} onClick={() => void ask('groups.phone.review.end')}>
+              Decline
+            </button>
+            {!wrong && !off && (
+              <button type="button" className="settings-btn ui-btn-primary" disabled={busy || !online || !shown || !offered.has('groups.phone.review.confirm')} onClick={() => void ask('groups.phone.review.confirm')}>
+                Add {bot?.name ?? 'bot'}
               </button>
             )}
-            <button type="button" className="settings-btn ui-btn-primary" disabled={!!busy || !online || !ready} onClick={() => void add()}>
-              {sent ? 'Try again' : `Add ${bot?.name ?? 'bot'}`}
-            </button>
           </>
         )
       }
     >
       {body}
-      {problem && !ends && <p role="alert">{problem}</p>}
     </SheetFrame>
   )
 }
+
+/** Shows the request that was opened, for as long as the service hands it to this window. */
+export function GroupPhoneBot({ view }: { view: GroupView }) {
+  const at = useBotSheet((s) => s.at)
+  const reviewId = at && 'reviewId' in at && at.groupId === view.group.groupId ? at.reviewId : undefined
+  if (reviewId === undefined) return null
+  return <Review key={reviewId} view={view} reviewId={reviewId} />
+}
+function Review({ view, reviewId }: { view: GroupView; reviewId: string }) {
+  const { value, failed, reload } = useGroupRead('groups.phone.review.list', NOTHING)
+  const close = useRef(() => openBotSheet(undefined)).current
+  // What the person is asked about is what it was when they opened it. Under one ID it never changes.
+  const [first, setFirst] = useState<PhoneBotReview>()
+  const found = value?.requests.find((r) => r.reviewId === reviewId)
+  useEffect(() => {
+    if (found && !first) setFirst(found)
+  }, [found, first])
+  const changed = !!first && !!found && found.digest !== first.digest
+  // Dropped with the watch or the access, handed over anew under another ID, or not this person's: it closes at once, and
+  // an answer on its way finds nobody. A question that only failed for now is no such word.
+  const gone = (!!first || !!value || (!!failed && isRefusal(failed))) && !found && !(failed && !isRefusal(failed))
+  useEffect(() => {
+    if (gone || changed) close()
+  }, [gone, changed, close])
+  if (gone || changed || (!first && !found && !failed)) return null
+  return <ReviewSheet view={view} review={failed ? undefined : found && first ? { ...first, now: found.now } : found} reading={value} reload={reload} onClose={close} />
+}
+const NOTHING = {}

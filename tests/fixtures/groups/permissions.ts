@@ -1,4 +1,4 @@
-import type { AbilityResource, GroupMessageMark, ApprovalCard, BotRights, GroupAudience, GroupCalendarProvider, GroupPermissionCalls, GroupPermissionMethod, GroupReader, GroupReplier, GroupRequest, GroupRoles, PendingAgreement, PrivateConversation } from '../../../src/shared/groupPermissions'
+import type { AbilityResource, GroupMessageMark, ApprovalCard, BotRights, GroupAudience, GroupCalendarProvider, GroupPermissionCalls, GroupPermissionMethod, GroupReader, GroupReplier, GroupRequest, GroupRoles, PendingAgreement, PhoneBotReview, PrivateConversation } from '../../../src/shared/groupPermissions'
 import { GROUP_PERMISSION_METHODS } from '../../../src/shared/groupPermissions'
 import type { PrivateDraft, PrivateDraftEdit } from '../../../src/shared/groupPrivateDrafts'
 import type { GroupPage } from '../../../src/shared/groups'
@@ -123,6 +123,8 @@ export function permissions(api: ReturnType<typeof atlas>, me: Person, now = Dat
   const sample = {
     calls, held, edits, drafts, roles, rights, cards, requests,
     offered: [...GROUP_PERMISSION_METHODS] as GroupPermissionMethod[],
+    /** What this person asked for on their phone. The service ends or adds it as told. */
+    reviews: [] as PhoneBotReview[],
     /** The calendars this person can sign in to for Group work. `signing` holds an answer until it is called. */
     providers: [] as GroupCalendarProvider[],
     signing: undefined as undefined | (() => Promise<void>),
@@ -325,6 +327,17 @@ export function permissions(api: ReturnType<typeof atlas>, me: Person, now = Dat
         const provider = sample.providers.find((one) => one.toolId === as('groups.tools.remove').toolId)!
         Object.assign(provider, { state: 'needs_sign_in', account: undefined })
         return {}
+      }
+      case 'groups.phone.review.list':
+        return { requests: sample.reviews }
+      case 'groups.phone.review.confirm':
+      case 'groups.phone.review.end': {
+        const { reviewId } = as('groups.phone.review.end')
+        const review = sample.reviews.find((r) => r.reviewId === reviewId)
+        if (!review) throw coded('not_available')
+        if (review.now.state === 'confirm_on_computer')
+          review.now = method === 'groups.phone.review.confirm' ? { state: 'added', botId: 'own' } : { state: 'refused', code: 'not_confirmed' }
+        return review.now
       }
       case 'groups.personal.add':
         return { botId: 'own' }

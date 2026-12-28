@@ -19,8 +19,8 @@ import { GroupFact } from './GroupPane'
 import { abilityWords, CANT_CONFIRM, CHANGED_AT_ONCE, GROUP_CHANGED, refusedWords } from './groupNotices'
 import { sameNames } from './sameNames'
 
-/** The bot whose sheet is open, or that one of this person's own is being added. */
-type SheetAt = { groupId: string; botId: string } | { groupId: string; add: true }
+/** The bot whose sheet is open, or that one of this person's own is being added: here, or as asked for on their phone. */
+type SheetAt = { groupId: string; botId: string } | { groupId: string; add: true } | { groupId: string; reviewId: string }
 export const useBotSheet = create<{ at?: SheetAt }>(() => ({}))
 export const openBotSheet = (at: SheetAt | undefined) => useBotSheet.setState({ at })
 
@@ -842,7 +842,8 @@ export function GroupBotSheet({ view }: { view: GroupView }) {
   useEffect(() => {
     if (at && !here) close()
   }, [at, here, close])
-  if (!here) return null
+  // `GroupPhoneBot` shows that one.
+  if (!here || 'reviewId' in here) return null
   if ('add' in here) return offers('groups.personal.add') ? <AddSheet view={view} onClose={close} /> : null
   return offers('groups.rights.read') ? <EditSheet key={here.botId} view={view} botId={here.botId} onClose={close} /> : null
 }

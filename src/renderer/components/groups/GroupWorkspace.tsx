@@ -7,6 +7,7 @@ import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { AudienceLine, useChannelAudience, useServerAway } from './GroupAudience'
 import { because, CANT_CHECK } from './readerWords'
 import { GroupBotSheet } from './GroupBotSheet'
+import { GroupPhoneBot } from './GroupPhoneBot'
 import { ChannelEditor, RosterAvatar } from './GroupEditors'
 import { GroupInvitationDialog } from './GroupInvitationDialog'
 import { ChannelErrorBar, GroupChannelPreview, GroupConversation, type UnderMessage } from './GroupConversation'
@@ -355,6 +356,7 @@ function GroupWorkspaceContent({
       )}
       {panel === 'invite' && <GroupInvitationDialog view={view} />}
       <GroupBotSheet view={view} />
+      <GroupPhoneBot view={view} />
     </main>
   )
 }
