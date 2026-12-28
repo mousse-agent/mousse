@@ -7,7 +7,7 @@ import { useComputerProjectsStore } from '../../lib/computerProjects'
 import { useComputersStore } from '../../lib/computers'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { Modal } from '../ui/Modal'
-import { Asks } from './page/Asks'
+import { AskList } from './page/AskList'
 import { followCards } from './page/cardMotion'
 import { DevicesBody, pageDevices } from './page/DevicesBody'
 import { DevicesHead, FIND_FROM } from './page/DevicesHead'
@@ -122,7 +122,7 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
         )}
         {!asked && <DelayedLoader size="small" label={`Reading ${name}'s devices`} />}
         {access && !count && <p className="dp-note">No devices on {name}.</p>}
-        <Asks asks={asks} access={access} onDone={read} />
+        <AskList asks={asks} access={access} onDone={read} />
         <DevicesBody
           views={views}
           asking={new Set(asks.map((ask) => ask.node))}

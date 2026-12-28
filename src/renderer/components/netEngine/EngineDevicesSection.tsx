@@ -18,7 +18,7 @@ import { useAskOnPage } from './AskHost'
 import { useEngineStatus } from './useEngineStatus'
 import { plusWhenOn } from './usePlusAccount'
 import { AddDevice } from './page/AddDevice'
-import { Asks } from './page/Asks'
+import { AskList } from './page/AskList'
 import { deviceAsks } from './page/asks'
 import { DevicesBody, pageDevices } from './page/DevicesBody'
 import { DevicesHead, FIND_FROM } from './page/DevicesHead'
@@ -241,7 +241,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
             {error}
           </p>
         )}
-        <Asks
+        <AskList
           asks={asks}
           access={access}
           status={status}

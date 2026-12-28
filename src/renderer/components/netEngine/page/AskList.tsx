@@ -6,7 +6,7 @@ import { answerCall } from './asks'
 import { usePage } from './pageApi'
 
 /** What waits for a yes on the computer whose page it is, above its devices: each with its question, or that it is being let in. */
-export function Asks({
+export function AskList({
   asks,
   access,
   status,
