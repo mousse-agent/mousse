@@ -748,6 +748,11 @@
   top: -14px;
   height: 27px;
 }
+/* There the bubble ends a little higher. */
+.bot-message > .group-branches-off > .group-replies:first-child::before {
+  top: -11px;
+  height: 24px;
+}
 .group-replies:hover,
 .group-replies[aria-expanded='true'] {
   color: var(--text-primary);
