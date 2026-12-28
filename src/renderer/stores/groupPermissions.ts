@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
 import { create } from 'zustand'
 import {
   GROUP_PERMISSION_METHODS,
@@ -332,6 +332,19 @@ export function showPermission<M extends GroupPermissionMethod>(method: M, input
   const key = keyOf(method, input)
   asks.set(key, ++count)
   set((s) => ({ entries: new Map(s.entries).set(key, { method, input, value }) }))
+}
+
+/**
+ * The private conversations of one channel, or of all of a Group's. One read serves every place that shows some of them.
+ * `on`: where they are offered.
+ */
+export function usePrivateList(groupId: string | undefined, channelId: string | undefined, on: boolean) {
+  const { value, failed } = useGroupRead('groups.private.list', on && groupId !== undefined ? { groupId } : undefined)
+  const conversations = useMemo(
+    () => (channelId === undefined ? value?.conversations : value?.conversations.filter((c) => c.channelId === channelId)),
+    [value, channelId]
+  )
+  return { conversations, failed }
 }
 
 const NO_CARDS: ApprovalCard[] = []
