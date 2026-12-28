@@ -138,7 +138,7 @@ function connectionOf(map) {
 export function withWrongFingerprint(text) {
   const { prefix, map } = readLocator(text)
   const connection = connectionOf(map)
-  connection.set(3, Buffer.from(connection.get(3), (byte) => byte ^ 0xff))
+  connection.set(3, Buffer.from(connection.get(3).map((byte) => byte ^ 0xff)))
   return writeLocator(prefix, map)
 }
 
