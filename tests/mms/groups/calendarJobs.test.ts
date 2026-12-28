@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { expect, it, vi } from 'vitest'
 import { fixture } from './abilities/fixture'
 import { createCalendarJobs } from '../../../src/mms/groups/runtime/calendarJobs'
@@ -11,6 +12,12 @@ const groupId = 'a'.repeat(32)
 const requestId = 'b'.repeat(32)
 const isolatedProfileId = 'dedicated'
 const resource = 'd'.repeat(64)
+
+function stored(input: unknown) {
+  const { opId, receipt } = input as { opId: string; receipt: { botIds: string[] } }
+  return { id: createHash('sha256').update(opId).digest('hex').slice(0, 32), receipt,
+    botId: receipt.botIds[0], visibility: 'owner_only' }
+}
 
 function setup(receive = false) {
   const { snapshot } = fixture()
@@ -52,7 +59,8 @@ function setup(receive = false) {
   const actor = { memberId: 'sam', stay: 'sam' }
   const owner = { profileId, nativeProfile: 'native', ownerId: 'owner', groupId, epoch: 'epoch',
     lifetime: login.signal, actor, now: () => state.now,
-    call: vi.fn(async (_method: string, _input: unknown): Promise<unknown> => structuredClone(projection)) }
+    call: vi.fn(async (method: string, input: unknown): Promise<unknown> =>
+      method === 'groups.owner.receipts.record' ? stored(input) : structuredClone(projection)) }
   const offer = { rights: true, ownerTools: true, still: () => true }
   const groups = {
     profileId,
@@ -210,6 +218,7 @@ async function sealedReturn() {
   const open = vi.fn(async (): Promise<unknown> => ({ data, item: header.item }))
   owner.call.mockImplementation(async (op, input) => {
     if (op === 'groups.wake.verified') return structuredClone(returned)
+    if (op === 'groups.owner.receipts.record') return stored(input)
     if (op === 'groups.wake.open' && digest(input) === digest({ groupId, requestId, fence })) return open()
     throw new Error('Unexpected owner call')
   })
@@ -219,15 +228,22 @@ async function sealedReturn() {
   return { response, projection, header, fence, open, data, login, work: resolved!.work }
 }
 
-it('binds diagnostic receipts to the executing chain and rejects extra content', async () => {
-  const { job, projection, fence, login } = setup()
+it('reuses the receipt intent after a lost reply and refuses mismatched acknowledgements', async () => {
+  const { job, projection, fence, login, owner } = setup()
   const resolved = await job()
   const { work } = resolved!
   const receipt = {
     group: groupId, requestId, step: fence.step, asker: 'pat', botIds: ['origin', 'bot'],
     ability: 'create_event', result: 'done' as const, audienceVersion: 1, sourceVersion: 's1', rightsVersion: 'r1'
   }
-  expect(() => work.record(receipt)).not.toThrow()
+  owner.call.mockRejectedValueOnce(new Error('lost'))
+  await expect(work.record(receipt)).rejects.toThrow()
+  const first = owner.call.mock.calls.at(-1)!
+  expect(first[0]).toBe('groups.owner.receipts.record')
+  await expect(work.record(receipt)).resolves.toBeUndefined()
+  expect(owner.call.mock.calls.at(-1)![1]).toEqual(first[1])
+  owner.call.mockResolvedValueOnce({ ...stored(first[1]), id: 'wrong' })
+  await expect(work.record(receipt)).rejects.toThrow()
   expect(work.confirmations(projection.snapshot)).toEqual(projection.confirmations)
   expect(() => work.confirmations({ ...projection.snapshot, localBot: 'origin' })).toThrow()
   for (const change of [{ step: requestId }, { botIds: ['bot'] }, { asker: 'sam' },
@@ -246,7 +262,7 @@ it('uses the passed step for the read receipt while opening on the original fenc
     group: groupId, requestId, step: header.steps[0].id, asker: 'pat', botIds: ['bot', 'target'],
     ability: 'create_event', result: 'read' as const, audienceVersion: 1, sourceVersion: 's1', rightsVersion: 'r1'
   }
-  expect(() => work.record(receipt)).not.toThrow()
+  await expect(work.record(receipt)).resolves.toBeUndefined()
   expect(() => work.record({ ...receipt, step: fence.step })).toThrow()
 })
 
