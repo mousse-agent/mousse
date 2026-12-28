@@ -515,7 +515,7 @@ describe('nightlyOutcomes', () => {
     ['the Mac job was stopped while it ran', { needs: needs(macOut('cancelled')), jobs: [ran(macJob, 'cancelled')] }, { ...all, 'macOS arm64': 'failed' }],
     ['the Mac upload failed', { needs: needs({ 'publish-mac-arm64': 'failure' }) }, { ...all, 'macOS arm64': 'failed' }],
     ['the Windows feed is not on the release, though its job passed', { needs: needs(), assets: files('nightly.yml') }, { ...all, 'Windows app x64': 'failed' }],
-    ['the Windows feed could not be written', { needs: needs({ 'publish-feed-windows': 'failure' }), assets: files('nightly.yml') }, { ...all, 'Windows app x64': 'failed' }],
+    ['the Windows feed job failed', { needs: needs({ 'publish-feed-windows': 'failure' }) }, { ...all, 'Windows app x64': 'failed' }],
     ['the Windows checks failed', { needs: needs({ 'checks-windows': 'failure', ...windowsSkipped }), jobs: [ran('Windows checks / Windows focused checks', 'failure')] }, { ...all, ...windows('failed') }],
     ['no machine came for Windows', { needs: needs({ 'checks-windows': 'cancelled', ...windowsSkipped }), jobs: [noMachine('Windows checks / Windows focused checks')] }, { ...all, ...windows('left out') }],
     [
