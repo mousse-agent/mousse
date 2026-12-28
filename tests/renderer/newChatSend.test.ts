@@ -183,6 +183,11 @@ function setUp(): { shown: (id: string) => Promise<void>; fail: (error: Error) =
     fail: async (error) => { await act(async () => end(error)); await settle() }
   }
 }
+async function quickAction(payload: string): Promise<void> {
+  const { executeQuickAction } = await import('../../src/renderer/lib/executeQuickAction')
+  const { createQuickAction } = await import('../../src/renderer/lib/quickActions')
+  return executeQuickAction(createQuickAction({ label: 'Review', kind: 'send-current', payload }), PROFILE)
+}
 const stop = async () => { await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label^="Stop"]')!.click() }); await settle() }
 async function attach(name: string): Promise<void> {
   const file = new File(['%PDF'], name, { type: 'application/pdf' })
@@ -412,10 +417,50 @@ describe('Send in a new chat', () => {
     await open()
     await send('Plan the release notes')
     await settle()
-    const { threadForSend, WorkspaceBusyError } = await import('../../src/renderer/lib/executeQuickAction')
-    await expect(threadForSend(PROFILE)).rejects.toBeInstanceOf(WorkspaceBusyError)
+    const { threadForTerminal, WorkspaceBusyError } = await import('../../src/renderer/lib/executeQuickAction')
+    await expect(threadForTerminal(PROFILE, () => undefined)).rejects.toBeInstanceOf(WorkspaceBusyError)
+    await expect(quickAction('Review this')).rejects.toBeInstanceOf(WorkspaceBusyError)
     await release()
     expect(created()).toHaveLength(1)
+  })
+
+  it.each([['its message', 'send'], ['its terminal', 'terminal']] as const)('lets a quick action run after its create failed: %s goes to that same chat, and the words stay in the box', async (_what, kind) => {
+    service.before.create = () => { throw new Error('The disk is full.') }
+    const store = await open()
+    await send('Plan the release notes')
+    await settle()
+    const id = store.getState().activeThreadId!
+    delete service.before.create
+    if (kind === 'send') await act(async () => quickAction('Review this'))
+    else {
+      const { threadForTerminal } = await import('../../src/renderer/lib/executeQuickAction')
+      await act(async () => { expect(await threadForTerminal(PROFILE, () => { throw new Error('The chat keeps its id.') })).toBe(id) })
+    }
+    await settle()
+    expect([...service.threads.keys()]).toEqual(['other', id])
+    expect(service.taken.map(({ threadId, content }) => [threadId, content])).toEqual(kind === 'send' ? [[id, 'Review this']] : [])
+    expect(input().value).toBe('Plan the release notes')
+  })
+
+  it('sends what is typed behind a quick action after it, and one Stop gives both back in their order', async () => {
+    const release = hold('create')
+    const store = await open()
+    let running!: Promise<void>
+    await act(async () => { running = quickAction('Review this') })
+    await settle(3)
+    const id = store.getState().activeThreadId!
+    expect(rows()).toContain(id)
+    await send('And the tests')
+    expect(queued()).toEqual([expect.stringContaining('And the tests')])
+    await stop()
+    expect(input().value).toBe('Review this\n\nAnd the tests')
+    await release()
+    await running
+    expect(service.taken).toEqual([])
+    await enter()
+    await settle()
+    expect(created()).toHaveLength(1)
+    expect(service.taken).toEqual([expect.objectContaining({ threadId: id, content: 'Review this\n\nAnd the tests' })])
   })
 })
 

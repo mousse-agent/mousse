@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { executeQuickAction } from '../src/renderer/lib/executeQuickAction'
 import { createQuickAction } from '../src/renderer/lib/quickActions'
 import { useAppStore } from '../src/renderer/stores/appStore'
+import { idOfCreate } from './renderer/requestedThread'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -12,7 +13,7 @@ describe('profile-owned quick action execution', () => {
   it('does not apply or send a delayed new-chat result after the profile changes', async () => {
     const storage = new Map<string, string>()
     let resolveThread!: (thread: { id: string }) => void
-    const createAndSelect = vi.fn(() => new Promise<{ id: string }>((resolve) => { resolveThread = resolve }))
+    const create = vi.fn((..._asked: unknown[]) => new Promise<{ id: string }>((resolve) => { resolveThread = resolve }))
     const sendToThread = vi.fn()
     vi.stubGlobal('window', {
       localStorage: {
@@ -20,7 +21,8 @@ describe('profile-owned quick action execution', () => {
         setItem: (key: string, value: string) => { storage.set(key, value) }
       },
       mousse: {
-        threads: { createAndSelect },
+        threads: { create },
+        settings: { get: async () => ({}) },
         orchestrator: { sendToThread }
       }
     })
@@ -33,12 +35,17 @@ describe('profile-owned quick action execution', () => {
     })
 
     const running = executeQuickAction(action, 'alice')
-    await vi.waitFor(() => expect(createAndSelect).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(create).toHaveBeenCalledTimes(1))
     useAppStore.getState().activateProfile('bob')
-    resolveThread({ id: 'alice-thread' })
+    const id = await idOfCreate(create.mock.calls[0]![2] as { requestId: string })
+    resolveThread({ id })
 
     await expect(running).rejects.toThrow('Profile changed')
     expect(sendToThread).not.toHaveBeenCalled()
     expect(useAppStore.getState()).toMatchObject({ profileId: 'bob', activeThreadId: null, pendingPromptSends: {} })
+    expect(useAppStore.getState().threads).toEqual([])
+    // It waits as a draft in the profile it was for.
+    useAppStore.getState().activateProfile('alice')
+    expect(useAppStore.getState().composerDrafts[id]).toBe('Continue Alice work')
   })
 })

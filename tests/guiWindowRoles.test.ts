@@ -551,7 +551,6 @@ it('sends the pill’s thread to the main window returned by Open Mousse', async
 it('refuses pill calls from main and refuses selection calls from the pill', async () => {
   await expect(invoke('pill:openThread', main, 't1')).rejects.toThrow('only available in the pill')
   await expect(invoke('threads:select', pill, 't1')).rejects.toThrow('Open the thread in Mousse')
-  await expect(invoke('threads:createAndSelect', pill)).rejects.toThrow('Open the thread in Mousse')
   await expect(invoke('threads:fork', pill, 't1')).rejects.toThrow('Open the thread in Mousse')
   expect(openMousse).not.toHaveBeenCalled()
   expect(request.mock.calls.some(([method]) => method.startsWith('thread'))).toBe(false)

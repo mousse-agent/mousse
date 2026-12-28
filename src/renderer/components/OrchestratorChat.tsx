@@ -118,7 +118,7 @@ import {
 import '../chat/components/agent-elements/agent-ui.css'
 import type { NodeId } from '../../shared/net'
 import { isQualifiedId, parseQualifiedId, qualifyId } from '../../shared/threadRef'
-import { composerCreatesThread, prepareComposerThread, SetupRefusedError, threadOnModel } from '../lib/createComposerThread'
+import { composerCreatesThread, SetupRefusedError, threadOnModel } from '../lib/createComposerThread'
 import { saveThreadModel, showNoThread, startAnotherChat, storeSavedModel, waitForThreadModelSave } from '../lib/threadActions'
 import { prepareRemoteChat, takeRemoteChat } from '../lib/remoteChatPreparation'
 import { boundSendRefusal, errorCodeOf, sameModel, sendIsFirst, setupRefusalCause, setupRefusalLine } from '../lib/threadSetup'
@@ -164,11 +164,10 @@ import { SetupFailureNotice } from '../chat/components/SetupFailureNotice'
 import { THREAD_SETUP_FAILED } from '../../shared/setupFailure'
 import { ArchiveKeptNotice } from '../chat/components/ArchiveKeptNotice'
 import { CommandInfoNotice, GoalNotice } from '../chat/components/GoalNotice'
-import { composerThreadActions } from '../lib/composerThreadActions'
 import { isUnmadeChat, type NewChat } from '../lib/newChats'
-import { discardNewChat, firstMessageOver, forgetRequest, isInLine, lineTaken, lineUp, makeOnce, newChatIds, newChatMade, newChatPlace, startedChat, stopLine, typedAfterSend, withWordsBack, type PlaceInLine } from '../lib/newChatSends'
+import { discardNewChat, firstMessageOver, isInLine, lineTaken, lineUp, makeNewChat, newChatTarget, startedChat, stopLine, typedAfterSend, withWordsBack, type PlaceInLine } from '../lib/newChatSends'
 import { newThreadPickFor } from '../lib/newThreadPicks'
-import { chatChoicesOf, type ComposerWorkspace, composerWorkspaceFor, isComposerWorkspaceLocked, isThreadTurnActive, workspaceOnOtherComputer, workspacePendingKey, isNewEmptyThread, isOtherComputersThread, isWorkspacePending, newThreadWorktree, rememberedChoiceOf, withoutPicks, workspaceWithExpiry, workspaceWithPrivate } from '../lib/newThread'
+import { chatChoicesOf, type ComposerWorkspace, composerWorkspaceFor, isComposerWorkspaceLocked, isThreadTurnActive, workspaceOnOtherComputer, promptSendKey, isNewEmptyThread, isOtherComputersThread, newThreadWorktree, rememberedChoiceOf, withoutPicks, workspaceWithExpiry, workspaceWithPrivate } from '../lib/newThread'
 import { AddRemoteProjectDialog, ComposerProjectPicker, ComposerThreadSettings, type ComposerDeviceProps } from './ComposerWorkspaceToolbar'
 import { addPlan, addTargets, draftLocalProject, draftProjectPlaces, HERE } from '../lib/addToMachine'
 import { cannotRunOn, cannotStartIn } from '../lib/cannotRun'
@@ -396,7 +395,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const { devices: runOnDevices, notSharing, refresh: refreshRunOnDevices } = useRunOnDevices()
   const pickedDeviceName = runOnLabel(localName, runOnDevices, workspace.node)
   // Shared with quick actions and the side card, which also prepare or edit the new chat's workspace.
-  const workspacePending = usePane(isWorkspacePending)
   const workspaceLocked = usePane(isComposerWorkspaceLocked)
   const hasAdmittedTurn = isTurnStoppable(turnState)
   const newChat = !sidePanel && !hasAdmittedTurn && !ownSubagent && isNewEmptyThread(activeThreadId, activeThread, messages.length)
@@ -779,7 +777,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const sendIds = useRef(new SendRetryIds<string>())
   const preparingSendsRef = useRef(new Set<string>())
   const [preparingSends, setPreparingSends] = useState<ReadonlySet<string>>(preparingSendsRef.current)
-  const promptOnTheWay = usePane((state) => Boolean(state.pendingPromptSends[workspacePendingKey(state.profileId, state.activeThreadId)]))
+  const promptOnTheWay = usePane((state) => Boolean(state.pendingPromptSends[promptSendKey(state.profileId, state.activeThreadId)]))
   // A side pane is one thread's, and says what went wrong there while another tab of the panel was shown.
   useEffect(() => { if (!sidePanel) setSendError(null); setSendChanges(null); setConnectionFailed(false) }, [profileId, activeThreadId, blankChat])
   const [optimisticQueueItems, setOptimisticQueueItems] = useState<SendingQueueItem[]>([])
@@ -1439,7 +1437,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       // an earlier prompt is still on its way (its turn is not reported running yet), or while messages wait in the
       // queue (between two queued turns). Messages a Stop held wait for the person: a send starts its turn at once.
       const shownState = pane.getState()
-      const onTheWay = shownState.pendingPromptSends[workspacePendingKey(profileId, targetThreadId)]
+      const onTheWay = shownState.pendingPromptSends[promptSendKey(profileId, targetThreadId)]
       // The queue read here is the shown thread's. For a thread left since, it is as it was at the click.
       const queueWaiting = options?.turn !== 'first' && Boolean(targetThreadId) && targetThreadId === queue.threadId && (stillVisible()
         ? queueItemsRef.current.some((item) => item.id !== options?.preparingQueueId && !item.heldAfterStop)
@@ -2114,7 +2112,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const handleSend = async (skillMode?: SkillChatMode, options?: { steer?: boolean; skipQuestions?: boolean; spoken?: true; requestId?: string; text?: string; onAdmitted?: () => void; onUnsent?: (saved?: true) => void; onThread?: (threadId: string) => void }): Promise<boolean | undefined> => {
     // Where this computer may not write nothing goes, also what voice chat heard as it ended: the words stay a draft.
     if (!pane.getState().workspaceReady || cannotWrite) return
-    const sendKey = workspacePendingKey(profileId, activeThreadId)
+    const sendKey = promptSendKey(profileId, activeThreadId)
     if (preparingSendsRef.current.has(sendKey)) return
     // A first message for another computer runs in a mode its rules decide. Send is held until they are read; a message
     // that comes another way (spoken) waits for them here, then goes through the Send of the render that has them. A
@@ -2156,8 +2154,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     }
     const startingBlank = newChat
     let targetThreadId = activeThreadId
-    // A quick action may already be preparing this new chat; a second send would create another thread.
-    if (isWorkspacePending(pane.getState())) return
     // The draft stays in the composer while files or references are prepared. Another click would read the same draft.
     preparingSendsRef.current = new Set(preparingSendsRef.current).add(sendKey)
     setPreparingSends(preparingSendsRef.current)
@@ -2240,14 +2236,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     )
     const enterLine = async () => {
       if (startingBlank) {
-        const { threads, newChats } = pane.getState()
-        const before = activeThreadId ? newChats[activeThreadId] : undefined
+        const { threads } = pane.getState()
         if (remoteDraft) early = takeRemoteChat(activeThreadId ?? '__blank__', workspace, (id) => threads.find((thread) => thread.id === id))
         chat = startedChat({
-          // The empty thread shown when it is as the composer shows it, a chat not made yet asked for again, or a new one.
-          target: activeThread && !createsThread && (!workspace.projectId || threadCheckout === workspace.worktreeEnabled) ? { reused: activeThread }
-            : activeThreadId && before?.requestId && before.place === newChatPlace(workspace) ? { id: activeThreadId, requestId: before.requestId, asked: before.asked }
-              : early ?? await newChatIds(workspace.node),
+          target: await newChatTarget(workspace, early),
           text: draft,
           threads,
           workspace,
@@ -2546,27 +2538,17 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       turn = place
     }
     if (chat) {
-      const { made, requestId, thread: shownThread } = chat
-      const id = shownThread.id
-      const actions = composerThreadActions()
-      const prepared = await makeOnce(id, () => prepareComposerThread({
-        ...(made ? { thread: shownThread } : { requestId }),
-        workspace,
+      const prepared = await makeNewChat(chat, workspace, {
         started: true,
-        ...actions,
         // A chat there made while this message was typed is the one it is sent to (`remoteChatPreparation.ts`).
-        create: async (...args) => (await early?.created) ?? actions.create(...args),
+        early: early?.created,
         shown: { ...(wantedModel ? { model: wantedModel } : {}), permissionMode: shownPermissionMode },
         picked: [...(pickedModel ? ['model' as const] : []), ...(pickedMode ? ['permissionMode' as const] : [])]
-      }))
-      if (!made) newChatMade(prepared)
+      })
       if (abandoned()) return
-      if (made) pane.getState().upsertThread(prepared)
-      else setComposerWorkspaceDraft(id)
       // The empty thread's settings as they were shown at the click, never as another window has left them since. The
       // message itself chooses the mode.
-      const { settingsRevision } = await threadOnModel(made ? shownThread : prepared, wantedModel, workspace.node ? pickedDeviceName : 'this computer')
-      setComposerWorkspaceDraft(id)
+      const { settingsRevision } = await threadOnModel(chat.made ? chat.thread : prepared, wantedModel, workspace.node ? pickedDeviceName : 'this computer')
       bound = { permissionMode: shownPermissionMode, ...(wantedModel ? { model: wantedModel } : {}), settingsRevision }
     } else if (!retrySteer && autoModel && activeThreadId && !unmade) {
       // A thread without a model of its own would run on the unusable default: give it the shown one.
@@ -2644,7 +2626,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         if (picks && !abandoned()) setComposerWorkspaceDraft(targetThreadId, withoutPicks(picks))
         sayNotSent(error.message, error.cause)
       } else sayNotSent(nothingToForkLine(error) ?? sendErrorLine(error), error)
-      if (chat && errorCodeOf(error) === 'create_request_used') forgetRequest(chat.thread.id)
     } finally {
       finishPreparingSend()
       finishMaking?.()
@@ -2901,7 +2882,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const modeUnread = !remoteMode && !defaultModeKnown && !pickedMode && (createsThread ? !remembered?.permissionMode && !lastPickedMode : !activeThread?.permissionMode && !(ownEmptyThread && lastPickedMode))
   const sendingFirst = sendIsFirst(activeThread, turnState?.phase, activeThreadActivity)
   const firstSendWaits = (remoteModeUnread || modeUnread) && (newChat || sendingFirst)
-  const permissionPickDisabled = firstSendShown || workspacePending || (composerWorking && sendingFirst)
+  const permissionPickDisabled = firstSendShown || (composerWorking && sendingFirst)
   // First messages waiting in Send for that computer's rules (`handleSend`): woken once they are read, or told no when
   // the chat goes away.
   const remoteRulesWaiters = useRef(new Set<(read: boolean) => void>())
@@ -2949,7 +2930,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const emptyThread = !sidePanel && !isSubagent && !isOtherComputersThread(activeThreadId, activeThread) && shownMessages.length === 0 && !messageWaits && !transcriptPending && !openFailed && !turnBusy && !showQuestions && !sendError && !connectionFailed
   // A new thread's settings (project above the composer, where it runs and Private / Archive after below) leave once the first send starts.
   const newThreadSettings = newChat && !turnBusy
-  const composerSendBlocked = preparingSends.has(workspacePendingKey(profileId, activeThreadId))
+  const composerSendBlocked = preparingSends.has(promptSendKey(profileId, activeThreadId))
     ? 'Preparing message…'
     : preparation.blocked ?? (firstSendWaits ? MODE_UNREAD_SEND_TITLE : null)
   // A file the message can't take is refused as it is attached, with a line naming it above the composer.
@@ -3255,7 +3236,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         )}
             {cannotWrite && remoteNode ? <CannotWrite node={remoteNode} why={cannotWrite} /> : (
             <ChatComposer
-              disabled={workspacePending || !workspaceReady || isWatchOnlyThread(activeThread)}
+              disabled={!workspaceReady || isWatchOnlyThread(activeThread)}
               input={input}
               onInputChange={takeComposerDraft}
               draftKey={activeThreadId ?? '__blank__'}
