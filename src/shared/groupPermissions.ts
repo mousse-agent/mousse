@@ -193,7 +193,10 @@ export type BotRightsChange = Group & {
     version: number
     to: RightHolder[]
     scope?: string[]
-    /** Owner-local calendar approvals, one per selected resource. */
+    /**
+     * Owner-local yes for each calendar in `scope`. One in `scope` without a digest is kept as it was and not allowed
+     * anew: it must have been chosen before, and stays off while its tool is gone or changed. Nothing else waits for it.
+     */
     tools?: { id: string; digest: string }[]
     alone?: boolean
   }[]
