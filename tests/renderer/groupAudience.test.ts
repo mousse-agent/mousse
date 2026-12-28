@@ -91,7 +91,7 @@ it('names nobody on an older service when a bot’s owner is not in the channel'
   expect(line()).toContain(UNKNOWN)
 })
 
-it('names nobody while the Group’s server is away, and asks again before it does', async () => {
+it.each(['reconnecting', 'full'])('hides readers while the watch is %s and waits for a fresh answer', async (state) => {
   const { waiting, link } = service()
   link()
   await open()
@@ -107,7 +107,7 @@ it('names nobody while the Group’s server is away, and asks again before it do
   })
   expect(line()).toBe('Mina,Sam')
   // Somebody can be added meanwhile, and no word of it comes.
-  await act(async () => live.setState({ live: 'reconnecting' }))
+  await act(async () => live.setState({ live: state }))
   expect(line()).toBe(UNKNOWN)
   await act(async () => {
     live.setState({ live: 'on' })

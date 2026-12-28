@@ -8,10 +8,13 @@ import { RosterAvatar } from './GroupEditors'
 import { because, CANT_CHECK, readerWords } from './readerWords'
 
 const never = () => () => {}
-/** The Group's server is away: somebody can be added meanwhile, and no word of it comes. */
+/** A disconnected or refused watch can miss a change to who reads a conversation. */
 export function useServerAway(): boolean {
   const chat = useGroupsStore((s) => s.chat)
-  return useSyncExternalStore(chat?.store.subscribe ?? never, () => chat?.store.getState().live === 'reconnecting')
+  return useSyncExternalStore(chat?.store.subscribe ?? never, () => {
+    const live = chat?.store.getState().live
+    return live === 'reconnecting' || live === 'full'
+  })
 }
 /**
  * Who can read the channel shown. The service says so. An older one does not: then only what the Group's own details
