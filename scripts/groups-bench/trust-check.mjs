@@ -62,8 +62,8 @@ async function check(name, act) {
   }
 }
 const dialog = (app) => app.js(`document.querySelector('[role=dialog]')?.innerText.replace(/\\n+/g, ' / ') ?? ''`)
-const says = (app, words, ms = 25_000) =>
-  until(`the dialog says "${words}"`, ms, async () => ((await dialog(app)).includes(words) ? true : undefined))
+const says = (app, words, ms = 25_000, where = '[role=dialog]') =>
+  until(`${where} says "${words}"`, ms, async () => ((await app.js(`document.querySelector(${JSON.stringify(where)})?.innerText ?? ''`)).includes(words) ? true : undefined))
 const picture = (app, name) => app.picture(join(out, name + '.png'))
 
 // Every app that was begun, also one that never got ready: what is not stopped keeps this script from ending.
@@ -253,7 +253,14 @@ try {
     await mina.click('Close')
     await server.start()
     await mina.write('general', 'Still the same boat.')
+    // This computer has no keyring to keep an unsent message in, and the app asks first. Mina sends it all the same.
+    await says(mina, 'has no keyring to keep an unsent message safe', 20_000, '.group-conversation')
+    await mina.click('Send anyway')
     await until('the first server takes a message again', 40_000, async () => ((await mina.transcript())?.some((m) => m.text.includes('Still the same boat') && !m.waiting) ? true : undefined))
+    // Jo's app was open the whole time, while the server was away and another one stood in its place.
+    shown = jo
+    await until('Jo reads it, without starting again', 60_000, async () => ((await jo.transcript())?.some((m) => m.text.includes('Still the same boat')) ? true : undefined))
+    shown = mina
   })
 } catch (error) {
   console.log('stopped:', error.message)
