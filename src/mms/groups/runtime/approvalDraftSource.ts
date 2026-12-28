@@ -130,7 +130,8 @@ export function approvalDraftSource(
       }
       await recheck()
       if (!still()) unavailable()
-      return { notes: Object.freeze(pins.map(pin => pin.text)), still, recheck }
+      return { notes: Object.freeze(pins.map(pin => pin.text)), still, recheck,
+        question: grant.question, localBotId: grant.localBotId, lifetime: live }
     } catch {
       unavailable()
     }
