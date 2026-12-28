@@ -8,13 +8,13 @@ const operations = [
   'groups.private.open', 'groups.private.history', 'groups.private.start', 'groups.private.send', 'groups.private.people'
 ] as const
 type Operation = typeof operations[number]
-export type PrivateOp = Operation | 'groups.features' | 'groups.private.watch'
+export type PrivateOp = Operation | 'groups.features'
 type Dispatch = (op: PrivateOp, input: unknown, signal: AbortSignal) => Promise<Record<string, unknown> | null>
 type Listener = (event: GroupPermissionEvent) => void
-type Reader = { controller: AbortController; watchId?: string; starting?: Promise<void> }
+type Reader = { controller: AbortController; verified: boolean }
 
 export function privateCapabilities(caps: readonly string[]): boolean {
-  return ['groups.features', 'groups.private.verified', 'groups.private.watch', ...operations].every(key => caps.includes(key))
+  return ['groups.features', ...operations].every(key => caps.includes(key))
 }
 
 function refuse(code = 'cannot_check'): never {
@@ -32,7 +32,7 @@ function allowed(op: Operation, input: unknown, groupId: string) {
   return validPermissionInput(op, input)
 }
 
-/** One instance per profile. Keep only a cancellation handle and a native watch identity.
+/** One instance per profile. GroupService owns the native watch and checks its identity.
  * A fresh per-Group offer is required even when another window already holds the watch. */
 export class PrivateSessions {
   private readonly readers = new Map<string, Reader>()
@@ -48,10 +48,16 @@ export class PrivateSessions {
     if (!reader) return
     this.readers.delete(groupId)
     reader.controller.abort()
-    if (!reader.watchId) return
+    if (reader.verified) this.notify(groupId)
+  }
+
+  private notify(groupId: string, channelId?: string, conversationId?: string) {
     for (const tell of this.listeners) {
       try {
-        tell({ groupId, reason: 'permissions', what: 'private' })
+        tell({
+          groupId, reason: 'permissions', what: 'private',
+          ...(channelId && { channelId }), ...(conversationId && { conversationId })
+        })
       } catch {
         // A closing window cannot prevent another reader's invalidation.
       }
@@ -62,22 +68,19 @@ export class PrivateSessions {
     for (const id of [...this.readers.keys()]) this.invalidate(id)
   }
 
-  pushed(event: Record<string, unknown>) {
-    if (event.ev !== 'groups.private.changed') return false
-    const { groupId, watchId } = event
-    if (typeof groupId !== 'string' || typeof watchId !== 'string' ||
-        (event.reason !== 'changed' && event.reason !== 'ended')) {
-      this.clear()
-      return true
-    }
-    const reader = this.readers.get(groupId)
-    // A change in the same pipe batch as the acknowledgement precedes its promise continuation.
-    if (reader && (!reader.watchId || reader.watchId === watchId)) this.invalidate(groupId)
-    return true
+  /** Only called for the current profile's live watch. Re-fetch after a wake, never forward the frame. */
+  pushed(groupId: string, event: Record<string, unknown>) {
+    const { channelId, conversationId } = event
+    if (!this.readers.get(groupId)?.verified ||
+        typeof channelId !== 'string' || !/^[a-f0-9]{32}$/.test(channelId) ||
+        (conversationId !== undefined && (typeof conversationId !== 'string' || !/^[a-f0-9]{32}$/.test(conversationId))) ||
+        Object.keys(event).some(key => !['ev', 'groupId', 'watchId', 'reason', 'what', 'channelId', 'conversationId'].includes(key)))
+      return this.invalidate(groupId)
+    this.notify(groupId, channelId, conversationId)
   }
 
   async open(groupId: string, signal: AbortSignal | undefined, dispatch: Dispatch) {
-    const reader: Reader = this.readers.get(groupId) ?? { controller: new AbortController() }
+    const reader: Reader = this.readers.get(groupId) ?? { controller: new AbortController(), verified: false }
     this.readers.set(groupId, reader)
     const lifetime = signal ? AbortSignal.any([signal, reader.controller.signal]) : reader.controller.signal
     const revoke = () => {
@@ -87,23 +90,16 @@ export class PrivateSessions {
       const offer = await dispatch('groups.features', { groupId }, lifetime)
       if (lifetime.aborted) refuse()
       const methods = offer?.methods
+      // Native offers these only after the private-v0 echo for this Group, behind the
+      // sealed client and keeper/witness gates. Every release still requires native confirmation.
       if (!Array.isArray(methods) || !methods.every(key => typeof key === 'string') ||
-          ![...operations, 'groups.private.watch'].every(key => methods.includes(key))) {
+          !operations.every(key => methods.includes(key))) {
         revoke()
         return undefined
       }
-      if (!reader.watchId) {
-        reader.starting ??= dispatch('groups.private.watch', { groupId }, lifetime).then(ack => {
-          if (lifetime.aborted || ack?.groupId !== groupId || ack.verified !== true ||
-              typeof ack.watchId !== 'string' || !/^[A-Za-z0-9_:.-]{1,128}$/.test(ack.watchId)) refuse()
-          reader.watchId = ack.watchId
-        })
-        await reader.starting
-        reader.starting = undefined
-      }
-      if (lifetime.aborted) refuse()
+      reader.verified = true
     } catch (error) {
-      if (!signal?.aborted || !reader.watchId) revoke()
+      if (!signal?.aborted || !reader.verified) revoke()
       throw error
     }
     const call = async (method: string, input: unknown, abort: AbortSignal) => {

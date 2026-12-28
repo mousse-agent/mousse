@@ -1028,7 +1028,20 @@ export class GroupService {
   }
 
   private pushed(session: Session, value: Record<string, unknown>): boolean {
-    if (session === this.session && this.readers.pushed(value)) return true
+    // Private changes never enter the ordinary Group broadcast, message cache or mention path.
+    if (value.ev === 'groups.changed' && value.reason === 'permissions' && value.what === 'private') {
+      if (session !== this.session) return true
+      const { groupId, watchId, channelId } = value
+      if (typeof groupId !== 'string' || !ID.test(groupId)) return false
+      const watch = this.watches.get(groupId)
+      if (!watch || watch.session !== session) return true
+      if (watchId !== undefined && watchId !== watch.watchId) return true
+      if (!this.liveReaderWatch(watch) || !watchId ||
+          (channelId !== undefined && !watch.channels.some(channel => channel.channelId === channelId)))
+        this.readers.invalidate(groupId)
+      else this.readers.pushed(groupId, value)
+      return true
+    }
     const parsed = watchEvent(value)
     if (!parsed) return false
     if (parsed === 'ignore') {
@@ -1040,8 +1053,6 @@ export class GroupService {
       return true
     }
     const { event: pushed, watchId } = parsed
-    if (session === this.session && (pushed.reason === 'revision' || pushed.reason === 'ended'))
-      this.readers.invalidate(pushed.groupId)
     const watch = this.watches.get(pushed.groupId)
     if (!watch || watch.session !== session) return true
     // The replaced watch ended, as asked, or by itself just before: the one that follows it says how the Group stands.
@@ -1053,6 +1064,7 @@ export class GroupService {
         : pushed
     // Another watch of this Group (an old one ending): not this one's.
     if (watchId && watch.watchId && watchId !== watch.watchId) return true
+    if (event.reason === 'revision' || event.reason === 'ended') this.readers.invalidate(event.groupId)
     if (event.reason === 'ended' && event.error === 'access_denied') this.remember((messages) => messages.forget(event.groupId))
     if ((event.reason === 'message' || event.reason === 'read') && !watch.channels.some((c) => c.channelId === event.channelId))
       return true
@@ -1215,6 +1227,7 @@ export class GroupService {
   private rewatch(session: Session, watch: Watch, endCode: string, first: () => Promise<void>, then?: GroupWatchEvent) {
     const { groupId } = watch.input
     watch.renewing = true
+    this.readers.invalidate(groupId)
     watch.ready = (async () => {
       try {
         await first()
@@ -1494,6 +1507,11 @@ export class GroupService {
     return this.readers.subscribe(tell)
   }
 
+  private liveReaderWatch(watch: Watch): boolean {
+    return !!watch.watchId && watch.revision !== undefined && watch.windows.size > 0 &&
+      !watch.leaving && !watch.renewing && !watch.replacing && !watch.notLive
+  }
+
   async privateSession(groupId: string, signal?: AbortSignal) {
     if (!validPermissionInput('groups.features', { groupId })) throw failure('invalid_params')
     if (this.disposed || signal?.aborted) throw failure()
@@ -1505,8 +1523,14 @@ export class GroupService {
     const caps = await session.listed()
     if (!still()) throw failure()
     if (!privateCapabilities(caps)) return undefined
+    const watch = this.watches.get(groupId)
+    if (!watch || watch.session !== session) return undefined
+    await watch.ready
+    if (!still() || watch !== this.watches.get(groupId) || !this.liveReaderWatch(watch)) return undefined
+    const { watchId, revision } = watch
     return this.readers.open(groupId, signal, async (op, input, abort) => {
-      const live = () => still() && !abort.aborted
+      const live = () => still() && !abort.aborted && watch === this.watches.get(groupId) &&
+        this.liveReaderWatch(watch) && watch.watchId === watchId && watch.revision === revision
       if (!live()) throw failure()
       for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait, abort)
       if (!live()) throw failure()
