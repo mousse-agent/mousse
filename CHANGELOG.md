@@ -23,6 +23,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Your bot tells you what it is about to do right away when you give it a longer job, and that line stays in the chat.
 - Your bot stays quick in a long chat: once the chat gets long, it goes on from a summary and the newest messages.
 - In voice chat, your bot answers first and then does its saving, logging and file edits. Before, you waited in silence for those.
+- Your bot says so when it disagrees, and changes its mind for a good reason, not because you press.
 - Your bot does longer jobs beside the chat, several at once if you ask for several, so it stays free to answer you.
 - When you send your bot several requests in a row, each finished file reaches you right away. Before, they all waited for the last one.
 - Your bot reads less of each page when it looks things up, and switches to another search when one stops working, so research is quicker and uses less.
