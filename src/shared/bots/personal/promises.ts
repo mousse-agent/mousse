@@ -24,6 +24,8 @@ export const MAX_PROMISES_PER_REPLY = 3
 const FUTURE = /\b(?:i'll|i will|i'm going to|i am going to|i plan to|i intend to|we'll|we will|let me)\b(?!\s+(?:also\s+|still\s+|just\s+|only\s+)?(?:be here|be around|see|know|leave|let it be|skip|stop|drop it|keep|continue|use|wait|merge (?:it|them|this|that|once|as|when|after|the (?:pr|prs|fix|branch|pull request))\b|remember|say|take (?:that|it)|tell|let you know|ping you|update you|report back|assume|remind you|(?:send|share|post|attach|paste) (?:it|them|this|that)\b[^.;]*\b(?:when|once|as soon as)\b))/
 // Not how it is ("I'm doing well"), nor that "it" still goes on: that work has its own item.
 const DOING = /(?<!\bwhat(?:ever)?\s)\b(?:i'm|i am)\s+(?!doing (?:well|good|great|fine|okay|ok|alright)\b|still\s+(?:working on|[a-z]+ing) (?:it|them|this|that)\b)(?:already\s+|currently\s+|now\s+|still\s+|also\s+)?(?:building|fixing|adding|implementing|writing|wiring|working on|designing|redesigning|removing|replacing|doing|looking into|investigating|setting up|rolling out|refactoring|migrating|making|preparing|drafting)\b/
+// "I'll add that to your log now" is under way too; "I'll leave it for now" is not.
+const NOW = /(?<!\bfor )\bnow\b/
 // A named piece of work put next in line: "X is next", "it goes in right after Y". Not a date ("The meeting is next
 // Tuesday") nor an order of events ("The nightly ships after CI passes").
 const NEXT = /\b(?:is|are|comes|come|goes|go)\s+(?:in\s+)?next(?=\s*(?:[.!;:,)]|$|(?:after|in line|up)\b))|\b(?:next up|up next)\b|\bnext on (?:the|my) list\b|\b(?:goes|go|comes|come|lands|land|ships|ship)\s+(?:in\s+(?:right\s+)?|right\s+)after\b/
@@ -171,8 +173,9 @@ export function replyPromises(text: string, maxChars = 200): ReplyPromise[] {
     let last: { sentences: string[]; started: boolean; at: number } | undefined
     sentences.forEach(({ text: sentence, cue }, at) => {
       if (sentence.endsWith('?') || OFFER.test(cue) || ITEM_LINE.test(cue)) return
-      const started = DOING.test(cue)
-      if (!started && !FUTURE.test(cue) && (STEPS.test(cue) || !(NEXT.test(cue) || (LEFTOVER.test(cue) && OWNED.test(cue))))) return
+      const future = FUTURE.test(cue)
+      const started = DOING.test(cue) || (future && NOW.test(cue))
+      if (!started && !future && (STEPS.test(cue) || !(NEXT.test(cue) || (LEFTOVER.test(cue) && OWNED.test(cue))))) return
       if (last && ANAPHORA.test(cue)) {
         // The sentences between them say what "it" is: the promise holds them all.
         last.sentences.push(...sentences.slice(last.at + 1, at + 1).map((between) => between.text))

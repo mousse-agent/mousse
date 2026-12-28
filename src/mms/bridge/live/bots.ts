@@ -4,6 +4,8 @@ import type { BotTalkRow } from '../../../shared/bots/personal/talkUsage'
 import type { BotTalkUsages } from '../remote/botTalkUsage'
 import type { ModelListRevisionPort } from '../remote/modelListRevision'
 import type { BotAttention } from '../../../shared/bots/personal/telling'
+import { liveSilentText } from '../../../shared/bots/personal/wakes'
+import { withoutNameQuestion } from '../../../shared/ownerAddress'
 import type { BotReachPort } from '../../protocol/botReachPort'
 import { NetError } from '../../../shared/net'
 import { fittedBotMessage, fittedBotPage, phoneBotSummary, remoteBotSummary, type RemoteBotMessage, type RemoteBotPage } from '../remote/RemoteBots'
@@ -380,7 +382,9 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
         const botMessageActivationId = payload.threadId === notice?.threadId ? notice.activationId : undefined
         if (!botMessageActivationId && (current?.chat?.fromBot || payload.threadId !== current?.homeThreadId)) return undefined
         const role = typeof message.role === 'string' ? message.role : ''
-        const text = role === 'assistant' && typeof message.content === 'string' ? clipped(message.content) : undefined
+        // A window reads the marks itself (`liveReplyText`); a phone gets only what the bot says.
+        const words = (content: string): string => (isPhone(services, reader) ? withoutNameQuestion(liveSilentText(content)) : content)
+        const text = role === 'assistant' && typeof message.content === 'string' ? clipped(words(message.content)) : undefined
         // Only what changes the reply shown: its words, or a new message or step that ends it.
         if (text === undefined && !added) return undefined
         const event = {
@@ -408,9 +412,11 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
         if (!said) return
         const { turn, event } = said
         // A message that begins ends the one shown, and comes before any of its text. It is the turn's newest text too, so
-        // what was written before it never follows it, and a reader that was away has it.
+        // what was written before it never follows it, and a reader that was away has it. A step is apart: the words before
+        // it stay the turn's, and their end may still be on its way.
         if (added) sink.notice(`reply\n${event.messageId}`, 'bots.reply', event)
-        sink.change(`reply\n${turn}`, 'bots.reply', { ...event, added: false }, { text: true })
+        const step = event.text === undefined && event.role !== 'user'
+        sink.change(`${step ? 'step' : 'reply'}\n${turn}`, 'bots.reply', { ...event, added: false }, { text: true })
       }
       const voiceAsk = ({ ask, to }: SentVoiceAsk): void => {
         if (to === reader && 'botId' in ask && ask.botId === botId) sink.notice(`voice\n${ask.askId}`, 'voice.ask', ask satisfies BotStreamEvents['voice.ask'])
