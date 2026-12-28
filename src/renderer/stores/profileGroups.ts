@@ -1508,7 +1508,7 @@ export function profileGroups(profile: string) {
   }
   // Plus-hosted creation when the helper serves it, and the profile's own server when its client offers pairing.
   // The Plus adapter alone: a Mousse Plus invitation signs in and checks Plus the same way before applying.
-  let hostedBase: GroupCreationAdapter | undefined
+  let hostedBase: ReturnType<typeof hostedCreation> | undefined
   function composeCreation() {
     const base = (hostedBase = hostedState?.available ? hostedCreation(hostedState, call) : undefined)
     port.creation = servers && hostedState ? serverCreation(call, hostedState, base, trusts ? call : undefined) : base
