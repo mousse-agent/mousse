@@ -492,6 +492,12 @@ export async function changePermissions<M extends GroupPermissionMethod>(
 }
 /** What was sent `about` this and never answered, exactly as it was sent: the place to finish it may have been closed meanwhile. */
 export function leftOpen<M extends GroupPermissionMethod>(method: M, about: Partial<Input<M>>): Omit<Input<M>, 'opId'> | undefined {
+  if (method === 'groups.rights.save') {
+    const { groupId, botId } = about as { groupId?: string; botId?: string }
+    if (groupId !== undefined && botId !== undefined && get().pendingRights.get(rightsKey(groupId, botId))?.status === 'saving') {
+      return undefined
+    }
+  }
   for (const [slot, { same }] of unanswered) {
     if (JSON.parse(slot)[0] !== method) continue
     const input = JSON.parse(same) as Input<M>
@@ -564,19 +570,20 @@ const ACCESS_REFUSALS = new Set(['access_denied', 'forbidden', 'not_available', 
 const isStaleError = (code: string | undefined) => code === 'stale_revision' || code === 'revision_conflict'
 const rightsKey = (groupId: string, botId: string) => JSON.stringify([groupId, botId])
 const rightsSeq = new Map<string, number>()
-const rightsInFlight = new Set<string>()
+const rightsDrains = new Map<string, { token: number; job: RightsSaveJob }>()
+let drainToken = 0
 type RightsSaveJob = {
   groupId: string
   botId: string
   seq: number
+  era: number
   base: BotRights
   change: Omit<BotRightsChange, 'groupId'>
   optimistic: BotRights
   sent?: Omit<BotRightsChange, 'groupId'> & { expectedVersion: number }
-  since: string
+  knownOwn?: BotRights[]
   reconciled?: boolean
 }
-const rightsQueued = new Map<string, RightsSaveJob>()
 
 /** Whether two BotRights snapshots say the same thing, ignoring Group revision and tool metadata. */
 export function alikeBotRights(a: BotRights, b: BotRights): boolean {
@@ -652,10 +659,10 @@ function setPendingRights(botKey: string, next: PendingRightsSave | undefined) {
 function clearPendingRights(match: (groupId: string, botId: string) => boolean) {
   const pendingRights = new Map(get().pendingRights)
   let changed = false
-  for (const key of [...new Set([...pendingRights.keys(), ...rightsQueued.keys()])]) {
+  for (const key of [...new Set([...pendingRights.keys(), ...rightsDrains.keys()])]) {
     const [groupId, botId] = JSON.parse(key) as [string, string]
     if (!match(groupId, botId)) continue
-    rightsQueued.delete(key)
+    rightsDrains.delete(key)
     rightsSeq.set(key, (rightsSeq.get(key) ?? 0) + 1)
     if (pendingRights.delete(key)) changed = true
   }
@@ -665,7 +672,7 @@ function clearPendingRights(match: (groupId: string, botId: string) => boolean) 
 function dropPendingOnLoss(groupId: string, botId: string, code: string) {
   const botKey = rightsKey(groupId, botId)
   const existing = get().pendingRights.get(botKey)
-  rightsQueued.delete(botKey)
+  rightsDrains.delete(botKey)
   rightsSeq.set(botKey, (rightsSeq.get(botKey) ?? 0) + 1)
   if (!existing || existing.status === 'refused') {
     if (existing) setPendingRights(botKey, undefined)
@@ -684,7 +691,7 @@ export function usePendingBotRights(groupId: string, botId: string): PendingRigh
 /** Drops any pending save or refusal notice for a bot and shows server state. */
 export function discardPendingBotRights(groupId: string, botId: string) {
   const botKey = rightsKey(groupId, botId)
-  rightsQueued.delete(botKey)
+  rightsDrains.delete(botKey)
   rightsSeq.set(botKey, (rightsSeq.get(botKey) ?? 0) + 1)
   setPendingRights(botKey, undefined)
 }
@@ -714,43 +721,31 @@ export function saveBotRights(input: {
 }) {
   const { groupId, botId, base, change, optimistic, sent } = input
   const botKey = rightsKey(groupId, botId)
+  const jobEra = era
+  const prior = rightsDrains.get(botKey)?.job
+  const knownOwn = prior && prior.era === jobEra ? [...(prior.knownOwn ?? []), prior.optimistic] : undefined
   const seq = (rightsSeq.get(botKey) ?? 0) + 1
   rightsSeq.set(botKey, seq)
-  const since = era + ':' + (ends.get(groupId) ?? 0)
   setPendingRights(botKey, { groupId, botId, seq, status: 'saving', base, change, optimistic, ...(sent ? { sent } : {}) })
-  const job: RightsSaveJob = { groupId, botId, seq, base, change, optimistic, ...(sent ? { sent } : {}), since }
-  if (rightsInFlight.has(botKey)) {
-    rightsQueued.set(botKey, job)
-    return
+  const job: RightsSaveJob = {
+    groupId, botId, seq, era: jobEra, base, change, optimistic,
+    ...(sent ? { sent } : {}),
+    ...(knownOwn ? { knownOwn } : {})
   }
+  // Supersede any in-flight/stuck drain immediately so a hung call never blocks a newer edit.
   void drainRightsQueue(botKey, job)
 }
 
-async function drainRightsQueue(botKey: string, first: RightsSaveJob) {
-  rightsInFlight.add(botKey)
-  let job: RightsSaveJob | undefined = first
-  let nextBase: BotRights | undefined
+async function drainRightsQueue(botKey: string, job: RightsSaveJob) {
+  const mine = ++drainToken
+  rightsDrains.set(botKey, { token: mine, job })
+  const active = () => era === job.era && rightsDrains.get(botKey)?.token === mine
   try {
-    while (job) {
-      rightsQueued.delete(botKey)
-      const outcome = await executeRightsSave(botKey, job, nextBase)
-      nextBase = outcome.nextBase
-      if (outcome.stopQueue) {
-        rightsQueued.delete(botKey)
-        break
-      }
-      job = rightsQueued.get(botKey)
-    }
+    await executeRightsSave(botKey, job, active)
   } finally {
-    rightsInFlight.delete(botKey)
-    const leftover = rightsQueued.get(botKey)
-    if (leftover && rightsSeq.get(botKey) === leftover.seq) {
-      void drainRightsQueue(botKey, leftover)
-    }
+    if (rightsDrains.get(botKey)?.token === mine) rightsDrains.delete(botKey)
   }
 }
-
-type SaveOutcome = { nextBase?: BotRights; stopQueue?: boolean }
 
 async function readFreshRights(groupId: string, botId: string): Promise<{ ok: BotRights } | { failed: string }> {
   try {
@@ -768,12 +763,13 @@ async function readFreshRoles(groupId: string): Promise<{ ok: GroupRoles } | { f
   }
 }
 
-async function executeRightsSave(botKey: string, job: RightsSaveJob, fromPrior: BotRights | undefined): Promise<SaveOutcome> {
-  const { groupId, botId, seq } = job
-  const jobEra = era
-  const isLatest = () => era === jobEra && rightsSeq.get(botKey) === seq
-  const hasQueued = () => era === jobEra && rightsQueued.has(botKey)
-  const compareBase = fromPrior ?? job.base
+async function executeRightsSave(botKey: string, job: RightsSaveJob, active: () => boolean): Promise<void> {
+  const { groupId, botId, seq, era: jobEra } = job
+  if (!active() || era !== jobEra) return
+  const isLatest = () => active() && era === jobEra && rightsSeq.get(botKey) === seq
+  const compareBase = job.base
+  const matchesOwnBase = (fresh: BotRights) =>
+    alikeBotRights(compareBase, fresh) || (job.knownOwn?.some((own) => alikeBotRights(own, fresh)) ?? false)
   const entryKey = keyOf('groups.rights.read', { groupId, botId })
   const cachedEntry = get().entries.get(entryKey)
   const cached = cachedEntry && !cachedEntry.behind ? (cachedEntry.value as BotRights | undefined) : undefined
@@ -783,20 +779,20 @@ async function executeRightsSave(botKey: string, job: RightsSaveJob, fromPrior: 
   if (!job.sent && newest.version > compareBase.version) {
     if (!newest.canEdit) {
       if (isLatest()) dropPendingOnLoss(groupId, botId, 'access_denied')
-      return { stopQueue: true }
+      return
     }
     if (!toolsStillMatch(job.change, newest)) {
       if (isLatest()) setPendingRights(botKey, { groupId, botId, seq, status: 'conflict', conflictKind: 'tool', base: newest, change: job.change, optimistic: job.optimistic, server: newest, code: 'stale_revision' })
-      return {}
+      return
     }
     if (rightsMatchesChange(newest, job.change)) {
       permissionsChanged({ groupId, what: 'approvals' })
       if (isLatest()) setPendingRights(botKey, undefined)
-      return { nextBase: newest }
+      return
     }
-    if (!alikeBotRights(compareBase, newest)) {
+    if (!matchesOwnBase(newest)) {
       if (isLatest()) setPendingRights(botKey, { groupId, botId, seq, status: 'conflict', conflictKind: 'rights', base: compareBase, change: job.change, optimistic: job.optimistic, server: newest, code: 'stale_revision' })
-      return {}
+      return
     }
   }
 
@@ -805,30 +801,13 @@ async function executeRightsSave(botKey: string, job: RightsSaveJob, fromPrior: 
     expectedVersion: newest.version
   }
   const answer = await changePermissions('groups.rights.save', botId, { groupId, ...payload })
-  if (era !== jobEra) return { stopQueue: true }
+  if (!active() || era !== jobEra) return
 
   if ('unknown' in answer) {
     if (isLatest()) {
       setPendingRights(botKey, { groupId, botId, seq, status: 'unknown', base: job.base, change: job.change, sent: payload, optimistic: job.optimistic })
-      return {}
     }
-    // Superseded by a newer rapid edit: refresh once so the newer edit has the latest version (or detects lost access).
-    const read = await readFreshRights(groupId, botId)
-    if (era !== jobEra) return { stopQueue: true }
-    if ('failed' in read) {
-      if (ACCESS_REFUSALS.has(read.failed)) {
-        dropPendingOnLoss(groupId, botId, read.failed)
-        return { stopQueue: true }
-      }
-      return {}
-    }
-    if (!read.ok.canEdit) {
-      cacheRightsIfNewer(groupId, botId, read.ok, false)
-      dropPendingOnLoss(groupId, botId, 'access_denied')
-      return { stopQueue: true }
-    }
-    cacheRightsIfNewer(groupId, botId, read.ok, false)
-    return { nextBase: read.ok }
+    return
   }
 
   if ('refused' in answer) {
@@ -837,77 +816,76 @@ async function executeRightsSave(botKey: string, job: RightsSaveJob, fromPrior: 
       letGo((_, one) => one === entryKey)
       readShown((e) => keyOf(e.method, e.input) === entryKey)
       dropPendingOnLoss(groupId, botId, code)
-      return { stopQueue: true }
+      return
     }
     if (isStaleError(code)) {
       const readSince = era + ':' + (ends.get(groupId) ?? 0)
       const freshRead = await readFreshRights(groupId, botId)
-      if (era !== jobEra) return { stopQueue: true }
+      if (!active() || era !== jobEra) return
       if ('failed' in freshRead) {
         if (ACCESS_REFUSALS.has(freshRead.failed)) {
           letGo((_, one) => one === entryKey)
           dropPendingOnLoss(groupId, botId, freshRead.failed)
-          return { stopQueue: true }
+          return
         }
         if (isLatest()) {
           setPendingRights(botKey, { groupId, botId, seq, status: 'failed', base: job.base, change: job.change, optimistic: job.optimistic, code: freshRead.failed })
         }
-        return {}
+        return
       }
       const fresh = freshRead.ok
       const freshUnchanged = readSince === era + ':' + (ends.get(groupId) ?? 0)
       if (!fresh.canEdit) {
         if (freshUnchanged) cacheRightsIfNewer(groupId, botId, fresh, false)
         dropPendingOnLoss(groupId, botId, 'access_denied')
-        return { stopQueue: true }
+        return
       }
       if (freshUnchanged) cacheRightsIfNewer(groupId, botId, fresh, false)
-      // If superseded by a newer edit while reconciling, let the newer edit run against fresh.
-      if (!isLatest()) return { nextBase: fresh }
+      if (!isLatest()) return
       if (!toolsStillMatch(job.change, fresh)) {
         setPendingRights(botKey, { groupId, botId, seq, status: 'conflict', conflictKind: 'tool', base: fresh, change: job.change, optimistic: job.optimistic, server: fresh, code })
-        return {}
+        return
       }
       if (rightsMatchesChange(fresh, job.change)) {
         permissionsChanged({ groupId, what: 'approvals' })
         setPendingRights(botKey, undefined)
-        return { nextBase: fresh }
+        return
       }
-      if (!alikeBotRights(compareBase, fresh)) {
+      if (!matchesOwnBase(fresh)) {
         setPendingRights(botKey, { groupId, botId, seq, status: 'conflict', conflictKind: 'rights', base: compareBase, change: job.change, optimistic: job.optimistic, server: fresh, code })
-        return {}
+        return
       }
       if (job.reconciled) {
         setPendingRights(botKey, { groupId, botId, seq, status: 'conflict', conflictKind: 'rights', base: compareBase, change: job.change, optimistic: job.optimistic, server: fresh, code })
-        return {}
+        return
       }
       let nextChange = job.change
       if (job.change.rolesVersion !== undefined) {
         const rolesRead = await readFreshRoles(groupId)
-        if (era !== jobEra) return { stopQueue: true }
+        if (!active() || era !== jobEra) return
         if ('failed' in rolesRead) {
           if (ACCESS_REFUSALS.has(rolesRead.failed)) {
             dropPendingOnLoss(groupId, botId, rolesRead.failed)
-            return { stopQueue: true }
+            return
           }
           setPendingRights(botKey, { groupId, botId, seq, status: 'failed', base: fresh, change: job.change, optimistic: job.optimistic, code: rolesRead.failed })
-          return {}
+          return
         }
         const roles = rolesRead.ok
         const rolesUnchanged = readSince === era + ':' + (ends.get(groupId) ?? 0)
         if (rolesUnchanged) showPermission('groups.roles.list', { groupId }, roles)
-        if (!isLatest()) return { nextBase: fresh }
+        if (!isLatest()) return
         if (roles.version !== job.change.rolesVersion) {
           const roleIds = chosenRoleIds(job.change)
           if (roleIds.length) {
             const changedRoleNames = roles.roles.filter((r) => roleIds.includes(r.roleId)).map((r) => r.name)
             setPendingRights(botKey, { groupId, botId, seq, status: 'conflict', conflictKind: 'roles', base: fresh, change: job.change, optimistic: job.optimistic, server: fresh, code, changedRoleNames })
-            return {}
+            return
           }
           nextChange = { ...job.change, rolesVersion: roles.version }
         }
       }
-      return executeRightsSave(botKey, { ...job, base: fresh, change: nextChange, sent: undefined, reconciled: true }, fresh)
+      return executeRightsSave(botKey, { ...job, base: fresh, change: nextChange, sent: undefined, reconciled: true }, active)
     }
     if (isLatest()) {
       const keepSent = code === 'not_confirmed' && job.sent ? job.sent : undefined
@@ -920,7 +898,7 @@ async function executeRightsSave(botKey: string, job: RightsSaveJob, fromPrior: 
       })
     }
     readShown((e) => keyOf(e.method, e.input) === entryKey)
-    return {}
+    return
   }
 
   // Confirmed save answer.
@@ -928,37 +906,36 @@ async function executeRightsSave(botKey: string, job: RightsSaveJob, fromPrior: 
   if (!done.canEdit) {
     letGo((_, one) => one === entryKey)
     dropPendingOnLoss(groupId, botId, 'access_denied')
-    return { stopQueue: true }
+    return
   }
   const shown = cacheRightsIfNewer(groupId, botId, done, true)
   if (shown) {
     permissionsChanged({ groupId, what: 'approvals' })
     if (isLatest()) setPendingRights(botKey, undefined)
-    return { nextBase: done }
+    return
   }
-  if (!isLatest() && !hasQueued()) return { stopQueue: true }
+  if (!isLatest()) return
   // Answer was marked late (e.g. a rights change event fired during the save). Re-read from server before treating anything as confirmed.
   const readSince = era + ':' + (ends.get(groupId) ?? 0)
   const freshRead = await readFreshRights(groupId, botId)
-  if (era !== jobEra) return { stopQueue: true }
+  if (!active() || era !== jobEra) return
   if ('failed' in freshRead) {
     if (ACCESS_REFUSALS.has(freshRead.failed)) {
       dropPendingOnLoss(groupId, botId, freshRead.failed)
-      return { stopQueue: true }
+      return
     }
     if (isLatest()) {
       setPendingRights(botKey, { groupId, botId, seq, status: 'failed', base: job.base, change: job.change, optimistic: job.optimistic, code: freshRead.failed })
     }
-    return {}
+    return
   }
   const fresh = freshRead.ok
   if (!fresh.canEdit) {
     if (readSince === era + ':' + (ends.get(groupId) ?? 0)) cacheRightsIfNewer(groupId, botId, fresh, false)
     dropPendingOnLoss(groupId, botId, 'access_denied')
-    return { stopQueue: true }
+    return
   }
   if (readSince === era + ':' + (ends.get(groupId) ?? 0)) cacheRightsIfNewer(groupId, botId, fresh, false)
   permissionsChanged({ groupId, what: 'approvals' })
   if (isLatest()) setPendingRights(botKey, undefined)
-  return { nextBase: fresh }
 }
