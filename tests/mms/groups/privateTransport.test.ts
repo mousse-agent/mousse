@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { privateDraftMethods, privateRuntime } from '../../../src/mms/groups/runtime/private'
+import { DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
+import { privateDraftMethods, privateNativeMethods, privateRuntime } from '../../../src/mms/groups/runtime/private'
+import { PrivateSessions, type Dispatch } from '../../../src/mms/groups/runtime/session'
 import {
   privateHandlers,
   type ConfirmedGroup,
@@ -143,7 +145,152 @@ function native() {
   return { connect, dispatch, channels, row, epoch, edits, journal, page }
 }
 
+describe('private watch readiness', () => {
+  const methods = ['groups.features', 'groups.audience', ...privateNativeMethods]
+  const ready = { private: true, methods }
+
+  it('starts and opens the first sealed conversation without exposing the local journal ID', async () => {
+    const sessions = new PrivateSessions()
+    const { row } = client()
+    const audience = { ...row.audience, version: 1 }
+    const preview = { ...channel, memberIds: [ownerId], botIds: [] }
+    const firstReceipt = { ...receipt, sequence: '1' }
+    const message = { memberId, messageId: receipt.messageId, sequence: '1', text: send.text }
+    let enrolled = false
+    let committed: ConfirmedChange | undefined
+    const dispatch: Dispatch = async (method, input) => {
+      if (method === 'groups.features') return ready
+      if (method === 'groups.private.channels') {
+        enrolled = true
+        return { groupId: channel.groupId, memberId, ownerId, channelIds: [channel.channelId] }
+      }
+      if (!enrolled) throw new Error('missing channel readiness')
+      switch (method) {
+        case 'groups.private.status':
+          return committed ?? null
+        case 'groups.private.preview':
+          return audience
+        case 'groups.private.start':
+          if (!validPermissionInput(method, input)) throw new Error('invalid start')
+          committed = { intent: { kind: 'start', input }, conversationId, receipt: firstReceipt }
+          return committed
+        case 'groups.private.list':
+          return { conversations: committed ? [{
+            ...row, audience, head: '1', floor: '0', count: 1, unread: 0,
+            repliers: [{ memberId }], last: { memberId }
+          }] : [] }
+        case 'groups.private.open':
+          return {
+            conversationId, audienceVersion: 1, excludedThrough: '0',
+            page: { ...channel, head: '1', floor: '0',
+              messages: [{ ...message, clientMessageId: send.clientMessageId }] }
+          }
+        default:
+          throw new Error('unexpected operation')
+      }
+    }
+    const session = (await sessions.open(channel.groupId, undefined, dispatch))!
+    const handlers = privateRuntime(channel.groupId, session.lifetime, session.call)
+    const { version } = await handlers['groups.private.preview'](preview)
+    const created = await handlers['groups.private.start']({
+      ...preview, audienceVersion: version, clientMessageId: send.clientMessageId,
+      text: send.text, mentions: []
+    })
+    expect(created.receipt).toEqual(firstReceipt)
+    const opened = await handlers['groups.private.open']({
+      groupId: channel.groupId, conversationId: created.conversation.conversationId
+    })
+    expect(opened.messages).toEqual([message])
+  })
+
+  it.each([
+    { methods },
+    { methods, private: false },
+    { methods, private: 'true' },
+    { ...ready, partial: true },
+    { ...ready, groupId: id('c') },
+    { private: true, methods: methods.filter((method) => method !== 'groups.private.status') }
+  ])('withdraws access on an incomplete or unverified offer and requires a fresh session %#', async offer => {
+    const sessions = new PrivateSessions()
+    const open = (result: Record<string, unknown>) =>
+      sessions.open(channel.groupId, undefined, async () => result)
+    const previous = await open(ready)
+    expect(previous?.lifetime.aborted).toBe(false)
+    expect(await open(offer)).toBeUndefined()
+    expect(previous?.lifetime.aborted).toBe(true)
+    expect((await open(ready))?.lifetime.aborted).toBe(false)
+  })
+
+  it('does not let an old client failure revoke the replacement watch', async () => {
+    const sessions = new PrivateSessions()
+    let reject!: (error: Error) => void
+    const pending = new Promise<never>((_, fail) => { reject = fail })
+    const old = sessions.open(channel.groupId, undefined, () => pending)
+    sessions.invalidate(channel.groupId)
+    const current = await sessions.open(channel.groupId, undefined, async () => ready)
+    reject(new DomainRpcError('readers_changed', send.text))
+    await expect(old).rejects.toMatchObject({ code: 'cannot_check' })
+    expect(current?.lifetime.aborted).toBe(false)
+  })
+})
+
 describe('private native dispatch', () => {
+  it.each([
+    { memberId: ownerId },
+    { botId: id('d') },
+    { clientMessageId: 'invalid' },
+    { secret: 'extra' }
+  ])('rejects a foreign or malformed journal annotation on open and history %#', async change => {
+    const { connect, dispatch, page } = native()
+    const result = await page()
+    const message = { ...result.page.messages[0], clientMessageId: send.clientMessageId, ...change }
+    const annotated = () => ({ ...result, page: { ...result.page, messages: [message] } })
+    dispatch['groups.private.open'] = annotated
+    dispatch['groups.private.history'] = annotated
+    const handlers = connect()
+    await expect(handlers['groups.private.open'](place)).rejects.toMatchObject({ code: 'cannot_check' })
+    await expect(handlers['groups.private.history']({ ...place, before: '4' }))
+      .rejects.toMatchObject({ code: 'cannot_check' })
+  })
+
+  it('withholds an old watch’s delayed refusal and never retries it against the new watch', async () => {
+    const { connect, dispatch, epoch } = native()
+    let release!: () => void
+    const waiting = new Promise<void>((resolve) => { release = resolve })
+    let entered!: () => void
+    const started = new Promise<void>((resolve) => { entered = resolve })
+    let lookups = 0
+    dispatch['groups.private.status'] = () => {
+      lookups++
+      return null
+    }
+    dispatch['groups.private.send'] = async () => {
+      entered()
+      await waiting
+      throw new DomainRpcError('readers_changed', send.text)
+    }
+    const pending = connect()['groups.private.send'](send)
+    await started
+    epoch.abort()
+    release()
+    await expect(pending).rejects.toMatchObject({ code: 'cannot_check' })
+    expect(lookups).toBe(1)
+  })
+
+  it('does not look up a first send for an unconfirmed channel scope', async () => {
+    const { connect, dispatch, channels } = native()
+    const start = connect()['groups.private.start']
+    const input = { ...channel, memberIds: [ownerId], botIds: [], mentions: [],
+      clientMessageId: send.clientMessageId, text: send.text, audienceVersion: 4 }
+    let lookups = 0
+    dispatch['groups.private.status'] = () => { lookups++; return null }
+    for (const change of [{ partial: true }, { next: 'more' }, { channelIds: [] }]) {
+      dispatch['groups.private.channels'] = () => ({ ...channels, ...change })
+      await expect(start(input)).rejects.toMatchObject({ code: 'cannot_check' })
+    }
+    expect(lookups).toBe(0)
+  })
+
   it('does not infer sealed draft access from conversations or a save-only offer', () => {
     const { connect } = native()
     for (const offer of [[], ['groups.private.drafts.save']]) {

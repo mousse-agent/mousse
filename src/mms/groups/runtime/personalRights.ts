@@ -244,6 +244,7 @@ export function createPersonalRightsHandlers(port: PersonalRightsPort): GroupPer
         const after = await read(target, signal)
         const approves = edit.abilities.some(a => a.tools?.length)
         requireValid(!signal.aborted && after.rights.set === true && after.memberId === before.memberId &&
+          after.rolesVersion === edit.rolesVersion &&
           (!approves || after.installation === before.installation) && after.rights.groupOwner === before.rights.groupOwner &&
           after.rights.version === receipt.version)
         checkChoice(edit, after.rights, true)

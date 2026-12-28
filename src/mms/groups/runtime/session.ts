@@ -311,6 +311,7 @@ export class PrivateSessions {
   }
 
   async open(groupId: string, signal: AbortSignal | undefined, dispatch: Dispatch) {
+    if (signal?.aborted || !validPermissionInput('groups.features', { groupId })) return undefined
     const reader: Reader = this.readers.get(groupId) ?? { controller: new AbortController(), verified: false }
     this.readers.set(groupId, reader)
     const lifetime = signal ? AbortSignal.any([signal, reader.controller.signal]) : reader.controller.signal
@@ -321,17 +322,20 @@ export class PrivateSessions {
       const offer = await dispatch('groups.features', { groupId }, lifetime)
       if (lifetime.aborted) refuse()
       const methods = offer?.methods
-      // Native offers these only after the private-v0 echo for this Group, behind the
-      // sealed client and the Group's signed authority mode. Native checks each release.
-      if (!Array.isArray(methods) || !methods.every(key => typeof key === 'string') ||
+      // The native proof and the complete method set must arrive together on
+      // this watch. A handover hint alone cannot authorize a private operation.
+      if (offer?.private !== true || offer.partial !== undefined || offer.next !== undefined ||
+          (offer.groupId !== undefined && offer.groupId !== groupId) ||
+          !Array.isArray(methods) || !methods.every(key => typeof key === 'string') ||
+          new Set(methods).size !== methods.length ||
           !operations.every(key => methods.includes(key))) {
         revoke()
         return undefined
       }
       reader.verified = true
-    } catch (error) {
+    } catch {
       if (!signal?.aborted || !reader.verified) revoke()
-      throw error
+      refuse()
     }
     const call = async (method: string, input: unknown, abort: AbortSignal) => {
       const op = operations.find(key => key === method)
@@ -343,7 +347,8 @@ export class PrivateSessions {
         if (live.aborted) refuse()
         return result
       } catch (error) {
-        if (!live.aborted && error instanceof DomainRpcError &&
+        if (live.aborted) refuse()
+        if (error instanceof DomainRpcError &&
             ['cannot_check', 'access_denied', 'stale_revision', 'readers_changed', 'trust_failed',
               'reset_required', 'update_required', 'unsupported', 'pass_required', 'stale_generation'].includes(error.code)) revoke()
         throw error
