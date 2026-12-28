@@ -23,7 +23,12 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
       void service(id).then(groups => {
         if (closed) return
         const stop = groups.subscribePrivate(({ groupId, reason, what, channelId, conversationId }) => {
-          if (closed || groups.profileId !== id || reason !== 'permissions' || what !== 'private' || !validId(groupId)) return
+          if (closed || groups.profileId !== id || reason !== 'permissions' || !validId(groupId)) return
+          if (what === 'rights' || what === 'roles') {
+            tell({ groupId, reason, what })
+            return
+          }
+          if (what !== 'private') return
           // Only the reader's verified event carries a location. Never fill one
           // in from an earlier event when the service invalidates a session.
           const located = validId(channelId) && (conversationId === undefined || validId(conversationId))

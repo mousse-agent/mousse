@@ -1028,6 +1028,17 @@ export class GroupService {
   }
 
   private pushed(session: Session, value: Record<string, unknown>): boolean {
+    if (value.ev === 'groups.changed' && value.reason === 'permissions' &&
+        (value.what === 'rights' || value.what === 'roles')) {
+      const { groupId, watchId } = value
+      if (session !== this.session) return true
+      if (typeof groupId !== 'string' || !ID.test(groupId)) return false
+      const watch = this.watches.get(groupId)
+      if (!watch || watch.session !== session || (watchId && watchId !== watch.watchId)) return true
+      if (!watchId || !this.liveReaderWatch(watch)) this.readers.invalidate(groupId)
+      else this.readers.permissionsChanged(groupId, value.what)
+      return true
+    }
     // Private changes never enter the ordinary Group broadcast, message cache or mention path.
     if (value.ev === 'groups.changed' && value.reason === 'permissions' && value.what === 'private') {
       if (session !== this.session) return true

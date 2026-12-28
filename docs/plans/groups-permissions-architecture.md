@@ -341,6 +341,8 @@ These texts are fixed. The model can't write or change them, and gets only "not 
 
 ## 11. When things change
 
+**Current release limitation.** Changing owners stops private reads and sends for everyone in the Group. The new owner gets no earlier private messages. Locked drafts stay locked. Copies already delivered cannot be recalled. The handover behavior in the table below remains the goal once the service can confirm continuity and issue new keys.
+
 | Change | What happens |
 |---|---|
 | **A right or role is taken away** | Running work stops at its next check. Waiting work, saved results and Today end. The bot starts a new session without that source. Messages already delivered stay |

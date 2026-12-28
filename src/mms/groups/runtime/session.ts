@@ -48,14 +48,23 @@ export class PrivateSessions {
     if (!reader) return
     this.readers.delete(groupId)
     reader.controller.abort()
-    if (reader.verified) this.notify(groupId)
+    if (reader.verified) {
+      this.notify(groupId)
+      this.notify(groupId, undefined, undefined, 'rights')
+    }
   }
 
-  private notify(groupId: string, channelId?: string, conversationId?: string) {
+  permissionsChanged(groupId: string, what: 'roles' | 'rights') {
+    const notified = this.readers.get(groupId)?.verified
+    this.invalidate(groupId)
+    if (!notified || what === 'roles') this.notify(groupId, undefined, undefined, what)
+  }
+
+  private notify(groupId: string, channelId?: string, conversationId?: string, what: GroupPermissionEvent['what'] = 'private') {
     for (const tell of this.listeners) {
       try {
         tell({
-          groupId, reason: 'permissions', what: 'private',
+          groupId, reason: 'permissions', what,
           ...(channelId && { channelId }), ...(conversationId && { conversationId })
         })
       } catch {
