@@ -12,6 +12,7 @@ import type { SettingsStore } from '../../settings/SettingsStore'
 import { calendarPin, type CalendarBindings } from '../abilities'
 import { exactCall, type EventInput } from '../abilities/inputs'
 import type { AbilityPorts } from './abilities'
+import type { CalendarSignIn, CalendarSession } from './isolatedSignIn'
 
 type Pin = NonNullable<ReturnType<typeof calendarPin>>
 
@@ -26,7 +27,8 @@ export interface IsolatedToolScope {
   settings: SettingsStore
   lifetime: AbortSignal
   active(profileId: string, groupId: string, isolatedProfileId: string): boolean
-  approvals: readonly { server: McpServerConfig; calendar: string; pin: Pin }[]
+  signIn: CalendarSignIn
+  approvals: readonly { server: McpServerConfig; calendar: string; providerCalendarId: string; pin: Pin }[]
   bindings: CalendarBindings
 }
 
@@ -39,41 +41,42 @@ function unavailable(): never {
   throw new Error('Group calendar unavailable')
 }
 
-function approvedEndpoint(server: McpServerConfig, pin: Pin, profileId: string) {
+export function requireCalendarEndpoint(server: McpServerConfig, profileId: string) {
   if (server.source !== 'mousse' || server.scope !== 'global' || server.managed !== true ||
       server.profileId !== profileId || server.projectId || server.enabled === false ||
       server.status !== 'configured' || server.transport !== 'http' || !server.url ||
-      server.authMode !== 'anonymous' || server.auth || server.command || server.cwd ||
+      server.authMode !== 'oauth' || server.auth?.clientSecret !== undefined || server.command || server.cwd ||
       server.args?.length || Object.keys(server.env ?? {}).length || Object.keys(server.headers ?? {}).length ||
-      !server.installationId || server.installationId !== pin.installationId ||
-      (server.id !== server.installationId && server.id !== `mousse:${server.installationId}`) ||
-      pin.profileId !== profileId || server.configRevision !== pin.configRevision ||
-      (server.enabledTools?.length && !server.enabledTools.includes(pin.toolName)) ||
-      server.deniedTools?.includes(pin.toolName)) unavailable()
-  // McpRegistry computes the revision before filling in an implicit anonymous mode.
+      !server.installationId || !server.configRevision ||
+      (server.id !== server.installationId && server.id !== `mousse:${server.installationId}`)) unavailable()
+  // Discovery computes the revision before filling in an implicit OAuth mode.
   const config = { ...server, configRevision: undefined }
-  if (mcpConfigRevision(config) !== pin.configRevision &&
-      mcpConfigRevision({ ...config, authMode: undefined }) !== pin.configRevision) unavailable()
+  if (mcpConfigRevision(config) !== server.configRevision &&
+      (!(server.auth?.clientId || server.auth?.scopes?.length) ||
+       mcpConfigRevision({ ...config, authMode: undefined }) !== server.configRevision)) unavailable()
   const url = new URL(server.url)
   if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) unavailable()
 }
 
-/** The ordinary stdio transport inherits environment variables. Only anonymous,
- * non-redirecting streamable HTTPS is available here, with no OAuth or secret adapter. */
-function clients(lifetime: AbortSignal, check: () => void, changed: (id: string) => void): McpClientFactory {
+/** Only the sealed provider's endpoint-bound fetch. No SDK OAuth challenge handler:
+ * an expired account requires another explicit Connect from the owner. */
+function clients(lifetime: AbortSignal, sessions: ReadonlyMap<string, CalendarSession>,
+  check: () => void, changed: (id: string) => void): McpClientFactory {
   return {
     async connect(server, _key, signal) {
       check()
       if (!server.url || !server.installationId) unavailable()
       const id = server.installationId
+      const session = sessions.get(id)
+      if (!session || session.lifetime.aborted) unavailable()
       const endpoint = new URL(server.url)
       const client = new Client({ name: 'mousse', version: mousseVersion() }, { capabilities: {} })
       const transport = new StreamableHTTPClientTransport(endpoint, {
         fetch: (input, init) => {
           check()
           if (new URL(input).href !== endpoint.href) unavailable()
-          const abort = init?.signal ? AbortSignal.any([lifetime, init.signal]) : lifetime
-          return fetch(input, { ...init, signal: abort, credentials: 'omit', redirect: 'error' })
+          const abort = AbortSignal.any([lifetime, session.lifetime, ...(init?.signal ? [init.signal] : [])])
+          return session.fetch(input, { ...init, signal: abort, credentials: 'omit', redirect: 'error' })
         }
       })
       client.setNotificationHandler(ToolListChangedNotificationSchema, () => changed(id))
@@ -94,6 +97,20 @@ function clients(lifetime: AbortSignal, check: () => void, changed: (id: string)
   }
 }
 
+export function calendarManager(scope: Pick<IsolatedToolScope, 'isolatedProfileId' | 'isolatedProfileRoot' | 'settings'>,
+  servers: readonly McpServerConfig[], sessions: ReadonlyMap<string, CalendarSession>, lifetime: AbortSignal,
+  check: () => void, changed: (id: string) => void) {
+  return new McpManager({
+    context: { profileId: scope.isolatedProfileId, profileRoot: scope.isolatedProfileRoot,
+      secrets: { resolveEnv: unavailable } },
+    async discover(options) {
+      check()
+      if (options?.projectPath !== undefined) unavailable()
+      return { servers: structuredClone([...servers]), sources: [], diagnostics: [] }
+    }
+  }, scope.settings, unavailable, { clientFactory: clients(lifetime, sessions, check, changed) })
+}
+
 /** No global discovery, personal catalogue, provider fallback or automatic pin refresh. */
 export async function provisionIsolatedTools(scope: IsolatedToolScope): Promise<IsolatedTools | undefined> {
   const { profileId, groupId, isolatedProfileId, isolatedProfileRoot, settings, bindings } = scope
@@ -103,6 +120,7 @@ export async function provisionIsolatedTools(scope: IsolatedToolScope): Promise<
       !isAbsolute(isolatedProfileRoot) || lifetime.aborted || !scope.approvals.length) return
   const approvals = structuredClone(scope.approvals)
   const servers = new Map<string, McpServerConfig>()
+  const sessions = new Map<string, CalendarSession>()
   const pins = new Map<string, Pin>()
   let manager: McpManager | undefined
   let drain: Promise<void> | undefined
@@ -134,7 +152,11 @@ export async function provisionIsolatedTools(scope: IsolatedToolScope): Promise<
   }
   try {
     for (const { server, calendar, pin } of approvals) {
-      approvedEndpoint(server, pin, isolatedProfileId)
+      requireCalendarEndpoint(server, isolatedProfileId)
+      if (server.installationId !== pin.installationId || pin.profileId !== isolatedProfileId ||
+          server.configRevision !== pin.configRevision ||
+          (server.enabledTools?.length && !server.enabledTools.includes(pin.toolName)) ||
+          server.deniedTools?.includes(pin.toolName)) unavailable()
       const previous = servers.get(pin.installationId)
       const known = pins.get(pin.providerName)
       if (!calendar || !pin.providerName || !pin.toolName || !/^[a-f0-9]{64}$/.test(pin.schemaDigest) ||
@@ -153,14 +175,14 @@ export async function provisionIsolatedTools(scope: IsolatedToolScope): Promise<
       ids.add(server.id)
     }
     check()
-    const isolated = new McpManager({
-      context: { profileId: isolatedProfileId, profileRoot: isolatedProfileRoot, secrets: { resolveEnv: unavailable } },
-      async discover(options) {
-        check()
-        if (options?.projectPath !== undefined) unavailable()
-        return { servers: structuredClone([...servers.values()]), sources: [], diagnostics: [] }
-      }
-    }, settings, unavailable, { clientFactory: clients(lifetime, check, changed) })
+    for (const [id, server] of servers) {
+      const session = await scope.signIn.session(scope, server, approvals.filter(a => a.pin.installationId === id), lifetime)
+      if (!session || session.lifetime.aborted) unavailable()
+      session.lifetime.addEventListener('abort', revoke, { once: true, signal: lifetime })
+      sessions.set(id, session)
+      check()
+    }
+    const isolated = calendarManager(scope, [...servers.values()], sessions, lifetime, check, changed)
     manager = isolated
     lifetime.addEventListener('abort', revoke, { once: true })
     for (const id of servers.keys()) {
@@ -221,7 +243,9 @@ export async function provisionIsolatedTools(scope: IsolatedToolScope): Promise<
           if (!isDeepStrictEqual(input, call.input)) unavailable()
           const requestId = actor.runId
           const assertActive = expected.assertDispatchActive
-          const result = await isolated.callTool(name, { calendarId, ...call.input }, undefined,
+          const mapping = approvals.find(a => a.calendar === calendarId && isDeepStrictEqual(a.pin, pin))
+          if (!mapping) unavailable()
+          const result = await isolated.callTool(name, { calendarId: mapping.providerCalendarId, ...call.input }, undefined,
             AbortSignal.any([signal, lifetime]), { kind: 'agent', agentType: 'mousse', runId: requestId,
               mcpServerIds: [pin.installationId], mcpToolIds: [name] }, {
               installationId: pin.installationId, configRevision: pin.configRevision,
@@ -236,7 +260,9 @@ export async function provisionIsolatedTools(scope: IsolatedToolScope): Promise<
                 if (!authorized) unavailable()
               }
             },
-            { signIn: false, assertDispatchActive: check })
+            // The manager's signIn:false opens its file provider. The injected client
+            // above has only noninteractive fetch and never delegates auth to that provider.
+            { assertDispatchActive: check })
           check()
           return result
         }
