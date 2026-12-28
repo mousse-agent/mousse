@@ -195,7 +195,7 @@ export class FileMcpOAuthProvider implements OAuthClientProvider {
   private session: StoredMcpOAuthSession
   private readonly redirectUri: string
 
-  private readonly oauthDir: string
+  private readonly oauthDir: string | undefined
   private readonly profileId?: string
   private readonly signal?: AbortSignal
   private closed = false
@@ -207,7 +207,7 @@ export class FileMcpOAuthProvider implements OAuthClientProvider {
     private readonly authConfig: McpAuthConfig | undefined,
     session: StoredMcpOAuthSession,
     private readonly openExternal: OpenExternalFn,
-    oauthDir: string,
+    oauthDir: string | undefined,
     profileId?: string,
     signal?: AbortSignal,
     callbackPort = MOUSSE_MCP_OAUTH_REDIRECT_PORT
@@ -256,8 +256,18 @@ export class FileMcpOAuthProvider implements OAuthClientProvider {
     )
   }
 
+  /** New sign-in only. Never consult the file registry or import client hints.
+   * The caller owns persistence of the resulting grant. */
+  static transient(serverId: string, serverUrl: string, config: McpAuthConfig | undefined,
+    openExternal: OpenExternalFn, signal: AbortSignal): FileMcpOAuthProvider {
+    const session: StoredMcpOAuthSession = config?.clientId
+      ? { clientInformation: { client_id: config.clientId } } : {}
+    return new FileMcpOAuthProvider(serverId, serverUrl, config, session, openExternal, undefined, undefined, signal)
+  }
+
   private async persist(): Promise<void> {
     if (this.closed || this.signal?.aborted) throw oauthCancelled()
+    if (this.oauthDir === undefined) return
     await writeSession(this.serverId, this.session, this.oauthDir, this.profileId, this.signal)
     if (this.closed || this.signal?.aborted) {
       await unlink(getSessionPath(this.serverId, this.oauthDir, this.profileId)).catch(() => {})
@@ -379,6 +389,7 @@ export class FileMcpOAuthProvider implements OAuthClientProvider {
   async revoke(): Promise<void> {
     this.closed = true
     this.session = {}
+    if (this.oauthDir === undefined) return
     await unlink(getSessionPath(this.serverId, this.oauthDir, this.profileId)).catch(() => {})
   }
 }
@@ -410,20 +421,30 @@ export async function ensureMcpOAuthAuthorized(
     return provider
   }
 
+  return authorizeMcpOAuth(provider, options)
+}
+
+/** Shared explicit sign-in lifecycle, including exclusive loopback callback ownership. */
+export async function authorizeMcpOAuth(
+  provider: FileMcpOAuthProvider,
+  options: Pick<McpOAuthProviderOptions, 'signal' | 'callbackPort'> & { fetchFn?: typeof fetch; scope?: string }
+): Promise<FileMcpOAuthProvider> {
+  const serverUrl = provider.serverUrl
   const callback = waitForOAuthCallback(
     options.callbackPort ?? MOUSSE_MCP_OAUTH_REDIRECT_PORT,
     (callbackUrl) => provider.isOwnCallback(callbackUrl),
     options.signal
   )
-  const fetchFn: typeof fetch | undefined = options.signal
+  const fetchFn: typeof fetch | undefined = options.fetchFn ?? (options.signal
     ? (url, init) => fetch(url, { ...init, signal: combineAbort(init?.signal, options.signal) })
-    : undefined
+    : undefined)
+  const flow = { serverUrl, ...(fetchFn ? { fetchFn } : {}), ...(options.scope ? { scope: options.scope } : {}) }
   try {
     // Own port 8791 before discovery/auth can redirect or open a browser. A
     // simultaneous profile authorization fails here without ambiguous callback
     // ownership or credential writes.
     await callback.ready
-    const result = await auth(provider, { serverUrl, ...(fetchFn ? { fetchFn } : {}) })
+    const result = await auth(provider, flow)
     if (options.signal?.aborted) throw oauthCancelled()
 
     if (result === 'AUTHORIZED') return provider
@@ -438,9 +459,8 @@ export async function ensureMcpOAuthAuthorized(
       const code = callbackUrl.searchParams.get('code')
       if (!code) throw new Error('OAuth callback did not include an authorization code.')
       const finalized = await auth(provider, {
-        serverUrl,
-        authorizationCode: code,
-        ...(fetchFn ? { fetchFn } : {})
+        ...flow,
+        authorizationCode: code
       })
       if (options.signal?.aborted) throw oauthCancelled()
       if (finalized !== 'AUTHORIZED') throw new Error('OAuth authorization did not complete successfully.')
