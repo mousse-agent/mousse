@@ -129,6 +129,23 @@ it('lets what the window needs first go first: its Groups, their details and mes
   expect(asked).toHaveLength(1)
 })
 
+it('is not held up by a request of the profile, account or connection before that never ended', async () => {
+  const never = Promise.withResolvers<void>()
+  void permissions.goesFirst(never.promise)
+  await places(1)
+  expect(asked).toHaveLength(0)
+  await act(async () => permissions.resetPermissions())
+  expect(asked).toHaveLength(1)
+  // When it ends after all, it makes no room that was not taken.
+  const messages = Promise.withResolvers<void>()
+  void permissions.goesFirst(messages.promise)
+  await act(async () => never.resolve())
+  await act(async () => permissions.permissionsMissed('atlas', true))
+  expect(asked).toHaveLength(1)
+  await act(async () => messages.resolve())
+  expect(asked).toHaveLength(2)
+})
+
 it('asks nothing that waited once it is old, or nobody looks any more', async () => {
   const messages = Promise.withResolvers<void>()
   void permissions.goesFirst(messages.promise)

@@ -61,15 +61,12 @@ let count = 0
  * What this window can't do without: its Groups, their details and their messages. The Groups client takes few requests
  * at a time, and one it refuses has every window read again. So nothing here takes a place while one of those is on its way.
  */
-let ahead = 0
-let quiet: (() => void)[] = []
+let ahead = { requests: 0, waiting: [] as (() => void)[] }
 export function goesFirst<T>(request: Promise<T>): Promise<T> {
-  ahead++
+  const now = ahead
+  now.requests++
   const over = () => {
-    if (--ahead) return
-    const waited = quiet
-    quiet = []
-    for (const go of waited) go()
+    if (!--now.requests) for (const go of now.waiting.splice(0)) go()
   }
   request.then(over, over)
   return request
@@ -92,6 +89,10 @@ export function linkPermissions(call: PermissionCall | undefined, offered: reado
 /** The account or the connection changed: what was read may be somebody else's, or old. */
 export function resetPermissions() {
   era++
+  // What was on its way for the profile, account or connection before holds nobody up, also if it never ends.
+  const { waiting } = ahead
+  ahead = { requests: 0, waiting: [] }
+  for (const go of waiting) go()
   underway.clear()
   for (const key of [...retries.keys()]) forgetRetry(key)
   for (const listener of listeners) listener()
@@ -183,7 +184,7 @@ async function read(key: string, { method, input }: Pick<Entry, 'method' | 'inpu
   const current = () => since === era && asks.get(key) === ask
   const put = (next: PermissionRead<GroupPermissionMethod>) => set((s) => ({ entries: new Map(s.entries).set(key, { method, input, ...next }) }))
   try {
-    while (ahead) await new Promise<void>((resolve) => quiet.push(resolve))
+    while (current() && ahead.requests) await new Promise<void>((resolve) => ahead.waiting.push(resolve))
     if (!current()) return
     const value = await link(method, input as never)
     if (!current()) return
