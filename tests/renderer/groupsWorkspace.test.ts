@@ -5473,7 +5473,11 @@ it('takes another code only once the first ran out, and stopping leaves nothing 
   expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('Could not confirm your request')
   expect(document.body.textContent).toContain('AAAA AAAA AAAA')
   await act(async () => useGroupsStore.setState((s) => ({ pendingJoin: { ...s.pendingJoin!, expires: Date.now() - 1 } })))
-  expect(document.body.textContent).toContain('This code has run out')
+  // The dialog's own timer tells it.
+  await vi.waitFor(async () => {
+    await act(async () => {})
+    expect(document.body.textContent).toContain('This code has run out')
+  })
   status.mockImplementationOnce(pending('b'.repeat(12), 600e3))
   await click('Check again')
   expect(document.body.textContent).toContain('BBBB BBBB BBBB')
