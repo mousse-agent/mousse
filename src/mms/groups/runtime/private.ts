@@ -3,15 +3,25 @@ import { DomainRpcError } from '../../protocol/domainRegistry'
 import { privateHandlers, type ConfirmedChange, type ConfirmedGroup } from '../private'
 import { validPermissionInput } from '../validation'
 
-export const privateMethods = [
-  'groups.audience',
+const conversationMethods = [
   'groups.private.preview',
   'groups.private.list',
   'groups.private.open',
   'groups.private.history',
   'groups.private.start',
   'groups.private.send',
-  'groups.private.people',
+  'groups.private.people'
+] as const
+
+// The private audience is projected locally. Channels and status are native prerequisites
+// and are never offered to a window.
+export const privateMethods = ['groups.audience', ...conversationMethods] as const
+export const privateNativeMethods = [
+  'groups.private.channels',
+  'groups.private.status',
+  ...conversationMethods
+] as const
+export const privateDraftMethods = [
   'groups.private.drafts.list',
   'groups.private.drafts.save'
 ] as const
@@ -136,8 +146,13 @@ function row(value: ListedConversation, groupId: string, channelId: string): Pri
  * Group. The client seals before commit and rechecks access before delivery. Composition revokes
  * lifetime on a reader/key change or loss of confirmation. No data survives between requests.
  */
-export function privateRuntime(groupId: string, lifetime: AbortSignal, call: Dispatch) {
-  return privateHandlers(async (requested, caller) => {
+export function privateRuntime(
+  groupId: string,
+  lifetime: AbortSignal,
+  call: Dispatch,
+  verifiedOwnerMethods: readonly string[] = []
+) {
+  const handlers = privateHandlers(async (requested, caller) => {
     const signal = caller ? AbortSignal.any([lifetime, caller]) : lifetime
     check(requested === groupId && id(groupId))
     async function request<T>(method: string, input: unknown): Promise<T> {
@@ -224,4 +239,20 @@ export function privateRuntime(groupId: string, lifetime: AbortSignal, call: Dis
     }
     return group
   })
+  // A verified conversation session alone says nothing about the author's sealed stream.
+  // Recovery of a lost save also needs a verified read of that same stream.
+  const {
+    'groups.private.drafts.list': list,
+    'groups.private.drafts.save': save,
+    ...conversations
+  } = handlers
+  return {
+    ...conversations,
+    ...(verifiedOwnerMethods.includes('groups.private.drafts.list') && {
+      'groups.private.drafts.list': list,
+      ...(verifiedOwnerMethods.includes('groups.private.drafts.save') && {
+        'groups.private.drafts.save': save
+      })
+    })
+  }
 }
