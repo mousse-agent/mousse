@@ -52,6 +52,18 @@ export class ResponderStore {
     this.unlink(this.nameOf(kept))
   }
 
+  /** Every readable bot kept for this Group across accounts. Throws when files exist but the vault is unavailable. */
+  forGroup(groupId: string): Kept[] {
+    const names = this.names()
+    if (!names.length) return []
+    const codec = this.vault()
+    if (!codec) throw refusal('storage_unavailable')
+    return names.flatMap((name) => {
+      const kept = this.read(codec, name)
+      return kept?.groupId === groupId ? [kept] : []
+    })
+  }
+
   /** Deletes every bot of a Group this profile left, of whichever account. */
   deleteGroup(groupId: string): void {
     const codec = this.vault()
