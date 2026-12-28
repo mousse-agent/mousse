@@ -170,6 +170,8 @@ it('projects only confirmed journal outcomes and never treats absence as expiry'
     expect(phoneOutcome(value)).toEqual({ state: 'unknown' })
   expect(phoneOutcome({ state: 'refused', reason: 'expired' })).toEqual({ state: 'refused', code: 'expired' })
   expect(phoneOutcome({ state: 'refused', reason: 'declined' })).toEqual({ state: 'refused', code: 'not_confirmed' })
+  expect(phoneOutcome({ state: 'refused', reason: 'revoked' })).toEqual({ state: 'refused', code: 'not_available' })
+  expect(phoneOutcome({ state: 'refused', reason: 'abandoned' })).toEqual({ state: 'refused', code: 'not_available' })
   expect(phoneOutcome({ state: 'added', botId: 'f'.repeat(32), pending: ['hidden'] }))
     .toEqual({ state: 'added', botId: 'f'.repeat(32) })
 })

@@ -144,6 +144,7 @@ export function phoneOutcome(raw: unknown): PhoneBotState {
     if (reason === 'expired') return { state, code: 'expired' }
     if (reason === 'declined' || reason === 'unconfirmed' || reason === 'lost') return { state, code: 'not_confirmed' }
     if (reason === 'stale') return { state, code: 'stale_revision' }
+    if (reason === 'revoked' || reason === 'abandoned') return { state, code: 'not_available' }
   }
   return { state: 'unknown' }
 }
