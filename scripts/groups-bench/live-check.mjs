@@ -259,6 +259,17 @@ try {
     await desktop.js(`document.querySelector('[role=radiogroup][aria-label="Answer questions"]').scrollIntoView({ block: 'center' })`)
     await press('radio', 'Everyone', '[role=radiogroup][aria-label="Answer questions"]')
     await picture('7-own-bot')
+    const notes = '[role=radiogroup][aria-label="Answers from my private notes"]'
+    await desktop.js(`document.querySelector('${notes}').scrollIntoView({ block: 'center' })`)
+    must(await desktop.js(`document.querySelector('${notes} [aria-checked=true]')?.textContent.trim() === 'Nobody'`),
+      'private notes were already granted')
+    await picture('7a-private-notes-default')
+    await press('radio', 'Choose', notes)
+    await desktop.click('Add a role or a person: Answers from my private notes')
+    await press('checkbox', 'Mina (you)')
+    await desktop.js(`document.querySelector('button[aria-label="Add a role or a person: Answers from my private notes"]').scrollIntoView({ block: 'center' })`)
+    await desktop.click('Add a role or a person: Answers from my private notes')
+    await picture('7b-private-notes-owner')
     const outcome = await confirmed('Add Travel planner', { allowUnplaced: true })
     if (outcome !== 'closed') await desktop.click('Close')
     const { groups } = await desktop.request('groups.list', {})
@@ -266,13 +277,16 @@ try {
     const info = await desktop.request('groups.info', { groupId })
     const added = info.bots.filter((b) => b.name === 'Travel planner')
     must(added.length === 1, `Mina sees it ${added.length} times`)
+    const own = await desktop.request('groups.rights.read', { groupId, botId: added[0].botId })
+    must(own.privateAnswers?.length === 1 && own.privateAnswers[0].kind === 'person' &&
+      own.privateAnswers[0].memberId === info.myMemberId, 'the private grant did not name Mina alone')
     await as('jo', async ({ ask }) => {
       const { bots } = await ask('groups.info')
       const mine = bots.filter((b) => b.name === 'Travel planner')
       must(mine.length === 1, `Jo sees it ${mine.length} times`)
       must(mine[0].botId === added[0].botId, 'Mina and Jo see different bots')
-      const { abilities, canEdit } = await ask('groups.rights.read', { botId: mine[0].botId })
-      must(!canEdit && abilities.every((a) => !a.to.length), 'Jo is told ' + JSON.stringify(abilities))
+      const { abilities, canEdit, privateAnswers } = await ask('groups.rights.read', { botId: mine[0].botId })
+      must(!canEdit && !privateAnswers?.length && abilities.every((a) => !a.to.length), 'Jo can see private grants')
     })
     // Joining the Group is not all: her app has to know that it went through, and who reads the channel now.
     await until('her own app shows the bot, and who can read the channel', 30_000, async () => {
