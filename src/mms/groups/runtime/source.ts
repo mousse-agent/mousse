@@ -1,12 +1,11 @@
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { GroupService } from '../GroupService'
-import type { GroupPermissionHandlers, GroupPermissionSource } from '../registerPermissions'
-import { privateMethods, privateRuntime } from './private'
+import type { GroupPermissionSource } from '../registerPermissions'
+import { privateDraftMethods, privateMethods, privateRuntime } from './private'
 import { createRoleHandlers } from './roles'
 import { privateCapabilities } from './session'
 
 const roleMethods = ['groups.roles.list', 'groups.roles.save', 'groups.roles.remove', 'groups.rights.read', 'groups.rights.save'] as const
-const draftMethods = ['groups.private.drafts.list', 'groups.private.drafts.save'] as const
 const validId = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value)
 
 export function groupPermissionSource(profile: (id: string) => Promise<GroupService>): GroupPermissionSource {
@@ -16,7 +15,7 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
     return groups
   }
   return {
-    methods: [...roleMethods, ...privateMethods],
+    methods: [...roleMethods, ...privateMethods, ...privateDraftMethods],
     subscribe(id, tell) {
       // The window can close before its profile has finished opening.
       let closed = false
@@ -52,8 +51,8 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
       const rights = caps.includes('groups.rights.answer') && caps.includes('groups.bots.reply.checked') && caps.includes('groups.rights.read')
       const offered = roleMethods.filter(key => caps.includes(key) && (key.startsWith('groups.roles.') ? roles : rights))
       if (!privateCapabilities(caps)) return offered
-      const drafts = draftMethods.every(method => caps.includes(method))
-      return [...offered, ...privateMethods.filter(method => drafts || !method.startsWith('groups.private.drafts.'))]
+      const drafts = privateDraftMethods.every(method => caps.includes(method))
+      return [...offered, ...privateMethods, ...(drafts ? privateDraftMethods : [])]
     },
     async resolve(id, groupId, signal) {
       if (!groupId) return {}
@@ -78,10 +77,8 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
       })
       if (!sealed || sealed.lifetime.aborted) return roles
       const lifetime = signal ? AbortSignal.any([signal, sealed.lifetime]) : sealed.lifetime
-      const handlers: GroupPermissionHandlers = privateRuntime(groupId, lifetime, sealed.call)
-      if (!('drafts' in sealed && sealed.drafts === true)) {
-        for (const method of draftMethods) delete handlers[method]
-      }
+      const drafts = 'drafts' in sealed && sealed.drafts === true ? privateDraftMethods : []
+      const handlers = privateRuntime(groupId, lifetime, sealed.call, drafts)
       return { ...roles, ...handlers }
     }
   }
