@@ -1211,11 +1211,13 @@ un_time_limits). */
       for (const effect of claimedStarts) {
         const run = effect.runId ? this.store.getRun(effect.runId) : null
         if (!run || !cutOffStart(run, effect.payload)) continue
-        // A queued message owns it: the queue runs it in its turn (an unreadable queue counts as owning it).
-        if (options.queued?.(run)) continue
+        const spent = this.startsSpent(run.runId)
+        // A queued message owns it: the queue runs it in its turn (an unreadable queue counts as owning it), a few times
+        // at most (`recoverInFlight`). A hidden one then leaves the queue and ends here, so its thread offers Continue.
+        const itemId = (effect.payload as { queueItemId?: string }).queueItemId
+        if ((itemId !== undefined || options.queued?.(run)) && !(spent && itemId !== undefined && this.queue.dropHidden(itemId))) continue
         // Its provider never had it: carried on, it is started again by rule 5, a few times at most.
-        const starts = this.outbox.listForRun(run.runId).filter((start) => start.kind === 'turn.start').length
-        if (continues && starts < RESTART_CONTINUATION_CAP && !elsewhere(run.threadId) && this.cutOffNotContinued(run, cause) === null) continue
+        if (continues && !spent && !elsewhere(run.threadId) && this.cutOffNotContinued(run, cause) === null) continue
         this.writeTerminal(run, run.epoch, 'interrupted', { interruptedBy: 'daemon_restart' })
         interrupted.push(run.runId)
         cutOff.push(run)
@@ -1312,6 +1314,11 @@ un_time_limits). */
       .get(run.runId))
       return 'waiting_for_person'
     return chainAllowsContinuation(this.store, run, cause)
+  }
+
+  /** Whether daemons stopped `RESTART_CONTINUATION_CAP` times while they set up the turn of `runId`: it may be what stops them, so nothing starts it again by itself. */
+  startsSpent(runId: string): boolean {
+    return this.outbox.listForRun(runId).filter((effect) => effect.kind === 'turn.start' && effect.status === 'cancelled' && effect.attempts > 0).length >= RESTART_CONTINUATION_CAP
   }
 
   /**
@@ -3262,7 +3269,7 @@ function modeOfTurnPayload(payload: unknown): string | undefined {
 }
 
 function cutOffStart(run: RunRecord, payload: unknown): boolean {
-  if (run.status !== 'queued' || !isSendTurnPayload(payload) || payload.queueItemId !== undefined) return false
+  if (run.status !== 'queued' || !isSendTurnPayload(payload)) return false
   return typeof (payload as { kind?: unknown }).kind !== 'string'
 }
 

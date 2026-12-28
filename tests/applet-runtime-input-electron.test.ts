@@ -20,6 +20,8 @@ interface Evidence {
   /** The width of a short page, by what its style says of the page's overflow. */
   widths: Record<'plain' | 'visible' | 'auto' | 'hidden', number>
   wheel: Record<'body' | 'innerWithRoom' | 'innerAtEnd' | 'innerAtTopGoingUp' | 'containAtEnd' | 'control', Turn>
+  /** What each page's text brought to the app: one that asks unpressed, one that asks when pressed. */
+  handed: { unasked: string[]; asked: string[] }
   watchdog: { timersPaused: boolean; pausedErrors: string[]; pausedAlive: boolean; loopStoppedAfterMs: number | null; loopError: string | null }
 }
 
@@ -116,6 +118,13 @@ describe('a wheel turn over an applet', () => {
     expect(evidence.wheel.containAtEnd.reported).toEqual([])
     expect(evidence.wheel.control.reported).toEqual([])
     expect(evidence.wheel.control.zoom).toBe(1)
+  })
+})
+
+describe('text an applet hands back', () => {
+  it('is passed on once for each press in it, also a moment later, and never without one', () => {
+    expect(evidence.handed.asked).toEqual(['now 1', 'now 2', 'later'])
+    expect(evidence.handed.unasked).toEqual([])
   })
 })
 

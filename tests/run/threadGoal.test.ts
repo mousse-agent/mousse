@@ -17,7 +17,7 @@ import { CONTINUE_TEXT } from '../../src/mms/run/pauseText'
 import type { TurnInput } from '../../src/mms/harness/types'
 import type { RunSettings } from '../../src/shared/settings'
 import { newGoal } from '../../src/shared/threadGoal'
-import { PI, phase6Daemon, piAdapter, waitFor, type Phase6Daemon, type ScriptedAdapter } from './phase6Fixture'
+import { PI, kill, phase6Daemon, piAdapter, waitFor, type Phase6Daemon, type ScriptedAdapter } from './phase6Fixture'
 
 vi.setConfig({ testTimeout: 30_000 })
 
@@ -193,6 +193,46 @@ describe('a thread goal', () => {
     await waitFor(() => second.turns.length >= 1, 'the goal turn left in the queue')
     expect(second.turns[0]!.prompt).toContain('<mousse_goal>')
     expect(goalOf(again, id)?.stoppedBy).toBeUndefined()
+  })
+
+  it('killed as its next turn starts, before a provider had it: the goal goes on after the restart', async () => {
+    const home = newHome()
+    let d!: Phase6Daemon
+    const first = agent([{ status: 'continue', reason: 'More to do.' }], () => d)
+    d = boot(home, first)
+    const { id } = thread(d)
+    d.orch.threadGoal(id, 'set', 'local', 'Ship it')
+    await waitFor(() => first.turns.length === 1, 'the first goal turn')
+    d.store.flushStandaloneIndex()
+    await kill(home, d, 'acceptTurnUserInput')
+
+    const second = agent([{ status: 'met', reason: 'Shipped.' }], () => again)
+    const again = boot(home, second, {}, true, 2)
+    expect(again.engine.queue.list(id).map((item) => [item.source, item.state])).toEqual([['goal', 'pending']])
+    again.orch.scheduleStartupQueueRecovery()
+    await waitFor(() => goalOf(again, id)?.state === 'met' && idle(again, id), 'the goal to be met')
+    expect(second.turns.map((turn) => turn.prompt.split('\n\n').at(-1))).toEqual([CONTINUE_TEXT])
+  })
+
+  it('stops when the setup of its turn stopped Mousse three times, and Continue runs it', async () => {
+    const home = newHome()
+    const id = await crashMidGoal(home)
+    for (const pid of [2, 3, 4]) {
+      const d = boot(home, piAdapter(() => 'unused'), {}, true, pid)
+      expect(goalOf(d, id)?.state).toBe('working')
+      await kill(home, d, 'waitForThreadFolders', () => d.orch.scheduleStartupQueueRecovery())
+    }
+    const last = piAdapter(() => 'continued')
+    const d = boot(home, last, {}, true, 5)
+    d.orch.scheduleStartupQueueRecovery()
+    await settle()
+    expect(goalOf(d, id)).toMatchObject({ state: 'stopped', stoppedBy: 'restart' })
+    expect(d.engine.queue.list(id)).toEqual([])
+    expect(d.engine.listRuns(id).map((run) => run.status)).toEqual(['interrupted'])
+    expect(last.turns).toHaveLength(0)
+
+    d.orch.threadGoal(id, 'continue', 'local')
+    await waitFor(() => last.turns.length >= 1, 'the goal turn after Continue')
   })
 
   it('stops at a restart that carries work on when it was saved with a device\'s limit, and is continued without one', async () => {

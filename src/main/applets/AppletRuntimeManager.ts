@@ -10,6 +10,12 @@ import { APPLET_EVENT_PREFIX, APPLET_APPLY_APPEARANCE, appletDocument, type Appl
 
 /** How long a shown applet may leave a liveness probe unanswered before it is stopped. */
 export const APPLET_UNRESPONSIVE_MS = 5000
+/** How long a press lets a page act for the person: Chromium's own limit (transient activation). */
+const PRESS_LASTS_MS = 5000
+/** The input events that begin a press. */
+const PRESSES: ReadonlySet<string> = new Set(['mouseDown', 'touchStart', 'rawKeyDown', 'keyDown'])
+/** The world that asks a page whether it was just pressed; the page's own scripts can't reach into it. */
+const HOST_WORLD = 1002
 /** Every applet page address; the rest of the address is minted per mount and is valid for one page only. */
 export const APPLET_DOCUMENT_PREFIX = 'mousse-applet://runtime/'
 const WHEEL_PREFIX = `${APPLET_EVENT_PREFIX}{"type":"wheel"`
@@ -76,6 +82,10 @@ interface Runtime {
   probing: boolean
   wheels: number
   wheelEpoch: number
+  /** How many presses this process saw go to the page. */
+  presses: number
+  /** The press the page last handed back text for, and when. */
+  added: { press: number; at: number }
   /** False while the applet's card is out of sight; such an applet is not watched and may be released for a new one. */
   visible: boolean
   parkedAt?: number
@@ -163,6 +173,8 @@ export class AppletRuntimeManager {
       probing: false,
       wheels: 0,
       wheelEpoch: 0,
+      presses: 0,
+      added: { press: 0, at: 0 },
       visible: true,
       pictures: input.pictures ? readAppletPictures(input.pictures.addresses, input.pictures.read) : new Map()
     })
@@ -234,6 +246,9 @@ export class AppletRuntimeManager {
         this.owner.webContents.focus()
         this.notify(runtime, 'escape', null)
       }
+    })
+    guest.on('input-event', (_event, input) => {
+      if (PRESSES.has(input.type) && !input.modifiers?.includes('isautorepeat')) runtime.presses++
     })
     guest.on('console-message', (event) => this.receive(runtime, event.message))
     guest.on('render-process-gone', () => {
@@ -404,6 +419,22 @@ export class AppletRuntimeManager {
       })
   }
 
+  /**
+   * Passes on text the page hands back, once for each press (a click, a tap, a key) and only right after it: a page that
+   * calls it as it loads, on a timer or in a loop adds nothing. Whether the page was pressed is Chromium's answer, not
+   * the page's. A screen reader's press reaches the page without an input event, so once the last press that added text
+   * has run out, that answer is enough.
+   */
+  private async takeInput(runtime: Runtime, text: string): Promise<void> {
+    const press = runtime.presses
+    const active: unknown = await runtime.guest
+      ?.executeJavaScriptInIsolatedWorld(HOST_WORLD, [{ code: 'navigator.userActivation.isActive' }])
+      .catch(() => false)
+    if (active !== true || (press === runtime.added.press && Date.now() - runtime.added.at < PRESS_LASTS_MS)) return
+    runtime.added = { press, at: Date.now() }
+    this.notify(runtime, 'conversation-input', text)
+  }
+
   private notify(runtime: Runtime, type: AppletRuntimeEvent['type'], payload: unknown): void {
     if (this.runtimes.get(runtime.mount.runtimeId) !== runtime) return
     const { runtimeId, threadId, revisionId } = runtime.mount
@@ -468,15 +499,10 @@ export class AppletRuntimeManager {
       } else if (event.type === 'resize' && appletFrameHeight(event.payload) !== null)
         this.notify(runtime, 'resize', appletFrameHeight(event.payload))
       else if (event.type === 'state') this.notify(runtime, 'state', event.payload)
-      else if (
-        (event.type === 'error' || event.type === 'conversation-input') &&
-        typeof event.payload === 'string'
-      )
-        this.notify(
-          runtime,
-          event.type,
-          event.payload.slice(0, event.type === 'error' ? 2000 : 4000)
-        )
+      else if (event.type === 'error' && typeof event.payload === 'string')
+        this.notify(runtime, 'error', event.payload.slice(0, 2000))
+      else if (event.type === 'conversation-input' && typeof event.payload === 'string' && event.payload.trim())
+        void this.takeInput(runtime, event.payload.slice(0, 4000))
     } catch {
       /* Guest reports are untrusted; malformed messages are ignored. */
     }

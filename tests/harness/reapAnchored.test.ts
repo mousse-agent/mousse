@@ -53,6 +53,16 @@ describe('reapProcessTree of a process Mousse started', () => {
     expect(killTree).not.toHaveBeenCalled()
   })
 
+  it('kills a process its handle shows running, though `ps` puts its start before the anchor\'s slack', async () => {
+    let exited = false
+    const killTree = vi.fn(async () => { exited = true })
+    // `ps` truncates the boot time and the ticks since, up to 2 s early in all; hearing of the spawn late adds to that.
+    const table = async () => [entry(ROOT, 1, SPAWNED_AT - 2_100)]
+    const outcome = await reapProcessTree(ROOT, { platform: 'linux', graceMs: 20, root: { spawnedAt: SPAWNED_AT, exited: () => exited }, alive: () => !exited, table, killTree })
+    expect(killTree).toHaveBeenCalledTimes(1)
+    expect(outcome).toBe('killed')
+  })
+
   it('kills the process and only the descendants that are its own, by parent identity and creation order', async () => {
     let exited = false
     const killed = new Set<number>()
