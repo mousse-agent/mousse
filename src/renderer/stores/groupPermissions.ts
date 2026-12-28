@@ -9,6 +9,7 @@ import {
   type PendingAgreement
 } from '../../shared/groupPermissions'
 import { settled, useGroupsStore } from './groupsStore'
+import type { GroupSummary } from '../../shared/groups'
 
 /**
  * What the service says of who can ask and who can read, for the windows. It is asked for what is on screen, kept until
@@ -66,8 +67,16 @@ const forgetRetry = (key: string) => {
   clearTimeout(retries.get(key)?.timer)
   retries.delete(key)
 }
-/** Changes whose answer never came, by what they change. The same change sent again keeps its `opId`. */
+/**
+ * Changes whose answer never came, by what they change. The same change sent again keeps its `opId`, also over another
+ * connection: a lost one is how most answers get lost. Only another account ends them.
+ */
 const unanswered = new Map<string, { opId: string; same: string }>()
+/** Grows, by Group, when what this person may see there may have ended. */
+const ends = new Map<string, number>()
+const ended = (groupId: string) => ends.set(groupId, (ends.get(groupId) ?? 0) + 1)
+/** Answers to a change that came after that, or after another account or connection. They are never shown. */
+const late = new WeakSet<object>()
 let count = 0
 
 /**
@@ -115,6 +124,8 @@ const hadPrivate = new Set<string>()
 /** Somebody else is signed in, or this profile was left: nothing the person before wrote or opened is anybody's now. */
 export function forgetAccount() {
   hadPrivate.clear()
+  unanswered.clear()
+  offices.clear()
   for (const listener of listeners) listener({ account: true })
 }
 
@@ -129,7 +140,6 @@ export function resetPermissions() {
   owed.clear()
   for (const key of [...retries.keys()]) forgetRetry(key)
   for (const listener of listeners) listener({})
-  unanswered.clear()
   set({ entries: new Map(), failed: undefined })
   // What is on screen asks as whoever this is now.
   readShown(() => true)
@@ -139,6 +149,7 @@ export function resetPermissions() {
 export function forgetPermissions(groupId?: string, channelId?: string) {
   if (groupId === undefined) return resetPermissions()
   const gone = (e: Pick<Entry, 'input'>) => e.input.groupId === groupId && (channelId === undefined || e.input.channelId === undefined || e.input.channelId === channelId)
+  ended(groupId)
   for (const listener of listeners) listener({ groupId })
   // Cards are of every Group: what is left of them is read again.
   letGo((e) => gone(e) || e.method === 'groups.approvals.list')
@@ -150,8 +161,8 @@ const ABOUT: Record<GroupPermissionEvent['what'], readonly GroupPermissionMethod
   audience: ['groups.audience', 'groups.private.preview', 'groups.private.list', 'groups.approvals.list'],
   private: ['groups.private.list', 'groups.private.open', 'groups.private.drafts.list'],
   requests: ['groups.requests.list'],
-  roles: ['groups.roles.list', 'groups.rights.read', 'groups.private.preview', 'groups.approvals.list'],
-  rights: ['groups.rights.read', 'groups.tools.list', 'groups.features', 'groups.requests.list', 'groups.approvals.list'],
+  roles: ['groups.roles.list', 'groups.rights.read', 'groups.personal.list', 'groups.private.preview', 'groups.approvals.list'],
+  rights: ['groups.rights.read', 'groups.personal.list', 'groups.tools.list', 'groups.features', 'groups.requests.list', 'groups.approvals.list'],
   approvals: ['groups.approvals.list', 'groups.requests.list']
 }
 /** Words that were read stay while the service can't be reached. Who may read them does not: that is asked again. */
@@ -179,6 +190,7 @@ export function permissionsMissed(groupId: string, away = false) {
   const about = (e: Pick<Entry, 'input'>) => e.input.groupId === undefined || e.input.groupId === groupId
   // Who can read is not said again before it was asked again. What works in a Group does not change with its people.
   const old = (e: Pick<Entry, 'method' | 'input'>) => about(e) && (away ? !KEPT.has(e.method) : e.method === 'groups.audience')
+  if (away) ended(groupId)
   letGo(old)
   readersChanged(groupId)
   set((s) => ({ turn: s.turn + 1 }))
@@ -196,12 +208,31 @@ function readersChanged(groupId: string) {
  */
 function accessChanged(groupId: string) {
   const inside = (e: Pick<Entry, 'method' | 'input'>) => e.input.groupId === groupId && e.method.startsWith('groups.private.')
+  ended(groupId)
   letGo(inside)
   const key = keyOf('groups.features', { groupId })
   const entry = get().entries.get(key)
   if (entry) set((s) => ({ entries: new Map(s.entries).set(key, { ...entry, behind: true }) }))
   readShown(inside)
 }
+/** Who this person was in each Group when it was last on screen. */
+const offices = new Map<string, Pick<GroupSummary, 'myMemberId' | 'role'>>()
+/**
+ * No longer its owner or an admin, or here anew: who can use its bots is not theirs to see. It goes before the window draws
+ * again, and doesn't wait for the answer that says so.
+ */
+useGroupsStore.subscribe(({ view }) => {
+  if (!view) return
+  const { groupId, myMemberId, role } = view.group
+  const before = offices.get(groupId)
+  if (before?.myMemberId === myMemberId && before.role === role) return
+  offices.set(groupId, { myMemberId, role })
+  if (!before || (before.myMemberId === myMemberId && (before.role === 'member' || role === 'owner'))) return
+  ended(groupId)
+  const theirs = (e: Pick<Entry, 'method' | 'input'>) => e.input.groupId === groupId && (e.method === 'groups.rights.read' || e.method === 'groups.receipts.list')
+  letGo(theirs)
+  readShown(theirs)
+})
 function refreshPermissions(about: (entry: Pick<Entry, 'method' | 'input'>) => boolean) {
   letGo((entry, key) => about(entry) && !shown.has(key))
   readShown(about)
@@ -373,26 +404,40 @@ export async function changePermissions<M extends GroupPermissionMethod>(
   const same = JSON.stringify(input)
   const before = unanswered.get(slot)
   const opId = before?.same === same ? before.opId : crypto.randomUUID().replaceAll('-', '')
-  const since = era
+  const { groupId } = input as { groupId?: string }
+  const now = () => era + ':' + (groupId === undefined ? '' : (ends.get(groupId) ?? 0))
+  const since = now()
+  /** Still the last one about this, and of this account. */
+  const mine = () => unanswered.get(slot)?.opId === opId
   unanswered.set(slot, { opId, same })
   try {
     const done = await permissionCall(method, { ...input, opId } as never)
-    if (since === era) unanswered.delete(slot)
+    if (mine()) unanswered.delete(slot)
+    if (since !== now()) late.add(done)
     return { done }
   } catch (error) {
     const code = codeOf(error)
     // This time nothing was sent. A try before it may have been, and is still finished under its own ID.
     if (code === 'not_confirmed') {
-      if (since === era) {
+      if (mine()) {
         if (before) unanswered.set(slot, before)
         else unanswered.delete(slot)
       }
       return { refused: code }
     }
     if (!isRefusal(code)) return { unknown: true }
-    if (since === era) unanswered.delete(slot)
+    if (mine()) unanswered.delete(slot)
     return { refused: code! }
   }
+}
+/** What was sent `about` this and never answered, exactly as it was sent: the place to finish it may have been closed meanwhile. */
+export function leftOpen<M extends GroupPermissionMethod>(method: M, about: Partial<Input<M>>): Omit<Input<M>, 'opId'> | undefined {
+  for (const [slot, { same }] of unanswered) {
+    if (JSON.parse(slot)[0] !== method) continue
+    const input = JSON.parse(same) as Input<M>
+    if (Object.entries(about).every(([key, value]) => input[key as keyof Input<M>] === value)) return input
+  }
+  return undefined
 }
 const SETTLED = new Set(['readers_changed', 'not_available', 'approval_void', 'expired', 'not_found', 'update_required'])
 /**
@@ -401,11 +446,19 @@ const SETTLED = new Set(['readers_changed', 'not_available', 'approval_void', 'e
  */
 export const isRefusal = (code: string | undefined) => settled(code) || SETTLED.has(code ?? '')
 
-/** Shows what a change answered with, at once: the word that it changed may come later. */
-export function showPermission<M extends GroupPermissionMethod>(method: M, input: Input<M>, value: Output<M>) {
+/**
+ * Shows what a change answered with, at once: the word that it changed may come later. False: it came too late to be shown
+ * (`late`), and is asked for again where it is on screen.
+ */
+export function showPermission<M extends GroupPermissionMethod>(method: M, input: Input<M>, value: Output<M>): boolean {
   const key = keyOf(method, input)
+  if (late.has(value)) {
+    readShown((e) => keyOf(e.method, e.input) === key)
+    return false
+  }
   asks.set(key, ++count)
   set((s) => ({ entries: new Map(s.entries).set(key, { method, input, value }) }))
+  return true
 }
 
 /**
@@ -431,6 +484,7 @@ export function useApprovals() {
 }
 /** `replaces`: the card this one was made from. A revised card has an ID of its own, and the one before it is void. */
 export function showCard(card: ApprovalCard, replaces?: string) {
+  if (late.has(card)) return readShown((e) => e.method === 'groups.approvals.list')
   const now = get().entries.get(keyOf('groups.approvals.list', ALL))?.value as Output<'groups.approvals.list'> | undefined
   if (!now) return
   const others = now.cards.filter((c) => c.approvalId !== card.approvalId && c.approvalId !== replaces)
