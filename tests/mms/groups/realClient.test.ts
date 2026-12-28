@@ -110,7 +110,11 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
       const staged = readFileSync(join('native', 'spaces-client', 'target', 'package', 'SPACES_COMMIT'), 'utf8').trim()
       const rolesOnly = staged === '19eab8b332b115c8a59b0f87399c49644e29b43ecf4a7be3c394675e87f3fc9b'
       const privateOps = rolesOnly ? [] : privateNativeMethods
-      expect(listed).toHaveLength(67 + privateOps.length)
+      const ownerOps = rolesOnly ? [] : [
+        'groups.owner.requests', 'groups.owner.commit', 'groups.owner.journal.read',
+        'groups.owner.journal.append', 'groups.owner.tools.observe', 'groups.owner.session'
+      ]
+      expect(listed).toHaveLength(67 + privateOps.length + ownerOps.length)
       expect(new Set(listed).size).toBe(listed.length)
       expect(listed).toContain('groups.audience')
       expect(listed).toContain('groups.features')
@@ -118,6 +122,7 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
       expect(unforwarded).toEqual(
         [
           ...privateOps,
+          ...ownerOps,
           'groups.roles',
           'groups.roles.list',
           'groups.roles.save',

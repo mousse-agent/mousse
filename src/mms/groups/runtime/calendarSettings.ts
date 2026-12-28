@@ -8,6 +8,7 @@ import { groupMcpOAuth } from '../../integrations/mcp/GroupMcpOAuthProvider'
 import { revisionFromValue } from '../../integrations/revision'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { GroupPermissionHandlers } from '../registerPermissions'
+import type { PersonalCatalogue } from '../abilities/personal'
 import { validPermissionInput } from '../validation'
 import { isolatedCalendarSignIn, type CalendarSignInScope } from './isolatedSignIn'
 import { requireCalendarEndpoint } from './isolatedTools'
@@ -20,6 +21,19 @@ export interface CalendarSettingsScope extends CalendarSignInScope {
   /** Stop workers and durably invalidate this installation's saved selections before
    * replacing or removing the account. Throw if either cannot be guaranteed. */
   revoke(installationId: string): void
+}
+
+export type CalendarIdentity = {
+  profileId: string; groupId: string; nativeProfile: string; owner: string
+  epoch: string; memberId: string; stay: string
+}
+/** Return the same scope until revoked. Only the dedicated managed installation
+ * may supply the catalogue, settings, owner action and protected storage. */
+export type CalendarOwner = (identity: CalendarIdentity) => CalendarSettingsScope | undefined
+export type PersonalCalendars = {
+  isolatedProfileId: string
+  lifetime: AbortSignal
+  choices(signal: AbortSignal): Promise<PersonalCatalogue['calendars']>
 }
 
 type Provider = { toolId: string; name: string; installationId: string }
@@ -133,6 +147,7 @@ function createSettings(scope: CalendarSettingsScope) {
   const cancelled = new Set<string>()
   let revision = 0
   let changing = false
+  let selections = new AbortController()
   let pending: { action: Action; installationId: string; reserve(): void } | undefined
   const signIn = isolatedCalendarSignIn({
     ...scope, servers, catalogue, lifetime,
@@ -192,6 +207,8 @@ function createSettings(scope: CalendarSettingsScope) {
     const live = AbortSignal.any([controller.signal, signal])
     changing = true
     revision++
+    selections.abort()
+    selections = new AbortController()
     let finish: (() => void) | undefined
     if (action === 'connect') {
       const finished = new Promise<void>(resolve => { finish = resolve })
@@ -248,5 +265,30 @@ function createSettings(scope: CalendarSettingsScope) {
       return {}
     })
   }
-  return { handlers, signIn, close }
+  function personal(): PersonalCalendars {
+    if (changing) fail('stale_revision')
+    const period = AbortSignal.any([lifetime, selections.signal])
+    current(period)
+    return {
+      isolatedProfileId, lifetime: period,
+      choices: signal => guarded(groupId, AbortSignal.any([period, signal]), async live => {
+        const rows = new Map<string, PersonalCatalogue['calendars'][number]>()
+        for (const { installationId } of providers.values()) {
+          const choices = await signIn.discover(installationId, live)
+          current(live)
+          for (const { calendar, name, pin, digest } of choices ?? []) {
+            const prior = rows.get(calendar)
+            if (pin.profileId !== isolatedProfileId || pin.installationId !== installationId ||
+                digest !== revisionFromValue(pin) || prior?.tools?.[pin.kind] ||
+                (prior && prior.name !== name)) fail()
+            rows.set(calendar, { id: calendar, name, tools: {
+              ...prior?.tools, [pin.kind]: { name: pin.toolName, digest }
+            } })
+          }
+        }
+        return [...rows.values()]
+      })
+    }
+  }
+  return { handlers, signIn, personal, close }
 }

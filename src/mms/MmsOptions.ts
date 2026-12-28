@@ -1,7 +1,9 @@
 import type { OpenExternalFn } from './integrations/mcp/McpOAuthProvider'
 import type { MmsOwnerKind } from './ownership/MmsOwnerLease'
+import type { CalendarOwner } from './groups/runtime/calendarSettings'
 
 export interface MmsOptions {
+  groupCalendarOwner?: CalendarOwner
   homeDir?: string
   repoRoot?: string
   headless?: boolean
