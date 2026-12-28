@@ -33,7 +33,8 @@ export interface AbilityPorts {
 
 /** Construct only for verified Group work. No renderer entry point to run a tool or supply a prompt. */
 export function groupAbilities(ports: AbilityPorts) {
-  const { profileId, groupId, lifetime, work, harness, bindings, isolatedProfileId } = ports
+  const { profileId, groupId, lifetime, work, harness, bindings, isolatedProfileId,
+    personal: store, manager, journal, transport } = ports
   function check(group: string, signal: AbortSignal) {
     if (!profileId || !groupId || group !== groupId || signal.aborted || lifetime.aborted ||
         !ports.active(profileId, groupId))
@@ -43,15 +44,15 @@ export function groupAbilities(ports: AbilityPorts) {
   const handlers: GroupPermissionHandlers = {
     async 'groups.personal.list'(input, signal = lifetime) {
       check(input.groupId, signal)
-      const result = await new GroupPersonalBots(ports.personal).list(input)
+      const result = await new GroupPersonalBots(store).list(input)
       check(input.groupId, signal)
       return result
     },
     async 'groups.personal.add'(input, signal = lifetime) {
       check(input.groupId, signal)
       const personal = new GroupPersonalBots({
-        list: group => ports.personal.list(group),
-        admit: (key, build) => ports.personal.admit(key, snapshot => {
+        list: group => store.list(group),
+        admit: (key, build) => store.admit(key, snapshot => {
           check(key.groupId, signal)
           return build(snapshot)
         })
@@ -63,7 +64,7 @@ export function groupAbilities(ports: AbilityPorts) {
   }
 
   function worker(signal: AbortSignal): AnswerWork & AbilityWork {
-    const calendar = mcpCalendar(ports.manager, {
+    const calendar = mcpCalendar(manager, {
       selected: (fence, kind, resource) => {
         check(fence.group, signal)
         return bindings.selected(fence, kind, resource)
@@ -78,15 +79,19 @@ export function groupAbilities(ports: AbilityPorts) {
     })
     return {
       ...calendar,
-      ...publication(ports.transport, group => check(group, signal)),
+      ...publication(transport, group => check(group, signal)),
       ...reservations({
-        read(id) {
+        async read(id) {
           check(groupId, signal)
-          return ports.journal.read(id)
+          const row = await journal.read(id)
+          check(groupId, signal)
+          return row
         },
-        append(id, expected, next) {
+        async append(id, expected, next) {
           check(groupId, signal)
-          return ports.journal.append(id, expected, next)
+          const accepted = await journal.append(id, expected, next)
+          check(groupId, signal)
+          return accepted
         }
       }),
       async current(id) {
@@ -114,7 +119,10 @@ export function groupAbilities(ports: AbilityPorts) {
         check(receipt.group, signal)
         work.record(receipt)
       },
-      confirmations: snapshot => work.confirmations(snapshot)
+      confirmations(snapshot) {
+        check(snapshot.state.group, signal)
+        return work.confirmations(snapshot)
+      }
     }
   }
 
@@ -130,7 +138,18 @@ export function groupAbilities(ports: AbilityPorts) {
     },
     receive(id: string, signal: AbortSignal, response: ReturnedAbility) {
       const live = AbortSignal.any([lifetime, signal])
-      return receiveAbility(worker(live), id, live, response)
+      return receiveAbility(worker(live), id, live, {
+        verified(snapshot) {
+          check(snapshot.state.group, live)
+          return response.verified(snapshot)
+        },
+        async open(fence) {
+          check(fence.group, live)
+          const data = await response.open(fence)
+          check(fence.group, live)
+          return data
+        }
+      })
     }
   }
 }
