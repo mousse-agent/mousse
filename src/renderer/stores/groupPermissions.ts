@@ -6,7 +6,8 @@ import {
   type GroupPermissionCalls,
   type GroupPermissionEvent,
   type GroupPermissionMethod,
-  type PendingAgreement
+  type PendingAgreement,
+  type PhoneBotReview
 } from '../../shared/groupPermissions'
 import { settled, useGroupsStore } from './groupsStore'
 import type { GroupSummary } from '../../shared/groups'
@@ -170,7 +171,7 @@ const ABOUT: Record<GroupPermissionEvent['what'], readonly GroupPermissionMethod
  * What waits for this person from their phone is of every Group. It goes with access to any of them, or with a lost watch:
  * a yes is given only to what the service hands over again.
  */
-const FROM_PHONE: GroupPermissionMethod = 'groups.phone.review.list'
+const FROM_PHONE = 'groups.phone.review.list'
 /** Words that were read stay while the service can't be reached. Who may read them does not: that is asked again. */
 const KEPT = new Set<GroupPermissionMethod>(['groups.private.list', 'groups.private.open', 'groups.approvals.list'])
 
@@ -487,6 +488,12 @@ const ALL = {}
 export function useApprovals() {
   const { value } = useGroupRead('groups.approvals.list', ALL)
   return { cards: value?.cards ?? NO_CARDS, agreements: value?.agreements ?? NO_AGREEMENTS }
+}
+const NO_REVIEWS: PhoneBotReview[] = []
+/** The bots this person asked for on their phone that still wait for a yes on this computer. */
+export function useFromPhone() {
+  const { value } = useGroupRead(FROM_PHONE, ALL)
+  return useMemo(() => value?.requests.filter((r) => r.now.state === 'confirm_on_computer') ?? NO_REVIEWS, [value])
 }
 /** `replaces`: the card this one was made from. A revised card has an ID of its own, and the one before it is void. */
 export function showCard(card: ApprovalCard, replaces?: string) {

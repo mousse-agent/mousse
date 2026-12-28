@@ -18,8 +18,7 @@ import { useAppStore } from '../../../src/renderer/stores/appStore'
 import { useProfileGroups } from '../../../src/renderer/stores/profileGroups'
 import { atlas } from './atlas'
 import { responders } from './responders'
-import { GroupPhoneBot } from '../../../src/renderer/components/groups/GroupPhoneBot'
-import { phoneBotRequest } from './phoneBot'
+import { phoneBotReview } from './phoneBot'
 import { useGroupSection, type GroupSection } from '../../../src/renderer/components/groups/groupSection'
 import { atlasChat, posterChat, posterReplies } from './chat'
 import { ReplyWorkspace, sampleReplies } from './replies'
@@ -84,6 +83,8 @@ if (asked && params.get('ask') === 'other')
   for (const [opId, text, botId] of [['d-1', 'What would the new price mean for my budget?', 'ledger'], ['d-2', 'Can we talk before Thursday?', 'scout']])
     asked.edits.push({ groupId: 'atlas', channelId: 'design', opId, replaces: null, draft: { locked: true, text, mentions: [], memberIds: [], botIds: [botId], audienceVersion: 1 } })
 // `unread=2`: private messages that were not read yet.
+// `phone=1`: this person asked for one of their bots on their phone.
+if (asked && params.has('phone')) asked.reviews.push(phoneBotReview(asked, now + 9 * 60_000))
 if (asked && params.has('unread')) asked.held.get('p-prices')!.conversation.unread = Number(params.get('unread'))
 const replies = chat && !allowed && sampleReplies(chat, timed(posterReplies(now)))
 // The sample service of Group bots: `bots` shows each state, `bot-add` and `bot-edit` open the dialog, `many=1` fills it.
@@ -228,13 +229,6 @@ function SampleChat() {
   return null
 }
 
-/** `phone=1`: a bot chosen on this person's phone, to be confirmed here. The app has no such request yet. */
-function SamplePhoneBot() {
-  const view = useGroupsStore((s) => s.view)
-  if (!view || !params.has('phone')) return null
-  return <GroupPhoneBot view={view} request={phoneBotRequest(asked!, Date.now() + 9 * 60_000)} onDecline={async () => {}} onClose={() => {}} />
-}
-
 createRoot(document.getElementById('root')!).render(
   <div className="app" style={{ flexDirection: 'row', background: 'var(--surface-base)' }}>
     <div style={{ width: 264, overflow: 'auto', borderRight: '1px solid var(--ui-line)' }}>
@@ -243,7 +237,6 @@ createRoot(document.getElementById('root')!).render(
     {chat && <SampleChat />}
     {replies ? <ReplyWorkspace replies={replies} /> : <ChatWorkspace />}
     <ChatDialogsHost />
-    <SamplePhoneBot />
   </div>
 )
 

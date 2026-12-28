@@ -2,37 +2,54 @@
 /**
  * The yes, on the owner's computer, to a bot that was chosen on their phone. What is lost here is a bot added that nobody
  * at this computer agreed to, one added to more people than were shown, or the word that nothing was added when it was.
+ * Inputs: each choice changed or unknown, a lost answer, a system check not passed, the time over, an add that won over a
+ * no, a lost watch or access, a read that fails for now, a restarted service, and answers that come too late.
  */
 import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { PhoneBotRequest } from '../../src/renderer/components/groups/GroupPhoneBot'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { PhoneBotReview, PhoneBotState } from '../../src/shared/groupPermissions'
 import { atlas } from '../fixtures/groups/atlas'
 import { permissions } from '../fixtures/groups/permissions'
-import { phoneBotRequest } from '../fixtures/groups/phoneBot'
+import { phoneBotReview } from '../fixtures/groups/phoneBot'
 import { act } from './testAct'
 
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 const { GroupPhoneBot } = await import('../../src/renderer/components/groups/GroupPhoneBot')
+const { NeedsYourOk } = await import('../../src/renderer/components/groups/NeedsYourOk')
+const { openBotSheet, useBotSheet } = await import('../../src/renderer/components/groups/GroupBotSheet')
 const { useGroupsStore } = await import('../../src/renderer/stores/groupsStore')
-const { linkPermissions, permissionsChanged, resetPermissions } = await import('../../src/renderer/stores/groupPermissions')
+const { linkPermissions, permissionsChanged, permissionsMissed, resetPermissions } = await import('../../src/renderer/stores/groupPermissions')
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
-let host: HTMLElement, root: Root, service: ReturnType<typeof permissions>, request: PhoneBotRequest
-let closed: number, declined: number, declines: () => Promise<void>
+let host: HTMLElement, root: Root, service: ReturnType<typeof permissions>, review: PhoneBotReview
 let profile = 0
 
+const CONFIRM = 'groups.phone.review.confirm', END = 'groups.phone.review.end', LIST = 'groups.phone.review.list'
+const UNKNOWN = 'Mousse can’t tell right now whether your bot was added.'
 const until = (check: () => void) => act(() => vi.waitFor(check))
-const text = () => document.body.querySelector('[role="dialog"]')?.textContent ?? ''
+const dialog = () => document.body.querySelector('[role="dialog"]')
+const text = () => dialog()?.textContent ?? ''
 const find = (name: string) => [...document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent!.trim()) === name)
+const footer = () => [...document.body.querySelectorAll('[role="dialog"] .modal-footer button, [role="dialog"] footer button')].map((b) => b.textContent)
 const press = async (name: string) => {
   const found = find(name)
   if (!found || found.disabled) throw new Error('No control: ' + name)
   await act(async () => found.click())
 }
-const added = () => service.calls.filter((c) => c.method === 'groups.personal.add').map((c) => c.input)
+const calls = (method: string) => service.calls.filter((c) => c.method === method).map((c) => c.input)
+const tell = (what: 'phone' | 'rights' | 'roles') => act(async () => permissionsChanged({ groupId: 'atlas', what }))
+/** Answers instead of the service, if it gives something. */
+let held: (method: string, input: unknown) => Promise<unknown> | undefined
+/** The answer to one call is held until this is called with it. */
+function hold(method: string) {
+  const { promise, resolve } = Promise.withResolvers<PhoneBotState>()
+  const asked = vi.fn()
+  held = (name, input) => (name === method ? (asked(input), promise) : undefined)
+  return { asked, answer: (state: PhoneBotState) => act(async () => resolve(state)) }
+}
 
-async function start(change: (request: PhoneBotRequest) => void = () => {}, expires = Date.now() + 600_000) {
+async function start(change: (review: PhoneBotReview) => void = () => {}, expires = Date.now() + 600_000) {
   const api = atlas()
   service = permissions(api, 'sam')
   await act(async () => {
@@ -42,29 +59,34 @@ async function start(change: (request: PhoneBotRequest) => void = () => {}, expi
     await useGroupsStore.getState().open('atlas', 'general')
   })
   await until(() => expect(useGroupsStore.getState().view).toBeTruthy())
-  request = phoneBotRequest(service, expires)
-  change(request)
+  review = phoneBotReview(service, expires)
+  change(review)
+  service.reviews.push(review)
   await act(async () => {
-    linkPermissions(service.request as never, service.offered)
-    root.render(createElement(GroupPhoneBot, { view: useGroupsStore.getState().view!, request, onDecline: () => (declined++, declines()), onClose: () => void closed++ }))
+    linkPermissions(((method: string, input: unknown) => held(method, input) ?? service.request(method, input)) as never, service.offered)
+    openBotSheet({ groupId: 'atlas', reviewId: review.reviewId })
+    root.render(createElement(GroupPhoneBot, { view: useGroupsStore.getState().view! }))
   })
 }
 const ready = () => until(() => expect(find('Add Travel planner')?.disabled).toBe(false))
+const closed = () => until(() => expect([dialog(), useBotSheet.getState().at]).toEqual([null, undefined]))
 
 beforeEach(() => {
-  closed = declined = 0
-  declines = async () => {}
+  held = () => undefined
   host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
 })
 afterEach(async () => {
-  await act(async () => root.unmount())
+  await act(async () => {
+    openBotSheet(undefined)
+    root.unmount()
+  })
   linkPermissions(undefined)
   host.remove()
-  vi.useRealTimers()
+  vi.restoreAllMocks()
 })
 
-it('says all that was chosen and who gets it, offers no change of it, and adds exactly that', async () => {
+it('says all that was chosen and who gets it, offers no change of it, and says yes to exactly that', async () => {
   await start()
   await ready()
   for (const words of [
@@ -79,13 +101,15 @@ it('says all that was chosen and who gets it, offers no change of it, and adds e
   expect(text()).toContain('Never promise a time before the owner said yes.')
   const controls = [...document.body.querySelectorAll('[role="dialog"] :is(button, input, textarea, select, [role="radio"], [role="checkbox"], [contenteditable])')]
   expect(controls.map((e) => e.getAttribute('aria-label') ?? e.textContent).sort()).toEqual(['Add Travel planner', 'Close', 'Decline', 'Hide Plan a meeting'])
-  expect(added()).toEqual([])
+  expect(calls(CONFIRM)).toEqual([])
   await press('Add Travel planner')
-  await until(() => expect(closed).toBe(1))
-  expect(added()).toEqual([request.input])
+  await closed()
+  expect(calls(CONFIRM)).toEqual([{ groupId: 'atlas', reviewId: review.reviewId, digest: review.digest }])
+  // The window never adds it itself.
+  expect(calls('groups.personal.add')).toEqual([])
 })
 
-it.each<[string, (request: PhoneBotRequest) => void, string]>([
+it.each<[string, (request: PhoneBotReview) => void, string]>([
   ['the description', ({ input }) => void (input.about = 'Something else.'), 'Something else.'],
   ['who may ask', ({ input }) => void (input.abilities[0]!.to = [{ kind: 'person', memberId: 'kim' }]), 'Kim'],
   ['an ability left out', ({ input }) => void input.abilities.pop(), 'Left out. Not even you can use it here.'],
@@ -100,23 +124,7 @@ it.each<[string, (request: PhoneBotRequest) => void, string]>([
   expect(text()).toContain(words)
 })
 
-it('can’t add it once the Group changed, also when that comes while it is open', async () => {
-  await start()
-  await ready()
-  service.roles.roles[0]!.memberIds.push('kim')
-  service.roles.version++
-  await act(async () => permissionsChanged({ groupId: 'atlas', what: 'roles' }))
-  await until(() => expect(text()).toContain('Something changed since this was chosen. Nothing was added. Ask again on Sam’s phone.'))
-  expect(find('Add Travel planner')).toBeUndefined()
-  // Back as it was: the person was told that it is over, and it is.
-  service.roles.version--
-  await act(async () => permissionsChanged({ groupId: 'atlas', what: 'roles' }))
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 50)))
-  expect(find('Add Travel planner')).toBeUndefined()
-  expect(added()).toEqual([])
-})
-
-it.each<[string, (request: PhoneBotRequest) => void]>([
+it.each<[string, (request: PhoneBotReview) => void]>([
   ['a person who is not here', ({ input }) => void (input.abilities[0]!.to = [{ kind: 'person', memberId: 'nobody' }])],
   ['a role that is not here', ({ input }) => void (input.abilities[0]!.to = [{ kind: 'role', roleId: 'gone' }])],
   ['an ability there is not', ({ input }) => void (input.abilities[0]!.abilityId = 'files')],
@@ -136,136 +144,206 @@ it.each<[string, (request: PhoneBotRequest) => void]>([
   ['a description that hides what it says', ({ input }) => void (input.about = 'Trips\u{e0041}')]
 ])('offers no yes to what it can’t show: %s', async (_, change) => {
   await start(change)
-  await until(() => expect(text()).toContain('Nothing was added. Ask again on Sam’s phone.'))
-  expect([...document.body.querySelectorAll('[role="dialog"] .modal-footer button, [role="dialog"] footer button')].map((b) => b.textContent)).toEqual(['Close'])
-})
-
-it('ends after its time, also when the computer slept past it', async () => {
-  await start()
-  await ready()
-  const now = vi.spyOn(Date, 'now').mockReturnValue(request.expires)
-  await press('Add Travel planner')
-  now.mockRestore()
-  expect(text()).toContain('This ran out. Nothing was added. Ask again on Sam’s phone.')
-  expect(added()).toEqual([])
-})
-
-it('sends the same request again after a lost answer, also past its time, and no longer says that nothing was added', async () => {
-  await start()
-  await ready()
-  service.fail.set('groups.personal.add', { code: 'timeout', lost: true })
-  await press('Add Travel planner')
-  await until(() => expect(find('Try again')?.disabled).toBe(false))
-  expect(text()).toContain('Can’t confirm yet. Try again to finish.')
-  expect(text()).not.toContain('It isn’t added yet')
-  // It may be there already: saying no to it would be no answer.
-  expect(find('Decline')).toBeUndefined()
-  service.roles.version++
-  await act(async () => resetPermissions())
-  await until(() => expect(find('Try again')?.disabled).toBe(false))
-  const now = vi.spyOn(Date, 'now').mockReturnValue(request.expires + 1)
-  await press('Try again')
-  await until(() => expect(closed).toBe(1))
-  now.mockRestore()
-  expect(added()).toEqual([request.input, request.input])
-})
-
-it('ends when the system check was not passed, and tells the service, with nothing sent', async () => {
-  await start()
-  await ready()
-  service.fail.set('groups.personal.add', { code: 'not_confirmed' })
-  await press('Add Travel planner')
-  await until(() => expect(text()).toContain('This was not confirmed. Nothing was added. Ask again on Sam’s phone.'))
-  expect(find('Add Travel planner')).toBeUndefined()
-  expect(declined).toBe(1)
-})
-
-it('does not end what may have been added already when a later system check was not passed', async () => {
-  await start()
-  await ready()
-  service.fail.set('groups.personal.add', { code: 'timeout', lost: true })
-  await press('Add Travel planner')
-  await until(() => expect(find('Try again')?.disabled).toBe(false))
-  service.fail.set('groups.personal.add', { code: 'not_confirmed' })
-  await press('Try again')
-  await until(() => expect(find('Try again')?.disabled).toBe(false))
-  expect(text()).toContain('may be here already')
+  await until(() => expect(text()).toContain('can’t be added like this. Decline it, and ask again on Sam’s phone.'))
+  expect(footer()).toEqual(['Decline'])
   expect(text()).not.toContain('Nothing was added')
-  expect(declined).toBe(0)
 })
 
-it.each([['expired', 'This ran out. Nothing was added.'], ['stale_revision', 'Something changed since this was chosen. Nothing was added.']])('ends when the service ended it: %s', async (code, words) => {
+it('stops offering a yes when the Group changed, also when it changes back, and leaves it to the service what became of it', async () => {
   await start()
   await ready()
-  service.fail.set('groups.personal.add', { code })
+  service.roles.version++
+  await tell('roles')
+  await until(() => expect(footer()).toEqual(['Decline']))
+  expect(text()).not.toContain('Nothing was added')
+  service.roles.version--
+  await tell('roles')
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 50)))
+  expect(footer()).toEqual(['Decline'])
+  service.reviews[0]!.now = { state: 'refused', code: 'stale_revision' }
+  await tell('phone')
+  await until(() => expect(text()).toContain('Something changed since this was chosen. Nothing was added. Ask again on Sam’s phone.'))
+  expect(calls(CONFIRM)).toEqual([])
+})
+
+it('takes Add away when its time is over, also after the computer slept, and says that nothing was added only once that was kept', async () => {
+  await start()
+  await ready()
+  vi.spyOn(Date, 'now').mockReturnValue(review.expires)
   await press('Add Travel planner')
-  await until(() => expect(text()).toContain(words))
-  expect(find('Add Travel planner')).toBeUndefined()
+  vi.restoreAllMocks()
+  expect(footer()).toEqual(['Check again'])
+  expect(text()).toContain('The time for this is over. Mousse is checking what became of it.')
+  expect(text()).not.toContain('Nothing was added')
+  expect(calls(CONFIRM)).toEqual([])
+  service.reviews[0]!.now = { state: 'refused', code: 'expired' }
+  await press('Check again')
+  await until(() => expect(text()).toContain('This ran out. Nothing was added. Ask again on Sam’s phone.'))
+  expect(footer()).toEqual(['Close'])
 })
 
-it('lets nobody else finish it: another person’s window ends it, and adds nothing', async () => {
-  await start()
+it('takes Add away by itself when the time runs out while it is open', async () => {
+  await start(undefined, Date.now() + 1500)
   await ready()
-  const { view } = useGroupsStore.getState()
-  const other = { ...view!, group: { ...view!.group, myMemberId: 'leo' } }
-  await act(async () => root.render(createElement(GroupPhoneBot, { view: other, request, onDecline: async () => {}, onClose: () => {} })))
-  expect(find('Add Travel planner')).toBeUndefined()
-  expect(added()).toEqual([])
+  await act(() => vi.waitFor(() => expect(footer()).toEqual(['Check again']), 4000))
+  expect(text()).not.toContain('Nothing was added')
 })
 
-it('asks about what it was opened with, not about a request changed under it', async () => {
+it('ends the request when the system check was not passed, and says that nothing was added only once that was kept', async () => {
   await start()
   await ready()
-  const first = structuredClone(request.input)
-  request.input.abilities[1]!.to = [{ kind: 'everyone' }]
-  await act(async () => root.render(createElement(GroupPhoneBot, { view: useGroupsStore.getState().view!, request: { ...request }, onDecline: async () => {}, onClose: () => void closed++ })))
-  expect(text()).toContain('Design, which is now')
+  service.fail.set(CONFIRM, { code: 'not_confirmed' })
+  const end = hold(END)
   await press('Add Travel planner')
-  await until(() => expect(closed).toBe(1))
-  expect(added()).toEqual([first])
+  await until(() => expect(end.asked).toHaveBeenCalledWith({ groupId: 'atlas', reviewId: review.reviewId }))
+  expect(text()).not.toContain('Nothing was added')
+  expect(find('Add Travel planner')!.disabled).toBe(true)
+  await end.answer({ state: 'refused', code: 'not_confirmed' })
+  await until(() => expect(text()).toContain('This was declined or not confirmed. Nothing was added.'))
+  expect(footer()).toEqual(['Close'])
 })
 
-it('says so when a no did not arrive, and closes once it did', async () => {
+it('closes after Decline only when the end was kept', async () => {
   await start()
   await ready()
-  declines = async () => {
-    throw new Error()
-  }
+  const end = hold(END)
   await press('Decline')
-  await until(() => expect(text()).toContain('This couldn’t be declined yet. Try again.'))
-  declines = async () => {}
-  await press('Decline')
-  await until(() => expect(closed).toBe(1))
-  expect(declined).toBe(2)
-  expect(added()).toEqual([])
+  await until(() => expect(end.asked).toHaveBeenCalledTimes(1))
+  expect(dialog()).toBeTruthy()
+  await end.answer({ state: 'refused', code: 'not_confirmed' })
+  await closed()
 })
 
-it('shows and adds nothing once this person may not add bots here any more', async () => {
+it.each<[string, string, { code: string; lost?: true } | undefined, PhoneBotState]>([
+  ['a yes whose answer was lost', 'Add Travel planner', { code: 'timeout', lost: true }, { state: 'unknown' }],
+  ['a yes the service threw an error for', 'Add Travel planner', { code: 'not_available' }, { state: 'unknown' }],
+  ['a yes it can’t tell of', 'Add Travel planner', undefined, { state: 'unknown' }],
+  ['a no that could not be kept', 'Decline', { code: 'cannot_check' }, { state: 'unknown' }],
+  ['a no it can’t tell of', 'Decline', undefined, { state: 'unknown' }]
+])('says that it can’t tell, never that nothing was added, and only asks what became of it: %s', async (_, button, fault, now) => {
   await start()
   await ready()
-  service.offered = service.offered.filter((m) => m !== 'groups.personal.add')
-  service.fail.set('groups.personal.list', { code: 'access_denied' })
-  await act(async () => permissionsChanged({ groupId: 'atlas', what: 'rights' }))
-  await until(() => expect(text()).toContain('Can’t show this right now.'))
+  const method = button === 'Decline' ? END : CONFIRM
+  if (fault) service.fail.set(method, fault)
+  service.reviews[0]!.now = now
+  await press(button)
+  await until(() => expect(text()).toContain(UNKNOWN))
+  expect(text()).not.toContain('Nothing was added')
   expect(text()).not.toContain('Design')
-  expect(find('Add bot')!.disabled).toBe(true)
+  expect(footer()).toEqual(['Check again'])
+  const before = [calls(CONFIRM).length, calls(END).length]
+  await press('Check again')
+  await until(() => expect(footer()).toEqual(['Check again']))
+  expect([calls(CONFIRM).length, calls(END).length]).toEqual(before)
+  service.reviews[0]!.now = { state: 'added', botId: 'own' }
+  await press('Check again')
+  await until(() => expect(text()).toContain('Travel planner was added to #design.'))
 })
 
-/**
- * Still to be met before the app may open this sheet (docs/plans/groups-phone-admission.md, #4323, not approved yet). Only
- * the service can say that nothing was added: once its reconciled journal found no add and kept, in the same step, that
- * none may follow. Until then the sheet's own clock, a change it sees and a system check that was not passed prove
- * nothing. The tests above for these three hold the draft's words, "Nothing was added", and change with it.
- */
-describe('once the service keeps a lasting end', () => {
-  it.todo('takes Add away when its time is over, and says that nothing was added only after the end was kept')
-  it.todo('takes Add away when something changed, and says that nothing was added only after the end was kept')
-  it.todo('says that nothing was added after a system check that was not passed only after the end was kept')
-  it.todo('closes after Decline only when the end was kept')
-  it.todo('says that it can’t tell when the end could not be read or kept, and never that nothing was added')
-  it.todo('shows the bot as added when the add won over Decline, the end of its time or a change')
-  it.todo('closes at once when the watch of the Group is lost, and shows nothing of the request until the service hands it over again')
-  it.todo('takes no answer that comes after the watch was lost, and shows neither an end nor an add from it')
-  it.todo('closes at once when the phone loses Full access, and stays closed when it gets it back')
-  it.todo('adds nothing with “Try again” in a window that outlived a restart of the service, once the end was kept')
+it('shows the bot as added when the add won over Decline', async () => {
+  await start()
+  await ready()
+  service.reviews[0]!.now = { state: 'added', botId: 'own' }
+  await press('Decline')
+  await until(() => expect(text()).toContain('Travel planner was added to #design.'))
+  expect(footer()).toEqual(['Close'])
+})
+
+it('shows the bot as added when the add won over the end of its time or a change', async () => {
+  await start()
+  await ready()
+  service.roles.version++
+  await tell('roles')
+  await until(() => expect(footer()).toEqual(['Decline']))
+  service.reviews[0]!.now = { state: 'added', botId: 'own' }
+  await tell('phone')
+  await until(() => expect(text()).toContain('was added to #design.'))
+})
+
+it.each<[string, () => void]>([
+  ['the watch is lost', () => permissionsMissed('atlas', true)],
+  ['the phone loses Full access', () => permissionsChanged({ groupId: 'atlas', what: 'rights' })],
+  ['the account or the connection changes', () => resetPermissions()]
+])('closes at once when %s, takes no answer after it, and stays closed until it is opened anew', async (_, lose) => {
+  await start()
+  await ready()
+  const { promise, resolve } = Promise.withResolvers<PhoneBotState>()
+  // Nothing is answered any more: it does not wait for a newer word.
+  let silent = false
+  held = (method) => (method === CONFIRM ? promise : silent ? new Promise(() => {}) : undefined)
+  await press('Add Travel planner')
+  silent = true
+  await act(async () => lose())
+  expect(dialog()).toBeNull()
+  const reread = vi.spyOn(useGroupsStore.getState(), 'reread')
+  await act(async () => resolve({ state: 'added', botId: 'own' }))
+  expect(dialog()).toBeNull()
+  expect(reread).not.toHaveBeenCalled()
+  // The access is back, or the watch: the service hands it over under another ID, or not at all.
+  silent = false
+  await tell('phone')
+  expect([dialog(), useBotSheet.getState().at]).toEqual([null, undefined])
+})
+
+it('is not the one that was opened when the service hands it over again', async () => {
+  await start()
+  await ready()
+  service.reviews[0] = { ...review, reviewId: 'e'.repeat(32) }
+  await tell('phone')
+  await closed()
+})
+
+it('closes when what is under its ID is not what was opened', async () => {
+  await start()
+  await ready()
+  service.reviews[0] = { ...review, digest: 'e'.repeat(64) }
+  await tell('phone')
+  await closed()
+  expect(calls(CONFIRM)).toEqual([])
+})
+
+it.each([LIST, 'groups.personal.list', 'groups.roles.list'])('hides what was chosen and offers only to look again when a read fails for now: %s', async (method) => {
+  await start()
+  await ready()
+  service.fail.set(method, { code: 'timeout' })
+  await tell(method === LIST ? 'phone' : 'roles')
+  await until(() => expect(text()).toContain(UNKNOWN))
+  for (const words of ['Travel planner', 'Design', 'Sam’s phone', 'Plan a meeting']) expect(text()).not.toContain(words)
+  expect(footer()).toEqual(['Check again'])
+  await press('Check again')
+  await ready()
+})
+
+it('closes when the service refuses to show it', async () => {
+  await start()
+  await ready()
+  service.fail.set(LIST, { code: 'access_denied' })
+  await tell('phone')
+  await closed()
+})
+
+it('adds nothing in a window that outlived a restart of the service, once the end was kept', async () => {
+  await start()
+  await ready()
+  service.fail.set(CONFIRM, { code: 'unavailable' })
+  service.reviews[0]!.now = { state: 'unknown' }
+  await press('Add Travel planner')
+  await until(() => expect(footer()).toEqual(['Check again']))
+  // The new service knows nothing of the filled in request, and kept that it is over.
+  service.reviews.length = 0
+  await press('Check again')
+  await closed()
+  expect(calls(CONFIRM)).toHaveLength(1)
+  expect(calls('groups.personal.add')).toEqual([])
+})
+
+it('says in the list of chats that a bot waits, opens it there, and names nothing else of it', async () => {
+  await start()
+  await ready()
+  await act(async () => (openBotSheet(undefined), root.render(createElement(NeedsYourOk, { groups: [useGroupsStore.getState().view!.group] }))))
+  const row = () => [...host.querySelectorAll('button')].find((b) => b.textContent!.includes('Travel planner'))
+  await until(() => expect(row()?.textContent).toBe('Add Travel planner?Atlas'))
+  service.reviews[0]!.now = { state: 'refused', code: 'expired' }
+  await tell('phone')
+  await until(() => expect(row()).toBeUndefined())
 })

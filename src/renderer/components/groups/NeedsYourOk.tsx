@@ -1,6 +1,6 @@
 import type { GroupSummary } from '../../../shared/groups'
 import { ShieldCheck } from '../../lib/icons'
-import { useApprovals } from '../../stores/groupPermissions'
+import { useApprovals, useFromPhone } from '../../stores/groupPermissions'
 import { openBotSheet } from './GroupBotSheet'
 import { useChatsStore } from '../../stores/chatsStore'
 
@@ -10,11 +10,12 @@ import { useChatsStore } from '../../stores/chatsStore'
  */
 export function NeedsYourOk({ groups }: { groups: readonly GroupSummary[] }) {
   const { cards, agreements } = useApprovals()
+  const fromPhone = useFromPhone()
   const open = useChatsStore((s) => s.openGroup)
   const openPlace = useChatsStore((s) => s.openGroupPlace)
   const name = (groupId: string) => groups.find((g) => g.groupId === groupId)?.name
   const waiting = cards.filter((c) => c.state === 'open' || c.state === 'nothing' || c.state === 'void')
-  if (!waiting.length && !agreements.length) return null
+  if (!waiting.length && !agreements.length && !fromPhone.length) return null
   return (
     <section className="group-needs-ok" aria-label="Needs your OK">
       {waiting.map((c) => (
@@ -39,6 +40,18 @@ export function NeedsYourOk({ groups }: { groups: readonly GroupSummary[] }) {
           <ShieldCheck size={14} />
           <span>{a.kind === 'joined_role' ? 'Somebody joined a role' : 'A new Group owner'}</span>
           <span className="group-off">{name(a.groupId)}</span>
+        </button>
+      ))}
+      {fromPhone.map((r) => (
+        <button
+          key={r.reviewId}
+          type="button"
+          className="group-link"
+          onClick={() => void Promise.resolve(open(r.groupId)).then(() => openBotSheet({ groupId: r.groupId, reviewId: r.reviewId }))}
+        >
+          <ShieldCheck size={14} />
+          <span>Add {r.botName}?</span>
+          <span className="group-off">{name(r.groupId)}</span>
         </button>
       ))}
     </section>
