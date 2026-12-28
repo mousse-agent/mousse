@@ -954,6 +954,14 @@ export class BridgeProfileService {
     })
   }
 
+  /** What `node` reads here ends, and nothing it started: it may be let back in in a moment (`AccessGate.held`). */
+  holdNode(node: NodeId): void {
+    if (this.stopped) return
+    this.views.recheck(false)
+    this.botViews.releaseNode(node)
+    this.threadViews.releaseNode(node)
+  }
+
   /** Everything held here for one computer ends: its live views, pages, staged values and terminals. */
   releaseNode(node: NodeId): void {
     if (this.stopped) return

@@ -96,7 +96,9 @@ export interface PairingPort {
   endServing?(node: NodeId): void
   /** Ends what runs here for `node` at once; its connections stay, so it can still be told why. */
   stopServing?(node: NodeId): void
-  /** What `node` may do here holds again: it is told, and opens again what `stopServing` ended. */
+  /** Ends what `node` reads and asks here at once, and nothing it started: it may stay (`AccessGate.held`). */
+  holdServing?(node: NodeId): void
+  /** What `node` may do here holds again: it is told, and opens again what `holdServing` ended. */
   servesAgain?(node: NodeId): void
   /** Says to `node` what holds here now (`ended`: the pairing is removed), and waits a moment: whether it heard. */
   told?(node: NodeId, ended?: boolean): Promise<boolean>
@@ -3069,12 +3071,14 @@ export class EnginePairing {
     const { peers } = this.port
     const rows = peers.rowsOfDevice(row).filter((other) => isServingState(other.state))
     const ofAccount = rows.some((other) => other.source === 'account' || other.accountGrant !== undefined)
-    // From the press on it is served nothing (`AccessGate.held`), and again as before once the mark is off.
+    // From the press on it is served nothing (`AccessGate.held`), and again as before once the mark is off. What it
+    // started here ends only when it is off the Mousse ID, or the Remove goes on without an answer: refused, it goes on.
     const mark = (leaving: 'asking' | 'left' | null): void => {
       for (const { localId } of rows) {
         if (leaving && !peers.serving(localId)) continue
         peers.update(localId, { leaving })
-        if (leaving) this.port.stopServing?.(localId)
+        if (leaving === 'asking') this.port.holdServing?.(localId)
+        else if (leaving) this.port.stopServing?.(localId)
         else this.port.servesAgain?.(localId)
       }
     }

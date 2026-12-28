@@ -3010,6 +3010,10 @@ export class NetEngineService implements EngineDirectoryPort {
       teardown: (node) => this.teardown(node),
       endServing: (node) => this.endInbound(node),
       stopServing: (node) => this.stopServing(node),
+      holdServing: (node) => {
+        this.endCalls(node)
+        this.options.bridge()?.holdNode(node)
+      },
       servesAgain: (node) => this.tellAccess(node),
       told: (node, ended) => access.told(node, ended),
       give: (node, access) => this.give(node, access),
@@ -3844,13 +3848,19 @@ export class NetEngineService implements EngineDirectoryPort {
    * Its connections stay, and every call on them is refused.
    */
   private stopServing(node: NodeId): void {
+    if (!this.started) return
+    this.endCalls(node)
+    this.options.bridge()?.releaseNode(node)
+  }
+
+  /** Ends the calls `node` has under way here, and the tunnels it may have no more. */
+  private endCalls(node: NodeId): void {
     const started = this.started
     if (!started) return
     started.revocations.get(node)?.abort()
     started.revocations.delete(node)
     started.rt.rpc.abortCaller(node)
     started.editor.reconcile()
-    this.options.bridge()?.releaseNode(node)
   }
 
   /**
