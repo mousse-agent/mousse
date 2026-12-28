@@ -11,8 +11,8 @@
        flush with the heading; the row under the pointer takes the selected
        row's band of light. Only form controls (inputs, selects, segmented
        controls, buttons), modal UI and things that are objects of their own
-       (a device) are boxed. Outside Settings (.settings-scope) a group's
-       rows (.settings-group-rows) sit on one faint surface instead
+       (a device) are boxed. An extension's page does the same. Elsewhere a
+       group's rows (.settings-group-rows) sit on one faint surface instead
        (--settings-surface, --settings-surface-edge); dialogs stay flat.
     2. No nesting. Never put a container inside a container. Expanded rows
        and indented sub-rows stay on their group's surface; a sub-group
@@ -492,8 +492,9 @@ html[data-theme='high-contrast'] .settings-group-icon {
   display: none;
 }
 
-/* In Settings the page's pane is the surface. Never nested, and flat inside dialogs. */
+/* In Settings, and on an extension's page, the pane is the surface. Never nested, and flat inside dialogs. */
 .settings-page .settings-group-rows,
+.extension-settings .settings-group-rows,
 .settings-group-rows .settings-group-rows,
 [role='dialog'] .settings-group-rows {
   --settings-surface-x: 0px;
@@ -518,6 +519,7 @@ html[data-theme='high-contrast'] .settings-group-icon {
 }
 
 .settings-page .settings-group-rows > .settings-item:hover,
+.extension-settings .settings-group-rows > .settings-item:hover,
 .settings-group-rows .settings-group-rows > .settings-item:hover,
 [role='dialog'] .settings-group-rows > .settings-item:hover {
   background: none;
