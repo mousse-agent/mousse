@@ -171,6 +171,33 @@ describe('bots.chat.send', () => {
     expect(chatOf(f, botId).filter((row) => row.activationId === activationId && row.author === 'bot').map((row) => row.text)).toEqual([reply])
   })
 
+  // A reply that hands over a file is a finished answer: it is posted when the owner's next message reaches the turn, and
+  // what the turn writes after it follows as a message of its own. A reply held after it is not lost with it.
+  it.each([
+    ['an answer after it', 'completed', { text: 'Quiz is next.', messageId: 't-2' }, ['Your plan: plan.md', 'Quiz is next.']],
+    ['nothing after it', 'completed', { text: 'Your plan: [plan.md](plan.md)', messageId: 't-1' }, ['Your plan: plan.md']],
+    ['only the silent marker', 'completed', { text: '[SILENT]', messageId: 't-2', earlier: { text: 'Your plan: [plan.md](plan.md)', messageId: 't-1' } }, ['Your plan: plan.md']],
+    ['a held reply, then a failure', 'failed', { outcome: { error: 'boom' } }, ['Your plan: plan.md', 'And the quiz?']]
+  ] as const)('a reply that hands over a file is posted before the owner\'s next message is answered (%s)', async (label, status, end, replies) => {
+    const { message } = await f.bots.service.chatAccept({ botId, text: 'Write a plan', clientRequestId: `plan-${label}` })
+    await flush()
+    const activationId = message.activationId!
+    const running = await start(f, activationId)
+    const steer = running.prepared.steer!
+    steer.attached()
+    writeFileSync(join(f.bots.filesFolder(botId), 'plan.md'), 'Day 1')
+    await f.bots.service.chatAccept({ botId, text: 'and a quiz', clientRequestId: `quiz-${label}` })
+    steer.accepted(steer.take()!.token, { messageId: 't-1', text: 'Your plan: [plan.md](plan.md)' })
+    const posted = () => chatOf(f, botId).filter((row) => row.activationId === activationId && row.author === 'bot' && row.kind === 'text')
+    expect(posted()).toMatchObject([{ text: 'Your plan: plan.md', replyTo: { id: message.id }, attachments: [{ name: 'plan.md' }] }])
+    if (status === 'failed') {
+      await f.bots.service.chatAccept({ botId, text: 'hello?', clientRequestId: `hello-${label}` })
+      steer.accepted(steer.take()!.token, { messageId: 't-2', text: 'And the quiz?' })
+    }
+    await finish(f, running.payload, status, end)
+    expect(posted().map((row) => row.text)).toEqual(replies)
+  })
+
   it('a reply the owner\'s next message reached is posted when the turn then fails', async () => {
     const { message } = await f.bots.service.chatAccept({ botId, text: 'Search hourly VPS hosts', clientRequestId: 'vps-fails' })
     await flush()

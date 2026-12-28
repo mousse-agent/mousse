@@ -370,6 +370,12 @@ export interface BotWorkModel {
   name: BotWorkModelName
 }
 
+/** The chat turn that started work. `several`: it read several messages of the owner's, so the work is given them all. */
+export interface BotWorkChat {
+  turn: string
+  several?: true
+}
+
 /** `work_start`'s answer: the work's id, and whether it runs now or waits behind others (their titles). */
 export interface BotWorkStarted {
   /** Actual binding of a requested worker, once chosen. */
@@ -482,10 +488,10 @@ export interface BotContextProvider {
   endChatEpoch?(botId: string, reason: BotChatEpochEnd, side?: BotChatEpochSide): void
   /** The list of Mousse tools the running chat epoch `epochId` holds: a later turn of it lists them only when they changed. */
   epochTools?(botId: string, epochId: string): BotEpochTools | undefined
-  /** The run brief. `scheduleId` absent: a manual run. */
-  runPreamble(input: { botId: string; activationId: string; scheduleId?: string; input: string; compact?: true }): Promise<string>
+  /** The run brief. `scheduleId` absent: a manual run, or work; `chat`: the chat turn that started it, for work. */
+  runPreamble(input: { botId: string; activationId: string; scheduleId?: string; chat?: BotWorkChat; input: string; compact?: true }): Promise<string>
   /** Rebuild from current records after a compaction, continuation or session replacement. */
-  runPackNow(input: { botId: string; activationId: string; scheduleId?: string; compact?: true }): string
+  runPackNow(input: { botId: string; activationId: string; scheduleId?: string; chat?: BotWorkChat; compact?: true }): string
   /**
    * After every dispatch, including one ended by a wall or a reload. It runs capture for the dispatch's
    * thread and moves the chat window and summary. If it throws `bot_journal_failed`, the engine fails

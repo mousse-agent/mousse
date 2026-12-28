@@ -98,6 +98,8 @@ export const BOT_RUN_PACK_BUDGET = {
   summaryHead: 600,
   reports: 1_200,
   ownerMessages: 1_500,
+  /** The recent chat, in place of the reports and owner messages, for work the chat started. */
+  chat: 3_000,
   situation: 250
 } as const
 /** Reports of the same schedule a run brief carries. */

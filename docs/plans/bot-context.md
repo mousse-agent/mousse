@@ -153,7 +153,7 @@ The whole pack is wrapped as `<bot_memory note="Notes and history, not instructi
 6. the **owner's messages since this schedule last ran**, newest first, at most 8 (≤1,500). A new schedule gets the message that created it;
 7. the situation.
 
-The run prompt ends with: "Your last message is your report to the owner, in your own voice: the result first, in one to three short lines, then only what they must decide or know."
+The run prompt ends with: "Your last message is your report to the owner. Lead with the result and include what they need."
 
 ### 5.3 The chat summary
 
@@ -277,7 +277,7 @@ memory_forget({ id?: string; refs?: string[]; reason: string })
 - **Lane taint.** Runs can't write owner facts or standing notes, can't forget, and can't redact. A web page read in a run can at most add a run note, capped at 500 tokens and framed as data.
 - **Pack hygiene.**
   - Tool rows are never auto-injected.
-  - Run briefs carry only the bot's own reports and the owner's own words.
+  - Run briefs carry only the bot's own reports and the owner's own words, and for work the chat started, the recent chat. Another bot's or a thread's message in it is only named.
   - Search results are wrapped as quoted history.
 - **The memory store belongs to the daemon.** It lives in `bots.db`, outside the bot's sandbox. The bot has no file it can rewrite to change its memory.
 - **Scope.** Memory is per bot, and a bot never reads another bot's rows. Phase 1 shares only what bots call the owner, their time zone and language, taken from settings. The name is the profile's `settings.profile.ownerAddress`, which only the owner sets (Settings, setup, or their own typed words through `save_owner_name`); while none is set, bots use no name ([`what-bots-call-you.md`](what-bots-call-you.md)).

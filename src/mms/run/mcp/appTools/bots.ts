@@ -228,10 +228,10 @@ export const BOT_TOOLS: Tool[] = [
   },
   {
     name: 'work_start',
-    description: "Your own work beside the chat, not a thread your owner opens: start the remaining work. Work sees your memory but not this chat. Separate asks can run at once. Check an uncertain start with its existing ask. Your owner sees progress in activity and the report in chat.",
+    description: "Your own work beside the chat, not a thread your owner opens: start the remaining work. It reads your memory, the recent chat and your owner's message itself. Separate asks can run at once. Check an uncertain start with its existing ask. Your owner sees progress in activity and the report in chat.",
     parameters: Type.Object({
       title: Type.String({ description: 'A few words the owner will recognise, like "Vacuum comparison".' }),
-      brief: Type.String({ description: 'A few lines: the owner\'s request in their words, and the facts and decisions from this chat it needs.' }),
+      brief: Type.Optional(Type.String({ description: 'Leave out unless there is something it can\'t see in the chat, such as what you just looked up; never requirements of your own. In work, a schedule or a turn your owner didn\'t start: the whole request.' })),
       worker: Type.Optional(Type.String({ description: 'A related prior workId to reuse if idle, or "fresh" for separate work.' })),
       ask: Type.Optional(Type.String({ description: 'The saved ask this work is for; left out, Mousse saves one.' })),
       retryFrom: Type.Optional(Type.String({ description: 'The previous attempt ID when the owner asks to retry after it ended.' })),
@@ -1005,8 +1005,8 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         const call = botCall(deps, ctx)
         if (isOutcome(call)) return call
         const brief = typeof args.brief === 'string' ? args.brief.trim().slice(0, MAX_WORK_BRIEF_CHARS) : ''
-        if (!brief) return error('Work needs a brief that stands on its own.')
         const title = typeof args.title === 'string' ? args.title : ''
+        if (!title.trim() && !brief) return error('Work needs a title.')
         // A model for this work alone, one of the choices now: in a chat turn the owner's own message started, or a turn
         // that carries on their request (a wake, a notice, work, a schedule: `mayPickWorkModel`). Outside input (another
         // bot's message, a webhook request) never moves work to another model.

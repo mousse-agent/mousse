@@ -41,6 +41,7 @@ vi.mock('../../src/mms/bots/files/BotFileAccess', async (importOriginal) => {
   }
 })
 
+import { linkedFiles } from '../../src/mms/bots/chat/linkedFiles'
 import { keepToolImages } from '../../src/mms/bots/chat/toolImages'
 import { readBotFilePage } from '../../src/mms/bridge/remote/botFiles'
 import { remoteBotMessage } from '../../src/mms/bridge/remote/RemoteBots'
@@ -178,6 +179,29 @@ describe('files_attach in a bot\'s turn', () => {
  * the message that carries it: a restart, a long wait, a stop of the turn, a message in between, a failed write of the
  * message, and the file moved away. Attempts that failed and said so are the work's to report.
  */
+describe('a file linked in the bot’s message', () => {
+  // The words the owner reads, and what the message carries. Files there: plan.md, `my plan.md`, trips/kyoto.md.
+  it.each<[string, string, string[]]>([
+    ['Here: [plan.md](plan.md).', 'Here: plan.md.', ['plan.md']],
+    ['[The plan](<my plan.md>) and [again](my%20plan.md)', 'The plan and again', ['my plan.md']],
+    ['[kyoto](my plan.md), [trip](./trips/kyoto.md)', 'kyoto, trip', ['my plan.md', 'trips/kyoto.md']],
+    ['Full path: [plan]({folder}/plan.md)', 'Full path: plan', ['plan.md']],
+    // It should be there and is not: carried as missing, so the message can say so.
+    ['[gone](gone.md)', 'gone', ['gone.md']],
+    // Not the bot's to hand over, or no hand-over at all.
+    ['[site](https://example.com/plan.md) [a](#plan) [mail](mailto:a@b.c)', '[site](https://example.com/plan.md) [a](#plan) [mail](mailto:a@b.c)', []],
+    ['[code](src/mms/app.ts) [up](../plan.md) [etc](/etc/passwd) [dir](trips)', '[code](src/mms/app.ts) [up](../plan.md) [etc](/etc/passwd) [dir](trips)', []],
+    ['`[plan.md](plan.md)`\n```\n[plan.md](plan.md)\n```\n![pic](plan.md)', '`[plan.md](plan.md)`\n```\n[plan.md](plan.md)\n```\n![pic](plan.md)', []]
+  ])('%s', (written, shown, names) => {
+    const folder = join(outside, 'files')
+    mkdirSync(join(folder, 'trips'), { recursive: true })
+    for (const name of ['plan.md', 'my plan.md', 'trips/kyoto.md']) writeFileSync(join(folder, name), 'x')
+    const linked = linkedFiles(written.replace('{folder}', folder), folder, 10)
+    expect(linked.text).toBe(shown)
+    expect(linked.files.map((file) => [file.path, Boolean(file.fileId)])).toEqual(names.map((name) => [join(folder, name), name !== 'gone.md']))
+  })
+})
+
 describe('a file handed for a saved request', () => {
   const DONE = 'Here is the comparison.\n[ASK_COMPLETE]'
   type Turn = Awaited<ReturnType<typeof start>>
@@ -248,6 +272,16 @@ describe('a file handed for a saved request', () => {
     await crash()
     expect(delivered()).toEqual([['sheet.csv']])
     expect(f.store.waitingFiles(botId, workId)).toEqual([])
+  })
+
+  it.each([[true, 'done'], [false, 'building']] as const)('goes with a report that only links it (there: %s)', async (there, ends) => {
+    const worker = await start(f, workId)
+    if (there) own('sheet.csv')
+    mkdirSync(filesOf(), { recursive: true })
+    await finish(f, worker.payload, 'completed', { text: 'Here is [sheet.csv](sheet.csv).\n[ASK_COMPLETE]' })
+    expect(said().map((message) => message.text)).toEqual([there ? 'Here is sheet.csv.' : `${LOST_FILE_LINE}\n\nHere is sheet.csv.`])
+    expect(delivered()).toEqual([there ? ['sheet.csv'] : []])
+    expect(state()).toBe(ends)
   })
 
   it('still goes with the report when Mousse stopped before it, and is known as attached', async () => {

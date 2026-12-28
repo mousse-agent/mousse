@@ -21,7 +21,8 @@ import type { VoiceValues } from '../../../shared/voiceAsk'
 import type { SettingsStore } from '../../settings/SettingsStore'
 import { type TellMe } from '../../../shared/types'
 import { tellingClass } from '../chat/telling'
-import { filesForMessage } from '../chat/toolImages'
+import { linkedFiles } from '../chat/linkedFiles'
+import { filesForMessage, MAX_FILES_PER_MESSAGE } from '../chat/toolImages'
 import { extractAppletParts } from '../../../shared/applets'
 import { pullRequestWakeEvent, threadWakeEvent, type WakePullRequestState, type WakeThreadState } from '../wakeSources'
 import { WakeDetector, type WakeCheckOnly } from '../../wakes/wakeDetector'
@@ -184,7 +185,7 @@ import { BOT_CHAT_TURN_END_KEY, BOT_FOLD_LINE_PREFIX, BOT_FOLD_LINE_TEXT, BOT_ME
 import { mousseServerToolOf } from '../../../shared/harness/mcpNames'
 import { stopCost } from '../../run/tools/idempotency'
 import { rollUpChips, type BotChipCall } from '../../../shared/bots/personal/chips'
-import type { BotActivityCalls, BotActivityContext, BotActivitySink, BotChatWork, BotContextProvider, BotDispatchEnd, BotJournal, BotJournalInput, BotMcpListing, BotMemoryAdmin, BotModelChange, BotModelProblem, BotModelResolution, BotModelResolver, BotProcessSupervision, BotToolHost, BotWorkList, BotWorkModel, BotWorkNoteOutcome, BotWorkStarted } from '../seams'
+import type { BotActivityCalls, BotActivityContext, BotActivitySink, BotChatWork, BotContextProvider, BotDispatchEnd, BotJournal, BotJournalInput, BotMcpListing, BotMemoryAdmin, BotModelChange, BotModelProblem, BotModelResolution, BotModelResolver, BotProcessSupervision, BotToolHost, BotWorkChat, BotWorkList, BotWorkModel, BotWorkNoteOutcome, BotWorkStarted } from '../seams'
 import type { BotSessionStamp } from '../memory/sessionGeneration'
 import { MERGED_END_REASON, deriveBotProvenance, workWaits, type BotActivationProvenance, type BotActivationRow, type BotDispatchRow, type BotPauseReason, type BotSubagentSpec, type BotSubagentRunRow, type BotEntryLimit, type BotEscalationRow, type BotGrantRow, type BotMessageRow, type BotModelState, type BotQuestionRow, type BotReminderRow, type BotStore, type BotStoredError, type BotChainHold, type BotThreadKind, GROUPS_THREAD_KEY, NOTICES_THREAD_KEY } from '../store/BotStore'
 import { EXECUTION_THREAD_ARCHIVED } from '../../data/ThreadDataStore'
@@ -851,6 +852,15 @@ const REPLY_WAIT_MS = CHAT_REPLY_WAIT_MS
 /** A bot dispatch refused because something of the bot's was forgotten since it was written (`BotEngine.restartWork`). */
 const SESSION_ENDED = 'bot_session_ended'
 const SESSION_ENDED_TEXT = 'Something was forgotten since this turn was prepared.'
+/**
+ * What work an owner's message started is asked: the message as they wrote it, or, when the turn read several, which of
+ * the things they ask in the recent chat it is given (`BotWorkChat`). `brief` is what the chat adds.
+ */
+function workRequestText(title: string, brief: string, words: string | undefined): string {
+  const job = words === undefined ? 'Your job from the recent chat above' : 'Your job from this'
+  return [words, `[Mousse] ${job}: ${title}.${brief ? ` Your note from the chat: ${brief}` : ''}`].filter(Boolean).join('\n\n')
+}
+
 /** A work's request once the message that asked for it was forgotten (`BotMemoryStore.forget`). */
 const REQUEST_FORGOTTEN = /^\[removed at your request[^\]]*\]$/
 /** Most characters of notices one turn takes in, whole notices oldest first; the rest start the next turn at once. */
@@ -3552,7 +3562,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           const late = row.trigger.kind === 'schedule' && row.trigger.missed
             ? `\n\nThis run was due at ${scheduledDueTime(row.trigger.occurrenceAt, this.now())}; this computer was off or asleep${skipped ? `, and ${capped ? 'over ' : ''}${skipped} ${skipped === 1 ? 'run was' : 'runs were'} skipped` : ''}.` : ''
           // Work on a saved owner request says in its report whether it is all done (`postReply` closes the request).
-          const managed = row.trigger.kind === 'work' && row.trigger.managedAsk ? `\n\n${ASK_COMPLETE_REPORT_LINE}` : ''
+          const managed = row.trigger.kind === 'work' && row.trigger.managedAsk ? ` ${ASK_COMPLETE_REPORT_LINE}` : ''
           const text = row.lane === 'run' ? `${row.trigger.input}${late}${notes ? `\n\n${notes.text}` : ''}\n\n${BOT_RUN_REPORT_LINE}${managed}` : `${batch?.input ?? this.turnInput(row)}${notes ? `\n\n${notes.text}` : ''}`
           this.store.insertDispatch({ activationId: row.id, n: 1, kind: 'start', clientRequestId, threadId, prompt: { text, ...continued, ...(notes && row.trigger.kind === 'work' ? { workDelivery: { answers: [], notes: notes.ids } } : {}), ...(batch?.merged.length ? { merged: batch.merged } : {}) }, policyDigest: row.grantDigest })
           if (row.lane === 'run') this.journalInTx({
@@ -3658,8 +3668,21 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return {
       botId: row.botId, activationId: row.id,
       ...(row.trigger.kind === 'schedule' ? { scheduleId: row.trigger.scheduleId } : {}),
+      ...this.workChatOf(row),
       ...(profile === 'compact' ? { compact: true as const } : {})
     }
+  }
+
+  /** The chat turn that started work `row`, whose recent chat the work is given (`BotWorkChat`); nothing for any other run. */
+  private workChatOf(row: BotActivationRow): { chat?: BotWorkChat } {
+    const from = row.trigger.kind === 'work' ? this.store.activation(row.trigger.from) : undefined
+    if (from?.lane !== 'chat' || isGroupTurn(from)) return {}
+    return { chat: { turn: from.id, ...(this.ownWordsOf(from) === undefined ? { several: true as const } : {}) } }
+  }
+
+  /** What the owner asked chat turn `row`, when it read that one message of theirs alone. */
+  private ownWordsOf(row: BotActivationRow): string | undefined {
+    return this.personalOwnerChat(row) && this.readOwnerMessages(row.id).length === 1 ? row.trigger.input.trim() || undefined : undefined
   }
 
   /**
@@ -4184,12 +4207,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /**
    * Whether a chat turn the owner wrote to again (or allowed something for) while it answered holds its reply back as a
    * draft: its continuation answers everything in one reply, told the draft was not sent. Its cards, pictures and chips
-   * wait with it for that reply. Words that show only as posted (an applet, a picture in them) are posted instead, and
-   * so is the reply of a turn that already posted one (before a wall): the continuation is told so.
+   * wait with it for that reply. Words that show only as posted (an applet, a picture in them) or hand over a file are
+   * posted instead, and so is the reply of a turn that already posted one: the continuation is told so.
    */
   private canHoldChatDraft(row: BotActivationRow, text?: string, unanswered = false, allowed = false): boolean {
     if (row.lane !== 'chat') return false
-    if (text && (replyMayCarryPicture(text) || extractAppletParts(text, true).some(part => part.type !== 'text'))) return false
+    if (text && (replyMayCarryPicture(text) || extractAppletParts(text, true).some(part => part.type !== 'text') || this.withFiles(row, text).handsOver)) return false
     if (!unanswered && !allowed && !this.store.pendingWorkNotes(row.id).length) return false
     return !this.store.get("SELECT 1 FROM bot_messages WHERE activation_id = ? AND author = 'bot' AND kind = 'text'", row.id)
   }
@@ -4215,8 +4238,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (row.lane !== 'chat' || !ENDED_ACTIVATION_STATUSES.has(row.status)) return
     const draft = this.chatDraft(row)
     if (!draft) return
-    const later = this.store.get("SELECT 1 FROM bot_messages WHERE activation_id = ? AND author = 'bot' AND kind = 'text'", row.id)
-    if (later) return this.clearChatDraft(row)
     const latest = this.store.lastMainDispatch(row.id)
     // Cleanup can also run during startup, before postMissingReplies. A completed continuation's
     // saved result wins there too. Its executor may still be delivering the final text in-process.
@@ -4775,7 +4796,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         if (row.lane === 'chat') {
           this.steeredChats.set(row.id, n)
           // Before the notes are read: the draft answers the message they came after.
-          if (reply) this.holdReplyBeforeSteer(row, n, reply.text)
+          if (reply) this.keepReplyBeforeSteer(row, n, reply)
         }
         this.notOffered(row.id, taken.ids)
         try {
@@ -4817,19 +4838,40 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
-   * The reply a chat turn had written when the owner's next message reached it. It is kept as the turn's draft
-   * (`HeldChatDraft`), and the turn is told it was not sent (`chatSteerText`): what it writes next replaces it
-   * (`postReply`) and answers both messages. Kept until that reply posts, so a turn that writes nothing more, fails or is
-   * stopped still posts it (`postChatDraft`).
+   * The reply a chat turn had written when the owner's next message reached it. One that hands them a file is a finished
+   * answer: it is posted now, and what the turn writes next follows it. Any other is kept as the turn's draft
+   * (`HeldChatDraft`): what it writes next replaces it (`postReply`) and answers both messages. The draft is kept until
+   * that reply posts, so a turn that writes nothing more, fails or is stopped still posts it (`postChatDraft`).
    */
-  private holdReplyBeforeSteer(row: BotActivationRow, n: number, reply: string): void {
-    const text = readSilentReply(withoutRuntimePlaceholder(reply).text).text.trim()
+  private keepReplyBeforeSteer(row: BotActivationRow, n: number, reply: { messageId: string; text: string }): void {
+    const text = readSilentReply(withoutRuntimePlaceholder(reply.text).text).text.trim()
     if (!text) return
     try {
-      this.store.db.transaction(() => this.holdChatDraft(row, n, text))
+      const threadId = this.store.dispatch(row.id, n)?.threadId
+      const sent = threadId && !takeNameQuestion(text).question ? this.withFiles(row, readAskComplete(text).text) : undefined
+      const replyTo = this.answeredOwnerMessageOf(row.id)
+      this.store.db.transaction(() => {
+        if (!sent?.handsOver) return void this.holdChatDraft(row, n, text)
+        this.chat.post({
+          id: replyBeforeSteerId(row.id, reply.messageId), files: sent.files, botId: row.botId, author: 'bot', kind: 'text', text: sent.text,
+          ...(replyTo ? { replyTo } : {}), activationId: row.id, lane: row.lane, threadId, transcriptMessageId: reply.messageId
+        })
+        this.clearChatDraft(row)
+      })
     } catch (error) {
       console.warn('a reply written before the owner\'s next message could not be kept', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
     }
+  }
+
+  /**
+   * What a message of `row` that says `text` shows: its words, and the files its tools handed it and it links
+   * (`linkedFiles`). `handsOver`: it links files, and all of its files are there.
+   */
+  private withFiles(row: BotActivationRow, text: string): { text: string; files: ReturnType<typeof filesForMessage>; handsOver: boolean } {
+    const waiting = this.store.waitingFiles(row.botId, row.id)
+    const linked = text && !isGroupTurn(row) ? linkedFiles(text, this.filesFolder(row.botId), MAX_FILES_PER_MESSAGE - waiting.length) : { text, files: [] }
+    const files = filesForMessage([...waiting, ...linked.files.filter((file) => !waiting.some((held) => held.path === file.path))])
+    return { text: linked.text, files, handsOver: linked.files.length > 0 && !files.missing.length }
   }
 
   /** Notices no longer offered to a notice turn's next step: read, or handed back unread. */
@@ -8786,7 +8828,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       this.carried.delete(row.id)
       return
     }
-    // A held reply (the owner's message reached it, `holdReplyBeforeSteer`, or the turn ended before reading it,
+    // A held reply (the owner's message reached it, `keepReplyBeforeSteer`, or the turn ended before reading it,
     // `holdChatDraft`) is only a draft: what the turn wrote after it, in this dispatch or the next, replaces it, and it
     // posts as it was when the turn wrote nothing more (`replyOrDraft`).
     const steered = row.lane === 'chat' ? this.chatDraft(row) : undefined
@@ -8834,6 +8876,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // (`readAskComplete`, `managedAsk` below).
     const askComplete = text ? readAskComplete(text) : undefined
     if (askComplete) text = askComplete.text
+    const { text: shown, files } = this.withFiles(row, text ?? '')
+    text = shown
     // A chat turn that handed work off and says its one line twice (before the work_start call and after it) says it
     // once. Any other reply is posted as written.
     const handedOff = row.lane === 'chat' && chips.some((chip) => WORK_STARTED_CHIPS.has(chip.text))
@@ -8881,7 +8925,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       : uncertainCall ? `${plain}${plain ? '\n\n' : ''}${uncertainty}` : reported
     // It says the request is done with a file its owner was to see, and that file is gone: known, never read from the
     // words. An attempt that failed told the bot so, and is its own to report. A chat turn's last reply always says it.
-    const files = filesForMessage(this.store.waitingFiles(row.botId, row.id))
     const lostInChat = files.missing.length > 0 && row.lane === 'chat' && ENDED_ACTIVATION_STATUSES.has(row.status)
     const silent = !uncertainCall && !lostInChat && ((report && row.trigger.kind === 'schedule' && !skippedCall && (isSilentOutput(written) || this.quietLevel(row.id))) || (marked?.marked === true && written === ''))
     if (silent && !asks.length && !waiting && !cards && !questions.length) {
@@ -9406,7 +9449,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   private continuationPrompt(row: BotActivationRow, input: { answers: BotEscalationRow[]; workEvents?: WorkContinuationEvent[]; actionCaused?: string; restart?: boolean; reload?: boolean; waited?: boolean; answerCaused?: boolean; network?: boolean; notes?: string; botNotesOnly?: true; afterReport?: boolean; allowed?: string[]; turnCap?: boolean; windowEnd?: true; moreRoom?: boolean; usageReset?: boolean; switchCut?: true; askAgain?: string[]; questionAnswered?: boolean; browserResumed?: boolean; answered?: string; answeredLines?: string[]; unanswered?: boolean; resumed?: true; anew?: true }, neverRan?: string): string {
     // A chat turn whose reply after the owner's new message was the runtime's placeholder: it answers them now. What it
-    // had written before that message was kept as its draft (`holdReplyBeforeSteer`), and is given back here.
+    // had written before that message was kept as its draft (`keepReplyBeforeSteer`), and is given back here.
     if (input.unanswered && row.lane === 'chat') {
       const draft = this.chatDraft(row)
       const sent = this.store.get("SELECT 1 FROM bot_messages WHERE activation_id = ? AND author = 'bot' AND kind = 'text' LIMIT 1", row.id) ? ' What you wrote before it already reached them.' : ''
@@ -10784,12 +10827,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // The owner watched it write those words before its last step, so `[SILENT]` after them only adds nothing: they are its
     // reply ("On it, comparing the fares.", then the work it started). No one watches a notice's turn.
     if (outcome.earlier && row.lane === 'chat' && !unattendedChatTurn(row) && isOnlySilent(outcome.text)) outcome = { ...outcome, ...outcome.earlier }
+    // Posted already, when the owner's next message came (`keepReplyBeforeSteer`): the turn added nothing to it.
+    const sent = outcome.messageId ? this.store.message(replyBeforeSteerId(row.id, outcome.messageId)) : undefined
+    if (sent && outcome.text && this.withFiles(row, readAskComplete(outcome.text).text).text.trim() === sent.text) outcome = { ...outcome, text: '' }
     if (outcome.unanswered) this.cutReplies.set(row.id, dispatch.n)
     const key = `${row.id}:${dispatch.n}`
     // A failed turn's final message is the provider's error, never the bot's words: it is not a reply. The exception is a
     // turn that reached its runtime's turn cap: its work goes on, and what it said last is kept (`continueAfterTurnCap`).
     const capped = run.status === 'failed' && isProviderTurnCap(run.outcome?.error)
-    // A reply the owner's message reached was never posted (`holdReplyBeforeSteer`): the turn's last row is its reply,
+    // A reply the owner's message reached was never posted (`keepReplyBeforeSteer`): the turn's last row is its reply,
     // whether it wrote a new one after their message or that row stayed its last (with an applet added to it, say).
     const text = run.status === 'failed' && !capped ? undefined : outcome.text
     if (text !== undefined && !capped && outcome.messageId) this.replyRows.set(key, { messageId: outcome.messageId, text })
@@ -15755,11 +15801,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    */
   async startWork(botId: string, from: string, input: { title: string; brief: string; key: string; model?: BotWorkModel; slot?: string; worker?: string }): Promise<BotWorkStarted> {
     const brief = input.brief.trim()
-    if (!brief) throw new BotEngineError('invalid_params', 'thread_create (kind "subagent") needs a brief.')
     // Only a turn whose start may hand out work (`BOT_TURN_KINDS`): the chat, work and scheduled runs, never a run started
     // by hand, a start no build names, or a chain a webhook request started (`webhookRooted`).
     const setting = this.store.activation(from)
     if (!setting || setting.botId !== botId || !turnRightsOf(setting).workStart || this.webhookRooted(setting)) throw new BotEngineError('invalid_params', "You can't hand out work from here. Do it yourself, or say in your reply what should be done.")
+    const asked = this.personalOwnerChat(setting)
+    if (!brief && !(asked && input.title.trim())) throw new BotEngineError('invalid_params', `thread_create (kind "subagent") needs a ${asked ? 'title' : 'brief'}.`)
     const title = input.title.replace(/\s+/g, ' ').trim().slice(0, MAX_WORK_TITLE_CHARS) || summarise(brief)
     // A custom slot the owner set up for jobs like this one: it needs no words of the owner's, since the owner made it
     // for this. One the bot doesn't have starts nothing, and the bot is told which it has.
@@ -15779,7 +15826,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // A retry from a later turn answers the new request.
     const source = managedAsk && read.length > 1 ? this.ownerAsks.messageFor(botId, managedAsk) : undefined
     const replyTo = source && read.includes(source) ? source : latest
-    const trigger: Extract<BotActivationTrigger, { kind: 'work' }> = { starter: setting.trigger.starter, kind: 'work', input: brief, title, ...(replyTo ? { replyTo } : {}), ...(managedAsk ? { managedAsk } : {}), from, ...(slot ? { slot } : {}) }
+    const trigger: Extract<BotActivationTrigger, { kind: 'work' }> = { starter: setting.trigger.starter, kind: 'work', input: asked ? workRequestText(title, brief, this.ownWordsOf(setting)) : brief, title, ...(replyTo ? { replyTo } : {}), ...(managedAsk ? { managedAsk } : {}), from, ...(slot ? { slot } : {}) }
     if (input.worker && managedAsk && this.personalOwnerChat(setting)) trigger.worker = input.worker
     // A model the owner asked for this work alone is its own pick for good, kept on its activation; the work line names
     // it when it is not the row's.
@@ -18996,6 +19043,9 @@ export function withoutRuntimePlaceholder(text: string): { text: string; cut: bo
 /** The runtime's placeholder as a whole paragraph, in any case, with or without its full stop. */
 const RUNTIME_PLACEHOLDER_PATTERN = /^no response requested\.?$/i
 
+/** The chat message of a reply posted while its turn went on with the owner's next message (`keepReplyBeforeSteer`). */
+const replyBeforeSteerId = (activationId: string, messageId: string): string => `bm_${activationId}_r_${messageId}`
+
 /**
  * What a chat turn that held a `draft` replies: what it wrote after it (`text`), or the draft as it was when it wrote
  * nothing more (no words, `[SILENT]`, or the runtime's placeholder).
@@ -19019,7 +19069,7 @@ function withQuestions(body: string, questions: readonly Pick<BotQuestionRow, 's
  * conversation, answered in the one reply the turn is writing, never as a separate request.
  */
 export function chatSteerText(messages: readonly string[]): string {
-  return `${mousseMessage({ from: 'owner', reply: 'required' }, messages.join('\n\n'))}\n\nThe owner wrote this while you were answering, and is waiting. Only your last reply this turn stays in the chat, and nothing you wrote before it. So answer everything in one fresh reply, their earlier messages included, and first give whatever longer job is still left to your own work.`
+  return `${mousseMessage({ from: 'owner', reply: 'required' }, messages.join('\n\n'))}\n\nThe owner wrote this while you were answering, and is waiting. Only your last reply this turn stays in the chat, apart from one that links a file: they have that already, so don't repeat it. Answer everything else in one fresh reply, their earlier messages included, and first give whatever longer job is still left to your own work.`
 }
 
 /** Keeps `key` in a small in-memory set, dropping the oldest past 512 (a restart forgets: the reply is then written as typed). */

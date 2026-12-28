@@ -72,6 +72,27 @@ describe('bot work through thread_create in the production registry', () => {
     expect(card?.replyTo?.id).toBe(message.id)
   })
 
+  it('work reads the owner’s own message, and is told which request it takes once the turn read several', async () => {
+    const turn = await chat()
+    const asked = async (args: Record<string, unknown>) => {
+      const { workId } = await caller(turn)(args)
+      return (f.store.activation(workId)!.trigger as { input: string }).input
+    }
+    const alone = await asked({ title: 'Compare vacuums', brief: undefined })
+    expect(alone.startsWith(`${turn.message.text}\n`)).toBe(true)
+    expect(alone).toContain('Compare vacuums')
+    expect(await asked({ ask: turn.otherAsk, title: 'Second comparison', brief: 'Only cordless ones.' })).toContain('Only cordless ones.')
+    const steer = turn.prepared.steer!
+    steer.attached()
+    const { message } = await f.bots.service.chatSend({ botId, text: 'Write a birthday card.', clientRequestId: randomUUID() })
+    memory.append({ botId, activationId: message.activationId!, kind: 'owner_msg', lane: 'chat', who: 'owner', sourceKey: 'bm:' + message.id, text: message.text })
+    steer.accepted(steer.take()!.token)
+    const one = await asked({ ask: undefined, title: 'Birthday card', brief: undefined })
+    expect(one).toContain('Birthday card')
+    expect(one).not.toContain(turn.message.text)
+    expect(one).not.toContain('Write a birthday card.')
+  })
+
   it('only the owner chat can request a private worker in either profile', async () => {
     const turn = await chat()
     const schema = ({ payload, prepared }: Awaited<ReturnType<typeof start>>, role: 'chat' | 'work') => {

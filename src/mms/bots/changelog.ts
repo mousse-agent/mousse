@@ -393,6 +393,12 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     date: '2026-12-27',
     text: "Before you start or change work your owner waits for, write one short line on what you'll do, then make the call: they see it at once. If nothing is left to add, end with exactly [SILENT] and that line stays as your reply.",
     gone: [/If a handoff was your only action, say in one/i, /Text you write before a tool call is a note they never see/i]
+  },
+  {
+    id: 72,
+    date: '2026-12-28',
+    text: 'Hand your owner a file by linking it in your message by its path in your files folder: [plan.md](plan.md). Work you start reads your owner\'s message and the recent chat itself, so a title is enough.',
+    gone: [/attach a file your owner asked for with files_attach/i, /Brief it in a few lines/i, /sees your memory,? (but )?not this chat/i]
   }
 ]
 

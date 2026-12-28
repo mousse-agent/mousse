@@ -106,6 +106,12 @@ function fileId(path: string): string | undefined {
   }
 }
 
+/** A file handed to the owner, as it is now: one that is not there, or can't be delivered, counts as missing. */
+export function withFileId(file: { name: string; path: string; source?: string }): BotWaitingFile {
+  const id = fileId(file.path)
+  return { ...file, kind: 'file', ...(id ? { fileId: id } : {}) }
+}
+
 /**
  * Tool pictures can be incidental. Only an explicit handoff is evidence for closing a request. A file saved again at its
  * path is the same handoff in its latest version, also under a new `fileId`: many tools save by replacing the file.
@@ -138,10 +144,7 @@ export function keepToolFiles(waiting: BotWaitingFiles, files: ReadonlyArray<Kep
   const held = waiting.read()
   const kept = files.slice(0, roomOf(held).any)
   if (!kept.length) return []
-  const added = kept.map((file): BotWaitingFile => {
-    const id = fileId(file.path)
-    return { ...file, kind: 'file', ...(id ? { fileId: id } : {}) }
-  })
+  const added = kept.map(withFileId)
   const prior = held.filter((file) => file.kind !== 'lost' &&
     !(file.fileId && added.some((next) => next.fileId === file.fileId) && missingToolFile(file)))
   waiting.write([...prior, ...added])

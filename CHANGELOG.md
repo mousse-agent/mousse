@@ -20,6 +20,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Agents and bots now link every pull request they mention, so you can open it from the reply.
 - Your bot tells you what it is about to do right away when you give it a longer job, and that line stays in the chat.
 - Your bot does longer jobs beside the chat, several at once if you ask for several, so it stays free to answer you.
+- When you send your bot several requests in a row, each finished file reaches you right away. Before, they all waited for the last one.
+- Your bot reads less of each page when it looks things up, and switches to another search when one stops working, so research is quicker and uses less.
 - Your bot reuses what it learned in earlier work for a related request, also after a restart, and keeps each request separate.
 - When one request changes something another depends on, such as a date or an allergy, your bot checks the other work too.
 - Your bot can handle separate requests in one project thread, and stop or report on each one on its own.

@@ -1741,7 +1741,7 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create subagent": "lacks failed: Work needs a brief that stands on its own.",
+   "thread_create subagent": "lacks failed: Work needs a title.",
    "thread_create thread": "held",
    "computer_list": "held",
    "model_list": "held",
@@ -1981,7 +1981,7 @@
    "asks_save"
   ],
   "dispatch": {
-   "thread_create subagent": "lacks failed: Work needs a brief that stands on its own.",
+   "thread_create subagent": "lacks failed: Work needs a title.",
    "thread_create thread": "held",
    "computer_list": "held",
    "model_list": "held",

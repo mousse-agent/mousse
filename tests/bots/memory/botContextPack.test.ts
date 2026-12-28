@@ -84,3 +84,34 @@ describe('the chat pack', () => {
       .rejects.toMatchObject({ code: 'bot_journal_failed' })
   })
 })
+
+describe('the pack of work the chat started', () => {
+  it('holds the recent chat as the turn that started it had it, and the messages that turn read when there were several', () => {
+    const fx = memoryFixture()
+    const { packs } = provider(fx)
+    chat(fx, 1, 10)
+    fx.message({ botId: 'ada', id: 'r1', author: 'bot', kind: 'run_report', text: 'An old report.', activationId: 'run-0' })
+    fx.message({ botId: 'ada', id: 'o2', author: 'owner', text: 'Plan the trip.', activationId: 'act-2' })
+    fx.message({ botId: 'ada', id: 'o3', author: 'owner', text: 'And a packing list.', activationId: 'act-2' })
+    fx.message({ botId: 'ada', id: 'o4', author: 'owner', text: 'Something for later.', activationId: 'act-3' })
+    const pack = (several?: true) => packs.runPackNow({ botId: 'ada', activationId: 'run-1', chat: { turn: 'act-2', ...(several ? { several } : {}) } })
+    for (const text of [pack(), pack(true)]) {
+      expect(text).toContain('Question 1.')
+      expect(text).toContain('An old report.')
+      expect(text).not.toContain('Something for later.')
+    }
+    // Its one message is the work's request itself.
+    expect(pack()).not.toContain('Plan the trip.')
+    expect(pack(true)).toMatch(/Question 1\.[\s\S]*Plan the trip\.[\s\S]*And a packing list\./)
+  })
+
+  it('keeps the newest of a long chat and says where a long message goes on', () => {
+    const fx = memoryFixture()
+    const { packs } = provider(fx)
+    for (let n = 1; n <= 12; n += 1) chat(fx, n, 700)
+    const text = packs.runPackNow({ botId: 'ada', activationId: 'run-1', chat: { turn: 'act-13' } })
+    expect(text).toContain('Answer 12 first sentence.')
+    expect(text).toMatch(/memory_read j\d+ shows it all/)
+    expect(text.length).toBeLessThan(24_000)
+  })
+})
