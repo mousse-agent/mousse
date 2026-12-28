@@ -9,7 +9,7 @@ import { consentStandIn, GROUP_CONFIRMATION, SIMULATED } from '../scripts/groups
 import { Desktop } from '../scripts/groups-bench/desktop.mjs'
 import { Server } from '../scripts/groups-bench/server.mjs'
 import { addressOf, pairPhone, setPhoneAccess, turnOnNetworking } from '../scripts/groups-bench/pairing.mjs'
-import { APPROVAL_CALLS, lacking, notOffered, ownerKeyOf, person, PHONE_ROUTES, PRIVATE_CALLS, readOffers, ROUTES_FILE, serverBots, serverPrivate, serverRoles } from '../scripts/groups-bench/joint.mjs'
+import { APPROVAL_CALLS, groupsOn, lacking, notOffered, ownerKeyOf, person, PHONE_ROUTES, PRIVATE_CALLS, readOffers, ROUTES_FILE, serverBots, serverPrivate, serverRoles } from '../scripts/groups-bench/joint.mjs'
 import { DatabaseSync } from 'node:sqlite'
 import { spawnSync } from 'node:child_process'
 import { BASIC, chosen, jointSummary, notOfferedYet, PHONE_HALF, phoneHalf, runScenarios, scenarioReport } from '../scripts/groups-bench/joint-run.mjs'
@@ -440,4 +440,12 @@ describe('the Group made by the desktop app', () => {
     const server = new Server({ binary: '/bin/false', folder: folder(), log: () => {} }) as any
     await expect(server.creatorCode(300)).rejects.toThrow(/setup link and code for its creator: not within/)
   })
+})
+
+it('counts no Group on a server that has made no folder for them yet, and those it has', () => {
+  const data = folder()
+  expect(groupsOn(data)).toEqual([])
+  mkdirSync(join(data, 'spaces', 'ab'.repeat(16)), { recursive: true })
+  mkdirSync(join(data, 'spaces', 'not-a-group'), { recursive: true })
+  expect(groupsOn(data)).toEqual(['ab'.repeat(16)])
 })

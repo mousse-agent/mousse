@@ -166,6 +166,9 @@ export async function readOffers({ checkout, desktop, member }) {
  * `client.sqlite`, the raw 32 bytes the server's command line also reads). Only while that client is stopped: it holds
  * its database alone while it runs.
  */
+/** The Groups the server has files for: none while it has made no folder for them yet. */
+export const groupsOn = (data) => (existsSync(join(data, 'spaces')) ? readGroups(data) : [])
+
 export function ownerKeyOf(folder, group) {
   const db = new DatabaseSync(join(folder, 'client.sqlite'), { readOnly: true })
   try {
@@ -208,13 +211,13 @@ export async function createJointWorld({ up, needs, place, step, FaultProxy, che
     }),
   ])
   await step(`Mina makes ${GROUP} on the server in the desktop app, with its setup link and code`, 'desktop screen', async () => {
-    const before = new Set(readGroups(server.data))
+    const before = new Set(groupsOn(server.data))
     await server.start()
     const setup = await server.creatorCode()
     await desktop.start()
     await desktop.enter()
     await desktop.makeServerGroup(GROUP, setup)
-    group = await until('the server holds the new Group', 60_000, () => readGroups(server.data).find((one) => !before.has(one)))
+    group = await until('the server holds the new Group', 60_000, () => groupsOn(server.data).find((one) => !before.has(one)))
     await until('the desktop lists the Group', 60_000, async () => ((await desktop.request('groups.list', {})).groups ?? []).some((one) => one.name === GROUP) || undefined)
   })
   const made = { group, general: readGeneral(server.data, group) }
