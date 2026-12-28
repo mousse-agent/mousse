@@ -168,6 +168,14 @@ it('lets a Group bot\'s own save finish after it ended the session it was sent u
   await expect(ended.save()).rejects.toMatchObject({ code: 'cannot_check' })
   expect(ended.sent).toEqual([])
   expect(ended.f.writes).toEqual([])
+  const changed = saving(() => ({}))
+  let first = true
+  changed.f.port.classify = async () => first ? (first = false, owner) : group
+  await expect(changed.save()).rejects.toMatchObject({ code: 'cannot_check' })
+  expect(changed.sent).toEqual([])
+  expect(changed.f.writes).toEqual([])
+  await expect(changed.save()).resolves.toMatchObject({ personal: false })
+  expect(changed.sent).toEqual([change])
 })
 
 it('withholds an owner response and blocks a save when the same member rejoins', async () => {
