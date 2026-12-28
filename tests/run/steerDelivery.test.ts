@@ -29,7 +29,7 @@ import type { ChatMessage } from '../../src/shared/types'
 import type { Starter } from '../../src/shared/access'
 import { newId } from '../../src/shared/net'
 import { putTakeaway } from '../../src/mms/run/delegation/forkedSubagent'
-import { phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
+import { kill, phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
 
 vi.setConfig({ testTimeout: 60_000 })
 
@@ -403,6 +403,32 @@ describe('a steer reaches a live turn through its delivery, exactly once', () =>
     await w.send('go on')
     await waitFor(() => w.adapter.prompts.includes('C'), 'C runs')
     expect(w.adapter.prompts.filter((prompt) => prompt === 'C')).toHaveLength(1)
+  })
+
+  // A notice is shown to nobody, so nobody could resend it: it is told again rather than never.
+  it.each(['the daemon is killed', 'the turn ends without saying whether it read it'])('a notice steered into a turn whose provider owns it goes again as its own turn when %s', async (end) => {
+    const w = world()
+    w.adapter.mode = 'own'
+    w.adapter.holdPrompts.add('first')
+    void w.send('first').catch(() => undefined)
+    await waitFor(() => w.adapter.prompts.includes('first'), 'the first turn')
+    const row = w.d.engine.inbox.append({ starter: 'local', threadId: w.thread.id, kind: 'reconcile_notice', payload: { text: 'The build is green.' } })
+    const effect = w.d.engine.outbox.enqueue({ threadId: w.thread.id, runId: w.d.engine.getActiveRun(w.thread.id)!.runId, kind: 'turn.steer', availableAt: new Date(Date.now() + 3_600_000).toISOString(), payload: { starter: 'local', runId: w.d.engine.getActiveRun(w.thread.id)!.runId, threadId: w.thread.id, text: 'x', inboxIds: [row.inboxId] } })
+    w.d.engine.inbox.markDelivered([row.inboxId], effect.effectId)
+    ;(w.d.orch as any).executeTurnSteerEffect(effect)
+    w.d.engine.outbox.cancel(effect.effectId, new Date().toISOString(), 'test')
+    await waitFor(() => w.queue()[0] !== undefined && w.d.engine.queue.ownership(w.queue()[0]!.id)?.state === 'provider_owned', 'the provider to own it')
+    expect(w.queue()[0]).toMatchObject({ internal: true, intent: 'steer' })
+
+    let d = w.d
+    if (end === 'the daemon is killed') {
+      await kill(home!, w.d)
+      w.adapter.holdPrompts.clear()
+      d = daemon = phase6Daemon(home!, [w.adapter], { pid: 2, orchestratorBoot: true })
+      d.orch.scheduleStartupQueueRecovery()
+    } else w.adapter.release('first')
+    await waitFor(() => d.engine.inbox.get(row.inboxId)!.status === 'acknowledged' && d.engine.queue.list(w.thread.id).length === 0, 'the notice to be read')
+    expect(w.adapter.prompts.filter((prompt) => prompt.includes('The build is green.'))).toHaveLength(1)
   })
 
   it('Dismiss drops an uncertain steer for good', async () => {

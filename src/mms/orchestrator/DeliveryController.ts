@@ -253,6 +253,12 @@ export class DeliveryController implements TurnDeliveryPort {
     if (!pending) return
     this.batches.delete(token)
     this.settleExtras(pending, 'release')
+    // A hidden message is queued again (`markUncertain`): as after a refusal, this provider turn is not offered it over
+    // and over.
+    if (pending.rows.some((item) => item.internal)) {
+      this.midTurnClosed = true
+      this.autoTried = pending.attempt
+    }
     for (const item of pending.rows) this.options.queue.markUncertain(item.id, token)
     // A bot note is the bot's own: it waits for its dispatch's end there, never twice in this turn.
     for (const note of pending.bot) this.options.bot?.handedBack(note.token)
