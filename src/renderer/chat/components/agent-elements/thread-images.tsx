@@ -7,7 +7,7 @@ import { pictureFailureLine, webPictureFailureLine, type PictureFailure } from "
 import { REPLY_IMAGE_MAX_BYTES } from "../../../../shared/replyImages";
 import { useWebPicture, webPictureLink, webPictureUrl } from "../../../lib/webPictures";
 import { PictureNotShown, WebPictureNotShown } from "./picture-not-shown";
-import { IN_LINE_PICTURE_HEIGHT, pictureFrame, type PictureFrame as Frame } from "../../../lib/pictureFrame";
+import { IN_LINE_PICTURE_HEIGHT, LIKELY_IN_LINE, pictureFrame, type PictureFrame as Frame } from "../../../lib/pictureFrame";
 import { useNearViewport } from "../../../lib/nearViewport";
 import type { MarkdownImages } from "./markdown";
 import { MessageImage } from "./message-image";
@@ -58,9 +58,6 @@ function rememberSize(key: string, size: { width: number; height: number }): voi
   shownSizes.set(key, size);
   if (shownSizes.size > KEPT_SIZES) shownSizes.delete(shownSizes.keys().next().value!);
 }
-
-/** Addresses that usually are a badge or an icon. */
-const LIKELY_IN_LINE = /\.svg\b|badge|shields\.io|favicon|\bicons?\b/i;
 
 /**
  * One box for a picture of a reply, from the moment it is named: the same while it is read, once it is shown, and if it

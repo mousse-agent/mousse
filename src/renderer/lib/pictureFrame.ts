@@ -4,6 +4,9 @@ import { pictureBox, type PictureBounds, type PictureInfo } from '../../shared/p
 /** A picture up to this tall is an icon or a badge: it stays in its line of words, at its own size. */
 export const IN_LINE_PICTURE_HEIGHT = 48
 
+/** Addresses that usually are a badge or an icon: one from the web whose size is not known waits in its line. */
+export const LIKELY_IN_LINE = /\.svg\b|badge|shields\.io|favicon|\bicons?\b/i
+
 export interface PictureFrame {
   className: string
   style?: CSSProperties

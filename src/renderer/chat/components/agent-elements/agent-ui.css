@@ -1272,6 +1272,21 @@ a.an-md-image-web:focus-visible {
 .an-md-td :is(.an-md-picture, .bot-image.is-inline):not(.is-sized) {
   height: 135px;
 }
+/* Pictures with no words between them share their line, as many as fit; a row with a badge or a link in it is words. */
+.an-md-pictures {
+  display: contents;
+}
+.an-md-pictures:not(:has(> .is-in-line, > :not(.an-md-picture, .bot-image))) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 10px 0;
+}
+.an-md-pictures:not(:has(> .is-in-line, > :not(.an-md-picture, .bot-image))) > * {
+  flex: none;
+  margin: 0;
+}
 /* An icon or a badge (pictureFrame.ts) stays in its line of words. */
 :is(.an-md-picture, .bot-image.is-inline).is-in-line {
   display: inline-flex;
@@ -1288,6 +1303,7 @@ a.an-md-image-web:focus-visible {
 :is(.an-md-picture, .bot-image.is-inline).is-in-line.is-failed {
   width: auto !important;
   height: auto;
+  padding: 0;
   aspect-ratio: auto !important;
 }
 .an-md-picture.is-failed:not(.is-in-line) > .an-md-image-blocked {

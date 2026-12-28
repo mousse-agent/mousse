@@ -102,6 +102,14 @@ describe('an image file a reply shows', () => {
     expect(item.textContent!.trim()).toBe('six  seven')
   })
 
+  it('shares its line with the pictures beside it, and never with words', async () => {
+    const [A, B, C] = ['a', 'b', 'c'].map((name) => `![${name}](/home/me/${name}.png)`)
+    await act(async () => root.render(createElement(MessageList, { messages: reply(`One ${A} two ${B} ${C}${A}\n${B} three\n\n- ${A} ${C}`), status: 'ready', threadId: 'thread-1' })))
+    const names = (element: Element) => [...element.querySelectorAll('img')].map((image) => image.alt).join('')
+    expect([...host.querySelectorAll('.an-md-pictures')].map((row) => [names(row), row.textContent!.trim()])).toEqual([['bcab', ''], ['ac', '']])
+    expect(host.querySelector('.an-md-p')!.textContent!.replace(/\s+/g, ' ')).toBe('One two three')
+  })
+
   it('waits in a box of its own, and one from the web that turns out tiny, or is named like a badge, stays in its line', async () => {
     const draws = (label: string, width: number, height: number) => act(async () => {
       const image = host.querySelector<HTMLImageElement>(`img[alt="${label}"]`)!

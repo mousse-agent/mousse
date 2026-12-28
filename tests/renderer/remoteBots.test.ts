@@ -1748,6 +1748,32 @@ describe('a picture a bot of another computer names in its words by its full pat
     expect(fake.calls.filter(([name]) => name === 'webPicture')).toEqual([])
   })
 
+  it('keeps a likely badge from the web in its line while it is read, once it shows and when it can\'t be', async () => {
+    const [badge, gone] = ['https://example.com/badge.png', 'https://example.com/gone.svg']
+    let answer = () => {}
+    vi.mocked(fake.client.remoteWebPicture).mockImplementation(async (_botId, _messageId, address) => {
+      await new Promise<void>((resolve) => { answer = resolve })
+      if (address === gone) throw Object.assign(new Error('slow'), { code: 'web_picture_failed', details: { reason: 'web_too_slow' } })
+      return { path: '/home/me/.mousse/bots/remote-files/badge.png', name: 'badge.png', size: 4, kept: true as const }
+    })
+    const box = () => host.querySelector<HTMLElement>('.bot-image.is-inline')!
+    for (const [id, address] of [[1, badge], [2, gone]] as const) {
+      if (id === 1) await open(maker(), [message(id, { text: `Checks ![Build](${address}) pass` })])
+      else await act(async () => fake.emit.message(BOT, message(id, { text: `Checks ![Cover](${address}) pass` })))
+      await settle()
+      const drawn = [...host.querySelectorAll<HTMLElement>('.bot-image.is-inline')].at(-1)!
+      expect([drawn.classList.contains('is-in-line'), drawn.classList.contains('is-empty')]).toEqual([true, true])
+      answer()
+      await settle()
+    }
+    const image = box().querySelector('img')!
+    Object.defineProperties(image, { naturalWidth: { value: 104 }, naturalHeight: { value: 20 } })
+    await act(async () => { image.dispatchEvent(new Event('load')) })
+    expect([box().classList.contains('is-in-line'), box().style.width]).toEqual([true, '104px'])
+    const failed = host.querySelector('a.an-md-image-web')!.parentElement!
+    expect([failed.classList.contains('is-in-line'), failed.classList.contains('is-failed')]).toEqual([true, true])
+  })
+
   it('says why a picture from the web can\'t be shown beside its link, in the box it had while it was read', async () => {
     const address = 'https://example.com/ferry.jpg'
     vi.mocked(fake.client.remoteWebPicture).mockRejectedValue(Object.assign(new Error('slow'), { code: 'web_picture_failed', details: { reason: 'web_too_slow' } }))

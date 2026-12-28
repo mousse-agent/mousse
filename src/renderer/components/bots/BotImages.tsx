@@ -16,7 +16,7 @@ import { webImageAddress } from '../../../shared/replyImages'
 import { UNKNOWN_COMPUTER_NAME } from '../../lib/computers'
 import { PictureNotShown, WebPictureNotShown } from '../../chat/components/agent-elements/picture-not-shown'
 import { asPictureInfo, type PictureInfo } from '../../../shared/pictureInfo'
-import { pictureFrame, type PictureFrame } from '../../lib/pictureFrame'
+import { LIKELY_IN_LINE, pictureFrame, type PictureFrame } from '../../lib/pictureFrame'
 import { localImagePath } from '../../../shared/replyImages'
 import { useNearViewport } from '../../lib/nearViewport'
 import { useHeldShape, type PictureShape } from './heldShape'
@@ -106,7 +106,7 @@ export function useFailedFileImages(paths: readonly string[]): ReadonlySet<strin
  * One thumbnail. `url` is the picture (a file's once read, or a `data:` image); without one the box shows empty
  * (still reading, or a file not sent yet) or, when the file can't be read, its name.
  */
-function Thumb({ id, url, name, failed, className, broken: whenBroken, style, boxRef, why, onRetry, original, size }: { id: string; url?: string; name?: string; failed?: boolean; className?: string; broken?: ReactNode; style?: CSSProperties; boxRef?: (element: HTMLElement | null) => void; why?: string; onRetry?: () => void; original?: LightboxImage['original']; size?: PictureInfo }) {
+function Thumb({ id, url, name, failed, className, broken: whenBroken, style, boxRef, why, onRetry, original, size, onShown }: { id: string; url?: string; name?: string; failed?: boolean; className?: string; broken?: ReactNode; style?: CSSProperties; boxRef?: (element: HTMLElement | null) => void; why?: string; onRetry?: () => void; original?: LightboxImage['original']; size?: PictureInfo; onShown?(shape: PictureShape): void }) {
   const gallery = useImageGallery()
   const [open, setOpen] = useState(false)
   // Broken is that picture only: a file read again gives a new one.
@@ -125,7 +125,8 @@ function Thumb({ id, url, name, failed, className, broken: whenBroken, style, bo
   const image: LightboxImage = { id, url, filename: label, ...(original ? { original } : {}), ...(size ? { size: { width: size.width, height: size.height } } : {}) }
   return <>
     <button ref={boxRef} type="button" className={classes} style={style} title={label} aria-label={label ? `Open image: ${label}` : 'Open image'} onClick={() => (gallery ? gallery.open(image) : setOpen(true))}>
-      <img src={url} alt={label ?? ''} loading="lazy" decoding="async" draggable={false} onError={() => setBrokenUrl(url)} />
+      <img src={url} alt={label ?? ''} loading="lazy" decoding="async" draggable={false} onError={() => setBrokenUrl(url)}
+        onLoad={onShown && (({ currentTarget }) => onShown({ width: currentTarget.naturalWidth, height: currentTarget.naturalHeight }))} />
     </button>
     {!gallery && <ImageLightbox open={open} onClose={() => setOpen(false)} images={[image]} />}
   </>
@@ -179,7 +180,11 @@ function RemoteThumb({ botId, remote, name, computer, info }: { botId: string; r
 function WebThumb({ botId, messageId, src, name, computer, info }: { botId: string; messageId: string; src: string; name?: string; computer: string; info?: PictureInfo }) {
   const [box, setBox] = useState<HTMLElement | null>(null)
   const near = useNearViewport(box)
-  const frame = inlineBox(useHeldShape(botWebPictureId(messageId, src), info), info)
+  const held = useHeldShape(botWebPictureId(messageId, src), info)
+  // A likely badge waits in its line, and takes the size it turns out to have.
+  const [shown, setShown] = useState<PictureShape>()
+  const inLine = !held && LIKELY_IN_LINE.test(src)
+  const frame = inLine && !shown ? { className: 'is-inline is-in-line' } : inlineBox(held ?? (inLine ? shown : undefined), info)
   // Drawn as wide as its box by the computer that keeps it; the preview reads the picture as it is.
   const drawn = pictureRequestWidth(typeof frame.style?.width === 'number' ? frame.style.width : INLINE_BOUNDS.maxWidth)
   const state = useWebPicture({ kind: 'bot', id: botId }, messageId, src, () => readBotWebPicture(botId, messageId, src, drawn), near)
@@ -190,7 +195,7 @@ function WebThumb({ botId, messageId, src, name, computer, info }: { botId: stri
   </span>
   if (state.step === 'failed' && link) return framed(webPictureFailureLine(state.reason, computer))
   const broken = link ? framed(webPictureFailureLine('not_picture', computer)) : undefined
-  return <Thumb id={botWebPictureId(messageId, src)} url={state.step === 'ready' ? state.url : undefined} name={name} failed={state.step === 'failed'} {...frame} broken={broken} boxRef={setBox}
+  return <Thumb id={botWebPictureId(messageId, src)} url={state.step === 'ready' ? state.url : undefined} name={name} failed={state.step === 'failed'} {...frame} broken={broken} boxRef={setBox} onShown={inLine ? setShown : undefined}
     original={() => botWebOriginalUrl(botId, messageId, src)} size={info} />
 }
 
