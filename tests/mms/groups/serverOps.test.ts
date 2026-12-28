@@ -108,6 +108,7 @@ describe('private server operations (D4)', () => {
     const add = { action: 'add', operationId: 'n1', group: 'f'.repeat(32), memberId } as const
     expect(validReply('groups.devices', add, { operationId: 'n1', state: 'pending', requestId, comparison: 'ab', expires: 1 })).toBe(true)
     expect(validReply('groups.devices', add, { operationId: 'n2', state: 'added', groupId })).toBe(false)
+    const locator = 'mousse://spaces/device#msd2_test'
     const linked = { action: 'add', operationId: 'n1', locator } as const
     expect(validInput('groups.devices', linked)).toBe(true)
     // A link or the IDs, never both: which of them is meant would not be clear.
