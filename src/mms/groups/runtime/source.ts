@@ -4,6 +4,8 @@ import type { GroupPermissionSource } from '../registerPermissions'
 import { privateMethods, privateRuntime } from './private'
 import { createRoleHandlers } from './roles'
 import { privateCapabilities } from './session'
+import { approvalMethods, approvalHandlers } from './nativeApprovals'
+import { requestMethods, nativeRequestHandlers } from './nativeRequests'
 
 const roleMethods = ['groups.roles.list', 'groups.roles.save', 'groups.roles.remove', 'groups.rights.read', 'groups.rights.save'] as const
 const validId = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value)
@@ -15,7 +17,7 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
     return groups
   }
   return {
-    methods: [...roleMethods, ...privateMethods],
+    methods: [...roleMethods, ...privateMethods, ...approvalMethods, ...requestMethods],
     subscribe(id, tell) {
       // The window can close before its profile has finished opening.
       let closed = false
@@ -24,7 +26,7 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
         if (closed) return
         const stop = groups.subscribePrivate(({ groupId, reason, what, channelId, conversationId }) => {
           if (closed || groups.profileId !== id || reason !== 'permissions' || !validId(groupId)) return
-          if (what === 'rights' || what === 'roles') {
+          if (what === 'rights' || what === 'roles' || what === 'requests' || what === 'approvals') {
             tell({ groupId, reason, what })
             return
           }
@@ -51,22 +53,34 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
     },
     async available(id, signal) {
       const caps = await (await service(id, signal)).listed()
-      if (signal?.aborted || !caps.includes('groups.features')) return []
+      if (signal?.aborted) return []
+      const approvals = approvalMethods.filter(key => caps.includes(key))
+      if (!caps.includes('groups.features')) return approvals
       const roles = caps.includes('groups.roles') && caps.includes('groups.roles.list')
       const rights = caps.includes('groups.rights.answer') && caps.includes('groups.bots.reply.checked') && caps.includes('groups.rights.read')
-      const offered = roleMethods.filter(key => caps.includes(key) && (key.startsWith('groups.roles.') ? roles : rights))
+      const offered = [
+        ...approvals,
+        ...requestMethods.filter(key => caps.includes(key)),
+        ...roleMethods.filter(key => caps.includes(key) && (key.startsWith('groups.roles.') ? roles : rights))
+      ]
       if (!privateCapabilities(caps)) return offered
       // private-v0 stores drafts on this device. Only an owner stream can offer sync.
       return [...offered, ...privateMethods]
     },
     async resolve(id, groupId, signal) {
-      if (!groupId) return {}
       const groups = await service(id, signal)
+      if (!groupId) {
+        const owner = await groups.approvalSession(signal)
+        return owner && !owner.lifetime.aborted ? approvalHandlers(owner) : {}
+      }
       const session = await groups.permissionSession(groupId, signal)
       if (!session?.still()) return {}
       // The profile offer alone never authorizes a private call. Bind each
       // resolution to this Group's live proof, including reads after a wake.
-      const sealed = await groups.privateSession(groupId, signal).catch(() => undefined)
+      const [sealed, requests] = await Promise.all([
+        groups.privateSession(groupId, signal).catch(() => undefined),
+        groups.requestSession(groupId, signal).catch(() => undefined)
+      ])
       if (signal?.aborted || !session.still()) return {}
       const roles = createRoleHandlers({
         groupId, ...session,
@@ -80,12 +94,15 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
           return { revision: info.revision, botIds: info.bots.filter(bot => !bot.inactive).map(bot => bot.botId) }
         }
       })
+      const scoped = requests && !requests.lifetime.aborted
+        ? { ...roles, ...nativeRequestHandlers(groupId, requests) }
+        : roles
       if (!sealed || sealed.lifetime.aborted) {
-        return session.privateEnabled === undefined ? roles : { ...roles, privateEnabled: session.privateEnabled }
+        return session.privateEnabled === undefined ? scoped : { ...scoped, privateEnabled: session.privateEnabled }
       }
       const lifetime = signal ? AbortSignal.any([signal, sealed.lifetime]) : sealed.lifetime
       const handlers = privateRuntime(groupId, lifetime, sealed.call)
-      return { ...roles, ...handlers }
+      return { ...scoped, ...handlers }
     }
   }
 }
