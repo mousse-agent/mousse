@@ -28,9 +28,15 @@ it('binds the answer to the sealed selection, device, exact join and current ver
   present = false
   expect(await proof()).toBeUndefined()
   present = true
-  roster.roles[0].joins[0].joinId = 'again'
+  // A sealed agreement alone cannot restore access after the role empties or disappears.
+  roster.roles[0].joins = []
+  expect(await proof()).toBeUndefined()
+  roster.roles = []
+  expect(await proof()).toBeUndefined()
+  roster.roles = [{ id: 'role', joins: [{ ...join, joinId: 'again' }] }]
   expect(await proof()).toBeUndefined()
   roster.roles[0].joins[0].joinId = 'then'
+  expect(await proof()).toEqual(original)
   roster.skills[0].text = 'private replacement'
   expect(await proof()).toBeUndefined()
   roster.skills[0].text = 'chosen'
