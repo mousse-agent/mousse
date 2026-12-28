@@ -159,7 +159,7 @@ try {
   await check('a second computer is added with a device link, counts as one member, and an unapproved app cannot open the Group', async () => {
     shown = mina
     await mina.click('Group settings')
-    await mina.click('Advanced')
+    if (!(await mina.has('Add a device'))) await mina.click('Advanced')
     await mina.click('Add a device')
     const deviceLink = await until('there is a device link', 20_000, async () => (await mina.field('Device link')) || undefined)
     const serverFp = await mina.js(`document.querySelector('aside[aria-label="Group settings"] code')?.textContent?.trim()`)
@@ -202,7 +202,7 @@ try {
 
     shown = mina
     await mina.click('Group settings')
-    await mina.click('Advanced')
+    if (!(await mina.has('Add a device'))) await mina.click('Advanced')
     await mina.click('Add a device')
     const unusedLink = await until('there is another device link', 20_000, async () => (await mina.field('Device link')) || undefined)
     await mina.click('Close Group settings')
