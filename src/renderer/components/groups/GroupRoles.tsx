@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { GroupRole, GroupRoles as Roles } from '../../../shared/groupPermissions'
 import { Pencil, RefreshCw, Trash2 } from '../../lib/icons'
-import { changePermissions, permissionsChanged, showPermission, useGroupRead, type Changed } from '../../stores/groupPermissions'
+import { changePermissions, permissionsChanged, showPermission, useGroupRead, useOffered, type Changed } from '../../stores/groupPermissions'
 import { normalizeName, useGroupsStore, validName, type GroupView } from '../../stores/groupsStore'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
@@ -20,6 +20,9 @@ export function GroupRoles({ view }: { view: GroupView }) {
   const { groupId, members } = view.group
   const online = useGroupsStore((s) => s.online)
   const { value, failed, reload } = useGroupRead('groups.roles.list', { groupId })
+  const offers = useOffered(groupId)
+  const mayEdit = !!value?.canEdit && offers('groups.roles.save')
+  const mayRemove = !!value?.canEdit && offers('groups.roles.remove')
   const [editing, setEditing] = useState<Editing>()
   const names = (role: GroupRole) => role.memberIds.map((id) => members.find((m) => m.memberId === id)?.name).filter(Boolean).join(', ')
   if (!value)
@@ -37,7 +40,7 @@ export function GroupRoles({ view }: { view: GroupView }) {
         title={'Roles · ' + value.roles.length}
         description="Give a bot’s abilities to a role instead of to each person. The Group sees when a role changes."
         action={
-          value.canEdit && (
+          mayEdit && (
             <button type="button" className="settings-btn" disabled={!online} onClick={() => setEditing({})}>
               Add role
             </button>
@@ -50,14 +53,18 @@ export function GroupRoles({ view }: { view: GroupView }) {
             title={role.name}
             description={names(role) || 'Nobody yet'}
             control={
-              value.canEdit && (
+              (mayEdit || mayRemove) && (
                 <span className="group-responder-actions">
-                  <button type="button" className="settings-icon-btn" title="Edit" aria-label={'Edit ' + role.name} disabled={!online} onClick={() => setEditing({ role })}>
-                    <Pencil size={14} />
-                  </button>
-                  <button type="button" className="settings-icon-btn" title="Delete" aria-label={'Delete ' + role.name} disabled={!online} onClick={() => setEditing({ role, remove: true })}>
-                    <Trash2 size={14} />
-                  </button>
+                  {mayEdit && (
+                    <button type="button" className="settings-icon-btn" title="Edit" aria-label={'Edit ' + role.name} disabled={!online} onClick={() => setEditing({ role })}>
+                      <Pencil size={14} />
+                    </button>
+                  )}
+                  {mayRemove && (
+                    <button type="button" className="settings-icon-btn" title="Delete" aria-label={'Delete ' + role.name} disabled={!online} onClick={() => setEditing({ role, remove: true })}>
+                      <Trash2 size={14} />
+                    </button>
+                  )}
                 </span>
               )
             }
@@ -78,7 +85,7 @@ function RoleDialog({ view, roles, role, remove, onClose }: Editing & { view: Gr
   // in the Group makes a newer version, also one that leaves this role as it was: that is no reason to begin again.
   const [from, setFrom] = useState(role)
   /** Sent, and never answered: it is finished first, exactly as it was sent. */
-  const [sent, setSent] = useState<number>()
+  const [sent, setSent] = useState<{ version: number; memberIds: string[] }>()
   const [name, setName] = useState(role?.name ?? '')
   const [people, setPeople] = useState(role?.memberIds ?? [])
   const [busy, setBusy] = useState(false)
@@ -90,7 +97,12 @@ function RoleDialog({ view, roles, role, remove, onClose }: Editing & { view: Gr
     setBusy(true)
     setProblem('')
     const about = role?.roleId ?? 'new'
-    const version = sent ?? roles.version
+    // Somebody chosen here who left meanwhile is not on the list any more, and the service takes no role that names them.
+    const change = sent ?? {
+      version: roles.version,
+      memberIds: people.filter((id) => now?.memberIds.includes(id) || group.members.some((m) => m.memberId === id)).sort()
+    }
+    const { version, memberIds } = change
     const answer: Changed<'groups.roles.save' | 'groups.roles.remove'> = remove
       ? await changePermissions('groups.roles.remove', about, { groupId, expectedVersion: version, roleId: role!.roleId })
       : await changePermissions('groups.roles.save', about, {
@@ -98,11 +110,11 @@ function RoleDialog({ view, roles, role, remove, onClose }: Editing & { view: Gr
           expectedVersion: version,
           ...(role ? { roleId: role.roleId } : {}),
           name: normalizeName(name),
-          memberIds: [...people].sort()
+          memberIds
         })
     setBusy(false)
     if ('unknown' in answer) {
-      setSent(version)
+      setSent(change)
       return setProblem(CANT_CONFIRM)
     }
     if ('refused' in answer) {

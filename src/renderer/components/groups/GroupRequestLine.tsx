@@ -1,10 +1,11 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { GroupInfo } from '../../../shared/groups'
 import type { ExactInput, GroupReader, GroupRequest } from '../../../shared/groupPermissions'
 import { changePermissions, permissionsChanged } from '../../stores/groupPermissions'
-import { CANT_CONFIRM, noticeWords, refusedWords } from './groupNotices'
+import { abilityWords, CANT_CONFIRM, noticeWords, readAtEnd, refusedWords } from './groupNotices'
 
 type People = Pick<GroupInfo, 'members' | 'bots'>
+type Press = 'yes' | 'no' | 'cancel' | 'mine'
 
 /** The fields of one step, exactly as they go out. */
 export function ExactFields({ input }: { input: ExactInput }) {
@@ -37,6 +38,8 @@ export function GroupRequestLine({ request, group, me, onOpen, onAskOwner, onAsk
 }) {
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState('')
+  /** What was pressed and never answered: while the request is as it was, only that can be sent again. */
+  const [waiting, setWaiting] = useState<{ what: Press; version: number }>()
   const person = (id?: string) => (id === undefined ? undefined : group.members.find((m) => m.memberId === id)?.name)
   const botName = (id?: string) => (id === undefined ? undefined : group.bots.find((b) => b.botId === id)?.name)
   const bot = botName(request.botId) ?? 'This bot'
@@ -44,20 +47,30 @@ export function GroupRequestLine({ request, group, me, onOpen, onAskOwner, onAsk
   const { notice, confirm, can, requestId } = request
   const { groupId } = request
   const asker = request.askerId === me
+  const ends = confirm?.expires
+  useEffect(() => readAtEnd(groupId, 'requests', ends), [groupId, ends])
+  const left = waiting?.version === request.version ? waiting.what : undefined
+  const off = (what: Press) => busy || (left !== undefined && left !== what)
 
-  async function act(send: () => ReturnType<typeof changePermissions<'groups.requests.cancel' | 'groups.requests.confirm' | 'groups.requests.mine'>>) {
+  async function act(what: Press, send: () => ReturnType<typeof changePermissions<'groups.requests.cancel' | 'groups.requests.confirm' | 'groups.requests.mine'>>) {
     setBusy(true)
     setProblem('')
     const answer = await send()
     setBusy(false)
-    if ('unknown' in answer) return setProblem(CANT_CONFIRM)
+    if ('unknown' in answer) {
+      setWaiting({ what, version: request.version })
+      return setProblem(CANT_CONFIRM)
+    }
+    // Nothing was sent now. What an earlier press left open stays open.
+    if ('refused' in answer && answer.refused === 'not_confirmed') return setProblem(left ? CANT_CONFIRM : refusedWords(answer.refused))
+    setWaiting(undefined)
     if ('refused' in answer) setProblem(refusedWords(answer.refused))
     permissionsChanged({ groupId, what: 'requests' })
   }
-  const cancel = () => act(() => changePermissions('groups.requests.cancel', requestId, { groupId, requestId }))
+  const cancel = () => act('cancel', () => changePermissions('groups.requests.cancel', requestId, { groupId, requestId }))
   const decide = (yes: boolean) =>
-    act(() => changePermissions('groups.requests.confirm', requestId, { groupId, requestId, digest: confirm!.digest, yes }))
-  const mine = () => act(() => changePermissions('groups.requests.mine', requestId, { groupId, requestId }))
+    act(yes ? 'yes' : 'no', () => changePermissions('groups.requests.confirm', requestId, { groupId, requestId, digest: confirm!.digest, yes }))
+  const mine = () => act('mine', () => changePermissions('groups.requests.mine', requestId, { groupId, requestId }))
 
   const words = notice
     ? noticeWords(notice, { bot, owner, toBot: botName(confirm?.toBotId) })
@@ -82,11 +95,11 @@ export function GroupRequestLine({ request, group, me, onOpen, onAskOwner, onAsk
       <span className="group-request-does">
         {deciding && (
           <>
-            <button type="button" className="settings-btn" disabled={busy} onClick={() => void decide(false)}>
+            <button type="button" className="settings-btn" disabled={off('no')} onClick={() => void decide(false)}>
               {passing ? 'Don’t ask' : 'Reject'}
             </button>
-            <button type="button" className="settings-btn ui-btn-primary" disabled={busy} onClick={() => void decide(true)}>
-              {passing ? 'Ask' : confirm.as === 'resource_owner' ? 'Allow Once' : confirm.ability}
+            <button type="button" className="settings-btn ui-btn-primary" disabled={off('yes')} onClick={() => void decide(true)}>
+              {passing ? 'Ask' : confirm.as === 'resource_owner' ? 'Allow Once' : abilityWords(confirm.ability)}
             </button>
           </>
         )}
@@ -106,13 +119,13 @@ export function GroupRequestLine({ request, group, me, onOpen, onAskOwner, onAsk
           </button>
         )}
         {can.includes('do_this_myself') && (
-          <button type="button" disabled={busy} onClick={() => void mine()}>
+          <button type="button" disabled={off('mine')} onClick={() => void mine()}>
             Do this myself
           </button>
         )}
         {/* A step that waits for a yes is ended by its own no. */}
         {can.includes('cancel') && !deciding && (
-          <button type="button" disabled={busy} onClick={() => void cancel()}>
+          <button type="button" disabled={off('cancel')} onClick={() => void cancel()}>
             Cancel
           </button>
         )}
