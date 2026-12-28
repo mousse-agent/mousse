@@ -158,10 +158,7 @@ export type BotRights = Group & {
   botId: string
   version: number
   personal: boolean
-  /**
-   * False: nobody chose here yet, and the list kept by the person who runs this Group bot still decides who can ask it.
-   * The empty `to` says nothing then. Absent or true: what is said here holds.
-   */
+  /** False: nothing was granted yet. That is the same as granted to nobody: no other list ever stands in for it. */
   set?: boolean
   /** The words the Group sees: what it can help with. */
   about: string

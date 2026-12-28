@@ -30,7 +30,7 @@ const holder = (id: string): RightHolder =>
   id.startsWith('role:') ? { kind: 'role', roleId: id.slice(5) } : { kind: 'person', memberId: id.slice(7) }
 
 /** Who may use one ability: only the owner, everyone, or the roles and people chosen. There are no exceptions to write. */
-function Holders({ view, roles, to, onChange, personal, disabled, none, label, unset }: {
+function Holders({ view, roles, to, onChange, personal, disabled, none, label }: {
   view: GroupView
   roles: GroupRole[]
   to: RightHolder[]
@@ -40,13 +40,11 @@ function Holders({ view, roles, to, onChange, personal, disabled, none, label, u
   /** What nobody chosen is called. */
   none: string
   label: string
-  /** Nobody chose yet: nothing is shown as chosen. */
-  unset?: boolean
 }) {
   const everyone = to.some((h) => h.kind === 'everyone')
   const [choosing, setChoosing] = useState(false)
   const chosen = to.filter((h) => h.kind !== 'everyone')
-  const value = everyone ? 'everyone' : choosing || chosen.length ? 'choose' : unset ? 'unset' : 'none'
+  const value = everyone ? 'everyone' : choosing || chosen.length ? 'choose' : 'none'
   const { members } = view.group
   const marks = sameNames(members.map((m) => ({ id: m.memberId, name: m.name })))
   const names = (role: GroupRole) => role.memberIds.map((id) => members.find((m) => m.memberId === id)?.name).filter(Boolean).join(', ')
@@ -95,7 +93,7 @@ function Holders({ view, roles, to, onChange, personal, disabled, none, label, u
 type Form = Pick<BotRights, 'about' | 'skills' | 'abilities' | 'privateAnswers'>
 const formOf = ({ about, skills, abilities, privateAnswers }: Form): Form => ({ about, skills, abilities, ...(privateAnswers ? { privateAnswers } : {}) })
 /** Whether they say the same, whichever version of the Group each was read at. */
-const alike = (a: BotRights, b: BotRights) => JSON.stringify([formOf(a), a.set !== false]) === JSON.stringify([formOf(b), b.set !== false])
+const alike = (a: BotRights, b: BotRights) => JSON.stringify(formOf(a)) === JSON.stringify(formOf(b))
 const changeOf = ({ about, skills, abilities, privateAnswers }: Form, personal: boolean): Omit<BotRightsChange, 'groupId' | 'botId'> => ({
   // A Group bot's words are not changed here, and go back as they were read.
   about: personal ? about.trim() : about,
@@ -141,14 +139,12 @@ function Question({ title, note, children }: { title: string; note?: ReactNode; 
 function SheetForm({ view, form, rights, roles, disabled, onChange }: {
   view: GroupView
   form: Form
-  /** `set: false` until something was chosen in this form too. */
-  rights: Pick<BotRights, 'personal' | 'groupOwner' | 'set'>
+  rights: Pick<BotRights, 'personal' | 'groupOwner'>
   roles: GroupRole[]
   disabled: boolean
   onChange(form: Form): void
 }) {
   const { personal } = rights
-  const unset = rights.set === false
   const { myMemberId, members } = view.group
   const owner = rights.groupOwner !== myMemberId && members.find((m) => m.memberId === rights.groupOwner)?.name
   const ability = (id: string, next: Partial<AbilityRight>) =>
@@ -176,7 +172,7 @@ function SheetForm({ view, form, rights, roles, disabled, onChange }: {
       )}
       <Question
         title="Who can use it?"
-        note={unset ? 'Whoever runs it chooses who can ask it, until you choose here.' : owner ? `Where it isn’t Everyone, ${owner} reads the answers too, as Group owner.` : undefined}
+        note={owner ? `Where it isn’t Everyone, ${owner} reads the answers too, as Group owner.` : undefined}
       >
         {form.abilities.map((a) => (
           <div key={a.abilityId} className="group-ability">
@@ -191,7 +187,6 @@ function SheetForm({ view, form, rights, roles, disabled, onChange }: {
               label={a.name}
               none={personal ? 'Only me' : 'Nobody'}
               to={a.to}
-              unset={unset}
               disabled={disabled}
               onChange={(to) => ability(a.abilityId, { to })}
             />
@@ -242,14 +237,8 @@ const RESULTS: Record<GroupReceiptLine['result'], string> = {
   read: 'Answered', done: 'Done', refused: 'Refused', unknown: 'May have gone through', sent_with_ok: 'Sent with your OK'
 }
 /** For somebody who can't change it: what it helps with, and what they can use. Who else can is not theirs to know. */
-function SheetToRead({ form, owner, chooses }: {
-  form: Form
-  owner?: string
-  /** Who still decides elsewhere whether this person can ask it. */
-  chooses?: string
-}) {
+function SheetToRead({ form, owner }: { form: Form; owner?: string }) {
   const usable = form.abilities.filter((a) => !a.paused)
-  if (chooses) return <p>{chooses} runs this bot and chooses who can ask it.</p>
   return (
     <>
       {form.about && <p className="group-sheet-about">{form.about}</p>}
@@ -451,15 +440,14 @@ function EditSheet({ view, botId, onClose }: { view: GroupView; botId: string; o
             <SheetForm
               view={view}
               form={form}
-              rights={edited ? { ...rights, set: true } : rights}
+              rights={rights}
               roles={roles}
               disabled={busy || !!sent}
               onChange={(next) => setEdited({ from: edited?.from ?? rights, form: next })}
             />
           ) : (
             <SheetToRead
-              form={form}
-              chooses={rights.set === false ? (view.group.members.find((m) => m.memberId === bot.ownerMemberId)?.name ?? 'Its owner') : undefined}
+              form={rights.set === false ? { ...form, abilities: [] } : form}
               owner={rights.personal && bot.ownerMemberId !== view.group.myMemberId ? view.group.members.find((m) => m.memberId === bot.ownerMemberId)?.name : undefined} />
           )}
           {mayAudit && (
