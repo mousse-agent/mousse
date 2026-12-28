@@ -1,5 +1,11 @@
 import { dispatchDelegation, type DelegationSource } from './delegation'
 import type { AbilityPorts } from './abilities'
+import { revisionFromValue } from '../../integrations/revision'
+import { isDeepStrictEqual } from 'node:util'
+
+function record(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+}
 
 type Verified = Awaited<ReturnType<DelegationSource['verified']>>
 type Wake = { groupId: string; requestId: string }
@@ -37,7 +43,7 @@ export class DelegationWakes {
   accept(frame: Record<string, unknown>, take: (id: string, signal: AbortSignal) => Promise<unknown>,
     current: () => boolean) {
     const { groupId, requestId, wakeId } = frame
-    const token = /^[A-Za-z0-9_:.-]{1,128}$/
+    const token = /^[0-9a-f]{32}$/
     if (frame.ev !== 'groups.wake' || Object.keys(frame).length !== 4 ||
         typeof groupId !== 'string' || !/^[0-9a-f]{32}$/.test(groupId) ||
         typeof requestId !== 'string' || !token.test(requestId) ||
@@ -64,8 +70,29 @@ export class DelegationWakes {
               request !== requestId || !ports.active(profile, group)) return
           used = true
           const value = await take(wakeId, signal)
-          if (signal.aborted || !ports.active(profile, group)) return
-          return binding.open(value, signal)
+          if (signal.aborted || !ports.active(profile, group) || !record(value) ||
+              value.groupId !== group || value.requestId !== request || value.wakeId !== wakeId ||
+              Object.keys(value).length !== 5 || !record(value.signed) || !record(value.selection)) return
+          const { signed, selection } = value
+          if (selection.isolatedProfileId !== ports.isolatedProfileId || ports.isolatedProfileId === profile ||
+              !ports.isolatedProfileId || !record(signed.call) || selection.resourceId !== signed.call.resource ||
+              typeof selection.installationId !== 'string' || !selection.installationId ||
+              typeof selection.digest !== 'string' || !/^[a-f0-9]{64}$/.test(selection.digest)) return
+          const job = await binding.open(structuredClone(value), signal)
+          if (!job || job.lifetime.aborted || signal.aborted || !ports.active(profile, group)) return
+          // Only the local profile and the independently verified installation may
+          // be added to the signed step. Never substitute a later step or tool.
+          const expected = signed.kind === 'run'
+            ? { ...signed, profileId: profile, isolatedProfileId: selection.isolatedProfileId }
+            : { ...signed, profileId: profile }
+          if (!isDeepStrictEqual(job.signed, expected)) return
+          if (job.signed.kind === 'run') {
+            const { call, fence } = job.signed
+            const pin = ports.bindings.selected(fence, call.ability, call.resource)
+            if (!pin || pin.profileId !== selection.isolatedProfileId || pin.kind !== call.ability ||
+                pin.installationId !== selection.installationId || revisionFromValue(pin) !== selection.digest) return
+          }
+          return job
         }
       }, requestId, stop.signal)
     }
