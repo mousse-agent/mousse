@@ -26,7 +26,7 @@ export type ConfirmedChange = {
 
 /**
  * Local, profile-bound groups-client only. Never obtain this from a server reply or a window.
- * The shared client verifies the signed logs and keeper, filters delivery before sync, and invalidates
+ * The shared client verifies the Group's signed authority, filters delivery before sync, and invalidates
  * lifetime on loss of confirmation, access changes or profile retirement. No channel fallback.
  */
 export interface ConfirmedGroup {

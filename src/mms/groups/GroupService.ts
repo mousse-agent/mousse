@@ -13,7 +13,9 @@ import {
   type GroupWatchReply
 } from '../../shared/groups'
 import { DomainRpcError } from '../protocol/domainRegistry'
-import { validPermissionInput } from './validation'
+import { validPermissionInput, validPhoneProposal } from './validation'
+import { admissionOps, livePersonal, phoneOps, type PersonalOp, type PersonalProfile, type PhonePeer } from './runtime/livePersonal'
+import { createRoleHandlers } from './runtime/roles'
 import type { GroupAudience, GroupPermissionCalls, GroupPermissionEvent } from '../../shared/groupPermissions'
 import { DelegationWakes } from './runtime/wakes'
 import { sameReader, type OwnerSession } from './runtime/ownerSession'
@@ -38,6 +40,7 @@ const errors = new Set([
   'stale_revision',
   'readers_changed',
   'cannot_check',
+  'not_available',
   'id_conflict',
   'limit',
   'trust_failed',
@@ -79,6 +82,7 @@ const roleOps = ['groups.roles.list', 'groups.roles.save', 'groups.roles.remove'
 const rightOps = ['groups.rights.read', 'groups.rights.save'] as const
 const permissionOps = [...roleOps, ...rightOps, 'groups.features', 'groups.commands.status'] as const
 export type ManagedOp =
+  | PersonalOp
   | (typeof permissionOps)[number]
   | ResponderOp
   | (typeof MANAGED_OPS)[number]
@@ -650,6 +654,69 @@ type WatchFrom = Pick<GroupWatchReply, 'channels' | 'revision'>
 export class GroupService {
   private session?: Session
   readonly phoneReviews = new PhoneReviews()
+  private personalProfile?: PersonalProfile
+  private readonly trackedPhones = new WeakMap<AbortSignal, Set<string>>()
+
+  setPersonalProfile(profile: PersonalProfile) {
+    this.personalProfile = profile
+  }
+
+  async phoneAvailable() {
+    if (!this.personalProfile || this.disposed) return false
+    const caps = await this.listed()
+    return privateCapabilities(caps) && [...admissionOps, ...phoneOps, 'groups.roles.list',
+      'groups.rights.read', 'groups.rights.save'].every(key => caps.includes(key))
+  }
+
+  async phoneRequest(method: string, raw: unknown, peer: PhonePeer) {
+    if (!validPhoneProposal(method, raw) || peer.agent !== false || peer.caller.fullControl !== true ||
+        peer.caller.starter !== peer.caller.node || peer.lifetime.aborted || !peer.evidence()) throw failure('not_available')
+    const input = structuredClone(raw) as { groupId: string }
+    const { groupId } = input
+    const session = await this.permissionSession(groupId, peer.lifetime)
+    if (!session?.still() || !session.roles || !session.rights) throw failure('not_available')
+    const reader = await this.privateSession(groupId, peer.lifetime)
+    if (!reader || reader.lifetime.aborted) throw failure('not_available')
+    const owner = await this.liveOwner(groupId, session, reader.lifetime)
+    if (!owner) throw failure('not_available')
+    const roles = createRoleHandlers({
+      ...session, groupId,
+      current: async signal => {
+        const info = await this.call('groups.info', { groupId }, signal, true)
+        if (info.groupId !== groupId || !session.still() ||
+            (session.watchRevision !== undefined && BigInt(info.revision) < BigInt(session.watchRevision)))
+          throw failure('cannot_check')
+        return { revision: info.revision, role: info.role, botIds: [] }
+      }
+    })
+    const list = roles['groups.roles.list']
+    if (!list) throw failure('not_available')
+    return owner.phone(this.phoneReviews, peer, method, input, () => list({ groupId }, reader.lifetime))
+  }
+
+  async liveOwner(groupId: string, session: { personalOps?: readonly string[]; still(): boolean }, lifetime: AbortSignal) {
+    const profile = this.personalProfile
+    const methods = session.personalOps
+    if (!profile || !methods || !admissionOps.every(op => methods.includes(op))) return
+    return livePersonal({
+      profileId: this.profileId, groupId, lifetime, methods, current: session.still,
+      send: (op, input, signal, guard) => this.clientRequest(op, input, {
+        still: () => !signal.aborted && !lifetime.aborted && session.still() && this.personalProfile === profile &&
+          (!guard || guard())
+      }),
+      track: (period, binding, phoneIdentity) => {
+        const tracked = this.trackedPhones.get(period) ?? new Set<string>()
+        if (tracked.has(binding) || period.aborted) return
+        this.trackedPhones.set(period, tracked)
+        tracked.add(binding)
+        period.addEventListener('abort', () => {
+          if (this.disposed || this.personalProfile !== profile) return
+          void this.clientRequest('groups.personal.phone.revoke', { binding, phoneIdentity, groupIds: [groupId] })
+            .catch(() => this.readers.invalidate(groupId))
+        }, { once: true })
+      }
+    }, profile)
+  }
   private readonly personalOwners = new Map<string, { port: PersonalManagementPort; close(): void }>()
   private readonly calendars = new Map<string, {
     settings: NonNullable<ReturnType<typeof calendarSettings>>
@@ -1848,7 +1915,9 @@ export class GroupService {
     const privateEnabled = typeof reply.private === 'boolean' ? reply.private : undefined
     return { methods, roles, rights, call, still, privateEnabled, ownerTools: enabled('ownerTools'),
       ...(watchRevision !== undefined ? { watchRevision } : {}),
-      personal: personalMethods.filter(enabled) }
+      personal: personalMethods.filter(enabled),
+      personalOps: [...admissionOps, ...phoneOps, ...rightOps].filter(key =>
+        key === 'groups.owner.session' ? caps.includes(key) : enabled(key)) }
   }
 
   /** Only a verified Group grant may authorize a reply, including after a restart. */
@@ -1901,7 +1970,8 @@ export class GroupService {
         if (clear) this.discoveredIds.clear()
         return result
       }
-      const needsChat = op === 'groups.audience' || permissionOps.some(key => key === op)
+      const needsChat = op === 'groups.audience' || permissionOps.some(key => key === op) ||
+        admissionOps.some(key => key === op) || phoneOps.some(key => key === op)
       const result = await this.passing(session, op, input, needsChat, valid, guard)
       if (needsChat && session !== this.session) throw failure()
       return result

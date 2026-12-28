@@ -177,6 +177,7 @@ import { NetEngineService } from './netEngine/NetEngineService'
 import { fullDevices } from './netEngine/fullDevices'
 import { loginStartQuestion } from './netEngine/loginStart'
 import { GroupService } from './groups/GroupService'
+import { digest as groupChoiceDigest } from './groups/abilities/inputs'
 import { GroupResponders } from './groups/bots/GroupResponders'
 import { responderModels } from './groups/bots/responderModel'
 import { GroupsMark } from './groups/groupsMark'
@@ -1995,6 +1996,27 @@ export class MmsProfileServices {
       })
     })
     this.platform.onDispose(() => this.groups.close())
+    if (this.personalBots) this.groups.setPersonalProfile({
+      chat: this.personalBots.service,
+      choices: async signal => {
+        const registry = await this.skillsRegistry.discover({ refresh: true })
+        const skills = []
+        for (const entry of registry.skills) {
+          // Only profile-owned text can be offered. Never include another project's
+          // assets, extension tools, provider settings or the bot's private instructions.
+          if (entry.source !== 'mousse-profile' || !entry.managed || entry.profileId !== this.profileId ||
+              entry.enabled === false || entry.archived || entry.duplicateOf || entry.projectId ||
+              entry.hasScripts || entry.hasAssets || entry.hasReferences || !/^[A-Za-z0-9_:.-]{1,128}$/.test(entry.id)) continue
+          signal.throwIfAborted()
+          const read = await this.skillsRegistry.readSkill(entry.id, {}, registry)
+          if (read.skill.id !== entry.id || !read.content.trim()) continue
+          skills.push({ id: entry.id, name: entry.name, text: read.content,
+            version: entry.revision || groupChoiceDigest(read.content) })
+        }
+        signal.throwIfAborted()
+        return { skills, calendars: [], enabled: ['answer', 'private_answers'] }
+      }
+    })
     const groupMessages = new GroupMessageCache(new MessageVault(join(this.homeDir, 'groups', 'message-cache')))
     this.groups.setMessageCache(groupMessages)
     this.groups.unsent = new UnsentMessages(join(this.homeDir, 'groups', 'unsent'), this.profileId, () => this.managedHosted?.groupsOwner())
