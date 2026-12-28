@@ -245,7 +245,20 @@ export function privateRuntime(
         const pageFloor = result.page.floor ?? '0'
         check(typeof pageFloor === 'string' && /^(0|[1-9]\d{0,18})$/.test(pageFloor))
         check(BigInt(pageFloor) >= BigInt(floor))
-        return result
+        // Rust attaches this device's journal IDs to its own replies, including
+        // the first send. Private reads never request or expose that metadata.
+        // Keep the ordinary page validator strict for every other field.
+        check(Array.isArray(result.page.messages) && result.page.messages.length <= 12)
+        const local = new Set<string>()
+        const messages = result.page.messages.map((message) => {
+          if (!Object.hasOwn(message, 'clientMessageId')) return message
+          const { clientMessageId, ...visible } = message
+          check(id(clientMessageId) && !local.has(clientMessageId))
+          check(visible.memberId === memberId && visible.botId === undefined)
+          local.add(clientMessageId)
+          return visible
+        })
+        return { ...result, page: { ...result.page, messages } }
       },
       lookup(intent) {
         if (intent.kind === 'start') check(channelIds.includes(intent.input.channelId))

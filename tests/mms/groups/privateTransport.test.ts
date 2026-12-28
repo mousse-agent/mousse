@@ -149,6 +149,60 @@ describe('private watch readiness', () => {
   const methods = ['groups.features', 'groups.audience', ...privateNativeMethods]
   const ready = { private: true, methods }
 
+  it('starts and opens the first sealed conversation without exposing the local journal ID', async () => {
+    const sessions = new PrivateSessions()
+    const { row } = client()
+    const audience = { ...row.audience, version: 1 }
+    const preview = { ...channel, memberIds: [ownerId], botIds: [] }
+    const firstReceipt = { ...receipt, sequence: '1' }
+    const message = { memberId, messageId: receipt.messageId, sequence: '1', text: send.text }
+    let enrolled = false
+    let committed: ConfirmedChange | undefined
+    const dispatch: Dispatch = async (method, input) => {
+      if (method === 'groups.features') return ready
+      if (method === 'groups.private.channels') {
+        enrolled = true
+        return { groupId: channel.groupId, memberId, ownerId, channelIds: [channel.channelId] }
+      }
+      if (!enrolled) throw new Error('missing channel readiness')
+      switch (method) {
+        case 'groups.private.status':
+          return committed ?? null
+        case 'groups.private.preview':
+          return audience
+        case 'groups.private.start':
+          if (!validPermissionInput(method, input)) throw new Error('invalid start')
+          committed = { intent: { kind: 'start', input }, conversationId, receipt: firstReceipt }
+          return committed
+        case 'groups.private.list':
+          return { conversations: committed ? [{
+            ...row, audience, head: '1', floor: '0', count: 1, unread: 0,
+            repliers: [{ memberId }], last: { memberId }
+          }] : [] }
+        case 'groups.private.open':
+          return {
+            conversationId, audienceVersion: 1, excludedThrough: '0',
+            page: { ...channel, head: '1', floor: '0',
+              messages: [{ ...message, clientMessageId: send.clientMessageId }] }
+          }
+        default:
+          throw new Error('unexpected operation')
+      }
+    }
+    const session = (await sessions.open(channel.groupId, undefined, dispatch))!
+    const handlers = privateRuntime(channel.groupId, session.lifetime, session.call)
+    const { version } = await handlers['groups.private.preview'](preview)
+    const created = await handlers['groups.private.start']({
+      ...preview, audienceVersion: version, clientMessageId: send.clientMessageId,
+      text: send.text, mentions: []
+    })
+    expect(created.receipt).toEqual(firstReceipt)
+    const opened = await handlers['groups.private.open']({
+      groupId: channel.groupId, conversationId: created.conversation.conversationId
+    })
+    expect(opened.messages).toEqual([message])
+  })
+
   it.each([
     { methods },
     { methods, private: false },
@@ -181,6 +235,24 @@ describe('private watch readiness', () => {
 })
 
 describe('private native dispatch', () => {
+  it.each([
+    { memberId: ownerId },
+    { botId: id('d') },
+    { clientMessageId: 'invalid' },
+    { secret: 'extra' }
+  ])('rejects a foreign or malformed journal annotation on open and history %#', async change => {
+    const { connect, dispatch, page } = native()
+    const result = await page()
+    const message = { ...result.page.messages[0], clientMessageId: send.clientMessageId, ...change }
+    const annotated = () => ({ ...result, page: { ...result.page, messages: [message] } })
+    dispatch['groups.private.open'] = annotated
+    dispatch['groups.private.history'] = annotated
+    const handlers = connect()
+    await expect(handlers['groups.private.open'](place)).rejects.toMatchObject({ code: 'cannot_check' })
+    await expect(handlers['groups.private.history']({ ...place, before: '4' }))
+      .rejects.toMatchObject({ code: 'cannot_check' })
+  })
+
   it('withholds an old watch’s delayed refusal and never retries it against the new watch', async () => {
     const { connect, dispatch, epoch } = native()
     let release!: () => void
