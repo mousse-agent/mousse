@@ -7,12 +7,15 @@ import { type JoinSession, useGroupsStore, validName } from '../../stores/groups
 import { linkResultText } from '../netEngine/plusRows'
 import { openPlusPage, plusWhenOn, startPlusSignIn } from '../netEngine/usePlusAccount'
 import { GroupFact, GroupPane } from './GroupPane'
+import { trustRefused } from './groupReview'
+import { ServerToTrust } from './ServerToTrust'
 import { useGroupJoin } from './useGroupJoin'
 import '../../styles/groups.css'
 
 const titles = {
   paste: undefined,
   review: 'Review invitation',
+  trust: 'Trust this server?',
   signIn: 'Sign in to join this Group',
   name: 'Choose your name',
   status: undefined,
@@ -115,7 +118,8 @@ export function GroupJoinPane({ session, close, shown, engine }: {
   engine?: NetEngineStatus
 }) {
   const flow = useGroupJoin(session, close, shown, engine)
-  const { step, busy, input, preview, pending, error } = flow
+  const { step, busy, input, preview, server, pending, error } = flow
+  const trust = preview?.kind === 'standalone' ? preview.trust : undefined
   const turnOn = preview?.kind === 'managed' && plusWhenOn(engine)
   const turning = useGroupsNetworking((s) => s.busy)
   const online = useGroupsStore((s) => s.online)
@@ -221,6 +225,7 @@ export function GroupJoinPane({ session, close, shown, engine }: {
       </>
     ),
     review: undefined,
+    trust: undefined,
     signIn: (
       <>
         <p>Sign in to link this device to your account. You’ll choose a name before joining.</p>
@@ -245,11 +250,12 @@ export function GroupJoinPane({ session, close, shown, engine }: {
       footer={
         <>
           {step === 'paste' && action('Review invitation', flow.review)}
-          {step === 'review' && action(
+          {step === 'review' && trust !== 'changed' && action(
             turnOn ? 'Connect to Mousse' : 'Continue',
             () => flow.confirm(),
             disabled || (preview?.kind === 'managed' && turning)
           )}
+          {step === 'trust' && action('Trust server', () => flow.confirm('trust'))}
           {step === 'signIn' && (
             <>
               <button
@@ -301,18 +307,23 @@ export function GroupJoinPane({ session, close, shown, engine }: {
           {host}
           {preview.kind === 'standalone' && (
             <p>
-              Check this fingerprint with the person who invited you.
+              {trust === 'changed'
+                ? 'This is the fingerprint in the invitation. You trusted another one for this server.'
+                : 'Check this fingerprint with the person who invited you.'}
               <code dir="ltr">{preview.fingerprint}</code>
             </p>
           )}
-          {readers}
-          {turnOn ? (
+          {trust === 'changed' ? <p role="alert">{trustRefused('changed')}</p> : readers}
+          {trust === 'changed' ? null : trust === 'new' ? (
+            <p>You haven’t used this server before. Continue to ask it who it is. Nothing is saved yet.</p>
+          ) : turnOn ? (
             <p>Connecting also lets devices you’ve paired reach this computer.</p>
           ) : (
             <p>Continue to contact {preview.kind === 'managed' ? 'Mousse' : 'this server'}.</p>
           )}
         </>
       )}
+      {step === 'trust' && server && <ServerToTrust server={server} message={message} from="the person who invited you" />}
       {flow.waiting && <p role="status">Finish signing in to continue.</p>}
       {step === 'signIn' && secret('Paste code', flow.submitCode)}
       {step === 'name' && (
