@@ -706,3 +706,100 @@
   align-items: center;
   gap: 8px;
 }
+/* Private replies branch off a message: from the bubble's own left edge, one line each. */
+.group-branches-off {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  align-self: flex-start;
+  max-width: 100%;
+  margin-left: 14px;
+}
+.bot-message > .group-branches-off {
+  margin: 4px 0 0 50px;
+}
+.group-replies {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100% - 18px);
+  min-height: 26px;
+  margin-left: 18px;
+  padding: 0 8px 0 6px;
+  border-radius: var(--ui-control-radius);
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+.group-replies::before {
+  content: '';
+  position: absolute;
+  top: -4px;
+  right: calc(100% + 2px);
+  width: 13px;
+  height: 17px;
+  border: solid color-mix(in srgb, var(--text-secondary) 55%, transparent);
+  border-width: 0 0 1.5px 1.5px;
+  border-bottom-left-radius: 9px;
+  pointer-events: none;
+}
+.group-replies + .group-replies::before {
+  top: -14px;
+  height: 27px;
+}
+.group-replies:hover,
+.group-replies[aria-expanded='true'] {
+  color: var(--text-primary);
+  background: var(--ui-hover);
+}
+.group-replies > svg {
+  flex: none;
+}
+.group-replies-count {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+.group-replies > small {
+  flex: none;
+  font-weight: 600;
+  color: var(--accent);
+}
+.group-replies-open {
+  flex: none;
+  font-weight: 500;
+  color: var(--accent);
+}
+.group-replies-faces {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+.group-replies-faces > span {
+  display: inline-flex;
+  border-radius: 7px;
+  background: var(--bg-primary);
+  box-shadow: 0 0 0 1.5px var(--bg-primary);
+}
+.group-replies-faces > span + span {
+  margin-left: -4px;
+}
+.group-replies-faces .chat-avatar {
+  width: 18px;
+  height: 18px;
+  border-radius: 6px;
+  font-size: 10px;
+}
+.group-replies-faces > small {
+  margin-left: 4px;
+}
+/* The message's own buttons stay beside the bubble, not beside what branches off it. */
+.bot-you-line:has(.group-branches-off) > .bot-you-actions {
+  margin-bottom: 30px;
+}
+.bot-you-line:has(.group-replies + .group-replies) > .bot-you-actions {
+  margin-bottom: 56px;
+}

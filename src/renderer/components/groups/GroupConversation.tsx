@@ -139,7 +139,8 @@ function GroupMessageRow({
   outgoing,
   chat,
   chatKey,
-  under
+  under,
+  branches
 }: {
   groupId: string
   channelId: string
@@ -160,6 +161,8 @@ function GroupMessageRow({
   chat: { outbox: TranscriptOutbox }
   chatKey: string
   under?: ReactNode
+  /** The conversations that branch off here, from the bubble's own edge. */
+  branches?: ReactNode
 }) {
   const [stepsOpen, setStepsOpen] = useState(false)
   const bubble = useRef<HTMLDivElement>(null)
@@ -216,6 +219,7 @@ function GroupMessageRow({
               {!!mentions?.length && <MentionChips mentions={mentions} group={group} />}
               {at ? <BubbleTime at={at} pending={sending} /> : sending && <SendingIcon />}
             </div>
+            {branches && <div className="group-branches-off">{branches}</div>}
           </div>
         </div>
         {outgoing?.state === 'failed' && (
@@ -301,6 +305,7 @@ function GroupMessageRow({
           </span>
         </div>
       </div>
+      {branches && <div className="group-branches-off">{branches}</div>}
       {under}
     </article>
   )
@@ -565,6 +570,7 @@ export function GroupTranscript({
   onAskPrivately,
   bring,
   under,
+  replies,
   lead,
   label = '#' + channel.name + ' messages'
 }: {
@@ -579,6 +585,8 @@ export function GroupTranscript({
   onAskPrivately?: (messageId: string) => void
   bring?: BringToChannel
   under?: UnderMessage
+  /** Conversations about a message, which branch off right under it. */
+  replies?: UnderMessage
   /** Before the first message. */
   lead?: ReactNode
   label?: string
@@ -679,6 +687,7 @@ export function GroupTranscript({
                 onAskPrivately={onAskPrivately}
                 bring={bring}
                 under={under?.(message)}
+                branches={replies?.(message)}
               />
             </Fragment>
           )
@@ -932,6 +941,7 @@ export function GroupConversation({
         onReply={canPost ? handleReply : undefined}
         onAskPrivately={askPrivately}
         under={under}
+        replies={own.replies}
       />
       {own.rest}
       {(status !== 'ready' || live === 'reconnecting' || live === 'full' || notLive) && (

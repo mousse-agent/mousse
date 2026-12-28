@@ -40,6 +40,8 @@ export type GroupAudience = {
 
 // ——— Private conversations ———
 
+/** As in a message. With `botId` it is that bot, and never its owner. */
+export type GroupReplier = { memberId: string; botId?: string }
 /** One this device can open. Nothing at all is said of any other, not even that there is one. */
 export type PrivateConversation = Channel & {
   conversationId: string
@@ -47,10 +49,18 @@ export type PrivateConversation = Channel & {
   under?: string
   startedBy: string
   audience: GroupAudience
-  /** Its own numbering and counts. */
+  /**
+   * Its own numbering and counts. `count`: exactly the messages in it that this person can read now. The channel's message
+   * it hangs under is not one of them.
+   */
   head: string
   count: number
   unread: number
+  /**
+   * Who wrote those messages, each person and bot once, in the order of their first one.
+   * Absent: not known, and then nothing is said of the replies at all.
+   */
+  repliers?: GroupReplier[]
   /** The last words, for the row that opens it. */
   last?: { memberId: string; botId?: string; text: string; at?: string }
   /** From when on this person reads it: added later, or a new Group owner. */

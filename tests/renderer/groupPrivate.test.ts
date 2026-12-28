@@ -53,6 +53,10 @@ const choose = async (name: string) => {
   await act(async () => [...document.body.querySelectorAll<HTMLElement>('[role="checkbox"]')].find((b) => b.getAttribute('aria-label') === name)!.click())
 }
 const text = () => host.textContent!
+/** The branches with private replies, under the messages of the channel. */
+const branches = () => [...host.querySelectorAll<HTMLButtonElement>('.group-replies')]
+const replies = () => branches()[0]
+const openReplies = () => act(async () => replies()!.click())
 
 async function start(as: Person, offered?: (all: typeof service.offered) => typeof service.offered) {
   const api = atlas()
@@ -136,8 +140,8 @@ it('keeps the lock with its words: emptied, left and back again, until the perso
 
 it('sends nothing to readers the person has not seen, and gives the words back', async () => {
   await start('priya')
-  await until(() => expect(button('Open')).toBeTruthy())
-  await press('Open')
+  await until(() => expect(replies()).toBeTruthy())
+  await openReplies()
   await until(() => expect(box('Reply privately')).toBeTruthy())
   const before = service.held.get('p-prices')!.messages.length
   await type('Reply privately', 'And for 2000?')
@@ -154,8 +158,8 @@ it('sends nothing to readers the person has not seen, and gives the words back',
 
 it('sends nothing privately while the Group’s server is away, as somebody may be added meanwhile', async () => {
   await start('priya')
-  await until(() => expect(button('Open')).toBeTruthy())
-  await press('Open')
+  await until(() => expect(replies()).toBeTruthy())
+  await openReplies()
   await until(() => expect(text()).toContain('You, Ledger and Ana (Group owner) can read this'))
   await act(async () => useGroupsStore.getState().chat!.store.setState({ live: 'reconnecting' }))
   expect(text()).not.toContain('Ana (Group owner)')
@@ -189,8 +193,8 @@ it('starts one conversation when the answer is lost and it is sent again', async
 
 it('never calls a private message unsent when the service could not tell', async () => {
   await start('priya')
-  await until(() => expect(button('Open')).toBeTruthy())
-  await press('Open')
+  await until(() => expect(replies()).toBeTruthy())
+  await openReplies()
   await until(() => expect(box('Reply privately')).toBeTruthy())
   const before = service.held.get('p-prices')!.messages.length
   // It was written, and only then could the service not confirm it.
@@ -207,8 +211,8 @@ it('never calls a private message unsent when the service could not tell', async
 
 it('gives the words back when the connection is lost on the way, and sends them again as the same message', async () => {
   await start('priya')
-  await until(() => expect(button('Open')).toBeTruthy())
-  await press('Open')
+  await until(() => expect(replies()).toBeTruthy())
+  await openReplies()
   await until(() => expect(box('Reply privately')).toBeTruthy())
   const before = service.held.get('p-prices')!.messages.length
   service.fail.set('groups.private.send', { code: 'service_connection_lost', lost: true })
@@ -227,8 +231,8 @@ it('gives the words back when the connection is lost on the way, and sends them 
 
 it('forgets a private conversation and what was on its way there with the account', async () => {
   await start('priya')
-  await until(() => expect(button('Open')).toBeTruthy())
-  await press('Open')
+  await until(() => expect(replies()).toBeTruthy())
+  await openReplies()
   await until(() => expect(text()).toContain('3.60 a unit.'))
   service.fail.set('groups.private.send', { code: 'offline' })
   await type('Reply privately', 'Not for the next person')
@@ -264,8 +268,8 @@ it('offers nothing where the Group does not say that it works', async () => {
 
 it('brings a private message to the channel only after saying who will read it, and never sends it by itself', async () => {
   await start('priya')
-  await until(() => expect(button('Open')).toBeTruthy())
-  await press('Open')
+  await until(() => expect(replies()).toBeTruthy())
+  await openReplies()
   await until(() => expect(text()).toContain('3.60 a unit.'))
   const bring = async () => {
     const row = [...host.querySelectorAll('aside article')].find((a) => a.textContent!.includes('3.60 a unit.'))!
@@ -445,4 +449,78 @@ it('allows nothing while nobody can say who would read it', async () => {
   await act(async () => useGroupsStore.getState().chat!.store.setState({ live: 'reconnecting' }))
   expect(text()).toContain('Who will read this: Can’t check right now.')
   expect(button('Allow Once')!.disabled).toBe(true)
+})
+
+it('leads from a message to its private replies: how many there are, and the faces of those who wrote them', async () => {
+  await start('priya')
+  const { conversation } = service.held.get('p-prices')!
+  const say = async (change: Partial<typeof conversation>) => {
+    Object.assign(service.held.get('p-prices')!.conversation, change)
+    await act(async () => permissionsChanged({ groupId: 'atlas', what: 'private' }))
+  }
+  await until(() => expect(replies()?.textContent).toContain('3 replies'))
+  const row = replies()!
+  expect(row.closest('article')!.textContent).toContain('what does the new supplier charge?')
+  expect(row.querySelector('.group-replies-open')!.textContent).toBe('Open')
+  expect(row.querySelector('[aria-label="Private"]')).toBeTruthy()
+  // Ledger answered twice and Priya once. Ana reads it too, and wrote nothing.
+  expect([...row.querySelectorAll('.group-replies-faces > span')].map((f) => f.getAttribute('title'))).toEqual(['Ledger', 'Priya'])
+  expect(text()).not.toContain('answered privately')
+  // What waits for somebody is as it was.
+  expect(text()).toContain('Waiting for Sam.')
+  expect(button('Cancel')).toBeTruthy()
+  // As the service counts, whatever is loaded here.
+  await say({ count: 1 })
+  await until(() => expect(replies()!.textContent).toContain('1 reply'))
+  await say({ count: 1204 })
+  await until(() => expect(replies()!.textContent).toContain(`${(1204).toLocaleString()} replies`))
+  await openReplies()
+  await until(() => expect(host.querySelector('aside')?.textContent).toContain('3.60 a unit.'))
+  expect(replies()!.getAttribute('aria-expanded')).toBe('true')
+  await openReplies()
+  expect(host.querySelector('aside')).toBeNull()
+})
+
+it('shows no branch before the service confirmed it, and takes it away with the access or the connection', async () => {
+  // Kim sees the question alone, and Priya nothing yet while the answer is on its way.
+  await start('kim')
+  await until(() => expect(sent('groups.private.list').length).toBeGreaterThan(0))
+  expect(branches()).toEqual([])
+  act(() => root.unmount())
+  root = createRoot(host)
+
+  await start('priya')
+  await until(() => expect(branches()).toHaveLength(1))
+  const live = (state: string) => act(async () => useGroupsStore.getState().chat!.store.setState({ live: state as never }))
+  await live('reconnecting')
+  expect(branches()).toEqual([])
+  await live('on')
+  await until(() => expect(branches()).toHaveLength(1))
+  service.fail.set('groups.private.list', { code: 'timeout' })
+  await act(async () => permissionsChanged({ groupId: 'atlas', what: 'private' }))
+  await until(() => expect(branches()).toEqual([]))
+  await act(async () => permissionsChanged({ groupId: 'atlas', what: 'private' }))
+  await until(() => expect(branches()).toHaveLength(1))
+  // Taken out of it.
+  service.held.get('p-prices')!.members = ['ana']
+  await act(async () => permissionsChanged({ groupId: 'atlas', what: 'private' }))
+  await until(() => expect(branches()).toEqual([]))
+  expect(text()).not.toMatch(/\d repl/)
+})
+
+it('gives each private conversation under a message a branch of its own, with a few faces and how many more', async () => {
+  await start('priya')
+  await until(() => expect(branches()).toHaveLength(1))
+  const { p, more } = { p: service.held.get('p-prices')!, more: ['leo', 'sam', 'kim', 'gone'] }
+  p.messages = [...p.messages, ...more.map((memberId, i) => ({ memberId, messageId: 'x' + i, sequence: String(4 + i), text: 'x' }))]
+  service.held.set('p-two', { ...p, messages: p.messages.slice(0, 1), conversation: { ...p.conversation, conversationId: 'p-two', count: 1 } })
+  service.held.set('p-else', { ...p, conversation: { ...p.conversation, conversationId: 'p-else', under: 'm4', count: 2 } })
+  await act(async () => permissionsChanged({ groupId: 'atlas', what: 'private' }))
+  await until(() => expect(branches()).toHaveLength(3))
+  const [first, second] = branches()
+  expect(first!.closest('article')).toBe(second!.closest('article'))
+  expect(first!.querySelectorAll('.group-replies-faces > span')).toHaveLength(3)
+  expect(first!.querySelector('.group-replies-faces > small')!.textContent).toBe('+3')
+  expect(second!.textContent).toContain('1 reply')
+  expect(second!.querySelectorAll('.group-replies-faces > span')).toHaveLength(1)
 })
