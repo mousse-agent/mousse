@@ -23,6 +23,7 @@ afterEach(async () => {
 })
 
 type Mode = 'ok' | 'missing' | 'unavailable' | 'changed' | 'empty' | 'revoked' | 'owner' | 'expired' |
+  'watch' | 'refusedWatch' |
   'runner' | 'source' | 'rights' | 'key' | 'unsupported' | 'device' | 'legacy' | 'member' | 'resume'
 
 async function setup(mode: Mode) {
@@ -53,6 +54,10 @@ async function setup(mode: Mode) {
             const hello = { version: 2, capabilities: [...GROUP_CHAT_METHODS, 'groups.owner.session',
               'groups.rights.answer', 'groups.bots.reply.checked', ...methods,
               ...(mode === 'unsupported' ? draftOps.slice(1) : draftOps)] }
+            if (mode === 'watch' || mode === 'refusedWatch') {
+              hello.capabilities.push('groups.watch')
+              return reply(hello)
+            }
             // Rust announces pending work after the v2 reply. Also exercise
             // a notice arriving while the first request is still in flight.
             if (mode === 'resume') reply(hello)
@@ -61,6 +66,14 @@ async function setup(mode: Mode) {
             if (mode !== 'resume') reply(hello)
             return
           }
+          case 'groups.watch':
+            receive(event)
+            receive(event)
+            setImmediate(() => {
+              if (mode === 'refusedWatch') receive({ re: id, error: 'access_denied' })
+              else reply({ groupId, channels: [{ channelId, head: '4' }], watchId: '1', revision: '5' })
+            })
+            return
           case 'groups.features': return reply({ private: true, methods: [
             ...(mode === 'missing' ? methods.slice(0, -1) : methods),
             ...(mode === 'member' ? [] : draftOps)
@@ -114,6 +127,11 @@ async function setup(mode: Mode) {
   const visible = await service.capabilities()
   for (const op of draftOps) expect(visible).not.toContain(op)
   const settled = () => vi.waitFor(() => expect(Reflect.get(service, 'draftJobs').size).toBe(0))
+  if (mode === 'watch' || mode === 'refusedWatch') {
+    const ready = service.watch({ groupId, channelIds: [channelId] }, 'window', vi.fn())
+    if (mode === 'refusedWatch') await expect(ready).rejects.toMatchObject({ code: 'access_denied' })
+    else await ready
+  }
   await settled()
   return {
     frames, model,
@@ -126,6 +144,20 @@ async function setup(mode: Mode) {
     }
   }
 }
+
+it('handles duplicate draft notices before the initial watch acknowledgement once', async () => {
+  const { model, writes } = await setup('watch')
+  expect(model).toHaveBeenCalledOnce()
+  expect(writes).toEqual([{ op: draftOps[1], input: { jobId, text: 'At noon.', files: [] } }])
+})
+
+it('never reads draft context after the announcing watch is refused', async () => {
+  const { frames, model, writes } = await setup('refusedWatch')
+  expect(frames.some(f => f.op === 'groups.watch')).toBe(true)
+  expect(frames.some(f => f.op === draftOps[0])).toBe(false)
+  expect(model).not.toHaveBeenCalled()
+  expect(writes).toEqual([])
+})
 
 it('leaves cannot_check pending until native reannounces the job, then drafts once', async () => {
   const job = await setup('resume')

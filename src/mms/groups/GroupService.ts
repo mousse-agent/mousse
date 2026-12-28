@@ -1196,8 +1196,13 @@ export class GroupService {
     // A restart can announce many jobs before hello returns. Keep them off
     // the serial reader and avoid exhausting the client's request slots.
     const previous = this.draftQueues.get(session) ?? Promise.resolve()
+    const watch = this.watches.get(groupId)
     const task = previous.then(async () => {
       if (!current()) return
+      // The native restart scan emits draft notices before the watch reply.
+      // Wait off the reader and never use a replacement watch for this notice.
+      if (watch && !watch.watchId) await watch.ready
+      if (!current() || (watch && this.watches.get(groupId) !== watch)) return
       const offer = await this.permissionSession(groupId, stop.signal)
       if (!offer?.draftWorker || !offer.still() || !current()) return
       const owner = await this.liveOwner(groupId, offer, stop.signal, true)
