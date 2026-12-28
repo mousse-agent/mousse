@@ -28,7 +28,7 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
         if (closed) return
         const stop = groups.subscribePrivate(({ groupId, reason, what, channelId, conversationId }) => {
           if (closed || groups.profileId !== id || reason !== 'permissions' || !validId(groupId)) return
-          if (what === 'rights' || what === 'roles' || what === 'requests' || what === 'approvals') {
+          if (what === 'rights' || what === 'roles' || what === 'requests' || what === 'approvals' || what === 'phone') {
             tell({ groupId, reason, what })
             return
           }

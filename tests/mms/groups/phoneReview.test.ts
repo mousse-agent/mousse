@@ -1,4 +1,8 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
+import { groupPermissionSource } from '../../../src/mms/groups/runtime/source'
+import { permissionEvents } from '../../../src/mms/groups/registerPermissions'
+import type { GroupService } from '../../../src/mms/groups/GroupService'
+import type { GroupPermissionEvent } from '../../../src/shared/groupPermissions'
 import { validPermissionInput } from '../../../src/mms/groups/validation'
 import { GROUP_CONSENT_METHODS, GROUP_PERMISSION_METHODS, needsSystemConsent } from '../../../src/shared/groupPermissions'
 import { ROUTED_LOCAL_METHODS, ROUTED_METHODS } from '../../../src/shared/bridge/routed'
@@ -9,6 +13,33 @@ import { ROUTED_LOCAL_METHODS, ROUTED_METHODS } from '../../../src/shared/bridge
  */
 const groupId = 'a'.repeat(32), reviewId = 'b'.repeat(32), digest = 'c'.repeat(64)
 const METHODS = ['groups.phone.review.list', 'groups.phone.review.confirm', 'groups.phone.review.end'] as const
+
+it('delivers a location-free phone refresh only to live local windows', async () => {
+  const listeners = new Set<(event: GroupPermissionEvent) => void>()
+  const binding = { profileId: 'owner', epoch: 1 }
+  const groups = {
+    profileId: binding.profileId,
+    subscribePrivate(tell: (event: GroupPermissionEvent) => void) {
+      listeners.add(tell)
+      return () => listeners.delete(tell)
+    }
+  } as unknown as GroupService
+  const subscribe = permissionEvents(groupPermissionSource(async () => groups))
+  const local = new AbortController()
+  const emit = vi.fn(async () => {})
+  const remote = vi.fn(async () => {})
+  const connection = { id: 'local', binding, capabilities: new Set<string>(), lifetime: local.signal, clientType: 'gui' as const }
+  subscribe({ ...connection, emitConnectionEvent: emit }, binding, groups)
+  subscribe({ ...connection, lifetime: new AbortController().signal, clientType: 'bridge', emitConnectionEvent: remote }, binding, groups)
+  await vi.waitFor(() => expect(listeners.size).toBeGreaterThan(0))
+  const event = { groupId, reason: 'permissions', what: 'phone' } as const
+  for (const tell of listeners) tell({ ...event, channelId: reviewId, conversationId: reviewId })
+  expect(emit).toHaveBeenCalledWith('groups.watch', event, local.signal)
+  expect(remote).not.toHaveBeenCalled()
+  local.abort()
+  for (const tell of listeners) tell(event)
+  expect(emit).toHaveBeenCalledTimes(1)
+})
 
 it('takes a yes only with exactly what it is a yes to', () => {
   expect(validPermissionInput('groups.phone.review.list', {})).toBe(true)

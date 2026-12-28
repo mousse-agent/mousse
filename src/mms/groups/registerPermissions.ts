@@ -34,6 +34,7 @@ export function permissionEvents(source: GroupPermissionSource) {
     if (!signal || signal.aborted || !connection.emitConnectionEvent || live.has(signal)) return
     const unsubscribe = source.subscribe(binding.profileId, ({ groupId, what, channelId, conversationId }) => {
       if (signal.aborted || connection.binding?.epoch !== binding.epoch || connection.binding.profileId !== binding.profileId) return
+      if (what === 'phone' && (connection.clientType !== 'gui' || connection.bridgeCaller)) return
       const event: GroupPermissionEvent = {
         groupId, reason: 'permissions', what,
         ...(isId(channelId) ? { channelId } : {}),
