@@ -34,14 +34,16 @@ jobs:
           cache: npm
       - run: npm ci
       - run: ${{ matrix.check.run }}
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
   tests:
-    name: Groups tests ${{ matrix.part }} of 4
+    name: Groups tests ${{ matrix.part }} of 8
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,4 +53,4 @@ jobs:
           node-version: '24.20.0'
           cache: npm
       - run: npm ci
-      - run: npx vitest run --project unit --shard=${{ matrix.part }}/4 groups Groups group bridge serverTrust
+      - run: npx vitest run --project unit --shard=${{ matrix.part }}/8 groups Groups group bridge serverTrust
