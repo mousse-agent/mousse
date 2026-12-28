@@ -1,23 +1,12 @@
 import type { GroupPermissionEvent } from '../../../shared/groupPermissions'
 import { GroupApprovals, type ApprovalPorts, type DraftContext, type OwnerRecord } from '../approvals'
-import { fail, type Selection } from '../approvals/ownerStream'
+import { checkReaders, fail, type Selection } from '../approvals/ownerStream'
 import { receiptHandlers, type ReceiptAccess, type VerifiedOwnerReceipt } from '../receipts'
 import type { GroupPermissionHandlers, GroupPermissionSource } from '../registerPermissions'
 import { requestHandlers, type RequestSource, type RequestWrite } from '../requests'
 
-/** Trusted local endpoint only. It authenticates and decrypts the reader's projection
- * before returning it, and checks epoch, authority and predecessor atomically on writes.
- * Its lifetime ends on any loss of access, even if the same person later rejoins. */
-export interface OwnerSession {
-  profileId: string
-  ownerId: string
-  groupId?: string
-  actor?: RequestSource['actor']
-  epoch: string
-  lifetime: AbortSignal
-  now(): number
-  call(method: string, input: unknown, signal: AbortSignal): Promise<unknown>
-}
+import { reader, verified, sameReader, type OwnerSession } from './ownerSession'
+export type { OwnerSession } from './ownerSession'
 
 export interface OwnerRuntime {
   /** Return nothing unless the sealed stream, isolation and all prerequisite
@@ -33,46 +22,16 @@ const methods = [
   'groups.receipts.list'
 ] as const
 
-async function verified(runtime: OwnerRuntime, profileId: string, groupId?: string, signal?: AbortSignal) {
-  if (!profileId || groupId === '' || signal?.aborted) return
-  const session = await runtime.verify(profileId, groupId, signal).catch(() => undefined)
-  if (!session || signal?.aborted || session.lifetime.aborted || !session.epoch || !session.ownerId ||
-      session.profileId !== profileId || session.groupId !== groupId) return
-  return {
-    profileId, groupId, ownerId: session.ownerId, lifetime: session.lifetime, epoch: session.epoch,
-    actor: structuredClone(session.actor), call: session.call.bind(session), now: session.now.bind(session)
-  }
-}
-
-/** Pin the login and membership stay across every await, including the final
- * delivery to the window. A new login never inherits a pending operation. */
-function reader(runtime: OwnerRuntime, session: OwnerSession, signal?: AbortSignal) {
-  const { profileId, groupId, ownerId, epoch, actor } = session
-  const lifetime = signal ? AbortSignal.any([session.lifetime, signal]) : session.lifetime
-  async function check() {
-    const live = await verified(runtime, profileId, groupId, lifetime)
-    if (!live || live.ownerId !== ownerId || live.epoch !== epoch ||
-        live.actor?.stay !== actor?.stay || live.actor?.memberId !== actor?.memberId) fail()
-  }
-  async function call<T>(method: string, input: unknown, abort?: AbortSignal): Promise<T> {
-    const active = abort ? AbortSignal.any([lifetime, abort]) : lifetime
-    await check()
-    if (active.aborted) fail()
-    const result = await session.call('groups.owner.' + method, input, active).catch(() => fail())
-    await check()
-    if (active.aborted) fail()
-    return result as T
-  }
-  return { check, call, lifetime }
-}
-
 function groupHandlers(runtime: OwnerRuntime, session: OwnerSession, signal?: AbortSignal): GroupPermissionHandlers {
   const { call, lifetime } = reader(runtime, session, signal)
   const { profileId, groupId, actor } = session
   const receipts = receiptHandlers(profileId, {
-    current(query, abort) {
+    async current(query, abort) {
       if (query.groupId !== groupId) fail()
-      return call<ReceiptAccess>('access', query, abort)
+      const access = await call<ReceiptAccess>('access', query, abort)
+      if (actor && (access?.viewer !== actor.stay ||
+          !access.state.members.some(member => member.stay === actor.stay && member.memberId === actor.memberId))) fail()
+      return access
     },
     records(query, epoch, abort) {
       if (query.groupId !== groupId) fail()
@@ -104,8 +63,17 @@ function approvals(runtime: OwnerRuntime, session: OwnerSession, signal?: AbortS
     if (!groupId) fail()
     const live = await verified(runtime, profileId, groupId, lifetime)
     const prior = groups.get(groupId)
-    if (!live || live.ownerId !== ownerId || prior?.lifetime.aborted || (prior && prior.epoch !== live.epoch)) fail()
-    groups.set(groupId, live)
+    if (!live || live.ownerId !== ownerId || (prior && !sameReader(prior, live))) fail()
+    // Keep the original cancellation signal even if a later verification returns a fresh handle.
+    if (!prior) groups.set(groupId, live)
+    return prior ?? live
+  }
+  async function bound(context: DraftContext, loaded?: OwnerSession) {
+    checkReaders(context)
+    const live = loaded ?? await group(context.groupId)
+    const index = context.audience.readers.findIndex(r => r.memberId === ownerId)
+    if (context.ownerId !== ownerId || index < 0 || (live.actor &&
+        (live.actor.memberId !== ownerId || live.actor.stay !== context.stays[index]))) fail()
     return live
   }
   const service = new GroupApprovals({
@@ -114,11 +82,11 @@ function approvals(runtime: OwnerRuntime, session: OwnerSession, signal?: AbortS
     stream: {
       async load() {
         const rows = await call<OwnerRecord[]>('load', {})
-        for (const id of new Set(rows.map(row => row.context.groupId))) await group(id)
+        for (const row of rows) await bound(row.context, groups.get(row.context.groupId))
         return rows
       },
       async append(row) {
-        const live = await group(row.context.groupId)
+        const live = await bound(row.context)
         return await call('append', row, live.lifetime) === true
       }
     },
@@ -129,11 +97,11 @@ function approvals(runtime: OwnerRuntime, session: OwnerSession, signal?: AbortS
     },
     async current(requestId, selection, repeat) {
       const context = await call<DraftContext | 'hold' | 'denied'>('current', { requestId, selection, repeat })
-      if (typeof context !== 'string') await group(context.groupId)
+      if (typeof context !== 'string') await bound(context)
       return context
     },
     async isolatedDraft(context, selection) {
-      const live = await group(context.groupId)
+      const live = await bound(context)
       await check()
       const active = AbortSignal.any([lifetime, live.lifetime])
       if (active.aborted) fail()
@@ -141,7 +109,7 @@ function approvals(runtime: OwnerRuntime, session: OwnerSession, signal?: AbortS
     },
     lookup: id => call('lookup', { id }),
     async publish(delivery) {
-      const live = await group(delivery.context.groupId)
+      const live = await bound(delivery.context)
       const files = delivery.files.map(({ name, bytes }) => ({ name, base64: Buffer.from(bytes).toString('base64') }))
       return call('publish', { ...delivery, files }, live.lifetime)
     }
