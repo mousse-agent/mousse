@@ -7,7 +7,7 @@ import { Desktop } from './desktop.mjs'
 import { sleep } from './lib.mjs'
 const id = () => randomBytes(16).toString('hex')
 let ended = 0
-for (const [name, look] of [['with glasses', { colour: 'teal', accessory: 'glasses' }], ['plain', { colour: 'teal' }]]) {
+for (const [name, look] of [['with glasses', { colour: 'teal', accessory: 'glasses' }], ['with a second look', { colour: 'teal', accessory: 'glasses' }]]) {
   const app = new Desktop({ home: mkdtempSync(join(tmpdir(), 'crash-')), log: (t) => process.stdout.write(String(t).split('\n').filter((l) => l && !/dbus|startup\]/.test(l)).map((l) => '   ' + l + '\n').join('')) })
   app.env.ELECTRON_ENABLE_STACK_DUMPING = '1'
   app.env.ELECTRON_ENABLE_LOGGING = '1'

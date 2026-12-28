@@ -33,7 +33,7 @@ app.commandLine.appendSwitch('force-prefers-reduced-motion')
 app.commandLine.appendSwitch('host-resolver-rules', 'MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1')
 // Throwaway probe: every native call is told before it is made, so the last line names the one that ends the app.
 const trace = (name) => (...args) => console.error('TRACE ' + name + ' ' + args.map((x) => { try { return JSON.stringify(x) } catch { return typeof x } }).join(' ').slice(0, 200))
-const { Notification, Menu, nativeImage, shell, powerMonitor, screen } = await import('electron')
+const { Notification, Menu, nativeImage, powerMonitor, screen } = await import('electron')
 for (const [what, on, names] of [['app', app, ['setBadgeCount', 'focus', 'show']], ['Notification', Notification, ['isSupported']], ['Notification#', Notification.prototype, ['show', 'close']], ['Window#', BrowserWindow.prototype, ['flashFrame', 'setOverlayIcon', 'setIcon', 'show', 'hide', 'focus', 'setTitle', 'setProgressBar', 'setBackgroundColor']], ['Menu', Menu, ['buildFromTemplate', 'setApplicationMenu']], ['Menu#', Menu.prototype, ['popup']], ['nativeImage', nativeImage, ['createFromBuffer', 'createFromPath', 'createFromDataURL', 'createFromBitmap']], ['shell', shell, ['beep', 'openExternal']]])
   for (const name of names) {
     const call = on[name]
