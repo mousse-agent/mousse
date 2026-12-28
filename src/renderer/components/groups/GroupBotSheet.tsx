@@ -201,7 +201,7 @@ function chosenRoles({ abilities, privateAnswers }: Form, roles: GroupRole[]): G
   return roles.filter((r) => chosen.has(r.roleId))
 }
 
-function Question({ title, note, children }: { title: string; note?: ReactNode; children: ReactNode }) {
+export function Question({ title, note, children }: { title: string; note?: ReactNode; children: ReactNode }) {
   const id = useId()
   return (
     <section className="group-sheet-part" aria-labelledby={id}>
@@ -540,7 +540,7 @@ function Agreement({ view, agreement, botName, busy, onAnswer }: {
   )
 }
 
-function SheetFrame({ title, busy, footer, onClose, children }: { title: string; busy: boolean; footer: ReactNode; onClose(): void; children: ReactNode }) {
+export function SheetFrame({ title, busy, footer, onClose, children }: { title: string; busy: boolean; footer: ReactNode; onClose(): void; children: ReactNode }) {
   return createPortal(
     <Modal
       open
