@@ -11,15 +11,16 @@
 //
 // What can't be done with what the server program and the apps offer today is `lacking`: a scenario that needs it ends
 // as "not offered yet", never as passed.
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { copyFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { lacking } from './joint.mjs'
+import { decodeCbor, encodeCbor } from './cbor.mjs'
+import { lacking, ownerKeyOf } from './joint.mjs'
 import { Failed, freePort, own, plainEnv, until } from './lib.mjs'
 import { connect } from 'node:net'
-import { readRecord } from './record.mjs'
+import { readGeneral, readGroups, readRecord } from './record.mjs'
 import { Server } from './server.mjs'
 
 export const APP = 'com.ryspa.mousse.client'
@@ -61,41 +62,76 @@ export const serverDevices = (data, group, memberId) =>
 export const serverMessages = (data, group, channel) => readRecord(data, group, channel).map((row) => ({ text: row.text, by: row.sender }))
 
 /**
- * How the phone's own client lists the servers it trusts, from its database (`{ host, fingerprint }` rows), or null while
- * nobody has named its table. The Rust client keeps them there (MousseLocalProfile: "the client keeps the servers it
- * trusts in its own database"); until this is set, `phone.kept` is not offered rather than reporting none.
+ * The servers the phone's own client trusts, from its `client.sqlite` (mousse-spaces `9b1c77de`, profile.rs and
+ * groups/servers.rs): `origin` is `https://host:port`, `fingerprint` SHA-256 of the server's 65-byte key.
  */
-export const TRUSTED_SQL = null
+export const TRUSTED_SQL = 'SELECT origin, hex(fingerprint) AS fingerprint FROM trusted_servers ORDER BY added, origin'
 
 const runAs = (phone, command, options) => phone.adb(['shell', '-T', `run-as ${APP} sh -c '${command}'`], options)
 
 /** The servers the phone's client trusts: its database copied off the phone with `run-as`, then read alone. */
 async function readTrusted(phone, localId, folder) {
   if (!localId) return []
-  const names = (await runAs(phone, `ls ${ROOT}/${localId}`)).split(/\s+/).filter((name) => name.endsWith('.sqlite'))
-  const rows = []
-  for (const name of names) {
-    const copy = join(folder, `${localId}-${name}`)
-    writeFileSync(copy, await runAs(phone, `cat ${ROOT}/${localId}/${name}`, { encoding: 'buffer' }))
-    const db = new DatabaseSync(copy, { readOnly: true })
+  // A copy with its write-ahead log, so what the running app wrote last is in it too.
+  const listed = (await runAs(phone, `ls ${ROOT}/${localId}`)).split(/\s+/)
+  if (!listed.includes('client.sqlite')) return []
+  const copy = join(folder, `kept-${randomBytes(4).toString('hex')}.sqlite`)
+  try {
+    for (const suffix of ['', '-wal']) {
+      if (listed.includes('client.sqlite' + suffix)) writeFileSync(copy + suffix, await runAs(phone, `cat ${ROOT}/${localId}/client.sqlite${suffix}`, { encoding: 'buffer' }))
+    }
+    const db = new DatabaseSync(copy)
     try {
-      rows.push(...db.prepare(TRUSTED_SQL).all().map((row) => ({ host: row.host, fingerprint: row.fingerprint })))
+      return db.prepare(TRUSTED_SQL).all().map((row) => ({ host: /^https:\/\/(.+):\d+$/.exec(row.origin)?.[1] ?? row.origin, fingerprint: row.fingerprint.toLowerCase() }))
     } catch (error) {
-      if (!/no such table/.test(error.message)) throw error
+      if (/no such table/.test(error.message)) return []
+      throw error
     } finally {
       db.close()
-      rmSync(copy, { force: true })
     }
+  } finally {
+    for (const suffix of ['', '-wal', '-shm']) rmSync(copy + suffix, { force: true })
   }
-  return rows
 }
 
 /** What the phone app keeps, read on the phone with `run-as`: never from the bench's own notes. */
 export async function phoneKept(phone, { folder } = {}) {
   const provisioned = (await runAs(phone, `test -f ${ROOT}/profile.json && echo yes || echo no`)).trim() === 'yes'
   const localId = (await runAs(phone, `cat ${ROOT}/local-profile 2>/dev/null || true`)).trim()
-  const trusted = TRUSTED_SQL && folder ? await readTrusted(phone, localId, folder) : []
+  const trusted = folder ? await readTrusted(phone, localId, folder) : []
   return { profile: provisioned || !!localId, provisioned, localId, trusted, benchPlaced: provisioned }
+}
+
+/** SHA-256 of the server's public key (hex, as its `keygen` gives it): the fingerprint links and the phone use. */
+export const serverFingerprint = (key) => createHash('sha256').update(Buffer.from(key, 'hex')).digest('hex')
+
+/** The prefixes of spec/locators.md, app link and paste form. */
+export const LOCATOR_PREFIXES = ['mousse://spaces/connect#msc2_', 'mousse://spaces/join#msj2_', 'mousse://spaces/device#msd2_', 'msc2_', 'msj2_', 'msd2_']
+
+/** A locator's prefix and its CBOR map. Only what the bench needs to change one field; the app's parser stays the judge. */
+export function readLocator(text) {
+  const prefix = LOCATOR_PREFIXES.find((one) => text.startsWith(one))
+  if (!prefix) throw new Failed('not a locator of spec/locators.md')
+  const bytes = Buffer.from(text.slice(prefix.length), 'base64url')
+  if (bytes.toString('base64url') !== text.slice(prefix.length)) throw new Failed('a locator that is not unpadded base64url')
+  return { prefix, map: decodeCbor(bytes), bytes }
+}
+export const writeLocator = (prefix, map) => prefix + encodeCbor(map).toString('base64url')
+
+/** The connection map inside a locator: the setup itself, a standalone invite's field 6, or a device link's field 1. */
+function connectionOf(map) {
+  if (map.get(6) === 'creator') return map
+  if (map.get(2) === 'standalone') return map.get(6)
+  if (map.get(1) instanceof Map) return map.get(1)
+  throw new Failed('a locator with no connection the bench knows')
+}
+
+/** The same link, naming another server fingerprint: each byte flipped, so never the right one and never all zero. */
+export function withWrongFingerprint(text) {
+  const { prefix, map } = readLocator(text)
+  const connection = connectionOf(map)
+  connection.set(3, Buffer.from(connection.get(3), (byte) => byte ^ 0xff))
+  return writeLocator(prefix, map)
 }
 
 /**
@@ -166,8 +202,8 @@ export async function addFresh({ world, up, desktop, server, step }) {
   let impostor
   const fresh = {
     host: address,
-    /** The fingerprint the server shows now: its certificate's SPKI, as the server program computes it. */
-    fingerprint: async () => server.spki,
+    /** The server's fingerprint now, as the phone keeps it: SHA-256 of its 65-byte public key. */
+    fingerprint: async () => serverFingerprint(server.key),
     async link({ kind = 'join', group: which, fingerprint, expired } = {}) {
       if (kind === 'device') return fresh.deviceLink()
       if (which === 'second') return fresh.secondLink()
@@ -179,16 +215,26 @@ export async function addFresh({ world, up, desktop, server, step }) {
       }
       return issue()
     },
-    deviceLink: lacking("a device link for the owner's own phone: the desktop has only list, approve and revoke in Your devices (src/renderer/components/groups/GroupDevices.tsx), and no app makes the link the phone's Add this phone reads"),
+    /** Mina's device link, made in the desktop's own Your devices (Group settings, Advanced, Add a device). */
+    async deviceLink() {
+      await desktop.openChannel(world.place.group, world.place.channel)
+      await desktop.click('Group settings')
+      await desktop.click('Advanced')
+      await desktop.click('Add a device')
+      const link = await until('the desktop shows a device link', 30_000, async () => (await desktop.field('Device link')) || undefined)
+      await desktop.click('Close Group settings')
+      return link
+    },
     secondLink: lacking('a second Group on the same server: Mina makes only one in createJointWorld; making another is a second makeServerGroup with the same setup, which the server lets only its creator do once (creator.code)'),
-    wrongLink: lacking("a link naming a wrong fingerprint: the bench doesn't write locators itself, and the desktop only issues correct ones. An impostor behind the address (fresh.impostor) shows the phone the same thing"),
+    /** A real invite of the desktop with only its server fingerprint changed (spec/locators.md). */
+    wrongLink: async () => withWrongFingerprint(await issue()),
     joinRequests: async ({ group: which } = {}) => {
       if (which === 'second') throw new Failed('not offered yet: a second Group on the same server')
       return serverJoinRequests(server.data, group)
     },
     /** The owner lets the phone in, on the desktop, comparing the code the phone shows. */
     approve: async ({ kind = 'join' } = {}) => {
-      if (kind !== 'join') return fresh.deviceLink()
+      if (kind === 'device') return approveDevice()
       const { requests = [] } = await desktop.request('groups.pending.list', { groupId: group })
       if (requests.length !== 1) throw new Failed(`the desktop lists ${requests.length} join request(s), not one`)
       const shown = (await phone.screen()).map((node) => node.name).join(' ')
@@ -196,6 +242,7 @@ export async function addFresh({ world, up, desktop, server, step }) {
       await desktop.letIn(requests[0].displayName, requests[0].comparison)
     },
     devices: async () => serverDevices(server.data, group, world.members[world.place.owner]),
+    contacts: lacking("what the other server was sent beyond the handshake: the server program logs no requests the bench can count, and the link is encrypted"),
     reads: lacking("how many reads the server served the phone: the server keeps no count of them, only read positions (member_reads), which move when a person marks a message read, not when it is fetched"),
     /** Another server behind the phone's server address, until the scenario ends: key or cert 'other'. */
     async impostor({ key = 'same', cert = 'same' }) {
@@ -221,7 +268,22 @@ export async function addFresh({ world, up, desktop, server, step }) {
       copyFileSync(server.file('server.key.next'), server.file('server.key'))
       await server.start()
     },
-    reviewTtlMs: undefined,
+    /** How long a check of a server stays good on the phone: REVIEWED_MS in mousse-spaces groups/servers.rs. */
+    reviewTtlMs: 5 * 60_000,
+  }
+  /** Mina adds the phone as her device on the desktop, if it shows the code the desktop lists (SIMULATED confirmation). */
+  async function approveDevice() {
+    const { requests = [] } = await desktop.request('groups.devices', { groupId: group, action: 'list' })
+    if (requests.length !== 1) throw new Failed(`the desktop lists ${requests.length} device request(s), not one`)
+    const code = requests[0].comparison.toUpperCase()
+    const shown = (await phone.screen()).map((node) => node.name).join(' ').replace(/\s/g, '').toUpperCase()
+    if (!shown.includes(code)) throw new Failed("the phone doesn't show the code the desktop lists")
+    await desktop.armConsent()
+    await desktop.openChannel(world.place.group, world.place.channel)
+    await desktop.click('Group settings')
+    await desktop.click('Advanced')
+    await desktop.click('Add device with code ' + code.match(/.{1,4}/g).join(' '))
+    await desktop.click('Close Group settings')
   }
   world.fresh = fresh
   world.server = { ...world.server, messages: ({ channelId }) => serverMessages(server.data, group, channelId) }
@@ -231,14 +293,88 @@ export async function addFresh({ world, up, desktop, server, step }) {
     if (kept.profile) throw new Failed('the phone kept a Groups profile through pm clear')
   }
   phone.openUrl ??= (url) => phone.adb(['shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', JSON.stringify(url), APP])
-  phone.kept ??= TRUSTED_SQL
-    ? () => phoneKept(phone, { folder: tmpdir() })
-    : lacking("which servers the phone trusts: its client keeps them in its own database under no_backup/mousse-groups/<local profile>, and the bench doesn't know that table yet (TRUSTED_SQL)")
+  phone.kept ??= () => phoneKept(phone, { folder: tmpdir() })
   world.freshCleanup = async () => {
     if (impostor?.running()) await impostor.stop()
   }
   return fresh
 }
+
+/** The world parts each fresh-install action uses (joint.mjs NEEDS takes these in). */
+export const FRESH_NEEDS = {
+  'fresh.clean-app': ['phone.clearData', 'phone.kept', 'fresh.fingerprint', 'fresh.devices'],
+  'fresh.type': ['phone.typeInto'],
+  'fresh.impostor': ['fresh.impostor'],
+  'fresh.rotate-key': ['fresh.rotateKey'],
+  'fresh.wait-review': ['fresh.reviewTtlMs'],
+  'fresh.approve': ['fresh.approve'],
+  'phone.kept': ['phone.kept'],
+  'server.join-requests': ['fresh.joinRequests'],
+  'server.devices': ['fresh.devices'],
+  'server.reads': ['fresh.reads'],
+  'server.messages': ['server.messages'],
+  'impostor.contacts': ['fresh.contacts'],
+}
+
+/** The parts an action needs by its arguments, which NEEDS can't say: which link, and a device approval. */
+export function freshParts(steps) {
+  const parts = []
+  for (const [action, args = {}] of steps) {
+    if (action === 'fresh.open-link') parts.push(args.kind === 'device' ? 'fresh.deviceLink' : args.group === 'second' ? 'fresh.secondLink' : args.fingerprint === 'wrong' ? 'fresh.wrongLink' : 'fresh.link')
+    if (action === 'fresh.approve' && args.kind === 'device') parts.push('fresh.deviceLink')
+    if (action === 'server.join-requests' && args.group === 'second') parts.push('fresh.secondLink')
+  }
+  return parts
+}
+
+/**
+ * The world of the fresh-install scenarios: the server on the private address, Mina's Group made in the desktop app, and
+ * the phone app installed with nothing in it. Jo isn't admitted and the phone gets no profile. Bea and Cy aren't started.
+ */
+export async function createFreshWorld({ up, needs, step, FaultProxy }) {
+  const { server, desktop, phone } = up
+  let minaFolder, group
+  await step('The server gets its keys and a certificate for the private address, and waits for its creator', 'bench', async () => {
+    server.pairCreator = true
+    await prepareOnPrivate(server)
+  })
+  await Promise.all([
+    step('The desktop app makes its profile', 'bench', async () => {
+      minaFolder = await desktop.makeProfile()
+      server.provision(minaFolder, { profileId: randomBytes(16).toString('hex'), groups: [] })
+    }),
+    step('An emulator of its own starts, with the phone app and nothing in it', 'bench', async () => {
+      await phone.start()
+      await phone.install(needs.phone)
+    }),
+  ])
+  await step(`Mina makes ${FRESH_GROUP} on the server in the desktop app, at its private address`, 'desktop screen', async () => {
+    const before = new Set(readGroups(server.data))
+    await startOnPrivate(server)
+    const setup = await server.creatorCode()
+    await desktop.start()
+    await desktop.enter()
+    await desktop.makeServerGroup(FRESH_GROUP, setup)
+    group = await until('the server holds the new Group', 60_000, () => readGroups(server.data).find((one) => !before.has(one)))
+  })
+  const place = { group: FRESH_GROUP, groupId: group, channel: 'general', channelId: readGeneral(server.data, group), me: 'Jo', owner: 'Mina' }
+  const members = {}
+  await step('The server goes behind a fault proxy at its private address; the desktop starts again', 'bench', async () => {
+    await desktop.stop()
+    await server.stop()
+    writeFileSync(server.file('mina-owner.key'), ownerKeyOf(minaFolder, group), { mode: 0o600 })
+    members.Mina = /^owner ([0-9a-f]{32}) /m.exec(await server.cli(server.data, 'mina-owner.key', group, 'show'))?.[1]
+    if (!members.Mina) throw new Failed("the server command line names no owner of Mina's Group")
+    up.links = { computer: undefined, server: await behindProxy(server, FaultProxy) }
+    await desktop.start()
+    await desktop.enterAgain()
+  })
+  const world = { phone, links: up.links, place, members, server: {}, offers: { routes: [], features: [] } }
+  await addFresh({ world, up, desktop, server, step })
+  return world
+}
+
+export const FRESH_GROUP = 'Tide fresh'
 
 /** The parts of the fresh world that aren't offered yet, by name, as notOffered names them. */
 export function freshLacking(world) {

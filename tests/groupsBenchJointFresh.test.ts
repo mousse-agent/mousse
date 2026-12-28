@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it, onTestFinished } from 'vitest'
-import { __test, addFresh, APP, freshLacking, phoneKept, privateAddress, serverDevices, serverJoinRequests, TRUSTED_SQL } from '../scripts/groups-bench/joint-fresh.mjs'
+import { __test, addFresh, APP, FRESH_NEEDS, freshLacking, freshParts, phoneKept, privateAddress, readLocator, serverDevices, serverFingerprint, serverJoinRequests, withWrongFingerprint, writeLocator } from '../scripts/groups-bench/joint-fresh.mjs'
+import { notOffered } from '../scripts/groups-bench/joint.mjs'
 
 const folder = () => {
   const made = mkdtempSync(join(process.env.GROUPS_BENCH_TEST_TMP ?? tmpdir(), 'joint-fresh-'))
@@ -82,7 +83,7 @@ describe('what the phone kept, read on the phone', () => {
 describe('the fresh world', () => {
   const world = (proxyHost: string) => ({ place: { groupId: GROUP, owner: 'Mina' }, members: { Mina: OWNER }, links: { server: { host: proxyHost } } })
   const desktop = { request: async () => ({}) }
-  const server = { host: '10.1.0.4', data: serverData({}), spki: 'f1', port: 1 }
+  const server = { host: '10.1.0.4', data: serverData({}), key: '04' + '11'.repeat(64), port: 1 }
   const step = async (_name: string, _seen: string, act: () => Promise<unknown>) => act()
   const cleanPhone = { adb: async (args: string[]) => ((args.at(-1) ?? '').includes('test -f') ? 'no' : '') }
 
@@ -94,23 +95,20 @@ describe('the fresh world', () => {
   it('refuses a server that is not behind a fault proxy on its private address', async () => {
     await expect(addFresh({ world: world('127.0.0.1'), up: { phone: { ...cleanPhone } }, desktop, server, step })).rejects.toThrow(/fault proxy on its private address/)
   })
-  it("names what isn't offered yet, and those parts fail rather than answer", async () => {
+  it("names what isn't offered yet, exactly those, and they fail rather than answer", async () => {
     const one: Record<string, any> = world('10.1.0.4')
-    const phone: Record<string, any> = { ...cleanPhone }
-    await addFresh({ world: one, up: { phone }, desktop, server, step })
-    const missing = freshLacking(one).join('\n')
-    for (const part of ['deviceLink', 'secondLink', 'wrongLink', 'reads']) expect(missing).toContain(`fresh.${part}:`)
+    await addFresh({ world: one, up: { phone: { ...cleanPhone } }, desktop, server, step })
+    expect(freshLacking(one).map((line) => line.split(':')[0]).sort()).toEqual(['fresh.contacts', 'fresh.reads', 'fresh.secondLink'])
     await expect(one.fresh.reads()).rejects.toThrow(/not offered yet/)
-    await expect(one.fresh.link({ kind: 'device' })).rejects.toThrow(/not offered yet/)
-    expect(one.fresh.reviewTtlMs).toBeUndefined()
-    if (TRUSTED_SQL === null) expect(phone.kept.lacking).toMatch(/which servers the phone trusts/)
+    await expect(one.fresh.contacts()).rejects.toThrow(/not offered yet/)
+    expect(one.fresh.reviewTtlMs).toBe(300_000)
   })
   it('reads join requests and devices from the server, and its fingerprint from the server itself', async () => {
     const one: Record<string, any> = world('10.1.0.4')
     await addFresh({ world: one, up: { phone: { ...cleanPhone } }, desktop, server, step })
     expect(await one.fresh.joinRequests({})).toBe(0)
     expect(await one.fresh.devices()).toBe(0)
-    expect(await one.fresh.fingerprint()).toBe('f1')
+    expect(await one.fresh.fingerprint()).toBe(serverFingerprint(server.key))
     expect(one.fresh.host).toBe('10.1.0.4')
   })
   it('approves only one listed request, and only when the phone shows its code', async () => {
@@ -126,5 +124,56 @@ describe('the fresh world', () => {
     await addFresh({ world: two, up: { phone: other }, desktop: lists, server, step })
     await expect(two.fresh.approve({})).rejects.toThrow(/doesn't show the code/)
     expect(letIn).toBe(1)
+  })
+})
+
+/** spec/locators.md's own valid vectors (spec/vectors/locators.tsv at mousse-spaces 9b1c77de): case, CBOR, paste, app link. */
+const VECTORS = [
+  ['setup', 'a5010202781968747470733a2f2f7465616d2e6578616d706c653a38343433035820444444444444444444444444444444444444444444444444444444444444444404626361066763726561746f72', 'msc2_pQECAngZaHR0cHM6Ly90ZWFtLmV4YW1wbGU6ODQ0MwNYIEREREREREREREREREREREREREREREREREREREREREREBGJjYQZnY3JlYXRvcg', 'mousse://spaces/connect#msc2_pQECAngZaHR0cHM6Ly90ZWFtLmV4YW1wbGU6ODQ0MwNYIEREREREREREREREREREREREREREREREREREREREREREBGJjYQZnY3JlYXRvcg'],
+  ['local', 'a60102027668747470733a2f2f3132372e302e302e313a383434330358204444444444444444444444444444444444444444444444444444444444444444046473706b690558205555555555555555555555555555555555555555555555555555555555555555066763726561746f72', 'msc2_pgECAnZodHRwczovLzEyNy4wLjAuMTo4NDQzA1ggREREREREREREREREREREREREREREREREREREREREREQEZHNwa2kFWCBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVQZnY3JlYXRvcg', 'mousse://spaces/connect#msc2_pgECAnZodHRwczovLzEyNy4wLjAuMTo4NDQzA1ggREREREREREREREREREREREREREREREREREREREREREQEZHNwa2kFWCBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVQZnY3JlYXRvcg'],
+  ['standalone', 'a60102026a7374616e64616c6f6e65035011111111111111111111111111111111045022222222222222222222222222222222051b0000018bd01c568006a60102027468747470733a2f2f3139322e3136382e312e31300358204444444444444444444444444444444444444444444444444444444444444444046473706b69055820555555555555555555555555555555555555555555555555555555555555555506646a6f696e', 'msj2_pgECAmpzdGFuZGFsb25lA1ARERERERERERERERERERERBFAiIiIiIiIiIiIiIiIiIiIiBRsAAAGL0BxWgAamAQICdGh0dHBzOi8vMTkyLjE2OC4xLjEwA1ggREREREREREREREREREREREREREREREREREREREREREQEZHNwa2kFWCBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVQZkam9pbg', 'mousse://spaces/join#msj2_pgECAmpzdGFuZGFsb25lA1ARERERERERERERERERERERBFAiIiIiIiIiIiIiIiIiIiIiBRsAAAGL0BxWgAamAQICdGh0dHBzOi8vMTkyLjE2OC4xLjEwA1ggREREREREREREREREREREREREREREREREREREREREREQEZHNwa2kFWCBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVQZkam9pbg'],
+  ['managed', 'a5010202676d616e61676564035011111111111111111111111111111111045022222222222222222222222222222222051b0000018bd01c5680', 'msj2_pQECAmdtYW5hZ2VkA1ARERERERERERERERERERERBFAiIiIiIiIiIiIiIiIiIiIiBRsAAAGL0BxWgA', 'mousse://spaces/join#msj2_pQECAmdtYW5hZ2VkA1ARERERERERERERERERERERBFAiIiIiIiIiIiIiIiIiIiIiBRsAAAGL0BxWgA'],
+  ['device', 'a401a50102027668747470733a2f2f5b666430303a3a355d3a383434330358204444444444444444444444444444444444444444444444444444444444444444046263610669616464446576696365025011111111111111111111111111111111035033333333333333333333333333333333041b0000018bcfe9fbe0', 'msd2_pAGlAQICdmh0dHBzOi8vW2ZkMDA6OjVdOjg0NDMDWCBERERERERERERERERERERERERERERERERERERERERERARiY2EGaWFkZERldmljZQJQEREREREREREREREREREREQNQMzMzMzMzMzMzMzMzMzMzMwQbAAABi8_p--A', 'mousse://spaces/device#msd2_pAGlAQICdmh0dHBzOi8vW2ZkMDA6OjVdOjg0NDMDWCBERERERERERERERERERERERERERERERERERERERERERARiY2EGaWFkZERldmljZQJQEREREREREREREREREREREQNQMzMzMzMzMzMzMzMzMzMzMwQbAAABi8_p--A'],
+]
+
+describe('locators, as spec/locators.md writes them', () => {
+  it.each(VECTORS)('reads and writes the %s vector byte for byte, as paste and as app link', (_name, hex, paste, uri) => {
+    for (const text of [paste, uri]) {
+      const { prefix, map, bytes } = readLocator(text)
+      expect(bytes.toString('hex')).toBe(hex)
+      expect(writeLocator(prefix, map)).toBe(text)
+    }
+  })
+  it.each(VECTORS.filter(([name]) => name !== 'managed'))('a wrong fingerprint changes only that field of the %s vector', (_name, _hex, paste) => {
+    const before = readLocator(paste).map
+    const after = readLocator(withWrongFingerprint(paste)).map
+    const connection = (map: Map<number, any>) => (map.get(6) === 'creator' ? map : map.get(2) === 'standalone' ? map.get(6) : map.get(1))
+    const was = connection(before).get(3) as Buffer
+    const now = connection(after).get(3) as Buffer
+    expect(now.length).toBe(32)
+    expect(now.equals(was)).toBe(false)
+    expect(now.every((byte, at) => byte === (was[at] ^ 0xff))).toBe(true)
+    connection(after).set(3, was)
+    expect(writeLocator('msc2_', after)).toBe(writeLocator('msc2_', before))
+  })
+  it('refuses what is not a locator, or not unpadded base64url', () => {
+    expect(() => readLocator('https://example.com')).toThrow(/not a locator/)
+    expect(() => readLocator(VECTORS[0][2] + '=')).toThrow(/base64url/)
+  })
+})
+
+describe('what a fresh scenario needs, as notOffered reads it', () => {
+  it('each link kind needs its own part, and a device approval the device link', () => {
+    expect(freshParts([['fresh.open-link', {}], ['fresh.open-link', { kind: 'device' }], ['fresh.open-link', { group: 'second' }], ['fresh.open-link', { fingerprint: 'wrong' }], ['fresh.approve', { kind: 'device' }]]))
+      .toEqual(['fresh.link', 'fresh.deviceLink', 'fresh.secondLink', 'fresh.wrongLink', 'fresh.deviceLink'])
+  })
+  it('a scenario reading what the server served is not offered, one without that check is', () => {
+    const world = { fresh: { reads: Object.assign(async () => 0, { lacking: 'no count' }), joinRequests: async () => 0, fingerprint: async () => 'f', devices: async () => 0, link: async () => '' }, phone: { clearData: async () => {}, kept: async () => ({}) } }
+    const base = [['fresh.clean-app'], ['fresh.open-link'], ['server.join-requests', { count: 0 }], ['phone.kept', { trusted: 0 }]]
+    expect(notOffered({ kind: 'fresh', steps: base }, {}, world)).toEqual([])
+    expect(notOffered({ kind: 'fresh', steps: [...base, ['server.reads', { count: 0 }]] }, {}, world)).toEqual(['fresh.reads: no count'])
+  })
+  it('every action the steps name has its parts', () => {
+    expect(Object.keys(FRESH_NEEDS)).toEqual(expect.arrayContaining(['fresh.clean-app', 'phone.kept', 'server.join-requests', 'server.reads', 'impostor.contacts']))
   })
 })
