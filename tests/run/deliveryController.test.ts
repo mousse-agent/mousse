@@ -83,10 +83,10 @@ function world(caps: Caps, options: { bot?: BotTurnSteer; isPerson?: (item: Queu
     nextOffer = react
     return controller.register({ offer: (batch, trigger) => { offers.push({ batch, trigger }); nextOffer?.(batch, trigger) } })
   }
-  const steer = async (content: string, origin?: AgentOrigin): Promise<QueuedMessage> => {
+  const steer = async (content: string, origin?: AgentOrigin, internal?: true): Promise<QueuedMessage> => {
     let item!: QueuedMessage
     queue.mutate(THREAD, (items) => {
-      const added = enqueueMessage(items, { threadId: THREAD, content, intent: 'steer', steerRunId: RUN, ...(origin ? { origin } : {}) })
+      const added = enqueueMessage(items, { threadId: THREAD, content, intent: 'steer', steerRunId: RUN, ...(origin ? { origin } : {}), ...(internal ? { internal } : {}) })
       item = added.item
       return added.items
     })
@@ -524,6 +524,23 @@ describe('one claim path, ownership by token', () => {
     await w.steer('two')
     expect(w.offers).toHaveLength(1)
     expect(w.wait()?.messageIds).toHaveLength(2)
+  })
+
+  // Codex may never answer a `turn/steer`: a notice is then queued again, but not into the same provider turn.
+  it.each([['a notice', false], ["a person's answers", true]])('%s, hidden, whose fate is unknown is offered once per provider turn, not again and again', async (_what, person) => {
+    const w = world({ humanSteerMode: 'native', agentNoticeDelivery: 'native_background', interrupt: true }, { isPerson: () => person })
+    w.register((batch, trigger) => { if (trigger === 'boundary') w.controller.consumed(batch.token) })
+    const item = await w.steer('The build is green.', undefined, true)
+    expect(w.offers).toHaveLength(1)
+    // Taken by the provider or not answered at all: the same.
+    w.controller.providerOwned(w.offers[0]!.batch.token)
+    w.controller.uncertain(w.offers[0]!.batch.token)
+    await settle()
+    w.controller.wake()
+    expect(w.offers).toHaveLength(1)
+    expect(w.state(item.id)).toBe('queued')
+    expect(await w.controller.atBoundary()).toBe(true)
+    expect(w.offers.map((offer) => offer.trigger)).toEqual(['mid_turn', 'boundary'])
   })
 
   it('a batch never settled is uncertain at the turn end; a Stop the provider confirmed holds it; one still queued stays for the orchestrator', async () => {

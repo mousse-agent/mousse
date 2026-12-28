@@ -322,6 +322,18 @@ describe('boot recovery', () => {
     expect(() => f.orch.resolveUncertainQueueItem(f.thread.id, steer.id, 'dismiss', 'resolve-1')).toThrow(expect.objectContaining({ code: 'request_conflict' }))
     expect(() => f.orch.resolveUncertainQueueItem(f.thread.id, steer.id, 'dismiss', 'resolve-3')).toThrow(expect.objectContaining({ code: 'item_not_uncertain' }))
   })
+
+  it('of what earlier versions left hidden and uncertain, only what the drain can judge is freed', () => {
+    const f = fixture()
+    const left = (extra: Partial<Parameters<typeof enqueueMessage>[1]>) => enqueue(f, 'hidden', { internal: true, ...extra }).id
+    const freed = [left({ inboxIds: ['row-1'] }), left({ intent: 'steer', steerRunId: 'run-x', inboxIds: ['row-2'] }), left({ source: 'resume_now', continuationOfRunId: 'run-p' })]
+    // A goal's turn, a continuation already admitted, and a message a person can still answer for.
+    const stay = [left({ source: 'goal' }), left({ source: 'resume', continuationOfRunId: 'run-p', runId: 'run-c' }), enqueue(f, 'visible').id]
+    f.engine.store.db.statement("UPDATE queue_messages SET state = 'uncertain'").run()
+    f.orch.recoverQueueOnBoot()
+    expect(freed.map((id) => rowOf(f, id)?.state)).toEqual(['queued', 'queued', 'queued'])
+    expect(stay.map((id) => rowOf(f, id)?.state)).toEqual(['uncertain', 'uncertain', 'uncertain'])
+  })
 })
 
 describe('a removed queued workflow command is cancelled by the run database', () => {

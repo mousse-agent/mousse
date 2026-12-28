@@ -126,6 +126,42 @@ describe('durable delivery of a queued subagent result (issue #142)', () => {
     }
   })
 
+  // Earlier versions left a hidden message a killed daemon had claimed waiting for a Resend nobody was shown.
+  it.each([
+    { over: 'nobody has read it', turns: 1 },
+    { over: 'the parent has read it since', turns: 0 },
+    { over: 'the parent is archived', turns: 0 }
+  ])('a result an earlier version left stuck, when $over: it runs $turns turns after the update', async ({ over, turns }) => {
+    const w = await queued()
+    const home = dirname(w.d.engine.store.db.directory)
+    w.d.engine.queue.markProviderOwned(w.item.id, w.d.engine.queue.dispatch(w.item.id)!)
+    w.d.engine.store.db.statement("UPDATE queue_messages SET state = 'uncertain'").run()
+    if (over === 'the parent has read it since') w.d.engine.inbox.markAcknowledged([w.row.inboxId])
+    if (over === 'the parent is archived') await w.d.orch.archiveThread(w.parent.id, true, { waitForStop: true })
+    await w.d.crash()
+
+    const updated = phase6Daemon(home, [w.adapter], { pid: 2, orchestratorBoot: true })
+    try {
+      const before = w.adapter.turns.length
+      updated.orch.scheduleStartupQueueRecovery()
+      new Reconciler({ store: updated.engine.store, outbox: updated.engine.outbox, tools: updated.engine.tools, capabilitiesFor: (id) => updated.orch.capabilitiesForThread(id) }).runOnce()
+      if (over !== 'the parent is archived') await waitFor(() => updated.engine.queue.list(w.parent.id).length === 0, 'the item to go')
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      expect(w.noticeTurns()).toHaveLength(turns)
+      expect(w.adapter.turns).toHaveLength(before + turns)
+      expect(updated.engine.inbox.get(w.row.inboxId)!.status).toBe('acknowledged')
+      // Brought back later, an archived thread's message has nothing left to say either.
+      if (over === 'the parent is archived') {
+        await updated.orch.archiveThread(w.parent.id, false)
+        ;(updated.orch as any).scheduleQueueDrain(updated.orch.getOrCreateSession(w.parent.id))
+        await waitFor(() => updated.engine.queue.list(w.parent.id).length === 0, 'the item to go')
+        expect(w.adapter.turns).toHaveLength(before)
+      }
+    } finally {
+      await updated.stop()
+    }
+  })
+
   it('a turn cut off by a shutdown gives the rows back, and rule 4 delivers them once after boot', async () => {
     let release!: () => void
     const gate = new Promise<void>((resolve) => { release = resolve })

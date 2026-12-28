@@ -323,6 +323,31 @@ describe('a queue held after a Stop stays held across a restart (#917)', () => {
     expect(d.orch.getMessages(w.thread.id).filter((message) => message.role === 'user').map((message) => message.content)).toEqual(['A', 'B'])
   })
 
+  it('a message whose setup stopped Mousse three times waits for the person: no start and no other turn runs it, Resend does', async () => {
+    const w = setup()
+    const { first } = await queuedBehindTurn(w)
+    await kill(w.dir, w.d, 'waitForThreadFolders', () => w.release('first'))
+    await first.catch(() => undefined)
+    for (const pid of [2, 3]) {
+      const again = phase6Daemon(w.dir, [piAdapter(() => 'unused')], { pid, orchestratorBoot: true })
+      daemons.push(again)
+      expect(again.engine.queue.list(w.thread.id).map((item) => [item.content, item.state])).toEqual([['A', 'pending'], ['B', 'pending']])
+      await kill(w.dir, again, 'waitForThreadFolders', () => again.orch.scheduleStartupQueueRecovery())
+    }
+
+    const { d, adapter } = await restart(w.dir, w.d)
+    await waitFor(() => prompts(adapter).includes('B') && !d.orch.isActiveTurnRunning(w.thread.id), 'what waited behind it')
+    await d.orch.send('next', false, { threadId: w.thread.id, clientRequestId: 'next' })
+    await settle()
+    expect(prompts(adapter).map((prompt) => prompt.split('\n\n').at(-1))).toEqual(['B', 'next'])
+    const [a] = d.engine.queue.list(w.thread.id)
+    expect([a!.content, a!.state]).toEqual(['A', 'uncertain'])
+
+    d.orch.resolveUncertainQueueItem(w.thread.id, a!.id, 'resend', 'resend-1')
+    await idle(d, w.thread.id, 'the queue to drain')
+    expect(prompts(adapter).at(-1)).toBe('A')
+  })
+
   it('a queued workflow command killed after its workflow started, before its message was in the chat, keeps the message and starts no second one', async () => {
     const w = setup()
     const invocationId = '00000000-0000-4000-8000-000000000001'

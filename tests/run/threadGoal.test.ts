@@ -214,6 +214,27 @@ describe('a thread goal', () => {
     expect(second.turns.map((turn) => turn.prompt.split('\n\n').at(-1))).toEqual([CONTINUE_TEXT])
   })
 
+  it('stops when the setup of its turn stopped Mousse three times, and Continue runs it', async () => {
+    const home = newHome()
+    const id = await crashMidGoal(home)
+    for (const pid of [2, 3, 4]) {
+      const d = boot(home, piAdapter(() => 'unused'), {}, true, pid)
+      expect(goalOf(d, id)?.state).toBe('working')
+      await kill(home, d, 'waitForThreadFolders', () => d.orch.scheduleStartupQueueRecovery())
+    }
+    const last = piAdapter(() => 'continued')
+    const d = boot(home, last, {}, true, 5)
+    d.orch.scheduleStartupQueueRecovery()
+    await settle()
+    expect(goalOf(d, id)).toMatchObject({ state: 'stopped', stoppedBy: 'restart' })
+    expect(d.engine.queue.list(id)).toEqual([])
+    expect(d.engine.listRuns(id).map((run) => run.status)).toEqual(['interrupted'])
+    expect(last.turns).toHaveLength(0)
+
+    d.orch.threadGoal(id, 'continue', 'local')
+    await waitFor(() => last.turns.length >= 1, 'the goal turn after Continue')
+  })
+
   it('stops at a restart that carries work on when it was saved with a device\'s limit, and is continued without one', async () => {
     const home = newHome()
     const id = await crashMidGoal(home, { permissionLimit: 'ask' })

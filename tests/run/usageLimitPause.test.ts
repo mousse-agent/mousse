@@ -544,6 +544,58 @@ describe('a usage limit pauses the run', () => {
       expect(second.engine.inbox.listForThread(thread.id)[0]).toMatchObject({ status: notice })
     })
 
+    it('a continue turn whose setup stopped Mousse three times is not started again: the thread is free and offers Continue', async () => {
+      const home = newHome()
+      const pi = scripted([{ fail: () => limit() }])
+      const first = boot(home, [pi], { pid: 1 })
+      const { thread, run } = await paused(first, pi)
+      await kill(home, first, 'waitForThreadFolders', () => reachReset(first, run.runId))
+      for (const pid of [2, 3]) {
+        const again = boot(home, [pi], { pid, orchestratorBoot: true })
+        await kill(home, again, 'waitForThreadFolders', () => again.orch.scheduleStartupQueueRecovery())
+      }
+
+      const last = restart(home, [pi])
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      expect(pi.turns).toHaveLength(1)
+      expect(queueOf(last, thread.id)).toEqual([])
+      const cutOff = runsOf(last, thread.id)[1]!
+      expect(cutOff).toMatchObject({ source: 'resume', status: 'interrupted' })
+      expect(last.orch.getTurnState(thread.id)).toMatchObject({ phase: 'stopped', turnId: cutOff.runId })
+      await last.orch.send({ content: 'Continue where you left off.', continuationOfRunId: cutOff.runId }, false, { starter: 'local', threadId: thread.id, clientRequestId: 'continue', source: 'gui' })
+      await waitFor(() => settled(last, thread.id), 'the thread to go on')
+      expect(pi.turns).toHaveLength(2)
+    })
+
+    // Earlier versions left a claimed continue message waiting for a Resend nobody was shown.
+    it.each([
+      { left: 'on the day of the reset', source: 'resume', days: 0, runs: 2, status: 'interrupted' },
+      { left: 'days ago', source: 'resume', days: 3, runs: 1, status: 'paused' },
+      { left: 'days ago, by a Resume now', source: 'resume_now', days: 3, runs: 1, status: 'paused' },
+      { left: 'by a pause cancelled since', source: 'resume', days: 0, runs: 1, status: 'cancelled' }
+    ])('a continue message an earlier version left stuck $left', async ({ source, days, runs, status }) => {
+      const home = newHome()
+      const pi = scripted([{ fail: () => limit() }])
+      const first = boot(home, [pi], { pid: 1 })
+      const { thread, run } = await paused(first, pi)
+      await kill(home, first, 'admitResumeItem', () => { if (source === 'resume') reachReset(first, run.runId); else void first.orch.resumePausedRun(run.runId) })
+      const old = boot(home, [pi], { pid: 2 })
+      await waitFor(() => effectsOf(old, run.runId, 'run.resume').every((effect) => effect.status !== 'running' && effect.status !== 'pending'), 'the timer to be done with it')
+      if (status === 'cancelled') await old.orch.cancelPausedRun(run.runId)
+      old.engine.store.db.statement("UPDATE queue_messages SET state = 'uncertain'").run()
+      await old.crash()
+
+      if (days) vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + days * 24 * 3_600_000 })
+      const updated = restart(home, [pi])
+      await waitFor(() => queueOf(updated, thread.id).length === 0 && !updated.engine.getActiveRun(thread.id), 'the message to go')
+      expect(runsOf(updated, thread.id)).toHaveLength(runs)
+      expect(pi.turns).toHaveLength(runs)
+      expect(updated.engine.getRun(run.runId)!.status).toBe(status)
+      if (status !== 'paused') return
+      await updated.orch.resumePausedRun(run.runId)
+      await waitFor(() => runsOf(updated, thread.id).length === 2 && settled(updated, thread.id), 'Resume now to continue it')
+    })
+
     it('a crash between the continuation\'s admission and its turn.start: the queue re-drains the item, one run', async () => {
       const pi = scripted([{ fail: () => limit() }])
       const d = boot(newHome(), [pi], { runs: { resumeAfterUsageLimit: false } })

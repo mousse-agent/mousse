@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { Starter } from '../../shared/access'
 import type { QueuedMessage } from '../../shared/types'
 import type { ProfileDatabase } from './db/ProfileDatabase'
+import { isResumeSource } from './delegation/sources'
 import { stableStringify } from './json'
 import { heldByStop, normalizeQueuedMessages, QueueConflictError, sortQueue } from '../queue/ThreadMessageQueue'
 import {
@@ -421,8 +422,8 @@ export class MessageQueue {
 
   /**
    * `dispatched` or `provider_owned` → `uncertain`: whether the provider read this attempt cannot be established, so a
-   * person decides. Nobody is shown a hidden message (a notice), so it is queued again: its agent may be told twice, as
-   * after any cut-off delivery of a notice, but is never left untold.
+   * person decides. Nobody is shown a hidden message (a notice), so it is queued again: its agent may be told more
+   * than once, as after any cut-off delivery of a notice, but is never left untold.
    */
   markUncertain(messageId: string, token: string): boolean {
     return this.db.transaction(() => {
@@ -515,19 +516,35 @@ export class MessageQueue {
   /**
    * Boot: the rows a stopped daemon left `dispatched` or `provider_owned`. A message that opens a turn is consumed before
    * its turn calls the provider (`acceptTurnUserInput`), so one still `dispatched` was never sent: it is queued again, in
-   * its place (held, when a Stop reached it). A provider may have read any other: `markUncertain`. Returns how many wait
-   * for a person.
+   * its place (held, when a Stop reached it), unless its run's starts are `spent` (`RunEngine.startsSpent`). A provider
+   * may have read any other. Both of these are `markUncertain`'s. Returns how many wait for a person.
+   *
+   * Earlier versions left hidden messages `uncertain`. A notice's still owns the rows nobody read, and a pause's continue
+   * message has not ended its pause: the drain sends those, or drops them when that is over. Of the others (a goal's
+   * turn, a continuation already admitted, a settle notice) nothing says whether they are still wanted: they stay.
    */
-  recoverInFlight(): number {
+  recoverInFlight(spent: (runId: string) => boolean): number {
     return this.db.transaction(() => {
-      const rows = this.db.statement(`SELECT ${ROW_COLUMNS} FROM queue_messages WHERE state IN ('dispatched','provider_owned') ORDER BY created_at`).all() as unknown as Row[]
+      const rows = this.db.statement(`SELECT ${ROW_COLUMNS} FROM queue_messages WHERE state IN ('dispatched','provider_owned','uncertain') ORDER BY created_at`).all() as unknown as Row[]
+      let forPerson = 0
       for (const row of rows) {
-        const unsent = row.state === 'dispatched' && row.intent === 'next_turn'
-        if (unsent) this.requeue(row.message_id, row.dispatch_token!)
-        else this.markUncertain(row.message_id, row.dispatch_token!)
+        const item = this.toItem(row, false)
+        if (!item) continue
+        if (row.state === 'uncertain') {
+          // As its timer's, also when a person's Resume now wrote it: one more than a day old is over (`autoResumeIsStale`).
+          const resume = isResumeSource(item.source)
+          if (item.internal && (resume ? !item.runId : item.inboxIds?.length)) this.transition(row, 'queued', null, { ...waiting(item), ...(resume ? { source: 'resume' } : {}) }, ['uncertain'])
+        } else if (row.state === 'dispatched' && row.intent === 'next_turn' && !(item.runId && spent(item.runId))) this.requeue(row.message_id, row.dispatch_token!)
+        else if (this.markUncertain(row.message_id, row.dispatch_token!) && !item.internal) forPerson += 1
       }
-      return rows.filter((row) => this.ownership(row.message_id)?.state === 'uncertain').length
+      return forPerson
     })
+  }
+
+  /** Boot: deletes a hidden message whose turn never took it and is not started again (its run's starts are spent). True when it did. */
+  dropHidden(messageId: string): boolean {
+    const row = this.row(messageId)
+    return Boolean(row && this.toItem(row, false)?.internal && this.withdraw(messageId, row.dispatch_token ?? ''))
   }
 
   /**

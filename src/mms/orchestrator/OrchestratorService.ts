@@ -5196,7 +5196,7 @@ export class OrchestratorService extends EventEmitter {
           const payload = engine.outbox.listForRun(run.runId).filter((effect) => effect.kind === 'turn.start').at(-1)?.payload as Partial<TurnStartPayload> | undefined
           if (!payload?.input || payload.displayUserMessage === false || payload.reuseLastUser) return []
           const request = normalizeSendRequest(payload.input)
-          return request.content.trim() ? [{ run, request }] : []
+          return request.content.trim() ? [{ run, request, settleNotice: payload.settleNotice }] : []
         })
         const tools = lastRun.status === 'uncertain'
           ? [...new Set(engine.tools.listForRun(lastRun.runId).filter((tool) => !tool.idempotent && (tool.status === 'started' || tool.status === 'outcome_unknown')).map((tool) => tool.tool))]
@@ -5212,9 +5212,9 @@ export class OrchestratorService extends EventEmitter {
             : current.messages.map((message) => (message.role === 'assistant' && message.streaming ? { ...message, streaming: false, incomplete: true } : message))
           const has = (runId: string, role: ChatMessage['role'], content?: string): boolean =>
             messages.some((message) => message.turnId === runId && message.role === role && (content === undefined || message.content === content))
-          for (const { run, request } of unsent) {
+          for (const { run, request, settleNotice } of unsent) {
             if (has(run.runId, 'user')) continue
-            messages.push({ id: uuidv4(), role: 'user', content: request.content, timestamp, mode: request.mode, turnId: run.runId, ...(movedOn ? { notSent: true } : {}) })
+            messages.push({ id: uuidv4(), role: 'user', content: request.content, timestamp, mode: request.mode, turnId: run.runId, ...(settleNotice?.length ? { settleNotice } : {}), ...(movedOn ? { notSent: true } : {}) })
             if (movedOn) {
               // Out of order beats lost; the model is not given a message it never had in its turn.
               messages.push({ id: uuidv4(), role: 'system', content: RESTART_UNSENT_TEXT, timestamp, turnId: run.runId })
@@ -14750,7 +14750,7 @@ export class OrchestratorService extends EventEmitter {
     if (!queue || !store) return
     try {
       for (const row of queue.listConsumed()) this.finishConsumedRow(row.threadId, row.messageId)
-      const uncertain = queue.recoverInFlight()
+      const uncertain = queue.recoverInFlight((runId) => this.runEngine.startsSpent(runId))
       if (uncertain) console.warn('queued messages a stopped daemon had handed to a provider wait for a person to resend or dismiss them', { count: uncertain })
     } catch (error) {
       console.warn('the queue could not be recovered at boot', { error: error instanceof Error ? error.message : String(error) })
