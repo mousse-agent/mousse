@@ -13,7 +13,9 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { NativeDevice } from './device.mjs'
+import { FRESH_NEEDS, freshParts } from './joint-fresh.mjs'
 import { Failed, until } from './lib.mjs'
+import { desktopSide } from './joint-desktop.mjs'
 import { pairPhone, setPhoneAccess, turnOnNetworking } from './pairing.mjs'
 import { differences, readGeneral, readGroups, readRecord } from './record.mjs'
 
@@ -50,9 +52,11 @@ export const NEEDS = {
   'computer.decline': ['computer.decline'], 'computer.access': ['computer.setPhoneAccess'], 'computer.restart': ['computer.restart'],
   'computer.wait-deadline': ['computer.deadlineMs'], 'computer.runs': ['computer.runs'], 'computer.change-action': ['computer.changeAction'],
   'computer.wait-request-end': ['computer.requestEndsMs'], 'admin.remove': ['admin.removeMember'], 'admin.take-right': ['admin.takeRight'],
-  'server.bots': ['server.bots'], 'server.private': ['server.private'], 'server.requests': ['server.request'],
+  'server.bots': ['server.bots'], 'server.private': ['server.private', 'server.privateMessages'], 'server.requests': ['server.request'],
   'people.private': ['people.<who>.privateConversations', 'people.<who>.privateUnread'], 'people.send-private': ['people.<who>.privateSend'],
-  'people.ask-bot': ['people.<who>.askBot'], 'people.requests': ['people.<who>.requests'], 'phone.system-check': ['phone.confirmSystem'],
+  'people.ask-bot': ['people.<who>.askBot'],
+  'desktop.open-private-list': ['desktopSide.openList'], 'desktop.shows-by-itself': ['desktopSide.waitShown'], 'desktop.opens-private': ['desktopSide.open'],
+  'desktop.reply-private': ['desktopSide.reply'], 'desktop.private': ['desktopSide.conversations'], 'desktop.remove': ['desktopSide.removeMember'], 'people.requests': ['people.<who>.requests'], 'phone.system-check': ['phone.confirmSystem'],
 }
 
 const at = (world, path) => path.split('.').reduce((value, key) => value?.[key], world)
@@ -69,6 +73,9 @@ export function notOffered(scenario, { routes = [], features = [], featuresProbl
   for (const [, offered, why] of want) if (!offered) missing.push(why + (featuresProblem && !why.includes('desktop') ? ` (groups.features: ${featuresProblem})` : ''))
   const parts = new Set((scenario.kind ?? 'bot') === 'bot' ? ['phoneAsOwner'] : [])
   for (const [action, args = {}] of scenario.steps) for (const path of NEEDS[action] ?? []) parts.add(path.replace('<who>', args.who ?? ''))
+  // A fresh install (joint-fresh.mjs): its actions, and the link each one opens.
+  for (const [action] of scenario.steps) for (const path of FRESH_NEEDS[action] ?? []) parts.add(path)
+  for (const path of freshParts(scenario.steps)) parts.add(path)
   for (const path of parts) {
     const part = at(world, path)
     if (part === undefined || part === null) missing.push(`the bench has no ${path}`)
@@ -98,6 +105,12 @@ export function serverBots(data, group, channel, owner) {
 }
 
 /** The private conversations of the channel and the messages in them, counted in the server's own files. */
+/** Every private message of the channel as the server holds it, by its ID (lowercase hex), in order. */
+export function serverPrivateMessages(data, group, channel) {
+  return (query(data, group, 'SELECT lower(hex(m.id)) AS id FROM private_messages m JOIN private_conversations c ON c.id = m.conversation WHERE hex(c.channel) = ? ORDER BY m.conversation, m.seq', hexUpper(channel)) ?? [])
+    .map((row) => ({ messageId: row.id }))
+}
+
 export function serverPrivate(data, group, channel) {
   const conversations = query(data, group, 'SELECT count(*) AS n FROM private_conversations WHERE hex(channel) = ?', hexUpper(channel))?.[0]?.n ?? 0
   const messages = query(data, group, 'SELECT count(*) AS n FROM private_messages m JOIN private_conversations c ON c.id = m.conversation WHERE hex(c.channel) = ?', hexUpper(channel))?.[0]?.n ?? 0
@@ -149,8 +162,14 @@ export function person(name, device) {
       if (versions !== readback || !seen || seen.groupId !== groupId || seen.channelId !== channelId) {
         throw new Failed('Read the private conversation before replying')
       }
-      return device.request('groups.private.send', { groupId, conversationId, audienceVersion: seen.audienceVersion,
-        clientMessageId: randomBytes(16).toString('hex'), text, mentions: [] })
+      const clientMessageId = randomBytes(16).toString('hex')
+      // The answer is { intent, conversationId, receipt: { groupId, channelId, clientMessageId, messageId, sequence } }
+      // (mousse-spaces private.rs, `confirmed`): the steps get the receipt.
+      const { receipt } = await device.request('groups.private.send', { groupId, conversationId, audienceVersion: seen.audienceVersion, clientMessageId, text, mentions: [] }) ?? {}
+      if (!receipt?.messageId || receipt.clientMessageId !== clientMessageId || receipt.groupId !== groupId || receipt.channelId !== channelId) {
+        throw new Failed('The private send gave no receipt for this message')
+      }
+      return receipt
     },
     async askBot({ bot, text }) {
       const place = await where()
@@ -289,6 +308,7 @@ export async function createJointWorld({ up, needs, place, step, FaultProxy, che
     server: {
       bots: ({ channelId }) => serverBots(server.data, group, channelId, made.ownerId).filter((bot) => bot.botId !== made.botId),
       private: ({ channelId }) => serverPrivate(server.data, group, channelId),
+      privateMessages: ({ channelId }) => serverPrivateMessages(server.data, group, channelId),
       request: lacking('the bench reads no request from the server yet, as no client offers requests'),
     },
     computer: {
@@ -312,6 +332,7 @@ export async function createJointWorld({ up, needs, place, step, FaultProxy, che
       takeRight: lacking("taking a bot right away (groups.rights.save from the desktop): not in the bench yet"),
     },
   }
+  world.desktopSide = desktopSide({ desktop, place: world.place })
   world.offers = await readOffers({ checkout, desktop, member: up.b })
   return world
 }

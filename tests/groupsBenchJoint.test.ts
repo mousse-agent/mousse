@@ -9,7 +9,7 @@ import { consentStandIn, GROUP_CONFIRMATION, SIMULATED } from '../scripts/groups
 import { Desktop } from '../scripts/groups-bench/desktop.mjs'
 import { Server } from '../scripts/groups-bench/server.mjs'
 import { addressOf, pairPhone, setPhoneAccess, turnOnNetworking } from '../scripts/groups-bench/pairing.mjs'
-import { APPROVAL_CALLS, lacking, notOffered, ownerKeyOf, person, PHONE_ROUTES, PRIVATE_CALLS, readOffers, ROUTES_FILE, serverBots, serverPrivate, serverRoles } from '../scripts/groups-bench/joint.mjs'
+import { APPROVAL_CALLS, lacking, notOffered, ownerKeyOf, person, PHONE_ROUTES, PRIVATE_CALLS, readOffers, ROUTES_FILE, serverBots, serverPrivate, serverPrivateMessages, serverRoles } from '../scripts/groups-bench/joint.mjs'
 import { DatabaseSync } from 'node:sqlite'
 import { spawnSync } from 'node:child_process'
 import { BASIC, chosen, jointSummary, notOfferedYet, PHONE_HALF, phoneHalf, runScenarios, scenarioReport } from '../scripts/groups-bench/joint-run.mjs'
@@ -191,7 +191,7 @@ describe('what the joint check may run', () => {
   const world = {
     phone: { confirmSystem: async () => 'none' },
     people: { b: { privateConversations: async () => [], privateUnread: async () => 0, askBot: async () => ({}) } },
-    server: { bots: () => [], private: () => ({}) },
+    server: { bots: () => [], private: () => ({}), privateMessages: () => [] },
     computer: { requests: lacking('no route'), answerSystemCheck: () => {}, pressAdd: lacking('no route'), runs: lacking('no journal') },
     phoneAsOwner: lacking("the phone is not the bot owner's device"),
   }
@@ -279,6 +279,21 @@ describe("what the server holds, read from its own files", () => {
     expect(serverPrivate(data, group, channel)).toEqual({ conversations: 1, messages: 2 })
     expect(serverRoles(data, group)).toEqual(['Joint readers'])
   })
+
+  it("gives the channel's private messages by the ID the server holds, each once, in order, and none of another channel", () => {
+    const { data, group } = space((db) => {
+      db.exec('CREATE TABLE private_conversations (id BLOB PRIMARY KEY, channel BLOB); CREATE TABLE private_messages (conversation BLOB, seq INTEGER, id BLOB)')
+      db.prepare('INSERT INTO private_conversations VALUES (?, ?)').run(blob('21'.repeat(16)), blob(channel))
+      db.prepare('INSERT INTO private_conversations VALUES (?, ?)').run(blob('22'.repeat(16)), blob(elsewhere))
+      for (const [conversation, seq, id] of [['21', 2, 'b2'], ['21', 1, 'a1'], ['22', 1, 'c3']] as const) db.prepare('INSERT INTO private_messages VALUES (?, ?, ?)').run(blob(conversation.repeat(16)), seq, blob(id.repeat(16)))
+    })
+    expect(serverPrivateMessages(data, group, channel)).toEqual([{ messageId: 'a1'.repeat(16) }, { messageId: 'b2'.repeat(16) }])
+  })
+
+  it('reads no private message where the server has made no table yet', () => {
+    const { data, group } = space(() => {})
+    expect(serverPrivateMessages(data, group, channel)).toEqual([])
+  })
 })
 
 describe('what is offered, read where it is decided', () => {
@@ -355,7 +370,10 @@ describe('a member on their own client', () => {
       place: async () => ({ groupId: 'g1', channelId: 'c1' }),
       request: async (op: string, input: any) => {
         if (op === 'groups.private.list') return { conversations: [{ conversationId: 'p1' }] }
-        if (op === 'groups.private.send') return sent.push(input.audienceVersion)
+        if (op === 'groups.private.send') {
+          sent.push(input.audienceVersion)
+          return { intent: 'send', conversationId: 'p1', receipt: { groupId: 'g1', channelId: 'c1', clientMessageId: input.clientMessageId, messageId: 'm2', sequence: '2' } }
+        }
         const audienceVersion = ++version
         if (audienceVersion === 1) {
           opened()
@@ -371,6 +389,29 @@ describe('a member on their own client', () => {
     await expect(prior).rejects.toThrow('newer private read')
     await bea.privateSend({ conversationId: 'p1', text: 'Noon works' })
     expect(sent).toEqual([2])
+  })
+
+  it("gives the private send's receipt from the client's real answer, and refuses an answer without one for this message", async () => {
+    const page = { conversationId: 'p1', audienceVersion: 1, page: { groupId: 'g1', channelId: 'c1', messages: [] } }
+    const answering = (answer: (input: any) => unknown) => person('Bea', {
+      place: async () => ({ groupId: 'g1', channelId: 'c1' }),
+      request: async (op: string, input: any) => (op === 'groups.private.list' ? { conversations: [{ conversationId: 'p1' }] } : op === 'groups.private.open' ? page : answer(input)),
+    })
+    const real = answering((input) => ({ intent: 'send', conversationId: 'p1', receipt: { groupId: 'g1', channelId: 'c1', clientMessageId: input.clientMessageId, messageId: 'm2', sequence: '2' } }))
+    await real.privateConversations()
+    const receipt = await real.privateSend({ conversationId: 'p1', text: 'Noon works' })
+    expect(receipt).toMatchObject({ groupId: 'g1', channelId: 'c1', messageId: 'm2', sequence: '2' })
+    for (const answer of [
+      () => ({ messageId: 'm2' }),
+      () => ({ intent: 'send', conversationId: 'p1' }),
+      () => ({ intent: 'send', conversationId: 'p1', receipt: { groupId: 'g1', channelId: 'c1', clientMessageId: 'another', messageId: 'm2', sequence: '2' } }),
+      (input: any) => ({ intent: 'send', conversationId: 'p1', receipt: { groupId: 'g1', channelId: 'c9', clientMessageId: input.clientMessageId, messageId: 'm2', sequence: '2' } }),
+      () => undefined,
+    ]) {
+      const bea = answering(answer)
+      await bea.privateConversations()
+      await expect(bea.privateSend({ conversationId: 'p1', text: 'Noon works' })).rejects.toThrow('no receipt for this message')
+    }
   })
 
   it('lists their private conversations with the messages in each, as their client gives them', async () => {
@@ -529,5 +570,12 @@ describe('the Group made by the desktop app', () => {
   it('gives up when the server writes no setup code', async () => {
     const server = new Server({ binary: '/bin/false', folder: folder(), log: () => {} }) as any
     await expect(server.creatorCode(300)).rejects.toThrow(/setup link and code for its creator: not within/)
+  })
+})
+
+describe('a private scenario needs the server\'s message IDs', () => {
+  it('is not offered without them', () => {
+    const privately = { name: 'private-start', kind: 'private', steps: [['server.private', { conversations: 1, messages: 1 }]] }
+    expect(notOffered(privately, { features: PRIVATE_CALLS }, { server: { private: () => ({}) } })).toEqual(['the bench has no server.privateMessages'])
   })
 })
