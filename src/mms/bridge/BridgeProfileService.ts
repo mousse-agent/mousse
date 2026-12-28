@@ -33,7 +33,7 @@ import { phoneSpeechMethods } from './remote/speech'
 import { DispatchService, mmsDispatchRuntime, type DispatchRuntime } from './dispatch'
 import { ProviderEventRelay } from './routed/providerEvents'
 import { OwnerRoutes } from './routed/OwnerRoutes'
-import { PhoneGroupRoutes, type PhoneGroupService } from './routed/phoneGroups'
+import { PhoneGroupRoutes } from './routed/phoneGroups'
 import { PeerDirectory } from './peers'
 import { ThreadRouter } from './routed/ThreadRouter'
 import { MergedLists } from './routed/mergedLists'
@@ -303,7 +303,7 @@ export class BridgeProfileService {
     this.disposers.add(() => routes.close())
     // The owner's own phone asks for one of their bots in a Group (`docs/plans/groups-phone-admission.md`).
     const phoneGroups = new PhoneGroupRoutes({
-      groups: () => services.groups as unknown as Partial<PhoneGroupService> | undefined,
+      groups: () => services.groups,
       rpc: rt.rpc,
       access: rt.access,
       devices,

@@ -104,6 +104,15 @@ it('asks native to decide the race only on an explicit absent result, preserving
   expect(call.mock.calls).toEqual([['groups.personal.phone.status', key], ['groups.personal.phone.expire', key]])
 })
 
+it('reports proven earlier access without expiring or disclosing the old result', async () => {
+  const auth = phoneAuthority(caller, () => evidence, false)
+  const call = vi.fn().mockRejectedValue(new DomainRpcError('earlier_access', 'private details'))
+  await expect(phoneStatus(auth, 'request', call)).rejects.toMatchObject({
+    code: 'earlier_access', message: 'This request belongs to an earlier period of access.'
+  })
+  expect(call).toHaveBeenCalledTimes(1)
+})
+
 it('never expires on an uncertain read or a different authorization and never infers a refusal on write failure', async () => {
   const auth = phoneAuthority(caller, () => evidence, false)
   const call = vi.fn().mockRejectedValueOnce(new Error('read')).mockResolvedValueOnce({ state: 'unknown' })

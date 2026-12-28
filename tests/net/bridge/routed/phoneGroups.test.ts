@@ -146,6 +146,11 @@ describe("the phone's calls for a bot of its owner", () => {
     }
     expect(await say(new DomainRpcError('id_conflict', 'Kim’s request'))).toBe('id_conflict')
     expect(await say(new DomainRpcError('limit', ''))).toBe('limit')
+    expect(await say(new DomainRpcError('earlier_access', ''))).toBe('not_available')
+    t.groups.phoneRequest.mockRejectedValueOnce(new DomainRpcError('earlier_access', 'private details'))
+    expect(await t.call(STATUS)).toEqual({ ok: false, error: {
+      code: 'earlier_access', message: 'This request belongs to an earlier period of access.'
+    } })
     expect(await say(new DomainRpcError('access_denied', 'Kim is not here'))).toBe('not_available')
     expect(await say(new Error('C:\\secret'))).toBe('not_available')
   })

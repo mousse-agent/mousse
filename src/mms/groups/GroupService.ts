@@ -41,6 +41,7 @@ const errors = new Set([
   'readers_changed',
   'cannot_check',
   'not_available',
+  'earlier_access',
   'id_conflict',
   'limit',
   'trust_failed',

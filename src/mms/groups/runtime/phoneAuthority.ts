@@ -127,6 +127,8 @@ export async function phoneStatus(
     return phoneOutcome(reply)
   } catch (error) {
     auth.check()
+    if (error instanceof DomainRpcError && error.code === 'earlier_access')
+      throw new DomainRpcError('earlier_access', 'This request belongs to an earlier period of access.')
     if (error instanceof DomainRpcError && error.code === 'not_available') unavailable()
     return { state: 'unknown' }
   }

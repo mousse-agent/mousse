@@ -38,6 +38,7 @@ const UNAVAILABLE: Codes = { code: 'not_available', message: 'This request is un
 /** What the phone is told of a refusal. Every other one says only that it is not available. */
 const TOLD: Readonly<Record<string, string>> = {
   invalid_params: 'The request is not valid.',
+  earlier_access: 'This request belongs to an earlier period of access.',
   id_conflict: 'Another request has this ID.',
   limit: 'Too many requests wait on this computer.',
   stale_revision: 'The Group changed. Choose again.'
@@ -167,7 +168,8 @@ export class PhoneGroupRoutes {
       return { ok: true, result: mmsJson(result) }
     } catch (error) {
       const code = error instanceof DomainRpcError && same(before ?? NOBODY, this.evidence(caller)) ? error.code : ''
-      return { ok: false, error: Object.hasOwn(TOLD, code) ? { code, message: TOLD[code]! } : UNAVAILABLE }
+      const allowed = code !== 'earlier_access' || method === 'groups.phone.personal.status'
+      return { ok: false, error: allowed && Object.hasOwn(TOLD, code) ? { code, message: TOLD[code]! } : UNAVAILABLE }
     }
   }
 }
