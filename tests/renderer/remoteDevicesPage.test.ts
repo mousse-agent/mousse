@@ -41,21 +41,22 @@ const modes = (): AccessView => ({
 })
 
 /** `devices` as Mac mini has them, and as it tells this computer of them. */
-const status = (devices: NetEngineDevice[]): NetEngineStatus =>
+const status = (devices: NetEngineDevice[], waiting: Partial<NetEngineStatus> = {}): NetEngineStatus =>
   ({
     enabled: true, on: true, helper: { state: 'running' }, approvals: [], devices,
     reach: { lan: true, tailnet: true, public: [], tunnels: [], port: 47100 },
-    relays: { available: true, list: [{ id: 'r', endpoint: 'r1.example:443', state: 'registered', callers: 1 }] }
+    relays: { available: true, list: [{ id: 'r', endpoint: 'r1.example:443', state: 'registered', callers: 1 }] },
+    ...waiting
   }) as unknown as NetEngineStatus
 const rowsOf = (devices: NetEngineDevice[], more: Partial<PeerRow>): PeerRow[] =>
   devices.map(({ node, name, deviceKind, online }) => ({
     node: node as NodeId, name, caps: [], kind: deviceKind ?? 'computer', self: false, keeper: false, connection: 'connected', routeHeld: false,
     revoked: false, state: online ? 'open' : 'closed', source: 'engine', version: '0.1.5', platform: 'linux', ...more
   }) as unknown as PeerRow)
-const told = (devices: NetEngineDevice[], more: Partial<PeerRow> = {}): Promise<RemoteDevicesView> =>
+const told = (devices: NetEngineDevice[], more: Partial<PeerRow> = {}, waiting: Partial<NetEngineStatus> = {}): Promise<RemoteDevicesView> =>
   new DevicesHost({
     peers: { nodes: async () => ({ nodes: rowsOf(devices, more) }) },
-    netEngine: { on: () => true, status: () => status(devices) },
+    netEngine: { on: () => true, status: () => status(devices, waiting), endpointOf: (node: string) => `key of ${node}` },
     net: { openedRuntime: () => ({ devices: { of: () => ({ level: 'full' }) } }) }
   } as never).read('nod_pc' as NodeId)
 
@@ -77,6 +78,8 @@ const thisOne = () => {
     'deviceAccess.activity': () => activity ?? Promise.reject(new Error('offline')),
     'deviceAccess.clearRules': ({ ruleId }) => ({ removed: 1, rules: ruleId ? activity!.rules.filter(({ rule }) => rule.id !== ruleId) : [] }),
     'devices.way': () => ({ ok: true }),
+    'devices.answer': () => ({ ok: true }),
+    'devices.ask': () => ({ ok: true }),
     'bridge.nodes': () => ({ nodes: COMPUTERS.map(({ node, name }) => ({ node, name, self: false, revoked: false, caps: ['read'], kind: 'computer', state: 'open', source: 'engine', computerStatus: ONLINE })) })
   })
   // What each computer's lists said: Old PC's don't name this page (older Mousse).
@@ -322,7 +325,7 @@ describe('a device of another computer, as that computer shows it', () => {
     const asked = ['netEngine.status', 'deviceAccess.list', 'devices.read'].map((method) => sent(method).length)
     await click(document.querySelector<HTMLElement>('[data-way="tailnet"] .dp-lane'))
     expect(text(popup('Tailscale'))).toBe('It runs through your Tailscale network.Use this oneTurn off')
-    expect(['Add a way', 'Update', 'Add a device', 'Ask for Full'].filter((label) => button(label))).toEqual([])
+    expect(['Add a way', 'Update', 'Add a device'].filter((label) => button(label))).toEqual([])
     expect(['netEngine.status', 'deviceAccess.list', 'devices.read'].map((method) => sent(method).length)).toEqual(asked)
   })
 
@@ -397,5 +400,93 @@ describe('a device of another computer, as that computer shows it', () => {
     await shown(pairing({ state: 'offline', online: false, direction: 'in', waysOff: ['lan'] }))
     await away()
     expect(button('Add a way')).toBeUndefined()
+  })
+})
+
+describe('the requests that wait on another computer', () => {
+  const PHONE = 'aa'.repeat(32)
+  const laptop = device({ node: LAPTOP, name: 'Laptop', access: { there: { kind: 'level', level: 'read', raise: ['full'], ask: { state: 'none' } }, here: { level: 'read', change: 'now' } } })
+  const waiting = {
+    approvals: [
+      { request: 'req_1', invitation: 'inv_1', name: 'Studio (Work)', device: 'a1b2c3d4', identity: 'bb'.repeat(32) },
+      { kind: 'account', request: `account-${PHONE}-e1`, identity: PHONE, device: 'e5f6a7b8', name: 'Pixel', platform: 'android', endpoint: 'e1', since: 1 }
+    ],
+    // The other computers of its Mousse ID, which only its own page can let the phone in on too.
+    account: { state: 'active', phones: [], computers: [{ endpoint: 'e2', name: 'Attic', device: 'c3' }] },
+    accessAsks: [{ node: LAPTOP, request: 'run.1', name: 'Laptop', level: 'full' }]
+  } as unknown as Partial<NetEngineStatus>
+  const boxes = () => [...document.querySelectorAll<HTMLElement>('.dp-ask')]
+  const box = (name: string) => boxes().find((item) => item.getAttribute('aria-label') === name)!
+  const shown = async (asking: Partial<NetEngineStatus> = waiting) => {
+    links = await told([laptop], {}, asking)
+    await pick()
+  }
+  const idOf = (name: string) => links.asks.find((ask) => ask.name === name)!.request
+
+  it('are shown with the question and the buttons of that computer’s own page', async () => {
+    const words = () => boxes().map((item) => text(item).replace(/on Mac mini/g, 'here').replace(/Mac mini/g, 'this computer').replace('On the Mousse ID', 'On your Mousse ID'))
+    daemon(status([laptop], waiting), { 'deviceAccess.list': () => view, 'bridge.nodes': () => ({ nodes: rowsOf([laptop], {}) }) })
+    await mount(createElement(EngineDevicesSection))
+    await flush()
+    const near = words()
+    unmount()
+    thisOne()
+    await shown()
+    expect(near).toHaveLength(3)
+    // Which other computers the phone may use is not answered from here.
+    expect(near[1]).toContain('Also pair it withAttic')
+    expect(words()).toEqual(near.map((item) => item.replace('Also pair it withAttic', '')))
+    expect(text(box('Studio'))).toContain('Let Studio use Mac mini?Profile Work · ID a1b2 c3d4')
+    expect(text(box('Pixel'))).toContain('ID e5f6 a7b8')
+    expect(boxes().map(text).join()).not.toMatch(/this computer|\bhere\b/)
+    expect(document.querySelector(`.dp-pill[data-device-node="${LAPTOP}"] [title="Needs an answer"]`)).toBeTruthy()
+  })
+
+  it('are answered there, by the request and the mode picked, and this computer is asked nothing', async () => {
+    await shown()
+    expect(button('Allow', box('Pixel'))!.disabled).toBe(true)
+    await click(choice('Full', box('Pixel')))
+    await click(button('Allow', box('Pixel')))
+    await click(choice('Read-only', box('Studio')))
+    await click(button('Allow', box('Studio')))
+    await click(button('Don’t allow', box('Laptop')))
+    expect(sent('devices.answer')).toEqual([
+      { node: 'nod_mac', request: idOf('Pixel'), access: { level: 'full' } },
+      { node: 'nod_mac', request: idOf('Studio'), access: { level: 'read', projects: null } },
+      { node: 'nod_mac', request: idOf('Laptop') }
+    ])
+    expect(['netEngine.approve', 'netEngine.account.answer', 'netEngine.access.answer'].flatMap(sent)).toEqual([])
+    expect(isToastShown('devices-change')).toBe(true)
+  })
+
+  it('say which one is being let in, and take that back', async () => {
+    const [invite] = waiting.approvals!
+    await shown({ approvals: [{ ...invite!, kind: 'direct', state: 'away', decision: 'allowed' } as never] })
+    expect(boxes()).toEqual([])
+    expect(text(remote())).toContain('You let Studio in. It shows up as soon as it’s connected.')
+    await click(button('Cancel'))
+    expect(sent('devices.answer')).toEqual([{ node: 'nod_mac', request: idOf('Studio') }])
+  })
+
+  it('are not shown while that computer can’t be reached', async () => {
+    await shown()
+    await act(async () => takeComputerStatus({ node: 'nod_mac', status: { ...ONLINE, kind: 'offline', revision: 2 } } as never))
+    await flush()
+    expect(boxes()).toEqual([])
+    expect(button('Ask for Full')).toBeUndefined()
+  })
+
+  it('are made there too: that computer asks its device for more, and takes it back', async () => {
+    await shown({})
+    await click(button('Ask for Full'))
+    const asked = { node: 'nod_mac', device: LAPTOP }
+    expect(sent('devices.ask')).toEqual([{ ...asked, level: 'full' }])
+    unmount()
+    links = await told([{ ...laptop, access: { ...laptop.access, there: { kind: 'level', level: 'read', raise: ['full'], ask: { state: 'waiting', level: 'full' } } } }])
+    await pick()
+    expect(text(remote())).toContain('Asked for Full. Someone has to say yes on Laptop.')
+    await click(button('Cancel'))
+    expect(sent('devices.ask').at(-1)).toEqual(asked)
+    expect(['netEngine.access.ask', 'netEngine.access.cancel'].flatMap(sent)).toEqual([])
   })
 })

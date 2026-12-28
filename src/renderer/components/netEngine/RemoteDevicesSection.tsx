@@ -7,6 +7,7 @@ import { useComputerProjectsStore } from '../../lib/computerProjects'
 import { useComputersStore } from '../../lib/computers'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { Modal } from '../ui/Modal'
+import { Asks } from './page/Asks'
 import { followCards } from './page/cardMotion'
 import { DevicesBody, pageDevices } from './page/DevicesBody'
 import { DevicesHead, FIND_FROM } from './page/DevicesHead'
@@ -85,8 +86,8 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
   const page: PageApi = {
     place,
     access,
-    // What a device may do, its ways, and removing one: the rest is done on that computer itself.
-    can: (method) => mayChange && (method.startsWith('deviceAccess.') || method === 'devices.way'),
+    // What a device may do, its ways, the requests for access, and removing one: the rest is done on that computer itself.
+    can: (method) => mayChange && (method.startsWith('deviceAccess.') || method.startsWith('devices.')),
     current: answer?.there.about.version,
     platform: computerWord(answer?.there.about.platform),
     ...requests,
@@ -102,6 +103,8 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
     reload: read
   }
   const count = pageDevices(access, views).length
+  // Nothing can be answered while it can't be reached.
+  const asks = mayChange ? answer.there.asks : []
   return (
     <PageProvider value={page}>
       <div ref={followCards} className="dp" data-remote-devices={node}>
@@ -119,8 +122,10 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
         )}
         {!asked && <DelayedLoader size="small" label={`Reading ${name}'s devices`} />}
         {access && !count && <p className="dp-note">No devices on {name}.</p>}
+        <Asks asks={asks} access={access} onDone={read} />
         <DevicesBody
           views={views}
+          asking={new Set(asks.map((ask) => ask.node))}
           notices={mayChange}
           chosen={chosen}
           onChoose={setChosen}

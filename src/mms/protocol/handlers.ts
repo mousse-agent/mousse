@@ -2675,7 +2675,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     return ctx.mms.deviceAccess.handle(undefined, method as AccessMethod, asked)
   }
   // How another computer is connected to its devices is answered there (`DevicesHost`). This one's page has its own calls.
-  if (method === 'devices.read' || method === 'devices.way') throw new DomainRpcError('invalid_params', `${method} names another computer.`)
+  if (method.startsWith('devices.')) throw new DomainRpcError('invalid_params', `${method} names another computer.`)
   if (method !== 'git.heads') checkGitReadParams(method, params)
   if (isObject(params) && typeof params.threadId === 'string' &&
       !['threads.delete', 'threads.focus',

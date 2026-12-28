@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { AccessView, GivenAccess } from '../../../../shared/access'
+import type { DeviceAsk } from '../../../../shared/netEngine/asks'
 import type { NetEngineStatus } from '../../../../shared/netEngine/local'
 import { LEVEL_WORDS, levelWords, rowOf } from '../../../lib/access'
 import { errorText } from '../../devices/useDaemonCall'
@@ -7,14 +8,16 @@ import { Checkbox } from '../../ui/Tick'
 import { showToast } from '../../ui/Toast'
 import { accountQuestion } from '../accountPhones'
 import { useShownInvitation } from '../inviteAsks'
-import { answerCall, type DeviceAsk } from './asks'
+import { answerCall } from './asks'
 import { DeviceIcon } from './marks'
 import { useMode } from './Mode'
+import { usePlace } from './pageApi'
+import { HERE, type Place } from './place'
 
-/** What a device asks, in one sentence. */
-export const askTitle = (ask: DeviceAsk): string => {
-  if (ask.kind === 'account') return accountQuestion({ name: ask.name, platform: ask.platform ?? '' })
-  return ask.wants ? `${ask.name} asks for ${LEVEL_WORDS[ask.wants]}` : `Let ${ask.name} use this computer?`
+/** What a device asks of the computer at `place`, in one sentence. */
+export const askTitle = (ask: DeviceAsk, { name }: Place = HERE): string => {
+  if (ask.kind === 'account') return accountQuestion({ name: ask.name, platform: ask.platform ?? '' }, name)
+  return ask.wants ? `${ask.name} asks for ${LEVEL_WORDS[ask.wants]}` : `Let ${ask.name} use ${name}?`
 }
 
 /**
@@ -42,6 +45,7 @@ export function AskBox({
 }) {
   // It is asked right here: no notification for it.
   useShownInvitation(ask.invitation)
+  const place = usePlace()
   const [left, setLeft] = useState<ReadonlySet<string>>(new Set())
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -52,9 +56,9 @@ export function AskBox({
     setBusy(true)
     setError('')
     try {
-      const call = answerCall(ask, yes, computers.map(({ endpoint }) => endpoint).filter((endpoint) => !left.has(endpoint)))
+      const call = answerCall(ask, yes, { computers: computers.map(({ endpoint }) => endpoint).filter((endpoint) => !left.has(endpoint)), there: place.node })
       if (call) await window.mousse.platformRequest.request(call.method, call.params)
-      const { identity } = ask
+      const identity = ask.kind === 'account' ? ask.identity : undefined
       showToast({
         key: 'devices-change',
         message: yes ? `${ask.name}: ${LEVEL_WORDS[yes.level]}` : ask.kind === 'access' ? `${ask.name} keeps what it has` : `${ask.name} was not let in`,
@@ -73,7 +77,7 @@ export function AskBox({
     ask.profile && `Profile ${ask.profile}`,
     now && `It has ${levelWords(now, view!.tickable)}`,
     ask.shortId && `ID ${ask.shortId}`,
-    ask.kind === 'account' && 'On your Mousse ID'
+    ask.kind === 'account' && (place.node ? 'On the Mousse ID' : 'On your Mousse ID')
   ].filter(Boolean)
   return (
     <div className="ask-box" data-mousse-decision="" data-device-node={ask.node}>
@@ -82,7 +86,7 @@ export function AskBox({
           {titled && (
             <>
               <DeviceIcon phone={ask.phone} />
-              <b>{askTitle(ask)}</b>
+              <b>{askTitle(ask, place)}</b>
             </>
           )}
           <span className="ask-muted" title={ask.shortId && 'It shows the same ID'}>

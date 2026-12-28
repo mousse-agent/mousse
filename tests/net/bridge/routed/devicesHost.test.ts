@@ -38,7 +38,7 @@ function setup() {
   const now = { level: 'full' }
   const host = new DevicesHost({
     peers: { nodes: async () => (await reading, { nodes: rows }) },
-    netEngine: { on: () => !!status, status: () => status },
+    netEngine: { on: () => !!status, status: () => status, endpointOf: (node: NodeId) => `key of ${node}` },
     net: { openedRuntime: () => ({ devices: { of: () => now } }) }
   } as never)
   return {
@@ -50,7 +50,7 @@ function setup() {
       return open
     },
     setRows: (next: PeerRow[]) => (rows = next),
-    setEngine: (devices: NetEngineDevice[], more: Partial<NetEngineStatus> = {}) => (status = { on: true, devices, ...more })
+    setEngine: (devices: NetEngineDevice[], more: Partial<NetEngineStatus> = {}) => (status = { on: true, approvals: [], devices, ...more })
   }
 }
 
@@ -87,6 +87,17 @@ describe('how a computer is connected to its devices, told to another one', () =
     await moved()
     t.setEngine([pairing(LAPTOP, { route: 'lan', addresses: [LAN, TAILNET], routeChoice: { checks: [{ key: TAILNET, failed: true }] } })])
     await moved()
+  })
+
+  it('moves that revision with each request that comes, and tells none to somebody who lost Full', async () => {
+    const t = setup()
+    t.setEngine([pairing(LAPTOP)], { approvals: [] })
+    const before = await t.host.digest()
+    t.setEngine([pairing(LAPTOP)], { approvals: [], accessAsks: [{ node: LAPTOP, request: 'run.1', name: 'Laptop', level: 'full' }] })
+    expect(await t.host.digest()).not.toBe(before)
+    expect((await t.host.read(CALLER)).asks).toMatchObject([{ kind: 'access', node: LAPTOP, wants: 'full' }])
+    t.now.level = 'read'
+    expect((await t.host.read(CALLER)).asks).toEqual([])
   })
 
   it('leaves that revision alone while only times and round trips change, or a way that stands by is tried again', async () => {

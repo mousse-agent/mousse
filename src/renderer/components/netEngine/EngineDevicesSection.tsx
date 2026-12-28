@@ -18,7 +18,7 @@ import { useAskOnPage } from './AskHost'
 import { useEngineStatus } from './useEngineStatus'
 import { plusWhenOn } from './usePlusAccount'
 import { AddDevice } from './page/AddDevice'
-import { AskBox } from './page/Ask'
+import { Asks } from './page/Asks'
 import { deviceAsks } from './page/asks'
 import { DevicesBody, pageDevices } from './page/DevicesBody'
 import { DevicesHead, FIND_FROM } from './page/DevicesHead'
@@ -241,35 +241,22 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
             {error}
           </p>
         )}
-        {asks.map((ask) =>
-          ask.letting ? (
-            <p key={ask.request} className="dp-note">
-              <span>You let {ask.name} in. It shows up as soon as it’s connected.</span>
-              {ask.invitation && (
-                <button type="button" className="dp-text" disabled={busy} onClick={() => void act('netEngine.invite.cancel', { invitation: ask.invitation })}>
-                  Cancel
-                </button>
-              )}
-            </p>
-          ) : (
-            <section key={ask.request} className="dp-ask" aria-label={ask.name}>
-              <AskBox
-                ask={ask}
-                access={access}
-                status={status}
-                {...(ask.kind === 'held'
-                  ? ask.joined || !legacy.status?.self?.isAuthority
-                    ? { noWords: 'Not now', onNo: () => setNotNow((now) => [...now, ask.request]) }
-                    : { noWords: 'Remove…', onNo: () => page.remove(ask.node) }
-                  : {})}
-                onDone={(yes) => {
-                  if (yes) follow()
-                  reload()
-                }}
-              />
-            </section>
-          )
-        )}
+        <Asks
+          asks={asks}
+          access={access}
+          status={status}
+          refuse={(ask) =>
+            ask.kind !== 'held'
+              ? undefined
+              : ask.joined || !legacy.status?.self?.isAuthority
+                ? { noWords: 'Not now', onNo: () => setNotNow((now) => [...now, ask.request]) }
+                : { noWords: 'Remove…', onNo: () => page.remove(ask.node) }
+          }
+          onDone={(yes) => {
+            if (yes) follow()
+            reload()
+          }}
+        />
         <DevicesBody
           views={views}
           asking={new Set(asks.map((ask) => ask.node))}

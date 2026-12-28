@@ -550,12 +550,12 @@ export class EngineAccess {
     this.asking.cancel(node)
   }
 
-  /** Another computer's request is answered: Not now tells it so; Allow gives it `access`, which need not be what it asked for. */
-  async answer(node: NodeId, id: string, yes: boolean, access?: GivenAccess): Promise<void> {
+  /** Another computer's request is answered: Not now tells it so; Allow gives it `access`, which need not be what it asked for. `ask` as for `let`. */
+  async answer(node: NodeId, id: string, yes: boolean, access?: GivenAccess, ask?: () => void): Promise<void> {
     const request = this.asked.open(node, id)
     if (yes) {
       if (!access) throw new NetError('bad_request', 'Pick what it may do first.')
-      await this.let(node, access)
+      await this.let(node, access, ask)
     }
     this.asked.decide(node, request, yes ? 'allow' : 'not_now')
   }

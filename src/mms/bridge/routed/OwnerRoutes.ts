@@ -405,7 +405,7 @@ export class OwnerRoutes {
   private readonly remoteAgent: RemoteAgentCalls
   /** What its devices may do here, read and changed from another one (`deviceAccess.*`). */
   readonly deviceAccess: DeviceAccessHost
-  /** How it is connected to its devices (`devices.read`), and the ways to them changed (`devices.way`). */
+  /** How it is connected to its devices (`devices.read`), the ways to them changed (`devices.way`), and requests for access answered and made. */
   private readonly devices: DevicesHost
 
   register(): void {
@@ -703,9 +703,10 @@ export class OwnerRoutes {
         const { clientRequestId: _request, ...asked } = params
         result = await this.deviceAccess.handle(node, method as AccessMethod, asked)
       } else if (method === 'devices.read') result = await this.devices.read(node)
-      else if (method === 'devices.way') {
+      else if (method === 'devices.way' || method === 'devices.answer' || method === 'devices.ask') {
         const { clientRequestId: _request, ...asked } = params
-        result = await this.devices.change(node, asked)
+        const act = method === 'devices.way' ? 'change' : method === 'devices.answer' ? 'answer' : 'ask'
+        result = await this.devices[act](node, asked)
       }
       else if (method === 'providers.events')
         // What happened to the provider operations this computer started here, from memory (never the ledger or disk).
