@@ -10,9 +10,10 @@ type Active = () => boolean
 const groups = useGroupsStore.getState
 const id = () => crypto.randomUUID().replaceAll('-', '')
 
-export function useGroupCreation(session: CreationSession, close: () => void) {
+/** `own`: only a server of the person's own is asked for, from the first step. */
+export function useGroupCreation(session: CreationSession, close: () => void, own = false) {
   const { port } = session
-  const [step, setStep] = useState<Step>('draft')
+  const [step, setStep] = useState<Step>(own ? 'link' : 'draft')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [candidate, setCandidate] = useState<ServerCandidate>()

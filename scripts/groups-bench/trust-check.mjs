@@ -76,6 +76,8 @@ async function fresh(name) {
   shown = app
   await app.start()
   await app.enter()
+  // The window prepares the profile by itself. Asking for it here would hide a window that never does.
+  await until(`${name}'s window prepared its Groups profile`, 30_000, () => existsSync(join(groups, 'profile.json')) || undefined)
   const { capabilities } = await until(`${name}'s Groups client answers`, 30_000, () => app.request('groups.capabilities').catch(() => undefined))
   must(['groups.server.review', 'groups.server.trust'].every((one) => capabilities.includes(one)), 'this Groups client cannot review and trust a server')
   return app
