@@ -372,10 +372,9 @@ const editOutputs = {
   'groups.delete': revision,
   // A Mousse Plus invitation names no server: Plus finds its node when the join asks for a pass.
   'groups.join.preview': (v) =>
-    exact({ kind: (k) => k === 'standalone', host, fingerprint: hex, expires: millis },
+    // Without `trust` (an older client) it is a server this profile knows: any other is refused before this answer.
+    exact({ kind: (k) => k === 'standalone' || k === 'device', host, fingerprint: hex, expires: millis },
       { trust: t => t === 'known' || t === 'new' || t === 'changed' })(v) ||
-    exact({ kind: (k) => k === 'device', host, fingerprint: hex, expires: millis,
-      trust: t => t === 'known' || t === 'new' || t === 'changed' })(v) ||
     exact({ kind: (k) => k === 'managed', expires: millis })(v),
   'groups.join': joinResult,
   // `retry`: the server holds no request for a join whose reply was lost (newer clients).

@@ -227,7 +227,7 @@ export type ChildJoinPreview =
   | { kind: 'standalone'; host: string; fingerprint: string; expires: number; trust?: ServerTrust }
   | { kind: 'managed'; expires: number }
   /** A link for another device of a member, on a private server. */
-  | { kind: 'device'; host: string; fingerprint: string; expires: number; trust: ServerTrust }
+  | { kind: 'device'; host: string; fingerprint: string; expires: number; trust?: ServerTrust }
 export type ChannelEditInput = ChannelEdit
 export type PermissionsInput = Edit & Pick<GroupSummary, 'membersCanAddChannels' | 'membersCanInvite'>
 export type PendingDecision = Edit & { requestId: string; approve: boolean }
