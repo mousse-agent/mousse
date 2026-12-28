@@ -458,7 +458,8 @@ it.each([
     if (says) await act(() => vi.waitFor(() => expect(document.body.textContent).toContain(words)))
     else expect(document.body.textContent).not.toContain('private conversations')
   }
-  const owner = makeBridge({ role: 'owner', capabilities, features })
+  // The service says for each Group whether it has any.
+  const owner = makeBridge({ role: 'owner', capabilities, features, private: says })
   await mountGroup()
   await act(() => vi.waitFor(() => expect(owner.request.mock.calls.some(([method]) => method === 'groups.features')).toBe(true)))
   await click('Transfer ownership…')
@@ -468,7 +469,7 @@ it.each([
   act(() => root.unmount())
   root = createRoot(host)
 
-  const successor = makeBridge({ role: 'member', capabilities, features })
+  const successor = makeBridge({ role: 'member', capabilities, features, private: says })
   successor.pending.mockResolvedValue({
     groupId: 'atlas',
     offers: [{ transferId: '2'.repeat(32), fromMemberId: 'mina', expectedRevision: '1', expires: Date.now() + 60_000, state: 'pending' }]
