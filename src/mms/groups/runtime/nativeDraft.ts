@@ -12,23 +12,30 @@ type Row = Record<string, unknown>
 type Runner = ReturnType<NonNullable<PersonalProfile['drafts']>>
 const row = (v: unknown): v is Row => !!v && typeof v === 'object' && !Array.isArray(v)
 const id = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{32}$/.test(v)
+const hash = (v: unknown) => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v)
+const version = (v: unknown) => typeof v === 'string' && /^[a-zA-Z0-9_:.-]{1,256}$/.test(v)
+const day = 86400000
 
-function readContext(value: Row, groupId: string, jobId: string) {
-  const { bot, requestId, askerId, question, expires, audience, selection } = value
+function readContext(value: Row, groupId: string, jobId: string, stay: string) {
+  const { bot, requestId, askerId, question, issued, expires, audience, selection } = value
+  const now = Date.now()
   if (value.jobId !== jobId || value.groupId !== groupId || !id(requestId) || !id(askerId) ||
       !id(value.channelId) || !id(value.conversationId) || !id(value.messageId) ||
-      typeof value.questionVersion !== 'string' || !/^[a-f0-9]{64}$/.test(value.questionVersion) ||
+      value.ownerId !== stay || !hash(value.questionVersion) ||
+      !version(value.rightsVersion) || !version(value.sourceVersion) ||
       typeof question !== 'string' || !question.trim() || question.length > 16384 || !visible(question) ||
-      typeof value.askerName !== 'string' || Object.keys(value).length !== 14 ||
+      typeof value.askerName !== 'string' || Object.keys(value).length !== 18 ||
       !row(bot) || !id(bot.botId) || typeof bot.mousseBotId !== 'string' || !bot.mousseBotId ||
+      !hash(bot.keyHash) || typeof bot.runnerDevice !== 'string' || !/^04[a-f0-9]{128}$/.test(bot.runnerDevice) ||
       !row(audience) || audience.unconfirmed !== undefined || !Number.isSafeInteger(audience.version) ||
       !Array.isArray(audience.readers) || !Array.isArray(audience.bots) ||
-      Object.keys(bot).length !== 2 || !row(selection) ||
+      Object.keys(bot).length !== 4 || !row(selection) ||
       Object.keys(selection).some(k => k !== 'memberIds' && k !== 'withoutOthersSource') ||
       ('withoutOthersSource' in selection && selection.withoutOthersSource !== true) ||
       ('memberIds' in selection && (!Array.isArray(selection.memberIds) || !selection.memberIds.every(id) ||
         new Set(selection.memberIds).size !== selection.memberIds.length)) ||
-      typeof expires !== 'number' || !Number.isSafeInteger(expires) || expires <= Date.now()) return
+      typeof issued !== 'number' || !Number.isSafeInteger(issued) || issued <= 0 || issued > now ||
+      typeof expires !== 'number' || !Number.isSafeInteger(expires) || expires <= now || expires - issued > day) return
   approvalAudience({ audience: audience as unknown as GroupAudience, conversationId: value.conversationId,
     botId: bot.botId, askerId, askerName: value.askerName })
   return { groupId, requestId, askerId, question, botId: bot.botId, localBotId: bot.mousseBotId,
@@ -54,11 +61,11 @@ export async function nativeDraft(groupId: string, jobId: string, run: Runner,
         authorized = false
         if (!current() || signal.aborted) return
         const reply = await call(draftOps[0], { jobId }, current)
-        const context = readContext(reply, groupId, jobId)
+        const context = readContext(reply, groupId, jobId, owner.port.stay)
         if (!context || !current()) return
         if (!timer) {
           expires = context.expires
-          timer = setTimeout(() => expired.abort(), Math.min(86400000, expires - Date.now()))
+          timer = setTimeout(() => expired.abort(), expires - Date.now())
           timer.unref()
         }
         const grant = await approvalDraftGrant(owner, context, signal)

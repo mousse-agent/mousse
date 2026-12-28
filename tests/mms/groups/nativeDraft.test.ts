@@ -14,18 +14,25 @@ const event = { ev: 'groups.approvals.draft.needed', groupId, jobId }
 const methods = ['groups.features', 'groups.rights.read', 'groups.personal.list', 'groups.personal.add',
   'groups.personal.status', 'groups.private.channels', 'groups.private.list', 'groups.private.start',
   'groups.private.open', 'groups.private.history', 'groups.private.send', 'groups.private.people',
-  'groups.private.preview', 'groups.private.status', ...draftOps]
+  'groups.private.preview', 'groups.private.status', 'groups.approvals.list', 'groups.approvals.decide',
+  'groups.approvals.revise', 'groups.approvals.end']
 const services: GroupService[] = []
 afterEach(async () => {
   await Promise.all(services.splice(0).map(service => service.close()))
   disposeFixtures()
 })
 
-async function setup(mode: 'ok' | 'missing' | 'unavailable' | 'changed' | 'empty' | 'revoked') {
+type Mode = 'ok' | 'missing' | 'unavailable' | 'changed' | 'empty' | 'revoked' | 'owner' | 'expired' |
+  'runner' | 'source' | 'rights' | 'key' | 'unsupported'
+
+async function setup(mode: Mode) {
   const context = {
-    jobId, groupId, bot: { botId, mousseBotId: 'local' }, requestId: jobId, messageId: jobId,
+    jobId, groupId, bot: { botId, mousseBotId: 'local', keyHash: 'e'.repeat(64),
+      runnerDevice: mode === 'runner' ? 'bad' : '04' + '1'.repeat(128) },
+    ownerId: mode === 'owner' ? askerId : memberId, requestId: jobId, messageId: jobId,
+    rightsVersion: 'server:2:abc', sourceVersion: '2:def', issued: Date.now() - 1000,
     channelId, conversationId: '7'.repeat(32), askerId, askerName: 'Jo', question: 'When is lunch?',
-    questionVersion: '8'.repeat(64), selection: {}, expires: Date.now() + 60000,
+    questionVersion: '8'.repeat(64), selection: {}, expires: Date.now() + (mode === 'expired' ? -1 : 60000),
     audience: { version: 1, everyone: false, laterReadEarlier: false,
       readers: [{ memberId, name: 'Sam', why: 'you' }, { memberId: askerId, name: 'Jo', why: 'started' }],
       bots: [{ botId, name: 'Pip' }] }
@@ -45,7 +52,8 @@ async function setup(mode: 'ok' | 'missing' | 'unavailable' | 'changed' | 'empty
             receive(event)
             receive(event)
             return reply({ version: 2, capabilities: [...GROUP_CHAT_METHODS, 'groups.owner.session',
-              'groups.rights.answer', 'groups.bots.reply.checked', ...methods] })
+              'groups.rights.answer', 'groups.bots.reply.checked', ...methods,
+              ...(mode === 'unsupported' ? draftOps.slice(1) : draftOps)] })
           case 'groups.features': return reply({ private: true, methods: mode === 'missing' ? methods.slice(0, -1) : methods })
           case 'groups.owner.session': return reply({ groupId, profileId: groupId, ownerId: 'a'.repeat(64),
             epoch: 'b'.repeat(64), actor: { memberId, stay: memberId } })
@@ -70,10 +78,14 @@ async function setup(mode: 'ok' | 'missing' | 'unavailable' | 'changed' | 'empty
   })
   const service = new GroupService('desktop', 'home', vi.fn(), () => child)
   services.push(service)
-  const { store } = memoryFixture()
+  const { store, clock } = memoryFixture()
+  clock.now = Date.now()
   if (mode !== 'empty') store.save('local', { lane: 'owner_ui', kind: 'owner', text: 'Lunch at noon.' })
   const model = vi.fn(async () => {
     if (mode === 'changed') context.questionVersion = 'f'.repeat(64)
+    if (mode === 'key') context.bot.keyHash = 'd'.repeat(64)
+    if (mode === 'source') context.sourceVersion = '3:abc'
+    if (mode === 'rights') context.rightsVersion = 'server:4:def'
     if (mode === 'revoked') receive({ ev: 'groups.changed', groupId, reason: 'permissions', what: 'rights' })
     return { text: 'At noon.', files: [] as [] }
   })
@@ -101,9 +113,10 @@ it('closes an empty search without calling a model', async () => {
   expect(writes).toEqual([{ op: draftOps[2], input: { jobId, reason: 'not_found' } }])
 })
 
-it.each(['missing', 'unavailable', 'changed', 'revoked'] as const)('withholds a draft when %s', async mode => {
+it.each(['missing', 'unsupported', 'unavailable', 'changed', 'revoked', 'owner', 'expired',
+  'runner', 'source', 'rights', 'key'] as const)('withholds a draft when %s', async mode => {
   const { model, writes, frames } = await setup(mode)
-  expect(frames.some(f => f.op === draftOps[0])).toBe(mode !== 'missing')
-  expect(model).toHaveBeenCalledTimes(mode === 'changed' || mode === 'revoked' ? 1 : 0)
+  expect(frames.some(f => f.op === draftOps[0])).toBe(mode !== 'missing' && mode !== 'unsupported')
+  expect(model).toHaveBeenCalledTimes(['changed', 'revoked', 'source', 'rights', 'key'].includes(mode) ? 1 : 0)
   expect(writes).toEqual([])
 })

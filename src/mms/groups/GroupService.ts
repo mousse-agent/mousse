@@ -24,7 +24,7 @@ import { calendarSettings, type CalendarIdentity, type CalendarSettingsScope } f
 import { revisionFromValue } from '../integrations/revision'
 import { personalMethods, type PersonalManagementPort } from './runtime/personalManagement'
 import { PhoneReviews } from './runtime/phoneReviews'
-import { PrivateSessions, privateCapabilities, publicationCapabilities, requestOps, type Dispatch, type PrivateOp, type PublicationOp } from './runtime/session'
+import { PrivateSessions, approvalOps, privateCapabilities, publicationCapabilities, requestOps, type Dispatch, type PrivateOp, type PublicationOp } from './runtime/session'
 import { command, groupClientInstalled, groupServerLocalOnly, groupProfileProvisioned, provisionEmptyProfile, Replies, spawnGroupClient, type GroupChild } from './pipe'
 import type { GroupMessageCache } from './messageCache'
 import type { UnsentMessages } from './unsentMessages'
@@ -2193,7 +2193,7 @@ export class GroupService {
     const privateEnabled = typeof reply.private === 'boolean' ? reply.private : undefined
     return { methods, roles, rights, call, still, privateEnabled,
       draftWorker: rights && privateEnabled === true && privateCapabilities(caps) && privateCapabilities(offered) &&
-        draftOps.every(enabled) && new Set(offered).size === offered.length,
+        draftOps.every(op => caps.includes(op)) && approvalOps.every(enabled) && new Set(offered).size === offered.length,
       ownerTools: reply.ownerTools === true && enabled('groups.owner.tools.observe'),
       // A mixed profile can advertise local worker methods that this Group cannot use.
       calendarWorker: enabled('groups.wake.take') && calendarOperations.every(enabled),
