@@ -41,10 +41,11 @@ async function fixture(rights: Record<string, unknown> = {}) {
       default: throw Error(op)
     }
   })
+  const admitted = vi.fn(async () => {})
   const { phone, port } = await livePersonal({
     profileId: 'p', groupId, methods: [...admissionOps, ...phoneOps, 'groups.rights.read', 'groups.rights.save'],
     lifetime: new AbortController().signal, send, current: () => true
-  }, { chat: { list: () => ({ bots: [{ id: 'pip', name: 'Pip', look: { colour: 'teal', accessory: 'glasses' } }] }) },
+  }, { admitted, chat: { list: () => ({ bots: [{ id: 'pip', name: 'Pip', look: { colour: 'teal', accessory: 'glasses' } }] }) },
     choices: async () => ({ skills: [skill], calendars: [], enabled: ['answer'] }) })
   const local = personalManagement('p', groupId, port, {})
   async function queue() {
@@ -57,8 +58,31 @@ async function fixture(rights: Record<string, unknown> = {}) {
     const { reviewId, digest } = requests[0]!
     return () => reviews.handlers['groups.phone.review.confirm']({ groupId, reviewId, digest })
   }
-  return { send, queue, skill, identity, period, local, reviews }
+  return { send, queue, skill, identity, period, local, reviews, admitted }
 }
+
+it('keeps a committed desktop or phone admission when the responder has no model', async () => {
+  for (const phone of [false, true]) {
+    const { local, queue, admitted } = await fixture()
+    admitted.mockRejectedValueOnce(new Error('No model'))
+    if (phone) {
+      const confirm = await queue()
+      expect(await confirm()).toEqual({ state: 'added', botId })
+    } else {
+      const { snapshotId } = await local['groups.personal.list']!({ groupId })
+      expect(await local['groups.personal.add']!({ ...input, snapshotId })).toEqual({ botId })
+    }
+    expect(admitted).toHaveBeenCalledTimes(1)
+  }
+})
+
+it('hides the committed result if the login changes while the responder starts', async () => {
+  const { queue, identity, admitted } = await fixture()
+  const confirm = await queue()
+  admitted.mockImplementationOnce(async () => { identity.epoch = '9'.repeat(64) })
+  expect(await confirm()).toEqual({ state: 'unknown' })
+  expect(admitted).toHaveBeenCalledTimes(1)
+})
 
 it('labels verified selections locally and withholds skill text and other owners’ rights', async () => {
   const { local } = await fixture()
