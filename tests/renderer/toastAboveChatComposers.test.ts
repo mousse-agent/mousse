@@ -72,6 +72,7 @@ it('sits above the message box of a Group', async () => {
   const chat = {
     store, key: () => 'k', invalidate: vi.fn(), open: vi.fn(async () => {}), place: () => undefined, sent: () => undefined,
     keepPlace: vi.fn(), forgetDrafts: vi.fn(), edit: vi.fn(), send: vi.fn(),
+    earlier: { store: createStore(() => ({ channels: new Map() })), more: () => false },
     reactions: { store: createStore(() => ({ channels: new Map() })), show: vi.fn(), hide: vi.fn(), refresh: vi.fn() },
     outbox: { store: createStore(() => ({ channels: new Map(), written: new Map() })), settle: vi.fn(), admit: vi.fn() }
   }

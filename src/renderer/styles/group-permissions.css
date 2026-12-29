@@ -431,6 +431,16 @@
   flex: none;
   align-self: center;
 }
+.group-earlier {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 36px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
 .group-private-list {
   margin: 0;
   padding: 8px;

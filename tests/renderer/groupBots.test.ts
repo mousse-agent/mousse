@@ -171,6 +171,7 @@ it('shows the bot face and name for bot replies and mention chips from message h
     forgetDrafts: vi.fn(),
     edit: vi.fn(),
     send: vi.fn(),
+    earlier: { store: createStore(() => ({ channels: new Map() })), more: () => false },
     reactions: { store: createStore(() => ({ channels: new Map() })), show: vi.fn(), hide: vi.fn(), refresh: vi.fn() },
     outbox: { store: createStore(() => ({ channels: new Map(), written: new Map() })), settle: vi.fn(), admit: vi.fn() }
   }
@@ -276,6 +277,7 @@ it('shows bot bubble actions and run metadata only for bot messages with run det
     edit,
     reply,
     send: vi.fn(),
+    earlier: { store: createStore(() => ({ channels: new Map() })), more: () => false },
     reactions: { store: createStore(() => ({ channels: new Map() })), show: vi.fn(), hide: vi.fn(), refresh: vi.fn() },
     outbox: { store: createStore(() => ({ channels: new Map(), written: new Map() })), settle: vi.fn(), admit: vi.fn() }
   }

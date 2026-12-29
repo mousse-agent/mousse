@@ -650,10 +650,14 @@ export function GroupChatComposer({
 function showGroupMessage(box: HTMLElement | null, messageId: string) {
   showMessageIn(box?.parentElement?.querySelector<HTMLElement>('[role="log"]'), messageId)
 }
+/** Transcripts that scroll by themselves to a message: that is not the reader asking for older ones. */
+const jumping = new WeakSet<HTMLElement>()
 function showMessageIn(log: HTMLElement | null | undefined, messageId: string | undefined) {
   const row = messageId === undefined ? null : log?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(messageId)}"]`)
-  if (log && row) void jumpToMessage(log, row)
-  else showToast({ key: 'groups.quote', message: 'That message isn’t loaded here.' })
+  if (log && row) {
+    jumping.add(log)
+    void jumpToMessage(log, row).finally(() => jumping.delete(log))
+  } else showToast({ key: 'groups.quote', message: 'That message isn’t loaded here.' })
 }
 const tagRefusal = (threadId: string) => botThreadRefusal(threadId)?.row ?? null
 const sayRefused = (message: string) => void showToast({ key: 'groups.reference', tone: 'attention', message })
@@ -671,6 +675,38 @@ export type TranscriptOutbox = {
 const refused = new Set<string>()
 /** A reader this close to the end is reading the latest messages: new ones scroll into view. */
 const AT_END_PX = 24
+
+/** Messages before the first one shown, while there are any. `load(true)` is Retry. */
+export type EarlierMessages = { state: 'idle' | 'loading' | 'failed'; load(again?: boolean): void }
+function useEarlierMessages(chat: ProfileChat, view: GroupView): EarlierMessages | undefined {
+  const reading = useStore(chat.earlier.store, (s) => s.channels.get(chat.key(view)))
+  // Offered once the server answered this view, not for what this computer kept alone.
+  useStore(chat.store, (s) => s.read)
+  // One that failed before the channel was opened again says nothing now.
+  const state = reading && (reading.state === 'loading' || reading.view === view) ? reading.state : 'idle'
+  const more = chat.earlier.more(view)
+  return useMemo(() => (more ? { state, load: (again) => void chat.earlier.load(view, again) } : undefined), [chat, view, more, state])
+}
+function EarlierLine({ earlier: { state, load } }: { earlier: EarlierMessages }) {
+  if (state === 'failed')
+    return (
+      <div className="group-earlier">
+        <span role="alert">Couldn’t load earlier messages.</span>
+        <button type="button" className="settings-btn" onClick={() => load(true)}>
+          Retry
+        </button>
+      </div>
+    )
+  return (
+    <div className="group-earlier">
+      <button type="button" className="settings-btn" aria-disabled={state === 'loading' || undefined} onClick={() => load()}>
+        {state === 'loading' ? 'Loading earlier messages…' : 'Earlier messages'}
+      </button>
+    </div>
+  )
+}
+/** The words of a row: the name above them comes and goes with the message before it. */
+const wordsOf = (row: HTMLElement) => row.querySelector<HTMLElement>('.group-message-text') ?? row
 
 type TranscriptChannel = { groupId: string; channelId: string; name: string; myMemberId: string }
 
@@ -692,6 +728,7 @@ export function GroupTranscript({
   under,
   replies,
   reactions,
+  earlier,
   lead,
   label = '#' + channel.name + ' messages'
 }: {
@@ -709,6 +746,8 @@ export function GroupTranscript({
   /** Conversations about a message, which branch off right under it. */
   replies?: UnderMessage
   reactions?: RowReactions
+  /** Asked for as the reader scrolls up near the first message. */
+  earlier?: EarlierMessages
   /** Before the first message. */
   lead?: ReactNode
   label?: string
@@ -743,6 +782,7 @@ export function GroupTranscript({
   const newest = visible.at(-1)
   const sending = newest?.outgoing?.state === 'queued' ? newest.key : undefined
   const followed = useRef(sending)
+  const lastTop = useRef(0)
   const head = history?.head
   // Once the server's copies are on screen the ones written here are done.
   useEffect(() => {
@@ -758,9 +798,10 @@ export function GroupTranscript({
     if (!reading) view.scrollTop = view.scrollHeight
     else {
       const row = view.querySelector<HTMLElement>(`[data-row="${CSS.escape(reading.messageId)}"]`)
-      if (row) view.scrollTop += row.getBoundingClientRect().top - view.getBoundingClientRect().top - reading.offset
+      if (row) view.scrollTop += wordsOf(row).getBoundingClientRect().top - view.getBoundingClientRect().top - reading.offset
     }
-  }, [visible, sending, chat])
+    lastTop.current = view.scrollTop
+  }, [visible, sending, chat, earlier?.state])
   const onScroll = () => {
     const view = log.current!
     const top = view.getBoundingClientRect().top
@@ -768,8 +809,12 @@ export function GroupTranscript({
       view.scrollHeight - view.scrollTop - view.clientHeight <= AT_END_PX
         ? undefined
         : [...view.querySelectorAll<HTMLElement>('[data-row]')].find((r) => r.getBoundingClientRect().bottom > top)
-    place.current = row && { messageId: row.dataset.row!, offset: row.getBoundingClientRect().top - top }
+    place.current = row && { messageId: row.dataset.row!, offset: wordsOf(row).getBoundingClientRect().top - top }
     chat.keepPlace(place.current)
+    // Up, and within a screen of the first message. A page that comes in moves the view down, so it asks for no other.
+    const up = view.scrollTop < lastTop.current
+    lastTop.current = view.scrollTop
+    if (up && view.scrollTop < view.clientHeight && !jumping.has(view)) earlier?.load()
   }
   // Retention removed messages before the first one shown here.
   const removed = history?.floor !== undefined && history.floor !== '0'
@@ -781,11 +826,14 @@ export function GroupTranscript({
       aria-label={label}
       aria-busy={busy || undefined}
       onScroll={onScroll}
+      // At the top already, or with too few messages to scroll, no scroll says so.
+      onWheel={earlier && ((event) => event.deltaY < 0 && event.currentTarget.scrollTop <= 0 && earlier.load())}
       data-quote-source
       {...replyOnDoubleClick}
     >
       {lead}
-      {removed && <p className="chat-start-hint">Older messages were removed.</p>}
+      {earlier && <EarlierLine earlier={earlier} />}
+      {removed && !earlier && <p className="chat-start-hint">Older messages were removed.</p>}
       {empty && !visible.length && !removed && <p className="chat-start-hint">No messages yet.</p>}
       {visible.map(({ key: rowKey, message, mentions: carried, outgoing: unconfirmed }, index) => {
           const place = places[index]!
@@ -1034,6 +1082,7 @@ export function GroupConversation({
     }
   }, [chat, view, id])
   const reactions = useGroupReactions(chat, view, history?.messages)
+  const earlier = useEarlierMessages(chat, view)
   const ask = useAskPrivately(chat, view)
   const own = useUnderMessages(view, undefined, history?.messages, ask, chat)
   const privacy = useNewPrivate(chat, view)
@@ -1064,6 +1113,7 @@ export function GroupConversation({
         under={under}
         replies={own.replies}
         reactions={reactions}
+        earlier={earlier}
       />
       {own.rest}
       {(status !== 'ready' || live === 'reconnecting' || live === 'full' || notLive) && (
