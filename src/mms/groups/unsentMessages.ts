@@ -205,7 +205,10 @@ export class UnsentMessages {
 
   /** After every other, also those that can't be read now. */
   private next(): number {
-    return Math.max(this.now(), ...[...this.load().values()].map((entry) => entry.order + 1))
+    // Not `Math.max(...orders)`: with no limit on how many wait, a spread can pass more arguments than a call takes.
+    let next = this.now()
+    for (const entry of this.load().values()) if (entry.order + 1 > next) next = entry.order + 1
+    return next
   }
 
   private write(entry: Saved): void {
