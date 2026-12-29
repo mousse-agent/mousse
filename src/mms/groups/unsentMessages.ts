@@ -18,7 +18,8 @@ export const UNSENT_LIMIT = 100
 const refusal = (code: string) => new DomainRpcError(code, 'Group request could not be completed')
 const digest = (text: string) => createHash('sha256').update(text).digest('hex')
 const sameSend = (a: KeptGroupSend, b: KeptGroupSend) =>
-  a.groupId === b.groupId && a.channelId === b.channelId && a.createdAt === b.createdAt && a.text === b.text && a.mentions.join() === b.mentions.join()
+  a.groupId === b.groupId && a.channelId === b.channelId && a.createdAt === b.createdAt && a.text === b.text && a.mentions.join() === b.mentions.join() &&
+  (a.files ?? []).map((f) => f.fileId).join() === (b.files ?? []).map((f) => f.fileId).join()
 
 /**
  * The messages written here that no server confirmed yet, each in a file of its own until then, so that closing or
@@ -47,6 +48,9 @@ export class UnsentMessages {
   private readonly unwritten = new Set<string>()
   /** Confirmed, but the system did not delete the file. */
   private readonly over = new Set<string>()
+
+  /** The files of a message nobody waits for any more: it was confirmed or removed. */
+  onFilesDone: (fileIds: string[]) => void = () => {}
 
   constructor(
     private readonly root: string,
@@ -154,8 +158,10 @@ export class UnsentMessages {
   /** Its owner took it back. Once this returns it is never sent again. */
   remove(id: string, window: string): void {
     this.held(id, window)
+    const { files } = this.entries!.get(id)!.input
     if (!this.unlink(id)) throw refusal('storage_unavailable')
     this.drop(id)
+    if (files) this.onFilesDone(files.map((file) => file.fileId))
   }
 
   /** The server has it: a receipt said so, or the client matched it to a message it read. */
@@ -165,6 +171,17 @@ export class UnsentMessages {
     this.drop(id)
     // Left on the disk it is sent once more after a restart, and the client answers with the same receipt.
     if (!this.unlink(id)) this.over.add(id)
+    else if (entry.input.files) this.onFilesDone(entry.input.files.map((file) => file.fileId))
+  }
+
+  /** Every file the kept messages name, of whichever account. Undefined while some of them can't be read. */
+  files(): ReadonlySet<string> | undefined {
+    try {
+      const entries = this.load()
+      return this.unreadable.length ? undefined : new Set([...entries.values()].flatMap(({ input }) => (input.files ?? []).map((file) => file.fileId)))
+    } catch {
+      return undefined
+    }
   }
 
   /** The window closed: any other may have its messages. Whether one still waits to be sent, or to be kept as given up. */

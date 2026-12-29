@@ -1758,12 +1758,20 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'A local window asks what the profile’s own Groups client on its computer offers; only a local connection may call it.'
   },
   {
+    methods: ['groups.reactions', 'groups.react'],
+    reason: 'Reactions in a Group are read and set through the profile’s own Groups client on the computer itself, as that person; only a local connection may call them.'
+  },
+  {
     methods: ['groups.cached'],
     reason: 'Kept Group messages stay on the computer that read them; only a local window may read them.'
   },
   {
     methods: ['groups.unsent.save', 'groups.unsent.list', 'groups.unsent.send', 'groups.unsent.mark', 'groups.unsent.remove'],
     reason: 'A Group message that is not sent yet waits on the computer it was written on, for its owner; only a local window may save, read, send or remove it.'
+  },
+  {
+    methods: ['groups.files.offered', 'groups.files.stage', 'groups.files.write', 'groups.files.unstage', 'groups.files.upload', 'groups.files.read'],
+    reason: 'Files of a Group message are sealed on the computer it is written on and read with that computer’s own access; only a local window may add, send or read them.'
   },
   {
     methods: ['groups.away'],

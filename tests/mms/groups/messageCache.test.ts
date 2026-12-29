@@ -366,7 +366,7 @@ describe('kept Group messages', () => {
     expect([app.texts(), files()]).toEqual([null, []])
   })
 
-  it.each<[string, (s: Server, app: ReturnType<typeof start>) => Promise<unknown>, string[]]>([
+  it.each<[string, (s: Server, app: ReturnType<typeof start>) => Promise<unknown>, string[] | null]>([
     ['the next messages', (s, app) => (s.messages.get(`${G}/${GENERAL}`)!.push('m4'), app.read(GENERAL, G, '3')), ['m1', 'm2', 'm3', 'm4']],
     ['the same page again', (_s, app) => app.read(), ['m1', 'm2', 'm3']],
     ['the latest page after a gap', (s, app) => (s.messages.set(`${G}/${GENERAL}`, s.texts(30)), app.read()), server().texts(30).slice(18)],
@@ -376,16 +376,23 @@ describe('kept Group messages', () => {
       await app.groups.call('groups.history', { groupId: G, channelId: GENERAL, before: '19' })
       await app.groups.call('groups.history', { groupId: G, channelId: GENERAL, before: '7' })
     }, server().texts(30)],
+    ['nothing of the run before a gap, also when a page of it comes late', async (s, app) => {
+      s.messages.set(`${G}/${GENERAL}`, s.texts(100))
+      await app.read()
+      s.messages.get(`${G}/${GENERAL}`)!.push(...s.texts(300).slice(100))
+      await app.read()
+      await app.groups.call('groups.history', { groupId: G, channelId: GENERAL, before: '89' })
+    }, server().texts(300).slice(288)],
     ['retention', (s, app) => ((s.floor = 2), app.read(GENERAL, G, '3')), ['m3']],
     ['retention of everything', (s, app) => ((s.floor = 3), app.read(GENERAL, G, '3')), []],
     ['a server restored to an earlier message', (s, app) => (s.messages.set(`${G}/${GENERAL}`, ['m1', 'm2']), app.read()), ['m1', 'm2']],
-    ['a server restored to before its retention removed any', async (s, app) => {
+    ['nothing that retention removed, also from a server restored to before that', async (s, app) => {
       s.floor = 2
       await app.read()
       s.floor = 0
       s.messages.set(`${G}/${GENERAL}`, ['m1', 'm2'])
       await app.read()
-    }, ['m1', 'm2']],
+    }, []],
     ['a server with another history', (s, app) => ((s.ids = 0x9000), s.messages.set(`${G}/${GENERAL}`, ['n1', 'n2']), app.read()), ['n1', 'n2']]
   ])('join %s', async (_name, change, expected) => {
     const s = server()
@@ -439,12 +446,14 @@ describe('kept Group messages', () => {
     expect(app.texts()).toEqual(['m3'])
     s.messages.set(`${G}/${GENERAL}`, ['m1', 'm2'])
     await app.read()
+    // Their day was over: the backup does not bring them back.
+    expect(app.texts()).toBeNull()
     s.messages.get(`${G}/${GENERAL}`)!.push('n3')
     expect((await app.read(GENERAL, G, '2')).messages).toHaveLength(1)
-    expect(app.texts()).toEqual(['m1', 'm2', 'n3'])
+    expect(app.texts()).toEqual(['n3'])
     const again = start(s, { now: () => now })
     await again.list()
-    expect(again.texts()).toEqual(['m1', 'm2', 'n3'])
+    expect(again.texts()).toEqual(['n3'])
   })
 
   it('never fail a read by a fault of their own, and are not used after one', async () => {
@@ -628,8 +637,34 @@ describe('kept Group messages', () => {
     await app.read(GENERAL, G, '3')
     now += DAY / 2
     app.cache.sweep()
-    expect(app.told).toEqual(expect.arrayContaining([{ groupId: G, channelId: GENERAL, before: '4' }, { groupId: G, channelId: DESIGN }]))
+    expect(app.told).toEqual(expect.arrayContaining([{ groupId: G, channelId: GENERAL, before: '4' }, { groupId: G, channelId: DESIGN, before: '3' }, { groupId: G, channelId: DESIGN }]))
     expect(app.texts()).toEqual(['m4'])
+  })
+
+  it('leave a window to read the latest ones when their copy went before the time of each was over', async () => {
+    const s = server()
+    s.retentionDays = 1
+    s.floor = 1
+    s.messages.set(`${G}/${GENERAL}`, s.texts(2))
+    let now = Date.now()
+    const app = await readAll(s, { now: () => now })
+    now += DAY / 48
+    s.messages.get(`${G}/${GENERAL}`)!.push('m3')
+    await app.read(GENERAL, G, '2')
+    expect(app.texts()).toEqual(['m2', 'm3'])
+    // The time of 2 is over, and 3 has half an hour left. The two share one mark, so neither is kept.
+    now += (DAY * 47) / 48
+    s.floor = 2
+    // An empty page up to 3 would have the window ask only for what comes after it.
+    expect(app.groups.cached({ groupId: G, channelId: GENERAL }).page).toBeNull()
+    expect(app.told.filter((what) => what.channelId === GENERAL)).toEqual([])
+    expect((await app.read()).messages.map((m) => m.text)).toEqual(['m3'])
+    now += DAY / 48
+    app.cache.sweep()
+    expect(app.told).toContainEqual({ groupId: G, channelId: GENERAL, before: '4' })
+    // Also when the server still has it.
+    await app.read()
+    expect(app.texts()).toBeNull()
   })
 
   it('are not mixed between reads with and without message details', async () => {
@@ -698,6 +733,133 @@ describe('kept Group messages', () => {
       expect(statSync(join(home, 'cache')).mode & 0o777).toBe(0o700)
     }
   }, 30_000)
+
+  it('stay the newest 240 of a channel read back to its start, and say only which messages are past their time', async () => {
+    const s = server()
+    s.retentionDays = 1
+    let now = Date.now()
+    const app = await readAll(s, { now: () => now })
+    now += DAY / 2
+    s.messages.set(`${G}/${GENERAL}`, s.texts(300))
+    await app.read()
+    for (let before = 289; before > 1; before -= 12) await app.groups.call('groups.history', { groupId: G, channelId: GENERAL, before: String(before) })
+    expect(app.texts()).toEqual(s.texts(300).slice(60))
+    const again = start(s, { now: () => now })
+    await again.list()
+    expect(again.texts()).toEqual(s.texts(300).slice(60))
+    now += DAY / 2
+    app.cache.sweep()
+    // A window shows 4 to 60 too, which are not kept here: they were read half a day ago.
+    expect(app.told).toContainEqual({ groupId: G, channelId: GENERAL, before: '4' })
+  })
+
+  // What makes room here says nothing about the messages: `before` would take them off every screen.
+  it.each<[string, (s: Server, app: ReturnType<typeof start>) => Promise<unknown>, GroupForgotten[]]>([
+    ['too many messages', async (s, app) => {
+      s.messages.set(`${G}/${GENERAL}`, s.texts(300))
+      await app.read()
+      for (let before = 289; before > 1; before -= 12) await app.groups.call('groups.history', { groupId: G, channelId: GENERAL, before: String(before) })
+      expect(app.texts()).toHaveLength(240)
+    }, []],
+    ['too many bytes', async (s, app) => {
+      s.messages.set(`${G}/${GENERAL}`, Array.from({ length: 24 }, () => 'x'.repeat(16_000)))
+      await app.read()
+      await app.groups.call('groups.history', { groupId: G, channelId: GENERAL, before: '13' })
+      expect(app.texts()!.length).toBeLessThan(24)
+    }, []],
+    // Nobody watches the channel any more, so windows read it again.
+    ['too many channels', async (s, app) => {
+      const channels = Array.from({ length: CACHED_CHANNELS }, (_, i) => hex(0xf000 + i))
+      s.groups.set(G, [GENERAL, ...channels])
+      await app.list()
+      for (const id of channels) await app.read(id)
+      expect(app.texts()).toBeNull()
+    }, [{ groupId: G, channelId: GENERAL }]]
+  ])('go for %s without a word that their time is over', async (_name, press, told) => {
+    const s = server()
+    s.retentionDays = 30
+    s.groups = new Map([[G, [GENERAL]]])
+    const app = start(s)
+    await app.list()
+    await app.groups.call('groups.info', { groupId: G })
+    await app.read()
+    await press(s, app)
+    expect(app.told).toEqual(told)
+  })
+
+  it.each([
+    // A message an hour for longer than there are marks: some marks stand for several hours.
+    ['read every hour for 300 hours', 300, 60],
+    // All under one mark.
+    ['read every 10 minutes for an hour', 5, 10]
+  ])('are named as over only once each of them is, and soon after that: %s', async (_name, reads, minutes) => {
+    const DAYS = 20, STEP = minutes * 60_000, HOUR = 3_600_000
+    const s = server()
+    s.retentionDays = DAYS
+    s.groups = new Map([[G, [GENERAL]]])
+    s.messages.set(`${G}/${GENERAL}`, ['m1'])
+    const began = Date.now()
+    let now = began
+    // In memory only: this is about time, not about the disk.
+    const app = start(s, { now: () => now, codec: osVault('me', { protected: false }) })
+    await app.list()
+    await app.groups.call('groups.info', { groupId: G })
+    await app.read()
+    // Message n + 1 was read n steps after the first.
+    for (let n = 1; n <= reads; n++) {
+      now = began + n * STEP
+      s.messages.get(`${G}/${GENERAL}`)!.push(`m${n + 1}`)
+      await app.read(GENERAL, G, String(n))
+    }
+    expect(app.told).toEqual([])
+    const early: number[] = [], late: number[] = []
+    for (let step = 0; step * STEP <= reads * STEP + 6 * HOUR; step++) {
+      now = began + DAYS * DAY + step * STEP
+      app.cache.sweep()
+      const over = Number(app.told.findLast((what) => what.before)?.before ?? 1) - 1
+      // Messages 1 to step + 1 are past their time now.
+      if (over > Math.min(step, reads) + 1) early.push(step)
+      const first = began + over * STEP + DAYS * DAY
+      if (over <= reads && now - first > 6 * HOUR) late.push(step)
+      // The copy here never outlasts a message's own time.
+      const kept = app.cache.read(G, GENERAL, false)?.messages[0]
+      if (kept && Number(kept.sequence) <= Math.min(step, reads) + 1) late.push(step)
+    }
+    expect({ early, late }).toEqual({ early: [], late: [] })
+    // How far their time is over, and then that nothing of the channel is watched here any more.
+    expect(app.told.slice(-2)).toEqual([{ groupId: G, channelId: GENERAL, before: String(reads + 2) }, { groupId: G, channelId: GENERAL }])
+  }, 30_000)
+
+  it.each<[string, (s: Server, app: ReturnType<typeof start>, pass: () => void) => unknown]>([
+    ['their time was over', (_s, app, pass) => (pass(), app.cache.sweep())],
+    ['the server removed them', async (s, app) => {
+      s.floor = 2
+      await app.read(DESIGN)
+      s.floor = 0
+    }],
+    // Every Group keeps #general, so it is another channel that can be lost alone.
+    ['the channel was lost', (s, app) => (s.groups.set(G, [GENERAL]), app.list())],
+    ['the Group was lost', (s, app) => (s.groups.delete(G), app.list())],
+    ['another account signed in', (_s, app) => app.cache.setAccount('jo@example.com')]
+  ])('go from memory and disk when %s, and a server that still answers with them brings none back', async (_name, lose) => {
+    const s = server()
+    s.retentionDays = 1
+    let now = Date.now()
+    const app = start(s, { now: () => now })
+    app.cache.setAccount('mina@example.com')
+    await app.list()
+    await app.groups.call('groups.info', { groupId: G })
+    await app.read(DESIGN)
+    const onDisk = () => readableNow().map((file) => file.text).join()
+    expect([app.texts(DESIGN), onDisk().includes('"d1"')]).toEqual([['d1', 'd2'], true])
+    await lose(s, app, () => (now += DAY))
+    for (let i = 0; i < 2; i++) {
+      expect(app.texts(DESIGN) ?? []).toEqual([])
+      expect(onDisk()).not.toContain('"d1"')
+      await app.read(DESIGN)
+      await app.groups.call('groups.history', { groupId: G, channelId: DESIGN, before: '2' })
+    }
+  })
 
   it('stay within a number of channels and a size', async () => {
     const s = server()
@@ -825,6 +987,32 @@ describe('kept Group messages', () => {
     expect(app.told).toHaveLength(1)
   })
 
+  it.each<[string, string, number, string[]]>([
+    ['next to what is kept, without any message', '29', 34, server().texts(40).slice(34)],
+    ['far before what is kept', '20', 5, server().texts(40).slice(28)]
+  ])('go with what an older page says was removed, and stay away when a later answer knows less: a page %s', async (_name, before, floor, left) => {
+    const s = server()
+    s.messages.set(`${G}/${GENERAL}`, s.texts(40))
+    const app = await readAll(s)
+    const older = () => app.groups.call('groups.history', { groupId: G, channelId: GENERAL, before })
+    expect(app.texts()).toEqual(s.texts(40).slice(28))
+    s.floor = floor
+    await older()
+    expect(app.texts()).toEqual(left)
+    expect(app.told).toEqual([{ groupId: G, channelId: GENERAL, before: String(floor + 1) }])
+    s.floor = 0
+    await older()
+    await app.read()
+    expect(app.texts()).toEqual(left)
+    // Told once: what was known before raises nothing again.
+    s.floor = floor
+    await app.read()
+    expect(app.told).toHaveLength(1)
+    const again = start(s)
+    await again.list()
+    expect(again.texts()).toEqual(left)
+  })
+
   it('tell every window of a removal, also of messages a long gap replaced here', async () => {
     const s = server()
     const app = await readAll(s)
@@ -849,8 +1037,8 @@ describe('kept Group messages', () => {
     expect(app.texts()).toEqual(s.texts(30).slice(18))
     now += DAY / 2
     app.cache.sweep()
-    // Messages 1 to 3 are not kept any more, and their day is over on every screen.
-    expect(app.told).toContainEqual({ groupId: G, channelId: GENERAL, before: '19' })
+    // Messages 1 to 3 are not kept any more, and their day is over on every screen. The others still have half a day.
+    expect(app.told).toContainEqual({ groupId: G, channelId: GENERAL, before: '4' })
     expect(app.texts()).toEqual(s.texts(30).slice(18))
   })
 
