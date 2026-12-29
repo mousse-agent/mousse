@@ -15,18 +15,6 @@
       "expiresAt": "2026-12-29T17:29:12.485Z"
     },
     {
-      "task": "group-bot-list-by-event",
-      "session": "pc-edd4ed-0d1b23",
-      "machine": "pc-edd4ed",
-      "branch": "group-bot-list-by-event",
-      "paths": [
-        "src/renderer/components/groups/useGroupResponders.ts",
-        "src/mms/groups/bots/GroupResponders.ts"
-      ],
-      "claimedAt": "2026-12-29T21:06:57.435Z",
-      "expiresAt": "2026-12-29T23:06:57.435Z"
-    },
-    {
       "task": "groups-bot-to-bot-mentions",
       "session": "pc-edd4ed-0e5329",
       "machine": "pc-edd4ed",
