@@ -107,3 +107,16 @@
   color: var(--text-secondary);
   font-size: 12.5px;
 }
+/* New group bot (bots.css, New bot): what to know, under what is written. */
+.group-bot-facts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 14px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.group-bot-facts .group-fact {
+  margin: 0;
+}

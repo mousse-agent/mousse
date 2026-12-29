@@ -38,6 +38,7 @@ const people: Rule = (v) => Array.isArray(v) && v.length >= 1 && v.length <= 100
 const place: Fields = { groupId: id, channelId: id, memberId: id }
 const settings: Fields = { name, instructions, instanceId: route, model: route, allowed: people }
 const everyone: Rule = (v) => v === true
+const look: Rule = (v) => typeof v === 'string' && v.length <= 64 && /^v1(?:\|[a-z0-9_]{1,16}){5}$/.test(v)
 /** Everyone, or the people on the list: never both, so the list can't look like a limit that is not there. */
 const oneRule = (value: unknown) => {
   const { everyone, allowed, memberId } = value as ResponderChange
@@ -52,7 +53,7 @@ export const validPlace = (value: unknown): value is ResponderPlace => shape(val
 export const validPause = (value: unknown): value is ResponderPlace & { botId: string; account: string } =>
   shape(value, { ...place, botId: id, account: owner })
 export const validChange = (value: unknown): value is ResponderChange =>
-  shape(value, { ...place, ...settings, opId: token, expectedRevision: count, account: owner }, { botId: id, everyone, followUp: id }) && oneRule(value) && notItself(value)
+  shape(value, { ...place, ...settings, opId: token, expectedRevision: count, account: owner }, { botId: id, everyone, followUp: id, look }) && oneRule(value) && notItself(value)
 
 /**
  * A save this bot came from or was changed by, and the digest of what it asked. Repeated, it changes nothing.
@@ -62,8 +63,8 @@ export type SavedAs = { opId: string; request: string; edit?: true; over?: true 
 const savedAs: Rule = (v) =>
   shape(v, { opId: token, request: (r) => typeof r === 'string' && /^[0-9a-f]{64}$/.test(r) }, { edit: (e) => e === true, over: (o) => o === true })
 
-/** One bot's settings and how far it has come, as kept on this computer. */
-export type Kept = Omit<ResponderChange, 'botId'> & {
+/** One bot's settings and how far it has come, as kept on this computer. Its look is kept by the Group. */
+export type Kept = Omit<ResponderChange, 'botId' | 'look'> & {
   v: 1
   profile: string
   /** Missing until the Group confirmed the new bot. */

@@ -2130,6 +2130,7 @@ export class MmsProfileServices {
         if (!listed.length) throw new DomainRpcError('unavailable', 'Group request could not be completed')
         return listed.includes('groups.bots.asks')
       },
+      suggested: () => botModels.suggested(),
       recoverPersonal: this.personalBots ? async (groupId, botId, signal) => {
         const session = await this.groups.permissionSession(groupId, signal)
         if (!session?.still() || !session.rights) return

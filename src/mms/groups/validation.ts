@@ -1,4 +1,4 @@
-import type { ResponderCalls } from '../../shared/groupResponders'
+import type { ResponderCalls, ResponderComputerCalls } from '../../shared/groupResponders'
 import type { RollupCalls, RollupRequest } from '../../shared/groupRollups'
 import type { ChannelScheduleCalls } from '../../shared/groupSchedules'
 import { isTimeZone } from '../scheduled/computeNextRun'
@@ -832,24 +832,28 @@ export function validHostedInput(method: HostedGroupMethod, value: unknown): boo
 }
 
 const responderPlace = { ...channel, memberId: id }
+const node: Rule = (v) => typeof v === 'string' && v.length > 0 && v.length <= 128
+type ResponderInputs = Omit<ResponderCalls, 'groups.responders.save'> & ResponderComputerCalls
 const account: Rule = (v) => v === 'local' || id(v)
 const modelPart: Rule = (v) => typeof v === 'string' && v.length > 0 && v.length <= 512 && !/[\p{Cc}\p{Cs}]/u.test(v)
 const rollupRequest = exact({ ...responderPlace, account, instanceId: modelPart, model: modelPart })
 export const validRollupRequest = (value: unknown): value is RollupRequest => rollupRequest(value)
 const responderInputs = {
   'groups.responders.list': exact(responderPlace),
+  'groups.responders.computers': exact(responderPlace),
+  'groups.responders.choices': exact(responderPlace, { node }),
   'groups.responders.pause': exact({ ...responderPlace, account, botId: id }),
   'groups.responders.save': exact({
     ...responderPlace, account, name, opId: id, expectedRevision: count,
     instanceId: modelPart, model: modelPart,
     instructions: (v) => typeof v === 'string' && v.length <= 2000 && !/[\u0000\p{Cs}]/u.test(v),
     allowed: list(id, undefined, 100)
-  }, { botId: id, everyone: (v) => v === true, followUp: id })
-} satisfies Record<keyof ResponderCalls, Rule>
+  }, { botId: id, everyone: (v) => v === true, followUp: id, look, node })
+} satisfies Record<keyof ResponderInputs, Rule>
 
-export function validResponderInput<M extends keyof ResponderCalls>(
+export function validResponderInput<M extends keyof ResponderInputs>(
   method: M, value: unknown
-): value is ResponderCalls[M][0] {
+): value is ResponderInputs[M][0] {
   if (!responderInputs[method](value)) return false
   if (method !== 'groups.responders.save') return true
   const { allowed, everyone, memberId, botId, followUp } = value as ResponderCalls['groups.responders.save'][0]

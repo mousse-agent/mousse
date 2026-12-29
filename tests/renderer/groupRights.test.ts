@@ -5,16 +5,18 @@
  * changed among several, a role that grew, somebody chosen who left before it was saved, a service that offers only some
  * of the changes, and a person who may not change anything.
  */
-import { createElement } from 'react'
+import { createElement, Fragment } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { AbilityResource } from '../../src/shared/groupPermissions'
+import type { GroupView } from '../../src/renderer/stores/groupsStore'
 import { atlas } from '../fixtures/groups/atlas'
 import { permissions, type Person } from '../fixtures/groups/permissions'
 import { act } from './testAct'
 
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 const { GroupBotSheet, openBotSheet } = await import('../../src/renderer/components/groups/GroupBotSheet')
+const { GroupBotSettings } = await import('../../src/renderer/components/groups/GroupBotSettings')
 const { GroupRoles } = await import('../../src/renderer/components/groups/GroupRoles')
 const { useGroupsStore } = await import('../../src/renderer/stores/groupsStore')
 const { goesFirst, linkPermissions, permissionsChanged, resetPermissions, useGroupPermissions } = await import('../../src/renderer/stores/groupPermissions')
@@ -24,7 +26,10 @@ let host: HTMLElement, root: Root, service: ReturnType<typeof permissions>
 let profile = 0
 
 const until = (check: () => void) => act(() => vi.waitFor(check))
-const dialog = () => document.body.querySelector<HTMLElement>('[role="dialog"]')
+/** Where a bot is added, and the Can use page of one that is here: the workspace shows both. */
+const BotPlaces = ({ view }: { view: GroupView }) => createElement(Fragment, null, createElement(GroupBotSheet, { view }), createElement(GroupBotSettings, { view }))
+/** The dialog or the Can use page: saving leaves either. */
+const dialog = () => document.body.querySelector<HTMLElement>('[role="dialog"], .bot-about-page')
 const find = (name: string, within: ParentNode = document.body) =>
   [...within.querySelectorAll<HTMLElement>('button, [role="radio"], [role="checkbox"]')].find((b) => (b.getAttribute('aria-label') ?? b.textContent!.trim()) === name) as HTMLButtonElement | undefined
 const press = async (name: string, within?: ParentNode) => {
@@ -49,8 +54,8 @@ async function start(as: Person, sheet?: string, without: readonly string[] = []
   await until(() => expect(useGroupsStore.getState().view).toBeTruthy())
   await act(async () => {
     linkPermissions(service.request as never, service.offered)
-    if (sheet) openBotSheet({ groupId: 'atlas', botId: sheet })
-    root.render(createElement(sheet ? GroupBotSheet : GroupRoles, { view: useGroupsStore.getState().view! }))
+    if (sheet) openBotSheet({ groupId: 'atlas', botId: sheet, page: 'use' })
+    root.render(createElement(sheet ? BotPlaces : GroupRoles, { view: useGroupsStore.getState().view! }))
   })
 }
 beforeEach(() => {
@@ -68,8 +73,8 @@ afterEach(async () => {
 
 const reopen = async (botId: string) => {
   await act(async () => {
-    openBotSheet({ groupId: 'atlas', botId })
-    root.render(createElement(GroupBotSheet, { view: useGroupsStore.getState().view! }))
+    openBotSheet({ groupId: 'atlas', botId, page: 'use' })
+    root.render(createElement(BotPlaces, { view: useGroupsStore.getState().view! }))
   })
 }
 
@@ -200,7 +205,7 @@ it('shows a Group bot without any grant as one that nobody can use, and grants o
   const unset = () => service.rights.set('ledger', { ...service.rights.get('ledger')!, set: false, about: ' Prices. ', abilities: [{ ...service.rights.get('ledger')!.abilities[0]!, to: [] }] })
   await start('ana')
   unset()
-  await act(async () => (openBotSheet({ groupId: 'atlas', botId: 'ledger' }), root.render(createElement(GroupBotSheet, { view: useGroupsStore.getState().view! }))))
+  await act(async () => (openBotSheet({ groupId: 'atlas', botId: 'ledger', page: 'use' }), root.render(createElement(BotPlaces, { view: useGroupsStore.getState().view! }))))
   await until(() => expect(ability('Answer questions')).toBeTruthy())
   expect(ability('Answer questions').querySelector('[aria-checked="true"]')!.textContent).toBe('Nobody')
   expect(dialog()!.querySelector('textarea')).toBeNull()
@@ -214,7 +219,7 @@ it('shows a Group bot without any grant as one that nobody can use, and grants o
 it('gives somebody who may not change it nothing to use before it was granted', async () => {
   await start('kim')
   service.rights.set('ledger', { ...service.rights.get('ledger')!, set: false })
-  await act(async () => (openBotSheet({ groupId: 'atlas', botId: 'ledger' }), root.render(createElement(GroupBotSheet, { view: useGroupsStore.getState().view! }))))
+  await act(async () => (openBotSheet({ groupId: 'atlas', botId: 'ledger', page: 'use' }), root.render(createElement(BotPlaces, { view: useGroupsStore.getState().view! }))))
   await until(() => expect(dialog()!.textContent).toContain('Nothing yet.'))
   expect(dialog()!.textContent).not.toContain('Answer questions')
 })
@@ -255,7 +260,7 @@ it('saves a role that nobody else changed, though the Group did', async () => {
 
 it('adds one of the person’s own bots once, with only what was given, also when the answer was lost', async () => {
   await start('sam')
-  await act(async () => (openBotSheet({ groupId: 'atlas', add: true }), root.render(createElement(GroupBotSheet, { view: useGroupsStore.getState().view! }))))
+  await act(async () => (openBotSheet({ groupId: 'atlas', add: true }), root.render(createElement(BotPlaces, { view: useGroupsStore.getState().view! }))))
   await until(() => expect(document.body.querySelector('[aria-label="Your bot"]')).toBeTruthy())
   expect(find('Add bot')!.disabled).toBe(true)
   await act(async () => document.body.querySelector<HTMLElement>('[aria-label="Your bot"]')!.click())
@@ -294,7 +299,7 @@ it('gives nothing to somebody who left before it was saved, and keeps what the s
   const view = useGroupsStore.getState().view!
   await act(async () => {
     permissionsChanged({ groupId: 'atlas', what: 'roles' })
-    root.render(createElement(GroupBotSheet, { view: { ...view, group: { ...view.group, members: view.group.members.filter((m) => m.memberId !== 'leo') } } }))
+    root.render(createElement(BotPlaces, { view: { ...view, group: { ...view.group, members: view.group.members.filter((m) => m.memberId !== 'leo') } } }))
   })
   await until(() => expect(service.calls.filter((c) => c.method === 'groups.roles.list').length).toBeGreaterThan(1))
   await press('Save')
@@ -350,7 +355,7 @@ it('shows the whole record a page at a time, with each ability in words', async 
 
 it('requires a fresh choice after a role change during admission', async () => {
   await start('sam')
-  await act(async () => (openBotSheet({ groupId: 'atlas', add: true }), root.render(createElement(GroupBotSheet, { view: useGroupsStore.getState().view! }))))
+  await act(async () => (openBotSheet({ groupId: 'atlas', add: true }), root.render(createElement(BotPlaces, { view: useGroupsStore.getState().view! }))))
   await until(() => expect(document.body.querySelector('[aria-label="Your bot"]')).toBeTruthy())
   await act(async () => document.body.querySelector<HTMLElement>('[aria-label="Your bot"]')!.click())
   await act(async () => document.body.querySelector<HTMLElement>('[role="option"]')!.click())
@@ -370,7 +375,7 @@ it('requires a fresh choice after a role change during admission', async () => {
 
 it('finishes adding a bot as it was sent when the sheet was closed and the connection was lost in between', async () => {
   const add = async () => {
-    await act(async () => (openBotSheet({ groupId: 'atlas', add: true }), root.render(createElement(GroupBotSheet, { view: useGroupsStore.getState().view! }))))
+    await act(async () => (openBotSheet({ groupId: 'atlas', add: true }), root.render(createElement(BotPlaces, { view: useGroupsStore.getState().view! }))))
     await until(() => expect(document.body.querySelector('[aria-label="Your bot"]')).toBeTruthy())
   }
   const added = () => service.calls.filter((c) => c.method === 'groups.personal.add').map((c) => c.input as { opId: string; snapshotId: string })
@@ -466,8 +471,8 @@ it('shows nobody who can use a bot to somebody who is no admin any more, also wh
   const asked = reads()
   await act(async () => {
     useGroupsStore.setState({ view: { ...view!, group } })
-    openBotSheet({ groupId: 'atlas', botId: 'ledger' })
-    root.render(createElement(GroupBotSheet, { view: { ...view!, group } }))
+    openBotSheet({ groupId: 'atlas', botId: 'ledger', page: 'use' })
+    root.render(createElement(BotPlaces, { view: { ...view!, group } }))
   })
   await until(() => expect(reads()).toBeGreaterThan(asked))
   expect(find('Remove Kim')).toBeUndefined()
@@ -494,7 +499,7 @@ it.each(['confirmed', 'lost', 'replaced', 'signed out'])('keeps one add pending 
       return service.request(method, input)
     }) as never, service.offered)
   )
-  await act(async () => (openBotSheet({ groupId: 'atlas', add: true }), root.render(createElement(GroupBotSheet, { view: useGroupsStore.getState().view! }))))
+  await act(async () => (openBotSheet({ groupId: 'atlas', add: true }), root.render(createElement(BotPlaces, { view: useGroupsStore.getState().view! }))))
   await until(() => expect(document.body.querySelector('[aria-label="Your bot"]')).toBeTruthy())
   await act(async () => document.body.querySelector<HTMLElement>('[aria-label="Your bot"]')!.click())
   await act(async () => document.body.querySelector<HTMLElement>('[role="option"]')!.click())
@@ -506,7 +511,7 @@ it.each(['confirmed', 'lost', 'replaced', 'signed out'])('keeps one add pending 
   await act(async () => useGroupPermissions.setState({ offered }))
   expect(dialog()?.textContent).toContain('Adding your bot')
   expect(find('Try again')).toBeUndefined()
-  if (outcome === 'replaced') await act(async () => openBotSheet({ groupId: 'atlas', botId: 'scout' }))
+  if (outcome === 'replaced') await act(async () => openBotSheet({ groupId: 'atlas', botId: 'scout', page: 'use' }))
   if (outcome === 'signed out') {
     await act(async () => linkPermissions(undefined))
     expect(dialog()).toBeNull()
@@ -532,7 +537,7 @@ it('adds nothing more once the bot that was refused is here already', async () =
       return answer
     }) as never, service.offered)
   )
-  await act(async () => (openBotSheet({ groupId: 'atlas', add: true }), root.render(createElement(GroupBotSheet, { view: useGroupsStore.getState().view! }))))
+  await act(async () => (openBotSheet({ groupId: 'atlas', add: true }), root.render(createElement(BotPlaces, { view: useGroupsStore.getState().view! }))))
   await until(() => expect(document.body.querySelector('[aria-label="Your bot"]')).toBeTruthy())
   await act(async () => document.body.querySelector<HTMLElement>('[aria-label="Your bot"]')!.click())
   await act(async () => document.body.querySelector<HTMLElement>('[role="option"]')!.click())
@@ -554,7 +559,7 @@ it.each([
       return answer
     }) as never, service.offered)
   )
-  await act(async () => (openBotSheet({ groupId: 'atlas', add: true }), root.render(createElement(GroupBotSheet, { view }))))
+  await act(async () => (openBotSheet({ groupId: 'atlas', add: true }), root.render(createElement(BotPlaces, { view }))))
   await until(() => expect(document.body.querySelector('[aria-label="Your bot"]')).toBeTruthy())
   await act(async () => document.body.querySelector<HTMLElement>('[aria-label="Your bot"]')!.click())
   await act(async () => document.body.querySelector<HTMLElement>('[role="option"]')!.click())
@@ -593,7 +598,7 @@ it('names the tool behind each calendar, sends one digest for each that is ticke
 })
 
 it('allows a changed tool again only when asked to, and keeps it off when something else is saved', async () => {
-  const sheet = () => act(async () => (openBotSheet({ groupId: 'atlas', botId: 'scout' }), root.render(createElement(GroupBotSheet, { view: useGroupsStore.getState().view! }))))
+  const sheet = () => act(async () => (openBotSheet({ groupId: 'atlas', botId: 'scout', page: 'use' }), root.render(createElement(BotPlaces, { view: useGroupsStore.getState().view! }))))
   await start('sam')
   calendar('cal-work', { tool: { name: 'Calendar', account: 'sam@bakery.example', digest: 'work-2', changed: true } })
   await sheet()
@@ -618,7 +623,7 @@ it('allows a changed tool again only when asked to, and keeps it off when someth
 it('takes rights away while a chosen calendar can’t be used, and neither allows nor loses that calendar', async () => {
   await start('sam')
   calendar('cal-work', { tool: undefined })
-  await act(async () => (openBotSheet({ groupId: 'atlas', botId: 'scout' }), root.render(createElement(GroupBotSheet, { view: useGroupsStore.getState().view! }))))
+  await act(async () => (openBotSheet({ groupId: 'atlas', botId: 'scout', page: 'use' }), root.render(createElement(BotPlaces, { view: useGroupsStore.getState().view! }))))
   await until(() => expect(covers()[0]?.textContent).toBe('WorkNot available now, so it is off'))
   expect(box('Work').checked).toBe(true)
   await press('Only me', ability('Answer questions'))
@@ -634,7 +639,7 @@ it('takes rights away while a chosen calendar can’t be used, and neither allow
 it('takes a calendar off that can’t be used, though others still have the ability, and gives nobody new what covers nothing', async () => {
   await start('sam')
   calendar('cal-work', { tool: undefined })
-  await act(async () => (openBotSheet({ groupId: 'atlas', botId: 'scout' }), root.render(createElement(GroupBotSheet, { view: useGroupsStore.getState().view! }))))
+  await act(async () => (openBotSheet({ groupId: 'atlas', botId: 'scout', page: 'use' }), root.render(createElement(BotPlaces, { view: useGroupsStore.getState().view! }))))
   await until(() => expect(covers()).toHaveLength(2))
   await tick('Work')
   expect(box('Work').disabled).toBe(true)
@@ -672,7 +677,7 @@ const calls = (method: string) => service.calls.filter((c) => c.method === metho
 const withCalendars = async () => {
   await start('sam')
   service.providers.push({ toolId: 'bakery', name: 'Bakery Calendar', state: 'needs_sign_in' })
-  await act(async () => (openBotSheet({ groupId: 'atlas', botId: 'scout' }), root.render(createElement(GroupBotSheet, { view: useGroupsStore.getState().view! }))))
+  await act(async () => (openBotSheet({ groupId: 'atlas', botId: 'scout', page: 'use' }), root.render(createElement(BotPlaces, { view: useGroupsStore.getState().view! }))))
   await until(() => expect(find('Sign in to Bakery Calendar')).toBeTruthy())
 }
 
@@ -729,7 +734,7 @@ it('disconnects only after saying what that does and does not end', async () => 
   await withCalendars()
   Object.assign(service.providers[0]!, { state: 'ready', account: 'sam@bakery.example' })
   await act(async () => (openBotSheet(undefined), permissionsChanged({ groupId: 'atlas', what: 'rights' })))
-  await act(async () => openBotSheet({ groupId: 'atlas', botId: 'scout' }))
+  await act(async () => openBotSheet({ groupId: 'atlas', botId: 'scout', page: 'use' }))
   await until(() => expect(find('Disconnect Bakery Calendar')).toBeTruthy())
   await press('Disconnect Bakery Calendar')
   expect(dialog()!.textContent).toContain('This computer forgets the sign-in')
@@ -749,7 +754,7 @@ it.each<[string, () => void]>([
   await start('sam')
   prepare()
   await act(async () => permissionsChanged({ groupId: 'atlas', what: 'rights' }))
-  await act(async () => (openBotSheet({ groupId: 'atlas', botId: 'scout' }), root.render(createElement(GroupBotSheet, { view: useGroupsStore.getState().view! }))))
+  await act(async () => (openBotSheet({ groupId: 'atlas', botId: 'scout', page: 'use' }), root.render(createElement(BotPlaces, { view: useGroupsStore.getState().view! }))))
   await until(() => expect(covers().length).toBeGreaterThan(0))
   expect(dialog()!.textContent).not.toContain('Calendars for Group work')
 })
@@ -1056,6 +1061,64 @@ it('reconciles from the save answer and fresh read on reopen even when no change
   await until(() => expect(given('create_event')).toEqual([{ kind: 'everyone' }]))
   await reopen('scout')
   await until(() => expect(find('Everyone', ability('Create events'))!.getAttribute('aria-checked')).toBe('true'))
+})
+
+it.each(['cannot_check', 'busy'])('takes a confirmed save for saved when its own event came first and the read after it fails with %s', async (code) => {
+  await start('sam', 'scout')
+  const { request } = service
+  let failRead = false
+  await act(async () => linkPermissions((async (method: string, input: unknown) => {
+    if (method === 'groups.rights.read' && failRead) {
+      failRead = false
+      throw Object.assign(new Error(), { code })
+    }
+    const answer = await request(method, input)
+    if (method === 'groups.rights.save') {
+      permissionsChanged({ groupId: 'atlas', what: 'rights' })
+      failRead = true
+    }
+    return answer
+  }) as never, service.offered))
+  await until(() => expect(ability('Create events')).toBeTruthy())
+  const told = new Set<string>()
+  const stop = useGroupPermissions.subscribe(({ pendingRights }) => pendingRights.forEach(({ status }) => told.add(status)))
+  await press('Everyone', ability('Create events'))
+  await press('Save')
+  await until(() => expect(saves()).toHaveLength(1))
+  await until(() => expect(useGroupPermissions.getState().pendingRights.size).toBe(0))
+  stop()
+  expect(failRead).toBe(false)
+  expect([...told]).toEqual(['saving'])
+  expect(given('create_event')).toEqual([{ kind: 'everyone' }])
+  await reopen('scout')
+  await until(() => expect(find('Everyone', ability('Create events'))!.getAttribute('aria-checked')).toBe('true'))
+  expect(saves()).toHaveLength(1)
+})
+
+it.each(['access_denied', 'forbidden'])('shows nobody as given when access is lost right after a confirmed save (%s)', async (code) => {
+  await start('sam', 'scout')
+  const { request } = service
+  let lost = false
+  await act(async () => linkPermissions((async (method: string, input: unknown) => {
+    if (method === 'groups.rights.read' && lost) throw Object.assign(new Error(), { code })
+    const answer = await request(method, input)
+    if (method === 'groups.rights.save') {
+      permissionsChanged({ groupId: 'atlas', what: 'rights' })
+      lost = true
+    }
+    return answer
+  }) as never, service.offered))
+  await until(() => expect(ability('Create events')).toBeTruthy())
+  await press('Everyone', ability('Create events'))
+  await press('Save')
+  const pending = () => useGroupPermissions.getState().pendingRights.get(JSON.stringify(['atlas', 'scout']))
+  await until(() => expect(saves()).toHaveLength(1))
+  await until(() => expect(pending()?.status).not.toBe('saving'))
+  // At most a notice is left, which a place that reads the rights itself takes away: neither what was chosen nor what was
+  // read before, and nothing that could be sent again.
+  expect([undefined, 'refused']).toContain(pending()?.status)
+  expect([pending()?.optimistic, pending()?.change, pending()?.sent]).toEqual([undefined, undefined, undefined])
+  expect([...useGroupPermissions.getState().entries.values()].filter((e) => e.method === 'groups.rights.read' && e.value)).toEqual([])
 })
 
 it('keeps pending choice when stale_revision re-read fails and recovers on retry', async () => {

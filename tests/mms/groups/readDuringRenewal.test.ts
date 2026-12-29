@@ -866,3 +866,181 @@ it('R3: retries groups.features at most once on a failed renewal and fails close
   expect(ownerChanged.permissionSession).toHaveBeenCalledTimes(2)
   await ownerChanged.service.close()
 })
+
+it('answers groups.rights.read, groups.private.list and groups.features on the third session after two ended sessions', async () => {
+  // groups.rights.read: s0 and s1 end during classify; s2 answers with version 3.
+  const rights = harness()
+  const s0Life = new AbortController(), s1Life = new AbortController(), s2Life = new AbortController()
+  let s0Alive = true, s1Alive = true
+  const s2Alive = true
+  const p0 = makePort(1, s0Life.signal)
+  const p1 = makePort(2, s1Life.signal)
+  const p2 = makePort(3, s2Life.signal)
+  p0.port.classify = async () => { s0Alive = false; s0Life.abort(); throw new DomainRpcError('cannot_check', 'ended') }
+  p1.port.classify = async () => { s1Alive = false; s1Life.abort(); throw new DomainRpcError('cannot_check', 'ended') }
+  p0.port.read = async () => { throw new Error('must not read on ended s0') }
+  p1.port.read = async () => { throw new Error('must not read on ended s1') }
+  rights.permissionSession
+    .mockResolvedValueOnce(rights.makeSession(() => s0Alive))
+    .mockResolvedValueOnce(rights.makeSession(() => s1Alive))
+    .mockResolvedValueOnce(rights.makeSession(() => s2Alive))
+  rights.privateSession
+    .mockResolvedValueOnce(rights.makePrivate(s0Life.signal, 1))
+    .mockResolvedValueOnce(rights.makePrivate(s1Life.signal, 2))
+    .mockResolvedValueOnce(rights.makePrivate(s2Life.signal, 3))
+  rights.liveOwner
+    .mockResolvedValueOnce(rights.makeOwner(p0.port))
+    .mockResolvedValueOnce(rights.makeOwner(p1.port))
+    .mockResolvedValueOnce(rights.makeOwner(p2.port))
+  await expect(rights.dispatch('groups.rights.read', target)).resolves.toMatchObject({ botId, version: 3, personal: true })
+  expect(rights.watchReady).toHaveBeenCalledTimes(2)
+  expect(rights.permissionSession).toHaveBeenCalledTimes(3)
+  await rights.service.close()
+
+  // groups.private.list: s0 ends during privateSession; s1 ends during list; s2 answers.
+  const priv = harness()
+  const ps0Life = new AbortController(), ps1Life = new AbortController(), ps2Life = new AbortController()
+  let ps0Alive = true, ps1Alive = true
+  const ps2Alive = true
+  priv.permissionSession
+    .mockResolvedValueOnce(priv.makeSession(() => ps0Alive))
+    .mockResolvedValueOnce(priv.makeSession(() => ps1Alive))
+    .mockResolvedValueOnce(priv.makeSession(() => ps2Alive))
+  priv.privateSession
+    .mockImplementationOnce(async () => {
+      ps0Alive = false
+      ps0Life.abort()
+      return priv.makePrivate(ps0Life.signal, 1)
+    })
+    .mockResolvedValueOnce({
+      lifetime: ps1Life.signal,
+      call: vi.fn(async (op: string) => {
+        if (op === 'groups.private.channels') return { groupId, memberId, ownerId: memberId, channelIds: [channelId] }
+        if (op === 'groups.private.list') {
+          ps1Alive = false
+          ps1Life.abort()
+          throw new DomainRpcError('cannot_check', 'ended')
+        }
+        throw new DomainRpcError('not_available', op)
+      })
+    })
+    .mockResolvedValueOnce(priv.makePrivate(ps2Life.signal, 3))
+  priv.liveOwner
+    .mockResolvedValueOnce(priv.makeOwner(makePort(2, ps1Life.signal).port))
+    .mockResolvedValueOnce(priv.makeOwner(makePort(3, ps2Life.signal).port))
+  await expect(priv.dispatch('groups.private.list', { groupId, channelId })).resolves.toEqual({ conversations: [] })
+  expect(priv.watchReady).toHaveBeenCalledTimes(2)
+  expect(priv.permissionSession).toHaveBeenCalledTimes(3)
+  await priv.service.close()
+
+  // groups.features: s0 and s1 end while capabilities() is pending; s2 answers with full methods.
+  const feat = harness()
+  const fs0Life = new AbortController(), fs1Life = new AbortController(), fs2Life = new AbortController()
+  let fs0Alive = true, fs1Alive = true
+  const fs2Alive = true
+  const gate1 = deferred<string[]>()
+  const gate2 = deferred<string[]>()
+  vi.spyOn(feat.service, 'capabilities')
+    .mockImplementationOnce(() => gate1.promise as never)
+    .mockImplementationOnce(() => gate2.promise as never)
+  feat.permissionSession
+    .mockResolvedValueOnce(feat.makeSession(() => fs0Alive))
+    .mockResolvedValueOnce(feat.makeSession(() => fs1Alive))
+    .mockResolvedValueOnce(feat.makeSession(() => fs2Alive))
+  feat.privateSession
+    .mockResolvedValueOnce(feat.makePrivate(fs0Life.signal, 1))
+    .mockResolvedValueOnce(feat.makePrivate(fs1Life.signal, 2))
+    .mockResolvedValueOnce(feat.makePrivate(fs2Life.signal, 3))
+  feat.liveOwner
+    .mockResolvedValueOnce(feat.makeOwner(makePort(1, fs0Life.signal).port))
+    .mockResolvedValueOnce(feat.makeOwner(makePort(2, fs1Life.signal).port))
+    .mockResolvedValueOnce(feat.makeOwner(makePort(3, fs2Life.signal).port))
+  const pending = feat.dispatch('groups.features', { groupId })
+  await vi.waitFor(() => expect(feat.service.capabilities).toHaveBeenCalledTimes(1))
+  fs0Alive = false; fs0Life.abort(); gate1.resolve(allCaps)
+  await vi.waitFor(() => expect(feat.service.capabilities).toHaveBeenCalledTimes(2))
+  fs1Alive = false; fs1Life.abort(); gate2.resolve(allCaps)
+  await expect(pending).resolves.toMatchObject({ methods: expect.arrayContaining(['groups.rights.read', 'groups.private.list']) })
+  expect(feat.watchReady).toHaveBeenCalledTimes(2)
+  expect(feat.permissionSession).toHaveBeenCalledTimes(3)
+  await feat.service.close()
+})
+
+it('refuses mid-retry when access is revoked on the third session', async () => {
+  for (const reason of ['rights-revoked', 'watch-replaced', 'other-owner'] as const) {
+    const f = harness()
+    const s0Life = new AbortController(), s1Life = new AbortController(), s2Life = new AbortController()
+    let s0Alive = true, s1Alive = true
+    const s2Alive = true
+    const p0 = makePort(1, s0Life.signal)
+    const p1 = makePort(2, s1Life.signal)
+    const p2 = makePort(3, s2Life.signal)
+    p0.port.classify = async () => { s0Alive = false; s0Life.abort(); throw new DomainRpcError('cannot_check', 'ended') }
+    p1.port.classify = async () => { s1Alive = false; s1Life.abort(); throw new DomainRpcError('cannot_check', 'ended') }
+    p2.port.read = async () => { throw new Error('must not read after revocation') }
+    f.permissionSession
+      .mockResolvedValueOnce(f.makeSession(() => s0Alive))
+      .mockResolvedValueOnce(f.makeSession(() => s1Alive))
+      .mockResolvedValueOnce(f.makeSession(() => s2Alive,
+        reason === 'rights-revoked' ? { rights: false }
+          : reason === 'watch-replaced' ? { watch: {} }
+            : {}
+      ))
+    f.privateSession
+      .mockResolvedValueOnce(f.makePrivate(s0Life.signal, 1))
+      .mockResolvedValueOnce(f.makePrivate(s1Life.signal, 2))
+      .mockResolvedValueOnce(f.makePrivate(s2Life.signal, 3))
+    f.liveOwner
+      .mockResolvedValueOnce(f.makeOwner(p0.port))
+      .mockResolvedValueOnce(f.makeOwner(p1.port))
+      .mockResolvedValueOnce(f.makeOwner(p2.port, reason === 'other-owner' ? 'other-login' : 'same-login'))
+    await expect(f.dispatch('groups.rights.read', target), reason).rejects.toMatchObject({ code: 'cannot_check' })
+    expect(f.watchReady).toHaveBeenCalledTimes(2)
+    await f.service.close()
+  }
+})
+
+it('shares one 10s watchReady deadline across renewals and bounds retries at 4', async () => {
+  vi.useFakeTimers()
+  try {
+    vi.setSystemTime(1_000)
+    const f = harness()
+    const budgets: number[] = []
+    const lives = Array.from({ length: 3 }, () => new AbortController())
+    const alive = [true, true, true]
+    lives.forEach((life, i) => {
+      const p = makePort(i + 1, life.signal)
+      p.port.classify = async () => { alive[i] = false; life.abort(); throw new DomainRpcError('cannot_check', 'ended') }
+      f.permissionSession.mockResolvedValueOnce(f.makeSession(() => alive[i]))
+      f.privateSession.mockResolvedValueOnce(f.makePrivate(life.signal, i + 1))
+      f.liveOwner.mockResolvedValueOnce(f.makeOwner(p.port))
+    })
+    f.watchReady.mockImplementation(async (_groupId, _watch, _signal, ms = 10_000) => {
+      budgets.push(ms)
+      vi.setSystemTime(Date.now() + (budgets.length === 1 ? 6_000 : 4_000))
+      return true
+    })
+    await expect(f.dispatch('groups.rights.read', target)).rejects.toMatchObject({ code: 'cannot_check' })
+    expect(budgets).toEqual([10_000, 4_000])
+    expect(f.watchReady).toHaveBeenCalledTimes(2)
+    await f.service.close()
+
+    const capped = harness()
+    const cappedLives = Array.from({ length: 5 }, () => new AbortController())
+    const cappedAlive = [true, true, true, true, true]
+    cappedLives.forEach((life, i) => {
+      const p = makePort(i + 1, life.signal)
+      p.port.classify = async () => { cappedAlive[i] = false; life.abort(); throw new DomainRpcError('cannot_check', 'ended') }
+      capped.permissionSession.mockResolvedValueOnce(capped.makeSession(() => cappedAlive[i]))
+      capped.privateSession.mockResolvedValueOnce(capped.makePrivate(life.signal, i + 1))
+      capped.liveOwner.mockResolvedValueOnce(capped.makeOwner(p.port))
+    })
+    capped.watchReady.mockResolvedValue(true)
+    await expect(capped.dispatch('groups.rights.read', target)).rejects.toMatchObject({ code: 'cannot_check' })
+    expect(capped.watchReady).toHaveBeenCalledTimes(4)
+    expect(capped.permissionSession).toHaveBeenCalledTimes(5)
+    await capped.service.close()
+  } finally {
+    vi.useRealTimers()
+  }
+})

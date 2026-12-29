@@ -123,6 +123,8 @@ const ROWS: readonly BotRow[] = [
   { key: 'talk', label: 'Talk', hint: 'Every chat reply', empty: PICK_A_MODEL },
   { key: 'work', label: 'Work', hint: 'Everything it works on', empty: SAME_AS_TALK }
 ]
+/** A Group's bot only answers: it has no work of its own to pick a model for. */
+export const TALK_ROW: readonly BotRow[] = ROWS.slice(0, 1)
 /** New bot's rows, apart: the bot's one model beside what it does, and another for its work under More options. */
 export const NEW_BOT_MODEL_ROW: readonly BotRow[] = [{ key: 'talk', label: 'Model', hint: 'What the bot runs on', empty: PICK_A_MODEL }]
 export const NEW_BOT_WORK_ROW: readonly BotRow[] = [{ key: 'work', label: 'Work', hint: 'Everything it works on', empty: SAME_MODEL }]
