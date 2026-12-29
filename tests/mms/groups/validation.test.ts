@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { readChannelAudience, validHostedInput, validInput, validPermissionInput, validPrivateOpenReply, validReply, validWatchAck, watchEvent } from '../../../src/mms/groups/validation'
-import { HOSTED_GROUP_METHODS, type GroupSend } from '../../../src/shared/groups'
+import { groupSendFits, HOSTED_GROUP_METHODS, type GroupSend } from '../../../src/shared/groups'
 
 const groupId = 'a'.repeat(32)
 const memberId = 'b'.repeat(32)
@@ -328,9 +328,10 @@ describe('what is read back, at any size', () => {
     const long = { ...message, text: 'x'.repeat(40_000), botId: botA, mentions: ids(40, 'f') }
     expect(validReply('groups.open', channel, { ...channel, head: message.sequence, messages: [long] })).toBe(true)
     expect(watchEvent({ ev: 'groups.changed', ...channel, reason: 'message', head: '9', mentions: ids(40, 'f') })).not.toBeNull()
-    // What this computer writes stays within what every reader takes until all of them read more.
-    expect(validInput('groups.send', { ...send, text: long.text })).toBe(false)
-    expect(validInput('groups.send', { ...send, mentions: ids(33, 'f') })).toBe(false)
+    // What this computer writes stays within the old limits unless its Group takes more (`GroupService.call` checks).
+    expect(groupSendFits(long.text, 0, false)).toBe(false)
+    expect(groupSendFits('Hi', 33, false)).toBe(false)
+    expect(groupSendFits(long.text, 40, true)).toBe(true)
   })
 
   it('takes a Group with more than 256 channels, and a watch of all of them', () => {

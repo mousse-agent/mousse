@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { PassThrough, Writable } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { GROUP_CHAT_METHODS, GROUP_EDIT_METHODS } from '../../../src/shared/groups'
+import { GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, type GroupSend } from '../../../src/shared/groups'
 import { GroupService, type GroupWatchEvent } from '../../../src/mms/groups/GroupService'
 import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
 import { registerGroupMethods, registerGroupWatch } from '../../../src/mms/groups/registerMethods'
@@ -1330,3 +1330,77 @@ describe('a request that failed', () => {
   })
 })
 
+
+// PROPOSED (mousse-spaces#152, not approved): `groups.unbounded` from the client and `unbounded: true` on a Group's watch.
+describe('messages past the old limits, only where both the client and the Group take them', () => {
+  const unbounded = [...pinned, 'groups.unbounded']
+  const long = 'x'.repeat(20_000)
+  const many = Array.from({ length: 40 }, (_, i) => 'f'.repeat(24) + i.toString(16).padStart(8, '0'))
+  const sendTo = (id: string, over: Partial<GroupSend> = {}): GroupSend =>
+    ({ groupId: id, channelId, clientMessageId: 'e'.repeat(32), text: long, mentions: [], ...over })
+  async function watchedWith(child: Child, groups: GroupService, id: string, ack: object, events: GroupWatchEvent[] = []) {
+    const reply = groups.watch({ groupId: id, channelIds: [channelId] }, 'w1', (e) => events.push(e))
+    await tick()
+    child.receive({ re: child.requests.at(-1)!.id, result: { groupId: id, channels: [{ channelId, head: '4' }], ...ack } })
+    return reply
+  }
+  const written = (child: Child) => child.requests.filter((r) => r.op === 'groups.send').length
+
+  it('sends past them when both say so, and tells the window', async () => {
+    const { child, groups } = await started(unbounded)
+    expect(await watchedWith(child, groups, groupId, { unbounded: true })).toMatchObject({ unbounded: true })
+    void groups.call('groups.send', sendTo(groupId, { mentions: many })).catch(() => undefined)
+    await tick()
+    expect(written(child)).toBe(1)
+    await groups.close()
+  })
+
+  it.each([
+    ['the client does not offer it', pinned, { unbounded: true }],
+    ['the Group\'s server does not say so', unbounded, {}]
+  ])('keeps them when %s', async (_name, caps, ack) => {
+    const { child, groups } = await started(caps)
+    expect(await watchedWith(child, groups, groupId, ack)).not.toHaveProperty('unbounded')
+    await expect(groups.call('groups.send', sendTo(groupId))).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(groups.call('groups.send', sendTo(groupId, { text: 'Hi', mentions: many }))).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(written(child)).toBe(0)
+    await groups.close()
+  })
+
+  it('keeps them for another Group, and for one with no live watch', async () => {
+    const { child, groups } = await started(unbounded)
+    await watchedWith(child, groups, groupId, { unbounded: true })
+    await expect(groups.call('groups.send', sendTo(other))).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(written(child)).toBe(0)
+    await groups.close()
+  })
+
+  it('keeps them again once the client starts over, until the new watch says so', async () => {
+    const { child, groups } = await started(unbounded)
+    const events: GroupWatchEvent[] = []
+    await watchedWith(child, groups, groupId, { unbounded: true }, events)
+    child.emit('close')
+    await tick()
+    await expect(groups.call('groups.send', sendTo(groupId))).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(written(child)).toBe(0)
+    await groups.close()
+  })
+
+  it('tells the windows and keeps them when the server goes back to an older version', async () => {
+    const { child, groups } = await started(unbounded)
+    groups.setPassBroker(async () => {})
+    const events: GroupWatchEvent[] = []
+    await watchedWith(child, groups, groupId, { unbounded: true }, events)
+    child.receive({ ev: 'groups.changed', groupId, reason: 'ended', error: 'pass_expired' })
+    await tick()
+    await tick()
+    const reopen = child.requests.at(-1)!
+    expect(reopen.op).toBe('groups.watch')
+    child.receive({ re: reopen.id, result: { groupId, channels: [{ channelId, head: '4' }] } })
+    await tick()
+    expect(events).toContainEqual({ groupId, reason: 'coverage', channelIds: [channelId] })
+    await expect(groups.call('groups.send', sendTo(groupId))).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(written(child)).toBe(0)
+    await groups.close()
+  })
+})

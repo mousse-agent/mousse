@@ -4,7 +4,7 @@ import type { BotWatcherCard } from '../../../shared/bots/personal/cards'
 import type { BotChip } from '../../../shared/bots/personal/chat'
 import { BOT_COLOUR_HEX, normalizeBotLook } from '../../../shared/bots/personal/look'
 import { readGroupQuestion } from '../../../shared/groupQuestions'
-import { isGroupMessageText, groupMessageTooLong, type GroupInfo, type GroupPage, type GroupSend, type GroupSummary } from '../../../shared/groups'
+import { isGroupMessageText, isReadGroupMessageText, groupMessageTooLong, type GroupInfo, type GroupPage, type GroupSend, type GroupSummary } from '../../../shared/groups'
 import { ArrowUpRight, Lock, LockOpen } from '../../lib/icons'
 import { CopyButton } from '../../chat/components/agent-elements/copy-button'
 import { ReadAloudButton } from '../../readAloud/ReadAloudButton'
@@ -420,14 +420,18 @@ export function GroupChatComposer({
   const draft = draftText(message)
   const { active, bots } = useMemo(() => mentionChoices(view), [view])
   const selected = selectedIds(message, active)
-  const tooMany = selected.size > MAX_MENTIONS
+  // PROPOSED (mousse-spaces#152): past the old limits only where this Group's live watch takes it. Private messages
+  // keep them.
+  const unbounded = useGroupsStore((s) => s.unbounded.has(view.group.groupId)) && !closed
+  const fitsText = unbounded ? isReadGroupMessageText : isGroupMessageText
+  const tooMany = !unbounded && selected.size > MAX_MENTIONS
   const composerField = useCallback(
     () => composerArea.current?.querySelector<HTMLTextAreaElement>('textarea') ?? null,
     [composerArea]
   )
   const notKept = useStore(chat.store, (s) => s.notKept.get(chat.key(view)))
-  const valid = !tooMany && isGroupMessageText(draft)
-  const tooLong = !valid && groupMessageTooLong(draft)
+  const valid = !tooMany && fitsText(draft)
+  const tooLong = !valid && !unbounded && groupMessageTooLong(draft)
 
   // Capture the old range before the browser changes it. Replacing a selection with identical text fires
   // input but no React change, so that case also has to clear the picks that were replaced.
@@ -533,7 +537,7 @@ export function GroupChatComposer({
             </button>
           )
         }
-        isTextValid={tooMany || (closed && !ready) ? never : isGroupMessageText}
+        isTextValid={tooMany || (closed && !ready) ? never : fitsText}
         onSend={handleSend}
       />
     </div>

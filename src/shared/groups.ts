@@ -101,6 +101,15 @@ export function isReadGroupMessageText(value: unknown): value is string {
   return typeof value === 'string' && /\P{White_Space}/u.test(value) && !/\p{Cs}/u.test(value)
 }
 
+/** Mentions one message may hold where its Group does not take more (`GroupWatchReply.unbounded`). */
+export const GROUP_SEND_MENTIONS = 32
+/**
+ * Whether a message can be sent to its Group as it is: within the old limits of size and mentions, or at any size where
+ * its server and this computer's client both take more. Every reader takes more already (`isReadGroupMessageText`).
+ */
+export const groupSendFits = (text: string, mentions: number, unbounded: boolean) =>
+  unbounded ? isReadGroupMessageText(text) : isGroupMessageText(text) && mentions <= GROUP_SEND_MENTIONS
+
 // Rust str::trim uses Unicode White_Space. JS trim drops U+FEFF and misses
 // U+0085. Check the original scalar values without changing the signed text.
 export function isGroupMessageText(value: unknown): value is string {
@@ -392,6 +401,11 @@ export type GroupNotLive = { channelIds: string[]; reason: 'server_update' }
  */
 export type GroupWatchReply = Group & {
   revision?: string
+  /**
+   * PROPOSED (mousse-spaces#152, not approved): this Group's server and this computer's client both take messages past
+   * the old limits (`groupSendFits`). Absent: the old limits hold.
+   */
+  unbounded?: true
   /** Absent when every channel asked for is covered. */
   notLive?: GroupNotLive
   channels: { channelId: string; head: string; maxRead?: string }[]
@@ -404,7 +418,7 @@ export type GroupWatchEvent =
   // `channelsAdded` are covered from here on, `channelsRemoved` no longer.
   | (Group & { reason: 'revision'; revision: string; channelsAdded?: string[]; channelsRemoved?: string[] })
   // Another window's channel took a place: which channels are covered now, and which are not.
-  | (Group & { reason: 'coverage'; channelIds: string[]; notLive?: GroupNotLive })
+  | (Group & { reason: 'coverage'; channelIds: string[]; notLive?: GroupNotLive; unbounded?: true })
   // The watch stopped (`access_denied` after a removal, `unavailable` when the client or its connection went away).
   | (Group & { reason: 'ended'; error: string })
   // Who can read or ask, or a request, changed for this person: what to read again.

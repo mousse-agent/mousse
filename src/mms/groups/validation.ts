@@ -512,11 +512,12 @@ const transferOutputs = {
   'groups.transfer.status': transferOfferResult
 } satisfies Record<keyof GroupTransferCalls, Rule>
 
+// Its size is checked against its Group's limits when it is sent (`groupSendFits` in `GroupService.call`).
 const sendFields = {
   ...channel,
   clientMessageId: id,
-  text,
-  mentions: inputList(id, undefined, 32)
+  text: readText,
+  mentions: inputList(id, undefined, ANY)
 }
 /** When a message was written (Unix ms). */
 const written: Rule = (v) => Number.isSafeInteger(v) && (v as number) >= 1
@@ -721,10 +722,10 @@ const watchTag = { watchId: (v: unknown) => typeof v === 'string' && /^[1-9]\d{0
 const watchAck = exact(
   { ...group, channels: list(exact({ channelId: id, head: count }, { maxRead: count, floor: count }), 'channelId', ANY) },
   // `private`: this Group has private conversations on this watch. Whether one may be read is asked of each call anyway.
-  { ...watchTag, revision: count, private: (v) => v === true, notLive: exact({ channelIds: (v) => list(id, undefined, ANY)(v) && (v as unknown[]).length > 0, reason: (v) => v === 'server_update' }) }
+  { ...watchTag, revision: count, private: (v) => v === true, unbounded: (v) => v === true, notLive: exact({ channelIds: (v) => list(id, undefined, ANY)(v) && (v as unknown[]).length > 0, reason: (v) => v === 'server_update' }) }
 )
 /** The client's `groups.watch` reply: the same Group, and every channel asked for, covered or named as not live. */
-export function validWatchAck(input: GroupWatchInput, value: unknown): value is { groupId: string; channels: { channelId: string; head: string; maxRead?: string; floor?: string }[]; watchId?: string; revision?: string; notLive?: GroupNotLive } {
+export function validWatchAck(input: GroupWatchInput, value: unknown): value is { groupId: string; channels: { channelId: string; head: string; maxRead?: string; floor?: string }[]; watchId?: string; revision?: string; notLive?: GroupNotLive; unbounded?: true } {
   if (!watchAck(value)) return false
   const ack = value as { groupId: string; channels: { channelId: string }[]; notLive?: GroupNotLive }
   const named = [...ack.channels.map((c) => c.channelId), ...(ack.notLive?.channelIds ?? [])]

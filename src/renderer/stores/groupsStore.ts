@@ -508,6 +508,11 @@ export interface GroupsState {
   openings: number
   /** Channels without live updates until their Group's server is updated, by Group. */
   notLive: ReadonlyMap<string, ReadonlySet<string>>
+  /**
+   * PROPOSED (mousse-spaces#152, not approved): Groups whose live watch says a message may go past the old limits
+   * (`groupSendFits`). Any other Group, or one whose watch ended, keeps them.
+   */
+  unbounded: ReadonlySet<string>
   transferOffer(view: GroupView, successorMemberId: string): Promise<TransferOfferResult>
   transferStatus(view: GroupView, opId: string): Promise<TransferOfferResult>
   transferPending(groupId: string): Promise<PendingTransferOffer[]>
@@ -594,6 +599,7 @@ const initial = {
   words: 0,
   openings: 0,
   notLive: new Map(),
+  unbounded: new Set(),
   creation: null,
   chat: null,
   edits: null,

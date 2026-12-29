@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { createStore } from 'zustand/vanilla'
 import { joinGroupHistory, type GroupHistory } from '../../shared/groupHistory'
-import { GROUP_CACHED, GROUP_CHAT_METHODS, GROUP_SENT_IDS, GROUP_TRANSFER_METHODS, GROUP_TRUST_METHODS, isGroupMessageText } from '../../shared/groups'
+import { GROUP_CACHED, GROUP_CHAT_METHODS, GROUP_SENT_IDS, GROUP_TRANSFER_METHODS, GROUP_TRUST_METHODS, groupSendFits, isReadGroupMessageText } from '../../shared/groups'
 import type {
   GroupCachedInput,
   GroupCachedReply,
@@ -36,7 +36,7 @@ import { useGroupsStore, type GroupsState, type GroupView, summaryOf } from './g
 import { afterRevision, otherGroups } from './otherGroups'
 import { passes, readRetry, type ReadRetry } from './groupReads'
 import {
-  afterSave, channelBots, draftText, draftTo, editDraft, joinDrafts, lockDraft, MAX_MENTIONS, selectedIds, type GroupDraft, type GroupEdit
+  afterSave, channelBots, draftText, draftTo, editDraft, joinDrafts, lockDraft, selectedIds, type GroupDraft, type GroupEdit
 } from '../components/groups/groupMentions'
 import type { PrivateWith } from '../../shared/groupPermissions'
 import { showToast } from '../components/ui/Toast'
@@ -696,7 +696,7 @@ function conversation(
      */
     async send(view: GroupView, text: string, anyway = false) {
       const { group, channel } = view
-      if (!current(view) || (channel.adminsOnly && group.role === 'member') || !isGroupMessageText(text)) return
+      if (!current(view) || (channel.adminsOnly && group.role === 'member') || !isReadGroupMessageText(text)) return
       const id = key(view)
       // Pressed twice, or while the last one is still being saved.
       if (saving.has(id)) return
@@ -704,7 +704,8 @@ function conversation(
       // Behind the lock: it goes to its own readers, never to the channel (`privateConversations`).
       if (draftText(draft) !== text || draftTo(draft)) return
       const mentions = typeof draft === 'string' ? [] : [...selectedIds(draft, channelBots(view))].sort()
-      if (mentions.length > MAX_MENTIONS) return
+      // Past the old limits only where this Group's live watch takes it; MMS checks it again as it sends.
+      if (!groupSendFits(text, mentions.length, state().unbounded.has(group.groupId))) return
       const before = tried.get(id)?.input
       const input: GroupSend = before?.text === text && before.mentions.join() === mentions.join() ? before : {
         groupId: group.groupId,
@@ -915,6 +916,15 @@ export function profileGroups(profile: string) {
     else next.delete(groupId)
     useGroupsStore.setState({ notLive: next })
   }
+  /** Whether messages to this Group may go past the old limits: only while its watch says so, as its newest answer. */
+  function noteUnbounded(groupId: string, on: boolean) {
+    const before = state().unbounded
+    if (before.has(groupId) === on) return
+    const next = new Set(before)
+    if (on) next.add(groupId)
+    else next.delete(groupId)
+    useGroupsStore.setState({ unbounded: next })
+  }
   // The service that refused what older ones do not know, until this window connects again (`generation`).
   let plainFor: number | undefined
   /**
@@ -1060,7 +1070,7 @@ export function profileGroups(profile: string) {
         // One refused lately starts from where its waits were: it may only be ended again.
         if (Date.now() - watchRefusedAt >= 60_000) watchRetryAttempt = 0
         clearWatchRetry()
-        const { channels: listed, revision, notLive } = (reply ?? {}) as Partial<GroupWatchReply>
+        const { channels: listed, revision, notLive, unbounded } = (reply ?? {}) as Partial<GroupWatchReply>
         const channels = Array.isArray(listed) ? listed : []
         const before = covered
         covered = new Set(channels.map((c) => c.channelId))
@@ -1068,6 +1078,7 @@ export function profileGroups(profile: string) {
         // What came in a channel between the read that showed it and now was not told: its count is read once.
         if (before && channels.some((c) => !before.has(c.channelId))) others.read(target)
         noteCoverage(target, notLive)
+        noteUnbounded(target, unbounded === true)
         // Another channel was opened meanwhile.
         queueMicrotask(follow)
         const shown = state().view
@@ -1267,6 +1278,7 @@ export function profileGroups(profile: string) {
     }
     if (event.reason === 'coverage') {
       noteCoverage(event.groupId, event.notLive)
+      noteUnbounded(event.groupId, event.unbounded === true)
       if (event.groupId !== watching || !covered) return
       covered = new Set(event.channelIds)
       const live = chat.store.getState().live
@@ -1274,7 +1286,10 @@ export function profileGroups(profile: string) {
       return
     }
     // What an ended watch could not cover says nothing about the next one.
-    if (event.reason === 'ended') noteCoverage(event.groupId)
+    if (event.reason === 'ended') {
+      noteCoverage(event.groupId)
+      noteUnbounded(event.groupId, false)
+    }
     if (event.reason === 'message') {
       const known = heads.get(event.groupId)
       const before = known?.get(event.channelId)
