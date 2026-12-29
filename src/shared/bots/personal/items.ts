@@ -59,6 +59,15 @@ export interface BotItem {
   rev: number
   /** The chat turn that wrote it last, when its conversation holds that write as a tool result. */
   activationId?: string
+  /** A saved ask whose words changed: when, and in which turn. Work that did not take that in cannot finish it. */
+  reworded?: { at: string; activationId?: string; rev: number }
+  /**
+   * Its work reported, but something newer is open; `file`: it was closed, but a file for it never reached the owner.
+   * Shown to the bot alone, until the item's next change.
+   */
+  held?: true | 'file'
+  /** Prior open stage if the chat turn in activationId closed the item and its file fails to arrive. */
+  closedFrom?: BotItemState
 }
 
 /** The memory state key of one item (`item:<n>`), of the next id, and of the change counter. */
@@ -110,7 +119,7 @@ export function itemThreads(item: Pick<BotItem, 'links'>): string[] {
 const BY_WORDS: Partial<Record<BotItemBy, string>> = {
   run: 'added in your unattended work',
   mousse: 'added by Mousse when you handed this to a thread: reword or drop it as needed',
-  digest: 'found open in a chat summary, not listed by you: ask your owner to confirm or drop it',
+  digest: 'inferred from a chat summary, verify against the original messages before acting',
   promise: 'added by Mousse from your own reply, which said you would do it: reword it, merge it into the item it belongs to, or drop it'
 }
 
@@ -137,6 +146,8 @@ export function itemLine(item: BotItem, input: ItemLineInput): string {
   if (item.closedAt) parts.push(`closed ${input.day(item.closedAt)}`)
   const by = BY_WORDS[item.by]
   if (by && !item.closedAt) parts.push(by)
+  if (item.held === 'file') parts.push('an attachment for it never reached your owner: see to that before you close it')
+  else if (item.held) parts.push('its work reported, but something changed since: recheck it before you close it')
   return parts.join(' · ')
 }
 

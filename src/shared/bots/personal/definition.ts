@@ -333,9 +333,10 @@ export type BotActivationTrigger = { starter: Starter; nextStarter?: Starter } &
    * reminder that started it. `model`: the model the owner asked for this work alone, as the work line names it, when
    * it is not the bot's usual one for work; the pick itself is the activation's own (`BotActivationRow.modelOverride`).
    * `slot`: the owner's custom slot (`BotCustomSlot.name`) the bot routed this work to; it runs on that slot's pick while
-   * the slot exists, else on the Work row.
+   * the slot exists, else on the Work row. `asked`: the owner's messages the chat had read, when the request does not hold
+   * the one message it answers.
    */
-  | { kind: 'work'; input: string; title: string; replyTo?: string; from: string; managedAsk?: string; model?: BotWorkModelName; slot?: string }
+  | { kind: 'work'; input: string; title: string; asked?: string[]; replyTo?: string; from: string; managedAsk?: string; worker?: string; model?: BotWorkModelName; slot?: string }
 )
 
 /** The model one piece of work was asked to run on, for the work line: its name, its entry's, and a reasoning level. */

@@ -19,9 +19,11 @@ export const MAX_PROMISES_PER_REPLY = 3
 // Not a piece of work: staying, waiting, carrying on as before, remembering, or only telling ("I'll keep merging as
 // things pass", "I'll tell you once it's merged", "I'll merge it once it passes", "Let me know": the work they speak of
 // has its own item). Sending the owner something is work ("I'll send you the signed invoice tomorrow"), and so is
-// merging two things into one ("I'll merge the two address books").
-const FUTURE = /\b(?:i'll|i will|i'm going to|i am going to|i plan to|i intend to|we'll|we will|let me)\b(?!\s+(?:also\s+|still\s+|just\s+|only\s+)?(?:be here|be around|see|know|leave|let it be|skip|stop|drop it|keep|continue|use|wait|merge (?:it|them|this|that|once|as|when|after|the (?:pr|prs|fix|branch|pull request))\b|remember|say|take (?:that|it)|tell|let you know|ping you|update you|report back))/
-const DOING = /(?<!\bwhat(?:ever)?\s)\b(?:i'm|i am)\s+(?:already\s+|currently\s+|now\s+|still\s+|also\s+)?(?:building|fixing|adding|implementing|writing|wiring|working on|designing|redesigning|removing|replacing|doing|looking into|investigating|setting up|rolling out|refactoring|migrating|making|preparing|drafting)\b/
+// merging two things into one ("I'll merge the two address books"); sending "it" once it is ready is the work under way.
+// Nor what it takes as given ("I'll assume you start from home"), nor a reminder, which is set, not done.
+const FUTURE = /\b(?:i'll|i will|i'm going to|i am going to|i plan to|i intend to|we'll|we will|let me)\b(?!\s+(?:also\s+|still\s+|just\s+|only\s+)?(?:be here|be around|see|know|leave|let it be|skip|stop|drop it|keep|continue|use|wait|merge (?:it|them|this|that|once|as|when|after|the (?:pr|prs|fix|branch|pull request))\b|remember|say|take (?:that|it)|tell|let you know|ping you|update you|report back|assume|remind you|(?:send|share|post|attach|paste) (?:it|them|this|that)\b[^.;]*\b(?:when|once|as soon as)\b))/
+// Not how it is ("I'm doing well"), nor that "it" still goes on: that work has its own item.
+const DOING = /(?<!\bwhat(?:ever)?\s)\b(?:i'm|i am)\s+(?!doing (?:well|good|great|fine|okay|ok|alright)\b|still\s+(?:working on|[a-z]+ing) (?:it|them|this|that)\b)(?:already\s+|currently\s+|now\s+|still\s+|also\s+)?(?:building|fixing|adding|implementing|writing|wiring|working on|designing|redesigning|removing|replacing|doing|looking into|investigating|setting up|rolling out|refactoring|migrating|making|preparing|drafting)\b/
 // A named piece of work put next in line: "X is next", "it goes in right after Y". Not a date ("The meeting is next
 // Tuesday") nor an order of events ("The nightly ships after CI passes").
 const NEXT = /\b(?:is|are|comes|come|goes|go)\s+(?:in\s+)?next(?=\s*(?:[.!;:,)]|$|(?:after|in line|up)\b))|\b(?:next up|up next)\b|\bnext on (?:the|my) list\b|\b(?:goes|go|comes|come|lands|land|ships|ship)\s+(?:in\s+(?:right\s+)?|right\s+)after\b/

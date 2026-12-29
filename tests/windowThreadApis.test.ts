@@ -127,8 +127,10 @@ const NOT_DRIVEN: Readonly<Record<string, string>> = {
   'extensions.setConnection': 'Registered via registerExtensionIpc; extensions stay on this computer (src/shared/bridge/routed.ts, tests/extensions/panelRuntimeSecurity.test.ts).'
 }
 
-/** Gaps this check found that are not fixed yet: each is a follow-up of #2202. Remove an entry once its API routes. */
+/** Gaps this check found that are not fixed yet: each is a follow-up of #2202 or names its own. Remove an entry once its API routes. */
 const KNOWN_GAPS: Readonly<Record<string, string>> = {
+  'pullRequests.guide': 'A guide is written for the threads of this computer; the page says so for others. Tracked under #4376.',
+  'repository.list': 'The list page shows only what a thread of another computer links, and names that computer. Tracked under #4376.',
   'subagents.fork': 'Forked subagent reviews are local-only in Slice 1 (#3457); remote routing is tracked under #3456.',
   'subagents.attachTakeaway': 'Subagent takeaways are local-only in Slice 1 (#3457); remote routing is tracked under #3456.',
   'subagents.cancelTakeaway': 'Subagent takeaways are local-only in Slice 1 (#3457); remote routing is tracked under #3456.'

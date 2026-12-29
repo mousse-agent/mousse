@@ -1,6 +1,6 @@
 import { rethrowGitPolicyError, type UserAction } from './gitPolicy'
 import { branchOfHeadRef } from './repositoryFacts'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -11,84 +11,51 @@ import {
   type LineCommentRead,
   type PullRequestBaseBranches,
   type PullRequestCheck,
-  type PullRequestCheckState,
+  type PullRequestCheckLog,
   type PullRequestComment,
   type PullRequestDetail,
   type PullRequestIdentity,
   type PullRequestListItem,
   type PullRequestMergeMethod,
-  type PullRequestMergeState,
   type PullRequestReview,
-  type PullRequestReviewDecision,
   type PullRequestReviewVerdict,
   type RepositoryIdentity
 } from '../../shared/pullRequests'
+import type { HostReference, IssueDetail } from '../../shared/issues'
+import type { PullRequestChange, PullRequestChanged, PullRequestChoiceKind, PullRequestChoices } from '../../shared/pullRequestChanges'
 import { UNCHECKED_ASSOCIATION } from '../../shared/pullRequestSeed'
-import { GITHUB_CAMO_ORIGIN, htmlImageAttribute, safeWebUrl } from '../../shared/pullRequestText'
+import { GITHUB_CAMO_ORIGIN, GITHUB_SIGNED_ORIGIN, attachmentAddress, htmlImageAttribute, safeWebUrl } from '../../shared/pullRequestText'
+import { COMMIT_SHA, type PullRequestCommits, type PullRequestFileContent, type PullRequestFiles } from '../../shared/pullRequestFiles'
+import type { RepositoryListRead, RepositoryListRequest } from '../../shared/repositoryLists'
 import type { CodeHost, LinkSubject, LinkSubjectQuery } from './CodeHost'
+import { applyGitHubChange, gitHubLabels, gitHubReviewRequests, PullRequestChangeError, readGitHubChoices } from './githubChanges'
+import { actionsJob, ranForCommit, readGitHubCheckLog } from './githubChecks'
+import type { FileDiffText } from './pullRequestGuide'
+import { readGitHubList } from './githubLists'
+import { checkItemState, ISSUE_REASONS, parseMergeState, parseReviewDecision, summarizeCheckRollup, upper } from './githubStates'
+import { readPageActivity, REMARK_CODE_JQ, remarkCode, RemarkSends } from './githubRemarks'
+import {
+  listGitHubCommitFiles,
+  listGitHubPullRequestCommits,
+  listGitHubPullRequestFiles,
+  readGitHubPullRequestFile,
+  readGitHubPullRequestPatches,
+  saysNotFound,
+  type ListedFiles
+} from './githubPullRequestFiles'
 import {
   classifyGhFailure,
+  ghFailureText,
   gitHubRunner,
   isMissingExecutable,
   processMessage,
+  removeTempFolder,
   type ExecutableRunner,
   type GhFailureKind
 } from './ghRunner'
 
-const FAILED_CONCLUSIONS = new Set(['FAILURE', 'TIMED_OUT', 'CANCELLED', 'STARTUP_FAILURE'])
-const FAILED_STATES = new Set(['FAILURE', 'ERROR'])
-const PENDING_STATES = new Set(['PENDING', 'EXPECTED'])
-/** A workflow run held until a maintainer approves it; it has not run and has not failed. */
-const WAITING_CONCLUSION = 'ACTION_REQUIRED'
-
 /** The `code` of the error a create fails with when the branch already has a pull request (another client was first). */
 export const PULL_REQUEST_EXISTS = 'pull_request_exists'
-
-/**
- * Removes a temp folder, retrying briefly, and never throws. A scanner or a just-ended gh can hold the
- * file for a moment on Windows; a leftover temp folder must not turn a pull request that was created
- * into an error.
- */
-export async function removeTempFolder(directory: string, remove: typeof rm = rm): Promise<void> {
-  try {
-    await remove(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
-  } catch {
-    // Left for the operating system's temp cleanup.
-  }
-}
-
-export interface PullRequestCheckSummary {
-  checks: PullRequestCheckState
-  checkCounts: GitPullRequestInfo['checkCounts']
-}
-
-function upper(value: unknown): string {
-  return typeof value === 'string' ? value.toUpperCase() : ''
-}
-
-/** Maps gh's statusCheckRollup (CheckRun and StatusContext items) to one summary. */
-export function summarizeCheckRollup(rollup: unknown): PullRequestCheckSummary {
-  const counts = { passed: 0, failed: 0, pending: 0, waiting: 0, total: 0 }
-  for (const item of Array.isArray(rollup) ? rollup : []) {
-    if (!item || typeof item !== 'object') continue
-    const { status, conclusion, state } = item as Record<string, unknown>
-    counts.total++
-    if (FAILED_CONCLUSIONS.has(upper(conclusion)) || FAILED_STATES.has(upper(state))) counts.failed++
-    else if (upper(conclusion) === WAITING_CONCLUSION) {
-      counts.waiting++
-      counts.pending++
-    } else if ((upper(status) && upper(status) !== 'COMPLETED') || PENDING_STATES.has(upper(state))) counts.pending++
-    else counts.passed++
-  }
-  const checks: PullRequestCheckState = counts.failed > 0
-    ? 'failing'
-    : counts.pending > 0
-      ? 'pending'
-      : counts.total > 0
-        ? 'passing'
-        : 'none'
-  return { checks, checkCounts: counts }
-}
 
 const PULL_REQUEST_FIELDS = 'number,title,url,state,isDraft,statusCheckRollup,isCrossRepository,headRefName,baseRefName'
 /** Enough to find this repository's own pull request among forks with a branch of the same name. */
@@ -188,6 +155,8 @@ const CONVERSATION_EDIT_MAX_PAGES = 5
 
 export interface PullRequestDetailMetadata {
   authorAssociation?: string
+  reviewRequests?: string[] | null
+  commitCount?: number | null
   commentEdits?: ReadonlyMap<string, string>
   reviewEdits?: ReadonlyMap<string, string>
 }
@@ -235,16 +204,28 @@ export function parseConversationCommentEditsPage(stdout: string): Array<{ id: s
 
 /**
  * What `gh pr view` reads for a pull request in full. The author's association is not among them: gh 2.98 and later
- * refuse `authorAssociation` there ("Unknown JSON field"), so it is read from the REST API beside the view. Edit
- * timestamps for edited conversation comments are also read from the REST issue-comments endpoint when needed.
+ * refuse `authorAssociation` there ("Unknown JSON field"), so it is read from the REST API beside the view
+ * (`PULL_REQUEST_FACTS_JQ`), with what would make the view slow (every commit) or fail (teams, for a token that may not
+ * read the organization). Edit timestamps for edited conversation comments are also read from the REST issue-comments
+ * endpoint when needed.
  */
 const PULL_REQUEST_DETAIL_FIELDS = [
   'number', 'title', 'url', 'state', 'isDraft', 'body', 'author', 'baseRefName', 'headRefName', 'headRefOid',
   'headRepository', 'headRepositoryOwner', 'isCrossRepository', 'reviewDecision', 'reviews', 'comments',
-  'statusCheckRollup', 'updatedAt', 'mergedAt', 'closedAt', 'mergeable', 'mergeStateStatus'
+  'statusCheckRollup', 'createdAt', 'updatedAt', 'mergedAt', 'closedAt', 'mergeable', 'mergeStateStatus',
+  'labels', 'assignees', 'additions', 'deletions', 'changedFiles'
 ].join(',')
+/** The issues a merge closes; an older gh refuses the field ("Unknown JSON field"). */
+const CLOSING_ISSUES_FIELD = 'closingIssuesReferences'
+/** What the REST read of a pull request adds to the view. */
+export const PULL_REQUEST_FACTS_JQ = '{association: .author_association, commits, reviewers: [.requested_reviewers[]?.login], teams: [.requested_teams[]?.slug]}'
 
-/** Longest conversation comment or review body kept; the full text stays on the host. */
+/**
+ * Conversation comments and reviews are kept whole while their texts together are at most this many bytes. That is far
+ * below the runner's 1 MiB because gh prints each `<`, `>` and `&` as six bytes, and bots write a lot of HTML.
+ */
+const VIEW_BODIES_BYTES = 400_000
+/** The length each of them is cut at when they don't; the full text stays on the host. */
 const VIEW_BODY_CHARS = 4_000
 /** Longest pull request description kept. */
 const PULL_REQUEST_BODY_CHARS = 20_000
@@ -254,25 +235,60 @@ const LINE_COMMENT_PAGE_SIZE = 100
 /** Pages of line comments read, newest first: at most this many times a page of 100. */
 const LINE_COMMENT_MAX_PAGES = 5
 
+/** The jq that cuts the bodies in `lists` when they are too much together. */
+function cutBodiesJq(lists: readonly string[]): string {
+  return [
+    `(([${lists.map((list) => `.${list}[]`).join(', ')} | .body | utf8bytelength] | add // 0) > ${VIEW_BODIES_BYTES}) as $cut`,
+    ...lists.map((list) => `.${list} |= map(.bodyTruncated = ($cut and (.body | length) > ${VIEW_BODY_CHARS}) | if .bodyTruncated then .body |= .[:${VIEW_BODY_CHARS}] else . end)`)
+  ].join(' | ')
+}
+
 /**
  * Caps the bodies of `gh pr view` with gh's own `--jq`, so a busy pull request cannot outgrow the runner's
  * output limit whatever its authors wrote. A cut body is flagged `bodyTruncated`.
  */
 export const PULL_REQUEST_VIEW_JQ = [
-  `.body |= .[:${PULL_REQUEST_BODY_CHARS}]`,
-  `.comments |= map(.bodyTruncated = ((.body | length) > ${VIEW_BODY_CHARS}) | .body |= .[:${VIEW_BODY_CHARS}])`,
-  `.reviews |= map(.bodyTruncated = ((.body | length) > ${VIEW_BODY_CHARS}) | .body |= .[:${VIEW_BODY_CHARS}])`
+  `.bodyTruncated = ((.body | length) > ${PULL_REQUEST_BODY_CHARS}) | .body |= .[:${PULL_REQUEST_BODY_CHARS}]`,
+  cutBodiesJq(['comments', 'reviews'])
 ].join(' | ')
 
+const ISSUE_FIELDS = 'number,title,url,state,stateReason,author,labels,assignees,milestone,body,comments,createdAt,updatedAt,closedAt'
+/** The pull requests that close an issue; an older gh refuses the field ("Unknown JSON field"). */
+const ISSUE_PULL_REQUESTS_FIELD = 'closedByPullRequestsReferences'
+/** Caps the bodies of `gh issue view`, as `PULL_REQUEST_VIEW_JQ` does. */
+export const ISSUE_VIEW_JQ = [
+  `.bodyTruncated = ((.body | length) > ${PULL_REQUEST_BODY_CHARS}) | .body |= .[:${PULL_REQUEST_BODY_CHARS}]`,
+  cutBodiesJq(['comments'])
+].join(' | ')
+
+/** A page of line comments larger than this has its long bodies cut, and if that is not enough no code. */
+const LINE_COMMENT_PAGE_BYTES = 700_000
+/** Room for such a page as gh prints it: `<`, `>` and `&` as six bytes each. */
+const LINE_COMMENT_OUTPUT = 6 * LINE_COMMENT_PAGE_BYTES
+
 /**
- * Projects a page of line comments to what Mousse shows, with gh's own `--jq`: no diff hunks and bodies cut at
- * 2,000 characters, so a page of 100 stays far below the runner's 1 MiB output limit.
+ * Projects a page of line comments to what Mousse shows, with gh's own `--jq`: whole bodies, and the end of the diff each
+ * thread is on. Bodies are cut at 2,000 characters only on a page that would be too large with them.
  */
-export const LINE_COMMENT_JQ = `[.[] | {id, path, line, start_line, side, created_at, updated_at, in_reply_to_id, html_url, author_association, user: {login: .user.login}, body: .body[:${LINE_COMMENT_BODY_CHARS}], body_truncated: (.body | length > ${LINE_COMMENT_BODY_CHARS})}]`
+export const LINE_COMMENT_JQ = [
+  `def fits: (tojson | utf8bytelength) <= ${LINE_COMMENT_PAGE_BYTES}`,
+  `[.[] | {id, node_id, path, line, start_line, side, created_at, updated_at, in_reply_to_id, html_url, author_association, user: {login: .user.login}, body, made: {commit: .original_commit_id, line: .original_line, start: .original_start_line}, code: (${REMARK_CODE_JQ})}]`
+    + ` | if fits then . else map(.body_truncated = ((.body | length) > ${LINE_COMMENT_BODY_CHARS}) | .body |= .[:${LINE_COMMENT_BODY_CHARS}]) end`
+    + ' | if fits then . else map(del(.code)) end'
+].join('; ')
+
+/** Reads `fields` and `newer`, and again without `newer` when this gh is too old to know it. */
+async function withoutUnknownField<T>(read: (fields: string) => Promise<T>, fields: string, newer: string): Promise<T> {
+  return read(`${fields},${newer}`).catch((error: unknown) => {
+    if (/unknown json field/i.test(processMessage(error))) return read(fields)
+    throw error
+  })
+}
 
 const IMAGE_PROXY_LIMIT = 300
 const IMAGE_MEDIA_HEADER = 'Accept: application/vnd.github.full+json'
-const IMAGE_TAGS_JQ = `[limit(${IMAGE_PROXY_LIMIT}; (if type == "array" then .[] else . end) | .body_html? // empty | strings | scan("<img [^>]*>") | select(contains("data-canonical-src=") and contains("${GITHUB_CAMO_ORIGIN}/")) | select(utf8bytelength <= 4096))] | if (tojson | utf8bytelength) > 1000000 then [] else . end`
+/** The images and videos of a page's remarks that GitHub serves from its proxy, or from a signed address. */
+const IMAGE_TAGS_JQ = `[limit(${IMAGE_PROXY_LIMIT}; (if type == "array" then .[] else . end) | .body_html? // empty | strings | scan("<(?:img|source|video) [^>]*>") | select((contains("data-canonical-src=") and contains("${GITHUB_CAMO_ORIGIN}/")) or contains("${GITHUB_SIGNED_ORIGIN}/")) | select(utf8bytelength <= 4096))] | if (tojson | utf8bytelength) > 1000000 then [] else . end`
 
 function unescapeAttribute(value: string | null): string | null {
   return value?.replace(/&(amp|quot|apos|#39|lt|gt);/g, (_, name: string) => ({ amp: '&', quot: '"', apos: "'", '#39': "'", lt: '<', gt: '>' })[name] ?? '') ?? null
@@ -283,19 +299,31 @@ function addImageProxies(proxies: Map<string, string>, tags: unknown): void {
   for (const tag of tags) {
     if (proxies.size >= IMAGE_PROXY_LIMIT) break
     if (typeof tag !== 'string') continue
-    const original = safeWebUrl(unescapeAttribute(htmlImageAttribute(tag, 'data-canonical-src')))
-    const proxy = safeWebUrl(unescapeAttribute(htmlImageAttribute(tag, 'src')))
-    if (original && proxy && new URL(proxy).origin === GITHUB_CAMO_ORIGIN && !proxies.has(original)) proxies.set(original, proxy)
+    const proxy = safeWebUrl(unescapeAttribute(htmlImageAttribute(tag, 'src') ?? htmlImageAttribute(tag, 'srcset')))
+    if (!proxy) continue
+    const origin = new URL(proxy).origin
+    const original = origin === GITHUB_SIGNED_ORIGIN
+      ? attachmentAddress(proxy)
+      : origin === GITHUB_CAMO_ORIGIN ? safeWebUrl(unescapeAttribute(htmlImageAttribute(tag, 'data-canonical-src'))) : null
+    if (original && !proxies.has(original)) proxies.set(original, proxy)
   }
 }
 
 /** Why a pull request read failed; `message` is the host's own, with the folder, host and account added where they explain it. */
 export class PullRequestReadError extends Error {
-  constructor(message: string, readonly kind: Exclude<GhFailureKind, 'none'> | 'gh-missing') {
+  constructor(
+    message: string,
+    readonly kind: Exclude<GhFailureKind, 'none'> | 'gh-missing',
+    /** When a rate limit ends (ISO), when the host says so. */
+    readonly resetAt?: string
+  ) {
     super(message)
     this.name = 'PullRequestReadError'
   }
 }
+
+/** When the limits that are used up are all free again, in seconds since 1970; nothing when none is (a secondary limit). */
+const RATE_LIMIT_RESET_JQ = '[.resources.core, .resources.graphql | select(.remaining == 0) | .reset] | max // empty'
 
 /** A timestamp as the host writes them (`2026-10-27T09:00:00Z`, with optional fraction), the only shape a `since` filter takes. */
 function requireTimestamp(value: string): string {
@@ -333,20 +361,8 @@ function login(value: unknown): string {
     : 'ghost'
 }
 
-/** The state one check shows. Skipped and neutral runs are neither passing nor failing, so they are named apart. */
-function checkItemState(item: Record<string, unknown>): PullRequestCheck['state'] {
-  const conclusion = upper(item.conclusion)
-  const status = upper(item.status)
-  const state = upper(item.state)
-  if (FAILED_CONCLUSIONS.has(conclusion) || FAILED_STATES.has(state)) return 'failing'
-  if (conclusion === WAITING_CONCLUSION) return 'waiting'
-  if ((status && status !== 'COMPLETED') || PENDING_STATES.has(state)) return 'pending'
-  if (conclusion === 'SKIPPED' || conclusion === 'NEUTRAL') return 'skipped'
-  return 'passing'
-}
-
-/** Each check of gh's statusCheckRollup (check runs and status contexts) with its state and link. */
-export function parseCheckRuns(rollup: unknown): PullRequestCheck[] {
+/** Each check of gh's statusCheckRollup (check runs and status contexts) with its state and link, and its ids when it is a job of this repository. */
+export function parseCheckRuns(rollup: unknown, repository: Pick<PullRequestIdentity, 'host' | 'nameWithOwner'>): PullRequestCheck[] {
   const checks: PullRequestCheck[] = []
   for (const entry of Array.isArray(rollup) ? rollup : []) {
     if (!entry || typeof entry !== 'object') continue
@@ -354,19 +370,21 @@ export function parseCheckRuns(rollup: unknown): PullRequestCheck[] {
     const name = text(item.name) || text(item.context) || 'Check'
     const url = text(item.detailsUrl) || text(item.targetUrl)
     const workflowName = text(item.workflowName)
-    const completedAt = text(item.completedAt)
-    checks.push({ name, state: checkItemState(item), url: url || null, ...(workflowName ? { workflowName } : {}), ...(completedAt && !completedAt.startsWith('0001-') ? { completedAt } : {}) })
+    // gh writes the year 1 for a time that has not come.
+    const time = (value: unknown) => (text(value).startsWith('0001-') ? '' : text(value))
+    const startedAt = time(item.startedAt)
+    const completedAt = time(item.completedAt)
+    checks.push({
+      name,
+      state: checkItemState(item),
+      url: url || null,
+      ...(workflowName ? { workflowName } : {}),
+      ...(startedAt ? { startedAt } : {}),
+      ...(completedAt ? { completedAt } : {}),
+      ...actionsJob(url, repository)
+    })
   }
   return checks
-}
-
-/** The host's review decision; an empty one (no review required, none given) is null. */
-export function parseReviewDecision(value: unknown): PullRequestReviewDecision | null {
-  const decision = upper(value)
-  if (decision === 'APPROVED') return 'approved'
-  if (decision === 'CHANGES_REQUESTED') return 'changes_requested'
-  if (decision === 'REVIEW_REQUIRED') return 'review_required'
-  return null
 }
 
 function reviewVerdict(value: unknown): PullRequestReviewVerdict {
@@ -378,7 +396,7 @@ function reviewVerdict(value: unknown): PullRequestReviewVerdict {
   return 'commented'
 }
 
-function parseReviews(value: unknown, pullRequestUrl: string, edits?: ReadonlyMap<string, string>): PullRequestReview[] {
+function parseReviews(value: unknown, pullRequestUrl: string, headSha: string, edits?: ReadonlyMap<string, string>): PullRequestReview[] {
   const reviews: PullRequestReview[] = []
   for (const entry of Array.isArray(value) ? value : []) {
     if (!entry || typeof entry !== 'object') continue
@@ -386,6 +404,7 @@ function parseReviews(value: unknown, pullRequestUrl: string, edits?: ReadonlyMa
     const id = text(item.id)
     if (!id) continue
     const editedAt = edits?.get(id) ?? (text(item.lastEditedAt) || null)
+    const commit = text((item.commit as { oid?: unknown } | null | undefined)?.oid)
     reviews.push({
       id,
       author: login(item.author),
@@ -394,6 +413,7 @@ function parseReviews(value: unknown, pullRequestUrl: string, edits?: ReadonlyMa
       body: text(item.body),
       bodyTruncated: item.bodyTruncated === true,
       submittedAt: text(item.submittedAt) || null,
+      outdated: Boolean(commit && headSha && commit !== headSha),
       edited: item.includesCreatedEdit === true || Boolean(editedAt),
       ...(editedAt ? { editedAt } : {}),
       url: text(item.url) || pullRequestUrl
@@ -453,6 +473,8 @@ export function parseLineCommentPage(stdout: string, pullRequestUrl = ''): PullR
     const updated = text(item.updated_at)
     const edited = Boolean(created && updated && Date.parse(updated) > Date.parse(created))
     const parent = typeof item.in_reply_to_id === 'number' || typeof item.in_reply_to_id === 'string' ? String(item.in_reply_to_id) : null
+    const code = remarkCode(item.code)
+    const made = (item.made && typeof item.made === 'object' ? item.made : {}) as Record<string, unknown>
     comments.push({
       id: rawId,
       author: login(item.user),
@@ -467,7 +489,12 @@ export function parseLineCommentPage(stdout: string, pullRequestUrl = ''): PullR
       line: numberOrNull(item.line),
       startLine: numberOrNull(item.start_line),
       side: item.side === 'LEFT' || item.side === 'RIGHT' ? item.side : null,
-      inReplyTo: parent
+      inReplyTo: parent,
+      ...(text(item.node_id) ? { nodeId: text(item.node_id) } : {}),
+      ...(code ? { code } : {}),
+      ...(COMMIT_SHA.test(text(made.commit)) && numberOrNull(made.line) !== null
+        ? { made: { commit: text(made.commit), line: numberOrNull(made.line)!, startLine: numberOrNull(made.start) } }
+        : {})
     })
   }
   return comments
@@ -517,6 +544,7 @@ export function parsePullRequestDetail(
     baseRefName: info.baseRefName ?? '',
     identity,
     body: text(value.body),
+    ...(value.bodyTruncated === true ? { bodyTruncated: true } : {}),
     author: login(value.author),
     authorAssociation: meta.authorAssociation || text(value.authorAssociation) || 'NONE',
     headSha: text(value.headRefOid),
@@ -524,10 +552,19 @@ export function parsePullRequestDetail(
     baseRepository: identity.nameWithOwner,
     isCrossRepository: value.isCrossRepository === true,
     reviewDecision: parseReviewDecision(value.reviewDecision),
-    reviews: parseReviews(value.reviews, info.url, meta.reviewEdits),
+    reviews: parseReviews(value.reviews, info.url, text(value.headRefOid), meta.reviewEdits),
+    reviewRequests: meta.reviewRequests ?? null,
+    assignees: logins(value.assignees),
+    labels: gitHubLabels(value.labels),
+    additions: numberOrNull(value.additions) ?? 0,
+    deletions: numberOrNull(value.deletions) ?? 0,
+    changedFiles: numberOrNull(value.changedFiles) ?? 0,
+    commitCount: meta.commitCount ?? null,
+    closingIssues: hostReferences(value[CLOSING_ISSUES_FIELD]),
     comments,
     commentsTruncated,
-    checkRuns: parseCheckRuns(value.statusCheckRollup),
+    checkRuns: parseCheckRuns(value.statusCheckRollup, identity),
+    createdAt: text(value.createdAt),
     updatedAt: text(value.updatedAt),
     mergedAt: text(value.mergedAt) || null,
     closedAt: text(value.closedAt) || null,
@@ -536,21 +573,60 @@ export function parsePullRequestDetail(
   }
 }
 
-const MERGE_STATES: Record<string, PullRequestMergeState> = {
-  CLEAN: 'clean',
-  // Hooks run after the merge; the merge itself is clean.
-  HAS_HOOKS: 'clean',
-  UNSTABLE: 'unstable',
-  BLOCKED: 'blocked',
-  BEHIND: 'behind',
-  DIRTY: 'conflicting',
-  DRAFT: 'draft'
+function objects(value: unknown): Array<Record<string, unknown>> {
+  return (Array.isArray(value) ? value : []).filter((entry) => entry && typeof entry === 'object')
 }
 
-/** GitHub's `mergeable` and `mergeStateStatus` as one state; a conflict wins over whatever else is said. */
-export function parseMergeState(mergeable: unknown, mergeStateStatus: unknown): PullRequestMergeState {
-  if (upper(mergeable) === 'CONFLICTING') return 'conflicting'
-  return MERGE_STATES[upper(mergeStateStatus)] ?? 'unknown'
+function logins(value: unknown): string[] {
+  return objects(value).map((person) => text(person.login)).filter(Boolean)
+}
+
+/** The issues or pull requests in one of gh's `…References` fields. */
+function hostReferences(value: unknown): HostReference[] {
+  return objects(value).flatMap((entry): HostReference[] => {
+    const repository = entry.repository as { name?: unknown; owner?: unknown } | null | undefined
+    const name = repositoryOf(repository?.owner, repository)
+    return typeof entry.number === 'number' && text(entry.url) && name ? [{ number: entry.number, url: text(entry.url), repository: name }] : []
+  })
+}
+
+/**
+ * Parses `gh issue view --json <issue fields>`: `pull-request` when the number is one (gh answers for it too, with its
+ * own address), null when the output is not an issue.
+ */
+export function parseIssueDetail(identity: PullRequestIdentity, viewJson: string): IssueDetail | 'pull-request' | null {
+  let value: Record<string, unknown>
+  try {
+    const parsed = JSON.parse(viewJson) as unknown
+    if (!parsed || typeof parsed !== 'object') return null
+    value = parsed as Record<string, unknown>
+  } catch {
+    return null
+  }
+  const url = text(value.url)
+  if (typeof value.number !== 'number' || !url) return null
+  if (/\/pull\/\d+$/.test(url)) return 'pull-request'
+  const state = upper(value.state)
+  if (state !== 'OPEN' && state !== 'CLOSED') return null
+  return {
+    identity,
+    number: value.number,
+    title: text(value.title),
+    url,
+    state: state === 'OPEN' ? 'open' : 'closed',
+    stateReason: ISSUE_REASONS[upper(value.stateReason)] ?? null,
+    author: login(value.author),
+    labels: gitHubLabels(value.labels),
+    assignees: logins(value.assignees),
+    milestone: value.milestone && typeof value.milestone === 'object' ? text((value.milestone as { title?: unknown }).title) || null : null,
+    body: text(value.body),
+    ...(value.bodyTruncated === true ? { bodyTruncated: true } : {}),
+    comments: parseConversationComments(value.comments, url),
+    pullRequests: hostReferences(value[ISSUE_PULL_REQUESTS_FIELD]),
+    createdAt: text(value.createdAt),
+    updatedAt: text(value.updatedAt),
+    closedAt: text(value.closedAt) || null
+  }
 }
 
 const MERGE_METHODS: Record<string, PullRequestMergeMethod> = { MERGE: 'merge', SQUASH: 'squash', REBASE: 'rebase' }
@@ -577,13 +653,6 @@ export function parseDefaultMergeMethod(stdout: string): PullRequestMergeMethod 
   const preferred = MERGE_METHODS[upper(value.viewerDefaultMergeMethod)]
   if (preferred && allowed[preferred]) return preferred
   return (['squash', 'merge', 'rebase'] as const).find((method) => allowed[method]) ?? null
-}
-
-/** The first line of a failed `gh` call that says something, without gh's leading cross mark. */
-function ghFailureText(error: unknown): string {
-  const message = processMessage(error)
-  const line = message.split(/\r?\n/).map((part) => part.replace(/^[X✗!]\s+/, '').trim()).find(Boolean)
-  return line ?? message
 }
 
 /** Parses `gh repo view --json nameWithOwner,url`; the host is the host of the repository's web URL. */
@@ -716,6 +785,10 @@ function isLastingFailure(message: string): boolean {
   return kind === 'not-github' || kind === 'unauthenticated' || kind === 'rate-limited'
 }
 
+function isLastingReadError(error: unknown): boolean {
+  return error instanceof PullRequestReadError && (error.kind === 'unauthenticated' || error.kind === 'not-github' || error.kind === 'rate-limited')
+}
+
 /**
  * Reads shared between callers. A fresh value answers without a command; concurrent callers
  * join one read, `force` included, which only skips a fresh value. Failures are never kept.
@@ -794,6 +867,11 @@ function repositoryPrefix(identity: RepositoryIdentity): string {
   return `${identity.host.toLowerCase()}\u0000${identity.nameWithOwner.toLowerCase()}\u0000`
 }
 
+/** The key of a pull request's files, or of one of its commits'. */
+function filesKey(identity: PullRequestIdentity, commit: string | undefined): string {
+  return `${pullRequestIdentityKey(identity)}\u0000${commit ?? ''}`
+}
+
 type GhProbe = { ok: true } | { ok: false; reason: 'gh-missing' | 'error'; message: string }
 
 /** GitHub (github.com or an Enterprise Server) through the `gh` CLI. */
@@ -803,7 +881,17 @@ export class GitHubCodeHost implements CodeHost {
   private readonly identities: ReadCache<RepositoryIdentity>
   private readonly lookups: ReadCache<GitPullRequestLookup>
   private readonly details: ReadCache<PullRequestDetail>
+  private readonly remarkSends = new RemarkSends()
+  private readonly issues: ReadCache<IssueDetail | null>
+  private readonly choices: ReadCache<PullRequestChoices>
+  private readonly fileLists: ReadCache<ListedFiles>
+  private readonly commitPages: ReadCache<PullRequestCommits>
+  /** The last list of each pull request and commit, which its files are read from however old it is. */
+  private readonly shownFiles = new Map<string, ListedFiles>()
+  /** Commits a pull request was seen to have. */
+  private readonly seenCommits = new Map<string, Set<string>>()
   private readonly lists: ReadCache<PullRequestListItem[]>
+  private readonly tabLists: ReadCache<RepositoryListRead>
   private readonly viewers: ReadCache<string>
   private readonly linkSubjects: ReadCache<LinkSubject | null>
 
@@ -814,7 +902,12 @@ export class GitHubCodeHost implements CodeHost {
     this.identities = new ReadCache(IDENTITY_TTL_MS, clock)
     this.lookups = new ReadCache(LOOKUP_TTL_MS, clock)
     this.details = new ReadCache(LOOKUP_TTL_MS, clock)
+    this.issues = new ReadCache(LOOKUP_TTL_MS, clock)
+    this.choices = new ReadCache(LOOKUP_TTL_MS, clock)
+    this.fileLists = new ReadCache(LOOKUP_TTL_MS, clock)
+    this.commitPages = new ReadCache(LOOKUP_TTL_MS, clock)
     this.lists = new ReadCache(LOOKUP_TTL_MS, clock)
+    this.tabLists = new ReadCache(LOOKUP_TTL_MS, clock)
     this.viewers = new ReadCache(IDENTITY_TTL_MS, clock)
     this.linkSubjects = new ReadCache(LOOKUP_TTL_MS, clock)
   }
@@ -896,7 +989,7 @@ export class GitHubCodeHost implements CodeHost {
     }
     return this.lookups.read(
       `${repositoryPrefix(identity)}${branch}`,
-      () => this.readLookup(cwd, branch),
+      () => this.readLookup(cwd, branch, identity.host),
       {
         force: options.force,
         // An unavailable lookup is kept only when asking again would fail the same way.
@@ -908,7 +1001,7 @@ export class GitHubCodeHost implements CodeHost {
     )
   }
 
-  private async readLookup(cwd: string, branch: string): Promise<GitPullRequestLookup> {
+  private async readLookup(cwd: string, branch: string, host: string): Promise<GitPullRequestLookup> {
     try {
       // `pr list --head` matches branch names only; `pr view <branch>` reads an all-digit branch as a PR number.
       // One read of every state lists the branch's pull requests; an open one wins over a newer closed one, as `pr view` would choose.
@@ -927,12 +1020,16 @@ export class GitHubCodeHost implements CodeHost {
       const others = all.filter((other) => other.number !== pullRequest.number).sort((a, b) => b.number - a.number)
       return others.length > 0 ? { state: 'found', pullRequest, others } : { state: 'found', pullRequest }
     } catch (error) {
-      return this.lookupFailure(cwd, branch, error)
+      return this.lookupFailure(cwd, branch, error, host)
     }
   }
 
-  private async lookupFailure(cwd: string, branch: string, error: unknown): Promise<GitPullRequestLookup> {
+  private async lookupFailure(cwd: string, branch: string, error: unknown, host?: string): Promise<GitPullRequestLookup> {
     const message = processMessage(error)
+    if (classifyGhFailure(message) === 'rate-limited') {
+      const resetAt = await this.rateLimitReset(host, cwd)
+      return { state: 'unavailable', reason: 'rate-limited', message, ...(resetAt ? { resetAt } : {}) }
+    }
     const kind = classifyPullRequestFailure(message)
     if (kind === 'none') return { state: 'none', isDefaultBranch: await this.isDefaultBranch(cwd, branch) }
     if (kind === 'not-github') return { state: 'unavailable', reason: 'not-github', message }
@@ -940,10 +1037,24 @@ export class GitHubCodeHost implements CodeHost {
     return { state: 'unavailable', reason: 'error', message }
   }
 
+  /** When the host answers again after a rate limit (ISO). GitHub answers this question for free; undefined when it does not say. */
+  private async rateLimitReset(host: string | undefined, cwd: string | undefined): Promise<string | undefined> {
+    if (!host) return undefined
+    try {
+      const { stdout } = await this.runExecutable('gh', ['api', '--hostname', host, 'rate_limit', '--jq', RATE_LIMIT_RESET_JQ], { ...(cwd ? { cwd } : {}), timeoutMs: 5_000 })
+      const seconds = stdout.trim()
+      return /^\d{9,11}$/.test(seconds) ? new Date(Number(seconds) * 1000).toISOString() : undefined
+    } catch (error) {
+      rethrowGitPolicyError(error)
+      return undefined
+    }
+  }
+
   /**
    * One pull request with its reviews, comments and checks. The line comments are read newest first, at most
    * five pages of 100, so a busy pull request shows its latest ones; every read of them is projected and capped
-   * by gh itself. Shared by every folder of the repository for 30 seconds; `force` only skips a value younger than that.
+   * by gh itself. When a page of them fails the rest is still returned, with why (`lineCommentsError`), and is not
+   * kept, so asking again reads them. Shared by every folder of the repository for 30 seconds; `force` only skips a value younger than that.
    * `notBefore`: only a read started at or after that time answers (a wake's last read at its deadline).
    */
   async getPullRequestDetail(cwd: string, number: number, options: { force?: boolean; lineComments?: boolean; notBefore?: number } = {}): Promise<PullRequestDetail> {
@@ -966,7 +1077,7 @@ export class GitHubCodeHost implements CodeHost {
         throw error instanceof PullRequestReadError ? error : await this.detailFailure(cwd, identity, number, error)
       }),
       // A failure that asking again would only repeat is kept briefly, so a signed-out or limited host is not hammered.
-      { force: options.force, notBefore: options.notBefore, cacheError: (error) => error instanceof PullRequestReadError && (error.kind === 'unauthenticated' || error.kind === 'not-github' || error.kind === 'rate-limited') }
+      { force: options.force, notBefore: options.notBefore, cacheable: (detail) => !detail.lineCommentsError, cacheError: isLastingReadError }
     )
   }
 
@@ -974,6 +1085,19 @@ export class GitHubCodeHost implements CodeHost {
     identity: PullRequestIdentity,
     options: { force?: boolean; lineComments?: boolean } = {}
   ): Promise<PullRequestDetail> {
+    const pullRequest = await this.readableIdentity(identity)
+    const withLines = options.lineComments !== false
+    return this.details.read(
+      withLines ? pullRequestIdentityKey(pullRequest) : `${pullRequestIdentityKey(pullRequest)}\u0000view`,
+      () => this.readDetail(undefined, pullRequest, withLines, true).catch(async (error: unknown) => {
+        throw error instanceof PullRequestReadError ? error : await this.detailFailure(undefined, pullRequest, pullRequest.number, error)
+      }),
+      { force: options.force, cacheable: (detail) => !detail.lineCommentsError, cacheError: isLastingReadError }
+    )
+  }
+
+  /** The identity as gh's arguments take it, once it can only name a repository there and gh runs. */
+  private async readableIdentity(identity: PullRequestIdentity): Promise<PullRequestIdentity> {
     if (!Number.isSafeInteger(identity.number) || identity.number < 1) throw new PullRequestReadError('Unsupported pull request number.', 'error')
     const host = identity.host.trim().toLowerCase()
     const nameWithOwner = identity.nameWithOwner.trim()
@@ -987,15 +1111,158 @@ export class GitHubCodeHost implements CodeHost {
     }
     const probe = await this.probeGh()
     if (!probe.ok) throw new PullRequestReadError(probe.message, probe.reason)
-    const pullRequest: PullRequestIdentity = { host, nameWithOwner, number: identity.number }
-    const withLines = options.lineComments !== false
-    return this.details.read(
-      withLines ? pullRequestIdentityKey(pullRequest) : `${pullRequestIdentityKey(pullRequest)}\u0000view`,
-      () => this.readDetail(undefined, pullRequest, withLines, true).catch(async (error: unknown) => {
-        throw error instanceof PullRequestReadError ? error : await this.detailFailure(undefined, pullRequest, pullRequest.number, error)
+    return { host, nameWithOwner, number: identity.number }
+  }
+
+  async getIssueByIdentity(identity: PullRequestIdentity, options: { force?: boolean } = {}): Promise<IssueDetail | null> {
+    const issue = await this.readableIdentity(identity)
+    return this.issues.read(
+      pullRequestIdentityKey(issue),
+      () => this.readIssue(issue).catch(async (error: unknown) => {
+        rethrowGitPolicyError(error)
+        throw await this.detailFailure(undefined, issue, issue.number, error, 'issue')
       }),
-      { force: options.force, cacheError: (error) => error instanceof PullRequestReadError && (error.kind === 'unauthenticated' || error.kind === 'not-github' || error.kind === 'rate-limited') }
+      { force: options.force, cacheError: isLastingReadError }
     )
+  }
+
+  async listChoices(identity: PullRequestIdentity, what: PullRequestChoiceKind): Promise<PullRequestChoices> {
+    const page = await this.readableIdentity(identity)
+    return this.choices.read(`${repositoryPrefix(page)}${what}`, () => readGitHubChoices(this.runExecutable, page, what).catch(async (error: unknown) => {
+      rethrowGitPolicyError(error)
+      throw await this.detailFailure(undefined, page, page.number, error)
+    }), { cacheError: isLastingReadError })
+  }
+
+  async checkLog(identity: PullRequestIdentity, job: string): Promise<PullRequestCheckLog> {
+    return readGitHubCheckLog(this.runExecutable, await this.readableIdentity(identity), job)
+  }
+
+  async ranForCommit(identity: PullRequestIdentity, commit: string, of: 'job' | 'run', ids: readonly string[]): Promise<boolean> {
+    return ranForCommit(this.runExecutable, await this.readableIdentity(identity), commit, of, ids)
+  }
+
+  async listPullRequestFiles(identity: PullRequestIdentity, options: { commit?: string; force?: boolean } = {}): Promise<PullRequestFiles> {
+    return (await this.listedFiles(await this.readableIdentity(identity), options.commit, options.force)).list
+  }
+
+  async readPullRequestFile(identity: PullRequestIdentity, file: { path: string; headSha: string; commit?: string }): Promise<PullRequestFileContent> {
+    const page = await this.readableIdentity(identity)
+    const listed = await this.listedAt(page, file.headSha, file.commit)
+    const entry = listed.byPath.get(file.path)
+    if (!entry) throw new PullRequestReadError(`${file.path} is not changed there.`, 'error')
+    return readGitHubPullRequestFile(this.runExecutable, page, listed, entry).catch(async (error: unknown) => {
+      if (saysNotFound(error)) throw new PullRequestReadError(`GitHub has no ${file.path} at that commit.`, 'not-found')
+      throw await this.detailFailure(undefined, page, page.number, error)
+    })
+  }
+
+  async readPullRequestDiff(identity: PullRequestIdentity, headSha: string, max: number): Promise<FileDiffText[]> {
+    const page = await this.readableIdentity(identity)
+    const listed = await this.listedAt(page, headSha)
+    const patches = await readGitHubPullRequestPatches(this.runExecutable, page, listed, max).catch(async (error: unknown) => {
+      rethrowGitPolicyError(error)
+      throw await this.detailFailure(undefined, page, page.number, error)
+    })
+    return listed.list.files.map((file) => ({ ...file, patch: patches.get(file.path) || null }))
+  }
+
+  /** The list as it was shown, at the commit it was shown at. */
+  private async listedAt(page: PullRequestIdentity, headSha: string, commit?: string): Promise<ListedFiles> {
+    const shown = this.shownFiles.get(filesKey(page, commit))
+    const listed = shown?.list.headSha === headSha ? shown : await this.listedFiles(page, commit, true)
+    if (listed.list.headSha !== headSha) throw new PullRequestReadError('The pull request has new commits. Refresh it to see them.', 'error')
+    return listed
+  }
+
+  async listPullRequestCommits(identity: PullRequestIdentity, options: { before?: string; force?: boolean } = {}): Promise<PullRequestCommits> {
+    const page = await this.readableIdentity(identity)
+    const key = pullRequestIdentityKey(page)
+    const read = await this.commitPages.read(`${key}\u0000${options.before ?? ''}`, () => (
+      listGitHubPullRequestCommits(this.runExecutable, page, options.before ?? null).catch(async (error: unknown) => {
+        rethrowGitPolicyError(error)
+        throw await this.detailFailure(undefined, page, page.number, error)
+      })
+    ), { force: options.force, cacheError: isLastingReadError })
+    remember(this.seenCommits, key, new Set([...this.seenCommits.get(key) ?? [], ...read.commits.map((commit) => commit.sha)]))
+    return read
+  }
+
+  private listedFiles(page: PullRequestIdentity, commit: string | undefined, force: boolean | undefined): Promise<ListedFiles> {
+    const key = filesKey(page, commit)
+    return this.fileLists.read(key, async () => {
+      try {
+        if (commit !== undefined) await this.requireCommit(page, commit)
+        const listed = await (commit === undefined
+          ? listGitHubPullRequestFiles(this.runExecutable, page)
+          : listGitHubCommitFiles(this.runExecutable, page, commit))
+        remember(this.shownFiles, key, listed)
+        return listed
+      } catch (error) {
+        rethrowGitPolicyError(error)
+        throw await this.detailFailure(undefined, page, page.number, error)
+      }
+    }, { force, cacheError: isLastingReadError })
+  }
+
+  /** Refuses a commit that is not the pull request's: a caller that may read only this one must not read the repository through it. */
+  private async requireCommit(page: PullRequestIdentity, commit: string): Promise<void> {
+    if (!COMMIT_SHA.test(commit)) throw new PullRequestReadError('Unsupported commit.', 'error')
+    const seen = () => this.seenCommits.get(pullRequestIdentityKey(page))?.has(commit) === true
+    let before: string | undefined
+    while (!seen()) {
+      const read = await this.listPullRequestCommits(page, { before })
+      if (seen()) return
+      if (!read.before) throw new PullRequestReadError(`Commit ${commit.slice(0, 7)} is not in #${page.number}.`, 'not-found')
+      before = read.before
+    }
+  }
+
+  async changeByIdentity(identity: PullRequestIdentity, kind: 'pull' | 'issue', change: PullRequestChange, userRequested: UserAction): Promise<PullRequestChanged> {
+    const page = await this.readableIdentity(identity)
+    try {
+      return await this.remarkSends.once(change, () => applyGitHubChange(this.runExecutable, page, kind, change, userRequested, {
+        viewer: () => this.viewerLoginForHost(page.host),
+        lineComment: { jq: LINE_COMMENT_JQ, maxOutput: LINE_COMMENT_OUTPUT, parse: parseLineCommentPage }
+      }))
+    } catch (error) {
+      if (error instanceof PullRequestChangeError && error.kind === 'access') {
+        const viewer = await this.viewerLoginForHost(page.host)
+        if (viewer) throw new PullRequestChangeError(`${error.message} You are signed in as ${viewer}.`, 'access')
+      }
+      throw error
+    } finally {
+      this.forgetReads(page)
+    }
+  }
+
+  /** After a change, whatever its outcome: what was read before it may no longer be so. */
+  private forgetReads(identity: RepositoryIdentity): void {
+    const prefix = repositoryPrefix(identity)
+    for (const cache of [this.lookups, this.lists, this.tabLists, this.details, this.issues, this.fileLists, this.commitPages]) cache.invalidatePrefix(prefix)
+  }
+
+  private async readIssue(issue: PullRequestIdentity): Promise<IssueDetail | null> {
+    const [{ stdout }, activity] = await Promise.all([
+      withoutUnknownField((fields) => this.runExecutable(
+        'gh',
+        ['issue', 'view', String(issue.number), '--repo', `${issue.host}/${issue.nameWithOwner}`, '--json', fields, '--jq', ISSUE_VIEW_JQ]
+      ), ISSUE_FIELDS, ISSUE_PULL_REQUESTS_FIELD),
+      readPageActivity(this.runExecutable, issue, 'issue')
+    ])
+    const detail = parseIssueDetail(issue, stdout)
+    if (!detail) throw new PullRequestReadError('GitHub CLI returned an unexpected issue response.', 'error')
+    if (detail === 'pull-request') return null
+    if (activity) detail.activity = activity
+    const [owner, repository] = issue.nameWithOwner.split('/')
+    const endpoint = `repos/${encodeURIComponent(owner)}/${encodeURIComponent(repository)}/issues/${issue.number}`
+    // The panel starts at the newest comments, so of a long conversation the last page's images are read as well.
+    const lastPage = Math.ceil(detail.comments.length / 100)
+    detail.imageProxies = await this.readImageProxies(undefined, issue.host, [
+      endpoint,
+      ...[...new Set([1, lastPage])].filter((page) => page > 0 && page <= lastPage).map((page) => `${endpoint}/comments?per_page=100&page=${page}`)
+    ])
+    return detail
   }
 
   private async readDetail(cwd: string | undefined, pullRequest: PullRequestIdentity, withLines = true, explicitRepo = false): Promise<PullRequestDetail> {
@@ -1003,14 +1270,18 @@ export class GitHubCodeHost implements CodeHost {
     const repo = `repos/${encodeURIComponent(owner)}/${encodeURIComponent(repository)}`
     const pull = `${repo}/pulls/${pullRequest.number}`
     const execOptions = cwd ? { cwd } : {}
-    const viewArgs = [
+    const readView = (fields: string) => this.runExecutable('gh', [
       'pr', 'view', String(pullRequest.number),
       ...(explicitRepo ? ['--repo', `${pullRequest.host}/${pullRequest.nameWithOwner}`] : []),
-      '--json', PULL_REQUEST_DETAIL_FIELDS, '--jq', PULL_REQUEST_VIEW_JQ
-    ]
-    const [{ stdout: view }, authorAssociation] = await Promise.all([
-      this.runExecutable('gh', viewArgs, execOptions),
-      this.readAuthorAssociation(cwd, pullRequest.host, pull)
+      '--json', fields, '--jq', PULL_REQUEST_VIEW_JQ
+    ], execOptions)
+    // Read beside the rest, and awaited last, so the page takes no longer for it.
+    const around = withLines ? readPageActivity(this.runExecutable, pullRequest, 'pull', cwd) : Promise.resolve(undefined)
+    // A page that can't be read fails on its own; this one is then nobody's.
+    around.catch(() => undefined)
+    const [{ stdout: view }, facts] = await Promise.all([
+      withoutUnknownField(readView, PULL_REQUEST_DETAIL_FIELDS, CLOSING_ISSUES_FIELD),
+      this.readPullRequestFacts(cwd, pullRequest, pull)
     ])
     const editedConversationIds = editedConversationCommentIds(view)
     const commentEdits = editedConversationIds.size > 0
@@ -1019,19 +1290,33 @@ export class GitHubCodeHost implements CodeHost {
     const pages: string[] = []
     const lineImageEndpoints: string[] = []
     let lastCount = 0
+    let lineCommentsError: string | undefined
     for (let page = 1; withLines && page <= LINE_COMMENT_MAX_PAGES; page++) {
       const endpoint = `${pull}/comments?sort=created&direction=desc&per_page=${LINE_COMMENT_PAGE_SIZE}&page=${page}`
-      const { stdout } = await this.runExecutable('gh', ['api', '--hostname', pullRequest.host, endpoint, '--jq', LINE_COMMENT_JQ], execOptions)
+      let stdout: string
+      try {
+        ({ stdout } = await this.runExecutable('gh', ['api', '--hostname', pullRequest.host, endpoint, '--jq', LINE_COMMENT_JQ], { ...execOptions, maxOutput: LINE_COMMENT_OUTPUT }))
+      } catch (error) {
+        rethrowGitPolicyError(error)
+        lineCommentsError = ghFailureText(error)
+        break
+      }
       const parsed = parseLineCommentPage(stdout)
-      if (!parsed) throw new PullRequestReadError('GitHub CLI returned an unexpected comments response.', 'error')
+      if (!parsed) {
+        lineCommentsError = 'GitHub CLI returned an unexpected comments response.'
+        break
+      }
       pages.push(stdout)
       lastCount = parsed.length
       if (lastCount > 0) lineImageEndpoints.push(endpoint)
       if (lastCount < LINE_COMMENT_PAGE_SIZE) break
     }
     const truncated = pages.length === LINE_COMMENT_MAX_PAGES && lastCount === LINE_COMMENT_PAGE_SIZE
-    const detail = parsePullRequestDetail(pullRequest, view, pages, truncated, { authorAssociation, commentEdits })
+    const detail = parsePullRequestDetail(pullRequest, view, pages, truncated, { ...facts, commentEdits })
     if (!detail) throw new PullRequestReadError('GitHub CLI returned an unexpected pull request response.', 'error')
+    if (lineCommentsError) detail.lineCommentsError = lineCommentsError
+    const activity = await around
+    if (activity) detail.activity = activity
     // Fetch previews after the detail reads so they cannot exhaust the quota first.
     if (withLines) {
       detail.imageProxies = await this.readImageProxies(cwd, pullRequest.host, [
@@ -1063,18 +1348,24 @@ export class GitHubCodeHost implements CodeHost {
   }
 
   /**
-   * How the pull request's author relates to the repository (`OWNER`, `MEMBER`, `CONTRIBUTOR`…), from the REST API.
-   * A failed or unreadable answer (often GitHub's rate limit) is `UNCHECKED`: never trusted, as `NONE` is, but not
-   * reported as the person being a stranger. A pull request must still open when it cannot be read.
+   * What `gh pr view` leaves out, from the REST API: how the author relates to the repository (`OWNER`, `MEMBER`,
+   * `CONTRIBUTOR`…), who is asked to review and how many commits there are. A failed or unreadable answer (often
+   * GitHub's rate limit) leaves the last two unknown and the association `UNCHECKED`: never trusted, as `NONE` is, but
+   * not reported as the person being a stranger. A pull request must still open when it cannot be read.
    */
-  private async readAuthorAssociation(cwd: string | undefined, host: string, pull: string): Promise<string> {
+  private async readPullRequestFacts(cwd: string | undefined, pullRequest: PullRequestIdentity, pull: string): Promise<Required<Pick<PullRequestDetailMetadata, 'authorAssociation' | 'reviewRequests' | 'commitCount'>>> {
     try {
-      const { stdout } = await this.runExecutable('gh', ['api', '--hostname', host, pull, '--jq', '.author_association'], cwd ? { cwd } : {})
-      const association = stdout.trim().toUpperCase()
-      return /^[A-Z_]{1,40}$/.test(association) ? association : UNCHECKED_ASSOCIATION
+      const { stdout } = await this.runExecutable('gh', ['api', '--hostname', pullRequest.host, pull, '--jq', PULL_REQUEST_FACTS_JQ], cwd ? { cwd } : {})
+      const facts = JSON.parse(stdout) as Record<string, unknown>
+      const association = upper(facts.association)
+      return {
+        authorAssociation: /^[A-Z_]{1,40}$/.test(association) ? association : UNCHECKED_ASSOCIATION,
+        reviewRequests: gitHubReviewRequests(facts, pullRequest.nameWithOwner),
+        commitCount: numberOrNull(facts.commits)
+      }
     } catch (error) {
       rethrowGitPolicyError(error)
-      return UNCHECKED_ASSOCIATION
+      return { authorAssociation: UNCHECKED_ASSOCIATION, reviewRequests: null, commitCount: null }
     }
   }
 
@@ -1119,7 +1410,7 @@ export class GitHubCodeHost implements CodeHost {
   }
 
   /** A failed detail read with the host's own message, plus where and as whom it failed when that explains it. */
-  private async detailFailure(cwd: string | undefined, identity: RepositoryIdentity | null, number: number, error: unknown): Promise<PullRequestReadError> {
+  private async detailFailure(cwd: string | undefined, identity: RepositoryIdentity | null, number: number, error: unknown, what: 'pull request' | 'issue' = 'pull request'): Promise<PullRequestReadError> {
     if (error instanceof PullRequestReadError) return error
     if (isMissingExecutable(error)) return new PullRequestReadError('GitHub CLI (gh) was not found. Install it to see pull requests.', 'gh-missing')
     const message = processMessage(error)
@@ -1130,7 +1421,7 @@ export class GitHubCodeHost implements CodeHost {
       const host = identity && hostWithoutPort(identity.host) !== 'github.com' ? ` on ${identity.host}` : ''
       const where = identity ? `${identity.nameWithOwner}${host}` : (cwd ?? 'this repository')
       const account = viewer ? `your GitHub account (${viewer})` : 'your GitHub account'
-      return new PullRequestReadError(`Couldn't find pull request #${number} in ${where}. It may not exist, or ${account} may not have access to it.`, 'not-found')
+      return new PullRequestReadError(`Couldn't find ${what} #${number} in ${where}. It may not exist, or ${account} may not have access to it.`, 'not-found')
     }
     if (kind === 'unauthenticated') {
       const where = identity ? ` to ${identity.host}` : ''
@@ -1138,6 +1429,7 @@ export class GitHubCodeHost implements CodeHost {
       return new PullRequestReadError(`${first} — not signed in${where}${scope}.`, 'unauthenticated')
     }
     if (kind === 'not-github') return new PullRequestReadError(`${first} — ${cwd ?? identity?.nameWithOwner ?? 'this repository'} is not a GitHub repository.`, 'not-github')
+    if (kind === 'rate-limited') return new PullRequestReadError(message, kind, await this.rateLimitReset(identity?.host, cwd))
     return new PullRequestReadError(message, kind === 'none' ? 'error' : kind)
   }
 
@@ -1180,8 +1472,7 @@ export class GitHubCodeHost implements CodeHost {
     // Whatever was read before the pull request existed no longer describes the branch.
     const identity = await this.repositoryIdentity(cwd).catch(() => null)
     if (identity) {
-      this.lookups.invalidatePrefix(repositoryPrefix(identity))
-      this.lists.invalidatePrefix(repositoryPrefix(identity))
+      for (const cache of [this.lookups, this.lists, this.tabLists]) cache.invalidatePrefix(repositoryPrefix(identity))
     }
 
     // The pull request exists even when it cannot be read back, so a failed read must not look like a failed create.
@@ -1242,11 +1533,7 @@ export class GitHubCodeHost implements CodeHost {
       if (isMissingExecutable(error)) throw new Error('GitHub CLI (gh) was not found. Install it and try again.')
       throw new Error(ghFailureText(error))
     } finally {
-      if (identity) {
-        this.lookups.invalidatePrefix(repositoryPrefix(identity))
-        this.lists.invalidatePrefix(repositoryPrefix(identity))
-        this.details.invalidatePrefix(repositoryPrefix(identity))
-      }
+      if (identity) this.forgetReads(identity)
     }
     const { stdout } = await this.runExecutable('gh', ['pr', 'view', String(number), '--json', PULL_REQUEST_FIELDS], { cwd })
     const pullRequest = parsePullRequestJson(stdout)
@@ -1304,7 +1591,7 @@ export class GitHubCodeHost implements CodeHost {
         ;({ stdout } = await this.runExecutable(
           'gh',
           ['api', '--hostname', pullRequest.host, `${endpoint}?${query}&per_page=${LINE_COMMENT_PAGE_SIZE}&page=${page}`, '--jq', LINE_COMMENT_JQ],
-          { cwd }
+          { cwd, maxOutput: LINE_COMMENT_OUTPUT }
         ))
       } catch (error) {
         throw await this.detailFailure(cwd, pullRequest, pullRequest.number, error)
@@ -1387,6 +1674,25 @@ export class GitHubCodeHost implements CodeHost {
         }
       },
       { force: options.force, cacheError: (error) => error instanceof PullRequestReadError && (error.kind === 'unauthenticated' || error.kind === 'not-github' || error.kind === 'rate-limited') }
+    )
+  }
+
+  async readRepositoryList(cwd: string, request: RepositoryListRequest, options: { force?: boolean } = {}): Promise<RepositoryListRead> {
+    const probe = await this.probeGh()
+    if (!probe.ok) throw new PullRequestReadError(probe.message, probe.reason)
+    let identity: RepositoryIdentity
+    try {
+      identity = await this.repositoryIdentity(cwd)
+    } catch (error) {
+      throw await this.listFailure(cwd, null, error)
+    }
+    return this.tabLists.read(
+      `${repositoryPrefix(identity)}${JSON.stringify(request)}`,
+      () => readGitHubList(this.runExecutable, identity, request, this.clock()).catch(async (error: unknown) => {
+        rethrowGitPolicyError(error)
+        throw await this.listFailure(cwd, identity, error)
+      }),
+      { force: options.force, cacheError: isLastingReadError }
     )
   }
 

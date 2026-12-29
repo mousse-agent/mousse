@@ -52,6 +52,24 @@ function setup(fx: MemoryFixture) {
 }
 
 describe('memory tools', () => {
+  it('only a live bot call acknowledges the requested finding, never a neighbouring row', async () => {
+    const { store } = memoryFixture()
+    const ref = `j${store.append({ botId: 'ada', kind: 'notice', who: 'bot', sourceKey: 'evidence:price:found', text: 'The price changed.' })}`
+    const other = `j${store.append({ botId: 'ada', kind: 'owner_msg', who: 'owner', sourceKey: 'bm:change', text: 'How much?' })}`
+    const reviewRead = vi.fn()
+    const read = botMemoryTools({
+      memory: store, activationOf: (threadId) => activations[threadId],
+      ownerAsks: { reviewRead } as BotMemoryToolHost['ownerAsks']
+    }).find((tool) => tool.name === 'memory_read')!
+    const call = context('ada-run', 'r', 'act-run')
+    await read.handler({ ref }, context('ada-run', 'r'))
+    await read.handler({ ref }, { ...call, signal: AbortSignal.abort() })
+    await read.handler({ ref: other }, call)
+    expect(reviewRead).not.toHaveBeenCalled()
+    await read.handler({ ref }, call)
+    expect(reviewRead).toHaveBeenCalledExactlyOnceWith('ada', 'act-run', 'r', ref)
+  })
+
   it('refuse a thread that is no bot activation, or a turn of another activation', async () => {
     const fx = memoryFixture()
     const { call, tools } = setup(fx)
@@ -447,6 +465,34 @@ describe('memory tools', () => {
     expect(onAppResult.mock.lastCall?.[2]).not.toHaveProperty('text')
     expect((await call('memory_search', 'ada-home', { query: 'vegetarian' })).value.hits).toEqual([])
     expect((await call('memory_forget', 'ada-home', { reason: 'x' })).isError).toBe(true)
+  })
+
+  it('reads a long message to its end across pages, masking before splitting and checking the ref again after Forget', async () => {
+    const fx = memoryFixture()
+    const { call } = setup(fx)
+    const lead = 'word '.repeat(3_197)
+    const tail = '\n' + 'more '.repeat(9_700) + 'Correction at the very end.'
+    const ref = 'j' + fx.message({ botId: 'ada', id: 'long', author: 'owner', text: lead + 'password: secret across the boundary' + tail })
+    fx.message({ botId: 'ada', id: 'reply', author: 'bot', text: 'Neighbour.' })
+    const read = (cursor?: unknown) => call('memory_read', 'ada-home', { ref, cursor })
+    let page = (await read()).value
+    const firstCursor = page.cursor
+    expect(firstCursor).toEqual(expect.any(String))
+    expect(page.rows).toHaveLength(2)
+    let text = ''
+    for (let n = 0; n < 4; n++) {
+      const target = (page.rows as Array<{ ref: string; text: string }>).find((row) => row.ref === ref)!
+      text += target.text
+      if (!page.cursor) break
+      page = (await read(page.cursor)).value
+      expect(page.rows).toHaveLength(1)
+    }
+    expect(page.cursor).toBeUndefined()
+    expect(text).toBe(lead + 'password: [held back: looks like a secret]' + tail)
+    expect((await call('memory_read', 'ada-home', { ref: 'j2', cursor: firstCursor })).isError).toBe(true)
+    expect((await call('memory_read', 'bob-home', { ref, cursor: firstCursor })).isError).toBe(true)
+    fx.store.forget('ada', { refs: [ref], by: 'owner_ui' })
+    expect((await read(firstCursor)).isError).toBe(true)
   })
 
   it('search and read are framed as quoted history and scoped to the caller’s bot', async () => {

@@ -2,11 +2,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { forkedReviewCard, type SubagentCardModel } from "../../../adapters/subagentCards";
 import type { SubagentForkOrigin, SubagentSummary } from "../../../../../shared/subagents";
 import type { InstanceSnapshot } from "../../../../../shared/harness/status";
-import { ArrowUpRight, IconChevronDown } from "../../../../lib/icons";
+import { ArrowUpRight, CircleCheck, CircleMinus, CircleX, Clock, IconChevronDown } from "../../../../lib/icons";
 import { openSubagentThread } from "../../../../lib/sideThreadActions";
 import { DEVICE_SCOPE, scopeKey, useProviderSnapshotsStore } from "../../../../lib/providerSnapshots";
 import { lineageModelLabel } from "../../../../components/sideCard/lineageLogic";
+import { subagentBadgeTone } from "../../../../components/subagentStatus";
 import { Collapse } from "../../../../components/ui/Collapse";
+import { Spinner } from "../../../../components/ui/Spinner";
 import { Markdown } from "../markdown";
 import { useThreadRefMenu } from "../../../../components/ThreadRefMenu";
 import { useInheritedProvider } from "./subagent-cards-context";
@@ -67,6 +69,16 @@ function useReviewReply(card: SubagentCardModel, visible: boolean): string | nul
   return replyCache.get(key) ?? (fetched?.key === key ? fetched.text : null);
 }
 
+const STATE_ICONS = { attention: Clock, done: CircleCheck, failed: CircleX, idle: CircleMinus };
+
+/** The review's state, beside its time: going, waiting, done, failed or stopped. */
+function StateIcon({ card }: { card: SubagentCardModel }) {
+  const tone = subagentBadgeTone(card);
+  if (tone === "running") return <Spinner size={14} className="subagent-card-state" />;
+  const Icon = STATE_ICONS[tone];
+  return <Icon size={14} strokeWidth={1.8} className="subagent-card-state" data-tone={tone} aria-hidden="true" />;
+}
+
 /**
  * A forked review in its parent's timeline: the subagent row (provider icon, name, model and account, state, time),
  * opening once the review is done on its reply, quietly, and folding back to the row on a click. Long replies are cut
@@ -88,10 +100,11 @@ export function ForkedReviewCardView({ card, now, reply, inheritedProvider, onOp
   const elapsed = cardElapsedLabel(card, now);
   const label = (card.forkedFrom && forkedReviewLabel(card.forkedFrom, snapshots)) || null;
   const running = isCardRunning(card);
-  const failed = !running && card.state !== "done" && card.error;
+  // Why it failed, without the code in front.
+  const failed = !running && card.state !== "done" && card.error?.replace(/^\[[a-z0-9_.-]+\]\s*/i, "");
   // The row's own line: while it runs, what it is doing (unless a state worth reading says more); else what it said.
   const runningText = card.forkedFrom?.origin === "agent" ? AGENT_FORK_RUNNING_TEXT : REVIEW_RUNNING_TEXT;
-  const line = running && !cardStateNote(card) ? runningText : failed ? card.error : reply ? lastResultText([{ role: "assistant", content: reply }]) : null;
+  const line = running && !cardStateNote(card) ? runningText : failed || (reply ? lastResultText([{ role: "assistant", content: reply }]) : null);
   const expandable = Boolean(reply) && card.state === "done" && card.latest && !card.continued;
   const shown = expandable && open;
   const capped = Boolean(reply && reply.length > REVIEW_INLINE_CHARS);
@@ -121,7 +134,8 @@ export function ForkedReviewCardView({ card, now, reply, inheritedProvider, onOp
           }}
           {...refMenu.bind}
         >
-          <SubagentRowBody card={card} result={line} label={label} inheritedProvider={inheritedProvider} />
+          <SubagentRowBody card={card} result={line} label={label} inheritedProvider={inheritedProvider} dot={false} nameOnly={shown} />
+          <StateIcon card={card} />
           {elapsed && <span className="subagent-card-elapsed">{elapsed}</span>}
           {expandable && <IconChevronDown className="subagent-card-chevron ui-collapse-chevron" data-open={shown || undefined} aria-hidden="true" />}
         </button>

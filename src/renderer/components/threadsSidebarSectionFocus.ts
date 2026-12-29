@@ -14,6 +14,9 @@ import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 're
  * switches while a resize still slides (`SETTLE_MS`) or while a button is held, so a boundary moving under a still
  * pointer cannot flip the sections back and forth and a press never lands on a row that moved. A row reached with the
  * keyboard (focus-visible) brings its section forward at once.
+ *
+ * A row's menu is drawn over the window, outside the sidebar: while it is open nothing switches, so the sections do not
+ * move as the pointer or the focus goes to it. Closed, where the pointer and the focus are then decides.
  */
 
 export type SidebarSection = 'working' | 'list'
@@ -173,9 +176,10 @@ export function useOpenRowInPeek(asideRef: RefObject<HTMLElement | null>, openId
 /**
  * The section to bring forward in `aside`, or null while there is nothing to choose between (`enabled` false: no
  * crowded Working section beside the list). Only the pointer or the keyboard grows Working; with the pointer away, an
- * open thread in the list keeps the list forward (`opened`), and one in Working leaves it at rest.
+ * open thread in the list keeps the list forward (`opened`), and one in Working leaves it at rest. `held`: a row's menu
+ * is open, and the section stays as it is.
  */
-export function useSectionFocus(asideRef: RefObject<HTMLElement | null>, enabled: boolean, opened: SidebarSection | null): SidebarSection | null {
+export function useSectionFocus(asideRef: RefObject<HTMLElement | null>, enabled: boolean, opened: SidebarSection | null, held = false): SidebarSection | null {
   // The section the pointer or the keyboard chose; undefined while neither is in the sidebar.
   const [pointed, setPointed] = useState<SidebarSection | undefined>(undefined)
   const focus = enabled ? (pointed ?? (opened === 'list' ? 'list' : null)) : null
@@ -185,6 +189,19 @@ export function useSectionFocus(asideRef: RefObject<HTMLElement | null>, enabled
     if (current.current !== focus) settleUntil.current = performance.now() + SETTLE_MS
     current.current = focus
   }, [focus])
+
+  const holding = useRef(false)
+  const letGo = useRef<(() => void) | null>(null)
+  // Before the menu takes the focus, which it does in an effect.
+  useLayoutEffect(() => {
+    if (!held) return
+    holding.current = true
+    return () => {
+      holding.current = false
+      // Once the menu is gone and what it did has moved the focus (Rename).
+      window.setTimeout(() => { if (!holding.current) letGo.current?.() })
+    }
+  }, [held])
 
   // Disabled (Working closed, empty or showing every thread), what the pointer chose is forgotten: enabled again, it
   // starts from rest until the pointer chooses again.
@@ -216,6 +233,7 @@ export function useSectionFocus(asideRef: RefObject<HTMLElement | null>, enabled
       const wait = Math.max(dwell, settleUntil.current - performance.now() + 40)
       timer = window.setTimeout(() => {
         timer = 0
+        if (holding.current) return
         if (pressed || performance.now() < settleUntil.current) { schedule(); return }
         const section = sectionAt(under(), y, aside.querySelector(HEADING))
         if (!section || section === current.current) return
@@ -244,8 +262,23 @@ export function useSectionFocus(asideRef: RefObject<HTMLElement | null>, enabled
       trail.length = 0
       window.clearTimeout(timer)
       timer = 0
-      // The keyboard's choice outlasts the pointer while a row of the sidebar keeps the focus.
+      if (!holding.current) rest()
+    }
+    // The keyboard's choice outlasts the pointer while a row of the sidebar keeps the focus.
+    const rest = () => {
       if (!aside.contains(document.activeElement) || !document.activeElement?.matches(':focus-visible')) setPointed(undefined)
+    }
+    // The menu may lie over the sidebar, so the pointer is followed on it too.
+    const onMoveOutside = (event: PointerEvent) => {
+      if (!holding.current) return
+      x = event.clientX
+      y = event.clientY
+    }
+    letGo.current = () => {
+      const target = typeof document.elementFromPoint === 'function' ? document.elementFromPoint(x, y) : null
+      if (target) { inside = aside.contains(target); lastTarget = target }
+      if (inside) schedule()
+      else rest()
     }
     const onDown = () => { pressed = true }
     const onUp = () => {
@@ -266,7 +299,7 @@ export function useSectionFocus(asideRef: RefObject<HTMLElement | null>, enabled
     }
     // The keyboard leaving the sidebar puts Working back to rest, unless the pointer is still in it.
     const onBlur = (event: FocusEvent) => {
-      if (inside || (event.relatedTarget instanceof Node && aside.contains(event.relatedTarget))) return
+      if (inside || holding.current || (event.relatedTarget instanceof Node && aside.contains(event.relatedTarget))) return
       setPointed(undefined)
     }
     aside.addEventListener('pointermove', onMove)
@@ -274,10 +307,13 @@ export function useSectionFocus(asideRef: RefObject<HTMLElement | null>, enabled
     aside.addEventListener('pointerdown', onDown)
     aside.addEventListener('focusin', onFocus)
     aside.addEventListener('focusout', onBlur)
+    window.addEventListener('pointermove', onMoveOutside)
     window.addEventListener('pointerup', onUp)
     window.addEventListener('pointercancel', onUp)
     return () => {
       window.clearTimeout(timer)
+      letGo.current = null
+      window.removeEventListener('pointermove', onMoveOutside)
       aside.removeEventListener('pointermove', onMove)
       aside.removeEventListener('pointerleave', onLeave)
       aside.removeEventListener('pointerdown', onDown)

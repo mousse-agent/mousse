@@ -756,6 +756,8 @@ export function isWakeTurnPayload(payload: unknown): payload is WakeTurnPayload 
  */
 export interface BotTurnPayload {
   kind: 'bot'
+  /** For startup scheduling only. When the owner started this chat, even if its run was created later. */
+  ownerChatAt?: string
   runId: string
   threadId: string
   activationId: string
