@@ -3,7 +3,7 @@ import { joinGroupHistory, type GroupHistory } from '../../shared/groupHistory'
 import type { GroupPage } from '../../shared/groups'
 import type { GroupView } from './groupsStore'
 
-/** `stop`: nothing at or below this sequence is asked for: its time is over, or the server has nothing there. */
+/** `stop`: the server had nothing at or below this sequence when it was asked. */
 type Shown = GroupHistory & { stop?: string }
 type Reading = { view: GroupView; state: 'loading' | 'failed' }
 

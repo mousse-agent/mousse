@@ -54,7 +54,7 @@ type Calls = GroupCalls & GroupFileCalls & HostedGroupCalls & GroupUnsentCalls &
 
 /** The messages shown for one channel, with the people and bots that wrote them. */
 export type ShownHistory = GroupHistory & Pick<GroupInfo, 'members' | 'bots'> & {
-  /** Older messages up to this one are not asked for (`groupEarlier`). */
+  /** The server had no messages up to this one when it was asked for them (`groupEarlier`). */
   stop?: string
 }
 /** Where a scrolled-up reader is: the first message in sight and its distance from the top. */
@@ -134,18 +134,22 @@ function conversation(
     // `full`: the client already watches as many Groups as it can.
     live: 'off' as 'off' | 'on' | 'reconnecting' | 'full'
   }))
+  // How far the messages of a channel are past their time, or were removed, since this window runs. Nothing lifts it: not
+  // a channel that starts over or is opened again, and not a server that still has them, or has them back from a backup.
+  const over = new Map<string, string>()
   function show(id: string, history: GroupHistory, { members, bots }: Pick<GroupInfo, 'members' | 'bots'>, stop?: string) {
     const next = new Map(store.getState().history)
-    const first = history.messages[0]
+    const [groupId, channelId] = JSON.parse(id) as string[]
+    const gone = over.get(scopeOf(groupId, channelId))
+    const floor = gone && BigInt(gone) > BigInt(history.floor ?? '0') ? gone : history.floor
+    const messages = gone ? history.messages.filter((m) => BigInt(m.sequence) > BigInt(gone)) : history.messages
     const before = next.get(id)
     const last = before?.messages.at(-1)?.messageId
-    // It belongs to the messages it was found with. Where the channel starts over at the latest ones, only its server
-    // says how far back it goes: it may be restored, or keep them longer than this computer counted.
-    if (last !== undefined && history.messages.some((m) => m.messageId === last)) stop ??= before?.stop
-    // The same goes for a server that has such messages after all.
-    if (stop && first && BigInt(first.sequence) <= BigInt(stop)) stop = undefined
+    // It belongs to the messages it was found with: a channel that starts over at the latest ones asks its server again.
+    if (last !== undefined && messages.some((m) => m.messageId === last)) stop ??= before?.stop
+    if (stop && messages[0] && BigInt(messages[0].sequence) <= BigInt(stop)) stop = undefined
     next.delete(id)
-    next.set(id, { head: history.head, floor: history.floor, messages: history.messages, members, bots, ...(stop ? { stop } : {}) })
+    next.set(id, { head: history.head, floor, messages, members, bots, ...(stop ? { stop } : {}) })
     while (next.size > SHOWN_CHANNELS) next.delete(next.keys().next().value!)
     // Only the channel on screen is shown: the others give back what was read of them page by page.
     for (const [other, kept] of next)
@@ -603,14 +607,15 @@ function conversation(
         return (groupId ?? group) === group && (channelId ?? channel) === channel
       }
       lose(groupId, channelId)
+      const at = scopeOf(groupId, channelId)
+      if (before && BigInt(before) > BigInt(over.get(at) ?? '0')) over.set(at, String(BigInt(before) - 1n))
       store.setState((s) => ({
         history: new Map(
           [...s.history].flatMap(([id, shown]) => {
             if (!about(id)) return [[id, shown] as const]
             const messages = before ? shown.messages.filter((m) => BigInt(m.sequence) >= BigInt(before)) : []
             if (!before || !messages.length) return []
-            const stop = String(BigInt(before) - 1n)
-            return [[id, { ...shown, messages, stop: shown.stop && BigInt(shown.stop) > BigInt(stop) ? shown.stop : stop }] as const]
+            return [[id, { ...shown, messages, floor: over.get(at) }] as const]
           })
         ),
         liveMentions: new Map(
