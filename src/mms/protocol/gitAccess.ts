@@ -388,6 +388,7 @@ export const GIT_ACCESS = {
   'pullRequests.link': 'owned',
   'pullRequests.unlink': 'none',
   'pullRequests.list': 'read',
+  'repository.list': 'read',
   'pullRequests.resolve': 'read',
   'pullRequests.startThread': 'userRequested',
   'pullRequests.pushTarget': 'owned',

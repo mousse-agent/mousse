@@ -16,6 +16,7 @@ import type {
   PullRequestMergeMethod,
   RepositoryIdentity
 } from '../../shared/pullRequests'
+import type { RepositoryListRead, RepositoryListRequest } from '../../shared/repositoryLists'
 
 /** Minimal title and description of a linked pull request or issue, used as reference context when naming a thread. */
 export interface LinkSubject {
@@ -104,6 +105,8 @@ export interface CodeHost {
   remoteForRepository(cwd: string, identity?: RepositoryIdentity, options?: { push?: boolean }): Promise<string | null>
   /** The open pull requests of the folder's repository, most recently updated first. Cached for 30 seconds per repository. */
   listPullRequests(cwd: string, options?: { limit?: number; force?: boolean }): Promise<PullRequestListItem[]>
+  /** The pull requests or issues of the folder's repository as the GitHub tab lists them, in one request. Cached for 30 seconds; fails as `listPullRequests` does. */
+  readRepositoryList(cwd: string, request: RepositoryListRequest, options?: { force?: boolean }): Promise<RepositoryListRead>
   /**
    * Fetches a pull request's head commit into `refs/mousse/pull/<number>/head` of the folder's repository from the remote
    * whose URL is the pull request's repository, and returns the commit. The head may live in a fork; it is read through the

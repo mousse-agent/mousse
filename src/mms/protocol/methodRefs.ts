@@ -386,6 +386,8 @@ const DECLARED = {
   'pullRequests.link': AS_ROUTED,
   'pullRequests.unlink': AS_ROUTED,
   'pullRequests.list': AS_ROUTED,
+  // Only for a folder of this computer: another one may read the numbers its threads name, not a whole repository.
+  'repository.list': KEYS,
   'pullRequests.resolve': AS_ROUTED,
   'pullRequests.startThread': AS_ROUTED,
   'pullRequests.pushTarget': AS_ROUTED,

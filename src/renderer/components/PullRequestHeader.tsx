@@ -2,14 +2,15 @@ import { useContext, type ReactNode } from 'react'
 import type { HostReference, IssueDetail } from '../../shared/issues'
 import type { PullRequestDetail } from '../../shared/pullRequests'
 import {
-  ArrowLeft, ArrowRight, ChevronDown, CircleAlert, CircleCheck, CircleDot, CircleX, Clock, Copy, ExternalLink, GitBranch, GitMerge, GitPullRequest,
+  ArrowRight, ChevronDown, CircleAlert, CircleCheck, CircleDot, CircleX, Clock, Copy, ExternalLink, GitBranch, GitMerge, GitPullRequest,
   GitPullRequestClosed, GitPullRequestDraft, Milestone, Pencil, RefreshCw, type IconComponent
 } from '../lib/icons'
 import { RowMenu, type RowMenuItem } from './integrations/RowMenu'
 import { AskContext, AskMenu, StartThreadMenu, type AskTools } from './PullRequestAsk'
 import { openItems } from './pullRequestAskLogic'
 import { LabelPicker, PeoplePicker, PersonMark, labelStyle, type PageActions } from './PullRequestPickers'
-import { countText, mergeStrip, reviewersOf, type MergeStrip } from './pullRequestHeaderLogic'
+import { countText, reviewersOf } from './pullRequestHeaderLogic'
+import { mergeStrip, type MergeStrip } from './pullRequestWaits'
 import { issueBadge, openExternalUrl, pullRequestBadge, relativeTime, type RemarkLink } from './pullRequestPanelLogic'
 import { showToast } from './ui/Toast'
 import './pullRequestHeader.css'
@@ -23,9 +24,7 @@ export interface HeaderTools {
   checked: string | null
   refreshing: boolean
   onRefresh: () => void
-  /** Back to the thread's own pull request, for one opened from a link. */
-  onBack: (() => void) | null
-  /** The repository, for a page that is not the thread's own pull request. */
+  /** The repository, for a page of another one than the thread's project. */
   repo: string | null
   /** Merge…, for the thread's own open pull request. */
   merge?: ReactNode
@@ -49,7 +48,8 @@ const PEOPLE_SHOWN = 5
 
 const STATE_ICONS: Record<string, IconComponent> = { Open: GitPullRequest, Draft: GitPullRequestDraft, Merged: GitMerge, Closed: GitPullRequestClosed }
 
-function stateOf({ kind, page }: HostPage): { label: string; tone: string; Icon: IconComponent } {
+/** Where a pull request or issue stands, by its icon and colour. */
+export function pageState({ kind, page }: { kind: 'pull'; page: Pick<PullRequestDetail, 'state' | 'isDraft'> } | { kind: 'issue'; page: Pick<IssueDetail, 'state' | 'stateReason'> }): { label: string; tone: string; Icon: IconComponent } {
   if (kind === 'pull') {
     const badge = pullRequestBadge(page)
     return { ...badge, Icon: STATE_ICONS[badge.label] }
@@ -59,7 +59,7 @@ function stateOf({ kind, page }: HostPage): { label: string; tone: string; Icon:
 }
 
 function StateWord({ of, className = '' }: { of: HostPage; className?: string }) {
-  const { label, tone, Icon } = stateOf(of)
+  const { label, tone, Icon } = pageState(of)
   return <span className={`pr-head-state ${className}`} data-tone={tone}><Icon size={14} strokeWidth={1.8} aria-hidden="true" />{label}</span>
 }
 
@@ -210,7 +210,7 @@ function Rest({ names }: { names: readonly string[] }) {
   return names.length > 0 ? <span className="pr-head-caption" title={names.join('\n')}>+{names.length}</span> : null
 }
 
-function RefreshButton({ tools: { checked, refreshing, onRefresh } }: { tools: HeaderTools }) {
+export function RefreshButton({ tools: { checked, refreshing, onRefresh } }: { tools: Pick<HeaderTools, 'checked' | 'refreshing' | 'onRefresh'> }) {
   return (
     <button
       type="button"
@@ -229,16 +229,11 @@ function RefreshButton({ tools: { checked, refreshing, onRefresh } }: { tools: H
 /** The page's heading: title, state, branches, size and author, then labels and people. `title` replaces it while it is edited. */
 export function PageHeader({ of, tools, now, title }: { of: HostPage; tools: HeaderTools; now: number; title?: ReactNode }) {
   const { page } = of
-  const { checked, onBack, repo } = tools
+  const { checked, repo } = tools
   const age = relativeTime(page.createdAt, now)
   return (
     <header className="pr-panel-header">
       <div className="pr-head-top">
-        {onBack && (
-          <button type="button" className="pr-panel-icon-btn" onClick={onBack} title="Back to this thread’s pull request" aria-label="Back to this thread’s pull request">
-            <ArrowLeft size={15} strokeWidth={1.8} aria-hidden="true" />
-          </button>
-        )}
         <StateWord of={of} className="pr-head-narrow" />
         {title ?? <h2 className="pr-panel-title">{page.title} <span className="pr-panel-number">#{page.number}</span></h2>}
         <span className="pr-head-tools">
@@ -270,7 +265,7 @@ export function PageHeader({ of, tools, now, title }: { of: HostPage; tools: Hea
  * `fixed` it is the page's only heading, and takes its own room.
  */
 export function PageBar({ of, tools, below, fixed = false }: { of: HostPage; tools: HeaderTools; below?: ReactNode; fixed?: boolean }) {
-  const { label, tone, Icon } = stateOf(of)
+  const { label, tone, Icon } = pageState(of)
   return (
     <div className="pr-head-bar" data-fixed={fixed || undefined}>
       <div className="pr-head-bar-row">

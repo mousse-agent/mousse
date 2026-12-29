@@ -28,7 +28,7 @@
   white-space: nowrap;
 }
 
-/* Refresh, Open on GitHub and Back: icon-only, named by their tooltip. */
+/* Refresh and Open on GitHub: icon-only, named by their tooltip. */
 .pr-panel-icon-btn {
   display: inline-grid;
   flex: none;
@@ -883,11 +883,6 @@ button.pr-panel-check-open:hover {
 /* Holds the panel and its header actions without a box of its own. */
 .pr-panel-host {
   display: contents;
-}
-
-.pr-panel-create[aria-disabled='true'] {
-  cursor: default;
-  opacity: 0.5;
 }
 
 /* The Merge or Close confirmation sits under the header, across the panel. */
