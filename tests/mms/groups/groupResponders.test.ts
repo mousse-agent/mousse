@@ -345,6 +345,7 @@ it.each<['before' | 'after', number]>([['before', 1], ['after', 1]])(
     expect([...group.bots.keys()]).toEqual([botId])
     expect(group.looks.get(botId)).toBe(LOOK)
     expect(group.count('groups.bots.look')).toBe(sent)
+    await settled()
     expect(await stateOf(responders, botId)).toBe('ready')
   }
 )
@@ -365,6 +366,7 @@ it('makes the bot without a look where the Group knows none, and none where its 
   }
   const responders = open()
   const { botId } = await responders.save(change({ look: LOOK }))
+  await settled()
   expect(await stateOf(responders, botId)).toBe('ready')
   code = 'access_denied'
   await expect(responders.save(change({ opId: 'op-2', name: 'Second', look: LOOK, expectedRevision: String(group.revision) }))).rejects.toMatchObject({ code })
