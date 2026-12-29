@@ -17,18 +17,18 @@ function saidBy(message: ChatMessage): RunAnswer | undefined {
 }
 
 /**
- * What an ended run said and made: the last reply of its newest turn that has one. `turns` are the run's own and those
- * its answers started. A thread can hold many runs and the person's own messages, and not every reply names its turn,
- * so the message that opened a turn tells whose the replies after it are. A bot's, a saved agent's and a workflow's
- * runs have no turn here: theirs is the last reply while they went. `read` gives a page of the thread, the newest first.
+ * What an ended run said and made: the last reply of its newest turn that has one. `turns` name the run's own turn and
+ * those its answers started. A thread can hold many runs and the person's own messages, and not every reply names its
+ * turn, so the message that opened a turn tells whose the replies after it are. The ledger keeps no turn of a bot's
+ * run: that is the last reply while it went. `read` gives a page of the thread, the newest first.
  */
 export async function runAnswer(
-  run: Pick<InboxRun, 'startedAt' | 'endedAt' | 'state' | 'botId'>,
+  run: Pick<InboxRun, 'startedAt' | 'endedAt' | 'botId'>,
   turns: readonly string[],
   read: (before?: string) => Promise<{ messages: ChatMessage[]; earlier?: { before: string } } | undefined>
 ): Promise<RunAnswer> {
-  // One that failed before it had a turn said nothing.
-  if (!run.endedAt || (!turns.length && !run.botId && run.state === 'failed')) return {}
+  // One without a turn failed before it had one, and said nothing.
+  if (!run.endedAt || (!turns.length && !run.botId)) return {}
   const from = Date.parse(run.startedAt)
   const to = Date.parse(run.endedAt)
   let said: RunAnswer | undefined
@@ -39,15 +39,12 @@ export async function runAnswer(
       const at = Date.parse(message.timestamp)
       if (at < from) return {}
       if (at > to) continue
-      if (message.role !== 'user') {
-        said ??= saidBy(message)
-        if (said && !turns.length) return said
-      } else if (!turns.length) {
-        if (!run.botId && !message.steered) return {}
-      } else if (message.turnId) {
-        if (said && turns.includes(message.turnId)) return said
+      const opened = message.role === 'user' ? message.turnId ?? message.workflowInvocationId : undefined
+      if (opened) {
+        if (said && turns.includes(opened)) return said
         said = undefined
-      }
+      } else said ??= saidBy(message)
+      if (said && !turns.length) return said
     }
     before = page?.earlier?.before
   } while (before)

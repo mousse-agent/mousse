@@ -187,8 +187,9 @@ describe('the Needs you queue', () => {
     expect(open()).toEqual(['needs_you'])
 
     runs.answered('t1', 'turn-3')
-    runs.turnEnded('turn-3', 'The usage limit was reached')
-    expect(now()).toMatchObject({ state: 'failed', error: 'The usage limit was reached' })
+    runs.turnEnded('turn-3', 'It was stopped')
+    // Stopped before it said anything: the file it had handed over still counts.
+    expect(now()).toMatchObject({ state: 'failed', error: 'It was stopped', files: 1 })
     expect(open()).toEqual(['failed'])
     // Its answer is the last reply of these.
     expect(runs.turnsOf(id)).toEqual(['turn-1', 'turn-2', 'turn-3'])
@@ -306,8 +307,10 @@ describe('what a run said, read from its thread', () => {
     opens('turn-3', 20),
     message('m8', 21, 'Half of it is', { incomplete: true, handedFiles: [file] }),
     opens('answered', 25),
-    opens('workflow', 30, { turnId: undefined }),
-    message('m9', 31, 'Shipped.')
+    opens('chat', 28, { turnId: undefined, workflowInvocationId: 'workflow' }),
+    message('m9', 29, 'Shipped.'),
+    opens('person-2', 30),
+    message('m10', 31, '92 GB free.')
   ]
   /** The thread a page at a time, each naming the one before it by where it starts, as the store does. */
   const pages = (all: ChatMessage[], size: number) => async (before?: string) => {
@@ -320,23 +323,22 @@ describe('what a run said, read from its thread', () => {
   it.each<[string, number, number | undefined, string[], object, object]>([
     ['its last reply, with the files it hands over', 0, 4, ['turn-1'], {}, first],
     ['no reply of the turn it waited behind, when its own said nothing', 0, 26, ['answered'], {}, {}],
-    ['nothing for one that failed before it had a turn', 0, 9, [], { state: 'failed' }, {}],
+    ['nothing for one that failed before it had a turn', 0, 9, [], {}, {}],
     ['nothing for one that ended with nothing new', 10, 13, ['turn-2'], {}, {}],
     ['nothing while it still goes', 19, undefined, ['turn-3'], {}, {}],
-    ['what a stopped one had written', 19, 22, ['turn-3'], { state: 'failed' }, { messageId: 'm8', text: 'Half of it is', files: [file] }],
-    ['what it said before an answer whose turn said nothing', 19, 26, ['turn-3', 'answered'], { state: 'failed' }, { messageId: 'm8', text: 'Half of it is', files: [file] }],
-    ['the reply of a saved agent\'s or a workflow\'s, which have no turn', 29, 32, [], {}, { messageId: 'm9', text: 'Shipped.' }],
-    ['nothing for such a one that said nothing', 0, 25, [], {}, {}],
+    ['what a stopped one had written', 19, 22, ['turn-3'], {}, { messageId: 'm8', text: 'Half of it is', files: [file] }],
+    ['what it said before an answer whose turn said nothing', 19, 26, ['turn-3', 'answered'], {}, { messageId: 'm8', text: 'Half of it is', files: [file] }],
+    ['a workflow\'s own, not what was said in the thread while it ran', 27, 32, ['workflow'], {}, { messageId: 'm9', text: 'Shipped.' }],
     ['for a bot\'s, the last reply while it went', 0, 5, [], { botId: 'bot_1' }, first]
   ])('is %s', async (_what, from, to, turns, extra, answer) => {
-    const run = { state: 'done' as const, startedAt: at(from), ...(to === undefined ? {} : { endedAt: at(to) }), ...extra }
+    const run = { startedAt: at(from), ...(to === undefined ? {} : { endedAt: at(to) }), ...extra }
     // The same when the thread is read a page at a time.
     for (const size of [50, 2]) expect(await runAnswer(run, turns, pages(thread, size))).toEqual(answer)
   })
 
   it('is found however much was written in the thread since', async () => {
     const later = Array.from({ length: 5_000 }, () => message('again', 40, 'More.'))
-    expect(await runAnswer({ state: 'done', startedAt: at(0), endedAt: at(4) }, ['turn-1'], pages([...thread, ...later], 50))).toEqual(first)
+    expect(await runAnswer({ startedAt: at(0), endedAt: at(4) }, ['turn-1'], pages([...thread, ...later], 50))).toEqual(first)
   })
 })
 

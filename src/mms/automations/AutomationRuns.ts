@@ -92,8 +92,8 @@ const MIGRATIONS: readonly Migration[] = [
     `
   },
   {
-    // A run's checklist, suggested answers, its reply's files, when the person opened it, and the turns their answers
-    // started. What ended before this was on the page all along, so none of it is new.
+    // A run's checklist, suggested answers, its reply's files, when the person opened it, and the turns that are no
+    // engine run of its own: a workflow's, a saved agent's and those their answers started. What ended before this was on the page all along, so none of it is new.
     version: 2,
     sql: `
       ALTER TABLE runs ADD COLUMN steps TEXT;
@@ -121,6 +121,9 @@ const MAX_OPTION = 60
 const UNDO_OFFER_MS = 15 * 60_000
 
 type Row = Record<string, unknown>
+
+/** The `turns` of a run with one more. */
+const withTurn = (turns: unknown, turnId: string): string => JSON.stringify([...new Set([...listOf<string>(turns), turnId])])
 
 const str = (value: unknown): string | undefined => (typeof value === 'string' && value ? value : undefined)
 
@@ -336,15 +339,18 @@ export class AutomationRuns {
     return this.get(id)!
   }
 
-  /** What became known about a live run: its thread, its engine run, that it waits (behind a thread, or a usage limit). */
-  update(jobId: string, occurrenceKey: string, patch: { threadId?: string; engineRunId?: string; state?: InboxRunState; until?: string }): void {
-    const row = this.row('SELECT id, ended_at FROM runs WHERE job_id = ? AND occurrence_key = ?', jobId, occurrenceKey)
+  /**
+   * What became known about a live run: its thread, its engine run (or, with none, what names its messages: `turnId`),
+   * that it waits (behind a thread, or a usage limit).
+   */
+  update(jobId: string, occurrenceKey: string, patch: { threadId?: string; engineRunId?: string; turnId?: string; state?: InboxRunState; until?: string }): void {
+    const row = this.row('SELECT id, turns FROM runs WHERE job_id = ? AND occurrence_key = ?', jobId, occurrenceKey)
     if (!row) return
     this.run(
-      `UPDATE runs SET thread_id = COALESCE(?, thread_id), engine_run_id = COALESCE(?, engine_run_id),
+      `UPDATE runs SET thread_id = COALESCE(?, thread_id), engine_run_id = COALESCE(?, engine_run_id), turns = COALESCE(?, turns),
          state = CASE WHEN ended_at IS NULL AND ? IS NOT NULL THEN ? ELSE state END,
          until = CASE WHEN ? IS NOT NULL THEN ? ELSE until END WHERE id = ?`,
-      patch.threadId ?? null, patch.engineRunId ?? null, patch.state ?? null, patch.state ?? null, patch.until ?? null, patch.until ?? null, String(row.id)
+      patch.threadId ?? null, patch.engineRunId ?? null, patch.turnId ? withTurn(row.turns, patch.turnId) : null, patch.state ?? null, patch.state ?? null, patch.until ?? null, patch.until ?? null, String(row.id)
     )
     this.changed()
   }
@@ -607,11 +613,11 @@ export class AutomationRuns {
     if (!run) return
     this.goingOn.delete(turnId)
     this.db.transaction(() => {
-      const row = this.row('SELECT steps, level, turns FROM runs WHERE id = ?', run.runId)
+      const row = this.row('SELECT steps, level, turns, files FROM runs WHERE id = ?', run.runId)
       if (!row) return
       const now = this.now()
       const steps = endedSteps(row.steps, now, error !== undefined)
-      this.run('UPDATE runs SET state = ?, error = ?, ended_at = ?, seen_at = NULL, steps = ?, files = ?, turns = ? WHERE id = ?', error === undefined ? 'done' : 'failed', error ?? null, now, steps, run.files || null, JSON.stringify([...listOf<string>(row.turns), turnId]), run.runId)
+      this.run('UPDATE runs SET state = ?, error = ?, ended_at = ?, seen_at = NULL, steps = ?, files = ?, turns = ? WHERE id = ?', error === undefined ? 'done' : 'failed', error ?? null, now, steps, run.files || (error === undefined ? null : row.files as number | null), withTurn(row.turns, turnId), run.runId)
       if (error !== undefined) this.openItem(run.runId, 'failed')
       if (run.reported && row.level === 'needs_you') this.openItem(run.runId, 'needs_you')
     })
@@ -773,7 +779,7 @@ export class AutomationRuns {
 
   // ── Reads ───────────────────────────────────────────────────────────────────────────────────────
 
-  /** The turns (engine runs) of a run: its own, then those its answers started. None for one no turn did, and a bot's. */
+  /** What a run's messages are named by (`ChatMessage.turnId`): its own turn, then those its answers started. None for a bot's. */
   turnsOf(runId: string): string[] {
     const row = this.row('SELECT engine_run_id, turns FROM runs WHERE id = ?', runId)
     return [...(str(row?.engine_run_id) ? [String(row!.engine_run_id)] : []), ...listOf<string>(row?.turns)]

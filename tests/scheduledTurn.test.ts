@@ -8,6 +8,7 @@ import { existsSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AutomationRuns } from '../src/mms/automations/AutomationRuns'
+import { runAnswer } from '../src/mms/automations/runAnswer'
 import { MousseConfigStore } from '../src/mms/config/MousseConfigStore'
 import { releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../src/mms/queue/ThreadExecutionLease'
 import type { HarnessDriver } from '../src/mms/harness/driver'
@@ -901,6 +902,24 @@ describe('scheduled jobs run as turns', () => {
   })
 
   describe('a job whose Who is a saved agent', () => {
+    it('keeps which messages are the run\'s, so what it said is found, also when it failed after', async () => {
+      const w = boot([claudeAdapter(() => 'unused')])
+      const runs = new AutomationRuns({ profileHome: fx.home })
+      try {
+        w.service.setRunLedger(runs)
+        w.orch.setScheduledAgentRunner(async () => ({ status: 'failed', text: 'Half of it is done.', error: 'No access', agent: { definitionId: 'agent-1', name: 'Reporter', revision: 1 } }) as never)
+        const job = addJob(w, { projectId: projectOf(w).id, workspace: { kind: 'project' }, agent: { definitionId: 'agent-1' } })
+        await runNow(w, job)
+        await waitFor(() => Boolean(runs.list().runs[0]?.endedAt), 'the run to end')
+        const run = runs.list().runs[0]!
+        expect(run).toMatchObject({ state: 'failed', error: 'No access' })
+        const messages = w.orch.getMessages(run.threadId!)
+        expect(await runAnswer(run, runs.turnsOf(run.id), async () => ({ messages }))).toMatchObject({ text: 'Half of it is done.' })
+      } finally {
+        runs.close()
+      }
+    })
+
     it('fails a saved agent\'s run whose project folder is gone with what to do, before the agent starts (#2847)', async () => {
       const w = boot([claudeAdapter(() => 'unused')])
       const project = projectOf(w)

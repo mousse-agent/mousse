@@ -20996,10 +20996,13 @@ export class OrchestratorService extends EventEmitter {
             threadId: workflowThreadId,
             signal: this.lifecycle.signal,
             terminalOnly: ingress.resumeWaiting === true,
-            onWorkflowPrepared: ingress.onWorkflowPrepared
+            onWorkflowPrepared: (invocationId) => {
+              ingress.onWorkflowPrepared?.(invocationId)
+              ingress.onTurn?.(invocationId)
+            }
           })
         : null
-      if (workflow) return workflow
+      if (workflow) return { ...workflow, threadId: workflowThreadId }
       if (!ingress) return { text: '', silent: false, error: 'A scheduled run needs its job' }
       if (ingress.agent) return await this.runScheduledAgentTurn(prompt, ingress, ingress.agent.definitionId)
       return await this.runScheduledTurn(prompt, ingress)
@@ -21169,6 +21172,7 @@ export class OrchestratorService extends EventEmitter {
       return { text: '', silent: false, error: error instanceof Error ? error.message : String(error), threadId, transcriptWritten: true }
     }
     const runId = `schedule-agent:${ingress.jobId}:${uuidv4()}`
+    ingress.onTurn?.(runId)
     const at = new Date().toISOString()
     this.scheduledTurnThreads.add(threadId)
     try {
