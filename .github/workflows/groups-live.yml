@@ -165,7 +165,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.bot_startup
     name: Personal bot startup, reply and recovery
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -222,16 +222,24 @@ jobs:
         run: |
           echo "desktop $GITHUB_SHA, mousse-spaces $(cat native/spaces-client/target/package/SPACES_COMMIT)" | tee -a "$GITHUB_STEP_SUMMARY"
           server="$RUNNER_TEMP/spaces-target/x86_64-unknown-linux-gnu/release/mousse-spaces"
-          mkdir -p "$RUNNER_TEMP/groups-bot-startup"
-          flag=""
-          [ "${{ inputs.split_reply }}" = "true" ] && flag="--split-reply"
+          base="$RUNNER_TEMP/groups-bot-startup"
+          mkdir -p "$base/default"
           set -o pipefail
-          timeout --kill-after=30s 10m node scripts/groups-bench/bot-startup-check.mjs --server "$server" --out "$RUNNER_TEMP/groups-bot-startup" $flag 2>&1 |
-            tee "$RUNNER_TEMP/groups-bot-startup/output.txt"
+          failed=0
+          echo "=== default scenario ===" | tee "$base/default/output.txt"
+          timeout --kill-after=30s 12m node scripts/groups-bench/bot-startup-check.mjs --server "$server" --out "$base/default" 2>&1 |
+            tee -a "$base/default/output.txt" || failed=1
+          if [ "${{ inputs.split_reply }}" = "true" ]; then
+            mkdir -p "$base/split-reply"
+            echo "=== split-reply scenario ===" | tee "$base/split-reply/output.txt"
+            timeout --kill-after=30s 12m node scripts/groups-bench/bot-startup-check.mjs --server "$server" --out "$base/split-reply" --split-reply 2>&1 |
+              tee -a "$base/split-reply/output.txt" || failed=1
+          fi
+          exit "$failed"
       - name: Say what held
         if: always()
         run: |
-          { echo '```'; cat "$RUNNER_TEMP/groups-bot-startup/keyring.txt" "$RUNNER_TEMP/groups-bot-startup/output.txt" 2>/dev/null || echo 'It did not get to the check.'; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo '```'; cat "$RUNNER_TEMP/groups-bot-startup/keyring.txt" "$RUNNER_TEMP/groups-bot-startup/default/output.txt" "$RUNNER_TEMP/groups-bot-startup/split-reply/output.txt" 2>/dev/null || echo 'It did not get to the check.'; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
