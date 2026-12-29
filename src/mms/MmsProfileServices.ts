@@ -2106,10 +2106,13 @@ export class MmsProfileServices {
       groups: this.groups,
       models: responderModels(harness),
       suggested: () => botModels.suggested(),
-      changed: (groupId) => this.events.emit({
-        channel: 'protocol:event',
-        data: { type: 'ui.notify', data: { kind: 'groups.bots', groupId, profileId: this.profileId } }
-      }),
+      changed: (groupId) => {
+        this.events.emit({
+          channel: 'protocol:event',
+          data: { type: 'ui.notify', data: { kind: 'groups.bots', groupId, profileId: this.profileId } }
+        })
+        this.groupsMark.moved()
+      },
       recoverPersonal: this.personalBots ? async (groupId, botId, signal) => {
         const session = await this.groups.permissionSession(groupId, signal)
         if (!session?.still() || !session.rights) return
@@ -4449,10 +4452,17 @@ export class MmsProfileServices {
     }
   }
 
-  /** Another computer says its Groups changed. Only one on the same Mousse ID is heard: Plus then says what there is. */
+  /**
+   * Another computer says that its Groups, or the bots it runs in one, changed. Only one on the same Mousse ID is heard:
+   * Plus then says what Groups there are, and a window that shows such a bot reads it again, if it may.
+   */
   groupsMovedOn(node: NodeId): boolean {
     if (!this.groupsMark.shared(node)) return false
     this.managedHosted?.heard()
+    this.events.emit({
+      channel: 'protocol:event',
+      data: { type: 'ui.notify', data: { kind: 'groups.bots', node, profileId: this.profileId } }
+    })
     return true
   }
 
