@@ -421,6 +421,12 @@ const api = {
       const handler = (_: Electron.IpcRendererEvent, event: Parameters<typeof cb>[0]) => cb(event)
       ipcRenderer.on('groups:watch', handler)
       return () => ipcRenderer.removeListener('groups:watch', handler)
+    },
+    /** Same-account computers, cached remote bot lists, or pending remote adds changed. */
+    onGroupComputersChanged: (cb: (change: { profileId?: string }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, change: Parameters<typeof cb>[0]) => cb(change)
+      ipcRenderer.on('groups:computersChanged', handler)
+      return () => ipcRenderer.removeListener('groups:computersChanged', handler)
     }
   },
   chatReferences: {

@@ -3,6 +3,7 @@ import type { DaemonEndCause } from './run/types'
 import { LargeReplies } from './groups/largeReplies'
 import { registerResponders } from './groups/bots/registerResponders'
 import { registerGroupBotNotes, registerGroupCapabilities, registerGroupMethods, registerGroupWatch, registerHostedGroupMethods } from './groups/registerMethods'
+import { registerGroupComputerMethods } from './groups/registerComputerGroups'
 import { groupPermissionSource } from './groups/runtime/source'
 import { homedir } from 'os'
 import { join } from 'path'
@@ -332,6 +333,7 @@ export class MousseMainService extends MmsProfileServices {
       const services = await profile(profileId)
       return { localBot: (id) => services.isLocalBot(id), notes: () => services.keptGroupNotes() }
     }, largeGroupReplies)
+    registerGroupComputerMethods(this.domains, async (profileId) => (await profile(profileId)).computerGroups)
     registerHostedGroupMethods(this.domains, async (profileId) => (await profile(profileId)).hostedGroups)
     // The Bot UI's methods (`bots.personal.v2`): the profile's bot engine answers them.
     registerPersonalBotMethods(this.domains, async (profileId) => (await profile(profileId)).personalBots?.service)

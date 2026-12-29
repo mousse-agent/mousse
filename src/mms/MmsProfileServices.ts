@@ -189,6 +189,7 @@ import { GroupsMark } from './groups/groupsMark'
 import { GroupMessageCache } from './groups/messageCache'
 import { MessageVault } from './groups/messageVault'
 import { UnsentMessages } from './groups/unsentMessages'
+import { ComputerPersonalClient, filePendingComputerAddStore } from './groups/computerPersonalClient'
 import { HostedGroups } from './groups/hosted/HostedGroups'
 import { engineSpacesTransport } from './groups/hosted/engineTransport'
 import { ManagedHosted, readIssuers } from './groups/hosted/ManagedHosted'
@@ -473,6 +474,7 @@ export class MmsProfileServices {
   readonly deviceNicknames: DeviceNicknames
   private updateRolloutsInstance?: UpdateRollouts
   readonly groups: GroupService
+  readonly computerGroups: ComputerPersonalClient
   readonly groupResponders: GroupResponders
   /** What an earlier version kept of its Group bots' replies (`savedReplies.ts`). */
   private readonly groupBotReplies: ReturnType<typeof fileBridgeStore>
@@ -2137,6 +2139,37 @@ export class MmsProfileServices {
       () => this.ownerAddress.name() ?? 'Owner',
       managedHosted
     )
+    // Asking-side coordinator for adding personal bots from other computers on the same Mousse ID.
+    this.computerGroups = new ComputerPersonalClient({
+      profileId: this.profileId,
+      account: () => (spacesTransport.linked() ? spacesTransport.account() : undefined),
+      accountKnown: () => {
+        const view = this.netEngine.plus.view()
+        const state = view.account?.state
+        return state === 'active' || state === 'signed_out' || (view.plus !== undefined && !spacesTransport.linked())
+      },
+      computerPeer: (node) => this.netEngine.accountComputerPairing(node),
+      computers: () => this.peers.computers(),
+      online: (node) => this.peers.online(node),
+      listVersion: (node, signal) =>
+        this.bridgeService ? this.bridgeService.computerGroupVersion(node, signal) : Promise.resolve(undefined),
+      call: (node, method, params, options) => {
+        if (!this.bridgeService) throw new DomainRpcError('peer_offline', 'Networking is unavailable.')
+        return this.bridgeService.callComputerGroup(node, method, params, options)
+      },
+      store: filePendingComputerAddStore(join(this.homeDir, 'groups', 'pending-computer-adds.json')),
+      onPeers: (listener) => this.peers.onChange(listener),
+      onStatus: (listener) => this.peers.onStatus(listener),
+      onAccount: (listener) => this.netEngine.onAccountChange(listener),
+      onLink: (listener) => this.netEngine.plus.onLinkChange((_gen, linked) => listener(linked, linked ? spacesTransport.account() : undefined)),
+      emitChanged: () =>
+        void this.events.emit({
+          channel: 'protocol:event',
+          data: { type: 'ui.notify', data: { kind: 'groups-computers', profileId: this.profileId } }
+        })
+    })
+    this.computerGroups.start()
+    this.platform.onDispose(() => this.computerGroups.close())
     this.threadDeletes = new ThreadDeleter({
       store: this.threads.lifecycleStore,
       getThread: (threadId) => this.threads.getThread(threadId),
