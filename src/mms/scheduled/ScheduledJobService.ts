@@ -188,8 +188,8 @@ export class ScheduledJobService extends EventEmitter {
   private tickHook: ((now: Date) => Promise<unknown> | unknown) | null = null
   private clock: () => Date = () => new Date()
   private channelRunner: ScheduledChannelRunner | null = null
-  /** Channel jobs whose Group could not be reached. No tick tries them again before `channels.ready`. */
-  private readonly waitingChannels = new Set<string>()
+  /** Channel jobs whose Group could not be reached, until when: only `channels.ready` or their next time tries again, never a tick by itself. */
+  private readonly waitingChannels = new Map<string, number>()
   /** Grows with each change that can let a waiting one run. A run that began before it is not held back after it. */
   private channelChanges = 0
   /** The profile's saved keys, by name; without it a job that names keys runs as if they were stored. */
@@ -830,7 +830,7 @@ export class ScheduledJobService extends EventEmitter {
       // runs per tick, not every overdue job in the same second; the rest stay due and follow shortly.
       this.sweepWebhookPayloadsIfDue()
       let saved = false
-      const dueJobs = this.store.claimDueJobs(tickAt, { limit: MAX_STARTS_PER_TICK, skipJobIds: new Set([...this.inFlight.keys(), ...this.waitingChannels]), ...(this.downtime ? { downtime: this.downtime } : {}), onSaved: () => { saved = true } })
+      const dueJobs = this.store.claimDueJobs(tickAt, { limit: MAX_STARTS_PER_TICK, skipJobIds: new Set([...this.inFlight.keys(), ...[...this.waitingChannels].filter(([, until]) => tickAt.getTime() < until).map(([id]) => id)]), ...(this.downtime ? { downtime: this.downtime } : {}), onSaved: () => { saved = true } })
       // What the tick changed (a job that ended at its time, a timed pause that ended, a claim) is told like any other change.
       if (saved) this.emitUpdated()
       if (dueJobs.length >= MAX_STARTS_PER_TICK) this.scheduleCatchUp()
@@ -1043,6 +1043,7 @@ export class ScheduledJobService extends EventEmitter {
     if (!claim) return
     const { token } = claim
     const changes = this.channelChanges
+    this.waitingChannels.delete(job.id)
     const { at, expired } = latestDue(job.schedule, claim.occurrenceKey, this.clock())
     const still = () => {
       if (this.lifecycle.stopping) return false
@@ -1066,7 +1067,8 @@ export class ScheduledJobService extends EventEmitter {
     }
     if (result.kind === 'waiting') {
       if (this.store.releaseClaim(job.id, token)) this.ownedRunClaims.delete(job.id)
-      if (changes === this.channelChanges) this.waitingChannels.add(job.id)
+      const next = computeNextRun(job.schedule, at)
+      if (changes === this.channelChanges) this.waitingChannels.set(job.id, next ? Date.parse(next) : Infinity)
       return
     }
     const reason = result.kind === 'sent' ? undefined : result.reason
