@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { Responder, ResponderCalls, ResponderChange, ResponderModel, ResponderPlace, ResponderSettings } from '../../../shared/groupResponders'
+import type { Responder, ResponderCalls, ResponderChange, ResponderComputerCalls, ResponderModel, ResponderPlace, ResponderSettings } from '../../../shared/groupResponders'
 import { groupMessageTooLong, isGroupMessageText, type ChannelInfo, type GroupInfo, type GroupWatchEvent } from '../../../shared/groups'
 import { createSecretCodec, type SecretCodec } from '../../providers/secretCodec'
 import type { GroupSendGuard, GroupService } from '../GroupService'
@@ -24,6 +24,8 @@ export interface GroupRespondersDeps {
   /** Whose Groups the client holds now (`ManagedHosted.groupsOwner`). Undefined while that can't be told. */
   owner: () => string | undefined
   models: ResponderModels
+  /** A model a new bot can start on, never one that may bill by use. */
+  suggested?: () => Promise<ResponderModel | undefined>
   route?: (id: string) => Pick<ResponderSettings, 'instanceId' | 'model'> | undefined
   personal?: (binding: NonNullable<Kept['personal']>, asker: string, signal: AbortSignal) =>
     Promise<{ pin: string; instructions: string } | undefined>
@@ -88,6 +90,8 @@ const ANSWER_MS = 5 * 60_000
 /** Answers that wait for one bot to follow up. Any more are passed over. */
 /** Once more after Mousse stopped during an answer, and then no more. */
 const ASKS = 2
+/** A window that opens waits no longer for a suggestion. */
+const SUGGEST_MS = 300
 const TRIES = 5
 /** The Group took no new bot. */
 const NOT_MADE = new Set<unknown>(['stale_revision', 'invalid_request', 'id_conflict'])
@@ -289,13 +293,29 @@ export class GroupResponders {
     }
   }
 
+  /** What a new bot can run on here. Asks the Group's server nothing. */
+  async choices({ node }: { node?: string } = {}): Promise<ResponderComputerCalls['groups.responders.choices'][1]> {
+    // Another computer is never answered for with what this one has.
+    if (node) throw refusal('not_available')
+    const { account, still } = this.mine()
+    let timer: NodeJS.Timeout | undefined
+    const late = new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), SUGGEST_MS)))
+    const suggested = await Promise.race([this.deps.suggested?.().catch(() => undefined), late])
+    clearTimeout(timer)
+    if (!still()) throw refusal('unavailable')
+    return {
+      account, providers: this.deps.models.providers?.() ?? [],
+      ...(suggested && this.offered(suggested) ? { suggested: { instanceId: suggested.instanceId, model: suggested.model } } : {})
+    }
+  }
+
   async list(place: ResponderPlace): Promise<ResponderCalls['groups.responders.list'][1]> {
     if (!validPlace(place)) throw refusal('invalid_params')
     const at = structuredClone(place)
     const { account, still } = this.mine()
     // Not those made while the Group is read.
     const known = [...this.runs.values()].filter((run) => run.kept.groupId === at.groupId)
-    const { info, channel } = await this.read(at)
+    const { info, channel } = await this.readAtOnce(at)
     if (!still()) throw refusal('unavailable')
     if (info.myMemberId !== at.memberId) throw refusal('access_denied')
     for (const run of known) if (this.current(run) && !info.bots.some((bot) => bot.botId === run.kept.botId)) this.forget(run)
@@ -346,13 +366,14 @@ export class GroupResponders {
       return []
     }
     if (!still()) throw refusal('unavailable')
+    const unkept = candidates.filter((bot) => local.includes(bot.botId) && !this.runs.has(bot.botId) &&
+      !kept.some((one) => one.botId === bot.botId || (!one.botId && one.account === account && isAt(one, at) && one.name === bot.name)))
+    // All at once: one slow answer does not hold the others up.
+    const personal = await Promise.all(unkept.map((bot) => this.isPersonalBot(at.groupId, bot.botId)))
+    if (!still()) throw refusal('unavailable')
     const out: Responder[] = []
-    for (const bot of candidates) {
-      if (!local.includes(bot.botId) || this.runs.has(bot.botId)) continue
-      if (kept.some((one) => one.botId === bot.botId || (!one.botId && one.account === account && isAt(one, at) && one.name === bot.name))) continue
-      if (await this.isPersonalBot(at.groupId, bot.botId)) continue
-      if (!still()) throw refusal('unavailable')
-      if (this.runs.has(bot.botId)) continue
+    for (const [i, bot] of unkept.entries()) {
+      if (personal[i] || this.runs.has(bot.botId)) continue
       out.push({
         botId: bot.botId,
         name: bot.name,
@@ -397,9 +418,10 @@ export class GroupResponders {
   }
 
   /**
-   * Makes a new bot, or changes or resumes one that was made here. Answers once the bot listens, or could not yet
-   * (`connecting`). An `opId` stands for one request: repeated, also after a lost answer or a restart, it answers with
-   * the same bot and changes nothing that was done since. A new request goes on with a bot that was never finished.
+   * Makes a new bot, or changes or resumes one that was made here. A new bot is answered for once it is in the channel
+   * and kept here, and starts to listen behind it (`connecting`); a changed one once it listens or
+   * could not yet. An `opId` stands for one request: repeated, also after a lost answer or a restart, it answers with the
+   * same bot and changes nothing that was done since. A new request goes on with a bot that was never finished.
    */
   async save(input: ResponderChange): Promise<ResponderCalls['groups.responders.save'][1]> {
     if (!validChange(input) || !input.allowed.includes(input.memberId)) throw refusal('invalid_params')
@@ -459,7 +481,7 @@ export class GroupResponders {
     if (before && before.request !== asked.request) throw refusal('id_conflict')
     if (before?.over) throw refusal('stale_revision')
 
-    const { info, channel } = await this.read(change)
+    const { info, channel } = await this.readAtOnce(change)
     if (!still()) throw refusal('unavailable')
     if (info.myMemberId !== change.memberId) throw refusal('access_denied')
     if (adopting && !(await this.adoptable(change, info, channel, still))) throw refusal('not_found')
@@ -507,7 +529,8 @@ export class GroupResponders {
     }
     const run = made ?? this.adopt(await this.register(change, asked, begun, still))
     const { botId } = run.kept
-    await this.join(change, botId, still)
+    // Everyone's bots are in #general: there is nothing to add it to.
+    if (!channel.isGeneral) await this.join(change, botId, still)
     await this.dress(change, botId, still)
     // Paused, changed again, removed or signed out meanwhile.
     if (!still() || this.runs.get(botId) !== run) throw refusal('stale_revision')
@@ -523,7 +546,9 @@ export class GroupResponders {
     delete next.pending
     this.keep(next)
     this.open.get(botId)?.delete(opId)
-    await this.adopt(next).begun
+    const { begun: listens } = this.adopt(next)
+    // Its watch and first read can take long on a slow connection. The bot is made either way.
+    if (change.botId) await listens
     return { botId }
   }
 
@@ -888,6 +913,16 @@ export class GroupResponders {
     }
   }
 
+  /** For a window: both at once. The server checks a save against its revision. */
+  private async readAtOnce({ groupId, channelId }: ResponderPlace): Promise<Access> {
+    const [info, channel] = await Promise.all([
+      this.deps.groups.call('groups.info', { groupId, includeLook: true }),
+      this.deps.groups.call('groups.channels.info', { groupId, channelId })
+    ])
+    return { info, channel }
+  }
+
+  /** For a running bot: the channel after the Group, so a change between them shows in their revisions. */
   private async read({ groupId, channelId }: ResponderPlace): Promise<Access> {
     const info = await this.deps.groups.call('groups.info', { groupId, includeLook: true })
     return { info, channel: await this.deps.groups.call('groups.channels.info', { groupId, channelId }) }
