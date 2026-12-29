@@ -2,6 +2,19 @@
   "version": 1,
   "claims": [
     {
+      "task": "bot-picture-sizes",
+      "session": "pc-0db3bc-0ab479",
+      "machine": "pc-0db3bc",
+      "branch": "bot-picture-sizes",
+      "paths": [
+        "src/mms/bridge/live/bots.ts",
+        "src/mms/bots/chat/BotChatService.ts",
+        "src/mms/bridge/remote"
+      ],
+      "claimedAt": "2026-12-29T15:29:12.485Z",
+      "expiresAt": "2026-12-29T17:29:12.485Z"
+    },
+    {
       "task": "last-thread-mark",
       "session": "pc-0db3bc-69ef01",
       "machine": "pc-0db3bc",
