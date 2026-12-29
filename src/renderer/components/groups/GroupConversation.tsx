@@ -759,8 +759,14 @@ function EarlierLine({ earlier: { state, load } }: { earlier: EarlierMessages })
     </div>
   )
 }
-/** The words of a row: the name above them comes and goes with the message before it. */
-const wordsOf = (row: HTMLElement) => row.querySelector<HTMLElement>('.group-message-text') ?? row
+/**
+ * What holds a row in place: its words, as the name above them comes and goes with the message before it. A message of
+ * files alone has no words on screen, and its files stand for them.
+ */
+function wordsOf(row: HTMLElement): HTMLElement {
+  const words = row.querySelector<HTMLElement>('.group-message-text')
+  return words?.hasChildNodes() ? words : (row.querySelector<HTMLElement>('.group-files') ?? row)
+}
 
 type TranscriptChannel = { groupId: string; channelId: string; name: string; myMemberId: string }
 
