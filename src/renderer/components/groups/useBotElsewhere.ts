@@ -9,7 +9,8 @@ type Found = ResponderComputerCalls['groups.responders.find'][1]
 /**
  * A bot of this person that another of their computers runs, with the same controls as one that runs here (`responders`):
  * each goes to that computer, never to this one instead. It is asked for when `wanted`, and again only when the Group
- * changed, a change was made, or Mousse is told that a computer came, went or changed its access.
+ * changed, a change was made, or Mousse is told that a computer came, went, changed its access or changed a bot. Never by
+ * time.
  */
 export function useBotElsewhere(view: GroupView, botId: string, wanted: boolean, responders: GroupResponders) {
   const { groupId, myMemberId: memberId, revision } = view.group
@@ -45,6 +46,13 @@ export function useBotElsewhere(view: GroupView, botId: string, wanted: boolean,
       asks.current++
     }
   }, [load, revision, told])
+  // A word that comes during a read starts another one, and only the newest answer counts.
+  useEffect(() => {
+    if (!wanted) return
+    return (window.mousse as Partial<typeof window.mousse> | undefined)?.chats?.onGroupBotsChanged?.(({ node }) => {
+      if (node) void load()
+    })
+  }, [load, wanted])
 
   const here = wanted && read?.at === at ? read : undefined
   const found = here?.found
