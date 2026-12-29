@@ -79,7 +79,7 @@ export async function readIssuers(transport: Pick<SpacesTransport, 'post'>): Pro
 
 /** What the broker needs from the chat Group client. */
 export type ManagedChild = Pick<GroupService, 'managed' | 'listed' | 'setPassBroker' | 'setListFilter' | 'setGate' | 'retire' | 'stale' | 'relist' | 'call'> &
-  Partial<Pick<GroupService, 'setSpaceLookup'>> &
+  Partial<Pick<GroupService, 'setJoinedGroupLookup'>> &
   Partial<Pick<GroupService, 'mayWorkNow'>>
 
 /** One hosted creation. Only public values: the device key stays in the child. */
@@ -215,7 +215,7 @@ export class ManagedHosted {
       }
     }, () => this.currentGen())
     child.setListFilter((groups) => this.offered(groups))
-    child.setSpaceLookup?.((groupId) => this.spaces.get(groupId))
+    child.setJoinedGroupLookup?.((spaceId, discoveredIds) => this.joinedGroupFor(spaceId, discoveredIds))
     child.setGate(() => this.settle())
   }
 
@@ -314,6 +314,34 @@ export class ManagedHosted {
         ...(joinedId ? { joinedId } : {})
       }
     })
+  }
+
+  /**
+   * Resolves a cross-device Space ID to this device's joined Group handle from state already held in memory,
+   * with no client call. When the map has not been populated yet (fresh start) or the Space is only discovered,
+   * reports `joining: true` so the asking computer shows "still joining".
+   */
+  joinedGroupFor(spaceId: string, discoveredIds?: ReadonlySet<string>): { groupId?: string; joining: boolean } {
+    let sawDiscovered = false
+    for (const [groupId, space] of this.spaces) {
+      if (space !== spaceId) continue
+      if (discoveredIds?.has(groupId)) {
+        sawDiscovered = true
+        continue
+      }
+      return { groupId, joining: false }
+    }
+    if (sawDiscovered || this.unjoined.has(spaceId) || this.hidden.has(spaceId) || this.active.has(spaceId)) {
+      return { joining: true }
+    }
+    try {
+      if (this.load().joined?.includes(spaceId)) return { joining: true }
+    } catch {
+      return { joining: true }
+    }
+    // Fresh start before any open/list populated the map: report still joining instead of falsely denying.
+    if (this.spaces.size === 0 && !this.told) return { joining: true }
+    return { joining: false }
   }
 
   /** Whether the client made this name up from the id of the Space. */
