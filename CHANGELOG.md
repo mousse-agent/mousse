@@ -46,7 +46,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In voice chat, your bot answers first and then does its saving, logging and file edits. Before, you waited in silence for those.
 - Your bot says so when it disagrees, and changes its mind for a good reason, not because you press.
 - In voice chat on your phone, you hear your bot's reply while it is being written. Before, you waited until all of it was there.
-- While you wait for a reply, voice chat now beeps quietly instead of saying "One moment" and other phrases.
+- While you wait for a reply, voice chat now sounds two soft notes, like a quiet dial tone, instead of saying "One moment" and other phrases.
 - Your bot does longer jobs beside the chat, several at once if you ask for several, so it stays free to answer you.
 - When you send your bot several requests in a row, each finished file reaches you right away. Before, they all waited for the last one.
 - Your bot reads less of each page when it looks things up, and switches to another search when one stops working, so research is quicker and uses less.

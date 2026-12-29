@@ -5,67 +5,46 @@ import { TurnDetector } from '../src/renderer/voice/turnDetector'
 import { createVoiceActivityModel, VAD_SAMPLE_RATE } from '../src/renderer/voice/vad'
 import { playWaitingSound } from '../src/renderer/voice/waitingSound'
 
-type Level = { value: number; at: number }
-
-/** One beep as the audio context was asked for it: `loudness` from nothing, to its peak, and back. */
-class Tone {
-  frequency = { value: 0 }
-  from = 0
-  to = 0
-  ended = false
-  onended: (() => void) | null = null
-  constructor(readonly loudness: Level[]) {}
-  start(at: number): void { this.from = at }
-  stop(at: number): void { this.to = at }
-  connect(to: unknown): unknown { return to }
-}
-
-/** An audio context that keeps what it was asked to play; `until` moves its clock on, and `sound` is what came out of it. */
+/** An audio context that keeps what it was asked to play; `sound` is what comes out of it. */
 function speaker() {
-  const tones: Tone[] = []
-  let loudness: Level[] = []
-  const node = (extra: object) => ({ connect: (to: unknown) => to, disconnect: () => undefined, ...extra })
+  let pair = new Float32Array()
+  let from = Infinity
+  let to = Infinity
+  const fades: number[] = []
+  const node = <T extends object>(extra: T) => ({ connect: (next: unknown) => next, disconnect: () => undefined, ...extra })
+  const source = node({ loop: false, start: (at: number) => { from = at }, stop: (at: number) => { to = at } })
   const context = {
     currentTime: 0,
-    createBiquadFilter: () => node({ frequency: {} }),
-    createOscillator: () => {
-      const tone = new Tone(loudness = [])
-      tones.push(tone)
-      return tone
-    },
-    createGain: () => {
-      const levels = loudness
-      const to = (value: number, at: number): void => { levels.push({ value, at }) }
-      return node({ gain: { setValueAtTime: to, linearRampToValueAtTime: to, exponentialRampToValueAtTime: to, setTargetAtTime: () => undefined } })
-    }
+    sampleRate: VAD_SAMPLE_RATE,
+    createBuffer: () => ({ copyToChannel: (samples: Float32Array<ArrayBuffer>) => { pair = samples } }),
+    createBufferSource: () => source,
+    createGain: () => node({ gain: { setTargetAtTime: (_: number, at: number) => { fades.push(at) } } })
   }
   return {
-    context: context as unknown as BaseAudioContext,
-    tones,
-    until(seconds: number) {
-      const over = () => tones.find((tone) => !tone.ended && tone.to <= seconds)
-      for (let tone = over(); tone; tone = over()) {
-        context.currentTime = tone.to
-        tone.ended = true
-        tone.onended?.()
-      }
-      context.currentTime = seconds
-    },
+    context: context as unknown as BaseAudioContext & { currentTime: number },
+    fades,
     /** `seconds` of it as the microphone would take it, `gain` times as loud. */
-    sound(seconds: number, gain: number): Float32Array {
-      const out = new Float32Array(seconds * VAD_SAMPLE_RATE)
-      for (const { frequency, from, to, loudness: [start, peak, end] } of tones) {
-        for (let at = Math.ceil(from * VAD_SAMPLE_RATE); at < Math.min(to * VAD_SAMPLE_RATE, out.length); at++) {
-          const now = at / VAD_SAMPLE_RATE
-          const level = now < peak!.at
-            ? (peak!.value * (now - start!.at)) / (peak!.at - start!.at)
-            : peak!.value * (end!.value / peak!.value) ** ((now - peak!.at) / (end!.at - peak!.at))
-          out[at]! += Math.sin(2 * Math.PI * frequency.value * (now - from)) * level * gain
-        }
-      }
-      return out
+    sound(seconds: number, gain = 1): Float32Array {
+      return Float32Array.from({ length: seconds * VAD_SAMPLE_RATE }, (_, index) => {
+        const at = index - Math.round(from * VAD_SAMPLE_RATE)
+        return at < 0 || index >= to * VAD_SAMPLE_RATE || (!source.loop && at >= pair.length) ? 0 : pair[at % pair.length]! * gain
+      })
     }
   }
+}
+
+/** When each pip in `sound` starts, in seconds: sound after at least 40 ms of near silence. */
+function pips(sound: Float32Array): number[] {
+  const starts: number[] = []
+  let quiet = Infinity
+  sound.forEach((sample, index) => {
+    if (Math.abs(sample) < 0.003) quiet++
+    else {
+      if (quiet > 0.04 * VAD_SAMPLE_RATE) starts.push(index / VAD_SAMPLE_RATE)
+      quiet = 0
+    }
+  })
+  return starts
 }
 
 const vad = readFileSync(new URL('../src/renderer/voice/models/silero_vad.onnx', import.meta.url))
@@ -82,36 +61,47 @@ async function hears(sound: Float32Array) {
 }
 
 describe('the waiting sound', () => {
-  it('goes on until it is stopped, and then beeps no more', () => {
-    const { context, tones, until } = speaker()
+  it('starts half a second into the wait, then sounds two pips every 1.7 seconds for as long as it takes', () => {
+    const { context, sound } = speaker()
+    playWaitingSound(context)
+    const starts = pips(sound(60))
+    expect(starts).toHaveLength(70)
+    starts.forEach((start, index) => expect(start).toBeCloseTo(0.5 + Math.floor(index / 2) * 1.7 + (index % 2) * 0.28, 1))
+  })
+
+  it('fades out at once when stopped', () => {
+    const { context, fades, sound } = speaker()
     const stop = playWaitingSound(context)
-    until(60)
-    expect(tones.filter(({ ended }) => ended).length).toBeGreaterThan(5)
+    context.currentTime = 0.55
     stop()
-    const made = tones.length
-    until(120)
-    expect(tones).toHaveLength(made)
+    expect(fades).toEqual([0.55])
+    expect(pips(sound(20))).toHaveLength(1)
+  })
+
+  it('makes no sound when the wait is over before it starts', () => {
+    const { context, sound } = speaker()
+    const stop = playWaitingSound(context)
+    context.currentTime = 0.3
+    stop()
+    expect(pips(sound(20))).toEqual([])
   })
 
   it.each([
     ['as loud as it is made', 1],
     ['right at the microphone', 4]
   ])('is never taken for the person, %s', async (_what, gain) => {
-    const { context, sound, until } = speaker()
+    const { context, sound } = speaker()
     playWaitingSound(context)
-    until(20)
-    const beeps = sound(20, gain)
-    expect(beeps.some((sample) => sample > 0.1)).toBe(true)
-    expect(await hears(beeps)).toEqual([])
+    const heard = sound(20, gain)
+    expect(heard.some((sample) => sample > 0.1)).toBe(true)
+    expect(await hears(heard)).toEqual([])
   })
 
-  it('hides no word said over it', async () => {
-    const { context, sound, until } = speaker()
+  it.each([0.45, 0.7, 1.4])('hides no word said over it, %s seconds in', async (from) => {
+    const { context, sound } = speaker()
     playWaitingSound(context)
-    until(20)
-    const said = sound(6, 1)
-    const at = 1.4 * VAD_SAMPLE_RATE
-    QUESTION.forEach((sample, index) => { said[at + index]! += sample })
+    const said = sound(6)
+    QUESTION.forEach((sample, index) => { said[Math.round(from * VAD_SAMPLE_RATE) + index]! += sample })
     expect(await hears(said)).toEqual(['speech-started', 'speech-confirmed', 'speech-ended'])
   })
 })
