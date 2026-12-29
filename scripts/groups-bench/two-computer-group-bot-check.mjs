@@ -523,7 +523,7 @@ try {
 
   const asks = async (text) => {
     const { place: at } = await generalOf(desktopA, aGroupId)
-    const replies = async () => (await desktopA.request('groups.open', { groupId: aGroupId, channelId: at.channelId })).messages.filter((m) => m.botId === botId)
+    const replies = async () => (await desktopA.request('groups.open', { groupId: aGroupId, channelId: at.channelId, includeMeta: true })).messages.filter((m) => m.botId === botId)
     const before = (await replies()).length
     const from = Date.now()
     await desktopA.request('groups.send', { groupId: aGroupId, channelId: at.channelId, clientMessageId: id(), text: `@${BOT} ${text}`, mentions: [botId] })
