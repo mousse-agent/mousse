@@ -1026,20 +1026,22 @@ interface WordsAbove { message: BotChatMessage; live: BotLive; before: string; s
 
 /**
  * The turn's words that stand above what the owner wrote since (`before`, that row's key). When they go without being
- * posted (the turn became work, whose bubble says them), they fold away where they stand instead of vanishing.
+ * posted (the turn became work, whose bubble says them), they fold away where they stand instead of vanishing. Posted
+ * means a message of that turn newer than every message there was when they came to stand above.
  */
 function useWordsAbove(now: WordsAbove | undefined, rows: readonly BotChatRow[]): WordsAbove | undefined {
-  const last = useRef<WordsAbove | undefined>(undefined)
+  const last = useRef<(WordsAbove & { seq: number }) | undefined>(undefined)
   const [, redraw] = useState(0)
   const gone = useCallback(() => {
     last.current = undefined
     redraw((n) => n + 1)
   }, [])
-  if (now) last.current = now
-  else if (last.current && !last.current.live.leaving) {
-    const { message, live } = last.current
-    const posted = rows.some((row) => row.kind === 'message' && row.message.author === 'bot' && row.message.activationId === message.activationId)
-    last.current = posted ? undefined : { ...last.current, live: { ...live, leaving: gone } }
+  const botRows = rows.flatMap((row) => (row.kind === 'message' && row.message.author === 'bot' ? [row.message] : []))
+  const was = last.current
+  if (now) last.current = { ...now, seq: was?.message.id === now.message.id ? was.seq : Math.max(-Infinity, ...botRows.map((message) => message.seq)) }
+  else if (was) {
+    if (botRows.some((message) => message.activationId === was.message.activationId && message.seq > was.seq)) last.current = undefined
+    else if (!was.live.leaving) last.current = { ...was, live: { ...was.live, leaving: gone } }
   }
   return last.current
 }
