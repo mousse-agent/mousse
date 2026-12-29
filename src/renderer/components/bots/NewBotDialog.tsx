@@ -13,8 +13,8 @@ import { WizardSteps } from '../ui/WizardSteps'
 import { ReportButton } from '../bugReports/ReportButton'
 import { Modal } from '../ui/Modal'
 import { BotComputerSelect, BotModelRows, NEW_BOT_MODEL_ROW, NEW_BOT_WORK_ROW, offeredListing, SAME_MODEL } from './BotRunsOn'
-import { Select } from '../ui/Select'
 import { BotLookPicker } from './face/BotLookPicker'
+import { LivesOnRow, LOOK_PREVIEW_SIZE, NEW_BOT_STEPS } from './newBotSteps'
 import { BotSandboxControls } from './BotSandboxSettings'
 import { OWNER_NAME_MAX, ownerNameFieldDue } from '../../../shared/ownerAddress'
 import { claimOwnerNameField, ownerNameRefusal, saveSetupOwnerName, useOwnerAddress } from '../../lib/ownerAddress'
@@ -27,9 +27,6 @@ import '../extensions/extensionPanels.css'
 import '../../styles/chats.css'
 import '../../styles/bots.css'
 
-const STEPS = ['Look', 'What it does']
-/** The Look step's face: larger than Change look's, with the tiles still eight to a row at this width. */
-const LOOK_PREVIEW_SIZE = 150
 const FOCUSABLE = 'input:not(:disabled), textarea:not(:disabled), button:not(:disabled), [tabindex="0"]'
 
 /**
@@ -289,7 +286,7 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
   return <Modal open title="New bot" className="chat-dialog bot-dialog new-bot-dialog" onClose={() => { if (!busy) close() }} closeDisabled={busy}>
     <form className="bot-new-form" aria-busy={busy} onSubmit={(event) => { event.preventDefault(); primary() }}
       onKeyDown={(event) => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); primary() } }}>
-      {!sent && <WizardSteps steps={STEPS} current={last ? 1 : 0} disabled={busy} onStep={(next) => goTo(next ? 'about' : 'look')} />}
+      {!sent && <WizardSteps steps={NEW_BOT_STEPS} current={last ? 1 : 0} disabled={busy} onStep={(next) => goTo(next ? 'about' : 'look')} />}
       {/* Unconfirmed: what was sent, which is what Try again sends, read from the request itself, not the draft or the
           choices read since; the steps come back after Make a new request. */}
       {sent ? <div ref={panel} className="bot-new-step" data-step="sent"><NewBotSentSummary sent={sent} {...(choices?.providers && choicesOf === (sent.input.node ?? null) ? { providers: choices.providers } : {})} /></div>
@@ -302,14 +299,7 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
           <textarea id="bot-new-text" className="bot-new-text" maxLength={500} value={draft.description} placeholder="For example: every morning, tell me which emails need a reply."
             onChange={(event) => editDraft({ description: event.target.value })} />
           <div className="bot-new-runs-on bot-new-model" data-testid="bot-new-model">
-            {homes && <div className="bot-new-row">
-              <span title="The computer that keeps the bot and does its work">Lives on</span>
-              <Select ariaLabel="Computer the new bot lives on" size="small" value={node ?? ''} disabled={busy} onChange={(value) => pickHome(value || null)}
-                title="Other computers show here where this computer has Full"
-                options={[{ value: '', label: 'This computer' }, ...livesOn.map((computer) => ({ value: computer.node, label: computer.offline ? `${computer.name} · offline` : computer.name, ...(computer.offline ? { disabled: true } : {}) })),
-                  // The computer picked stays shown when it leaves the list.
-                  ...(node && !target ? [{ value: node, label: `${home} · no access`, disabled: true }] : [])]} />
-            </div>}
+            {homes && <LivesOnRow node={node} computers={livesOn} home={home} disabled={busy} title="Other computers show here where this computer has Full" onPick={pickHome} />}
             {(!noAi || Boolean(choices.unavailableProviders?.length)) && <BotModelRows {...modelRows} rows={NEW_BOT_MODEL_ROW} />}
             {noAi && <div className="bot-new-row"><span>{choices.unavailableProviders?.length ? '' : 'Model'}</span><button type="button" className="bot-ghost-button" onClick={connectAi}>Connect an AI</button></div>}
           </div>
