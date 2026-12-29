@@ -12,11 +12,8 @@ import './access.css'
 type Draft = Partial<GivenAccess>
 type Tickable = AccessView['tickable']
 
-/** The mode once it is whole: Read-only is all projects until some are ticked, and then needs one. */
-const whole = ({ level, projects = null }: Draft): GivenAccess | undefined => {
-  if (level !== 'read') return level && { level }
-  return projects?.length === 0 ? undefined : { level, projects }
-}
+/** The mode as it is given. */
+const given = ({ level, projects = null }: Draft): GivenAccess | undefined => level && (level === 'read' ? { level, projects } : { level })
 const sameMode = (a: Draft, b: Draft): boolean => {
   if (a.level !== b.level || a.level !== 'read') return a.level === b.level
   const [one, two] = [a.projects ?? null, b.projects ?? null]
@@ -88,7 +85,8 @@ function ModeChoice({ label, value, tickable, disabled, onChange }: { label: str
 export function useMode(tickable: Tickable = [], disabled?: boolean): { question: ReactNode; access?: GivenAccess; letsIn: boolean } {
   const [draft, setDraft] = useState<Draft>({})
   const { at } = usePlace()
-  const access = whole(draft)
+  // A device is let in to read something: with no project ticked there is no answer yet.
+  const access = draft.level === 'read' && draft.projects?.length === 0 ? undefined : given(draft)
   return {
     question: (
       <div className="mode">
@@ -100,43 +98,54 @@ export function useMode(tickable: Tickable = [], disabled?: boolean): { question
   }
 }
 
-/** What a paired device may do on the computer whose page this is, shown and changed on that computer's card. */
+/**
+ * What a paired device may do on the computer whose page this is, shown and changed on that computer's card. A pick is
+ * saved at once. Only what can't be taken back is asked about first: work it would stop, or this computer's own access there.
+ */
 export function DeviceMode({ row, now, fixed }: { row: AccessRow; /** What it may do now; nothing while nobody has picked. */ now: Draft; /** It can't be changed. */ fixed: boolean }) {
   const { access, place: { node }, reload, sure } = usePage()
+  // The newest pick, until it is saved; and what was saved, until the page has read it again.
   const [draft, setDraft] = useState<Draft>()
+  const [saved, setSaved] = useState<GivenAccess>()
+  useEffect(() => setSaved(undefined), [access])
+  const held = saved ?? now
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const answer = draft && !sameMode(draft, now) ? whole(draft) : undefined
-  const ends = useEnds(answer && { device: row.device, ...answer }, node)
-  // Off, with nothing it would end: there is nothing to say first.
-  const plain = answer?.level === 'off' && ends === ''
+  const answer = draft && !sameMode(draft, held) ? given(draft) : undefined
+  // Asked only once the save before it is through: until then, what it would stop can still change.
+  const ends = useEnds(!busy && answer ? { device: row.device, ...answer } : undefined, node)
+  // The page's own question covers what ends too.
+  const ready = !busy && !!answer && (ends === '' || (ends !== undefined && !!row.caller))
   const at = { ...(node ? { node } : {}), device: row.device }
 
-  const undo = async (back: GivenAccess) => {
+  const undo = async (mine: GivenAccess, back: GivenAccess) => {
     const found = rowOf(await accessCall('deviceAccess.list', node ? { node } : {}), [row.device])
     // It takes back its own change only.
-    if (found && sameMode(found, answer!)) await accessCall('deviceAccess.set', { ...at, ...back })
-    else showToast({ key: 'devices-change', message: `${row.name} was changed since.` })
+    if (found && sameMode(found, mine)) {
+      await accessCall('deviceAccess.set', { ...at, ...back })
+      setSaved(back)
+    } else showToast({ key: 'devices-change', message: `${row.name} was changed since.` })
   }
   const save = async () => {
     if (!answer) return
-    const asked = sure ? await sure({ device: row.device, ...answer }) : {}
-    if (!asked) return setDraft(undefined)
     setBusy(true)
     setError('')
     try {
+      const asked = sure ? await sure({ device: row.device, ...answer }, ends) : {}
+      if (!asked) return
       await accessCall('deviceAccess.set', { ...at, ...answer, ...asked })
       showToast({
         key: 'devices-change',
         message: `${row.name}: ${levelWords({ projects: null, ...answer }, access?.tickable ?? [])}`,
         // What had to be confirmed can't be taken back from here.
-        ...(asked.confirmed ? {} : { action: { label: 'Undo', run: () => void undo(whole(now) ?? { level: 'off' }).catch(() => undefined).then(reload) } })
+        ...(asked.confirmed ? {} : { action: { label: 'Undo', run: () => void undo(answer, given(held) ?? { level: 'off' }).catch(() => undefined).then(reload) } })
       })
-      setDraft(undefined)
+      setSaved(answer)
     } catch (cause) {
       setError(errorText(cause))
-      if (plain) setDraft(undefined)
     } finally {
+      // What was picked meanwhile is saved next.
+      setDraft((newest) => (newest === draft ? undefined : newest))
       setBusy(false)
       reload()
     }
@@ -144,25 +153,30 @@ export function DeviceMode({ row, now, fixed }: { row: AccessRow; /** What it ma
   const saveNow = useRef(save)
   saveNow.current = save
   useEffect(() => {
-    if (plain) void saveNow.current()
-  }, [plain])
+    if (ready) void saveNow.current()
+  }, [ready])
+  // Picked back to what it is: nothing is left to save, now or when another window changes it.
+  const back = !busy && !!draft && !answer
+  useEffect(() => {
+    if (back) setDraft(undefined)
+  }, [back])
 
   return (
     <div className="mode">
-      <ModeChoice label={`${row.name}’s access`} value={draft ?? now} tickable={access?.tickable ?? []} disabled={fixed || busy} onChange={setDraft} />
-      {!now.level && !draft && <p className="mode-means">Off until you pick one.</p>}
+      <ModeChoice label={`${row.name}’s access`} value={draft ?? held} tickable={access?.tickable ?? []} disabled={fixed} onChange={setDraft} />
+      {!held.level && !draft && <p className="mode-means">Off until you pick one.</p>}
       {error && (
         <p role="alert" className="chat-error">
           {error}
         </p>
       )}
-      {draft && !plain && !sameMode(draft, now) && (
+      {!!ends && !ready && !busy && (
         <span className="mode-actions">
-          {ends && <span className="mode-ends">{ends}</span>}
-          <button type="button" className="settings-btn" disabled={busy} onClick={() => setDraft(undefined)}>
+          <span className="mode-ends">{ends}</span>
+          <button type="button" className="settings-btn" onClick={() => setDraft(undefined)}>
             Cancel
           </button>
-          <button type="button" className="settings-btn ui-btn-primary" disabled={busy || !answer || ends === undefined} onClick={() => void save()}>
+          <button type="button" className="settings-btn ui-btn-primary" onClick={() => void save()}>
             Save
           </button>
         </span>

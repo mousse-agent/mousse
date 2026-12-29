@@ -26,6 +26,7 @@ export type LocalSttModelId =
   | 'parakeet-tdt-0.6b-v2'
   | 'whisper-small'
   | 'cohere-transcribe-2-nano'
+  | 'tinyasr-en-es-it-pt'
 
 interface LocalSttModelBase extends LocalModelManifest {
   id: LocalSttModelId
@@ -102,7 +103,22 @@ export interface CohereAsrSttModel extends LocalSttModelBase {
   headSize: number
 }
 
-export type LocalSttModel = TransformersSttModel | NemoTransducerSttModel | CohereAsrSttModel
+/**
+ * A TinyASR (Telegram) language pack run by the TinyASR library compiled to WebAssembly
+ * (`tinyasrRecognizer.ts`). The library needs the pack and the Silero voice-activity model from the
+ * same repository, both stored unpacked from their `.gz` copies.
+ */
+export interface TinyAsrSttModel extends LocalSttModelBase {
+  runtime: 'tinyasr'
+  /** The int4 recognizer pack (`.tzf`). */
+  recognizer: string
+  /** Silero VAD (`.onnx`) the library detects pauses with. */
+  voiceActivity: string
+  /** Language codes the pack names, in its order; the first is used when the chosen one is missing. */
+  languages: readonly string[]
+}
+
+export type LocalSttModel = TransformersSttModel | NemoTransducerSttModel | CohereAsrSttModel | TinyAsrSttModel
 
 /**
  * `compare.englishWer` is the average word error rate of the original model on the Hugging Face
@@ -439,6 +455,45 @@ export const COHERE_TRANSCRIBE_2_NANO: CohereAsrSttModel = {
   ]
 }
 
+/**
+ * TinyASR English, Spanish, Italian and Portuguese, the official int4 pack from Telegram's
+ * `TelegramMessenger/TinyASR`. Punctuation and capitals. The library takes one language per pass and
+ * never detects it: dictation uses the language chosen in Settings when the pack has it, else English.
+ */
+export const TINYASR_EN_ES_IT_PT: TinyAsrSttModel = {
+  id: 'tinyasr-en-es-it-pt',
+  label: 'TinyASR English, Spanish, Italian, Portuguese',
+  description: '4 languages, smallest download',
+  // The model card's English figure is FLEURS (7.8), not the leaderboard sets, so none is shown.
+  compare: { languages: { count: 4 } },
+  // Counted from the float32 checkpoint (checkpoints/float32/en-es-it-pt); Mousse runs its int4 pack.
+  parameters: '66M',
+  license: 'Apache-2.0',
+  homepage: 'https://huggingface.co/TelegramMessenger/TinyASR',
+  repo: 'TelegramMessenger/TinyASR',
+  revision: '0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239',
+  runtime: 'tinyasr',
+  sampleRate: 16000,
+  maxSegmentSeconds: 30,
+  recognizer: 'models/en-es-it-pt.tzf',
+  voiceActivity: 'models/silero_vad.onnx',
+  languages: ['en', 'es', 'it', 'pt'],
+  files: [
+    {
+      path: 'models/silero_vad.onnx',
+      size: 2204103,
+      sha256: 'f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31',
+      packed: { path: 'models/silero_vad.onnx.gz', size: 1936861, sha256: '4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13', encoding: 'gzip' }
+    },
+    {
+      path: 'models/en-es-it-pt.tzf',
+      size: 36923569,
+      sha256: '93d31b5893148bc52012611ad0075fd84d1b51eee5b32bac8fca39fa1c8afdf3',
+      packed: { path: 'models/en-es-it-pt.tzf.gz', size: 32201841, sha256: '7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20', encoding: 'gzip' }
+    }
+  ]
+}
+
 /** `verbatim` keeps fillers and repetitions; `clean` drops them. */
 export type CoherePromptStyle = 'verbatim' | 'clean'
 
@@ -504,7 +559,8 @@ export const LOCAL_STT_MODELS: readonly LocalSttModel[] = [
   PARAKEET_UNIFIED_EN,
   PARAKEET_TDT_06B_V2,
   WHISPER_SMALL,
-  COHERE_TRANSCRIBE_2_NANO
+  COHERE_TRANSCRIBE_2_NANO,
+  TINYASR_EN_ES_IT_PT
 ]
 
 /** Suggested first in the model dialog: the fewest wrong words in English, with punctuation. */

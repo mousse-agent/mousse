@@ -53,6 +53,8 @@ const wordsFor = (error: unknown) => {
   const code = (error as { code?: string } | null)?.code
   if (code === 'gone') return 'No longer there'
   if (code === 'access_denied') return 'You can’t open this any more'
+  // Its bytes are not the ones its author sent. Reading it again gives the same.
+  if (code === 'invalid_request' || code === 'trust_failed') return 'This file is damaged'
   return undefined
 }
 

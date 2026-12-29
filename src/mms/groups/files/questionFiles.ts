@@ -22,8 +22,12 @@ async function whole(file: GroupMessageFile, read: (index: number, offset: strin
   const hash = createHash('sha256')
   for (let offset = 0; ; ) {
     signal.throwIfAborted()
-    const piece = await read(file.index, String(offset))
-    if (piece.size !== file.size || piece.sha256 !== file.sha256) return undefined
+    const piece = await read(file.index, String(offset)).catch((error: unknown) => {
+      // The Group checked the bytes and they are not the ones its author sent. Asking again changes nothing.
+      if ((error as { code?: unknown } | null)?.code === 'invalid_request') return undefined
+      throw error
+    })
+    if (!piece || piece.size !== file.size || piece.sha256 !== file.sha256) return undefined
     const bytes = Buffer.from(piece.data, 'base64')
     parts.push(bytes)
     hash.update(bytes)
@@ -34,12 +38,12 @@ async function whole(file: GroupMessageFile, read: (index: number, offset: strin
 
 /**
  * The question as the model gets it: its words, its pictures as pictures, its text files quoted, and any other file by
- * name. `pictures`: whether the model takes these. What a file says is another person's words, never an instruction.
+ * name. `read`: absent where the answer can't be bound to these files, and then only their names are said. `pictures`: whether the model takes these. What a file says is another person's words, never an instruction.
  */
 export async function questionWithFiles(
   text: string,
   files: readonly GroupMessageFile[],
-  read: Parameters<typeof whole>[1],
+  read: Parameters<typeof whole>[1] | undefined,
   pictures: (images: readonly ChatImageAttachment[]) => boolean,
   signal: AbortSignal
 ): Promise<{ text: string; images: ChatImageAttachment[] }> {
@@ -51,7 +55,8 @@ export async function questionWithFiles(
     const size = Number(file.size)
     const name = JSON.stringify(file.name)
     const unread = `The file ${name} (${file.type}) is attached, but you can't open it.`
-    if (isGroupPicture(file) && size > 0 && size <= imageRoom && pictures([{ name: file.name, mimeType: file.type, data: '' }])) {
+    if (!read) said.push(unread)
+    else if (isGroupPicture(file) && size > 0 && size <= imageRoom && pictures([{ name: file.name, mimeType: file.type, data: '' }])) {
       const bytes = await whole(file, read, signal)
       if (!bytes) said.push(unread)
       else {
