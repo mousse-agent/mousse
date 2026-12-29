@@ -179,6 +179,7 @@ export type GroupCalls = {
   'groups.open': [Channel & AskSent & { after?: string; includeMeta?: true }, GroupPage]
   'groups.send': [GroupSend, GroupReceipt]
 } & GroupEditCalls &
+  GroupReactionCalls &
   GroupBotCalls &
   GroupServerCalls &
   GroupTrustCalls &
@@ -277,6 +278,26 @@ export const GROUP_EDIT_METHODS = [
   'groups.leave',
   'groups.delete'
 ] as const satisfies readonly (keyof GroupEditCalls)[]
+/** Who reacted to a message, by emoji: each person is under one emoji at most, and an emoji without anyone is left out. */
+export type GroupReactions = {
+  messageId: string
+  /** Grows with every change of this message's reactions, so an answer that comes late is known as the older one. */
+  version: string
+  reactions: { emoji: string; memberIds: string[] }[]
+}
+/**
+ * Reactions to a channel's messages. They need a client and a server that keep them (mousse-spaces has no such operation
+ * yet): without both methods advertised, or where a Group's server refuses the read, no reaction is offered.
+ */
+export type GroupReactionCalls = {
+  /** Those of messages on screen. A message that is not named in the answer cannot be read any more. */
+  'groups.reactions': [Channel & { messageIds: string[] }, Channel & { messages: GroupReactions[] }]
+  /** Sets this person's one reaction, or takes it away (`null`). The same again changes nothing, from any device. */
+  'groups.react': [Channel & { messageId: string; emoji: string | null }, Channel & GroupReactions]
+}
+export const GROUP_REACTION_METHODS = ['groups.reactions', 'groups.react'] as const satisfies readonly (keyof GroupReactionCalls)[]
+/** The messages one `groups.reactions` may ask about. */
+export const GROUP_REACTION_IDS = 64
 /**
  * What is left of members' own bots in a Group: taking one or a waiting one out (mousse-spaces
  * #59 and #60, private server only). None can be added, and none answers.
@@ -393,6 +414,8 @@ export type GroupWatchEvent =
   // `begins`: where the watch of a channel starts. Its messages up to there are not new.
   | (Channel & { reason: 'message'; head: string; mentions?: string[]; messageId?: string; begins?: true })
   | (Channel & { reason: 'read'; maxRead: string })
+  // Someone's reaction changed: read again for that message, or for all on screen when changes may have been missed.
+  | (Channel & { reason: 'reaction'; messageId?: string })
   // `channelsAdded` are covered from here on, `channelsRemoved` no longer.
   | (Group & { reason: 'revision'; revision: string; channelsAdded?: string[]; channelsRemoved?: string[] })
   // Another window's channel took a place: which channels are covered now, and which are not.

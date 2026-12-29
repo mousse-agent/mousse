@@ -209,6 +209,30 @@ describe('Sends found on a page', () => {
   })
 })
 
+it('takes only reactions of the messages asked about, one per person, and only emoji', () => {
+  const { messageId } = message
+  const mine = { messageId, version: '3', reactions: [{ emoji: '👍🏽', memberIds: [memberId] }] }
+  const read = (messages: unknown[]) => validReply('groups.reactions', { ...channel, messageIds: [messageId] }, { ...channel, messages })
+  expect(read([mine])).toBe(true)
+  expect(read([])).toBe(true)
+  for (const wrong of [
+    { messageId: botA },
+    { version: 3 },
+    { reactions: [{ emoji: '👍', memberIds: [] }] },
+    { reactions: [{ emoji: 'ok', memberIds: [memberId] }] },
+    { reactions: [{ emoji: '👍', memberIds: [memberId] }, { emoji: '😂', memberIds: [memberId] }] }
+  ])
+    expect(read([{ ...mine, ...wrong }])).toBe(false)
+  const set = { ...channel, messageId }
+  expect(validReply('groups.react', { ...set, emoji: '👍🏽' }, { ...channel, ...mine })).toBe(true)
+  expect(validReply('groups.react', { ...set, messageId: botA, emoji: '👍🏽' }, { ...channel, ...mine })).toBe(false)
+  for (const emoji of ['❤️', '👩‍👩‍👧', '🇳🇱', '1️⃣', null]) expect(validInput('groups.react', { ...set, emoji })).toBe(true)
+  for (const emoji of ['', 'a', '1', '👍 ok', '\u200d', undefined]) expect(validInput('groups.react', { ...set, emoji })).toBe(false)
+  const ids = Array.from({ length: 65 }, (_, i) => i.toString(16).padStart(32, '0'))
+  expect(validInput('groups.reactions', { ...channel, messageIds: ids.slice(1) })).toBe(true)
+  for (const messageIds of [[], ids]) expect(validInput('groups.reactions', { ...channel, messageIds })).toBe(false)
+})
+
 describe('Multi-device & read-sync validation', () => {
   it('accepts optional addedAt on devices, optional maxRead, read watch events, discovered rows, and hosted sync', () => {
     // Devices with and without addedAt.
