@@ -382,6 +382,15 @@ describe('the mode of a device', () => {
     expect(pill('Studio')!.title).toContain('Read-only · 1 project and No project')
   })
 
+  it.each(['Full', 'Off'])('has the same projects ticked again after %s and back', async (between) => {
+    const d = start({ level: 'read', projects: ['app'] })
+    await page()
+    await click(choice(between, here()))
+    await click(choice('Read-only', here()))
+    expect(d.called('deviceAccess.set').at(-1)).toEqual({ device: 'n1', level: 'read', projects: ['app'] })
+    expect([tick('All projects', here())!.checked, tick('App', here())!.checked, tick('Site', here())!.checked]).toEqual([false, true, false])
+  })
+
   // Another window changes it between a change here and its Undo.
   it.each<[string, Partial<AccessRow>, boolean]>([
     ['nothing else changed', {}, false],

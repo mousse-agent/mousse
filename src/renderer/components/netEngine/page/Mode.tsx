@@ -106,7 +106,7 @@ export function DeviceMode({ row, now, fixed }: { row: AccessRow; /** What it ma
   const { access, place: { node }, reload, sure } = usePage()
   // The newest pick, until it is saved; and what was saved, until the page has read it again.
   const [draft, setDraft] = useState<Draft>()
-  const [saved, setSaved] = useState<GivenAccess>()
+  const [saved, setSaved] = useState<Draft>()
   useEffect(() => setSaved(undefined), [access])
   const held = saved ?? now
   const [busy, setBusy] = useState(false)
@@ -140,7 +140,7 @@ export function DeviceMode({ row, now, fixed }: { row: AccessRow; /** What it ma
         // What had to be confirmed can't be taken back from here.
         ...(asked.confirmed ? {} : { action: { label: 'Undo', run: () => void undo(answer, given(held) ?? { level: 'off' }).catch(() => undefined).then(reload) } })
       })
-      setSaved(answer)
+      setSaved(draft)
     } catch (cause) {
       setError(errorText(cause))
     } finally {
@@ -161,9 +161,12 @@ export function DeviceMode({ row, now, fixed }: { row: AccessRow; /** What it ma
     if (back) setDraft(undefined)
   }, [back])
 
+  // Back to Read-only: what was ticked before is ticked again.
+  const pick = (next: Draft) => setDraft(next.level === 'read' && (draft ?? held).level !== 'read' ? { ...next, projects: next.projects ?? row.ticked ?? null } : next)
+
   return (
     <div className="mode">
-      <ModeChoice label={`${row.name}’s access`} value={draft ?? held} tickable={access?.tickable ?? []} disabled={fixed} onChange={setDraft} />
+      <ModeChoice label={`${row.name}’s access`} value={draft ?? held} tickable={access?.tickable ?? []} disabled={fixed} onChange={pick} />
       {!held.level && !draft && <p className="mode-means">Off until you pick one.</p>}
       {error && (
         <p role="alert" className="chat-error">

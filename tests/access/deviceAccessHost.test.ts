@@ -206,6 +206,19 @@ describe('what the devices of a computer may do there', () => {
     expect(((await local('deviceAccess.list')) as AccessView).devices.some(({ caller }) => caller)).toBe(false)
   }, 60_000)
 
+  it('keeps what was ticked for a device while it is Full or Off, until all projects are picked', async () => {
+    const device = server.node
+    const ticked = (view: AccessView) => view.devices.find((row) => row.device === device)!.ticked
+    const set = async (change: object): Promise<AccessView> => local('deviceAccess.set', { device, ...change })
+    expect(ticked(await set({ level: 'read', projects: [null] }))).toBeUndefined()
+    expect(ticked(await set({ level: 'full' }))).toEqual([null])
+    expect(ticked(await set({ level: 'off' }))).toEqual([null])
+    // Whoever changes it is told.
+    expect(ticked(await from(laptop, 'deviceAccess.list'))).toEqual([null])
+    await set({ level: 'read' })
+    expect(ticked(await set({ level: 'full' }))).toBeUndefined()
+  }, 60_000)
+
   it.each(['read', 'off'] as const)('is neither shown to a device set to %s nor changed by it, itself included', async (level) => {
     give(desk, laptop.node, level)
     const itself: Array<[AccessMethod, Record<string, unknown>]> = [['deviceAccess.set', { device: laptop.node, level: 'full' }]]
