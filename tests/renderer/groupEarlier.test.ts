@@ -6,13 +6,15 @@
  * Inputs: how many messages there are; what happens while a page is on its way (a new message, another channel, another
  * account, another profile, access lost, the time of some messages over); how it ends (answered, failed, refused, a
  * retention that moved past what is shown); how many messages were missed meanwhile; a message of files alone, and a
- * picture that takes its room late.
+ * picture that takes its room late. After more was missed than is joined to what is shown, the channel starts over at the
+ * latest messages: from an open window or from kept messages, with a retention that moved, a page that was on its way, or
+ * one that fails.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { GroupMessageFile } from '../../src/shared/groupFiles'
-import type { GroupForgotten, GroupWatchEvent } from '../../src/shared/groups'
+import type { GroupCachedPage, GroupForgotten, GroupWatchEvent } from '../../src/shared/groups'
 import { atlas } from '../fixtures/groups/atlas'
 import { atlasChat } from '../fixtures/groups/chat'
 import { fakeBots, installPreload } from './fakeBotsClient'
@@ -48,6 +50,10 @@ function server(count: number) {
     heads: { design: count, general: 2 } as Record<string, number>,
     floor: 0,
     denied: false,
+    /** What this computer kept of #design. */
+    kept: undefined as GroupCachedPage | undefined,
+    /** What a watch says of the Group's revision; an older client says nothing. */
+    revision: undefined as string | undefined,
     /** Nothing that is opened is answered. */
     silent: false,
     /** The `before` of every older page asked for. */
@@ -92,7 +98,7 @@ async function show(id: string) {
     root.render(createElement(Window, { key: id, id }))
   })
 }
-async function open(s: ReturnType<typeof server>) {
+async function open(s: ReturnType<typeof server>, latest = PAGE) {
   const sample = atlasChat(atlas())
   const bots = fakeBots()
   installPreload(bots, {
@@ -100,7 +106,8 @@ async function open(s: ReturnType<typeof server>) {
       request: async (method: string, input: never) => {
         const { groupId, channelId, after, before, channelIds } = input as { groupId: string; channelId: string; after?: string; before: string; channelIds: string[] }
         if (method === 'groups.capabilities') return { capabilities: ['groups.list', 'groups.watch', 'groups.history'] }
-        if (method === 'groups.watch') return { groupId, channels: channelIds.map((id) => ({ channelId: id, head: String(s.heads[id] ?? 0) })) }
+        if (method === 'groups.cached') return { page: channelId === 'design' ? (s.kept ?? null) : null }
+        if (method === 'groups.watch') return { groupId, ...(s.revision ? { revision: s.revision } : {}), channels: channelIds.map((id) => ({ channelId: id, head: String(s.heads[id] ?? 0) })) }
         if (method === 'groups.unwatch') return {}
         if (method === 'groups.open') {
           if (s.silent) return new Promise(() => {})
@@ -128,7 +135,7 @@ async function open(s: ReturnType<typeof server>) {
   await show(`earlier-${++profile}`)
   await until(() => expect(useGroupsStore.getState().groups.length).toBeGreaterThan(0))
   await act(() => useGroupsStore.getState().open('atlas', 'design'))
-  await until(() => expect(shown()).toEqual(range(s.heads.design - PAGE + 1, s.heads.design)))
+  await until(() => expect(shown()).toEqual(range(s.heads.design - latest + 1, s.heads.design)))
   await until(() => expect(useGroupsStore.getState().chat!.store.getState().live).toBe('on'))
 }
 /** Holds every older page until the test lets it through. */
@@ -388,3 +395,152 @@ it('asks for nothing when the browser moves the view because something above it 
   await until(() => expect(shown()).toEqual(range(17, 40)))
   expect(s.asked).toEqual([29])
 })
+
+/** Scrolls up page by page, to the first message there is unless `pages` says how far. */
+async function readBack(pages = 60) {
+  for (; pages && control('Earlier messages'); pages--) {
+    const first = shown()[0]
+    await scrollTo(200)
+    await scrollTo(50)
+    await until(() => expect(shown()[0]).toBeLessThan(first))
+  }
+}
+/** The live updates end, `missed` happens while nobody tells, and they come back by themselves. */
+async function reconnect(missed: () => unknown) {
+  const live = () => useGroupsStore.getState().chat!.store.getState().live
+  vi.useFakeTimers()
+  try {
+    await act(async () => push!({ groupId: 'atlas', reason: 'ended', error: 'unavailable' }))
+    expect(live()).toBe('reconnecting')
+    await missed()
+    await act(async () => void (await vi.advanceTimersByTimeAsync(2100)))
+  } finally {
+    vi.useRealTimers()
+  }
+  await until(() => expect(live()).toBe('on'))
+}
+/** The channel shows the latest messages up to `head`, and nothing of what it showed before. */
+const startedOver = async (head: number, before: number) => {
+  await until(() => expect([shown().at(-1), shown()[0] > before]).toEqual([head, true]))
+  await settle()
+}
+const REVISION = atlas().group.revision
+/** `from` to `to` of #design, as an earlier run of Mousse kept them. */
+const keptRun = (from: number, to: number): GroupCachedPage => {
+  const s = server(to)
+  const messages = range(from, to).map((n) => s.page('design', n - 1, n + 1).messages[0]!)
+  return { groupId: 'atlas', channelId: 'design', myMemberId: 'jo', head: String(to), messages, members: [], bots: [] } as GroupCachedPage
+}
+
+it.each<[string, string | undefined]>([
+  ['the Group itself is as it was', REVISION],
+  ['the Group is read again too', undefined]
+])('reaches every message after live updates were away for 130 of them and came back: %s', async (_name, revision) => {
+  const s = server(200)
+  s.revision = revision
+  await open(s)
+  await readBack(6)
+  expect(shown()).toEqual(range(117, 200))
+  await reconnect(() => (s.heads.design = 330))
+  await startedOver(330, 200)
+  await readBack()
+  expect(shown()).toEqual(range(1, 330))
+}, 60_000)
+
+it('reaches every message from kept ones that are 100 behind', async () => {
+  const s = server(240)
+  s.kept = keptRun(101, 140)
+  // As many as are read to close the gap, which is longer.
+  await open(s, 60)
+  await readBack()
+  expect(shown()).toEqual(range(1, 240))
+}, 60_000)
+
+it.each<[string, number, number]>([
+  ['into the kept messages', 120, 60],
+  ['past all of them', 150, PAGE]
+])('ends at the retention when that moved %s, and asks for nothing below it', async (_name, floor, latest) => {
+  const s = server(300)
+  s.kept = keptRun(101, 140)
+  s.floor = floor
+  await open(s, latest)
+  await readBack()
+  expect(shown()).toEqual(range(floor + 1, 300))
+  expect(host.textContent).toContain('Older messages were removed.')
+  const asked = s.asked.length
+  await scrollTo(200)
+  await scrollTo(0)
+  await settle()
+  expect(s.asked).toHaveLength(asked)
+  // A page asked for before the first message there is would be the one below the retention.
+  expect(Math.min(...s.asked)).toBeGreaterThan(floor + 1)
+}, 60_000)
+
+it('ends at the retention that moved while live updates were away from an open window', async () => {
+  const s = server(200)
+  s.revision = REVISION
+  await open(s)
+  await readBack(6)
+  await reconnect(async () => {
+    s.heads.design = 330
+    s.floor = 150
+    // MMS says so to every window as soon as one of them has read it.
+    await forget({ groupId: 'atlas', channelId: 'design', before: '151' })
+  })
+  await startedOver(330, 200)
+  await readBack()
+  expect(shown()).toEqual(range(151, 330))
+  expect(Math.min(...s.asked)).toBeGreaterThan(151)
+}, 60_000)
+
+it('goes on without a gap when an older page fails after the channel started over', async () => {
+  const s = server(200)
+  s.revision = REVISION
+  await open(s)
+  await reconnect(() => (s.heads.design = 330))
+  await startedOver(330, 200)
+  await readBack(2)
+  const before = shown()
+  s.older = async () => { throw coded('unavailable') }
+  await scrollTo(200)
+  await scrollTo(50)
+  await until(() => expect(control('Retry')).toBeDefined())
+  expect(shown()).toEqual(before)
+  s.older = undefined
+  await act(async () => control('Retry')!.click())
+  await until(() => expect(shown()[0]).toBe(before[0] - PAGE))
+  await readBack()
+  expect(shown()).toEqual(range(1, 330))
+}, 60_000)
+
+it('drops an older page of what was shown before the channel started over', async () => {
+  const s = server(200)
+  s.revision = REVISION
+  await open(s)
+  const gate = Promise.withResolvers<void>()
+  // Only this page waits: the ones that try to close the gap are answered.
+  s.older = () => ((s.older = undefined), gate.promise)
+  await scrollTo(50)
+  expect(s.asked).toEqual([189])
+  await reconnect(() => (s.heads.design = 330))
+  await startedOver(330, 200)
+  const before = shown()
+  await act(async () => gate.resolve())
+  await settle()
+  expect(shown()).toEqual(before)
+  await readBack()
+  expect(shown()).toEqual(range(1, 330))
+}, 60_000)
+
+it('goes by its server alone after starting over, not by what was over for this computer before', async () => {
+  const s = server(200)
+  s.revision = REVISION
+  await open(s)
+  await forget({ groupId: 'atlas', channelId: 'design', before: '195' })
+  expect(shown()).toEqual(range(195, 200))
+  expect(control('Earlier messages')).toBeUndefined()
+  await reconnect(() => (s.heads.design = 330))
+  await startedOver(330, 200)
+  await readBack()
+  expect(shown()).toEqual(range(1, 330))
+}, 60_000)
