@@ -4,13 +4,13 @@ import { EventEmitter } from 'events'
 import { clockTime } from '../bots/chat/projection'
 import type { ProjectManager } from '../data/ProjectManager'
 import type { ThreadDataStore } from '../data/ThreadDataStore'
-import { tellMeOf, type SchedulerStatus, type ScheduledJob, type ScheduledMissedRuns, type ScheduledOccurrenceResult, type ScheduledRunAgent, type ScheduledWebhookDelivery, type ThreadEventKind } from '../../shared/types'
+import { tellMeOf, type SchedulerStatus, type ScheduledJob, type ScheduledJobChannel, type ScheduledMissedRuns, type ScheduledOccurrenceResult, type ScheduledRunAgent, type ScheduledWebhookDelivery, type ThreadEventKind } from '../../shared/types'
 import { occurrenceOutcome, tellMeNotifies, type RunEndState, type ScheduledRunEnded } from '../../shared/automations'
 import type { InboxRunState, RunLevel } from '../../shared/automationInbox'
 import { missingKeyText } from '../../shared/automationKeys'
 import { join } from 'node:path'
 import { TERMINAL_RUN_STATUSES } from '../run/types'
-import { computeNextRun, CRON_SEARCH_YEARS, isSilentOutput } from './computeNextRun'
+import { computeNextRun, CRON_SEARCH_YEARS, isSilentOutput, latestDue } from './computeNextRun'
 import { FileLockBusyError, tryAcquireTickLock } from './fileLock'
 import { OwnedWorkBarrier, type OwnedWorkEntry } from '../execution/OwnedWorkBarrier'
 import {
@@ -54,6 +54,18 @@ export interface ScheduledBotRunner {
     | { kind: 'started'; activationId: string }
     | { kind: 'skipped'; reason: string }
     | { kind: 'not_ready' }
+}
+
+/**
+ * How a Group channel's occurrence ended: posted, not posted this time and why, no longer possible so that it is paused
+ * with why, or not possible yet (`waiting`): the occurrence stays due until `ScheduledJobService.channels.ready`.
+ */
+export type ChannelRunResult = { kind: 'sent' } | { kind: 'skipped' | 'ended'; reason: string } | { kind: 'waiting' }
+
+/** Runs a Group channel's occurrence (`ChannelSchedules.run`). */
+export interface ScheduledChannelRunner {
+  /** `at`: when it was due. The same one can be run again, also after a restart. `still`: neither paused, changed nor deleted since. */
+  run(input: { jobId: string; channel: ScheduledJobChannel; at: string; still: () => boolean }): Promise<ChannelRunResult>
 }
 
 /**
@@ -175,6 +187,11 @@ export class ScheduledJobService extends EventEmitter {
   /** Work that follows every tick in this process, lock or not (the bots' queue, their usage-limit resets). */
   private tickHook: ((now: Date) => Promise<unknown> | unknown) | null = null
   private clock: () => Date = () => new Date()
+  private channelRunner: ScheduledChannelRunner | null = null
+  /** Channel jobs whose Group could not be reached, until when: only `channels.ready` or their next time tries again, never a tick by itself. */
+  private readonly waitingChannels = new Map<string, number>()
+  /** Grows with each change that can let a waiting one run. A run that began before it is not held back after it. */
+  private channelChanges = 0
   /** The profile's saved keys, by name; without it a job that names keys runs as if they were stored. */
   private keyStore: { has(name: string): boolean } | null = null
   /** The inbox's record of runs; without it runs are only in each job's history. */
@@ -217,6 +234,45 @@ export class ScheduledJobService extends EventEmitter {
       }
     }
     if (resumed) this.emitUpdated()
+  }
+
+  setChannelRunner(runner: ScheduledChannelRunner | null): void {
+    this.channelRunner = runner
+  }
+
+  /**
+   * The schedules of Group channels. They run on this scheduler, but the Automations page, the agents' schedule tools,
+   * the CLI and other computers neither see nor change them: each posts as its owner, who alone manages it in the channel.
+   */
+  readonly channels = {
+    list: (): ScheduledJob[] => this.store.listJobs().filter((job) => job.channel),
+    create: (input: Parameters<ScheduledJobStore['createJob']>[0] & { channel: ScheduledJobChannel }, id: string): ScheduledJob => {
+      this.lifecycle.assertAccepting()
+      return this.store.createJob(input, { id })
+    },
+    update: (id: string, patch: Pick<ScheduledJob, 'channel' | 'schedule'> & { nextRunAt?: string | null }): boolean => this.changeChannel(id, () => this.store.updateJob(id, patch)),
+    pause: (id: string): boolean => this.changeChannel(id, () => this.store.pauseJob(id)),
+    resume: (id: string, starter: Starter): boolean => this.changeChannel(id, () => this.store.resumeJob(id, starter)),
+    remove: (id: string): boolean => this.changeChannel(id, () => this.store.deleteJob(id)),
+    /** A Group may be reachable again: what waited for one is tried once more, now. */
+    ready: (): void => {
+      this.channelChanges += 1
+      if (!this.waitingChannels.size) return
+      this.waitingChannels.clear()
+      this.wake()
+    }
+  }
+
+  private changeChannel(id: string, change: () => unknown): boolean {
+    this.lifecycle.assertAccepting()
+    if (!this.isChannelJob(id) || !change()) return false
+    this.channelChanges += 1
+    this.waitingChannels.delete(id)
+    return true
+  }
+
+  private isChannelJob(id: string): boolean {
+    return Boolean(this.store.getJob(id)?.channel)
   }
 
   /** Runs after every tick of this process (bot upkeep); its failure never stops the scheduler. */
@@ -292,7 +348,7 @@ export class ScheduledJobService extends EventEmitter {
     this.lifecycle.assertAccepting()
     const secrets = this.requireWebhookSecrets()
     const job = this.store.getJob(id)
-    if (!job) throw new ScheduledWebhookError(`Job not found: ${id}`)
+    if (!job || job.channel) throw new ScheduledWebhookError(`Job not found: ${id}`)
     if (job.trigger?.webhook) throw new ScheduledWebhookError('This job already has a webhook. Rotate its secret to get a new one.')
     // An agent-added automation takes requests only once kept; a bot and a one-time job never do.
     const refusal = requestRefusal(job)
@@ -464,12 +520,12 @@ export class ScheduledJobService extends EventEmitter {
   }
 
   listJobs(): ScheduledJob[] {
-    return this.store.listJobs().map((job) => this.withLiveStatus(job))
+    return this.store.listJobs().filter((job) => !job.channel).map((job) => this.withLiveStatus(job))
   }
 
   getJob(id: string): ScheduledJob | undefined {
     const job = this.store.getJob(id)
-    return job ? this.withLiveStatus(job) : undefined
+    return job && !job.channel ? this.withLiveStatus(job) : undefined
   }
 
   /**
@@ -516,6 +572,7 @@ export class ScheduledJobService extends EventEmitter {
 
   updateJob(id: string, patch: Partial<ScheduledJob>): ScheduledJob | null {
     this.lifecycle.assertAccepting()
+    if (this.isChannelJob(id)) return null
     // The live status is derived when listed; a patch that carries it back never stores it.
     const { liveStatus: _status, liveThreadId: _thread, ...stored } = patch
     const job = this.editBotSchedule(id, () => this.store.updateJob(id, stored))
@@ -525,6 +582,7 @@ export class ScheduledJobService extends EventEmitter {
 
   deleteJob(id: string): boolean {
     this.lifecycle.assertAccepting()
+    if (this.isChannelJob(id)) return false
     const deleted = this.store.deleteJob(id)
     if (deleted) this.emitUpdated()
     return deleted
@@ -532,6 +590,7 @@ export class ScheduledJobService extends EventEmitter {
 
   pauseJob(id: string, reason?: string, resumeAt?: string): ScheduledJob | null {
     this.lifecycle.assertAccepting()
+    if (this.isChannelJob(id)) return null
     const job = this.editBotSchedule(id, () => this.store.pauseJob(id, reason, resumeAt))
     if (job) this.emitUpdated()
     return job
@@ -539,6 +598,7 @@ export class ScheduledJobService extends EventEmitter {
 
   resumeJob(id: string, starter: Starter): ScheduledJob | null {
     this.lifecycle.assertAccepting()
+    if (this.isChannelJob(id)) return null
     const job = this.editBotSchedule(id, () => this.store.resumeJob(id, starter))
     if (job) this.emitUpdated()
     return job
@@ -546,6 +606,7 @@ export class ScheduledJobService extends EventEmitter {
 
   /** Keep: an agent-added automation loses only its end (`ScheduledJobStore.keepJob`). */
   keepJob(id: string, starter: Starter): ScheduledJob | null {
+    if (this.isChannelJob(id)) return null
     this.store.keepJob(id, starter)
     const job = this.store.getJob(id) ?? null
     this.emitUpdated()
@@ -554,6 +615,7 @@ export class ScheduledJobService extends EventEmitter {
 
   extendJob(id: string, starter: Starter, days?: number): ScheduledJob | null {
     this.lifecycle.assertAccepting()
+    if (this.isChannelJob(id)) return null
     const job = this.store.extendJob(id, starter, days)
     if (job) this.emitUpdated()
     return job
@@ -561,6 +623,7 @@ export class ScheduledJobService extends EventEmitter {
 
   triggerJob(id: string, starter: Starter): ScheduledJob | null {
     this.lifecycle.assertAccepting()
+    if (this.isChannelJob(id)) return null
     const job = this.store.triggerJob(id, starter)
     if (job) this.emitUpdated()
     return job
@@ -767,7 +830,7 @@ export class ScheduledJobService extends EventEmitter {
       // runs per tick, not every overdue job in the same second; the rest stay due and follow shortly.
       this.sweepWebhookPayloadsIfDue()
       let saved = false
-      const dueJobs = this.store.claimDueJobs(tickAt, { limit: MAX_STARTS_PER_TICK, skipJobIds: new Set(this.inFlight.keys()), ...(this.downtime ? { downtime: this.downtime } : {}), onSaved: () => { saved = true } })
+      const dueJobs = this.store.claimDueJobs(tickAt, { limit: MAX_STARTS_PER_TICK, skipJobIds: new Set([...this.inFlight.keys(), ...[...this.waitingChannels].filter(([, until]) => tickAt.getTime() < until).map(([id]) => id)]), ...(this.downtime ? { downtime: this.downtime } : {}), onSaved: () => { saved = true } })
       // What the tick changed (a job that ended at its time, a timed pause that ended, a claim) is told like any other change.
       if (saved) this.emitUpdated()
       if (dueJobs.length >= MAX_STARTS_PER_TICK) this.scheduleCatchUp()
@@ -974,7 +1037,47 @@ export class ScheduledJobService extends EventEmitter {
     if (lasting && this.store.pauseJob(job.id, lasting)) this.emitUpdated()
   }
 
+  /** A Group channel's occurrence. The claim is held until its message is posted or it is clear that it won't be. */
+  private async executeChannelJob(job: ScheduledJob & { channel: ScheduledJobChannel }): Promise<void> {
+    const claim = job.runClaim
+    if (!claim) return
+    const { token } = claim
+    const changes = this.channelChanges
+    this.waitingChannels.delete(job.id)
+    const { at, expired } = latestDue(job.schedule, claim.occurrenceKey, this.clock())
+    const still = () => {
+      if (this.lifecycle.stopping) return false
+      try {
+        const now = this.store.getJob(job.id)
+        return now?.enabled === true && now.runClaim?.token === token && now.channel?.sealed === job.channel.sealed
+      } catch {
+        return false
+      }
+    }
+    let result: ChannelRunResult
+    try {
+      result = expired
+        ? { kind: 'skipped', reason: 'Mousse was closed or offline then.' }
+        : this.channelRunner
+          ? await this.channelRunner.run({ jobId: job.id, channel: job.channel, at, still })
+          : { kind: 'waiting' }
+    } catch (error) {
+      result = { kind: 'skipped', reason: 'It could not run.' }
+      console.warn('a channel schedule could not run', { jobId: job.id, error: error instanceof Error ? error.name : 'unknown' })
+    }
+    if (result.kind === 'waiting') {
+      if (this.store.releaseClaim(job.id, token)) this.ownedRunClaims.delete(job.id)
+      const next = computeNextRun(job.schedule, at)
+      if (changes === this.channelChanges) this.waitingChannels.set(job.id, next ? Date.parse(next) : Infinity)
+      return
+    }
+    const reason = result.kind === 'sent' ? undefined : result.reason
+    if (this.store.finishBotClaim(job.id, token, { occurrenceAt: at, ...(reason ? { skipped: reason } : {}) }, this.clock())) this.ownedRunClaims.delete(job.id)
+    if (result.kind === 'ended') this.store.pauseJob(job.id, result.reason)
+  }
+
   private async executeJob(job: ScheduledJob): Promise<void> {
+    if (job.channel) return this.executeChannelJob(job as ScheduledJob & { channel: ScheduledJobChannel })
     if (job.bot) {
       try {
         this.executeBotJob(job as ScheduledJob & { bot: NonNullable<ScheduledJob['bot']> })
