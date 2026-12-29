@@ -85,21 +85,6 @@
       ],
       "claimedAt": "2026-12-29T16:16:02.297Z",
       "expiresAt": "2026-12-29T19:16:02.297Z"
-    },
-    {
-      "task": "tinyasr-local-dictation",
-      "session": "pc-edd4ed-642498",
-      "machine": "pc-edd4ed",
-      "branch": "tinyasr-local-dictation",
-      "paths": [
-        "src/shared/dictation.ts",
-        "src/renderer/dictation",
-        "src/main/localModels",
-        "native/tinyasr-wasm",
-        "scripts/build-tinyasr-wasm.mjs"
-      ],
-      "claimedAt": "2026-12-29T18:26:55.791Z",
-      "expiresAt": "2026-12-29T20:26:55.791Z"
     }
   ]
 }
