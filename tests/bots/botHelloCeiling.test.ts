@@ -48,7 +48,7 @@ function hello(lane: 'chat' | 'run', catalogue: 'search' | 'use_tool') {
 describe('a bot\'s hello', () => {
   // Pin the full, platform-neutral instructions and public tool declarations for each lane.
   it.each([
-    ['chat', 'd552a37c8082901f6bc5a5ba2559f8884fab943e1e9497f60677a83b484befc9'],
+    ['chat', '711acfb82816a79f4720a97e1d707ce744aba566fd2f06d930c5702a7cb28abd'],
     ['run', '45e250a9087213e20b92637ae9ff7e5d7b5fe79ceb76d828598a53bfd14add9d']
   ] as const)('the full prompt for the %s lane on Codex and Pi matches its digest', (lane, digest) => {
     const { listed, system } = hello(lane, 'use_tool')

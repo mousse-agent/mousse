@@ -141,6 +141,11 @@ it('work cut because it ran out of room hands back the reply it was writing, not
   expect(settled).toEqual({ text: 'So far: the computer is called studio.' })
 }, 60_000)
 
+it('a chat turn that writes nothing after its last call hands over what it wrote before it', async () => {
+  const { settled, ids } = await botTurn(async (input) => notesThenCalls(input), { lane: 'chat' })
+  expect(settled).toMatchObject({ text: NOTE, messageId: ids[1] })
+}, 60_000)
+
 it('a turn hands over the reply before its final one, so a silent end can keep it', async () => {
   const { settled, ids } = await botTurn(async (input) => {
     const whole = `${notesThenCalls(input)}\n\n[SILENT]`
