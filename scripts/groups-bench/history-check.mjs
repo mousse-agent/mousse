@@ -8,9 +8,7 @@
 // made to fail from outside: Jo's way to the server is held or cut, or the server is stopped. Nothing in the app is
 // changed. SIMULATED, and only that: the days that messages are old for the end of the retention (`age`).
 import { randomBytes } from 'node:crypto'
-import { once } from 'node:events'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { connect, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -19,6 +17,7 @@ import { Desktop } from './desktop.mjs'
 import { NativeDevice } from './device.mjs'
 import { Failed, sleep, until } from './lib.mjs'
 import { readChannels } from './record.mjs'
+import { Relay } from './relay.mjs'
 import { Server } from './server.mjs'
 
 const { values: option } = parseArgs({ options: { server: { type: 'string' }, out: { type: 'string' } } })
@@ -36,50 +35,6 @@ const GROUP = 'Harbour Bakery'
 const FIRST = 300, MISSED = 90
 /** So many of the oldest are past the retention in the end. */
 const AGED = 200
-
-/** Jo's way to the server: plain bytes both ways, which the TLS between the two goes through unopened. */
-class Way {
-  pairs = new Set()
-  async start(server) {
-    this.listener = createServer((down) => {
-      down.on('error', () => {})
-      if (this.away) return void down.destroy()
-      const up = connect(server.port, server.ip)
-      const pair = { down, up }
-      this.pairs.add(pair)
-      const end = () => (down.destroy(), up.destroy(), this.pairs.delete(pair))
-      up.on('error', end).on('close', end)
-      down.on('close', end)
-      down.pipe(up)
-      up.on('data', (data) => (this.waiting ? this.waiting.push([down, data]) : down.write(data)))
-    })
-    this.listener.listen(0, '127.0.0.1')
-    await once(this.listener, 'listening')
-    this.port = this.listener.address().port
-  }
-  /** Answers wait until `letThrough`: a slow network. */
-  hold() {
-    this.waiting = []
-  }
-  letThrough() {
-    const all = this.waiting ?? []
-    this.waiting = undefined
-    for (const [down, data] of all) down.write(data)
-  }
-  /** No connection stands and none can be made, until `mend`. */
-  cut() {
-    this.away = true
-    this.waiting = undefined
-    for (const { down, up } of this.pairs) down.destroy(), up.destroy()
-  }
-  mend() {
-    this.away = false
-  }
-  stop() {
-    this.cut()
-    this.listener?.close()
-  }
-}
 
 const results = []
 async function check(name, act, { stops = false } = {}) {
@@ -100,7 +55,8 @@ const must = (ok, why) => {
 }
 
 const server = new Server({ binary: resolve(option.server), folder: place('server'), log: log('server') })
-const way = new Way()
+/** Jo's way to the server. The server takes a connection only under its own address, so the relay makes its own to it. */
+const way = new Relay({ device: 'app', server })
 const desktop = new Desktop({ home: place('jo'), log: log('app') })
 let mina, sam
 const picture = (name) => desktop.picture(join(out, name + '.png'))
@@ -207,7 +163,7 @@ try {
   let group, members
   await check(`the server, the Group and a channel with ${FIRST} messages are there, and the app is open`, async () => {
     await server.prepare()
-    await way.start(server)
+    await way.start()
     const joFolder = await desktop.makeProfile()
     const keys = { mina: await server.keygen('mina.key'), jo: await server.keygen('jo.key'), sam: await server.keygen('sam.key') }
     ;({ group } = await server.makeGroup({ name: GROUP, owner: 'Mina', ownerKey: 'mina.key', member: 'Jo', memberPublicKey: keys.jo }))
@@ -295,14 +251,14 @@ try {
   })
 
   await check(`${MISSED} messages missed while the app was cut off are all reached, with every one before them`, async () => {
-    way.cut()
+    way.leave()
     try {
       await until('the app says that it is not connected', 60_000, async () => (await desktop.reconnecting()) || undefined)
       const last = all().at(-1)
       await write(MISSED, { from: FIRST + 1 })
       must((await look()).ids.at(-1) === last, 'the app shows a message that it can not have')
     } finally {
-      way.mend()
+      way.reach()
     }
     await looks('the latest message shows', 60_000, ({ ids }) => ids.at(-1) === all().at(-1))
   })
