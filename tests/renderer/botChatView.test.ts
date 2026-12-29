@@ -305,7 +305,10 @@ describe('the transcript', () => {
   })
 
   it('a message on its way joins its group, and shows its time with a small clock beside it, never "Sending…"', async () => {
-    fake.chats.inbox = [message(1, { id: 'o1', author: 'owner', at: new Date().toISOString(), text: 'First' })]
+    // Both within one minute, or each would keep its time.
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-11-12T10:00:10.000Z') })
+    onTestFinished(() => { vi.useRealTimers() })
+    fake.chats.inbox = [message(1, { id: 'o1', author: 'owner', at: '2026-11-12T10:00:00.000Z', text: 'First' })]
     await open()
     vi.mocked(fake.client.send).mockImplementationOnce(() => new Promise(() => {}))
     await type(box(), 'Second')

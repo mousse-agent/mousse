@@ -121,7 +121,10 @@ it('keeps a bot chat where its scroll controller puts it: a tall reply at its fi
     const steps = evidence.glided.slice(1).map((top, index) => top - evidence.glided[index]).filter((step) => step !== 0)
     expect(steps.length, all).toBeGreaterThan(3)
     expect(Math.max(...steps), all).toBeLessThan(1)
-    expect(evidence.glided.at(-1)! - evidence.glided[0], all).toBeLessThan(-40)
+    const moved = evidence.glided[0] - evidence.glided.at(-1)!
+    expect(moved, all).toBeGreaterThan(40)
+    // No frame takes most of the way: two frames' worth of the glide is 42% of it.
+    expect(Math.min(...steps), all).toBeGreaterThan(-moved * 0.6)
     expect(evidence.glidedView.fromEnd, all).toBeLessThan(2)
   } finally {
     if (child?.pid && child.exitCode === null && child.signalCode === null) {

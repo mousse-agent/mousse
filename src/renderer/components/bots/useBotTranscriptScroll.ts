@@ -207,6 +207,11 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
         gliding = 0
         const element = lane()
         if (!element || s.mode !== 'follow' || s.moving) return
+        if (motionOff()) {
+          followTo(element)
+          sync()
+          return
+        }
         // A frame drawn late counts as two at most, so it does not catch up in a jump.
         const part = 1 - Math.exp(-Math.min(Math.max(now - last, 1), 33) / GLIDE_TAU_MS)
         last = now
@@ -302,7 +307,15 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
      */
     const interrupt = (stop = true) => {
       const element = lane()
-      if (!s.moving || !element) return
+      if (!element) return
+      const glided = gliding !== 0
+      glideOff()
+      if (!s.moving) {
+        if (!glided) return
+        readPlace(element)
+        sync()
+        return
+      }
       endLandingNow(true)
       s.moving = undefined
       if (stop && s.smooth && typeof element.scrollTo === 'function') {

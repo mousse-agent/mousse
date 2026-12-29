@@ -923,7 +923,8 @@ function BotTurnBody({ botId, botName, live, activationId, onSize, follow }: { b
   const { doing, more } = live
   // Work's bubble writes nothing: the chat turn's reply streams into the chat's own bubble only.
   const streamed = useBotLiveReply(botId)
-  const reply = live.work || live.wordsAbove ? undefined : streamed
+  // Words that fold away stay as they were: the turn may be writing its next reply by now.
+  const reply = live.work || live.wordsAbove || live.leaving ? undefined : streamed
   // Each reply of the turn is paced from its own start. Until the next reply's first word is whole, the words before it
   // stay: once words show, the bubble never goes back to the dots while the turn writes.
   const flowing = useFlowingText(showChatOnly(reply?.text ?? '', { live: true }), true, reply?.messageId ?? '')
@@ -1022,10 +1023,13 @@ export const WORK_AFTER_POST_MS = 1500
 /** The live bubble of the lead job: the job, the key its bubble is drawn under, and its fallback line. */
 interface WorkBubble { lead: BotPresenceLead; key: string }
 
+/** A row's key that stays the same as the owner's message goes from sending to sent. */
+const sentKey = (row: BotChatRow): string => (row.kind === 'message' && row.message.clientRequestId ? pendingId(row.message.clientRequestId) : rowKey(row))
+
 interface WordsAbove { message: BotChatMessage; live: BotLive; before: string; starts: boolean }
 
 /**
- * The turn's words that stand above what the owner wrote since (`before`, that row's key). When they go without being
+ * The turn's words that stand above what the owner wrote since (`before`, that row's `sentKey`). When they go without being
  * posted (the turn became work, whose bubble says them), they fold away where they stand instead of vanishing. Posted
  * means a message of that turn newer than every message there was when they came to stand above.
  */
@@ -1753,11 +1757,11 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   const endLive = useMemo<BotLive>(() => (wordsAbove ? { ...live, ...(live.waiting ? {} : { doing: '' }), wordsAbove: true } : live), [wordsAbove, live])
   const liveMessage = useMemo<BotChatMessage>(() => ({ id: replyKeys.live, seq: -1, at: '', author: 'bot', kind: 'text', text: '', chips: [], ...(turn ? { activationId: turn } : {}) }), [replyKeys.live, turn])
   const aboveMessage = useMemo<BotChatMessage | undefined>(() => (replyKeys.above ? { ...liveMessage, id: replyKeys.above } : undefined), [replyKeys.above, liveMessage])
-  const aboveNow = useMemo<WordsAbove | undefined>(() => (aboveMessage && shown[wordsAt] ? { message: aboveMessage, live, before: rowKey(shown[wordsAt]!), starts: wordsStart } : undefined), [aboveMessage, live, shown, wordsAt, wordsStart])
+  const aboveNow = useMemo<WordsAbove | undefined>(() => (aboveMessage && shown[wordsAt] ? { message: aboveMessage, live, before: sentKey(shown[wordsAt]!), starts: wordsStart } : undefined), [aboveMessage, live, shown, wordsAt, wordsStart])
   const above = useWordsAbove(aboveNow, shown)
   // The owner's messages right above (false) and under (true) words that stood between them.
   const apart = useRef(new Map<string, boolean>())
-  const aboveAt = above ? shown.findIndex((row) => rowKey(row) === above.before) : -1
+  const aboveAt = above ? shown.findIndex((row) => sentKey(row) === above.before) : -1
   // A reply of the turn just posted: typing shows again only if the turn still works a moment later.
   const posted = !writing && turn && last?.kind === 'message' && last.message.author === 'bot' && last.message.activationId === turn ? last.message.id : undefined
   const [quietDone, setQuietDone] = useState<string>()
@@ -1943,9 +1947,9 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
           if (inAway && !awayOpen) return <Fragment key={key}>{heading}{null}</Fragment>
           // The owner's first message under the bot's words starts a group, and the message before them keeps its time;
           // both stay so when the words go, or the chat would move once more.
-          if (index === wordsAt || index === wordsAt - 1) apart.current.set(message.id, index === wordsAt)
-          const starts = place.starts || apart.current.get(message.id) === true
-          const time = place.time || apart.current.get(message.id) === false
+          if (index === wordsAt || index === wordsAt - 1) apart.current.set(sentKey(row), index === wordsAt)
+          const starts = place.starts || apart.current.get(sentKey(row)) === true
+          const time = place.time || apart.current.get(sentKey(row)) === false
           const sending = index >= rows.length
           // The owner's reply always shows what it answers, so its quote stays from sending to sent. The bot's reply
           // shows it unless that is the message right above it.
