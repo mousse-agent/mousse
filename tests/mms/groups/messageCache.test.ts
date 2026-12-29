@@ -699,6 +699,25 @@ describe('kept Group messages', () => {
     }
   }, 30_000)
 
+  it('stay the newest 240 of a channel read back to its start, and say only which messages are past their time', async () => {
+    const s = server()
+    s.retentionDays = 1
+    let now = Date.now()
+    const app = await readAll(s, { now: () => now })
+    now += DAY / 2
+    s.messages.set(`${G}/${GENERAL}`, s.texts(300))
+    await app.read()
+    for (let before = 289; before > 1; before -= 12) await app.groups.call('groups.history', { groupId: G, channelId: GENERAL, before: String(before) })
+    expect(app.texts()).toEqual(s.texts(300).slice(60))
+    const again = start(s, { now: () => now })
+    await again.list()
+    expect(again.texts()).toEqual(s.texts(300).slice(60))
+    now += DAY / 2
+    app.cache.sweep()
+    // A window shows 4 to 60 too, which are not kept here: they were read half a day ago.
+    expect(app.told).toContainEqual({ groupId: G, channelId: GENERAL, before: '4' })
+  })
+
   it('stay within a number of channels and a size', async () => {
     const s = server()
     const channels = Array.from({ length: CACHED_CHANNELS + 2 }, (_, i) => hex(0xf000 + i))
@@ -849,8 +868,8 @@ describe('kept Group messages', () => {
     expect(app.texts()).toEqual(s.texts(30).slice(18))
     now += DAY / 2
     app.cache.sweep()
-    // Messages 1 to 3 are not kept any more, and their day is over on every screen.
-    expect(app.told).toContainEqual({ groupId: G, channelId: GENERAL, before: '19' })
+    // Messages 1 to 3 are not kept any more, and their day is over on every screen. The others still have half a day.
+    expect(app.told).toContainEqual({ groupId: G, channelId: GENERAL, before: '4' })
     expect(app.texts()).toEqual(s.texts(30).slice(18))
   })
 
