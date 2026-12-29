@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { joinGroupHistory } from '../../shared/groupHistory'
+import { GROUP_CACHED_MESSAGES, joinGroupHistory } from '../../shared/groupHistory'
 import type { GroupCachedPage, GroupCalls, GroupForgotten, GroupInfo, GroupMethod, GroupPage, GroupSummary } from '../../shared/groups'
 import type { MessageVault } from './messageVault'
 import { validCached } from './validation'
@@ -362,8 +362,9 @@ function people(from: Pick<GroupInfo, 'members' | 'bots'> | undefined, messages:
   }
 }
 
-/** The newest messages that fit one file. */
-function fitted(messages: GroupPage['messages']) {
+/** The newest messages that fit one file, by count and by size. */
+function fitted(all: GroupPage['messages']) {
+  const messages = all.slice(-GROUP_CACHED_MESSAGES)
   let size = 0
   let from = messages.length
   while (from > 0) {

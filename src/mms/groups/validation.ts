@@ -2,7 +2,7 @@ import type { ResponderCalls } from '../../shared/groupResponders'
 import type { GroupAudience, GroupPermissionCalls, GroupPermissionMethod } from '../../shared/groupPermissions'
 import { validDraftInput } from './private/drafts'
 import { GROUP_FILE_CHUNK, isGroupFileName, isGroupFileSize, isGroupFileType, type GroupFileCalls, type GroupFileMethod } from '../../shared/groupFiles'
-import { GROUP_HISTORY_LIMIT } from '../../shared/groupHistory'
+import { GROUP_CACHED_MESSAGES } from '../../shared/groupHistory'
 import {
   isGroupMessageBody,
   isGroupMessageText as text,
@@ -323,7 +323,7 @@ const cachedPage = exact(
     head: count,
     members: list(member, 'memberId', ANY),
     bots: list(bot, 'botId', ANY),
-    messages: list(message, 'messageId', GROUP_HISTORY_LIMIT)
+    messages: list(message, 'messageId', GROUP_CACHED_MESSAGES)
   },
   { floor: count }
 )
