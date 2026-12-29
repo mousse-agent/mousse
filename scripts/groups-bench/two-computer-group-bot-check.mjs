@@ -565,16 +565,27 @@ try {
   })
 
   await check('allowed to, it answers once, from B', async () => {
-    const rights = await desktopA.request('groups.rights.read', { groupId: aGroupId, botId })
-    const { rolesVersion } = await desktopA.request('groups.roles.list', { groupId: aGroupId }).then((r) => ({ rolesVersion: r.version })).catch(() => ({}))
+    // Only a real press may change who can use a bot, so it goes through the screens as a person does it.
+    await desktopA.openChannel('Harbour Bakery', 'general')
+    if (!(await desktopA.has('Agent settings of ' + BOT))) await desktopA.click('Channel info')
+    await desktopA.click('Agent settings of ' + BOT)
+    await until('Agent settings open', 20_000, async () => (await desktopA.js(`!!document.querySelector('.group-agent [data-about-page="use"]')`)) || undefined)
+    await until('A shows on which computer it runs', 20_000, async () => /AGIbook/.test(await desktopA.js(`document.querySelector('.group-agent')?.innerText ?? ''`)) || undefined)
+    await picture('2c-agent-settings')
+    const use = await desktopA.js(`(() => { const r = document.querySelector('.group-agent [data-about-page="use"]').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 } })()`)
+    for (const type of ['mousePressed', 'mouseReleased']) await desktopA.send('Input.dispatchMouseEvent', { type, ...use, button: 'left', clickCount: 1 })
+    await until('Can use opens', 20_000, async () => (await desktopA.js(`!!document.querySelector('[role=radiogroup][aria-label="Answer questions"]')`)) || undefined)
+    await press(desktopA, 'radio', 'Everyone', '[role=radiogroup][aria-label="Answer questions"]')
+    await picture('2d-can-use')
     await desktopA.armConsent()
-    // The window comes to the front a moment later, and only one that is there is asked.
-    await sleep(1_000)
-    const saved = await coded(desktopA, 'groups.rights.save', {
-      groupId: aGroupId, botId, opId: id(), expectedVersion: rights.version, about: rights.about ?? '', skills: [],
-      abilities: [{ abilityId: 'answer', version: 1, to: [{ kind: 'everyone' }] }], ...(rights.personal && rolesVersion ? { rolesVersion } : {})
+    await desktopA.click('Save')
+    await until('A has saved who can use it', 30_000, async () => {
+      const said = await desktopA.js(`document.querySelector('.group-agent [data-about-page="use"]')?.innerText ?? ''`)
+      if (/Not saved|Needs review|Not confirmed|Couldn’t save/.test(said)) throw new Failed('the app says: ' + said)
+      return (said && !/Saving/.test(said)) || undefined
     })
-    must(!saved.code, 'who may ask was not saved: ' + saved.code)
+    const given = await desktopA.request('groups.rights.read', { groupId: aGroupId, botId })
+    must(given.abilities.some((one) => one.abilityId === 'answer' && one.to.some((to) => to.kind === 'everyone')), 'nobody was given it: ' + JSON.stringify(given.abilities))
     model.resetStats()
     const { replies, before, from } = await asks('And when does the oven come?')
     await until('the bot answers', 60_000, async () => (await replies()).length > before || undefined, 100)
