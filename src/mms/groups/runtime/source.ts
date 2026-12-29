@@ -132,7 +132,7 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
     if (!session?.still()) {
       if (!allowRenew) throw new DomainRpcError('cannot_check', 'Group permissions could not be confirmed.')
       return !signal?.aborted && session?.watch
-        ? { readRenewal: makeReadRenewal(session.watch, () => true) }
+        ? { readRenewal: makeReadRenewal(session.watch, () => true, undefined, new DomainRpcError('cannot_check', 'Group permissions could not be confirmed.')) }
         : {}
     }
     if (opts.watch && session.watch !== opts.watch)
@@ -146,7 +146,7 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
     if (signal?.aborted || !session.still()) {
       if (!allowRenew) throw new DomainRpcError('cannot_check', 'Group permissions could not be confirmed.')
       return !signal?.aborted && session.watch
-        ? { readRenewal: makeReadRenewal(session.watch, () => true) }
+        ? { readRenewal: makeReadRenewal(session.watch, () => true, undefined, new DomainRpcError('cannot_check', 'Group permissions could not be confirmed.')) }
         : {}
     }
     const bound = (session: Session): RoleRuntime => ({

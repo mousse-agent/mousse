@@ -237,6 +237,7 @@ it('answers groups.personal.list, groups.roles.list, groups.private.list and gro
         })
         .mockResolvedValueOnce(f.makePrivate(f.s1Life.signal, 2))
     } else {
+      // s0 returned early before privateSession; only the renewed s1 opens a sealed reader.
       f.permissionSession.mockReset()
       f.permissionSession
         .mockImplementationOnce(async () => {
@@ -244,6 +245,8 @@ it('answers groups.personal.list, groups.roles.list, groups.private.list and gro
           return s0
         })
         .mockResolvedValueOnce(s1)
+      f.privateSession.mockReset()
+      f.privateSession.mockResolvedValueOnce(f.makePrivate(f.s1Life.signal, 2))
     }
     const params = method === 'groups.private.list' ? { groupId, channelId } : { groupId }
     const result = await f.dispatch(method, params)
@@ -289,17 +292,54 @@ it('never retries a write in the gap or a live-session refusal', async () => {
   expect(denied.permissionSession).toHaveBeenCalledTimes(1)
   await denied.service.close()
 
-  // A write (groups.private.send) is never retried by registerPermissions.
+  // A write (groups.private.send) is never retried by registerPermissions, and keeps cannot_check.
   const write = harness()
+  let statusCalls = 0
   write.permissionSession.mockResolvedValueOnce(write.s0())
-  write.privateSession.mockResolvedValueOnce(write.makePrivate(write.s0Life.signal, 1))
+  write.privateSession.mockResolvedValueOnce({
+    lifetime: write.s0Life.signal,
+    call: vi.fn(async (op: string) => {
+      if (op === 'groups.private.channels') return { groupId, memberId, ownerId: memberId, channelIds: [channelId] }
+      if (op === 'groups.private.list') {
+        return {
+          conversations: [{
+            groupId, channelId, conversationId: 'e'.repeat(32), startedBy: memberId,
+            head: '1', floor: '0', count: 0, unread: 0,
+            audience: { everyone: false, laterReadEarlier: false, version: 1, readers: [{ memberId, name: 'Mina', why: 'you' }], bots: [] }
+          }],
+          partial: false
+        }
+      }
+      if (op === 'groups.private.status' || op === 'groups.private.send') {
+        statusCalls++
+        write.endFirst()
+        throw new DomainRpcError('cannot_check', 'ended')
+      }
+      throw new DomainRpcError('not_available', op)
+    })
+  })
   write.liveOwner.mockResolvedValueOnce(write.makeOwner(write.first.port))
   await expect(write.dispatch('groups.private.send', {
     groupId, conversationId: 'e'.repeat(32), clientMessageId: 'f'.repeat(32), text: 'hello', mentions: [], audienceVersion: 1
   })).rejects.toMatchObject({ code: 'cannot_check' })
+  expect(statusCalls).toBe(1)
   expect(write.permissionSession).toHaveBeenCalledTimes(1)
   expect(write.watchReady).not.toHaveBeenCalled()
   await write.service.close()
+
+  // A write arriving after the session already ended during resolve keeps cannot_check (never not_available).
+  const writeGap = harness()
+  const gapSession = writeGap.s0()
+  writeGap.permissionSession.mockImplementationOnce(async () => {
+    writeGap.endFirst()
+    return gapSession
+  })
+  await expect(writeGap.dispatch('groups.private.send', {
+    groupId, conversationId: 'e'.repeat(32), clientMessageId: 'f'.repeat(32), text: 'hello', mentions: [], audienceVersion: 1
+  })).rejects.toMatchObject({ code: 'cannot_check' })
+  expect(writeGap.permissionSession).toHaveBeenCalledTimes(1)
+  expect(writeGap.watchReady).not.toHaveBeenCalled()
+  await writeGap.service.close()
 })
 
 it('discards a stale reply from the ended session and answers from the renewed session', async () => {
