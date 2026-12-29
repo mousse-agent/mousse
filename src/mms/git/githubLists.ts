@@ -14,10 +14,10 @@ const RECENT_DAYS = 7
 /** GitHub refuses a search with more. */
 const MAX_TEXT = 200
 
-const PULL_FIELDS = 'number title url state isDraft headRefName updatedAt mergedAt reviewDecision mergeable author{login} labels(first:6){nodes{name color}} statusCheckRollup{contexts(first:1){checkRunCountsByState{state count} statusContextCountsByState{state count}}}'
+const PULL_FIELDS = 'number title url state isDraft headRefName updatedAt mergedAt reviewDecision mergeable author{login avatarUrl(size:48)} labels(first:6){nodes{name color}} statusCheckRollup{contexts(first:1){checkRunCountsByState{state count} statusContextCountsByState{state count}}}'
 /** Whether it may be merged is slow to ask: it doubles the time of a full page. */
 const MERGE_FIELD = ' mergeStateStatus'
-const ISSUE_FIELDS = 'number title url state stateReason createdAt closedAt author{login} labels(first:6){nodes{name color}} closedByPullRequestsReferences(first:2){nodes{number url repository{nameWithOwner}}}'
+const ISSUE_FIELDS = 'number title url state stateReason createdAt closedAt author{login avatarUrl(size:48)} labels(first:6){nodes{name color}} closedByPullRequestsReferences(first:2){nodes{number url repository{nameWithOwner}}}'
 
 interface Search {
   part: RepositoryListPart
@@ -104,6 +104,7 @@ function listedRow(kind: RepositoryListKind, node: Fields): ListedRow[] {
     title: text(node.title),
     url: text(node.url),
     author: text(object(node.author).login) || 'ghost',
+    photo: text(object(node.author).avatarUrl) || null,
     labels: gitHubLabels(nodes(node.labels))
   }
   if (!page.number || !page.url || (state !== 'open' && state !== 'closed' && state !== 'merged')) return []

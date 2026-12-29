@@ -19,6 +19,7 @@ import { InLinkContext, RemarkImage, RemarkVideo, useAttachedVideo } from './Pul
 import { REMARK_HTML, breakLines, mayHoldEmojiCodes, rehypePlainFormatting, rehypeRemark, textOf } from './pullRequestMarkdownTree'
 import { useKept } from './pullRequestPanelMemory'
 import { openExternalUrl, remarkLink, type RemarkLink, type RemarkPage } from './pullRequestPanelLogic'
+import { taskAt } from './pullRequestTasks'
 
 /** The page the remarks shown are on, and what a click on one of their links does; without it links go to the person's browser. */
 export interface RemarkLinks extends RemarkPage {
@@ -26,6 +27,24 @@ export interface RemarkLinks extends RemarkPage {
 }
 
 export const RemarkLinksContext = createContext<RemarkLinks | null>(null)
+
+/** The text drawn and what ticks a box of it, by where its item starts there; null where it is only read. */
+export const TaskTicksContext = createContext<{ text: string; onTick: (at: number, done: boolean) => void } | null>(null)
+
+function TaskBox({ node, checked }: { node?: Element; checked?: boolean }) {
+  const ticks = useContext(TaskTicksContext)
+  const at = node?.properties.dataTask as number | undefined
+  const task = ticks && at !== undefined ? taskAt(ticks.text, at) : null
+  return (
+    <input
+      type="checkbox"
+      aria-label={task?.words}
+      checked={checked === true}
+      disabled={!task}
+      onChange={(event) => ticks?.onTick(at!, event.target.checked)}
+    />
+  )
+}
 
 /** The name of the remark drawn, unique in the panel: what is open in it is remembered under it. */
 const RemarkNameContext = createContext('')
@@ -127,6 +146,7 @@ const components: Components = {
     const math = readMathClass(className)
     return math ? <MathInline tex={String(children ?? '')} display={math.display} delimiter={math.delimiter} /> : <code>{children}</code>
   },
+  input: TaskBox,
   pre: Fence,
   blockquote: Quote,
   details: Details,

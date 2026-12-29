@@ -181,10 +181,25 @@ describe('pull request methods through the daemon protocol', () => {
       expect(JSON.stringify(model.mock.calls[0][0])).toContain('Add a thing')
     })
 
-    it('reads and sends nothing until a model is chosen', async () => {
-      const { read, model } = setUp(async () => ({ text: '' }))
-      await expect(guide()).rejects.toMatchObject({ code: 'pull_request_guide_no_model' })
-      expect([read.mock.calls, model.mock.calls]).toEqual([[], []])
+    // The diff goes only to a model the person chose: the title model, else the one their thread runs.
+    it.each<[string, { title?: true; thread?: true; single?: boolean }, string | null]>([
+      ['a title model', { title: true }, 'gpt-big'],
+      ['a title model, in a thread on another model', { title: true, thread: true, single: true }, 'gpt-big'],
+      ['only the thread’s model', { thread: true, single: true }, 'gpt-of-the-thread'],
+      ['only a thread whose model can’t take a single request', { thread: true, single: false }, null],
+      ['neither', { single: true }, null]
+    ])('is written with %s', async (_name, { title, thread, single = false }, expected) => {
+      const { read, model } = setUp(async () => ({ text: JSON.stringify({ steps: [{ title: 'The change', files: ['a.ts'] }] }) }))
+      const harness = (mms.orchestrator as unknown as { harness: Required<Pick<HarnessGateway, 'admitsOneShot'>> }).harness
+      vi.spyOn(harness, 'admitsOneShot').mockImplementation((_instance, id) => single && id === 'gpt-of-the-thread')
+      if (title) choose()
+      const { id: threadId } = mms.threads.createThread('Task A')
+      await client.request('threads.setModel', { threadId, model: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-of-the-thread' } })
+      const asking = guide(thread ? { threadId } : {})
+      if (expected) await expect(asking).resolves.toMatchObject({ guide: { steps: [{ title: 'The change' }] } })
+      else await expect(asking).rejects.toMatchObject({ code: 'pull_request_guide_no_model' })
+      expect(model.mock.calls.map(([request]) => request.selection.model)).toEqual(expected ? [expected] : [])
+      expect(read).toHaveBeenCalledTimes(expected ? 1 : 0)
     })
 
     it.each<[string, () => Promise<{ text: string }>, string]>([

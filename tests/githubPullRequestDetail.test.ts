@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ExecutableRunner } from '../src/mms/git/ghRunner'
 import { assertGitAllowed, GitPolicyError } from '../src/mms/git/gitPolicy'
 import { CONVERSATION_COMMENT_EDITS_JQ, GitHubCodeHost, LINE_COMMENT_JQ, parseCheckRuns, parseConversationCommentEditsPage, parsePullRequestDetail, PULL_REQUEST_FACTS_JQ, PULL_REQUEST_VIEW_JQ, PullRequestReadError } from '../src/mms/git/GitHubCodeHost'
+import { readPageActivity } from '../src/mms/git/githubRemarks'
 import type { PullRequestIdentity } from '../src/shared/pullRequests'
 import { isTrustedAssociation } from '../src/shared/pullRequestSeed'
 
@@ -419,4 +420,14 @@ describe('GitHubCodeHost.getPullRequestDetail failures', () => {
     expect(whole.lineCommentsError).toBeUndefined()
     expect(lines(whole)).toBeGreaterThan(100)
   })
+})
+
+it('asks how far a pull request is behind its base in the one request for what is around its remarks', async () => {
+  const run = vi.fn(async (_file: string, args: readonly string[]) => ok(JSON.stringify({ viewer: 'ada', permission: 'WRITE', behind: args.some((arg) => arg.startsWith('query=') && arg.includes('behindBy')) ? 12 : null })))
+  const read = (kind: 'pull' | 'issue') => readPageActivity(run as unknown as ExecutableRunner, identity, kind)
+  expect((await read('pull'))?.behind).toBe(12)
+  // The host's own name of the branch: one of a fork has no other in this repository.
+  expect(run.mock.lastCall![1]).toContain('head=refs/pull/7/head')
+  expect((await read('issue'))?.behind).toBeNull()
+  expect(run).toHaveBeenCalledTimes(2)
 })

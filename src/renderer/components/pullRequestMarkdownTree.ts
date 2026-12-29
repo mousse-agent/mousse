@@ -114,6 +114,7 @@ export function rehypeRemark({ page, emoji, math }: RemarkTreeOptions): (tree: R
           child.properties.dataPlace = details++
           break
         case 'blockquote': markNote(child); break
+        case 'li': markTask(child); break
         case 'a':
           nameAddress(child, page, host)
           visit(child, true, depth + 1)
@@ -216,6 +217,16 @@ function nameAddress(link: Element, page: RemarkPage | null, host: URL | null): 
   } else if (kind === 'commit' && /^[0-9a-f]{7,40}$/i.test(name) && !url.search && !url.hash) {
     link.children = [text(`${elsewhere ? `${elsewhere}@` : ''}${shortCommit(name)}`)]
   }
+}
+
+/** A task's box knows where its item starts in the text, so ticking it can find it there. */
+function markTask(item: Element): void {
+  const start = item.position?.start.offset
+  if (start === undefined || !(item.properties.className as string[] | undefined)?.includes('task-list-item')) return
+  const isElement = (child: ElementContent): child is Element => child.type === 'element'
+  const first = item.children.find(isElement)
+  const box = first?.tagName === 'p' ? first.children.find(isElement) : first
+  if (box?.tagName === 'input') box.properties.dataTask = start
 }
 
 const NOTE = /^\s*\[!(note|tip|important|warning|caution)\]\s*$/i

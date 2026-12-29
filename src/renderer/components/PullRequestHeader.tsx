@@ -296,7 +296,7 @@ export function MergeStateStrip({ detail, actions }: { detail: PullRequestDetail
   return (
     <div className="pr-head-strip" data-tone={strip.tone} role="status">
       <Icon size={15} strokeWidth={1.8} aria-hidden="true" />
-      <span className="pr-head-strip-text">{strip.lead && <span className="pr-head-wide">{strip.lead} </span>}<span className="pr-head-strip-why">{strip.text}</span></span>
+      <span className="pr-head-strip-text">{strip.lead && <span className="pr-head-wide">{strip.lead} </span>}<span className="pr-head-strip-why">{strip.text}</span>{strip.note && <span className="pr-head-wide pr-head-strip-note">{strip.note}</span>}</span>
       {actions && strip.action === 'ready' && (
         <button type="button" className="pr-panel-action" onClick={() => void actions.change({ type: 'draft', draft: false })}>Ready for review</button>
       )}

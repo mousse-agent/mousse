@@ -152,6 +152,14 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     sources: ['src/shared/pullRequestText.ts', 'src/renderer/components/PullRequestMarkdown.tsx']
   },
   {
+    label: 'Photos of people on pull requests and issues (GitHub)',
+    kind: 'contacted',
+    hosts: ['avatars.githubusercontent.com'],
+    when: 'When the GitHub tab shows someone: in a list, on a pull request or issue, or in its list of people to ask.',
+    sends: 'a request for the small copy of that person\'s photo, as GitHub\'s own page makes.',
+    sources: ['src/shared/pullRequestText.ts', 'src/renderer/components/PullRequestPickers.tsx']
+  },
+  {
     label: 'Pictures a pull request changes (GitHub)',
     kind: 'contacted',
     hosts: ['raw.githubusercontent.com'],

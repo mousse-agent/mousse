@@ -32,10 +32,10 @@ function github(files: Entry[], contents: Record<string, string | Buffer> = {}) 
     const answer = (value: unknown) => ({ stdout: JSON.stringify(value), stderr: '' })
     if (endpoint === 'graphql') {
       const older = args.includes('before=older')
-      const commit = (oid: string, message: string) => ({ commit: { oid, message, committedDate: '2026-12-01T10:00:00Z', author: { name: 'Ada', user: older ? null : { login: 'ada' } }, statusCheckRollup: older ? null : { state: 'SUCCESS' } } })
+      const commit = (oid: string, title: string, body = '') => ({ commit: { oid, message: { title, body }, committedDate: '2026-12-01T10:00:00Z', author: { name: 'Ada', user: older ? null : { login: 'ada' } }, statusCheckRollup: older ? null : { state: 'SUCCESS' } } })
       return answer(older
         ? { totalCount: 3, pageInfo: { hasPreviousPage: false, startCursor: 'first' }, nodes: [commit(OLDEST, 'Start')] }
-        : { totalCount: 3, pageInfo: { hasPreviousPage: true, startCursor: 'older' }, nodes: [commit(ONE, 'Middle'), commit(HEAD, 'Newest')] })
+        : { totalCount: 3, pageInfo: { hasPreviousPage: true, startCursor: 'older' }, nodes: [commit(ONE, 'Middle'), commit(HEAD, 'Newest', '\nWhy it is.\n\n- and how\n')] })
     }
     const path = endpoint.replace('repos/acme/app/', '')
     if (path === 'pulls/7') return answer({ head: state.head, base: BASE, files: files.length })
@@ -125,7 +125,7 @@ describe('what can be read through a pull request', () => {
     await host.listPullRequestFiles(identity, { commit: ONE })
     expect(await host.readPullRequestFile(identity, { path: 'a.ts', headSha: ONE, commit: ONE })).toMatchObject({ original: { content: 'before\n' }, modified: { content: 'after\n' } })
     const first = await host.listPullRequestCommits(identity)
-    expect(first).toMatchObject({ total: 3, before: 'older', commits: [{ sha: HEAD, title: 'Newest', author: 'ada', checks: 'passing' }, { sha: ONE }] })
+    expect(first).toMatchObject({ total: 3, before: 'older', commits: [{ sha: HEAD, title: 'Newest', body: 'Why it is.\n\n- and how', author: 'ada', checks: 'passing' }, { sha: ONE, body: '' }] })
     expect(await host.listPullRequestCommits(identity, { before: 'older' })).toMatchObject({ before: null, commits: [{ sha: OLDEST, author: 'Ada', checks: null }] })
   })
 

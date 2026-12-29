@@ -218,6 +218,21 @@
   line-height: 1;
 }
 
+/* The letter stays under it until it has loaded, so nothing moves. */
+.pr-person-photo {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  background: var(--pane-surface, var(--bg-primary));
+  object-fit: cover;
+}
+
+.pr-person-photo[data-loading] {
+  opacity: 0;
+}
+
 .pr-person-mark {
   position: absolute;
   right: -4px;
@@ -352,6 +367,11 @@
   min-width: 0;
   padding: 4px 0;
   overflow-wrap: anywhere;
+}
+
+.pr-head-strip-note {
+  margin-left: 10px;
+  color: var(--text-secondary);
 }
 
 .pr-head-strip .pr-panel-action {

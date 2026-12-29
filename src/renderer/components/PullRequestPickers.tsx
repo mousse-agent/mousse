@@ -1,9 +1,10 @@
-import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useContext, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import type { IssueDetail, IssueLabel } from '../../shared/issues'
 import type { PullRequestChange, PullRequestChoiceKind, PullRequestChoices, PullRequestTarget } from '../../shared/pullRequestChanges'
 import type { PullRequestDetail } from '../../shared/pullRequests'
 import { ipcErrorLine } from '../lib/errorText'
 import { Check, Clock, Plus, Search, Tag, X } from '../lib/icons'
+import { PeopleHostContext, photoEnded, photoLoaded, photoOf, rememberPhotos } from './peoplePhotos'
 import { reviewersOf, sameName, type Reviewer } from './pullRequestHeaderLogic'
 import { CardPopover } from './sideCard/CardPopover'
 import { branchSearchAria } from './sideCard/gitSectionLogic'
@@ -14,17 +15,29 @@ export interface PageActions {
   target: PullRequestTarget
   /**
    * Shows a change at once and sends it; resolves with why the host refused it, else null. The page says why too, unless
-   * `onRefused` says it was said where the change was made.
+   * `onRefused`, given the reason and its code, says it was said where the change was made.
    */
-  change: (change: PullRequestChange, labels?: readonly IssueLabel[], onRefused?: (reason: string) => boolean) => Promise<string | null>
+  change: (change: PullRequestChange, labels?: readonly IssueLabel[], onRefused?: (reason: string, code: string | null) => boolean) => Promise<string | null>
 }
 
 type Page = PullRequestDetail | IssueDetail
 
 const HUES = 5
 
-/** A person as their initial in a colour of their own, with where their review stands. */
-export function PersonMark({ name, mark = null, outdated = false }: { name: string; mark?: Reviewer['mark']; outdated?: boolean }) {
+/** Over the letter once it has loaded; the letter stays where it can't be. */
+function Photo({ address }: { address: string }) {
+  const [state, setState] = useState<'loading' | 'loaded' | 'failed'>(() => (photoLoaded(address) ? 'loaded' : 'loading'))
+  if (state === 'failed') return null
+  const end = (how: 'loaded' | 'failed') => () => {
+    photoEnded(address, how)
+    setState(how)
+  }
+  return <img className="pr-person-photo" src={address} alt="" data-loading={state === 'loading' || undefined} draggable={false} loading="lazy" decoding="async" referrerPolicy="no-referrer" onLoad={end('loaded')} onError={end('failed')} />
+}
+
+/** A person as their photo, or as their initial in a colour of their own, with where their review stands. `photo` is its address, when it was read with `name`. */
+export function PersonMark({ name, photo, mark = null, outdated = false }: { name: string; photo?: string | null; mark?: Reviewer['mark']; outdated?: boolean }) {
+  const address = photoOf(useContext(PeopleHostContext), name, photo)
   let sum = 0
   for (const character of name.toLowerCase()) sum = (sum * 31 + character.charCodeAt(0)) % 997
   // A team is known by its own name, not its organization's.
@@ -33,6 +46,7 @@ export function PersonMark({ name, mark = null, outdated = false }: { name: stri
   return (
     <span className={`pr-person chat-color-${sum % HUES}`} aria-hidden="true">
       {initial}
+      {address && <Photo key={address} address={address} />}
       {mark && <span className="pr-person-mark" data-mark={mark} data-outdated={outdated || undefined}><Glyph size={8} strokeWidth={3} /></span>}
     </span>
   )
@@ -73,6 +87,7 @@ export function useChoices(target: PullRequestTarget, what: PullRequestChoiceKin
     window.mousse.pullRequests.choices(target, what).then(
       (choices) => {
         remembered.set(key, choices)
+        rememberPhotos(target.host, choices.photos)
         if (shown) setRead({ choices, error: null })
       },
       (error: unknown) => { if (shown) setRead((before) => ({ ...before, error: ipcErrorLine(error) })) }

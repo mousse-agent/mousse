@@ -68,12 +68,13 @@ export function WatchButton({ threadId, number }: { threadId: string; number: nu
   const due = status?.nextCheckAt ? Date.parse(status.nextCheckAt) : null
   useEffect(() => {
     if (!open) return
-    setNow(Date.now())
-    const timer = setInterval(() => {
+    const look = () => {
       const at = Date.now()
       setNow(at)
       if (due !== null && due <= at) ask.current()
-    }, 1_000)
+    }
+    look()
+    const timer = setInterval(look, 1_000)
     return () => clearInterval(timer)
   }, [open, due])
 

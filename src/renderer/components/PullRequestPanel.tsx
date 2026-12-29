@@ -44,13 +44,14 @@ import { AskContext, usePageAsk, type AskTools } from './PullRequestAsk'
 import { CommentDock, ReviewBar } from './PullRequestDock'
 import { ChecksSection } from './PullRequestChecks'
 import { FailedReadNotice } from './PullRequestNotices'
-import { Description } from './PullRequestPanelParts'
+import { Description, savesTasks } from './PullRequestPanelParts'
 import { WatchButton } from './PullRequestWatch'
 import { RemarkToolsContext, SelectedThreadContext, usePageTools } from './PullRequestRemarks'
 import type { SuggestionCheckout } from './applySuggestion'
 import { JumpContext, PanelMemoryContext, panelMemory, useKept, useKeptRef } from './pullRequestPanelMemory'
 import { remarkHash, takePanelMerge, tookPanelRemark, useAskedRemark } from './pullRequestPanelRequests'
 import { PageSegments, type PageSegment } from './pullRequestFiles/PageSegments'
+import { PeopleHostContext, rememberPhotos } from './peoplePhotos'
 import { PullRequestCommitsView } from './pullRequestFiles/PullRequestCommitsView'
 import { usePlacedLines } from './pullRequestFiles/placeLines'
 import './pullRequestFiles/pullRequestFiles.css'
@@ -71,6 +72,7 @@ import {
 import {
   GIT_BUSY_REASON,
   elsewherePullRequestRow,
+  gitErrorCode,
   gitErrorMessage,
   pullRequestRows,
   type GitAction,
@@ -258,7 +260,9 @@ function PanelPage({ of, tools: given, now, compact, below, staleError, newCommi
       {newCommits && <NewCommits {...newCommits} />}
     </>
   )
-  const description = editing ? <DescriptionEditor editing={editing} /> : <Description of={page} onEdit={actions && (() => edit('body'))} />
+  const { viewer, canWrite } = page.activity ?? { viewer: null, canWrite: false }
+  const saveTasks = actions && (canWrite || viewer?.toLowerCase() === page.author.toLowerCase()) ? savesTasks(actions, (body) => ({ type: 'text', body })) : null
+  const description = editing ? <DescriptionEditor editing={editing} /> : <Description of={page} onEdit={actions && (() => edit('body'))} saveTasks={saveTasks} />
   return (
     <SelectedThreadContext.Provider value={selected}>
       {frame(of.kind === 'pull' && actions && segment === 'files' ? (
@@ -327,6 +331,7 @@ export function PullRequestPanelView({
 }: PullRequestPanelViewProps) {
   const shown = state.kind === 'ready' ? state.detail : state.kind === 'issue' ? state.issue : null
   const shownUrl = shown?.url ?? null
+  useMemo(() => { if (shown) rememberPhotos(shown.identity.host, shown.activity?.photos) }, [shown?.activity?.photos])
   const memory = useMemo(() => (shownUrl ? panelMemory(shownUrl) : null), [shownUrl])
   const scroller = useRef<HTMLDivElement>(null)
   // Coming back to a pull request finds it where it was left; another one starts where that one was.
@@ -382,6 +387,7 @@ export function PullRequestPanelView({
   if (state.kind === 'ready' || state.kind === 'issue') {
     const of: HostPage = state.kind === 'ready' ? { kind: 'pull', page: state.detail } : { kind: 'issue', page: state.issue }
     return (
+      <PeopleHostContext.Provider value={of.page.identity.host}>
       <AskContext.Provider value={ask}>
       <RemarkToolsContext.Provider value={pageTools}>
         <PanelMemoryContext.Provider value={memory}>
@@ -406,6 +412,7 @@ export function PullRequestPanelView({
         </PanelMemoryContext.Provider>
       </RemarkToolsContext.Provider>
       </AskContext.Provider>
+      </PeopleHostContext.Provider>
     )
   }
   return frame(state.kind === 'loading'
@@ -542,7 +549,7 @@ export function PullRequestPanel({ viewed }: { viewed: ViewedPullRequest }) {
         if (change.type === 'update-branch') expectCommits(false)
         const reason = gitErrorMessage(error)
         // The form that holds the text says it itself.
-        if (change.type !== 'text' && !onRefused?.(reason)) setRefused({ key: targetKey, reason })
+        if (!onRefused?.(reason, gitErrorCode(error)) && change.type !== 'text') setRefused({ key: targetKey, reason })
         return reason
       }
     }
