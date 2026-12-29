@@ -9,6 +9,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Your own bot can use tools again when you ask it in a Group, and any bot there can answer in several messages. Other people never get your bot's tools.
 - Bots in a Group can now ask each other for help by mentioning one another. A bot answers only if you may ask it yourself.
 - A Read-only device keeps the projects you ticked when you change it to Full or Off and back, in Settings, Devices. Before, it went back to all projects.
+- "Interrupted" and "Stopped" now show on the answer that was cut off, with the time it really worked.
 - A thread's earlier answers stay in view when a finished task wakes it. Replies with pictures never fold away.
 - The Pull request tab is now called GitHub. It lists your project's pull requests, with the ones that wait on you first, and its issues. You can search or paste a link, and each one you open gets its own tab.
 - You can now comment, reply, react and send a review from Mousse, and change labels, reviewers, assignees, the title and the description of a pull request or issue.
@@ -26,11 +27,15 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In a Group's Channel info, Rollup now summarizes the channel's recent messages for you. Only you see it, or have it posted in the channel at set times. Private conversations are never part of it.
 - In a Group's Channel info, Schedules now lets you have your bot asked in that channel at set times. It posts as you, and pauses if you or the bot lose access.
 - In a Group's Channel info, a plus beside Bots now opens a short menu: Create group bot or Add my bot.
+- Your own messages in a Group channel no longer count as unread for you.
 - The thread you used last now has a faint shade in the thread list, so you can find it again.
 - You can now pick which of your devices see each bot, in Settings, Devices or in the bot's settings. The device needs Full access first.
 - Changing what a device may do in Settings, Devices now takes effect as you pick it, with an Undo. It asks first only when that would stop running work.
 - A bot's settings have a new, simpler look: everything on one short list, each opening its own page.
 
+- An automation now keeps one thread for all its runs, so each run knows the ones before. Pick "A new thread each run" in its details if you want the old way.
+- You can ask for an automation in the chat you are in, or in a fork of it.
+- Archiving a thread no longer stops its automation, and deleting one no longer deletes it. It goes on in a new thread that starts with its last results.
 - An automation that deletes itself while it runs no longer shows as working forever.
 - Automations now read like a mailbox: what is running, new and earlier on the left, and one run beside it with its steps, what it said and the files it made. Steps move on as they happen, you can answer a question right there, and short files show without opening them.
 - Repeat this… and the + in Automations now start a normal thread where you say what to automate. Its draft stays in view there until you turn it on.

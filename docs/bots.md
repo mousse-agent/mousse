@@ -715,11 +715,11 @@ Every bot has `settings_read` and `settings_set` without asking (bot-threads pla
 
 ## Schedule work in your threads
 
-Every bot has the scheduled-job tools a thread's agent has without asking (`schedule_list`, `schedule_create`, `schedule_update`, `schedule_pause`, `schedule_run`, `schedule_delete`): a job that runs a turn in one of the owner's threads (`threadId`) or starts a new thread per run in one of their projects (`projectId`, since a bot has no project of its own). It is no longer a permission; a grant that still lists `schedules` loads unchanged and gives nothing more. Something only the bot does at a time stays `bot_schedule_add`.
+Every bot has the scheduled-job tools a thread's agent has without asking (`schedule_list`, `schedule_create`, `schedule_update`, `schedule_pause`, `schedule_run`, `schedule_delete`): a job that runs a turn in one of the owner's threads (`threadId`) or in a thread of its own in one of their projects (`projectId`, since a bot has no project of its own). It is no longer a permission; a grant that still lists `schedules` loads unchanged and gives nothing more. Something only the bot does at a time stays `bot_schedule_add`.
 
 - **No Allow.** A bot's jobs are made at once, as any agent's are. The profile's limits on agent jobs (how many, how often, how long they live) hold as for any agent.
 - **Whose jobs.** A bot sees and changes only the jobs it made, whichever of its turns made them: they are filed under its chat thread (`AppToolHost.botHomeOf`). A job is bound only to a thread the bot may reach (`botThreadReach`).
-- **Which turns.** `schedule_list` in every main turn; making, changing, pausing, running and removing a job only in a turn that may act on threads (`threadsActOf`); a chat turn that may not is offered them all the same and refused at the call, with why (`BOT_SCHEDULES_NOT_OWNER_TEXT`). Never a consult or a subagent. Its jobs run in Full access when they open a new thread for each run, and in the thread's mode when they run in one.
+- **Which turns.** `schedule_list` in every main turn; making, changing, pausing, running and removing a job only in a turn that may act on threads (`threadsActOf`); a chat turn that may not is offered them all the same and refused at the call, with why (`BOT_SCHEDULES_NOT_OWNER_TEXT`). Never a consult or a subagent. Its jobs run in Full access when they make their own thread, and in the thread's mode when they run in one of the owner's.
 
 ## Use secrets you give it
 
