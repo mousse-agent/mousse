@@ -67,37 +67,48 @@ export function isCurrentHelperScope(
 
 // --- PROVISIONAL Net helper port (shapes per Net owner note; final after Net #232/#233) ---
 
+export interface HelperFreshListOk extends HelperScope {
+  readonly state: 'ok'
+  readonly fresh: true
+  readonly list: string
+  readonly chain: string
+  readonly not_after: number
+  readonly order: { readonly epoch: number; readonly sequence: number }
+  readonly list_issued_at: number
+  readonly issued_at: number
+  readonly verified_online_at: number
+  /** Base64url `mousse-plus-fresh-v1` proof bound to the requested challenge. */
+  readonly fresh_envelope: string
+}
+
+export interface HelperListStateReply<S extends string> extends HelperScope {
+  readonly state: S
+}
+
 export type HelperFreshListReply =
-  | ({
-      readonly state: 'ok'
-      readonly fresh: true
-      readonly list: string
-      readonly chain: string
-      readonly not_after: number
-      readonly order: { readonly epoch: number; readonly sequence: number }
-      readonly list_issued_at: number
-      readonly issued_at: number
-      readonly verified_online_at: number
-      /** Base64url `mousse-plus-fresh-v1` proof bound to the requested challenge. */
-      readonly fresh_envelope: string
-    } & HelperScope)
-  | ({
-      readonly state: 'unavailable' | 'invalid_challenge' | 'key_changed' | 'none'
-    } & HelperScope)
+  | HelperFreshListOk
+  | HelperListStateReply<'unavailable'>
+  | HelperListStateReply<'invalid_challenge'>
+  | HelperListStateReply<'key_changed'>
+  | HelperListStateReply<'none'>
+  | HelperListStateReply<'expired'>
+
+export interface HelperRefreshListOk extends HelperScope {
+  readonly state: 'ok'
+  readonly list: string
+  readonly chain: string
+  readonly not_after: number
+  readonly order: { readonly epoch: number; readonly sequence: number }
+  readonly list_issued_at: number
+  readonly verified_online_at: number
+}
 
 export type HelperRefreshListReply =
-  | ({
-      readonly state: 'ok'
-      readonly list: string
-      readonly chain: string
-      readonly not_after: number
-      readonly order: { readonly epoch: number; readonly sequence: number }
-      readonly list_issued_at: number
-      readonly verified_online_at: number
-    } & HelperScope)
-  | ({
-      readonly state: 'unavailable' | 'key_changed' | 'none'
-    } & HelperScope)
+  | HelperRefreshListOk
+  | HelperListStateReply<'unavailable'>
+  | HelperListStateReply<'key_changed'>
+  | HelperListStateReply<'none'>
+  | HelperListStateReply<'expired'>
 
 /** PROVISIONAL: exact shape of `account.groups.bind` reply is pending Net #232/#233. */
 export type HelperBindReply =

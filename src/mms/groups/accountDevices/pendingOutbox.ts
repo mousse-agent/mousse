@@ -208,7 +208,9 @@ export class PendingTicketOutbox {
         existing.writerEndpoint === input.writerEndpoint &&
         existing.secret === input.secret
       ) {
-        if (input.binding !== undefined) existing.binding = input.binding
+        if (input.binding !== undefined && existing.binding !== input.binding) {
+          this.entries.set(key, { ...existing, binding: input.binding })
+        }
         return { added: false, key, persisted: this.persist() }
       }
       this.entries.set(key, {

@@ -200,17 +200,19 @@ export function evaluateFirstLinkGate(input: FirstLinkGateInput): FirstLinkGateR
   if (!isCurrentHelperScope(reply, input.currentScope)) {
     return { allowed: false, state: 'stale_scope', reason: 'helper reply account or link is stale', requestNewChallengeOnNextTrigger: false }
   }
-  if (reply.state === 'unavailable') {
-    return { allowed: false, state: 'plus_unreachable', reason: 'Plus is unreachable', requestNewChallengeOnNextTrigger: false }
-  }
-  if (reply.state === 'none') {
-    return { allowed: false, state: 'no_verified_list', reason: 'no online-verified list in this run', requestNewChallengeOnNextTrigger: false }
-  }
-  if (reply.state === 'key_changed') {
-    return { allowed: false, state: 'key_changed', reason: 'account signing key changed', requestNewChallengeOnNextTrigger: false }
-  }
-  if (reply.state === 'invalid_challenge') {
-    return { allowed: false, state: 'fresh_proof_invalid', reason: 'helper rejected challenge', requestNewChallengeOnNextTrigger: true }
+  if (reply.state !== 'ok') {
+    switch (reply.state) {
+      case 'unavailable':
+        return { allowed: false, state: 'plus_unreachable', reason: 'Plus is unreachable', requestNewChallengeOnNextTrigger: false }
+      case 'none':
+        return { allowed: false, state: 'no_verified_list', reason: 'no online-verified list in this run', requestNewChallengeOnNextTrigger: false }
+      case 'key_changed':
+        return { allowed: false, state: 'key_changed', reason: 'account signing key changed', requestNewChallengeOnNextTrigger: false }
+      case 'invalid_challenge':
+        return { allowed: false, state: 'fresh_proof_invalid', reason: 'helper rejected challenge', requestNewChallengeOnNextTrigger: true }
+      case 'expired':
+        return { allowed: false, state: 'list_expired', reason: 'list is past not_after', requestNewChallengeOnNextTrigger: false }
+    }
   }
 
   // Never allow a list seen earlier in the process or without a fresh proof bound to this challenge.
@@ -428,9 +430,18 @@ export function evaluateRefreshList(input: {
   if (!isCurrentHelperScope(reply, input.currentScope)) {
     return { ok: false, state: 'stale_scope', recheckRights: true }
   }
-  if (reply.state === 'unavailable') return { ok: false, state: 'plus_unreachable', recheckRights: true }
-  if (reply.state === 'none') return { ok: false, state: 'no_verified_list', recheckRights: true }
-  if (reply.state === 'key_changed') return { ok: false, state: 'key_changed', recheckRights: true }
+  if (reply.state !== 'ok') {
+    switch (reply.state) {
+      case 'unavailable':
+        return { ok: false, state: 'plus_unreachable', recheckRights: true }
+      case 'none':
+        return { ok: false, state: 'no_verified_list', recheckRights: true }
+      case 'key_changed':
+        return { ok: false, state: 'key_changed', recheckRights: true }
+      case 'expired':
+        return { ok: false, state: 'list_expired', recheckRights: true }
+    }
+  }
   if (
     typeof reply.verified_online_at !== 'number' ||
     !Number.isFinite(reply.verified_online_at) ||
