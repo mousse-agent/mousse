@@ -204,9 +204,10 @@ describe('without asking again by time', () => {
   it('reads the bots once when told that one changed here, and never otherwise', async () => {
     notes()
     say('connecting')
-    await open()
-    vi.useFakeTimers()
+    // From before the window opens, so a timer that it starts counts too. It goes on by itself for what waits a moment.
+    vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
+      await open()
       const before = lists
       await act(async () => vi.advanceTimersByTimeAsync(120_000))
       expect(lists).toBe(before)
@@ -239,6 +240,24 @@ describe('without asking again by time', () => {
     await act(async () => go())
     await settle()
     expect(lists).toBe(before + 2)
+    expect(info()).toContain('Ready')
+  })
+
+  it('reads once more after the first read too, however many words came', async () => {
+    notes()
+    say('connecting')
+    let go = () => {}
+    hold = new Promise((resolve) => (go = resolve))
+    await open()
+    const first = lists
+    say('ready')
+    await tell()
+    await tell()
+    expect(lists).toBe(first)
+    hold = undefined
+    await act(async () => go())
+    await settle()
+    expect(lists).toBe(first + 1)
     expect(info()).toContain('Ready')
   })
 

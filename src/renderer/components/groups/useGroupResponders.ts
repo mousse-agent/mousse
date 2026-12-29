@@ -99,18 +99,15 @@ export function useGroupResponders(view: GroupView) {
       shown.current = null
     }
   }, [at])
-  useEffect(() => {
-    void load()
-  }, [load, revision, online])
 
   const here = read?.at === at ? read : undefined
   const listed = here?.listed
   useEffect(() => {
-    // Words that come during a read are one more read after it: that one may have seen the bots as they were.
+    // Words that come during a read, also the first, are one more read after it: that one may have seen the bots as they were.
     let reading = false
     let again = false
     let over = false
-    const heard = async () => {
+    const read = async () => {
       again = true
       if (reading) return
       reading = true
@@ -121,13 +118,14 @@ export function useGroupResponders(view: GroupView) {
       reading = false
     }
     const off = (window.mousse as Partial<typeof window.mousse> | undefined)?.chats?.onGroupBotsChanged?.((change) => {
-      if (change.groupId === groupId) void heard()
+      if (change.groupId === groupId) void read()
     })
+    void read()
     return () => {
       over = true
       off?.()
     }
-  }, [load, groupId])
+  }, [load, groupId, revision, online])
 
   /** The request that waits for an answer, for a bot or (without one) for a new bot here. */
   const waiting = (botId?: string, account = listed?.account) =>
