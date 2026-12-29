@@ -102,7 +102,7 @@ export function useMode(tickable: Tickable = [], disabled?: boolean): { question
  * What a paired device may do on the computer whose page this is, shown and changed on that computer's card. A pick is
  * saved at once. Only what can't be taken back is asked about first: work it would stop, or this computer's own access there.
  */
-export function DeviceMode({ row, now, fixed }: { row: AccessRow; /** What it may do now; nothing while nobody has picked. */ now: Draft; /** It can't be changed. */ fixed: boolean }) {
+export function DeviceMode({ row, now, fixed }: { row: AccessRow; /** What it may do now, with the projects Read-only would have; nothing while nobody has picked. */ now: Draft; /** It can't be changed. */ fixed: boolean }) {
   const { access, place: { node }, reload, sure } = usePage()
   // The newest pick, until it is saved; and what was saved, until the page has read it again.
   const [draft, setDraft] = useState<Draft>()
@@ -161,12 +161,9 @@ export function DeviceMode({ row, now, fixed }: { row: AccessRow; /** What it ma
     if (back) setDraft(undefined)
   }, [back])
 
-  // Back to Read-only: what was ticked before is ticked again.
-  const pick = (next: Draft) => setDraft(next.level === 'read' && (draft ?? held).level !== 'read' ? { ...next, projects: next.projects ?? row.ticked ?? null } : next)
-
   return (
     <div className="mode">
-      <ModeChoice label={`${row.name}’s access`} value={draft ?? held} tickable={access?.tickable ?? []} disabled={fixed} onChange={pick} />
+      <ModeChoice label={`${row.name}’s access`} value={draft ?? held} tickable={access?.tickable ?? []} disabled={fixed} onChange={setDraft} />
       {!held.level && !draft && <p className="mode-means">Off until you pick one.</p>}
       {error && (
         <p role="alert" className="chat-error">
