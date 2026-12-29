@@ -251,15 +251,17 @@ export const botFileKey = (folder: string, ref: string): string => `bot-file:${f
 /**
  * The picture at `ref` inside `folder` described for another device (`PictureInfo`), read only through the checks of
  * `openBotFile`: a link out of the folder, a file with other names or an SVG is not described, and what was described
- * of it before is forgotten, so neither a size nor a hash of a file outside ever reaches that device.
+ * of it before is forgotten, so neither a size nor a hash of a file outside ever reaches that device. `passed` hears
+ * where it is kept once the checks let it through, before its hash is read.
  */
-export async function describeBotFile(folder: string, ref: string, infos: PictureInfos): Promise<PictureInfo | undefined> {
+export async function describeBotFile(folder: string, ref: string, infos: PictureInfos, passed?: (key: string) => void): Promise<PictureInfo | undefined> {
   const key = botFileKey(folder, ref)
   const opened = await openBotFile(folder, ref).catch(() => undefined)
   if (!opened) {
     infos.forget(key)
     return undefined
   }
+  passed?.(key)
   try {
     return await infos.ofOpened(key, opened.handle)
   } finally {
@@ -271,18 +273,24 @@ export async function describeBotFile(folder: string, ref: string, infos: Pictur
  * The files a message of bot `botId` names, as another device may be told of them: the ones in the bot's files folder
  * (`folder`), and a picture anywhere that the bot's own words in that message show (`shownInOwnWords`, read with
  * `readShownPicture`). Each is described through `describeBotFile` at the place that device reads it from, so what it
- * is told is what it would read, and only once that read is done. Any other file is not described for it at all.
+ * is told is what it would read. Any other file is not described for it at all. One of these serves one read of messages.
  */
 export function devicePictureFiles(folder: string, botId: string, infos: PictureInfos): PictureFiles {
+  /** Where each file this read's checks let through is kept in `infos`. */
+  const passed = new Map<string, string>()
   return {
     file: async (path, message) => {
+      const pass = (key: string): void => void passed.set(path, key)
       const ref = botFileRef(path, botId)
-      if (ref) return describeBotFile(folder, ref, infos)
-      return message && shownInOwnWords(message, path) ? describeBotFile(dirname(path), basename(path), infos) : undefined
+      if (ref) return describeBotFile(folder, ref, infos, pass)
+      return message && shownInOwnWords(message, path) ? describeBotFile(dirname(path), basename(path), infos, pass) : undefined
     },
-    // Never from memory alone: a file described before may have become a link out since, and only a checked read can
-    // say. A picture not described in time goes without, in the fixed box its window keeps for it.
-    known: () => undefined
+    // Never from memory alone: a file described before may have become a link out since, so only one checked in this
+    // read has its size told before its hash is known.
+    known: (path) => {
+      const key = passed.get(path)
+      return key === undefined ? undefined : infos.peek(key)
+    }
   }
 }
 
