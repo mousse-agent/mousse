@@ -7,7 +7,7 @@ import { playWaitingSound } from '../src/renderer/voice/waitingSound'
 
 /** An audio context that keeps what it was asked to play; `sound` is what comes out of it. */
 function speaker() {
-  let pair = new Float32Array()
+  let played = new Float32Array()
   let from = Infinity
   let to = Infinity
   const fades: number[] = []
@@ -16,7 +16,7 @@ function speaker() {
   const context = {
     currentTime: 0,
     sampleRate: VAD_SAMPLE_RATE,
-    createBuffer: () => ({ copyToChannel: (samples: Float32Array<ArrayBuffer>) => { pair = samples } }),
+    createBuffer: () => ({ copyToChannel: (samples: Float32Array<ArrayBuffer>) => { played = samples } }),
     createBufferSource: () => source,
     createGain: () => node({ gain: { setTargetAtTime: (_: number, at: number) => { fades.push(at) } } })
   }
@@ -27,14 +27,14 @@ function speaker() {
     sound(seconds: number, gain = 1): Float32Array {
       return Float32Array.from({ length: seconds * VAD_SAMPLE_RATE }, (_, index) => {
         const at = index - Math.round(from * VAD_SAMPLE_RATE)
-        return at < 0 || index >= to * VAD_SAMPLE_RATE || (!source.loop && at >= pair.length) ? 0 : pair[at % pair.length]! * gain
+        return at < 0 || index >= to * VAD_SAMPLE_RATE || (!source.loop && at >= played.length) ? 0 : played[at % played.length]! * gain
       })
     }
   }
 }
 
-/** When each pip in `sound` starts, in seconds: sound after at least 40 ms of near silence. */
-function pips(sound: Float32Array): number[] {
+/** When each note in `sound` starts, in seconds: sound after at least 40 ms of near silence. */
+function notes(sound: Float32Array): number[] {
   const starts: number[] = []
   let quiet = Infinity
   sound.forEach((sample, index) => {
@@ -61,12 +61,12 @@ async function hears(sound: Float32Array) {
 }
 
 describe('the waiting sound', () => {
-  it('starts half a second into the wait, then sounds two pips every 1.7 seconds for as long as it takes', () => {
+  it('starts half a second into the wait, then sounds three notes every 3 seconds for as long as it takes', () => {
     const { context, sound } = speaker()
     playWaitingSound(context)
-    const starts = pips(sound(60))
-    expect(starts).toHaveLength(70)
-    starts.forEach((start, index) => expect(start).toBeCloseTo(0.5 + Math.floor(index / 2) * 1.7 + (index % 2) * 0.28, 1))
+    const starts = notes(sound(60))
+    expect(starts).toHaveLength(60)
+    starts.forEach((start, index) => expect(start).toBeCloseTo(0.5 + Math.floor(index / 3) * 3 + (index % 3) * 0.28, 1))
   })
 
   it('fades out at once when stopped', () => {
@@ -75,7 +75,7 @@ describe('the waiting sound', () => {
     context.currentTime = 0.55
     stop()
     expect(fades).toEqual([0.55])
-    expect(pips(sound(20))).toHaveLength(1)
+    expect(notes(sound(20))).toHaveLength(1)
   })
 
   it('makes no sound when the wait is over before it starts', () => {
@@ -83,7 +83,7 @@ describe('the waiting sound', () => {
     const stop = playWaitingSound(context)
     context.currentTime = 0.3
     stop()
-    expect(pips(sound(20))).toEqual([])
+    expect(notes(sound(20))).toEqual([])
   })
 
   it.each([
