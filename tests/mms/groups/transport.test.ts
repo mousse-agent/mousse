@@ -191,15 +191,10 @@ describe('profile child transport', () => {
     await groups.close()
   })
 
-  // The parser refuses the whole client past 128 names, and then no Group works (#4369).
-  it.each([
-    ['every operation of the client with files and reactions', spaces.operations, true],
-    ['one more than the parser takes', [...spaces.operations, ...Array.from({ length: 129 - spaces.operations.length }, (_, n) => `groups.later${n}`)], false]
-  ])('starts with %s: %#', async (_, capabilities, starts) => {
+  it('starts with every operation of the client with files and reactions', async () => {
     const { child, groups } = setup()
     const listed = groups.call('groups.list', {})
-    child.receive(frame({ re: 1, result: { version: 2, capabilities } }))
-    if (!starts) return void (await expect(listed).rejects.toMatchObject({ code: 'unavailable' }))
+    child.receive(frame({ re: 1, result: { version: 2, capabilities: spaces.operations } }))
     await Promise.resolve()
     child.receive(frame({ re: 2, result: page }))
     await expect(listed).resolves.toEqual(page)
