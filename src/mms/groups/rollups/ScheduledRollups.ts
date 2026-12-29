@@ -8,6 +8,7 @@ import { ensurePrivateDirectory } from '../../data/privateAcl'
 import type { SecretCodec } from '../../providers/secretCodec'
 import { refusal } from '../bots/responderWire'
 import type { ChannelRollups } from './ChannelRollups'
+import { summaryLine } from './summaryLine'
 
 export interface ScheduledRollupsDeps {
   rollups: Pick<ChannelRollups, 'create'>
@@ -20,9 +21,9 @@ export interface ScheduledRollupsDeps {
 
 /**
  * How far a schedule's rollups have come. `pending`: the words of the occurrence due at `at`, saved before they are sent,
- * so that every try of it sends the same ones. `posted`: the digest of the last rollup, which the next one leaves out.
+ * so that every try of it sends the same ones.
  */
-type Progress = { through?: string; posted?: string; pending?: { at: string; text: string; through: string } }
+type Progress = { through?: string; pending?: { at: string; text: string; through: string } }
 
 export type RollupWords = { text: string } | { nothing: true }
 
@@ -46,20 +47,14 @@ export class ScheduledRollups {
   /** What the occurrence due at `at` posts. Asked again for the same one, it answers with the same words. */
   async words(jobId: string, at: string, request: RollupRequest, names: { channel: string; owner: string }, still: () => boolean): Promise<RollupWords> {
     const progress = this.load(jobId)
-    const { pending, posted } = progress
+    const { pending } = progress
     if (pending?.at === at) return { text: pending.text }
     const label = this.deps.label(request)
     if (label === undefined) throw refusal('model_unavailable')
-    // An earlier occurrence may have arrived without a word about it: its rollup is left out as well.
-    const own = new Set([posted, pending && digest(pending.text)])
-    const rollup = await this.deps.rollups.create(request, this.over.signal, {
-      after: progress.through, own: (text) => own.has(digest(text)), still
-    })
+    const rollup = await this.deps.rollups.create(request, this.over.signal, { after: progress.through, still })
     if ('nothing' in rollup) return { nothing: true }
     const { messages, partial, through } = rollup
-    const covered = `${partial ? 'the newest ' : ''}${messages} ${messages === 1 ? 'message' : 'messages'}`
-    // It goes out under its owner's name, so it says first who wrote it.
-    const text = `Scheduled summary of #${names.channel}: ${covered}. Written by ${label}, not by ${names.owner}.\n\n${rollup.text}`
+    const text = `${summaryLine({ ...names, messages, partial, model: label })}\n\n${rollup.text}`
     this.save(jobId, { ...progress, pending: { at, text, through } })
     return { text }
   }
@@ -67,7 +62,7 @@ export class ScheduledRollups {
   /** The Group has it: the next one goes on after what it covered. */
   sent(jobId: string, at: string): void {
     const { pending } = this.load(jobId)
-    if (pending?.at === at) this.save(jobId, { through: pending.through, posted: digest(pending.text) })
+    if (pending?.at === at) this.save(jobId, { through: pending.through })
   }
 
   forget(jobId: string): void {

@@ -8,6 +8,7 @@ import { CHAT_CAPABILITY } from '../../../src/shared/chats'
 import type { RollupRequest } from '../../../src/shared/groupRollups'
 import { ChannelRollups, type RollupSince } from '../../../src/mms/groups/rollups/ChannelRollups'
 import { registerRollups } from '../../../src/mms/groups/rollups/registerRollups'
+import { summaryLine } from '../../../src/mms/groups/rollups/summaryLine'
 import type { RollupLine } from '../../../src/mms/groups/rollups/rollupModel'
 import { DomainHandlerRegistry, type DomainConnectionContext } from '../../../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../../../src/mms/protocol/handlers'
@@ -84,15 +85,21 @@ describe('What a rollup reads', () => {
     expect(at.sent[0][0].text.startsWith(first)).toBe(true)
   })
 
-  it('goes on after what an earlier run covered, without its own posts, and asks no model when nothing is new', async () => {
-    const { at, make } = world(said(20))
-    expect(await make({ after: '17', own: (text) => text === 'm19' })).toMatchObject({ messages: 2, through: '20' })
+  it('goes on after what an earlier run covered, without scheduled summaries, and asks no model when nothing is new', async () => {
+    const line = summaryLine({ channel: 'help', messages: 1, model: 'A. B: C', owner: 'Jo' })
+    const rows = said(20)
+    rows[18].text = line + '\n\nm19'
+    const { at, make } = world(rows)
+    expect(await make({ after: '17' })).toMatchObject({ messages: 2, through: '20' })
     expect(at.sent[0].map((line) => line.text)).toEqual(['m18', 'm20'])
     expect(await make({ after: '20' })).toEqual({ nothing: true, through: '20' })
-    expect(await make({ after: '19', own: (text) => text === 'm20' })).toEqual({ nothing: true, through: '20' })
+    expect(await world(rows.slice(0, 19)).make({ after: '18' })).toEqual({ nothing: true, through: '19' })
+    // Said by a person who only quotes one, or by a bot: that is no scheduled summary.
+    const quoted = [{ ...rows[0], text: 'Is this right?\n' + line }, { ...rows[1], text: '> Jo: ' + line }, { ...rows[2], text: line, botId: bot }]
+    expect(await world(quoted).make()).toMatchObject({ messages: 3 })
     expect(at.sent).toHaveLength(1)
     // The server went back to a backup: what was covered is not known any more, so it starts over.
-    expect(await make({ after: '21' })).toMatchObject({ messages: 20, through: '20' })
+    expect(await make({ after: '21' })).toMatchObject({ messages: 19, through: '20' })
     expect(await world([]).make()).toEqual({ nothing: true, through: '0' })
   })
 })

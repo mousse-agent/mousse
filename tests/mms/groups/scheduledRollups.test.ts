@@ -1,7 +1,7 @@
 /**
  * A scheduled rollup is posted once at its time, says what it is, and only while its owner may read and post there.
  * Inputs: a stop or lost answer around the send, a model that would answer differently the second time, nothing new, its
- * own earlier post, access lost before, during and after writing, a model that fails, and an edit, pause or delete while
+ * own earlier post, those of other schedules and members, messages that arrive while it is written, access lost before, during and after writing, a model that fails, and an edit, pause or delete while
  * it is written. Everything is made up: the Group is a class in this file, and no schedule or message is real.
  */
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MousseConfigStore } from '../../../src/mms/config/MousseConfigStore'
 import { ChannelRollups } from '../../../src/mms/groups/rollups/ChannelRollups'
 import type { RollupLine } from '../../../src/mms/groups/rollups/rollupModel'
+import { summaryLine } from '../../../src/mms/groups/rollups/summaryLine'
 import { ScheduledRollups } from '../../../src/mms/groups/rollups/ScheduledRollups'
 import { ChannelSchedules } from '../../../src/mms/groups/schedules/ChannelSchedules'
 import { DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
@@ -181,6 +182,41 @@ describe('what it posts', () => {
     expect(read).toEqual([['We ship on Friday', 'Who prints it?'], ['Ann prints it']])
     expect((await only()).skipped).toBeUndefined()
   })
+
+  it('never summarizes a summary, of its own, of another schedule or of another member', async () => {
+    await due()
+    await schedules.saveRollup(change({ opId: hex(31) }))
+    await scheduler.tickNow()
+    expect(group.posts).toHaveLength(2)
+    group.say(summaryLine({ channel: 'help', messages: 240, partial: true, model: 'Their model', owner: 'Ann' }) + '\n\nAll quiet')
+    for (let day = 0; day < 3; day++) {
+      now += DAY
+      await scheduler.tickNow()
+    }
+    expect(group.posts).toHaveLength(2)
+    expect(read).toHaveLength(2)
+    group.say('Ann prints it')
+    now += DAY
+    await scheduler.tickNow()
+    expect(group.posts).toHaveLength(4)
+    expect(read.slice(2)).toEqual([['Ann prints it'], ['Ann prints it']])
+  })
+
+  it('covers what was said while it was written once, in the next one', async () => {
+    await due()
+    write = async () => {
+      group.say('Said meanwhile')
+      return 'Summary'
+    }
+    await scheduler.tickNow()
+    write = async () => 'Summary'
+    for (let day = 0; day < 2; day++) {
+      now += DAY
+      await scheduler.tickNow()
+    }
+    expect(read).toEqual([['We ship on Friday', 'Who prints it?'], ['Said meanwhile']])
+    expect(group.posts).toHaveLength(2)
+  })
 })
 
 describe('posted once', () => {
@@ -196,9 +232,11 @@ describe('posted once', () => {
     await again()
     expect(group.posts.map(({ text }) => text)).toEqual([expect.stringContaining('Summary 1')])
     expect(read).toHaveLength(1)
-    now += DAY
-    await scheduler.tickNow()
-    expect(read[1]).toEqual(['Said meanwhile'])
+    for (let day = 0; day < 2; day++) {
+      now += DAY
+      await scheduler.tickNow()
+    }
+    expect(read.slice(1)).toEqual([['Said meanwhile']])
   })
 
   it('when Mousse stopped after posting and before noting it', async () => {

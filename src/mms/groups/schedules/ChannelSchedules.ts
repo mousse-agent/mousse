@@ -267,7 +267,7 @@ export class ChannelSchedules implements ScheduledChannelRunner {
     try {
       if (kept.rollup) this.deps.rollups?.sent(jobId, at)
     } catch {
-      // The next one covers the same messages again, and still leaves this one out.
+      // The next one covers the same messages again.
       console.warn('[groups] how far a rollup came could not be saved')
     }
     return this.done(jobId, { kind: 'sent' })
