@@ -187,6 +187,8 @@ try {
       })(),
       desktop.start().then(() => desktop.enter())
     ])
+    // Without it every step below would fail for this alone.
+    await until(`the app lists ${GROUP}`, 30_000, async () => ((await desktop.has('Expand ' + GROUP)) || (await desktop.has('Collapse ' + GROUP))) || undefined)
     must(written.length === FIRST && new Set(written.map((m) => m.sequence)).size === FIRST, `${written.length} messages were written`)
   }, { stops: true })
   const all = () => written.map((m) => m.messageId)
