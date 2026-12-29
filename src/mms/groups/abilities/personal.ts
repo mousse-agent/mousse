@@ -20,6 +20,8 @@ export type PersonalCatalogue = {
   members: readonly Member[]
   roles: readonly { id: string; joins: readonly RoleMembership[] }[]
   bots: readonly { mousseBotId: string; name: string; look?: string; joined: boolean }[]
+  /** The owner's bots in this Group that this profile doesn't hold: they live on another of the owner's computers. */
+  joinedElsewhere?: readonly string[]
   skills: readonly { id: string; name: string; text: string; version?: string }[]
   /** The verified owner catalogue supplies separate installation pins for reads and writes. */
   calendars: readonly { id: string; name: string; tools?: Partial<Record<'free_busy' | 'create_event', AbilityResource['tool']>> }[]
@@ -67,7 +69,8 @@ export function personalBotStore(chat: { list(): { bots: Pick<BotSummary, 'id' |
     const bots = chat.list().bots.map(({ id, name, look }) => ({
       mousseBotId: id, name, look: wireBotLook(normalizeBotLook(look)), joined: joined.includes(id)
     }))
-    return { ...snapshot, bots }
+    const here = new Set(bots.map(b => b.mousseBotId))
+    return { ...snapshot, bots, joinedElsewhere: joined.filter(id => !here.has(id)) }
   }
   return {
     async list(groupId) { return catalogue(groupId, await stream.list(groupId)) },
@@ -149,7 +152,9 @@ export class GroupPersonalBots {
 
   async list({ groupId }: List[0]): Promise<List[1]> {
     const snapshot = await this.store.list(groupId)
-    return GroupPersonalBots.choices(snapshot, groupId)
+    // Desktop only: a phone's list (`choices` alone) never learns of the bots of other computers.
+    const elsewhere = snapshot.joinedElsewhere
+    return { ...GroupPersonalBots.choices(snapshot, groupId), ...(elsewhere?.length ? { joinedElsewhere: [...elsewhere] } : {}) }
   }
 
   static choices(snapshot: PersonalCatalogue, groupId: string): List[1] {

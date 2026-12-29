@@ -9405,3 +9405,20 @@ it('shows a name and retention that changed elsewhere before either is edited ag
   expect(rename).toHaveBeenCalledWith(expect.objectContaining({ name: 'Ours' }))
   expect(section()).toBe('general')
 })
+
+it('keeps a hosted Group\'s Space on the open Group, also after its details are read again', async () => {
+  profileClient(undefined, [], { watch: true })
+  const list = api['groups.list'].bind(api)
+  const space = 'f'.repeat(32)
+  vi.spyOn(api, 'groups.list').mockImplementation(async (input) => ({
+    groups: (await list(input)).groups.map((g) => (g.groupId === 'atlas' ? { ...g, hosted: true as const, spaceId: space } : g))
+  }))
+  await openDesign()
+  await settle()
+  // `groups.info` carries neither: the sheets that ask other computers read them from the open Group.
+  expect(useGroupsStore.getState().view?.group).toMatchObject({ groupId: 'atlas', hosted: true, spaceId: space })
+  await act(async () => void (await useGroupsStore.getState().refresh()))
+  await settle()
+  expect(useGroupsStore.getState().view?.group).toMatchObject({ groupId: 'atlas', hosted: true, spaceId: space })
+  expect(useGroupsStore.getState().groups.find((g) => g.groupId === 'atlas')).toMatchObject({ spaceId: space })
+})

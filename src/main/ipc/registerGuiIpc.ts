@@ -26,6 +26,7 @@ import type { SetModelRouteInput } from '../../shared/harness/modelRoute'
 import { GROUP_FILE_METHODS } from '../../shared/groupFiles'
 import { RESPONDER_METHODS } from '../../shared/groupResponders'
 import { GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, GROUP_BOT_METHODS, GROUP_BOT_NOTES_METHODS, GROUP_REACTION_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS, GROUP_UNSENT_METHODS, HOSTED_GROUP_METHODS, type GroupForgotten, type GroupWatchEvent } from '../../shared/groups'
+import { GROUPS_COMPUTER_LOCAL_METHODS } from '../../shared/groupsComputerPersonal'
 import { NET_LOCAL_METHODS } from '../../shared/net/local'
 import { NET_ENGINE_LOCAL_METHODS } from '../../shared/netEngine/local'
 import { asksOf, createInviteAskNotices, INVITE_ASK_IPC } from '../inviteAsks'
@@ -262,7 +263,7 @@ import type {
 } from '../../shared/github'
 
 const GROUP_ACCESS_METHODS: ReadonlySet<string> = new Set(['groups.channels.create', 'groups.channels.update'])
-const GROUP_WINDOW_METHODS: ReadonlySet<string> = new Set([...GROUP_PERMISSION_METHODS, 'groups.server.review', 'groups.server.trust'])
+const GROUP_WINDOW_METHODS: ReadonlySet<string> = new Set([...GROUP_PERMISSION_METHODS, ...GROUPS_COMPUTER_LOCAL_METHODS, 'groups.server.review', 'groups.server.trust'])
 
 
 export interface GuiIpcServices {
@@ -339,6 +340,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   'groups.server.trust',
   ...GROUP_TRANSFER_METHODS,
   ...GROUP_BOT_NOTES_METHODS,
+  ...GROUPS_COMPUTER_LOCAL_METHODS,
   ...RESPONDER_METHODS,
   'groups.capabilities',
   // Bots in Group info; MMS still checks what the child advertised (Rule 7).
@@ -747,7 +749,8 @@ export function registerGuiIpc(
           reviewed = { current: () => !!current() }
           serverReviews.set(event.sender, reviewed)
         }
-        if (GROUP_CONSENT_METHODS.has(method)) {
+        const consentMethod = method === 'groups.computers.bots.add' ? 'groups.personal.add' : method
+        if (GROUP_CONSENT_METHODS.has(consentMethod)) {
           const trust = method === 'groups.server.trust'
           const review = trust ? serverReviews.get(event.sender) : undefined
           const candidate = review?.candidate
@@ -761,9 +764,9 @@ export function registerGuiIpc(
             review.candidate = undefined
           }
           const { capabilities } = await guiMms.request<{ capabilities: string[] }>('groups.capabilities', {})
-          if (!capabilities.includes(method)) throw new PlatformRequestError('not_available', 'Group request unavailable')
+          if (!capabilities.includes(consentMethod)) throw new PlatformRequestError('not_available', 'Group request unavailable')
           if (!current() || (trust && !matches())) throw new PlatformRequestError('unavailable', 'Window changed')
-          const confirmed = window.isFocused() && (!needsSystemConsent(method, params) ||
+          const confirmed = window.isFocused() && (!needsSystemConsent(consentMethod, params) ||
             (await confirmGroupChange(window, candidate) && window.isFocused()))
           if (!current() || (trust && !matches())) throw new PlatformRequestError('unavailable', 'Window changed')
           if (!confirmed) throw new PlatformRequestError('not_confirmed', 'Group change was not confirmed')

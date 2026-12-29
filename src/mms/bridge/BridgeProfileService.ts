@@ -34,6 +34,7 @@ import { DispatchService, mmsDispatchRuntime, type DispatchRuntime } from './dis
 import { ProviderEventRelay } from './routed/providerEvents'
 import { OwnerRoutes } from './routed/OwnerRoutes'
 import { PhoneGroupRoutes } from './routed/phoneGroups'
+import { ComputerGroupRoutes } from './routed/computerGroups'
 import { PeerDirectory } from './peers'
 import { ThreadRouter } from './routed/ThreadRouter'
 import { MergedLists } from './routed/mergedLists'
@@ -48,7 +49,8 @@ import { BotRouter } from './routed/BotRouter'
 import { REMOTE_BOTS_DB, SqliteRemoteBots } from './routed/remoteBotStore'
 import { RemoteAutomations } from './routed/remoteAutomations'
 import { RoutedStaging } from './routed/staging'
-import { routedNetMethod } from '../../shared/bridge/routed'
+import type { ComputerGroupMethod } from '../../shared/bridge/computerGroups'
+import { routedNetMethod, type RoutedReply } from '../../shared/bridge/routed'
 import { isBotLiveKind, type LivePosition, type LiveSubject } from '../../shared/bridge/live'
 import type { Channel } from '../netEngine/session/transport'
 import { DeviceRegistry } from '../netEngine/store'
@@ -315,10 +317,38 @@ export class BridgeProfileService {
       track: (work) => this.track(work)
     })
     phoneGroups.register()
-    net.routedFor = (caller) => phoneGroups.versions(caller)
+    // Another computer of the owner's same Mousse ID adds one of this computer's bots to a Group
+    // (`docs/plans/groups-add-bot-from-any-computer.md`).
+    const computerGroups = new ComputerGroupRoutes({
+      groups: () => services.groups,
+      rpc: rt.rpc,
+      access: rt.access,
+      devices,
+      computerPeer: (node) => services.netEngine?.accountComputerPairing(node),
+      isBotPrivate: (botId) => services.botPrivacy.private(botId),
+      computer: () => services.computer.id() ?? undefined,
+      name: (node) => this.peers.name(node, 'Another computer'),
+      onPairings: (listener) => {
+        const offPeers = this.peers.onChange(listener)
+        const offAccount = services.netEngine?.onAccountChange(listener) ?? (() => undefined)
+        return () => {
+          offPeers()
+          offAccount()
+        }
+      },
+      track: (work) => this.track(work)
+    })
+    computerGroups.register()
+    rt.access.isAccountComputer = (node) => !!services.netEngine?.accountComputerPairing(node)
+    net.routedFor = async (caller) => ({
+      ...(await phoneGroups.versions(caller)),
+      ...(await computerGroups.versions(caller))
+    })
     this.disposers.add(() => {
       net.routedFor = async () => ({})
+      rt.access.isAccountComputer = () => false
       phoneGroups.close()
+      computerGroups.close()
     })
     // Files another device sends a bot ahead of its message: kept apart from the bot's files folder until one takes them,
     // and dropped once the device no longer reaches that bot (it lost Full, the bot is private or gone,
@@ -846,6 +876,19 @@ export class BridgeProfileService {
     this.routes.pages.dropCaller(node)
     this.remote.dropPages(node)
     this.views.recheck(true)
+  }
+  /** Checks whether online same-account `node` offers `groups.computer.personal.list`. */
+  computerGroupVersion(node: NodeId, signal?: AbortSignal): Promise<number | undefined> {
+    return this.router.client.computerGroupVersion(node, signal)
+  }
+  /** Calls one of `COMPUTER_GROUP_METHODS` on `node` without going through `ROUTED_METHODS`. */
+  callComputerGroup(
+    node: NodeId,
+    method: ComputerGroupMethod,
+    params: Record<string, unknown>,
+    options?: { deadlineMs?: number; signal?: AbortSignal }
+  ): Promise<RoutedReply> {
+    return this.router.client.callComputerGroup(node, method, params, options)
   }
   /** A computer came online or went away over the engine. */
   peersChanged(): void {
