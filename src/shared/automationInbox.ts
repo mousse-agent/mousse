@@ -16,7 +16,7 @@ export function isRunLevel(value: unknown): value is RunLevel {
 
 export const RUN_LEVEL_LABELS: Record<RunLevel, string> = {
   quiet: 'Quiet',
-  fyi: 'FYI',
+  fyi: 'Done',
   look: 'Worth a look',
   needs_you: 'Needs you'
 }
@@ -237,7 +237,7 @@ export type NotifyLevel = 'needs_you' | 'look' | 'fyi' | 'every'
 export const NOTIFY_LEVEL_LABELS: Record<NotifyLevel, string> = {
   needs_you: 'Needs you',
   look: 'Worth a look',
-  fyi: 'FYI too',
+  fyi: 'Any news',
   every: 'Every run'
 }
 

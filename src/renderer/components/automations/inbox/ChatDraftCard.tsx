@@ -2,9 +2,8 @@
 // always in the automation's current state. Turn on folds it to "On · next 09:00 · Open"; runs never post here.
 import { useEffect, useMemo, useState } from 'react'
 import type { CustomToolRendererProps } from '../../../chat/components/agent-elements/types'
-import { Loader2 } from '../../../lib/icons'
-import { isRunLevel, type RunLevel } from '../../../../shared/automationInbox'
-import { LEVEL_VIEW } from './RunParts'
+import { Check, Loader2, MessageQuestion } from '../../../lib/icons'
+import { isRunLevel, RUN_LEVEL_LABELS, type RunLevel } from '../../../../shared/automationInbox'
 import { useAppStore } from '../../../stores/appStore'
 import { NewBotDialog } from '../../bots/NewBotDialog'
 import { DraftCard, DraftOnLine, NEW_BOT_KEY } from '../DraftCard'
@@ -104,7 +103,7 @@ export function reportOf(input: Record<string, unknown>, output: unknown): { lev
   return { ...(isRunLevel(source.level) ? { level: source.level } : {}), ...(typeof source.summary === 'string' ? { summary: source.summary } : {}) }
 }
 
-/** An automation run's `run_report`, in its thread: the step it is on, or the level it reported and its one line. */
+/** An automation run's `run_report`, in its thread: the step it is on, or its result, marked when it asks. */
 export function RunReportCard({ input, output, status }: CustomToolRendererProps) {
   const threadId = useAppStore((s) => s.activeThreadId)
   // A runtime that keeps neither the call's arguments nor its result (an ACP agent): the report the inbox holds for
@@ -112,7 +111,6 @@ export function RunReportCard({ input, output, status }: CustomToolRendererProps
   const held = useInboxStore((s) => s.inbox?.runs.find((run) => run.threadId === threadId && run.level))
   const given = reportOf(input, output)
   const report = given.level ? given : held ? { level: held.level, ...(held.summary ? { summary: held.summary } : {}) } : given
-  const view = report.level ? LEVEL_VIEW[report.level] : undefined
   if (status === 'error') return <p className="inbox-draft-writing" data-testid="run-report-failed">The report was not taken.</p>
   // The steps so far: the one it is on, else the last one it named.
   const steps = !given.level && Array.isArray(input.steps) ? input.steps as Array<{ text?: unknown; state?: unknown } | null> : []
@@ -120,9 +118,8 @@ export function RunReportCard({ input, output, status }: CustomToolRendererProps
   if (typeof step?.text === 'string') return <p className="inbox-run-report" data-testid="run-report-step"><span className="inbox-run-report-summary" title={step.text}>{step.text}</span></p>
   return (
     <p className="inbox-run-report" data-testid="run-report" data-level={report.level}>
-      {view?.icon}
-      <span className="inbox-run-report-level">{view ? `Reported ${view.label}` : 'Reporting…'}</span>
-      {report.summary ? <span className="inbox-run-report-summary" title={report.summary}>{report.summary}</span> : null}
+      {report.level === 'needs_you' ? <MessageQuestion size={13} aria-hidden="true" /> : report.level ? <Check size={13} aria-hidden="true" /> : <Loader2 size={13} className="inbox-spin" aria-hidden="true" />}
+      <span className="inbox-run-report-summary" title={report.level ? RUN_LEVEL_LABELS[report.level] : undefined}>{report.summary ?? (report.level ? RUN_LEVEL_LABELS[report.level] : 'Reporting')}</span>
     </p>
   )
 }

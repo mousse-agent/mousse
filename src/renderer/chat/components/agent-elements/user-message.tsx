@@ -25,7 +25,6 @@ import { SentChipContext, type SentChipFound } from "./person-markdown";
 import { WithSentQuotes } from "../../../components/QuotePill";
 import { File as FileIcon, IconPhoto } from "../../../lib/icons";
 import { useAppStore } from "../../../stores/appStore";
-import { useInboxStore } from "../../../components/automations/inbox/inboxStore";
 import { showToast } from "../../../components/ui/Toast";
 import { showQuote } from "../../../stores/chatNavigationStore";
 import { sentMessageWords } from "../../../lib/composerReply";
@@ -205,15 +204,7 @@ export const UserMessage = memo(function UserMessage({
   const agent = agentOriginOfMessage(message);
   const firstUser = Boolean((message.metadata as { firstUser?: boolean } | undefined)?.firstUser);
   const isScheduledThread = useAppStore((state) => Boolean(threadId && state.threads.find((t) => t.id === threadId)?.scheduledJobId));
-  const scheduledOpen = useAppStore((state) => state.scheduledOpen);
-  const isInboxRunThread = useInboxStore((state) => {
-    if (!scheduledOpen || !threadId || !state.openRunId) return false;
-    const run = state.inbox?.runs.find((r) => r.id === state.openRunId && r.threadId === threadId);
-    if (!run) return false;
-    const job = state.index?.items.find((item) => item.kind === "job" && item.id === run.jobId);
-    return job?.trigger !== "thread_event";
-  });
-  const collapseAutomationPrompt = firstUser && !agent && (isScheduledThread || isInboxRunThread);
+  const collapseAutomationPrompt = firstUser && !agent && isScheduledThread;
   // An agent's message or collapsed automation prompt opens in place (`OpenableRow`), so it has no fold of its own.
   const foldable = useTallEnoughToFold(textRef, text, PROMPT_FOLD_HEIGHT, undefined, agent !== undefined || collapseAutomationPrompt);
   const folded = foldable && !expanded;

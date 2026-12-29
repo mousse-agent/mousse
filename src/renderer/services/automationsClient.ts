@@ -1,5 +1,5 @@
-import type { AutomationIndex, ManagerTurn } from '../../shared/automations'
-import type { AutomationInbox, InboxCounts, TuningNote } from '../../shared/automationInbox'
+import type { AutomationIndex } from '../../shared/automations'
+import type { AutomationInbox, InboxCounts, RunAnswer, TuningNote } from '../../shared/automationInbox'
 import type { PlatformRequestApi } from '../../shared/platform'
 import type { ScheduledJob } from '../../shared/types'
 
@@ -22,15 +22,8 @@ export interface AutomationsClient {
   createDraft(projectId?: string): Promise<ScheduledJob>
   /** The person answered the draft's question; its answer goes to the manager as a message (`automations.drafts.answered`). */
   answered(draftId: string): Promise<void>
-  /** The Automation manager's hidden thread, made the first time (`automations.manager.thread`). */
-  /** The manager's thread; its next turns work in this project (else the manager's own folder). */
-  managerThread(projectId?: string): Promise<string>
-  /** How one of the manager's turns stands, by its run id (`automations.manager.turn`). */
-  managerTurn(runId: string): Promise<ManagerTurn>
   /** The person changed Who on a draft (`automations.drafts.setWho`). */
   setWho(draftId: string, who: AutomationWhoPick): Promise<void>
-  /** The person's Who for the next drafts this manager writes (`automations.drafts.nextWho`). */
-  nextWho(botId: string | undefined, who: AutomationWhoPick): Promise<void>
   /**
    * The inbox: runs, the Needs you queue, Tuning notes and this month's usage (`automations.inbox.list`), with the other
    * computers' runs by qualified id. Resolve, calibrate and remove a note by such an id to act on that computer.
@@ -38,13 +31,12 @@ export interface AutomationsClient {
   inbox(): Promise<AutomationInbox>
   /** Unresolved Needs you items assigned to the person, by project (`automations.inbox.counts`). */
   counts(): Promise<InboxCounts>
+  /** What an ended run said and made, read from its thread (`automations.inbox.answer`). */
+  answer(runId: string): Promise<RunAnswer>
+  /** The person has an ended run in front of them: it and those before it are no longer new (`automations.inbox.seen`). */
+  seen(runId: string): Promise<void>
   /** Resolve every open item of a run (`automations.inbox.resolve`). */
   resolve(runId: string): Promise<void>
-  /**
-   * Undo the last Resolve (`automations.inbox.undo`); the run it reopened. `runId`: the run whose Resolve the page
-   * offered (another computer's by qualified id, so it is undone there); a newer Resolve since leaves it.
-   */
-  undo(runId?: string): Promise<string | undefined>
   /** Too noisy / Should have told me (`automations.inbox.calibrate`); undefined when it was taken back. */
   calibrate(runId: string, kind: TuningNote['kind']): Promise<TuningNote | undefined>
   /** Remove a Tuning note (`automations.tuning.remove`). */
@@ -66,14 +58,12 @@ export function createAutomationsClient(transport: PlatformRequestApi): Automati
     discard: async (draftId) => { await transport.request('automations.drafts.discard', { draftId }) },
     createDraft: async (projectId) => (await transport.request<{ job: ScheduledJob }>('automations.drafts.create', projectId ? { projectId } : {})).job,
     answered: async (draftId) => { await transport.request('automations.drafts.answered', { draftId }) },
-    managerTurn: async (runId) => (await transport.request<{ turn: ManagerTurn }>('automations.manager.turn', { runId })).turn,
-    managerThread: async (projectId) => (await transport.request<{ threadId: string }>('automations.manager.thread', projectId ? { projectId } : {})).threadId,
     setWho: async (draftId, who) => { await transport.request('automations.drafts.setWho', { draftId, who }) },
-    nextWho: async (botId, who) => { await transport.request('automations.drafts.nextWho', { ...(botId ? { botId } : {}), who }) },
     inbox: () => transport.request<AutomationInbox>('automations.inbox.list', {}),
     counts: () => transport.request<InboxCounts>('automations.inbox.counts', {}),
+    answer: (runId) => transport.request<RunAnswer>('automations.inbox.answer', { runId }),
+    seen: async (runId) => { await transport.request('automations.inbox.seen', { runId }) },
     resolve: async (runId) => { await transport.request('automations.inbox.resolve', { runId }) },
-    undo: async (runId) => (await transport.request<{ runId?: string }>('automations.inbox.undo', runId ? { runId } : {})).runId,
     calibrate: async (runId, kind) => (await transport.request<{ note?: TuningNote }>('automations.inbox.calibrate', { runId, kind })).note,
     removeTuning: async (noteId) => { await transport.request('automations.tuning.remove', { noteId }) }
   }
