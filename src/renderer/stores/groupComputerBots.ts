@@ -144,7 +144,7 @@ export async function refreshGroupComputers(groupId: string, spaceId: string | u
     account: listed.account,
     computers: listed.computers,
     lists: nextLists,
-    pending: listed.account ? (pendingReply?.account === listed.account ? pendingReply.pending : accountChanged ? [] : prev.pending) : [],
+    pending: listed.account ? (pendingReply?.account === listed.account ? (Array.isArray(pendingReply.pending) ? pendingReply.pending : []) : accountChanged ? [] : prev.pending) : [],
     outcomes: nextOutcomes,
     loaded: true
   })
