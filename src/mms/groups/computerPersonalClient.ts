@@ -267,7 +267,10 @@ export class ComputerPersonalClient {
       if (key.endsWith(`\n${node}`)) this.probeGenerations.delete(key)
     }
     for (const [key, outcome] of [...this.recentOutcomes.entries()]) {
-      if (outcome.node === node) this.recentOutcomes.delete(key)
+      if (outcome.node === node) {
+        this.recentOutcomes.delete(key)
+        changed = true
+      }
     }
     for (const key of [...this.resentOnline]) {
       if (key.includes(`\n${node}\n`)) this.resentOnline.delete(key)
@@ -278,7 +281,7 @@ export class ComputerPersonalClient {
   }
 
   private clearAllAccountData(dropSaved: boolean): boolean {
-    let changed = this.listCache.size > 0 || this.offerCache.size > 0
+    let changed = this.listCache.size > 0 || this.offerCache.size > 0 || this.recentOutcomes.size > 0
     this.accountEpoch++
     this.listCache.clear()
     this.offerCache.clear()
@@ -364,6 +367,9 @@ export class ComputerPersonalClient {
         const node = key.slice(key.lastIndexOf('\n') + 1)
         const peer = this.deps.computerPeer(node as NodeId)
         if (!peer || peer.pairing !== offer.pairing) droppedNodes.add(node)
+      }
+      for (const outcome of this.recentOutcomes.values()) {
+        if (!this.deps.computerPeer(outcome.node as NodeId)) droppedNodes.add(outcome.node)
       }
       for (const node of droppedNodes) changed = this.clearNodeData(node) || changed
     }
