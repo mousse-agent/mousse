@@ -8,7 +8,8 @@ import type {
   GroupComputerAddRequest,
   GroupComputerAddResult,
   GroupComputerBotsResult,
-  PendingComputerAdd
+  PendingComputerAdd,
+  RecentComputerAddOutcome
 } from '../../shared/groupsComputerPersonal'
 import type { NodeId } from '../../shared/net'
 import { atomicWriteFileSync, fsyncDirectorySync } from '../data/AtomicFs'
@@ -19,6 +20,7 @@ import { validComputerProposal } from './validation'
 const DEFAULT_LIST_TIMEOUT_MS = 10_000
 const DEFAULT_ADD_TIMEOUT_MS = 20_000
 const DEFAULT_OFFER_TIMEOUT_MS = 5_000
+const MAX_RECENT_OUTCOMES = 50
 
 const HEX64 = /^[a-f0-9]{64}$/
 const OFFLINE_CODES = new Set([
@@ -162,6 +164,8 @@ export class ComputerPersonalClient {
   private readonly disposers: Array<() => void> = []
   private readonly listCache = new Map<string, GroupComputerBotsResult>()
   private readonly offerCache = new Map<string, { pairing: string; state: 'yes' | 'no' }>()
+  private readonly inFlightProbes = new Set<string>()
+  private readonly recentOutcomes = new Map<string, RecentComputerAddOutcome>()
   private readonly nodeEpochs = new Map<string, number>()
   private readonly inFlightAdds = new Map<string, { request: GroupComputerAddRequest; work: Promise<GroupComputerAddResult> }>()
   private readonly peerOnline = new Map<string, boolean>()
@@ -196,6 +200,8 @@ export class ComputerPersonalClient {
     for (const dispose of this.disposers.splice(0)) dispose()
     this.listCache.clear()
     this.offerCache.clear()
+    this.inFlightProbes.clear()
+    this.recentOutcomes.clear()
     this.inFlightAdds.clear()
     this.resentOnline.clear()
     this.peerOnline.clear()
@@ -250,6 +256,12 @@ export class ComputerPersonalClient {
         changed = true
       }
     }
+    for (const key of [...this.inFlightProbes]) {
+      if (key.endsWith(`\n${node}`)) this.inFlightProbes.delete(key)
+    }
+    for (const [key, outcome] of [...this.recentOutcomes.entries()]) {
+      if (outcome.node === node) this.recentOutcomes.delete(key)
+    }
     for (const key of [...this.resentOnline]) {
       if (key.includes(`\n${node}\n`)) this.resentOnline.delete(key)
     }
@@ -263,6 +275,8 @@ export class ComputerPersonalClient {
     this.accountEpoch++
     this.listCache.clear()
     this.offerCache.clear()
+    this.inFlightProbes.clear()
+    this.recentOutcomes.clear()
     this.inFlightAdds.clear()
     this.resentOnline.clear()
     this.peerOnline.clear()
@@ -355,6 +369,7 @@ export class ComputerPersonalClient {
         this.peerOnline.set(ref.node, isOnline)
         if (prev === false && isOnline) {
           this.offerCache.delete(`${currentAccount}\n${ref.node}`)
+          this.inFlightProbes.delete(`${currentAccount}\n${ref.node}`)
         }
       }
     }
@@ -416,7 +431,10 @@ export class ComputerPersonalClient {
     )
   }
 
-  /** Lists same-Mousse-ID computers offering `groups.computer.personal.list` v1 (plus offline ones not known to lack it). */
+  /**
+   * Lists same-Mousse-ID computers immediately without blocking on slow capability probes. Online computers whose
+   * probe is still pending carry `probing: true` and push an update via `emitChanged()` as each probe finishes.
+   */
   async listComputers(): Promise<{ account: string | null; computers: GroupAccountComputer[] }> {
     const account = this.deps.account()
     if (!account) return { account: null, computers: [] }
@@ -425,45 +443,58 @@ export class ComputerPersonalClient {
       return peer ? [{ ...ref, peer }] : []
     })
     const accountEpoch = this.accountEpoch
+    const computers: GroupAccountComputer[] = []
+    for (const entry of candidates) {
+      const offerKey = `${account}\n${entry.node}`
+      const cached = this.offerCache.get(offerKey)
+      const online = this.deps.online(entry.node)
+      if (!online) {
+        if (cached && cached.pairing === entry.peer.pairing && cached.state === 'no') continue
+        computers.push({ node: entry.node, device: entry.peer.device, name: entry.name, offline: true })
+        continue
+      }
+      if (cached && cached.pairing === entry.peer.pairing) {
+        if (cached.state === 'yes') {
+          computers.push({ node: entry.node, device: entry.peer.device, name: entry.name, offline: false })
+        }
+        continue
+      }
+      computers.push({ node: entry.node, device: entry.peer.device, name: entry.name, offline: false, probing: true })
+      this.startProbe(account, accountEpoch, entry.node, entry.peer)
+    }
+    return { account, computers }
+  }
+
+  private startProbe(
+    account: string,
+    accountEpoch: number,
+    node: NodeId,
+    peer: { device: string; pairing: string }
+  ): void {
+    const offerKey = `${account}\n${node}`
+    if (this.inFlightProbes.has(offerKey)) return
+    this.inFlightProbes.add(offerKey)
+    const nodeEpoch = this.nodeEpochs.get(node) ?? 0
     const timeoutMs = this.deps.offerTimeoutMs ?? DEFAULT_OFFER_TIMEOUT_MS
-    const checked = await Promise.all(
-      candidates.map(async (entry): Promise<GroupAccountComputer | undefined> => {
-        const offerKey = `${account}\n${entry.node}`
-        const cached = this.offerCache.get(offerKey)
-        const online = this.deps.online(entry.node)
-        if (!online) {
-          if (cached && cached.pairing === entry.peer.pairing && cached.state === 'no') return undefined
-          return { node: entry.node, device: entry.peer.device, name: entry.name, offline: true }
-        }
-        if (cached && cached.pairing === entry.peer.pairing) {
-          return cached.state === 'yes'
-            ? { node: entry.node, device: entry.peer.device, name: entry.name, offline: false }
-            : undefined
-        }
-        const nodeEpoch = this.nodeEpochs.get(entry.node) ?? 0
-        try {
-          const version = await this.deps.listVersion(entry.node, AbortSignal.timeout(timeoutMs))
-          if (!this.sameBinding(account, accountEpoch, entry.node, entry.peer, nodeEpoch)) return undefined
+    void this.deps
+      .listVersion(node, AbortSignal.timeout(timeoutMs))
+      .then(
+        (version) => {
+          if (!this.sameBinding(account, accountEpoch, node, peer, nodeEpoch)) return
           const offers = typeof version === 'number' && version >= 1
-          this.offerCache.set(offerKey, { pairing: entry.peer.pairing, state: offers ? 'yes' : 'no' })
-          return offers ? { node: entry.node, device: entry.peer.device, name: entry.name, offline: false } : undefined
-        } catch (error) {
-          if (!this.sameBinding(account, accountEpoch, entry.node, entry.peer, nodeEpoch)) return undefined
+          this.offerCache.set(offerKey, { pairing: peer.pairing, state: offers ? 'yes' : 'no' })
+          this.deps.emitChanged()
+        },
+        (error) => {
+          if (!this.sameBinding(account, accountEpoch, node, peer, nodeEpoch)) return
           const code = error instanceof DomainRpcError ? error.code : ''
-          if (OFFLINE_CODES.has(code)) {
-            return { node: entry.node, device: entry.peer.device, name: entry.name, offline: true }
-          }
-          return undefined
+          // Leave offerCache unset on transient/offline failures so the next reconnect or refresh probes again.
+          if (OFFLINE_CODES.has(code)) this.deps.emitChanged()
         }
+      )
+      .finally(() => {
+        this.inFlightProbes.delete(offerKey)
       })
-    )
-    if (this.closed || this.accountEpoch !== accountEpoch || this.deps.account() !== account) {
-      return { account: this.deps.account() ?? null, computers: [] }
-    }
-    return {
-      account,
-      computers: checked.filter((item): item is GroupAccountComputer => !!item)
-    }
   }
 
   /** Lists one computer's bots for a Group. Never blocks on an offline computer. */
@@ -526,11 +557,11 @@ export class ComputerPersonalClient {
     }
   }
 
-  /** Lists saved pending remote adds for the current profile + signed-in Mousse ID. */
-  listPending(groupId?: string): { account: string | null; pending: PendingComputerAdd[] } {
+  /** Lists saved pending remote adds and recently finished terminal outcomes for the current profile + Mousse ID. */
+  listPending(groupId?: string): { account: string | null; pending: PendingComputerAdd[]; outcomes: RecentComputerAddOutcome[] } {
     this.ensureLoaded()
     const account = this.deps.account()
-    if (!account) return { account: null, pending: [] }
+    if (!account) return { account: null, pending: [], outcomes: [] }
     const rows = this.pending
       .filter((r) => r.profileId === this.deps.profileId && r.account === account && (!groupId || r.request.groupId === groupId))
       .map((r): PendingComputerAdd => ({
@@ -540,7 +571,32 @@ export class ComputerPersonalClient {
         createdAt: r.createdAt,
         state: r.state
       }))
-    return { account, pending: rows }
+    const prefix = `${account}\n`
+    const outcomes: RecentComputerAddOutcome[] = []
+    for (const [key, outcome] of this.recentOutcomes) {
+      if (!key.startsWith(prefix)) continue
+      if (groupId && outcome.groupId !== groupId) continue
+      outcomes.push(outcome)
+    }
+    return { account, pending: rows, outcomes }
+  }
+
+  private recordOutcome(record: PendingComputerAddRecord, computer: string, outcome: Omit<RecentComputerAddOutcome, 'node' | 'computer' | 'groupId' | 'opId' | 'mousseBotId'>): void {
+    const key = `${record.account}\n${record.request.opId}`
+    this.recentOutcomes.delete(key)
+    this.recentOutcomes.set(key, {
+      node: record.node,
+      computer,
+      groupId: record.request.groupId,
+      opId: record.request.opId,
+      mousseBotId: record.request.mousseBotId,
+      ...outcome
+    })
+    while (this.recentOutcomes.size > MAX_RECENT_OUTCOMES) {
+      const oldest = this.recentOutcomes.keys().next().value
+      if (oldest === undefined) break
+      this.recentOutcomes.delete(oldest)
+    }
   }
 
   /** Durably saves the exact request before sending it to `node`. Sends nothing if saving fails. */
@@ -626,22 +682,27 @@ export class ComputerPersonalClient {
           const code = reply.error.code
           if (code === 'not_in_group') {
             this.removePending(record)
+            this.recordOutcome(record, computer, { state: 'not_in_group' })
             return { state: 'not_in_group', opId: record.request.opId, node, computer }
           }
           if (TERMINAL_REFUSAL_CODES.has(code)) {
             this.removePending(record)
+            this.recordOutcome(record, computer, { state: 'refused', reason: code })
             return { state: 'refused', reason: code, opId: record.request.opId, node, computer }
           }
           this.removePending(record)
+          this.recordOutcome(record, computer, { state: 'not_available' })
           return { state: 'not_available', opId: record.request.opId, node, computer }
         }
         const outcome = parseAddResult(reply.result)
         if (outcome.state === 'added') {
           this.removePending(record)
+          this.recordOutcome(record, computer, { state: 'added', botId: outcome.botId })
           return { state: 'added', botId: outcome.botId, opId: record.request.opId, node, computer }
         }
         if (outcome.state === 'refused') {
           this.removePending(record)
+          this.recordOutcome(record, computer, { state: 'refused', reason: outcome.reason })
           return { state: 'refused', reason: outcome.reason, opId: record.request.opId, node, computer }
         }
         this.updatePendingState(record, 'unknown')
@@ -654,6 +715,7 @@ export class ComputerPersonalClient {
         if (code === 'computer_forbidden') {
           this.removePending(record)
           this.clearNodeData(node)
+          this.recordOutcome(record, computer, { state: 'not_available' })
           return { state: 'not_available', opId: record.request.opId, node, computer }
         }
         if (code === 'computer_offline' || code === 'computer_connecting') {

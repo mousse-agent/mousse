@@ -16,13 +16,15 @@ export const GROUPS_COMPUTER_LOCAL_METHODS = [
 
 export type GroupsComputerLocalMethod = (typeof GROUPS_COMPUTER_LOCAL_METHODS)[number]
 
-/** A same-Mousse-ID computer that offers (or may offer once back online) `groups.computer.personal.list` v1. */
+/** A same-Mousse-ID computer that offers (or may offer once probed/back online) `groups.computer.personal.list` v1. */
 export interface GroupAccountComputer {
   node: string
   /** Verified stable computer ID (`accountComputerPairing.device`), when known. */
   device?: string
   name: string
   offline: boolean
+  /** True while this computer's capability probe is still in flight. */
+  probing?: boolean
 }
 
 export type GroupComputerBotsState = 'ok' | 'offline' | 'not_in_group' | 'not_available'
@@ -62,9 +64,22 @@ export interface PendingComputerAdd {
   state: 'pending' | 'unknown'
 }
 
+/** Terminal outcome of a recently completed remote add (so open sheets reconcile after background recovery). */
+export interface RecentComputerAddOutcome {
+  node: string
+  computer: string
+  groupId: string
+  opId: string
+  mousseBotId: string
+  state: 'added' | 'refused' | 'not_in_group' | 'not_available'
+  botId?: string
+  reason?: string
+  joining?: boolean
+}
+
 export type GroupComputerCalls = {
   'groups.computers.list': [Record<string, never>, { account: string | null; computers: GroupAccountComputer[] }]
   'groups.computers.bots.list': [{ groupId: string; node: string }, GroupComputerBotsResult]
   'groups.computers.bots.add': [{ node: string; request: GroupComputerAddRequest }, GroupComputerAddResult]
-  'groups.computers.pending.list': [{ groupId?: string }, { account: string | null; pending: PendingComputerAdd[] }]
+  'groups.computers.pending.list': [{ groupId?: string }, { account: string | null; pending: PendingComputerAdd[]; outcomes?: RecentComputerAddOutcome[] }]
 }
