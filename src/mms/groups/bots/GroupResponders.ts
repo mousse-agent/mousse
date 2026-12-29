@@ -691,7 +691,7 @@ export class GroupResponders {
     this.tell()
   }
 
-  /** Once what runs now is done, tells of each Group where a bot came, went, was changed or is in another state. */
+  /** After each change of what `stateOf` reads. Once what runs now is done, tells of each Group where a bot came, went, was changed or is in another state. */
   private tell(): void {
     if (this.telling || !this.deps.changed) return
     this.telling = true
@@ -972,6 +972,7 @@ export class GroupResponders {
     if (revision < run.revision || found.info.revision !== found.channel.revision) throw refusal('cannot_check')
     this.placed(run, found)
     run.closed = found.channel.adminsOnly
+    this.tell()
     run.checked = seen
     return found
   }
@@ -1118,6 +1119,7 @@ export class GroupResponders {
     }
     if (!isGroupMessageText(reply)) {
       run.failed = !stop.signal.aborted
+      this.tell()
       this.commit(run, { cursor, pending: undefined })
       return true
     }
@@ -1155,11 +1157,13 @@ export class GroupResponders {
         if (!permit.still()) continue
         posted(await permit.publish(opId, reply!, permit.still))
         run.failed = false
+        this.tell()
       } catch (error) {
         const code = codeOf(error)
         if ((code === 'withdrawn' || code === 'stale_revision') && this.alive(run)) continue
         if (!REFUSED.has(code)) throw error
         run.failed = true
+        this.tell()
         done = false
         console.warn('[groups] a bot answer was refused', { code })
       }

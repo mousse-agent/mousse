@@ -1283,6 +1283,25 @@ it('tells once for each change of a bot in which Group it is, and nothing when a
   expect(await since(() => responders.stop())).toBe(0)
 })
 
+it('tells that a bot can not answer and that it can again, also between two questions read together', async () => {
+  const responders = open()
+  const { botId } = await responders.save(change())
+  const told: Promise<string | undefined>[] = []
+  ;(responders as unknown as { deps: GroupRespondersDeps }).deps.changed = () => void told.push(stateOf(responders, botId))
+  let go = (_text: string) => {}
+  think = (text) => (text === 'first' ? Promise.reject(new Error('no quota')) : new Promise((resolve) => (go = resolve)))
+  group.mention(botId, ANN, 'first')
+  group.mention(botId, ANN, 'second')
+  await settled()
+  expect(requests.map(({ text }) => text)).toEqual(['first', 'second'])
+  // A window that reads now sees the failure, and has to hear that it is over.
+  expect(await told.at(-1)).toBe('unavailable')
+  go('better')
+  await settled()
+  expect(await told.at(-1)).toBe('ready')
+  expect(group.texts()).toEqual(['better'])
+})
+
 it('takes up no unfinished bot that was paused, removed, of another account or asked for with an old revision', async () => {
   const unfinished = async (opId: string) => {
     group.before = (op) => {
