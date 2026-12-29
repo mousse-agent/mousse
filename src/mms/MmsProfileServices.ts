@@ -185,7 +185,7 @@ import { bindCalendarWorker } from './groups/runtime/calendarWorker'
 import { digest as groupChoiceDigest } from './groups/abilities/inputs'
 import { ComputerResponders, ServedResponders } from './groups/bots/computerResponders'
 import { GroupResponders } from './groups/bots/GroupResponders'
-import { responderModels } from './groups/bots/responderModel'
+import { responderAnswerState, responderModels } from './groups/bots/responderModel'
 import { ChannelRollups } from './groups/rollups/ChannelRollups'
 import { rollupReply } from './groups/rollups/rollupModel'
 import { ScheduledRollups } from './groups/rollups/ScheduledRollups'
@@ -2039,6 +2039,7 @@ export class MmsProfileServices {
       return undefined
     }
     if (this.personalBots) this.groups.setPersonalProfile({
+      botAnswers: id => responderAnswerState(harness, personalRoute(id)),
       drafts: answerMemory && profileDrafts(this.profileId, answerMemory, personalRoute, approvalDraftModel(harness)),
       chat: this.personalBots.service,
       admitted: binding => this.groupResponders.admitted(binding),
