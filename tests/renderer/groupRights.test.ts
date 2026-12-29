@@ -1107,9 +1107,12 @@ it.each(['access_denied', 'forbidden'])('shows nobody as given when access is lo
   await press('Everyone', ability('Create events'))
   await press('Save')
   const pending = () => useGroupPermissions.getState().pendingRights.get(JSON.stringify(['atlas', 'scout']))
-  await until(() => expect(pending()?.status).toBe('refused'))
-  // Only the notice is left: neither what was chosen nor what was read before.
-  expect(pending()?.optimistic).toBeUndefined()
+  await until(() => expect(saves()).toHaveLength(1))
+  await until(() => expect(pending()?.status).not.toBe('saving'))
+  // At most a notice is left, which a place that reads the rights itself takes away: neither what was chosen nor what was
+  // read before, and nothing that could be sent again.
+  expect([undefined, 'refused']).toContain(pending()?.status)
+  expect([pending()?.optimistic, pending()?.change, pending()?.sent]).toEqual([undefined, undefined, undefined])
   expect([...useGroupPermissions.getState().entries.values()].filter((e) => e.method === 'groups.rights.read' && e.value)).toEqual([])
 })
 
