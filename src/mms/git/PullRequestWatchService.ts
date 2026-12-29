@@ -33,6 +33,7 @@ import {
   dropPendingDeliveries,
   evaluatePullRequestWatch,
   formatPullRequestNotice,
+  formatPullRequestNoticeLine,
   formatPullRequestWakeEndNotice,
   formatPullRequestWakeGaveUpNotice,
   formatPullRequestWakeLabel,
@@ -167,7 +168,7 @@ export interface PullRequestWatchDeps {
    * Writes a system line into the thread, once per `messageId`, and answers only after it is on disk: `delivered` when
    * it wrote it, `already` when the thread already held it. It throws when the line could not be saved.
    */
-  notify(threadId: string, text: string, messageId: string): Promise<'delivered' | 'already'>
+  notify(threadId: string, text: string, messageId: string, noticeLine: string | undefined): Promise<'delivered' | 'already'>
   /** Posts a framed `thread_wake` notice into the thread's inbox (for `wake` mode watches), idempotent by `key`. */
   wake?(threadId: string, payload: ThreadWakePayload, key: string): Promise<'delivered' | 'already'> | void
   /** Project folders in the profile, used to resolve `owner/repo#N` when `watch_pull_request` names a repository. */
@@ -687,7 +688,7 @@ export class PullRequestWatchService extends EventEmitter {
         })
       }
     } else if (changed && !silent) {
-      notices.push({ idPrefix, text: formatPullRequestNotice(evaluated.changes, detail), ids: changeIds(evaluated.changes) })
+      notices.push({ idPrefix, label: formatPullRequestNoticeLine(evaluated.changes, detail.number), text: formatPullRequestNotice(evaluated.changes, detail), ids: changeIds(evaluated.changes) })
     }
     const prepared = prepareDeliveries(next, notices, now)
     // Step 1 must be on disk before the thread is written to: if it cannot be written, nothing is delivered and the read repeats.
@@ -757,7 +758,7 @@ export class PullRequestWatchService extends EventEmitter {
             `pr-watch:${delivery.deliveryId}`
           )
         } else {
-          await this.deps.notify(threadId, delivery.text, `msg:${delivery.deliveryId}`)
+          await this.deps.notify(threadId, delivery.text, `msg:${delivery.deliveryId}`, delivery.label)
         }
       } catch (error) {
         if (this.current(threadId, revision)) await this.readFailed(threadId, error)
@@ -867,7 +868,7 @@ export class PullRequestWatchService extends EventEmitter {
     // A `wake` watch already delivered a framed wake notice for merged/closed; skip a duplicate passive line.
     if (!(wasWake && (reason === 'merged' || reason === 'closed'))) {
       const line = watchEndedLine(reason, entry.pr.number)
-      void this.deps.notify(threadId, line, `msg:pr-watch-ended:${threadId}:${entry.watchRevision}`).catch(() => undefined)
+      void this.deps.notify(threadId, line, `msg:pr-watch-ended:${threadId}:${entry.watchRevision}`, line).catch(() => undefined)
     }
     this.emit('updated', { threadId, number: entry.pr.number, changes: [`ended:${reason}`] })
   }
