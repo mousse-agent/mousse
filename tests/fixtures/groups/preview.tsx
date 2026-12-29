@@ -253,7 +253,7 @@ if (chat) {
 }
 
 if (mode === 'bot-add' || mode === 'bot-edit') {
-  for (const wanted of mode === 'bot-add' ? ['Add a bot', 'Create group bot', ...(params.get('step') === 'about' ? ['Next'] : [])] : ['Edit Release helper']) {
+  for (const wanted of mode === 'bot-add' ? ['Add a bot', 'Create group bot', ...(params.get('step') === 'about' ? ['Next'] : [])] : ['Agent settings of Release helper']) {
     const control = () => [...document.querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent) === wanted && !b.disabled && b.ariaDisabled !== 'true')
     while (!control()) await new Promise((resolve) => setTimeout(resolve, 20))
     control()!.click()
