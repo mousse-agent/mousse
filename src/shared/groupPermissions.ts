@@ -330,7 +330,7 @@ export type GroupPermissionCalls = GroupDraftCalls & {
   'groups.rights.save': [BotRightsChange & Change, BotRights]
   'groups.rights.agree': [Group & Change & { botId: string; agreementId: string; yes: boolean }, BotRights]
 
-  'groups.personal.list': [Group, { snapshotId: string; rolesVersion: number; bots: JoinableBot[]; template: Omit<BotRights, 'botId' | 'version'> }]
+  'groups.personal.list': [Group, { snapshotId: string; rolesVersion: number; bots: JoinableBot[]; /** Their bots here that live on another of their computers. */ joinedElsewhere?: string[]; template: Omit<BotRights, 'botId' | 'version'> }]
   'groups.tools.list': [Group, { providers: GroupCalendarProvider[] }]
   'groups.tools.signIn': [Group & { toolId: string; attemptId: string }, GroupCalendarProvider]
   'groups.tools.cancel': [Group & { attemptId: string }, Record<string, never>]
