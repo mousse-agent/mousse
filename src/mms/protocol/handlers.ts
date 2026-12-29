@@ -136,6 +136,7 @@ import {
   asBoundedInt,
   isObject
 } from './validators'
+import { repositoryListRequest } from './repositoryListParams'
 import { FIRST_SEND_BINDING_CAPABILITY, PROTOCOL_CAPABILITIES, PROTOCOL_METHODS, MMS_PROTOCOL_VERSION } from './types'
 import type { ProtocolEventType } from './types'
 import { imageAt, messagesAfter, messagesBefore, newestPage, withNewestImages, withoutImageBytes, withImageBudget } from './transcriptPaging'
@@ -1596,7 +1597,7 @@ async function asDomainError<T>(run: () => Promise<T>): Promise<T> {
     if (error instanceof PullRequestThreadError) throw new DomainRpcError(error.code, error.message, error.details)
     if (error instanceof PullRequestReadError) {
       const code = error.kind === 'not-found' || error.kind === 'rate-limited' ? PULL_REQUEST_READ_CODES[error.kind] : 'pull_request_unavailable'
-      throw new DomainRpcError(code, error.message, { reason: error.kind })
+      throw new DomainRpcError(code, error.message, { reason: error.kind, ...(error.resetAt ? { resetAt: error.resetAt } : {}) })
     }
     throw error
   }
@@ -2391,7 +2392,7 @@ function scheduledJobOptionsDeps(ctx: HandlerContext): ScheduledJobOptionsDeps {
 const FOLDER_METHOD_PREFIXES = ['git.', 'files.', 'workspace.', 'review.', 'actions.', 'pullRequests.', 'publish.', 'skills.']
 const FOLDER_METHODS = new Set([
   'projects.open', 'projects.identity', 'projects.trustGitSettings', 'projects.icon', 'projects.setIcon', 'projects.setPath', 'orchestrator.trustSetupFolder',
-  'thread.mergeBack', 'threads.delete', 'tasks.create',
+  'thread.mergeBack', 'threads.delete', 'tasks.create', 'repository.list',
   'pty.create', 'editor.folder', 'github.cloneRepository', 'github.createRepository', 'mcp.getConfigSources',
   'mcp.listServers', 'mcp.writeCursorConfig', 'storage.worktrees', 'storage.cleanup.run'
 ])
@@ -7054,6 +7055,15 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const limit = asOptionalBoundedInt(p.limit, 'limit', { min: 1, max: 200 })
       const pullRequests = await asDomainError(() => ctx.mms.gitService.codeHost.listPullRequests(root, { ...(limit !== undefined ? { limit } : {}), force: asOptionalBoolean(p.force, 'force') === true }))
       return { pullRequests }
+    }
+    case 'repository.list': {
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'projectId', 'kind', 'filter', 'rows', 'more', 'force'])
+      const request = repositoryListRequest(p)
+      const root = pullRequestFolder(ctx, p)
+      const list = await asDomainError(() => ctx.mms.gitService.codeHost.readRepositoryList(root, request, { force: asOptionalBoolean(p.force, 'force') === true }))
+      notePullRequestStates(ctx, Object.values(list.parts).flatMap(({ rows }) => rows.filter((row) => row.kind === 'pull')))
+      return { list }
     }
     case 'pullRequests.resolve': {
       // What a pasted number, URL or `gh pr checkout` command names, read in full, before a thread is started from it.

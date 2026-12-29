@@ -176,6 +176,7 @@ import type {
 } from '../shared/pullRequests'
 import type { IssueRead } from '../shared/issues'
 import type { PullRequestCommits, PullRequestFileContent, PullRequestFiles } from '../shared/pullRequestFiles'
+import type { RepositoryListRead, RepositoryListRequest } from '../shared/repositoryLists'
 import type { PullRequestChange, PullRequestChanged, PullRequestChoiceKind, PullRequestChoices, PullRequestTarget } from '../shared/pullRequestChanges'
 import type { ProfileCreateInput, ProfilePublicDto, ProfileUpdateInput } from '../shared/profiles/types'
 import type { WarmStartView } from '../shared/warmStart'
@@ -1049,6 +1050,11 @@ const api = {
       ipcRenderer.on('pullRequests:updated', handler)
       return () => ipcRenderer.removeListener('pullRequests:updated', handler)
     }
+  },
+  repository: {
+    /** The pull requests or issues of the folder's repository, in the parts the GitHub tab shows. */
+    list: (ref: PullRequestRef, request: RepositoryListRequest & { force?: boolean }): Promise<RepositoryListRead> =>
+      invoke('repository:list', ref, request)
   },
   editors: {
     list: (options?: { refresh?: boolean }): Promise<EditorInfo[]> =>
