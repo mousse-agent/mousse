@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- The thread you used last now has a faint shade in the thread list, so you can find it again.
 - You can now pick which of your devices see each bot, in Settings, Devices or in the bot's settings. The device needs Full access first.
 - A bot's settings have a new, simpler look: everything on one short list, each opening its own page.
 
@@ -793,6 +794,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - After a turn, its "Context compacted" lines fold into the work behind "Worked for", where they happened. One you start yourself stays in view.
 - The conversation no longer jumps in width when the side panel opens at another width than the last one.
 - With Thread details open, the conversation no longer jumps to the right as the side panel opens. It stays put until the panel reaches it.
+- A picture among a reply's words now stands on its own line, whole and with no words beside it. Badges and icons stay in their line.
+- A picture an agent shows in a thread now has its own shape as soon as you open the thread, with no grey bars around it.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

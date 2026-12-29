@@ -1234,25 +1234,94 @@ a.an-md-image-web:focus-visible {
   color: var(--text-primary);
 }
 /* A reply's picture (thread-images.tsx, PictureFrame): one box from the moment it is named, the same while it is read,
-   once shown and when it can't be, so the words below never move. A picture not shown here before gets a fixed box
-   and is fitted into it whole; one shown before keeps its own shape (is-sized: its width and aspect ratio). */
+   once shown and when it can't be, so the words below never move. It has the picture's shape (is-sized: its width and
+   aspect ratio), or, while nothing says what that is, a fixed size (--room high). */
 .an-md-picture {
-  display: inline-flex;
+  --room: 270px;
+  width: 480px;
+  height: var(--room);
+  border-radius: 8px;
+}
+.an-md-picture:not(.is-shown) {
+  background: color-mix(in srgb, var(--text-secondary) 9%, transparent);
+}
+/* Drawn in a fixed box, it shows as any other: at its top left, in its own shape, with nothing drawn around it. */
+.an-md-picture.is-shown:not(.is-sized, .is-in-line) {
+  align-items: flex-start;
+  justify-content: flex-start;
+}
+.an-md-picture.is-shown:not(.is-sized, .is-in-line) :is(button, img) {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: var(--room);
+  border-radius: inherit;
+}
+/* A picture among a reply's words, in a thread and in a bot's chat (`.bot-image.is-inline`, bots.css): on a line of its
+   own, the words before it end above and the words after it start under it. */
+.an-md-picture,
+.bot-image.is-inline {
+  display: flex;
   align-items: center;
   justify-content: center;
-  width: min(480px, 100%);
   max-width: 100%;
-  height: 270px;
-  margin: 8px 0;
+  margin: 10px 0;
   overflow: hidden;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--text-secondary) 9%, transparent);
-  vertical-align: top;
+  /* With motion turned off every transition still lasts a moment (global.css), which would hold the old size a frame. */
+  transition: none;
 }
-.an-md-picture.is-sized {
+/* Its first line is at its top, so a list item that starts with a picture has its mark there, not at the bottom. */
+:is(.an-md-picture, .bot-image.is-inline)::before {
+  content: "\200b";
+  align-self: baseline;
+  width: 0;
+  height: 0;
+}
+:is(.an-md-picture, .bot-image.is-inline).is-sized {
   height: auto;
 }
-.an-md-picture.is-failed > .an-md-image-blocked {
+.an-md-td :is(.an-md-picture, .bot-image.is-inline) {
+  max-width: 240px;
+  margin: 5px 0;
+}
+.an-md-td :is(.an-md-picture, .bot-image.is-inline):not(.is-sized) {
+  --room: 135px;
+  height: var(--room);
+}
+/* Pictures with no words between them share their line, as many as fit (pictureRow.tsx). */
+.an-md-pictures {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 10px 0;
+  /* As for a picture: its margins would come a frame late. */
+  transition: none;
+}
+.an-md-pictures > :is(.an-md-picture, .bot-image.is-inline) {
+  flex: none;
+  margin: 0;
+}
+/* An icon or a badge (pictureFrame.ts) stays in its line of words. */
+:is(.an-md-picture, .bot-image.is-inline).is-in-line {
+  display: inline-flex;
+  margin: 0;
+  border-radius: 0;
+  background: none;
+  vertical-align: middle;
+}
+/* A badge's usual room, until it is drawn. */
+:is(.an-md-picture, .bot-image.is-inline).is-in-line:not(.is-sized) {
+  width: 90px;
+  height: 20px;
+}
+:is(.an-md-picture, .bot-image.is-inline).is-in-line.is-failed {
+  width: auto !important;
+  height: auto;
+  padding: 0;
+  aspect-ratio: auto !important;
+}
+.an-md-picture.is-failed:not(.is-in-line) > .an-md-image-blocked {
   flex-wrap: wrap;
   justify-content: center;
   max-width: calc(100% - 16px);

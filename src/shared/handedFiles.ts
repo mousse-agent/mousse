@@ -4,6 +4,7 @@
  */
 
 import { MAX_STAGED_FILE_BYTES } from './attachedFilesMarker'
+import { asPictureInfo, type PictureInfo } from './pictureInfo'
 
 /** The largest handed file a window of another computer previews; a larger one it only saves (Save as…). */
 export const HANDED_FILE_PREVIEW_BYTES = 25 * 1024 * 1024
@@ -42,6 +43,12 @@ export interface FileRecord {
   /** The person's own last save of the file at `path`, through Mousse: read there while it is that version. */
   edited?: { size: number; modifiedAt: string }
 }
+
+/**
+ * A picture a reply shows by its path (`ChatMessage.shownPictures`), with the size it shows at, so a window gives it its
+ * place before a byte of it comes. Absent on records written before it was kept.
+ */
+export interface ShownPicture extends FileRecord, Partial<Pick<PictureInfo, 'width' | 'height'>> {}
 
 export interface HandedFile extends FileRecord {
   /** `hf_<uuid>`, unique in its thread. */
@@ -138,7 +145,11 @@ function asHandedFile(value: unknown): HandedFile | undefined {
 }
 
 /** The pictures kept with a reply (`ChatMessage.shownPictures`), each well-formed one. */
-export const shownPicturesOf = (value: unknown): FileRecord[] => (Array.isArray(value) ? value.flatMap((item) => asFileRecord(item) ?? []) : [])
+export const shownPicturesOf = (value: unknown): ShownPicture[] => (Array.isArray(value) ? value.flatMap((item) => {
+  const record = asFileRecord(item)
+  const size = asPictureInfo(item)
+  return record ? [{ ...record, ...(size ? { width: size.width, height: size.height } : {}) }] : []
+}) : [])
 
 /** The handed files of a reply as the window shows them: each well-formed one, at most `MAX_HANDED_FILES`. */
 export function handedFilesOf(value: unknown): HandedFile[] {
