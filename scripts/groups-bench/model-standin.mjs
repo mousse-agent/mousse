@@ -162,6 +162,8 @@ export class ModelStandin {
     const tools = Array.isArray(body.tools) ? body.tools : []
     const isEngine = tools.length > 0
     if (isEngine) this.offered = tools.map((tool) => tool?.function?.name ?? tool?.name)
+    // What the last turn with tools was asked, files included.
+    if (isEngine) this.asked = text
     if (isEngine) this.stats.engine += 1
     else this.stats.oneShot += 1
 

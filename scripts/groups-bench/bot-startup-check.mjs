@@ -70,6 +70,7 @@ async function check(name, act, { stops = false } = {}) {
 const server = new Server({ binary: resolve(option.server), folder: place('server'), log: log('server') })
 const keyring = new GnomeKeyring({ home: place('keyring'), log: log('keyring') })
 const SPLIT_TRIGGER = 'BENCH_SPLIT_REPLY'
+const OVENS = 'Oven three is free on Monday.'
 const TWO_MESSAGES = 'BENCH_TWO_MESSAGES'
 const model = new ModelStandin(option['split-reply'] ? {
   toolName: 'bench_note',
@@ -294,46 +295,40 @@ async function runDefaultScenario() {
     return seen
   })
 
-  await check('forced failed start without keyring stops replies without adding a second bot', async () => {
+  const botReplies = () => as(GROUP, 'jo', async ({ ask }) => (await ask('groups.open', { channelId: designId, includeMeta: true })).messages.filter((m) => m.botId === botId).length)
+  let beforeDown = 0
+
+  // The provider's key is sealed by the keyring, so Mousse does not start without one rather than run with half its settings.
+  await check('without its keyring Mousse does not start, and the bot answers nothing', async () => {
+    beforeDown = await botReplies()
     await desktop.stop()
     await keyring.stop()
     desktop = new Desktop({ home: place('mina'), log: log('app-no-keyring') })
-    await desktop.start()
-    await desktop.enterAgain()
-    await desktop.openChannel(GROUP, 'design')
-    const beforeReplies = (await as(GROUP, 'jo', ({ ask }) => ask('groups.open', { channelId: designId, includeMeta: true }))).messages.filter((m) => m.botId === botId).length
+    const outcome = await desktop.start().then(() => 'it started', (error) => error.message)
+    must(outcome === 'the desktop service ended while starting', `expected a refused start, saw: ${outcome}`)
     await as(GROUP, 'jo', ({ ask }) => ask('groups.send', { channelId: designId, clientMessageId: id(), text: `@${BOT} ${JO_Q_DOWN}`, mentions: [botId] }))
     await sleep(5000)
-    const afterReplies = (await as(GROUP, 'jo', ({ ask }) => ask('groups.open', { channelId: designId, includeMeta: true }))).messages.filter((m) => m.botId === botId).length
-    must(afterReplies === beforeReplies, `bot replied ${afterReplies - beforeReplies} time(s) while keyring was unavailable`)
-    const info = await desktop.request('groups.info', { groupId })
-    const bots = info.bots.filter((b) => b.name === BOT)
-    must(bots.length === 1 && bots[0].botId === botId, `expected single original bot ${botId}, saw ${JSON.stringify(bots)}`)
+    const after = await botReplies()
+    must(after === beforeDown, `the bot replied ${after - beforeDown} time(s) while Mousse was off`)
   }, { stops: true })
 
-  await check('restart with keyring recovers the same bot once and answers again', async () => {
+  await check('with the keyring back the same bot answers the question that waited and a new one, once each', async () => {
     await desktop.stop()
     await keyring.start()
     desktop = new Desktop({ home: place('mina'), log: log('app-recovered'), keyring })
     await desktop.start()
     await desktop.enterAgain()
-    await desktop.openChannel(GROUP, 'design')
-    const beforeReplies = (await as(GROUP, 'jo', ({ ask }) => ask('groups.open', { channelId: designId, includeMeta: true }))).messages.filter((m) => m.botId === botId).length
+    await until('the question that waited is answered', 45_000, async () => (await botReplies()) > beforeDown || undefined)
     await as(GROUP, 'jo', ({ ask }) => ask('groups.send', { channelId: designId, clientMessageId: id(), text: `@${BOT} ${JO_Q_BACK}`, mentions: [botId] }))
-    const page = await until('the recovered bot replies to Jo', 45_000, async () => {
-      const now = await as(GROUP, 'jo', ({ ask }) => ask('groups.open', { channelId: designId, includeMeta: true }))
-      return now.messages.filter((m) => m.botId === botId).length > beforeReplies ? now : undefined
-    })
-    const replies = page.messages.filter((m) => m.botId === botId)
-    must(replies.length === beforeReplies + 1, `expected ${beforeReplies + 1} total replies after recovery, saw ${replies.length}`)
+    await until('the new question is answered', 45_000, async () => (await botReplies()) >= beforeDown + 2 || undefined)
+    await as(GROUP, 'sam', ({ ask }) => ask('groups.send', { channelId: designId, clientMessageId: id(), text: `@${BOT} ${SAM_Q}`, mentions: [botId] }))
+    await sleep(5000)
+    const total = await botReplies()
+    must(total === beforeDown + 2, `expected 2 replies after recovery and none to Sam, saw ${total - beforeDown}`)
     const info = await desktop.request('groups.info', { groupId })
     const bots = info.bots.filter((b) => b.name === BOT)
     must(bots.length === 1 && bots[0].botId === botId, `expected single original bot ${botId} after recovery, saw ${JSON.stringify(bots)}`)
-    const beforeSam = replies.length
-    await as(GROUP, 'sam', ({ ask }) => ask('groups.send', { channelId: designId, clientMessageId: id(), text: `@${BOT} ${SAM_Q}`, mentions: [botId] }))
-    await sleep(5000)
-    const afterSam = (await as(GROUP, 'jo', ({ ask }) => ask('groups.open', { channelId: designId, includeMeta: true }))).messages.filter((m) => m.botId === botId).length
-    must(afterSam === beforeSam, `Sam triggered ${afterSam - beforeSam} reply after recovery`)
+    await desktop.openChannel(GROUP, 'design')
     await picture('startup-recovered')
   }, { stops: true })
 }
@@ -382,7 +377,7 @@ async function runSplitReplyScenario() {
     must(tools.some((tool) => JSON.stringify(tool).includes('bench_note')), `the local MCP server offers no bench_note: ${JSON.stringify(tools).slice(0, 300)}`)
   }, { stops: true })
 
-  await check('owner asks in solo Group: one tool call, two split replies, nothing in private chat', async () => {
+  await check('owner asks in solo Group: a file it reads, one tool call, two split replies, nothing in private chat', async () => {
     const pick = await connectModel()
     const created = await desktop.request('bots.create', {
       look: { colour: 'teal', accessory: 'glasses' },
@@ -422,14 +417,21 @@ async function runSplitReplyScenario() {
     await sleep(1500)
     assertKeyringAccepted()
 
-    const questionText = `@${BOT} please save a note and reply ${SPLIT_TRIGGER}`
-    const sent = await desktop.request('groups.send', {
-      groupId,
-      channelId: generalId,
-      clientMessageId: id(),
-      text: questionText,
-      mentions: [botId]
+    const asked = `please save a note and reply ${SPLIT_TRIGGER}`
+    writeFileSync(place('ovens.txt'), OVENS)
+    const { result } = await until('files can be attached', 20_000, async () => {
+      const found = await desktop.send('Runtime.evaluate', { expression: `document.querySelector('.group-input-area input[type=file]')` })
+      return found.result.objectId ? found : undefined
     })
+    await desktop.send('DOM.setFileInputFiles', { files: [place('ovens.txt')], objectId: result.objectId })
+    await until('the file is in the box', 20_000, async () => (await desktop.js(`(() => { const box = document.querySelector('.group-input-area .composer-attachments')?.innerText ?? ''; return box.includes('ovens.txt') && !box.includes('Adding') })()`)) || undefined)
+    await desktop.click('Message #general')
+    await desktop.send('Input.insertText', { text: '@Solo' })
+    await until('the bot is suggested', 10_000, async () => (await desktop.js(`document.querySelector('.composer-command-suggestions')?.innerText.includes(${JSON.stringify(BOT)})`)) || undefined)
+    await desktop.press('Enter', 13)
+    await until('the bot is picked', 5000, async () => (await desktop.js(`document.querySelector('.group-input-area textarea').value.trim() === ${JSON.stringify('@' + BOT)}`)) || undefined)
+    await desktop.send('Input.insertText', { text: ' ' + asked })
+    await desktop.press('Enter', 13)
     const page = await until('two split replies appear in #general', 60_000, async () => {
       const now = await desktop.request('groups.open', { groupId, channelId: generalId, includeMeta: true })
       return now.messages.filter((m) => m.botId === botId).length >= 2 ? now : undefined
@@ -437,8 +439,11 @@ async function runSplitReplyScenario() {
     const botMessages = page.messages.filter((m) => m.botId === botId)
     const replies = botMessages.map((m) => m.text.trim())
     must(JSON.stringify(replies) === JSON.stringify(['one', 'two']), `expected ["one","two"], saw ${JSON.stringify(replies)}`)
-    const questionId = sent?.messageId ?? page.messages.find((m) => !m.botId && m.text.trim() === questionText)?.messageId
-    if (questionId && botMessages.some((m) => m.replyTo !== undefined)) {
+    const question = page.messages.find((m) => !m.botId && m.text.includes(asked))
+    must(question?.files?.length === 1, `the question has no file: ${JSON.stringify(question)}`)
+    must(model.asked?.includes(OVENS), `the model did not get what the file says: ${JSON.stringify(model.asked)}`)
+    const questionId = question.messageId
+    if ( botMessages.some((m) => m.replyTo !== undefined)) {
       for (const reply of botMessages) {
         must(reply.replyTo === questionId, `expected replyTo ${questionId}, saw ${String(reply.replyTo)}`)
       }
@@ -449,9 +454,9 @@ async function runSplitReplyScenario() {
     const allPrivate = afterPrivate?.messages ?? []
     const leaked = allPrivate.filter((m) => (m.seq ?? 0) > priorPrivateSeq)
     must(!leaked.length, `expected nothing new in bot private chat, saw ${leaked.length} message(s)`)
-    const forbidden = new Set([questionText, 'one', 'two', SPLIT_TRIGGER])
-    const leakedText = allPrivate.filter((m) => forbidden.has((m.text ?? '').trim()))
+    const leakedText = allPrivate.filter((m) => ['one', 'two'].includes((m.text ?? '').trim()) || (m.text ?? '').includes(SPLIT_TRIGGER) || (m.text ?? '').includes(OVENS))
     must(!leakedText.length, `expected no Group text in bot private chat, saw ${leakedText.length} match(es)`)
+    await until('the window shows the second message', 15_000, async () => (await desktop.js(`[...document.querySelectorAll('.group-message-text')].some((x) => x.innerText.trim() === 'two')`)) || undefined)
     await picture('split-reply')
   }, { stops: true })
 }
