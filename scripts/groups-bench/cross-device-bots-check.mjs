@@ -407,8 +407,15 @@ try {
     })
     await until('computer A lists B via groups.computers.list', 30_000, async () => {
       const res = await desktopA.request('groups.computers.list', {})
-      const found = (res.computers ?? []).find((c) => c.node === bNode && !c.offline)
+      const found = (res.computers ?? []).find((c) => c.node === bNode && !c.offline && !c.probing)
       return found || undefined
+    }).catch(async (error) => {
+      const [listRes, status] = await Promise.all([
+        desktopA.request('groups.computers.list', {}).catch((e) => ({ err: String(e?.code ?? e) })),
+        desktopA.request('netEngine.status', {}).catch(() => ({}))
+      ])
+      note(`computers.list diag accountSet=${!!listRes.account} plusLinked=${!!status.plus?.linkedAccount} accountState=${status.account?.state} count=${(listRes.computers ?? []).length} entries=${JSON.stringify((listRes.computers ?? []).map((c) => ({ name: c.name, offline: c.offline, probing: c.probing })))}`)
+      throw error
     })
     await until('groups.computers.bots.list on A returns Travel planner from B', 45_000, async () => {
       const res = await desktopA.request('groups.computers.bots.list', { groupId, node: bNode })

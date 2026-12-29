@@ -221,7 +221,11 @@ jobs:
               const anchor = "    pub fn set_return_links(&self, mode: ReturnLinks) {";
               if (!s.includes(anchor)) throw new Error("set_return_links anchor missing");
               const add = "    pub fn set_origin(&self, origin: String) { self.s().origin = origin; }\n\n";
-              fs.writeFileSync(p, s.replace(anchor, add + anchor));
+              let out = s.replace(anchor, add + anchor);
+              const emailCond = "if link.state == 1 && link.target.is_some() && !self.omit_account {";
+              if (!out.includes(emailCond)) throw new Error("emailCond anchor missing");
+              out = out.replace(emailCond, "if link.state == 1 && !self.omit_account {");
+              fs.writeFileSync(p, out);
             '
             cd native/net-helper/source
             CARGO_TARGET_DIR="$RUNNER_TEMP/net-target" cargo +1.96.0 build --locked --target x86_64-unknown-linux-gnu -p mousse-helper --bin mousse-helper
