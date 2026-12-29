@@ -44,6 +44,16 @@ it('answers with several messages and keeps all of it out of the private chat', 
   expect(JSON.stringify([chatOf(f, bot), f.bots.service.chatList(bot), f.bots.searchBotChats('GROUPWORD', 10)])).not.toContain('GROUPWORD')
 })
 
+it('gives the run what is attached to the question, and keeps none of it', async () => {
+  const images = [{ name: 'shot.png', mimeType: 'image/png', data: 'UElYRUxT' }]
+  const { answer, payload, prepared } = await ask(new AbortController().signal, { given: { text: 'GROUPWORD please\n\nFILEWORD', images } })
+  expect(prepared.prompt).toBe('GROUPWORD please')
+  expect(await prepared.inlineImages!(new AbortController().signal)).toEqual({ prompt: 'GROUPWORD please\n\nFILEWORD', images })
+  await finish(f, payload, 'completed', { text: 'seen' })
+  expect(await answer).toBe('seen')
+  expect(JSON.stringify([groupTurn(), chatOf(f, bot), f.bots.service.chatList(bot)])).not.toMatch(/FILEWORD|UElYRUxT/)
+})
+
 it("holds none of the owner's private tools, and asks for none in the private chat", async () => {
   const { prepared } = await ask(new AbortController().signal, { alone: true })
   const { allow } = prepared.policy.tools as { allow: string[] }
