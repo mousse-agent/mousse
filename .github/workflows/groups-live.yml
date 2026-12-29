@@ -77,6 +77,15 @@ jobs:
         with:
           node-version: '24.20.0'
           cache: npm
+      # Before the long build: without a keyring the app keeps no file and starts no added bot.
+      - name: Start a keyring of the run's own
+        run: |
+          for attempt in 1 2 3 4; do
+            sudo apt-get update --error-on=any && sudo apt-get install --yes --no-install-recommends dbus gnome-keyring libsecret-tools && break
+            [ "$attempt" = 4 ] && exit 1
+            sleep $((attempt * 30))
+          done
+          node scripts/groups-bench/keyring-check.mjs
       - name: Use the asked commit of mousse-spaces
         if: inputs.spaces
         env:
@@ -119,7 +128,7 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           for attempt in 1 2 3 4; do
-            sudo apt-get update --error-on=any && sudo apt-get install --yes --no-install-recommends libnss3 libgbm1 libgtk-3-0t64 libasound2t64 dbus gnome-keyring && break
+            sudo apt-get update --error-on=any && sudo apt-get install --yes --no-install-recommends libnss3 libgbm1 libgtk-3-0t64 libasound2t64 && break
             [ "$attempt" = 4 ] && exit 1
             sleep $((attempt * 30))
           done

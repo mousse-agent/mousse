@@ -91,7 +91,6 @@ const replyingTo = () => desktop.js(`document.querySelector('.group-input-area .
 
 try {
   await check('the server, the Group and three people are there', async () => {
-    mkdirSync(place('k'), { mode: 0o700 })
     await keyring.start().catch((error) => (noKeyring = error.message))
     desktop = new Desktop({ home: place('jo'), log: log('app'), ...(noKeyring ? {} : { keyring }) })
     await server.prepare()
