@@ -32,6 +32,8 @@ import type {
 } from '../../shared/groups'
 import { forgetAccount, forgetPermissions, goesFirst, linkPermissions, permissionsChanged, permissionsMissed, resetPermissions } from './groupPermissions'
 import { privateDraftChanged } from './privateDrafts'
+import type { GroupFileCalls } from '../../shared/groupFiles'
+import { createGroupFiles } from './groupFiles'
 import { useGroupsStore, type GroupsState, type GroupView, summaryOf } from './groupsStore'
 import { afterRevision, otherGroups } from './otherGroups'
 import { passes, readRetry, type ReadRetry } from './groupReads'
@@ -47,7 +49,7 @@ import { offersServers, serverCreation } from './serverGroupCreation'
 import { hostedCreation } from './hostedGroupCreation'
 import { CHAT_JOIN_METHODS, chatGroupJoin } from './chatGroupJoin'
 
-type Calls = GroupCalls & HostedGroupCalls & GroupUnsentCalls & { [GROUP_CACHED]: [GroupCachedInput, GroupCachedReply] } & { 'groups.capabilities': [Record<string, never>, GroupCapabilities] }
+type Calls = GroupCalls & GroupFileCalls & HostedGroupCalls & GroupUnsentCalls & { [GROUP_CACHED]: [GroupCachedInput, GroupCachedReply] } & { 'groups.capabilities': [Record<string, never>, GroupCapabilities] }
 
 /** The messages shown for one channel, with the people and bots that wrote them. */
 export type ShownHistory = GroupHistory & Pick<GroupInfo, 'members' | 'bots'>
@@ -149,6 +151,7 @@ function conversation(
   // The reader's place in the channel last shown, kept while its view is read again.
   let place: { target: object; at: ReadingPlace } | undefined
   const reactions = createGroupReactions(call, reacts)
+  const files = createGroupFiles(call, recovers)
   function invalidate() {
     store.setState((s) => ({ revision: s.revision + 1 }))
   }
@@ -163,6 +166,7 @@ function conversation(
   const lose = (groupId?: string, channelId?: string) => {
     forgetPermissions(groupId, channelId)
     reactions.forget(groupId, channelId)
+    files.forget(groupId, channelId)
     const at = scopeOf(groupId, channelId)
     losses.set(at, (losses.get(at) ?? 0) + 1)
   }
@@ -299,7 +303,18 @@ function conversation(
   const toldUnmarked = new Set<string>()
   const outbox = createGroupOutbox({
     online,
-    send: (input, saved) => (saved ? call('groups.unsent.send', { clientMessageId: input.clientMessageId }) : call('groups.send', input)),
+    async send({ files, ...input }, saved) {
+      const { clientMessageId } = input
+      if (files) {
+        // Only what is kept on this computer has files to upload.
+        if (!saved) throw Object.assign(new Error(), { code: 'file_missing' })
+        for (let done = false; !done; )
+          ({ done } = await call('groups.files.upload', { clientMessageId }).catch((error: unknown) => {
+            throw Object.assign(new Error(), { code: (error as { code?: string } | null)?.code, uploading: true })
+          }))
+      }
+      return saved ? call('groups.unsent.send', { clientMessageId }) : call('groups.send', input)
+    },
     mark: (clientMessageId, state, maybe) => call('groups.unsent.mark', { clientMessageId, state, maybe }),
     unmarked: (state, error, clientMessageId) => {
       if (state === 'queued') return showToast({ key: 'groups.unmarked', tone: 'attention', message: 'Mousse can’t send this just now. Try again in a moment.' })
@@ -392,6 +407,7 @@ function conversation(
     const attempt = tried.get(id)
     if (attempt?.input.clientMessageId !== clientMessageId) return
     tried.delete(id)
+    if (attempt.input.files) files.taken(id, attempt.input.files)
     const drafts = new Map(store.getState().drafts)
     for (const texts of [drafts, held]) {
       const now = texts.get(id)
@@ -413,6 +429,7 @@ function conversation(
   return {
     store,
     reactions,
+    files,
     outbox,
     key,
     channelKey,
@@ -460,6 +477,10 @@ function conversation(
     /** Access or posting rights were lost. Without posting rights alone (`keepHistory`) the messages stay readable. */
     forgetDrafts(group?: GroupSummary, channelId?: string, keepHistory = false) {
       if (!keepHistory) lose(group?.groupId, channelId)
+      files.clear((id) => {
+        const [groupId, channel] = JSON.parse(id) as string[]
+        return (!group || groupId === group.groupId) && (!channelId || channel === channelId)
+      })
       const drafts = new Map(store.getState().drafts)
       const history = new Map(store.getState().history)
       const liveMentions = new Map(store.getState().liveMentions)
@@ -511,6 +532,7 @@ function conversation(
     /** The server says these messages cannot be read: they are not shown beside that error. */
     forgetHistory(view: GroupView) {
       reactions.forget(view.group.groupId, view.channel.channelId)
+      files.forget(view.group.groupId, view.channel.channelId)
       forgetHistory(key(view))
     },
     /** Another account signed in, or out: nothing read before is shown again. */
@@ -587,6 +609,9 @@ function conversation(
       const allowed = channelsOf(groups)
       listedNow = allowed
       void goOn()
+      // As for text below: only a list that has the Group says that its channel is gone.
+      const here = new Set(groups.filter((g) => g.channels.length).map((g) => g.groupId))
+      files.clear((id) => !allowed.has(id) && here.has(JSON.parse(id)[0]))
       const { drafts, history, liveMentions } = store.getState()
       if (!drafts.size && !history.size && !liveMentions.size && !held.size) return void store.setState({ holding: unsure })
       const kept = new Map([...drafts].filter(([id]) => allowed.has(channelOf(id))))
@@ -719,17 +744,24 @@ function conversation(
       if (saving.has(id)) return
       const draft = store.getState().drafts.get(id) ?? text
       // Behind the lock: it goes to its own readers, never to the channel (`privateConversations`).
-      if (draftText(draft) !== text || draftTo(draft) || !canSendText(text, draftReply(draft))) return
+      if (draftText(draft) !== text || draftTo(draft)) return
+      // All of them or none: a file still being added, or one that failed, holds the message back.
+      const attached = files.ready(id)
+      if (!attached || !canSendText(text, draftReply(draft), attached)) return
+      // A message with files is always kept first: its files are nowhere else.
+      if (attached.length && !recovers()) return
       const words = sentText(text, draftReply(draft))
       const mentions = typeof draft === 'string' ? [] : [...selectedIds(draft, channelBots(view))].sort()
       if (mentions.length > MAX_MENTIONS) return
       const before = tried.get(id)?.input
-      const input: GroupSend = before?.text === words && before.mentions.join() === mentions.join() ? before : {
+      const input: GroupSend = before?.text === words && before.mentions.join() === mentions.join() &&
+          (before.files ?? []).map((f) => f.fileId).join() === attached.map((f) => f.fileId).join() ? before : {
         groupId: group.groupId,
         channelId: channel.channelId,
         clientMessageId: messageId(),
         text: words,
         mentions,
+        ...(attached.length ? { files: attached } : {}),
         ...(recovers() ? { createdAt: Date.now() } : {})
       }
       tried.set(id, { input, draft })
@@ -741,7 +773,7 @@ function conversation(
         outbox.add(id, input, written)
       }
       if (input.createdAt === undefined) return here()
-      if (anyway) {
+      if (anyway && !input.files) {
         unprotected ||= store.getState().notKept.get(id) === 'unprotected'
         return here()
       }
@@ -764,7 +796,7 @@ function conversation(
       } catch (error) {
         if (known() !== whose) return
         const why = NOT_KEPT[(error as { code?: string } | null)?.code ?? ''] ?? 'later'
-        if (why === 'unprotected' && unprotected) here()
+        if (why === 'unprotected' && unprotected && !input.files) here()
         else say(id, why)
       } finally {
         saving.delete(id)

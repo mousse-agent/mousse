@@ -1,9 +1,10 @@
 import { DEFAULT_BOT_LOOK } from '../../../shared/bots/personal/look'
 import type { PrivateWith } from '../../../shared/groupPermissions'
+import { expandComposerAttachmentChips } from '../../lib/composerAttachmentChips'
 import { expandComposerQuotes } from '../../lib/composerQuotes'
 import { withReplyQuote } from '../../lib/composerReply'
 import { expandComposerThreadChips } from '../../lib/composerThreadChips'
-import { isGroupMessageText } from '../../../shared/groups'
+import { isGroupMessageBody } from '../../../shared/groups'
 import type { GroupView } from '../../stores/groupsStore'
 import { parseWireBotLook } from './groupBotLooks'
 
@@ -59,9 +60,10 @@ export const replyDraft = (draft: GroupDraft, reply: GroupReply | undefined): Gr
 
 /** `text`, typed in the box of a draft that replies to `reply`, as its readers get it: the reply and each pill written out. */
 export const sentText = (text: string, reply?: GroupReply) =>
-  withReplyQuote(expandComposerThreadChips(expandComposerQuotes(text)), reply && { messageId: reply.messageId, text: `${reply.sender}: ${reply.text}` })
-/** Whether it can be sent: a reply needs words of its own, and the limit counts what is written out. */
-export const canSendText = (text: string, reply?: GroupReply) => isGroupMessageText(text) && isGroupMessageText(sentText(text, reply))
+  withReplyQuote(expandComposerAttachmentChips(expandComposerThreadChips(expandComposerQuotes(text)), (file) => file.name), reply && { messageId: reply.messageId, text: `${reply.sender}: ${reply.text}` })
+/** Whether it can be sent: a reply needs words or files of its own, and the limit counts what is written out. */
+export const canSendText = (text: string, reply?: GroupReply, files?: readonly unknown[]) =>
+  isGroupMessageBody(text, files) && isGroupMessageBody(sentText(text, reply), files)
 
 /** Private if either was: joining never opens the lock. For two, only those who were to read both. */
 const bothFor = (a: PrivateWith | undefined, b: PrivateWith | undefined): PrivateWith | undefined =>
