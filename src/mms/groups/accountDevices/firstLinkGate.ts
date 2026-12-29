@@ -7,7 +7,7 @@ import {
 } from './ports'
 
 export const CHALLENGE_BYTES = 32
-export const CHALLENGE_HEX = /^[0-9a-f]{64}$/i
+export const CHALLENGE_HEX = /^[0-9a-f]{64}$/
 export const MAX_LIST_LIFETIME_MS = 24 * 60 * 60 * 1000
 export const F3_GRACE_MS = 24 * 60 * 60 * 1000
 export const MAX_OFFLINE_ACCESS_MS = MAX_LIST_LIFETIME_MS + F3_GRACE_MS
@@ -143,6 +143,8 @@ export type GateRefusalState =
   | 'plus_unreachable'
   | 'no_verified_list'
   | 'key_changed'
+  | 'invalid_challenge'
+  | 'bad_request'
   | 'cached_list_refused'
   | 'fresh_proof_invalid'
   | 'list_expired'
@@ -203,13 +205,15 @@ export function evaluateFirstLinkGate(input: FirstLinkGateInput): FirstLinkGateR
   if (reply.state !== 'ok') {
     switch (reply.state) {
       case 'unavailable':
-        return { allowed: false, state: 'plus_unreachable', reason: 'Plus is unreachable', requestNewChallengeOnNextTrigger: false }
+        return { allowed: false, state: 'plus_unreachable', reason: 'Plus is unreachable or proof missing/invalid', requestNewChallengeOnNextTrigger: true }
       case 'none':
         return { allowed: false, state: 'no_verified_list', reason: 'no online-verified list in this run', requestNewChallengeOnNextTrigger: false }
       case 'key_changed':
         return { allowed: false, state: 'key_changed', reason: 'account signing key changed', requestNewChallengeOnNextTrigger: false }
       case 'invalid_challenge':
-        return { allowed: false, state: 'fresh_proof_invalid', reason: 'helper rejected challenge', requestNewChallengeOnNextTrigger: true }
+        return { allowed: false, state: 'invalid_challenge', reason: 'helper rejected challenge', requestNewChallengeOnNextTrigger: false }
+      case 'bad_request':
+        return { allowed: false, state: 'bad_request', reason: 'helper rejected request', requestNewChallengeOnNextTrigger: false }
       case 'expired':
         return { allowed: false, state: 'list_expired', reason: 'list is past not_after', requestNewChallengeOnNextTrigger: false }
     }
@@ -279,10 +283,10 @@ export type MappedErrorState =
   | 'current_list_needed'
   | 'ticket_unknown'
   | 'handoff_needed'
+  | 'access_denied'
   | 'suspended'
   | 'revoked'
   | 'denied'
-  | 'key_changed'
   | 'unknown_error'
 
 export interface AccountDeviceErrorDisposition {
@@ -291,6 +295,7 @@ export interface AccountDeviceErrorDisposition {
   readonly keepPending: boolean
   /** When true, request a new challenge only on the next trigger (no immediate retry or polling). */
   readonly requestNewChallengeOnNextTrigger: boolean
+  /** Always false for Groups server errors: only helper `key_changed` / unlinked events unlink. */
   readonly clearOutbox: boolean
 }
 
@@ -330,6 +335,13 @@ const ERROR_MAP: Readonly<Record<Exclude<MappedErrorState, 'unknown_error'>, Acc
     requestNewChallengeOnNextTrigger: false,
     clearOutbox: false
   },
+  access_denied: {
+    state: 'access_denied',
+    retryable: false,
+    keepPending: false,
+    requestNewChallengeOnNextTrigger: false,
+    clearOutbox: false
+  },
   suspended: {
     state: 'suspended',
     retryable: true,
@@ -350,13 +362,6 @@ const ERROR_MAP: Readonly<Record<Exclude<MappedErrorState, 'unknown_error'>, Acc
     keepPending: false,
     requestNewChallengeOnNextTrigger: false,
     clearOutbox: false
-  },
-  key_changed: {
-    state: 'key_changed',
-    retryable: false,
-    keepPending: false,
-    requestNewChallengeOnNextTrigger: false,
-    clearOutbox: true
   }
 }
 

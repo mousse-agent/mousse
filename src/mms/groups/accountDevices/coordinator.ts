@@ -127,8 +127,11 @@ export class AccountDeviceJoinCoordinator {
     if (!gate.allowed) {
       if (gate.state === 'key_changed') {
         this.cancel('key_changed')
+      } else if (gate.state === 'invalid_challenge' || gate.state === 'bad_request') {
+        // Client bug: terminal for this attempt, no automatic retry, nothing granted.
+        this.outbox.markTerminal(groupId, memberId, 'denied', gate.state, startScope, startEpoch)
       } else if (gate.requestNewChallengeOnNextTrigger) {
-        this.outbox.markNeedsNewChallenge(groupId, memberId, gate.reason, startScope, startEpoch)
+        this.outbox.markNeedsNewChallenge(groupId, memberId, gate.state, startScope, startEpoch)
       } else {
         this.outbox.markRetryableError(groupId, memberId, gate.state, startScope, startEpoch)
       }
@@ -150,7 +153,7 @@ export class AccountDeviceJoinCoordinator {
       list: gate.list,
       chain: gate.chain,
       binding: ticket.binding,
-      freshEnvelope: gate.freshEnvelope
+      envelope: gate.freshEnvelope
     })
 
     if (!this.outbox.isCurrentReply(startScope, startEpoch)) {
@@ -170,12 +173,18 @@ export class AccountDeviceJoinCoordinator {
     }
 
     const disposition = mapServerAccountDeviceError(redeemReply.error)
-    if (disposition.clearOutbox) {
-      this.cancel('key_changed')
-    } else if (disposition.requestNewChallengeOnNextTrigger) {
+    // Never unlink on a Groups server answer; only helper key_changed / unlinked events unlink.
+    if (disposition.requestNewChallengeOnNextTrigger) {
       this.outbox.markNeedsNewChallenge(groupId, memberId, disposition.state, startScope, startEpoch)
-    } else if (disposition.state === 'revoked' || disposition.state === 'denied') {
-      this.outbox.markTerminal(groupId, memberId, disposition.state, disposition.state, startScope, startEpoch)
+    } else if (disposition.state === 'revoked' || disposition.state === 'denied' || disposition.state === 'access_denied') {
+      this.outbox.markTerminal(
+        groupId,
+        memberId,
+        disposition.state === 'revoked' ? 'revoked' : 'denied',
+        disposition.state,
+        startScope,
+        startEpoch
+      )
     } else {
       this.outbox.markRetryableError(groupId, memberId, disposition.state, startScope, startEpoch)
     }

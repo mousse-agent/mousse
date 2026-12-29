@@ -70,14 +70,16 @@ export function isCurrentHelperScope(
 export interface HelperFreshListOk extends HelperScope {
   readonly state: 'ok'
   readonly fresh: true
+  /** Base64url without padding of the exact Plus list bytes; passed through unchanged. */
   readonly list: string
+  /** Base64url without padding of the exact Plus chain bytes; passed through unchanged. */
   readonly chain: string
   readonly not_after: number
   readonly order: { readonly epoch: number; readonly sequence: number }
   readonly list_issued_at: number
   readonly issued_at: number
   readonly verified_online_at: number
-  /** Base64url `mousse-plus-fresh-v1` proof bound to the requested challenge. */
+  /** Base64url without padding `mousse-plus-fresh-v1` proof bound to the requested challenge. */
   readonly fresh_envelope: string
 }
 
@@ -85,17 +87,24 @@ export interface HelperListStateReply<S extends string> extends HelperScope {
   readonly state: S
 }
 
+/**
+ * Helper `account.groups.list{fresh}` reply shapes (matched against Net `2ec267bb7a`).
+ * Note: there is NO helper `fresh_proof_invalid` state; that code comes only from the Groups server on redeem.
+ */
 export type HelperFreshListReply =
   | HelperFreshListOk
   | HelperListStateReply<'unavailable'>
   | HelperListStateReply<'invalid_challenge'>
+  | HelperListStateReply<'bad_request'>
   | HelperListStateReply<'key_changed'>
   | HelperListStateReply<'none'>
   | HelperListStateReply<'expired'>
 
 export interface HelperRefreshListOk extends HelperScope {
   readonly state: 'ok'
+  /** Base64url without padding of the exact Plus list bytes; passed through unchanged. */
   readonly list: string
+  /** Base64url without padding of the exact Plus chain bytes; passed through unchanged. */
   readonly chain: string
   readonly not_after: number
   readonly order: { readonly epoch: number; readonly sequence: number }
@@ -110,7 +119,7 @@ export type HelperRefreshListReply =
   | HelperListStateReply<'none'>
   | HelperListStateReply<'expired'>
 
-/** PROVISIONAL: exact shape of `account.groups.bind` reply is pending Net #232/#233. */
+/** PROVISIONAL: `binding` is base64url without padding of the exact Plus/Net bytes; exact shape pending Net #232/#233. */
 export type HelperBindReply =
   | ({ readonly state: 'ok'; readonly binding: string } & HelperScope)
   | ({ readonly state: 'unavailable' | 'key_changed' | 'none' } & HelperScope)
@@ -194,20 +203,22 @@ export type ProvisionalServerErrorCode =
   | 'current_list_needed'
   | 'ticket_unknown'
   | 'handoff_needed'
+  | 'access_denied'
   | 'suspended'
   | 'revoked'
   | 'denied'
-  | 'key_changed'
 
 export type ProvisionalRedeemReply =
   | {
       readonly ok: true
       readonly mode: 'session' | 'identity_only'
       readonly deviceId: string
+      /** Unix ms when active, or `null` when not active. */
       readonly freshUntil: number | null
     }
   | {
       readonly ok: false
+      /** Stable server `error.code` string. Never triggers an unlink. */
       readonly error: ProvisionalServerErrorCode | string
     }
 
@@ -219,6 +230,7 @@ export type ProvisionalRefreshReply =
     }
   | {
       readonly ok: false
+      /** Stable server `error.code` string. Never triggers an unlink. */
       readonly error: ProvisionalServerErrorCode | string
     }
 
@@ -226,6 +238,9 @@ export type ProvisionalRefreshReply =
  * PROVISIONAL port for the unbuilt bundled Spaces client operations corresponding to wire actions:
  * `TicketChallenge`, `Login::DeviceTicket`, `RefreshAccountDevice`, `Login::AccountOpen`,
  * and rights re-read. Do NOT treat these method names as final client JSON op names.
+ *
+ * Encodings: `list`, `chain`, `binding`, and `envelope` are base64url without padding of the exact
+ * Plus bytes (passed through unchanged). `groupId`, `memberId`, `ticketId`, and `challenge` stay lowercase hex.
  */
 export interface AccountDevicesClientPort {
   requestTicketChallenge(input: {
@@ -238,19 +253,27 @@ export interface AccountDevicesClientPort {
     readonly memberId: string
     readonly ticketId: string
     readonly secret: string
+    /** Base64url without padding. */
     readonly list: string
+    /** Base64url without padding. */
     readonly chain: string
+    /** Base64url without padding. */
     readonly binding: string
-    readonly freshEnvelope: string
+    /** Base64url without padding `mousse-plus-fresh-v1` proof. */
+    readonly envelope: string
   }): Promise<ProvisionalRedeemReply>
   refreshAccountDevice(input: {
     readonly groupId: string
+    /** Base64url without padding. */
     readonly list: string
+    /** Base64url without padding. */
     readonly chain: string
   }): Promise<ProvisionalRefreshReply>
   openAccountDevice(input: {
     readonly groupId: string
+    /** Base64url without padding. */
     readonly list: string
+    /** Base64url without padding. */
     readonly chain: string
   }): Promise<ProvisionalRefreshReply>
   readMemberRights(input: { readonly groupId: string }): Promise<void>
