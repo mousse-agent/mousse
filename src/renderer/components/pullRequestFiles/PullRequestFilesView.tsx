@@ -30,8 +30,8 @@ const ALL = 'all'
 const EARLIER = 'earlier'
 const NO_FILES: readonly PullRequestFile[] = []
 const NO_THREADS: readonly ActivityThread[] = []
-/** The Changes tab's keys that mean something here. */
-const KEYS = KEY_HELP.filter(([key]) => ['N', 'P', 'J / K', 'F'].includes(key))
+/** The Changes tab's keys that mean something here, and those only this view has. */
+const KEYS: typeof KEY_HELP = [['← / →', 'Previous or next file'], ['V', 'Mark viewed, or not'], ...KEY_HELP.filter(([key]) => ['N', 'P', 'J / K', 'F'].includes(key))]
 const LINE_KEYS: typeof KEY_HELP = [['C', 'Comment on the line'], ['↑ / ↓', 'Choose a line, with Shift several']]
 /** How long a file is looked at before the next one is read too. */
 const READ_AHEAD_MS = 400
@@ -117,9 +117,13 @@ export function PullRequestFilesView({ target, headSha, remarks, now, place, onP
     setQuery('')
     setCommit(value)
   }
-  const viewedAndNext = () => {
+  const markViewed = (is: boolean) => {
     if (!current) return
-    useChangesStore.getState().markViewed(keyOf(current.path), current.version)
+    if (is) useChangesStore.getState().markViewed(keyOf(current.path), current.version)
+    else useChangesStore.getState().clearViewed(keyOf(current.path))
+  }
+  const viewedAndNext = () => {
+    markViewed(true)
     if (next) open(next)
   }
 
@@ -166,9 +170,21 @@ export function PullRequestFilesView({ target, headSha, remarks, now, place, onP
   onKey.current = (event) => {
     if (event.defaultPrevented || jumpOpen || helpOpen) return
     const at = current ? order.indexOf(current.path) : -1
-    if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && !event.ctrlKey && !event.metaKey && !event.altKey && !isTextInput(event.target)) {
-      if (lineKeys.current?.step(event.key === 'ArrowDown' ? 1 : -1, event.shiftKey)) event.preventDefault()
-      return
+    if (!event.ctrlKey && !event.metaKey && !event.altKey && !isTextInput(event.target)) {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        if (lineKeys.current?.step(event.key === 'ArrowDown' ? 1 : -1, event.shiftKey)) event.preventDefault()
+        return
+      }
+      // On the page's own parts, Left and Right go through those.
+      if ((event.key === 'ArrowRight' || event.key === 'ArrowLeft') && !event.shiftKey && !(event.target as Element).closest('[role="tablist"]')) {
+        const beside = order[at + (event.key === 'ArrowRight' ? 1 : -1)]
+        if (beside) open(beside)
+        return event.preventDefault()
+      }
+      if (event.key.toLowerCase() === 'v' && !event.shiftKey) {
+        markViewed(!viewed)
+        return event.preventDefault()
+      }
     }
     switch (changesKeyAction(event, isTextInput(event.target))) {
       case 'viewed-next': viewedAndNext(); break
@@ -187,6 +203,8 @@ export function PullRequestFilesView({ target, headSha, remarks, now, place, onP
     const panel = root.current?.closest<HTMLElement>('.pr-panel')
     const listener = (event: KeyboardEvent) => onKey.current(event)
     panel?.addEventListener('keydown', listener)
+    // The header folds as this opens, so the pressed "Files" is gone and the keys would reach nothing.
+    if (document.activeElement === document.body) pane.current?.focus({ preventScroll: true })
     return () => panel?.removeEventListener('keydown', listener)
   }, [])
 
@@ -237,7 +255,7 @@ export function PullRequestFilesView({ target, headSha, remarks, now, place, onP
       <div ref={pane} className="pr-file" tabIndex={-1}>
         <div className="pr-file-head">
           {narrow && current
-            ? <button type="button" className="pr-file-jump" title="Jump to a file (F)" onClick={() => setJumpOpen(true)}>{path}<ChevronDown size={13} strokeWidth={2} aria-hidden="true" /></button>
+            ? <button type="button" className="pr-file-jump" title="Jump to a file (F), previous or next (← →)" onClick={() => setJumpOpen(true)}>{path}<ChevronDown size={13} strokeWidth={2} aria-hidden="true" /></button>
             : path}
           <span className="pr-file-tools">
             {narrow && files.length > 0 && <span className="pr-tree-viewed" title={viewedText}>{viewedCount}/{files.length}</span>}
@@ -279,9 +297,9 @@ export function PullRequestFilesView({ target, headSha, remarks, now, place, onP
                 type="button"
                 className="pr-file-viewed"
                 aria-pressed={viewed}
-                title={viewed ? 'Not viewed yet' : next ? 'Viewed, open the next (N)' : 'Viewed (N)'}
+                title={viewed ? 'Not viewed yet (V)' : next ? 'Viewed, open the next (N). Only viewed (V)' : 'Viewed (V)'}
                 aria-label={viewed ? 'Viewed' : 'Mark viewed'}
-                onClick={() => (viewed ? useChangesStore.getState().clearViewed(keyOf(current.path)) : viewedAndNext())}
+                onClick={() => (viewed ? markViewed(false) : viewedAndNext())}
               >
                 {(viewed || narrow) && <Check size={14} strokeWidth={2} aria-hidden="true" />}
                 {!narrow && (viewed ? 'Viewed' : 'Mark viewed')}

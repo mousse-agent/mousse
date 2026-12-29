@@ -11,8 +11,10 @@ export function PageSegments({ value, files, commits, onSelect }: { value: PageS
     if (step === 0) return
     event.preventDefault()
     const next = (segments.findIndex(([id]) => id === value) + step + segments.length) % segments.length
-    event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus()
+    const panel = event.currentTarget.closest('.pr-panel')
     onSelect(segments[next][0])
+    // Files folds the header, which draws these anew.
+    requestAnimationFrame(() => panel?.querySelector<HTMLButtonElement>(`.pr-segment[data-segment="${segments[next][0]}"]`)?.focus())
   }
   return (
     <div className="pr-segments" role="tablist" aria-label="Pull request" onKeyDown={onKeyDown}>
