@@ -1722,6 +1722,10 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'A local window asks what the profile’s own Groups client on its computer offers; only a local connection may call it.'
   },
   {
+    methods: ['groups.reactions', 'groups.react'],
+    reason: 'Reactions in a Group are read and set through the profile’s own Groups client on the computer itself, as that person; only a local connection may call them.'
+  },
+  {
     methods: ['groups.cached'],
     reason: 'Kept Group messages stay on the computer that read them; only a local window may read them.'
   },

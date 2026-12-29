@@ -241,6 +241,7 @@ type WatchAck = Omit<GroupWatchReply, 'groupId'> & {
   watchId?: string
   mentions: boolean
   readSync: boolean
+  reactions: boolean
 }
 
 type Pending = {
@@ -381,6 +382,7 @@ class Session {
     // Opt into read-sync events only for clients that support Slice 5/9 discovery+read-sync (avoids unknown-field
     // rejection on older clients whose WatchRequest uses deny_unknown_fields).
     const readSync = (capabilities as string[]).includes('groups.hosted.sync')
+    const reactions = capabilities.includes('groups.reactions')
     const resumes = (capabilities as string[]).includes(WATCH_RESUME)
     const input = resumes ? all : { ...all, channelIds: all.channelIds.slice(0, OLD_CLIENT_CHANNELS) }
     const seen = from?.channels.filter((c) => input.channelIds.includes(c.channelId)) ?? []
@@ -389,6 +391,7 @@ class Session {
       ...input,
       ...(mentions ? { mentions: true } : {}),
       ...(readSync ? { readSync: true } : {}),
+      ...(reactions ? { reactions: true } : {}),
       ...(resumes
         ? {
             resume: true,
@@ -413,7 +416,8 @@ class Session {
             watchId: ack.watchId,
             resumes,
             mentions,
-            readSync
+            readSync,
+            reactions
           })
           resolve(events)
         }
@@ -633,6 +637,8 @@ type Watch = {
   mentions?: boolean
   // Set once the watch opted into `readSync: true`; read events on any other watch are dropped.
   readSync?: boolean
+  // Set once the watch opted into `reactions: true`; those events on any other watch are dropped.
+  reactions?: boolean
   // Set while renewing a watch that ended with a pass error, and bounded to avoid retry loops.
   renewing?: boolean
   passRenewals?: number
@@ -1353,9 +1359,10 @@ export class GroupService {
     if (watchId && watch.watchId && watchId !== watch.watchId) return true
     if (event.reason === 'revision' || event.reason === 'ended') this.readers.invalidate(event.groupId)
     if (event.reason === 'ended' && event.error === 'access_denied') this.remember((messages) => messages.forget(event.groupId))
-    if ((event.reason === 'message' || event.reason === 'read') && !watch.channels.some((c) => c.channelId === event.channelId))
+    if ((event.reason === 'message' || event.reason === 'read' || event.reason === 'reaction') && !watch.channels.some((c) => c.channelId === event.channelId))
       return true
     if (event.reason === 'read' && !watch.readSync) return true
+    if (event.reason === 'reaction' && !watch.reactions) return true
     this.saw(watch, event)
     // Mentions reach a window only on a watch that opted in to them.
     if (event.reason === 'message' && !watch.mentions) {
@@ -1414,6 +1421,7 @@ export class GroupService {
     watch.watchId = ack.watchId
     watch.mentions = ack.mentions
     watch.readSync = ack.readSync
+    watch.reactions = ack.reactions
   }
 
   /** Whether a running watch lacks some of these channels and can take them. */
@@ -1551,6 +1559,8 @@ export class GroupService {
             else if (BigInt(head) > BigInt(prev.head)) this.deliver(watch, { groupId, channelId, reason: 'message', head })
             if (maxRead !== undefined && prev?.maxRead !== undefined && BigInt(maxRead) > BigInt(prev.maxRead))
               this.deliver(watch, { groupId, channelId, reason: 'read', maxRead })
+            // Nothing says which reactions changed while no watch ran.
+            if (ack.reactions) this.deliver(watch, { groupId, channelId, reason: 'reaction' })
           }
           if (then) this.deliver(watch, then)
           else if (ack.revision && ack.revision !== was.revision)

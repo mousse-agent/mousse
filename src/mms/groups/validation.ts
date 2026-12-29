@@ -7,11 +7,13 @@ import {
   isGroupMessageBody,
   isGroupMessageText as text,
   GROUP_CHAT_METHODS,
+  GROUP_REACTION_IDS,
   GROUP_SENT_IDS,
   type GroupBotCalls,
   type GroupCalls,
   type GroupEditCalls,
   type GroupMethod,
+  type GroupReactionCalls,
   type GroupServerCalls,
   type GroupSummary,
   type GroupTransferCalls,
@@ -392,6 +394,38 @@ const editOutputs = {
   'groups.join.cancel': (v) => joinResult(v) || exact({ ...joinOp, state: (s) => s === 'retry' })(v)
 } satisfies Record<keyof GroupEditCalls, Rule>
 
+/** What Spaces takes as a reaction: at most 32 bytes, without ASCII, spaces or control characters. */
+const emoji: Rule = (v) => typeof v === 'string' && v.length > 0 && Buffer.byteLength(v) <= 32 && !/[\x00-\x7f\s\p{Cc}\p{Cs}]/u.test(v)
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+// Only for what is sent: a server that knows newer emoji than this app must not make a whole answer unreadable.
+const oneEmoji: Rule = (v) => emoji(v) && [...graphemes.segment(v as string)].length === 1
+const somebody: Rule = (v) => list(id, undefined, ANY)(v) && (v as unknown[]).length > 0
+// Everyone is under one emoji at most.
+const reactions = {
+  messageId: id,
+  version: count,
+  reactions: (v: unknown) => {
+    if (!list(exact({ emoji, memberIds: somebody }), 'emoji', ANY)(v)) return false
+    const people = (v as { memberIds: string[] }[]).flatMap((r) => r.memberIds)
+    return new Set(people).size === people.length
+  }
+}
+const reactionInputs = {
+  'groups.reactions': exact({ ...channel, messageIds: (v) => list(id, undefined, GROUP_REACTION_IDS)(v) && (v as unknown[]).length > 0 }),
+  'groups.react': exact({ ...channel, messageId: id, emoji: (v) => v === null || oneEmoji(v) })
+} satisfies Record<keyof GroupReactionCalls, Rule>
+const reactionOutputs = {
+  'groups.reactions': exact({ ...channel, messages: list(exact(reactions), 'messageId', GROUP_REACTION_IDS) }),
+  'groups.react': exact({ ...channel, ...reactions })
+} satisfies Record<keyof GroupReactionCalls, Rule>
+/** Only the messages asked about, of that channel. */
+function validReactions(input: unknown, value: unknown): boolean {
+  const i = input as { groupId: string; channelId: string; messageId?: string; messageIds?: string[] }
+  const r = value as { groupId: string; channelId: string; messageId?: string; messages?: { messageId: string }[] }
+  if (r.groupId !== i.groupId || r.channelId !== i.channelId || r.messageId !== i.messageId) return false
+  return !r.messages || r.messages.every((m) => i.messageIds!.includes(m.messageId))
+}
+
 // Members' own bots: read, and taken out.
 const botInputs = {
   'groups.bots.remove': exact({ ...edit, botId: id }),
@@ -583,6 +617,7 @@ const inputs: Record<GroupMethod, Rule> = {
   'groups.server.review': exact({ locator }),
   'groups.server.trust': exact({ operationId: token, candidateId: hex, fingerprint }),
   ...editInputs,
+  ...reactionInputs,
   ...botInputs,
   ...serverInputs,
   ...transferInputs,
@@ -619,6 +654,7 @@ const outputs: Record<GroupMethod, Rule> = {
   'groups.open': page,
   'groups.send': exact({ ...channel, clientMessageId: id, messageId: id, sequence }),
   ...editOutputs,
+  ...reactionOutputs,
   ...botOutputs,
   ...serverOutputs,
   ...transferOutputs
@@ -655,6 +691,7 @@ export function validReply<M extends GroupMethod>(
   if (method === 'groups.server.review' || method === 'groups.server.trust') return true
   if ((method === 'groups.open' || method === 'groups.history') && !(aboveFloor(value) && namesAsked(anyInput, value))) return false
   if (Object.hasOwn(editOutputs, method)) return validEdit(method as keyof GroupEditCalls, anyInput, value)
+  if (Object.hasOwn(reactionOutputs, method)) return validReactions(anyInput, value)
   if (Object.hasOwn(botOutputs, method)) return !('groupId' in (value as object)) || (value as { groupId: string }).groupId === (anyInput as { groupId: string }).groupId
   if (Object.hasOwn(serverOutputs, method)) return validServer(method as keyof GroupServerCalls, anyInput, value)
   if (Object.hasOwn(transferOutputs, method)) return validTransfer(method as keyof GroupTransferCalls, anyInput, value)
@@ -806,6 +843,7 @@ const changes: Rule[] = [
     { ...watchTag, mentions: list(id, undefined, 32), messageId: id }
   ),
   exact({ ev: (v) => v === 'groups.changed', ...channel, reason: (v) => v === 'read', maxRead: count }, watchTag),
+  exact({ ev: (v) => v === 'groups.changed', ...channel, reason: (v) => v === 'reaction', messageId: id, version: count }, watchTag),
   exact({ ev: (v) => v === 'groups.changed', ...group, reason: (v) => v === 'revision', revision: count }, { ...watchTag, channelsAdded: list(id), channelsRemoved: list(id) }),
   // Retention removed messages up to `floor` before they were pushed.
   exact({ ev: (v) => v === 'groups.changed', ...channel, reason: (v) => v === 'reset', cause: (v) => v === 'floor', floor: count }, watchTag),

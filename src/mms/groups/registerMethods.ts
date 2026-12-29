@@ -35,6 +35,8 @@ const refs: Record<GroupMethod, MethodRefs> = {
   'groups.join': 'none',
   'groups.join.status': 'none',
   'groups.join.cancel': 'none',
+  'groups.reactions': 'none',
+  'groups.react': 'none',
   'groups.bots.remove': 'none',
   'groups.bots.pending': { result: { text: ['bots[].name'] } },
   // Private server (D4). The setup link and code go only to the client, and only `groups.protect` carries them.
@@ -70,7 +72,7 @@ const fileRefs: Record<GroupFileMethod, MethodRefs> = {
 }
 
 /** The answers that grow with a Group. */
-const LISTS: ReadonlySet<GroupMethod> = new Set(['groups.info', 'groups.channels.info', 'groups.bots.pending'])
+const LISTS: ReadonlySet<GroupMethod> = new Set(['groups.info', 'groups.channels.info', 'groups.bots.pending', 'groups.reactions', 'groups.react'])
 
 // These are local chat commands. Only the profile process negotiates Groups
 // operations. Registering this subset does not advertise a full Groups UI.
