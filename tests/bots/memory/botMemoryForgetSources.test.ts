@@ -1,5 +1,6 @@
 import { afterEach, expect, it } from 'vitest'
 import { createBotMemoryAdmin } from '../../../src/mms/bots/memory/admin'
+import { sessionStampInTx, workerSession, bindWorkerSessionInTx, sessionEnded } from '../../../src/mms/bots/memory/sessionGeneration'
 import { disposeFixtures, memoryFixture } from './memoryFixture'
 
 afterEach(disposeFixtures)
@@ -33,4 +34,37 @@ it('forgetting a run note preserves its run prompt and identical prompts in othe
   store.forget('ada', { id: 'm1', by: 'owner_ui' })
   expect(store.journal('ada').filter(row => row.kind === 'run_start')).toEqual(before)
   expect(store.active('ada')).toEqual([])
+})
+
+// What removes a source: Forget, a wipe that keeps saved entries, one that keeps none. What does not: a save, an edit, a
+// Forget that is refused, or one whose transaction is rolled back.
+it('a conversation bound to the bot ends with the transaction that removes a source, and with nothing else', () => {
+  const { store, db } = memoryFixture()
+  const bound = (threadId = 'th-1') => {
+    const stamp = sessionStampInTx(db, 'ada')
+    bindWorkerSessionInTx(db, 'ada', stamp, { threadId, activationId: 'run-1', n: 1, at: 5 })
+    return stamp
+  }
+  store.save('ada', { lane: 'chat', kind: 'owner', text: 'The owner lives in Leeds.' })
+  store.save('ada', { lane: 'chat', kind: 'owner', text: 'The owner has a dog.' })
+  const kept = bound()
+  expect(workerSession(db, 'ada', 'th-2')).toBeUndefined()
+  createBotMemoryAdmin({ store }).edit!('ada', 'm2', 'The owner has a cat.')
+  store.forget('ada', { id: 'm99', by: 'owner_ui' })
+  expect(() => db.transaction(() => { store.forget('ada', { id: 'm1', by: 'owner_ui' }); throw new Error('stopped') })).toThrow('stopped')
+  expect(store.active('ada').map(entry => entry.id)).toContain('m1')
+  expect(sessionEnded(db, 'ada', kept)).toBe(false)
+  expect(workerSession(db, 'ada', 'th-1')).toEqual({ threadId: 'th-1', activationId: 'run-1', n: 1, at: 5 })
+  for (const { remove, history } of [
+    { remove: () => store.forget('ada', { id: 'm1', by: 'owner_ui' }), history: false },
+    { remove: () => store.wipe('ada', true), history: true },
+    { remove: () => store.wipe('ada'), history: true }
+  ]) {
+    const stamp = bound()
+    remove()
+    expect(sessionEnded(db, 'ada', stamp)).toBe(true)
+    expect(sessionEnded(db, 'ada', stamp, 'history')).toBe(history)
+    expect(sessionEnded(db, 'ada', undefined)).toBe(true)
+    expect(workerSession(db, 'ada', 'th-1')).toBeUndefined()
+  }
 })

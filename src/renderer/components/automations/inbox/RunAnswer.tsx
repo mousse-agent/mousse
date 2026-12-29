@@ -9,8 +9,7 @@ import { ReplyImageMessage, THREAD_IMAGES, TranscriptThread } from '../../../cha
 import { FileSpreadsheet, FileText, GitPullRequest, Image, type IconComponent } from '../../../lib/icons'
 import { closeRailPages } from '../../../lib/railPages'
 import type { HandedFileTarget } from '../../../stores/filesStore'
-import { useAppStore } from '../../../stores/appStore'
-import { clearViewedPullRequest } from '../../../stores/pullRequestStore'
+import { openThreadPullRequest } from '../../../stores/pullRequestStore'
 import { classifyLink, routeLink } from '../../../utils/chatLinks'
 import { viewKindForPath } from '../../../utils/fileEditor'
 import { readAnswer } from './inboxStore'
@@ -58,7 +57,7 @@ export function RunAnswer({ run, onFile }: { run: InboxRun; onFile: (file: Hande
       {messageId ? files?.map((file) => (
         <FileRow key={file.id} file={file} target={{ threadId, messageId, fileId: file.id, name: file.name, path: file.path, size: file.size, type: file.type }} onOpen={onFile} />
       )) : null}
-      {run.pr ? <PullRequestRow run={run} number={run.pr.number} /> : null}
+      {run.pr ? <PullRequestRow run={run} pr={run.pr} /> : null}
     </div>
   )
 }
@@ -143,12 +142,9 @@ export function asMarkdown(path: string, text: string): string {
 }
 
 /** The run thread's pull request and its checks; it opens there. */
-function PullRequestRow({ run, number }: { run: InboxRun; number: number }) {
+function PullRequestRow({ run, pr: { number, url } }: { run: InboxRun; pr: NonNullable<InboxRun['pr']> }) {
   const checks = usePrChecks(run.threadId, run.pr)
-  const open = () => void continueRun(run).then(() => {
-    clearViewedPullRequest()
-    useAppStore.getState().openSurfaceKind('pullRequest')
-  })
+  const open = () => void continueRun(run).then(() => openThreadPullRequest(url))
   return (
     <div className="mail-file">
       <button type="button" className="mail-btn mail-file-btn" data-testid="mail-pr" title={`Open #${number} in its thread`} onClick={open}>

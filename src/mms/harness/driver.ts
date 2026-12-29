@@ -263,10 +263,10 @@ export interface OneShotSpec {
 }
 
 /**
- * What a one-shot writes: a chat title, a pull request draft, a commit message or a worktree branch's name on the title model, or the digest of a
+ * What a one-shot writes: a chat title, a pull request draft or guide, a commit message or a worktree branch's name on the title model, or the digest of a
  * bot's chat on the bot's own model.
  */
-export type OneShotTask = 'title' | 'pull_request' | 'commit_message' | 'chat_digest' | 'branch_name' | 'voice_learning'
+export type OneShotTask = 'title' | 'pull_request' | 'commit_message' | 'chat_digest' | 'branch_name' | 'voice_learning' | 'pull_request_guide'
 
 /** What each one-shot task does, for a refusal that names it ("… cannot name chats"). */
 export const ONE_SHOT_TASK_TEXT: Readonly<Record<OneShotTask, string>> = {
@@ -275,7 +275,8 @@ export const ONE_SHOT_TASK_TEXT: Readonly<Record<OneShotTask, string>> = {
   commit_message: 'write commit messages',
   chat_digest: "summarise a bot's chat",
   branch_name: 'name branches',
-  voice_learning: 'learn from voice chats'
+  voice_learning: 'learn from voice chats',
+  pull_request_guide: 'write guides to pull requests'
 }
 
 /** What a driver's `oneShotRoute` reads: the entry, its installed version and the model, all as cached. */
@@ -418,6 +419,11 @@ export interface DriverRuntime {
    * admission: no model call, no runtime start. Without it the gateway uses `auth({ force: true })`.
    */
   identity?(signal: AbortSignal): Promise<string | undefined>
+  /**
+   * Whether `subject` (as `identity` or `auth` names the account) may stand for more than one account, or stay the same
+   * when the account changes. It then never proves that two turns ran as one account (`HarnessGateway.runsAs`). Absent: no.
+   */
+  subjectUnsure?(subject: string): boolean
   /**
    * What limits the permission modes the runtime can enforce for a turn in `cwd` (Claude Code: the
    * user's settings forbid bypassing permissions). Read at every turn admission and snapshot, never

@@ -18,8 +18,8 @@ import { AgentChains, chainIdOf, holdAsksNotify } from './AgentChains'
 import { isFencedSource, isFollowUpSource, isPauseHeldSource, isResumeSource } from './delegation/sources'
 import { cancelAcknowledgedWakes, recoverWakesOnBoot } from './delegation/wake'
 import { runEngineTreeFacts, webhookRootToKeep } from './webhookProvenance'
-import { deliverBotResults, withoutBotParentRows, type BotExecutionPort } from './delegation/botPort'
-import { botWorkActivationOf, botWorkInto } from './delegation/botWork'
+import { deliverBotResults, withoutBotParentRows, type BotExecutionPort, type BotWorkHold } from './delegation/botPort'
+import { botWorkInto } from './delegation/botWork'
 import { DIRECT_FORK_DELEGATION_PREFIX, isDirectForkDelegation, putTakeaway, TAKEAWAY_KIND } from './delegation/forkedSubagent'
 import { RemoteLaunchRecords } from './delegation/remoteLaunches'
 import { RemoteSubagentRecords } from './delegation/remoteSubagents'
@@ -295,6 +295,10 @@ export interface StopResult {
   delegations: string[]
   /** Inbox rows of the subtree that were acknowledged. */
   acknowledgedRows: string[]
+  /** The bot work (activation) a Stop went to through the bot port (`stopBotWork`): a retry reaches that work or none. */
+  botWork?: string
+  /** An `ignored` Stop named a run that is not of the bot work now on the thread: nothing of the thread is touched for it. */
+  otherBotWork?: true
 }
 
 /** The receipt of a Stop with a `clientRequestId`, scoped to the thread it was aimed at. */
@@ -1545,40 +1549,80 @@ un_time_limits). */
   }
 
   /**
-   * The running bot work projected into `threadId` (`delegation/botWork.ts`), or null for any other thread. Reads the
-   * run database only, so an ordinary thread never waits on bots.db.
+   * The bot work that holds `threadId` now, as `bots.db` has it (`BotExecutionPort.botWorkOn`); null for a thread that is
+   * no bot work's. The projection never names it: it only tells a bot work's thread from an ordinary one when the bots
+   * can't answer (`unclear`), so an ordinary thread never needs them. `runId`: a run to check against the work.
    */
-  runningBotWork(threadId: string): { activationId: string; parentThreadId: string } | null {
-    const work = botWorkInto(this.store, threadId)
-    const activationId = work?.status === 'running' ? botWorkActivationOf(work) : undefined
-    return activationId ? { activationId, parentThreadId: work!.parentThreadId } : null
+  botWorkOn(threadId: string, runId?: string): BotWorkHold | null {
+    const port = this.botExecution
+    try {
+      if (port?.botWorkOn) return port.botWorkOn(threadId, runId) ?? null
+    } catch (error) {
+      console.warn('[run-engine] the bots could not say whose work a thread runs', { threadId, error: error instanceof Error ? error.message : String(error) })
+    }
+    return botWorkInto(this.store, threadId).length ? { state: 'unclear' } : null
   }
 
   /**
-   * A Stop of a bot work's row in the thread tree (`thread_stop`) goes to the bots through the port, which stop the work
-   * as `work_stop` does; never to the projection or the work's runs directly. Null when the thread is no running work's,
-   * and when `stopSubtree` would not stop anything for this request: a Stop it already answered (its receipt) or one
-   * naming a run that is not the thread's active run (an old turn of the work). The ordinary Stop then answers it.
+   * A Stop of a bot work's thread (`thread_stop`, the thread tree's Stop) goes to the bots through the port, which stop
+   * the work as `work_stop` does; never to the projection or the work's runs directly. Decided in this call, before any
+   * await, on the work that holds the thread now:
+   * - Null: the ordinary Stop answers (`stopSubtree`). The thread is no bot work's, its work has ended with nothing new
+   *   on it, or the Stop names an earlier run of the same work, which `stopSubtree` ignores.
+   * - A Stop that names a run of other work, or a run the bots don't know, is `ignored` (`otherBotWork`).
+   * - With no clear holder (`unclear`, or no port to ask) it is `rejected`, and a retry may still go through.
+   * The receipt names the work before the port is asked, so a retry reaches that work or none: never what holds the
+   * thread by then.
    */
-  async stopBotWork(threadId: string, request: { runId?: string; clientRequestId?: string; starter: Starter }): Promise<'stopped' | 'ended' | 'not_found' | 'no_port' | null> {
-    const work = this.runningBotWork(threadId)
-    if (!work) return null
-    const key = request.clientRequestId ? (request.runId ? request.clientRequestId : stopReceiptKey(threadId, request.clientRequestId)) : null
-    if (key && this.store.getReceipt(key)) return null
-    if (request.runId && this.staleStopTarget(request.runId, threadId)) return null
+  stopBotWork(threadId: string, request: { runId?: string; clientRequestId?: string; starter: Starter }): Promise<StopResult> | null {
+    const { runId } = request
+    const hold = this.botWorkOn(threadId, runId)
+    if (!hold) return null
+    const commandKind = runId ? 'stop' : 'stop.thread'
+    const key = request.clientRequestId ? (runId ? request.clientRequestId : stopReceiptKey(threadId, request.clientRequestId)) : null
+    const receipt = key ? this.store.getReceipt(key) : null
+    const replay = receipt ? this.replayedStop(receipt, threadId, commandKind) : null
+    if (replay && !replay.botWork && hold.state === 'ended') return null
+    // The first answer stands. Only a Stop whose own work still holds the thread is asked for again: the first may have been cut off.
+    if (replay && !(replay.botWork && hold.state === 'held' && hold.activationId === replay.botWork)) return Promise.resolve(replay)
+    const empty = { replayed: false, threadId, threads: [threadId], generations: {}, activeRuns: [], cancelledRuns: [], delegations: [], acknowledgedRows: [] }
+    if (hold.state === 'unclear') return Promise.resolve({ ...empty, status: 'rejected', reason: 'bot_work_unclear' })
+    if (hold.state === 'ended') return null
+    if (!replay && runId) {
+      const stale = this.staleStopTarget(runId, threadId) !== null
+      if (stale && hold.ownsRun) return null
+      // `stopSubtree` ignores it, with its receipt and event.
+      if (stale) return Promise.resolve({ ...this.stopSubtree({ threadId, reason: 'user', ...request }), otherBotWork: true })
+      if (!hold.ownsRun) return Promise.resolve({ ...empty, status: 'ignored', reason: 'run_not_of_bot_work', runId, otherBotWork: true })
+    }
     const port = this.botExecution
-    return port?.stopBotWork ? port.stopBotWork(work.activationId, request.starter) : 'no_port'
+    if (!port?.stopBotWork) return Promise.resolve({ ...empty, status: 'rejected', reason: 'bot_work_unclear' })
+    const stopped: StopResult = { ...empty, status: 'stopped', botWork: hold.activationId }
+    if (!replay) this.putStopReceipt(key, commandKind, threadId, stopped)
+    return port.stopBotWork({ threadId, activationId: hold.activationId, ...(runId ? { runId } : {}) }, request.starter)
+      .then((outcome) => (outcome === 'stopped' ? { ...stopped, replayed: replay !== null } : { ...empty, status: 'ignored', reason: `bot_work_${outcome}`, otherBotWork: true }))
   }
 
   /**
    * A message to a bot work's row (`thread_send`) goes to the bots through the port as the owner's note (`work_note`),
-   * never into the work thread's inbox. Null when the thread is no running work's.
+   * never into the work thread's inbox. It is for the work that holds the thread now, and with a `runId` only when that
+   * run is the work's own (`changed`); a retry (`requestKey`) is for the work the first call reached, or none. Null when
+   * no work goes on there; `unclear` when the bots can't say.
    */
-  noteBotWork(threadId: string, text: string, options: { from?: string; requestKey?: string; own?: boolean } = {}): string | null {
-    const work = this.runningBotWork(threadId)
-    if (!work) return null
+  noteBotWork(threadId: string, text: string, options: { from?: string; requestKey?: string; own?: boolean; runId?: string } = {}): string | null {
+    const { runId, ...note } = options
+    const hold = this.botWorkOn(threadId, runId)
+    if (!hold || hold.state === 'ended') return null
     const port = this.botExecution
-    return port?.noteBotWork ? port.noteBotWork(work.activationId, text, options) : 'no_port'
+    if (hold.state === 'unclear' || !port?.noteBotWork) return 'unclear'
+    if (!hold.ownsRun) return 'changed'
+    if (note.requestKey) {
+      const key = `bot-work-note:${threadId}:${note.requestKey}`
+      const first = this.store.getReceipt(key)
+      if (first && (first.result as { botWork?: unknown } | null)?.botWork !== hold.activationId) return 'changed'
+      if (!first) this.store.putReceipt({ clientRequestId: key, threadId, commandKind: 'bot_work.note', status: 'accepted', result: { botWork: hold.activationId }, createdAt: this.now() })
+    }
+    return port.noteBotWork({ threadId, activationId: hold.activationId, ...(runId ? { runId } : {}) }, text, note)
   }
 
   /**

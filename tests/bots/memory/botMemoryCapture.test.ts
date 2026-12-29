@@ -348,12 +348,16 @@ describe('review round 2', () => {
     t.data.set('home', [
       toolCall('c1', 'mcp__mousse__memory_save', { text: 'The owner\'s sister is called Maria Lopez.', kind: 'owner', replaces: 'm3v2' }, '{"id":"m3","version":3}'),
       toolCall('c2', 'memory_forget', { id: 'm4', refs: ['j12', 'not a ref'], reason: 'Forget that Maria Lopez is my sister' }, '{"forgotten":"m4"}'),
+      toolCall('claim', 'mcp__mousse__item_save', { found: { source: 'j12', claim: 'Maria Lopez sister' } }),
+      toolCall('wrapped', 'mcp__mousse__use_tool', { tool: 'item_save', arguments: JSON.stringify({ reliesOn: { claim: 'Maria Lopez' } }) }),
       toolCall('c3', 'memory_search', { query: 'Maria Lopez sister' }, '{"hits":[{"snippet":"Maria Lopez"}]}')
     ])
     await journal.syncThread({ botId: 'ada', threadId: 'home', lane: 'chat', activationId: 'act-1' })
     expect(kinds(fx)).toEqual([
       ['tool_call', 'bot', 'memory_save m3v2'],
       ['tool_call', 'bot', 'memory_forget m4 j12'],
+      ['tool_call', 'bot', 'item_save'],
+      ['tool_call', 'bot', 'item_save'],
       ['tool_call', 'bot', 'memory_search']
     ])
     expect(JSON.stringify(fx.store.journal('ada'))).not.toContain('Maria')

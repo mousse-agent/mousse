@@ -1350,6 +1350,15 @@ describe('the Files tab of a thread on another computer', () => {
     expect(saved).toHaveBeenCalledWith(NODE, 'files.save', { threadId: 'thread-1', path: 'src/notes.md', content: text, ...opened }, expect.any(Object))
   })
 
+  it('holds the path of a pull request to its folder: said to this computer, and what another one does anyway', async () => {
+    await invoke('fs:readFile', 'a.txt', undefined, 'local-thread', undefined, undefined, undefined, true)
+    await invoke('fs:saveFile', 'a.txt', 'x', OPENED, 'local-thread', undefined, true)
+    expect(calls.map(({ params }) => (params as { contained?: boolean }).contained)).toEqual([true, true])
+    const there = nextThroughRouter(() => ({ content: '', ...OPENED }))
+    await invoke('fs:readFile', 'a.txt', undefined, REMOTE, undefined, undefined, undefined, true)
+    expect(there).toHaveBeenCalledWith(NODE, 'files.read', { threadId: 'thread-1', path: 'a.txt', maxBytes: FILE_TEXT_MAX_BYTES }, expect.any(Object))
+  })
+
   it('sends the saves of tabs saved together one at a time, so a large one never meets another there', async () => {
     let finishFirst!: () => void
     request.mockImplementationOnce(async (method, params) => {

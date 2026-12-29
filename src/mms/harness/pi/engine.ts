@@ -729,6 +729,8 @@ class PiThreadProcess {
   /** Reservations not settled yet, by id, with the turn and budget they were made for. */
   readonly reservations = new Map<string, { turn: PiTurn; budget: TurnBudget }>()
   warm: ReturnType<typeof setTimeout> | undefined
+  /** The Mousse thread whose turn started it: a definition's or a bot's process has a key of its own (`threadId`). */
+  owner: string | undefined
   /** True when this thread is a delegated child: shorter warm grace and evicted first under cap pressure. */
   delegated = false
   /** Monotonic order when this process became idle, for LRU trimming past `PI_MAX_IDLE_SESSIONS`. */
@@ -1177,6 +1179,7 @@ export class PiRpcEngine implements ProviderAdapter {
     // Stopped while the old process went: no replacement.
     if (starting.cancelled || this.stopped) throw protocolError(this.options.instanceId, `${this.options.label} was stopped while it started.`)
     const thread = new PiThreadProcess(processKey, cwd, modelId, thinking, Boolean(ephemeral), ephemeral?.bot)
+    thread.owner = input.threadId
     thread.delegated = Boolean(input.child)
     thread.keyFingerprint = keyFingerprint
     starting.thread = thread
@@ -2227,6 +2230,12 @@ export class PiRpcEngine implements ProviderAdapter {
       await within(this.kill(thread), INTERRUPT_DEADLINE_MS)
     }
     return 'stopped'
+  }
+
+  /** `ProviderAdapter.threadQuiet`: no turn of the thread, and no process of it that runs or whose tree is still closing. */
+  threadQuiet(threadId: string): boolean {
+    return ![...this.turns.values()].some((entry) => entry.threadId === threadId) &&
+      ![...this.threads.values(), ...this.closing].some((thread) => (thread.owner ?? thread.threadId) === threadId)
   }
 
   /**

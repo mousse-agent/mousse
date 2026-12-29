@@ -69,7 +69,7 @@ export const BOT_CHAT_DIGEST = Object.freeze({
   timeline: 500,
   /** The whole chat summary: timeline, digests, and lines for chat folded since the last digest. */
   summary: 3_000,
-  /** Most chat one digest call reads; older rows of its range stay with the summary's lines. */
+  /** Most chat one digest call reads, oldest first; the rows after it are the next digest's. */
   input: 60_000,
   /** A digest call that has not answered by then is given up. */
   timeoutMs: 5 * 60_000,
@@ -98,6 +98,8 @@ export const BOT_RUN_PACK_BUDGET = {
   summaryHead: 600,
   reports: 1_200,
   ownerMessages: 1_500,
+  /** The recent chat, in place of the reports and owner messages, for work the chat started. */
+  chat: 3_000,
   situation: 250
 } as const
 /** Reports of the same schedule a run brief carries. */

@@ -233,10 +233,14 @@ describe('Pi RPC engine lifecycle (stub Pi)', () => {
     let swept = false
     const { engine, project } = setup({ sweepHook: async () => { await held; swept = true } })
     await run(engine, turn(project('p')))
+    // Kept warm, then still closing: the thread is not quiet, and another one is.
+    expect(engine.threadQuiet('t')).toBe(false)
     let done = false
     const stopping = engine.stopThread('t').then(() => { done = true })
     await new Promise((resolve) => setTimeout(resolve, 1000))
     expect(done).toBe(false)
+    expect(engine.threadQuiet('t')).toBe(false)
+    expect(engine.threadQuiet('u')).toBe(true)
     let stopped = false
     const shutdown = engine.stop().then(() => { stopped = true })
     await new Promise((resolve) => setTimeout(resolve, 300))
@@ -244,6 +248,7 @@ describe('Pi RPC engine lifecycle (stub Pi)', () => {
     release()
     await Promise.all([stopping, shutdown])
     expect(swept).toBe(true)
+    expect(engine.threadQuiet('t')).toBe(true)
   }, 30_000)
 
   it('Stop for a thread whose process has not spawned yet: nothing spawns afterwards', async () => {

@@ -126,4 +126,47 @@ describe('a chat turn whose conversation was replaced', () => {
     const run = await f.bots.activate({ botId, input: 'Check the build', clientRequestId: 'run-1' })
     expect((await runDispatch(f, run.id, 1, { text: 'Done.' })).preamble).toContain(WISH)
   })
+
+  it('a compacted worker keeps its brief but drops forgotten memory and reads the current one', async () => {
+    const run = await f.bots.activate({ botId, input: 'Check the build', clientRequestId: 'compact' })
+    const { prepared } = await start(f, run.id)
+    expect(prepared.preamble).toContain(WISH)
+    memory.forget(botId, { id: 'm1', by: 'owner_ui' })
+    memory.save(botId, { lane: 'owner_ui', kind: 'owner', text: 'Write in French.' })
+    const steer = prepared.steer!
+    steer.compacted()
+    const rebuilt = steer.take()!.text
+    expect(rebuilt).toContain('Check the build')
+    expect(rebuilt).not.toContain(WISH)
+    expect(rebuilt).toContain('Write in French.')
+  })
+
+  it('keeps the assignment without replaying the first memory when the current one cannot be read', async () => {
+    const run = await f.bots.activate({ botId, input: 'Inspect the release', clientRequestId: 'unavailable' })
+    const { prepared } = await start(f, run.id)
+    expect(prepared.preamble).toContain(WISH)
+    f.host.context!.runPackNow = () => { throw new Error('unavailable') }
+    prepared.steer!.compacted()
+    const given = prepared.steer!.take()!.text
+    expect(given).toContain('Inspect the release')
+    expect(given).not.toContain(WISH)
+  })
+
+  it('a model switch and a lost session each pick up the latest work without losing the activation history', async () => {
+    const run = await f.bots.activate({ botId, input: 'Prepare a release summary', clientRequestId: 'switch' })
+    const first = await start(f, run.id)
+    const began = f.store.dispatch(run.id, 1)!.startedAt!
+    const report = (text: string) => memory.append({ botId, kind: 'run_report', who: 'bot', lane: 'run', activationId: 'other', sourceKey: text, text })
+    report('Packaging finished.')
+    const pick = { instanceId: PI.instanceId, model: 'next-model' }
+    f.bots.setModel(botId, run.id, 'now', { pick })
+    await finish(f, first.payload, 'interrupted', { outcome: { interruptedBy: 'bot_wall' } })
+    const next = await start(f, run.id, 2)
+    expect(next.prepared.selection).toMatchObject(pick)
+    expect(next.prepared.preamble).toContain('Packaging finished.')
+    report('Checks passed.')
+    const replaced = next.prepared.replaced!()
+    expect(replaced.preamble).toContain('Checks passed.')
+    expect(replaced.historyFrom).toBe(new Date(began).toISOString())
+  })
 })

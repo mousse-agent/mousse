@@ -180,6 +180,21 @@ describe('which device it is', () => {
     expect(mode(add({ name: 'Renamed', addresses: ['tcp://10.0.0.9:47100'] }))).toBe('read')
   })
 
+  it('keeps what was ticked for it when it pairs again, and nothing once it is removed', () => {
+    const { devices, peers, add, sets } = setup()
+    const first = add()
+    sets(first, { level: 'read', projects: ['app'] })
+    sets(first, { level: 'full' })
+    const next = add()
+    peers.sameAs(first, next)
+    expect(devices.ticked(next)).toEqual(['app'])
+    devices.forget([first])
+    expect(devices.ticked(first)).toBeUndefined()
+    const moved = add({ endpoint: '55'.repeat(32) })
+    peers.takeAccess(next, moved)
+    expect([devices.ticked(moved), devices.ticked(next)]).toEqual([['app'], undefined])
+  })
+
   it('is the one that proved its computer id with a new key: never one that proved another, or none yet', () => {
     const { peers, add, sets, mode } = setup()
     const proof = helloProofPort({
