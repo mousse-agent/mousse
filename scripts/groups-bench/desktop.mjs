@@ -168,8 +168,13 @@ export class Desktop {
   }
 
   async js(expression) {
-    const { result, exceptionDetails } = await this.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
-    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text)
+    const { result, exceptionDetails } = await this.send('Runtime.evaluate', { expression, returnByValue: true, generatePreview: true, awaitPromise: true })
+    if (exceptionDetails) {
+      const { exception, text } = exceptionDetails
+      // The app rejects with plain objects, which say what was wrong only in their fields.
+      const fields = exception?.subtype === 'error' ? [] : (exception?.preview?.properties ?? []).map(({ name, value }) => `${name}: ${value}`)
+      throw new Error([exception?.description ?? text, ...fields].join(' '))
+    }
     return result.value
   }
 
