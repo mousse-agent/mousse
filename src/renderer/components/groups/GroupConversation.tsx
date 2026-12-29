@@ -4,9 +4,9 @@ import type { BotWatcherCard } from '../../../shared/bots/personal/cards'
 import type { BotChip } from '../../../shared/bots/personal/chat'
 import { BOT_COLOUR_HEX, normalizeBotLook } from '../../../shared/bots/personal/look'
 import { readGroupQuestion } from '../../../shared/groupQuestions'
-import { isGroupMessageText, groupMessageTooLong, type GroupInfo, type GroupPage, type GroupSend, type GroupSummary } from '../../../shared/groups'
-import { expandComposerQuotes } from '../../lib/composerQuotes'
+import { groupMessageTooLong, type GroupInfo, type GroupPage, type GroupSend, type GroupSummary } from '../../../shared/groups'
 import { ArrowUpRight, Lock, LockOpen } from '../../lib/icons'
+import { replyOpening, sentMessageWords } from '../../lib/composerReply'
 import { CopyButton } from '../../chat/components/agent-elements/copy-button'
 import { ReadAloudButton } from '../../readAloud/ReadAloudButton'
 import { groupTimeline, type Outgoing } from '../../stores/groupOutbox'
@@ -22,7 +22,7 @@ import { placeMessages } from '../bots/messageGroups'
 import { ChatAvatar } from '../chats/ChatsSidebar'
 import { ComposerNotice, ComposerNoticeSlot } from '../ComposerNotice'
 import { WithSentQuotes } from '../QuotePill'
-import { draftMentions, draftText, MAX_MENTIONS, mentionChoices, selectedIds, type GroupEdit } from './groupMentions'
+import { canSendText, draftMentions, draftReply, draftText, MAX_MENTIONS, mentionChoices, selectedIds, sentText, type GroupEdit, type GroupReply } from './groupMentions'
 import { parseWireBotLook } from './groupBotLooks'
 import { removeUnsent } from './UnsentGroupMessages'
 import { useAskPrivately, useKeptDrafts, useNewPrivate, useUnderMessages } from './PrivateConversations'
@@ -124,8 +124,6 @@ function NotSentLine({ maybe, onRetry, onRemove }: { maybe?: boolean; onRetry():
   )
 }
 
-const asWritten = (text: string) => text
-
 function GroupMessageRow({
   groupId,
   channelId,
@@ -158,7 +156,7 @@ function GroupMessageRow({
   at?: string
   canReply: boolean
   questions: GroupQuestions
-  onReply: (sender: string, text: string) => void
+  onReply: (reply: GroupReply) => void
   onAskPrivately?: (messageId: string) => void
   bring?: BringToChannel
   rowKey: string
@@ -185,6 +183,8 @@ function GroupMessageRow({
   const senderLook = isBot ? parseWireBotLook(senderBot?.look) : undefined
   // Bot run details only ever show for bot messages that carry them; person messages never show them.
   const runMeta = isBot ? message.botRun : undefined
+  // What it asks, without the codes a bot's question carries, and without what it quotes itself.
+  const reply = () => onReply({ messageId: message.messageId, sender, text: replyOpening(asked ? asked.lead || asked.question.question : sentMessageWords(text)) })
   const hasSteps = Boolean(runMeta && ((runMeta.chips?.length ?? 0) > 0 || (runMeta.commands?.length ?? 0) > 0))
   const clampTools = () => {
     if (tools.current) clampBotTools(tools.current)
@@ -212,14 +212,14 @@ function GroupMessageRow({
         <div className="bot-you-line">
           <span className="bot-you-actions">
             <CopyButton text={text} />
-            {canReply && <ReplyButton onReply={() => onReply(sender, text)} />}
+            {canReply && !outgoing && <ReplyButton onReply={reply} />}
             {askPrivately}
             {bringIt}
           </span>
           <div className="bot-you-content">
             <div ref={bubble} data-mousse="user-message" className="bot-you-bubble">
               <div className="group-message-text" dir="auto">
-                <WithSentQuotes text={text} render={asWritten} />
+                <WithSentQuotes text={text} render={plainWords} />
               </div>
               {!!mentions?.length && <MentionChips mentions={mentions} group={group} />}
               {at ? <BubbleTime at={at} pending={sending} /> : sending && <SendingIcon />}
@@ -273,7 +273,7 @@ function GroupMessageRow({
             )}
             {message.mark?.earlierTo && <p className="group-mark">Earlier today, to “{message.mark.earlierTo}”</p>}
             <div className="group-message-text" dir="auto" data-read-aloud-key={`group:${groupId}:${channelId}:${message.messageId}`}>
-              {asked ? asked.lead : isBot ? text : <WithSentQuotes text={text} render={asWritten} />}
+              {asked ? asked.lead : isBot ? text : <WithSentQuotes text={text} render={plainWords} />}
             </div>
             {asked && (
               <GroupQuestionCard
@@ -303,7 +303,7 @@ function GroupMessageRow({
                 markdown={text}
               />
               <CopyButton text={text} />
-              {canReply && <ReplyButton onReply={() => onReply(sender, text)} />}
+              {canReply && <ReplyButton onReply={reply} />}
               {askPrivately}
               {bringIt}
             </span>
@@ -315,6 +315,8 @@ function GroupMessageRow({
     </article>
   )
 }
+
+const plainWords = (words: string) => words
 
 const TRANSFER_CONTROL_PREFIXES = ['[mousse:transfer:offer:v1] ', '[mousse:transfer:accept:v1] ']
 /** Only a well-formed control envelope (prefix + JSON object with a transferId) is hidden; other text shows. */
@@ -408,7 +410,8 @@ export function GroupChatComposer({
   composerArea,
   disabled: off,
   label = 'Message #' + view.channel.name,
-  privacy
+  privacy,
+  onReply
 }: {
   chat: Pick<ProfileChat, 'store' | 'key' | 'edit'> & { send(view: GroupView, text: string, anyway?: boolean): unknown }
   view: GroupView
@@ -416,11 +419,14 @@ export function GroupChatComposer({
   disabled: boolean
   label?: string
   privacy?: ComposerPrivacy
+  /** Changes what the box replies to; absent where a box takes no replies. */
+  onReply?: (reply: GroupReply | undefined) => void
 }) {
   const disabled = off || !!privacy?.sending
   const closed = !!privacy?.closed
   const message = useStore(chat.store, (s) => s.drafts.get(chat.key(view)) ?? '')
   const draft = draftText(message)
+  const reply = draftReply(message)
   const { active, bots } = useMemo(() => mentionChoices(view), [view])
   const selected = selectedIds(message, active)
   const tooMany = selected.size > MAX_MENTIONS
@@ -429,10 +435,9 @@ export function GroupChatComposer({
     [composerArea]
   )
   const notKept = useStore(chat.store, (s) => s.notKept.get(chat.key(view)))
-  // As it is sent, with the words of its quotes.
-  const words = expandComposerQuotes(draft)
-  const valid = !tooMany && isGroupMessageText(words)
-  const tooLong = !valid && groupMessageTooLong(words)
+  const isValid = useCallback((text: string) => canSendText(text, reply), [reply])
+  const valid = !tooMany && isValid(draft)
+  const tooLong = !valid && groupMessageTooLong(sentText(draft, reply))
 
   // Capture the old range before the browser changes it. Replacing a selection with identical text fires
   // input but no React change, so that case also has to clear the picks that were replaced.
@@ -521,7 +526,14 @@ export function GroupChatComposer({
         onInputChange={handleInputChange}
         ariaLabel={closed && privacy?.toggle ? 'Ask privately' : label}
         placeholder={closed && privacy?.toggle ? 'Ask privately' : label}
+        // A Group message is text only so far: offering files here would lose them.
         allowAttachments={false}
+        quotesInMemory
+        reply={reply && onReply && {
+          text: `${reply.sender}: ${reply.text}`,
+          onCancel: () => onReply(undefined),
+          onShow: () => showGroupMessage(composerArea.current, reply.messageId)
+        }}
         groupMentions={groupMentions}
         leadingActions={
           privacy?.toggle && (
@@ -538,15 +550,20 @@ export function GroupChatComposer({
             </button>
           )
         }
-        isTextValid={tooMany || (closed && !ready) ? never : canBeSent}
+        isTextValid={tooMany || (closed && !ready) ? never : isValid}
         onSend={handleSend}
       />
     </div>
   )
 }
 
+/** Scrolls to a message of the conversation this box is in, while it is loaded. */
+function showGroupMessage(box: HTMLElement | null, messageId: string) {
+  const row = box?.parentElement?.querySelector<HTMLElement>(`[role="log"] [data-message-id="${CSS.escape(messageId)}"]`)
+  row?.scrollIntoView({ block: 'center' })
+}
+
 const never = () => false
-const canBeSent = (value: string) => isGroupMessageText(expandComposerQuotes(value))
 const NONE: readonly Outgoing[] = []
 /** What a transcript needs of the messages on their way: a channel's outbox, or a private conversation's. */
 export type TranscriptOutbox = {
@@ -589,7 +606,7 @@ export function GroupTranscript({
   mentionsOf?: (message: GroupDisplayMessage) => readonly string[] | undefined
   busy?: boolean
   empty?: boolean
-  onReply?: (sender: string, text: string) => void
+  onReply?: (reply: GroupReply) => void
   onAskPrivately?: (messageId: string) => void
   bring?: BringToChannel
   under?: UnderMessage
@@ -927,18 +944,11 @@ export function GroupConversation({
     const other = replies?.(message)
     return mine && other ? <>{other}{mine}</> : mine || other
   }
-  const handleReply = (sender: string, text: string) => {
-    const quote = formatReplyQuote(sender, text)
-    const current = draftText(chat.store.getState().drafts.get(id) ?? '')
-    const next = current.trim() ? `${quote}${current}` : quote
-    chat.edit(view, next)
-    requestAnimationFrame(() => {
-      const input = composerArea.current?.querySelector<HTMLTextAreaElement>('textarea')
-      if (!input) return
-      input.focus()
-      input.setSelectionRange(next.length, next.length)
-    })
-  }
+  // The one way a message becomes the reply of this box, whatever asked for it. The words typed stay as they are.
+  const handleReply = useCallback((reply: GroupReply | undefined) => {
+    chat.reply(view, reply)
+    requestAnimationFrame(() => composerArea.current?.querySelector<HTMLTextAreaElement>('textarea')?.focus())
+  }, [chat, view])
   return (
     <>
       <GroupTranscript
@@ -981,6 +991,7 @@ export function GroupConversation({
           composerArea={composerArea}
           disabled={closed}
           privacy={privacy}
+          onReply={handleReply}
         />
       )}
     </>

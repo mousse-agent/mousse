@@ -8,6 +8,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - Double-click a message, or the empty space beside it, to reply to it. This works in bot chats and Groups.
 - Select part of a message in a Group to have it read aloud or to reply to just that part, as in bot chats.
+- Replying in a Group now shows the message you reply to above the text box, and quotes show as neat pills once sent.
 - In a Group's Channel info, a plus beside Bots now opens a short menu: Create group bot or Add my bot.
 - The thread you used last now has a faint shade in the thread list, so you can find it again.
 - You can now pick which of your devices see each bot, in Settings, Devices or in the bot's settings. The device needs Full access first.
