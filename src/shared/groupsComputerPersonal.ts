@@ -34,18 +34,24 @@ export interface GroupComputerBotsResult {
   node: string
   computer: string
   groupId: string
+  spaceId?: string
   state: GroupComputerBotsState
   /** Opaque account hash the answer belongs to (never an email or raw ID). */
   account?: string
   snapshotId?: string
   rolesVersion?: number
   bots?: JoinableBot[]
-  template?: Omit<BotRights, 'botId' | 'version'>
+  /** B's permission template with B's per-device `groupId` omitted. */
+  template?: Omit<BotRights, 'groupId' | 'botId' | 'version'>
   /** True when the computer is known to still be joining this Group. */
   joining?: boolean
 }
 
 export type GroupComputerAddRequest = GroupPermissionCalls['groups.personal.add'][0]
+
+/** Wire shape sent from A to B: uses cross-device `spaceId`, never A's per-device `groupId`. */
+export type GroupComputerWireListRequest = { spaceId: string }
+export type GroupComputerWireAddRequest = Omit<GroupComputerAddRequest, 'groupId'> & { spaceId: string }
 
 export type GroupComputerAddResult =
   | { state: 'added'; botId: string; opId: string; node: string; computer: string }
@@ -59,6 +65,7 @@ export type GroupComputerAddResult =
 export interface PendingComputerAdd {
   node: string
   computer: string
+  spaceId: string
   request: GroupComputerAddRequest
   createdAt: number
   state: 'pending' | 'unknown'
@@ -69,6 +76,7 @@ export interface RecentComputerAddOutcome {
   node: string
   computer: string
   groupId: string
+  spaceId: string
   opId: string
   mousseBotId: string
   state: 'added' | 'refused' | 'not_in_group' | 'not_available'
@@ -79,7 +87,7 @@ export interface RecentComputerAddOutcome {
 
 export type GroupComputerCalls = {
   'groups.computers.list': [Record<string, never>, { account: string | null; computers: GroupAccountComputer[] }]
-  'groups.computers.bots.list': [{ groupId: string; node: string }, GroupComputerBotsResult]
-  'groups.computers.bots.add': [{ node: string; request: GroupComputerAddRequest }, GroupComputerAddResult]
+  'groups.computers.bots.list': [{ groupId: string; spaceId: string; node: string }, GroupComputerBotsResult]
+  'groups.computers.bots.add': [{ node: string; spaceId: string; request: GroupComputerAddRequest }, GroupComputerAddResult]
   'groups.computers.pending.list': [{ groupId?: string }, { account: string | null; pending: PendingComputerAdd[]; outcomes?: RecentComputerAddOutcome[] }]
 }

@@ -212,10 +212,13 @@ export function validPhoneProposal(method: string, value: unknown): boolean {
   return Object.hasOwn(phoneInputs, method) && phoneInputs[method as keyof typeof phoneInputs](value)
 }
 
-// Same-account computer calls carry no claimed memberId; B reads its own verified Group session.
+// Same-account computer calls carry cross-device spaceId (never a per-device groupId) and no claimed memberId;
+// B resolves spaceId to its own joined Group and reads its own verified Group session.
+const computerSpace = { spaceId: id }
+const computerAdmission = { ...computerSpace, channelId: id, ...op, ...rights(true), mousseBotId: token, snapshotId: digest }
 const computerInputs = {
-  'groups.computer.personal.list': exact(group),
-  'groups.computer.personal.add': exact(admission, admissionOptions)
+  'groups.computer.personal.list': exact(computerSpace),
+  'groups.computer.personal.add': exact(computerAdmission, admissionOptions)
 }
 
 export function validComputerProposal(method: string, value: unknown): boolean {
