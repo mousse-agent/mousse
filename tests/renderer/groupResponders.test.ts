@@ -708,13 +708,37 @@ describe('a bot of another computer whose settings stay open', () => {
     expect(find('Pause')!.disabled).toBe(false)
   })
 
-  it('takes the newest answer, whichever comes last', async () => {
+  it('shows each answer while words keep coming, and reads once more after it', async () => {
+    await openNotes()
+    held = []
+    there('paused')
+    const before = finds
+    await word()
+    // Another computer says something again and again meanwhile.
+    for (let i = 0; i < 5; i++) await word({ node: 'laptop' })
+    expect(finds).toBe(before + 1)
+    there('ready')
+    const [first] = held.splice(0)
+    await act(async () => first())
+    await settle()
+    expect(says()).toContain('Paused')
+    expect(finds).toBe(before + 2)
+    const [last] = held.splice(0)
+    held = undefined
+    await act(async () => last())
+    await settle()
+    expect(says()).not.toContain('Paused')
+    expect(finds).toBe(before + 2)
+  })
+
+  it('takes no answer from before a change made here, whichever comes last', async () => {
     await openNotes()
     held = []
     await word()
-    there('paused')
-    await word()
-    const [older, newer] = held
+    await click('Pause')
+    expect(held).toHaveLength(2)
+    const [older, newer] = held.splice(0)
+    held = undefined
     await act(async () => newer())
     await settle()
     expect(says()).toContain('Paused')
