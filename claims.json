@@ -29,6 +29,19 @@
       "expiresAt": "2026-12-29T15:01:05.789Z"
     },
     {
+      "task": "last-thread-mark",
+      "session": "pc-0db3bc-69ef01",
+      "machine": "pc-0db3bc",
+      "branch": "last-thread-mark",
+      "paths": [
+        "src/renderer/lib/lastUsedThread.ts",
+        "src/renderer/components/ThreadsSidebar.tsx",
+        "src/renderer/stores/appStore.ts"
+      ],
+      "claimedAt": "2026-12-29T13:06:28.307Z",
+      "expiresAt": "2026-12-29T15:06:28.307Z"
+    },
+    {
       "task": "pr-tab-edit",
       "session": "pc-0db3bc-f4c8a9",
       "machine": "pc-0db3bc",
