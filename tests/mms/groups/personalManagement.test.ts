@@ -588,8 +588,8 @@ it.each(['rights-revoked', 'other-owner'] as const)(
   'stops on %s even when that session already ended, and never confirms on a later valid one',
   async reason => {
     const f = sourceAddingAcrossEvents()
+    // Ends while the owner is read: before that, nothing says it ended.
     const ended = new AbortController()
-    ended.abort()
     f.privateSession
       .mockResolvedValueOnce({ lifetime: f.first.lifetime.signal, call: vi.fn() })
       .mockResolvedValueOnce({ lifetime: ended.signal, call: vi.fn() })
@@ -601,7 +601,10 @@ it.each(['rights-revoked', 'other-owner'] as const)(
       .mockResolvedValue(f.makeSession(() => true))
     f.liveOwner
       .mockResolvedValueOnce(f.makeOwner(f.first.port))
-      .mockResolvedValueOnce({ ...f.makeOwner(f.fresh.port), ownerKey: 'another-login' } as never)
+      .mockImplementationOnce(async () => {
+        ended.abort()
+        return { ...f.makeOwner(f.fresh.port), ownerKey: 'another-login' } as never
+      })
       .mockResolvedValue(f.makeOwner(f.fresh.port))
     await expect(f.runAdd()).rejects.toMatchObject({ code: 'cannot_check' })
     expect(f.permissionSession).toHaveBeenCalledTimes(2)
