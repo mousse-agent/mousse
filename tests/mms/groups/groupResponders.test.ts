@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { GroupResponders, type GroupRespondersDeps } from '../../../src/mms/groups/bots/GroupResponders'
+import type { GroupQuestion } from '../../../src/mms/bots/activation/BotEngine'
 import { GroupRights, type VerifiedRightsLog } from '../../../src/mms/groups/permissions/rights'
 import { DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
 import type { ResponderChange, ResponderSettings } from '../../../src/shared/groupResponders'
@@ -172,6 +173,7 @@ let account: string | undefined
 let vault: ReturnType<typeof osVault>
 let requests: { settings: ResponderSettings; text: string; signal: AbortSignal }[]
 let think: (text: string, signal: AbortSignal) => Promise<string>
+let turn: GroupRespondersDeps['turn']
 let offers: { instanceId: string; model: string; label: string }[]
 let running: GroupResponders[]
 
@@ -183,6 +185,7 @@ const open = (rights: GroupRespondersDeps['rights'] | null = checked, personal?:
     rights: rights ?? undefined,
     personal,
     recoverPersonal,
+    turn,
     route: id => id === 'local' ? offers[0] : undefined,
     root,
     profileId: 'p1',
@@ -212,6 +215,7 @@ beforeEach(() => {
   requests = []
   think = async (text) => `answer to ${text}`
   offers = [{ instanceId: 'claude', model: 'small', label: 'Small' }]
+  turn = undefined
   running = []
   vi.spyOn(console, 'warn').mockImplementation(() => undefined)
 })
@@ -526,6 +530,69 @@ it('answers personal mentions only under both proofs and rechecks a sealed reply
   expect(group.texts()).toEqual(['answer to fresh'])
   expect(group.count('groups.rights.read')).toBe(0)
   expect(requests.map(r => r.text)).toEqual(['prior', 'fresh'])
+})
+
+/** A personal bot of mine that everyone may ask, with its tools. */
+async function withTools(answer: (question: GroupQuestion, signal: AbortSignal) => Promise<string>) {
+  const botId = hex(404)
+  group.bots.set(botId, 'Helper')
+  group.help.botIds.push(botId)
+  const asked: GroupQuestion[] = []
+  turn = (question, signal) => (asked.push(question), answer(question, signal))
+  const responders = open(checked, async () => ({ pin: 'current', instructions: 'Public' }))
+  await responders.admitted({
+    ...place, botId, mousseBotId: 'local', opId: 'add', owner: 'owner', epoch: 'device',
+    admission: { owner: ME, name: 'Helper', about: 'Public', skills: [], grants: [] }
+  })
+  return { botId, asked, responders }
+}
+
+it('gives a personal bot its tools only when its owner asks, and posts each of its messages', async () => {
+  const { botId, asked } = await withTools(async ({ text }) => `looked up ${text}\n[NEXT MESSAGE]\ndone`)
+  group.mention(botId, ANN, 'from Ann')
+  await settled()
+  expect(asked).toEqual([])
+  expect(requests.map(({ text }) => text)).toEqual(['from Ann'])
+  group.mention(botId, ME, 'mine')
+  await settled()
+  expect(asked).toEqual([{
+    botId: 'local', groupId: GROUP, groupBotId: botId, memberId: ME, messageId: hex(1002), text: 'mine',
+    name: 'Helper', instructions: 'Public', alone: false
+  }])
+  expect(requests).toHaveLength(1)
+  expect(group.texts()).toEqual(['answer to from Ann', 'looked up mine', 'done'])
+})
+
+it('says that the owner reads alone only while nobody else is in the Group, and stops when someone joins', async () => {
+  group.members = new Map([[ME, 'Me']])
+  group.help.memberIds = [ME]
+  let stopped: AbortSignal | undefined
+  const { botId, asked } = await withTools((_, signal) => new Promise((resolve) => {
+    stopped = signal
+    signal.addEventListener('abort', () => resolve('private result'))
+  }))
+  group.mention(botId, ME, 'q')
+  await settled()
+  expect(asked.map(({ alone }) => alone)).toEqual([true])
+  group.members.set(ANN, 'Ann')
+  group.changed()
+  await settled()
+  expect(stopped?.aborted).toBe(true)
+  expect(group.texts()).toEqual([])
+})
+
+it('does not repeat what tools did when Mousse stopped during an answer', async () => {
+  group.members = new Map([[ME, 'Me']])
+  group.help.memberIds = [ME]
+  const { botId, asked, responders } = await withTools(() => new Promise(() => {}))
+  group.mention(botId, ME, 'send it')
+  await settled()
+  responders.stop()
+  turn = async (question) => (asked.push(question), 'cut off')
+  open(checked, async () => ({ pin: 'current', instructions: 'Public' }))
+  await settled()
+  expect(asked.map(({ alone, again }) => [alone, again])).toEqual([[true, undefined], [false, true]])
+  expect(group.texts()).toEqual(['cut off'])
 })
 
 it('holds an old client’s mentions even with everyone saved, then checks explicit grants on recovery', async () => {

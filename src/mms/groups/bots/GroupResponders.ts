@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import type { Responder, ResponderCalls, ResponderChange, ResponderModel, ResponderPlace, ResponderSettings } from '../../../shared/groupResponders'
 import { isGroupMessageText, type ChannelInfo, type GroupInfo, type GroupWatchEvent } from '../../../shared/groups'
 import { createSecretCodec, type SecretCodec } from '../../providers/secretCodec'
+import type { GroupQuestion } from '../../bots/activation/BotEngine'
 import type { GroupSendGuard, GroupService } from '../GroupService'
 import type { GroupRights } from '../permissions/rights'
 import { messagesOf } from './replyMessages'
@@ -28,6 +29,8 @@ export interface GroupRespondersDeps {
   route?: (id: string) => Pick<ResponderSettings, 'instanceId' | 'model'> | undefined
   personal?: (binding: NonNullable<Kept['personal']>, asker: string, signal: AbortSignal) =>
     Promise<{ pin: string; instructions: string } | undefined>
+  /** A turn of the personal bot with its tools (`BotEngine.answerInGroup`). Only for what its owner asked. */
+  turn?: (question: GroupQuestion, signal: AbortSignal) => Promise<string>
   recoverPersonal?: (groupId: string, botId: string, signal: AbortSignal) => Promise<NonNullable<Kept['personal']> | undefined>
   codec?: () => SecretCodec
   /** A missing proof holds work. Runner preferences never establish authority. */
@@ -86,6 +89,8 @@ class NoModel extends Error {}
 const RETRY_MS = 3_000
 const LONGEST_RETRY_MS = 5 * 60_000
 const ANSWER_MS = 5 * 60_000
+/** One that may use tools takes longer. */
+const TURN_MS = 10 * 60_000
 /** Answers that wait for one bot to follow up. Any more are passed over. */
 /** Once more after Mousse stopped during an answer, and then no more. */
 const ASKS = 2
@@ -112,6 +117,10 @@ const isAt = (kept: ResponderPlace, place: ResponderPlace) =>
 const mayAsk = ({ info, channel }: Access, memberId: string) =>
   !channel.adminsOnly && channel.memberIds.includes(memberId) && info.members.some((member) => member.memberId === memberId)
 
+/** Whether nobody else is in the Group. Anyone who joins changes its revision, which ends an answer under way. */
+const onlyReader = ({ info, channel }: Access, memberId: string) =>
+  info.members.length === 1 && info.members[0]!.memberId === memberId && channel.memberIds.every((id) => id === memberId)
+
 /** Whom the owner lets ask. Whether they are in the channel now is `mayAsk`. */
 
 /** What the model is told of one bot. */
@@ -130,7 +139,8 @@ function untilStopped<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 /**
  * The bots this computer runs in Groups. Each was made here for one channel, and answers only the people chosen for it.
  *
- * - A bot gets the words of one mention and its own settings. It has no conversation, notes or tools.
+ * - A bot gets the words of one mention and its own settings. It has no conversation or notes, and no tools but for a
+ *   personal bot that its owner asks (`turn`).
  * - Who asks is the member ID the client verified. That person, the owner, the bot and the channel are read again before
  *   the model is asked and before the answer is posted. A change meanwhile stops the answer or has it checked again.
  * - Mentions are answered in order, one at a time. What was written before a bot was saved or resumed is never answered.
@@ -925,6 +935,7 @@ export class GroupResponders {
           run.kept = { ...run.kept, instanceId, model }
           return {
             still: () => still() && route(), proof: { grant, textDigest: hash }, instructions: proof.instructions,
+            alone: onlyReader(access, hostId),
             publish: (opId: string, text: string, current: () => boolean) =>
               this.deps.groups.managed('groups.bots.reply', { groupId, botId, opId, channelId, text, replyTo: messageId }, { still: current })
           }
@@ -998,15 +1009,22 @@ export class GroupResponders {
     const current = { cursor, messageId, memberId, asks: asks + 1, proof: permit.proof }
     this.commit(run, { pending: current })
 
+    const { personal, groupId, name } = run.kept
+    // The bot's own tools are its owner's: nobody else's question ever reaches them, whoever may ask it.
+    const turn = personal && memberId === run.kept.memberId ? this.deps.turn : undefined
     const stop = new AbortController()
-    const signal = AbortSignal.any([run.over.signal, stop.signal, AbortSignal.timeout(ANSWER_MS)])
+    const signal = AbortSignal.any([run.over.signal, stop.signal, AbortSignal.timeout(turn ? TURN_MS : ANSWER_MS)])
     run.asking = { pending: current, stop }
     let reply = ''
     try {
-      reply = await untilStopped((async () => this.deps.models.reply({
-        ...settingsOf(run.kept),
-        instructions: permit.instructions ?? run.kept.instructions
-      }, text, signal))(), signal)
+      const instructions = permit.instructions ?? run.kept.instructions
+      reply = await untilStopped((async () => turn
+        ? turn({
+            botId: personal!.mousseBotId, groupId, groupBotId: run.kept.botId, memberId, messageId, text, name, instructions,
+            // A try that was cut off may have acted: the second one can only read the web.
+            alone: permit.alone === true && !asks, ...(asks ? { again: true as const } : {})
+          }, signal)
+        : this.deps.models.reply({ ...settingsOf(run.kept), instructions }, text, signal))(), signal)
     } catch (error) {
       this.mustLive(run)
       if (!stop.signal.aborted) console.warn('[groups] a bot could not answer', { code: codeOf(error) ?? (error as Error)?.name })
