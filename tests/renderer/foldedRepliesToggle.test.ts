@@ -18,6 +18,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { MessageList } from '../../src/renderer/chat/components/agent-elements/message-list'
+import { SubagentCardsContext } from '../../src/renderer/chat/components/agent-elements/tools/subagent-cards-context'
 import { forgetThreadOpenMemory } from '../../src/renderer/chat/components/agent-elements/thread-open-memory'
 import { turnAnswer, turnSections } from '../../src/renderer/chat/components/agent-elements/utils/assistant-blocks'
 import { setReplyPacing } from '../../src/renderer/lib/replyPacingSetting'
@@ -400,10 +401,55 @@ describe('a woken thread keeps what it said', () => {
     expect(host.textContent).toContain('Answer 1.')
   })
 
-  it('says which answer a restart cut off, when a later run went on', () => {
-    const [first, ...later] = [answers(1), answers(2).slice(2)]
-    renderList([user('u', 0, 'Go'), ...first!, inRun('run-0', { id: 'end', role: 'system', createdAt: at(8), parts: [], metadata: { turnEnd: { cause: 'daemon_restart' } } } as unknown as UIMessage), ...later.flat()])
-    expect(shown()).toEqual([expect.stringMatching(/^Interrupted after 5s/), 'Continued for 4s'])
+  const cutOff = (run: string, seconds: number, cause: string): UIMessage =>
+    inRun(run, { id: `end-${run}`, role: 'system', createdAt: at(seconds), parts: [], metadata: { turnEnd: { cause } } } as unknown as UIMessage)
+  const done = (message: UIMessage, seconds: number): UIMessage => ({ ...message, completedAt: at(seconds) }) as unknown as UIMessage
+  const go = inRun('run-0', user('u', 0, 'Go'))
+
+  it.each<[string, UIMessage[], RegExp[]]>([
+    // Mousse was off from the last message on.
+    ['a restart, when a later run went on', [...answers(1), cutOff('run-0', 40, 'daemon_restart'), ...answers(2).slice(2)], [/^Interrupted after 5s/, /^Continued for 4s$/]],
+    // The run worked until the Stop.
+    ['a Stop, when a later run went on', [...answers(1), cutOff('run-0', 40, 'user'), ...answers(2).slice(2)], [/^Stopped after 40s/, /^Continued for 4s$/]],
+    ['a restart whose line was written after the next prompt', [...answers(2), user('next', 90, 'And now?'), reply('n', 95, 'Now this.'), cutOff('run-1', 100, 'daemon_restart')], [/^Worked for 5s$/, /^Interrupted after 4s/, /^Worked for 5s$/]],
+    ['a restart before the prompt had an answer', [cutOff('run-0', 40, 'daemon_restart'), ...answers(3).slice(2)], [/^Interrupted after 4s/, /^Continued for 4s$/]],
+    ['a crash, which saves what was written without its run', [reply('r0', 5, 'Answer 0.'), cutOff('run-0', 40, 'crash'), ...answers(2).slice(2)], [/^Interrupted after 5s/, /^Continued for 4s$/]],
+    ['two Stops', [...answers(1), cutOff('run-0', 40, 'user'), ...answers(2).slice(2), cutOff('run-1', 90, 'user')], [/^Stopped after 40s/, /^Stopped after 29s/]]
+  ])('says which answer was cut off, and how long it worked: %s', (_name, messages, lines) => {
+    renderList([go, ...messages])
+    expect(shown()).toEqual(lines.map((line) => expect.stringMatching(line)))
+  })
+
+  it('counts the time until the Stop of a turn it saw run', () => {
+    const messages = [go, done(reply('r', 4, 'Answer.'), 5)]
+    act(() => { root.render(createElement(MessageList, { messages, status: 'streaming' })) })
+    renderList([...messages, cutOff('run-0', 40, 'user')])
+    expect(shown()).toEqual([expect.stringMatching(/^Stopped after 40s/)])
+  })
+
+  it('puts the work above a finished answer when an earlier run was cut off', () => {
+    renderList([go, cutOff('run-0', 40, 'daemon_restart'), inRun('run-1', reply('r', 604, 'All done.')), inRun('run-1', tool('t', 605, 'last step'))])
+    act(() => workButtons()[0]!.click())
+    expect(host.textContent).toMatch(/last step.*All done\./)
+  })
+
+  it.each<[string, UIMessage[], string[]]>([
+    ['files handed over with no words', [inRun('run-1', tool('t', 60, 'pack')), inRun('run-1', { id: 'f', role: 'assistant', createdAt: at(62), parts: [{ type: 'data-handed-files', data: { files: [] } }] } as unknown as UIMessage)], ['Worked for 5s', 'Continued for 2s']],
+    ['a call made after its answer began', [inRun('run-1', done(reply('r', 60, 'Answer 1.'), 64)), inRun('run-1', done(tool('t', 61, 'step'), 62))], ['Worked for 5s', 'Continued for 4s']],
+    ['a compaction between two runs', [{ id: 'c', role: 'assistant', createdAt: at(3600), parts: [{ type: 'text', text: 'Compacted' }], metadata: { compaction: true, compactionManual: true } } as unknown as UIMessage, inRun('run-1', tool('t', 3700, 'step')), inRun('run-1', reply('r', 3704, 'Answer 1.'))], ['Worked for 5s', 'Continued for 4s']]
+  ])('has one line per answer with its own time: %s', (_name, messages, lines) => {
+    renderList([go, ...answers(1), ...messages])
+    expect(shown()).toEqual(lines)
+  })
+
+  it.each(['streaming', 'ready'] as const)('draws a turn whose only row is a result that its card shows (%s)', (status) => {
+    const result = { ...reply('n', 30, 'Done'), metadata: { subagentNotice: [{ delegationId: 'task-1', childThreadId: 'child', runStatus: 'completed', title: 'Review', summary: 'Done' }] } } as unknown as UIMessage
+    const cards = new Map([['call', { toolCallId: 'call', delegationId: 'task-1', childThreadId: 'child' }]]) as never
+    act(() => {
+      root.render(createElement(SubagentCardsContext.Provider, { value: cards }, createElement(MessageList, { messages: [user('u', 0, 'And now?'), result], status })))
+    })
+    expect(host.textContent).toContain('And now?')
+    expect(shown()).toHaveLength(1)
   })
 
   it('keeps a picture in view when the agent goes on working after it', () => {

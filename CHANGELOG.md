@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - A Read-only device keeps the projects you ticked when you change it to Full or Off and back, in Settings, Devices. Before, it went back to all projects.
+- "Interrupted" and "Stopped" now show on the answer that was cut off, with the time it really worked.
 - A thread's earlier answers stay in view when a finished task wakes it. Replies with pictures never fold away.
 - The Pull request tab is now called GitHub. It lists your project's pull requests, with the ones that wait on you first, and its issues. You can search or paste a link, and each one you open gets its own tab.
 - You can now comment, reply, react and send a review from Mousse, and change labels, reviewers, assignees, the title and the description of a pull request or issue.

@@ -1088,9 +1088,9 @@ export function MessageToolbar({
  * user wrote: they join the reply in progress, in place, with only their
  * structured notice kept (their text is what the model reads).
  */
-export type Turn = { userMsg?: UIMessage; assistantMsgs: UIMessage[]; end?: TurnEndMark };
+export type Turn = { userMsg?: UIMessage; assistantMsgs: UIMessage[]; /** Its runs that were cut off. */ ends?: TurnEndMark[] };
 
-/** Why a turn was cut off before it finished (a Stop, a restart, a crash), read from Mousse's line for it. */
+/** Why a run was cut off before it finished (a Stop, a restart, a crash), read from Mousse's line for it. */
 export type TurnEndMark = {
   messageId: string;
   /** The run it cut off. */
@@ -1218,8 +1218,9 @@ export function groupMessagesIntoTurns(messages: UIMessage[]): Turn[] {
     current.assistantMsgs.push(steerGroupRow(steered));
     steered = [];
   };
-  // A cut-off turn's marker goes to the turn its run opened (the user message with its `turnId`), wherever it sits:
-  // a boot writes it after newer turns. One with no such turn (an older line) goes to the turn it falls inside.
+  // A cut-off run's marker goes to the turn the run opened (the user message with its `turnId`) or went on in (a
+  // wake-up), wherever it sits: a boot writes it after newer turns. One with no such turn (an older line) goes to the
+  // turn it falls inside.
   const endMarkers: Array<{ marker: UIMessage; end: TurnEnd; inside: Turn | null }> = [];
 
   for (const msg of messages) {
@@ -1259,10 +1260,16 @@ export function groupMessagesIntoTurns(messages: UIMessage[]): Turn[] {
       const runId = messageTurnId(turn.userMsg);
       if (runId && !byRun.has(runId)) byRun.set(runId, turn);
     }
+    for (const turn of turns) {
+      for (const message of turn.assistantMsgs) {
+        const runId = messageTurnId(message);
+        if (runId && !byRun.has(runId)) byRun.set(runId, turn);
+      }
+    }
     for (const { marker, end, inside } of endMarkers) {
       const runId = messageTurnId(marker);
       const turn = (runId ? byRun.get(runId) : undefined) ?? inside;
-      if (turn) turn.end = turnEndMark(marker, end);
+      if (turn) (turn.ends ??= []).push(turnEndMark(marker, end));
     }
   }
   return turns;
@@ -1270,7 +1277,7 @@ export function groupMessagesIntoTurns(messages: UIMessage[]): Turn[] {
 
 function sameTurn(a: Turn, b: Turn): boolean {
   if (a.userMsg !== b.userMsg) return false;
-  if (a.end !== b.end) return false;
+  if (a.ends?.length !== b.ends?.length || a.ends?.some((end, index) => end !== b.ends![index])) return false;
   if (a.assistantMsgs.length !== b.assistantMsgs.length) return false;
   return a.assistantMsgs.every((message, index) => message === b.assistantMsgs[index]);
 }
@@ -2777,8 +2784,8 @@ export const MessageList = memo(function MessageList({
     const escaped = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(toolCallId) : toolCallId.replace(/["\\]/g, "\\$&");
     // A finished turn folds settled subagent cards behind "Worked for": open that part's fold first so the card mounts.
     if (!rows.querySelector(`[data-native-subagent="${escaped}"]`)) {
-      const messages = turns[index]!.assistantMsgs;
-      const part = turnSections(messages)[messages.findIndex((message) => message.id === messageId)] ?? 0;
+      const { userMsg, assistantMsgs: messages } = turns[index]!;
+      const part = turnSections(messages, messageTurnId(userMsg))[messages.findIndex((message) => message.id === messageId)] ?? 0;
       const key = foldKey(turnKey, part);
       if (openWorkRef.current.get(key) !== "all") {
         openMemory.folds.set(key, "all");
@@ -3643,19 +3650,32 @@ const TurnRow = memo(function TurnRow({
             ),
           );
           const turnFailures = isTurnStreaming ? pendingFailures(turnMsgs) : NO_FAILURES;
-          // A finished turn ends on its answer: the work that led to it comes above it. A cut-off turn keeps
-          // the order it ran in when work followed its last text.
-          const settled = isTurnStreaming
-            ? { order: turnMsgs.map((_, index) => index), analyses: turnAnalyses }
-            : settleFinishedTurn(turnMsgs, turnAnalyses, Boolean(turn.end));
-          const answerMsgs = settled.order.map((index) => turnMsgs[index]!);
-          const analyses = settled.order.map((index) => settled.analyses[index]!);
+          const sectionById = new Map(turnSections(replyMessages, messageTurnId(turn.userMsg)).map((section, index) => [replyMessages[index]!.id, section]));
+          const sectionIn = turnMsgs.map((msg) => sectionById.get(msg.id) ?? 0);
+          // The run of the prompt and of each message: one saved without its run is of the one before it.
+          let run: string | undefined;
+          const runs = [turn.userMsg, ...turnMsgs].map((msg) => (run = messageTurnId(msg) ?? run));
+          // What was cut off: the sections such a run is in, as a wake-up can go on after it, and the runs, each with
+          // when a Stop ended it. A run that wrote nothing is in its prompt's section, or else counts as the last one.
+          const cutSections = new Map<number, TurnEndMark>();
+          const cutRuns = new Map<string | undefined, number | undefined>();
+          for (const end of turn.ends ?? []) {
+            const last = runs.lastIndexOf(end.runId);
+            cutSections.set([0, ...sectionIn].at(last)!, end);
+            cutRuns.set(runs.at(last), end.endedAt);
+          }
+          // Each section of a finished turn ends on its answer: the work that led to it comes above it. A cut-off run
+          // keeps the order it ran in when work followed its last text.
+          const order = isTurnStreaming
+            ? turnMsgs.map((_, index) => index)
+            : settleFinishedTurn(turnMsgs, turnAnalyses, sectionIn, runs.slice(1).map((of) => cutRuns.has(of)));
+          const answerMsgs = order.map((index) => turnMsgs[index]!);
+          const analyses = order.map((index) => turnAnalyses[index]!);
           // Consecutive calls and thoughts become one line that says what they did; narration between them
           // splits them. While the turn runs, every run with a call is such a line, even a run of one: a row never turns
           // into a group (or back). The run at the very end is the live row's, below, until text closes it, so a group
           // line is only drawn for a run that cannot grow, and keeps its title.
-          const sectionById = new Map(turnSections(replyMessages).map((section, index) => [replyMessages[index]!.id, section]));
-          const sections = answerMsgs.map((msg) => sectionById.get(msg.id) ?? 0);
+          const sections = order.map((index) => sectionIn[index]!);
           const segments = partitionTurnSegments(
             analyses.map((a) => a.toolsOnly),
             analyses.map((a) => a.cardsOnly),
@@ -3963,38 +3983,27 @@ const TurnRow = memo(function TurnRow({
             }
             return { has, replies, subagents: subagents.size };
           });
-          const lastPart = parts.length - 1;
           // Each part's own time: from its prompt or steered message to where its last message ended.
-          const msgsOfRow = (index: number) => {
-            const segment = segments[index]!;
-            return (segment.kind === "message" ? [segment.msgIndex] : segment.msgIndices).map((msgIndex) => answerMsgs[msgIndex]!);
-          };
-          // The part that was cut off: the one its run is in, as a wake-up can go on after it.
-          const cutRun = turn.end?.runId;
-          const ranHere = parts.map(({ from, to }) => segments.slice(from, to).some((_, row) => msgsOfRow(from + row).some((msg) => messageTurnId(msg) === cutRun)));
-          const cutPart = cutRun && ranHere.includes(true) ? ranHere.lastIndexOf(true) : lastPart;
           const partTimes = (() => {
             if (isTurnStreaming) return parts.map(() => null);
             const start = sentAt;
-            const bounds = parts.map(({ from, to }, k) => {
-              let endedAt: number | null = null;
-              for (let index = from; index < to; index += 1) {
-                for (const message of msgsOfRow(index)) {
-                  // A compaction started after the turn (Compact now, hours later) is no part of its work.
-                  if (isThreadNotice(message) || isCompactionRow(message)) continue;
-                  const at = readEndedAt(message);
-                  if (at != null && (endedAt == null || at > endedAt)) endedAt = at;
-                }
-              }
+            // A compaction started after the turn (Compact now, hours later) is no part of its work.
+            const isWork = (message: UIMessage) => !isThreadNotice(message) && !isCompactionRow(message);
+            const bounds = parts.map(({ id }, k) => {
+              const messages = turnMsgs.filter((_, index) => sectionIn[index] === id);
+              // The turn's end: as this view measured it, else what was saved (a Stop line runs to the Stop).
+              const ends = k === parts.length - 1 && settledMs != null && start != null ? [start + settledMs] : messages.filter(isWork).map(readEndedAt);
+              const known = [...ends, cutSections.get(id)?.endedAt].filter((at) => at != null);
               // A later part starts at its steered message, or the first message of the run that was woken.
-              const steerRow = msgsOfRow(from)[0];
-              return { startedAt: k === 0 ? start : readCreatedAt((steerRow && readSteerGroup(steerRow)?.[0]) ?? steerRow), endedAt };
+              const first = messages[0];
+              return {
+                startedAt: k === 0 ? start : readCreatedAt((first && readSteerGroup(first)?.[0]) ?? first),
+                endedAt: known.length > 0 ? Math.max(...known) : null,
+              };
             });
-            // The turn's end: as this view measured it, else what was saved (a Stop line runs to the Stop).
-            const cut = bounds[cutPart]!;
-            if (turn.end?.endedAt != null && (cut.endedAt == null || turn.end.endedAt > cut.endedAt)) cut.endedAt = turn.end.endedAt;
-            if (settledMs != null && start != null) bounds[lastPart]!.endedAt = start + settledMs;
-            const idle = betweenRuns(turnMsgs.map((msg) => ({ run: messageTurnId(msg), startedAt: readCreatedAt(msg), endedAt: readEndedAt(msg) })));
+            // A stopped run worked until the Stop, after its last message.
+            const idle = betweenRuns([turn.userMsg, ...turnMsgs].flatMap((msg, index) =>
+              msg && isWork(msg) ? [{ run: runs[index], startedAt: readCreatedAt(msg), endedAt: cutRuns.get(runs[index]) ?? readEndedAt(msg) }] : []));
             const times = partWorkTimes(bounds, [...waits, ...idle]);
             if (times.length === 1 && times[0] == null && settledMs != null) times[0] = settledMs;
             return times;
@@ -4052,7 +4061,8 @@ const TurnRow = memo(function TurnRow({
               run = [];
             };
             // Under what started the part, when that is in view: the steered message, or the notice that woke the thread.
-            const under = rows[from]!.node != null && !folded[from] && (foldRows[from]!.steer || noticeRows[from]);
+            // A turn can have no row at all: a subagent's result that only its card shows.
+            const under = rows[from]?.node != null && !folded[from] && (foldRows[from]!.steer || noticeRows[from]);
             const drawLine = () => {
               if (k === 0 || isTurnStreaming) return;
               drawn.push(
@@ -4061,7 +4071,7 @@ const TurnRow = memo(function TurnRow({
                   active={false}
                   continued
                   durationMs={partTimes[k] ?? null}
-                  end={k === cutPart ? turn.end : undefined}
+                  end={cutSections.get(part)}
                   endYieldsToNotice={isLastTurn && Boolean(turn.userMsg)}
                   fold={foldOf(k)}
                   foldedReplies={partFolds[k]!.replies}
@@ -4116,7 +4126,7 @@ const TurnRow = memo(function TurnRow({
                       ? "Waiting for a secret"
                       : undefined
                 }
-                end={cutPart === 0 ? turn.end : undefined}
+                end={cutSections.get(parts[0]!.id)}
                 endYieldsToNotice={isLastTurn && Boolean(turn.userMsg)}
                 fold={foldOf(0)}
                 foldedReplies={partFolds[0]!.replies}
