@@ -1,7 +1,7 @@
 // Shared helpers for the work-skill scripts (related-work, work-claim, verify,
 // task-notes, close-completed-issues). Node ESM, no dependencies; uses git and gh.
 import { execFile, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -310,7 +310,13 @@ export function workingTreeFingerprint(cwd = process.cwd()) {
   try {
     const temp = join(scratch, 'index');
     const realIndex = git(['rev-parse', '--path-format=absolute', '--git-path', 'index'], { cwd });
-    if (existsSync(realIndex)) copyFileSync(realIndex, temp);
+    if (existsSync(realIndex)) {
+      // Git reads a file again only when it is not older than the index. With a newer index it would miss an edit of
+      // the same length made in the second the file was staged.
+      const { atime, mtime } = statSync(realIndex);
+      copyFileSync(realIndex, temp);
+      utimesSync(temp, atime, mtime);
+    }
     else git(['read-tree', 'HEAD'], { cwd, env: { ...process.env, GIT_INDEX_FILE: temp } });
     const env = { ...process.env, GIT_INDEX_FILE: temp };
     run('git', ['add', '-A', '--', '.'], { cwd, env, timeout: 300_000 });
