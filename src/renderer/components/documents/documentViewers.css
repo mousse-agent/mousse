@@ -65,7 +65,7 @@
   transition: background var(--ui-dur-fast, 120ms) ease, color var(--ui-dur-fast, 120ms) ease;
 }
 
-.doc-viewer-btn:hover:not(:disabled) {
+.doc-viewer-btn:hover:not(:disabled, [aria-disabled='true']) {
   color: var(--text-primary);
   background: var(--ui-hover, rgba(var(--accent-rgb), 0.12));
 }
@@ -88,7 +88,8 @@
   font-variant-numeric: tabular-nums;
 }
 
-.doc-viewer-btn:disabled {
+.doc-viewer-btn:disabled,
+.doc-viewer-btn[aria-disabled='true'] {
   opacity: 0.38;
   cursor: default;
 }
