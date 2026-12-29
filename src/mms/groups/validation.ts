@@ -839,7 +839,7 @@ const responderInputs = {
     instanceId: modelPart, model: modelPart,
     instructions: (v) => typeof v === 'string' && v.length <= 2000 && !/[\u0000\p{Cs}]/u.test(v),
     allowed: list(id, undefined, 100)
-  }, { botId: id, everyone: (v) => v === true, followUp: id })
+  }, { botId: id, everyone: (v) => v === true, followUp: id, look })
 } satisfies Record<keyof ResponderCalls, Rule>
 
 export function validResponderInput<M extends keyof ResponderCalls>(

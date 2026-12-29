@@ -49,6 +49,7 @@ class FakeGroup {
   members = new Map([[ME, 'Me'], [ANN, 'Ann'], [OTHER_ANN, 'Ann']])
   help = { memberIds: [ME, ANN, OTHER_ANN], botIds: [] as string[], canManage: true, adminsOnly: false }
   bots = new Map<string, string>()
+  looks = new Map<string, string>()
   journal = new Map<string, { botId: string; request: string }>()
   feed: (Row & { botId: string })[] = []
   started = new Set<string>()
@@ -95,7 +96,9 @@ class FakeGroup {
         return {
           groupId: GROUP, revision: String(this.revision), myMemberId: ME,
           members: [...this.members].map(([memberId, name]) => ({ memberId, name, role: 'member' })),
-          bots: [...this.bots].map(([botId, name]) => ({ botId, name, ownerMemberId: ME, online: true }))
+          bots: [...this.bots].map(([botId, name]) => ({
+            botId, name, ownerMemberId: ME, online: true, ...(input.includeLook && this.looks.has(botId) ? { look: this.looks.get(botId) } : {})
+          }))
         }
       case 'groups.channels.info':
         return {
@@ -120,6 +123,11 @@ class FakeGroup {
         this.revision++
         return { revision: String(this.revision), botId }
       }
+      case 'groups.bots.look':
+        if (!this.bots.has(input.botId)) throw no('access_denied')
+        if (input.expectedRevision !== String(this.revision)) throw no('stale_revision')
+        this.looks.set(input.botId, input.look)
+        return { revision: String(++this.revision) }
       case 'groups.bots.list':
         return { groupId: GROUP, bots: [...this.bots].map(([botId, name]) => ({ botId, name })) }
       case 'groups.rights.read':
@@ -234,6 +242,69 @@ it('makes a bot in the chosen channel that answers each later mention once, with
   expect([...group.posted.values()]).toEqual([{ channelId: HELP, text: 'answer to @Helper hello' }])
   expect(requests).toHaveLength(1)
   expect(requests[0]).toMatchObject({ text: '@Helper hello', settings: { name: 'Helper', instructions: 'Be kind to beginners', instanceId: 'claude', model: 'small' } })
+})
+
+const LOOK = 'v1|orange|beret|mouse|oval|black'
+const OTHER_LOOK = 'v1|teal|glasses|mousse|round|white'
+it('gives a new bot its look in the Group before it is on, and changes it later without making another', async () => {
+  const responders = open()
+  const { botId } = await responders.save(change({ look: LOOK }))
+  expect(group.looks.get(botId)).toBe(LOOK)
+  expect((await responders.list(place)).bots[0]).toMatchObject({ botId, look: LOOK })
+  await responders.save(change({ botId, opId: 'op-2', look: OTHER_LOOK }))
+  expect(group.looks.get(botId)).toBe(OTHER_LOOK)
+  // The same look again, and a save that says nothing of it, leave it alone.
+  await responders.save(change({ botId, opId: 'op-3', look: OTHER_LOOK }))
+  await responders.save(change({ botId, opId: 'op-4' }))
+  expect(group.count('groups.bots.look')).toBe(2)
+  expect(group.looks.get(botId)).toBe(OTHER_LOOK)
+  expect(group.bots.size).toBe(1)
+})
+
+it.each<['before' | 'after', number]>([['before', 1], ['after', 1]])(
+  'finishes the same bot when its look failed %s it was written, also after a restart', async (when, sent) => {
+    let lose = true
+    group[when] = (op) => {
+      if (op === 'groups.bots.look' && lose) throw (lose = false, no('unavailable'))
+    }
+    const asked = change({ look: LOOK })
+    await expect(open().save(asked)).rejects.toMatchObject({ code: 'unavailable' })
+    running.pop()!.stop()
+    const responders = open()
+    const { botId } = await responders.save(asked)
+    expect([...group.bots.keys()]).toEqual([botId])
+    expect(group.looks.get(botId)).toBe(LOOK)
+    expect(group.count('groups.bots.look')).toBe(sent)
+    expect(await stateOf(responders, botId)).toBe('ready')
+  }
+)
+
+it('gives the look for the revision the Group has now when it changed on the way', async () => {
+  let once = true
+  group.before = (op) => {
+    if (op === 'groups.bots.look' && once) (once = false, group.revision++)
+  }
+  const { botId } = await open().save(change({ look: LOOK }))
+  expect(group.looks.get(botId)).toBe(LOOK)
+})
+
+it('makes the bot without a look where the Group knows none, and none where its owner lost access', async () => {
+  let code = 'unsupported'
+  group.before = (op) => {
+    if (op === 'groups.bots.look') throw no(code)
+  }
+  const responders = open()
+  const { botId } = await responders.save(change({ look: LOOK }))
+  expect(await stateOf(responders, botId)).toBe('ready')
+  code = 'access_denied'
+  await expect(responders.save(change({ opId: 'op-2', name: 'Second', look: LOOK, expectedRevision: String(group.revision) }))).rejects.toMatchObject({ code })
+  expect((await responders.list(place)).bots.find((bot) => bot.name === 'Second')?.state).toBe('paused')
+})
+
+it('takes a repeated request with another look for a different one', async () => {
+  const responders = open()
+  await responders.save(change({ look: LOOK }))
+  await expect(responders.save(change({ look: OTHER_LOOK }))).rejects.toMatchObject({ code: 'id_conflict' })
 })
 
 it('answers in general without touching its roster', async () => {
