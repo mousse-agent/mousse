@@ -3,7 +3,7 @@ import { CHAT_CAPABILITY } from '../../../src/shared/chats'
 import type { BotRights, GroupPermissionMethod } from '../../../src/shared/groupPermissions'
 import { GroupService } from '../../../src/mms/groups/GroupService'
 import { LargeReplies } from '../../../src/mms/groups/largeReplies'
-import { registerPermissions } from '../../../src/mms/groups/registerPermissions'
+import { registerPermissions, type GroupPermissionSource } from '../../../src/mms/groups/registerPermissions'
 import { admissionOps } from '../../../src/mms/groups/runtime/livePersonal'
 import { personalMethods, type PersonalManagementPort } from '../../../src/mms/groups/runtime/personalManagement'
 import { groupPermissionSource } from '../../../src/mms/groups/runtime/source'
@@ -150,7 +150,7 @@ function harness() {
   const makePrivate = (life: AbortSignal, _version: number) => ({
     lifetime: life,
     call: vi.fn(async (op: string) => {
-      if (op === 'groups.private.channels') return { channelIds: [channelId] }
+      if (op === 'groups.private.channels') return { groupId, memberId, ownerId: memberId, channelIds: [channelId] }
       if (op === 'groups.private.list') {
         privateCalls++
         if (life.aborted) throw new DomainRpcError('cannot_check', 'reader ended')
@@ -319,6 +319,45 @@ it('discards a stale reply from the ended session and answers from the renewed s
   expect(result).toMatchObject({ botId, version: 2 })
   expect(f.permissionSession).toHaveBeenCalledTimes(2)
   await f.service.close()
+
+  // Also cover the registerPermissions boundary directly: a reply that resolves
+  // right after the session ends is discarded and re-read on the renewed session.
+  let ended = false
+  let calls = 0
+  const freshReply = { ...f.first.rights, version: 3 }
+  const staleReply = { ...f.first.rights, version: 1 }
+  const renewedSource: GroupPermissionSource = {
+    methods: ['groups.rights.read'],
+    available: async () => ['groups.rights.read'],
+    subscribe: () => () => {},
+    resolve: async () => ({
+      'groups.rights.read': async () => {
+        calls++
+        ended = true
+        return staleReply
+      },
+      readRenewal: {
+        ended: () => ended,
+        renew: async () => ({
+          'groups.rights.read': async () => {
+            calls++
+            return freshReply
+          }
+        })
+      }
+    })
+  }
+  const domains = new DomainHandlerRegistry()
+  const svc = new GroupService('p', 'home', vi.fn())
+  registerPermissions(domains, async () => svc, new LargeReplies(), renewedSource)
+  const resolved = await domains.dispatch({
+    get mms(): never { throw new Error('must not touch live profile') },
+    globalSequence: () => 1,
+    connection: { id: 'window', clientType: 'gui', binding: { profileId: 'p', epoch: 1 }, lifetime: new AbortController().signal, capabilities: new Set([CHAT_CAPABILITY]) }
+  }, 'groups.rights.read', target)
+  expect(resolved).toMatchObject({ botId, version: 3 })
+  expect(calls).toBe(2)
+  await svc.close()
 })
 
 it('fails closed when renewal fails or when the account switches during the wait', async () => {
