@@ -134,7 +134,9 @@ export async function computerPersonalRequest(
 
   return auth.run(async () => {
     if (method === 'groups.computer.personal.list') {
-      const snapshot = await connection.catalogue()
+      // A roster this computer can't vouch for (not current, another owner, a guest) is refused like any other
+      // mismatch: a list reserves nothing, so there is no outcome to keep unknown.
+      const snapshot = await connection.catalogue().catch(() => unavailable())
       auth.check()
       verifyCatalogue(auth, snapshot)
       const choices = GroupPersonalBots.choices(snapshot, auth.groupId)

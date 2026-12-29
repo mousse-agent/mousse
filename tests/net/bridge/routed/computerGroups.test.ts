@@ -704,6 +704,7 @@ describe('computer personal bot authority and journal execution', () => {
     // No window on B has the Group open.
     service.watches = new Map()
     service.discoveredIds = new Set(discovered)
+    ;(service as unknown as { computerAdds: Map<string, unknown> }).computerAdds = new Map()
     service.setPassBroker = vi.fn()
     service.setListFilter = vi.fn()
     service.setGate = vi.fn()
