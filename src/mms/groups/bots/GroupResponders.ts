@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { Responder, ResponderCalls, ResponderChange, ResponderModel, ResponderPlace, ResponderSettings } from '../../../shared/groupResponders'
+import type { Responder, ResponderCalls, ResponderChange, ResponderComputerCalls, ResponderModel, ResponderPlace, ResponderSettings } from '../../../shared/groupResponders'
 import { groupMessageTooLong, isGroupMessageText, type ChannelInfo, type GroupInfo, type GroupWatchEvent } from '../../../shared/groups'
 import { createSecretCodec, type SecretCodec } from '../../providers/secretCodec'
 import type { GroupSendGuard, GroupService } from '../GroupService'
@@ -24,6 +24,8 @@ export interface GroupRespondersDeps {
   /** Whose Groups the client holds now (`ManagedHosted.groupsOwner`). Undefined while that can't be told. */
   owner: () => string | undefined
   models: ResponderModels
+  /** A model a new bot can start on, never one that may bill by use. */
+  suggested?: () => Promise<ResponderModel | undefined>
   route?: (id: string) => Pick<ResponderSettings, 'instanceId' | 'model'> | undefined
   personal?: (binding: NonNullable<Kept['personal']>, asker: string, signal: AbortSignal) =>
     Promise<{ pin: string; instructions: string } | undefined>
@@ -88,6 +90,8 @@ const ANSWER_MS = 5 * 60_000
 /** Answers that wait for one bot to follow up. Any more are passed over. */
 /** Once more after Mousse stopped during an answer, and then no more. */
 const ASKS = 2
+/** A window that opens waits no longer for a suggestion. */
+const SUGGEST_MS = 300
 const TRIES = 5
 /** The Group took no new bot. */
 const NOT_MADE = new Set<unknown>(['stale_revision', 'invalid_request', 'id_conflict'])
@@ -286,6 +290,22 @@ export class GroupResponders {
       this.store.deleteGroup(groupId)
     } catch {
       // What stays can only run in a Group this profile no longer has.
+    }
+  }
+
+  /** What a new bot can run on here. Asks the Group's server nothing. */
+  async choices({ node }: { node?: string } = {}): Promise<ResponderComputerCalls['groups.responders.choices'][1]> {
+    // Another computer is never answered for with what this one has.
+    if (node) throw refusal('not_available')
+    const { account, still } = this.mine()
+    let timer: NodeJS.Timeout | undefined
+    const late = new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), SUGGEST_MS)))
+    const suggested = await Promise.race([this.deps.suggested?.().catch(() => undefined), late])
+    clearTimeout(timer)
+    if (!still()) throw refusal('unavailable')
+    return {
+      account, providers: this.deps.models.providers?.() ?? [],
+      ...(suggested && this.offered(suggested) ? { suggested: { instanceId: suggested.instanceId, model: suggested.model } } : {})
     }
   }
 

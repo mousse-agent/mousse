@@ -282,6 +282,24 @@ it('makes a bot that could not listen yet, and listens once it can', async () =>
   expect(group.bots.size).toBe(1)
 })
 
+it('says what a new bot can run on without a word to the server, and soon also when a suggestion never comes', async () => {
+  const responders = open()
+  group.before = () => new Promise(() => {})
+  expect(await responders.choices()).toEqual({ account: 'acc1', providers: [] })
+  expect(group.asked).toEqual([])
+  const { deps } = responders as unknown as { deps: GroupRespondersDeps }
+  deps.suggested = async () => ({ instanceId: 'claude', model: 'small' })
+  expect(await responders.choices()).toMatchObject({ suggested: { instanceId: 'claude', model: 'small' } })
+  // One that can't answer in a Group is not suggested.
+  deps.suggested = async () => ({ instanceId: 'claude', model: 'huge' })
+  expect(await responders.choices()).not.toHaveProperty('suggested')
+  deps.suggested = () => new Promise(() => {})
+  expect(await responders.choices()).not.toHaveProperty('suggested')
+  await expect(responders.choices({ node: 'other' })).rejects.toMatchObject({ code: 'not_available' })
+  account = undefined
+  await expect(responders.choices()).rejects.toMatchObject({ code: 'unavailable' })
+})
+
 it.each([[GENERAL, 3], [HELP, 5]])('makes a bot in %s with %i waits for the server', async (channelId, waits) => {
   const responders = open()
   // Calls sent together are waited for together.
