@@ -666,16 +666,18 @@ describe('its reply as it is written', () => {
     const order = () => [...transcript().querySelectorAll<HTMLElement>('article')].map((node) => (node.querySelector('.bot-typing') ? 'typing' : (node.querySelector('.bot-turn-reply') ?? node.querySelector('.bot-you-bubble, .bot-markdown'))?.textContent?.replace(/\d{1,2}:\d{2}.*$/, '').trim()))
     const say = (messageId: string, text: string) => act(async () => fake.emit.reply({ botId: 'n_laptop:b_inbox', messageId, role: 'assistant', text, added: false }))
     const wrote = (seq: number, text: string) => act(async () => fake.emit.message('n_laptop:b_inbox', message(seq, { id: `o${seq}`, author: 'owner', text })))
-    await open(remote({ state: 'working', chat: { activationId: 'act1' } }), [message(1, { id: 'o1', author: 'owner', text: 'Find a flight.' })])
+    await open(remote({ state: 'working', chat: { activationId: 'act1' } }), [message(1, { id: 'o1', author: 'owner', text: 'Find a flight.', at: '2026-11-07T09:00:00.000Z' })])
     await say('r1', 'Looking now. ')
     await frame()
     expect(order()).toEqual(['Find a flight.', 'Looking now.'])
     const bubble = live()!.closest('article')
-    await wrote(2, 'Before noon.')
+    await act(async () => fake.emit.message('n_laptop:b_inbox', message(2, { id: 'o2', author: 'owner', text: 'Before noon.', at: '2026-11-07T09:00:10.000Z' })))
     await wrote(3, 'And cheap.')
     await frame()
     expect(order()).toEqual(['Find a flight.', 'Looking now.', 'Before noon.', 'And cheap.', 'typing'])
     expect([...transcript().querySelectorAll('article')].map((node) => node.classList.contains('is-group-start'))).toEqual([true, true, true, false, true])
+    // The message right above the bot's words keeps its time even when the owner's next message shares its minute.
+    expect(transcript().querySelector('[data-message-id="o1"] .bot-bubble-time')).not.toBeNull()
     // The same bubble, not one drawn again.
     expect(live()!.closest('article')).toBe(bubble)
     // The turn's next words are written at the end, and its message lands there.
@@ -686,6 +688,18 @@ describe('its reply as it is written', () => {
     await frame()
     expect(live()).toBeNull()
     expect(order().slice(0, 4)).toEqual(['Find a flight.', 'Before noon.', 'And cheap.', 'One leaves at nine.'])
+  })
+
+  it('keeps one typing bubble at the end when the owner sends before the reply has shown a word', async () => {
+    const order = () => [...transcript().querySelectorAll<HTMLElement>('article')].map((node) => (node.querySelector('.bot-typing') ? 'typing' : (node.querySelector('.bot-turn-reply') ?? node.querySelector('.bot-you-bubble, .bot-markdown'))?.textContent?.replace(/\d{1,2}:\d{2}.*$/, '').trim()))
+    await open(remote({ state: 'working', chat: { activationId: 'act1' } }), [message(1, { id: 'o1', author: 'owner', text: 'test' })])
+    // A partial word has not finished flowing, so the bubble still shows only dots.
+    await act(async () => fake.emit.reply({ botId: 'n_laptop:b_inbox', messageId: 'r1', role: 'assistant', text: 'Thinking', added: false }))
+    await frame()
+    expect(order()).toEqual(['test', 'typing'])
+    await act(async () => { void useBotsStore.getState().send('n_laptop:b_inbox', 'wafawf') })
+    await frame()
+    expect(order()).toEqual(['test', 'wafawf', 'typing'])
   })
 
   it('its words come under the message that asked for them, also while that message is still being sent', async () => {

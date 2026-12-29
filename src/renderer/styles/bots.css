@@ -406,7 +406,7 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 .bot-you-line { display: flex; align-items: flex-end; gap: 6px; min-width: 0; max-width: 100%; }
 .bot-you-content { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; min-width: 0; max-width: 100%; }
 .bot-you-bubble { position: relative; max-width: 100%; padding: 7px 13px 5px; border-radius: 16px 16px 5px 16px; background: rgba(var(--accent-rgb), .2); color: var(--text-primary); }
-.bot-you-bubble > .bot-bubble-time { display: block; margin-top: 1px; text-align: right; }
+.bot-you-bubble > .bot-bubble-time { display: block; width: fit-content; margin-top: 1px; margin-left: auto; text-align: right; }
 .bot-you-content > .bot-bubble-time { padding-right: 4px; }
 /* The bot's reaction on the owner's message (work it started), on the bubble's lower left corner. */
 .bot-reaction { position: absolute; left: 10px; bottom: -8px; padding: 0 4px; border-radius: 10px; font-size: 12px; line-height: 17px; background: var(--surface-elevated, #2e2f38); box-shadow: 0 0 0 2px var(--bg-primary, #000); cursor: default; }
