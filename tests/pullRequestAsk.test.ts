@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildAsk, checksToRead, MAX_LOGS, openItems, type AskSubject } from '../src/renderer/components/pullRequestAsk'
+import { buildAsk, checksToRead, MAX_LOGS, openItems, type AskSubject } from '../src/renderer/components/pullRequestAskLogic'
 import { activityEntries } from '../src/renderer/components/pullRequestActivityLogic'
 import { extractChatReferences, formatChatReferences } from '../src/shared/chatReferences'
 import type { RemarkThread } from '../src/shared/pullRequestRemarks'

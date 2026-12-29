@@ -11,7 +11,7 @@ import { sendInCurrentChat, type SentWords } from './executeQuickAction'
 import type { ReviewPick } from './modelReviewTargets'
 import { profilePreferenceKey } from './profilePreferences'
 import { createAndSelectProjectThread, openThreadFromPullRequest } from './threadActions'
-import type { Ask } from '../components/pullRequestAsk'
+import type { Ask } from '../components/pullRequestAskLogic'
 
 /** Handing something from a pull request or issue to an agent: into the thread on screen, a new one, or only its message box. */
 

@@ -7,7 +7,7 @@ import {
 } from '../lib/icons'
 import { RowMenu, type RowMenuItem } from './integrations/RowMenu'
 import { AskContext, AskMenu, StartThreadMenu, type AskTools } from './PullRequestAsk'
-import { openItems } from './pullRequestAsk'
+import { openItems } from './pullRequestAskLogic'
 import { openExternalUrl } from './PullRequestMarkdown'
 import { LabelPicker, PeoplePicker, PersonMark, labelStyle, type PageActions } from './PullRequestPickers'
 import { countText, mergeStrip, reviewersOf, type MergeStrip } from './pullRequestHeaderLogic'

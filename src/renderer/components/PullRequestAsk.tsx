@@ -11,7 +11,7 @@ import { openThreadFromPullRequest } from '../lib/threadActions'
 import { useAppStore } from '../stores/appStore'
 import { RowMenu, type RowMenuItem } from './integrations/RowMenu'
 import { isWatchOnlyThread } from './NativeHelperNotice'
-import { buildAsk, checksToRead, type AskSubject } from './pullRequestAsk'
+import { buildAsk, checksToRead, type AskSubject } from './pullRequestAskLogic'
 import type { HostDetail } from './pullRequestActivityLogic'
 import { startErrorCode } from './startFromPullRequestLogic'
 
