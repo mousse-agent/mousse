@@ -217,6 +217,10 @@ it('takes only reactions of the messages asked about, one per person, and only e
   expect(read([])).toBe(true)
   // Another client's odd choice, which the server took, must not hide everybody's reactions.
   for (const emoji of ['!', '*️⃣', 'é']) expect(read([{ ...mine, reactions: [{ emoji, memberIds: [memberId] }] }])).toBe(true)
+  const other = { messageId: botA, version: '1', reactions: [{ emoji: '*️⃣', memberIds: [memberId] }, { emoji: '❤️', memberIds: [botA] }] }
+  const both = (messages: unknown[]) => validReply('groups.reactions', { ...channel, messageIds: [messageId, botA] }, { ...channel, messages })
+  expect(both([mine, other])).toBe(true)
+  expect(both([mine, { ...other, reactions: [{ emoji: 'ok', memberIds: [memberId] }] }])).toBe(false)
   for (const wrong of [
     { messageId: botA },
     { version: 3 },
