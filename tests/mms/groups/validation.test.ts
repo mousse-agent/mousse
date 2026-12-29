@@ -334,7 +334,7 @@ describe('what is read back, at any size', () => {
   })
 
   it('takes a Group with more than 256 channels, and a watch of all of them', () => {
-    const channels = ids(300, 'c').map((channelId, i) => ({ ...general, channelId, name: `c${i}`, isGeneral: i === 0 }))
+    const channels = ids(300, 'c').map((channelId, i) => ({ ...general, channelId, name: i ? `c${i}` : 'general', isGeneral: i === 0 }))
     expect(validReply('groups.list', {}, { groups: [{ ...summary, channels }] })).toBe(true)
     const channelIds = channels.map((c) => c.channelId)
     const watch = { groupId, channels: channelIds.map((channelId) => ({ channelId, head: '1' })) }
