@@ -100,10 +100,13 @@ import {
   isWorkCompaction,
   isProviderRetryRow,
   settleFinishedTurn,
+  showsMore,
   turnAnswer,
   type AssistantToolItem,
   turnFoldParts,
+  turnSections,
   noticeRuns,
+  betweenRuns,
   partWorkTimes,
   turnWaitSpans,
   activeMs,
@@ -1090,6 +1093,8 @@ export type Turn = { userMsg?: UIMessage; assistantMsgs: UIMessage[]; end?: Turn
 /** Why a turn was cut off before it finished (a Stop, a restart, a crash), read from Mousse's line for it. */
 export type TurnEndMark = {
   messageId: string;
+  /** The run it cut off. */
+  runId?: string;
   cause: TurnEnd["cause"];
   /** With `crash`: what brought Mousse down, when known (`disk_full`). */
   reason?: TurnEnd["reason"];
@@ -1116,6 +1121,7 @@ function turnEndMark(marker: UIMessage, end: TurnEnd): TurnEndMark {
     const stoppedAt = end.cause === "user" || end.cause === "agent" || end.cause === "launcher" ? readCreatedAt(marker) : null;
     mark = {
       messageId: marker.id,
+      runId: messageTurnId(marker),
       cause: end.cause,
       ...(end.reason ? { reason: end.reason } : {}),
       ...(end.tools?.length ? { tools: end.tools } : {}),
@@ -2771,16 +2777,8 @@ export const MessageList = memo(function MessageList({
     const escaped = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(toolCallId) : toolCallId.replace(/["\\]/g, "\\$&");
     // A finished turn folds settled subagent cards behind "Worked for": open that part's fold first so the card mounts.
     if (!rows.querySelector(`[data-native-subagent="${escaped}"]`)) {
-      let part = 0;
-      let seen = false;
-      for (const message of turns[index]!.assistantMsgs) {
-        if (message.id === messageId) break;
-        if (readSteerGroup(message)) {
-          if (seen) part += 1;
-        } else if (!isResultNotice(message)) {
-          seen = true;
-        }
-      }
+      const messages = turns[index]!.assistantMsgs;
+      const part = turnSections(messages)[messages.findIndex((message) => message.id === messageId)] ?? 0;
       const key = foldKey(turnKey, part);
       if (openWorkRef.current.get(key) !== "all") {
         openMemory.folds.set(key, "all");
@@ -3202,7 +3200,7 @@ function markArrived(rows: HTMLElement, turns: Array<{ key: string; turn: Turn }
   }
 }
 
-/** The key of a finished turn's fold: the turn's key for its first part, then one per steered message. */
+/** The key of a finished turn's fold: the turn's key for its first part, then one per section (`turnSections`). */
 function foldKey(turnKey: string, part: number): string {
   return part === 0 ? turnKey : `${turnKey}#${part}`;
 }
@@ -3356,7 +3354,7 @@ function foldRowOf(msg: UIMessage, toolsOnly: boolean, suppressQuestionTool: boo
       if (part.text.trim()) text = true;
       continue;
     }
-    if (isErrorPart(part) || isPermissionRequestPart(part) || isSecretRequestPart(part) || isAppletPart(part) || isHandedFilesPart(part)) return { kind: "message", keep: true };
+    if (isErrorPart(part) || isPermissionRequestPart(part) || isSecretRequestPart(part)) return { kind: "message", keep: true };
     if (isRecord(part) && part.type === "data-applet-pending") return { kind: "message", keep: true };
     if (isV5ToolPart(part)) {
       if (suppressQuestionTool && part.type === "tool-Question") continue;
@@ -3367,6 +3365,7 @@ function foldRowOf(msg: UIMessage, toolsOnly: boolean, suppressQuestionTool: boo
   }
   // A failure the agent did not get past stays in view, with whatever text is beside it.
   if (failed) return { kind: "message", text, keep: true };
+  if (showsMore(msg)) return { kind: "message", text, shows: true };
   // Calls alone are work. Text written beside calls in one message was said to the person: the message is a reply,
   // and stays with its calls when it is its part's last one.
   if (work && !text) return { kind: "message", toolsOnly: true };
@@ -3655,6 +3654,8 @@ const TurnRow = memo(function TurnRow({
           // splits them. While the turn runs, every run with a call is such a line, even a run of one: a row never turns
           // into a group (or back). The run at the very end is the live row's, below, until text closes it, so a group
           // line is only drawn for a run that cannot grow, and keeps its title.
+          const sectionById = new Map(turnSections(replyMessages).map((section, index) => [replyMessages[index]!.id, section]));
+          const sections = answerMsgs.map((msg) => sectionById.get(msg.id) ?? 0);
           const segments = partitionTurnSegments(
             analyses.map((a) => a.toolsOnly),
             analyses.map((a) => a.cardsOnly),
@@ -3675,7 +3676,9 @@ const TurnRow = memo(function TurnRow({
                 return before == null || after == null || Math.abs(after - before) <= SUBAGENT_BURST_GAP_MS;
               },
             },
+            sections,
           );
+          const sectionOf = (segment: TurnSegment) => sections[segment.kind === "message" ? segment.msgIndex : segment.msgIndices[0]!]!;
           const chatStreamingStatus = isLastTurn && isStreaming ? "streaming" : undefined;
           const renderTool = (part: ToolPartBase, nestedTools: ToolPartBase[] | undefined, key: string) => (
             <CustomToolRenderer
@@ -3730,7 +3733,7 @@ const TurnRow = memo(function TurnRow({
             return null;
           });
           // Precompute fold metadata so folded replies in "replies" mode know to hide any inline tool calls/thoughts.
-          const foldRows: FoldRow[] = segments.map((segment) => {
+          const foldRows = segments.map((segment): FoldRow => {
             if (segment.kind === "cards") {
               const cardParts = segment.msgIndices
                 .flatMap((msgIndex) => analyses[msgIndex]!.cardParts)
@@ -3745,15 +3748,11 @@ const TurnRow = memo(function TurnRow({
               .flatMap((msgIndex) => analyses[msgIndex]!.toolItems)
               .filter(failedNow).length;
             return { kind: "tools", keep: unrecovered > 0 };
-          });
+          }).map((row, index) => ({ ...row, section: sectionOf(segments[index]!) }));
           // A finished turn folds its work behind its line, one line per part: "Worked for" under the prompt, then
-          // "Continued for" under each steered message. Each line opens its part's work in place; its reply count
+          // "Continued for" under each steered message and for each answer a wake-up brought. Each line opens its part's work in place; its reply count
           // opens only its hidden text replies.
           const parts = turnFoldParts(foldRows);
-          const partIndexOf = new Array<number>(segments.length).fill(0);
-          parts.forEach(({ from, to }, k) => {
-            for (let index = from; index < to; index += 1) partIndexOf[index] = k;
-          });
           const folded = isTurnStreaming ? segments.map(() => false) : foldTurnWork(foldRows);
           const openModes = parseOpenFolds(openFolds);
           const rows = segments.map((segment, segmentIndex): { node: React.ReactNode; fold: FoldRow; subagentIds?: string[] } => {
@@ -3843,7 +3842,7 @@ const TurnRow = memo(function TurnRow({
                 !foldingIn &&
                 folded[segmentIndex] &&
                 Boolean(fold.text) &&
-                openModes.get(partIndexOf[segmentIndex]!) === "replies";
+                openModes.get(fold.section!) === "replies";
               return {
                 fold,
                 node: (
@@ -3911,7 +3910,7 @@ const TurnRow = memo(function TurnRow({
           // one started folds away, so they stay one row until that fold (or a reply between them) is opened.
           const rowShown = (index: number) => {
             if (!folded[index] || foldingIn) return true;
-            const mode = openModes.get(partIndexOf[index]!);
+            const mode = openModes.get(foldRows[index]!.section!);
             return mode === "all" || (mode === "replies" && Boolean(rows[index]!.fold.text));
           };
           const hiddenRows = rows.map((row, index) => row.node == null || !rowShown(index));
@@ -3964,11 +3963,16 @@ const TurnRow = memo(function TurnRow({
             }
             return { has, replies, subagents: subagents.size };
           });
+          const lastPart = parts.length - 1;
           // Each part's own time: from its prompt or steered message to where its last message ended.
           const msgsOfRow = (index: number) => {
             const segment = segments[index]!;
             return (segment.kind === "message" ? [segment.msgIndex] : segment.msgIndices).map((msgIndex) => answerMsgs[msgIndex]!);
           };
+          // The part that was cut off: the one its run is in, as a wake-up can go on after it.
+          const cutRun = turn.end?.runId;
+          const ranHere = parts.map(({ from, to }) => segments.slice(from, to).some((_, row) => msgsOfRow(from + row).some((msg) => messageTurnId(msg) === cutRun)));
+          const cutPart = cutRun && ranHere.includes(true) ? ranHere.lastIndexOf(true) : lastPart;
           const partTimes = (() => {
             if (isTurnStreaming) return parts.map(() => null);
             const start = sentAt;
@@ -3982,23 +3986,23 @@ const TurnRow = memo(function TurnRow({
                   if (at != null && (endedAt == null || at > endedAt)) endedAt = at;
                 }
               }
-              // A later part starts at its steered message.
+              // A later part starts at its steered message, or the first message of the run that was woken.
               const steerRow = msgsOfRow(from)[0];
               return { startedAt: k === 0 ? start : readCreatedAt((steerRow && readSteerGroup(steerRow)?.[0]) ?? steerRow), endedAt };
             });
-            const last = bounds[bounds.length - 1]!;
             // The turn's end: as this view measured it, else what was saved (a Stop line runs to the Stop).
-            if (settledMs != null && start != null) last.endedAt = start + settledMs;
-            else if (turn.end?.endedAt != null && (last.endedAt == null || turn.end.endedAt > last.endedAt)) last.endedAt = turn.end.endedAt;
-            const times = partWorkTimes(bounds, waits);
+            const cut = bounds[cutPart]!;
+            if (turn.end?.endedAt != null && (cut.endedAt == null || turn.end.endedAt > cut.endedAt)) cut.endedAt = turn.end.endedAt;
+            if (settledMs != null && start != null) bounds[lastPart]!.endedAt = start + settledMs;
+            const idle = betweenRuns(turnMsgs.map((msg) => ({ run: messageTurnId(msg), startedAt: readCreatedAt(msg), endedAt: readEndedAt(msg) })));
+            const times = partWorkTimes(bounds, [...waits, ...idle]);
             if (times.length === 1 && times[0] == null && settledMs != null) times[0] = settledMs;
             return times;
           })();
-          const lastPart = parts.length - 1;
           // The open keys of the runs a closed part hides, under every key the live row could have had for each (a
           // message of the run: the run can join the thought before it once the turn settles).
           const hiddenRunsOf = (k: number) => {
-            if (openModes.get(k) === "all") return undefined;
+            if (openModes.get(parts[k]!.id) === "all") return undefined;
             const keys: string[] = [];
             for (let index = parts[k]!.from; index < parts[k]!.to; index += 1) {
               const segment = segments[index]!;
@@ -4012,10 +4016,10 @@ const TurnRow = memo(function TurnRow({
           const foldOf = (k: number) =>
             partFolds[k]!.has
               ? {
-                  open: openModes.get(k) === "all",
-                  repliesOpen: openModes.get(k) === "replies",
-                  onToggle: () => onToggleWork(turnKey, k, "all"),
-                  onToggleReplies: () => onToggleWork(turnKey, k, "replies"),
+                  open: openModes.get(parts[k]!.id) === "all",
+                  repliesOpen: openModes.get(parts[k]!.id) === "replies",
+                  onToggle: () => onToggleWork(turnKey, parts[k]!.id, "all"),
+                  onToggleReplies: () => onToggleWork(turnKey, parts[k]!.id, "replies"),
                   hiddenRuns: hiddenRunsOf(k),
                 }
               : undefined;
@@ -4028,8 +4032,8 @@ const TurnRow = memo(function TurnRow({
           };
           const drawn: React.ReactNode[] = [];
           const trailingSteers: React.ReactNode[] = [];
-          parts.forEach(({ from, to }, k) => {
-            const mode = openModes.get(k);
+          parts.forEach(({ id: part, from, to }, k) => {
+            const mode = openModes.get(part);
             let run: React.ReactNode[] = [];
             let runKey = "";
             let runIsReply = false;
@@ -4047,6 +4051,27 @@ const TurnRow = memo(function TurnRow({
               );
               run = [];
             };
+            // Under what started the part, when that is in view: the steered message, or the notice that woke the thread.
+            const under = rows[from]!.node != null && !folded[from] && (foldRows[from]!.steer || noticeRows[from]);
+            const drawLine = () => {
+              if (k === 0 || isTurnStreaming) return;
+              drawn.push(
+                <TurnWorkStatus
+                  key={`part-${segmentKey(from)}`}
+                  active={false}
+                  continued
+                  durationMs={partTimes[k] ?? null}
+                  end={k === cutPart ? turn.end : undefined}
+                  endYieldsToNotice={isLastTurn && Boolean(turn.userMsg)}
+                  fold={foldOf(k)}
+                  foldedReplies={partFolds[k]!.replies}
+                  foldedSubagents={partFolds[k]!.subagents}
+                />,
+              );
+            };
+            // Twice the gap between rows above what a wake-up started: it is its own answer, not more of the one before.
+            if (k > 0 && !isTurnStreaming && !foldRows[from]!.steer) drawn.push(<div key={`gap-${segmentKey(from)}`} aria-hidden="true" />);
+            if (!under) drawLine();
             for (let index = from; index < to; index += 1) {
               const node = rows[index]!.node;
               if (index >= liveTailEnd) {
@@ -4064,28 +4089,14 @@ const TurnRow = memo(function TurnRow({
                 const segment = segments[index]!;
                 if (isReply && !foldingIn && !mode && segment.kind === "message") {
                   const id = answerMsgs[segment.msgIndex]!.id;
-                  drawn.push(<span key={`folded-quote-${id}`} hidden data-folded-quote-id={id} data-folded-quote-part={k} />);
+                  drawn.push(<span key={`folded-quote-${id}`} hidden data-folded-quote-id={id} data-folded-quote-part={part} />);
                 }
                 run.push(node);
                 continue;
               }
               flush();
               if (node != null) drawn.push(node);
-              if (k > 0 && index === from && !isTurnStreaming) {
-                drawn.push(
-                  <TurnWorkStatus
-                    key={`part-${segmentKey(index)}`}
-                    active={false}
-                    continued
-                    durationMs={partTimes[k] ?? null}
-                    end={k === lastPart ? turn.end : undefined}
-                    endYieldsToNotice={isLastTurn && Boolean(turn.userMsg)}
-                    fold={foldOf(k)}
-                    foldedReplies={partFolds[k]!.replies}
-                    foldedSubagents={partFolds[k]!.subagents}
-                  />,
-                );
-              }
+              if (under && index === from) drawLine();
             }
             flush();
           });
@@ -4105,7 +4116,7 @@ const TurnRow = memo(function TurnRow({
                       ? "Waiting for a secret"
                       : undefined
                 }
-                end={lastPart === 0 ? turn.end : undefined}
+                end={cutPart === 0 ? turn.end : undefined}
                 endYieldsToNotice={isLastTurn && Boolean(turn.userMsg)}
                 fold={foldOf(0)}
                 foldedReplies={partFolds[0]!.replies}
