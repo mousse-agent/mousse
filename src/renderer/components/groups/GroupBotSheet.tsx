@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { create } from 'zustand'
 import type { AbilityRight, BotRights, BotRightsChange, GroupCalendarProvider, GroupPermissionCalls, GroupReceiptLine, GroupRole, RightAgreement, RightHolder } from '../../../shared/groupPermissions'
 import { DEFAULT_BOT_LOOK } from '../../../shared/bots/personal/look'
 import { Eye, Lock, Users } from '../../lib/icons'
 import { alikeBotRights, changePermissions, discardPendingBotRights, isRefusal, leftOpen, onPermissionsForgotten, permissionCall, permissionsChanged, saveBotRights, showPermission, useGroupRead, useOffered, usePendingBotRights, type Changed } from '../../stores/groupPermissions'
+import { useBotsStore } from '../../stores/botsStore'
 import { useGroupsStore, type GroupView } from '../../stores/groupsStore'
 import { Segmented, Switch } from '../settings/SettingsRow'
 import { DelayedLoader } from '../ui/DelayedLoader'
@@ -15,6 +16,7 @@ import { BotFace } from '../bots/face/BotFace'
 import { ChipPicker, type ChipItem } from './ChipPicker'
 import { RosterAvatar } from './GroupEditors'
 import { parseWireBotLook } from './groupBotLooks'
+import { botsElsewhere, elsewhereWords } from './groupBotsElsewhere'
 import { GroupFact } from './GroupPane'
 import { abilityWords, CANT_CONFIRM, CHANGED_AT_ONCE, GROUP_CHANGED, refusedWords } from './groupNotices'
 import { sameNames } from './sameNames'
@@ -827,6 +829,9 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
   // One that was sent may count as joined already, before this window was told that it went through.
   const bots = value?.bots.filter((b) => !b.joined || b.mousseBotId === sent?.mousseBotId) ?? []
   const bot = bots.find((b) => b.mousseBotId === chosen)
+  // The owner's bots on their other computers come from the Bots list, and never wait for this computer's list.
+  const allBots = useBotsStore((s) => s.bots)
+  const elsewhere = useMemo(() => botsElsewhere(allBots, value?.joinedElsewhere), [allBots, value?.joinedElsewhere])
   const now = bot && value && (sent ? formSent(sent, value.template) : live(form ?? { ...formOf(value.template), about: bot.about }, value.template))
   const changed = !!bot && !sent && (!snapshotId || snapshotId !== value?.snapshotId || listed?.version !== value?.rolesVersion)
   const missing = now && !sent ? unfinished(now) : undefined
@@ -868,6 +873,7 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
   )
   if (!offered) return null
   const where = place ? `#${place.name}` : 'that channel'
+  const local = failed ? <p role="alert">Can’t show your bots right now.</p> : <DelayedLoader size="small" label="Loading" />
   return (
     <SheetFrame
       title={added ? `${added.botName} added` : place ? 'Add your bot to #' + place.name : 'Add your bot'}
@@ -891,30 +897,48 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
             ? `${added.botName} was added, but it isn’t in ${where} yet.`
             : `${added.botName} was added, but it couldn’t be put in ${where}. You can add it there from the channel.`}
         </p>
-      ) : !value ? (
-        failed ? <p role="alert">Can’t show your bots right now.</p> : <DelayedLoader size="small" label="Loading" />
-      ) : !bots.length ? (
+      ) : !value && !elsewhere.length ? (
+        local
+      ) : !bots.length && !elsewhere.length ? (
         <p>All of your bots are here already.</p>
       ) : (
         <>
+          {!value && local}
           <Select
             ariaLabel="Your bot"
             placeholder="Choose a bot"
             value={chosen}
             disabled={busy || !!sent}
-            onChange={(id) => (setChosen(id), setSnapshotId(value.snapshotId), setForm(undefined), setProblem(''))}
-            options={bots.map((b) => ({
-              value: b.mousseBotId,
-              textValue: b.name,
-              label: (
-                <span className="group-own-bot">
-                  <BotFace look={parseWireBotLook(b.look) ?? DEFAULT_BOT_LOOK} state="idle" size={20} view="head" still />
-                  {b.name}
-                </span>
-              )
-            }))}
+            onChange={(id) => (setChosen(id), setSnapshotId(value?.snapshotId ?? ''), setForm(undefined), setProblem(''))}
+            options={[
+              ...bots.map((b) => ({
+                value: b.mousseBotId,
+                textValue: b.name,
+                ...(elsewhere.length ? { group: 'On this computer' } : {}),
+                label: (
+                  <span className="group-own-bot">
+                    <BotFace look={parseWireBotLook(b.look) ?? DEFAULT_BOT_LOOK} state="idle" size={20} view="head" still />
+                    {b.name}
+                  </span>
+                )
+              })),
+              // Adding one of these from here comes with the call to its computer; until then they are shown, not chosen.
+              ...elsewhere.map((b) => ({
+                value: b.id,
+                textValue: `${b.name} ${b.computer}`,
+                group: `On ${b.computer}`,
+                disabled: true,
+                ...(b.state === 'ready' ? {} : { description: elsewhereWords(b) }),
+                label: (
+                  <span className="group-own-bot">
+                    <BotFace look={b.look ?? DEFAULT_BOT_LOOK} state="idle" size={20} view="head" still />
+                    {b.name}
+                  </span>
+                )
+              }))
+            ]}
           />
-          {changed && (
+          {changed && value && (
             <p role="alert">
               Something changed while this was open. Check what is chosen below before you add it.{' '}
               <button
@@ -932,7 +956,7 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
               </button>
             </p>
           )}
-          {now && (
+          {now && value && (
             <>
               <GroupFact icon={Eye}>You read every conversation here that it is in, and its readers see your name.</GroupFact>
               <GroupFact icon={Lock}>What it reads here stays with this Group.</GroupFact>
