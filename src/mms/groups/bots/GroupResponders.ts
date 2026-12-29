@@ -335,13 +335,14 @@ export class GroupResponders {
       return []
     }
     if (!still()) throw refusal('unavailable')
+    const unkept = candidates.filter((bot) => local.includes(bot.botId) && !this.runs.has(bot.botId) &&
+      !kept.some((one) => one.botId === bot.botId || (!one.botId && one.account === account && isAt(one, at) && one.name === bot.name)))
+    // All at once: one slow answer does not hold the others up.
+    const personal = await Promise.all(unkept.map((bot) => this.isPersonalBot(at.groupId, bot.botId)))
+    if (!still()) throw refusal('unavailable')
     const out: Responder[] = []
-    for (const bot of candidates) {
-      if (!local.includes(bot.botId) || this.runs.has(bot.botId)) continue
-      if (kept.some((one) => one.botId === bot.botId || (!one.botId && one.account === account && isAt(one, at) && one.name === bot.name))) continue
-      if (await this.isPersonalBot(at.groupId, bot.botId)) continue
-      if (!still()) throw refusal('unavailable')
-      if (this.runs.has(bot.botId)) continue
+    for (const [i, bot] of unkept.entries()) {
+      if (personal[i] || this.runs.has(bot.botId)) continue
       out.push({
         botId: bot.botId,
         name: bot.name,
