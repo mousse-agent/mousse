@@ -15,6 +15,20 @@
       "expiresAt": "2026-12-28T14:48:00.209Z"
     },
     {
+      "task": "issue-4358-run-steps-and-answer",
+      "session": "pc-0db3bc-1eaecb",
+      "machine": "pc-0db3bc",
+      "branch": "issue-4358-run-steps-and-answer",
+      "paths": [
+        "src/mms/automations",
+        "src/shared/automationInbox.ts",
+        "src/mms/run/mcp/appTools/automations.ts",
+        "src/renderer/components/automations"
+      ],
+      "claimedAt": "2026-12-29T13:01:05.789Z",
+      "expiresAt": "2026-12-29T15:01:05.789Z"
+    },
+    {
       "task": "remote-device-requests",
       "session": "pc-0db3bc-6d3761",
       "machine": "pc-0db3bc",
