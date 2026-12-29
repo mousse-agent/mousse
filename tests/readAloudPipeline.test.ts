@@ -300,13 +300,46 @@ describe('streaming speaker', () => {
       .toBe('The Timer and Notes applets are in the document for your reference. There are two files attached in the document for your reference.')
   })
 
-  it('preserves engine-specific parentheses and vocal tags only when the engine supports them', () => {
+  it('has a voice that can act laugh, sigh and cheer where the reply has the emoji for it, and every other voice skip it', () => {
+    const eleven = speechCapabilitiesFor({ source: 'provider', providerId: 'speech-elevenlabs', modelId: 'eleven_v4_turbo', label: 'v4 Turbo' })
+    const orpheus = speechCapabilitiesFor({ source: 'provider', providerId: 'groq', modelId: 'canopylabs/orpheus-v1-english', label: 'Orpheus EN' })
+    const reply = 'You have three things today. 😂 The dentist is the easy one!🎉🎉 Your flight is late.\n\n😮‍💨 It leaves at 9:30 😢'
+    const said = (capabilities: ReturnType<typeof speechCapabilitiesFor>) => markdownToSpeechText(reply, { capabilities })
+    expect(said(eleven)).toBe('You have three things today. [laughs] The dentist is the easy one! [excited] Your flight is late. [sighs] It leaves at nine thirty [sad].')
+    expect(said(orpheus)).toBe('You have three things today. [laugh] The dentist is the easy one! [excited] Your flight is late. [sigh] It leaves at nine thirty [sad].')
+    const plain = 'You have three things today. The dentist is the easy one! Your flight is late. It leaves at nine thirty.'
+    for (const target of [
+      { source: 'provider', providerId: 'speech-elevenlabs', modelId: 'eleven_flash_v2_5', label: 'Flash' },
+      { source: 'local', modelId: 'kokoro-82m', label: 'Kokoro' },
+      { source: 'local', modelId: 'supertonic-3', label: 'Supertonic' }
+    ] as const) expect(said(speechCapabilitiesFor(target)), target.label).toBe(plain)
+    // Another computer's voice decides for itself, so it is sent the emoji.
+    expect(said(speechCapabilitiesFor({ source: 'remote', node: 'nod_pc' }))).toContain('😂 The dentist')
+    // Other emoji, and any emoji inside code, ask for nothing.
+    expect(markdownToSpeechText('Done 👍, run `echo 😂` now.', { capabilities: eleven })).toBe('Done, run echo now.')
+  })
+
+  it('never sends a voice an act on its own, which it would refuse', () => {
+    const capabilities = speechCapabilitiesFor({ source: 'provider', providerId: 'speech-elevenlabs', modelId: 'eleven_v4_turbo', label: 'v4 Turbo' })
+    expect(markdownToSpeechChunks('😂', { capabilities })).toEqual([])
+    expect(markdownToSpeechChunks('- 😂\n- Milk', { capabilities }).map((chunk) => chunk.text)).toEqual(['Milk.'])
+    const [last, ...none] = markdownToSpeechSentences('The dentist is the easy one. 😂', { capabilities })
+    expect(none).toEqual([])
+    expect(last).toMatchObject({ text: 'The dentist is the easy one. [laughs]', displayText: 'The dentist is the easy one. 😂' })
+    // While the reply arrives, what was already said never changes under it.
+    const reply = 'The dentist is the easy one. 😂 Want me to move it? 😂'
+    const texts = Array.from({ length: reply.length }, (_, end) => markdownToSpeechSentences(reply.slice(0, end + 1), { capabilities }).slice(0, -1).map((sentence) => sentence.text).join(' '))
+    for (const [index, text] of texts.entries()) if (index > 0) expect(text.startsWith(texts[index - 1]!), text).toBe(true)
+  })
+
+  it('preserves engine-specific parentheses and directions only when the engine supports them', () => {
     const kokoro = speechCapabilitiesFor({ source: 'local', modelId: 'kokoro-82m', label: 'Kokoro' })
     expect(markdownToSpeechText('Cached (about 2 seconds) and empty ().', { capabilities: kokoro })).toBe('Cached (about two seconds) and empty.')
     expect(markdownToSpeechText('Hi <laugh> there [cheerful].', { capabilities: kokoro })).toBe('Hi there, cheerful.')
 
+    // Supertonic 3 says most of its own tags out loud ("yawn", "throat clear"), so it gets none.
     const supertonic = speechCapabilitiesFor({ source: 'local', modelId: 'supertonic-3', label: 'Supertonic' })
-    expect(markdownToSpeechText('<LAUGH>\nHi there <sigh> <unknown>.', { capabilities: supertonic })).toBe('<laugh> Hi there <sigh>.')
+    expect(markdownToSpeechText('Hi there <sigh> <yawn>.', { capabilities: supertonic })).toBe('Hi there.')
 
     const orpheusEn = speechCapabilitiesFor({ source: 'provider', providerId: 'groq', modelId: 'canopylabs/orpheus-v1-english', label: 'Orpheus EN' })
     expect(markdownToSpeechText('[CHEERFUL] [professionally] [authoritatively] [formally] [confidently] [casual] Hi, this is for you [FYI] and [laugh](https://example.com).', { capabilities: orpheusEn, english: true }))
@@ -316,7 +349,7 @@ describe('streaming speaker', () => {
     expect(markdownToSpeechText('[whisper] Hi <laugh>.', { capabilities: orpheusAr })).toBe('whisper, Hi.')
 
     const remote = speechCapabilitiesFor({ source: 'remote', node: 'nod_pc' })
-    expect(markdownToSpeechText('<laugh> Hi (quietly) [whisper].', { capabilities: remote })).toBe('<laugh> Hi (quietly) [whisper].')
+    expect(markdownToSpeechText('Hi (quietly) [whisper].', { capabilities: remote })).toBe('Hi (quietly) [whisper].')
   })
 
   it('enforces maxChars as a hard ceiling in splitSpeechChunks for number phrases and oversized tokens', () => {
@@ -662,11 +695,9 @@ describe('sentence highlight spans and playback clock', () => {
     expect(groqSentences[0]!.displayText).toBe('[cheerful] Welcome aboard.')
     expect(groqSentences[0]!.displayText).not.toContain('ZZQTAG')
 
-    const supertonic = speechCapabilitiesFor({ source: 'local', modelId: 'supertonic-3', label: 'Supertonic' })
-    const supertonicSentences = markdownToSpeechSentences('We are <laugh> ready.', { capabilities: supertonic })
-    expect(supertonicSentences).toHaveLength(1)
-    expect(supertonicSentences[0]!.displayText).toBe('We are ready.')
-    expect(supertonicSentences[0]!.displayText).not.toContain('ZZQTAG')
+    const acted = markdownToSpeechSentences('We are 😂 ready.', { capabilities: groq })
+    expect(acted).toHaveLength(1)
+    expect(acted[0]).toMatchObject({ text: 'We are [laugh] ready.', displayText: 'We are 😂 ready.' })
   })
 
   it('advances AudioQueuePlayer cues across weighted prose and synthetic spans, suspends rAF on pause, and clears on dispose', () => {
