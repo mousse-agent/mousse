@@ -122,6 +122,17 @@ it.each([
   expect(shown('m1')).toEqual([['😢', 'lee']])
 })
 
+it('takes no first answer from before a restore once the channel is opened again', async () => {
+  const { reactions, calls, read, shown } = setup()
+  reactions.show(place, ['m1'])
+  reactions.hide('k')
+  reactions.show(place, ['m1'])
+  await calls[0].answer(read(row('m1', '10', ['👍', 'sam'])))
+  expect(shown('m1')).toBeUndefined()
+  await calls[1].answer(read(row('m1', '3', ['😢', 'lee'])))
+  expect(shown('m1')).toEqual([['😢', 'lee']])
+})
+
 it('keeps an answer from before a restore out, whether a read or a pick brings it, and follows live changes after it', async () => {
   const { reactions, calls, read, shown } = await opened(row('m1', '9', ['👍', 'sam']))
   const changed = (version: string) => reactions.changed({ groupId: 'g', channelId: 'c', reason: 'reaction', messageId: 'm1', version })
