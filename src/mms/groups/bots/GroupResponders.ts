@@ -91,6 +91,8 @@ const ASKS = 2
 const TRIES = 5
 /** The Group took no new bot. */
 const NOT_MADE = new Set<unknown>(['stale_revision', 'invalid_request', 'id_conflict'])
+/** The Group or its client is from before looks. */
+const NO_LOOKS = new Set<unknown>(['unsupported', 'method_not_available', 'update_required'])
 /** The Group refused this answer. Asking again changes nothing. */
 const REFUSED = new Set<unknown>(['access_denied', 'invalid_request', 'id_conflict', 'limit'])
 const UNREADABLE = new Set<unknown>(['storage_unavailable', 'unprotected'])
@@ -98,14 +100,15 @@ const UNREADABLE = new Set<unknown>(['storage_unavailable', 'unprotected'])
 const codeOf = (error: unknown) => (error as { code?: unknown } | null)?.code
 const operation = (...parts: string[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex')
 /** What a save asks for. Its revision only says when. */
-const requestOf = ({ groupId, channelId, memberId, account, botId, name, instructions, instanceId, model, allowed, everyone, followUp }: ResponderChange) =>
-  operation(groupId, channelId, memberId, account, botId ?? '', name, instructions, instanceId, model, ...[...allowed].sort(), ...(everyone ? ['everyone'] : []), ...(followUp ? [`follow-up:${followUp}`] : []))
+const requestOf = ({ groupId, channelId, memberId, account, botId, name, instructions, instanceId, model, allowed, everyone, followUp, look }: ResponderChange) =>
+  operation(groupId, channelId, memberId, account, botId ?? '', name, instructions, instanceId, model, ...[...allowed].sort(), ...(everyone ? ['everyone'] : []), ...(followUp ? [`follow-up:${followUp}`] : []), ...(look ? [`look:${look}`] : []))
 const savedBy = (kept: Kept | undefined, opId: string) => kept?.saves.find((one) => one.opId === opId)
 /** All that made the bot, and the latest of the others. */
 const recent = (saves: SavedAs[]) => {
   const edits = saves.filter((one) => one.edit).slice(-32)
   return saves.filter((one) => !one.edit || edits.includes(one))
 }
+const lookOf = (info: GroupInfo, botId: string) => info.bots.find((bot) => bot.botId === botId)?.look
 const isAt = (kept: ResponderPlace, place: ResponderPlace) =>
   kept.groupId === place.groupId && kept.channelId === place.channelId && kept.memberId === place.memberId
 const mayAsk = ({ info, channel }: Access, memberId: string) =>
@@ -298,6 +301,7 @@ export class GroupResponders {
     for (const run of known) if (this.current(run) && !info.bots.some((bot) => bot.botId === run.kept.botId)) this.forget(run)
     const bots = [...this.runs.values()].filter((run) => !run.kept.personal && isAt(run.kept, at)).map((run): Responder => {
       const { botId, name, instructions, instanceId, model, allowed, everyone, followUp } = run.kept
+      const look = lookOf(info, botId)
       return {
         botId,
         name,
@@ -306,6 +310,7 @@ export class GroupResponders {
         model,
         allowed: allowed.filter((id) => channel.memberIds.includes(id)),
         ...(everyone ? { everyone } : {}),
+        ...(look ? { look } : {}),
         // One that is gone reads as none, so the next save drops it.
         ...(followUp && this.follower(run, info) ? { followUp } : {}),
         state: this.stateOf(run)
@@ -314,7 +319,13 @@ export class GroupResponders {
     const unrun = await this.unrun(at, account, info, channel, still)
     if (!still()) throw refusal('unavailable')
     bots.push(...unrun)
-    return { account, models: this.deps.models.list().map(({ instanceId, model, label }) => ({ instanceId, model, label })), bots }
+    const providers = this.deps.models.providers?.()
+    return {
+      account,
+      models: this.deps.models.list().map(({ instanceId, model, label }) => ({ instanceId, model, label })),
+      ...(providers ? { providers } : {}),
+      bots
+    }
   }
 
   /** Owned active bots in this channel whose key is here but that have no kept responder yet. */
@@ -349,6 +360,7 @@ export class GroupResponders {
         instanceId: '',
         model: '',
         allowed: [at.memberId],
+        ...(bot.look ? { look: bot.look } : {}),
         state: 'not_set_up'
       })
     }
@@ -473,8 +485,9 @@ export class GroupResponders {
     if (adopting) {
       const botId = change.botId!
       await this.join(change, botId, still)
+      await this.dress(change, botId, still)
       if (!still() || this.runs.has(botId)) throw refusal('stale_revision')
-      const { botId: _, ...rest } = change
+      const { botId: _, look: _look, ...rest } = change
       const next: Bot = { ...rest, v: 1, profile: this.deps.profileId, botId, saves: [asked], enabled: true, enrolled: true }
       if (change.everyone) next.everyone = true
       else delete next.everyone
@@ -495,6 +508,7 @@ export class GroupResponders {
     const run = made ?? this.adopt(await this.register(change, asked, begun, still))
     const { botId } = run.kept
     await this.join(change, botId, still)
+    await this.dress(change, botId, still)
     // Paused, changed again, removed or signed out meanwhile.
     if (!still() || this.runs.get(botId) !== run) throw refusal('stale_revision')
     const { instructions, instanceId, model, allowed, everyone, followUp } = change
@@ -521,7 +535,7 @@ export class GroupResponders {
 
   private async register(change: ResponderChange, asked: SavedAs, begun: Kept | undefined, still: () => boolean): Promise<Bot> {
     const { groupId, name, opId } = change
-    const { botId: _, ...rest } = change
+    const { botId: _, look: _look, ...rest } = change
     const fresh: Kept = { ...rest, v: 1, profile: this.deps.profileId, saves: [asked], unfinished: true, enabled: false }
     let kept = fresh
     if (begun) kept = savedBy(begun, opId) ? begun : { ...begun, saves: [...begun.saves, asked] }
@@ -582,6 +596,29 @@ export class GroupResponders {
         )
         return
       } catch (error) {
+        if (codeOf(error) !== 'stale_revision') throw error
+      }
+    }
+    throw refusal('stale_revision')
+  }
+
+  /**
+   * Gives the bot its look, which the Group keeps for everyone. Before the bot is on, so a request whose answer was lost
+   * gives it again. The look it already has is not sent, also one whose word was lost.
+   */
+  private async dress({ groupId, opId, look }: ResponderChange, botId: string, still: () => boolean): Promise<void> {
+    if (!look) return
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const info = await this.deps.groups.call('groups.info', { groupId, includeLook: true })
+      if (!still()) throw refusal('unavailable')
+      if (lookOf(info, botId) === look) return
+      const { revision } = info
+      try {
+        await this.deps.groups.managed('groups.bots.look', { groupId, opId: operation(opId, botId, 'look', revision), expectedRevision: revision, botId, look }, { still })
+        return
+      } catch (error) {
+        // The bot works without one.
+        if (NO_LOOKS.has(codeOf(error))) return
         if (codeOf(error) !== 'stale_revision') throw error
       }
     }
@@ -852,7 +889,7 @@ export class GroupResponders {
   }
 
   private async read({ groupId, channelId }: ResponderPlace): Promise<Access> {
-    const info = await this.deps.groups.call('groups.info', { groupId })
+    const info = await this.deps.groups.call('groups.info', { groupId, includeLook: true })
     return { info, channel: await this.deps.groups.call('groups.channels.info', { groupId, channelId }) }
   }
 
