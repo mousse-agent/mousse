@@ -30,6 +30,8 @@ interface ActivityBase {
    * tool, instead of trying the move again and again.
    */
   notMovable?: boolean
+  /** While the model still writes the call: about how many tokens it has written, estimated from the text's length. */
+  writtenTokens?: number
 }
 
 export interface ActivityFileChange {

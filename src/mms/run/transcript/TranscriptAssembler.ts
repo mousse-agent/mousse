@@ -297,6 +297,8 @@ export function stoppedReplyText(open: string, closed: readonly string[], outOfR
 export class TranscriptAssembler {
   /** The `blockedOnWait` last published with `tool_running`. */
   private blockedOnWait = false
+  /** Open calls whose arguments the model still writes (`StreamingLlmToolEvent.writing`), by the provider's id. */
+  private readonly writingCalls = new Set<string>()
   /** Reply rows a `complete` text event closed this turn, oldest first. Cleared on `reset()`. */
   private readonly closedReplyIds: string[] = []
   /** A call started after the last reply row closed: that row was a note before the call. */
@@ -325,6 +327,7 @@ export class TranscriptAssembler {
     this.closedReplyIds.length = 0
     this.callAfterReply = false
     this.state.activeToolCallMessageIds.clear()
+    this.writingCalls.clear()
     this.blockedOnWait = false
     this.state.activeThinkingMessageId = null
     this.state.activeAssistantMessageId = null
@@ -418,6 +421,18 @@ export class TranscriptAssembler {
       // them: that fills in the call's row, it does not open another.
       const openId = this.state.activeToolCallMessageIds.get(event.callId)
       const open = openId ? this.hooks.getMessage(openId) : undefined
+      if (open?.toolCall && this.writingCalls.has(event.callId)) {
+        // Restated: more is known of the call, or it is written and counts from now.
+        if (!event.writing) this.writingCalls.delete(event.callId)
+        const parsed = parseProviderToolCall(event)
+        const written: ChatMessage = { ...open, toolCall: this.startToolCall(event, parsed), activity: this.startItem(open.id, event, parsed) }
+        this.callAfterReply = true
+        this.hooks.updateMessage(written)
+        this.hooks.emitUpdated(written)
+        this.hooks.persist(false)
+        this.setToolPhase()
+        return
+      }
       if (open?.toolCall && (event.input || event.activity || event.parentCallId)) {
         this.refillOpenTool(open, event)
         return
@@ -425,6 +440,7 @@ export class TranscriptAssembler {
       const parsed = parseProviderToolCall(event)
       const message = this.addTimeline(kind, this.startToolCall(event, parsed), (id) => this.startItem(id, event, parsed))
       this.callAfterReply = true
+      if (event.writing) this.writingCalls.add(event.callId)
       this.state.activeToolCallMessageIds.set(event.callId, message.id)
       this.callToMessage.set(event.callId, message.id)
       this.streams.set(message.id, { lastEmit: Date.now(), lastCheckpoint: Date.now() })
@@ -438,6 +454,7 @@ export class TranscriptAssembler {
     }
 
     if (event.phase === 'complete' && event.callId) {
+      this.writingCalls.delete(event.callId)
       const messageId = this.state.activeToolCallMessageIds.get(event.callId)
       if (messageId) {
         const existing = this.hooks.getMessage(messageId)
@@ -497,6 +514,7 @@ export class TranscriptAssembler {
     }
     for (const messageId of [...this.streams.keys()]) this.endStream(messageId)
     this.state.activeToolCallMessageIds.clear()
+    this.writingCalls.clear()
     this.blockedOnWait = false
     if (changed) this.hooks.persist(true)
   }
@@ -806,7 +824,8 @@ export class TranscriptAssembler {
   foregroundTools(waitingOnPerson: ReadonlySet<string> = new Set(), asksPerson?: (toolName: string) => boolean): ForegroundTool[] {
     const tools: ForegroundTool[] = []
     for (const [callId, messageId] of this.state.activeToolCallMessageIds) {
-      if (waitingOnPerson.has(callId)) continue
+      // Nothing runs while the call is written: a steer cuts in as it does in text.
+      if (waitingOnPerson.has(callId) || this.writingCalls.has(callId)) continue
       const message = this.hooks.getMessage(messageId)
       if (!message || !this.ownsForeground(message)) continue
       const toolName = toolNameOf(message)
@@ -850,7 +869,7 @@ export class TranscriptAssembler {
     const calls: ForegroundTool[] = []
     for (const [callId, messageId] of this.state.activeToolCallMessageIds) {
       // A call a person is asked about is answered by the steer: it is not stopped by it.
-      if (waitingOnPerson.has(callId)) continue
+      if (waitingOnPerson.has(callId) || this.writingCalls.has(callId)) continue
       const message = this.hooks.getMessage(messageId)
       if (!message || !this.ownsForeground(message, { waits: true })) continue
       if (asksPerson?.(toolNameOf(message))) continue

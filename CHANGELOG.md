@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- With Pi and local models, the chat now shows a tool as soon as the model starts writing it, such as "Publishing an applet", with about how many tokens it has written so far. Before, nothing showed until it was written.
 - Sending a message in a bot chat no longer flickers its bubble width or splits the typing dots into two bubbles.
 
 - Saving who can use a Group bot now closes right away and finishes in the background. Before, it could keep saying the Group just changed after an earlier save.

@@ -214,6 +214,7 @@ function handle(command) {
 //   through Mousse's gate when `gate` is set (the engine's real `/pi/gate`, as the extension's `beforeToolCall`), then
 //   runs the allowed ones together. After an abort it starts none of the rest. `endMs`: the step's `turn_end` comes
 //   that long after the calls' results (by default at once);
+// - `tools` with `writeMs`: the calls are written for that long first; `writeFails`: the request then fails and is retried;
 // - `fail: true, delayMs`: the request fails and Pi retries after `delayMs` (an `agent_end` per failed attempt);
 // - `prepareMs`: Pi prepares this step that long after the previous step's end (by default at once), with the steer
 //   it took out of its queue not shown yet; `compactMs`: then it compacts for that long (an abort stops it);
@@ -436,6 +437,23 @@ async function execute(run) {
       if (!(await wait(run, step.deltaMs ?? 20))) return finishAborted(run, text, true)
     }
     const tools = (step.tools ?? []).map((tool) => ({ ...tool, id: `call_${(calls += 1)}` }))
+    // `writeMs`: the model writes the calls' arguments for that long (`writeFails`: then the request fails).
+    if (step.writeMs) {
+      for (const [index, tool] of tools.entries()) write({ type: 'message_update', assistantMessageEvent: { type: 'toolcall_start', contentIndex: index + 1, id: tool.id, toolName: tool.name } })
+      for (const [index, tool] of tools.entries()) for (const delta of JSON.stringify(tool.args ?? {}).match(/.{1,5}/g)) write({ type: 'message_update', assistantMessageEvent: { type: 'toolcall_delta', contentIndex: index + 1, delta } })
+      if (!(await wait(run, step.writeMs))) return finishAborted(run, text, true)
+      if (step.writeFails) {
+        attempt += 1
+        write({ type: 'message_end', message: { ...assistant([], 'error'), errorMessage: '503 Service unavailable' } })
+        write({ type: 'turn_end' })
+        write({ type: 'agent_end', messages: [] })
+        write({ type: 'auto_retry_start', attempt, maxAttempts: 5, delayMs: 10, errorMessage: '503 Service unavailable' })
+        await wait(run, 10)
+        write({ type: 'agent_start' })
+        fresh = true
+        continue
+      }
+    }
     const content = [...(text ? [{ type: 'text', text }] : []), ...tools.map((tool) => ({ type: 'toolCall', id: tool.id, name: tool.name, arguments: tool.args ?? {} }))]
     write({ type: 'message_end', message: assistant(content, tools.length ? 'toolUse' : 'stop') })
     if (attempt) {

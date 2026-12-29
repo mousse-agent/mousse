@@ -453,6 +453,53 @@ describe('Pi cuts in (stub Pi)', () => {
   }
 
   // A cut's continuation carrying a steer's image is proved against the real Pi child (`piRpcSteerCut.test.ts`).
+  it('a call shows while the model writes it, and its announcement fills it in', async () => {
+    const { engine, project } = setup()
+    const cwd = project('p', { onPrompt: 'script', runs: [[{ text: 'Publishing now.', writeMs: 50, tools: [{ name: 'publish_applet', args: { title: 'Trends' } }] }]] })
+    const t = turn(cwd)
+    const events: Array<Parameters<TurnSink['tool']>[0]> = []
+    t.sink.tool = (event) => void events.push(event)
+    await run(engine, t)
+    expect(events.map((event) => [event.phase, event.callId, event.writing ?? false])).toEqual([['start', 'call_1', true], ['start', 'call_1', false], ['complete', 'call_1', false]])
+    expect(events[1]!.response).toContain('Trends')
+  }, 30_000)
+
+  it('a use_tool call says which tool it runs while its arguments are still written', async () => {
+    const { engine, project } = setup()
+    const cwd = project('p', { onPrompt: 'script', runs: [[{ writeMs: 50, tools: [{ name: 'use_tool', args: { tool: 'publish_applet', arguments: { title: 'Trends' } } }] }]] })
+    const t = turn(cwd)
+    const events: Array<Parameters<TurnSink['tool']>[0]> = []
+    t.sink.tool = (event) => void events.push(event)
+    await run(engine, t)
+    expect(events.filter((event) => event.writing).map((event) => event.activity?.useToolTarget)).toEqual([undefined, 'publish_applet'])
+  }, 30_000)
+
+  it('a person’s steer cuts in while a call is written: the call ends unrun and holds nothing', async () => {
+    const { engine, project } = setup()
+    const cwd = project('p', { onPrompt: 'script', runs: [[{ writeMs: 20_000, tools: [{ name: 'publish_applet' }] }], [{ text: 'ok' }]] })
+    const t = turn(cwd)
+    const h = onHold(t)
+    const pending = run(engine, t)
+    await h.toolStarted()
+    h.steer('make it blue')
+    expect((await pending).aborted).toBeFalsy()
+    expect(promptsIn(cwd)).toEqual(['hi', 'make it blue'])
+    expect(h.record.closed.get('call_1')).toMatch(/^Not run/)
+  }, 30_000)
+
+  it('a request that fails while it writes a call ends that call, and the retry’s call runs', async () => {
+    const { engine, project } = setup()
+    const step = { text: 'Publishing now.', writeMs: 20, tools: [{ name: 'publish_applet' }] }
+    const cwd = project('p', { onPrompt: 'script', runs: [[{ ...step, writeFails: true }, step]] })
+    const t = turn(cwd)
+    const h = onHold(t)
+    const result = await run(engine, t)
+    expect(h.record.closed.get('call_1')).toMatch(/^Not run/)
+    expect(h.record.closed.get('call_2')).toBe('The tool returned successfully.')
+    expect(result.text).toBe('Publishing now.\n\ndone')
+    expect(h.record.texts.filter((text) => text === 'Publishing now.')).toHaveLength(1)
+  }, 30_000)
+
   it('an agent’s steer with an image goes to Pi as a native steer that carries the image', async () => {
     const shot: ChatImageAttachment = { name: 'shot.png', mimeType: 'image/png', data: 'iVBORw0KGgo=' }
     const shotContent = { type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' }
