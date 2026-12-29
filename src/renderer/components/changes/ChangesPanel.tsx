@@ -454,7 +454,7 @@ export function ChangesPanel() {
     onDefaultBranch: (source.lookup as { isDefaultBranch?: boolean } | null)?.isDefaultBranch === true,
     push: model?.pushButton ? { label: model.pushButton.label, count: model.pushButton.count, enabled: model.pushButton.disabledReason === undefined } : null,
     canCreatePullRequest: model?.createRow != null,
-    pullRequest: prRow?.kind === 'found' ? { number: prRow.value, checks: prRow.checks } : null
+    pullRequest: prRow?.kind === 'found' ? { number: prRow.value, url: prRow.url, checks: prRow.checks } : null
   })
   // Hunks are computed with whitespace changes, so Include and Revert wait while the tab ignores whitespace.
   const revertScope = revertAllowed({ scopeId, showsUncommitted, turnRunning: false, apiAvailable: api !== null })

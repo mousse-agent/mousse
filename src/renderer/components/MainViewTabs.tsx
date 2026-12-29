@@ -17,6 +17,8 @@ import { showToast } from './ui/Toast'
 import { closeSubagentSideTab, showNativeSubagentBeside, showSubagentBeside } from '../lib/sideThreadActions'
 import { documentTabsForThread, shownDocumentTab, useAppStore } from '../stores/appStore'
 import { confirmNavigation } from '../services/navigationGuards'
+import { viewedPullRequestKey, withPullRequestLists, withPullRequestOpen, withoutPullRequest, withoutPullRequestLists } from '../lib/openPullRequests'
+import { useOpenPullRequests } from '../stores/pullRequestStore'
 import { openSurface, surfaceTabItems, tabDevices, type SurfaceTabItem } from '../lib/surfaces'
 import { closeAttachedTerminal, terminalRoute } from '../lib/localTabs'
 import { terminalLocations } from '../lib/folderLabel'
@@ -51,7 +53,8 @@ function ThreadViewTabs() {
   const profileId = useAppStore((state) => state.profileId)
   const activeThreadId = useAppStore((state) => state.activeThreadId)
   const opened = useAppStore((state) => state.openedSurfaceKinds)
-  const issue = useAppStore((state) => state.viewedPullRequest?.kind === 'issue')
+  const shownPullRequest = useAppStore((state) => (state.viewedPullRequest ? viewedPullRequestKey(state.viewedPullRequest) : undefined))
+  const pullRequests = useOpenPullRequests()
   const terminals = useAppStore((state) => state.projectTerminalTabs)
   const threads = useAppStore((state) => state.threads)
   const documentTabs = useAppStore((state) => state.documentTabs)
@@ -98,7 +101,7 @@ function ThreadViewTabs() {
     extensionPanels,
     ...(browserState ? { browsers: browserState.tabs } : {}),
     remoteBrowser: Boolean(threadNode),
-    issue,
+    pullRequests,
     terminalLocations: terminalLocations(terminalNodes.map(({ tab, node }) => ({
       id: tab.id,
       cwd: tab.cwd,
@@ -147,6 +150,10 @@ function ThreadViewTabs() {
       else files.deactivateFile(scope)
     }
     if (item.view === 'sideChats' && activeThreadId) showSideChat(activeThreadId, item.resourceId ?? null)
+    if (item.view === 'pullRequest') {
+      const page = pullRequests.find((tab) => viewedPullRequestKey(tab) === item.resourceId)
+      useAppStore.setState((state) => (page ? withPullRequestOpen(state, page) : withPullRequestLists(state)))
+    }
     if (item.view === 'terminal' && item.resourceId) {
       store.setActiveProjectTerminalTab(store.activeThreadId, item.resourceId)
     }
@@ -200,11 +207,14 @@ function ThreadViewTabs() {
         else newSideChat(activeThreadId)
       }
     }
-    const viewedPullRequest = item.view === 'pullRequest' ? useAppStore.getState().viewedPullRequest : null
-    return () => {
-      if (viewedPullRequest) useAppStore.setState({ viewedPullRequest })
-      openSurface(item.view)
+    if (item.view === 'pullRequest' && id) {
+      const page = pullRequests.find((tab) => viewedPullRequestKey(tab) === id)
+      return page && (() => {
+        useAppStore.setState((state) => withPullRequestOpen(state, page))
+        show('pullRequest')
+      })
     }
+    return () => openSurface(item.view)
   }
 
   const close = async (item: SurfaceTabItem, last = items.length === 1): Promise<boolean> => {
@@ -284,6 +294,18 @@ function ThreadViewTabs() {
       closePanelIfLast()
       return true
     }
+    if (item.view === 'pullRequest' && pullRequests.length > 0) {
+      const page = pullRequests.find((tab) => viewedPullRequestKey(tab) === item.resourceId)
+      if (page) useAppStore.setState((state) => withoutPullRequest(state, page))
+      else {
+        useAppStore.setState(withoutPullRequestLists)
+        const { mainView: view } = useAppStore.getState()
+        store.closeSurfaceKind('pullRequest')
+        useAppStore.setState({ mainView: view })
+      }
+      closePanelIfLast()
+      return true
+    }
     if (item.view === 'extensionPanel' && item.resourceId) {
       await useExtensionsStore.getState().closePanel(item.resourceId)
       closePanelIfLast()
@@ -320,15 +342,17 @@ function ThreadViewTabs() {
     if (item.view === 'terminal') return item.resourceId === activeTerminalId || (!activeTerminalId && item === items.find((entry) => entry.view === 'terminal'))
     if (item.view === 'files') return (item.resourceId ?? null) === (workspace?.activePath ?? null)
     if (item.view === 'sideChats') return item.resourceId === shownSideChatId
+    if (item.view === 'pullRequest') return item.resourceId === shownPullRequest
     if (item.view === 'documents') return item.resourceId === activeDocumentId
     if (item.view === 'browser') return item.resourceId === undefined || item.resourceId === browserState?.selectedId
     if (item.view === 'extensionPanel') return item.resourceId === activePanelSession || (!extensionPanels.some((panel) => panel.sessionKey === activePanelSession) && item === items.find((entry) => entry.view === 'extensionPanel'))
     return true
   }
 
-  // The list's own row in the menu: a side chat's tab is not it.
   const isChatTab = (item: SurfaceTabItem) => item.view === 'sideChats' && Boolean(item.resourceId)
-  const openViews = new Set<MainView>(items.filter((item) => !isChatTab(item)).map((item) => item.view))
+  // The list's own row in the menu: the tab of a side chat, pull request or issue is not it.
+  const isListed = (item: SurfaceTabItem) => isChatTab(item) || (item.view === 'pullRequest' && Boolean(item.resourceId))
+  const openViews = new Set<MainView>(items.filter((item) => !isListed(item)).map((item) => item.view))
   // The + menu's Extensions: panels of extensions on for this thread. A thread of another computer runs its own.
   const activeProjectId = threads.find((thread) => thread.id === activeThreadId)?.projectId ?? null
   const panelChoices = activeThreadId && !threadNode ? threadPanelChoices(installedExtensions, extensionConnections, { id: activeThreadId, projectId: activeProjectId }) : []
@@ -344,7 +368,7 @@ function ThreadViewTabs() {
   }
   // An open panel's menu row focuses its tab.
   const focusOpen = (view: MainView) => {
-    const item = items.find((entry) => entry.view === view && !isChatTab(entry))
+    const item = items.find((entry) => entry.view === view && !isListed(entry))
     if (item) void select(item)
   }
 
@@ -352,7 +376,7 @@ function ThreadViewTabs() {
     const shownDocument = item.view === 'documents' ? documents.find((tab) => tab.id === item.resourceId) : undefined
     // A document says what it is, as the Documents view's own strip did: an applet, a turn's diff, or Markdown.
     const icon = isChatTab(item) ? MessageSquare : item.view === 'files' && item.resourceId ? FileText
-      : shownDocument?.applet ? LayoutGrid : shownDocument?.turnFile ? GitCompare : item.view === 'pullRequest' && issue ? CircleDot : TAB_ICONS[item.view]
+      : shownDocument?.applet ? LayoutGrid : shownDocument?.turnFile ? GitCompare : item.issue ? CircleDot : TAB_ICONS[item.view]
     const dirty = Boolean(item.view === 'files' && item.resourceId && dirtyPaths?.includes(item.resourceId))
     // A handed file of another computer's thread is named by its path there, and is not a file here to drag or read aloud.
     const handed = item.view === 'files' && item.resourceId ? fileTabTarget(workspace, item.resourceId)?.handed : undefined
@@ -368,9 +392,9 @@ function ThreadViewTabs() {
       ...(item.image ? { image: item.image } : {}),
       selected: active(item),
       closable: Boolean(item.closable),
-      // Files, documents and side chats close with Delete; a terminal does not by a stray key.
-      closesWithDelete: (item.view === 'files' || item.view === 'documents' || item.view === 'sideChats') && Boolean(item.resourceId),
-      className: isChatTab(item) || item.view === 'subagent' ? 'is-side-chat' : item.view === 'browser' ? 'is-browser' : '',
+      // Files, documents, side chats, pull requests and issues close with Delete; a terminal does not by a stray key.
+      closesWithDelete: (item.view === 'files' || item.view === 'documents' || isListed(item)) && Boolean(item.resourceId),
+      className: isListed(item) || item.view === 'subagent' ? 'is-side-chat' : item.view === 'browser' ? 'is-browser' : '',
       ...(file ? {
         extra: <MarkdownFileSpeechControls scope={scope} path={file} />,
         onDragStart: (event: DragEvent<HTMLButtonElement>) => {

@@ -1,6 +1,8 @@
 import { useEffect, useMemo } from 'react'
 import { create } from 'zustand'
+import { useShallow } from 'zustand/react/shallow'
 import {
+  parseRepositoryPage,
   pullRequestIdentityKey,
   sameLinkedPullRequest,
   type CreatePullRequestResult,
@@ -19,9 +21,11 @@ import {
 } from '../../shared/pullRequests'
 import type { IssueDetail, IssueLabel } from '../../shared/issues'
 import type { PullRequestChange, PullRequestChanged, PullRequestTarget } from '../../shared/pullRequestChanges'
+import { isQualifiedId } from '../../shared/threadRef'
 import type { GitPullRequestLookup } from '../../shared/types'
 import { errorText, ipcErrorLine } from '../lib/errorText'
 import { failureReason, failureResetAt } from '../lib/githubSignIn'
+import { openPullRequestTabs, viewedPullRequestKey, withPullRequestOpen, withPullRequestTab, type OpenPullRequest } from '../lib/openPullRequests'
 import { errorCodeOf } from '../lib/threadSetup'
 import { anyTurnEnded } from '../lib/turnEnded'
 import { joinNameChanges, withPullRequestAnswer, withPullRequestChange } from '../components/pullRequestHeaderLogic'
@@ -72,6 +76,8 @@ interface PullRequestState {
   viewedIssues: Record<string, ReadEntry<IssueDetail>>
   /** Changes sent to the host and not answered yet, by the page's identity (`pullRequestIdentityKey`), oldest first. */
   pendingChanges: Record<string, readonly PendingChange[]>
+  /** When something was last changed on the host from here: the lists read before may not show it. */
+  hostChangedAt: number
   /** The scope the create form is open for; the form shows in the section of that folder and branch. */
   createForm: PullRequestScope | null
   /** The surface whose button opened the form; only that surface shows it, so it never opens twice. */
@@ -93,6 +99,7 @@ export const useGitPullRequestStore = create<PullRequestState>(() => ({
   viewedDetails: {},
   viewedIssues: {},
   pendingChanges: {},
+  hostChangedAt: 0,
   createForm: null,
   createFormHost: 'changes'
 }))
@@ -298,13 +305,12 @@ function setViewedDetailEntry(key: string, next: PullRequestDetailEntry) {
   useGitPullRequestStore.setState((state) => ({ viewedDetails: withDetail(state.viewedDetails, key, next, retainedViewed) }))
 }
 
-/**
- * The key of a viewed pull request's or issue's entry: its identity and kind, and for one linked in a thread of another computer that thread
- * too, since that one is read with the other computer's GitHub login and may answer differently.
- */
-export function viewedPullRequestKey(viewed: ViewedPullRequest): string {
-  const key = viewed.kind ? `${pullRequestIdentityKey(viewed)}\u0000${viewed.kind}` : pullRequestIdentityKey(viewed)
-  return viewed.threadId ? `${key}\u0000${viewed.threadId}` : key
+/** Names the tab of an open one by what was read, or puts the pull request that an issue's number was in its place. */
+function nameTab(viewed: ViewedPullRequest, next: ViewedPullRequest, title: string): void {
+  useAppStore.setState((state) => {
+    const changed = withPullRequestTab(state, viewed, { ...next, title })
+    return changed.openPullRequests ? changed : state
+  })
 }
 
 /**
@@ -341,6 +347,7 @@ async function fetchViewedInto(viewed: ViewedPullRequest, force: boolean): Promi
   try {
     const { read, ...where } = await readViewed(viewed, force, window.mousse.pullRequests.view)
     setViewedDetailEntry(key, { ...pullRequestEntry(read, previous()), ...where })
+    nameTab(viewed, viewed, read.title)
   } catch (error) {
     setViewedDetailEntry(key, failedEntry(error, ownerRefused(viewed, error) ? undefined : previous()))
   }
@@ -352,12 +359,14 @@ async function fetchIssueInto(viewed: ViewedPullRequest, force: boolean): Promis
     useGitPullRequestStore.setState((state) => ({ viewedIssues: withDetail(state.viewedIssues, key, next, retainedViewed) }))
   try {
     const { read, ...where } = await readViewed(viewed, force, window.mousse.issues.view)
-    if ('issue' in read) return set({ ...readEntry(read.issue), ...where })
+    if ('issue' in read) {
+      set({ ...readEntry(read.issue), ...where })
+      return nameTab(viewed, viewed, read.issue.title)
+    }
     // The number is a pull request's: it is shown as one, from here on too.
     const { kind: _issue, ...pullRequest } = viewed
     setViewedDetailEntry(viewedPullRequestKey(pullRequest), { ...pullRequestEntry(read.pullRequest, undefined), ...where })
-    const shown = useAppStore.getState().viewedPullRequest
-    if (shown && viewedPullRequestKey(shown) === key) useAppStore.setState({ viewedPullRequest: pullRequest })
+    nameTab(viewed, pullRequest, read.pullRequest.title)
   } catch (error) {
     set(failedEntry(error, ownerRefused(viewed, error) ? undefined : useGitPullRequestStore.getState().viewedIssues[key]))
   }
@@ -376,18 +385,39 @@ export function refreshViewedPullRequest(identity: ViewedPullRequest, options: {
 }
 
 /**
- * Shows a linked GitHub pull request or issue in the visible thread's panel and begins reading it; `threadId` names the thread of
- * another computer whose message links it.
+ * Shows a GitHub pull request or issue in the visible thread's panel, in the tab it has there or in a new one, and begins
+ * reading it; `threadId` names the thread of another computer whose message links it.
  */
-export function openViewedPullRequest(identity: ViewedPullRequest): void {
-  useAppStore.setState({ viewedPullRequest: identity })
-  useAppStore.getState().openSurfaceKind('pullRequest')
-  void refreshViewedPullRequest(identity)
+export function openViewedPullRequest(page: OpenPullRequest): void {
+  showPage(page)
+  void refreshViewedPullRequest(page)
 }
 
-/** Returns the pull request side panel to the active thread's own pull request. */
-export function clearViewedPullRequest(): void {
-  useAppStore.setState({ viewedPullRequest: null })
+function showPage(page: OpenPullRequest): void {
+  useAppStore.setState((state) => withPullRequestOpen(state, page))
+  useAppStore.getState().openSurfaceKind('pullRequest')
+}
+
+/** The pull requests and issues open in the visible thread's panel, each with its title as it was last read. */
+export function useOpenPullRequests(): OpenPullRequest[] {
+  const open = useAppStore(useShallow(openPullRequestTabs))
+  const titles = useGitPullRequestStore(useShallow(({ viewedDetails, viewedIssues }) => open.map((page) => {
+    const key = viewedPullRequestKey(page)
+    return (page.kind ? viewedIssues : viewedDetails)[key]?.detail?.title ?? page.title
+  })))
+  return open.map((page, index) => ({ ...page, title: titles[index] }))
+}
+
+/**
+ * Opens a pull request of the visible thread by its address; one of another computer's thread is read there. The page
+ * reads it: the thread's own is read in the thread's folder, mostly already.
+ */
+export function openThreadPullRequest(url: string): void {
+  const page = parseRepositoryPage(url)
+  if (!page) return
+  const { kind: _kind, ...identity } = page
+  const { activeThreadId } = useAppStore.getState()
+  showPage(activeThreadId && isQualifiedId(activeThreadId) ? { ...identity, threadId: activeThreadId } : identity)
 }
 
 /** The detail of a pull request read by its repository; null when there is none to read. It is read again on focus and run ends, as a thread's own is. */
@@ -577,6 +607,7 @@ export function loadPullRequestBaseBranches(scope: PullRequestScope): Promise<Pu
  */
 export async function submitCreatePullRequest(scope: PullRequestScope, input: PullRequestFormInput): Promise<CreatePullRequestResult> {
   const result = await window.mousse.pullRequests.create(scope, input)
+  noteHostChange()
   setEntry(pullRequestKey(scope.path, scope.branch), { lookup: { state: 'found', pullRequest: result.pullRequest }, fetchedAt: Date.now() })
   void refreshPullRequest(scope.path, scope.branch, { force: true, projectId: scope.projectId, threadId: scope.threadId })
   return result
@@ -735,6 +766,7 @@ function withPullRequest(lookup: GitPullRequestLookup | null, next: GitPullReque
 
 /** Shows the changed pull request at once, then reads the branch's lookup and the pull request's detail again. */
 function afterChange(target: PullRequestActionTarget, result: PullRequestActionResult): void {
+  noteHostChange()
   const { path, branch, number, projectId, threadId } = target
   if (branch) {
     const key = pullRequestKey(path, branch)
@@ -809,6 +841,8 @@ function writeChanged(target: PullRequestTarget, change: PullRequestChange, chan
 /** GitHub works out whether a pull request can merge after a change; it is asked again once it had the time. */
 const MERGE_STATE_WAIT_MS = 6_000
 
+const noteHostChange = () => useGitPullRequestStore.setState({ hostChangedAt: Date.now() })
+
 async function readChanged(target: PullRequestTarget): Promise<void> {
   const force = true
   const shown = new Set(entriesOf(target).map(({ key }) => key))
@@ -869,6 +903,7 @@ async function sendChanges(target: PullRequestTarget, key: string, queue: Waitin
     } catch (error) {
       failure = { error }
     }
+    noteHostChange()
     setPending(key, (pending) => pending.filter((item) => !batch.some((sent) => sent.change === item.change)))
     for (const { settle } of batch) settle(failure?.error)
     // The host answers most changes with what is there now. The rest, and what a refusal left, is read.

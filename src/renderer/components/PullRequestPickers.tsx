@@ -64,7 +64,8 @@ export function readPeople(target: PullRequestTarget): readonly string[] {
   return remembered.get(choicesKey(target, 'people'))?.people ?? []
 }
 
-function useChoices(target: PullRequestTarget, what: PullRequestChoiceKind): { choices: PullRequestChoices | null; error: string | null } {
+/** What a picker of the repository offers, as it was read last and then as it is now. */
+export function useChoices(target: PullRequestTarget, what: PullRequestChoiceKind): { choices: PullRequestChoices | null; error: string | null } {
   const key = choicesKey(target, what)
   const [read, setRead] = useState<{ choices: PullRequestChoices | null; error: string | null }>(() => ({ choices: remembered.get(key) ?? null, error: null }))
   useEffect(() => {

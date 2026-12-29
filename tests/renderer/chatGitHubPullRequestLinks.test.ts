@@ -10,7 +10,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PullRequestDetail, PullRequestIdentity } from '../../src/shared/pullRequests'
 import { Markdown } from '../../src/renderer/chat/components/agent-elements/markdown'
-import { PullRequestPanel } from '../../src/renderer/components/PullRequestPanel'
+import { GitHubPanel } from '../../src/renderer/components/GitHubPanel'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { useGitPullRequestStore } from '../../src/renderer/stores/pullRequestStore'
 import { plainPullRequest } from '../fixtures/pullRequestFacts'
@@ -106,7 +106,7 @@ describe('a pull request link in a thread of another computer', () => {
     await act(async () => {
       root.render(createElement('div', null,
         createElement(Markdown, { content: '[The PR](https://github.com/acme/private/pull/7)' }),
-        createElement(PullRequestPanel)
+        createElement(GitHubPanel)
       ))
     })
     await act(async () => { host.querySelector('a')!.click() })
@@ -127,7 +127,7 @@ it('an issue link whose number is a pull request opens as that pull request, and
   const issueView = vi.fn(async () => ({ pullRequest: sampleDetail(identity, 'Not an issue') }))
   ;(window as unknown as { mousse: Record<string, unknown> }).mousse.issues = { view: issueView }
   await act(async () => {
-    root.render(createElement('div', null, createElement(Markdown, { content: '[It](https://github.com/acme/app/issues/7)' }), createElement(PullRequestPanel)))
+    root.render(createElement('div', null, createElement(Markdown, { content: '[It](https://github.com/acme/app/issues/7)' }), createElement(GitHubPanel)))
   })
   await act(async () => { host.querySelector('a')!.click() })
   await vi.waitFor(() => expect(host.textContent).toContain('Not an issue'))
@@ -149,7 +149,7 @@ it('a link to a file of a pull request opens that file, and nothing of its files
   const hash = createHash('sha256').update('src/second.ts').digest('hex')
   const page = 'https://github.com/acme/app/pull/7'
   await act(async () => {
-    root.render(createElement('div', null, createElement(Markdown, { content: `[Page](${page}) [Line](${page}/files#diff-${hash}R1)` }), createElement(PullRequestPanel)))
+    root.render(createElement('div', null, createElement(Markdown, { content: `[Page](${page}) [Line](${page}/files#diff-${hash}R1)` }), createElement(GitHubPanel)))
   })
   const [toPage, toLine] = host.querySelectorAll('a')
   await act(async () => { toPage.click() })

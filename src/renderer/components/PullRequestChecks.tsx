@@ -15,7 +15,7 @@ import { Spinner } from './ui/Spinner'
 
 const CHECK_ICONS = { failing: CircleX, waiting: Clock, passing: CircleCheck, skipped: CircleMinus }
 
-function CheckIcon({ tone }: { tone: PullRequestCheckRowTone }) {
+export function CheckIcon({ tone }: { tone: PullRequestCheckRowTone }) {
   if (tone === 'pending') return <Spinner size={14} className="pr-check-icon" />
   const Icon = CHECK_ICONS[tone]
   return <Icon size={14} strokeWidth={1.8} aria-hidden="true" className="pr-check-icon" data-tone={tone} />

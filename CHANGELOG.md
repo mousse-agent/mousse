@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- The Pull request tab is now called GitHub. It lists your project's pull requests, with the ones that wait on you first, and its issues. You can search, filter or paste a link, and each one you open gets a tab of its own.
 - A failed check in the Pull request tab now opens to the end of its log. You can run failed checks again there, and let waiting runs start.
 - Failed checks, comments and merge conflicts in the Pull request tab now have Fix or Resolve, which gives them to an agent in this thread or a new one. Fix all hands over everything that is open.
 - You can also ask about a check, a comment or the whole pull request, or have it explained without any edits. The chat shows what the agent got as a small card.
