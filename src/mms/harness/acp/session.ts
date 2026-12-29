@@ -801,6 +801,8 @@ export interface AcpSessionsOptions {
 export class AcpSessions {
   private readonly sessions = new Map<string, AcpProcess>()
   private readonly processes = new Set<AcpProcess>()
+  /** Threads whose agent process exited by itself: what it had started may run on. */
+  private readonly unproven = new Set<string>()
   /** Processes running a turn right now. */
   private readonly turning = new Set<AcpProcess>()
   private idleSeq = 0
@@ -877,6 +879,11 @@ export class AcpSessions {
     this.options.questions.autoRejectPendingForThread(threadId)
     closeAcpConnection(active)
     return 'stopped'
+  }
+
+  /** `ProviderAdapter.threadQuiet`: no agent process of the thread, one still exiting included, and Mousse ended each. */
+  threadQuiet(threadId: string): boolean {
+    return !this.sessions.has(threadId) && !this.unproven.has(threadId) && ![...this.processes].some((process) => process.threadId === threadId)
   }
 
   private hasBackgroundWork(process: AcpProcess): boolean {
@@ -1446,6 +1453,7 @@ export class AcpSessions {
         markExited()
         if (!active) return
         this.processes.delete(active)
+        if (active.threadId && !active.killed) this.unproven.add(active.threadId)
         this.clearBackgroundState(active)
         this.failContinuation(active, new Error(`${label} exited`))
         if (active.threadId && this.sessions.get(active.threadId) === active) this.sessions.delete(active.threadId)
@@ -2276,8 +2284,7 @@ export class AcpSessions {
               }
             } catch (error) {
               if (error instanceof SessionLoadTimeoutError) {
-                // The process is gone and the session forgotten: a fresh one gets the history.
-                this.processes.delete(current)
+                // The process was ended and the session forgotten: a fresh one gets the history.
                 this.turning.delete(current)
                 saved = undefined
                 this.options.notice?.(input.threadId, `${label} did not reopen this chat's session in time, so the chat history was handed to a new session.`)

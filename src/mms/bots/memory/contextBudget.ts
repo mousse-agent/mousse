@@ -54,6 +54,8 @@ export interface BotChatEpoch {
   ran: string[]
   /** Which saved entries written outside the chat the conversation holds (ids and versions). */
   outsideMemory: string
+  /** When the memory the conversation holds was last read: a later turn is told when an entry's end date passed after it. Absent: `startedAt`. */
+  memoryAt?: string
   /** Estimated tokens of what the epoch's turns added, for a runtime that reports no sizes. */
   addedTokens: number
   /** When the newest job (the ledger, `bot_jobs`) the conversation holds last changed: later turns list only jobs changed after it. */

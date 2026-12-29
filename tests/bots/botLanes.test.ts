@@ -136,7 +136,7 @@ describe('messages sent one after another', () => {
     const taken = prepared.steer!.take()!
     // The owner's own words, in one block that asks for an answer, then what to do with them.
     expect(taken.text.startsWith('<mousse_message from="owner" reply="required">\nmousse\n</mousse_message>\n\n')).toBe(true)
-    expect(taken.text).toContain('has not been sent, and what you write next replaces it')
+    expect(taken.text).toContain('Only your last reply this turn stays in the chat')
     prepared.steer!.accepted(taken.token)
     await finish(f, payload, 'completed', { text: 'You were right: I told the acrylic thread in mousse to retake the screenshots.' })
     expect(f.store.activation(turn!.id)).toMatchObject({ status: 'done' })

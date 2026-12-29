@@ -383,6 +383,7 @@ export function normalizeQueuedMessages(raw: unknown, threadId?: string): Queued
       ...(typeof item.stopGeneration === 'number' && Number.isSafeInteger(item.stopGeneration) && item.stopGeneration >= 0 ? { stopGeneration: item.stopGeneration } : {}),
       ...(item.heldAfterStop === true ? { heldAfterStop: true as const } : {}),
       ...(item.heldAfterStop === true && item.heldForChangedHistory === true ? { heldForChangedHistory: true as const } : {}),
+      ...(item.keepsStopHold === true ? { keepsStopHold: true as const } : {}),
       ...(item.sentNow === true ? { sentNow: true as const } : {}),
       ...(item.localSender === true ? { localSender: true as const } : {}),
       ...(item.spoken === true ? { spoken: true as const } : {}),
@@ -863,7 +864,7 @@ export function holdQueueAfterStop(items: QueuedMessage[], only?: (item: QueuedM
 
 /** `item` held by a Stop, which also ends a Send now it had. */
 export function heldByStop(item: QueuedMessage): QueuedMessage {
-  const { sentNow: _sent, ...rest } = item
+  const { sentNow: _sent, keepsStopHold: _keeps, ...rest } = item
   return { ...rest, heldAfterStop: true }
 }
 

@@ -3092,7 +3092,10 @@ export class ClaudeSubscriptionProviderService {
    * said in the thread, so it does not look stopped while it still runs.
    */
   private reapClosed(threadId: string, target: ClaudeProcess | undefined): Promise<boolean> | undefined {
-    if (target === undefined) return
+    if (target === undefined) {
+      this.unproven.add(threadId)
+      return
+    }
     const { pid, root } = target
     // The process is known by its handle and the time it was started, so a pid given to another program meanwhile is never killed.
     const reap = this.dependencies.reap ?? ((at: number, known?: SpawnedRoot) => reapProcessTree(at, { graceMs: CLAUDE_STOP_GRACE_MS, ...(known ? { root: known } : {}) }))
@@ -3109,12 +3112,24 @@ export class ClaudeSubscriptionProviderService {
         console.warn('[claude-subscription] could not end a stopped Claude Code process', { threadId, pid, error: error instanceof Error ? error.message : String(error) })
         return false
       }
-    ).finally(() => this.reaping.delete(reaping))
-    this.reaping.add(reaping)
+    ).then((gone) => {
+      this.reaping.delete(reaping)
+      if (!gone) this.unproven.add(threadId)
+      return gone
+    })
+    this.reaping.set(reaping, threadId)
     return reaping
   }
-  /** Process trees being ended (`reapClosed`). */
-  private readonly reaping = new Set<Promise<boolean>>()
+  /** Process trees being ended (`reapClosed`), with their thread. */
+  private readonly reaping = new Map<Promise<boolean>, string>()
+  /** Threads with a Claude Code process whose end was not confirmed: closed without a reap, or it survived one. */
+  private readonly unproven = new Set<string>()
+
+  /** `ProviderAdapter.threadQuiet`: no turn or process of the thread, and every process it had is confirmed gone. */
+  threadQuiet(threadId: string): boolean {
+    return !this.activeThreads.has(threadId) && !this.queries.has(threadId) && !this.oneShotExits.has(threadId) && !this.live.has(threadId) &&
+      !this.unproven.has(threadId) && ![...this.reaping.values()].includes(threadId)
+  }
   private readonly windowsTrees = new Set<WindowsProviderTree>()
 
   private trackWindowsTree(tree: WindowsProviderTree): void {
@@ -3274,8 +3289,9 @@ export class ClaudeSubscriptionProviderService {
         notice: (text) => this.notifyHost(() => this.liveHost?.notice?.(threadId, text)),
         taskEnded: (info) => this.notifyHost(() => this.liveHost?.taskEnded?.(threadId, info)),
         movedCommand: (event) => this.notifyHost(() => this.liveHost?.movedCommand?.(threadId, event)),
-        ended: () => {
+        ended: (reason) => {
           if (this.live.get(threadId) === created) this.live.delete(threadId)
+          if (reason === 'died') this.unproven.add(threadId)
           const cleanup = created.meta.cleanup as (() => void) | undefined
           created.meta.cleanup = undefined
           cleanup?.()
@@ -3834,6 +3850,13 @@ export class ClaudeSubscriptionProviderService {
       else if (query) endOneShot(query)
       this.questions.dismissAllForThread(input.threadId)
     }
+    /** The last one-shot query whose process is being reaped. */
+    let reaped: Query | undefined
+    /** Closes a one-shot query that has ended: the SDK's close alone does not say when its process is gone. */
+    const closeOneShot = (ended: Query): void => {
+      ended.close()
+      if (reaped !== ended) this.unproven.add(input.threadId)
+    }
     /**
      * A one-shot query ends its process with the turn; one that does not exit is killed (`reapClosed`). One whose prompt
      * carries steers Claude Code has not been seen reading is sent SIGTERM at once through Mousse's handle, as a warm
@@ -3842,6 +3865,7 @@ export class ClaudeSubscriptionProviderService {
      * the turn reads what the process wrote before it died (`drainCarried`), then closes it.
      */
     const endOneShot = (ending: Query): void => {
+      reaped = ending
       const target = claudeQueryProcess(ending)
       if (carried) {
         if (!target?.terminate?.())
@@ -4802,7 +4826,7 @@ export class ClaudeSubscriptionProviderService {
           query = undefined
           // The query is over: what waits for the turn's end restarts it.
           if (!interruptRequested && !controller.signal.aborted) await input.delivery?.atBoundary()
-          if (!detached) completed.close()
+          if (!detached) closeOneShot(completed)
           if (!steers.length) {
             if (steerUnanswered) input.onSteerUnanswered?.()
             break
@@ -4871,6 +4895,7 @@ export class ClaudeSubscriptionProviderService {
         controller.abort(sessionLost)
         if (live) this.closeLiveSession(input.threadId, live)
         else if (query) {
+          reaped = query
           const target = claudeQueryProcess(query)
           target?.terminate?.()
           void this.reapClosed(input.threadId, target)
@@ -4901,7 +4926,7 @@ export class ClaudeSubscriptionProviderService {
         liveRun.onRead = undefined
         liveRun.onWaiting = undefined
         liveRun.onTaken = undefined
-      } else query?.close()
+      } else if (query) closeOneShot(query)
       // A bot's warm process outlives only a turn that finished: one that failed, was stopped or reached its deadline ends
       // with its process, and the next turn starts a fresh one. So does one asked to close meanwhile (`releaseBotProcess`).
       if (live?.meta.bot && (!success || live.meta.closeAfterTurn)) this.closeLiveSession(input.threadId, live)
@@ -5028,7 +5053,7 @@ export class ClaudeSubscriptionProviderService {
     for (const threadId of this.live.keys()) this.questions.dismissAllForThread(threadId)
     this.closeLive()
     const drain = [...this.windowsTrees].map((tree) => tree.stop())
-    const results = await Promise.allSettled([...this.reaping, ...drain, oneShotsStopped])
+    const results = await Promise.allSettled([...this.reaping.keys(), ...drain, oneShotsStopped])
     const failures = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected')
     if (failures.length) throw new AggregateError(failures.map((failure) => failure.reason), 'Claude processes could not be stopped')
   }

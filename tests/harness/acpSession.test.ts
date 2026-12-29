@@ -94,7 +94,17 @@ function scriptedAgent(script: AgentScript) {
         cancel?.()
       })
   })
-  return { ...agentApp, calls, cancels }
+  const scripted = {
+    ...agentApp, calls, cancels,
+    /** Called with each process the agent starts, before anything is sent to it. */
+    onLaunch: undefined as ((child: { kill: (...args: never[]) => unknown }) => void) | undefined,
+    connect: ((request) => {
+      const connection = agentApp.connect(request)
+      scripted.onLaunch?.(connection.child as never)
+      return connection
+    }) as typeof agentApp.connect
+  }
+  return scripted
 }
 
 function core(connect: ReturnType<typeof scriptedAgent>['connect'], options: { closeSessions?: boolean; cancelDeadlineMs?: number; promptSilenceMs?: number; commandSilenceMs?: number; clientFs?: boolean; formElicitation?: boolean; backgroundWork?: boolean; continuationSettleMs?: number; continuationQuietMs?: number; wakeGraceMs?: number; idleCloseMs?: number; delegateIdleCloseMs?: number; maxIdleSessions?: number } = {}) {
@@ -1144,6 +1154,30 @@ describe('ACP sessions', () => {
       expect(bgStates).toEqual([['t-sub', true], ['t-sub', false]])
       expect(namedTasks.at(-1)).toEqual(['t-sub', []])
       expect(namedTasks).toHaveLength(2)
+    })
+
+    it('a thread is quiet only once the process Mousse ended has exited; one that exited by itself proves nothing', async () => {
+      const agent = scriptedAgent({ prompt: async () => 'end_turn' })
+      const { sessions } = core(agent.connect)
+      const chat = (threadId: string) => sessions.chat({ threadId, cwd: process.cwd(), model: 'default', prompt: 'hi', bot: true, botAuthority: {} as never, onText: vi.fn() })
+      expect(sessions.threadQuiet('t')).toBe(true)
+      // The bot's turn ends its process, which takes a while to go.
+      let exit!: () => void
+      agent.onLaunch = (child) => {
+        const kill = child.kill.bind(child)
+        child.kill = () => { exit = () => void kill(); return true }
+      }
+      await chat('t')
+      expect(sessions.stopThread('t')).toBe('not_active')
+      expect(sessions.threadQuiet('t')).toBe(false)
+      expect(sessions.threadQuiet('u')).toBe(true)
+      exit()
+      expect(sessions.threadQuiet('t')).toBe(true)
+
+      agent.onLaunch = undefined
+      await sessions.chat({ threadId: 'u', cwd: process.cwd(), model: 'default', prompt: 'hi', onText: vi.fn() })
+      void agent.connections.at(-1)!.connection.child.kill()
+      expect(sessions.threadQuiet('u')).toBe(false)
     })
 
     it('stopThread kills a process waiting on background work, marks pending tasks stopped, and clears backgroundWork', async () => {

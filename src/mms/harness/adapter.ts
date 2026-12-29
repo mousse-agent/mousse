@@ -623,6 +623,12 @@ export interface ProviderAdapter {
   /** Whether the adapter keeps a process for `threadId` between turns now (Claude's live query). */
   hasLiveProcess?(threadId: string): boolean
   /**
+   * Whether the runtime can prove that nothing it ran for `threadId` is left: no turn starting, running or being
+   * stopped, no background work, and no process kept or still exiting. False: it holds something of the thread.
+   * Synchronous. Undefined or absent: it can't tell.
+   */
+  threadQuiet?(threadId: string): boolean | undefined
+  /**
    * Closes the process a bot's chat keeps warm on `threadId` between its turns (its bot was paused or deleted, or its
    * permissions or model changed); one running a turn closes when that turn ends. True when there was one.
    */

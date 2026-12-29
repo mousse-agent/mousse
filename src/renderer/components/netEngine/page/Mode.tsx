@@ -102,11 +102,11 @@ export function useMode(tickable: Tickable = [], disabled?: boolean): { question
  * What a paired device may do on the computer whose page this is, shown and changed on that computer's card. A pick is
  * saved at once. Only what can't be taken back is asked about first: work it would stop, or this computer's own access there.
  */
-export function DeviceMode({ row, now, fixed }: { row: AccessRow; /** What it may do now; nothing while nobody has picked. */ now: Draft; /** It can't be changed. */ fixed: boolean }) {
+export function DeviceMode({ row, now, fixed }: { row: AccessRow; /** What it may do now, with the projects Read-only would have; nothing while nobody has picked. */ now: Draft; /** It can't be changed. */ fixed: boolean }) {
   const { access, place: { node }, reload, sure } = usePage()
   // The newest pick, until it is saved; and what was saved, until the page has read it again.
   const [draft, setDraft] = useState<Draft>()
-  const [saved, setSaved] = useState<GivenAccess>()
+  const [saved, setSaved] = useState<Draft>()
   useEffect(() => setSaved(undefined), [access])
   const held = saved ?? now
   const [busy, setBusy] = useState(false)
@@ -140,7 +140,7 @@ export function DeviceMode({ row, now, fixed }: { row: AccessRow; /** What it ma
         // What had to be confirmed can't be taken back from here.
         ...(asked.confirmed ? {} : { action: { label: 'Undo', run: () => void undo(answer, given(held) ?? { level: 'off' }).catch(() => undefined).then(reload) } })
       })
-      setSaved(answer)
+      setSaved(draft)
     } catch (cause) {
       setError(errorText(cause))
     } finally {

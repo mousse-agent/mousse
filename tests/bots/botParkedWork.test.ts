@@ -45,7 +45,7 @@ describe.each(['question', 'budget_exhausted', 'usage_limit'])('parked work: %s'
   it('keeps its stored identity and visible line across restart, busy without a slot', async () => {
     const { workId, message } = await parked(reason)
     const row = f.store.activation(workId)!
-    expect(row).toMatchObject({ status: 'blocked', endReason: reason, endedAt: null, trigger: { kind: 'work', replyTo: message.id, title: 'Flats', input: 'Compare flats' } })
+    expect(row).toMatchObject({ status: 'blocked', endReason: reason, endedAt: null, trigger: { kind: 'work', replyTo: message.id, title: 'Flats', input: expect.stringContaining('Compare flats') } })
     expect(f.bots.isIdle(botId)).toBe(false)
     expect(f.store.laneActivations(botId, 'run', ['running', 'waiting_grant'])).toEqual([])
     expect(summary().needsOwner).toBe(reason === 'usage_limit' ? undefined : true)
