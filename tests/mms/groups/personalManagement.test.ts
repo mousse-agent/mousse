@@ -415,6 +415,49 @@ it('reacquires a reader interrupted with withdrawn during confirmation without r
   expect([...first.writes, ...fresh.writes]).toEqual(['add'])
 })
 
+it('waits briefly between unavailable renewal attempts and recovers without repeating admission', async () => {
+  vi.useFakeTimers()
+  try {
+    const { first, fresh, next, renewal, write } = addingAcrossEvent()
+    let calls = 0
+    renewal.renew = async () => {
+      if (++calls === 1) throw new DomainRpcError('unavailable', 'watch renewing')
+      return next
+    }
+    const pending = write()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(calls).toBe(1)
+    await vi.advanceTimersByTimeAsync(150)
+    await expect(pending).resolves.toEqual({ botId, placed: true })
+    expect(calls).toBe(2)
+    expect([...first.writes, ...fresh.writes]).toEqual(['add'])
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('stops waiting during unavailable backoff as soon as the caller aborts', async () => {
+  vi.useFakeTimers()
+  try {
+    const { first, fresh, caller, renewal, write } = addingAcrossEvent()
+    let calls = 0
+    renewal.renew = async () => {
+      calls++
+      throw new DomainRpcError('unavailable', 'watch renewing')
+    }
+    const pending = write()
+    const outcome = expect(pending).rejects.toMatchObject({ code: 'cannot_check' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(calls).toBe(1)
+    caller.abort()
+    await outcome
+    expect(calls).toBe(1)
+    expect([...first.writes, ...fresh.writes]).toEqual(['add'])
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it.each([['unavailable', 4, 'cannot_check'], ['withdrawn', 4, 'cannot_check'], ['access_denied', 1, 'access_denied']] as const)(
   'bounds confirmation after %s while acquiring the reader',
   async (code, attempts, expected) => {
