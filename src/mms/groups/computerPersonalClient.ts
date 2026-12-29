@@ -699,7 +699,11 @@ export class ComputerPersonalClient {
     const accountEpoch = this.accountEpoch
     const nodeEpoch = this.nodeEpochs.get(node) ?? 0
     const timeoutMs = this.deps.addTimeoutMs ?? DEFAULT_ADD_TIMEOUT_MS
-    const work = (async (): Promise<GroupComputerAddResult> => {
+    // Read in its own `finally`. The first await makes that run only after the assignment and the map entry below,
+    // even when the call throws at once.
+    let work: Promise<GroupComputerAddResult> | undefined = undefined
+    work = (async (): Promise<GroupComputerAddResult> => {
+      await undefined
       try {
         const reply = await this.deps.call(
           node,
