@@ -2764,7 +2764,7 @@ export class PiRpcEngine implements ProviderAdapter {
       const summary = 'Not run: the agent stopped before this call was written.'
       turn.sink.tool(toolRowsOf(turn).apply({
         kind: Object.hasOwn(BUILTIN_CLASSES, name) ? 'build_tool_result' : 'mcp_tool_call',
-        phase: 'complete', callId, title: `Tool ${shown}`, summary, details: [`Tool: ${shown}`],
+        phase: 'complete', writing: true, callId, title: `Tool ${shown}`, summary, details: [`Tool: ${shown}`],
         activity: { status: 'interrupted', interruptedBy, summary }
       }, { toolName: name, ...(useToolTarget ? { useToolTarget } : {}) }))
     }

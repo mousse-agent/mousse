@@ -10,6 +10,7 @@ import type { ProviderRef } from '../../src/mms/run/types'
 import type { ChatImageAttachment } from '../../src/shared/types'
 import { isRetriesExhausted } from '../../src/shared/harness/types'
 import { deliveryControl } from '../support/deliveryControl'
+import { DefinitionTurnRecord } from '../../src/mms/agentDefinitions/definitionTurnRecord'
 import { cleanBase, scratchDir } from './piRpcFixture'
 import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
@@ -493,8 +494,17 @@ describe('Pi cuts in (stub Pi)', () => {
     const cwd = project('p', { onPrompt: 'script', runs: [[{ ...step, writeFails: true }, step]] })
     const t = turn(cwd)
     const h = onHold(t)
+    const events: Array<Parameters<TurnSink['tool']>[0]> = []
+    const definition = new DefinitionTurnRecord()
+    const { tool, text } = t.sink
+    t.sink.tool = (event) => { events.push(event); definition.tool(event); tool(event) }
+    t.sink.text = (event) => { definition.text(event); text(event) }
     const result = await run(engine, t)
     expect(h.record.closed.get('call_1')).toMatch(/^Not run/)
+    // It never ran, so no event of it counts as tool use, its end included.
+    expect(events.filter((event) => event.callId === 'call_1').map((event) => [event.phase, event.writing])).toEqual([['start', true], ['complete', true]])
+    // A custom agent's history has the note once, and only the call that ran.
+    expect(definition.history('hi', 'done').map((entry) => entry.content)).toEqual(['hi', 'Publishing now.', 'done', 'done'])
     expect(h.record.closed.get('call_2')).toBe('The tool returned successfully.')
     expect(result.text).toBe('Publishing now.\n\ndone')
     expect(h.record.texts.filter((text) => text === 'Publishing now.')).toHaveLength(1)
