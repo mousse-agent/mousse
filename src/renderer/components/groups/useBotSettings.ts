@@ -13,18 +13,26 @@ export type BotChange = Partial<Pick<ResponderSettings, 'instanceId' | 'model' |
 export function useBotSettings(bot: Responder | undefined, responders: GroupResponders) {
   const [sending, setSending] = useState<BotChange>()
   const [problem, setProblem] = useState('')
+  /** What was saved since the list was read. The next change starts from it, or it would put the one before back. */
+  const [saved, setSaved] = useState<{ over: GroupResponders['listed']; change: BotChange }>()
   const busy = useRef(false)
+  const listed = useRef(responders.listed)
+  listed.current = responders.listed
+  const newer = saved?.over === responders.listed ? saved?.change : undefined
   const waiting = bot && responders.waiting(bot.botId)
 
   /** Why it was not saved, or nothing: also while that is not known, which `unconfirmed` says. */
   async function save(change: BotChange = {}): Promise<string | undefined> {
     if (!bot || busy.current) return 'Wait until the last change is saved.'
-    const { state: _state, computer: _computer, botId, ...settings } = bot
+    const { state: _state, computer: _computer, botId, ...settings } = { ...bot, ...newer }
+    // Without a change it is the one that was never answered, exactly as it was sent.
+    const { instanceId, model, instructions, look } = waiting ?? { ...settings, ...change }
     busy.current = true
     setSending(change)
     setProblem('')
     try {
       const done = await responders.save({ ...settings, ...change }, botId)
+      if (done === 'saved') setSaved({ over: listed.current, change: { instanceId, model, instructions, ...(look ? { look } : {}) } })
       if (typeof done === 'string') return
       if (!done.unanswered) return done.error
       setProblem(done.error)
@@ -36,7 +44,9 @@ export function useBotSettings(bot: Responder | undefined, responders: GroupResp
 
   return {
     /** The bot as it is shown: with what is being saved, or was sent and not answered. */
-    shown: bot && { ...bot, ...(waiting ?? {}), ...sending },
+    shown: bot && { ...bot, ...newer, ...(waiting ?? {}), ...sending },
+    /** The same without what is not saved: what resuming goes on with. */
+    latest: bot && { ...bot, ...newer },
     saving: !!sending,
     unconfirmed: waiting && !sending ? problem || 'Can’t confirm yet. Try again to finish.' : undefined,
     locked: !bot || !responders.online || !!responders.busy || !!sending || !!waiting,
