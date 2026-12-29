@@ -18,6 +18,11 @@ on:
       - 'tests/renderer/groupsWorkspace.test.ts'
       - 'src/main/ipc/groupConsent.ts'
       - 'tests/mms/groups/**'
+      - 'src/mms/bridge/routed/computerGroups.ts'
+      - 'src/renderer/stores/groupComputerBots.ts'
+      - 'tests/net/bridge/routed/computerGroups.test.ts'
+      - 'tests/renderer/groupRemoteBotAdd.test.ts'
+      - 'tests/renderer/groupBotsElsewhere.test.ts'
       - 'scripts/groups-bench/**'
       - 'scripts/groups-bench.mjs'
       - 'tests/groupsBench*.test.ts'
@@ -64,6 +69,8 @@ jobs:
           tests/renderer/groupPrivateReads.test.ts tests/renderer/groupRights.test.ts
           tests/renderer/serverTrust.test.ts tests/renderer/hostedGroupCreation.test.ts tests/renderer/groupsWorkspace.test.ts
           tests/renderer/groupDevices.test.ts tests/net/bridge/routed/phoneGroups.test.ts
+          tests/net/bridge/routed/computerGroups.test.ts
+          tests/renderer/groupRemoteBotAdd.test.ts tests/renderer/groupBotsElsewhere.test.ts
   live:
     if: github.event_name != 'pull_request'
     name: App, server and clients
