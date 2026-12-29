@@ -5,6 +5,7 @@ import type { IssueLabel } from '../../shared/issues'
 import type { PullRequestChange, PullRequestChanged, PullRequestChoiceKind, PullRequestChoices, TextEdit } from '../../shared/pullRequestChanges'
 import type { PullRequestIdentity } from '../../shared/pullRequests'
 import { ghFailureText, isMissingExecutable, removeTempFolder, type ExecutableRunner } from './ghRunner'
+import { applyRemarkChange, RemarkRefusal, type RemarkWriter } from './githubRemarks'
 import { rethrowGitPolicyError, type UserAction } from './gitPolicy'
 
 /**
@@ -14,9 +15,12 @@ import { rethrowGitPolicyError, type UserAction } from './gitPolicy'
  * the organization.
  */
 
-/** Why GitHub refused a change, in words for a person. `access`: the account may not; `text-changed`: someone else edited the text first. */
+/**
+ * Why GitHub refused a change, in words for a person. `access`: the account may not; `text-changed`: someone else edited
+ * the text first; `unanswered`: GitHub never said what became of a comment or review.
+ */
 export class PullRequestChangeError extends Error {
-  constructor(message: string, readonly kind: 'access' | 'text-changed' | 'failed' = 'failed') {
+  constructor(message: string, readonly kind: 'access' | 'text-changed' | 'unanswered' | 'failed' = 'failed') {
     super(message)
     this.name = 'PullRequestChangeError'
   }
@@ -82,20 +86,29 @@ export async function readGitHubChoices(run: ExecutableRunner, identity: PullReq
   }
 }
 
-/** The role a change needs in the repository; triage covers labels, people and state. */
-const ACCESS: Record<PullRequestChange['type'], { doing: string; role: 'triage' | 'write' }> = {
+/** The role a change needs in the repository, where one is enough; triage covers labels, people and state. */
+const ACCESS: Record<PullRequestChange['type'], { doing: string; role?: 'triage' | 'write' }> = {
   labels: { doing: 'Changing labels', role: 'triage' },
   assignees: { doing: 'Assigning people', role: 'triage' },
   reviewers: { doing: 'Asking for a review', role: 'triage' },
   state: { doing: 'Closing or reopening this', role: 'triage' },
   text: { doing: 'Editing this', role: 'write' },
   draft: { doing: 'Changing the draft state', role: 'write' },
-  'update-branch': { doing: 'Updating the branch', role: 'write' }
+  'update-branch': { doing: 'Updating the branch', role: 'write' },
+  comment: { doing: 'Commenting' },
+  reply: { doing: 'Replying' },
+  review: { doing: 'Reviewing' },
+  edit: { doing: 'Editing this' },
+  delete: { doing: 'Deleting this' },
+  react: { doing: 'Reacting' },
+  resolve: { doing: 'Resolving threads', role: 'write' }
 }
 
 function accessRefusal(type: PullRequestChange['type'], identity: PullRequestIdentity): PullRequestChangeError {
   const { doing, role } = ACCESS[type]
-  return new PullRequestChangeError(`${doing} needs ${role} access to ${identity.nameWithOwner}, which your GitHub account doesn’t have.`, 'access')
+  return new PullRequestChangeError(role
+    ? `${doing} needs ${role} access to ${identity.nameWithOwner}, which your GitHub account doesn’t have.`
+    : `${doing} isn’t open to your GitHub account in ${identity.nameWithOwner}.`, 'access')
 }
 
 /** What GitHub says when the account may not: its own words, or that nothing is there, for a repository it can only read. */
@@ -104,6 +117,7 @@ const NO_ACCESS = /must have [\w ]*(?:rights|access|permission)|not accessible b
 function refusal(error: unknown, type: PullRequestChange['type'], identity: PullRequestIdentity): Error {
   rethrowGitPolicyError(error)
   if (error instanceof PullRequestChangeError) return error
+  if (error instanceof RemarkRefusal) return new PullRequestChangeError(error.message, error.kind)
   if (isMissingExecutable(error)) return new PullRequestChangeError('GitHub CLI (gh) was not found. Install it and try again.')
   const said = ghFailureText(error)
   if (NO_ACCESS.test(said)) return accessRefusal(type, identity)
@@ -124,7 +138,8 @@ export async function applyGitHubChange(
   identity: PullRequestIdentity,
   kind: 'pull' | 'issue',
   change: PullRequestChange,
-  userRequested: UserAction
+  userRequested: UserAction,
+  remarks: Pick<RemarkWriter, 'viewer' | 'lineComment'>
 ): Promise<PullRequestChanged> {
   const issue = `${repositoryPath(identity)}/issues/${identity.number}`
   const pull = `${repositoryPath(identity)}/pulls/${identity.number}`
@@ -197,6 +212,8 @@ export async function applyGitHubChange(
       case 'update-branch':
         await pr('update-branch', ...(change.method === 'rebase' ? ['--rebase'] : []))
         return {}
+      default:
+        return await applyRemarkChange({ run, page: identity, userRequested, ...remarks }, change)
     }
   } catch (error) {
     throw refusal(error, change.type, identity)

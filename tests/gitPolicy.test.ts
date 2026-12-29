@@ -418,6 +418,20 @@ describe('gh', () => {
     expect(decideGitCommand({ executable: 'gh', cwd: outside, args: ['pr', 'merge', '7', '--squash'] })).toMatchObject({ allowed: false })
     expect(decideGitCommand({ executable: 'gh', cwd: outside, args: ['pr', 'merge', '7', '--squash'], userRequested: userAction('button', 'Merge pull request') })).toMatchObject({ allowed: true })
   })
+
+  const reads = 'query($id:ID!){node(id:$id){__typename}}'
+  it.each<[string, string[], boolean]>([
+    ['one query with values', ['--hostname', 'github.com', '-f', `query=${reads}`, '-f', 'id=mutation', '-F', 'number=7', '--jq', '.data'], true],
+    ['a mutation', ['-f', 'query=mutation{deleteIssueComment(input:{id:"x"}){clientMutationId}}'], false],
+    ['a mutation after a query', ['-f', `query=${reads} mutation M{a}`], false],
+    ['a second text, which would be the one that runs', ['-f', `query=${reads}`, '-f', 'query=mutation{a}'], false],
+    ['a text from a file', ['-F', 'query=@change.graphql'], false],
+    ['a value from a file', ['-f', `query=${reads}`, '-F', 'id=@/etc/passwd'], false],
+    ['a body from a file', ['-f', `query=${reads}`, '--input', 'change.json'], false],
+    ['no text at all', [], false]
+  ])('takes a GraphQL request for a read only when it is one: %s', (_name, args, allowed) => {
+    expect(decideGitCommand({ executable: 'gh', cwd: outside, args: ['api', 'graphql', ...args] })).toMatchObject({ allowed })
+  })
 })
 
 describe('refuse by default, log when asked', () => {

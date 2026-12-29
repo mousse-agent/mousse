@@ -1358,12 +1358,20 @@ const PULL_REQUEST_CHANGE_LABELS: Record<PullRequestChange['type'], string> = {
   text: 'Edit title and description',
   state: 'Close or reopen',
   draft: 'Change draft state',
-  'update-branch': 'Update branch'
+  'update-branch': 'Update branch',
+  comment: 'Comment',
+  reply: 'Reply',
+  review: 'Send review',
+  edit: 'Edit comment',
+  delete: 'Delete comment',
+  react: 'React',
+  resolve: 'Resolve thread'
 }
 
 const PULL_REQUEST_CHANGE_CODES: Record<PullRequestChangeError['kind'], string> = {
   access: 'pull_request_no_access',
   'text-changed': 'pull_request_text_changed',
+  unanswered: 'pull_request_unanswered',
   failed: 'pull_request_change_failed'
 }
 
