@@ -335,7 +335,7 @@ export class GroupResponders {
     const { account, still } = this.mine()
     // Not those made while the Group is read.
     const known = [...this.runs.values()].filter((run) => run.kept.groupId === at.groupId)
-    const { info, channel } = await this.readAtOnce(at)
+    const { info, channel } = await this.read(at)
     if (!still()) throw refusal('unavailable')
     if (info.myMemberId !== at.memberId) throw refusal('access_denied')
     for (const run of known) if (this.current(run) && !info.bots.some((bot) => bot.botId === run.kept.botId)) this.forget(run)
@@ -388,12 +388,12 @@ export class GroupResponders {
     if (!still()) throw refusal('unavailable')
     const unkept = candidates.filter((bot) => local.includes(bot.botId) && !this.runs.has(bot.botId) &&
       !kept.some((one) => one.botId === bot.botId || (!one.botId && one.account === account && isAt(one, at) && one.name === bot.name)))
-    // All at once: one slow answer does not hold the others up.
-    const personal = await Promise.all(unkept.map((bot) => this.isPersonalBot(at.groupId, bot.botId)))
-    if (!still()) throw refusal('unavailable')
     const out: Responder[] = []
-    for (const [i, bot] of unkept.entries()) {
-      if (personal[i] || this.runs.has(bot.botId)) continue
+    for (const bot of unkept) {
+      // One after the other: the client answers so anyway, and refuses more than a few that wait.
+      if (await this.isPersonalBot(at.groupId, bot.botId)) continue
+      if (!still()) throw refusal('unavailable')
+      if (this.runs.has(bot.botId)) continue
       out.push({
         botId: bot.botId,
         name: bot.name,
@@ -503,7 +503,7 @@ export class GroupResponders {
     if (before && before.request !== asked.request) throw refusal('id_conflict')
     if (before?.over) throw refusal('stale_revision')
 
-    const { info, channel } = await this.readAtOnce(change)
+    const { info, channel } = await this.read(change)
     if (!still()) throw refusal('unavailable')
     if (info.myMemberId !== change.memberId) throw refusal('access_denied')
     if (adopting && !(await this.adoptable(change, info, channel, still))) throw refusal('not_found')
@@ -935,16 +935,7 @@ export class GroupResponders {
     }
   }
 
-  /** For a window: both at once. The server checks a save against its revision. */
-  private async readAtOnce({ groupId, channelId }: ResponderPlace): Promise<Access> {
-    const [info, channel] = await Promise.all([
-      this.deps.groups.call('groups.info', { groupId, includeLook: true }),
-      this.deps.groups.call('groups.channels.info', { groupId, channelId })
-    ])
-    return { info, channel }
-  }
-
-  /** For a running bot: the channel after the Group, so a change between them shows in their revisions. */
+  /** The channel after the Group, so a change between them shows in their revisions. The client answers one at a time. */
   private async read({ groupId, channelId }: ResponderPlace): Promise<Access> {
     const info = await this.deps.groups.call('groups.info', { groupId, includeLook: true })
     return { info, channel: await this.deps.groups.call('groups.channels.info', { groupId, channelId }) }
