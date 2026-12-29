@@ -893,6 +893,8 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
     snapshotId?: string
     rolesVersion?: number
     template?: Omit<BotRights, 'groupId' | 'botId' | 'version'>
+    answers?: false
+    answersReason?: 'local_only' | 'unavailable'
   }
   const { remoteRows, remoteNotices } = useMemo(() => {
     if (!spaceId) return { remoteRows: [] as RemoteOption[], remoteNotices: [] as string[] }
@@ -918,7 +920,8 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
             choosable: true,
             snapshotId: answer.snapshotId,
             rolesVersion: answer.rolesVersion,
-            template: answer.template
+            template: answer.template,
+            ...(b.answers === false ? { answers: false as const, ...(b.answersReason ? { answersReason: b.answersReason } : {}) } : {})
           })
         }
         continue
@@ -1030,6 +1033,14 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
     value?.bots.find((b) => b.mousseBotId === sent?.mousseBotId)?.name ??
     (remoteSent ? remote.lists.get(`${groupId}\n${remoteSent.node}`)?.bots?.find((b) => b.mousseBotId === remoteSent.request.mousseBotId)?.name : undefined) ??
     'Your bot'
+  const selectedAnswers = isRemote ? remoteBot?.answers : bot?.answers
+  const selectedAnswersReason = isRemote ? remoteBot?.answersReason : bot?.answersReason
+  const modelWarning =
+    !added && !sent && !remoteSent && selectedAnswers === false
+      ? selectedAnswersReason === 'local_only'
+        ? `${botName} can’t answer in Groups: its model runs only on ${isRemote && remoteBot ? remoteBot.computer : 'this computer'}. Pick a cloud model for it in its settings to have it answer here.`
+        : `${botName} can’t answer in Groups with its current model. Pick a cloud model for it in its settings to have it answer here.`
+      : undefined
 
   async function addRemote() {
     const { at, adding } = useBotSheet.getState()
@@ -1262,6 +1273,7 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
           )}
         </>
       )}
+      {modelWarning && <p role="status">{modelWarning}</p>}
       {!added && missing && !problem && <p role="status">{missing}</p>}
       {!added && problem && <p role="alert">{problem}</p>}
     </SheetFrame>
