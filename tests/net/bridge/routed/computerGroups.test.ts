@@ -585,18 +585,21 @@ describe('computer personal bot authority and journal execution', () => {
     expect(t.send.mock.calls.filter(([op]) => op === 'groups.personal.phone.end')).toHaveLength(1)
   })
 
-  it('returns not_in_group without opening, joining, or binding when B has no watch for the Group', async () => {
+  function serviceOnB(discovered: string[]) {
     const permissionSession = vi.fn()
     const privateSession = vi.fn()
     const liveOwner = vi.fn()
     const service = Object.create(GroupService.prototype) as {
       watches: Map<string, unknown>
+      discoveredIds: Set<string>
       permissionSession: typeof permissionSession
       privateSession: typeof privateSession
       liveOwner: typeof liveOwner
       computerRequest: GroupService['computerRequest']
     }
+    // No window on B has the Group open.
     service.watches = new Map()
+    service.discoveredIds = new Set(discovered)
     service.permissionSession = permissionSession
     service.privateSession = privateSession
     service.liveOwner = liveOwner
@@ -609,10 +612,34 @@ describe('computer personal bot authority and journal execution', () => {
       evidence: () => ({ device: 'comp-a', pairing: 'pair-1', computer: 'comp-b' }),
       isBotPrivate: () => false
     }
-    await expect(service.computerRequest(LIST, { groupId }, peer)).rejects.toMatchObject({ code: 'not_in_group' })
-    expect(permissionSession).not.toHaveBeenCalled()
-    expect(privateSession).not.toHaveBeenCalled()
-    expect(liveOwner).not.toHaveBeenCalled()
+    return { service, peer, permissionSession, privateSession, liveOwner }
+  }
+
+  it('returns not_in_group without opening, joining, or binding a Group B only discovered', async () => {
+    const t = serviceOnB([groupId])
+    await expect(t.service.computerRequest(LIST, { groupId }, t.peer)).rejects.toMatchObject({ code: 'not_in_group' })
+    expect(t.permissionSession).not.toHaveBeenCalled()
+    expect(t.privateSession).not.toHaveBeenCalled()
+    expect(t.liveOwner).not.toHaveBeenCalled()
+  })
+
+  it('serves a Group B joined, though no window on B has it open', async () => {
+    const t = serviceOnB([])
+    const computer = vi.fn(async () => ({ bots: [] }))
+    t.permissionSession.mockResolvedValue({ still: () => true, rights: true })
+    t.privateSession.mockResolvedValue({ lifetime: new AbortController().signal })
+    t.liveOwner.mockResolvedValue({ computer })
+    await expect(t.service.computerRequest(LIST, { groupId }, t.peer)).resolves.toEqual({ bots: [] })
+    expect(computer).toHaveBeenCalledTimes(1)
+  })
+
+  it('says not_in_group when B is not a member there, and passes other failures on as they are', async () => {
+    const t = serviceOnB([])
+    t.permissionSession.mockRejectedValueOnce(new DomainRpcError('access_denied', 'no'))
+    await expect(t.service.computerRequest(LIST, { groupId }, t.peer)).rejects.toMatchObject({ code: 'not_in_group' })
+    t.permissionSession.mockRejectedValueOnce(new DomainRpcError('unavailable', 'later'))
+    await expect(t.service.computerRequest(LIST, { groupId }, t.peer)).rejects.toMatchObject({ code: 'unavailable' })
+    expect(t.privateSession).not.toHaveBeenCalled()
   })
 
   it('discards the reply if B signs out / changes login during confirm or responder start', async () => {

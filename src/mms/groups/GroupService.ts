@@ -724,9 +724,19 @@ export class GroupService {
         peer.caller.starter !== peer.caller.node || peer.lifetime.aborted || !peer.evidence()) throw failure('not_available')
     const input = structuredClone(raw) as { groupId: string }
     const { groupId } = input
-    // Never open, join, auto-bind or enroll the Group on B as a side effect of list or add.
-    if (!this.watches.get(groupId)) throw failure('not_in_group')
-    const session = await this.permissionSession(groupId, peer.lifetime)
+    // Never open, join, auto-bind or enroll the Group on B as a side effect of list or add. A Group this computer only
+    // discovered is not joined yet. A joined one needs no window open on it: the session below works without a watch,
+    // as responders use it, and it never enrolls (only `groups.open` and `groups.info` do).
+    if (this.discoveredIds.has(groupId)) throw failure('not_in_group')
+    let session
+    try {
+      session = await this.permissionSession(groupId, peer.lifetime)
+    } catch (error) {
+      if (peer.lifetime.aborted || !peer.evidence()) throw failure('not_available')
+      const code = (error as { code?: string } | null)?.code
+      if (code === 'access_denied' || code === 'not_found' || code === 'forbidden') throw failure('not_in_group')
+      throw error
+    }
     if (peer.lifetime.aborted || !peer.evidence()) throw failure('not_available')
     if (!session?.still() || !session.rights) throw failure('not_in_group')
     const reader = await this.privateSession(groupId, peer.lifetime)
