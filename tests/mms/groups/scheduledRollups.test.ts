@@ -1,6 +1,6 @@
 /**
  * A scheduled rollup is posted once at its time, says what it is, and only while its owner may read and post there.
- * Inputs: a stop or lost answer around the send, a model that would answer differently the second time, nothing new, its
+ * Inputs: a stop or lost answer around the send, with and without new messages before the next start, saved words that are gone, a model that would answer differently the second time, nothing new, its
  * own earlier post, those of other schedules and members, messages that arrive while it is written, access lost before, during and after writing, a model that fails, and an edit, pause or delete while
  * it is written. Everything is made up: the Group is a class in this file, and no schedule or message is real.
  */
@@ -243,6 +243,57 @@ describe('posted once', () => {
     expect(read.slice(1)).toEqual([['Said meanwhile']])
   })
 
+  /** The Group has the summary, and Mousse stops before the scheduler noted that it ran. */
+  async function stoppedAfterPosting() {
+    await due()
+    vi.spyOn(store, 'finishBotClaim').mockReturnValueOnce(null)
+    await scheduler.tickNow()
+    expect(group.posts).toHaveLength(1)
+    ownerDied()
+  }
+
+  it('when Mousse stopped after posting and somebody wrote before it started again', async () => {
+    await stoppedAfterPosting()
+    group.say('Said after the stop')
+    start()
+    now += 60_000
+    await scheduler.tickNow()
+    expect(group.sends).toBe(2)
+    expect(group.posts).toHaveLength(1)
+    expect(read).toHaveLength(1)
+    expect((await only()).lastAt).toBeDefined()
+    now += DAY
+    await scheduler.tickNow()
+    expect(read.slice(1)).toEqual([['Said after the stop']])
+    expect(group.posts).toHaveLength(2)
+  })
+
+  it('and not again by somebody who lost the channel meanwhile', async () => {
+    await stoppedAfterPosting()
+    group.help.memberIds = [ANN]
+    start()
+    now += 60_000
+    await scheduler.tickNow()
+    expect(group.sends).toBe(1)
+    expect(await only()).toMatchObject({ paused: true })
+  })
+
+  it('and when its saved words are gone, what the new ones cover is not taken as covered', async () => {
+    await stoppedAfterPosting()
+    rmSync(join(home, 'rollups'), { recursive: true })
+    group.say('Said after the stop')
+    start()
+    now += 60_000
+    await scheduler.tickNow()
+    expect(group.sends).toBe(2)
+    expect(group.posts).toHaveLength(1)
+    expect((await only()).skipped?.reason).toMatch(/already made/)
+    now += DAY
+    await scheduler.tickNow()
+    expect(group.posts).toHaveLength(2)
+    expect(read.at(-1)).toContain('Said after the stop')
+  })
+
   it('when Mousse stopped after posting and before noting it', async () => {
     await due()
     vi.spyOn(store, 'finishBotClaim').mockReturnValueOnce(null)
@@ -332,6 +383,23 @@ it('passes one time over when its model fails or is gone, and goes on the next d
   now += DAY
   await scheduler.tickNow()
   expect(group.posts).toHaveLength(1)
+})
+
+it('keeps the words of one occurrence at most, sealed', async () => {
+  await due()
+  for (let day = 0; day < 3; day++) {
+    group.say('Day ' + day)
+    await scheduler.tickNow()
+    now += DAY
+  }
+  expect(group.posts).toHaveLength(3)
+  const files = readdirSync(join(home, 'rollups'))
+  expect(files).toHaveLength(1)
+  const sealed = readFileSync(join(home, 'rollups', files[0]!))
+  expect(sealed.toString('utf8')).not.toContain('Summary')
+  const kept = vault.decrypt(sealed)!
+  expect(kept).toContain('Summary 3')
+  expect(kept).not.toMatch(/Summary [12]/)
 })
 
 it('is listed only as a rollup, and its words are readable on disk only until it is deleted, and never in the clear', async () => {
