@@ -137,7 +137,7 @@ function keeper() {
     github.posts++
     const wrong = github.next.shift()
     if (wrong === 'before') throw failure('gh: Bad gateway (HTTP 502)')
-    if (wrong === 'refused') throw failure('gh: Validation Failed (HTTP 422)')
+    if (wrong === 'refused') throw Object.assign(failure('gh: Unprocessable Entity (HTTP 422)'), { stdout: '{"message":"Unprocessable Entity","errors":["Line must be part of the diff",{"message":"Path is invalid"}]}' })
     const sent = JSON.parse(readFileSync(args[input + 1], 'utf8')) as { body?: string; event?: string; commit_id: string; comments?: Array<{ path: string; line: number; body: string }> }
     let answer: unknown = { id: 1 }
     if (line.includes('/reviews')) github.reviews.push({ body: sent.body ?? '', approves: sent.event === 'APPROVE', lines: sent.comments!.map(({ path, line, body }) => ({ path, line, body, head: sent.commit_id })) })
@@ -190,7 +190,7 @@ describe('words that are sent once', () => {
     it('that GitHub refused is not looked for, and can be sent again', async () => {
       const { github, codeHost, kept } = keeper()
       github.next = ['refused']
-      await expect(codeHost.changeByIdentity(pull, 'pull', change(), button)).rejects.toMatchObject({ kind: 'failed' })
+      await expect(codeHost.changeByIdentity(pull, 'pull', change(), button)).rejects.toMatchObject({ kind: 'failed', message: 'Line must be part of the diff. Path is invalid' })
       await codeHost.changeByIdentity(pull, 'pull', change(), button)
       expect(kept()).toEqual([words])
     })

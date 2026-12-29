@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  activityEntries, botTest, DEFAULT_FILTER, filterActivity, foldActivity, headMoved, holdsRemark, newCommitsLine, remarkParts, withShownHead, type ActivityFilter, type ActivityThread
+  activityEntries, botTest, DEFAULT_FILTER, filterActivity, foldActivity, headMoved, holdsRemark, newCommitsLine, remarkParts, withShownHead, withSuggestedLines, type ActivityFilter, type ActivityThread
 } from '../src/renderer/components/pullRequestActivityLogic'
 import type { PageActivity, PageEvent, RemarkThread } from '../src/shared/pullRequestRemarks'
 import type { PullRequestComment, PullRequestDetail, PullRequestReview } from '../src/shared/pullRequests'
@@ -73,6 +73,32 @@ describe('a suggested change', () => {
     ['whose end never comes stays text', '```suggestion\nnew', about([' a', '+b'], null, 11), ['```suggestion\nnew']]
   ])('%s', (_name, body, on, expected) => {
     expect(text(remarkParts(body, on))).toEqual(expected)
+  })
+})
+
+describe('a suggested change written into the file', () => {
+  const on = (lines: string[], patch: Partial<ActivityThread['root']>): Pick<ActivityThread, 'root'> =>
+    ({ root: { ...onLine('l1', 'mira', 1), code: { lines, oldStart: 90, newStart: 90 }, ...patch } })
+  // `null`: nothing is written. `'no button'`: it can't work, so it isn't offered.
+  it.each<[string, string, ReturnType<typeof on>, string, string | null]>([
+    ['at the line it is on now, not where it was when it was made', 'B', on([' a', '+b'], { line: 2 }), 'a\nb\nc\n', 'a\nB\nc\n'],
+    ['over its whole range, with more lines', 'B\nBB\nC', on(['+b', '+c'], { startLine: 2, line: 3 }), 'a\nb\nc\nd\n', 'a\nB\nBB\nC\nd\n'],
+    ['with the line endings of the file', 'B\nBB', on(['+b\r'], { line: 2 }), 'a\r\nb\r\nc\r\n', 'a\r\nB\r\nBB\r\nc\r\n'],
+    ['when the host sends other line endings', 'B\r\nBB', on(['+b'], { line: 1 }), 'b\nc\n', 'B\nBB\nc\n'],
+    ['at the end of a file without a last line ending', 'B\nBB', on(['+b'], { line: 2 }), 'a\r\nb', 'a\r\nB\r\nBB'],
+    ['that only takes out a line', '', on(['+b'], { line: 2 }), 'a\nb\nc\n', 'a\nc\n'],
+    ['that is there already', 'B', on(['+b'], { line: 2 }), 'a\nB\nc\n', 'a\nB\nc\n'],
+    ['not when a line differs, by a space too', 'B', on(['+b', '+c'], { startLine: 2, line: 3 }), 'a\nb\nc \n', null],
+    ['not when the lines moved', 'B', on(['+b'], { line: 2 }), 'new\na\nb\n', null],
+    ['not past the end of the file', 'B', on(['+b'], { line: 9 }), 'a\nb\n', null],
+    ['not on lines the pull request no longer has', 'B', on(['+b'], { line: null }), 'b\n', 'no button'],
+    ['not on the old side', 'B', on(['-b'], { side: 'LEFT', line: 1 }), 'b\n', 'no button'],
+    ['not when only some of its lines were read', 'B', on(['+c'], { startLine: 1, line: 3 }), 'a\nb\nc\n', 'no button'],
+    ['not when a line was cut', 'B', on([`+${'b'.repeat(239)}`], { line: 1 }), `${'b'.repeat(300)}\n`, 'no button']
+  ])('%s', (_name, added, thread, file, expected) => {
+    const part = remarkParts(`\`\`\`suggestion\n${added && `${added}\n`}\`\`\``, thread)[0]!
+    const edit = part.type === 'suggestion' ? part.edit : undefined
+    expect(edit === null ? 'no button' : withSuggestedLines(file, edit!)).toBe(expected)
   })
 })
 

@@ -541,7 +541,8 @@ function nothingShown(source: ActiveThreadPullRequest): ActiveThreadPullRequest 
     detail: null,
     detailError: null,
     linked: false,
-    elsewhere: null
+    elsewhere: null,
+    unread: null
   }
 }
 

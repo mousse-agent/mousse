@@ -52,8 +52,12 @@ export interface PageActivity {
   reactions: Record<string, ReactionCount[]>
 }
 
+/** The most characters kept of a line of `RemarkCode`, its first mark counted. */
+export const REMARK_CODE_LINE_CHARS = 240
+
 /** The end of the diff a line comment was made on: its lines with their `+`, `-` or space, and the numbers the first one has. */
 export interface RemarkCode {
+  /** Each cut at `REMARK_CODE_LINE_CHARS`. */
   lines: string[]
   oldStart: number
   newStart: number

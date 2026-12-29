@@ -114,6 +114,17 @@ function accessRefusal(type: PullRequestChange['type'], identity: PullRequestIde
 /** What GitHub says when the account may not: its own words, or that nothing is there, for a repository it can only read. */
 const NO_ACCESS = /must have [\w ]*(?:rights|access|permission)|not accessible by|does not have the correct permissions|\bnot found \(http 404\)/i
 
+/** What GitHub says is wrong, from its own answer: gh prints that, and names only the kind of failure ("Unprocessable Entity"). */
+function reasonsIn(answer: unknown): string {
+  try {
+    const { errors } = JSON.parse(String(answer)) as { errors?: unknown }
+    const reasons = (Array.isArray(errors) ? errors : []).map((item: unknown) => (typeof item === 'string' ? item : (item as { message?: unknown } | null)?.message))
+    return reasons.filter((reason): reason is string => typeof reason === 'string' && reason.trim() !== '').join('. ').replace(/\s+/g, ' ').slice(0, 300)
+  } catch {
+    return ''
+  }
+}
+
 function refusal(error: unknown, type: PullRequestChange['type'], identity: PullRequestIdentity): Error {
   rethrowGitPolicyError(error)
   if (error instanceof PullRequestChangeError) return error
@@ -121,7 +132,7 @@ function refusal(error: unknown, type: PullRequestChange['type'], identity: Pull
   if (isMissingExecutable(error)) return new PullRequestChangeError('GitHub CLI (gh) was not found. Install it and try again.')
   const said = ghFailureText(error)
   if (NO_ACCESS.test(said)) return accessRefusal(type, identity)
-  return new PullRequestChangeError(said.replace(/^gh: /, '').replace(/ \(HTTP \d+\)$/, ''))
+  return new PullRequestChangeError(reasonsIn((error as { stdout?: unknown } | null)?.stdout) || said.replace(/^gh: /, '').replace(/ \(HTTP \d+\)$/, ''))
 }
 
 const sameName = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase()

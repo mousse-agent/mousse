@@ -1126,7 +1126,7 @@ async function openedFile(ctx: HandlerContext, params: Record<string, unknown>, 
       : 'This thread now works in another folder than the one this file was opened from.')
   }
   // Held inside the folder as the window spells it (a tab names its file by that path); used at its real path.
-  return { root, folder, path: requiredContainedPath(ctx, root, params.path) }
+  return { root, folder, path: requiredContainedPath(ctx, root, params.path, 'read', params.contained === true) }
 }
 
 /**
@@ -2061,10 +2061,11 @@ async function gitStatusResult(ctx: HandlerContext, root: string, extra: Record<
 /**
  * Which paths a caller may name inside a folder. A call from another of the user's computers holds to what is
  * on disk (links, junctions and short names are resolved, `.git` and hook folders cannot be changed); a window of
- * this computer, and the other callers of this computer, keep to how the path is spelled.
+ * this computer, and the other callers of this computer, keep to how the path is spelled. `contained` holds one of them
+ * to what is on disk too, for a path the person did not choose (`readContained` in the preload).
  */
-function guardFor(ctx: HandlerContext): PathGuard {
-  return ctx.connection?.bridgeCaller ? routedGuard : lexicalGuard
+function guardFor(ctx: HandlerContext, contained = false): PathGuard {
+  return contained || ctx.connection?.bridgeCaller ? routedGuard : lexicalGuard
 }
 
 /** A refusal of the guard is a result with its own code; any other error is left as it is. */
@@ -2072,17 +2073,17 @@ function refusedPath(error: unknown): unknown {
   return error instanceof PathContainmentError ? new DomainRpcError(error.code, error.message) : error
 }
 
-function containedPath(ctx: HandlerContext, root: string, value: unknown, intent: PathIntent = 'read'): string {
+function containedPath(ctx: HandlerContext, root: string, value: unknown, intent: PathIntent = 'read', contained = false): string {
   const path = asOptionalString(value, 4096) ?? ''
   try {
-    return guardFor(ctx).resolve(root, path, intent).relative
+    return guardFor(ctx, contained).resolve(root, path, intent).relative
   } catch (error) {
     throw refusedPath(error)
   }
 }
 
-function requiredContainedPath(ctx: HandlerContext, root: string, value: unknown, intent: PathIntent = 'read'): string {
-  return containedPath(ctx, root, asString(value, 'path', 4096), intent)
+function requiredContainedPath(ctx: HandlerContext, root: string, value: unknown, intent: PathIntent = 'read', contained = false): string {
+  return containedPath(ctx, root, asString(value, 'path', 4096), intent, contained)
 }
 
 function asReviewScope(value: unknown): ReviewScope {
@@ -6358,7 +6359,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         const known = asOptionalString(p.revision, 128)
         const opened = await openedFile(ctx, p, browsedRoot)
         const includeCanonicalPath = isLocalWindow(ctx) && !ctx.connection?.bridgeCaller
-        return { path: opened.path, folder: opened.folder, ...await ctx.mms.fileService.readFileDetails(opened.folder, opened.path, guardFor(ctx), { includeCanonicalPath, maxBytes, known }) }
+        return { path: opened.path, folder: opened.folder, ...await ctx.mms.fileService.readFileDetails(opened.folder, opened.path, guardFor(ctx, p.contained === true), { includeCanonicalPath, maxBytes, known }) }
       })
     }
     case 'files.readAsset': {
@@ -6395,7 +6396,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           const refusal = browsedSaveRefusal(resolve(root, path), dataFolders) ?? browsedSaveRefusal(resolve(folder, path), dataFolders)
           if (refusal) throw new DomainRpcError('path_protected', refusal)
         }
-        const guard = guardFor(ctx)
+        const guard = guardFor(ctx, p.contained === true)
         // For another computer the name as it was asked for, not where it leads: the guard checks both, and a protected
         // name can be a link. A window's name may be a full path through a link, so it is taken inside its folder.
         const name = guard.contained ? asString(p.path, 'path', 4096) : path

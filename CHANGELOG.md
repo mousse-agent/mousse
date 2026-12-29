@@ -10,6 +10,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - You can now comment on lines in the Pull request tab's Files: press the button beside a line, or drag over several. Send a comment right away or add it to your review. Comments you have not sent stay with their lines when new commits come in.
 - The Pull request tab now shows everything that happened in one list, in order: comments, reviews with their code, commits and label changes. You can hide what you don't need, and comments by bots start hidden.
 - You can now comment, reply, react, resolve threads and send a review from the Pull request tab, and edit or delete your own comments. What you write is kept until it is sent, also after a restart.
+- A suggested change on your thread's own pull request now has Apply locally, which writes it into the thread's folder. Undo takes it back.
+- The Pull request tab now shows the pull request a thread is linked to when its folder is on no branch.
 - GitHub issues in Mousse now have the same list and comment box, and can be closed with a comment.
 - The Pull request tab now tells you when new commits came in while you had it open, and shows them when you ask.
 - A link to one comment on GitHub now opens Mousse at that comment.

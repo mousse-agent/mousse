@@ -422,9 +422,32 @@ button.pr-remark-reaction:hover {
 }
 
 .pr-suggestion-head {
-  padding: 5px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 34px;
+  padding: 3px 4px 3px 12px;
   color: var(--text-secondary);
   font-size: 12px;
+}
+
+.pr-suggestion-head .pr-panel-action {
+  height: 28px;
+  padding: 0 10px;
+  color: var(--text-primary);
+  font-size: 12.5px;
+}
+
+.pr-suggestion-applied {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 10px;
+}
+
+.pr-suggestion > .pr-panel-error {
+  margin: 0;
+  padding: 0 12px 8px;
 }
 
 /* ---------- a thread on lines of the diff ---------- */
