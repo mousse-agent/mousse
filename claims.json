@@ -86,17 +86,6 @@
       "expiresAt": "2026-12-29T15:06:28.307Z"
     },
     {
-      "task": "mousse/cut-off-labels",
-      "session": "pc-0db3bc-893d95",
-      "machine": "pc-0db3bc",
-      "branch": "mousse/cut-off-labels",
-      "paths": [
-        "src/renderer/chat/components/agent-elements"
-      ],
-      "claimedAt": "2026-12-29T20:54:33.681Z",
-      "expiresAt": "2026-12-29T22:54:33.681Z"
-    },
-    {
       "task": "mousse/feat-groups-reply-quote-selection",
       "session": "pc-edd4ed-a61c12",
       "machine": "pc-edd4ed",
