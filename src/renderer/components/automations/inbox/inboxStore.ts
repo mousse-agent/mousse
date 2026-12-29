@@ -2,7 +2,7 @@
 // project dots) and what the page shows (the automation and run it has open, the filter, Edit).
 import { create } from 'zustand'
 import type { AutomationIndex, AutomationItem } from '../../../../shared/automations'
-import { isLiveRunState, type AutomationInbox, type InboxCounts, type InboxRun, type RunAnswer, type TuningNote } from '../../../../shared/automationInbox'
+import type { AutomationInbox, InboxCounts, InboxRun, RunAnswer, TuningNote } from '../../../../shared/automationInbox'
 import { createAutomationsClient, type AutomationsClient } from '../../../services/automationsClient'
 import { createPersonalBotsClient } from '../../../services/personalBotsClient'
 import { useAppStore } from '../../../stores/appStore'
@@ -25,13 +25,15 @@ interface InboxState {
   openId: string | null
   /** The run of it in front of the person; null follows the one its row shows. */
   runId: string | null
+  /** Run now was pressed on the open automation: its first run after this number opens once it is listed. */
+  startedAfter: number | null
   /** Its details are being edited. */
   editing: boolean
   actionError: string | null
 }
 
 export const EMPTY_INBOX: InboxState = {
-  index: null, inbox: null, counts: null, loadError: null, filter: {}, openId: null, runId: null, editing: false, actionError: null
+  index: null, inbox: null, counts: null, loadError: null, filter: {}, openId: null, runId: null, startedAfter: null, editing: false, actionError: null
 }
 
 export const useInboxStore = create<InboxState>(() => EMPTY_INBOX)
@@ -59,7 +61,12 @@ export function refreshInbox(): Promise<void> {
   }
   const api = inboxClient()
   reading = Promise.all([api.list(), api.inbox(), api.counts()])
-    .then(([index, inbox, counts]) => { useInboxStore.setState({ index, inbox, counts, loadError: null }) })
+    .then(([index, inbox, counts]) => {
+      useInboxStore.setState(({ openId, startedAfter }) => {
+        const started = startedAfter === null ? undefined : inbox.runs.find((run) => run.jobId === openId && run.number > startedAfter)
+        return { index, inbox, counts, loadError: null, ...(started ? { runId: started.id, startedAfter: null } : {}) }
+      })
+    })
     .catch((cause) => { useInboxStore.setState({ loadError: errorText(cause) }) })
     .finally(() => {
       reading = null
@@ -110,7 +117,7 @@ export function readAnswer(run: Pick<InboxRun, 'id' | 'endedAt'>): Promise<RunAn
 
 /** Opens an automation at one of its runs, which stays in front of the person whatever runs next; without one, at what its row shows. */
 export function openAutomation(id: string, runId: string | null = null): void {
-  useInboxStore.setState({ openId: id, runId, editing: false, actionError: null })
+  useInboxStore.setState({ openId: id, runId, startedAfter: null, editing: false, actionError: null })
 }
 
 export function setInboxFilter(filter: InboxFilter): void {
@@ -119,7 +126,7 @@ export function setInboxFilter(filter: InboxFilter): void {
 
 /** Edit an automation or a draft: the full form, on the page. */
 export function openEdit(id: string): void {
-  useInboxStore.setState({ openId: id, runId: null, editing: true })
+  useInboxStore.setState({ openId: id, runId: null, startedAfter: null, editing: true })
 }
 
 export function closeEdit(): void {
@@ -128,7 +135,7 @@ export function closeEdit(): void {
 
 /** The Chats sidebar's project dot: the page, with only the project group's automations. */
 export function openProjectRuns(project: { name: string; projectIds: string[] }): void {
-  useInboxStore.setState({ filter: { project }, openId: null, runId: null, editing: false })
+  useInboxStore.setState({ filter: { project }, openId: null, runId: null, startedAfter: null, editing: false })
   useAppStore.getState().setScheduledOpen(true)
 }
 
@@ -156,11 +163,15 @@ export const closeQuestion = (runId: string) => act(() => inboxClient().resolve(
 export const calibrateRun = (runId: string, kind: TuningNote['kind']) => act(() => inboxClient().calibrate(runId, kind))
 export const removeTuning = (noteId: string) => act(() => inboxClient().removeTuning(noteId))
 
-/** Starts an automation and shows that run, also when an earlier one still asks. */
+/** Starts an automation and shows that run, also when an earlier one still asks. The scheduler lists it some time after it took the start. */
 export async function runNow(id: string): Promise<void> {
-  await act(() => window.mousse.scheduled.run(id))
-  const live = useInboxStore.getState().inbox?.runs.find((run) => run.jobId === id && isLiveRunState(run.state))
-  if (useInboxStore.getState().openId === id) openAutomation(id, live?.id)
+  const runs = useInboxStore.getState().inbox?.runs.filter((run) => run.jobId === id) ?? []
+  openAutomation(id)
+  useInboxStore.setState({ startedAfter: Math.max(0, ...runs.map((run) => run.number)) })
+  await act(() => window.mousse.scheduled.run(id).catch((cause) => {
+    useInboxStore.setState({ startedAfter: null })
+    throw cause
+  }))
 }
 
 /** Pauses an automation until the person resumes it, or resumes it (its bot, when that is what is paused). */

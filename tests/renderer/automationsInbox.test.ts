@@ -75,7 +75,7 @@ describe('the rows', () => {
   })
 
   it('offers the answers of the last question in a thread only: words sent there answer that one', () => {
-    const later = run({ jobId: 'disk', options: ['Delete it'], items: question(), threadId: 'same' })
+    const later = run({ jobId: 'mail', options: ['Delete it'], items: question(), threadId: 'same', number: 1 })
     const first = run({ jobId: 'disk', options: ['Clear it'], items: question(), threadId: 'same' })
     expect(answersOf(later, [later, first])).toEqual(['Delete it'])
     expect(answersOf(first, [later, first])).toEqual([])
@@ -249,18 +249,28 @@ describe('the mailbox', () => {
     expect(mousse.orchestrator.sendToThread.mock.calls).toEqual([['t-ask', { content: 'Delete it', await: 'ack' }]])
   })
 
-  it('shows the run started with Run now, also while an earlier one still asks', async () => {
+  it('shows the run started with Run now once it is listed, also while an earlier one still asks', async () => {
     const asked = run({ jobId: 'disk', level: 'needs_you', summary: 'Delete the old build?', items: question(), seenAt })
     const mousse = await mount([asked], [automation({ id: 'disk' })])
-    mousse.scheduled.run.mockImplementationOnce(async () => {
-      service.inbox = inboxOf([run({ jobId: 'disk', state: 'running', endedAt: undefined, summary: undefined, number: 2000, steps: [{ text: 'Look at the disk', state: 'doing' }] }), asked])
-      return null
-    })
     await click($('[data-testid="mail-run-now"]'))
+    expect(mousse.scheduled.run).toHaveBeenCalledWith('disk')
+    expect(text('[data-testid="mail-result"]')).toBe('Delete the old build?')
+    // The scheduler starts it after it answered the press.
+    const started = run({ jobId: 'disk', state: 'running', endedAt: undefined, summary: undefined, number: 2000, steps: [{ text: 'Look at the disk', state: 'doing' }] })
+    await tell([started, asked])
     expect(text('[data-testid="mail-result"]')).toBe('Look at the disk')
     // Its row stays with what waits, and it can't be started twice.
     expect($('[data-group="new"] [data-id="disk"]')).not.toBeNull()
     expect($<HTMLButtonElement>('[data-testid="mail-run-now"]')?.disabled).toBe(true)
+  })
+
+  it('says why Run now was refused, and opens no later run for it', async () => {
+    const read = run({ jobId: 'disk', summary: '92 GB free', seenAt })
+    const mousse = await mount([read], [automation({ id: 'disk' })])
+    mousse.scheduled.run.mockRejectedValueOnce(new Error('Laptop is offline'))
+    await click($('[data-testid="mail-run-now"]'))
+    expect($('[role="alert"]')?.textContent).toContain('Laptop is offline')
+    expect(useInboxStore.getState().startedAfter).toBeNull()
   })
 
   it('shows what a run made under its last step, a short file whole, and opens it as a tab beside the run', async () => {

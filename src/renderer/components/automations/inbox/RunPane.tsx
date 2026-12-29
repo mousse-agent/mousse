@@ -136,7 +136,7 @@ function RunBody({ row, run, onFile }: { row: MailRow; run: InboxRun; onFile: (f
   return (
     <>
       <div className="mail-result" data-mark={mark} data-testid="mail-result" role="status"><Mark mark={mark} size={16} /><span title={runLine(run)}>{asks(run) ? run.summary ?? runLine(run) : runLine(run)}</span></div>
-      {mark === 'ask' ? <Question run={run} runs={row.runs} /> : null}
+      {mark === 'ask' ? <Question run={run} /> : null}
       {mark === 'bad' && run.id === row.runs[0]?.id && row.item ? (
         <div className="mail-acts"><button type="button" className="mail-btn" disabled={row.item.computer.offline} onClick={() => void runNow(row.id)}><Repeat size={14} aria-hidden="true" />Run again</button></div>
       ) : null}
@@ -171,10 +171,11 @@ function StepDot({ state }: { state: ShownStep['state'] }) {
 }
 
 /** The answers it suggests, each sent to its thread as the person's message; without any, the way there. */
-function Question({ run, runs }: { run: InboxRun; runs: readonly InboxRun[] }) {
+function Question({ run }: { run: InboxRun }) {
+  const runs = useInboxStore((state) => state.inbox?.runs)
   const [sent, setSent] = useState<string | null>(null)
   if (!run.threadId) return null
-  const answers = answersOf(run, runs)
+  const answers = answersOf(run, runs ?? [])
   if (!answers.length) {
     return <div className="mail-acts"><button type="button" className="mail-btn mail-main" data-testid="mail-answer-there" onClick={() => void continueRun(run)}><MessageQuestion size={14} aria-hidden="true" />Answer</button></div>
   }

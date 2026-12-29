@@ -31,11 +31,11 @@ export function asks(run: Pick<InboxRun, 'items'>): boolean {
 }
 
 /**
- * The answers to press for a question of `run`, each sent to its thread as the person's words. None for one that asks
- * again further down the same thread: words written there answer that one.
+ * The answers to press for a question of `run`, each sent to its thread as the person's words. None when a later run
+ * in that thread asks too, of any automation (`runs`: all of them): words written there answer that one.
  */
 export function answersOf(run: InboxRun, runs: readonly InboxRun[]): readonly string[] {
-  const later = runs.some((other) => other.number > run.number && other.threadId === run.threadId && asks(other))
+  const later = runs.some((other) => other.threadId === run.threadId && other.startedAt > run.startedAt && asks(other))
   return run.endedAt && !run.botId && !later ? run.options ?? [] : []
 }
 
