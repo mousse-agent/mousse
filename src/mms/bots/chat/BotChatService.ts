@@ -1042,7 +1042,8 @@ export class BotChatService {
    */
   async chatListShown(botId: string, page: { beforeSeq?: number; limit?: number } = {}, files?: PictureFiles): Promise<ReturnType<BotChatService['chatList']>> {
     const listed = this.chatList(botId, page)
-    return { ...listed, messages: await this.withPictures(botId, listed.messages, files) }
+    const shown = await this.withPictures(botId, [...listed.messages, ...(listed.open ?? [])], files)
+    return { ...listed, messages: shown.slice(0, listed.messages.length), ...(listed.open ? { open: shown.slice(listed.messages.length) } : {}) }
   }
 
   /** `messages` of `botId` with the pictures they show described (`withMessagePictures`). */

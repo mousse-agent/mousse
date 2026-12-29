@@ -123,9 +123,8 @@ export function listedParentId(thread: LineageThread & Partial<Pick<Thread, 'nod
 export function visibleThreads<T extends LineageThread>(threads: readonly T[], inventory: readonly LineageThread[] = threads): T[] {
   const known = new Set(inventory.map((thread) => thread.id))
   const has = (id: string) => known.has(id)
-  // The Automation manager's thread is opened from Automations ("Open conversation"), never listed; a side chat is
-  // opened from its parent's side panel only, even when that parent is gone.
-  return threads.filter((thread) => !(thread as Partial<Pick<Thread, 'automationManager'>>).automationManager && !isSideChatThread(thread) && listedParentId(thread, has) === undefined)
+  // A side chat is opened from its parent's side panel only, even when that parent is gone.
+  return threads.filter((thread) => !isSideChatThread(thread) && listedParentId(thread, has) === undefined)
 }
 
 /**

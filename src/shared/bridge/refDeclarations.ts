@@ -184,31 +184,22 @@ export const JOB_BY_JOB_ID: MethodRefFields = Object.freeze<MethodRefFields>({ k
 
 /**
  * What a scheduled job (`ScheduledJob`) at each of `at` names besides the threads and projects the key rule finds: its id
- * and its draft's, its bot (`bot`, a draft's `botId` and `who`), and the hidden thread of a draft's manager.
+ * and its draft's, and its bot (`bot`, a draft's `botId` and `who`).
  */
-export function jobPaths(...at: string[]): Pick<RefPaths, 'jobs' | 'bots' | 'threads' | 'pointers'> {
+export function jobPaths(...at: string[]): Pick<RefPaths, 'jobs' | 'bots' | 'pointers'> {
   return {
     jobs: at.flatMap((job) => [`${job}.id`, `${job}.draft.draftId`]),
     bots: at.flatMap((job) => [`${job}.bot.botId`, `${job}.draft.botId`, `${job}.draft.who.botId`]),
-    threads: at.map((job) => `${job}.draft.managerThreadId`),
     // The thread that made it (`createdBy`, with its computer), and as an agent's schedule tools name it (`createdByThread`).
     pointers: at.flatMap((job) => [`${job}.createdBy`, `${job}.createdByThread`])
   }
 }
 /** A result with the job a call acted on (`job`) and every job (`jobs`). */
 export const JOB_RESULTS: RefPaths = Object.freeze(jobPaths('job', 'jobs[]'))
-/**
- * The same, as a routed row declares it today: without a draft's manager thread, which the router would qualify from
- * this declaration (it reads a result's `threads` paths). Declaring it on the rows is left to the slice that changes what
- * the router reads.
- */
-const ROUTED_JOB_RESULTS: RefPaths = Object.freeze({ jobs: JOB_RESULTS.jobs, bots: JOB_RESULTS.bots, pointers: JOB_RESULTS.pointers })
 /** A call that names one scheduled job by `id`, and answers with it and every job. */
 export const JOB_BY_ID_WITH_JOBS: MethodRefFields = Object.freeze<MethodRefFields>({ ...JOB_BY_ID, result: JOB_RESULTS })
-/** A routed row that names one scheduled job by `id`, and answers with it and every job (`ROUTED_JOB_RESULTS`). */
-export const ROUTED_JOB_BY_ID_WITH_JOBS: MethodRefFields = Object.freeze<MethodRefFields>({ ...JOB_BY_ID, result: ROUTED_JOB_RESULTS })
-/** A routed row that answers with jobs (`job`, `jobs`) and names none by id (`ROUTED_JOB_RESULTS`). */
-export const ROUTED_WITH_JOBS: MethodRefFields = Object.freeze<MethodRefFields>({ keys: 'routed', result: ROUTED_JOB_RESULTS })
+/** A routed row that answers with jobs (`job`, `jobs`) and names none by id. */
+export const ROUTED_WITH_JOBS: MethodRefFields = Object.freeze<MethodRefFields>({ keys: 'routed', result: JOB_RESULTS })
 /** The scheduler's status: the jobs running now (`ScheduledJobService.getStatus`). */
 export const SCHEDULER_STATUS: RefPaths = Object.freeze({ jobs: ['status.activeJobId', 'status.activeJobIds[]'] })
 
@@ -334,12 +325,6 @@ export function routedTargetRef(
 
 // ------------------------------------------------------------------------------------------------ automations
 
-/** A routed row's job paths at `at`, without a draft's manager thread (`ROUTED_JOB_RESULTS`). */
-function routedJobPaths(...at: string[]): RefPaths {
-  const { jobs, bots, pointers } = jobPaths(...at)
-  return { jobs, bots, pointers }
-}
-
 /**
  * The Automations list (`AutomationIndex`): each item's link (a job and its bot), the bot an open ask is answered by, and
  * the full jobs, this computer's (`jobs`) and the other computers' (`remoteJobs`). An item's own `id` is its job's or
@@ -348,7 +333,7 @@ function routedJobPaths(...at: string[]): RefPaths {
 export const AUTOMATION_INDEX: MethodRefFields = Object.freeze<MethodRefFields>({
   keys: 'routed',
   result: (() => {
-    const jobs = routedJobPaths('jobs[]', 'remoteJobs[]')
+    const jobs = jobPaths('jobs[]', 'remoteJobs[]')
     return {
       ...jobs,
       jobs: ['items[].link.jobId', ...(jobs.jobs ?? [])],

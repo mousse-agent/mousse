@@ -843,7 +843,7 @@ export class RemoteLaunchedThreads {
     }
     const threads: RemoteListedThread[] = []
     for (const thread of raw) {
-      if (typeof thread.id !== 'string' || thread.localOnly === true || thread.botOwned === true || thread.automationManager === true) continue
+      if (typeof thread.id !== 'string' || thread.localOnly === true || thread.botOwned === true) continue
       const plain = parseQualifiedId(thread.id)?.id ?? thread.id
       const lineage = isRecord(thread.lineage) ? thread.lineage : undefined
       const startedFrom = isRecord(thread.startedFrom) ? thread.startedFrom : undefined

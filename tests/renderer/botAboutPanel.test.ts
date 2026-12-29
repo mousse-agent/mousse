@@ -291,7 +291,7 @@ describe('which devices see the bot', () => {
     const sent: unknown[] = []
     ;(window.mousse as unknown as { platformRequest: unknown }).platformRequest = { request: async (method: string, params: { choice: BotDeviceSharing }) => {
       if (method === 'deviceAccess.setBot') { sent.push(params); choice = params.choice }
-      return { devices: [row('phone', { kind: 'phone' }), row('laptop'), row('mini', { level: 'read' })], tickable: [], bots: [{ botId: 'b1', name: bot.name, look: bot.look, every: false, choice }] }
+      return { devices: [row('phone', { kind: 'phone' }), row('laptop'), row('mini', { level: 'read' })], tickable: [], bots: [{ botId: 'b1', name: bot.name, look: bot.look, choice }] }
     } }
     await show()
     await vi.waitFor(() => expect(line('Devices')?.textContent).toBe('Devices2 devices'))

@@ -113,8 +113,6 @@ describe('a mode, from the page to the other computer', () => {
     expect(document.querySelectorAll('.dp-lane').length).toBeGreaterThan(0)
     await until(() => expect(shown()).toBe('Full'))
     await click(choice('Read-only', here()))
-    await until(() => expect(button('Save', here())?.disabled).toBe(false))
-    await click(button('Save', here()))
     // It can't take that back from here, so it is asked first.
     await until(() => expect(text()).toContain('studio computer will lose Full on laptop'))
     expect((await studio.dispatch('bridge.access.there', { node: callerOnOwner }, true)).access.level).toBe('full')

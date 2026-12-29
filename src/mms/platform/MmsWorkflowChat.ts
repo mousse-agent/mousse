@@ -37,6 +37,8 @@ export interface ScheduledJobIngress {
   onThreadChosen?: (threadId: string) => void
   /** The run was admitted (accepted and new), before anything is queued or started. */
   onAdmitted?: (runId: string) => void
+  /** No engine run does this occurrence (a workflow, a saved agent): what its messages on the thread are named by. */
+  onTurn?: (turnId: string) => void
 }
 
 export interface BackgroundWorkflowTurnResult {

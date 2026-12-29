@@ -92,11 +92,11 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lost])
   const [losing, setLosing] = useState<{ title: string; line: string; action: string; answer: (yes: boolean) => void }>()
-  const sure = async (change: AccessChange): Promise<{ confirmed?: true } | undefined> => {
+  const sure = async (change: AccessChange, ends = ''): Promise<{ confirmed?: true } | undefined> => {
     const view = views.find(({ node, others }) => [node, ...others].includes(change.device as typeof node))
     const words = access && lossWords(access, view ? [view.node, ...view.others] : [change.device], change, name)
     if (!words) return {}
-    const yes = await new Promise<boolean>((answer) => setLosing({ ...words, action: 'remove' in change ? 'Remove' : 'Save', answer }))
+    const yes = await new Promise<boolean>((answer) => setLosing({ title: words.title, line: ends ? `${ends} ${words.line}` : words.line, action: 'remove' in change ? 'Remove' : 'Save', answer }))
     setLosing(undefined)
     return yes ? { confirmed: true } : undefined
   }

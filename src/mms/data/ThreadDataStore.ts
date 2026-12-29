@@ -123,8 +123,6 @@ interface ThreadMeta {
   unwritten?: true
   /** See `Thread.botOwned`. */
   botOwned?: true
-  /** See `Thread.automationManager`. */
-  automationManager?: true
   /** See `Thread.expiresAt`. */
   expiresAt?: string
   expiryStopsRun?: true
@@ -1434,7 +1432,7 @@ export class ThreadDataStore extends EventEmitter {
    * `botOwned` marks a personal bot's thread (`Thread.botOwned`), also one made before the mark existed.
    * `subagentOf` is the thread that started this one as its subagent: a new thread gets its lineage from it.
    */
-  ensureExecutionThread(executionKey: string, name: string, projectId?: string, ownership?: { parentTaskId: string; runId?: string; subagentOf?: string }, opts?: { localOnly?: boolean; botOwned?: boolean; automationManager?: boolean; unwritten?: boolean; permissionMode?: PermissionMode }): Thread {
+  ensureExecutionThread(executionKey: string, name: string, projectId?: string, ownership?: { parentTaskId: string; runId?: string; subagentOf?: string }, opts?: { localOnly?: boolean; botOwned?: boolean; unwritten?: boolean; permissionMode?: PermissionMode }): Thread {
     const project = projectId ? this.projectManager.getProject(projectId) : undefined
     if (projectId && !project) throw new Error('Execution project is unavailable')
     const id = executionThreadId(executionKey)
@@ -1445,7 +1443,6 @@ export class ThreadDataStore extends EventEmitter {
     if (opts?.botOwned === true) initial.botOwned = true
     if (opts?.unwritten === true) initial.unwritten = true
     if (ownership?.subagentOf) initial.lineage = lineageForChild(this.getThread(ownership.subagentOf) ?? { id: ownership.subagentOf })
-    if (opts?.automationManager === true) initial.automationManager = true
     const threadDir = this.resolveThreadDir(initial)
     this.lifecycleStore.registerTask({ taskId: id, location: threadDir, parentTaskId: ownership?.parentTaskId, creating: true })
     this.ensureThreadDir(threadDir)

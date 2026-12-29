@@ -64,6 +64,8 @@ let view: AccessView
 let links: RemoteDevicesView
 let page: ReturnType<typeof daemon>
 let activity: DeviceActivity | undefined
+/** What a change there would stop. */
+let stops: object
 /** What Mac mini refuses. */
 let failing: Partial<Record<'devices.read' | 'devices.answer' | 'devices.updateStatus', () => Promise<unknown>>>
 const refusal = (code: string, message = code) => () => Promise.reject(Object.assign(new Error(message), { code }))
@@ -77,6 +79,7 @@ const thisOne = () => {
     'deviceAccess.list': (params) => (params.node ? view : { devices: [], tickable: [] }),
     'devices.read': () => failing['devices.read']?.() ?? links,
     'deviceAccess.set': there,
+    'deviceAccess.ends': () => stops,
     'deviceAccess.remove': there,
     'deviceAccess.activity': () => activity ?? Promise.reject(new Error('offline')),
     'deviceAccess.clearRules': ({ ruleId }) => ({ removed: 1, rules: ruleId ? activity!.rules.filter(({ rule }) => rule.id !== ruleId) : [] }),
@@ -93,6 +96,7 @@ const thisOne = () => {
 
 beforeEach(async () => {
   view = modes()
+  stops = {}
   const mode = (level: 'off' | 'read') => ({ access: { here: { level, change: 'now' as const } } })
   links = await told([device({ node: LAPTOP, name: 'Laptop', ...mode('read') }), device({ node: 'nod_tab', name: 'Tablet', deviceKind: 'phone', online: false, ...mode('off') })])
   activity = undefined
@@ -130,13 +134,11 @@ describe('Settings → Devices of another computer', () => {
     await open('nod_tab')
     expect([...here().querySelectorAll('[aria-checked="true"]')]).toEqual([])
     await click(choice('Full', here()))
-    await click(button('Save', here()))
     expect(sent('deviceAccess.set')).toEqual([{ node: 'nod_mac', device: 'nod_tab', level: 'full' }])
 
     await open(LAPTOP)
     await click(tick('Site', here()))
     expect(sent('deviceAccess.ends').at(-1)).toEqual({ node: 'nod_mac', device: LAPTOP, level: 'read', projects: ['app', 'site'] })
-    await click(button('Save', here()))
     expect(sent('deviceAccess.set').at(-1)).toEqual({ node: 'nod_mac', device: LAPTOP, level: 'read', projects: ['app', 'site'] })
 
     await click(document.querySelector<HTMLElement>('button[aria-label="Remove Laptop…"]'))
@@ -198,10 +200,7 @@ describe('Settings → Devices of another computer', () => {
     before()
     // The first of a few devices is open already.
     await pick()
-    const press = async () => {
-      await click(choice(mode, here()))
-      if (mode !== 'Off') await click(button('Save', here()))
-    }
+    const press = () => click(choice(mode, here()))
     const question = () => [...document.querySelectorAll('[role="dialog"]')].find((item) => text(item).includes('PC will lose Full on Mac mini'))
     await press()
     expect(text(question())).toContain(line)
@@ -215,6 +214,15 @@ describe('Settings → Devices of another computer', () => {
     expect(sent('deviceAccess.set')).toEqual([{ node: 'nod_mac', device: 'nod_pc', level: mode === 'Off' ? 'off' : 'read', ...(mode === 'Off' ? {} : { projects: null }), confirmed: true }])
     expect(isToastShown('devices-change')).toBe(true)
     expect(button('Undo')).toBeUndefined()
+  })
+
+  it('asks once when lowering this computer itself also stops work, and says both', async () => {
+    links = await told([device({ node: 'nod_pc', name: 'PC' }), device({ node: LAPTOP, name: 'Laptop' })])
+    stops = { turns: 2 }
+    await pick()
+    await click(choice('Off', here()))
+    expect(button('Save', here())).toBeUndefined()
+    expect(text(document.querySelector('[role="dialog"]'))).toContain('Stops 2 turns. Only Mac mini itself can give it back.')
   })
 
   it('asks before it removes this computer itself', async () => {
@@ -238,7 +246,6 @@ describe('Settings → Devices of another computer', () => {
     await open(LAPTOP)
     expect(text(here())).toContain('Off until you pick one.')
     await click(choice('Full', here()))
-    await click(button('Save', here()))
     expect(sent('deviceAccess.set')).toEqual([{ node: 'nod_mac', device: LAPTOP, level: 'full' }])
     expect(sent('netEngine.access.let')).toEqual([])
   })

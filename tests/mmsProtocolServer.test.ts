@@ -85,6 +85,29 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     }
   })
 
+  it('tells a window at once when a run of an automation moves on, though its job did not change', async () => {
+    const client = new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'gui' })
+    try {
+      await client.connect()
+      let told = 0
+      client.onEvent((event) => { if (event.type === 'scheduled.updated') told += 1 })
+      await client.subscribe(0)
+      const runs = (mms as unknown as { automationRuns: import('../src/mms/automations/AutomationRuns').AutomationRuns }).automationRuns
+      runs.begin({ jobId: 'job', jobName: 'Disk cleanup', occurrenceKey: 'o1', threadId: 't1', state: 'running' })
+      await vi.waitFor(() => expect(told).toBe(1))
+      runs.report({ threadId: 't1' }, { steps: [{ text: 'Check free space', state: 'doing' }] })
+      await vi.waitFor(() => expect(told).toBe(2))
+      // The scheduler tells of a run's end itself: once, not again for the run.
+      const { scheduled } = mms as unknown as { scheduled: { emitUpdated(): void } }
+      runs.finish({ jobId: 'job', occurrenceKey: 'o1', failed: false })
+      scheduled.emitUpdated()
+      await new Promise((resolve) => setTimeout(resolve, 400))
+      expect(told).toBe(3)
+    } finally {
+      await client.close()
+    }
+  })
+
   it('a stop that arrives while start is still running leaves nothing listening', async () => {
     await server.stop()
     const late = new MmsProtocolServer({ mms, ownerToken, version: 'test' })
