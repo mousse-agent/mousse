@@ -32,6 +32,11 @@ import { canSendText, draftMentions, draftReply, draftText, MAX_MENTIONS, mentio
 import { parseWireBotLook } from './groupBotLooks'
 import { removeUnsent } from './UnsentGroupMessages'
 import { useAskPrivately, useKeptDrafts, useNewPrivate, useUnderMessages } from './PrivateConversations'
+import { filesProblem, GroupMessageFiles, useComposerFiles, type ComposerFiles } from './GroupMessageFiles'
+import { ImageGalleryProvider } from '../../chat/components/agent-elements/image-gallery'
+import { isGroupPicture, type GroupDraftFile } from '../../../shared/groupFiles'
+import type { ChipStatus } from '../../lib/attachmentPreparation'
+import type { GroupFiles } from '../../stores/groupFiles'
 import { GroupReactionBadges, useGroupReactions, type RowReactions } from './GroupReactions'
 import { BotReactionBar } from '../bots/BotReactions'
 import { GroupQuestionCard, groupQuestionsOf, type GroupQuestions } from './GroupQuestionCard'
@@ -72,9 +77,10 @@ export function formatReplyQuote(sender: string, text: string): string {
 }
 
 /** What a message says in words: a bot's question without its codes, and nothing of what the message quotes itself. */
-function ownWords({ botId, text }: GroupDisplayMessage): string {
+function ownWords({ botId, text, files, fallback }: GroupDisplayMessage, drafts: readonly GroupDraftFile[] = []): string {
   const asked = botId ? readGroupQuestion(text) : undefined
-  return asked ? asked.lead || asked.question.question : sentMessageWords(text)
+  if (asked) return asked.lead || asked.question.question
+  return (fallback || !text.trim() ? '' : sentMessageWords(text)) || (files ?? drafts).map((file) => file.name).join(', ')
 }
 
 function senderName({ botId, memberId }: Pick<GroupDisplayMessage, 'botId' | 'memberId'>, group: Pick<GroupInfo, 'members' | 'bots'>): string {
@@ -187,6 +193,9 @@ function GroupMessageRow({
   under,
   branches,
   reactions,
+  drafts,
+  files,
+  onSize,
   onShowQuote
 }: {
   groupId: string
@@ -212,6 +221,10 @@ function GroupMessageRow({
   branches?: ReactNode
   /** Absent where nobody can react: in a private conversation, or without a client and server that keep reactions. */
   reactions?: RowReactions
+  /** The files of a message this window wrote, until it is read back. */
+  drafts?: readonly GroupDraftFile[]
+  files?: GroupFiles
+  onSize: () => void
   onShowQuote: (quote: string) => void
 }) {
   const [stepsOpen, setStepsOpen] = useState(false)
@@ -220,14 +233,18 @@ function GroupMessageRow({
   useBubbleTime(bubble, tools)
   const isBot = Boolean(message.botId)
   const asked = isBot ? readGroupQuestion(message.text) : undefined
-  const { text } = message
+  // The line that stands in for files is for an app that shows none.
+  const text = message.fallback ? '' : message.text
+  const attached = files && (message.files || drafts) && (
+    <GroupMessageFiles files={message.files} drafts={drafts} source={files} at={{ groupId, channelId, messageId: message.messageId }} onSize={onSize} />
+  )
   const isOwn = !isBot && message.memberId === group.myMemberId
   const senderBot = message.botId ? group.bots.find((b) => b.botId === message.botId) : undefined
   const sender = senderName(message, group)
   const senderLook = isBot ? parseWireBotLook(senderBot?.look) : undefined
   // Bot run details only ever show for bot messages that carry them; person messages never show them.
   const runMeta = isBot ? message.botRun : undefined
-  const reply = () => onReply({ messageId: message.messageId, sender, text: replyOpening(ownWords(message)) })
+  const reply = () => onReply({ messageId: message.messageId, sender, text: replyOpening(ownWords(message, drafts)) })
   const hasSteps = Boolean(runMeta && ((runMeta.chips?.length ?? 0) > 0 || (runMeta.commands?.length ?? 0) > 0))
   const clampTools = () => {
     if (tools.current) clampBotTools(tools.current)
@@ -278,13 +295,14 @@ function GroupMessageRow({
         <div className="bot-you-line">
           <span className="bot-you-actions">
             {reactionBar}
-            <CopyButton text={text} />
+            {text && <CopyButton text={text} />}
             {canReply && !outgoing && <ReplyButton onReply={reply} />}
             {askPrivately}
             {bringIt}
           </span>
           <div className="bot-you-content">
             <div ref={bubble} tabIndex={reactionBar ? -1 : undefined} data-mousse="user-message" className="bot-you-bubble">
+              {attached}
               <div className="group-message-text" dir="auto">
                 <WithSentQuotes text={text} render={withThreadChips} onShowQuote={onShowQuote} />
               </div>
@@ -340,6 +358,7 @@ function GroupMessageRow({
                 <strong>{sender}</strong>
               </span>
             )}
+            {attached}
             {message.mark?.earlierTo && <p className="group-mark">Earlier today, to “{message.mark.earlierTo}”</p>}
             <div className="group-message-text" dir="auto" data-read-aloud-key={`group:${groupId}:${channelId}:${message.messageId}`}>
               {asked ? asked.lead : isBot ? text : <WithSentQuotes text={text} render={plainWords} onShowQuote={onShowQuote} />}
@@ -367,11 +386,13 @@ function GroupMessageRow({
           <span ref={tools} className="bot-message-tools">
             {reactionBar}
             <span className="bot-message-actions">
-              <ReadAloudButton
-                speechKey={`group:${groupId}:${channelId}:${message.messageId}`}
-                markdown={text}
-              />
-              <CopyButton text={text} />
+              {text && (
+                <ReadAloudButton
+                  speechKey={`group:${groupId}:${channelId}:${message.messageId}`}
+                  markdown={text}
+                />
+              )}
+              {text && <CopyButton text={text} />}
               {canReply && <ReplyButton onReply={reply} />}
               {askPrivately}
               {bringIt}
@@ -489,7 +510,8 @@ export function GroupChatComposer({
   label = 'Message #' + view.channel.name,
   privacy,
   onReply,
-  lastPrompt
+  lastPrompt,
+  files
 }: {
   chat: Pick<ProfileChat, 'store' | 'key' | 'edit'> & { send(view: GroupView, text: string, anyway?: boolean): unknown }
   view: GroupView
@@ -500,6 +522,8 @@ export function GroupChatComposer({
   /** Changes what the box replies to; absent where a box takes no replies. */
   onReply?: (reply: GroupReply | undefined) => void
   lastPrompt?: () => string | undefined
+  /** Absent where a message carries none: in a private conversation. */
+  files?: ComposerFiles
 }) {
   const disabled = off || !!privacy?.sending
   const closed = !!privacy?.closed
@@ -517,7 +541,22 @@ export function GroupChatComposer({
     [composerArea]
   )
   const notKept = useStore(chat.store, (s) => s.notKept.get(chat.key(view)))
-  const isValid = useCallback((text: string) => canSendText(text, reply), [reply])
+  const held = files?.held
+  const isValid = useCallback((text: string) => canSendText(text, reply, held), [reply, held])
+  const attachedFiles = useMemo(() => held?.map((one) => one.attached), [held])
+  const attachmentStatus = useMemo(
+    () => new Map((held ?? []).flatMap((one): [string, ChipStatus][] =>
+      one.state === 'adding' ? [[one.attached.id, { tone: 'pending', label: 'Adding', title: 'Getting it ready to send.' }]]
+        : one.state === 'failed' ? [[one.attached.id, { tone: 'error', label: 'Not added', title: 'Try again, or remove it.' }]] : [])),
+    [held]
+  )
+  const problem = held && filesProblem(held)
+  // A message goes with all of its files or not at all, and never around the lock.
+  const filesHold = !held?.length ? null
+    : closed ? 'Files can’t be sent privately yet'
+      : problem ? 'Try the file again, or remove it'
+        : held.some((one) => one.state === 'adding') ? 'Getting the files ready'
+          : !files!.offered ? 'This Group can’t take files right now' : null
   const valid = !tooMany && isValid(draft)
   const tooLong = !valid && groupMessageTooLong(sentText(draft, reply))
 
@@ -562,10 +601,10 @@ export function GroupChatComposer({
   const sendPrivately = privacy?.send
   const ready = !!privacy?.ready
   const send = useCallback((anyway?: boolean) => {
-    if (!valid || disabled) return
+    if (!valid || disabled || filesHold) return
     if (!closed) void chat.send(view, draft, anyway)
     else if (ready) sendPrivately?.()
-  }, [valid, disabled, chat, view, draft, closed, ready, sendPrivately])
+  }, [valid, disabled, filesHold, chat, view, draft, closed, ready, sendPrivately])
   const handleSend = useCallback(() => send(), [send])
 
   const notices = (
@@ -581,6 +620,10 @@ export function GroupChatComposer({
           actions={[{ label: 'Keep as text', disabled, onClick: () => chat.edit(view, draft, { start: 0, end: draft.length }) }]}
         />
       )}
+      {closed && !!held?.length && (
+        <ComposerNotice tone="info" title="Files can’t be sent privately yet." actions={[{ label: 'Remove files', disabled, onClick: () => files!.set([]) }]} />
+      )}
+      {!closed && problem && <ComposerNotice tone="error" wrap title={problem} actions={[{ label: 'Try again', disabled, onClick: files!.retry }]} />}
       {tooLong && <ComposerNotice tone="error" title="Shorten your message to send it." />}
       {valid && notKept && !closed && (
         <ComposerNotice
@@ -589,7 +632,7 @@ export function GroupChatComposer({
           {...NOT_KEPT[notKept]}
           actions={
             notKept === 'unprotected' || notKept === 'unsaved'
-              ? [{ label: 'Send anyway', primary: true, disabled, onClick: () => send(true) }]
+              ? held?.length ? [{ label: 'Try again', primary: true, disabled, onClick: () => send() }] : [{ label: 'Send anyway', primary: true, disabled, onClick: () => send(true) }]
               : []
           }
         />
@@ -608,8 +651,14 @@ export function GroupChatComposer({
         onInputChange={handleInputChange}
         ariaLabel={closed && privacy?.toggle ? 'Ask privately' : label}
         placeholder={closed && privacy?.toggle ? 'Ask privately' : label}
-        // A Group message is text only so far: offering files here would lose them.
-        allowAttachments={false}
+        // Offered only where the Group's client and server both take files: anywhere else they would be lost.
+        allowAttachments={!!files?.offered && !closed}
+        attachedFiles={attachedFiles}
+        onAttachedFilesChange={files?.set}
+        attachmentStatus={attachmentStatus}
+        // A file makes Send ready by itself: what else is wrong with the message has to hold it here.
+        sendBlocked={filesHold ?? (held?.length && !valid ? 'Shorten your message to send it' : null)}
+        messageLimit={16 * 1024}
         quotesInMemory
         reply={reply && onReply && {
           text: `${reply.sender}: ${reply.text}`,
@@ -692,6 +741,7 @@ export function GroupTranscript({
   under,
   replies,
   reactions,
+  files,
   lead,
   label = '#' + channel.name + ' messages'
 }: {
@@ -709,6 +759,7 @@ export function GroupTranscript({
   /** Conversations about a message, which branch off right under it. */
   replies?: UnderMessage
   reactions?: RowReactions
+  files?: GroupFiles
   /** Before the first message. */
   lead?: ReactNode
   label?: string
@@ -771,6 +822,19 @@ export function GroupTranscript({
     place.current = row && { messageId: row.dataset.row!, offset: row.getBoundingClientRect().top - top }
     chat.keepPlace(place.current)
   }
+  // A picture took its room: who reads the latest messages stays with them.
+  const onSize = () => {
+    if (log.current && !place.current) log.current.scrollTop = log.current.scrollHeight
+  }
+  /** The pictures here that are read, for stepping through them. */
+  const pictures = () =>
+    visible.flatMap(({ message }) =>
+      (message.files ?? []).filter(isGroupPicture).flatMap((file) => {
+        const of = { groupId: channel.groupId, channelId: channel.channelId, messageId: message.messageId, file }
+        const url = files?.shown(of)
+        return url ? [{ id: [of.groupId, of.channelId, of.messageId, file.index].join('/'), url, filename: file.name }] : []
+      })
+    )
   // Retention removed messages before the first one shown here.
   const removed = history?.floor !== undefined && history.floor !== '0'
   return (
@@ -787,7 +851,8 @@ export function GroupTranscript({
       {lead}
       {removed && <p className="chat-start-hint">Older messages were removed.</p>}
       {empty && !visible.length && !removed && <p className="chat-start-hint">No messages yet.</p>}
-      {visible.map(({ key: rowKey, message, mentions: carried, outgoing: unconfirmed }, index) => {
+      <ImageGalleryProvider images={pictures}>
+      {visible.map(({ key: rowKey, message, mentions: carried, outgoing: unconfirmed, files: drafts }, index) => {
           const place = places[index]!
           return (
             <Fragment key={rowKey}>
@@ -813,11 +878,15 @@ export function GroupTranscript({
                 under={under?.(message)}
                 branches={replies?.(message)}
                 reactions={reactions}
+                drafts={drafts}
+                files={files}
+                onSize={onSize}
                 onShowQuote={(quote) => showMessageIn(log.current, quotedMessage(quote, visible.slice(0, index).map((r) => r.message), { members: history?.members ?? [], bots: history?.bots ?? [] })?.messageId)}
               />
             </Fragment>
           )
         })}
+      </ImageGalleryProvider>
     </div>
   )
 }
@@ -1034,6 +1103,7 @@ export function GroupConversation({
     }
   }, [chat, view, id])
   const reactions = useGroupReactions(chat, view, history?.messages)
+  const boxFiles = useComposerFiles(chat, view)
   const ask = useAskPrivately(chat, view)
   const own = useUnderMessages(view, undefined, history?.messages, ask, chat)
   const privacy = useNewPrivate(chat, view)
@@ -1064,6 +1134,7 @@ export function GroupConversation({
         under={under}
         replies={own.replies}
         reactions={reactions}
+        files={chat.files}
       />
       {own.rest}
       {(status !== 'ready' || live === 'reconnecting' || live === 'full' || notLive) && (
@@ -1095,6 +1166,7 @@ export function GroupConversation({
           privacy={privacy}
           onReply={handleReply}
           lastPrompt={lastPrompt}
+          files={boxFiles}
         />
       )}
     </>
