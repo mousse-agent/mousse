@@ -54,14 +54,14 @@ const must = (ok, why) => {
 const server = new Server({ binary: resolve(option.server), folder: place('server'), log: log('server') })
 const desktop = new Desktop({ home: place('mina'), log: log('app') })
 const picture = (name) => desktop.picture(join(out, name + '.png'))
-const dialog = () => desktop.js(`document.querySelector('[role=dialog]')?.innerText.replace(/\\n+/g, ' / ') ?? ''`)
+const dialog = () => desktop.js(`document.querySelector('[role=dialog], .bot-about-page')?.innerText.replace(/\\n+/g, ' / ') ?? ''`)
 const screen = () => desktop.js(`(() => {
   const cut = (s) => (s.length > 600 ? s.slice(0, 600) + '…' : s)
   const clean = (s) => (s ?? '').replace(/\\s+/g, ' ').trim()
   const dlg = document.querySelector('[role=dialog]')
   if (dlg) return 'dialog: ' + cut(clean(dlg.innerText))
   const head = clean(document.querySelector('.group-conversation .chat-conversation-header')?.innerText)
-  const side = [...document.querySelectorAll('.group-details, .group-settings')].map((el) => (el.getAttribute('aria-label') ?? '') + ': ' + clean(el.innerText)).join(' | ')
+  const side = [...document.querySelectorAll('.group-details, .group-settings, .group-agent')].map((el) => (el.getAttribute('aria-label') ?? '') + ': ' + clean(el.innerText)).join(' | ')
   const alert = [...document.querySelectorAll('[role=alert]')].filter((el) => el.checkVisibility()).map((el) => clean(el.innerText)).join(' | ')
   return cut([head && 'header: ' + head, side, alert && 'alert: ' + alert].filter(Boolean).join(' || ') || clean(document.body?.innerText))
 })()`)
@@ -81,6 +81,15 @@ async function press(role, name, inside = 'body') {
   await desktop.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
   for (const type of ['mousePressed', 'mouseReleased']) await desktop.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 })
   await sleep(300)
+}
+/** A bot's Agent settings, on the page of who can use it. */
+async function openAccess(name) {
+  await desktop.click('Agent settings of ' + name)
+  await until('its settings are there', 20_000, async () => (await desktop.js(`(() => {
+    const row = document.querySelector('.group-agent [data-about-page="use"]')
+    row?.click()
+    return !!row
+  })()`)) || undefined)
 }
 /** A change that the system confirms (simulated), pressed once. It has to be over with that one press. */
 async function confirmed(button, { allowUnplaced = false } = {}) {
@@ -159,12 +168,14 @@ try {
 
   await check('a bot that nobody was given says Nobody, and a member is told nothing', async () => {
     await desktop.click('Channel info')
-    await desktop.click('What Ledger can do')
+    await openAccess('Ledger')
     await until('the sheet is there', 20_000, async () => /Answer questions/.test(await dialog()) || undefined)
     const chosen = await desktop.js(`document.querySelector('[role=radiogroup][aria-label="Answer questions"] [aria-checked=true]')?.textContent`)
     must(chosen === 'Nobody', 'the sheet says ' + chosen)
     await picture('2-nobody')
-    await desktop.click('Close')
+    await desktop.click('Back')
+    await picture('2b-agent-settings')
+    await desktop.click('Close Agent settings')
     const told = await as('jo', ({ ask }) => ask('groups.rights.read', { botId: ledger }))
     must(told.set === false && !told.abilities.length && !told.canEdit, 'Jo is told ' + JSON.stringify(told))
   })
@@ -181,8 +192,8 @@ try {
 
   await check('a bot is given to that role with one press, and only its people may ask', async () => {
     await desktop.openChannel('Harbour Bakery', 'design')
-    if (!(await desktop.has('What Ledger can do'))) await desktop.click('Channel info')
-    await desktop.click('What Ledger can do')
+    if (!(await desktop.has('Agent settings of Ledger'))) await desktop.click('Channel info')
+    await openAccess('Ledger')
     await until('the sheet is there', 20_000, async () => /Answer questions/.test(await dialog()) || undefined)
     await press('radio', 'Choose', '[role=radiogroup][aria-label="Answer questions"]')
     await desktop.click('Add a role or a person: Answer questions')
@@ -273,7 +284,7 @@ try {
   await check('one of her own bots joins once, with only what she gave', async () => {
     await desktop.request('bots.create', { look: { colour: 'teal', accessory: 'glasses' }, name: 'Travel planner', description: 'Finds trips', clientRequestId: id() })
     await desktop.openChannel('Harbour Bakery', 'design')
-    if (!(await desktop.has('What Ledger can do'))) await desktop.click('Channel info')
+    if (!(await desktop.has('Agent settings of Ledger'))) await desktop.click('Channel info')
     await desktop.click('Add a bot')
     await desktop.click('Add my bot')
     await desktop.click('Your bot')
