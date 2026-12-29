@@ -10,7 +10,7 @@ import { DraftCard, DraftOnLine, NEW_BOT_KEY } from '../DraftCard'
 import { viewerTimeZone } from '../automationTime'
 import { useAutomationLibrary } from '../WhoDoPickers'
 import { discardDraft, editDetails, setDraftProject, setDraftWhen, setDraftWho, turnOnDraft } from './draftActions'
-import { openAutomationRuns, refreshIfOld, useInboxStore } from './inboxStore'
+import { openAutomationRuns, refreshInbox, useInboxStore } from './inboxStore'
 import './inbox.css'
 
 /** The tool whose result is a draft card in the chat. */
@@ -44,9 +44,14 @@ export function ChatDraftCard({ input, output, status }: CustomToolRendererProps
   const viewerZone = useMemo(viewerTimeZone, [])
   const draftId = draftIdOf(input, output)
 
-  useEffect(() => { void refreshIfOld(3_000) }, [draftId, status])
+  const writing = status === 'pending' || status === 'streaming'
+  /** The automations were read after the draft was saved: one not among them is gone. */
+  const [current, setCurrent] = useState(false)
+  useEffect(() => {
+    if (!writing) void refreshInbox().then(() => setCurrent(!useInboxStore.getState().loadError))
+  }, [draftId, writing])
 
-  if (status === 'pending' || status === 'streaming') {
+  if (writing) {
     return <p className="inbox-draft-writing" data-testid="chat-draft-writing"><Loader2 size={13} strokeWidth={1.8} className="inbox-spin" aria-hidden="true" />Writing a draft…</p>
   }
   if (status === 'error') return <p className="inbox-draft-writing" data-testid="chat-draft-failed">The draft was not saved.</p>
@@ -60,7 +65,7 @@ export function ChatDraftCard({ input, output, status }: CustomToolRendererProps
     ?? items.find((entry) => entry.kind === 'job' && name !== undefined && entry.name === name && fromThisChat(entry.id))
     ?? (!draftId && !name ? [...items].reverse().find((entry) => entry.kind === 'job' && fromThisChat(entry.id)) : undefined)
   const now = new Date()
-  if (!index) return <p className="inbox-draft-writing" data-testid="chat-draft-loading">Reading the draft…</p>
+  if (!index || (!item && !current)) return <p className="inbox-draft-writing" data-testid="chat-draft-loading">Reading the draft…</p>
   if (!item) return <p className="inbox-draft-gone" data-testid="chat-draft-gone">{name ? `“${name}” was discarded.` : 'This draft was discarded.'}</p>
   if (!item.draft) return <DraftOnLine item={item} now={now} viewerZone={viewerZone} onOpen={() => openAutomationRuns(item.id)} testId="chat-draft-on" />
   const context = inbox?.meta.find((meta) => meta.jobId === item.id)?.context ?? (typeof input.context === 'string' ? input.context : undefined)

@@ -2,7 +2,7 @@
 // project dots) and what the page shows (the automation and run it has open, the filter, Edit).
 import { create } from 'zustand'
 import type { AutomationIndex, AutomationItem } from '../../../../shared/automations'
-import type { AutomationInbox, InboxCounts, InboxRun, RunAnswer, TuningNote } from '../../../../shared/automationInbox'
+import { isLiveRunState, type AutomationInbox, type InboxCounts, type InboxRun, type RunAnswer, type TuningNote } from '../../../../shared/automationInbox'
 import { createAutomationsClient, type AutomationsClient } from '../../../services/automationsClient'
 import { createPersonalBotsClient } from '../../../services/personalBotsClient'
 import { useAppStore } from '../../../stores/appStore'
@@ -20,8 +20,6 @@ interface InboxState {
   inbox: AutomationInbox | null
   counts: InboxCounts | null
   loadError: string | null
-  /** When the daemon was last read, to read again only when the copy is old. */
-  loadedAt: number
   filter: InboxFilter
   /** The automation the page has open. */
   openId: string | null
@@ -33,7 +31,7 @@ interface InboxState {
 }
 
 export const EMPTY_INBOX: InboxState = {
-  index: null, inbox: null, counts: null, loadError: null, loadedAt: 0, filter: {}, openId: null, runId: null, editing: false, actionError: null
+  index: null, inbox: null, counts: null, loadError: null, filter: {}, openId: null, runId: null, editing: false, actionError: null
 }
 
 export const useInboxStore = create<InboxState>(() => EMPTY_INBOX)
@@ -61,7 +59,7 @@ export function refreshInbox(): Promise<void> {
   }
   const api = inboxClient()
   reading = Promise.all([api.list(), api.inbox(), api.counts()])
-    .then(([index, inbox, counts]) => { useInboxStore.setState({ index, inbox, counts, loadError: null, loadedAt: Date.now() }) })
+    .then(([index, inbox, counts]) => { useInboxStore.setState({ index, inbox, counts, loadError: null }) })
     .catch((cause) => { useInboxStore.setState({ loadError: errorText(cause) }) })
     .finally(() => {
       reading = null
@@ -79,11 +77,6 @@ export async function refreshCounts(): Promise<void> {
   } catch {
     // The dots keep their last numbers.
   }
-}
-
-/** Reads again unless the copy is newer than `maxAgeMs`. */
-export function refreshIfOld(maxAgeMs = 10_000): Promise<void> {
-  return Date.now() - useInboxStore.getState().loadedAt > maxAgeMs ? refreshInbox() : Promise.resolve()
 }
 
 async function act(work: () => Promise<unknown>): Promise<void> {
@@ -163,9 +156,11 @@ export const closeQuestion = (runId: string) => act(() => inboxClient().resolve(
 export const calibrateRun = (runId: string, kind: TuningNote['kind']) => act(() => inboxClient().calibrate(runId, kind))
 export const removeTuning = (noteId: string) => act(() => inboxClient().removeTuning(noteId))
 
+/** Starts an automation and shows that run, also when an earlier one still asks. */
 export async function runNow(id: string): Promise<void> {
-  openAutomation(id)
   await act(() => window.mousse.scheduled.run(id))
+  const live = useInboxStore.getState().inbox?.runs.find((run) => run.jobId === id && isLiveRunState(run.state))
+  if (useInboxStore.getState().openId === id) openAutomation(id, live?.id)
 }
 
 /** Pauses an automation until the person resumes it, or resumes it (its bot, when that is what is paused). */

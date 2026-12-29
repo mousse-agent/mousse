@@ -1,14 +1,14 @@
 // The mailbox's right side: one automation at one of its runs. What came of it first, then its steps with what it said
 // and made under the last one, then its other runs. Its files open as tabs beside the run.
 import { useEffect, useState, type ReactNode } from 'react'
-import type { InboxRun } from '../../../../shared/automationInbox'
+import { isLiveRunState, type InboxRun } from '../../../../shared/automationInbox'
 import { Check, History, Loader2, MessageQuestion, MessageSquare, Paperclip, Play, Repeat, X } from '../../../lib/icons'
 import type { HandedFileTarget } from '../../../stores/filesStore'
 import { useAppStore } from '../../../stores/appStore'
 import { HandedFileTab } from '../../handedFiles/HandedFileViewer'
 import { RowMenu, type RowMenuItem } from '../../integrations/RowMenu'
 import { rowSentence } from '../DraftCard'
-import { asks, clock, markOf, nextText, reached, runLine, runTime, shownSteps, type MailRow, type ShownStep } from './inboxModel'
+import { answersOf, asks, clock, markOf, nextText, reached, runLine, runTime, shownSteps, type MailRow, type ShownStep } from './inboxModel'
 import { answerRun, calibrateRun, closeQuestion, openAutomation, openEdit, runNow, togglePause, useInboxStore } from './inboxStore'
 import { fileIcon, RunAnswer } from './RunAnswer'
 import { AutomationIcon, Mark } from './RunParts'
@@ -32,11 +32,11 @@ export function RunPane({ row, run }: { row: MailRow; run: InboxRun | undefined 
   }
   // Another run of it in front: the run shows, its files stay a tab away.
   useEffect(() => { setFileId(null) }, [run?.id])
-  // Esc goes from a file back to the run, before it closes the page.
+  // Esc goes from a file back to the run, before it closes the page. The pane stays mounted while the page is closed.
   useEffect(() => {
     if (!fileId) return
     const key = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector('[role="dialog"], [role="menu"]')) return
+      if (event.key !== 'Escape' || event.defaultPrevented || !useAppStore.getState().scheduledOpen || document.querySelector('[role="dialog"], [role="menu"]')) return
       event.preventDefault()
       event.stopPropagation()
       setFileId(null)
@@ -82,12 +82,12 @@ export function PaneBar({ row, run, tabs, go }: { row: MailRow; run?: InboxRun; 
   const place = go ?? (run && (run.threadId || run.botId) ? { label: `Continue in ${runBotName(run, item) ?? (threadName || 'its thread')}`, open: () => void continueRun(run) } : undefined)
   const offline = Boolean(item?.computer.offline)
   const why = offline ? { title: `${item!.computer.name} is offline` } : {}
-  const live = run && !run.endedAt
+  const live = row.runs.some((entry) => isLiveRunState(entry.state))
   const noted = (kind: 'noisy' | 'missed') => Boolean(run && tuning?.some((note) => note.runId === run.id && note.kind === kind))
   const tell = (kind: 'noisy' | 'missed', label: string): RowMenuItem => ({
     label, testId: `mail-${kind}`, onSelect: () => void calibrateRun(run!.id, kind), ...(noted(kind) ? { detail: 'Noted. Press to take it back' } : {})
   })
-  const start = item && !item.draft ? { disabled: offline || Boolean(live), ...why, onSelect: () => void runNow(item.id) } : undefined
+  const start = item && !item.draft ? { disabled: offline || live, ...why, onSelect: () => void runNow(item.id) } : undefined
   const menu: RowMenuItem[] = [
     ...(start && tabs ? [{ label: 'Run now', testId: 'mail-menu-run', ...start }] : []),
     ...(run && asks(run) && run.endedAt ? [{ label: 'Mark as answered', testId: 'mail-close-question', onSelect: () => void closeQuestion(run.id) }] : []),
@@ -136,7 +136,7 @@ function RunBody({ row, run, onFile }: { row: MailRow; run: InboxRun; onFile: (f
   return (
     <>
       <div className="mail-result" data-mark={mark} data-testid="mail-result" role="status"><Mark mark={mark} size={16} /><span title={runLine(run)}>{asks(run) ? run.summary ?? runLine(run) : runLine(run)}</span></div>
-      {mark === 'ask' ? <Question run={run} /> : null}
+      {mark === 'ask' ? <Question run={run} runs={row.runs} /> : null}
       {mark === 'bad' && run.id === row.runs[0]?.id && row.item ? (
         <div className="mail-acts"><button type="button" className="mail-btn" disabled={row.item.computer.offline} onClick={() => void runNow(row.id)}><Repeat size={14} aria-hidden="true" />Run again</button></div>
       ) : null}
@@ -171,15 +171,16 @@ function StepDot({ state }: { state: ShownStep['state'] }) {
 }
 
 /** The answers it suggests, each sent to its thread as the person's message; without any, the way there. */
-function Question({ run }: { run: InboxRun }) {
+function Question({ run, runs }: { run: InboxRun; runs: readonly InboxRun[] }) {
   const [sent, setSent] = useState<string | null>(null)
   if (!run.threadId) return null
-  if (!run.endedAt || run.botId || !run.options?.length) {
+  const answers = answersOf(run, runs)
+  if (!answers.length) {
     return <div className="mail-acts"><button type="button" className="mail-btn mail-main" data-testid="mail-answer-there" onClick={() => void continueRun(run)}><MessageQuestion size={14} aria-hidden="true" />Answer</button></div>
   }
   return (
     <div className="mail-acts" role="group" aria-label="Answer">
-      {run.options.map((option, index) => (
+      {answers.map((option, index) => (
         <button key={option} type="button" className={`mail-btn ${index ? 'mail-plain' : 'mail-main'}`} data-testid="mail-option" disabled={sent !== null} aria-busy={sent === option || undefined}
           onClick={() => { setSent(option); void answerRun(run, option).finally(() => setSent(null)) }}>
           {option}

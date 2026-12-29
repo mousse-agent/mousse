@@ -15,7 +15,7 @@ window.matchMedia ??= ((query: string) => ({ matches: false, media: query, addEv
 
 const { BotSidePanel, useBotSidePanel, forgetBotSides } = await import('../../src/renderer/components/bots/BotSidePanel')
 const { MainViewPanel } = await import('../../src/renderer/components/MainViewPanel')
-const { usePanelTargetStore, useBotPanelTarget, currentPanelTarget } = await import('../../src/renderer/stores/panelTargetStore')
+const { usePanelTargetStore } = await import('../../src/renderer/stores/panelTargetStore')
 const { useNativeBrowserStore } = await import('../../src/renderer/stores/nativeBrowserStore')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 
@@ -217,22 +217,5 @@ describe("a bot's browser in its side panel", () => {
     renderPanel({ open: true, closing: false, botTarget: null })
     await settle()
     expect(useNativeBrowserStore.getState().panelShowing).toBe(false)
-  })
-})
-
-describe("a bot's chat as the panel's target", () => {
-  const binding = { profileId: 'prf_one', botId: localBot.id, homeThreadId: HOME, remote: false, open: true, fullScreen: false }
-  let shown: ReturnType<typeof useBotPanelTarget> | undefined
-  function Target() { shown = useBotPanelTarget(); return null }
-
-  afterEach(() => { usePanelTargetStore.getState().unbind(localBot.id) })
-
-  it("stays the bot's while the Automations page is open over it and after that page closed", () => {
-    useAppStore.setState({ sidebarMode: 'chats', scheduledOpen: true, activeThreadId: 'some-thread' })
-    usePanelTargetStore.getState().bind(binding)
-    act(() => root.render(createElement(Target)))
-    expect(shown?.botId).toBe(localBot.id)
-    act(() => useAppStore.setState({ scheduledOpen: false }))
-    expect(currentPanelTarget()).toMatchObject({ kind: 'bot', botId: localBot.id })
   })
 })

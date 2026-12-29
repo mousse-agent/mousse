@@ -27,10 +27,9 @@ export function runBotName(run: InboxRun, item: AutomationItem | undefined): str
  * agent writes the draft, which shows there and on the Automations page. `prompt`: words to run again (Repeat this…).
  */
 export async function startAutomation({ prompt = '', projectId }: { prompt?: string; projectId?: string } = {}): Promise<void> {
-  await (projectId ? createAndSelectProjectThread(projectId) : createAndSelectThread())
+  const threadId = await (projectId ? createAndSelectProjectThread(projectId) : createAndSelectThread())
   const store = useAppStore.getState()
-  const threadId = store.activeThreadId
-  if (store.composerDrafts[threadId ?? '__blank__']?.trim()) return
+  if (!threadId || store.composerDrafts[threadId]?.trim()) return
   store.setComposerDraft(threadId, `New automation: ${prompt}`)
   useAppStore.setState((state) => ({ newChatFocusKey: state.newChatFocusKey + 1 }))
 }

@@ -30,6 +30,15 @@ export function asks(run: Pick<InboxRun, 'items'>): boolean {
   return run.items.some((item) => !item.resolvedAt && item.assignee.kind === 'person' && item.kind !== 'failed' && item.kind !== 'look')
 }
 
+/**
+ * The answers to press for a question of `run`, each sent to its thread as the person's words. None for one that asks
+ * again further down the same thread: words written there answer that one.
+ */
+export function answersOf(run: InboxRun, runs: readonly InboxRun[]): readonly string[] {
+  const later = runs.some((other) => other.number > run.number && other.threadId === run.threadId && asks(other))
+  return run.endedAt && !run.botId && !later ? run.options ?? [] : []
+}
+
 export function markOf(run: InboxRun): RunMark {
   if (asks(run)) return 'ask'
   if (run.state === 'running') return 'run'
@@ -44,11 +53,12 @@ const wrongStep = (run: InboxRun): RunStep | undefined => run.steps?.find((step)
 export const unread = (run: InboxRun): boolean => Boolean(run.endedAt) && !run.seenAt && run.level !== 'quiet'
 
 /**
- * The run a row shows: the one going on, else one that waits for an answer, else the newest the person has not read (a
- * quiet one after it does not hide it), else the newest. `kept`: runs read since the page opened, which stay shown.
+ * The run a row shows: one that waits for an answer (it stays until it has one, whatever ran since), else the one going
+ * on, else the newest the person has not read (a quiet one after it does not hide it), else the newest. `kept`: runs
+ * read since the page opened, which stay shown.
  */
 export function shownRun(runs: readonly InboxRun[], kept: ReadonlySet<string>): InboxRun | undefined {
-  return runs.find((run) => isLiveRunState(run.state)) ?? runs.find(asks) ?? runs.find((run) => unread(run) || kept.has(run.id)) ?? runs[0]
+  return runs.find(asks) ?? runs.find((run) => isLiveRunState(run.state)) ?? runs.find((run) => unread(run) || kept.has(run.id)) ?? runs[0]
 }
 
 /**

@@ -8,10 +8,13 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AutomationIndex, AutomationItem } from '../../src/shared/automations'
 import type { AutomationInbox, InboxRun, RunAnswer } from '../../src/shared/automationInbox'
-import { mailRows, markOf, runLine, shownSteps } from '../../src/renderer/components/automations/inbox/inboxModel'
+import type { Thread } from '../../src/shared/types'
+import { answersOf, mailRows, markOf, runLine, shownSteps } from '../../src/renderer/components/automations/inbox/inboxModel'
 import { draftIdOf } from '../../src/renderer/components/automations/inbox/ChatDraftCard'
 import { asMarkdown } from '../../src/renderer/components/automations/inbox/RunAnswer'
 import { EMPTY_INBOX, openProjectRuns, refreshInbox, setInboxClient, useInboxStore } from '../../src/renderer/components/automations/inbox/inboxStore'
+import { startAutomation } from '../../src/renderer/components/automations/inbox/runThread'
+import { registerNavigationGuard } from '../../src/renderer/services/navigationGuards'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 
 vi.mock('../../src/renderer/components/bots/face/BotFace', () => ({ BotFace: () => null, BotFaceStill: () => null }))
@@ -66,6 +69,17 @@ describe('the rows', () => {
     const items = [automation({ id: 'disk' }), automation({ id: 'mail' })]
     expect(rowsOf([asked, read], items).map((row) => row.group)).toEqual(['new', 'earlier'])
     expect(rowsOf([asked, read], items, new Set([read.id])).map((row) => row.group)).toEqual(['new', 'new'])
+    // Also while a later run of it goes on.
+    const live = run({ jobId: 'disk', state: 'running', endedAt: undefined })
+    expect(rowsOf([live, asked], items)[0]).toMatchObject({ group: 'new', run: { id: asked.id } })
+  })
+
+  it('offers the answers of the last question in a thread only: words sent there answer that one', () => {
+    const later = run({ jobId: 'disk', options: ['Delete it'], items: question(), threadId: 'same' })
+    const first = run({ jobId: 'disk', options: ['Clear it'], items: question(), threadId: 'same' })
+    expect(answersOf(later, [later, first])).toEqual(['Delete it'])
+    expect(answersOf(first, [later, first])).toEqual([])
+    expect(answersOf(first, [{ ...later, threadId: 'own' }, first])).toEqual(['Clear it'])
   })
 
   it('drops a deleted automation a week after its last run, once that was read', () => {
@@ -235,6 +249,20 @@ describe('the mailbox', () => {
     expect(mousse.orchestrator.sendToThread.mock.calls).toEqual([['t-ask', { content: 'Delete it', await: 'ack' }]])
   })
 
+  it('shows the run started with Run now, also while an earlier one still asks', async () => {
+    const asked = run({ jobId: 'disk', level: 'needs_you', summary: 'Delete the old build?', items: question(), seenAt })
+    const mousse = await mount([asked], [automation({ id: 'disk' })])
+    mousse.scheduled.run.mockImplementationOnce(async () => {
+      service.inbox = inboxOf([run({ jobId: 'disk', state: 'running', endedAt: undefined, summary: undefined, number: 2000, steps: [{ text: 'Look at the disk', state: 'doing' }] }), asked])
+      return null
+    })
+    await click($('[data-testid="mail-run-now"]'))
+    expect(text('[data-testid="mail-result"]')).toBe('Look at the disk')
+    // Its row stays with what waits, and it can't be started twice.
+    expect($('[data-group="new"] [data-id="disk"]')).not.toBeNull()
+    expect($<HTMLButtonElement>('[data-testid="mail-run-now"]')?.disabled).toBe(true)
+  })
+
   it('shows what a run made under its last step, a short file whole, and opens it as a tab beside the run', async () => {
     const made = run({ jobId: 'triage', steps: [{ text: 'Wrote it up', state: 'done' }], files: 1, threadId: 't-made' })
     const file = { id: 'hf_1', name: 'Open issues.md', path: '/r/open-issues.md', size: 26, type: 'text' as const, caption: '1 left for you' }
@@ -312,5 +340,44 @@ describe('the draft card in a chat', () => {
     await act(async () => root.render(createElement(ChatDraftCard, { name: 'automation_draft_save', input: { summary: 'automation_draft_save', details: [] }, output: undefined, status: 'success' })))
     await act(async () => {})
     expect($('[data-testid="chat-draft-card"]')?.getAttribute('data-key')).toBe('job:d1')
+  })
+  it('reads the automations again before it says a draft is gone', async () => {
+    service = { index: indexOf([]), inbox: inboxOf([]), answers: {} }
+    ;(window as unknown as { mousse: unknown }).mousse = api()
+    await act(async () => { await refreshInbox() })
+    service.index = indexOf([draft])
+    const { ChatDraftCard } = await import('../../src/renderer/components/automations/inbox/ChatDraftCard')
+    const card = async (status: 'pending' | 'success') => {
+      act(() => root.render(createElement(ChatDraftCard, { name: 'automation_draft_save', input: { name: 'Flaky checkout check' }, output: status === 'success' ? { draftId: 'd1' } : undefined, status })))
+      const first = host.textContent
+      await act(async () => {})
+      return first
+    }
+    await card('pending')
+    expect(await card('success')).toBe('Reading the draft…')
+    expect($('[data-testid="chat-draft-card"]')?.getAttribute('data-key')).toBe('job:d1')
+    service.index = indexOf([])
+    await act(async () => { await refreshInbox() })
+    expect(text('[data-testid="chat-draft-gone"]')).toBe('“Flaky checkout check” was discarded.')
+  })
+})
+
+describe('a new automation', () => {
+  const thread = (id: string) => ({ id, title: 'New thread', status: 'idle', messages: [], agentId: 'a', createdAt: ago(1), updatedAt: ago(1), turnCount: 0 }) as unknown as Thread
+
+  it('writes only in the new chat it made, also when the person went to another one meanwhile, and nowhere when they stayed', async () => {
+    const create = vi.fn(async () => {
+      useAppStore.setState({ activeThreadId: 'mine' })
+      return thread('new')
+    })
+    ;(window as unknown as { mousse: unknown }).mousse = { ...api(), threads: { listAll: vi.fn(async () => []), select: vi.fn(async () => undefined), create } }
+    useAppStore.setState({ activeThreadId: 'mine', threads: [{ ...thread('mine'), startedAt: ago(5) }], composerDrafts: {} })
+    const release = registerNavigationGuard(() => false)
+    await startAutomation({ prompt: 'Check the disk' })
+    release()
+    expect(create).not.toHaveBeenCalled()
+    expect(useAppStore.getState().composerDrafts).toEqual({})
+    await startAutomation({ prompt: 'Check the disk' })
+    expect(useAppStore.getState().composerDrafts).toEqual({ new: 'New automation: Check the disk' })
   })
 })
