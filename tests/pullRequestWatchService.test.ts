@@ -232,6 +232,22 @@ describe('PullRequestWatchService', () => {
       expect(h.service.status('t2')).toMatchObject({ mode: 'off', state: 'off' })
     })
 
+    it('an event watch goes on in an archived thread, and starts again after its Stop; a Notify watch ends there', async () => {
+      h = setup({ threads: ['t1', 't2'] })
+      h.service.setMode('t1', 'notify')
+      const updates: string[][] = []
+      h.service.on('updated', (event) => updates.push(event.changes))
+      h.store.set('t1', { ...h.store.get('t1')!, archivedAt: '2026-10-12T01:00:00Z' })
+      h.service.onStopped(['t1'])
+      expect(h.service.status('t1').state).toBe('ended')
+      expect(h.service.ensureEventWatch('t1').mode).toBe('event')
+      await h.service.tick()
+      h.gh.checks = [{ name: 'build', status: 'COMPLETED', conclusion: 'FAILURE' }]
+      await h.tick(2 * MINUTE)
+      expect(updates.at(-1)).toEqual(['checks_failed'])
+      expect(h.service.status('t1')).toMatchObject({ mode: 'event', state: 'watching' })
+    })
+
     it('lists Notify watches after restart based on the watch file alone', async () => {
       const fixture = h = setup({ threads: ['t1', 't2'] })
       await fixture.watch('notify', 't1')

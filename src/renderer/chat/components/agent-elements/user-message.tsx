@@ -205,17 +205,15 @@ export const UserMessage = memo(function UserMessage({
   const textParts = message.parts?.filter(isTextPart) ?? [];
   const text = textParts.map((p) => p.text).join("");
   const agent = agentOriginOfMessage(message);
-  const firstUser = Boolean((message.metadata as { firstUser?: boolean } | undefined)?.firstUser);
-  const isScheduledThread = useAppStore((state) => Boolean(threadId && state.threads.find((t) => t.id === threadId)?.scheduledJobId));
-  // No site is asked about the words of a private thread, nor about what an agent wrote.
+  const byAutomation = Boolean((message.metadata as { automation?: boolean } | undefined)?.automation);
+  // No site is asked about the words of a private thread, nor about what an agent or an automation wrote.
   const isPrivate = useAppStore((state) => {
     const thread = threadId ? state.threads.find((t) => t.id === threadId) : undefined;
     return thread ? isLocalOnlyThread(thread, state.threads) : false;
   });
-  const { card, words } = useLinkCard(text, Boolean(transcriptThreadId) && !agent && !(firstUser && isScheduledThread) && !isPrivate);
-  const collapseAutomationPrompt = firstUser && !agent && isScheduledThread;
+  const { card, words } = useLinkCard(text, Boolean(transcriptThreadId) && !agent && !byAutomation && !isPrivate);
   // An agent's message or collapsed automation prompt opens in place (`OpenableRow`), so it has no fold of its own.
-  const foldable = useTallEnoughToFold(textRef, words, PROMPT_FOLD_HEIGHT, undefined, agent !== undefined || collapseAutomationPrompt);
+  const foldable = useTallEnoughToFold(textRef, words, PROMPT_FOLD_HEIGHT, undefined, agent !== undefined || byAutomation);
   const folded = foldable && !expanded;
   const foldLayout = useFoldLayout();
   // Find landing on a match in the folded part opens the prompt, so the match is not hidden under the fold.
@@ -401,7 +399,7 @@ export const UserMessage = memo(function UserMessage({
     return <AgentMessageRow messageId={message.id} origin={agent} preview={what} className={className}>{content}</AgentMessageRow>;
   }
 
-  if (collapseAutomationPrompt) {
+  if (byAutomation) {
     const what = markdownPreviewText(sentMessageWords(text)) || attachmentsPreview(images.length, [...videos.values(), ...otherFiles].map(({ filename }) => filename), references);
     return <AutomationPromptRow messageId={message.id} preview={what} className={className}>{content}</AutomationPromptRow>;
   }
