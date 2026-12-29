@@ -222,6 +222,16 @@ The bot can catch up on mentions made while Mousse was closed. Saving new settin
 from the latest message and skips older unanswered mentions. If a pause cannot be saved, retry it before
 quitting or the bot may run again at startup.
 
+### Channel rollups
+
+**Channel info > Rollup** summarizes the channel's newest messages, up to 240 or 96 KiB of text, with a model you
+choose on this computer. The messages go to that model's provider on your account. Only you see the summary. It is not
+posted or kept, and it is gone when you close Channel info. Making one marks nothing as read.
+
+A rollup reads that one channel. Private conversations and private replies are not in a channel's history, so they are
+never part of it. Your place in the channel is checked before the messages are read, again before they go to the model
+and again before you get the summary (`src/mms/groups/rollups/ChannelRollups.ts`).
+
 ### Earlier personal bots
 
 Personal bots can no longer be added to Groups. Creating a Group bot starts fresh. No earlier permission,
