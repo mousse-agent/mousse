@@ -64,8 +64,8 @@ const SHOWN_CHANNELS = 20
 /** The newest messages kept of a channel that is not on screen. The one on screen keeps all that were read. */
 const OFF_SCREEN_MESSAGES = 240
 /** While MMS can't tell whose Groups these are, it is asked again after these waits, then after the last one. */
-/** Older pages read to close a gap before starting over at the latest messages. */
-const GAP_PAGES = 4
+/** Older messages read to close a gap before starting over at the latest ones. Counted, as a page with files is short. */
+const GAP_MESSAGES = 48
 // Each profile attachment owns its own store. Display names and revisions can change.
 const channelKey = (group: GroupSummary, channelId: string) =>
   JSON.stringify([group.groupId, channelId, group.myMemberId])
@@ -743,7 +743,7 @@ function conversation(
         // Messages being read stay in place until the gap is closed. A channel just opened shows the latest at once.
         if (!open) show(id, joinGroupHistory(known, page) ?? page, view.group)
         const joined = () => !!joinGroupHistory(known, recent)
-        for (let n = 0; code === 'limit' && n < GAP_PAGES && readsOlder() && !joined() && recent.messages.length; n++) {
+        for (let back = 0; code === 'limit' && back < GAP_MESSAGES && readsOlder() && !joined() && recent.messages.length; n++) {
           const older = await ask(view, 'groups.history', {
             groupId: page.groupId,
             channelId: page.channelId,
@@ -754,6 +754,7 @@ function conversation(
           })
           const longer = older?.messages.length ? joinGroupHistory(older, recent) : null
           if (!longer) break
+          back += older!.messages.length
           recent = longer
           if (!open) extend(recent)
         }

@@ -5952,6 +5952,21 @@ it.each([[36, true], [90, false]])('while a channel is open, %i missed messages 
   expect(find('Show latest')).toBeUndefined()
 })
 
+it('joins as many missed messages when pages are short, as those with many files are', async () => {
+  let head = 3
+  const { open, push } = profileClient(['groups.history'], [], {
+    watch: true, kept: async () => kept(rows(1, 3)),
+    history: async ({ before }: { before: string }) => pageOf(rows(Math.max(1, Number(before) - 2), Number(before) - 1), { head: String(head) })
+  })
+  open.mockImplementation(serves(() => head))
+  await openDesign()
+  await settle()
+  head = 39
+  await push({ groupId: 'atlas', channelId: 'design', reason: 'message', head: '39' })
+  await settle()
+  expect(shown()).toEqual(range(1, 39))
+})
+
 it.each<[string, Parameters<typeof serves>, number[]]>([
   ['what retention removed since', [() => 3, 2], [3]],
   ['what a restored server no longer has', [() => 2], [1, 2]]
