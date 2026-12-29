@@ -725,7 +725,7 @@ function BotAwayItem({ message, open, onToggle }: { message: BotChatMessage; ope
  * writes a reply of its own, its report takes its place. `waiting`: the lead can't go on now (it waits its turn or for
  * the internet): its line shows without the dots.
  */
-interface BotLive { doing: string; more: number; work?: true; waiting?: true; wordsAbove?: true }
+interface BotLive { doing: string; more: number; work?: true; waiting?: true; wordsAbove?: true; onWords?: () => void }
 
 /**
  * How quickly a live bubble takes a new height (a wrapped line, its posted message's foot), before the speed scale: the
@@ -899,6 +899,10 @@ function BotTurnBody({ botId, botName, live, activationId, onSize, follow }: { b
   const shown = flowing || before.current
   const writing = shown !== ''
   const scale = useMotionScale()
+  const onWords = live.onWords
+  useLayoutEffect(() => {
+    if (writing) onWords?.()
+  }, [writing, onWords])
   useLayoutEffect(() => {
     onSize()
     follow?.()
@@ -1666,7 +1670,12 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   // Once the owner wrote again after its first words, those words stay above what the owner wrote (`wordsAt`, the row
   // they stand before), and the end has the typing bubble while the turn goes on.
   const replyPlace = useBotReplyPlace(bot.id)
-  const wordsAt = useMemo(() => (replyPlace ? shown.findIndex((row) => row.kind === 'message' && cameAfter(row.message, replyPlace)) : -1), [replyPlace, shown])
+  // Keep a live reply above newer owner messages only once it has actually shown words: a pre-word update still drawn
+  // as typing dots would otherwise split into two typing bubbles around a message sent while the bot is starting.
+  const [wordsBot, setWordsBot] = useState<string>()
+  if (!replyPlace && wordsBot === bot.id) setWordsBot(undefined)
+  const onWords = useCallback(() => setWordsBot((prev) => (prev === bot.id ? prev : bot.id)), [bot.id])
+  const wordsAt = useMemo(() => (replyPlace && wordsBot === bot.id ? shown.findIndex((row) => row.kind === 'message' && cameAfter(row.message, replyPlace)) : -1), [replyPlace, wordsBot, bot.id, shown])
   const wordsAbove = wordsAt >= 0
   const beforeWords = wordsAbove ? shown[wordsAt - 1] : undefined
   const wordsStart = !(beforeWords?.kind === 'message' && beforeWords.message.author === 'bot')
@@ -1679,7 +1688,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   const more = presence.more
   // A chat turn that waits for the internet says so, still; otherwise the bot's own words beside its dots.
   const chatWaits = chatLead?.waiting ? chatLead.line : undefined
-  const live = useMemo<BotLive>(() => (chatWaits !== undefined ? { doing: chatWaits, more, waiting: true } : { doing, more }), [chatWaits, doing, more])
+  const live = useMemo<BotLive>(() => (chatWaits !== undefined ? { doing: chatWaits, more, waiting: true, onWords } : { doing, more, onWords }), [chatWaits, doing, more, onWords])
   const endLive = useMemo<BotLive>(() => (wordsAbove ? { ...live, wordsAbove: true } : live), [wordsAbove, live])
   const liveMessage = useMemo<BotChatMessage>(() => ({ id: replyKeys.live, seq: -1, at: '', author: 'bot', kind: 'text', text: '', chips: [], ...(turn ? { activationId: turn } : {}) }), [replyKeys.live, turn])
   const aboveMessage = useMemo<BotChatMessage | undefined>(() => (replyKeys.above ? { ...liveMessage, id: replyKeys.above } : undefined), [replyKeys.above, liveMessage])
@@ -1860,8 +1869,9 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
             {inAway && <BotAwayItem message={message} open={awayOpen} onToggle={toggleAway} />}
           </Fragment>
           if (inAway && !awayOpen) return <Fragment key={key}>{heading}{null}</Fragment>
-          // The owner's first message under the bot's words starts a group.
+          // The owner's first message under the bot's words starts a group, and the message before them keeps its time.
           const starts = place.starts || index === wordsAt
+          const time = place.time || index === wordsAt - 1
           const sending = index >= rows.length
           // The owner's reply always shows what it answers, so its quote stays from sending to sent. The bot's reply
           // shows it unless that is the message right above it.
@@ -1870,8 +1880,8 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
           return <Fragment key={key}>
             {heading}
             {message.author === 'owner'
-              ? <OwnerMessage botId={bot.id} message={message} pending={sending} unsent={sending && unsent[message.id] === true} onRetrySend={retrySend} botName={bot.name} quote={quote} asked={message.replyTo ? byId.get(message.replyTo.id) : undefined} starts={starts} time={place.time} waits={!sending && waitsForCard(message, card)} marks={(marks ?? NO_MARKS).get(message.id)} delivery={deliveries.get(message.id)} onReply={sending || unreachable ? undefined : reply} expanded={isExpanded(message)} onToggleExpand={setMessageExpanded} />
-              : <BotMessage bot={bot} message={message} onAction={act} settled={message.error?.action?.kind === 'resume' && message.id !== resumeOn} quote={quote} starts={starts} time={place.time} onReply={reply} onApplet={openApplet}
+              ? <OwnerMessage botId={bot.id} message={message} pending={sending} unsent={sending && unsent[message.id] === true} onRetrySend={retrySend} botName={bot.name} quote={quote} asked={message.replyTo ? byId.get(message.replyTo.id) : undefined} starts={starts} time={time} waits={!sending && waitsForCard(message, card)} marks={(marks ?? NO_MARKS).get(message.id)} delivery={deliveries.get(message.id)} onReply={sending || unreachable ? undefined : reply} expanded={isExpanded(message)} onToggleExpand={setMessageExpanded} />
+              : <BotMessage bot={bot} message={message} onAction={act} settled={message.error?.action?.kind === 'resume' && message.id !== resumeOn} quote={quote} starts={starts} time={time} onReply={reply} onApplet={openApplet}
                 asked={message.replyTo ? byId.get(message.replyTo.id) : undefined} hiddenWatchers={hiddenWatchers} onRetry={message.id === retryOn ? retry : undefined} expanded={isExpanded(message)} onToggleExpand={setMessageExpanded} {...(replyKeys.keys.has(message.id) || work.keys.has(message.id) ? { follow: followEnd } : {})} />}
           </Fragment>
         // The chat turn's bubble, then the work's: a quick chat reply posts in its place above work that still goes on.
