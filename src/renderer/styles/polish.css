@@ -133,6 +133,8 @@
 
 html[data-theme='light'] {
   --ui-raised: #ffffff;
+  /* The open thread's shade is lighter here too (specular.css). */
+  --last-used-row-fill: color-mix(in srgb, var(--text-primary) 3.5%, transparent);
   /* White barely differs from the light page, so selection shades it instead. */
   --ui-selected-fill: color-mix(in srgb, var(--accent) 14%, color-mix(in srgb, var(--text-primary) 9%, var(--surface-base)));
   --ui-specular-accent: inset 0 1px 0 rgba(255, 255, 255, 0.45), inset 0 -1px 0 rgba(0, 0, 0, 0.16);
@@ -175,6 +177,7 @@ html[data-theme='light'] {
 @media (prefers-color-scheme: light) {
   html[data-theme='system'] {
     --ui-raised: #ffffff;
+    --last-used-row-fill: color-mix(in srgb, var(--text-primary) 3.5%, transparent);
     --ui-selected-fill: color-mix(in srgb, var(--accent) 14%, color-mix(in srgb, var(--text-primary) 9%, var(--surface-base)));
     --ui-specular-accent: inset 0 1px 0 rgba(255, 255, 255, 0.45), inset 0 -1px 0 rgba(0, 0, 0, 0.16);
     --ui-glint: transparent;
