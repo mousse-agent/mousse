@@ -49,7 +49,8 @@ import { BotRouter } from './routed/BotRouter'
 import { REMOTE_BOTS_DB, SqliteRemoteBots } from './routed/remoteBotStore'
 import { RemoteAutomations } from './routed/remoteAutomations'
 import { RoutedStaging } from './routed/staging'
-import { routedNetMethod } from '../../shared/bridge/routed'
+import type { ComputerGroupMethod } from '../../shared/bridge/computerGroups'
+import { routedNetMethod, type RoutedReply } from '../../shared/bridge/routed'
 import { isBotLiveKind, type LivePosition, type LiveSubject } from '../../shared/bridge/live'
 import type { Channel } from '../netEngine/session/transport'
 import { DeviceRegistry } from '../netEngine/store'
@@ -875,6 +876,19 @@ export class BridgeProfileService {
     this.routes.pages.dropCaller(node)
     this.remote.dropPages(node)
     this.views.recheck(true)
+  }
+  /** Checks whether online same-account `node` offers `groups.computer.personal.list`. */
+  computerGroupVersion(node: NodeId, signal?: AbortSignal): Promise<number | undefined> {
+    return this.router.client.computerGroupVersion(node, signal)
+  }
+  /** Calls one of `COMPUTER_GROUP_METHODS` on `node` without going through `ROUTED_METHODS`. */
+  callComputerGroup(
+    node: NodeId,
+    method: ComputerGroupMethod,
+    params: Record<string, unknown>,
+    options?: { deadlineMs?: number; signal?: AbortSignal }
+  ): Promise<RoutedReply> {
+    return this.router.client.callComputerGroup(node, method, params, options)
   }
   /** A computer came online or went away over the engine. */
   peersChanged(): void {
