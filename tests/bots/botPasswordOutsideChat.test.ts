@@ -113,7 +113,7 @@ it('Forget leaves it nowhere in what is kept of the bot, and the rest of its wor
   expect(reply.text.slice(0, reply.plainFrom)).toBe('Saved [removed at your request].')
   expect(reply.cards).toMatchObject([{ type: 'reminder', text: 'Change [removed at your request] today' }])
   expect(f.store.waitingReminders(botId)[0]!.text).toBe('Change [removed at your request] today')
-  // What was cut still runs: the work it was handed starts with the rest of its brief.
+  // What was cut still runs: the work it was handed starts with the rest of its request.
   const work = f.store.listActivations(botId).find((row) => row.trigger.kind === 'work')!
-  expect(work.trigger).toMatchObject({ input: 'Use [removed at your request] on the TV.' })
+  expect((work.trigger as { input: string }).input).toContain('Use [removed at your request] on the TV.')
 })

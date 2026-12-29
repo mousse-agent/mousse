@@ -1,6 +1,7 @@
 /*
- * The pull request panel. A selected thread and a hovered row are marked with a background only,
- * never a bar on a side or an edge; replies are set apart by indentation and a tint.
+ * The pull request panel; its head is in pullRequestHeader.css, and comments, reviews and the comment box in
+ * pullRequestActivity.css. Rows are 13px and tight; what people wrote (descriptions, reviews, comments) is 14px and airy,
+ * on a column no wider than reads well.
  */
 
 .pr-panel {
@@ -8,17 +9,16 @@
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px 16px 24px;
+  padding-bottom: 24px;
+  container-type: inline-size;
   font-size: 12px;
   color: var(--text-primary);
 }
 
-.pr-panel-header {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--border);
+/* What is read keeps to a column; the head goes across the panel. */
+.pr-panel-column,
+.pr-panel > .pr-panel-notice {
+  padding-inline: max(16px, calc((100% - 760px) / 2));
 }
 
 .pr-panel-repo {
@@ -28,25 +28,13 @@
   white-space: nowrap;
 }
 
-.pr-panel-title-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.pr-panel-title-icon {
-  flex: none;
-  color: var(--text-secondary);
-}
-
-/* Refresh, Open on GitHub and Back: icon-only, named by their tooltip. */
+/* Refresh and Open on GitHub: icon-only, named by their tooltip. */
 .pr-panel-icon-btn {
   display: inline-grid;
   flex: none;
   place-items: center;
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   border: 0;
   border-radius: var(--ui-row-radius);
@@ -69,47 +57,36 @@
   background-image: var(--ui-focus-layer);
 }
 
-.pr-panel-number {
-  flex: none;
-  color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
-}
-
-.pr-panel-title {
-  flex: 1 1 auto;
-  min-width: 0;
-  margin: 0;
-  overflow: hidden;
-  font-size: 14px;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.pr-panel-meta {
-  display: flex;
-  flex-wrap: wrap;
+/* Who, which milestone and which pull request: an icon and a name; the pull request opens. */
+.pr-panel-fact {
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  color: var(--text-secondary);
+  gap: 4px;
+  min-width: 0;
+  font-size: 11px;
 }
 
-.pr-panel-branches {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+button.pr-panel-fact {
+  margin: 0 -4px;
+  padding: 1px 4px;
+  border: 0;
+  border-radius: var(--ui-row-radius);
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+button.pr-panel-fact:hover {
+  background: var(--ui-hover);
+  color: var(--text-primary);
 }
 
 .pr-panel-action,
-.pr-panel-link,
 .pr-panel-more,
 .pr-panel-rest,
-.pr-panel-line,
-.pr-panel-file-head,
 .pr-panel-check-open,
-.pr-panel-section-toggle,
-.pr-panel-load {
+.pr-panel-section-toggle {
   border: 0;
   background: transparent;
   color: inherit;
@@ -139,32 +116,13 @@
 }
 
 .pr-panel-action:focus-visible,
-.pr-panel-link:focus-visible,
 .pr-panel-more:focus-visible,
 .pr-panel-rest:focus-visible,
-.pr-panel-line:focus-visible,
-.pr-panel-file-head:focus-visible,
 .pr-panel-check-open:focus-visible,
 .pr-panel-section-toggle:focus-visible,
-.pr-panel-load:focus-visible {
+button.pr-panel-fact:focus-visible {
   outline: none;
   background-image: var(--ui-focus-layer);
-}
-
-.pr-panel-link {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  margin-left: auto;
-  border-radius: var(--ui-row-radius);
-  color: var(--ui-faint);
-}
-
-.pr-panel-link:hover {
-  background: var(--ui-hover);
-  color: var(--text-primary);
 }
 
 .pr-panel-badge {
@@ -190,19 +148,28 @@
 }
 
 .pr-panel-section {
-  margin-top: 16px;
+  margin-top: 10px;
+  scroll-margin-top: 42px;
 }
 
-/* Headings as the side card writes them: sentence case, small and quiet, never uppercase or spaced out. */
+/* A part's title stays on top while the part is read, under the one row the head leaves (`.pr-head-bar`). */
 .pr-panel-section-title {
+  position: sticky;
+  z-index: 2;
+  top: 42px;
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 22px;
-  margin: 0 0 4px;
-  color: var(--ui-faint);
-  font-size: 11.5px;
+  min-height: 34px;
+  margin: 0;
+  background: var(--pane-surface, var(--bg-primary));
+  font-size: 13px;
   font-weight: 600;
+}
+
+/* In a see-through window the pane has no colour of its own to cover what goes under. */
+html[data-acrylic='true'] :is(.pr-panel-section-title, .pr-head-bar-row) {
+  backdrop-filter: blur(24px);
 }
 
 .pr-panel-section-toggle {
@@ -210,9 +177,9 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-  height: 22px;
-  margin: 0 -4px;
-  padding: 0 4px;
+  height: 26px;
+  margin: 0 -6px;
+  padding: 0 6px;
   border-radius: var(--ui-row-radius);
   font-weight: 600;
 }
@@ -223,10 +190,11 @@
 
 .pr-panel-toggle-chevron {
   flex: none;
+  color: var(--text-secondary);
   transition: transform 120ms ease;
 }
 
-.pr-panel-section-toggle[aria-expanded='false'] .pr-panel-toggle-chevron {
+:is(.pr-panel-section-toggle, .pr-commit-more)[aria-expanded='false'] .pr-panel-toggle-chevron {
   transform: rotate(-90deg);
 }
 
@@ -240,17 +208,12 @@
 .pr-panel-time,
 .pr-panel-more-count {
   color: var(--ui-faint);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 400;
   font-variant-numeric: tabular-nums;
 }
 
-.pr-panel-checks,
-.pr-panel-reviewers,
-.pr-panel-reviews,
-.pr-panel-conversation,
-.pr-panel-files,
-.pr-panel-threads {
+.pr-panel-checks {
   margin: 0;
   padding: 0;
   list-style: none;
@@ -259,9 +222,7 @@
 .pr-panel-check-summary {
   display: inline-flex;
   flex-wrap: wrap;
-  gap: 8px;
-  font-size: 11px;
-  font-weight: 400;
+  gap: 0 8px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -281,11 +242,17 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  width: 100%;
-  height: 22px;
+  width: calc(100% + 12px);
+  height: 28px;
+  margin-inline: -6px;
   padding: 0 6px;
   border-radius: var(--ui-row-radius);
+  font-size: 13px;
   text-align: left;
+}
+
+.pr-panel-check-rest {
+  color: var(--text-secondary);
 }
 
 button.pr-panel-check-open:hover {
@@ -296,24 +263,21 @@ button.pr-panel-check-open:hover {
   cursor: default;
 }
 
-.pr-panel-check-dot {
+.pr-check-icon {
   flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--ui-faint);
+  color: var(--text-secondary);
 }
 
-.pr-panel-check[data-tone='passing'] .pr-panel-check-dot {
-  background: var(--success);
+.pr-check-icon[data-tone='passing'] {
+  color: var(--success);
 }
 
-.pr-panel-check[data-tone='failing'] .pr-panel-check-dot {
-  background: var(--danger);
+.pr-check-icon[data-tone='failing'] {
+  color: var(--danger);
 }
 
-.pr-panel-check[data-tone='waiting'] .pr-panel-check-dot {
-  background: var(--warning);
+.pr-check-icon[data-tone='waiting'] {
+  color: var(--warning);
 }
 
 .pr-panel-check-name {
@@ -327,93 +291,66 @@ button.pr-panel-check-open:hover {
 .pr-panel-check-state {
   flex: none;
   color: var(--ui-faint);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .pr-panel-check[data-tone='failing'] .pr-panel-check-state {
   color: var(--danger);
 }
 
-/* Reviews and comments are drawn once asked for: one quiet row in the flow, not a box. */
-.pr-panel-load {
+.pr-check-line {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: -6px;
+}
+
+.pr-check-line > .pr-panel-check-open {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  margin-right: 0;
+}
+
+.pr-check-tools {
   display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+
+.pr-check-tools .pr-panel-action {
+  font-size: 12.5px;
+}
+
+/* A filled button last in the row ends where the page's text does. */
+.pr-panel-check[data-tone='waiting'] .pr-check-tools {
+  margin-right: 6px;
+}
+
+.pr-checks-rerun {
+  margin-left: auto;
+}
+
+/* The end of a failed check's log, under its row. */
+.pr-check-log {
+  margin: 2px 0 8px;
+  overflow: hidden;
+  border-radius: 9px;
+  background: var(--ui-hover);
+}
+
+.pr-check-log-head {
+  display: flex;
   align-items: center;
   gap: 6px;
-  height: 26px;
-  margin-top: 16px;
-  padding: 0 8px;
-  border-radius: var(--ui-row-radius);
-  background: var(--ui-hover);
-  color: var(--text-primary);
+  min-height: 30px;
+  padding: 2px 4px 2px 12px;
+  color: var(--text-secondary);
+  font-size: 12px;
 }
 
-.pr-panel-load:hover {
-  background: var(--ui-pressed);
-}
-
-.pr-panel-reviewer {
-  padding: 6px 0;
-}
-
-.pr-panel-reviewer-head,
-.pr-panel-comment-head,
-.pr-panel-thread-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.pr-panel-author {
-  font-weight: 600;
-}
-
-.pr-panel-reviews {
-  margin: 4px 0 0 12px;
-}
-
-.pr-panel-review {
-  padding: 4px 6px;
-  border-radius: var(--ui-row-radius);
-}
-
-.pr-panel-review:hover {
-  background: var(--ui-hover);
-}
-
-.pr-panel-comment {
-  padding: 6px;
-  border-radius: var(--ui-row-radius);
-}
-
-.pr-panel-comment:hover {
-  background: var(--ui-hover);
-}
-
-.pr-panel-conversation > li {
-  margin-bottom: 4px;
-}
-
-.pr-panel-file {
-  margin-bottom: 4px;
-}
-
-.pr-panel-file-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-height: 26px;
-  padding: 0 6px;
-  border-radius: var(--ui-row-radius);
-  text-align: left;
-}
-
-.pr-panel-file-head:hover {
-  background: var(--ui-hover);
-}
-
-.pr-panel-file-path {
+.pr-check-log-step {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
@@ -421,45 +358,39 @@ button.pr-panel-check-open:hover {
   white-space: nowrap;
 }
 
-.pr-panel-threads {
-  margin: 2px 0 6px 18px;
+.pr-check-log-none {
+  margin: 0;
+  padding: 0 12px 10px;
+  font-size: 12.5px;
 }
 
-.pr-panel-thread {
-  margin-bottom: 6px;
-  padding: 4px;
-  border-radius: var(--ui-row-radius);
+.pr-check-log pre {
+  max-height: 280px;
+  margin: 0;
+  padding: 2px 12px 10px;
+  overflow: auto;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
-.pr-panel-thread[data-selected='true'] {
-  background: var(--ui-selected);
+.pr-check-log pre:focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
 }
 
-.pr-panel-thread[data-outdated='true'] {
-  opacity: 0.8;
+.pr-check-log-cut {
+  color: var(--ui-faint);
 }
 
-.pr-panel-line {
-  padding: 2px 6px;
-  border-radius: var(--ui-row-radius);
-  background: var(--ui-hover);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
+.pr-check-log-bad {
+  color: var(--danger);
 }
 
-button.pr-panel-line:hover {
-  background: var(--ui-pressed);
-}
-
-.pr-panel-line[data-static='true'] {
-  cursor: default;
-}
-
-.pr-panel-replies {
-  margin: 2px 0 0 16px;
-  padding: 2px;
-  border-radius: var(--ui-row-radius);
-  background: var(--ui-hover);
+.pr-panel-author {
+  font-weight: 600;
 }
 
 .pr-panel-more {
@@ -477,10 +408,18 @@ button.pr-panel-line:hover {
   background: var(--ui-pressed);
 }
 
+/* A long remark, cut with a fade (`CLIP_HEIGHT` in PullRequestPanelParts). */
+.pr-panel-clip[data-clipped='true'] {
+  max-height: 240px;
+  overflow: clip;
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 56px), transparent);
+}
+
 .pr-panel-rest {
+  margin-top: 4px;
   padding: 0;
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .pr-panel-rest:hover {
@@ -491,6 +430,17 @@ button.pr-panel-line:hover {
 .pr-panel-empty {
   margin: 4px 0 8px;
   color: var(--text-secondary);
+}
+
+.pr-panel-body > .pr-panel-empty {
+  margin-top: 16px;
+}
+
+.pr-panel-retry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
 }
 
 .pr-panel-error {
@@ -543,8 +493,16 @@ button.pr-panel-line:hover {
   line-height: 1.45;
 }
 
-.pr-panel-empty-state > .pr-panel-action {
+.pr-panel-empty-state > .pr-panel-action,
+.pr-panel-retry-row {
   margin-top: 8px;
+}
+
+.pr-panel-retry-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
 }
 
 .pr-panel-empty-state > .pr-panel-details {
@@ -613,7 +571,8 @@ button.pr-panel-line:hover {
 /* Markdown of a remark. Quotes are tinted rather than barred. */
 .pr-panel-markdown {
   margin-top: 4px;
-  line-height: 1.5;
+  font-size: 14px;
+  line-height: 1.6;
   overflow-wrap: anywhere;
 }
 
@@ -628,15 +587,23 @@ button.pr-panel-line:hover {
 .pr-panel-markdown p,
 .pr-panel-markdown ul,
 .pr-panel-markdown ol,
-.pr-panel-markdown pre,
 .pr-panel-markdown blockquote,
-.pr-panel-markdown table {
-  margin: 0 0 8px;
+.pr-panel-markdown details,
+.pr-panel-markdown dl,
+.pr-panel-code,
+.pr-panel-callout,
+.pr-panel-table {
+  margin: 0 0 10px;
 }
 
 .pr-panel-markdown ul,
 .pr-panel-markdown ol {
-  padding-left: 20px;
+  padding-left: 22px;
+}
+
+.pr-panel-markdown li > ul,
+.pr-panel-markdown li > ol {
+  margin: 4px 0 0;
 }
 
 .pr-panel-markdown ul {
@@ -648,25 +615,70 @@ button.pr-panel-line:hover {
 }
 
 .pr-panel-markdown li + li {
-  margin-top: 2px;
+  margin-top: 4px;
 }
 
-/* Headings in a remark: one step above the text, never page-sized. */
+.pr-panel-as-typed {
+  white-space: pre-wrap;
+}
+
+/* A task's box stands where the bullet would. */
+.pr-panel-markdown .task-list-item {
+  list-style: none;
+}
+
+.pr-panel-markdown .task-list-item input {
+  appearance: none;
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  margin: 0 6px 0 -20px;
+  padding: 0;
+  vertical-align: -2px;
+  border: 1.5px solid color-mix(in srgb, var(--text-primary) 40%, transparent);
+  border-radius: 4px;
+  background: none;
+}
+
+.pr-panel-markdown .task-list-item input:enabled {
+  cursor: pointer;
+}
+
+.pr-panel-markdown .task-list-item input:enabled:hover {
+  border-color: color-mix(in srgb, var(--text-primary) 75%, transparent);
+}
+
+.pr-panel-markdown .task-list-item input:focus-visible {
+  background-image: var(--ui-focus-layer);
+}
+
+.pr-panel-markdown .task-list-item input:checked {
+  border-color: var(--accent-deep);
+  background: var(--accent-deep) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23fff' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.4 6.2 4.9 8.6 9.6 3.5'/%3E%3C/svg%3E") center / 10px no-repeat;
+}
+
 .pr-panel-markdown h1,
 .pr-panel-markdown h2,
 .pr-panel-markdown h3,
 .pr-panel-markdown h4,
 .pr-panel-markdown h5,
 .pr-panel-markdown h6 {
-  margin: 12px 0 4px;
-  font-size: 12.5px;
+  margin: 20px 0 8px;
+  font-size: 14px;
   font-weight: 600;
-  line-height: 1.4;
+  line-height: 1.35;
 }
 
-.pr-panel-markdown h1,
+.pr-panel-markdown h1 {
+  font-size: 20px;
+}
+
 .pr-panel-markdown h2 {
-  font-size: 13.5px;
+  font-size: 18px;
+}
+
+.pr-panel-markdown h3 {
+  font-size: 16px;
 }
 
 .pr-panel-markdown a {
@@ -678,53 +690,152 @@ button.pr-panel-line:hover {
   text-decoration: underline;
 }
 
-.pr-panel-markdown code {
-  padding: 1px 4px;
+.pr-panel-markdown :not(pre) > code,
+.pr-panel-markdown :is(tt, samp) {
+  padding: 0.15em 0.4em;
   border-radius: 4px;
   background: var(--ui-pressed);
   font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 11px;
+  font-size: 0.85em;
+  /* The mono font joins `--` into one dash drawn past the chip's edge. */
+  font-variant-ligatures: none;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 
-.pr-panel-markdown pre {
-  padding: 8px;
-  overflow-x: auto;
-  border-radius: var(--ui-row-radius);
-  background: var(--ui-pressed);
-}
-
-.pr-panel-markdown pre code {
-  padding: 0;
-  background: transparent;
+/* A word of inline code: it moves to the next line whole. */
+.pr-panel-word {
+  white-space: nowrap;
 }
 
 .pr-panel-markdown blockquote {
-  padding: 4px 8px;
+  padding: 6px 10px;
   border-radius: var(--ui-row-radius);
   background: var(--ui-hover);
   color: var(--text-secondary);
 }
 
-.pr-panel-markdown table {
-  width: 100%;
+/* The last block of a tinted or folded part ends with it. */
+.pr-panel-markdown :is(blockquote, details, li, td, th, .pr-panel-callout > div) > :last-child {
+  margin-bottom: 0;
+}
+
+.pr-panel-code [data-streamdown='code-block'] {
+  margin: 0;
+}
+
+/* A quote that says what it is (`> [!NOTE]`): tinted in the colour of its kind. */
+.pr-panel-callout {
+  --callout: var(--accent);
+  display: flex;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--ui-row-radius);
+  background: color-mix(in srgb, var(--callout) 10%, transparent);
+}
+
+.pr-panel-callout[data-kind='tip'] {
+  --callout: var(--success);
+}
+
+.pr-panel-callout[data-kind='warning'] {
+  --callout: var(--warning);
+}
+
+.pr-panel-callout[data-kind='caution'] {
+  --callout: var(--danger);
+}
+
+.pr-panel-callout > svg {
+  flex: none;
+  margin-top: 3px;
+  color: var(--callout);
+}
+
+.pr-panel-callout > div {
+  min-width: 0;
+  flex: 1;
+}
+
+.pr-panel-markdown .pr-panel-callout-title {
+  margin: 0 0 2px;
+  font-weight: 600;
+}
+
+.pr-panel-markdown kbd {
+  padding: 0.1em 0.45em;
+  border-radius: 4px;
+  background: var(--ui-pressed);
+  font-family: inherit;
+  font-size: 0.85em;
+  white-space: nowrap;
+}
+
+.pr-panel-markdown summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.pr-panel-markdown summary::marker {
+  color: var(--text-secondary);
+  font-size: 0.8em;
+}
+
+.pr-panel-markdown details[open] > summary {
+  margin-bottom: 8px;
+}
+
+.pr-panel-markdown dt {
+  font-weight: 600;
+}
+
+.pr-panel-markdown dd {
+  margin: 0 0 6px 16px;
+}
+
+/* A table as wide as the column while its words fit; a wider one scrolls sideways. */
+.pr-panel-table {
+  overflow-x: auto;
+}
+
+.pr-panel-table > table {
+  min-width: 100%;
   border-collapse: collapse;
-  table-layout: fixed;
+  overflow-wrap: break-word;
 }
 
 .pr-panel-markdown th,
 .pr-panel-markdown td {
-  padding: 3px 8px;
+  padding: 5px 8px;
   border-bottom: 1px solid var(--border);
   text-align: left;
+  vertical-align: top;
 }
 
-/* An image from GitHub, scaled to the column; it opens full size in the browser. */
+/* An image from GitHub, scaled to the column; a click opens it in the preview. */
 .pr-panel-image {
+  position: relative;
   display: inline-block;
   max-width: 100%;
+  margin-block: 3px;
   vertical-align: top;
-  border-radius: var(--ui-row-radius);
   line-height: 0;
+}
+
+.pr-panel-image-open {
+  position: relative;
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: var(--ui-row-radius);
+  background: none;
+  cursor: zoom-in;
+}
+
+/* The width its author gave is the box's; the image fills it. */
+.pr-panel-image[data-sized] > .pr-panel-image-open {
+  width: 100%;
 }
 
 .pr-panel-image img {
@@ -733,13 +844,61 @@ button.pr-panel-line:hover {
   border-radius: var(--ui-row-radius);
 }
 
-.pr-panel-image:hover img,
-.pr-panel-image:focus-visible img {
+/* A stopped GIF: its first frame stands over the one that would move. */
+.pr-panel-image img[data-stopped] {
+  visibility: hidden;
+}
+
+.pr-panel-image canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: var(--ui-row-radius);
+}
+
+.pr-panel-image-open:is(:hover, :focus-visible) :is(img, canvas) {
   filter: brightness(1.12);
 }
 
-.pr-panel-image:focus-visible {
+.pr-panel-image-open:focus-visible {
   outline: none;
+}
+
+/* On the picture itself, so it is dark in every look. */
+.pr-panel-gif {
+  position: absolute;
+  bottom: 8px;
+  left: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 6px;
+  background: rgb(0 0 0 / 72%);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.pr-panel-gif:is(:hover, :focus-visible) {
+  outline: none;
+  background: rgb(0 0 0 / 90%);
+}
+
+.pr-panel-video {
+  display: inline-block;
+  vertical-align: top;
+}
+
+.pr-panel-video video {
+  width: 100%;
+  height: 100%;
+  border-radius: var(--ui-row-radius);
+  background: #000;
 }
 
 .pr-panel-image-omitted {
@@ -749,25 +908,6 @@ button.pr-panel-line:hover {
 /* Holds the panel and its header actions without a box of its own. */
 .pr-panel-host {
   display: contents;
-}
-
-.pr-panel-merge {
-  height: 26px;
-}
-
-.pr-panel-action.pr-panel-menu {
-  width: 26px;
-  padding: 0;
-  justify-content: center;
-}
-
-.pr-panel-action.pr-panel-menu[aria-expanded='true'] {
-  background: var(--ui-pressed);
-}
-
-.pr-panel-create[aria-disabled='true'] {
-  cursor: default;
-  opacity: 0.5;
 }
 
 /* The Merge or Close confirmation sits under the header, across the panel. */

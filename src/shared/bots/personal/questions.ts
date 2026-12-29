@@ -7,6 +7,9 @@
 import { cardOf, type BotCard } from './cards'
 import { MAX_BOT_ITEM_TEXT_CHARS } from './items'
 
+/** Shared by the full and compact question tools. */
+export const BOT_QUESTION_GUIDANCE = 'Ask only when you cannot find the answer and guessing would be costly or hard to undo. For access use permission_ask.'
+
 /**
  * Where a question stands. `moved_on`: the owner wrote something else first (a chat question): older builds closed it
  * then, and nothing answers it any more. This build leaves it open. A question the owner skipped is `answered` with `BotQuestionAnswer.skipped` (or `defaulted`, when
@@ -387,10 +390,10 @@ export function questionWorkKeepsWorkingText(questionId: string): string {
 export const QUESTION_END_TURN_TEXT = 'You asked your owner a question. End your turn now; you continue with their answer.'
 
 /** `question_ask` after `permission_ask` in the same turn: a tap there would only wait behind the permission ask. */
-export const QUESTION_AFTER_ASK_TEXT = 'Ask it once the owner has answered your permission ask. Finish your message now.'
+export const QUESTION_AFTER_ASK_TEXT = 'A permission request is pending. End your turn and reassess when it is answered.'
 
-/** `question_ask` where it is never offered (a scheduled run, a consult, a subagent): the question goes in the report. */
-export const QUESTION_NOT_OFFERED_TEXT = "You can't ask your owner from here: carry on, and ask in your report."
+/** `question_ask` where it is never offered (a scheduled run, a consult, a subagent): report any blocker. */
+export const QUESTION_NOT_OFFERED_TEXT = "Questions are unavailable here. Continue what you can and report any blocker."
 
 /** `question_answer` after the owner forgot what they wrote in that chat turn: nothing of it is passed on. */
 export const QUESTION_ANSWER_FORGOTTEN_TEXT = "Your owner removed what they wrote, so it can't be passed on. The question stays open for them to answer."

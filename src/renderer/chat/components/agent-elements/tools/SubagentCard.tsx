@@ -61,22 +61,25 @@ const ROW_ICON_SIZE = 14;
 /**
  * The inside of a row: the provider's icon with a status dot, the name (and where it runs) on the first
  * line, and on the second line one line of plain text: a state worth reading, then the result or the state.
+ * A review's row says its state with an icon of its own (`dot`), and only its name while its whole reply is under it (`nameOnly`).
  */
-export function SubagentRowBody({ card, result, label, inheritedProvider, unread }: { card: SubagentCardModel; result: string | null | undefined; label: string | null; inheritedProvider?: string | null; unread?: boolean }) {
+export function SubagentRowBody({ card, result, label, inheritedProvider, unread, dot = true, nameOnly = false }: { card: SubagentCardModel; result: string | null | undefined; label: string | null; inheritedProvider?: string | null; unread?: boolean; dot?: boolean; nameOnly?: boolean }) {
   const line = unread ? { note: { text: RESULT_UNREAD, tone: "attention" as const }, text: null } : cardLine(card, result);
   return (
     <>
-      <SubagentAvatar providerId={subagentIconId(card, inheritedProvider)} tone={subagentBadgeTone(card)} size={ROW_ICON_SIZE} chip />
+      <SubagentAvatar providerId={subagentIconId(card, inheritedProvider)} tone={dot ? subagentBadgeTone(card) : undefined} size={ROW_ICON_SIZE} chip />
       <span className="subagent-card-body">
         <span className="subagent-card-head">
           <span className="subagent-card-title">{cardTitle(card)}</span>
           {label && <span className="subagent-card-model">{label}</span>}
         </span>
-        <span className="subagent-card-line" title={line.text ?? undefined}>
-          {line.note && <span className="subagent-card-note" data-tone={line.note.tone}>{line.note.text}</span>}
-          {line.note && line.text && <span className="subagent-card-sep" aria-hidden="true"> · </span>}
-          {line.text && <span className="subagent-card-result">{line.text}</span>}
-        </span>
+        {!nameOnly && (
+          <span className="subagent-card-line" title={line.text ?? undefined}>
+            {line.note && <span className="subagent-card-note" data-tone={line.note.tone}>{line.note.text}</span>}
+            {line.note && line.text && <span className="subagent-card-sep" aria-hidden="true"> · </span>}
+            {line.text && <span className="subagent-card-result">{line.text}</span>}
+          </span>
+        )}
       </span>
     </>
   );

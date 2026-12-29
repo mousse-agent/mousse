@@ -30,7 +30,9 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
-function fixture(runAuth: () => Promise<string> = async () => JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' })) {
+type Reaped = 'ended' | 'killed' | 'survived'
+
+function fixture(runAuth: () => Promise<string> = async () => JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' }), reap?: () => Promise<Reaped>) {
   const home = temp('claude-one-shot-exit-')
   const binary = join(home, 'claude')
   writeFileSync(binary, 'fixture')
@@ -44,6 +46,7 @@ function fixture(runAuth: () => Promise<string> = async () => JSON.stringify({ l
     launchConfig: () => ({ binaryPath: binary }),
     query: cli.query,
     live: false,
+    ...(reap ? { reap } : {}),
     runAuth: vi.fn(runAuth)
   })
   const reports: ClaudeSubscriptionMetrics[] = []
@@ -73,6 +76,41 @@ it('a one-shot turn returns at its result while its process still runs, and the 
   await expect(next).resolves.toBe('reply to 1')
   expect(f.cli.processes).toHaveLength(2)
   f.service.stop()
+})
+
+// Whether a bot's work thread may take other work (`ProviderAdapter.threadQuiet`).
+it.each([
+  { outcome: 'ended' as const, quiet: true },
+  { outcome: 'survived' as const, quiet: false }
+])('a thread is quiet only once its process tree is confirmed gone: $outcome', async ({ outcome, quiet }) => {
+  let settle!: (outcome: Reaped) => void
+  const reap = vi.fn(() => new Promise<Reaped>((resolve) => { settle = resolve }))
+  const f = fixture(undefined, reap)
+  f.cli.pid = 4242
+  expect(f.service.threadQuiet('thread')).toBe(true)
+  await f.chat()
+  // Answered, but still exiting; then exited, but its tree not yet confirmed gone.
+  expect(f.service.threadQuiet('thread')).toBe(false)
+  f.cli.processes[0].end()
+  await vi.waitFor(() => expect(reap).toHaveBeenCalled())
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(f.service.threadQuiet('thread')).toBe(false)
+  expect(f.service.threadQuiet('another')).toBe(true)
+  settle(outcome)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(f.service.threadQuiet('thread')).toBe(quiet)
+  await f.service.stop()
+})
+
+it('a thread whose turn failed is not quiet: its process was only closed, never confirmed gone', async () => {
+  const f = fixture(undefined, async () => 'ended')
+  f.cli.pid = 4242
+  f.cli.reply = (_message, process) => process.emit(resultFrame({ error: 'Overloaded' }))
+  await expect(f.chat()).rejects.toThrow()
+  f.cli.processes[0].end()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(f.service.threadQuiet('thread')).toBe(false)
+  await f.service.stop()
 })
 
 it('a process asked to resume a session that writes under another one reports the resume as lost', async () => {

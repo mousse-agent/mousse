@@ -82,6 +82,7 @@ function kindOf(args: Record<string, unknown>, site: VariantSite, variants: Part
   if (args.kind !== 'subagent' && args.kind !== 'thread') return { refused: refused('invalid_arguments', 'kind must be "subagent" or "thread".') }
   if (args.prompt !== undefined || args.firstMessage !== undefined) return { refused: refused('invalid_arguments', 'Use message for the new turn\'s task.') }
   const kind = args.kind
+  if (args.worker != null) return { refused: refused('invalid_arguments', 'Only a bot starting private work can choose a worker.') }
   if (site.turn.bot && kind === 'subagent')
     return { refused: refused('not_granted', 'Your work and its subagents start here only on a turn that has them: thread_create starts threads (kind "thread").', { variant: 'delegate_task' }) }
   const tool = variants[kind]

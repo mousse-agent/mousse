@@ -1118,7 +1118,7 @@ export class MmsProfileServices {
       ownerRelayQuestion: (botId, requestId) => this.orchestrator.ownerRelayQuestion(botId, requestId),
       forgetOwnerRelays: (rows) => this.orchestrator.forgetOwnerRelays(rows),
       // A thread a bot handed a job to, for its ledger: how it stands and its last answer.
-      jobThread: (threadId) => jobThreadIn({
+      jobThread: (threadId, runId) => jobThreadIn({
         threads: this.threads,
         engine: this.runEngine,
         asks: (id) => this.questions.waitsForPerson(id),
@@ -1131,10 +1131,12 @@ export class MmsProfileServices {
         messages: (id) => this.orchestrator.visibleMessagesWithoutLoading(id),
         // What it waits on, for the bot that may answer it (`approval_respond`).
         pending: (id) => this.questions.listPendingForThread(id)
-      }, threadId),
+      }, threadId, runId),
       harness,
       notifyEffects: () => this.orchestrator.notifyEffects(),
       stopThread: (threadId, starter, opts) => this.orchestrator.stopThread(threadId, 'user', { starter, clientRequestId: `bot-stop:${threadId}:${Date.now()}`, ...(opts?.onlyLaunched ? { onlyLaunched: opts.onlyLaunched } : {}), ...(opts?.launchedSince ? { launchedSince: opts.launchedSince } : {}) }),
+      workerIdle: (input) => this.orchestrator.workerIdle(input),
+      workerCompatible: (input) => this.orchestrator.workerCompatible(input),
       // A resumed bot's due schedules are claimed at once; before the scheduler started this does nothing.
       settings: this.settings,
       settingsChanged: (settings) => this.events.emit({ channel: 'protocol:event', data: { type: 'settings.changed', data: { settings } } }),
@@ -1333,19 +1335,20 @@ export class MmsProfileServices {
       })
       botMemory = memory
       // A scheduled run of a bot's automation learns the report levels, its context and Tuning, as any automation run does.
+      const withAutomation = (input: { botId: string; scheduleId?: string }, text: string): string => {
+        const jobId = input.scheduleId ? this.botSchedules?.get(input.botId, input.scheduleId)?.jobId : undefined
+        if (!jobId || !this.automationRuns) return text
+        try {
+          const notice = this.automationRuns.notice(jobId, this.scheduled.getJob(jobId)?.name)
+          return text ? `${text}\n\n${notice}` : notice
+        } catch {
+          return text
+        }
+      }
       const context: typeof pack = {
         ...pack,
-        runPreamble: async (input) => {
-          const text = await pack.runPreamble(input)
-          const jobId = input.scheduleId ? this.botSchedules?.get(input.botId, input.scheduleId)?.jobId : undefined
-          if (!jobId || !this.automationRuns) return text
-          try {
-            const notice = this.automationRuns.notice(jobId, this.scheduled.getJob(jobId)?.name)
-            return text ? `${text}\n\n${notice}` : notice
-          } catch {
-            return text
-          }
-        }
+        runPreamble: async (input) => withAutomation(input, await pack.runPreamble(input)),
+        runPackNow: (input) => withAutomation(input, pack.runPackNow(input))
       }
       const plainAdmin = createBotMemoryAdmin({
         store: memory,
@@ -2298,7 +2301,7 @@ export class MmsProfileServices {
         return !record || record.state === 'active'
       },
       runStore: () => this.runEngine.store,
-      notify: (threadId, text, messageId) => this.orchestrator.noteThreadUpdate(threadId, text, { messageId }),
+      notify: (threadId, text, messageId, noticeLine) => this.orchestrator.noteThreadUpdate(threadId, text, { messageId, noticeLine }),
       wake: (threadId, payload, key) => { postNote(this.runEngine, key, payload, threadId, this.runEngine.store.starterOf(payload.setByRun)) },
       projectFolders: () => this.projects.listProjects().map((project) => project.path),
       onChanged: (threadId) => this.orchestrator.backgroundWorkChanged(threadId),

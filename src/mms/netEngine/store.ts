@@ -5,7 +5,7 @@ import { readReach } from '../../shared/netEngine/reach'
 import { NetError } from '../../shared/net/errors'
 import { newId, type NodeId } from '../../shared/net'
 import type { NetDatabase } from '../net/store/database'
-import { accessIn, forgetAccess, give, sameAccess } from '../net/store/deviceAccess'
+import { accessIn, forgetAccess, giveSame, sameAccess } from '../net/store/deviceAccess'
 import { isGivenAccess, type GivenAccess } from '../../shared/access'
 import { ENGINE_PRESENCE_TABLE } from '../net/presence'
 import { isComputerId, type ComputerId } from '../../shared/ref'
@@ -688,7 +688,7 @@ export class DeviceRegistry {
     if (!access || this.hasMode(to)) return
     this.db.transaction(() => {
       this.db.charge(1)
-      give(this.db, to, access)
+      giveSame(this.db, from, to, access)
       this.db.afterCommit(() => this.accessWritten?.())
     })
   }
@@ -699,7 +699,7 @@ export class DeviceRegistry {
     if (!access) return
     this.db.transaction(() => {
       this.db.charge(2)
-      give(this.db, to, access)
+      giveSame(this.db, from, to, access)
       this.forgetNode(from)
       this.db.afterCommit(() => this.accessWritten?.())
     })

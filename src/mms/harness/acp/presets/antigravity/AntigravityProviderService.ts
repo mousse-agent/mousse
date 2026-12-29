@@ -947,6 +947,10 @@ export class AntigravityProviderService {
     return this.acp.stopThread(threadId)
   }
 
+  threadQuiet(threadId: string): boolean {
+    return this.acp.threadQuiet(threadId)
+  }
+
   /** The installation's install, whichever profile started it: running, and its latest progress line. */
   installState(): { installing: boolean; progress?: string } {
     return antigravityInstallState(this.installationHome)

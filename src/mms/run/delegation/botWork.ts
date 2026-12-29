@@ -15,8 +15,10 @@ import type { DelegationRecord, DelegationResult, DelegationStatus } from '../ty
  * - It has no lineage, no inbox rows, no bot columns and no real runs (`parent_run_id` and `child_run_id` name the work,
  *   not a run). Nothing publishes it, holds its parent, delivers or cancels it, and the generic delegation lists leave it
  *   out (`Delegations.list*`, the hold's running-delegation input). Only `projectBotWork` writes it.
- * - A Stop or a message for it goes to the bots through the bot port (`BotExecutionPort.stopWork`, `noteWork`), never to
- *   the projection or the work thread's inbox.
+ * - A Stop or a message for it goes to the bots through the bot port (`BotExecutionPort.stopBotWork`, `noteBotWork`),
+ *   never to the projection or the work thread's inbox. Which work a thread runs now is the port's to say
+ *   (`botWorkOn`): one thread may have the rows of several pieces of work, written in any order or not yet, so no row
+ *   says who holds it.
  */
 
 /** Prefix of a bot work projection's delegation id; the activation id follows. */
@@ -129,10 +131,15 @@ export function listBotWork(store: RunStore, parentThreadId: string): Delegation
     .map(toWorkRecord)
 }
 
-/** The projected work that runs on `threadId`, or null when the thread is not a bot work's. Reads the run database only. */
-export function botWorkInto(store: RunStore, threadId: string): DelegationRecord | null {
-  const row = store.db.statement(`SELECT * FROM delegations WHERE child_thread_id = ? AND ${BOT_WORK_ROW_SQL} ORDER BY rowid DESC LIMIT 1`).get(threadId)
-  return row ? toWorkRecord(row) : null
+/**
+ * Every piece of work projected into `threadId`, oldest first; none when the thread is not known as a bot work's. Never
+ * says which of them holds the thread now (`BotExecutionPort.botWorkOn`). Reads the run database only.
+ */
+export function botWorkInto(store: RunStore, threadId: string): DelegationRecord[] {
+  return store.db
+    .statement(`SELECT * FROM delegations WHERE child_thread_id = ? AND ${BOT_WORK_ROW_SQL} ORDER BY created_at, rowid`)
+    .all(threadId)
+    .map(toWorkRecord)
 }
 
 function toWorkRecord(row: Row): DelegationRecord {

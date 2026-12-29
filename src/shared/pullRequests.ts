@@ -1,3 +1,6 @@
+import type { HostReference, IssueLabel } from './issues'
+import type { PageActivity, RemarkCode } from './pullRequestRemarks'
+
 /**
  * Pull request types shared by the daemon, the desktop app and other clients. They name
  * no hosting service: a `CodeHost` implementation fills them in.
@@ -29,8 +32,10 @@ export type GitPullRequestLookup =
   | { state: 'none'; isDefaultBranch: boolean | null }
   | {
       state: 'unavailable'
-      reason: 'gh-missing' | 'unauthenticated' | 'not-github' | 'no-branch' | 'error'
+      reason: 'gh-missing' | 'unauthenticated' | 'not-github' | 'no-branch' | 'rate-limited' | 'error'
       message: string
+      /** When the host answers again (ISO), with `rate-limited` and when the host says so. */
+      resetAt?: string
     }
 
 export interface PullRequestCheck {
@@ -38,8 +43,24 @@ export interface PullRequestCheck {
   state: PullRequestCheckState | 'skipped' | 'waiting'
   url: string | null
   workflowName?: string
+  startedAt?: string
   /** When a check run finished, by the host's clock; absent for a status and for one still running. */
   completedAt?: string
+  /** The host's ids of the job and the run it is part of: its log can be read and it can run again. Absent for a check of another service. */
+  job?: string
+  run?: string
+}
+
+/** The end of a check's log: what its failed step printed last. */
+export interface PullRequestCheckLog {
+  /** The step that failed; null when the host names none. */
+  step: string | null
+  /** Oldest first, without times and colours. */
+  lines: string[]
+  /** The step printed more before these. */
+  truncated: boolean
+  /** Why there are no lines, in words for a person. */
+  none: string | null
 }
 
 /** The branches a pull request can target, the repository's default branch first. */
@@ -107,10 +128,11 @@ export interface PullRequestIdentity extends RepositoryIdentity {
 }
 
 /**
- * A pull request opened from a chat link. `threadId` is set when the link is in a thread of another computer (its
- * qualified id): the pull request is read there, with that computer's GitHub login, and here when that fails.
+ * A pull request, or with `kind` an issue, opened from a link. `threadId` is set when the link is in a thread of another
+ * computer (its qualified id): it is read there, with that computer's GitHub login, and here when that fails.
  */
 export interface ViewedPullRequest extends PullRequestIdentity {
+  kind?: 'issue'
   threadId?: string
 }
 
@@ -133,6 +155,8 @@ export interface PullRequestReview {
   body: string
   bodyTruncated: boolean
   submittedAt: string | null
+  /** The review was made on another commit than the newest one. */
+  outdated: boolean
   /** The author changed the review after posting it. */
   edited: boolean
   /** When the review body was last edited, by the host's clock; absent when never edited or unknown. */
@@ -159,12 +183,20 @@ export interface PullRequestComment {
   startLine: number | null
   side: 'LEFT' | 'RIGHT' | null
   inReplyTo: string | null
+  /** The id a line comment is changed by on the host, where `id` is another; see `remarkNodeId`. */
+  nodeId?: string
+  /** The code the first comment of a thread is about. */
+  code?: RemarkCode
+  /** Where a line comment was made: the newest commit then, and its lines in that one. */
+  made?: { commit: string; line: number; startLine: number | null }
 }
 
 /** A pull request with everything the side card and the pull request panel show. */
 export interface PullRequestDetail extends GitPullRequestInfo {
   identity: PullRequestIdentity
   body: string
+  /** The description was cut; the full text is on the host. */
+  bodyTruncated?: boolean
   author: string
   /** How the author relates to the repository, as the host says it: `OWNER`, `MEMBER`, `COLLABORATOR`, `NONE`, ... */
   authorAssociation: string
@@ -177,18 +209,39 @@ export interface PullRequestDetail extends GitPullRequestInfo {
   isCrossRepository: boolean
   reviewDecision: PullRequestReviewDecision | null
   reviews: PullRequestReview[]
+  /** Who is asked to review and has not since: logins, and teams as `owner/team`. Null when the host did not say. */
+  reviewRequests: string[] | null
+  /** Logins. */
+  assignees: string[]
+  labels: IssueLabel[]
+  additions: number
+  deletions: number
+  changedFiles: number
+  /** Null when the host did not say. */
+  commitCount: number | null
+  /** The issues a merge closes. */
+  closingIssues: HostReference[]
   /** Conversation comments and line comments, oldest first. */
   comments: PullRequestComment[]
   /** More line comments exist than the newest ones held in `comments`. */
   commentsTruncated: boolean
+  /** Why line comments are missing from `comments`, in the host's words: reading them failed, and the rest was read. */
+  lineCommentsError?: string
   /** Every check with its own state and link. */
   checkRuns: PullRequestCheck[]
+  createdAt: string
   updatedAt: string
   mergedAt: string | null
   closedAt: string | null
   /** Whether the host would merge it now; absent from older daemons, which reads as unknown. */
   mergeState?: PullRequestMergeState
-  /** Outside image address -> GitHub's proxy copy of it (`camo.githubusercontent.com`); absent from older daemons. */
+  /** What is around the comments and reviews; absent when it could not be read. */
+  activity?: PageActivity
+  /**
+   * Address in a remark -> where GitHub serves it: its proxy copy of an outside image (`camo.githubusercontent.com`), and
+   * the signed address of an attached image or video (`attachmentAddress`), which ends after minutes and is never stored
+   * or logged. Absent from older daemons.
+   */
   imageProxies?: Record<string, string>
 }
 
@@ -245,6 +298,17 @@ export function parsePullRequestReference(text: string): PullRequestReference | 
   if (command) value = command[1]
   const plain = /^#?(\d+)$/.exec(value)
   if (plain) return POSITIVE_INTEGER.test(plain[1]) ? { number: Number(plain[1]) } : null
+  const page = parseRepositoryPage(value)
+  return page?.kind === 'pull' ? { number: page.number, host: page.host, nameWithOwner: page.nameWithOwner } : null
+}
+
+/**
+ * The pull request or issue a web address of the host names: `https://<host>/<owner>/<repo>/pull/<number>` or
+ * `…/issues/<number>`, with anything after the number. Only `http(s)` without credentials; null for any other text.
+ */
+export function parseRepositoryPage(text: string): (PullRequestIdentity & { kind: 'pull' | 'issue' }) | null {
+  const value = text.trim()
+  if (!value || value.length > PULL_REQUEST_REFERENCE_MAX) return null
   let url: URL
   try {
     url = new URL(value)
@@ -259,9 +323,9 @@ export function parsePullRequestReference(text: string): PullRequestReference | 
       return ''
     }
   })
-  if (!owner || !repository || kind !== 'pull' || number === undefined || !POSITIVE_INTEGER.test(number)) return null
+  if (!owner || !repository || (kind !== 'pull' && kind !== 'issues') || number === undefined || !POSITIVE_INTEGER.test(number)) return null
   if ([owner, repository].some((segment) => /[\s\\/]/.test(segment))) return null
-  return { number: Number(number), host: url.host.toLowerCase(), nameWithOwner: `${owner}/${repository}` }
+  return { kind: kind === 'pull' ? 'pull' : 'issue', number: Number(number), host: url.host.toLowerCase(), nameWithOwner: `${owner}/${repository}` }
 }
 
 /**
@@ -351,8 +415,8 @@ export interface PullRequestPushTarget {
  * What a watch does when its pull request changes:
  * - `notify`: the thread gets a passive notice line (never wakes the agent).
  * - `event`: an automation wakes on the changes and the thread gets no notice (`notify` and `wake` serve it too).
- * - `wake`: started by the thread's agent (`watch_pull_request`); wakes the thread via its inbox (`thread_wake`) on
- *   checks, new or edited reviews/comments, merge conflicts, and merge/close.
+ * - `wake`: started by a person or by the thread's agent (`watch_pull_request`); wakes the thread via its inbox
+ *   (`thread_wake`) on checks, new or edited reviews/comments, merge conflicts, and merge/close.
  */
 export type PullRequestWatchMode = 'off' | 'notify' | 'event' | 'wake'
 
@@ -375,12 +439,16 @@ export const PULL_REQUEST_WATCH_ENDS = [
 
 export type PullRequestWatchEnd = (typeof PULL_REQUEST_WATCH_ENDS)[number]
 
-/** What a thread's watch is doing now, for the side card. */
+export type PullRequestWatchPause = 'rate-limited' | 'signed-out'
+
+/** What a thread's watch is doing now, for the Pull request tab. */
 export interface PullRequestWatchStatus {
   threadId: string
   mode: PullRequestWatchMode
   /** `watching`: polling; `paused`: waiting out a rate limit or a sign-out; `ended`: stopped on its own, see `ended`; `off`. */
   state: 'watching' | 'paused' | 'ended' | 'off'
+  /** What a paused watch waits out; null when it is not paused. */
+  paused: PullRequestWatchPause | null
   /** When the next read is due; null when nothing is scheduled. */
   nextCheckAt: string | null
   ended: { reason: PullRequestWatchEnd; at: string } | null

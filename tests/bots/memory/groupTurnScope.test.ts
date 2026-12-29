@@ -16,7 +16,7 @@ it("never puts the owner's chat or saved memory in a Group turn's prompt, on any
   const provider = createBotContextProvider({
     store: fx.store,
     journal,
-    situation: () => ({ ownerName: 'Ada Owner' }),
+    situation: () => ({ ownerName: 'Ada Owner', work: [{ workId: 'act_w', title: 'SECRET merger memo', status: 'running', startedAt: '2026-11-07T10:00:00.000Z' }] }),
     scopedTurn: (_botId, activationId) => activationId.startsWith('g')
   })
   fx.message({ botId: 'ada', id: 'o1', author: 'owner', text: 'SECRET OWNER CHAT about the merger.', activationId: 'a1' })
@@ -25,6 +25,7 @@ it("never puts the owner's chat or saved memory in a Group turn's prompt, on any
   // The owner's own turn sees its memory, as before.
   const owner = await provider.chatContext({ botId: 'ada', activationId: 'a1', start: true, selection: SEL, keep: () => undefined })
   expect(owner.text).toContain('SECRET MEMORY')
+  expect(owner.text).toContain('SECRET merger memo')
 
   // A Group turn: a fresh start, a continuation of the running epoch, the plain pack and the preamble.
   const packs = [
@@ -38,4 +39,6 @@ it("never puts the owner's chat or saved memory in a Group turn's prompt, on any
     expect(text).not.toContain('SECRET')
     expect(text).not.toContain('Ada Owner')
   }
+  // Nor the work that goes on, read again for a turn that goes on.
+  expect(provider.chatWorkNow({ botId: 'ada', activationId: 'g5', work: { jobs: [], replyTo: [], related: [], words: '', touched: {} } })).toBe('')
 })
