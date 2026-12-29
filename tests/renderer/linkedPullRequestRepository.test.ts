@@ -154,6 +154,8 @@ it.each([
   expect(panel().textContent).toContain('App change')
   expect(panel().querySelector('.pr-panel-merge')).not.toBeNull()
   expect(view).not.toHaveBeenCalled()
+  // Its tab is named by it, also after the app starts again.
+  expect(useAppStore.getState().openPullRequests).toMatchObject([{ number: 303, title: 'App change' }])
 })
 
 it('a link that can\'t be read says so in the panel on no branch, and Try again reads it', async () => {

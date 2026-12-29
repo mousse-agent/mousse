@@ -305,10 +305,10 @@ function setViewedDetailEntry(key: string, next: PullRequestDetailEntry) {
   useGitPullRequestStore.setState((state) => ({ viewedDetails: withDetail(state.viewedDetails, key, next, retainedViewed) }))
 }
 
-/** Names the tab of an open one by what was read, or puts the pull request that an issue's number was in its place. */
-function nameTab(viewed: ViewedPullRequest, next: ViewedPullRequest, title: string): void {
+/** Puts `next` in the tab of an open one: its title as it is now, or the pull request that an issue's number was. */
+export function changePullRequestTab(viewed: ViewedPullRequest, next: OpenPullRequest): void {
   useAppStore.setState((state) => {
-    const changed = withPullRequestTab(state, viewed, { ...next, title })
+    const changed = withPullRequestTab(state, viewed, next)
     return changed.openPullRequests ? changed : state
   })
 }
@@ -347,7 +347,6 @@ async function fetchViewedInto(viewed: ViewedPullRequest, force: boolean): Promi
   try {
     const { read, ...where } = await readViewed(viewed, force, window.mousse.pullRequests.view)
     setViewedDetailEntry(key, { ...pullRequestEntry(read, previous()), ...where })
-    nameTab(viewed, viewed, read.title)
   } catch (error) {
     setViewedDetailEntry(key, failedEntry(error, ownerRefused(viewed, error) ? undefined : previous()))
   }
@@ -359,14 +358,11 @@ async function fetchIssueInto(viewed: ViewedPullRequest, force: boolean): Promis
     useGitPullRequestStore.setState((state) => ({ viewedIssues: withDetail(state.viewedIssues, key, next, retainedViewed) }))
   try {
     const { read, ...where } = await readViewed(viewed, force, window.mousse.issues.view)
-    if ('issue' in read) {
-      set({ ...readEntry(read.issue), ...where })
-      return nameTab(viewed, viewed, read.issue.title)
-    }
+    if ('issue' in read) return set({ ...readEntry(read.issue), ...where })
     // The number is a pull request's: it is shown as one, from here on too.
     const { kind: _issue, ...pullRequest } = viewed
     setViewedDetailEntry(viewedPullRequestKey(pullRequest), { ...pullRequestEntry(read.pullRequest, undefined), ...where })
-    nameTab(viewed, pullRequest, read.pullRequest.title)
+    changePullRequestTab(viewed, { ...pullRequest, title: read.pullRequest.title })
   } catch (error) {
     set(failedEntry(error, ownerRefused(viewed, error) ? undefined : useGitPullRequestStore.getState().viewedIssues[key]))
   }
@@ -398,15 +394,8 @@ function showPage(page: OpenPullRequest): void {
   useAppStore.getState().openSurfaceKind('pullRequest')
 }
 
-/** The pull requests and issues open in the visible thread's panel, each with its title as it was last read. */
-export function useOpenPullRequests(): OpenPullRequest[] {
-  const open = useAppStore(useShallow(openPullRequestTabs))
-  const titles = useGitPullRequestStore(useShallow(({ viewedDetails, viewedIssues }) => open.map((page) => {
-    const key = viewedPullRequestKey(page)
-    return (page.kind ? viewedIssues : viewedDetails)[key]?.detail?.title ?? page.title
-  })))
-  return open.map((page, index) => ({ ...page, title: titles[index] }))
-}
+/** The pull requests and issues open in the visible thread's panel. */
+export const useOpenPullRequests = (): OpenPullRequest[] => useAppStore(useShallow(openPullRequestTabs))
 
 /**
  * Opens a pull request of the visible thread by its address; one of another computer's thread is read there. The page

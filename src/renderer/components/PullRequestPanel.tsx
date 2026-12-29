@@ -16,6 +16,7 @@ import { shownServiceThread } from '../lib/newChats'
 import { useAppStore } from '../stores/appStore'
 import {
   changePullRequest,
+  changePullRequestTab,
   refreshPullRequest,
   refreshPullRequestDetail,
   refreshViewedPullRequest,
@@ -460,6 +461,8 @@ export function PullRequestPanel({ viewed }: { viewed: ViewedPullRequest }) {
     ? issue ? viewedIssuePanelState(issueEntry) : viewedPullRequestPanelState(viewedEntry)
     : pullRequestPanelState(lookup, entry)
   const latest = useWithPendingChanges<PullRequestDetail | IssueDetail>(read.kind === 'ready' ? read.detail : read.kind === 'issue' ? read.issue : null)
+  const title = latest?.title
+  useEffect(() => { if (title) changePullRequestTab(viewed, { ...viewed, title }) }, [title])
   const { page, line: newCommits, showLatest, expectCommits } = useShownHead(latest)
   const state = page && (read.kind === 'ready' || read.kind === 'issue') ? { ...read, [read.kind === 'ready' ? 'detail' : 'issue']: page } as PullRequestPanelState : read
   const shownEntry = viewedIdentity ? (issue ? issueEntry : viewedEntry) : entry
