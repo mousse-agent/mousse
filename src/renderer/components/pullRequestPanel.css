@@ -723,6 +723,10 @@ button.pr-panel-line:hover {
   margin-top: 4px;
 }
 
+.pr-panel-as-typed {
+  white-space: pre-wrap;
+}
+
 /* A task's box stands where the bullet would. */
 .pr-panel-markdown .task-list-item {
   list-style: none;

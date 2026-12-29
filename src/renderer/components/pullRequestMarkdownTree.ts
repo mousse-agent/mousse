@@ -57,6 +57,26 @@ export function breakLines(parent: MarkdownParent): void {
   })
 }
 
+const FORMATTING_TAG = /<(b|big|code|em|font|i|nobr|s|small|strike|strong|tt|u)\b[^>]*>/gi
+
+/**
+ * Drops the attributes of bold, italic and the like before the HTML is read (none is kept anyway). The reader opens every
+ * such tag left open again in each block that follows, but only three that are the same: 1,500 of them that differ, before
+ * 1,500 paragraphs, would make two million elements of an 18 KB comment.
+ */
+export const rehypePlainFormatting = () => (tree: Root): void => {
+  const visit = (parent: Root | Element): void => {
+    for (const child of parent.children) {
+      if (child.type === 'raw') child.value = child.value.replace(FORMATTING_TAG, '<$1>')
+      else if (child.type === 'element') visit(child)
+    }
+  }
+  visit(tree)
+}
+
+/** How deep a remark's parts may stand in each other; deeper ones are only their words, as a browser can't lay out thousands. */
+const MAX_DEPTH = 100
+
 export interface RemarkTreeOptions {
   /** The page the remark is on: `#12` means that number of its repository. Without it, references stay text. */
   page: RemarkPage | null
@@ -78,10 +98,11 @@ export function rehypeRemark({ page, emoji, math }: RemarkTreeOptions): (tree: R
     return page && host && !linked ? linkReferences(value, page, host.origin) : [text(value)]
   }
 
-  const visit = (parent: Root | Element, linked: boolean): void => {
+  const visit = (parent: Root | Element, linked: boolean, depth: number): void => {
     parent.children = (parent.children as ElementContent[]).flatMap((child): ElementContent[] => {
       if (child.type === 'text') return partsOf(child, linked)
       if (child.type !== 'element') return [child]
+      if (depth > MAX_DEPTH) return partsOf(text(textOf(child)), linked)
       switch (child.tagName) {
         // A fence is drawn from its own text.
         case 'pre': return [child]
@@ -95,21 +116,22 @@ export function rehypeRemark({ page, emoji, math }: RemarkTreeOptions): (tree: R
         case 'blockquote': markNote(child); break
         case 'a':
           nameAddress(child, page, host)
-          visit(child, true)
+          visit(child, true, depth + 1)
           return [child]
       }
-      visit(child, linked)
+      visit(child, linked, depth + 1)
       return [child]
     }) as RootContent[]
   }
   return (tree) => {
     details = 0
-    visit(tree, false)
+    visit(tree, false, 0)
   }
 }
 
 const element = (tagName: string, properties: Properties, children: ElementContent[]): Element => ({ type: 'element', tagName, properties, children })
 const text = (value: string): Text => ({ type: 'text', value })
+export const textOf = (node: ElementContent): string => (node.type === 'text' ? node.value : node.type === 'element' ? node.children.map(textOf).join('') : '')
 
 /** A formula in HTML (`<summary>$\color{green}{+1}$</summary>`), where the Markdown reader sees none: only one that starts with a command. */
 const HTML_FORMULA = /\$(\\[a-z]+[^$\n]*)\$/i

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 /**
  * The images and videos of a remark, mounted: what is on screen when a signed address ends, when the page is read again,
- * when motion is off, and after a click. A document here loads nothing, so each load and failure is told to it.
+ * when motion is off, and after a click. A document here loads nothing, so each load and failure is told to it. Also a
+ * text that can't be drawn at all.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -136,4 +137,11 @@ it('says a video can’t be played when the app has no decoder for its picture',
   expect(host.textContent).toBe('Video · Can’t be played here · Open video in browser')
   expect(host.querySelector('a')!.href).toBe(address)
   expect(onRefresh).not.toHaveBeenCalled()
+})
+
+it('shows a text it can’t read as it was typed', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  const text = `${'<div>'.repeat(5_000)}Kept`
+  await draw(text, {})
+  expect(host.textContent).toBe(text)
 })

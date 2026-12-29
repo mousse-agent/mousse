@@ -1,5 +1,5 @@
-import { createContext, memo, useContext, useMemo, type ComponentProps, type ReactNode } from 'react'
-import type { Element, ElementContent } from 'hast'
+import { Component, createContext, memo, useContext, useMemo, type ComponentProps, type ReactNode } from 'react'
+import type { Element } from 'hast'
 import ReactMarkdown, { type Components, type ExtraProps } from 'react-markdown'
 import rehypeRaw from 'rehype-raw'
 import rehypeSanitize from 'rehype-sanitize'
@@ -16,7 +16,7 @@ import { MathBlock, MathInline } from '../markdown/math/MathView'
 import { remarkMousseMath } from '../markdown/math/remark-mousse-math'
 import { useRenderMath } from '../markdown/math/renderMathSetting'
 import { InLinkContext, RemarkImage, RemarkVideo, useAttachedVideo } from './PullRequestMedia'
-import { REMARK_HTML, breakLines, mayHoldEmojiCodes, rehypeRemark } from './pullRequestMarkdownTree'
+import { REMARK_HTML, breakLines, mayHoldEmojiCodes, rehypePlainFormatting, rehypeRemark, textOf } from './pullRequestMarkdownTree'
 import { useKept } from './pullRequestPanelMemory'
 import { openExternalUrl, remarkLink, type RemarkLink, type RemarkPage } from './pullRequestPanelLogic'
 
@@ -89,7 +89,6 @@ function Details({ node, children }: { node?: Element; children?: ReactNode }) {
   return <details open={open} onToggle={(event) => { if (event.target === event.currentTarget) setOpen(event.currentTarget.open) }}>{children}</details>
 }
 
-const textOf = (node: ElementContent): string => (node.type === 'text' ? node.value : node.type === 'element' ? node.children.map(textOf).join('') : '')
 const Diagram = mermaidRenderer.component
 
 /** A block of code as chat draws it: coloured, with Copy; a diagram or a formula is drawn from it. */
@@ -140,12 +139,26 @@ const remarkLines = () => breakLines
 const remarkPlugins: PluggableList = [remarkGfm, remarkLines]
 const remarkPluginsWithMath: PluggableList = [remarkGfm, [remarkMousseMath, { backslash: false }], remarkLines]
 
+/** A text that can't be read as Markdown (thousands of parts in each other) shows as it was typed, and the rest of the page with it. */
+class AsTyped extends Component<{ text: string; children: ReactNode }, { failed: boolean }> {
+  state = { failed: false }
+
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+
+  render() {
+    return this.state.failed ? <p className="pr-panel-as-typed">{this.props.text}</p> : this.props.children
+  }
+}
+
 /** The words of a description, review or comment, as the host shows them. `name` is unique in the panel. */
 export const PullRequestMarkdown = memo(function PullRequestMarkdown({ text, name = '' }: { text: string; name?: string }) {
   const page = useContext(RemarkLinksContext)
   const math = useRenderMath() && mayContainMath(text)
   const emoji = useEmoji(mayHoldEmojiCodes(text))
   const rehypePlugins = useMemo((): PluggableList => [
+    rehypePlainFormatting,
     rehypeRaw,
     [rehypeSanitize, REMARK_HTML],
     [rehypeRemark, { page, emoji: emoji.length > 0 ? emojiByName(emoji) : null, math }]
@@ -153,9 +166,11 @@ export const PullRequestMarkdown = memo(function PullRequestMarkdown({ text, nam
   return (
     <RemarkNameContext.Provider value={name}>
       <div className="pr-panel-markdown">
-        <ReactMarkdown remarkPlugins={math ? remarkPluginsWithMath : remarkPlugins} rehypePlugins={rehypePlugins} components={components}>
-          {text}
-        </ReactMarkdown>
+        <AsTyped key={text} text={text}>
+          <ReactMarkdown remarkPlugins={math ? remarkPluginsWithMath : remarkPlugins} rehypePlugins={rehypePlugins} components={components}>
+            {text}
+          </ReactMarkdown>
+        </AsTyped>
       </div>
     </RemarkNameContext.Provider>
   )

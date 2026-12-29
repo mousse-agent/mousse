@@ -197,6 +197,15 @@ describe('comment text is rendered safely', () => {
     expect(html).not.toContain('steal()')
   })
 
+  it('stays small for HTML made to grow, and shallow for parts nested in each other', () => {
+    const growing = Array.from({ length: 300 }, (_, index) => `<b x${index}>`).join('') + '<p>x'.repeat(300)
+    // Each of the 300 paragraphs would hold all 300 tags.
+    expect(elementsOf(renderToStaticMarkup(createElement(PullRequestMarkdown, { text: growing }))).length).toBeLessThan(2_000)
+    const nested = renderToStaticMarkup(createElement(PullRequestMarkdown, { text: `${'<div>'.repeat(400)}Kept #12` }))
+    expect(count(nested, '<div>')).toBeLessThan(110)
+    expect(nested).toContain('Kept #12')
+  })
+
   it('keeps the HTML the host keeps: folded parts, keys, small letters, centred parts, breaks and tables', () => {
     const html = renderToStaticMarkup(createElement(PullRequestMarkdown, {
       text: [
