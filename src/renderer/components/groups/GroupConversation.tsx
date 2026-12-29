@@ -24,6 +24,7 @@ import { BotFace } from '../bots/face/BotFace'
 import { placeMessages } from '../bots/messageGroups'
 import { ChatAvatar } from '../chats/ChatsSidebar'
 import { ComposerNotice, ComposerNoticeSlot } from '../ComposerNotice'
+import type { ComposerKeyHint } from '../PastedKeyHint'
 import { WithSentQuotes } from '../QuotePill'
 import { ThreadChip } from '../ThreadChip'
 import { showToast } from '../ui/Toast'
@@ -475,6 +476,9 @@ export function GroupChatComposer({
   const reply = draftReply(message)
   const { active, bots } = useMemo(() => mentionChoices(view), [view])
   const selected = selectedIds(message, active)
+  // Chosen for one box and one set of readers: sending a key privately says nothing about sending one to the channel.
+  const box = chat.key(view)
+  const keyHint = useMemo<ComposerKeyHint>(() => ({ chat: `group:${closed ? 'private:' : ''}${box}`, text: 'Looks like a key. Whoever reads this message can use it.' }), [closed, box])
   const tooMany = selected.size > MAX_MENTIONS
   const composerField = useCallback(
     () => composerArea.current?.querySelector<HTMLTextAreaElement>('textarea') ?? null,
@@ -582,6 +586,7 @@ export function GroupChatComposer({
         }}
         groupMentions={groupMentions}
         lastPrompt={lastPrompt}
+        keyHint={keyHint}
         // A thread goes as its link. A private one is never named to other people.
         pastedThreadRefusal={botThreadReferenceRefusal}
         threadTagRefusal={tagRefusal}
