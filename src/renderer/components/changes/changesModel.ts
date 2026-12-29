@@ -571,6 +571,14 @@ const PLAIN_KEYS: Record<string, ChangesKeyAction> = {
   Escape: 'leave-selection'
 }
 
+export function isTextInput(target: EventTarget | null): boolean {
+  const element = target as HTMLElement | null
+  if (!element) return false
+  if (element.isContentEditable) return true
+  const tag = element.tagName
+  return tag === 'TEXTAREA' || (tag === 'INPUT' && !['checkbox', 'radio', 'button'].includes((element as HTMLInputElement).type)) || tag === 'SELECT'
+}
+
 /** The tab's own keys. Nothing fires inside a text field, and Ctrl/Cmd/Alt chords are left to the app except Ctrl/Cmd+Z. */
 export function changesKeyAction(event: KeyLike, inTextInput: boolean): ChangesKeyAction | null {
   if (inTextInput) return null

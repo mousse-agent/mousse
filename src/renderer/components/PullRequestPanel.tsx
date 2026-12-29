@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { sameLinkedPullRequest, type PullRequestComment, type PullRequestDetail } from '../../shared/pullRequests'
+import { Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { pullRequestIdentityKey, sameLinkedPullRequest, type PullRequestComment, type PullRequestDetail } from '../../shared/pullRequests'
 import type { IssueDetail } from '../../shared/issues'
 import type { PullRequestTarget } from '../../shared/pullRequestChanges'
 import { isQualifiedId, parseQualifiedId } from '../../shared/threadRef'
@@ -10,6 +10,7 @@ import { gitScopeFor } from '../lib/activeProject'
 import { useComputersStore } from '../lib/computers'
 import { GITHUB_SIGN_IN_COMMAND } from '../lib/githubSignIn'
 import { Check, CircleAlert, Clock, Cloud, Copy, ExternalLink, GitBranch, GitCommitHorizontal, GitMerge, GitPullRequest, Link2, RefreshCw, Terminal, Unlink } from '../lib/icons'
+import { lazyNamed } from '../lib/lazyComponent'
 import { levelThere } from '../lib/levelThere'
 import { shownServiceThread } from '../lib/newChats'
 import { useAppStore } from '../stores/appStore'
@@ -28,6 +29,9 @@ import {
   useWithPendingChanges,
   viewedPullRequestKey
 } from '../stores/pullRequestStore'
+import { forgetTaken } from '../stores/pullRequestDrafts'
+import { clearPullRequestPlace, usePullRequestFilesStore } from '../stores/pullRequestFilesStore'
+import type { PullRequestPlace } from './pullRequestFiles/pullRequestPlace'
 import { formatMousseFileLink } from '../../shared/chatReferences'
 import { parseGitHubPage, routeLink } from '../utils/chatLinks'
 import { useGitActionRunner } from './git/useGitActionRunner'
@@ -41,18 +45,22 @@ import { MergeStateStrip, PageBar, PageHeader, type HeaderTools, type HostPage }
 import type { PageActions } from './PullRequestPickers'
 import { ActivitySection } from './PullRequestActivity'
 import { AskContext, usePageAsk, type AskTools } from './PullRequestAsk'
-import { CommentDock } from './PullRequestDock'
+import { CommentDock, ReviewBar } from './PullRequestDock'
 import { ChecksSection } from './PullRequestChecks'
 import { Description } from './PullRequestPanelParts'
 import { WatchButton } from './PullRequestWatch'
 import { RemarkToolsContext, SelectedThreadContext, usePageTools } from './PullRequestRemarks'
 import type { SuggestionCheckout } from './applySuggestion'
-import { JumpContext, PanelMemoryContext, panelMemory, useKept } from './pullRequestPanelMemory'
+import { JumpContext, PanelMemoryContext, panelMemory, useKept, useKeptRef } from './pullRequestPanelMemory'
 import { remarkHash, takePanelMerge, tookPanelRemark, useAskedRemark } from './pullRequestPanelRequests'
+import { PageSegments, type PageSegment } from './pullRequestFiles/PageSegments'
+import { PullRequestCommitsView } from './pullRequestFiles/PullRequestCommitsView'
+import { usePlacedLines } from './pullRequestFiles/placeLines'
+import './pullRequestFiles/pullRequestFiles.css'
 import { useShownHead } from './useShownHead'
 import { PullRequestCreateForm } from './sideCard/PullRequestCreateForm'
 import { PullRequestConfirm, pullRequestActions } from './sideCard/PullRequestConfirm'
-import { remarkAt, sameAddress } from './pullRequestActivityLogic'
+import { pageThreads, remarkAt, sameAddress, threadHolds } from './pullRequestActivityLogic'
 import {
   commentFileLink,
   pullRequestPanelState,
@@ -77,6 +85,9 @@ import {
 import './pullRequestPanel.css'
 import './pullRequestActivity.css'
 import { DelayedLoader } from './ui/DelayedLoader'
+
+/** Its own chunk, with the diff viewer in it: a pull request opens without waiting for either. */
+const PullRequestFilesView = lazyNamed(() => import('./pullRequestFiles/PullRequestFilesView'), 'PullRequestFilesView')
 
 /** The overview of a pull request that was read. */
 function PullRequestPanelDetail({ detail, actions, now, description, strip, refreshing, onRefresh }: {
@@ -255,48 +266,137 @@ export interface PullRequestPanelViewProps {
   checkout?: SuggestionCheckout | null
 }
 
-/** A pull request or issue that was read: its head, the question or notice under it, and its text and conversation. */
-function PanelPage({ of, tools: given, now, compact, below, staleError, newCommits, scrollToTop }: {
+/**
+ * A pull request or issue that was read: its head, the question or notice under it, and its text and conversation, or a
+ * pull request's files or commits. `frame` is the panel's scroller; the comment box stands under it.
+ */
+function PanelPage({ of, tools: given, now, compact, below, staleError, newCommits, frame, scroller, onScrolled, onJump }: {
   of: HostPage
-  tools: Omit<HeaderTools, 'onEdit'>
+  tools: Omit<HeaderTools, 'onEdit' | 'segments'>
   now: number
   /** The title scrolled away. */
   compact: boolean
   below: ReactNode
   staleError: string | null
   newCommits: { line: string; onShow: () => void } | null
-  scrollToTop: () => void
+  frame: (content: ReactNode) => ReactNode
+  scroller: RefObject<HTMLDivElement | null>
+  /** The scroller is at another place, also when no scroll said so. */
+  onScrolled: (panel: HTMLElement) => void
+  /** Goes to a remark of the page, or, with null, is done with the one that was gone to. */
+  onJump: (remark: string | null) => void
 }) {
   const { page } = of
   const { actions } = given
   // Kept with the page, so text someone began is still there after another tab was looked at.
   const [draft, setDraft] = useKept<TextDraft | null>('edit', null)
   const editing = useTextEditing(page, draft, setDraft, actions)
+  const [chosen, setChosen] = useKept<PageSegment>('segment', 'overview')
+  const segment = of.kind === 'pull' && actions ? chosen : 'overview'
+  // Each part of the page has a scroll of its own.
+  const scrolls = useKeptRef('scrolls', () => new Map<PageSegment, number>())
+  const show = (next: PageSegment) => {
+    if (next === segment) return
+    scrolls.current.set(segment, scroller.current?.scrollTop ?? 0)
+    setChosen(next)
+  }
+  const shown = useRef(segment)
+  useLayoutEffect(() => {
+    if (shown.current === segment) return
+    shown.current = segment
+    if (!scroller.current) return
+    scroller.current.scrollTop = scrolls.current.get(segment) ?? 0
+    onScrolled(scroller.current)
+  }, [segment])
   const [selectedThread, selectThread] = useKept<string | null>('selected', null)
   const selected = useMemo(() => ({ key: selectedThread, select: selectThread }), [selectedThread])
   const edit = (focus: TextDraft['focus']) => {
+    show('overview')
     if (draft) return
     setDraft({ title: page.title, body: page.body, from: { title: page.title, body: page.body }, focus: page.bodyTruncated ? 'title' : focus })
-    scrollToTop()
+    scroller.current?.scrollTo({ top: 0 })
   }
-  const tools: HeaderTools = { ...given, onEdit: () => edit('title') }
+  // Where a clicked link leads in this pull request.
+  const place = usePullRequestFilesStore((state) => (of.kind === 'pull' ? state.places[pullRequestIdentityKey(page.identity)] ?? null : null))
+  const [linked, setLinked] = useState<PullRequestPlace | null>(null)
+  const go = (to: PullRequestPlace) => {
+    setLinked(to)
+    show(to.view)
+  }
+  useEffect(() => {
+    if (!place) return
+    clearPullRequestPlace(page.identity)
+    go(place)
+  }, [place])
+  const files = useMemo(() => (of.kind === 'pull' ? pageThreads(of.page) : []), [page])
+  // Comments that wait for a review follow their lines after a push, and ones that were sent are the page's own once it has them.
+  const words = useContext(RemarkToolsContext)?.draft ?? null
+  usePlacedLines(words, of.kind === 'pull' ? actions?.target ?? null : null, of.kind === 'pull' ? of.page.headSha : '')
+  useLayoutEffect(() => { if (words) forgetTaken(words, page.comments) }, [words, page.comments])
+  // A link to a comment stays in Files when that shows it; the Overview has every one.
+  const jump = useContext(JumpContext)
+  useEffect(() => {
+    if (!jump || segment === 'overview') return
+    if (segment === 'files' && files.some((file) => file.threads.some((thread) => threadHolds(thread, jump.id)))) go({ view: 'files', commit: null, comment: jump.id })
+    else show('overview')
+  }, [jump])
+  const segments = of.kind === 'pull' && actions
+    ? (
+      <PageSegments
+        value={segment}
+        files={of.page.changedFiles}
+        commits={of.page.commitCount}
+        onSelect={(next) => { onJump(null); show(next) }}
+      />
+    )
+    : undefined
+  const tools: HeaderTools = { ...given, segments, onEdit: () => edit('title') }
+  const notices = (
+    <>
+      {staleError && (
+        <p className="pr-panel-error" role="alert" title={staleError}>
+          Could not refresh: {staleError}
+        </p>
+      )}
+      {newCommits && <NewCommits {...newCommits} />}
+    </>
+  )
   const description = editing ? <DescriptionEditor editing={editing} /> : <Description of={page} onEdit={actions && (() => edit('body'))} />
   return (
     <SelectedThreadContext.Provider value={selected}>
-      {compact && <PageBar of={of} tools={tools} below={below} />}
-      <PageHeader of={of} tools={tools} now={now} title={editing ? <TitleInput editing={editing} /> : undefined} />
-      <div className="pr-panel-column">
-        {!compact && below}
-        {staleError && (
-          <p className="pr-panel-error" role="alert" title={staleError}>
-            Could not refresh: {staleError}
-          </p>
-        )}
-        {newCommits && <NewCommits {...newCommits} />}
-        {of.kind === 'pull'
-          ? <PullRequestPanelDetail detail={of.page} actions={actions} now={now} description={description} strip={<MergeStateStrip detail={of.page} actions={actions} />} refreshing={given.refreshing} onRefresh={given.onRefresh} />
-          : <IssueBody issue={of.page} now={now} description={description} refreshing={given.refreshing} onRefresh={given.onRefresh} />}
-      </div>
+      {frame(of.kind === 'pull' && actions && segment === 'files' ? (
+        <RemarkMediaProvider copies={of.page.imageProxies} refreshing={given.refreshing} onRefresh={given.onRefresh}>
+          <PageBar fixed of={of} tools={tools} below={<>{below}{notices}</>} />
+          <Suspense fallback={null}>
+            <PullRequestFilesView
+              target={actions.target}
+              headSha={of.page.headSha}
+              remarks={files}
+              now={now}
+              place={linked?.view === 'files' ? linked : null}
+              onPlaceTaken={() => setLinked(null)}
+              onNotHere={onJump}
+              onShowCommits={() => show('commits')}
+              footer={<ReviewBar page={of.page} />}
+            />
+          </Suspense>
+        </RemarkMediaProvider>
+      ) : (
+        <>
+          {compact && <PageBar of={of} tools={tools} below={below} />}
+          <PageHeader of={of} tools={tools} now={now} title={editing ? <TitleInput editing={editing} /> : undefined} />
+          <div className="pr-panel-column">
+            {!compact && below}
+            {notices}
+            {of.kind === 'pull'
+              ? actions && segment === 'commits'
+                ? <PullRequestCommitsView target={actions.target} headSha={of.page.headSha} now={now} onOpen={(commit) => go({ view: 'files', commit })} />
+                : <PullRequestPanelDetail detail={of.page} actions={actions} now={now} description={description} strip={<MergeStateStrip detail={of.page} actions={actions} />} refreshing={given.refreshing} onRefresh={given.onRefresh} />
+              : <IssueBody issue={of.page} now={now} description={description} refreshing={given.refreshing} onRefresh={given.onRefresh} />}
+          </div>
+        </>
+      ))}
+      {segment === 'overview' && <CommentDock of={of} />}
     </SelectedThreadContext.Provider>
   )
 }
@@ -360,11 +460,13 @@ export function PullRequestPanelView({
   const [compact, setCompact] = useState(false)
   const scrolled = (panel: HTMLElement) => {
     if (memory) memory.scrollTop = panel.scrollTop
+    // The bar takes over where the switch between the parts would leave, so there is one of it at any time.
+    const parts = panel.querySelector<HTMLElement>('.pr-panel-header > .pr-segments')
     const top = panel.querySelector<HTMLElement>('.pr-head-top')
-    setCompact(top !== null && panel.scrollTop > top.offsetTop + top.offsetHeight)
+    setCompact(parts ? panel.scrollTop > parts.offsetTop - 8 : top !== null && panel.scrollTop > top.offsetTop + top.offsetHeight)
   }
   const age = checkedAt === null ? '' : relativeTime(new Date(checkedAt).toISOString(), now)
-  const tools: Omit<HeaderTools, 'onEdit'> = {
+  const tools: Omit<HeaderTools, 'onEdit' | 'segments'> = {
     checked: age ? (age === 'now' ? 'checked just now' : `checked ${age} ago`) : null,
     refreshing,
     onRefresh,
@@ -378,35 +480,41 @@ export function PullRequestPanelView({
     onOpenLink
   }
   const things = issue ? 'Issues' : 'Pull requests'
-  const of: HostPage | null = state.kind === 'ready' ? { kind: 'pull', page: state.detail } : state.kind === 'issue' ? { kind: 'issue', page: state.issue } : null
-  return (
-    <AskContext.Provider value={ask}>
-    <RemarkToolsContext.Provider value={pageTools}>
-    <div
-      ref={scroller}
-      className="pr-panel"
-      data-state={state.kind}
-      onScroll={(event) => scrolled(event.currentTarget)}
-    >
-      {state.kind === 'ready' || state.kind === 'issue' ? (
+  const frame = (content: ReactNode) => (
+    <div ref={scroller} className="pr-panel" data-state={state.kind} onScroll={(event) => scrolled(event.currentTarget)}>{content}</div>
+  )
+  if (state.kind === 'ready' || state.kind === 'issue') {
+    const of: HostPage = state.kind === 'ready' ? { kind: 'pull', page: state.detail } : { kind: 'issue', page: state.issue }
+    return (
+      <AskContext.Provider value={ask}>
+      <RemarkToolsContext.Provider value={pageTools}>
         <PanelMemoryContext.Provider value={memory}>
           <RemarkLinksContext.Provider value={links}>
-          <JumpContext.Provider value={jump && jump.url === shownUrl ? jump : null}>
-            <PanelPage
-              key={shownUrl}
-              of={of!}
-              tools={tools}
-              now={now}
-              compact={compact}
-              below={headerBelow}
-              staleError={state.staleError}
-              newCommits={newCommits}
-              scrollToTop={() => scroller.current?.scrollTo({ top: 0 })}
-            />
-          </JumpContext.Provider>
+            <JumpContext.Provider value={jump && jump.url === shownUrl ? jump : null}>
+              <PanelPage
+                key={shownUrl}
+                of={of}
+                tools={tools}
+                now={now}
+                compact={compact}
+                below={headerBelow}
+                staleError={state.staleError}
+                newCommits={newCommits}
+                frame={frame}
+                scroller={scroller}
+                onScrolled={scrolled}
+                onJump={(id) => setJump(id === null ? null : { url: shownUrl, id })}
+              />
+            </JumpContext.Provider>
           </RemarkLinksContext.Provider>
         </PanelMemoryContext.Provider>
-      ) : state.kind === 'loading' ? (
+      </RemarkToolsContext.Provider>
+      </AskContext.Provider>
+    )
+  }
+  return frame(
+    <>
+      {state.kind === 'loading' ? (
         <div className="pr-panel-notice"><DelayedLoader label={issue ? 'Loading the issue' : 'Loading the pull request'} /></div>
       ) : state.kind === 'no-branch' ? (
         <EmptyState icon={GitBranch} title="No branch">Open a project on a Git branch to see its pull request.</EmptyState>
@@ -435,10 +543,7 @@ export function PullRequestPanelView({
           It may be a network or GitHub problem.
         </EmptyState>
       )}
-    </div>
-    {of && <CommentDock key={shownUrl} of={of} />}
-    </RemarkToolsContext.Provider>
-    </AskContext.Provider>
+    </>
   )
 }
 

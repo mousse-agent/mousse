@@ -742,12 +742,13 @@ function gitEffect(sub: string, rest: readonly string[], stdin: string | undefin
 }
 
 /**
- * A GraphQL request that only reads: GitHub takes those as a POST too. Its text must be one `query`, given on the command
- * line and nowhere else, without the words that start a change; each value is plain text, never a file (`@…`).
+ * Whether a GraphQL request only reads, from what follows `graphql`: GitHub takes those as a POST too. Its text must be
+ * one `query`, given on the command line and nowhere else, without the words that start a change; each value is plain
+ * text, never a file (`@…`).
  */
 function ghGraphqlReads(args: readonly string[]): boolean {
   const queries: string[] = []
-  for (let index = 2; index < args.length; index++) {
+  for (let index = 0; index < args.length; index++) {
     const flag = args[index]
     const value = args[++index]
     if (value === undefined) return false
@@ -757,7 +758,7 @@ function ghGraphqlReads(args: readonly string[]): boolean {
     if (!name || (flag === '-F' && given.startsWith('@'))) return false
     if (name === 'query') queries.push(given)
   }
-  return queries.length === 1 && /^query\s*[({]/.test(queries[0]) && !/\b(?:mutation|subscription)\b/i.test(queries[0])
+  return queries.length === 1 && /^\s*query\b/.test(queries[0]) && !/\b(?:mutation|subscription)\b/i.test(queries[0])
 }
 
 /** `gh` commands that only read. Everything else (create, merge, close, clone, checkout, a POST) needs the user's request. */
@@ -765,8 +766,9 @@ function ghReads(args: readonly string[]): boolean {
   const [first, second] = args
   if (first === '--version' || first === 'version' || first === '--help') return true
   if (first === 'auth') return second === 'status'
-  if (first === 'api' && second === 'graphql') return ghGraphqlReads(args)
   if (first === 'api') {
+    const address = second === '--hostname' ? 3 : 1
+    if (args[address] === 'graphql') return ghGraphqlReads(args.slice(address + 1))
     const method = args.findIndex((arg) => arg === '-X' || arg === '--method')
     const verb = method >= 0 ? args[method + 1]?.toUpperCase() : args.find((arg) => arg.startsWith('--method='))?.slice(9).toUpperCase()
     const fields = args.some((arg) => /^(-f|-F|--field|--raw-field|--input)(=|$)/.test(arg))

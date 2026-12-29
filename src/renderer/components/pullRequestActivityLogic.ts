@@ -1,7 +1,7 @@
 import type { IssueDetail } from '../../shared/issues'
 import { REMARK_CODE_LINE_CHARS, type PageActivity, type PageEvent, type RemarkCode, type RemarkThread } from '../../shared/pullRequestRemarks'
 import type { PullRequestComment, PullRequestDetail, PullRequestReview } from '../../shared/pullRequests'
-import { commentText, groupPullRequestComments, type PullRequestLineThread } from './pullRequestPanelLogic'
+import { commentText, groupPullRequestComments, type PullRequestFileGroup, type PullRequestLineThread } from './pullRequestPanelLogic'
 
 /**
  * What happened on a pull request or issue, as one list in the order it happened: comments, reviews with their threads
@@ -64,19 +64,35 @@ export function reviewSpeaks(review: PullRequestReview): boolean {
   return review.state !== 'commented' || commentText(review.body) !== ''
 }
 
+export interface ActivityFile extends PullRequestFileGroup {
+  threads: ActivityThread[]
+}
+
+/** The threads on lines of the diff by their file, with what the host says of each. */
+export function pageThreads(page: Pick<HostDetail, 'comments' | 'activity'>): ActivityFile[] {
+  return groupPullRequestComments(page).files.map((file) => ({
+    ...file,
+    threads: file.threads.map((thread): ActivityThread => {
+      const host = page.activity?.threads[thread.key] ?? null
+      return { ...thread, host, outdated: host ? host.outdated : thread.outdated }
+    })
+  }))
+}
+
+/** Whether a remark is one of a thread's. */
+export const threadHolds = (thread: PullRequestLineThread, id: string): boolean => thread.root.id === id || thread.replies.some((reply) => reply.id === id)
+
 export function activityEntries(page: Pick<HostDetail, 'comments' | 'activity'> & { reviews?: PullRequestReview[] }): ActivityEntry[] {
-  const groups = groupPullRequestComments(page)
   const byReview = new Map<string, ActivityThread[]>()
   const reviews = page.reviews ?? []
   // One without words is only what line comments, or a reply, came in: those say who and when themselves.
   const speaking = reviews.filter(reviewSpeaks)
   const known = new Set(speaking.map(({ id }) => id))
-  const entries: ActivityEntry[] = groups.conversation.map((comment) => ({ key: comment.id, at: comment.createdAt, type: 'comment', comment }))
-  for (const thread of groups.files.flatMap(({ threads }) => threads)) {
-    const host = page.activity?.threads[thread.key] ?? null
-    const shown: ActivityThread = { ...thread, host, outdated: host ? host.outdated : thread.outdated }
-    if (host?.reviewId && known.has(host.reviewId)) byReview.set(host.reviewId, [...(byReview.get(host.reviewId) ?? []), shown])
-    else entries.push({ key: thread.key, at: thread.root.createdAt, type: 'thread', thread: shown })
+  const entries: ActivityEntry[] = groupPullRequestComments(page).conversation.map((comment) => ({ key: comment.id, at: comment.createdAt, type: 'comment', comment }))
+  for (const thread of pageThreads(page).flatMap(({ threads }) => threads)) {
+    const reviewId = thread.host?.reviewId
+    if (reviewId && known.has(reviewId)) byReview.set(reviewId, [...(byReview.get(reviewId) ?? []), thread])
+    else entries.push({ key: thread.key, at: thread.root.createdAt, type: 'thread', thread })
   }
   for (const review of speaking) entries.push({ key: review.id, at: review.submittedAt ?? '', type: 'review', review, threads: byReview.get(review.id) ?? [] })
   for (const event of page.activity?.events ?? []) entries.push({ key: event.id, at: event.at, type: 'event', event })
@@ -102,7 +118,7 @@ const threadAuthors = (thread: ActivityThread): string[] => [thread.root.author,
 /** The remarks a row holds, for finding one of them. */
 export function holdsRemark(entry: ActivityEntry | ActivityRow, id: string | null): boolean {
   if (id === null) return false
-  const inThread = (thread: ActivityThread) => thread.root.id === id || thread.replies.some((reply) => reply.id === id)
+  const inThread = (thread: ActivityThread) => threadHolds(thread, id)
   switch (entry.type) {
     case 'comment': return entry.comment.id === id
     case 'comments': return entry.comments.some((comment) => comment.id === id)

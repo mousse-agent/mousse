@@ -228,9 +228,10 @@ describe('pull request methods through the daemon protocol', () => {
     })
   })
 
-  // Every change below would be written with this computer's GitHub login.
-  describe('changing the page of a pull request or issue', () => {
+  // Every change below would be written with this computer's GitHub login, and its files and commits read with it.
+  describe('changing the page of a pull request or issue, and reading what it changes', () => {
     const change = { type: 'labels', add: ['ready'], remove: [] }
+    const headSha = 'a'.repeat(40)
     const where = (number: number, nameWithOwner = 'acme/private') => ({ host: 'github.com', nameWithOwner, number })
 
     it.each([
@@ -244,20 +245,31 @@ describe('pull request methods through the daemon protocol', () => {
       const codeHost = mms.gitService.codeHost
       const written = vi.spyOn(codeHost, 'changeByIdentity').mockResolvedValue({ labels: [] })
       const read = vi.spyOn(codeHost, 'listChoices').mockResolvedValue({ labels: [], people: [], truncated: false, canChange: true })
+      const files = [
+        vi.spyOn(codeHost, 'listPullRequestFiles').mockResolvedValue({ headSha, files: [], truncated: false }),
+        vi.spyOn(codeHost, 'readPullRequestFile').mockResolvedValue({ original: null, modified: null }),
+        vi.spyOn(codeHost, 'listPullRequestCommits').mockResolvedValue({ commits: [], total: 0, before: null })
+      ]
       vi.spyOn(codeHost, 'repositoryIdentity').mockResolvedValue({ host: 'github.com', nameWithOwner: 'acme/app' })
       const thread = mms.threads.createThread('Task A', mms.projects.openProject(f.repo).id)
       mms.orchestrator.replaceConversationState(thread.id, [
         { id: 'm1', role: 'assistant', content: 'https://github.com/acme/private/pull/7 closes https://github.com/acme/private/issues/8', timestamp: '2026-12-05T00:00:00.000Z' }
       ], { version: 2, fidelity: 'native', activeStartIndex: 0, messages: [] })
       const log = vi.spyOn(codeHost, 'checkLog').mockResolvedValue({ step: null, lines: ['x'], truncated: false, none: null })
-      const { kind: _kind, ...page } = { kind: undefined, ...target }
-      const asks = [client.request('pullRequests.change', { threadId: thread.id, ...target, change }), client.request('pullRequests.checkLog', { threadId: thread.id, ...page, job: '42' }), client.request('pullRequests.choices', { threadId: thread.id, ...where(target.number, target.nameWithOwner), host: target.host, what: 'labels' })]
+      const page = { threadId: thread.id, ...where(target.number, target.nameWithOwner), host: target.host }
+      const asks = [
+        client.request('pullRequests.change', { threadId: thread.id, ...target, change }),
+        client.request('pullRequests.choices', { ...page, what: 'labels' }),
+        client.request('pullRequests.checkLog', { ...page, job: '42' }),
+        client.request('pullRequests.files', page),
+        client.request('pullRequests.file', { ...page, headSha, file: 'a.ts' }),
+        client.request('pullRequests.commits', page)
+      ]
       for (const ask of asks) {
         if (may) await expect(ask).resolves.toBeTruthy()
         else await expect(ask).rejects.toMatchObject({ code: 'pull_request_not_linked' })
       }
-      expect(read).toHaveBeenCalledTimes(may ? 1 : 0)
-      expect(log).toHaveBeenCalledTimes(may ? 1 : 0)
+      for (const spy of [read, log, ...files]) expect(spy).toHaveBeenCalledTimes(may ? 1 : 0)
       expect(written.mock.calls).toEqual(may
         ? [[expect.objectContaining({ number: target.number }), 'kind' in target ? 'issue' : 'pull', change, { via: 'button', label: 'Change labels' }]]
         : [])

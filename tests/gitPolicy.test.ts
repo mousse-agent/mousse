@@ -415,6 +415,18 @@ describe('gh', () => {
     }
     expect(decideGitCommand({ executable: 'gh', cwd: outside, args: ['api', '-X', 'POST', 'repos/a/b/pulls'] })).toMatchObject({ allowed: false })
     expect(decideGitCommand({ executable: 'gh', cwd: outside, args: ['api', 'repos/a/b/issues', '-f', 'title=x'] })).toMatchObject({ allowed: false })
+    // GraphQL takes only a POST: a question is a read, a change is not, nor is a document the check can't see.
+    const graphql = (...rest: string[]) => decideGitCommand({ executable: 'gh', cwd: outside, args: ['api', '--hostname', 'github.com', 'graphql', ...rest] })
+    expect(graphql('-f', 'query=query($n: Int!) { viewer { login } }', '-F', 'n=7', '--jq', '.data')).toMatchObject({ access: 'read', allowed: true })
+    for (const rest of [
+      ['-f', 'query=mutation { closePullRequest(input: {}) { clientMutationId } }'],
+      ['-f', 'query=query A { viewer { login } } mutation B { x }', '-f', 'operationName=B'],
+      ['-f', 'query={ viewer { login } }', '-f', 'query=mutation { x }'],
+      ['-F', 'query=@change.graphql'],
+      ['-f', 'query=query { x }', '--input', 'change.json'],
+      ['-f', 'owner=acme']
+    ]) expect(graphql(...rest), rest.join(' ')).toMatchObject({ allowed: false })
+    expect(decideGitCommand({ executable: 'gh', cwd: outside, args: ['api', 'repos/a/b/issues', '--jq', 'graphql', '-f', 'query=query { x }'] })).toMatchObject({ allowed: false })
     expect(decideGitCommand({ executable: 'gh', cwd: outside, args: ['pr', 'merge', '7', '--squash'] })).toMatchObject({ allowed: false })
     expect(decideGitCommand({ executable: 'gh', cwd: outside, args: ['pr', 'merge', '7', '--squash'], userRequested: userAction('button', 'Merge pull request') })).toMatchObject({ allowed: true })
   })

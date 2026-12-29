@@ -1,4 +1,4 @@
-import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { REACTIONS, remarkNodeId, type Reaction, type ReactionCount } from '../../shared/pullRequestRemarks'
 import type { PullRequestComment, PullRequestReview } from '../../shared/pullRequests'
 import { codeHighlighter } from '../chat/components/agent-elements/code-highlighter'
@@ -16,7 +16,7 @@ import { Body, LimitedList } from './PullRequestPanelParts'
 import { applySuggestion, pathInCheckout, type SuggestionCheckout } from './applySuggestion'
 import { RemarkInput, type Mentions } from './RemarkInput'
 import {
-  authorRole, botTest, firstWords, fullDate, quoted, remarkParts, shownCode, shownName, threadPlace, type ActivityThread, type CodeLine, type HostDetail, type SuggestedLines
+  authorRole, botTest, firstWords, fullDate, quoted, remarkParts, shownCode, shownName, threadHolds, threadPlace, type ActivityThread, type CodeLine, type HostDetail, type SuggestedLines
 } from './pullRequestActivityLogic'
 import { JumpContext, useKept } from './pullRequestPanelMemory'
 import { PANEL_LIMITS, commentFileTarget, relativeTime } from './pullRequestPanelLogic'
@@ -104,13 +104,42 @@ export function useOpenFor(holds: (id: string) => boolean, open: () => void): vo
   useLayoutEffect(() => { if (jump && holds(jump.id)) open() }, [jump])
 }
 
+/** Frames given to the page to open what holds a remark before it is scrolled to. */
+const JUMP_FRAMES = 40
+const FOUND_MS = 2_400
+
+/** Scrolls to the remark a link leads to, once it is drawn in `box`, and marks it for a moment. */
+export function useGoToRemark(box: RefObject<HTMLElement | null>, jump: { id: string } | null): void {
+  useEffect(() => {
+    if (!jump) return
+    let frames = 0
+    let frame = 0
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const look = () => {
+      const found = box.current?.querySelector<HTMLElement>(`[data-remark-id="${CSS.escape(jump.id)}"]`)
+      if (!found) {
+        if (++frames < JUMP_FRAMES) frame = requestAnimationFrame(look)
+        return
+      }
+      found.scrollIntoView({ block: 'center' })
+      found.dataset.found = ''
+      timer = setTimeout(() => { delete found.dataset.found }, FOUND_MS)
+    }
+    frame = requestAnimationFrame(look)
+    return () => {
+      cancelAnimationFrame(frame)
+      clearTimeout(timer)
+    }
+  }, [jump])
+}
+
 export function Age({ at, now, before = '', after = '' }: { at: string | null; now: number; before?: string; after?: string }) {
   const age = at ? relativeTime(at, now) : ''
   return age ? <time className="pr-panel-time" dateTime={at!} title={fullDate(at)}>{before}{age === 'now' ? 'just now' : `${age} ago`}{after}</time> : null
 }
 
 /** An icon button beside a remark, named by its tooltip. */
-function ToolButton({ label, icon: Glyph, onClick, className = '' }: { label: string; icon: typeof Reply; onClick: () => void; className?: string }) {
+export function ToolButton({ label, icon: Glyph, onClick, className = '' }: { label: string; icon: typeof Reply; onClick: () => void; className?: string }) {
   return (
     <button type="button" className={`pr-remark-tool ${className}`} title={label} aria-label={label} onClick={onClick}>
       <Glyph size={15} strokeWidth={1.8} aria-hidden="true" />
@@ -462,7 +491,7 @@ function ThreadReply({ thread, onResolve }: { thread: ActivityThread; onResolve:
   const to = thread.root.inReplyTo ?? thread.root.id
   const send = () => {
     if (!actions || !text.trim()) return
-    void sendDraft(draft, place, text, (sending) => actions.change({ type: 'reply', to, body: text, send: sending }, undefined, () => true),
+    void sendDraft(draft, place, text, (begin) => actions.change({ type: 'reply', to, body: text, send: begin() }, undefined, () => true),
       ({ replies }) => { const { [thread.key]: held, ...others } = replies; return held === text ? { replies: others } : {} })
   }
   return (
@@ -489,20 +518,24 @@ function ResolveButton({ thread, onResolve }: { thread: ActivityThread; onResolv
   return <button type="button" className="pr-panel-action pr-thread-resolve" onClick={onResolve}><Glyph size={13} strokeWidth={2} aria-hidden="true" />{resolved ? 'Open again' : 'Resolve'}</button>
 }
 
-export const ThreadView = memo(function ThreadView({ thread, now }: { thread: ActivityThread; now: number }) {
+/**
+ * A thread on lines of the diff. `inDiff` says where in the file itself it stands: under its line, where the code is
+ * above it, or in the list after the file.
+ */
+export const ThreadView = memo(function ThreadView({ thread, now, inDiff }: { thread: ActivityThread; now: number; inDiff?: 'line' | 'file' }) {
   const { actions, onOpenFile } = useRemarkTools()
   const resolved = thread.host?.resolved === true
   const [open, setOpen] = useKept(`thread:${thread.key}`, false)
   const selected = useContext(SelectedThreadContext)
-  useOpenFor((id) => thread.root.id === id || thread.replies.some((reply) => reply.id === id), () => setOpen(true))
-  const code = useMemo(() => shownCode(thread), [thread])
-  const place = threadPlace(thread, true)
+  useOpenFor((id) => threadHolds(thread, id), () => setOpen(true))
+  const code = useMemo(() => (inDiff === 'line' ? [] : shownCode(thread)), [thread, inDiff])
+  const place = threadPlace(thread, !inDiff)
   const replies = thread.replies.length
   if (resolved && !open) {
     return (
       <button type="button" className="pr-row pr-row-fold pr-thread-resolved" data-thread-key={thread.key} aria-expanded="false" title={place} onClick={() => setOpen(true)}>
         <Check size={15} strokeWidth={1.8} aria-hidden="true" />
-        <span className="pr-row-text">Resolved: “{firstWords(thread.root.body) || 'a comment'}” in <code>{threadPlace(thread)}</code>{replies > 0 && <span className="pr-panel-time">{replies} {replies === 1 ? 'reply' : 'replies'}</span>}</span>
+        <span className="pr-row-text">Resolved: “{firstWords(thread.root.body) || 'a comment'}”{inDiff !== 'line' && <> in <code>{threadPlace(thread)}</code></>}{replies > 0 && <span className="pr-panel-time">{replies} {replies === 1 ? 'reply' : 'replies'}</span>}</span>
         <ChevronRight size={14} strokeWidth={2} aria-hidden="true" />
       </button>
     )
@@ -511,16 +544,22 @@ export const ThreadView = memo(function ThreadView({ thread, now }: { thread: Ac
   const resolve = canResolve ? () => { setOpen(false); void actions.change({ type: 'resolve', thread: thread.host!.id, resolved: !resolved }) } : null
   return (
     <div className="pr-thread" data-thread-key={thread.key} data-selected={selected.key === thread.key || undefined}>
-      <div className="pr-thread-head">
-        <FileText size={14} strokeWidth={1.8} aria-hidden="true" />
-        <span className="pr-thread-place" title={place}><bdi>{place}</bdi></span>
-        {thread.outdated && <span className="pr-panel-badge" title="The code this is about has changed since">Outdated</span>}
-        {resolved && <span className="pr-panel-badge" data-tone="passing">{thread.host?.resolvedBy ? `Resolved by ${shownName(thread.host.resolvedBy)}` : 'Resolved'}</span>}
-        <span className="pr-thread-tools">
-          {resolved && <ToolButton label="Fold this thread" icon={ChevronDown} onClick={() => setOpen(false)} />}
-          {commentFileTarget(thread.root) && <ToolButton label="Open the file" icon={ExternalLink} onClick={() => { selected.select(thread.key); onOpenFile(thread.root) }} />}
-        </span>
-      </div>
+      {(inDiff !== 'line' || resolved) && (
+        <div className="pr-thread-head">
+          {inDiff !== 'line' && (
+            <>
+              <FileText size={14} strokeWidth={1.8} aria-hidden="true" />
+              <span className="pr-thread-place" title={place}><bdi>{place}</bdi></span>
+            </>
+          )}
+          {thread.outdated && <span className="pr-panel-badge" title="The code this is about has changed since">Outdated</span>}
+          {resolved && <span className="pr-panel-badge" data-tone="passing">{thread.host?.resolvedBy ? `Resolved by ${shownName(thread.host.resolvedBy)}` : 'Resolved'}</span>}
+          <span className="pr-thread-tools">
+            {resolved && <ToolButton label="Fold this thread" icon={ChevronDown} onClick={() => setOpen(false)} />}
+            {!inDiff && commentFileTarget(thread.root) && <ToolButton label="Open the file" icon={ExternalLink} onClick={() => { selected.select(thread.key); onOpenFile(thread.root) }} />}
+          </span>
+        </div>
+      )}
       {code.length > 0 && <CodeLines lines={code} path={thread.path} label={`Code at ${place}`} />}
       <div className="pr-thread-remarks">
         <RemarkView remark={thread.root} now={now} thread={thread} />

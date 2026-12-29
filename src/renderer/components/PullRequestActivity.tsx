@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useContext, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { PullRequestComment, PullRequestReview } from '../../shared/pullRequests'
 import {
   Check, ChevronDown, ChevronRight, CircleCheck, CircleDot, GitCommitHorizontal, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, MessageSquare, Sliders, SortNewest,
@@ -9,7 +9,7 @@ import { useAppStore } from '../stores/appStore'
 import { openExternalUrl } from './PullRequestMarkdown'
 import { labelStyle } from './PullRequestPickers'
 import { LimitedList, Section } from './PullRequestPanelParts'
-import { Age, RemarkView, ThreadView, useOpenFor, useRemarkTools } from './PullRequestRemarks'
+import { Age, RemarkView, ThreadView, useGoToRemark, useOpenFor, useRemarkTools } from './PullRequestRemarks'
 import {
   DEFAULT_FILTER, activityEntries, filterActivity, foldActivity, holdsRemark, shownName, type ActivityFilter, type ActivityRow, type HostDetail
 } from './pullRequestActivityLogic'
@@ -213,10 +213,6 @@ function ActivityRowView({ row, now, repository, kind }: { row: ActivityRow; now
   }
 }
 
-/** Frames given to the page to open what holds a remark before it is scrolled to. */
-const JUMP_FRAMES = 40
-const FOUND_MS = 2_400
-
 /** Everything that happened, oldest or newest first, with what the person left out counted. */
 export function ActivitySection({ page, kind, now, note }: { page: HostDetail & { reviews?: PullRequestReview[]; commentsTruncated?: boolean }; kind: 'pull' | 'issue'; now: number; note?: ReactNode }) {
   const [{ newest, filter }, setView] = useActivityView()
@@ -230,27 +226,7 @@ export function ActivitySection({ page, kind, now, note }: { page: HostDetail & 
   }, [shown, newest])
   const box = useRef<HTMLDivElement>(null)
 
-  useEffect(() => {
-    if (!jump) return
-    let frames = 0
-    let frame = 0
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const look = () => {
-      const found = box.current?.querySelector<HTMLElement>(`[data-remark-id="${CSS.escape(jump.id)}"]`)
-      if (!found) {
-        if (++frames < JUMP_FRAMES) frame = requestAnimationFrame(look)
-        return
-      }
-      found.scrollIntoView({ block: 'center' })
-      found.dataset.found = ''
-      timer = setTimeout(() => { delete found.dataset.found }, FOUND_MS)
-    }
-    frame = requestAnimationFrame(look)
-    return () => {
-      cancelAnimationFrame(frame)
-      clearTimeout(timer)
-    }
-  }, [jump])
+  useGoToRemark(box, jump)
 
   const repository = `${new URL(page.url).origin}/${page.identity.nameWithOwner}`
   const Order = newest ? SortNewest : SortOldest

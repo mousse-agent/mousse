@@ -28,10 +28,19 @@ import type { HostReference, IssueDetail, IssueStateReason } from '../../shared/
 import type { PullRequestChange, PullRequestChanged, PullRequestChoiceKind, PullRequestChoices } from '../../shared/pullRequestChanges'
 import { UNCHECKED_ASSOCIATION } from '../../shared/pullRequestSeed'
 import { GITHUB_CAMO_ORIGIN, GITHUB_SIGNED_ORIGIN, attachmentAddress, htmlImageAttribute, safeWebUrl } from '../../shared/pullRequestText'
+import { COMMIT_SHA, type PullRequestCommits, type PullRequestFileContent, type PullRequestFiles } from '../../shared/pullRequestFiles'
 import type { CodeHost, LinkSubject, LinkSubjectQuery } from './CodeHost'
 import { applyGitHubChange, gitHubLabels, gitHubReviewRequests, PullRequestChangeError, readGitHubChoices } from './githubChanges'
 import { actionsJob, readGitHubCheckLog } from './githubChecks'
 import { readPageActivity, REMARK_CODE_JQ, remarkCode, RemarkSends } from './githubRemarks'
+import {
+  listGitHubCommitFiles,
+  listGitHubPullRequestCommits,
+  listGitHubPullRequestFiles,
+  readGitHubPullRequestFile,
+  saysNotFound,
+  type ListedFiles
+} from './githubPullRequestFiles'
 import {
   classifyGhFailure,
   ghFailureText,
@@ -289,14 +298,21 @@ export const ISSUE_VIEW_JQ = [
   cutBodiesJq(['comments'])
 ].join(' | ')
 
-/** A page of line comments larger than this leaves out their code, to stay below the runner's 1 MiB output limit. */
+/** A page of line comments larger than this has its long bodies cut, and if that is not enough no code. */
 const LINE_COMMENT_PAGE_BYTES = 700_000
+/** Room for such a page as gh prints it: `<`, `>` and `&` as six bytes each. */
+const LINE_COMMENT_OUTPUT = 6 * LINE_COMMENT_PAGE_BYTES
 
 /**
- * Projects a page of line comments to what Mousse shows, with gh's own `--jq`: the end of the diff each thread is on, and
- * bodies cut at 2,000 characters.
+ * Projects a page of line comments to what Mousse shows, with gh's own `--jq`: whole bodies, and the end of the diff each
+ * thread is on. Bodies are cut at 2,000 characters only on a page that would be too large with them.
  */
-export const LINE_COMMENT_JQ = `[.[] | {id, node_id, path, line, start_line, side, created_at, updated_at, in_reply_to_id, html_url, author_association, user: {login: .user.login}, body: .body[:${LINE_COMMENT_BODY_CHARS}], body_truncated: (.body | length > ${LINE_COMMENT_BODY_CHARS}), code: (${REMARK_CODE_JQ})}] | if (tojson | utf8bytelength) > ${LINE_COMMENT_PAGE_BYTES} then map(del(.code)) else . end`
+export const LINE_COMMENT_JQ = [
+  `def fits: (tojson | utf8bytelength) <= ${LINE_COMMENT_PAGE_BYTES}`,
+  `[.[] | {id, node_id, path, line, start_line, side, created_at, updated_at, in_reply_to_id, html_url, author_association, user: {login: .user.login}, body, made: {commit: .original_commit_id, line: .original_line, start: .original_start_line}, code: (${REMARK_CODE_JQ})}]`
+    + ` | if fits then . else map(.body_truncated = ((.body | length) > ${LINE_COMMENT_BODY_CHARS}) | .body |= .[:${LINE_COMMENT_BODY_CHARS}]) end`
+    + ' | if fits then . else map(del(.code)) end'
+].join('; ')
 
 /** Reads `fields` and `newer`, and again without `newer` when this gh is too old to know it. */
 async function withoutUnknownField<T>(read: (fields: string) => Promise<T>, fields: string, newer: string): Promise<T> {
@@ -516,6 +532,7 @@ export function parseLineCommentPage(stdout: string, pullRequestUrl = ''): PullR
     const edited = Boolean(created && updated && Date.parse(updated) > Date.parse(created))
     const parent = typeof item.in_reply_to_id === 'number' || typeof item.in_reply_to_id === 'string' ? String(item.in_reply_to_id) : null
     const code = remarkCode(item.code)
+    const made = (item.made && typeof item.made === 'object' ? item.made : {}) as Record<string, unknown>
     comments.push({
       id: rawId,
       author: login(item.user),
@@ -532,7 +549,10 @@ export function parseLineCommentPage(stdout: string, pullRequestUrl = ''): PullR
       side: item.side === 'LEFT' || item.side === 'RIGHT' ? item.side : null,
       inReplyTo: parent,
       ...(text(item.node_id) ? { nodeId: text(item.node_id) } : {}),
-      ...(code ? { code } : {})
+      ...(code ? { code } : {}),
+      ...(COMMIT_SHA.test(text(made.commit)) && numberOrNull(made.line) !== null
+        ? { made: { commit: text(made.commit), line: numberOrNull(made.line)!, startLine: numberOrNull(made.start) } }
+        : {})
     })
   }
   return comments
@@ -924,6 +944,11 @@ function repositoryPrefix(identity: RepositoryIdentity): string {
   return `${identity.host.toLowerCase()}\u0000${identity.nameWithOwner.toLowerCase()}\u0000`
 }
 
+/** The key of a pull request's files, or of one of its commits'. */
+function filesKey(identity: PullRequestIdentity, commit: string | undefined): string {
+  return `${pullRequestIdentityKey(identity)}\u0000${commit ?? ''}`
+}
+
 type GhProbe = { ok: true } | { ok: false; reason: 'gh-missing' | 'error'; message: string }
 
 /** GitHub (github.com or an Enterprise Server) through the `gh` CLI. */
@@ -936,6 +961,12 @@ export class GitHubCodeHost implements CodeHost {
   private readonly remarkSends = new RemarkSends()
   private readonly issues: ReadCache<IssueDetail | null>
   private readonly choices: ReadCache<PullRequestChoices>
+  private readonly fileLists: ReadCache<ListedFiles>
+  private readonly commitPages: ReadCache<PullRequestCommits>
+  /** The last list of each pull request and commit, which its files are read from however old it is. */
+  private readonly shownFiles = new Map<string, ListedFiles>()
+  /** Commits a pull request was seen to have. */
+  private readonly seenCommits = new Map<string, Set<string>>()
   private readonly lists: ReadCache<PullRequestListItem[]>
   private readonly viewers: ReadCache<string>
   private readonly linkSubjects: ReadCache<LinkSubject | null>
@@ -949,6 +980,8 @@ export class GitHubCodeHost implements CodeHost {
     this.details = new ReadCache(LOOKUP_TTL_MS, clock)
     this.issues = new ReadCache(LOOKUP_TTL_MS, clock)
     this.choices = new ReadCache(LOOKUP_TTL_MS, clock)
+    this.fileLists = new ReadCache(LOOKUP_TTL_MS, clock)
+    this.commitPages = new ReadCache(LOOKUP_TTL_MS, clock)
     this.lists = new ReadCache(LOOKUP_TTL_MS, clock)
     this.viewers = new ReadCache(IDENTITY_TTL_MS, clock)
     this.linkSubjects = new ReadCache(LOOKUP_TTL_MS, clock)
@@ -1180,12 +1213,72 @@ export class GitHubCodeHost implements CodeHost {
     return readGitHubCheckLog(this.runExecutable, await this.readableIdentity(identity), job)
   }
 
+  async listPullRequestFiles(identity: PullRequestIdentity, options: { commit?: string; force?: boolean } = {}): Promise<PullRequestFiles> {
+    return (await this.listedFiles(await this.readableIdentity(identity), options.commit, options.force)).list
+  }
+
+  async readPullRequestFile(identity: PullRequestIdentity, file: { path: string; headSha: string; commit?: string }): Promise<PullRequestFileContent> {
+    const page = await this.readableIdentity(identity)
+    let listed = this.shownFiles.get(filesKey(page, file.commit))
+    if (listed?.list.headSha !== file.headSha) listed = await this.listedFiles(page, file.commit, true)
+    if (listed.list.headSha !== file.headSha) throw new PullRequestReadError('The pull request has new commits. Refresh it to see them.', 'error')
+    const entry = listed.byPath.get(file.path)
+    if (!entry) throw new PullRequestReadError(`${file.path} is not changed there.`, 'error')
+    return readGitHubPullRequestFile(this.runExecutable, page, listed, entry).catch(async (error: unknown) => {
+      if (saysNotFound(error)) throw new PullRequestReadError(`GitHub has no ${file.path} at that commit.`, 'not-found')
+      throw await this.detailFailure(undefined, page, page.number, error)
+    })
+  }
+
+  async listPullRequestCommits(identity: PullRequestIdentity, options: { before?: string; force?: boolean } = {}): Promise<PullRequestCommits> {
+    const page = await this.readableIdentity(identity)
+    const key = pullRequestIdentityKey(page)
+    const read = await this.commitPages.read(`${key}\u0000${options.before ?? ''}`, () => (
+      listGitHubPullRequestCommits(this.runExecutable, page, options.before ?? null).catch(async (error: unknown) => {
+        rethrowGitPolicyError(error)
+        throw await this.detailFailure(undefined, page, page.number, error)
+      })
+    ), { force: options.force, cacheError: isLastingReadError })
+    remember(this.seenCommits, key, new Set([...this.seenCommits.get(key) ?? [], ...read.commits.map((commit) => commit.sha)]))
+    return read
+  }
+
+  private listedFiles(page: PullRequestIdentity, commit: string | undefined, force: boolean | undefined): Promise<ListedFiles> {
+    const key = filesKey(page, commit)
+    return this.fileLists.read(key, async () => {
+      try {
+        if (commit !== undefined) await this.requireCommit(page, commit)
+        const listed = await (commit === undefined
+          ? listGitHubPullRequestFiles(this.runExecutable, page)
+          : listGitHubCommitFiles(this.runExecutable, page, commit))
+        remember(this.shownFiles, key, listed)
+        return listed
+      } catch (error) {
+        rethrowGitPolicyError(error)
+        throw await this.detailFailure(undefined, page, page.number, error)
+      }
+    }, { force, cacheError: isLastingReadError })
+  }
+
+  /** Refuses a commit that is not the pull request's: a caller that may read only this one must not read the repository through it. */
+  private async requireCommit(page: PullRequestIdentity, commit: string): Promise<void> {
+    if (!COMMIT_SHA.test(commit)) throw new PullRequestReadError('Unsupported commit.', 'error')
+    const seen = () => this.seenCommits.get(pullRequestIdentityKey(page))?.has(commit) === true
+    let before: string | undefined
+    while (!seen()) {
+      const read = await this.listPullRequestCommits(page, { before })
+      if (seen()) return
+      if (!read.before) throw new PullRequestReadError(`Commit ${commit.slice(0, 7)} is not in #${page.number}.`, 'not-found')
+      before = read.before
+    }
+  }
+
   async changeByIdentity(identity: PullRequestIdentity, kind: 'pull' | 'issue', change: PullRequestChange, userRequested: UserAction): Promise<PullRequestChanged> {
     const page = await this.readableIdentity(identity)
     try {
       return await this.remarkSends.once(change, () => applyGitHubChange(this.runExecutable, page, kind, change, userRequested, {
         viewer: () => this.viewerLoginForHost(page.host),
-        lineComment: { jq: LINE_COMMENT_JQ, parse: parseLineCommentPage }
+        lineComment: { jq: LINE_COMMENT_JQ, maxOutput: LINE_COMMENT_OUTPUT, parse: parseLineCommentPage }
       }))
     } catch (error) {
       if (error instanceof PullRequestChangeError && error.kind === 'access') {
@@ -1201,7 +1294,7 @@ export class GitHubCodeHost implements CodeHost {
   /** After a change, whatever its outcome: what was read before it may no longer be so. */
   private forgetReads(identity: RepositoryIdentity): void {
     const prefix = repositoryPrefix(identity)
-    for (const cache of [this.lookups, this.lists, this.details, this.issues]) cache.invalidatePrefix(prefix)
+    for (const cache of [this.lookups, this.lists, this.details, this.issues, this.fileLists, this.commitPages]) cache.invalidatePrefix(prefix)
   }
 
   private async readIssue(issue: PullRequestIdentity): Promise<IssueDetail | null> {
@@ -1257,7 +1350,7 @@ export class GitHubCodeHost implements CodeHost {
       const endpoint = `${pull}/comments?sort=created&direction=desc&per_page=${LINE_COMMENT_PAGE_SIZE}&page=${page}`
       let stdout: string
       try {
-        ({ stdout } = await this.runExecutable('gh', ['api', '--hostname', pullRequest.host, endpoint, '--jq', LINE_COMMENT_JQ], execOptions))
+        ({ stdout } = await this.runExecutable('gh', ['api', '--hostname', pullRequest.host, endpoint, '--jq', LINE_COMMENT_JQ], { ...execOptions, maxOutput: LINE_COMMENT_OUTPUT }))
       } catch (error) {
         rethrowGitPolicyError(error)
         lineCommentsError = ghFailureText(error)
@@ -1554,7 +1647,7 @@ export class GitHubCodeHost implements CodeHost {
         ;({ stdout } = await this.runExecutable(
           'gh',
           ['api', '--hostname', pullRequest.host, `${endpoint}?${query}&per_page=${LINE_COMMENT_PAGE_SIZE}&page=${page}`, '--jq', LINE_COMMENT_JQ],
-          { cwd }
+          { cwd, maxOutput: LINE_COMMENT_OUTPUT }
         ))
       } catch (error) {
         throw await this.detailFailure(cwd, pullRequest, pullRequest.number, error)

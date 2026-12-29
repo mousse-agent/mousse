@@ -1,4 +1,4 @@
-import { createContext, useContext, useState } from 'react'
+import { createContext, useContext, useMemo, useState } from 'react'
 
 /**
  * What the panel remembers of one pull request while something else shows: the panel is only mounted while its tab is, and
@@ -35,4 +35,14 @@ export function useKept<T>(name: string, initial: T): [T, (next: T) => void] {
     memory?.values.set(name, next)
     setValue(next)
   }]
+}
+
+/** A value kept as `useKept` keeps one that nothing is drawn from, such as a scroll: changing it renders nothing. */
+export function useKeptRef<T>(name: string, initial: () => T): { current: T } {
+  const memory = useContext(PanelMemoryContext)
+  return useMemo(() => {
+    const kept = memory?.values.get(name) as { current: T } | undefined ?? { current: initial() }
+    memory?.values.set(name, kept)
+    return kept
+  }, [memory, name])
 }

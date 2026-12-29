@@ -434,6 +434,11 @@
     "digest": "e1b2634dfa7c5469",
     "security": "2455464eaace895f"
   },
+  "issues.view": {
+    "version": 1,
+    "digest": "7250765e1f6d52d3",
+    "security": "04f7c680ffd36337"
+  },
   "operations.abort": {
     "version": 1,
     "digest": "7d475c79cab80f79",
@@ -829,6 +834,11 @@
     "digest": "cf3ce34633230e04",
     "security": "6f012c3ca58ce7c5"
   },
+  "pullRequests.commits": {
+    "version": 1,
+    "digest": "9a85048a230b78c5",
+    "security": "23c8269058d1b9db"
+  },
   "pullRequests.create": {
     "version": 1,
     "digest": "5f247d85d6753935",
@@ -843,6 +853,16 @@
     "version": 1,
     "digest": "3b83029cc0ced4ee",
     "security": "db8939d97d846841"
+  },
+  "pullRequests.file": {
+    "version": 1,
+    "digest": "c6cce85c6f62a5d8",
+    "security": "23c8269058d1b9db"
+  },
+  "pullRequests.files": {
+    "version": 1,
+    "digest": "5f7c16c0032f80cb",
+    "security": "23c8269058d1b9db"
   },
   "pullRequests.get": {
     "version": 1,
@@ -1428,10 +1448,5 @@
     "version": 1,
     "digest": "f57f8729cac80201",
     "security": "ceacd93869361a7a"
-  },
-  "issues.view": {
-    "version": 1,
-    "digest": "7250765e1f6d52d3",
-    "security": "04f7c680ffd36337"
   }
 }

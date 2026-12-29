@@ -20,6 +20,7 @@ export type ExecutableRunner = (
     cwd?: string
     /** Added to the process environment. */ env?: Record<string, string>
     /** Longer than the default minute, for a download. */ timeoutMs?: number
+    /** Bytes it may print, where more than the default megabyte is expected. */ maxOutput?: number
     /**
      * Any of the next three makes it a followed command, for a download of any length: it has no total time limit, and
      * a stop ends everything it started.
@@ -37,7 +38,7 @@ export const execRunner: ExecutableRunner = async (executable, args, options) =>
   const cwd = options?.cwd ?? process.cwd()
   if (/^gh(\.exe)?$/i.test(basename(executable))) assertGitAllowed({ executable: 'gh', cwd, args, userRequested: options?.userRequested })
   const timeout = options?.timeoutMs ?? 60_000
-  const maxBuffer = 1024 * 1024
+  const maxBuffer = options?.maxOutput ?? 1024 * 1024
   const env = { ...process.env, ...options?.env }
   if (options?.signal || options?.onLine || options?.silenceMs !== undefined) {
     const { silenceMs, signal, onLine } = options

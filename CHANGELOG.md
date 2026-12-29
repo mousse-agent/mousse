@@ -12,6 +12,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - The Pull request tab now has a bell to watch a pull request. It can tell you about changes or wake the agent, and the open tab updates by itself.
 - You can start a thread from a pull request or issue in its tab, check it out in a new worktree, and link it to your thread or unlink it.
 - Checks are now called passed, failed or running everywhere, and show an icon instead of a dot.
+- The Pull request tab now has Files and Commits. Read every changed file with its comments under their lines, see changed pictures before and after, look at one commit at a time, and mark files as viewed. A link to a file or line opens it there.
+- You can now comment on lines in the Pull request tab's Files: press the button beside a line, or drag over several. Send a comment right away or add it to your review. Comments you have not sent stay with their lines when new commits come in.
 - The Pull request tab now shows everything that happened in one list, in order: comments, reviews with their code, commits and label changes. You can hide what you don't need, and comments by bots start hidden.
 - You can now comment, reply, react, resolve threads and send a review from the Pull request tab, and edit or delete your own comments. What you write is kept until it is sent, also after a restart.
 - A suggested change on your thread's own pull request now has Apply locally, which writes it into the thread's folder. Undo takes it back.

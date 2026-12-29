@@ -236,6 +236,15 @@ describe('image proxies', () => {
     expect(callsTo(run, 'comments')).toHaveLength(1)
   })
 
+  it.skipIf(!hasJq)('reads line comments whole, and cuts the long ones only on a page that would be too large', () => {
+    const read = (comments: number, length: number) => JSON.parse(execFileSync('jq', ['-c', LINE_COMMENT_JQ], {
+      input: JSON.stringify(Array.from({ length: comments }, (_, id) => ({ id, path: 'a.ts', line: null, original_line: 3, original_commit_id: 'abc', user: { login: 'mona' }, body: 'é'.repeat(length), diff_hunk: '@@ -1 +1 @@\n+a' }))), encoding: 'utf8'
+    })) as Array<{ body: string; body_truncated?: boolean; made: object }>
+    expect(read(2, 9_000)[0]).toMatchObject({ body: 'é'.repeat(9_000), made: { commit: 'abc', line: 3 } })
+    expect(read(2, 9_000)[0].body_truncated).toBeFalsy()
+    expect(read(100, 9_000)[0]).toMatchObject({ body: 'é'.repeat(2_000), body_truncated: true })
+  })
+
   it.each([
     ['unsupported media', failure('HTTP 415: Unsupported Media Type')],
     ['policy refusal', new GitPolicyError({ access: 'userRequested', allowed: false, reason: 'Preview read refused' }, 'gh api')]
