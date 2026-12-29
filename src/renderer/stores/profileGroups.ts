@@ -743,7 +743,7 @@ function conversation(
         // Messages being read stay in place until the gap is closed. A channel just opened shows the latest at once.
         if (!open) show(id, joinGroupHistory(known, page) ?? page, view.group)
         const joined = () => !!joinGroupHistory(known, recent)
-        for (let back = 0; code === 'limit' && back < GAP_MESSAGES && readsOlder() && !joined() && recent.messages.length; n++) {
+        for (let back = 0; code === 'limit' && back < GAP_MESSAGES && readsOlder() && !joined() && recent.messages.length; ) {
           const older = await ask(view, 'groups.history', {
             groupId: page.groupId,
             channelId: page.channelId,
