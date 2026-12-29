@@ -73,18 +73,6 @@
       ],
       "claimedAt": "2026-12-29T19:30:03.561Z",
       "expiresAt": "2026-12-29T21:30:03.561Z"
-    },
-    {
-      "task": "mousse/image-preview-zoom-controls",
-      "session": "pc-0db3bc-612f58",
-      "machine": "pc-0db3bc",
-      "branch": "mousse/image-preview-zoom-controls",
-      "paths": [
-        "src/renderer/chat/components/agent-elements/image-lightbox.tsx",
-        "src/renderer/components/fileViewer"
-      ],
-      "claimedAt": "2026-12-29T20:03:03.089Z",
-      "expiresAt": "2026-12-29T22:03:03.089Z"
     }
   ]
 }
