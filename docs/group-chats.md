@@ -274,6 +274,8 @@ or takes no right.
 Your right to read and post is checked when it
 starts and again when the summary is written. The words are saved, closed by the OS vault, before they are sent
 (`src/mms/groups/rollups/ScheduledRollups.ts`), so another try sends the same ones and never posts twice.
+Only the words of the latest one are kept, until the next one or until the schedule is deleted. If they are lost and the
+Group already has a summary for that time, the new one is dropped and its messages wait for the next.
 
 A rollup reads that one channel. Private conversations and private replies are not in a channel's history, so they are
 never part of it. Your place in the channel is checked before the messages are read, again before they go to the model

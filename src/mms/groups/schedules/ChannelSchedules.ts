@@ -239,8 +239,13 @@ export class ChannelSchedules implements ScheduledChannelRunner {
     } catch (error) {
       if (error instanceof Refused) return this.done(jobId, { kind: error.kind, reason: error.message })
       const code = codeOf(error)
-      // An earlier try of this occurrence arrived, with the words the schedule or its bot's name had then.
-      if (code === 'id_conflict') return this.posted(jobId, at, kept)
+      if (code === 'id_conflict') {
+        // An earlier try of this occurrence arrived, with the words the schedule or its bot's name had then.
+        if (!kept.rollup) return this.posted(jobId, at, kept)
+        // A rollup is sent again with its saved words, so these are others: the saved ones were lost. Which messages the
+        // earlier one covered is not known, and nothing says that these were taken. The next one covers them.
+        return this.done(jobId, { kind: 'skipped', reason: 'Another summary was already made for this time.' })
+      }
       // Paused, changed, deleted, signed out or closing: nothing was written, and whoever did that decides what is next.
       if (code === 'withdrawn') return { kind: 'waiting' }
       if (code === 'access_denied' || code === 'not_found') return this.done(jobId, { kind: 'ended', reason: LOST })

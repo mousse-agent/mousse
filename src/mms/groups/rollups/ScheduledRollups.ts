@@ -20,10 +20,12 @@ export interface ScheduledRollupsDeps {
 }
 
 /**
- * How far a schedule's rollups have come. `pending`: the words of the occurrence due at `at`, saved before they are sent,
- * so that every try of it sends the same ones.
+ * How far a schedule's rollups have come. `through` moves only when the Group took the words that cover up to there.
+ * `last`: the words of the latest occurrence, saved before they are sent, so that every try of it sends the same ones.
+ * They stay when they were posted, as Mousse can stop before the scheduler noted the run and then run it again. The next
+ * occurrence replaces them, so one text is kept at most.
  */
-type Progress = { through?: string; pending?: { at: string; text: string; through: string } }
+type Progress = { through?: string; last?: { at: string; text: string; through: string } }
 
 export type RollupWords = { text: string } | { nothing: true }
 
@@ -47,22 +49,21 @@ export class ScheduledRollups {
   /** What the occurrence due at `at` posts. Asked again for the same one, it answers with the same words. */
   async words(jobId: string, at: string, request: RollupRequest, names: { channel: string; owner: string }, still: () => boolean): Promise<RollupWords> {
     const progress = this.load(jobId)
-    const { pending } = progress
-    if (pending?.at === at) return { text: pending.text }
+    if (progress.last?.at === at) return { text: progress.last.text }
     const label = this.deps.label(request)
     if (label === undefined) throw refusal('model_unavailable')
     const rollup = await this.deps.rollups.create(request, this.over.signal, { after: progress.through, still })
     if ('nothing' in rollup) return { nothing: true }
     const { messages, partial, through } = rollup
     const text = scheduledSummary({ ...names, messages, partial, model: label, at: new Date(at) }, rollup.text)
-    this.save(jobId, { ...progress, pending: { at, text, through } })
+    this.save(jobId, { ...progress, last: { at, text, through } })
     return { text }
   }
 
-  /** The Group has it: the next one goes on after what it covered. */
+  /** The Group took exactly these words: the next one goes on after what they covered. */
   sent(jobId: string, at: string): void {
-    const { pending } = this.load(jobId)
-    if (pending?.at === at) this.save(jobId, { through: pending.through })
+    const { last } = this.load(jobId)
+    if (last?.at === at) this.save(jobId, { through: last.through, last })
   }
 
   forget(jobId: string): void {
