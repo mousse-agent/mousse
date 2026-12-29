@@ -60,9 +60,11 @@ it("holds none of the owner's private tools, and asks for none in the private ch
 
 it('is shown the tools it holds and no others', () => {
   const { registry } = appToolRegistry(f.runs, fakeAppToolHost().host)
-  const names = (more: object) => registry.listFor({ readOnly: false, threadId: 'g', botRole: 'activation', botTurnTools: new Set(['web_search']), ...more }).map((tool) => tool.name)
-  expect(names({}).length).toBeGreaterThan(5)
-  expect(names({ botHeldOnly: true })).toEqual(['web_search'])
+  const names = (held: string[], more: object = {}) => registry.listFor({ readOnly: false, threadId: 'g', botRole: 'activation', botTurnTools: new Set(held), ...more }).map((tool) => tool.name)
+  const shown = names([])
+  expect(shown.length).toBeGreaterThan(5)
+  expect(names([shown[0]!], { botHeldOnly: true })).toEqual([shown[0]])
+  expect(names([], { botHeldOnly: true })).toEqual([])
 })
 
 it('gives private results only where the owner reads alone', () => {
