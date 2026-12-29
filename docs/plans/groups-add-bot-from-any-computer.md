@@ -87,6 +87,21 @@ So the calls above work only when B is already one of the owner's devices in tha
 
 Unknown until checked in mousse-net: how the hosted pass issuer decides who gets a `bot` pass, and whether the personal activation hold must land first.
 
+**Alternative: relay through the asking computer (no server change).** A, a member device, admits the bot as its own runner and holds the bot's Group key. B keeps the bot itself (model, instructions, memory, tools). A passes each mention to B over the existing bridge (`callBot`) and posts B's answer under the bot.
+
+| | Bot-only runner (server change) | Relay through A |
+|---|---|---|
+| Server change | Yes: new record, schema, login and seal key (Rust, mousse-spaces and mousse-net) | None |
+| Where the Group key lives | B | A |
+| Who must be online for the bot to answer | B | A and B |
+| What B can read in the Group | Only what the bot is in | Nothing; A already reads it all |
+| Private conversations | Sealed to a new bot seal key | Read on A, as today; the text the bot needs goes to B over the bridge |
+| Revocation | New: unlink B or end the delegation | Today's: unlinking A disables the bot (`disable_orphans`); taking B off the Mousse ID also ends the bridge |
+| Enrolls a device implicitly | No | No |
+| Duplicate answers | One runner | One runner (A); B answers only what A relays |
+
+**Recommendation:** ship the in-Group case now (B already one of the owner's devices). For a computer outside the Group, the relay works with no server change, but the bot depends on A staying online, and its Group key sits on A rather than with the bot. The bot-only runner keeps everything on B, but needs the Rust change and a mousse-net check. Both need the owner's approval before any work starts; neither is built here.
+
 ## Load
 
 The remote list is a bridge call to the other computer, not a Group server call. It never takes a place in the permission read queue or in the Group client's limit of calls in flight on A. On B, admission uses B's own Group client like a local add.
