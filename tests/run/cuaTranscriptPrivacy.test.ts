@@ -257,7 +257,7 @@ function piRows() {
   const rpc = engine as unknown as { turnEvent(thread: unknown, turn: unknown, event: unknown): void }
   const thread = { groups: { refresh: async () => {} } }
   const turn = {
-    progress: () => {}, announced: new Set(), openTools: new Map(), fileCalls: new Map(), ledgerRows: new Map(), reply: { break: () => {} },
+    progress: () => {}, announced: new Set(), openTools: new Map(), writing: new Map(), fileCalls: new Map(), ledgerRows: new Map(), reply: { break: () => {} },
     episode: { ended: () => {} }, host: { tools: {} }, sink: { ...transcript.sink, lineEdits: () => {} } as TurnSink
   }
   const call = (id: string, toolName: string, args: unknown, result: string, isError = false) => {

@@ -2250,7 +2250,7 @@ export class OrchestratorService extends EventEmitter {
         thinking: () => {},
         tool: (event) => {
           // From the first tool on, the turn has effects: no retry and no fallback.
-          if (event.phase === 'start' && event.kind !== 'skill_loaded') turn.onDispatched()
+          if (event.phase === 'start' && !event.writing && event.kind !== 'skill_loaded') turn.onDispatched()
           record.tool(event)
         },
         compaction: () => {},
@@ -19068,7 +19068,7 @@ export class OrchestratorService extends EventEmitter {
           if (modelCall) heardFromProvider()
           turnBoundaryOutput(session.threadId, false)
           if (modelCall) confirmBotOutput()
-          if (event.kind !== 'skill_loaded') conversationToolsUsed = true
+          if (event.kind !== 'skill_loaded' && !event.writing) conversationToolsUsed = true
           this.handleStreamingToolEvent(event)
           // A native helper's call is written to its mirror's log too; the hosting thread's log is unchanged.
           mirroredRun?.tool(event)

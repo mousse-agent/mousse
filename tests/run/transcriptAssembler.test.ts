@@ -513,6 +513,22 @@ describe('TranscriptAssembler typed activity', () => {
     expect(log.filter((entry) => entry === 'persist!').length).toBe(forced + 1)
   })
 
+  it('a call being written has a row but holds no steer until it is stated whole', () => {
+    const { messages, assembler } = harness()
+    const call = { kind: 'build_tool_call' as const, phase: 'start' as const, callId: 'c1', title: 'Tool bash', summary: '', details: ['Tool: bash'] }
+    assembler.tool({ ...call, writing: true })
+    assembler.tool({ ...call, phase: 'update', writing: true, activity: { writtenTokens: 120 } })
+    expect(messages).toHaveLength(1)
+    expect(messages[0]!.activity?.writtenTokens).toBe(120)
+    expect(assembler.foregroundTools()).toEqual([])
+    expect(assembler.openCalls()).toEqual([])
+    assembler.tool({ ...call, response: '{"command":"npm test"}' })
+    expect(messages).toHaveLength(1)
+    expect(messages[0]!.activity).toMatchObject({ kind: 'command', command: 'npm test', status: 'running' })
+    expect(messages[0]!.activity).not.toHaveProperty('writtenTokens')
+    expect(assembler.foregroundTools()).toMatchObject([{ callId: 'c1', detail: 'npm test' }])
+  })
+
   it('closes calls a new turn finds still open as stopped', () => {
     const { messages, assembler } = harness()
     assembler.tool(piStart('c1', 'bash', { command: 'sleep 9' }))

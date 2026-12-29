@@ -407,6 +407,7 @@ function toolPart(msg: ChatMessage, toolCallId: string, nativeProvider?: string)
     output,
     ...(subagentTool ? { subagentTool } : {}),
     // A bot's use_tool says which tool it ran even when its arguments were cut to fit (`cuaPresentation`).
+    ...(genericItem?.writtenTokens ? { writtenTokens: genericItem.writtenTokens } : {}),
     ...(genericItem?.useToolTarget ? { useToolTarget: genericItem.useToolTarget } : {}),
     // When the call started: its row shows the time on hover.
     ...(msg.timestamp ? { createdAt: msg.timestamp } : {}),
