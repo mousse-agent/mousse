@@ -3,7 +3,7 @@
  * Reactions to a Group's messages. What goes wrong silently: a pick that shows but was not kept, an older answer over a
  * newer one, a change nobody reads, or reactions of a channel this person can no longer read.
  * Inputs: a pick that works, fails, or is changed while it is on its way; an answer that is older, comes after a change
- * or after access was lost; a server that refuses; live updates that were away; a Group that says a reaction changed.
+ * or after access was lost; a server that refuses, or was restored from a backup; live updates that were away; a Group that says a reaction changed.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -108,6 +108,18 @@ it('reads a changed message only when it does not have that version yet', async 
   expect(calls).toHaveLength(1)
   changed('10')
   expect(calls).toHaveLength(2)
+})
+
+it.each([
+  ['the channel is opened again', (r: ReturnType<typeof setup>['reactions']) => (r.hide('k'), r.show(place, ['m1']))],
+  ['live updates came back', (r: ReturnType<typeof setup>['reactions']) => r.refresh('k')],
+  ['a watch was renewed', (r: ReturnType<typeof setup>['reactions']) => r.changed({ groupId: 'g', channelId: 'c', reason: 'reaction' })]
+])('takes the lower version of a server restored from a backup when %s', async (_when, back) => {
+  const { reactions, calls, read, shown } = await opened(row('m1', '9', ['👍', 'sam']))
+  back(reactions)
+  expect(shown('m1')).toEqual([['👍', 'sam']])
+  await calls[1].answer(read(row('m1', '4', ['😢', 'lee'])))
+  expect(shown('m1')).toEqual([['😢', 'lee']])
 })
 
 it('drops every answer that comes after access was lost', async () => {

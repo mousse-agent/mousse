@@ -101,6 +101,20 @@ export function createGroupReactions(call: Call, offered: () => boolean) {
     for (const id of messageIds) place.due.add(id)
     void read(place)
   }
+  /**
+   * Nobody told what happened to these meanwhile. A server restored from a backup counts from a lower version again, so
+   * what it says next is taken whatever its version. What is known stays on screen until then.
+   */
+  function doubt(place: Kept, messageIds: Iterable<string>) {
+    for (const id of messageIds) {
+      const entry = place.entries.get(id)
+      if (entry) place.entries.set(id, { ...entry, version: '0' })
+    }
+  }
+  function anew(place: Kept, messageIds: readonly string[]) {
+    doubt(place, messageIds)
+    again(place, messageIds)
+  }
   return {
     store,
     /** These messages of a channel are on screen. */
@@ -114,6 +128,7 @@ export function createGroupReactions(call: Call, offered: () => boolean) {
         retry.stop()
         place.asked.clear()
         place.refused = false
+        doubt(place, [...place.entries.keys()])
       }
       open = place
       kept.delete(at.id)
@@ -131,12 +146,12 @@ export function createGroupReactions(call: Call, offered: () => boolean) {
     },
     /** Changes may have been missed: there were no live updates for a while. */
     refresh(id: string) {
-      if (open?.id === id) again(open, open.shown)
+      if (open?.id === id) anew(open, open.shown)
     },
     changed({ groupId, channelId, messageId, version }: Extract<GroupWatchEvent, { reason: 'reaction' }>) {
       // Any other channel is read when it is opened.
       if (!open || open.groupId !== groupId || open.channelId !== channelId) return
-      if (messageId === undefined) again(open, open.shown)
+      if (messageId === undefined) anew(open, open.shown)
       else if (open.shown.includes(messageId)) {
         // This window's own pick, mostly: its answer had it already.
         const known = open.entries.get(messageId)
@@ -176,7 +191,7 @@ export function createGroupReactions(call: Call, offered: () => boolean) {
         // Without an answer it may have arrived all the same: only the server says. It is never sent again by itself.
         want(undefined)
         publish()
-        again(place, [messageId])
+        anew(place, [messageId])
         showToast({ key: 'groups.react', tone: 'attention', message: 'Your reaction could not be changed. Try again in a moment.' })
       } finally {
         place.sending.delete(messageId)
