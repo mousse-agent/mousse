@@ -2342,8 +2342,12 @@ export class MmsProfileServices {
     // Retry clears why a thread's worktree could not be set up: a bot's job still open on its failed run (a restart lost
     // the run's end) reads it first and ends with why, and the retried run's work opens a follow-up job.
     this.orchestrator.on('setup-retry', (payload: { threadId: string }) => this.personalBots?.checkJobs(payload.threadId))
-    // Any Stop that reaches a thread, and every subagent below it, ends its watch at once.
-    this.orchestrator.on('threads-stopped', (payload: { threadIds: string[] }) => this.pullRequestWatch.onStopped(payload.threadIds))
+    // Any Stop that reaches a thread, and every subagent below it, ends its watch at once. An archive is one too. An
+    // automation that wakes on the thread's pull request goes on: it gets a watch of its own again.
+    this.orchestrator.on('threads-stopped', (payload: { threadIds: string[] }) => {
+      this.pullRequestWatch.onStopped(payload.threadIds)
+      for (const threadId of payload.threadIds) this.syncThreadEventWatch(threadId)
+    })
     // An archived thread's watch ends as archived, not as stopped (`OrchestratorService.archiveThread`).
     this.orchestrator.on('thread-archived', (payload: { threadId: string }) => this.pullRequestWatch.onEnded(payload.threadId, 'archived'))
     // Thread-event automations wake on their pull request's activity, never on what their own run caused.

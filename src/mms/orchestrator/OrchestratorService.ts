@@ -8613,6 +8613,8 @@ export class OrchestratorService extends EventEmitter {
    * thread whose expiry passed stays archived; its send is refused.
    */
   async unarchiveOnSend(threadId: string, by: Starter): Promise<void> {
+    // One an automation's run woke stays: it is in use.
+    this.threadStore?.setArchiveAfterRun(threadId, false)
     if (!this.threadStore?.getThread(threadId)?.archivedAt || this.isExpired(threadId)) return
     await this.archiveThread(threadId, false, { by })
   }
@@ -21260,15 +21262,13 @@ export class OrchestratorService extends EventEmitter {
    * The thread a scheduled occurrence runs on: the one its claim already chose (a retry), the job's own
    * thread, the owner of the job's existing worktree, else a new per-run thread. A bound job runs in its
    * thread's own workspace; a per-run thread works on the project's checkout unless the job asks for a new worktree.
+   * An archived one is woken for the run: archiving puts a thread away, it does not end its automation.
    */
   private chooseScheduledThread(ingress: ScheduledJobIngress): { threadId: string; created: boolean } {
     const store = this.threadStore
     if (!store) throw new Error('Scheduled turns need the thread store')
-    const usable = (id?: string): string | undefined => {
-      const thread = id ? store.getThread(id) : undefined
-      return thread && !thread.archivedAt ? thread.id : undefined
-    }
-    const existing = usable(ingress.claim?.threadId) ?? usable(ingress.threadId)
+    const existing = (ingress.claim?.threadId ? store.getThread(ingress.claim.threadId) : undefined)?.id
+      ?? (ingress.threadId ? store.getThread(ingress.threadId) : undefined)?.id
     // The project and the requested worktree are checked now, for a saved thread as much as for a new one:
     // a removed project can leave its threads readable, and a worktree can change hands.
     const projectId = ingress.projectId ?? (existing ? store.getThread(existing)?.projectId : undefined)
@@ -21284,9 +21284,13 @@ export class OrchestratorService extends EventEmitter {
       )
       if (!owner) throw new Error('No thread owns a ready worktree at ' + ingress.workspace.path + ' any more')
       if (existing && existing !== owner.id) throw new Error('The thread this job runs on no longer owns the worktree at ' + ingress.workspace.path)
+      store.setArchiveAfterRun(owner.id, true)
       return { threadId: owner.id, created: false }
     }
-    if (existing) return { threadId: existing, created: false }
+    if (existing) {
+      store.setArchiveAfterRun(existing, true)
+      return { threadId: existing, created: false }
+    }
     if (ingress.threadId) throw new Error('Scheduled thread is unavailable')
     // The resolver runs a non-Git project on its own checkout; a job that asked for a new worktree must not.
     if (ingress.workspace?.kind === 'newWorktree' && projectPath) {
@@ -21644,7 +21648,8 @@ export class OrchestratorService extends EventEmitter {
     if (!this.threadStore) throw new Error('Scheduled workflow thread store is unavailable')
     if (ingress.threadId) {
       const thread = this.threadStore.getThread(ingress.threadId)
-      if (!thread || thread.archivedAt) throw new Error('Scheduled workflow thread is unavailable')
+      if (!thread) throw new Error('Scheduled workflow thread is unavailable')
+      this.threadStore.setArchiveAfterRun(thread.id, true)
       return thread.id
     }
     return this.threadStore.ensureExecutionThread(

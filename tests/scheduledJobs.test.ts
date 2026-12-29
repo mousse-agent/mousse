@@ -912,38 +912,18 @@ describe('ScheduledJobService concurrency and occurrences', () => {
     })
   })
 
-  describe('a job whose thread is gone', () => {
-    const withThreads = (runIsolated: ScheduledJobRunner['runIsolated']) => {
-      const threads = new ThreadDataStore(new ProjectManager())
-      const service = new ScheduledJobService({ runIsolated }, store, threads)
-      services.push(service)
-      return { service, threads }
-    }
-
-    it('pauses a job bound to an archived thread, and a job whose creator thread was deleted', async () => {
-      const runner = vi.fn(async () => ({ text: 'ran', silent: false, transcriptWritten: true }))
-      const { service, threads } = withThreads(runner)
-      const archivedThread = threads.createThread('Archived')
-      threads.setThreadArchived(archivedThread.id, true)
-      const live = threads.createThread('Alive')
-      const archived = due('Archived target', { threadId: archivedThread.id })
-      const orphan = due('Orphaned', { createdBy: { threadId: 'deleted-thread' } })
-      const fine = due('Fine', { createdBy: { threadId: live.id } })
-      // An agent on another computer made it from a thread there, which this computer does not keep (#2202).
-      const remote = due('Made from another computer', { createdBy: { threadId: 'nod_11111111111111111111111111:far-thread', node: 'nod_11111111111111111111111111' } })
-      service.start()
-      await vi.waitFor(() => expect(store.getJob(fine.id)?.lastStatus, store.getJob(fine.id)?.lastError).toBe('ok'))
-      await vi.waitFor(() => expect(store.getJob(remote.id)?.lastStatus, store.getJob(remote.id)?.lastError).toBe('ok'))
-      await vi.waitFor(() => {
-        expect(store.getJob(archived.id)?.state).toBe('paused')
-        expect(store.getJob(orphan.id)?.state).toBe('paused')
-      })
-      expect(store.getJob(archived.id)?.pausedReason).toBe('Its thread was archived')
-      expect(store.getJob(orphan.id)?.pausedReason).toBe('The thread that created it was deleted')
-      // The live creator's job and the one made from another computer ran; the others did not.
-      expect(runner).toHaveBeenCalledTimes(2)
-      expect(store.getJob(remote.id)?.state).not.toBe('paused')
-    })
+  // An agent on another computer made it from a thread there, which this computer does not keep (#2202).
+  it('runs a job whose creator thread was deleted, or is on another computer', async () => {
+    const runner = vi.fn(async () => ({ text: 'ran', silent: false, transcriptWritten: true }))
+    const service = new ScheduledJobService({ runIsolated: runner }, store, new ThreadDataStore(new ProjectManager()))
+    services.push(service)
+    const made = [
+      due('Orphaned', { createdBy: { threadId: 'deleted-thread' } }),
+      due('Made from another computer', { createdBy: { threadId: 'nod_11111111111111111111111111:far-thread', node: 'nod_11111111111111111111111111' } })
+    ]
+    service.start()
+    await vi.waitFor(() => expect(made.map((job) => store.getJob(job.id)?.lastStatus)).toEqual(['ok', 'ok']))
+    expect(made.map((job) => store.getJob(job.id)?.state)).not.toContain('paused')
   })
 
   it('hands the mode of the threads a job opens, and its name, to the run', async () => {

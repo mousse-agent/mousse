@@ -876,6 +876,81 @@ describe('scheduled jobs run as turns', () => {
     })
   })
 
+  describe('a job whose thread is archived', () => {
+    it('runs in it and puts it back, unless the run failed, asks something or someone wrote in it', async () => {
+      const during: Array<string | undefined> = []
+      let reply = () => 'All good.'
+      const w = boot([piAdapter(() => { during.push(w.store.getThread(thread.id)?.archivedAt); return reply() })])
+      const runs = new AutomationRuns({ profileHome: fx.home })
+      const project = projectOf(w)
+      const thread = w.store.createThread('Lesson', project.id, project.path, ON_PRIMARY)
+      const job = addJob(w, { threadId: thread.id })
+      const archived = () => Boolean(w.store.getThread(thread.id)?.archivedAt)
+      const run = async (status = 'ok') => {
+        const times = w.jobs.getJob(job.id)!.runHistory?.length ?? 0
+        await runNow(w, job)
+        await waitFor(() => (w.jobs.getJob(job.id)!.runHistory?.length ?? 0) > times && w.jobs.getJob(job.id)!.lastStatus === status, `the run to end ${status}`)
+      }
+      try {
+        w.service.setRunLedger(runs)
+        // Open before the run: it is the person's to put away.
+        await run()
+        expect(archived()).toBe(false)
+
+        await w.orch.archiveThread(thread.id, true, { waitForStop: true })
+        await run()
+        expect(archived()).toBe(true)
+        expect(during).toEqual([undefined, undefined])
+        expect(w.jobs.getJob(job.id)!.state).not.toBe('paused')
+
+        reply = () => { runs.report({ threadId: thread.id }, { level: 'needs_you', summary: 'Go on?' }); return 'Go on?' }
+        await run()
+        expect(archived()).toBe(false)
+
+        // It is still the run's: the next good one puts it back.
+        reply = () => 'All good.'
+        await run()
+        expect(archived()).toBe(true)
+
+        reply = () => { throw new Error('No connection') }
+        await run('error')
+        expect(archived()).toBe(false)
+
+        await w.orch.archiveThread(thread.id, true, { waitForStop: true })
+        reply = () => { void w.orch.unarchiveOnSend(thread.id, 'local'); return 'All good.' }
+        await run()
+        expect(archived()).toBe(false)
+      } finally {
+        runs.close()
+      }
+    })
+
+    it('leaves a message the archive held where it is', async () => {
+      const release = gate()
+      const pi = piAdapter(async (input) => { if (input.prompt.includes('hold')) await release.promise; return 'ok' })
+      const w = boot([pi])
+      const project = projectOf(w)
+      const thread = w.store.createThread('Busy', project.id, project.path, ON_PRIMARY)
+      w.orch.setThreadModelOverride(thread.id, PI)
+      const job = addJob(w, { threadId: thread.id })
+      await w.orch.send('hold', false, { threadId: thread.id, clientRequestId: 'person-1', awaitMode: 'ack' })
+      await waitFor(() => pi.turns.length === 1, 'the busy turn')
+      await w.orch.send('delete the branch', false, { threadId: thread.id, clientRequestId: 'person-2', awaitMode: 'ack' })
+      const waiting = () => w.engine.queue.list(thread.id).map((item) => item.content)
+      expect(waiting()).toEqual(['delete the branch'])
+      const archived = w.orch.archiveThread(thread.id, true, { waitForStop: true })
+      release.resolve()
+      await archived
+      const left = waiting()
+      await runNow(w, job)
+      await waitFor(() => w.jobs.getJob(job.id)!.lastStatus === 'ok', 'the run to end')
+      await w.tick()
+      expect(pi.turns.map((turn) => turn.prompt).filter((prompt) => prompt.includes('delete the branch'))).toEqual([])
+      expect(waiting()).toEqual(left)
+      expect(w.store.getThread(thread.id)?.archivedAt).toBeDefined()
+    })
+  })
+
   describe('an automation its own run deletes', () => {
     it('ends that run in the inbox when its turn ends, and at the next tick one that was left going', async () => {
       const remove: Array<() => void> = []

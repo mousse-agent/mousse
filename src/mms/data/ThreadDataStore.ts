@@ -130,6 +130,8 @@ interface ThreadMeta {
   accessCeiling?: AgentAccessLevel
   workspaceBinding?: SubagentWorkspaceBinding
   scheduledJobId?: string
+  /** See `Thread.archiveAfterRun`. */
+  archiveAfterRun?: true
   /** Opt-in isolated git worktree. OFF by default; undefined treated as false. */
   worktreeEnabled?: boolean
   /** See `Thread.worktreeStartSha`. */
@@ -1171,6 +1173,7 @@ export class ThreadDataStore extends EventEmitter {
       answeredAs?: Thread['answeredAs']
       /** See `Thread.hidden`. */
       hidden?: boolean
+      /** A thread an automation makes for one run: it goes to Archived after it (`Thread.archiveAfterRun`). */
       scheduledJobId?: string
       /** See `Thread.runsOn`: a remote subagent's stand-in. */
       runsOn?: ThreadRunsOn
@@ -1213,7 +1216,7 @@ export class ThreadDataStore extends EventEmitter {
     if (opts?.permissionMode) meta.permissionMode = opts.permissionMode
     meta.settingsRevision = 0
     if (opts?.workspaceBinding) meta.workspaceBinding = structuredClone(opts.workspaceBinding)
-    if (opts?.scheduledJobId) meta.scheduledJobId = opts.scheduledJobId
+    if (opts?.scheduledJobId) Object.assign(meta, { scheduledJobId: opts.scheduledJobId, archiveAfterRun: true })
     if (opts?.runsOn) meta.runsOn = structuredClone(opts.runsOn)
     if (opts?.native) meta.native = structuredClone(opts.native)
     if (opts?.localOnly === true || opts?.incognito === true) meta.localOnly = true
@@ -1926,6 +1929,7 @@ export class ThreadDataStore extends EventEmitter {
     const now = new Date().toISOString()
     const updated = this.writeThreadMeta(thread, (base) => {
       const next: Thread = { ...base, updatedAt: now }
+      delete next.archiveAfterRun
       if (archived) {
         next.archivedAt = now
         delete next.pinnedAt
@@ -1941,6 +1945,28 @@ export class ThreadDataStore extends EventEmitter {
     return updated
   }
 
+  /**
+   * Whether the thread goes to Archived after an automation's run on it (`Thread.archiveAfterRun`). On wakes an archived
+   * thread for the run, in the same write, so a crash never leaves it open without saying where it came from.
+   */
+  setArchiveAfterRun(id: string, on: boolean): void {
+    const thread = this.getThread(id)
+    if (!thread || (on ? !thread.archivedAt : !thread.archiveAfterRun)) return
+    const updated = this.writeThreadMeta(thread, (base) => {
+      const next: Thread = { ...base }
+      if (on) {
+        delete next.archivedAt
+        next.archiveAfterRun = true
+      } else {
+        delete next.archiveAfterRun
+      }
+      return next
+    })
+    if (!updated.projectId) this.updateStandaloneIndexEntry(updated)
+    this.patchListCache(updated)
+    this.emit('list-changed', { id })
+  }
+
   setThreadPinned(id: string, pinned: boolean): Thread {
     const thread = this.getThread(id)
     if (!thread) {
@@ -1952,6 +1978,7 @@ export class ThreadDataStore extends EventEmitter {
       const next: Thread = { ...base, updatedAt: now }
       if (pinned) next.pinnedAt = now
       else delete next.pinnedAt
+      if (pinned) delete next.archiveAfterRun
       return next
     })
 

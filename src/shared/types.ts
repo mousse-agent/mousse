@@ -2017,6 +2017,11 @@ export interface Thread {
    * anyway. Cleared when the thread is archived, when a new turn starts in it, or when the person dismisses the notice.
    */
   archiveKept?: import('./archiveBlockers').ThreadArchiveKept
+  /**
+   * An automation's run opened it: it goes (back) to Archived once a run on it went well and asks nothing. Cleared by a
+   * message from anyone, a pin, and any archive or unarchive.
+   */
+  archiveAfterRun?: true
   /** The pull request this thread created, started from, or watches; set by the daemon, never inferred from a branch name. */
   pullRequest?: ThreadPullRequestLink
   /**

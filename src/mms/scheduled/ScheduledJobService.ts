@@ -65,7 +65,7 @@ export interface ScheduledRunLedger {
   begin(input: { jobId: string; jobName: string; occurrenceKey: string; projectId?: string; botId?: string; activationId?: string; state?: 'queued' | 'running' }): unknown
   update(jobId: string, occurrenceKey: string, patch: { threadId?: string; engineRunId?: string; turnId?: string; state?: InboxRunState; until?: string }): void
   finish(input: { jobId: string; occurrenceKey: string; jobName?: string; projectId?: string; botId?: string; failed: boolean; silent?: boolean; error?: string; threadId?: string }): { level?: RunLevel; summary?: string }
-  openRuns(): Array<{ jobId: string; occurrenceKey: string; engineRunId?: string }>
+  openRuns(): Array<{ jobId: string; occurrenceKey: string; engineRunId?: string; threadId?: string }>
 }
 
 /** How often stored webhook payloads nothing references are swept. */
@@ -600,9 +600,6 @@ export class ScheduledJobService extends EventEmitter {
       // A job whose last repeat this was is gone by now; its run still ended.
       const ours = before?.pendingOccurrence?.occurrenceKey === event.occurrenceKey || before?.runClaim?.occurrenceKey === event.occurrenceKey
       if (before && ours && (job || !this.store.getJob(event.jobId))) this.announceRunEnd(before, event.occurrenceKey, { status: event.status, silent, ...(event.error ? { error: event.error } : {}), ...(threadId ? { threadId } : {}), ...(event.retryAt ? { retryAt: event.retryAt } : {}) })
-      // A finished run on the project's checkout leaves nothing to keep open: its reply is in the run record and
-      // the thread stays reachable from it. A new-worktree thread holds the run's work, so it stays open.
-      if (threadId && (silent || (event.status === 'ok' && before?.workspace?.kind !== 'newWorktree'))) this.archivePerRunThread(event.jobId, threadId)
       if (job) this.emitUpdated()
     } catch (error) {
       this.lastTickError = error instanceof Error ? error.message : String(error)
@@ -616,20 +613,24 @@ export class ScheduledJobService extends EventEmitter {
    */
   private endRunsOfDeletedJobs(): void {
     this.record('finish of a deleted job', (ledger) => {
-      for (const { jobId, occurrenceKey, engineRunId } of ledger.openRuns()) {
+      for (const { jobId, occurrenceKey, engineRunId, threadId } of ledger.openRuns()) {
         if (this.store.getJob(jobId) || (!engineRunId && this.inFlight.has(jobId))) continue
         const view = engineRunId ? this.store.probeRun(engineRunId) : 'absent'
         if (view === 'unavailable' || (view !== 'absent' && !TERMINAL_RUN_STATUSES.has(view.status))) continue
         const { status, error } = occurrenceResultOfRun(view === 'absent' ? { status: 'interrupted' } : view)
-        ledger.finish({ jobId, occurrenceKey, failed: status !== 'ok', ...(error ? { error } : {}) })
+        const { level } = ledger.finish({ jobId, occurrenceKey, failed: status !== 'ok', ...(error ? { error } : {}) })
+        if (status === 'ok') this.putAway(threadId, level)
       }
     })
   }
 
-  /** A per-run thread that is done leaves the sidebar and stops counting toward the job's cap; only a thread this job made is touched. */
-  private archivePerRunThread(jobId: string, threadId: string): void {
+  /**
+   * A thread the run opened (`Thread.archiveAfterRun`) goes to Archived once the run went well and asks nothing: its reply
+   * is in the run record, and the thread stays reachable from it.
+   */
+  private putAway(threadId: string | undefined, level: RunLevel | undefined): void {
     try {
-      if (this.threadStore?.getThread(threadId)?.scheduledJobId === jobId) this.threadStore.setThreadArchived(threadId, true)
+      if (threadId && level !== 'needs_you' && this.threadStore?.getThread(threadId)?.archiveAfterRun) this.threadStore.setThreadArchived(threadId, true)
     } catch {
       /* best effort */
     }
@@ -893,24 +894,6 @@ export class ScheduledJobService extends EventEmitter {
     return { prompt: rendered.prompt, missing: rendered.missing }
   }
 
-  /** Why the job cannot run because a thread it depends on is gone or archived; undefined when it can. Needs the thread store. */
-  private goneThread(job: ScheduledJob): string | undefined {
-    const store = this.threadStore
-    if (!store) return undefined
-    try {
-      if (job.threadId) {
-        const thread = store.getThread(job.threadId)
-        if (!thread) return 'Its thread was deleted'
-        if (thread.archivedAt) return 'Its thread was archived'
-      }
-      // An agent on another computer made it from a thread there, which this computer does not keep.
-      if (job.createdBy && !job.createdBy.node && !store.getThread(job.createdBy.threadId)) return 'The thread that created it was deleted'
-    } catch {
-      return undefined
-    }
-    return undefined
-  }
-
   /**
    * A bot's occurrence: the bot engine starts it in the bot's run lane (a new child thread, a run report in its chat)
    * under the bot's grant, or skips it. The claim ends at once either way; the bot's activation is the run.
@@ -1020,17 +1003,6 @@ export class ScheduledJobService extends EventEmitter {
         }
         return
       }
-      // A job whose thread is gone (or that an agent made from a thread that is gone) pauses with a reason once, instead of
-      // failing on every tick for ever. A person resumes it after choosing another thread.
-      const gone = this.goneThread(job)
-      if (gone) {
-        if (claimToken && this.store.isRunClaimCurrent(job.id, claimToken)) {
-          this.failRun(job, claimToken, gone)
-          this.store.pauseJob(job.id, gone)
-          this.emitUpdated()
-        }
-        return
-      }
       // A saved key the job needs is not stored: the run does not start, ends Incomplete and asks for the key (Needs you).
       const missingKey = this.missingKey(job)
       if (missingKey) {
@@ -1086,7 +1058,10 @@ export class ScheduledJobService extends EventEmitter {
       if (!claimToken || !this.store.isRunClaimCurrent(job.id, claimToken)) {
         if (!result.runId && !result.status && !this.store.getJob(job.id)) {
           const error = result.error ?? (result.waiting ? 'Waits for you in its thread' : result.aborted ? 'Stopped' : undefined)
-          this.record('finish of a deleted job', (ledger) => ledger.finish({ jobId: job.id, occurrenceKey, failed: Boolean(error), silent: result.silent, ...(error ? { error } : {}) }))
+          this.record('finish of a deleted job', (ledger) => {
+            const { level } = ledger.finish({ jobId: job.id, occurrenceKey, failed: Boolean(error), silent: result.silent, ...(error ? { error } : {}) })
+            if (!error) this.putAway(result.threadId, level)
+          })
         }
         return
       }
@@ -1185,7 +1160,6 @@ export class ScheduledJobService extends EventEmitter {
           : { status: result.waiting ? 'waiting' as const : result.error ? 'error' as const : 'ok' as const, silent, ...(result.error ? { error: result.error } : {}) }
         this.announceRunEnd(job, occurrenceKey, { ...outcome, ...(result.threadId ? { threadId: result.threadId } : {}) })
       }
-      if (silent && result.threadId) this.archivePerRunThread(job.id, result.threadId)
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       if (claimToken && this.store.isRunClaimCurrent(job.id, claimToken)) {
@@ -1224,7 +1198,7 @@ export class ScheduledJobService extends EventEmitter {
    * and whether the job's Tell me lets it notify. A wait (a usage limit, a workflow waiting) has not ended.
    */
   private announceRunEnd(
-    job: Pick<ScheduledJob, 'id' | 'name' | 'tellMe' | 'threadId'> & Partial<Pick<ScheduledJob, 'projectId'>>,
+    job: Pick<ScheduledJob, 'id' | 'name' | 'tellMe' | 'threadId'> & Partial<Pick<ScheduledJob, 'projectId' | 'workspace'>>,
     occurrenceKey: string,
     result: { status: ScheduledOccurrenceResult['status']; silent?: boolean; error?: string; threadId?: string; retryAt?: string },
     endedAs?: RunEndState
@@ -1265,6 +1239,8 @@ export class ScheduledJobService extends EventEmitter {
     } catch {
       /* a listener never breaks the scheduler */
     }
+    // A new worktree holds the run's work, so its thread stays open unless there is nothing in it.
+    if (outcome === 'nothing_new' || (outcome === 'done' && job.workspace?.kind !== 'newWorktree')) this.putAway(threadId, report.level)
   }
 
   private interruptOwnedRun(jobId: string, claimToken: string, reason: string): void {
