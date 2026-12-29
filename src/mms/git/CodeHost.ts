@@ -1,16 +1,22 @@
 import type { UserAction } from './gitPolicy'
+import type { FileDiffText } from './pullRequestGuide'
+import type { IssueDetail } from '../../shared/issues'
+import type { PullRequestChange, PullRequestChanged, PullRequestChoiceKind, PullRequestChoices } from '../../shared/pullRequestChanges'
+import type { PullRequestCommits, PullRequestFileContent, PullRequestFiles } from '../../shared/pullRequestFiles'
 import type {
   CreatePullRequestInput,
   GitPullRequestInfo,
   GitPullRequestLookup,
   LineCommentRead,
   PullRequestBaseBranches,
+  PullRequestCheckLog,
   PullRequestDetail,
   PullRequestIdentity,
   PullRequestListItem,
   PullRequestMergeMethod,
   RepositoryIdentity
 } from '../../shared/pullRequests'
+import type { RepositoryListRead, RepositoryListRequest } from '../../shared/repositoryLists'
 
 /** Minimal title and description of a linked pull request or issue, used as reference context when naming a thread. */
 export interface LinkSubject {
@@ -56,6 +62,30 @@ export interface CodeHost {
    * Shares the same per-pull-request 30-second cache as `getPullRequestDetail`.
    */
   getPullRequestDetailByIdentity?(identity: PullRequestIdentity, options?: { force?: boolean; lineComments?: boolean }): Promise<PullRequestDetail>
+  /**
+   * One issue by host, `owner/repo` and number, with its comments; null when that number is a pull request. Cached and
+   * failing as `getPullRequestDetailByIdentity`.
+   */
+  getIssueByIdentity(identity: PullRequestIdentity, options?: { force?: boolean }): Promise<IssueDetail | null>
+  /** What a labels or people picker offers for the repository of a pull request or issue. Cached for 30 seconds; fails as a detail read does. */
+  listChoices(identity: PullRequestIdentity, what: PullRequestChoiceKind): Promise<PullRequestChoices>
+  /** The end of the log of one job of the repository's checks (`PullRequestCheck.job`). A log that can't be read says why in its answer. */
+  checkLog(identity: PullRequestIdentity, job: string): Promise<PullRequestCheckLog>
+  /** Whether each of these jobs or runs ran for `commit`. Asked of the host each time: a check's own link can name any it likes. */
+  ranForCommit(identity: PullRequestIdentity, commit: string, of: 'job' | 'run', ids: readonly string[]): Promise<boolean>
+  /** The files a pull request changes, or with `commit` one of its commits. Cached for 30 seconds; fails as a detail read does. */
+  listPullRequestFiles(identity: PullRequestIdentity, options?: { commit?: string; force?: boolean }): Promise<PullRequestFiles>
+  /** Both sides of one file of that list, as they are at the list's `headSha`; only a file in the list is read. */
+  readPullRequestFile(identity: PullRequestIdentity, file: { path: string; headSha: string; commit?: string }): Promise<PullRequestFileContent>
+  /** Every file of that list with its diff as text, at `headSha`; a diff of more than `max` characters is null. */
+  readPullRequestDiff(identity: PullRequestIdentity, headSha: string, max: number): Promise<FileDiffText[]>
+  /** A page of the pull request's commits, newest first; `before` is the page's before it. Cached for 30 seconds. */
+  listPullRequestCommits(identity: PullRequestIdentity, options?: { before?: string; force?: boolean }): Promise<PullRequestCommits>
+  /**
+   * Changes one pull request or issue, named by its repository and number, and returns what the host says is different
+   * now. A refusal throws a `PullRequestChangeError` with the reason for a person.
+   */
+  changeByIdentity(identity: PullRequestIdentity, kind: 'pull' | 'issue', change: PullRequestChange, userRequested: UserAction): Promise<PullRequestChanged>
   /** `userRequested` is the user's Create pull request action; the central Git check (`gitPolicy`) needs it for any change on the host. */
   createPullRequest(cwd: string, input: CreatePullRequestInput, userRequested: UserAction): Promise<GitPullRequestInfo>
   listBaseBranches(cwd: string): Promise<PullRequestBaseBranches>
@@ -77,6 +107,8 @@ export interface CodeHost {
   remoteForRepository(cwd: string, identity?: RepositoryIdentity, options?: { push?: boolean }): Promise<string | null>
   /** The open pull requests of the folder's repository, most recently updated first. Cached for 30 seconds per repository. */
   listPullRequests(cwd: string, options?: { limit?: number; force?: boolean }): Promise<PullRequestListItem[]>
+  /** The pull requests or issues of the folder's repository as the GitHub tab lists them, in one request. Cached for 30 seconds; fails as `listPullRequests` does. */
+  readRepositoryList(cwd: string, request: RepositoryListRequest, options?: { force?: boolean }): Promise<RepositoryListRead>
   /**
    * Fetches a pull request's head commit into `refs/mousse/pull/<number>/head` of the folder's repository from the remote
    * whose URL is the pull request's repository, and returns the commit. The head may live in a fork; it is read through the

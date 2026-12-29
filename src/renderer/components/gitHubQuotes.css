@@ -1,0 +1,142 @@
+/* What a message hands over from a pull request or issue: rows that open to the words, in a sent message and in the message box. */
+
+.github-quotes {
+  position: relative;
+  box-sizing: border-box;
+  width: 420px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--ui-hover);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  text-align: left;
+}
+
+.chat-user-text + .github-quotes {
+  margin-top: 8px;
+}
+
+.github-quotes ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.github-quotes-head,
+.github-quote-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  width: 100%;
+  height: 26px;
+  padding: 0 7px;
+}
+
+.github-quotes-head {
+  padding-right: 0;
+  color: var(--text-secondary);
+}
+
+.github-quote-row,
+.github-quotes-more,
+.github-quotes-open {
+  border: 0;
+  border-radius: var(--ui-row-radius);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.github-quote-row:hover,
+.github-quotes-more:hover,
+.github-quotes-open:hover {
+  background: var(--ui-hover);
+}
+
+:is(.github-quote-row, .github-quotes-more, .github-quotes-open):focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
+}
+
+.github-quotes svg {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.github-quotes svg[data-what='check'] {
+  color: var(--danger);
+}
+
+.github-quote-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.github-quote-page {
+  flex: none;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.github-quotes-open {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+}
+
+/* One thing: its row has no heading, and the link sits at the row's end. */
+.github-quotes ul[data-one] .github-quote-row {
+  width: calc(100% - 26px);
+}
+
+.github-quotes ul[data-one] + .github-quotes-open {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+}
+
+.github-quotes pre {
+  max-height: 260px;
+  margin: 0;
+  padding: 4px 7px 7px 28px;
+  overflow: auto;
+  color: var(--text-secondary);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.github-quotes-more {
+  height: 26px;
+  padding: 0 7px;
+  color: var(--text-secondary);
+}
+
+.github-quotes-left {
+  margin: 0;
+  padding: 4px 7px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.github-quotes-popover {
+  width: min(440px, calc(100vw - 16px));
+}
+
+.github-quotes-popover .github-quotes {
+  width: 100%;
+  background: transparent;
+}
