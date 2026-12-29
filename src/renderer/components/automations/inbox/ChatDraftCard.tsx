@@ -2,16 +2,15 @@
 // always in the automation's current state. Turn on folds it to "On · next 09:00 · Open"; runs never post here.
 import { useEffect, useMemo, useState } from 'react'
 import type { CustomToolRendererProps } from '../../../chat/components/agent-elements/types'
-import { Loader2 } from '../../../lib/icons'
-import { isRunLevel, type RunLevel } from '../../../../shared/automationInbox'
-import { LEVEL_VIEW } from './RunParts'
+import { Check, Loader2, MessageQuestion } from '../../../lib/icons'
+import { isRunLevel, RUN_LEVEL_LABELS, type RunLevel } from '../../../../shared/automationInbox'
 import { useAppStore } from '../../../stores/appStore'
 import { NewBotDialog } from '../../bots/NewBotDialog'
 import { DraftCard, DraftOnLine, NEW_BOT_KEY } from '../DraftCard'
 import { viewerTimeZone } from '../automationTime'
 import { useAutomationLibrary } from '../WhoDoPickers'
 import { discardDraft, editDetails, setDraftProject, setDraftWhen, setDraftWho, turnOnDraft } from './draftActions'
-import { openAutomationRuns, refreshIfOld, useInboxStore } from './inboxStore'
+import { openAutomationRuns, refreshInbox, useInboxStore } from './inboxStore'
 import './inbox.css'
 
 /** The tool whose result is a draft card in the chat. */
@@ -45,9 +44,14 @@ export function ChatDraftCard({ input, output, status }: CustomToolRendererProps
   const viewerZone = useMemo(viewerTimeZone, [])
   const draftId = draftIdOf(input, output)
 
-  useEffect(() => { void refreshIfOld(3_000) }, [draftId, status])
+  const writing = status === 'pending' || status === 'streaming'
+  /** The automations were read after the draft was saved: one not among them is gone. */
+  const [current, setCurrent] = useState(false)
+  useEffect(() => {
+    if (!writing) void refreshInbox().then(() => setCurrent(!useInboxStore.getState().loadError))
+  }, [draftId, writing])
 
-  if (status === 'pending' || status === 'streaming') {
+  if (writing) {
     return <p className="inbox-draft-writing" data-testid="chat-draft-writing"><Loader2 size={13} strokeWidth={1.8} className="inbox-spin" aria-hidden="true" />Writing a draft…</p>
   }
   if (status === 'error') return <p className="inbox-draft-writing" data-testid="chat-draft-failed">The draft was not saved.</p>
@@ -61,7 +65,7 @@ export function ChatDraftCard({ input, output, status }: CustomToolRendererProps
     ?? items.find((entry) => entry.kind === 'job' && name !== undefined && entry.name === name && fromThisChat(entry.id))
     ?? (!draftId && !name ? [...items].reverse().find((entry) => entry.kind === 'job' && fromThisChat(entry.id)) : undefined)
   const now = new Date()
-  if (!index) return <p className="inbox-draft-writing" data-testid="chat-draft-loading">Reading the draft…</p>
+  if (!index || (!item && !current)) return <p className="inbox-draft-writing" data-testid="chat-draft-loading">Reading the draft…</p>
   if (!item) return <p className="inbox-draft-gone" data-testid="chat-draft-gone">{name ? `“${name}” was discarded.` : 'This draft was discarded.'}</p>
   if (!item.draft) return <DraftOnLine item={item} now={now} viewerZone={viewerZone} onOpen={() => openAutomationRuns(item.id)} testId="chat-draft-on" />
   const context = inbox?.meta.find((meta) => meta.jobId === item.id)?.context ?? (typeof input.context === 'string' ? input.context : undefined)
@@ -104,7 +108,7 @@ export function reportOf(input: Record<string, unknown>, output: unknown): { lev
   return { ...(isRunLevel(source.level) ? { level: source.level } : {}), ...(typeof source.summary === 'string' ? { summary: source.summary } : {}) }
 }
 
-/** An automation run's `run_report`, in its thread: the step it is on, or the level it reported and its one line. */
+/** An automation run's `run_report`, in its thread: the step it is on, or its result, marked when it asks. */
 export function RunReportCard({ input, output, status }: CustomToolRendererProps) {
   const threadId = useAppStore((s) => s.activeThreadId)
   // A runtime that keeps neither the call's arguments nor its result (an ACP agent): the report the inbox holds for
@@ -112,7 +116,6 @@ export function RunReportCard({ input, output, status }: CustomToolRendererProps
   const held = useInboxStore((s) => s.inbox?.runs.find((run) => run.threadId === threadId && run.level))
   const given = reportOf(input, output)
   const report = given.level ? given : held ? { level: held.level, ...(held.summary ? { summary: held.summary } : {}) } : given
-  const view = report.level ? LEVEL_VIEW[report.level] : undefined
   if (status === 'error') return <p className="inbox-draft-writing" data-testid="run-report-failed">The report was not taken.</p>
   // The steps so far: the one it is on, else the last one it named.
   const steps = !given.level && Array.isArray(input.steps) ? input.steps as Array<{ text?: unknown; state?: unknown } | null> : []
@@ -120,9 +123,8 @@ export function RunReportCard({ input, output, status }: CustomToolRendererProps
   if (typeof step?.text === 'string') return <p className="inbox-run-report" data-testid="run-report-step"><span className="inbox-run-report-summary" title={step.text}>{step.text}</span></p>
   return (
     <p className="inbox-run-report" data-testid="run-report" data-level={report.level}>
-      {view?.icon}
-      <span className="inbox-run-report-level">{view ? `Reported ${view.label}` : 'Reporting…'}</span>
-      {report.summary ? <span className="inbox-run-report-summary" title={report.summary}>{report.summary}</span> : null}
+      {report.level === 'needs_you' ? <MessageQuestion size={13} aria-hidden="true" /> : report.level ? <Check size={13} aria-hidden="true" /> : <Loader2 size={13} className="inbox-spin" aria-hidden="true" />}
+      <span className="inbox-run-report-summary" title={report.level ? RUN_LEVEL_LABELS[report.level] : undefined}>{report.summary ?? (report.level ? RUN_LEVEL_LABELS[report.level] : 'Reporting')}</span>
     </p>
   )
 }

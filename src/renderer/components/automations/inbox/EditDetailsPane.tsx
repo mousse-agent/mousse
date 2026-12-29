@@ -1,4 +1,4 @@
-// Edit details: the full form (AutomationDetail), the fallback for everything the inbox does not show, in the pane.
+// Edit details: the full form (AutomationDetail), in the pane, and the notes Tell me less and Tell me more left on it.
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { listingServes } from '../../../../shared/providerInstances'
 import { normalizePermissionMode } from '../../../../shared/permissionMode'
@@ -9,6 +9,7 @@ import { createAutomationsClient } from '../../../services/automationsClient'
 import { createPersonalBotsClient } from '../../../services/personalBotsClient'
 import { openThread } from '../../../lib/openThread'
 import { closeRailPages } from '../../../lib/railPages'
+import { Sliders, X } from '../../../lib/icons'
 import { useAppStore } from '../../../stores/appStore'
 import { useChatsStore } from '../../../stores/chatsStore'
 import { draftFromJob, EMPTY_CATALOG, isUnchanged, patchOf, type ScheduledCatalog } from '../../scheduled/jobDraft'
@@ -19,7 +20,7 @@ import { KeyDialog } from '../KeyDialog'
 import type { RequestApi } from '../RequestTrigger'
 import { viewerTimeZone } from '../automationTime'
 import { computerChoicesOf } from '../computerChoice'
-import { closePane, refreshInbox, useInboxStore } from './inboxStore'
+import { closeEdit, refreshInbox, removeTuning, useInboxStore } from './inboxStore'
 
 function browserRequestApi(): RequestApi {
   const webhook = window.mousse.scheduled.webhook
@@ -39,6 +40,7 @@ function agentNameOf(providers: LlmProviderOption[], selection: { instanceId?: s
 
 export function EditDetailsPane({ item, onDelete }: { item: AutomationItem; onDelete: (item: AutomationItem) => void }) {
   const index = useInboxStore((s) => s.index)
+  const notes = useInboxStore((s) => s.inbox?.tuning)?.filter((note) => note.jobId === item.id) ?? []
   const profileId = useAppStore((s) => s.profileId)
   const client = useMemo(() => createAutomationsClient(window.mousse.platformRequest), [])
   const [jobs, setJobs] = useState<ScheduledJob[]>([])
@@ -126,7 +128,7 @@ export function EditDetailsPane({ item, onDelete }: { item: AutomationItem; onDe
             if (!isUnchanged(change)) await window.mousse.scheduled.update(job.id, change)
             void refreshInbox()
           }}
-          onBack={closePane}
+          onBack={closeEdit}
           onRunNow={() => void act(() => window.mousse.scheduled.run(job.id))}
           onPause={() => setPausing(true)}
           onResume={() => void resume()}
@@ -146,6 +148,17 @@ export function EditDetailsPane({ item, onDelete }: { item: AutomationItem; onDe
           onOpenBot={openBot}
         />
         {error ? <p className="scheduled-action-error" role="alert">{error}</p> : null}
+        {notes.length ? (
+          <section className="mail-tuning" aria-label="What you told it">
+            <h3 className="mail-heading"><Sliders size={15} aria-hidden="true" />What you told it</h3>
+            {notes.map((note) => (
+              <div key={note.id} data-testid="mail-tuning-note">
+                <span title={note.text}>{note.text}</span>
+                <button type="button" className="mail-icon-btn" title="Remove. The next run forgets it" aria-label={`Remove “${note.text}”`} onClick={() => void removeTuning(note.id)}><X size={13} aria-hidden="true" /></button>
+              </div>
+            ))}
+          </section>
+        ) : null}
       </div>
       {pausing ? <PausePicker count={1} onCancel={() => setPausing(false)} onPause={async (until) => { await window.mousse.scheduled.pause(job.id, undefined, until); setPausing(false); void refreshInbox() }} /> : null}
       {addingKey ? (
