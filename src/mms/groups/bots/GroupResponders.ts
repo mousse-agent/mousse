@@ -305,7 +305,7 @@ export class GroupResponders {
   /** The same for another of the person's computers, once this one has seen that the person may have a bot there. */
   async choicesAt(place: ResponderPlace) {
     const { still } = this.mine()
-    const { info, channel } = await this.readAtOnce(place)
+    const { info, channel } = await this.read(place)
     if (!still()) throw refusal('unavailable')
     if (info.myMemberId !== place.memberId || channel.adminsOnly || !channel.memberIds.includes(place.memberId) ||
         !(channel.isGeneral || channel.canManage)) throw refusal('access_denied')
