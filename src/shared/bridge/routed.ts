@@ -1749,6 +1749,10 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
       'Group bots are set up and removed through the profile’s own Groups client on the computer itself; only a local connection may call them.'
   },
   {
+    methods: ['groups.schedules.list', 'groups.schedules.save', 'groups.schedules.pause', 'groups.schedules.remove'],
+    reason: 'A schedule posts in a Group channel as the person at this computer, through its own Groups client; only a local window may see or change it.'
+  },
+  {
     methods: ['quickActions.get', 'quickActions.change'],
     reason: "A window reads and changes its own computer's quick actions; another computer reads them with quickActions.list."
   },

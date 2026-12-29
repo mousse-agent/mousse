@@ -1,4 +1,6 @@
 import type { ResponderCalls } from '../../shared/groupResponders'
+import type { ChannelScheduleCalls } from '../../shared/groupSchedules'
+import { isTimeZone } from '../scheduled/computeNextRun'
 import type { GroupAudience, GroupPermissionCalls, GroupPermissionMethod } from '../../shared/groupPermissions'
 import { validDraftInput } from './private/drafts'
 import { GROUP_HISTORY_LIMIT } from '../../shared/groupHistory'
@@ -850,3 +852,22 @@ export function validResponderInput<M extends keyof ResponderCalls>(
   const { allowed, everyone, memberId, botId, followUp } = value as ResponderCalls['groups.responders.save'][0]
   return Array.from(allowed).every(id) && allowed.includes(memberId) && (!everyone || allowed.length === 1) && (!followUp || followUp !== botId)
 }
+
+const scheduleId: Rule = (v) => typeof v === 'string' && /^channel-[a-f0-9]{32}$/.test(v)
+const scheduleTime = exact({
+  days: (v) => list((day) => Number.isInteger(day) && (day as number) >= 0 && (day as number) <= 6, undefined, 7)(v) &&
+    (v as number[]).length > 0 && (v as number[]).every((day, i, all) => !i || day > all[i - 1]),
+  time: (v) => typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v),
+  timeZone: isTimeZone
+})
+const scheduleInputs = {
+  'groups.schedules.list': exact(responderPlace),
+  'groups.schedules.save': exact(
+    { ...responderPlace, account, opId: id, botId: id, text, when: scheduleTime },
+    { change: exact({ id: scheduleId, revision: id }) }
+  ),
+  'groups.schedules.pause': exact({ ...responderPlace, account, id: scheduleId, paused: flag }),
+  'groups.schedules.remove': exact({ ...responderPlace, account, id: scheduleId })
+} satisfies Record<keyof ChannelScheduleCalls, Rule>
+export const validScheduleInput = <M extends keyof ChannelScheduleCalls>(method: M, value: unknown): value is ChannelScheduleCalls[M][0] =>
+  scheduleInputs[method](value)
