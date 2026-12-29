@@ -175,7 +175,7 @@ export function isTimeZone(value: unknown): value is string {
 /** What the zone's clock shows at an instant, as if it were UTC. */
 function wallTime(at: number, timeZone: string): number {
   const parts = new Map(zoneClock(timeZone).formatToParts(at).map(({ type, value }) => [type, Number(value)]))
-  const part = (type: string) => parts.get(type) ?? 0
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.get(type) ?? 0
   return Date.UTC(part('year'), part('month') - 1, part('day'), part('hour'), part('minute'), part('second'))
 }
 
