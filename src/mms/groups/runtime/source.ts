@@ -121,18 +121,43 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
       const owner = !registered && session.rights && sealed && !sealed.lifetime.aborted && session.personal.length
         ? await groups.liveOwner?.(groupId, session, sealed.lifetime) : undefined
       const personal = registered ?? owner?.port
+      const watch = session.watch
       if (personal) {
-        scoped = personalManagement(id, groupId, personal, scoped, owner && session.watch ? {
-          watch: session.watch, ownerKey: owner.ownerKey, still: session.still,
+        let renewDeadline: number | undefined
+        scoped = personalManagement(id, groupId, personal, scoped, owner && watch ? {
+          watch, ownerKey: owner.ownerKey, still: session.still,
           async renew(abort) {
+            // Wait for the original watch to finish renewing before capturing the next epoch.
+            renewDeadline ??= Date.now() + 10_000
+            if (!await groups.watchReady(groupId, watch, abort, renewDeadline - Date.now())) return
             const next = await groups.permissionSession(groupId, abort)
-            if (!next?.watch || next.watch !== session.watch || !next.still() || !next.rights ||
+            // A revocation this answer shows ends it, even if the session has ended meanwhile too.
+            if (!next?.watch || next.watch !== watch || !next.rights || next.privateVerified !== true ||
                 session.personal.some(key => !next.personal.includes(key)) ||
                 session.methods.some(key => !next.methods.includes(key))) return
-            const reader = await groups.privateSession(groupId, abort)
-            if (!reader || reader.lifetime.aborted || !next.still()) return
-            const renewed = await groups.liveOwner(groupId, next, reader.lifetime)
-            if (!renewed || renewed.ownerKey !== owner.ownerKey || !next.still()) return
+            if (!next.still()) {
+              if (abort.aborted) return
+              throw new DomainRpcError('withdrawn', 'Group permissions changed')
+            }
+            // Do not borrow the shared PrivateSessions reader lifetime here: a concurrent
+            // groups.private.list invalidation aborts it while next.still() stays true, and
+            // adds an extra groups.features round-trip per retry.
+            let renewed
+            try {
+              renewed = await groups.liveOwner(groupId, next, abort)
+            } catch (error) {
+              if (!abort.aborted && !next.still() &&
+                  error instanceof DomainRpcError && error.code === 'cannot_check')
+                throw new DomainRpcError('withdrawn', 'Group permissions changed')
+              throw error
+            }
+            // Another owner ends it, also when the session ended meanwhile.
+            if (renewed && renewed.ownerKey !== owner.ownerKey) return
+            if (!next.still()) {
+              if (abort.aborted) return
+              throw new DomainRpcError('withdrawn', 'Group permissions changed')
+            }
+            if (!renewed) return
             return { watch: next.watch, ownerKey: renewed.ownerKey, port: renewed.port, still: next.still }
           }
         } : undefined)
