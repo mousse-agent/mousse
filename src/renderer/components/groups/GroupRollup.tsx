@@ -13,7 +13,7 @@ let last = ''
 
 function why(code?: string) {
   if (code === 'access_denied') return 'You can’t read this channel any more.'
-  if (code === 'unsupported') return 'That model can’t be used here now. Choose another one.'
+  if (code === 'model_unavailable') return 'That model can’t be used here now. Choose another one.'
   return 'Couldn’t summarize this channel. Try again.'
 }
 
