@@ -181,7 +181,7 @@ describe('AccountDeviceJoinCoordinator (failure, recovery, stale scope, key_chan
   })
 
   it.each(['invalid_challenge', 'bad_request'] as const)(
-    'treats helper %s as terminal for this attempt with no automatic retry and no unlink',
+    'holds the ticket on helper %s without retrying on ordinary triggers, unlinking, or discarding it, until next start or scope change',
     async (helperState) => {
       const redeemDeviceTicket = vi.fn(async () => ({
         ok: true as const,
@@ -202,10 +202,36 @@ describe('AccountDeviceJoinCoordinator (failure, recovery, stale scope, key_chan
       expect(redeemDeviceTicket).not.toHaveBeenCalled()
       expect(outbox.lastClearReason()).toBeNull()
       expect(outbox.listPending()).toMatchObject([
-        { groupId: GROUP, memberId: MEMBER, ticketId: TICKET, status: 'denied', lastError: helperState }
+        { groupId: GROUP, memberId: MEMBER, ticketId: TICKET, status: 'held_client_error', lastError: helperState }
       ])
-      expect(outbox.readForRedeem(GROUP, MEMBER)).toBeNull()
-      expect(outbox.dispatchTrigger('groups.slots.changed')).toHaveLength(0)
+      // Kept (non-terminal) so a fixed build can recover it.
+      expect(outbox.readForRedeem(GROUP, MEMBER)).not.toBeNull()
+      // Immediate retry while held does nothing.
+      expect(await coordinator.attemptFirstLink(GROUP, MEMBER)).toMatchObject({
+        outcome: 'gate_refused',
+        state: helperState,
+        reason: 'held_client_error',
+        requestNewChallengeOnNextTrigger: false
+      })
+      // Ordinary triggers (reconnect, catch-up/list_changed, push, challenge_invalidated) never retry it.
+      for (const trigger of ['reconnect', 'list_changed', 'groups.slots.changed', 'challenge_invalidated'] as const) {
+        expect(outbox.dispatchTrigger(trigger), trigger).toHaveLength(0)
+      }
+      // Next app start releases the held offer for retry.
+      expect(outbox.dispatchTrigger('start')).toMatchObject([
+        { groupId: GROUP, memberId: MEMBER, status: 'pending' }
+      ])
+
+      // Re-hold and verify scope change (account_changed) also releases it.
+      expect(await coordinator.attemptFirstLink(GROUP, MEMBER)).toMatchObject({
+        outcome: 'gate_refused',
+        state: helperState
+      })
+      expect(outbox.listPending()[0]?.status).toBe('held_client_error')
+      expect(outbox.dispatchTrigger('account_changed')).toMatchObject([
+        { groupId: GROUP, memberId: MEMBER, status: 'pending' }
+      ])
+      expect(redeemDeviceTicket).not.toHaveBeenCalled()
     }
   )
 

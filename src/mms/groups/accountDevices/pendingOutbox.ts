@@ -20,7 +20,13 @@ export type RetryTrigger =
   | 'groups.slots.changed'
   | 'challenge_invalidated'
 
-export type PendingTicketStatus = 'pending' | 'needs_new_challenge' | 'redeemed' | 'revoked' | 'denied'
+export type PendingTicketStatus =
+  | 'pending'
+  | 'needs_new_challenge'
+  | 'held_client_error'
+  | 'redeemed'
+  | 'revoked'
+  | 'denied'
 
 export interface PendingTicketInput {
   readonly groupId: string
@@ -130,6 +136,7 @@ function isValidStoredTicket(value: unknown): value is StoredTicket {
     value.attempts >= 0 &&
     (value.status === 'pending' ||
       value.status === 'needs_new_challenge' ||
+      value.status === 'held_client_error' ||
       value.status === 'redeemed' ||
       value.status === 'revoked' ||
       value.status === 'denied') &&
@@ -267,6 +274,12 @@ export class PendingTicketOutbox {
         // Only marks entries that already needed a new challenge; does not fire immediate retries.
         continue
       }
+      if (entry.status === 'held_client_error') {
+        // Held due to a client bug: retry only on next app start or scope change, never ordinary triggers.
+        if (trigger !== 'start' && trigger !== 'account_changed') continue
+        entry.status = 'pending'
+        entry.awaitingNextTrigger = false
+      }
       if (entry.status === 'needs_new_challenge' && entry.awaitingNextTrigger) {
         entry.awaitingNextTrigger = false
         entry.status = 'pending'
@@ -301,6 +314,25 @@ export class PendingTicketOutbox {
     }
     entry.status = 'needs_new_challenge'
     entry.awaitingNextTrigger = true
+    entry.lastError = errorCode
+    this.persist()
+    return true
+  }
+
+  markHeldClientError(
+    groupId: string,
+    memberId: string,
+    errorCode: string,
+    replyScope: Partial<HelperScope>,
+    replyEpoch: number
+  ): boolean {
+    if (!this.isCurrentReply(replyScope, replyEpoch)) return false
+    const entry = this.entries.get(entryKey(groupId, memberId))
+    if (!entry || entry.status === 'redeemed' || entry.status === 'revoked' || entry.status === 'denied') {
+      return false
+    }
+    entry.status = 'held_client_error'
+    entry.awaitingNextTrigger = false
     entry.lastError = errorCode
     this.persist()
     return true

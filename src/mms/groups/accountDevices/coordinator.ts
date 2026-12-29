@@ -76,6 +76,14 @@ export class AccountDeviceJoinCoordinator {
         requestNewChallengeOnNextTrigger: true
       }
     }
+    if (ticket.status === 'held_client_error') {
+      return {
+        outcome: 'gate_refused',
+        state: ticket.lastError === 'bad_request' ? 'bad_request' : 'invalid_challenge',
+        reason: 'held_client_error',
+        requestNewChallengeOnNextTrigger: false
+      }
+    }
     if (!ticket.binding) return { outcome: 'missing_binding' }
 
     const startScope = this.outbox.currentScope()
@@ -128,8 +136,8 @@ export class AccountDeviceJoinCoordinator {
       if (gate.state === 'key_changed') {
         this.cancel('key_changed')
       } else if (gate.state === 'invalid_challenge' || gate.state === 'bad_request') {
-        // Client bug: terminal for this attempt, no automatic retry, nothing granted.
-        this.outbox.markTerminal(groupId, memberId, 'denied', gate.state, startScope, startEpoch)
+        // Client bug: hold the valid offer (no automatic retry, nothing granted, no unlink) until next start or scope change.
+        this.outbox.markHeldClientError(groupId, memberId, gate.state, startScope, startEpoch)
       } else if (gate.requestNewChallengeOnNextTrigger) {
         this.outbox.markNeedsNewChallenge(groupId, memberId, gate.state, startScope, startEpoch)
       } else {
