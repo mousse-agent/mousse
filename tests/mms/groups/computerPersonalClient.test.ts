@@ -1,0 +1,375 @@
+/**
+ * Asking computer (A) side of adding a personal bot from another computer on the same Mousse ID
+ * (docs/plans/groups-add-bot-from-any-computer.md, slice 3).
+ *
+ * Inputs covered:
+ * - Account & device filtering: same-account computer offering v1, same-account computer online without v1,
+ *   other-account / manual pairing, offline same-account computer (does not block others).
+ * - Persistence & recovery: save-before-send failure sends nothing, restart resend with exact same opId and no
+ *   duplicate, reconnect resend on offline->online transition, terminal answer (added / refused) clears saved request,
+ *   unknown / offline keeps saved request.
+ * - Scope & invalidation: sign-out clears saved requests and cached rows, unlink / taken off account clears saved
+ *   requests and cached rows, stale list/add reply arriving after account switch is dropped.
+ * - Local-window gate: registered handlers refuse bridge callers and routed agents (`access_denied`).
+ */
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  ComputerPersonalClient,
+  filePendingComputerAddStore,
+  type PendingComputerAddRecord
+} from '../../../src/mms/groups/computerPersonalClient'
+import { registerGroupComputerMethods } from '../../../src/mms/groups/registerComputerGroups'
+import { DomainHandlerRegistry } from '../../../src/mms/protocol/domainRegistry'
+import type { HandlerContext } from '../../../src/mms/protocol/handlers'
+import { CHAT_CAPABILITY } from '../../../src/shared/chats'
+import { newId, type NodeId } from '../../../src/shared/net'
+import type { RoutedReply } from '../../../src/shared/bridge/routed'
+import type { GroupComputerAddRequest } from '../../../src/shared/groupsComputerPersonal'
+
+const tempDirs: string[] = []
+afterEach(() => {
+  while (tempDirs.length) rmSync(tempDirs.pop()!, { recursive: true, force: true })
+})
+
+const groupId = 'a'.repeat(32)
+const channelId = 'b'.repeat(32)
+const botId = 'c'.repeat(32)
+const snapshotId = 'd'.repeat(64)
+const ACCOUNT_1 = '1'.repeat(32)
+const ACCOUNT_2 = '2'.repeat(32)
+
+const baseRequest = (opId = 'op-1'): GroupComputerAddRequest => ({
+  groupId,
+  channelId,
+  mousseBotId: 'pip',
+  opId,
+  snapshotId,
+  about: 'Helps with plans',
+  skills: [],
+  abilities: [{ abilityId: 'answer', version: 1, to: [] }]
+})
+
+const listReply = (mousseBotId = 'pip', name = 'Pip'): RoutedReply => ({
+  ok: true,
+  result: {
+    snapshotId,
+    rolesVersion: 3,
+    bots: [{ mousseBotId, name, about: '', joined: false }],
+    template: {
+      groupId,
+      personal: true,
+      about: '',
+      skills: [],
+      abilities: [{ abilityId: 'answer', name: 'Answer questions', about: '', kind: 'answer', version: 1, to: [] }],
+      groupOwner: 'e'.repeat(32),
+      agreements: [],
+      canEdit: true
+    }
+  }
+})
+
+function makeRig(opts: { filePath?: string; initialAccount?: string | undefined; accountKnown?: boolean } = {}) {
+  const dir = opts.filePath ? undefined : mkdtempSync(join(tmpdir(), 'mousse-comp-group-'))
+  if (dir) tempDirs.push(dir)
+  const filePath = opts.filePath ?? join(dir!, 'pending-computer-adds.json')
+
+  const nodeB = newId('node') as NodeId
+  const nodeOffline = newId('node') as NodeId
+  const nodeOtherAccount = newId('node') as NodeId
+  const nodeNoV1 = newId('node') as NodeId
+
+  let account: string | undefined = 'initialAccount' in opts ? opts.initialAccount : ACCOUNT_1
+  let accountKnown = opts.accountKnown ?? true
+  const peers = new Map<NodeId, { device: string; pairing: string }>([
+    [nodeB, { device: 'comp-b', pairing: 'pair-b1' }],
+    [nodeOffline, { device: 'comp-off', pairing: 'pair-off1' }],
+    [nodeNoV1, { device: 'comp-old', pairing: 'pair-old1' }]
+  ])
+  const onlineMap = new Map<NodeId, boolean>([
+    [nodeB, true],
+    [nodeOffline, false],
+    [nodeOtherAccount, true],
+    [nodeNoV1, true]
+  ])
+  const computers = [
+    { node: nodeB, name: 'AGIbook' },
+    { node: nodeOffline, name: 'Desk' },
+    { node: nodeOtherAccount, name: 'Other' },
+    { node: nodeNoV1, name: 'OldMac' }
+  ]
+
+  const peerListeners = new Set<() => void>()
+  const statusListeners = new Set<(node: NodeId) => void>()
+  const accountListeners = new Set<() => void>()
+  const linkListeners = new Set<(linked: boolean, acct?: string) => void>()
+  const emitChanged = vi.fn()
+  const listVersion = vi.fn(async (node: NodeId) => (node === nodeNoV1 ? undefined : 1))
+  const call = vi.fn(async (): Promise<RoutedReply> => listReply())
+  const fileStore = filePendingComputerAddStore(filePath)
+
+  const client = new ComputerPersonalClient({
+    profileId: 'prof-1',
+    account: () => account,
+    accountKnown: () => accountKnown,
+    computerPeer: (node) => peers.get(node),
+    computers: () => computers,
+    online: (node) => onlineMap.get(node) === true,
+    listVersion,
+    call,
+    store: fileStore,
+    onPeers: (fn) => (peerListeners.add(fn), () => peerListeners.delete(fn)),
+    onStatus: (fn) => (statusListeners.add(fn), () => statusListeners.delete(fn)),
+    onAccount: (fn) => (accountListeners.add(fn), () => accountListeners.delete(fn)),
+    onLink: (fn) => (linkListeners.add(fn), () => linkListeners.delete(fn)),
+    emitChanged,
+    listTimeoutMs: 500,
+    addTimeoutMs: 500,
+    offerTimeoutMs: 500
+  })
+
+  return {
+    filePath,
+    fileStore,
+    nodeB,
+    nodeOffline,
+    nodeOtherAccount,
+    nodeNoV1,
+    peers,
+    onlineMap,
+    computers,
+    listVersion,
+    call,
+    emitChanged,
+    client,
+    setAccount(next: string | undefined, emitLink = true) {
+      account = next
+      if (emitLink) for (const fn of linkListeners) fn(!!next, next)
+    },
+    setAccountKnown(next: boolean) {
+      accountKnown = next
+    },
+    notifyPeers() {
+      for (const fn of peerListeners) fn()
+    },
+    notifyStatus(node: NodeId) {
+      for (const fn of statusListeners) fn(node)
+    },
+    notifyAccount() {
+      for (const fn of accountListeners) fn()
+    }
+  }
+}
+
+describe('ComputerPersonalClient (asking side A)', () => {
+  it('lists same-account computers offering v1, excludes other-account and non-v1, and does not block on offline', async () => {
+    const t = makeRig()
+    t.client.start()
+    const listed = await t.client.listComputers()
+    expect(listed.account).toBe(ACCOUNT_1)
+    expect(listed.computers.map((c) => [c.node, c.offline])).toEqual([
+      [t.nodeB, false],
+      [t.nodeOffline, true]
+    ])
+    expect(t.listVersion).not.toHaveBeenCalledWith(t.nodeOffline, expect.anything())
+    expect(t.listVersion).not.toHaveBeenCalledWith(t.nodeOtherAccount, expect.anything())
+
+    // Offline computer returns immediately without calling the peer; online computer still answers.
+    const [offRes, onRes] = await Promise.all([
+      t.client.listBots(groupId, t.nodeOffline),
+      t.client.listBots(groupId, t.nodeB)
+    ])
+    expect(offRes.state).toBe('offline')
+    expect(onRes.state).toBe('ok')
+    expect(onRes.bots?.map((b) => b.mousseBotId)).toEqual(['pip'])
+    expect(t.call).toHaveBeenCalledTimes(1)
+    t.client.close()
+  })
+
+  it('saves before sending and sends nothing if saving fails', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mousse-comp-fail-'))
+    tempDirs.push(dir)
+    const call = vi.fn(async (): Promise<RoutedReply> => ({ ok: true, result: { state: 'added', botId } }))
+    const nodeB = newId('node') as NodeId
+    const client = new ComputerPersonalClient({
+      profileId: 'prof-1',
+      account: () => ACCOUNT_1,
+      accountKnown: () => true,
+      computerPeer: (node) => (node === nodeB ? { device: 'comp-b', pairing: 'pair-b1' } : undefined),
+      computers: () => [{ node: nodeB, name: 'AGIbook' }],
+      online: () => true,
+      listVersion: async () => 1,
+      call,
+      store: {
+        load: () => [],
+        save: () => {
+          throw new Error('disk full')
+        }
+      },
+      onPeers: () => () => undefined,
+      onStatus: () => () => undefined,
+      onAccount: () => () => undefined,
+      onLink: () => () => undefined,
+      emitChanged: () => undefined
+    })
+
+    await expect(client.addBot(nodeB, baseRequest('op-fail'))).rejects.toThrow('disk full')
+    expect(call).not.toHaveBeenCalled()
+    client.close()
+  })
+
+  it('resends saved request on restart with the same opId and no duplicate, then clears it on terminal answer', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mousse-comp-restart-'))
+    tempDirs.push(dir)
+    const filePath = join(dir, 'pending-computer-adds.json')
+
+    // First run: save succeeds, remote returns unknown so the request stays on disk.
+    const first = makeRig({ filePath })
+    first.call.mockResolvedValueOnce({ ok: true, result: { state: 'unknown' } })
+    first.client.start()
+    const firstRes = await first.client.addBot(first.nodeB, baseRequest('op-restart'))
+    expect(firstRes.state).toBe('unknown')
+    expect(first.fileStore.load()).toHaveLength(1)
+    expect(first.fileStore.load()[0]!.request.opId).toBe('op-restart')
+    first.client.close()
+
+    // Second run (restart): reloads from disk and resends the exact same request once on start.
+    const second = makeRig({ filePath })
+    second.peers.set(first.nodeB, { device: 'comp-b', pairing: 'pair-b1' })
+    second.onlineMap.set(first.nodeB, true)
+    second.computers.push({ node: first.nodeB, name: 'AGIbook' })
+    second.call.mockResolvedValueOnce({ ok: true, result: { state: 'added', botId } })
+    second.client.start()
+    await vi.waitFor(() => expect(second.call).toHaveBeenCalledTimes(1))
+    expect(second.call).toHaveBeenCalledWith(
+      first.nodeB,
+      'groups.computer.personal.add',
+      expect.objectContaining({ opId: 'op-restart', snapshotId, mousseBotId: 'pip' }),
+      expect.anything()
+    )
+    await vi.waitFor(() => expect(second.fileStore.load()).toEqual([]))
+    // Explicit status change while still online must not send a duplicate.
+    second.notifyStatus(first.nodeB)
+    expect(second.call).toHaveBeenCalledTimes(1)
+    second.client.close()
+  })
+
+  it('clears saved request on terminal refused answer and keeps it across offline then reconnect', async () => {
+    const t = makeRig()
+    t.onlineMap.set(t.nodeB, false)
+    t.client.start()
+    const offlineRes = await t.client.addBot(t.nodeB, baseRequest('op-reconnect'))
+    expect(offlineRes.state).toBe('offline')
+    expect(t.fileStore.load()).toHaveLength(1)
+    expect(t.call).not.toHaveBeenCalled()
+
+    // B comes back online -> resent once, refused -> cleared from disk.
+    t.call.mockResolvedValueOnce({ ok: true, result: { state: 'refused', reason: 'stale_revision' } })
+    t.onlineMap.set(t.nodeB, true)
+    t.notifyStatus(t.nodeB)
+    await vi.waitFor(() => expect(t.call).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(t.fileStore.load()).toEqual([]))
+    expect(t.client.listPending(groupId).pending).toEqual([])
+    t.client.close()
+  })
+
+  it('clears saved requests and cached rows on sign-out and on unlink', async () => {
+    const t = makeRig()
+    t.client.start()
+    // Populate cached list row and a saved unknown add.
+    await t.client.listBots(groupId, t.nodeB)
+    t.call.mockResolvedValueOnce({ ok: true, result: { state: 'unknown' } })
+    await t.client.addBot(t.nodeB, baseRequest('op-unlink'))
+    expect(t.fileStore.load()).toHaveLength(1)
+
+    // Unlink B -> clears saved request for B and drops cached rows.
+    t.peers.delete(t.nodeB)
+    t.notifyAccount()
+    expect(t.fileStore.load()).toEqual([])
+    expect(t.client.listPending(groupId).pending).toEqual([])
+    expect((await t.client.listBots(groupId, t.nodeB)).state).toBe('not_available')
+
+    // Re-add B, save another pending request, then sign out -> clears everything.
+    t.peers.set(t.nodeB, { device: 'comp-b', pairing: 'pair-b2' })
+    t.call.mockResolvedValueOnce({ ok: true, result: { state: 'unknown' } })
+    await t.client.addBot(t.nodeB, baseRequest('op-signout'))
+    expect(t.fileStore.load()).toHaveLength(1)
+    t.setAccount(undefined, true)
+    expect(t.fileStore.load()).toEqual([])
+    expect(t.client.listPending(groupId).pending).toEqual([])
+    await expect(t.client.listComputers()).resolves.toEqual({ account: null, computers: [] })
+    t.client.close()
+  })
+
+  it('drops a stale list answer arriving after an account switch', async () => {
+    const t = makeRig()
+    t.client.start()
+    const deferred = Promise.withResolvers<RoutedReply>()
+    t.call.mockImplementationOnce(() => deferred.promise)
+    const pendingList = t.client.listBots(groupId, t.nodeB)
+    await vi.waitFor(() => expect(t.call).toHaveBeenCalledTimes(1))
+
+    // Account switches before the old reply returns.
+    t.setAccount(ACCOUNT_2, true)
+    deferred.resolve(listReply('old-bot', 'Old Bot'))
+    const result = await pendingList
+    expect(result.state).toBe('not_available')
+    expect(result.bots).toBeUndefined()
+    t.client.close()
+  })
+
+  it('purges mismatched-account records on startup once account is known', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mousse-comp-stale-disk-'))
+    tempDirs.push(dir)
+    const filePath = join(dir, 'pending-computer-adds.json')
+    const store = filePendingComputerAddStore(filePath)
+    const old: PendingComputerAddRecord = {
+      v: 1,
+      profileId: 'prof-1',
+      account: ACCOUNT_2,
+      node: newId('node'),
+      device: 'comp-x',
+      pairing: 'pair-x',
+      request: baseRequest('op-other-acct'),
+      createdAt: 1,
+      state: 'unknown'
+    }
+    store.save([old])
+
+    const t = makeRig({ filePath, initialAccount: ACCOUNT_1 })
+    t.client.start()
+    expect(t.fileStore.load()).toEqual([])
+    t.client.close()
+  })
+
+  it('refuses bridge callers and routed agents on registered local-window handlers', async () => {
+    const t = makeRig()
+    const domains = new DomainHandlerRegistry()
+    registerGroupComputerMethods(domains, async () => t.client)
+    const baseConn = {
+      id: 'c1',
+      binding: { profileId: 'prof-1', epoch: 1 },
+      capabilities: new Set([CHAT_CAPABILITY]),
+      clientType: 'gui' as const
+    }
+
+    const bridgeCtx: HandlerContext = {
+      connection: { ...baseConn, clientType: 'bridge', bridgeCaller: { node: t.nodeB, user: 'owner' } }
+    } as HandlerContext
+    await expect(domains.dispatch(bridgeCtx, 'groups.computers.list', {})).rejects.toMatchObject({ code: 'access_denied' })
+
+    const agentCtx: HandlerContext = {
+      connection: baseConn,
+      routedAgent: true
+    } as HandlerContext
+    await expect(domains.dispatch(agentCtx, 'groups.computers.bots.list', { groupId, node: t.nodeB })).rejects.toMatchObject({ code: 'access_denied' })
+    await expect(domains.dispatch(agentCtx, 'groups.computers.bots.add', { node: t.nodeB, request: baseRequest() })).rejects.toMatchObject({ code: 'access_denied' })
+    await expect(domains.dispatch(agentCtx, 'groups.computers.pending.list', { groupId })).rejects.toMatchObject({ code: 'access_denied' })
+
+    const localCtx: HandlerContext = { connection: baseConn } as HandlerContext
+    await expect(domains.dispatch(localCtx, 'groups.computers.list', {})).resolves.toMatchObject({ account: ACCOUNT_1 })
+    t.client.close()
+  })
+})
