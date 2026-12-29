@@ -126,13 +126,38 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
           watch: session.watch, ownerKey: owner.ownerKey, still: session.still,
           async renew(abort) {
             const next = await groups.permissionSession(groupId, abort)
-            if (!next?.watch || next.watch !== session.watch || !next.still() || !next.rights ||
+            if (!next?.watch || next.watch !== session.watch) return
+            if (!next.still()) {
+              if (abort.aborted) return
+              throw new DomainRpcError('withdrawn', 'Group permissions changed')
+            }
+            if (!next.rights ||
                 session.personal.some(key => !next.personal.includes(key)) ||
                 session.methods.some(key => !next.methods.includes(key))) return
             const reader = await groups.privateSession(groupId, abort)
-            if (!reader || reader.lifetime.aborted || !next.still()) return
-            const renewed = await groups.liveOwner(groupId, next, reader.lifetime)
-            if (!renewed || renewed.ownerKey !== owner.ownerKey || !next.still()) return
+            if (!next.still()) {
+              if (abort.aborted) return
+              throw new DomainRpcError('withdrawn', 'Group permissions changed')
+            }
+            if (!reader) return
+            if (reader.lifetime.aborted) {
+              if (abort.aborted) return
+              throw new DomainRpcError('withdrawn', 'Group permissions changed')
+            }
+            let renewed
+            try {
+              renewed = await groups.liveOwner(groupId, next, reader.lifetime)
+            } catch (error) {
+              if (!abort.aborted && (!next.still() || reader.lifetime.aborted) &&
+                  error instanceof DomainRpcError && error.code === 'cannot_check')
+                throw new DomainRpcError('withdrawn', 'Group permissions changed')
+              throw error
+            }
+            if (!next.still() || reader.lifetime.aborted) {
+              if (abort.aborted) return
+              throw new DomainRpcError('withdrawn', 'Group permissions changed')
+            }
+            if (!renewed || renewed.ownerKey !== owner.ownerKey) return
             return { watch: next.watch, ownerKey: renewed.ownerKey, port: renewed.port, still: next.still }
           }
         } : undefined)
