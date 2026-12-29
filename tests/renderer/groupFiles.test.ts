@@ -10,7 +10,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createGroupFiles } from '../../src/renderer/stores/groupFiles'
 import { withoutPhotoDetails } from '../../src/renderer/lib/photoDetails'
-import { filesWarning, GroupMessageFiles } from '../../src/renderer/components/groups/GroupMessageFiles'
+import { filesWarnings, GroupMessageFiles } from '../../src/renderer/components/groups/GroupMessageFiles'
 import { canSendText } from '../../src/renderer/components/groups/groupMentions'
 import { GROUP_FILE_CHUNK, type GroupMessageFile } from '../../src/shared/groupFiles'
 
@@ -179,8 +179,8 @@ function webp(): Uint8Array<ArrayBuffer> {
   const blocks = [...block('VP8X', 0x1c, 0, 0, 0, 1, 0, 0, 1, 0, 0), ...block('VP8L', 1, 2, 3), ...block('EXIF', ...exif), ...block('XMP ', ...Buffer.from('GPS too'))]
   return new Uint8Array([...Buffer.from('RIFF'), blocks.length + 4, 0, 0, 0, ...Buffer.from('WEBP'), ...blocks])
 }
-it('takes it out of a WebP too, and leaves a file whose blocks and sizes are right', async () => {
-  const { file: clean, left } = await withoutPhotoDetails(new File([webp()], 'p.webp', { type: 'image/webp' }))
+it.each(['image/webp', '', 'image/png'])('takes it out of a WebP that says its type is "%s", and leaves a file whose blocks and sizes are right', async (type) => {
+  const { file: clean, left } = await withoutPhotoDetails(new File([webp()], 'p.webp', { type }))
   const bytes = Buffer.from(await clean.arrayBuffer())
   expect(left).toBe(false)
   expect(bytes.toString('latin1')).not.toMatch(/GPS|XMP /)
@@ -202,8 +202,17 @@ it.each([
   const { files } = setup()
   files.set(BOX, place, 'me', [one])
   await until(() => expect(states(files)).toEqual(['ready']))
-  const warning = filesWarning(files.list(BOX))
-  if (words === undefined) return expect(warning).toBeUndefined()
-  expect(warning!.title).toContain(words)
-  expect(warning!.about).toEqual(files.list(BOX))
+  const warnings = filesWarnings(files.list(BOX))
+  if (words === undefined) return expect(warnings).toEqual([])
+  expect(warnings).toEqual([{ title: expect.stringContaining(words), about: files.list(BOX) }])
+})
+
+it('warns of a key and of a photo in the same message, each about its own file', async () => {
+  const { files } = setup()
+  files.set(BOX, place, 'me', [
+    { id: '1', pastedText: true, file: new File(['sk-E5SyntheticKeyForTestsOnly123456AAAAAAAAAAAAAAAA'], 'p.txt', { type: 'text/plain' }) },
+    { id: '2', file: new File(['x'], 'beach.heic') }
+  ])
+  await until(() => expect(states(files)).toEqual(['ready', 'ready']))
+  expect(filesWarnings(files.list(BOX)).map(({ about }) => about.map((one) => one.attached.id))).toEqual([['1'], ['2']])
 })
