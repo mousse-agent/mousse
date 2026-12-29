@@ -447,8 +447,28 @@ try {
 
   await check('A opens Add my own bot and opens the Your bot picker showing both computers', async () => {
     await desktopA.openChannel('Harbour Bakery', 'general')
+    const dumpA = async (tag) => {
+      const [caps, feat, personal] = await Promise.all([
+        desktopA.request('groups.capabilities', {}).catch((e) => ({ err: String(e?.code ?? e) })),
+        desktopA.request('groups.features', { groupId: aGroupId }).catch((e) => ({ err: String(e?.code ?? e) })),
+        desktopA.request('groups.personal.list', { groupId: aGroupId }).catch((e) => ({ err: String(e?.code ?? e) }))
+      ])
+      const keep = (arr) => (arr ?? []).filter((m) => /personal|private|rights|roles|features|audience/.test(m)).join(',')
+      note(`A diag (${tag}): caps=[${caps.err ?? keep(caps.capabilities)}] feat.private=${feat.private} feat=[${feat.err ?? keep(feat.methods)}] personal=${personal.err ?? (personal.bots ?? []).map((b) => b.name).join(',')}`)
+    }
     if (!(await desktopA.has('Add my own bot'))) await desktopA.click('Channel info')
-    await desktopA.click('Add my own bot')
+    await dumpA('after-open-info')
+    const appeared = await until('Add my own bot appears', 10_000, async () => (await desktopA.has('Add my own bot')) || undefined).catch(() => false)
+    if (!appeared) {
+      note('Add my own bot missing after 10s; reloading A window to test stale capabilities/features after makeHostedGroup')
+      await desktopA.send('Page.reload', {})
+      await until('the desktop window reloads', 30_000, async () => (await desktopA.js(`!!document.querySelector('#root')?.children.length`)) || undefined)
+      await desktopA.click('Chats')
+      await desktopA.openChannel('Harbour Bakery', 'general')
+      if (!(await desktopA.has('Add my own bot'))) await desktopA.click('Channel info')
+      await dumpA('after-reload')
+    }
+    await desktopA.click('Add my own bot', 20_000)
     await until('Add your bot sheet opens', 20_000, async () => /Add your bot/.test(await dialog()) || undefined)
     await desktopA.click('Your bot')
     await until('picker shows both Notes helper and Travel planner under On AGIbook', 25_000, async () => {
