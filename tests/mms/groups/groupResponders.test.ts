@@ -300,18 +300,38 @@ it('says what a new bot can run on without a word to the server, and soon also w
   await expect(responders.choices()).rejects.toMatchObject({ code: 'unavailable' })
 })
 
-it.each([[GENERAL, 3], [HELP, 5]])('makes a bot in %s with %i waits for the server', async (channelId, waits) => {
+it.each([[GENERAL, 4], [HELP, 6]])('makes a bot in %s with %i questions to the client, never two at a time', async (channelId, questions) => {
   const responders = open()
-  // Calls sent together are waited for together.
-  let rounds = 0
-  let round: Promise<void> | undefined
-  group.before = () => (round ??= new Promise<void>((resolve) => setImmediate(() => {
-    rounds++
-    round = undefined
-    resolve()
-  })))
+  let asked = 0, waiting = 0, most = 0
+  group.before = async () => {
+    asked++
+    most = Math.max(most, ++waiting)
+    await new Promise((resolve) => setImmediate(resolve))
+    waiting--
+  }
   await saveOnly(responders, change({ channelId }))
-  expect(rounds).toBe(waits)
+  expect([asked, most]).toEqual([questions, 1])
+})
+
+it('lists bots that are not set up here without two questions to the client at a time', async () => {
+  for (let i = 0; i < 9; i++) {
+    group.bots.set(hex(400 + i), `Orphan ${i}`)
+    group.help.botIds.push(hex(400 + i))
+  }
+  let slow = false, waiting = 0, most = 0
+  const checking = async () => {
+    if (!slow) return
+    most = Math.max(most, ++waiting)
+    await new Promise((resolve) => setImmediate(resolve))
+    waiting--
+  }
+  group.before = checking
+  const responders = open(checked, undefined, async () => (await checking(), undefined))
+  // What it looks up once it starts is over by then.
+  await settled()
+  slow = true
+  expect((await responders.list(place)).bots).toHaveLength(9)
+  expect(most).toBe(1)
 })
 
 const LOOK = 'v1|orange|beret|mouse|oval|black'
