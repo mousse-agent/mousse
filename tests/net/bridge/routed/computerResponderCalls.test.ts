@@ -65,6 +65,16 @@ it('takes in access that was given while the computers were connected, and reads
   expect([c.state.reads, c.asked.length]).toEqual([3, 2])
 })
 
+it('sends no change once access was taken while the computers were connected, and says that nothing was done', async () => {
+  const c = computer(COMPUTER_RESPONDER_VERSIONS)
+  c.state.answers = true
+  expect(await c.routed.callComputerGroup(c.node, 'groups.computer.responders.choices', {})).toMatchObject({ ok: true })
+  c.state.offered = {}
+  for (const method of ['save', 'change', 'pause'] as const)
+    expect(await c.routed.callComputerGroup(c.node, `groups.computer.responders.${method}`, {})).toMatchObject({ ok: false, error: { code: 'not_available' } })
+  expect(c.asked).toHaveLength(1)
+})
+
 it('calls a change uncertain when a refusal came in place of its answer, and a read refused', async () => {
   const reads = ['groups.computer.responders.choices', 'groups.computer.responders.read']
   for (const method of COMPUTER_RESPONDER_METHODS) {

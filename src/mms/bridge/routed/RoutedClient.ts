@@ -422,8 +422,11 @@ export class RoutedClient {
     ])
     const offers = async () =>
       ((await this.guard(node, session, computer, () => this.infoWithSignal(node, session, asked)))?.routed?.[method] ?? 0) >= 1
+    const setsBot = COMPUTER_GROUP_CHANGES.has(method) && (COMPUTER_RESPONDER_METHODS as readonly string[]).includes(method)
+    // Before a change it is asked anew: a refusal of one that was sent leaves open whether it was done.
+    if (setsBot) this.infoCache.delete(session)
     let offered = await offers()
-    if (!offered) {
+    if (!offered && !setsBot) {
       // What it offers is read once for each connection, but these come with access given there meanwhile. Asked once more.
       this.infoCache.delete(session)
       offered = await offers()
@@ -448,7 +451,7 @@ export class RoutedClient {
       if (isLinkLoss(error) || session.state() !== 'open')
         throw adds ? mayHaveHappened(computer, method) : this.away(node, computer)
       // Access that ends while a bot is set up there replaces the answer with a refusal: it may be done all the same.
-      if (adds && (COMPUTER_RESPONDER_METHODS as readonly string[]).includes(method)) throw mayHaveHappened(computer, method)
+      if (setsBot) throw mayHaveHappened(computer, method)
       throw translateNetError(error, computer, method) ?? error
     }
   }
