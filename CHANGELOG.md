@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Pictures you open from a chat can now be zoomed: click the picture, use the buttons under it, Ctrl or Cmd with the wheel, or a pinch, then drag to move around.
 - New local dictation model: TinyASR for English, Spanish, Italian and Portuguese, a 34 MB download with punctuation.
 - On your phone, pictures in a bot's chat keep their shape when you open the chat again. Before, they could turn into boxes of one size with grey bars.
 - In a Group's Channel info, a plus beside Bots now opens a short menu: Create group bot or Add my bot.

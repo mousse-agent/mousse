@@ -68,9 +68,28 @@
   box-sizing: border-box;
 }
 
+/* A new size counts at once, so a zoom keeps its point in place: reduced motion gives everything a very short transition. */
+.image-viewer-stage,
+.image-viewer-stage img {
+  transition-property: none;
+}
+
 .image-viewer-stage img {
   display: block;
   max-width: none;
+}
+
+/* What a click on the picture does; a drag moves a larger one. */
+.image-viewer-stage img.zooms-in {
+  cursor: zoom-in;
+}
+
+.image-viewer-stage img.zooms-out {
+  cursor: zoom-out;
+}
+
+.image-viewer-view.is-dragging img {
+  cursor: grabbing;
 }
 
 /* Until its size is known, the picture keeps to the view. */
