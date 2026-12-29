@@ -1566,3 +1566,27 @@ it.each<[string, (botId: string) => void]>([
   expect(once).toBe(false)
   expect(requests.filter((one) => one.text.includes('a long enough file'))).toEqual([])
 })
+
+it('posts no answer whose question has other files by then, though its words are the same', async () => {
+  const responders = open()
+  const { botId } = await responders.save(change())
+  think = async () => {
+    group.feed.at(-1)!.files![0]!.sha256 = 'f'.repeat(64)
+    return 'about the first file'
+  }
+  group.attach(botId, ANN, 'What does it say?', [['log.txt', 'text/plain', 'boom']])
+  await settled()
+  expect(requests).toHaveLength(1)
+  expect(group.texts()).toEqual([])
+})
+
+it('reads no file where the answer is not checked against the question again, and says only its name', async () => {
+  const log = enrolled()
+  const { botId } = await open(log.rights).save(change())
+  group.attach(botId, ANN, 'What does it say?', [['log.txt', 'text/plain', 'boom'], ['shot.png', 'image/png', 'png-bytes']])
+  await settled()
+  expect(group.count('groups.files.read')).toBe(0)
+  expect(requests[0]).toMatchObject({ images: [] })
+  expect(requests[0]!.text).toContain('"log.txt" (text/plain) is attached, but you can\'t open it')
+  expect(requests[0]!.text).not.toContain('boom')
+})

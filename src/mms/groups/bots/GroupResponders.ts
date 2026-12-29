@@ -1021,7 +1021,8 @@ export class GroupResponders {
         if (!files) return this.deps.models.reply(settings, text, signal)
         // The server checks for each piece that the bot, not only its owner, reads the channel. Only while the answer is allowed.
         const guard: GroupSendGuard = { still: () => !signal.aborted && permit.still() }
-        const question = await questionWithFiles(mention.fallback ? '' : text, files, async (index, offset) => {
+        // Without a checked session nothing reads the question again before the answer goes out, so no file is bound to it.
+        const question = await questionWithFiles(mention.fallback ? '' : text, files, !checked(run.authority) ? undefined : async (index, offset) => {
           const read: unknown = await this.deps.groups.managed('groups.files.read', { groupId: run.kept.groupId, botId: run.kept.botId, channelId, messageId, index, offset }, guard)
           if (!validFileBytes(read, offset)) throw refusal('unavailable')
           return read
