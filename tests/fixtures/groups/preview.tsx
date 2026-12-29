@@ -90,7 +90,12 @@ if (asked && params.has('phone')) asked.reviews.push(phoneBotReview(asked, now +
 if (asked && params.has('unread')) asked.held.get('p-prices')!.conversation.unread = Number(params.get('unread'))
 const replies = chat && !allowed && sampleReplies(chat, timed(posterReplies(now)))
 // The sample service of Group bots: `bots` shows each state, `bot-add` and `bot-edit` open the dialog, `many=1` fills it.
+// `bot-add` with step=about shows its second step, and with computers=1 another computer to run it on.
 const sampleBots = responders(api)
+if (params.has('computers')) {
+  sampleBots.state.computers = [{ node: 'nod_laptop', name: 'Laptop' }, { node: 'nod_studio', name: 'Studio', offline: true }]
+  sampleBots.state.providers.set('nod_laptop', [{ id: 'claude', instanceId: 'claude', label: 'Claude Code', models: [{ id: 'opus', label: 'Claude Opus' }] }])
+}
 useGroupSection.setState({ section: (params.get('part') ?? 'general') as GroupSection })
 // `settings` with part=people, bots, permissions or advanced opens that part, with every control offered.
 if (mode === 'settings') {
@@ -248,7 +253,7 @@ if (chat) {
 }
 
 if (mode === 'bot-add' || mode === 'bot-edit') {
-  for (const wanted of mode === 'bot-add' ? ['Add a bot', 'Create group bot'] : ['Edit Release helper']) {
+  for (const wanted of mode === 'bot-add' ? ['Add a bot', 'Create group bot', ...(params.get('step') === 'about' ? ['Next'] : [])] : ['Edit Release helper']) {
     const control = () => [...document.querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent) === wanted && !b.disabled && b.ariaDisabled !== 'true')
     while (!control()) await new Promise((resolve) => setTimeout(resolve, 20))
     control()!.click()
