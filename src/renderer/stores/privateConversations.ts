@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import { createStore } from 'zustand/vanilla'
 import type { GroupReceipt } from '../../shared/groups'
 import type { GroupAudience, GroupPermissionCalls, PrivateConversation, PrivateWith } from '../../shared/groupPermissions'
-import { afterSave, draftReply, draftText, joinDrafts, selectedIds, sentText, channelBots, type GroupDraft, type GroupEdit } from '../components/groups/groupMentions'
+import { afterSave, draftReply, draftText, joinDrafts, selectedIds, sentText, channelBots, type GroupDraft, type GroupEdit, type GroupReply } from '../components/groups/groupMentions'
 import type { Outgoing } from './groupOutbox'
 import { isRefusal, onPermissionsForgotten, permissionCall, permissionsChanged } from './groupPermissions'
 import type { GroupView } from './groupsStore'
@@ -127,6 +127,7 @@ export function privateChat(chat: ProfileChat, conversationId: string) {
     store: chat.store,
     key,
     edit: (view: GroupView, text: string, edit?: GroupEdit) => chat.edit(view, text, edit, conversationId),
+    reply: (view: GroupView, to: GroupReply | undefined) => chat.reply(view, to, conversationId),
     place: () => places.get(conversationId),
     keepPlace: (at: ReadingPlace | undefined) => void places.set(conversationId, at),
     /** `audience`: the readers named above the box as this is pressed. */
