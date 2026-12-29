@@ -60,6 +60,10 @@ const FIELDS = {
   trigger: TRIGGER_SCHEMA,
   prompt: { type: 'string', description: 'What the agent is asked to do on each run, written for an agent that has none of this conversation.' },
   project: { type: ['string', 'null'], description: 'The project it runs in, by id or name. Required before it can be turned on.' },
+  thread: {
+    type: 'string',
+    description: 'Where its runs go. "own" (the default): one thread it keeps, so each run knows the ones before. "here": this chat, when the person wants the runs in it. The id of a fork of this chat you made with thread_fork: when they want a separate thread that knows this conversation. "each_run": a new thread every time, for frequent checks that need nothing from the last one.'
+  },
   context: { type: 'string', description: 'What "this" or "that" means in the conversation, in one or two sentences (the test, the file, the PR). Every run gets it.' }
 }
 
@@ -105,8 +109,8 @@ export function automationTools(host: AppToolHost, engine: RunEngine | undefined
   }
   const common = {
     access: 'actsAsCaller' as const,
-    // The only thread a draft names is a thread event's pull request thread: the service reads it and binds nothing else.
-    authorize: checkedInHandler('trigger.threadId of a thread event: AutomationDrafts checks the thread exists and has a pull request'),
+    // A draft names a thread event's pull request thread, and for its runs the caller's own chat or a fork that chat made.
+    authorize: checkedInHandler('trigger.threadId: AutomationDrafts checks the thread exists and has a pull request; thread: that it is the caller\'s own or a fork it made (placeOf)'),
     available: (turn: { threadId: string }) => (reach(turn.threadId) ? true as const : 'The automation tools are not available in this thread.'),
     // Listed to an ordinary chat and bots; not to an automation's run or a hidden thread.
     listed: (listing: { threadId?: string }) => Boolean(listing.threadId && reach(listing.threadId))
@@ -162,7 +166,7 @@ export function automationTools(host: AppToolHost, engine: RunEngine | undefined
     {
       ...common,
       name: 'automation_list',
-      description: 'List the automations and drafts, each as { id, name, draft, enabled, paused, trigger, agent (who does it: {kind:"default"} or {kind:"bot", botId}), prompt, project, result, permissionMode, nextRunAt, resumeAt?, cliName?, problems?, ask? }.',
+      description: 'List the automations and drafts, each as { id, name, draft, enabled, paused, trigger, agent (who does it: {kind:"default"} or {kind:"bot", botId}), prompt, project, thread (own, each_run or an id), result, permissionMode, nextRunAt, resumeAt?, cliName?, problems?, ask? }.',
       inputSchema: { type: 'object', properties: {} },
       class: 'read',
       handler: (_args, ctx) => run(ctx, (tools) => ({ automations: tools.drafts.list(tools.botOf(ctx.caller.threadId)) }))

@@ -76,6 +76,7 @@
         "tests/composerMentionList.test.ts",
         "tests/composerQuestions.test.ts",
         "tests/dictationSpeechGate.test.ts",
+        "tests/dictationTinyAsr.test.ts",
         "tests/filesSearch.test.ts",
         "tests/gitBranchActions.test.ts",
         "tests/monitors/backgroundWorkRow.test.ts",

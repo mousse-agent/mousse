@@ -480,6 +480,12 @@ it('tells a window that shows Groups which kept messages were deleted, and not t
   expect(pill.webContents.send).not.toHaveBeenCalled()
 })
 
+it('tells a window that shows Groups in which one a bot changed, with nothing else of it, and not the pill', () => {
+  deliver([main, pill], 'ui.notify', { kind: 'groups.bots', groupId: 'g', name: 'River' })
+  expect(main.webContents.send).toHaveBeenCalledWith('groups:bots', { groupId: 'g' })
+  expect(pill.webContents.send).not.toHaveBeenCalled()
+})
+
 it('forwards settings and bots, plus messages, turns and requests of the pill’s current thread', async () => {
   const settings = { pill: { enabled: true } }
   deliver([pill], 'settings.changed', { settings })

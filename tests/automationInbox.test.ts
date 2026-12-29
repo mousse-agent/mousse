@@ -357,7 +357,6 @@ describe('the draft tool in an ordinary chat', () => {
       thread: (id) => threads.get(id),
       threadMode: () => 'accept_edits',
       jobRefusal: () => undefined,
-      reuseThread: (job) => ({ id: `thread-for-${job.id}` }),
       meta: { get: (jobId) => runs.meta(jobId), set: (jobId, meta) => runs.setMeta(jobId, meta), move: (from, to) => runs.moveMeta(from, to) }
     })
   }
@@ -395,7 +394,7 @@ describe('the draft tool in an ordinary chat', () => {
     expect((await save.handler({ ...CHECK, draftId: result.draftId }, ctx('other-chat'))).isError).toBe(true)
     // Turn on keeps where it came from; its runs never post into that chat (a new thread each run).
     const job = service.turnOn(result.draftId, 'local')
-    expect(job).toMatchObject({ enabled: true, createThread: true })
+    expect(job).toMatchObject({ enabled: true })
     expect(job.threadId).toBeUndefined()
     expect(service.contract(job)).toMatchObject({ createdFrom: { threadId: 'chat' }, context: CHECK.context })
   })

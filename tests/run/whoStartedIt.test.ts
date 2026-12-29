@@ -399,8 +399,11 @@ const RESTARTS: Array<[work: string, runs: (starter: Starter) => Promise<RunReco
     const sent = await orchestrator.send(command, false, { threadId, starter, source: 'gui', forceQueue: true, awaitMode: 'ack' })
     expect(sent.queued, 'it waits when Mousse goes down').toBe(true)
   }, false)],
-  ['a schedule that starts a workflow', (starter) => workflowRuns(({ orchestrator }, { slug, threadId }) =>
-    orchestrator.runIsolatedScheduledJob(`/${slug}`, { jobId: 'job', occurrenceAt: new Date().toISOString(), threadId, starter }))]
+  ['a schedule that starts a workflow', (starter) => workflowRuns(async ({ orchestrator }, { slug, threadId }) => {
+    await orchestrator.runIsolatedScheduledJob(`/${slug}`, { jobId: 'job', occurrenceAt: new Date().toISOString(), threadId, starter })
+    // The command is the job's too, not something the person typed.
+    expect(orchestrator.getMessages(threadId).filter((message) => message.role === 'user')).toMatchObject([{ content: `/${slug}`, scheduled: { jobId: 'job' } }])
+  })]
 ]
 
 describe('a run says who started it', () => {

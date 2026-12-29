@@ -171,7 +171,7 @@ function Row({ row, open, onOpen }: { row: MailRow; open: boolean; onOpen: () =>
   const { item, run } = row
   const now = new Date()
   const next = item && nextText(item, now)
-  const line = run ? asks(run) ? run.summary ?? runLine(run) : runLine(run)
+  const line = run ? runLine(run)
     : item?.draft ? 'Draft' : next ? `Next ${next}` : item ? whenColumn(item, now) : ''
   return (
     <button type="button" className="mail-row" data-testid="mail-row" data-id={row.id} data-new={row.unread || item?.draft || (run && asks(run)) ? '' : undefined} aria-current={open || undefined} onClick={onOpen}>
