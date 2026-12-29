@@ -994,8 +994,8 @@ const api = {
     /** A page of the pull request's commits, newest first; `before` is the page's before it. */
     commits: (target: PullRequestTarget, options?: { before?: string; force?: boolean }): Promise<PullRequestCommits> =>
       invoke('pullRequests:commits', target, options),
-    /** Has the title model write a guide to the pull request as it is at `headSha`. `id` names the work, for Cancel. */
-    guide: (identity: PullRequestIdentity, work: { id: string; headSha: string; projectId?: string }): Promise<PullRequestGuide> =>
+    /** Has the title model, else the model of `threadId`, write a guide to the pull request as it is at `headSha`. `id` names the work, for Cancel. */
+    guide: (identity: PullRequestIdentity, work: { id: string; headSha: string; projectId?: string; threadId?: string }): Promise<PullRequestGuide> =>
       storageInvoke('pullRequests:guide', identity, work),
     cancelGuide: (id: string): Promise<void> =>
       invoke('pullRequests:cancelGuide', id),

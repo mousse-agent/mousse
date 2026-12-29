@@ -65,8 +65,11 @@
 .pr-guide-intro {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
+}
+
+.pr-guide-intro > .pr-guide-line {
+  flex: 1 1 auto;
 }
 
 .pr-guide code {

@@ -3,6 +3,7 @@ import { GUIDE_NO_MODEL_CODE, type PullRequestGuide } from '../../shared/pullReq
 import type { PullRequestIdentity } from '../../shared/pullRequests'
 import { isQualifiedId } from '../../shared/threadRef'
 import { errorMessage, ipcErrorLine } from '../lib/errorText'
+import { shownServiceThread } from '../lib/newChats'
 import { useAppStore } from './appStore'
 import { draftKey } from './pullRequestDrafts'
 
@@ -62,12 +63,13 @@ export async function writeGuide(page: PullRequestIdentity, headSha: string): Pr
   usePullRequestGuides.setState(({ writing, failed }) => ({ writing: { ...writing, [key]: { id, since: Date.now() } }, failed: without(failed, key) }))
   // Cancelled, or cancelled and begun again: what comes back then is not this page's guide any more.
   const current = () => usePullRequestGuides.getState().writing[key]?.id === id
-  const { threads, activeThreadId } = useAppStore.getState()
-  const projectId = threads.find((thread) => thread.id === activeThreadId)?.projectId
+  const app = useAppStore.getState()
+  const threadId = shownServiceThread(app)
+  const projectId = app.threads.find((thread) => thread.id === threadId)?.projectId
   try {
     const guide = await window.mousse.pullRequests.guide(
       { host: page.host, nameWithOwner: page.nameWithOwner, number: page.number },
-      { id, headSha, ...(projectId && !isQualifiedId(projectId) ? { projectId } : {}) }
+      { id, headSha, ...(projectId && !isQualifiedId(projectId) ? { projectId } : {}), ...(threadId && !isQualifiedId(threadId) ? { threadId } : {}) }
     )
     if (current()) keep(key, guide)
   } catch (error) {

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import type { PullRequestTarget } from '../../../shared/pullRequestChanges'
 import type { GuideCode, GuideStep, PullRequestGuide } from '../../../shared/pullRequestGuide'
 import type { PullRequestFile } from '../../../shared/pullRequestFiles'
-import { Check, ChevronRight, Eye, GitCommitHorizontal } from '../../lib/icons'
+import { Check, ChevronRight, Eye, GitCommitHorizontal, RefreshCw } from '../../lib/icons'
 import { openSettingsSection } from '../../lib/settingsNavigation'
 import { useChangesStore } from '../../stores/changesStore'
 import { draftKey } from '../../stores/pullRequestDrafts'
@@ -222,6 +222,11 @@ export function PullRequestGuideView({ target, headSha, fileCount, onOpen }: { t
       {failure}
       <div className="pr-guide-intro">
         <p className="pr-guide-line">{guideSize(guide)} Written by an agent from the diff, so check it against the code.</p>
+        {!age && !writing && !elsewhere && (
+          <button type="button" className="pr-panel-icon-btn" title="Write the guide again" aria-label="Write the guide again" onClick={() => void writeGuide(target, headSha)}>
+            <RefreshCw size={14} strokeWidth={1.8} aria-hidden="true" />
+          </button>
+        )}
         <AskMenu subject={{ type: 'guide', guide }} ask="Ask about this" placement="below-end" />
       </div>
       <ol className="pr-guide-steps">

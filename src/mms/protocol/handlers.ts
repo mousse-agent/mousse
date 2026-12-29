@@ -6899,7 +6899,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     }
     case 'pullRequests.guide': {
       const p = isObject(params) ? params : {}
-      rejectUnknownKeys(p, ['projectId', 'host', 'nameWithOwner', 'number', 'headSha', 'id'])
+      rejectUnknownKeys(p, ['threadId', 'projectId', 'host', 'nameWithOwner', 'number', 'headSha', 'id'])
       const identity = repositoryNumber(p)
       const id = asString(p.id, 'id', 64)
       const headSha = asString(p.headSha, 'headSha', 64)
@@ -6918,6 +6918,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
             }
           },
           projectId: asOptionalString(p.projectId, 256) ?? null,
+          threadId: asOptionalString(p.threadId, 256) ?? null,
           sessionKey: `pull-request-guide:${pullRequestIdentityKey(identity)}`,
           signal: AbortSignal.any([stop.signal, ctx.mms.requestShutdownSignal, ...(ctx.connection?.lifetime ? [ctx.connection.lifetime] : [])])
         })

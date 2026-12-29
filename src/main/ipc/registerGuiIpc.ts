@@ -4717,8 +4717,8 @@ export function registerGuiIpc(
       ...(typeof options?.before === 'string' ? { before: options.before } : {}),
       ...(options?.force === true ? { force: true } : {})
     })).commits)
-  registerStorageHandler('pullRequests:guide', async (_e, identity: PullRequestIdentity | undefined, work: { id: string; headSha: string; projectId?: string }) =>
-    (await guiMms.request<{ guide: PullRequestGuide }>('pullRequests.guide', withProjectId({ ...viewedParams(identity), id: work?.id, headSha: work?.headSha }, work?.projectId))).guide)
+  registerStorageHandler('pullRequests:guide', async (_e, identity: PullRequestIdentity | undefined, work: { id: string; headSha: string; projectId?: string; threadId?: string }) =>
+    (await guiMms.request<{ guide: PullRequestGuide }>('pullRequests.guide', withProjectId({ ...viewedParams(identity), id: work?.id, headSha: work?.headSha, ...(typeof work?.threadId === 'string' ? { threadId: work.threadId } : {}) }, work?.projectId))).guide)
   registerHandler('pullRequests:cancelGuide', async (_e, id: string) => { await guiMms.request('pullRequests.cancelGuide', { id }) })
   registerHandler('pullRequests:choices', async (_e, target: PullRequestTarget | undefined, what: PullRequestChoiceKind) =>
     (await guiMms.request<{ choices: PullRequestChoices }>('pullRequests.choices', { ...targetParams(target), what })).choices)
