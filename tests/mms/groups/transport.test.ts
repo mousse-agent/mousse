@@ -4,7 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { GroupService } from '../../../src/mms/groups/GroupService'
 import { command } from '../../../src/mms/groups/pipe'
 import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
-import type { GroupSend } from '../../../src/shared/groups'
+import { GROUP_REACTION_METHODS, type GroupSend } from '../../../src/shared/groups'
+import spaces from '../../fixtures/groups/spacesOperations.json'
 
 const frame = (value: unknown) => Buffer.from(jsonFrame(value))
 const hello = frame({ re: 1, result: { version: 2, capabilities: ['groups.list', 'groups.send'] } })
@@ -187,6 +188,24 @@ describe('profile child transport', () => {
     expect(child.kill).toHaveBeenCalledOnce()
     expect(child.requests).toHaveLength(1)
     await failed
+    await groups.close()
+  })
+
+  // The parser refuses the whole client past 128 names, and then no Group works (#4369).
+  it.each([
+    ['every operation of the client with files and reactions', spaces.operations, true],
+    ['one more than the parser takes', [...spaces.operations, ...Array.from({ length: 129 - spaces.operations.length }, (_, n) => `groups.later${n}`)], false]
+  ])('starts with %s: %#', async (_, capabilities, starts) => {
+    const { child, groups } = setup()
+    const listed = groups.call('groups.list', {})
+    child.receive(frame({ re: 1, result: { version: 2, capabilities } }))
+    if (!starts) return void (await expect(listed).rejects.toMatchObject({ code: 'unavailable' }))
+    await Promise.resolve()
+    child.receive(frame({ re: 2, result: page }))
+    await expect(listed).resolves.toEqual(page)
+    expect(spaces.operations).toHaveLength(125)
+    expect(await groups.listed()).toEqual(spaces.operations)
+    expect(await groups.capabilities()).toEqual(expect.arrayContaining([...GROUP_REACTION_METHODS]))
     await groups.close()
   })
 
