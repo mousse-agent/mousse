@@ -34,7 +34,7 @@ export function privateThreadOf(threads: {
 /** Whether another computer may see and change this automation. */
 export function jobSharedWithComputers(job: ScheduledJob, isPrivate: (threadId: string) => boolean): boolean {
   if (job.bot) return false
-  // A draft is this computer's manager's work in progress; it moves once it is an automation.
+  // A draft is work in progress on this computer; it moves once it is an automation.
   if (job.draft) return false
   if (job.threadId && isPrivate(job.threadId)) return false
   // An automation that wakes on a private thread's pull request names that thread and its pull request.

@@ -8,11 +8,10 @@ import { ScheduledJobService } from '../src/mms/scheduled/ScheduledJobService'
 import { AutomationRuns, RunReportError } from '../src/mms/automations/AutomationRuns'
 import { runAnswer } from '../src/mms/automations/runAnswer'
 import { AutomationDrafts } from '../src/mms/automations/AutomationDrafts'
-import { mergeRemoteInboxes } from '../src/mms/automations/remoteInbox'
 import { automationTools, type AutomationToolHost } from '../src/mms/run/mcp/appTools/automations'
 import type { AppToolHost } from '../src/mms/run/mcp/appTools/host'
 import type { ToolCallContext } from '../src/mms/run/mcp/appTools/types'
-import { openForPerson, resolvedRun } from '../src/shared/automationInbox'
+import { openForPerson } from '../src/shared/automationInbox'
 import type { ChatMessage, Thread } from '../src/shared/types'
 
 let home: string
@@ -116,7 +115,7 @@ describe('run_report and the run record', () => {
 })
 
 describe('the Needs you queue', () => {
-  it('holds needs_you reports and failed runs until Resolve; opening or listing a run never resolves it; Undo reopens', () => {
+  it('holds needs_you reports and failed runs until they are closed; reading a run never closes it', () => {
     begin('j1', 'k1', { threadId: 't1' })
     runs.report({ threadId: 't1' }, { level: 'needs_you', summary: 'lodash 5 breaks 2 tests: pin or patch?' })
     // A live run joins the queue when it ends.
@@ -126,21 +125,14 @@ describe('the Needs you queue', () => {
     const failed = runs.finish({ jobId: 'j2', jobName: 'Release notes', occurrenceKey: 'k1', failed: true, error: 'No access to mousse-plus' })
     expect(failed).toMatchObject({ state: 'failed', error: 'No access to mousse-plus', items: [{ kind: 'failed' }] })
 
-    // Reading the run (opening it) changes nothing.
+    // Reading the run changes nothing.
     runs.get(asked.id)
     runs.list()
     expect(runs.list().runs.filter(openForPerson)).toHaveLength(2)
 
     expect(runs.resolve(asked.id)).toBe(1)
     expect(runs.resolve(asked.id)).toBe(0)
-    expect(resolvedRun(runs.get(asked.id)!)).toBe(true)
-    expect(runs.list().undo).toMatchObject({ runId: asked.id, jobName: 'Job j1', at: expect.any(String) })
-    runs.resolve(failed.id)
-    expect(runs.undo()).toBe(failed.id)
-    expect(openForPerson(runs.get(failed.id)!)).toBe(true)
-    expect(runs.undo()).toBe(asked.id)
-    expect(openForPerson(runs.get(asked.id)!)).toBe(true)
-    expect(runs.undo()).toBeUndefined()
+    expect(runs.list().runs.filter(openForPerson).map((run) => run.id)).toEqual([failed.id])
   })
 
   it('opening an ended run closes its failure and those before it, never a question or a run still going', () => {
@@ -206,7 +198,7 @@ describe('the Needs you queue', () => {
     const next = begin('j1', 'k2', { threadId: 't1' })
     runs.update('j1', 'k2', { engineRunId: 'turn-2' })
     runs.answered('t1', 'turn-2')
-    expect(runs.get(asked.id)).toMatchObject({ state: 'done', items: [{ resolvedBy: 'answered' }] })
+    expect(runs.get(asked.id)).toMatchObject({ state: 'done', items: [{ resolvedAt: expect.any(String) }] })
     expect(runs.liveRunFor({ threadId: 't1', runId: 'turn-2' })?.id).toBe(next.id)
   })
 
@@ -249,40 +241,8 @@ describe('the Needs you queue', () => {
     expect(runs.list().runs[0]!.items.map((item) => item.kind)).toEqual(['approval', 'ask'])
     expect(runs.closeAsk('q1')).toBe(true)
     const items = runs.list().runs[0]!.items
-    expect(items.find((item) => item.kind === 'approval')).toMatchObject({ resolvedBy: 'answered' })
+    expect(items.find((item) => item.kind === 'approval')).toMatchObject({ resolvedAt: expect.any(String) })
     expect(items.find((item) => item.kind === 'ask')?.resolvedAt).toBeUndefined()
-    // Answering is not the person's Resolve: Undo does not reopen it.
-    expect(runs.undo()).toBeUndefined()
-  })
-
-  it('clears Worth a look and No report runs via Resolve without inflating Needs you counts, and Undo puts them back', () => {
-    begin('j1', 'k-look', { threadId: 't-look' })
-    runs.report({ threadId: 't-look' }, { level: 'look', summary: 'Check disk space' })
-    const look = runs.finish({ jobId: 'j1', occurrenceKey: 'k-look', failed: false })
-    begin('j2', 'k-none', { threadId: 't-none' })
-    const none = runs.finish({ jobId: 'j2', occurrenceKey: 'k-none', failed: false })
-
-    expect(runs.counts().total).toBe(0)
-    expect(openForPerson(look)).toBe(false)
-    expect(openForPerson(none)).toBe(false)
-
-    expect(runs.resolve(look.id)).toBe(1)
-    expect(runs.resolve(look.id)).toBe(0)
-    expect(resolvedRun(runs.get(look.id)!)).toBe(true)
-    expect(runs.counts().total).toBe(0)
-    expect(runs.list().undo).toMatchObject({ runId: look.id, jobName: 'Job j1' })
-
-    expect(runs.resolve(none.id)).toBe(1)
-    expect(resolvedRun(runs.get(none.id)!)).toBe(true)
-
-    expect(runs.undo()).toBe(none.id)
-    expect(resolvedRun(runs.get(none.id)!)).toBe(false)
-    expect(openForPerson(runs.get(none.id)!)).toBe(false)
-    expect(runs.get(none.id)!.items).toEqual([])
-
-    expect(runs.undo()).toBe(look.id)
-    expect(resolvedRun(runs.get(look.id)!)).toBe(false)
-    expect(runs.get(look.id)!.items).toEqual([])
   })
 })
 
@@ -414,7 +374,6 @@ describe('the draft tool in an ordinary chat', () => {
     const service = drafts()
     const host: AutomationToolHost = {
       drafts: service,
-      isManagerThread: (id) => id === 'manager',
       botOf: () => undefined,
       ordinaryThread: (id) => id === 'chat' || id === 'other-chat'
     }
@@ -439,29 +398,5 @@ describe('the draft tool in an ordinary chat', () => {
     expect(job).toMatchObject({ enabled: true, createThread: true })
     expect(job.threadId).toBeUndefined()
     expect(service.contract(job)).toMatchObject({ createdFrom: { threadId: 'chat' }, context: CHECK.context })
-  })
-})
-
-describe('the window’s inbox of several computers', () => {
-  it('offers the newest Resolve of any computer by when it was made, even when its run is older than the runs listed', () => {
-    const job = 'j-old'
-    const old = runs.finish({ jobId: job, jobName: 'Old', occurrenceKey: 'k-old', failed: true })
-    runs.resolve(old.id)
-    const local = runs.list()
-    // This computer's list no longer carries the run (older than the newest it lists).
-    const capped = { ...local, runs: local.runs.filter((run) => run.id !== old.id) }
-    const earlier = new Date(Date.parse(local.undo!.at!) - 60_000).toISOString()
-    const remoteRun = { id: 'nod_x:run_r', jobId: 'nod_x:j', jobName: 'There', number: 1, startedAt: earlier, state: 'done' as const, usage: [], items: [{ id: 'i', runId: 'nod_x:run_r', kind: 'failed' as const, assignee: { kind: 'person' as const }, createdAt: earlier, resolvedAt: earlier, resolvedBy: 'person' as const }] }
-    const remote = { ...local, runs: [remoteRun], tuning: [], meta: [], undo: { runId: remoteRun.id, jobName: 'There', at: earlier } }
-    expect(mergeRemoteInboxes(capped, [{ inbox: remote }]).undo?.runId).toBe(old.id)
-    // A Resolve made there later is offered instead.
-    const later = new Date(Date.parse(local.undo!.at!) + 60_000).toISOString()
-    expect(mergeRemoteInboxes(capped, [{ inbox: { ...remote, undo: { ...remote.undo, at: later } } }]).undo?.runId).toBe(remoteRun.id)
-    // Undo of a Resolve that is no longer the newest undoes nothing.
-    const newer = runs.finish({ jobId: job, jobName: 'Old', occurrenceKey: 'k-new', failed: true })
-    runs.resolve(newer.id)
-    expect(runs.undo({ runId: old.id })).toBeUndefined()
-    expect(openForPerson(runs.get(newer.id)!)).toBe(false)
-    expect(runs.undo({ runId: newer.id })).toBe(newer.id)
   })
 })

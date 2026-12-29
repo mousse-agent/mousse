@@ -208,7 +208,6 @@ export function threadRow(
     row.openSecretRequests = Math.min(raw.openSecretRequests, 99)
   if (typeof raw.createdByThreadId === 'string') row.createdByThreadId = raw.createdByThreadId
   if (isRecord(raw.native)) row.native = raw.native as unknown as Thread['native']
-  if (raw.automationManager === true) row.automationManager = true
   const runsOn = runsOnRow(raw.runsOn)
   if (runsOn) row.runsOn = runsOn
   // Its goal: the composer here shows it and its Stop or Continue as on that computer.

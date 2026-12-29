@@ -1,6 +1,6 @@
 // What a draft card does, wherever it shows (the mailbox, or inline in the chat whose agent wrote it). Each reads the
 // mailbox again afterwards.
-import { managerMessage, type AutomationItem } from '../../../../shared/automations'
+import { draftAnswerMessage, type AutomationItem } from '../../../../shared/automations'
 import type { JobSchedule } from '../../../../shared/types'
 import type { AutomationWhoPick } from '../../../services/automationsClient'
 import { createPersonalBotsClient } from '../../../services/personalBotsClient'
@@ -32,14 +32,14 @@ export function editDetails(jobId: string): void {
   useAppStore.getState().setScheduledOpen(true)
 }
 
-/** The thread a draft was written in: the ordinary chat it was made from, else its writer's own. */
+/** The thread a draft was written in: the ordinary chat it was made from. */
 export function draftThreadId(item: AutomationItem): string | undefined {
-  return item.draft?.originThreadId ?? useInboxStore.getState().inbox?.meta.find((meta) => meta.jobId === item.id)?.originThreadId ?? item.draft?.managerThreadId
+  return item.draft?.originThreadId ?? useInboxStore.getState().inbox?.meta.find((meta) => meta.jobId === item.id)?.originThreadId
 }
 
 /** A quick answer to the question under a draft: the question closes, and the answer goes to who wrote the draft. */
 export async function answerDraft(item: AutomationItem, answer: string): Promise<void> {
-  const text = managerMessage({ text: answer, ...(item.where ? { project: { id: item.where.projectId, name: item.where.name } } : {}), draftId: item.id })
+  const text = draftAnswerMessage({ text: answer, ...(item.where ? { project: { id: item.where.projectId, name: item.where.name } } : {}), draftId: item.id })
   const threadId = draftThreadId(item)
   await andRefresh((async () => {
     await inboxClient().answered(item.id)

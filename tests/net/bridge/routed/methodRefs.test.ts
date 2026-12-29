@@ -29,15 +29,12 @@ describe('method declarations', () => {
       params: { jobs: ['id'] },
       result: {
         jobs: ['job.id', 'job.draft.draftId', 'jobs[].id', 'jobs[].draft.draftId'],
-        bots: expect.arrayContaining(['job.bot.botId', 'jobs[].draft.who.botId']),
-        threads: ['job.draft.managerThreadId', 'jobs[].draft.managerThreadId']
+        bots: expect.arrayContaining(['job.bot.botId', 'jobs[].draft.who.botId'])
       }
     })
     expect(PROTOCOL_METHOD_REFS['scheduled.status']).toEqual({ keys: 'routed', result: { jobs: ['status.activeJobId', 'status.activeJobIds[]'] } })
-    // A routed row declares no result thread it does not qualify today: a draft's manager thread waits for slice 10.
     for (const method of ['scheduled.list', 'scheduled.create', 'scheduled.run'] as const) {
       expect(PROTOCOL_METHOD_REFS[method], method).toMatchObject({ result: { bots: expect.arrayContaining(['jobs[].bot.botId']) } })
-      expect(PROTOCOL_METHOD_REFS[method], method).not.toMatchObject({ result: { threads: expect.anything() } })
     }
   })
 
@@ -72,8 +69,6 @@ describe('method declarations', () => {
     expect(refsOf('automations.drafts.discard')).toMatchObject({ params: { jobs: ['draftId'] } })
     expect(refsOf('automations.drafts.answered')).toMatchObject({ params: { jobs: ['draftId'] } })
     expect(refsOf('automations.drafts.setWho')).toMatchObject({ params: { jobs: ['draftId'], bots: ['who.botId'] }, result: { jobs: expect.arrayContaining(['job.id']) } })
-    expect(refsOf('automations.drafts.nextWho')).toMatchObject({ params: { bots: ['botId', 'who.botId'] } })
-    expect(refsOf('automations.drafts.create')).toMatchObject({ result: { jobs: expect.arrayContaining(['job.id']) } })
     // R8–R10: bots by id, a moved bot's old ref, an offer's and a grant's bots, marks by bot.
     expect(PROTOCOL_METHOD_REFS['bots.remote.list']).toMatchObject({ result: { bots: ['bots[].id'] } })
     expect((BOT_METHODS as Record<string, BotMethodRow>)['bots.personal.list'].refs).toMatchObject({ result: { bots: ['bots[].id'] } })

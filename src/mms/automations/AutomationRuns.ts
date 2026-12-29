@@ -26,8 +26,8 @@ import {
  * person opened it, the tokens and known cost of its turn, and the Needs you queue: unresolved items (a `needs_you`
  * report, a failed run, an open approval or question on the run's thread), each assigned to the person or to the
  * automation's bot. Opening a run closes its failure; a question closes when it is answered, there or in the thread, and
- * the run goes on with the turn that answer starts (`goingOn`). Resolve closes either. What a run said and made is not kept here: it is its thread's (`runAnswer.ts`). Tuning notes
- * (calibration given on a run) and what an automation was made from live here too.
+ * the run goes on with the turn that answer starts (`goingOn`). What a run said and made is not kept here: it is its
+ * thread's (`runAnswer.ts`). Tuning notes (calibration given on a run) and what an automation was made from live here too.
  */
 
 const MIGRATIONS: readonly Migration[] = [
@@ -117,8 +117,6 @@ const MAX_STEPS = 20
 const MAX_STEP = 140
 const MAX_OPTIONS = 3
 const MAX_OPTION = 60
-/** How long the page offers Undo for the last Resolve under the list (`u` undoes it later too). */
-const UNDO_OFFER_MS = 15 * 60_000
 
 type Row = Record<string, unknown>
 
@@ -538,7 +536,7 @@ export class AutomationRuns {
   private openItem(runId: string, kind: InboxItemKind): void {
     const assignee = assigneeOf(String(this.row('SELECT assignee FROM runs WHERE id = ?', runId)?.assignee))
     this.ensureItem(runId, kind, '', assignee)
-    this.run(`UPDATE items SET resolved_at = NULL, resolved_by = NULL, resolve_batch = NULL WHERE run_id = ? AND kind = ? AND ref = ''`, runId, kind)
+    this.run(`UPDATE items SET resolved_at = NULL WHERE run_id = ? AND kind = ? AND ref = ''`, runId, kind)
   }
 
   /**
@@ -558,7 +556,7 @@ export class AutomationRuns {
   closeAsk(requestId: string): boolean {
     const open = this.rows(`SELECT id FROM items WHERE ref = ? AND kind IN ('approval', 'ask') AND resolved_at IS NULL`, requestId)
     if (!open.length) return false
-    this.run(`UPDATE items SET resolved_at = ?, resolved_by = 'answered' WHERE ref = ? AND kind IN ('approval', 'ask') AND resolved_at IS NULL`, this.now(), requestId)
+    this.run(`UPDATE items SET resolved_at = ? WHERE ref = ? AND kind IN ('approval', 'ask') AND resolved_at IS NULL`, this.now(), requestId)
     this.changed()
     return true
   }
@@ -577,7 +575,7 @@ export class AutomationRuns {
         OR id IN (SELECT run_id FROM items WHERE resolved_at IS NULL AND kind = 'failed' AND assignee = 'person'))`, run.jobId, run.number).map((row) => String(row.id)).filter(only)
       for (const id of opened) {
         this.run('UPDATE runs SET seen_at = COALESCE(seen_at, ?) WHERE id = ?', now, id)
-        this.run(`UPDATE items SET resolved_at = ?, resolved_by = 'person' WHERE run_id = ? AND resolved_at IS NULL AND kind = 'failed' AND assignee = 'person'`, now, id)
+        this.run(`UPDATE items SET resolved_at = ? WHERE run_id = ? AND resolved_at IS NULL AND kind = 'failed' AND assignee = 'person'`, now, id)
       }
       return opened.length
     })
@@ -594,7 +592,7 @@ export class AutomationRuns {
       AND items.assignee = 'person' AND runs.thread_id = ? AND runs.ended_at IS NOT NULL ORDER BY runs.started_at DESC, runs.number DESC`, threadId)
     if (!asked.length) return
     const now = this.now()
-    this.db.transaction(() => { for (const item of asked) this.run(`UPDATE items SET resolved_at = ?, resolved_by = 'answered' WHERE id = ?`, now, String(item.id)) })
+    this.db.transaction(() => { for (const item of asked) this.run(`UPDATE items SET resolved_at = ? WHERE id = ?`, now, String(item.id)) })
     if (!this.row('SELECT id FROM runs WHERE engine_run_id = ? AND ended_at IS NULL', turnId)) this.goingOn.set(turnId, { runId: String(asked[0]!.run_id), threadId, files: 0 })
     this.changed()
   }
@@ -624,62 +622,11 @@ export class AutomationRuns {
     this.changed()
   }
 
-  /** Resolve: every open item of the run, or clear an ended Worth a look / No report run into FYI. One Undo takes it back. Opening a run never calls this. */
+  /** The person closed what an ended run asks without answering it ("Mark as answered"): every open item of the run. */
   resolve(runId: string): number {
-    const count = this.db.transaction(() => {
-      const open = this.rows('SELECT id FROM items WHERE run_id = ? AND resolved_at IS NULL', runId)
-      if (open.length) {
-        const batch = Number(this.row('SELECT COALESCE(MAX(resolve_batch), 0) + 1 AS next FROM items')?.next ?? 1)
-        this.run(`UPDATE items SET resolved_at = ?, resolved_by = 'person', resolve_batch = ? WHERE run_id = ? AND resolved_at IS NULL`, this.now(), batch, runId)
-        return open.length
-      }
-      const run = this.row('SELECT state, level FROM runs WHERE id = ?', runId)
-      if (!run || run.state !== 'done') return 0
-      const level = str(run.level)
-      if (level && level !== 'look') return 0
-      const existing = this.row('SELECT id FROM items WHERE run_id = ? LIMIT 1', runId)
-      if (existing) return 0
-      const batch = Number(this.row('SELECT COALESCE(MAX(resolve_batch), 0) + 1 AS next FROM items')?.next ?? 1)
-      const now = this.now()
-      this.run(
-        `INSERT INTO items(id, run_id, kind, ref, assignee, created_at, resolved_at, resolved_by, resolve_batch)
-         VALUES(?, ?, 'look', '', 'person', ?, ?, 'person', ?)`,
-        `item_${randomUUID()}`, runId, now, now, batch
-      )
-      return 1
-    })
+    const count = this.db.statement('UPDATE items SET resolved_at = ? WHERE run_id = ? AND resolved_at IS NULL').run(this.now(), runId).changes as number
     if (count) this.changed()
     return count
-  }
-
-  /**
-   * Undo: the person's last Resolve is taken back; its items are open again (a cleared Worth a look / No report item is
-   * removed so it returns to Worth a look). Returns the run, or undefined. `only` (another computer's Undo) decides on
-   * that last Resolve's run, in the same transaction: a run it may not see is left resolved, and nothing older is undone
-   * in its place. `runId` is the Resolve the page offered: when a newer one came since, nothing is undone (the page then
-   * offers that one).
-   */
-  undo(options: { only?: (runId: string) => boolean; runId?: string } = {}): string | undefined {
-    const runId = this.db.transaction(() => {
-      const last = this.row(`SELECT resolve_batch, run_id FROM items WHERE resolved_by = 'person' AND resolve_batch IS NOT NULL ORDER BY resolve_batch DESC LIMIT 1`)
-      if (!last) return undefined
-      if (options.runId && String(last.run_id) !== options.runId) return undefined
-      if (options.only && !options.only(String(last.run_id))) return undefined
-      const batch = Number(last.resolve_batch)
-      this.run(`DELETE FROM items WHERE resolve_batch = ? AND kind = 'look'`, batch)
-      this.run('UPDATE items SET resolved_at = NULL, resolved_by = NULL, resolve_batch = NULL WHERE resolve_batch = ?', batch)
-      return String(last.run_id)
-    })
-    if (runId) this.changed()
-    return runId
-  }
-
-  /** The person's last Resolve, while it is recent enough for the page to offer Undo under the list. */
-  private lastResolved(): { runId: string; jobName: string; at: string } | undefined {
-    const since = new Date(this.clock() - UNDO_OFFER_MS).toISOString()
-    const row = this.row(`SELECT items.run_id AS run_id, runs.job_name AS job_name, items.resolved_at AS resolved_at FROM items JOIN runs ON runs.id = items.run_id WHERE items.resolved_by = 'person' AND items.resolve_batch IS NOT NULL ORDER BY items.resolve_batch DESC LIMIT 1`)
-    if (row && String(row.resolved_at) < since) return undefined
-    return row ? { runId: String(row.run_id), jobName: String(row.job_name), at: String(row.resolved_at) } : undefined
   }
 
   // ── Tuning ──────────────────────────────────────────────────────────────────────────────────────
@@ -772,7 +719,7 @@ export class AutomationRuns {
       this.run('DELETE FROM tuning WHERE job_id = ?', jobId)
       this.run('DELETE FROM meta WHERE job_id = ?', jobId)
       // Nothing of a deleted automation waits for anyone.
-      if (!spent) this.run(`UPDATE items SET resolved_at = ?, resolved_by = 'answered' WHERE resolved_at IS NULL AND run_id IN (SELECT id FROM runs WHERE job_id = ?)`, this.now(), jobId)
+      if (!spent) this.run(`UPDATE items SET resolved_at = ? WHERE resolved_at IS NULL AND run_id IN (SELECT id FROM runs WHERE job_id = ?)`, this.now(), jobId)
     })
     this.changed()
   }
@@ -805,8 +752,7 @@ export class AutomationRuns {
         kind: String(row.kind) as InboxItemKind,
         assignee: assigneeOf(String(row.assignee)),
         createdAt: String(row.created_at),
-        ...(str(row.resolved_at) ? { resolvedAt: String(row.resolved_at) } : {}),
-        ...(row.resolved_by === 'person' || row.resolved_by === 'answered' ? { resolvedBy: row.resolved_by } : {})
+        ...(str(row.resolved_at) ? { resolvedAt: String(row.resolved_at) } : {})
       }
       map.set(runId, [...(map.get(runId) ?? []), item])
     }
@@ -867,8 +813,7 @@ export class AutomationRuns {
       ...(str(row.origin_thread_id) ? { originThreadId: String(row.origin_thread_id) } : {}),
       ...(str(row.context) ? { context: String(row.context) } : {})
     }))
-    const undo = this.lastResolved()
-    return { runs, tuning: this.tuning(), meta, month: { key: month.key, label: month.label, byJob }, ...(undo ? { undo } : {}), generatedAt: this.now() }
+    return { runs, tuning: this.tuning(), meta, month: { key: month.key, label: month.label, byJob }, generatedAt: this.now() }
   }
 
   /**

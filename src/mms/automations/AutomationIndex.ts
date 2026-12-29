@@ -221,7 +221,6 @@ function jobItem(job: ScheduledJob, sources: AutomationIndexSources, computer: A
   const draft = job.draft
     ? {
         draftId: job.draft.draftId || job.id,
-        ...(job.draft.managerThreadId ? { managerThreadId: job.draft.managerThreadId } : {}),
         ...(job.draft.botId ? { botId: job.draft.botId } : {}),
         ...(job.draft.originThreadId ? { originThreadId: job.draft.originThreadId } : {}),
         ...(job.draft.who ? { who: { ...job.draft.who } } : {}),

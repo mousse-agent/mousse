@@ -213,7 +213,7 @@ export class ThreadGoals {
   private requireThread(threadId: string): Thread {
     const thread = this.host.thread(threadId)
     if (!thread) throw new GoalError('not_found', `Thread not found: ${threadId}`)
-    if (thread.botOwned || thread.lineage || thread.automationManager) throw new GoalError('invalid', 'Goals are for ordinary threads, not a bot\'s, a subagent\'s or the Automation manager\'s.')
+    if (thread.botOwned || thread.lineage) throw new GoalError('invalid', 'Goals are for ordinary threads, not a bot\'s or a subagent\'s.')
     return thread
   }
 }

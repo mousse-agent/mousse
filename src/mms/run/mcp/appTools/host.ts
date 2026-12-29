@@ -723,7 +723,7 @@ export interface AppToolHost extends DelegationToolsHost {
   assertBotMayDirect?(actor: AgentActor): void
   /** The profile's scheduled jobs (`schedule_*`); absent: the host registers no schedule tools. */
   schedules?: AgentScheduleHost
-  /** Automation drafts (`automation_*`), read at every call: the Automation manager's and granted bots' tools. */
+  /** Automation drafts (`automation_*`), read at every call: the tools of chats and bots. */
   automations?(): import('./automations').AutomationToolHost | undefined
   /** Computer use (Settings → Computer use), read at every listing and call; absent: its tools are never listed. */
   computerUse?(): import('./computer').ComputerUseToolHost | undefined

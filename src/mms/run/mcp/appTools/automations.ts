@@ -9,10 +9,6 @@ import { checkedInHandler, json, McpToolError, type MousseTool, type ToolCallCon
 /** What the automation tools reach: the drafts service, and who the caller is. Read at every call. */
 export interface AutomationToolHost {
   drafts: AutomationDrafts
-  /** Whether the thread is a profile's hidden Automation manager thread. */
-  isManagerThread(threadId: string): boolean
-  /** The folder the manager's turns work in (`automationManagerWorkspace`). */
-  managerWorkspace?(): string
   /** The bot whose thread this is, on a bot's turn. */
   botOf(threadId: string): string | undefined
   /** The bot activation a thread belongs to, for a bot's scheduled run. */
@@ -22,7 +18,7 @@ export interface AutomationToolHost {
   /** Saves only a bot schedule cursor, through its engine and bot store. */
   saveLeftOff?(activationId: string, text: string): string | undefined
   /**
-   * An ordinary chat a person works in (not the manager's, a bot's, or an automation's run thread): its agent uses the
+   * An ordinary chat a person works in (not a bot's, or an automation's run thread): its agent uses the
    * automation tools; a draft it writes shows as a card in the chat.
    */
   ordinaryThread?(threadId: string): boolean
@@ -69,28 +65,26 @@ const FIELDS = {
 
 /**
  * The automation tools (v4): an agent turns a person's words into a draft, lists, changes, pauses and turns on
- * automations. The profile's hidden manager thread, an ordinary chat's agent and a bot that was granted them use them
- * (a bot asks its owner first); questions under a draft (`automation_ask`) are the manager's and a bot's.
+ * automations. An ordinary chat's agent and a bot that was granted them use them (a bot asks its owner first);
+ * questions under a draft (`automation_ask`) are a bot's.
  */
 export function automationTools(host: AppToolHost, engine: RunEngine | undefined): MousseTool[] {
   const starterOf = (ctx: ToolCallContext): Starter => engine?.store.starterOf(ctx.caller.runId) ?? 'unknown'
-  /** The manager's thread, a bot's, or an ordinary chat ("check this daily": its draft's card shows in the chat). */
+  /** A bot's thread, or an ordinary chat ("check this daily": its draft's card shows in the chat). */
   const reach = (threadId: string): AutomationToolHost | undefined => {
     const tools = host.automations?.()
     if (!tools) return undefined
-    return tools.isManagerThread(threadId) || tools.botOf(threadId) || tools.ordinaryThread?.(threadId) ? tools : undefined
+    return tools.botOf(threadId) || tools.ordinaryThread?.(threadId) ? tools : undefined
   }
-  /** A question under a draft comes back to the manager or the bot that asked it. */
+  /** A question under a draft comes back to the bot that asked it. */
   const reachAsk = (threadId: string): AutomationToolHost | undefined => {
     const tools = host.automations?.()
-    if (!tools) return undefined
-    return tools.isManagerThread(threadId) || tools.botOf(threadId) ? tools : undefined
+    return tools?.botOf(threadId) ? tools : undefined
   }
   const author = (tools: AutomationToolHost, ctx: ToolCallContext): DraftAuthor => {
     const botId = tools.botOf(ctx.caller.threadId)
     const starter = starterOf(ctx)
-    if (botId) return { botId, starter }
-    return tools.isManagerThread(ctx.caller.threadId) ? { managerThreadId: ctx.caller.threadId, starter } : { originThreadId: ctx.caller.threadId, starter }
+    return botId ? { botId, starter } : { originThreadId: ctx.caller.threadId, starter }
   }
   /** Who edits: a bot (its own drafts and schedules), or any other agent's thread. */
   const editor = (tools: AutomationToolHost, ctx: ToolCallContext): AutomationEditor => {
@@ -114,7 +108,7 @@ export function automationTools(host: AppToolHost, engine: RunEngine | undefined
     // The only thread a draft names is a thread event's pull request thread: the service reads it and binds nothing else.
     authorize: checkedInHandler('trigger.threadId of a thread event: AutomationDrafts checks the thread exists and has a pull request'),
     available: (turn: { threadId: string }) => (reach(turn.threadId) ? true as const : 'The automation tools are not available in this thread.'),
-    // Listed to the manager's thread, an ordinary chat and bots; not to an automation's run or a hidden thread.
+    // Listed to an ordinary chat and bots; not to an automation's run or a hidden thread.
     listed: (listing: { threadId?: string }) => Boolean(listing.threadId && reach(listing.threadId))
   }
   // The live automation run a caller's turn is: its engine run, else its thread's (or its bot activation's).
@@ -161,7 +155,7 @@ export function automationTools(host: AppToolHost, engine: RunEngine | undefined
         required: ['draftId', 'question']
       },
       class: 'mutation',
-      available: (turn: { threadId: string }) => (reachAsk(turn.threadId) ? true as const : 'Only the Automation manager or a bot asks under a draft; in a chat, ask the person in your reply.'),
+      available: (turn: { threadId: string }) => (reachAsk(turn.threadId) ? true as const : 'Only a bot asks under a draft; in a chat, ask the person in your reply.'),
       listed: (listing: { threadId?: string }) => Boolean(listing.threadId && reachAsk(listing.threadId)),
       handler: (args, ctx) => run(ctx, (tools) => tools.drafts.ask(args, author(tools, ctx)), reachAsk)
     },

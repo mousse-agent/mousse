@@ -18,15 +18,13 @@ export interface AutomationsClient {
   turnOn(draftId: string): Promise<ScheduledJob>
   /** Discard: the draft is deleted (`automations.drafts.discard`). */
   discard(draftId: string): Promise<void>
-  /** A blank draft to set up by hand (`automations.drafts.create`). */
-  createDraft(projectId?: string): Promise<ScheduledJob>
-  /** The person answered the draft's question; its answer goes to the manager as a message (`automations.drafts.answered`). */
+  /** The person answered the draft's question; its answer goes to the bot as a message (`automations.drafts.answered`). */
   answered(draftId: string): Promise<void>
   /** The person changed Who on a draft (`automations.drafts.setWho`). */
   setWho(draftId: string, who: AutomationWhoPick): Promise<void>
   /**
    * The inbox: runs, the Needs you queue, Tuning notes and this month's usage (`automations.inbox.list`), with the other
-   * computers' runs by qualified id. Resolve, calibrate and remove a note by such an id to act on that computer.
+   * computers' runs by qualified id. Resolve and calibrate a run, and remove a note, by such an id to act on that computer.
    */
   inbox(): Promise<AutomationInbox>
   /** Unresolved Needs you items assigned to the person, by project (`automations.inbox.counts`). */
@@ -35,7 +33,7 @@ export interface AutomationsClient {
   answer(runId: string): Promise<RunAnswer>
   /** The person has an ended run in front of them: it and those before it are no longer new (`automations.inbox.seen`). */
   seen(runId: string): Promise<void>
-  /** Resolve every open item of a run (`automations.inbox.resolve`). */
+  /** Close every open item of a run without answering it (`automations.inbox.resolve`). */
   resolve(runId: string): Promise<void>
   /** Too noisy / Should have told me (`automations.inbox.calibrate`); undefined when it was taken back. */
   calibrate(runId: string, kind: TuningNote['kind']): Promise<TuningNote | undefined>
@@ -56,7 +54,6 @@ export function createAutomationsClient(transport: PlatformRequestApi): Automati
     setKey: async (name, value) => { await transport.request('automations.keys.set', { name, value }) },
     turnOn: async (draftId) => (await transport.request<{ job: ScheduledJob }>('automations.drafts.turnOn', { draftId })).job,
     discard: async (draftId) => { await transport.request('automations.drafts.discard', { draftId }) },
-    createDraft: async (projectId) => (await transport.request<{ job: ScheduledJob }>('automations.drafts.create', projectId ? { projectId } : {})).job,
     answered: async (draftId) => { await transport.request('automations.drafts.answered', { draftId }) },
     setWho: async (draftId, who) => { await transport.request('automations.drafts.setWho', { draftId, who }) },
     inbox: () => transport.request<AutomationInbox>('automations.inbox.list', {}),

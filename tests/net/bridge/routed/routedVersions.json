@@ -124,11 +124,6 @@
     "digest": "8393dffbd4ee435b",
     "security": "f6de1278fc74cc34"
   },
-  "automations.inbox.undo": {
-    "version": 1,
-    "digest": "ee382b28199e9562",
-    "security": "f6de1278fc74cc34"
-  },
   "automations.keep": {
     "version": 1,
     "digest": "89ae1b33cd4fa6be",

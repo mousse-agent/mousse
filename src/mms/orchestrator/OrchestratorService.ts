@@ -151,7 +151,6 @@ import { SPOKEN_REPLY_PREAMBLE, stripSpokenSteerPreamble, withSpokenSteerPreambl
 import type { AutomationToolHost } from '../run/mcp/appTools/automations'
 import type { AppearanceToolHost } from '../run/mcp/appTools/appearance'
 import type { SettingsToolHost } from '../run/mcp/appTools/settings'
-import { AUTOMATION_MANAGER_INSTRUCTIONS } from '../automations/automationManager'
 import { RelayCatalog, relayTurnContext } from '../run/mcp/relay/catalog'
 import { RelayHandler } from '../run/mcp/relay/handler'
 import { BotMcp } from '../bots/mcp/BotMcp'
@@ -1641,7 +1640,7 @@ export class OrchestratorService extends EventEmitter {
 
   /** The profile's scheduled jobs, for the agents' `schedule_*` tools; without them the tools are not registered. */
   setScheduledJobs(jobs: Omit<AgentScheduleHost, 'callerMode' | 'refusal'> | undefined): void { this.scheduledJobs = jobs }
-  /** The automation drafts the Automation manager and granted bots write (`automation_*`). */
+  /** The automation drafts chats and bots write (`automation_*`). */
   private automationTools?: AutomationToolHost
   setAutomationTools(tools: AutomationToolHost | undefined): void { this.automationTools = tools }
   /** The profile's appearance settings, for the agents' `theme_read` and `theme_set`. */
@@ -1915,11 +1914,6 @@ export class OrchestratorService extends EventEmitter {
     } catch {
       return SCHEDULED_SILENT_NOTICE
     }
-  }
-  /** The Automation manager's thread has no project; its turns work in the composer's project or the manager's folder. */
-  private automationManagerCwd(threadId: string): string | null {
-    if (!this.automationTools?.managerWorkspace || !this.threadStore?.getThread(threadId)?.automationManager) return null
-    return resolveProjectWorkingDirectory(this.automationTools.managerWorkspace())
   }
 
   /** What this computer calls the user's other ones; asks none of them anything. */
@@ -6254,16 +6248,12 @@ export class OrchestratorService extends EventEmitter {
       // `catalogue` false: the texts of a catalogue turn as they are with it off, for a runtime that finds at dispatch that
       // the turn runs with no tool (`TurnBridge.catalogueOff`).
       instructions: (mcpAttached, relayAttached, catalogue = true) => turn.definition ? { sessionInstructions: '', turnPreamble: '' } : ({
-        sessionInstructions: turn.bot ? input.botInstructions?.trim() ?? '' : [
-          sessionInstructions({
-            mcp: mcpAttached,
-            appletGuidance: this.appletStore ? APPLET_GENERATION_GUIDANCE : undefined,
-            ...(turn.threadCatalogue && catalogue ? { threadCatalogue: true } : {}),
-            ...(turn.subagent ? { subagent: true } : {})
-          }),
-          // The Automation manager's thread runs the default agent with its own brief (v4 Automations).
-          ...(mcpAttached && !turn.subagent && this.threadStore?.getThread(turn.threadId)?.automationManager ? [AUTOMATION_MANAGER_INSTRUCTIONS] : [])
-        ].filter(Boolean).join('\n\n'),
+        sessionInstructions: turn.bot ? input.botInstructions?.trim() ?? '' : sessionInstructions({
+          mcp: mcpAttached,
+          appletGuidance: this.appletStore ? APPLET_GENERATION_GUIDANCE : undefined,
+          ...(turn.threadCatalogue && catalogue ? { threadCatalogue: true } : {}),
+          ...(turn.subagent ? { subagent: true } : {})
+        }),
         turnPreamble: preambleOf(mcpAttached, relayAttached, catalogue, input.botPreamble, input.botToolsHeld)
       }),
       ...(botReplaced ? {
@@ -6312,9 +6302,8 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * Whether a turn gets the thread's tool catalogue (docs/plans/local-tool-catalogue.md): a thread's turn on a Pi
-   * connection whose switch is not `off` (`toolCatalogueOn`). Never a bot's, an agent definition's, an automation run's
-   * or the Automation manager thread's: their instructions name tools such as `run_report` and `automation_*` to call
-   * directly.
+   * connection whose switch is not `off` (`toolCatalogueOn`). Never a bot's, an agent definition's or an automation
+   * run's: their instructions name tools such as `run_report` to call directly.
    * Never a `Chat only` local model's either: Pi sends it no tool, so the catalogue's text would name tools it cannot call.
    */
   private threadCatalogueTurn(turn: AppToolTurn, input: { instanceId: string; model: string; automationRun?: true }): boolean {
@@ -6325,8 +6314,7 @@ export class OrchestratorService extends EventEmitter {
     if (!instance?.enabled || !toolCatalogueOn(instance.config)) return false
     // The same facts the Pi engine reads to send the model no tool (`PiRpcEngine.chatOnly`).
     const local = findListedModel(this.harness.catalog.models(input.instanceId, { kind: 'device' }), input.model)?.local
-    if (local && localChatOnly(local)) return false
-    return !this.threadStore?.getThread(turn.threadId)?.automationManager
+    return !(local && localChatOnly(local))
   }
 
   /** `ToolRegistry.capabilityRevision` of a thread, when it can be read. */
@@ -18430,7 +18418,7 @@ export class OrchestratorService extends EventEmitter {
           folderIsSetUp(threadDir)
         } else {
           session.workspace = null
-          session.projectCwd = projectPath ? resolveProjectWorkingDirectory(projectPath) : this.automationManagerCwd(session.threadId)
+          session.projectCwd = projectPath ? resolveProjectWorkingDirectory(projectPath) : null
         }
         if (threadDir && !opts?.bot && modeMutatesFiles(request.mode)) snapshotFolder = this.snapshotFolderFor(session, request.mode, threadDir, projectPath, turnModel)
         // Only move worktree root when this is the bound session and no concurrent turn
