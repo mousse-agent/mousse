@@ -241,7 +241,7 @@ export function runReportNotice(input: { name?: string; context?: string; tuning
     `[Mousse] The next message comes from an automation${input.name ? ` ("${input.name}")` : ''} that runs on its own; nobody is watching this run.`,
     'When you are done, call run_report once with how much this run needs the person and one short line saying why. A second call replaces the first.',
     '- quiet: nothing worth saying. "CI on main is green; nothing changed."',
-    '- fyi: done, worth a line in the log. "Merged 3 patch updates; checks pass."',
+    '- fyi: done, worth a line in the log. "Merged 3 patch updates; checks passed."',
     '- look: the person should look when they can. "checkout.spec failed 3 of 20 reruns."',
     '- needs_you: the person must decide or act. "lodash 5 breaks 2 tests: pin it or patch the calls?"',
     'If you cannot call run_report and there is nothing new, reply with exactly [SILENT].'

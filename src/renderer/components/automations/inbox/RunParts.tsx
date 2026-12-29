@@ -36,8 +36,8 @@ export function RunIcon({ run, automation, resolved, inline }: { run: InboxRun; 
 export type PrChecks = 'pass' | 'fail' | 'pending' | 'merged' | 'closed' | 'unknown'
 
 const CHECKS: Record<PrChecks, { title: string; icon: ReactNode }> = {
-  pass: { title: 'checks pass', icon: <Check size={11} strokeWidth={2.4} /> },
-  fail: { title: 'checks fail', icon: <X size={11} strokeWidth={2.4} /> },
+  pass: { title: 'checks passed', icon: <Check size={11} strokeWidth={2.4} /> },
+  fail: { title: 'checks failed', icon: <X size={11} strokeWidth={2.4} /> },
   pending: { title: 'checks running', icon: <CircleDotDashed size={11} strokeWidth={2} /> },
   merged: { title: 'merged', icon: <GitMerge size={11} strokeWidth={2} /> },
   closed: { title: 'closed', icon: <X size={11} strokeWidth={2} /> },

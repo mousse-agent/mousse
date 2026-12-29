@@ -330,8 +330,8 @@ export function ChangesFooter({ state, path, scope, commits, model, running, age
           <button type="button" className="changes-chip" title="Open the pull request" onClick={() => openSurface('pullRequest')}>
             <GitPullRequest size={13} strokeWidth={1.8} aria-hidden="true" />
             <span>#{state.number}</span>
-            {state.checks === 'passing' && <CircleCheck size={13} strokeWidth={1.8} className="changes-checks" data-checks="passing" aria-label="Checks passing" />}
-            {state.checks === 'failing' && <CircleX size={13} strokeWidth={1.8} className="changes-checks" data-checks="failing" aria-label="Checks failing" />}
+            {state.checks === 'passing' && <CircleCheck size={13} strokeWidth={1.8} className="changes-checks" data-checks="passing" aria-label="Checks passed" />}
+            {state.checks === 'failing' && <CircleX size={13} strokeWidth={1.8} className="changes-checks" data-checks="failing" aria-label="Checks failed" />}
             {state.checks === 'pending' && <span className="changes-checks-pending" aria-label="Checks running" />}
           </button>
         )
