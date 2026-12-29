@@ -422,6 +422,12 @@ const api = {
       ipcRenderer.on('groups:forgotten', handler)
       return () => ipcRenderer.removeListener('groups:forgotten', handler)
     },
+    /** The bots this computer runs in a Group changed: read them again (`groups.responders.list`). */
+    onGroupBotsChanged: (cb: (change: { groupId: string }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, change: Parameters<typeof cb>[0]) => cb(change)
+      ipcRenderer.on('groups:bots', handler)
+      return () => ipcRenderer.removeListener('groups:bots', handler)
+    },
     /** A change to a Group this window watches (`groups.watch`), sent on this window's own connection. */
     onGroupWatch: (cb: (event: import('../shared/groups').GroupWatchEvent) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, event: Parameters<typeof cb>[0]) => cb(event)

@@ -31,6 +31,8 @@ export interface GroupRespondersDeps {
     Promise<{ pin: string; instructions: string } | undefined>
   recoverPersonal?: (groupId: string, botId: string, signal: AbortSignal) => Promise<NonNullable<Kept['personal']> | undefined>
   codec?: () => SecretCodec
+  /** The bots this computer runs in that Group are not as they were: a window that shows them reads them again. */
+  changed?: (groupId: string) => void
   /** A missing proof holds work. Runner preferences never establish authority. */
   rights?: (groupId: string) => Authority | undefined | Promise<Authority | undefined>
 }
@@ -170,6 +172,9 @@ export class GroupResponders {
   private readonly unkept = new Map<string, Bot>()
   private reload?: NodeJS.Timeout
   private discovering?: AbortController
+  /** How each bot was when the windows were last told, by bot ID. */
+  private told = new Map<string, { groupId: string; as: string }>()
+  private telling = false
 
   constructor(private readonly deps: GroupRespondersDeps) {
     this.store = new ResponderStore(deps.root, deps.profileId, deps.codec ?? createSecretCodec)
@@ -602,7 +607,7 @@ export class GroupResponders {
   /** On disk, and with it any pause that could not be saved before. */
   private keep(bot: Bot): void {
     this.store.save(bot)
-    this.unkept.delete(bot.botId)
+    if (this.unkept.delete(bot.botId)) this.tell()
   }
 
   /** Adds the bot to its channel. Only the revision the roster was read at can be replaced. */
@@ -681,6 +686,28 @@ export class GroupResponders {
     return run.listening && run.watching && run.covered ? 'ready' : 'connecting'
   }
 
+  /** The models here changed: a bot may be able to answer now, or no more. */
+  modelsChanged(): void {
+    this.tell()
+  }
+
+  /** After each change of what `stateOf` reads. Once what runs now is done, tells of each Group where a bot came, went, was changed or is in another state. */
+  private tell(): void {
+    if (this.telling || !this.deps.changed) return
+    this.telling = true
+    queueMicrotask(() => {
+      this.telling = false
+      const models = JSON.stringify(this.deps.models.list())
+      const now = new Map([...this.runs.values()].filter(({ kept }) => !kept.personal).map((run) =>
+        [run.kept.botId, { groupId: run.kept.groupId, as: JSON.stringify([this.stateOf(run), run.kept.saves.at(-1)?.opId, models]) }]))
+      const before = this.told
+      this.told = now
+      const groups = new Set([...before, ...now].flatMap(([botId, { groupId }]) =>
+        before.get(botId)?.as === now.get(botId)?.as ? [] : [groupId]))
+      for (const groupId of groups) this.deps.changed!(groupId)
+    })
+  }
+
   /** The bot goes on with these settings, and the ones before are over. */
   private adopt(kept: Bot, restored = false): Run {
     const old = this.runs.get(kept.botId)
@@ -706,6 +733,7 @@ export class GroupResponders {
     }
     this.runs.set(kept.botId, run)
     if (kept.enabled) void this.kick(run)
+    this.tell()
     return run
   }
 
@@ -719,6 +747,7 @@ export class GroupResponders {
   private drop(run: Run): void {
     this.retire(run)
     this.runs.delete(run.kept.botId)
+    this.tell()
   }
 
   private forget(run: Run): void {
@@ -770,6 +799,7 @@ export class GroupResponders {
         this.stumbled(run, error)
       }
       run.begin()
+      this.tell()
     }
     run.turn = undefined
     run.begin()
@@ -821,6 +851,7 @@ export class GroupResponders {
       // Written from here on is answered.
       run.listening = true
       run.begin()
+      this.tell()
       if (BigInt(page.head) < BigInt(run.kept.cursor!)) throw refusal('cannot_check')
       if (!page.mentions.length) return
       let passed = false
@@ -882,6 +913,7 @@ export class GroupResponders {
         return
       case 'coverage':
         run.covered = event.channelIds.includes(channelId)
+        this.tell()
         void this.kick(run)
         return
       case 'permissions':
@@ -895,6 +927,7 @@ export class GroupResponders {
         run.seen++
         run.watching = false
         run.trouble ??= 'connecting'
+        this.tell()
         if (run.kept.enrolled || event.error === 'access_denied') {
           run.asking?.stop.abort()
         }
@@ -939,6 +972,7 @@ export class GroupResponders {
     if (revision < run.revision || found.info.revision !== found.channel.revision) throw refusal('cannot_check')
     this.placed(run, found)
     run.closed = found.channel.adminsOnly
+    this.tell()
     run.checked = seen
     return found
   }
@@ -1085,6 +1119,7 @@ export class GroupResponders {
     }
     if (!isGroupMessageText(reply)) {
       run.failed = !stop.signal.aborted
+      this.tell()
       this.commit(run, { cursor, pending: undefined })
       return true
     }
@@ -1122,11 +1157,13 @@ export class GroupResponders {
         if (!permit.still()) continue
         posted(await permit.publish(opId, reply!, permit.still))
         run.failed = false
+        this.tell()
       } catch (error) {
         const code = codeOf(error)
         if ((code === 'withdrawn' || code === 'stale_revision') && this.alive(run)) continue
         if (!REFUSED.has(code)) throw error
         run.failed = true
+        this.tell()
         done = false
         console.warn('[groups] a bot answer was refused', { code })
       }
