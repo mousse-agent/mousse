@@ -32,7 +32,8 @@ function Lost({ line }: { line: PendingLineComment }) {
 /** The form of a comment on lines: Write or Preview, dictation, and what to do with it. */
 function LineForm({ line, focus, onMoved, note, busy, actions, onSend, onLeave }: {
   line: PendingLineComment
-  focus: boolean
+  /** It takes the keys each time this goes up. */
+  focus: number
   /** It goes, perhaps to stand elsewhere, while the person is not in it. */
   onMoved: () => void
   note: ReactNode
@@ -45,29 +46,37 @@ function LineForm({ line, focus, onMoved, note, busy, actions, onSend, onLeave }
   const [preview, setPreview] = useState(false)
   const input = useRef<HTMLTextAreaElement>(null)
   const form = useRef<HTMLDivElement>(null)
+  /** It was opened, and the keys are still on their way to it. */
+  const coming = useRef(focus > 0)
   // The keys go on in the file once the form is gone.
   useLayoutEffect(() => {
     const box = form.current
     return () => {
       if (box?.contains(document.activeElement)) box.closest<HTMLElement>('.pr-file')?.focus({ preventScroll: true })
-      else onMoved()
+      else if (!coming.current) onMoved()
     }
   }, [])
   const change = (body: string) => {
     forgetFailure(draft, linePlace(line.id))
     editLineComment(draft, line.id, body)
   }
-  // The diff makes room for it in the next frame; before that it can't have the focus.
+  // The diff makes room for it in one of the next frames; before that it can't have the focus.
   useEffect(() => {
     if (!focus) return
-    let frame = requestAnimationFrame(() => {
-      frame = requestAnimationFrame(() => {
-        const area = input.current
-        area?.focus({ preventScroll: true })
-        area?.setSelectionRange(area.value.length, area.value.length)
-        form.current?.scrollIntoView({ block: 'nearest' })
-      })
-    })
+    coming.current = true
+    let frames = 0
+    const take = () => {
+      const area = input.current
+      area?.focus({ preventScroll: true })
+      if (document.activeElement !== area && ++frames < 30) {
+        frame = requestAnimationFrame(take)
+        return
+      }
+      coming.current = false
+      area?.setSelectionRange(area.value.length, area.value.length)
+      form.current?.scrollIntoView({ block: 'nearest' })
+    }
+    let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(take) })
     return () => cancelAnimationFrame(frame)
   }, [focus])
   const where = line.startLine ? `Comment on lines ${line.startLine} to ${line.line}` : `Comment on line ${line.line}`
@@ -101,8 +110,8 @@ function LineForm({ line, focus, onMoved, note, busy, actions, onSend, onLeave }
 export const LineComment = memo(function LineComment({ id, inDiff, fresh, onMoved }: {
   id: string
   inDiff: 'line' | 'file'
-  /** Its form was opened just now, and takes the keys. */
-  fresh: boolean
+  /** Goes up each time its form is opened by a press on its lines; 0 when it was not the last one. */
+  fresh: number
   onMoved: (id: string) => void
 }) {
   const { draft, actions, viewer } = useRemarkTools()
@@ -141,7 +150,7 @@ export const LineComment = memo(function LineComment({ id, inDiff, fresh, onMove
     return (
       <LineForm
         line={line}
-        focus={editing || fresh}
+        focus={fresh + Number(editing)}
         onMoved={() => onMoved(id)}
         busy={busy}
         note={<>{place}{lost}{failed && <p className="pr-panel-error" role="alert">Your comment is still here. {failed}</p>}</>}
