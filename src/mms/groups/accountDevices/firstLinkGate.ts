@@ -1,4 +1,20 @@
-import { createHash, createPublicKey, timingSafeEqual, verify } from 'node:crypto'
+/**
+ * First-link freshness gate and F3 refresh checks for self-hosted account-wide Group membership.
+ *
+ * Verifier responsibilities (no trusted account key on desktop):
+ * - Net helper (`crates/mousse-helper/src/plus/account.rs`, `groups_list_fresh`): advances the
+ *   account key pinned at link time (first-use pin, then chained rotations; `key_changed` on break),
+ *   runs `verify_list`, then runs `verify_fresh(proof, list, challenge, pin, endpoint, now, skew)`.
+ *   A missing or bad proof returns `unavailable`; a link change mid-fetch returns `NotLinked`.
+ * - Groups server: verifies the list, chain, challenge, and `mousse-plus-fresh-v1` proof again on
+ *   `Login::DeviceTicket` redemption. Access starts only after a successful server redeem.
+ * - Desktop (this module): has no trusted account key and verifies no signatures. Checks only
+ *   helper `state === 'ok' && fresh === true`, matching `(account, link)`, canonical unpadded
+ *   base64url encoding, `mousse-plus-fresh-v1` structure, challenge match,
+ *   `listDigest = SHA-256(list)`, and unexpired challenge and list.
+ */
+
+import { createHash, timingSafeEqual } from 'node:crypto'
 import { decodeCbor } from '../hosted/cbor'
 import {
   isAccountDevicesEnabled,
@@ -13,7 +29,6 @@ export const CHALLENGE_HEX = /^[0-9a-f]{64}$/
 export const FRESH_ENVELOPE_DOMAIN = 'mousse-plus-fresh-v1'
 const BASE64URL_NO_PAD_NON_EMPTY = /^[A-Za-z0-9_-]+$/
 const BASE64URL_NO_PAD_OPTIONAL = /^[A-Za-z0-9_-]*$/
-const P256_UNCOMPRESSED_HEX = /^04[0-9a-f]{128}$/i
 
 /** Decodes canonical base64url without padding; returns null on padding, wrong alphabet, or non-canonical bits. */
 export function decodeBase64UrlNoPad(value: string, allowEmpty = false): Buffer | null {
@@ -37,20 +52,19 @@ export type FreshEnvelopeBindingResult =
     }
 
 /**
- * Verifies the desktop-side encoding and binding of a `mousse-plus-fresh-v1` proof:
+ * Verifies the desktop-side encoding and binding of a `mousse-plus-fresh-v1` proof (no signature check;
+ * signature verification belongs to the Net helper and the Groups server):
  * - `freshEnvelope` and `list` are non-empty canonical base64url without padding (`chain` may be empty);
  * - `freshEnvelope` is canonical CBOR `{ 1: recordBytes, 2: signature64 }`;
  * - `recordBytes` is canonical CBOR `{ 1: "mousse-plus-fresh-v1", 2: keyId(8), 3: challenge(32),
  *   4: listDigest(32), 5: issuedAt(uint), 6: endpoint(16) }`;
- * - challenge matches `challengeHex` and `listDigest` matches `SHA-256(listBytes)`;
- * - when `accountSigningPublicKeyHex` is provided (uncompressed P-256 `04...`), verifies the raw IEEE-P1363 signature.
+ * - challenge matches `challengeHex` and `listDigest` matches `SHA-256(listBytes)`.
  */
 export function verifyFreshEnvelopeBinding(input: {
   readonly freshEnvelope: string
   readonly list: string
   readonly chain: string
   readonly challenge: string
-  readonly accountSigningPublicKeyHex?: string
 }): FreshEnvelopeBindingResult {
   const envelopeBytes = decodeBase64UrlNoPad(input.freshEnvelope, false)
   const listBytes = decodeBase64UrlNoPad(input.list, false)
@@ -111,29 +125,6 @@ export function verifyFreshEnvelopeBinding(input: {
   const expectedDigest = createHash('sha256').update(listBytes).digest()
   if (!timingSafeEqual(listDigest, expectedDigest)) {
     return { ok: false, reason: 'list_digest_mismatch' }
-  }
-
-  if (input.accountSigningPublicKeyHex !== undefined) {
-    if (!P256_UNCOMPRESSED_HEX.test(input.accountSigningPublicKeyHex)) {
-      return { ok: false, reason: 'invalid_signing_key' }
-    }
-    const pubBytes = Buffer.from(input.accountSigningPublicKeyHex, 'hex')
-    try {
-      const publicKey = createPublicKey({
-        key: {
-          kty: 'EC',
-          crv: 'P-256',
-          x: pubBytes.subarray(1, 33).toString('base64url'),
-          y: pubBytes.subarray(33, 65).toString('base64url')
-        },
-        format: 'jwk'
-      })
-      if (!verify('sha256', recordBytes, { key: publicKey, dsaEncoding: 'ieee-p1363' }, sigBytes)) {
-        return { ok: false, reason: 'invalid_signature' }
-      }
-    } catch {
-      return { ok: false, reason: 'invalid_signature' }
-    }
   }
 
   return {
@@ -316,8 +307,6 @@ export interface FirstLinkGateInput {
   readonly now: number
   readonly deviceNamedAsComputer?: boolean
   readonly desktopEnabled?: boolean
-  /** Optional uncompressed P-256 account signing key hex (`04...`, 65 bytes) for signature checks. */
-  readonly accountSigningPublicKeyHex?: string
 }
 
 /**
@@ -400,8 +389,7 @@ export function evaluateFirstLinkGate(input: FirstLinkGateInput): FirstLinkGateR
     freshEnvelope,
     list: reply.list,
     chain: reply.chain,
-    challenge: check.record.challenge,
-    ...(input.accountSigningPublicKeyHex !== undefined ? { accountSigningPublicKeyHex: input.accountSigningPublicKeyHex } : {})
+    challenge: check.record.challenge
   })
   if (!bindingCheck.ok) {
     return {
