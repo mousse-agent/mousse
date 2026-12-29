@@ -99,6 +99,8 @@ export function useEnds(change: AccessChange | undefined, node?: string): string
     )
     return () => {
       live = false
+      // Asked again later, it may be something else.
+      setHeld(undefined)
     }
   }, [of, node])
   return held?.of === of ? held.words : undefined

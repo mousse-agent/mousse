@@ -1,6 +1,7 @@
+import type { GroupPermissionMethod } from '../../../shared/groupPermissions'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { GroupService } from '../GroupService'
-import type { GroupPermissionSource } from '../registerPermissions'
+import type { GroupPermissionSource, ReadRenewal, ResolvedPermissions } from '../registerPermissions'
 import { privateMethods, privateRuntime } from './private'
 import { createRoleHandlers, type RoleRuntime } from './roles'
 import { privateCapabilities } from './session'
@@ -75,123 +76,192 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
       return [...offered, ...privateMethods, ...(rights ? [...personalMethods, ...recordMethods].filter(key => caps.includes(key)) : [])]
     },
     async resolve(id, groupId, signal) {
-      const groups = await service(id, signal)
-      if (!groupId) {
-        const owner = await groups.approvalSession(signal)
-        return { ...groups.phoneReviews?.handlers, ...(owner && !owner.lifetime.aborted ? approvalHandlers(owner) : {}) }
-      }
-      const session = await groups.permissionSession(groupId, signal)
-      if (!session?.still()) return {}
-      // The profile offer alone never authorizes a private call. Bind each
-      // resolution to this Group's live proof, including reads after a wake.
-      const [sealed, requests] = await Promise.all([
-        groups.privateSession(groupId, signal).catch(() => undefined),
-        groups.requestSession(groupId, signal).catch(() => undefined)
-      ])
-      if (signal?.aborted || !session.still()) return {}
-      type Session = NonNullable<Awaited<ReturnType<typeof groups.permissionSession>>>
-      const bound = (session: Session): RoleRuntime => ({
-        groupId, ...session,
-        async renew(abort) {
-          // One change is told in more than one event, and the next can come while this asks.
-          for (let left = 4; session.watch && left && !abort?.aborted; left--) {
-            const next = await groups.permissionSession(groupId, abort).catch(() => undefined)
-            if (!next) continue
-            if (next.watch !== session.watch) return undefined
-            if (next.still()) return bound(next)
-          }
-          return undefined
-        },
-        async current(abort) {
-          if (!session.still()) throw new DomainRpcError('unavailable', 'Group session ended')
-          const info = await groups.call('groups.info', { groupId }, abort, true)
-          const latest = await groups.permissionSession(groupId, abort).catch(() => undefined)
-          if (!session.still() || !latest?.still() || info.groupId !== groupId ||
-              (session.watchRevision !== undefined && BigInt(info.revision) < BigInt(session.watchRevision)) ||
-              session.methods.some(method => !latest.methods.includes(method)))
-            throw new DomainRpcError('cannot_check', 'Group permissions changed')
-          return { revision: info.revision, role: info.role, botIds: info.bots.filter(bot => !bot.inactive).map(bot => bot.botId) }
-        }
-      })
-      const roles = createRoleHandlers(bound(session))
-      let scoped = requests && !requests.lifetime.aborted
-        ? { ...roles, ...nativeRequestHandlers(groupId, requests) }
-        : roles
-      const registered = session.rights && sealed && !sealed.lifetime.aborted ? groups.personalOwner(groupId) : undefined
-      const owner = !registered && session.rights && sealed && !sealed.lifetime.aborted && session.personal.length
-        ? await groups.liveOwner?.(groupId, session, sealed.lifetime) : undefined
-      const personal = registered ?? owner?.port
-      const watch = session.watch
-      if (personal) {
-        let renewDeadline: number | undefined
-        scoped = personalManagement(id, groupId, personal, scoped, owner && watch ? {
-          watch, ownerKey: owner.ownerKey, still: session.still,
-          async renew(abort) {
-            // Wait for the original watch to finish renewing before capturing the next epoch.
-            renewDeadline ??= Date.now() + 10_000
-            if (!await groups.watchReady(groupId, watch, abort, renewDeadline - Date.now())) return
-            const next = await groups.permissionSession(groupId, abort)
-            // A revocation this answer shows ends it, even if the session has ended meanwhile too.
-            if (!next?.watch || next.watch !== watch || !next.rights || next.privateVerified !== true ||
-                session.personal.some(key => !next.personal.includes(key)) ||
-                session.methods.some(key => !next.methods.includes(key))) return
-            if (!next.still()) {
-              if (abort.aborted) return
-              throw new DomainRpcError('withdrawn', 'Group permissions changed')
-            }
-            // Do not borrow the shared PrivateSessions reader lifetime here: a concurrent
-            // groups.private.list invalidation aborts it while next.still() stays true, and
-            // adds an extra groups.features round-trip per retry.
-            let renewed
-            try {
-              renewed = await groups.liveOwner(groupId, next, abort)
-            } catch (error) {
-              if (!abort.aborted && !next.still() &&
-                  error instanceof DomainRpcError && error.code === 'cannot_check')
-                throw new DomainRpcError('withdrawn', 'Group permissions changed')
-              throw error
-            }
-            // Another owner ends it, also when the session ended meanwhile.
-            if (renewed && renewed.ownerKey !== owner.ownerKey) return
-            if (!next.still()) {
-              if (abort.aborted) return
-              throw new DomainRpcError('withdrawn', 'Group permissions changed')
-            }
-            if (!renewed) return
-            return { watch: next.watch, ownerKey: renewed.ownerKey, port: renewed.port, still: next.still }
-          }
-        } : undefined)
-        for (const key of personalMethods) if (!session.personal.includes(key)) delete scoped[key]
-        for (const key of ['groups.rights.read', 'groups.rights.save'] as const)
-          if (!session.methods.includes(key)) delete scoped[key]
-        // A bot must remain manageable after admission.
-        if (!scoped['groups.personal.list'] || !scoped['groups.rights.read'] || !scoped['groups.rights.save'] ||
-            !personal.methods.includes('groups.rights.read') || !personal.methods.includes('groups.rights.save'))
-          delete scoped['groups.personal.add']
-      } else if (session.personal.length && scoped['groups.rights.save']) {
-        // Without an owner stream, only an explicitly ordinary bot may use
-        // the ordinary writer. Its reader rejects personal or unknown kinds.
-        const save = scoped['groups.rights.save']
-        const read = scoped['groups.rights.read']
-        if (!read) delete scoped['groups.rights.save']
-        else scoped['groups.rights.save'] = async (input, abort) => {
-          const edit = structuredClone(input)
-          const proof = await read({ groupId, botId: edit.botId }, abort)
-          if (proof.personal !== false || !proof.canEdit || !session.still() || abort?.aborted)
-            throw new DomainRpcError('cannot_check', 'Bot permissions could not be confirmed.')
-          return save(edit, abort)
-        }
-      }
-      if (!sealed || sealed.lifetime.aborted) {
-        return session.privateEnabled === undefined ? scoped : { ...scoped, privateEnabled: session.privateEnabled }
-      }
-      const lifetime = signal ? AbortSignal.any([signal, sealed.lifetime]) : sealed.lifetime
-      const handlers = privateRuntime(groupId, lifetime, sealed.call)
-      if (personal && scoped['groups.personal.add'] && groups.phoneReviews?.active(groupId))
-        Object.assign(scoped, groups.phoneReviews.handlers)
-      const calendar = session.ownerTools && session.rights ? groups.calendarOwner(groupId) : undefined
-      const records = nativeRecords(groupId, session, lifetime, personal ? scoped['groups.rights.read'] : undefined)
-      return { ...scoped, ...handlers, ...calendar, ...records }
+      return resolveWith(id, groupId, signal, { allowRenew: true })
     }
+  }
+
+  type Session = NonNullable<Awaited<ReturnType<GroupService['permissionSession']>>>
+  async function resolveWith(
+    id: string,
+    groupId: string | undefined,
+    signal: AbortSignal | undefined,
+    opts: { allowRenew: boolean; watch?: object; ownerKey?: string; nextSession?: Session }
+  ): Promise<ResolvedPermissions> {
+    const { allowRenew } = opts
+    const groups = await service(id, signal)
+    if (!groupId) {
+      const owner = await groups.approvalSession(signal)
+      return { ...groups.phoneReviews?.handlers, ...(owner && !owner.lifetime.aborted ? approvalHandlers(owner) : {}) }
+    }
+    const makeReadRenewal = (
+      watch: object,
+      ended: (method: GroupPermissionMethod) => boolean,
+      requireOwnerKey?: string,
+      error?: DomainRpcError
+    ): ReadRenewal => ({
+      ended,
+      ...(error ? { error } : {}),
+      async renew(method, abort) {
+        if (abort?.aborted) return undefined
+        if (!await groups.watchReady(groupId, watch, abort, 10_000)) return undefined
+        if (abort?.aborted || groups.profileId !== id) return undefined
+        const next = await groups.permissionSession(groupId, abort).catch(() => undefined)
+        if (!next?.watch || next.watch !== watch || !next.still()) return undefined
+        if (method === 'groups.private.list' && next.privateVerified !== true) return undefined
+        if (requireOwnerKey !== undefined && (!next.rights || next.privateVerified !== true)) return undefined
+        if (method === 'groups.rights.read' && (!next.rights || !next.methods.includes(method))) return undefined
+        if (method === 'groups.personal.list' && !next.personal.includes(method)) return undefined
+        if (method === 'groups.roles.list' && !next.methods.includes(method)) return undefined
+        return resolveWith(id, groupId, abort, { allowRenew: false, watch, ownerKey: requireOwnerKey, nextSession: next })
+      }
+    })
+    const beforeWatch = allowRenew && !opts.nextSession ? groups.activeWatch(groupId) : undefined
+    let session: Session | undefined
+    try {
+      session = opts.nextSession ?? await groups.permissionSession(groupId, signal)
+    } catch (error) {
+      // Only treat permissionSession's unavailable throw as renewal evidence while the
+      // same watch object is actively renewing or replacing on the active session.
+      if (!signal?.aborted && allowRenew && beforeWatch &&
+          error instanceof DomainRpcError && error.code === 'unavailable' &&
+          groups.isWatchRenewing(groupId, beforeWatch)) {
+        return { readRenewal: makeReadRenewal(beforeWatch, () => true, undefined, error) }
+      }
+      throw error
+    }
+    if (!session?.still()) {
+      if (!allowRenew) throw new DomainRpcError('cannot_check', 'Group permissions could not be confirmed.')
+      return !signal?.aborted && session?.watch
+        ? { readRenewal: makeReadRenewal(session.watch, () => true, undefined, new DomainRpcError('cannot_check', 'Group permissions could not be confirmed.')) }
+        : {}
+    }
+    if (opts.watch && session.watch !== opts.watch)
+      throw new DomainRpcError('cannot_check', 'Group permissions could not be confirmed.')
+    // The profile offer alone never authorizes a private call. Bind each
+    // resolution to this Group's live proof, including reads after a wake.
+    const [sealed, requests] = await Promise.all([
+      groups.privateSession(groupId, signal).catch(() => undefined),
+      groups.requestSession(groupId, signal).catch(() => undefined)
+    ])
+    if (signal?.aborted || !session.still()) {
+      if (!allowRenew) throw new DomainRpcError('cannot_check', 'Group permissions could not be confirmed.')
+      return !signal?.aborted && session.watch
+        ? { readRenewal: makeReadRenewal(session.watch, () => true, undefined, new DomainRpcError('cannot_check', 'Group permissions could not be confirmed.')) }
+        : {}
+    }
+    const bound = (session: Session): RoleRuntime => ({
+      groupId, ...session,
+      async renew(abort) {
+        // One change is told in more than one event, and the next can come while this asks.
+        for (let left = 4; session.watch && left && !abort?.aborted; left--) {
+          const next = await groups.permissionSession(groupId, abort).catch(() => undefined)
+          if (!next) continue
+          if (next.watch !== session.watch) return undefined
+          if (next.still()) return bound(next)
+        }
+        return undefined
+      },
+      async current(abort) {
+        if (!session.still()) throw new DomainRpcError('unavailable', 'Group session ended')
+        const info = await groups.call('groups.info', { groupId }, abort, true)
+        const latest = await groups.permissionSession(groupId, abort).catch(() => undefined)
+        if (!session.still() || !latest?.still() || info.groupId !== groupId ||
+            (session.watchRevision !== undefined && BigInt(info.revision) < BigInt(session.watchRevision)) ||
+            session.methods.some(method => !latest.methods.includes(method)))
+          throw new DomainRpcError('cannot_check', 'Group permissions changed')
+        return { revision: info.revision, role: info.role, botIds: info.bots.filter(bot => !bot.inactive).map(bot => bot.botId) }
+      }
+    })
+    const roles = createRoleHandlers(bound(session))
+    let scoped = requests && !requests.lifetime.aborted
+      ? { ...roles, ...nativeRequestHandlers(groupId, requests) }
+      : roles
+    const registered = session.rights && sealed && !sealed.lifetime.aborted ? groups.personalOwner(groupId) : undefined
+    const owner = !registered && session.rights && sealed && !sealed.lifetime.aborted && session.personal.length
+      ? await groups.liveOwner?.(groupId, session, sealed.lifetime) : undefined
+    if (opts.ownerKey !== undefined && (!owner || owner.ownerKey !== opts.ownerKey))
+      throw new DomainRpcError('cannot_check', 'Group permissions could not be confirmed.')
+    const personal = registered ?? owner?.port
+    const watch = session.watch
+    if (personal) {
+      let renewDeadline: number | undefined
+      scoped = personalManagement(id, groupId, personal, scoped, owner && watch ? {
+        watch, ownerKey: owner.ownerKey, still: session.still,
+        async renew(abort) {
+          // Wait for the original watch to finish renewing before capturing the next epoch.
+          renewDeadline ??= Date.now() + 10_000
+          if (!await groups.watchReady(groupId, watch, abort, renewDeadline - Date.now())) return
+          const next = await groups.permissionSession(groupId, abort)
+          // A revocation this answer shows ends it, even if the session has ended meanwhile too.
+          if (!next?.watch || next.watch !== watch || !next.rights || next.privateVerified !== true ||
+              session.personal.some(key => !next.personal.includes(key)) ||
+              session.methods.some(key => !next.methods.includes(key))) return
+          if (!next.still()) {
+            if (abort.aborted) return
+            throw new DomainRpcError('withdrawn', 'Group permissions changed')
+          }
+          // Do not borrow the shared PrivateSessions reader lifetime here: a concurrent
+          // groups.private.list invalidation aborts it while next.still() stays true, and
+          // adds an extra groups.features round-trip per retry.
+          let renewed
+          try {
+            renewed = await groups.liveOwner(groupId, next, abort)
+          } catch (error) {
+            if (!abort.aborted && !next.still() &&
+                error instanceof DomainRpcError && error.code === 'cannot_check')
+              throw new DomainRpcError('withdrawn', 'Group permissions changed')
+            throw error
+          }
+          // Another owner ends it, also when the session ended meanwhile.
+          if (renewed && renewed.ownerKey !== owner.ownerKey) return
+          if (!next.still()) {
+            if (abort.aborted) return
+            throw new DomainRpcError('withdrawn', 'Group permissions changed')
+          }
+          if (!renewed) return
+          return { watch: next.watch, ownerKey: renewed.ownerKey, port: renewed.port, still: next.still }
+        }
+      } : undefined)
+      for (const key of personalMethods) if (!session.personal.includes(key)) delete scoped[key]
+      for (const key of ['groups.rights.read', 'groups.rights.save'] as const)
+        if (!session.methods.includes(key)) delete scoped[key]
+      // A bot must remain manageable after admission.
+      if (!scoped['groups.personal.list'] || !scoped['groups.rights.read'] || !scoped['groups.rights.save'] ||
+          !personal.methods.includes('groups.rights.read') || !personal.methods.includes('groups.rights.save'))
+        delete scoped['groups.personal.add']
+    } else if (session.personal.length && scoped['groups.rights.save']) {
+      // Without an owner stream, only an explicitly ordinary bot may use
+      // the ordinary writer. Its reader rejects personal or unknown kinds.
+      const save = scoped['groups.rights.save']
+      const read = scoped['groups.rights.read']
+      if (!read) delete scoped['groups.rights.save']
+      else scoped['groups.rights.save'] = async (input, abort) => {
+        const edit = structuredClone(input)
+        const proof = await read({ groupId, botId: edit.botId }, abort)
+        if (proof.personal !== false || !proof.canEdit || !session.still() || abort?.aborted)
+          throw new DomainRpcError('cannot_check', 'Bot permissions could not be confirmed.')
+        return save(edit, abort)
+      }
+    }
+    // Require renewal evidence independent of the read's own failure: only when the
+    // permission session, watch or epoch ended — never merely an aborted/missing sealed reader.
+    const readRenewal = allowRenew && watch
+      ? makeReadRenewal(watch, () => !session.still(), owner?.ownerKey)
+      : undefined
+    if (!sealed || sealed.lifetime.aborted) {
+      return {
+        ...scoped,
+        still: session.still,
+        ...(session.privateEnabled === undefined ? {} : { privateEnabled: session.privateEnabled }),
+        ...(readRenewal ? { readRenewal } : {})
+      }
+    }
+    const lifetime = signal ? AbortSignal.any([signal, sealed.lifetime]) : sealed.lifetime
+    const handlers = privateRuntime(groupId, lifetime, sealed.call)
+    if (personal && scoped['groups.personal.add'] && groups.phoneReviews?.active(groupId))
+      Object.assign(scoped, groups.phoneReviews.handlers)
+    const calendar = session.ownerTools && session.rights ? groups.calendarOwner(groupId) : undefined
+    const records = nativeRecords(groupId, session, lifetime, personal ? scoped['groups.rights.read'] : undefined)
+    return { ...scoped, ...handlers, ...calendar, ...records, still: session.still, ...(readRenewal ? { readRenewal } : {}) }
   }
 }
