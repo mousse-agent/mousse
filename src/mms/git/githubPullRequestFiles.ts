@@ -218,8 +218,10 @@ const COMMITS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $be
   } } }
 }`
 
+/** The most characters kept of a commit's description. */
+const COMMIT_BODY_CHARS = 8_000
 /** GitHub's own headline is cut at 72 characters, so the title is the message's first line. */
-const COMMITS_JQ = '.data.repository.pullRequest.commits | .nodes[].commit.message |= (split("\\n")[0] | .[:500])'
+const COMMITS_JQ = `.data.repository.pullRequest.commits | .nodes[].commit.message |= {title: (split("\\n")[0] | .[:500]), body: (split("\\n")[1:] | join("\\n") | .[:${COMMIT_BODY_CHARS + 1}])}`
 
 const CHECKS: Record<string, CommitChecks> = { SUCCESS: 'passing', FAILURE: 'failing', ERROR: 'failing', PENDING: 'pending', EXPECTED: 'pending' }
 
@@ -234,9 +236,12 @@ export async function listGitHubPullRequestCommits(run: ExecutableRunner, identi
   const page = record(answer.pageInfo)
   const commits = answer.nodes.map((node) => record(record(node).commit)).map((commit): PullRequestCommit => {
     const author = record(commit.author)
+    const message = record(commit.message)
+    const body = text(message.body).trim()
     return {
       sha: sha(commit.oid),
-      title: text(commit.message),
+      title: text(message.title),
+      body: body.length > COMMIT_BODY_CHARS ? `${body.slice(0, COMMIT_BODY_CHARS)}…` : body,
       author: text(record(author.user).login) || text(author.name),
       committedAt: text(commit.committedDate),
       checks: CHECKS[text(record(commit.statusCheckRollup).state)] ?? null

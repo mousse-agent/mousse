@@ -194,7 +194,7 @@ html[data-acrylic='true'] :is(.pr-panel-section-title, .pr-head-bar-row) {
   transition: transform 120ms ease;
 }
 
-.pr-panel-section-toggle[aria-expanded='false'] .pr-panel-toggle-chevron {
+:is(.pr-panel-section-toggle, .pr-commit-more)[aria-expanded='false'] .pr-panel-toggle-chevron {
   transform: rotate(-90deg);
 }
 

@@ -34,6 +34,8 @@ export interface PullRequestCommit {
   sha: string
   /** The first line of its message. */
   title: string
+  /** The rest of its message; empty for one that is only a line. */
+  body: string
   author: string
   committedAt: string
   /** Null for a commit nothing checked. */

@@ -1,9 +1,10 @@
 import type { CommitChecks, PullRequestCommit } from '../../../shared/pullRequestFiles'
 import type { PullRequestTarget } from '../../../shared/pullRequestChanges'
-import { CircleCheck, CircleX, Clock, type IconComponent } from '../../lib/icons'
+import { ChevronDown, CircleCheck, CircleX, Clock, type IconComponent } from '../../lib/icons'
 import { readEarlierCommits, readPullRequestCommits, usePullRequestCommits } from '../../stores/pullRequestFilesStore'
 import { plural } from '../changes/changesModel'
 import { relativeTime } from '../pullRequestPanelLogic'
+import { useKept } from '../pullRequestPanelMemory'
 import { DelayedLoader } from '../ui/DelayedLoader'
 
 const CHECKS: Record<CommitChecks, { icon: IconComponent; says: string }> = {
@@ -15,8 +16,9 @@ const CHECKS: Record<CommitChecks, { icon: IconComponent; says: string }> = {
 function CommitRow({ commit, now, onOpen }: { commit: PullRequestCommit; now: number; onOpen: () => void }) {
   const age = relativeTime(commit.committedAt, now)
   const checks = commit.checks && CHECKS[commit.checks]
+  const [open, setOpen] = useKept(`commit:${commit.sha}`, false)
   return (
-    <li>
+    <li className="pr-commit-item">
       <button type="button" className="pr-commit" data-commit={commit.sha} title={commit.title} onClick={onOpen}>
         <span className="pr-commit-checks" data-tone={commit.checks ?? undefined} title={checks?.says} role={checks ? 'img' : undefined} aria-label={checks?.says}>
           {checks && <checks.icon size={14} strokeWidth={1.8} aria-hidden="true" />}
@@ -28,6 +30,14 @@ function CommitRow({ commit, now, onOpen }: { commit: PullRequestCommit; now: nu
           <code>{commit.sha.slice(0, 7)}</code>
         </span>
       </button>
+      {commit.body && (
+        <>
+          <button type="button" className="pr-panel-icon-btn pr-commit-more" title={open ? 'Hide the description' : 'Show the description'} aria-label={open ? 'Hide the description' : 'Show the description'} aria-expanded={open} onClick={() => setOpen(!open)}>
+            <ChevronDown size={14} strokeWidth={2} aria-hidden="true" className="pr-panel-toggle-chevron" />
+          </button>
+          {open && <p className="pr-commit-body">{commit.body}</p>}
+        </>
+      )}
     </li>
   )
 }
