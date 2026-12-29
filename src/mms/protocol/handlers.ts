@@ -5063,7 +5063,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const parsed = asCreateScheduledJobInput(p.input)
       // A thread-event job runs on the pull request's thread unless another one is chosen.
       const threadEvent = parsed.threadEvent ? threadEventTrigger(ctx, parsed.threadEvent, parsed.schedule) : undefined
-      const input = { ...parsed, threadEvent, ...(threadEvent && !parsed.threadId && !parsed.createThread ? { threadId: threadEvent.threadId } : {}) }
+      const input = { ...parsed, threadEvent, ...(threadEvent && !parsed.threadId && !parsed.newThreadEachRun ? { threadId: threadEvent.threadId } : {}) }
       // The selection is stored as the profile resolves it; a `worktree` workspace names the thread that owns it.
       const checked = checkJobOptions(ctx, input)
       if (input.permissionMode && !opensThreads({ ...input, bot: undefined, threadId: checked.threadId ?? input.threadId })) throw jobRefused(THREAD_JOB_MODE)
@@ -5121,7 +5121,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         ...(patch.prompt !== undefined ? { prompt: patch.prompt } : {}),
         ...(patch.schedule !== undefined ? { schedule: patch.schedule } : {}),
         ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
-        ...(patch.createThread !== undefined ? { createThread: patch.createThread } : {}),
+        ...(patch.newThreadEachRun !== undefined ? { newThreadEachRun: patch.newThreadEachRun } : {}),
         ...(patch.threadId !== undefined || checked.threadId ? { threadId: checked.threadId ?? (patch.threadId === null ? undefined : patch.threadId) } : {}),
         ...(patch.projectId !== undefined ? { projectId: patch.projectId === null ? undefined : patch.projectId } : {}),
         ...(patch.selection !== undefined ? { selection: patch.selection === null ? undefined : checked.selection ?? patch.selection } : {}),

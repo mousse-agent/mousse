@@ -382,9 +382,9 @@ export class AutomationRuns {
   }
 
   /** Runs that are not over here, each with its run of the Run Engine if it has one. A bot's are in `openBotRuns`. */
-  openRuns(): Array<{ jobId: string; occurrenceKey: string; engineRunId?: string }> {
-    return this.rows('SELECT job_id, occurrence_key, engine_run_id FROM runs WHERE ended_at IS NULL AND bot_id IS NULL')
-      .map((row) => ({ jobId: String(row.job_id), occurrenceKey: String(row.occurrence_key), ...(row.engine_run_id ? { engineRunId: String(row.engine_run_id) } : {}) }))
+  openRuns(): Array<{ jobId: string; occurrenceKey: string; engineRunId?: string; threadId?: string }> {
+    return this.rows('SELECT job_id, occurrence_key, engine_run_id, thread_id FROM runs WHERE ended_at IS NULL AND bot_id IS NULL')
+      .map((row) => ({ jobId: String(row.job_id), occurrenceKey: String(row.occurrence_key), ...(row.engine_run_id ? { engineRunId: String(row.engine_run_id) } : {}), ...(row.thread_id ? { threadId: String(row.thread_id) } : {}) }))
   }
 
   /** Open bot runs still need settlement even after their automation has been removed. */

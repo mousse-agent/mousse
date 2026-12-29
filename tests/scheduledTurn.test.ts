@@ -1,8 +1,8 @@
 /**
  * Scheduled jobs run as turns: a real `OrchestratorService`, Run Engine, effect worker and scheduler
  * over a temporary profile and a real Git repository, with scripted adapters in place of providers.
- * A plain-prompt job is admitted like any send (`schedule:<job>:<occurrence>`), runs on its target or
- * per-run thread with the job's model and workspace, and is held until its run is terminal.
+ * A plain-prompt job is admitted like any send (`schedule:<job>:<occurrence>`), runs on its chosen thread or one
+ * it makes with the job's model and workspace, and is held until its run is terminal.
  */
 import { existsSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
@@ -19,6 +19,7 @@ import { ScheduledJobStore } from '../src/mms/scheduled/ScheduledJobStore'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
 import { WorkspaceResolver } from '../src/mms/workspace/WorkspaceResolver'
 import { openForPerson } from '../src/shared/automationInbox'
+import { opensThreadEachRun } from '../src/shared/jobMode'
 import type { PermissionMode } from '../src/shared/permissionMode'
 import type { ScheduledJob, ScheduledJobRunRecord } from '../src/shared/types'
 import { gitFoundationFixture } from './fixtures/gitFoundation'
@@ -119,7 +120,21 @@ describe('scheduled jobs run as turns', () => {
     return w.jobs.getJob(jobId)!.runHistory!.at(-1)!
   }
 
-  const perRunThreads = (w: World, jobId: string) => w.store.listAllThreads().filter((thread) => thread.scheduledJobId === jobId)
+  /** Runs a manual job and waits for that run to end; its record. */
+  const runToEnd = async (w: World, job: ScheduledJob): Promise<ScheduledJobRunRecord> => {
+    const before = w.jobs.getJob(job.id)!.runHistory?.length ?? 0
+    await runNow(w, job)
+    await waitFor(() => w.jobs.getJob(job.id)!.runHistory!.length > before, 'the run to start')
+    return finished(w, job.id)
+  }
+
+  /** The thread is deleted: its folder and its place on record are gone. */
+  const removeThread = (w: World, threadId: string) => {
+    rmSync(w.store.getThreadDir(threadId), { recursive: true, force: true })
+    ;(w.store as unknown as { invalidateListCache(): void }).invalidateListCache()
+  }
+
+  const madeThreads = (w: World, jobId: string) => w.store.listAllThreads().filter((thread) => thread.scheduledJobId === jobId)
 
   /** The claim of a job whose daemon died: a different pid and process instance. */
   const killOwner = (w: World, jobId: string) => {
@@ -136,14 +151,15 @@ describe('scheduled jobs run as turns', () => {
       occurrenceKey: claim.occurrenceKey,
       threadId: job.threadId,
       projectId: job.projectId,
-      createThread: job.createThread,
+      newThreadEachRun: opensThreadEachRun(job),
+      ownThreadId: job.ownThreadId,
       jobName: job.name,
       selection: job.selection,
       mode: job.mode,
       permissionMode: job.permissionMode,
       workspace: job.workspace,
       claim: {},
-      onThreadChosen: (threadId) => { w.jobs.markClaimThread(job.id, claim.token, threadId) },
+      onThreadChosen: (threadId, keep) => { w.jobs.markClaimThread(job.id, claim.token, threadId, keep) },
       onAdmitted: (runId) => { w.jobs.markOccurrenceAdmitted(job.id, claim.token, runId) }
     })
   }
@@ -265,7 +281,7 @@ describe('scheduled jobs run as turns', () => {
       const record = await finished(w, job.id)
 
       expect(record).toMatchObject({ status: 'error', error: expect.stringMatching(/new worktree.*Git repository/) })
-      expect(perRunThreads(w, job.id)).toHaveLength(0)
+      expect(madeThreads(w, job.id)).toHaveLength(0)
       expect(pi.turns).toHaveLength(0)
     })
   })
@@ -730,15 +746,12 @@ describe('scheduled jobs run as turns', () => {
       expect(w.store.getThread(thread.id)?.permissionMode).toBe(mode)
     })
 
-    it('a job that opens a thread for each run gives each its own mode as it is then; an earlier run\'s thread keeps the old one', async () => {
+    it('a job that got another mode goes on in a new thread, since a thread\'s mode is for good', async () => {
       const w = boot([piAdapter(() => 'pi')])
       const job = addJob(w, { projectId: projectOf(w).id, permissionMode: 'ask' })
-      await runNow(w, job)
-      const first = await finished(w, job.id)
+      const first = await runToEnd(w, job)
       w.jobs.updateJob(job.id, { permissionMode: 'full' })
-      await runNow(w, w.jobs.getJob(job.id)!)
-      await waitFor(() => w.jobs.getJob(job.id)!.runHistory!.length === 2, 'the second run')
-      const second = await finished(w, job.id)
+      const second = await runToEnd(w, job)
 
       expect([modeOf(w, first), modeOf(w, second)]).toEqual(['ask', 'full'])
       expect(w.store.getThread(first.threadId!)?.permissionMode).toBe('ask')
@@ -873,6 +886,258 @@ describe('scheduled jobs run as turns', () => {
       } finally {
         runs.close()
       }
+    })
+  })
+
+  describe('the thread a job keeps', () => {
+    it('is one for all its runs, named after it, and stays where the person has it', async () => {
+      const pi = piAdapter(() => 'Lesson done.')
+      const w = boot([pi])
+      const job = addJob(w, { projectId: projectOf(w).id })
+      const { threadId } = await runToEnd(w, job)
+      expect(w.store.getThread(threadId!)).toMatchObject({ name: 'Report', scheduledJobId: job.id, startedAt: expect.any(String) })
+      expect(w.store.getThread(threadId!)?.archivedAt).toBeUndefined()
+      expect(w.jobs.getJob(job.id)?.ownThreadId).toBe(threadId)
+
+      // Put away once, it stays away; the next run is still there, with all that was said.
+      await w.orch.archiveThread(threadId!, true, { waitForStop: true })
+      expect((await runToEnd(w, job)).threadId).toBe(threadId)
+      expect(w.store.getThread(threadId!)?.archivedAt).toBeDefined()
+      expect(madeThreads(w, job.id)).toHaveLength(1)
+      expect(pi.turns.map((turn) => turn.prompt).filter((prompt) => prompt.includes('Your last results'))).toEqual([])
+    })
+
+    it('is made anew when it is gone or the project is another, and starts with the last three results', async () => {
+      let lesson = 0
+      const pi = piAdapter(() => `Lesson ${lesson += 1}.`)
+      const w = boot([pi])
+      const job = addJob(w, { projectId: projectOf(w).id })
+      const first = await runToEnd(w, job)
+      for (let run = 0; run < 3; run += 1) await runToEnd(w, job)
+      removeThread(w, first.threadId!)
+
+      const next = await runToEnd(w, job)
+      expect(next.threadId).not.toBe(first.threadId)
+      const ask = pi.turns.at(-1)!.prompt
+      expect(ask).toMatch(/write the report\n\nYour last results:\n\n.*: Lesson 2\.\n\n.*: Lesson 3\.\n\n.*: Lesson 4\./)
+      expect(ask).not.toContain('Lesson 1.')
+      expect((await runToEnd(w, job)).threadId).toBe(next.threadId)
+
+      w.jobs.updateJob(job.id, { projectId: undefined })
+      const moved = await runToEnd(w, job)
+      expect(moved.threadId).not.toBe(next.threadId)
+      expect(w.store.getThread(moved.threadId!)?.projectId).toBeUndefined()
+      expect(pi.turns.at(-1)!.prompt).toContain('Your last results:')
+    })
+
+    it('is told nothing a private thread said', async () => {
+      const pi = piAdapter(() => 'Lesson done.')
+      const w = boot([pi])
+      const secret = w.store.createThread('Diary', undefined, undefined, { localOnly: true })
+      const job = addJob(w, { threadId: secret.id })
+      const said = await runToEnd(w, job)
+      w.service.updateJob(job.id, { threadId: undefined })
+      expect(w.jobs.getJob(job.id)!.runHistory).toEqual([])
+      // Nor what a run that was still going said after it.
+      w.jobs.updateJob(job.id, { runHistory: [said] })
+      const own = await runToEnd(w, job)
+      expect(own.threadId).not.toBe(secret.id)
+      expect(pi.turns.at(-1)!.prompt).not.toContain('Lesson done.')
+    })
+
+    it('runs on the job\'s model as it is now, the default one too', async () => {
+      const pi = piAdapter(() => 'pi')
+      const claude = claudeAdapter(() => 'claude')
+      const w = boot([pi, claude])
+      const job = addJob(w, { projectId: projectOf(w).id, selection: CLAUDE_SELECTION })
+      const first = await runToEnd(w, job)
+      w.jobs.updateJob(job.id, { selection: undefined })
+      const second = await runToEnd(w, job)
+      expect(second.threadId).toBe(first.threadId)
+      expect([claude.turns.length, pi.turns.length]).toEqual([1, 1])
+    })
+
+    it('is left empty by no run that failed before its turn', async () => {
+      const w = boot([piAdapter(() => 'pi')])
+      const job = addJob(w, { projectId: projectOf(w).id, workspace: { kind: 'project' } })
+      vi.spyOn(w.jobs, 'markOccurrenceAdmitted').mockReturnValueOnce(false)
+      expect(await runToEnd(w, job)).toMatchObject({ status: 'error' })
+      const again = await runToEnd(w, job)
+      expect(again).toMatchObject({ status: 'ok' })
+      expect(madeThreads(w, job.id).map((thread) => thread.id).filter((id) => w.orch.getMessages(id).length === 0)).toEqual([])
+      expect(w.jobs.getJob(job.id)?.ownThreadId).toBe(again.threadId)
+    })
+
+    it.each([['asked for', { newThreadEachRun: true }], ['a new worktree each run', { workspace: { kind: 'newWorktree' as const } }]])('is not used when each run gets a new one: %s', async (_name, extra) => {
+      const pi = piAdapter(() => 'Checked.')
+      const w = boot([pi])
+      const job = addJob(w, { projectId: projectOf(w).id, ...extra })
+      const first = await runToEnd(w, job)
+      const second = await runToEnd(w, job)
+      expect(second.threadId).not.toBe(first.threadId)
+      expect(w.jobs.getJob(job.id)?.ownThreadId).toBeUndefined()
+      expect(pi.turns.at(-1)!.prompt).not.toContain('Your last results')
+    })
+
+    it('is where a saved agent\'s runs go too, told the last results once', async () => {
+      const w = boot([claudeAdapter(() => 'unused')])
+      const asked: string[] = []
+      w.orch.setScheduledAgentRunner(async ({ prompt }) => {
+        asked.push(prompt)
+        return { status: 'completed', text: `Report ${asked.length}.`, agent: { definitionId: 'agent-1', name: 'Reporter', revision: 1 } } as never
+      })
+      const job = addJob(w, { projectId: projectOf(w).id, agent: { definitionId: 'agent-1' } })
+      const first = await runToEnd(w, job)
+      removeThread(w, first.threadId!)
+      const second = await runToEnd(w, job)
+      expect((await runToEnd(w, job)).threadId).toBe(second.threadId)
+      expect(second.threadId).not.toBe(first.threadId)
+      expect(asked).toEqual(['write the report', expect.stringMatching(/Your last results:\n\n.*: Report 1\./), 'write the report'])
+      // Its prompts are the job's, not something the person typed.
+      expect(w.orch.getMessages(second.threadId!).map((message) => message.scheduled?.jobName)).toEqual(['Report', undefined, 'Report', undefined])
+    })
+
+    it('is where a workflow starts too; one that starts anew each run goes back to the thread it waits in', () => {
+      const w = boot([piAdapter(() => 'pi')])
+      const threadOf = (job: ScheduledJob, occurrenceAt: string): string => {
+        const { ownThreadId } = w.jobs.getJob(job.id)!
+        return (w.orch as any).resolveScheduledWorkflowThread({
+          jobId: job.id, jobName: job.name, occurrenceAt, permissionMode: job.permissionMode, newThreadEachRun: opensThreadEachRun(job), ownThreadId,
+          onThreadChosen: (threadId: string, keep: boolean) => { if (keep) w.jobs.updateJob(job.id, { ownThreadId: threadId }) }
+        })
+      }
+      const own = addJob(w, { prompt: '/report' })
+      expect(threadOf(own, 'monday')).toBe(threadOf(own, 'tuesday'))
+      const each = addJob(w, { prompt: '/report', newThreadEachRun: true })
+      expect(threadOf(each, 'monday')).toBe(threadOf(each, 'monday'))
+      expect(threadOf(each, 'monday')).not.toBe(threadOf(each, 'tuesday'))
+    })
+
+    it('is where a waiting workflow goes on, also when the job\'s next runs go elsewhere', () => {
+      const w = boot([piAdapter(() => 'pi')], { start: false })
+      const job = addJob(w, { prompt: '/report', permissionMode: 'ask', schedule: { kind: 'interval', minutes: 5 } })
+      const claimed = () => {
+        makeDue(w, job)
+        return w.jobs.claimDueJobs().find((due) => due.id === job.id)!
+      }
+      const threadOf = (due: ScheduledJob): string => (w.orch as any).resolveScheduledWorkflowThread({
+        jobId: job.id, jobName: job.name, occurrenceAt: PAST, permissionMode: due.permissionMode, newThreadEachRun: opensThreadEachRun(due), ownThreadId: due.ownThreadId, claim: due.runClaim, resumeWaiting: due.runClaim?.resumedWaiting, workspace: due.workspace,
+        onThreadChosen: (threadId: string, keep: boolean) => { w.jobs.markClaimThread(job.id, due.runClaim!.token, threadId, keep) }
+      })
+      let due = claimed()
+      const threadId = threadOf(due)
+      for (const change of [{ workspace: { kind: 'worktree' as const, path: '/elsewhere' } }, { workspace: undefined, permissionMode: 'accept_edits' as const, newThreadEachRun: true }]) {
+        w.jobs.markJobRun(job.id, false, 'Waiting for an answer', undefined, false, due.runClaim!.token, 'waiting', { threadId })
+        w.jobs.updateJob(job.id, change)
+        due = claimed()
+        expect(threadOf(due)).toBe(threadId)
+      }
+      w.jobs.markJobRun(job.id, true, 'Done', undefined, false, due.runClaim!.token)
+      expect(threadOf(claimed())).not.toBe(threadId)
+    })
+
+    it('fixes the mode of a chosen thread that had none yet, for an agent that may do no more', () => {
+      const w = boot([piAdapter(() => 'pi')])
+      const fork = w.store.createThread('Fork of Lesson', undefined, undefined, { permissionMode: 'accept_edits', started: true, firstSendPending: true })
+      expect(w.orch.jobRefusal('ask', { threadId: fork.id })).toContain('may do more')
+      expect(w.store.getThread(fork.id)?.firstSendPending).toBe(true)
+      expect(w.orch.jobRefusal('accept_edits', { threadId: fork.id })).toBeUndefined()
+      expect(w.store.getThread(fork.id)?.firstSendPending).toBeUndefined()
+      expect(w.store.getThread(fork.id)?.permissionMode).toBe('accept_edits')
+    })
+  })
+
+  describe('a job whose thread is archived', () => {
+    it('runs in it and puts it back, unless the run failed, asks something or someone wrote in it', async () => {
+      const during: Array<string | undefined> = []
+      let reply = () => 'All good.'
+      const w = boot([piAdapter(() => { during.push(w.store.getThread(thread.id)?.archivedAt); return reply() })])
+      const runs = new AutomationRuns({ profileHome: fx.home })
+      const project = projectOf(w)
+      const thread = w.store.createThread('Lesson', project.id, project.path, ON_PRIMARY)
+      const job = addJob(w, { threadId: thread.id })
+      const archived = () => Boolean(w.store.getThread(thread.id)?.archivedAt)
+      const run = async (status = 'ok') => {
+        const times = w.jobs.getJob(job.id)!.runHistory?.length ?? 0
+        await runNow(w, job)
+        await waitFor(() => (w.jobs.getJob(job.id)!.runHistory?.length ?? 0) > times && w.jobs.getJob(job.id)!.lastStatus === status, `the run to end ${status}`)
+      }
+      try {
+        w.service.setRunLedger(runs)
+        // Open before the run: it is the person's to put away.
+        await run()
+        expect(archived()).toBe(false)
+
+        await w.orch.archiveThread(thread.id, true, { waitForStop: true })
+        await run()
+        expect(archived()).toBe(true)
+        expect(during).toEqual([undefined, undefined])
+        expect(w.jobs.getJob(job.id)!.state).not.toBe('paused')
+
+        reply = () => { runs.report({ threadId: thread.id }, { level: 'needs_you', summary: 'Go on?' }); return 'Go on?' }
+        await run()
+        expect(archived()).toBe(false)
+
+        // It is still the run's: the next good one puts it back.
+        reply = () => 'All good.'
+        await run()
+        expect(archived()).toBe(true)
+
+        reply = () => { throw new Error('No connection') }
+        await run('error')
+        expect(archived()).toBe(false)
+
+        await w.orch.archiveThread(thread.id, true, { waitForStop: true })
+        reply = () => { void w.orch.unarchiveOnSend(thread.id, 'local'); return 'All good.' }
+        await run()
+        expect(archived()).toBe(false)
+      } finally {
+        runs.close()
+      }
+    })
+
+    it('stays while another automation\'s run waits on it', async () => {
+      const release = gate()
+      const w = boot([piAdapter(async (input) => { if (input.prompt.includes('second')) await release.promise; return 'All good.' })])
+      const project = projectOf(w)
+      const thread = w.store.createThread('Shared', project.id, project.path, ON_PRIMARY)
+      const archived = () => Boolean(w.store.getThread(thread.id)?.archivedAt)
+      const first = addJob(w, { threadId: thread.id, prompt: 'the first' })
+      const second = addJob(w, { threadId: thread.id, prompt: 'the second' })
+      await w.orch.archiveThread(thread.id, true, { waitForStop: true })
+      w.jobs.triggerJob(first.id, 'local')
+      w.jobs.triggerJob(second.id, 'local')
+      await w.tick()
+      await waitFor(() => w.jobs.getJob(first.id)!.lastStatus === 'ok', 'the first run to end')
+      expect(archived()).toBe(false)
+      release.resolve()
+      await waitFor(() => w.jobs.getJob(second.id)!.lastStatus === 'ok', 'the second run to end')
+      await waitFor(archived, 'the thread to go back')
+    })
+
+    it('leaves a message the archive held where it is', async () => {
+      const release = gate()
+      const pi = piAdapter(async (input) => { if (input.prompt.includes('hold')) await release.promise; return 'ok' })
+      const w = boot([pi])
+      const project = projectOf(w)
+      const thread = w.store.createThread('Busy', project.id, project.path, ON_PRIMARY)
+      w.orch.setThreadModelOverride(thread.id, PI)
+      const job = addJob(w, { threadId: thread.id })
+      await w.orch.send('hold', false, { threadId: thread.id, clientRequestId: 'person-1', awaitMode: 'ack' })
+      await waitFor(() => pi.turns.length === 1, 'the busy turn')
+      await w.orch.send('delete the branch', false, { threadId: thread.id, clientRequestId: 'person-2', awaitMode: 'ack' })
+      const waiting = () => w.engine.queue.list(thread.id).map((item) => item.content)
+      expect(waiting()).toEqual(['delete the branch'])
+      const archived = w.orch.archiveThread(thread.id, true, { waitForStop: true })
+      release.resolve()
+      await archived
+      const left = waiting()
+      await runNow(w, job)
+      await waitFor(() => w.jobs.getJob(job.id)!.lastStatus === 'ok', 'the run to end')
+      await w.tick()
+      expect(pi.turns.map((turn) => turn.prompt).filter((prompt) => prompt.includes('delete the branch'))).toEqual([])
+      expect(waiting()).toEqual(left)
+      expect(w.store.getThread(thread.id)?.archivedAt).toBeDefined()
     })
   })
 

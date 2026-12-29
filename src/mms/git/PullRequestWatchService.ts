@@ -877,7 +877,8 @@ export class PullRequestWatchService extends EventEmitter {
   private ineligible(threadId: string, entry: Sidecar): PullRequestWatchEnd | 'off' | null {
     const thread = this.deps.threads.getThread(threadId)
     if (!thread || !this.deps.isAvailable(threadId)) return 'trashed'
-    if (thread.archivedAt) return 'archived'
+    // An `event` watch is the automation's, which wakes an archived thread.
+    if (thread.archivedAt && entry.mode !== 'event') return 'archived'
     const link = thread.pullRequest
     if (!link || !sameLinkedPullRequest(link, entry.pr)) return 'unlinked'
     if (entry.mode === 'off') return 'off'

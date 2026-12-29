@@ -200,7 +200,7 @@ import { ThreadExpiryService } from './lifecycle/ThreadExpiryService'
 import { ThreadHideService } from './lifecycle/ThreadHideService'
 import { IncognitoThreadReaper, type IncognitoRootState } from './lifecycle/IncognitoThreadReaper'
 import { threadAncestors } from './secrets/threadAncestors'
-import { threadFolderGoesForGood, threadFolderIncognito, threadFolderIncognitoRoot, threadFolderRoot } from './data/expiredThreads'
+import { threadFolderGoesForGood, threadFolderIncognito, threadFolderIncognitoRoot, threadFolderMeta, threadFolderRoot } from './data/expiredThreads'
 import { DomainHandlerRegistry, DomainRpcError } from './protocol/domainRegistry'
 import type { ThreadRouterPort } from './protocol/threadRouterPort'
 import type { BotRouterPort } from './protocol/botRouterPort'
@@ -1809,7 +1809,6 @@ export class MmsProfileServices {
       },
       threadMode: (threadId) => this.orchestrator.threadPermissionMode(threadId),
       jobRefusal: (mode, job) => this.orchestrator.jobRefusal(mode, job),
-      reuseThread: (job, name) => this.threads.ensureExecutionThread(`automation-thread:${job.id}`, name.slice(0, 120), job.projectId, undefined, { permissionMode: job.permissionMode }),
       ...(runs ? { meta: { get: (jobId: string) => runs.meta(jobId), set: (jobId: string, meta: { originThreadId?: string; context?: string }) => runs.setMeta(jobId, meta), move: (from: string, to: string) => runs.moveMeta(from, to) } } : {})
     })
     this.orchestrator.setAutomationTools({
@@ -2343,8 +2342,12 @@ export class MmsProfileServices {
     // Retry clears why a thread's worktree could not be set up: a bot's job still open on its failed run (a restart lost
     // the run's end) reads it first and ends with why, and the retried run's work opens a follow-up job.
     this.orchestrator.on('setup-retry', (payload: { threadId: string }) => this.personalBots?.checkJobs(payload.threadId))
-    // Any Stop that reaches a thread, and every subagent below it, ends its watch at once.
-    this.orchestrator.on('threads-stopped', (payload: { threadIds: string[] }) => this.pullRequestWatch.onStopped(payload.threadIds))
+    // Any Stop that reaches a thread, and every subagent below it, ends its watch at once. An archive is one too. An
+    // automation that wakes on the thread's pull request goes on: it gets a watch of its own again.
+    this.orchestrator.on('threads-stopped', (payload: { threadIds: string[] }) => {
+      this.pullRequestWatch.onStopped(payload.threadIds)
+      for (const threadId of payload.threadIds) this.syncThreadEventWatch(threadId)
+    })
     // An archived thread's watch ends as archived, not as stopped (`OrchestratorService.archiveThread`).
     this.orchestrator.on('thread-archived', (payload: { threadId: string }) => this.pullRequestWatch.onEnded(payload.threadId, 'archived'))
     // Thread-event automations wake on their pull request's activity, never on what their own run caused.
@@ -2648,8 +2651,9 @@ export class MmsProfileServices {
    * What a deleted thread keeps outside its folder, removed before the folder (`ThreadDeleteDeps.removeOwnData`): an Undo
    * release it prepared is let go, its copies go (`releaseDeletedThreadCopies`), its browser's tabs close and its site
    * data goes, an incognito chat's or an expired thread's snapshots go with it (a person's delete keeps them, as it keeps
-   * the work), and its scheduled jobs, workflow records and scratch folders go (`removeThreadOwnData`). Each part is
-   * tried whatever the others did; what is left keeps the thread in the trash for the next try.
+   * the work), and its workflow records, scratch folders and the scheduled jobs that end with it go
+   * (`removeThreadOwnData`). Each part is tried whatever the others did; what is left keeps the thread in the trash for
+   * the next try.
    */
   private async removeDeletedThreadData(taskId: string, location: string): Promise<void> {
     // A release left prepared would keep its receipt reserved in the repository for good; one that can't be reached
@@ -2666,7 +2670,7 @@ export class MmsProfileServices {
     if (threadFolderGoesForGood(location)) {
       await remove('snapshots', () => releaseThreadSnapshots(location, undefined, { discardAuthorized: true, ...(threadFolderIncognito(location) ? { removeNow: true } : {}) }))
     }
-    await remove('scheduled jobs and workflow records', () => removeThreadOwnData({ profileId: this.profileId, profileHome: this.homeDir, lifecycleRoot: this.threads.lifecycleStore.root, jobs: this.scheduled }, taskId))
+    await remove('scheduled jobs and workflow records', () => removeThreadOwnData({ profileId: this.profileId, profileHome: this.homeDir, lifecycleRoot: this.threads.lifecycleStore.root, thread: threadFolderMeta(location), jobs: this.scheduled }, taskId))
     if (left.length) throw leftBehindError(left)
   }
 
