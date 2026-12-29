@@ -340,7 +340,7 @@ async function runDefaultScenario() {
     await picture('startup-recovered')
   }, { stops: true })
 
-  // The header says "Can’t check who can read this" also while it still asks, so only what it says later tells.
+  // Until the first answer the header says something else. Only the names of all who can read it prove the answer.
   await check('after the restart the channel header says who can read it', async () => {
     const start = Date.now()
     const took = () => `${Date.now() - start} ms`
@@ -349,7 +349,7 @@ async function runDefaultScenario() {
     const read = desktop.request('groups.audience', { groupId, channelId: designId }).then((reply) => `OK, ${reply.readers.length} readers`, (error) => 'refused: ' + error.message).then((said) => `${said}, after ${took()}`)
     const changed = await until('the header says who can read it', 15_000, async () => {
       const now = await header()
-      return now && !now.includes('check who can read') ? now : undefined
+      return ['You', BOT, 'Jo', 'Sam'].every((name) => now.includes(name)) ? now : undefined
     }).then((now) => `"${now}" after ${took()}`, () => undefined)
     await picture('header-after-restart')
     const seen = `header at first "${first}", then ${changed ?? `"${await header()}" still after ${took()}`}; groups.audience ${await read}`
