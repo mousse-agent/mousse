@@ -16,9 +16,9 @@ let root: Root
 let host: HTMLElement
 let pointAt: Element | null = null
 
-function Sidebar({ enabled = true, opened = null }: { enabled?: boolean; opened?: SidebarSection | null }) {
+function Sidebar({ enabled = true, opened = null, held = false }: { enabled?: boolean; opened?: SidebarSection | null; held?: boolean }) {
   const aside = useRef<HTMLElement>(null)
-  const focus = useSectionFocus(aside, enabled, opened)
+  const focus = useSectionFocus(aside, enabled, opened, held)
   return createElement('div', null,
     createElement('aside', { ref: aside, 'data-section-focus': focus ?? undefined },
       createElement('div', { className: 'threads-sidebar-scroll' },
@@ -62,7 +62,7 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-function show(props: { enabled?: boolean; opened?: SidebarSection | null } = {}) {
+function show(props: { enabled?: boolean; opened?: SidebarSection | null; held?: boolean } = {}) {
   act(() => root.render(createElement(Sidebar, props)))
   // The heading sits at 200–228px; rows are far from it unless a test moves the pointer there.
   $('heading').getBoundingClientRect = () => ({ top: 200, bottom: 228, left: 0, right: 300, width: 300, height: 28, x: 0, y: 200, toJSON: () => ({}) })
@@ -153,6 +153,43 @@ it('grows Working while the keyboard is on one of its threads, over a hover stil
   // The pointer left, the keyboard did not: it stays grown.
   expect(focus()).toBe('working')
   act(() => $('outside').focus())
+  expect(focus()).toBeNull()
+})
+
+it.each([
+  { closedOver: 'work-row', then: 'working' },
+  { closedOver: 'outside', then: null }
+])('keeps Working grown while a row’s menu is open, then goes by the pointer: over $closedOver', ({ closedOver, then }) => {
+  show()
+  pointer('pointermove', $('work-row'))
+  wait(HOVER_DWELL_MS + SETTLE_MS)
+  expect(focus()).toBe('working')
+  show({ held: true })
+  // Onto the menu, which is outside the sidebar.
+  pointer('pointerleave', aside())
+  pointer('pointermove', $('outside'))
+  wait(HOVER_MAX_MS + SETTLE_MS)
+  expect(focus()).toBe('working')
+  pointer('pointermove', $(closedOver))
+  show({ held: false })
+  wait(HOVER_MAX_MS + SETTLE_MS)
+  expect(focus()).toBe(then)
+})
+
+it('keeps Working grown when the menu takes the keyboard from its row, and opens nothing under an open menu', () => {
+  show()
+  keyboardFocus($('work-row'))
+  show({ held: true })
+  act(() => $('outside').focus())
+  expect(focus()).toBe('working')
+  show({ held: false })
+  wait(10)
+  expect(focus()).toBeNull()
+  wait(SETTLE_MS)
+  // Right-clicked before the hover grew it: the rows do not move under the menu.
+  pointer('pointermove', $('work-row'))
+  show({ held: true })
+  wait(HOVER_MAX_MS + SETTLE_MS)
   expect(focus()).toBeNull()
 })
 
