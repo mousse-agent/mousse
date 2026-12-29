@@ -159,7 +159,7 @@ function ReviewMenu({ page }: { page: PullRequestDetail }) {
             ))}
           </ul>
         )}
-        <div role="radiogroup" aria-label="Decision">
+        <div role="radiogroup" aria-label="Decision" data-mousse-decision="">
           {choices.map((choice) => {
             const off = own && choice.verdict !== 'comment'
             return (
