@@ -892,7 +892,17 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
             : `${added.botName} was added, but it couldn’t be put in ${where}. You can add it there from the channel.`}
         </p>
       ) : !value ? (
-        failed ? <p role="alert">Can’t show your bots right now.</p> : <DelayedLoader size="small" label="Loading" />
+        // A read that can pass is asked again by itself, with growing pauses; Retry asks now.
+        failed ? (
+          <p role="alert">
+            {isRefusal(failed) ? 'Can’t show your bots right now.' : 'Can’t show your bots right now. Retrying…'}{' '}
+            <button type="button" className="group-approval-quiet" onClick={reload}>
+              Retry
+            </button>
+          </p>
+        ) : (
+          <DelayedLoader size="small" label="Loading" />
+        )
       ) : !bots.length ? (
         <p>All of your bots are here already.</p>
       ) : (
