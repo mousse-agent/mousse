@@ -378,7 +378,7 @@ describe('groups.watch', () => {
     await groups.close()
   })
 
-  it('answers every idle pass.needed of a burst far above the old 16, one at a time and in order', async () => {
+  it('answers every idle pass.needed of a burst far above the old 16, one at a time, in order and once', async () => {
     const { child, groups } = await started()
     let release!: () => void
     const held = new Promise<void>((resolve) => (release = resolve))
@@ -390,6 +390,8 @@ describe('groups.watch', () => {
     await watched(child, groups, [])
     const keys = Array.from({ length: 40 }, (_, i) => '04' + i.toString(16).padStart(2, '0').repeat(64))
     for (const devicePublicKey of keys) child.receive({ ev: 'pass.needed', purpose: 'open', groupId, spaceId: groupId, devicePublicKey })
+    // The same renewal again while it still waits is answered by the one waiting.
+    for (const devicePublicKey of keys.slice(5, 10)) child.receive({ ev: 'pass.needed', purpose: 'open', groupId, spaceId: groupId, devicePublicKey })
     await tick()
     // The broker still has the first: the others wait their turn, none is dropped.
     expect(supplied).toEqual(keys.slice(0, 1))
@@ -1244,6 +1246,40 @@ describe('a request that failed', () => {
     await vi.advanceTimersByTimeAsync(1000)
     await t.run()
     expect(t.lists()).toBe(1)
+    await t.groups.close()
+  })
+
+  it('lets a request still waiting its turn go when its window closes, and keeps the client and the one in flight', async () => {
+    const t = setup({})
+    const first = t.groups.call('groups.info', { groupId }).catch((e: { code?: string }) => e.code)
+    const closing = new AbortController()
+    const queued = t.groups.call('groups.info', { groupId: other }, closing.signal).catch((e: { code?: string }) => e.code)
+    const third = t.groups.call('groups.info', { groupId }).catch((e: { code?: string }) => e.code)
+    await t.run()
+    const written = t.children[0].requests.at(-1)!
+    closing.abort()
+    expect(await queued).toBe('unavailable')
+    expect(t.children[0].kill).not.toHaveBeenCalled()
+    t.children[0].receive({ re: written.id, error: 'not_found' })
+    expect(await first).toBe('not_found')
+    await vi.advanceTimersByTimeAsync(0)
+    // The one that left was never written: the next one is.
+    const next = t.children[0].requests.at(-1)!
+    expect((next.input as { groupId: string }).groupId).toBe(groupId)
+    t.children[0].receive({ re: next.id, error: 'not_found' })
+    expect(await third).toBe('not_found')
+    expect(t.children[0].requests.filter((r) => r.op === 'groups.info')).toHaveLength(2)
+    await t.groups.close()
+  })
+
+  it('still ends the client when a request it already has is taken back', async () => {
+    const t = setup({})
+    const closing = new AbortController()
+    const written = t.groups.call('groups.info', { groupId }, closing.signal).catch((e: { code?: string }) => e.code)
+    await t.run()
+    closing.abort()
+    expect(await written).toBe('unavailable')
+    expect(t.children[0].kill).toHaveBeenCalled()
     await t.groups.close()
   })
 

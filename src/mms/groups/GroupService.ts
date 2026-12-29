@@ -344,7 +344,8 @@ class Session {
     input: unknown,
     requireChat: boolean,
     valid: (value: unknown) => value is T,
-    guard?: GroupSendGuard
+    guard?: GroupSendGuard,
+    signal?: AbortSignal
   ): Promise<{ result: T; events: PassNeeded[] }> {
     let capabilities: GroupCapability[]
     try {
@@ -366,7 +367,7 @@ class Session {
       const { includeLook: _, ...plain } = input as GroupCalls['groups.info'][0]
       sent = plain
     }
-    const reply = await this.exchange(method, sent, valid, guard && (() => withdrawn(guard)))
+    const reply = await this.exchange(method, sent, valid, guard && (() => withdrawn(guard)), signal)
     if (this.stopped) throw failure()
     return reply
   }
@@ -447,29 +448,53 @@ class Session {
     op: GroupMethod | ManagedOp | PrivateOp | PublicationOp | CalendarOperation | DraftOp | 'groups.wake.take' | 'groups.audience' | 'hello' | typeof GROUP_WATCH | typeof GROUP_UNWATCH,
     input: unknown,
     valid: (value: unknown) => value is T,
-    hold?: Pending['hold']
+    hold?: Pending['hold'],
+    signal?: AbortSignal
   ): Promise<{ result: T; events: PassNeeded[] }> {
-    return new Promise((resolve, reject) =>
-      this.enqueue(op, input, {
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) return reject(failure())
+      const abort = () => pending && this.withdraw(pending)
+      const done = () => signal?.removeEventListener('abort', abort)
+      const pending = this.enqueue(op, input, {
         accept(value, events) {
+          done()
           if (!valid(value)) throw failure()
           resolve({ result: value, events })
         },
-        reject,
+        reject(error) {
+          done()
+          reject(error)
+        },
         hold
       })
-    )
+      if (pending) signal?.addEventListener('abort', abort, { once: true })
+    })
   }
 
-  private enqueue(op: string, input: unknown, settle: Pick<Pending, 'accept' | 'reject' | 'hold'>) {
+  /**
+   * A request nobody waits for any more. One still waiting its turn only leaves the queue: the others go on. One the client
+   * already has ends this client, as its answer could not be told from the next one's.
+   */
+  private withdraw(pending: Pending) {
+    const at = this.queue.indexOf(pending)
+    if (at < 0) return
+    if (at === 0 && this.timer) return this.stop()
+    this.queue.splice(at, 1)
+    pending.reject(failure())
+    this.dispatch()
+  }
+
+  private enqueue(op: string, input: unknown, settle: Pick<Pending, 'accept' | 'reject' | 'hold'>): Pending | undefined {
     if (this.stopped || this.next > 0xffffffff) {
       this.stop()
       settle.reject(failure())
       return
     }
     const id = this.next++
-    this.queue.push({ id, op, queued: Date.now(), events: [], frame: () => command(id, op, input, { replyParts: this.inParts, requestParts: this.asksInParts }), ...settle })
+    const pending: Pending = { id, op, queued: Date.now(), events: [], frame: () => command(id, op, input, { replyParts: this.inParts, requestParts: this.asksInParts }), ...settle }
+    this.queue.push(pending)
     this.dispatch()
+    return pending
   }
 
   private dispatch() {
@@ -794,7 +819,7 @@ export class GroupService {
   })
   readonly delegationWakes: DelegationWakes
   private readonly watches = new Map<string, Watch>()
-  private readonly passQueues = new Map<Session, { chain: Promise<void>; pending: number }>()
+  private readonly passQueues = new Map<Session, { chain: Promise<void>; pending: number; waiting: Set<string> }>()
   private readonly discoveredIds = new Set<string>()
   /** The windows (`connection`) that nobody can see now. */
   private readonly away = new Set<string>()
@@ -961,10 +986,7 @@ export class GroupService {
     }
     const inFlight = this.inFlight
     inFlight.active++
-    const cancel = () => session.stop()
     const since = this.messages?.epoch ?? 0
-
-    signal?.addEventListener('abort', cancel)
     const allowEnrolledHandle =
       (method === 'groups.info' || method === 'groups.open') &&
       'groupId' in input &&
@@ -973,7 +995,8 @@ export class GroupService {
     const valid = (value: unknown): value is GroupCalls[M][1] =>
       validReply(method, input, value, allowEnrolledHandle)
     try {
-      const result = await this.passing(session, method, input, requireChat, valid, guard)
+      // A window that closes takes back what it asked: still waiting, it just leaves the queue (`Session.withdraw`).
+      const result = await this.passing(session, method, input, requireChat, valid, guard, signal)
       // The server has it, whoever still waits for this answer.
       this.settle(method, result)
       if (this.disposed || signal?.aborted || this.session !== session) throw failure()
@@ -1005,7 +1028,6 @@ export class GroupService {
       if (!signal?.aborted) this.failedOnce(this.session === session ? session : undefined, input, error)
       throw error
     } finally {
-      signal?.removeEventListener('abort', cancel)
       inFlight.active--
     }
   }
@@ -1477,11 +1499,16 @@ export class GroupService {
     if (!broker || this.disposed || this.session !== session) return
     let entry = this.passQueues.get(session)
     if (!entry) {
-      entry = { chain: Promise.resolve(), pending: 0 }
+      entry = { chain: Promise.resolve(), pending: 0, waiting: new Set() }
       this.passQueues.set(session, entry)
     }
+    // The same renewal already waiting answers this one too: a broker that is slow does not collect copies.
+    const same = JSON.stringify(event)
+    if (entry.waiting.has(same)) return
+    entry.waiting.add(same)
     entry.pending++
     const run = async () => {
+      entry!.waiting.delete(same)
       try {
         if (!this.disposed && this.session === session && this.broker === broker) await broker([event])
       } catch {
@@ -1610,7 +1637,8 @@ export class GroupService {
     input: unknown,
     requireChat: boolean,
     valid: (value: unknown) => value is T,
-    guard?: GroupSendGuard
+    guard?: GroupSendGuard,
+    signal?: AbortSignal
   ): Promise<T> {
     let renewed = false
     // Even a device with one private server may be adding a device that knows several.
@@ -1618,7 +1646,7 @@ export class GroupService {
     let sent = deviceList ? { ...(input as object), includeServer: true } : input
     for (;;) {
       try {
-        const { result, events } = await session.call(op, sent, requireChat, valid, guard)
+        const { result, events } = await session.call(op, sent, requireChat, valid, guard, signal)
         if (events.length && this.broker) void this.broker(events).catch(() => undefined)
         return result
       } catch (error) {
