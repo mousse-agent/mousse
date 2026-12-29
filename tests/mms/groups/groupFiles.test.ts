@@ -64,10 +64,10 @@ function service() {
       case 'groups.features':
         return { result: { methods: server.offers ? [...GROUP_FILE_OPS] : [] } }
       case 'groups.files.begin': {
-        const uploadId = createHash('sha256').update(input.sha256 + input.size).digest('hex').slice(0, 32)
+        const uploadId = createHash('sha256').update([input.channelId, input.sha256, input.size, input.name, input.type].join('\0')).digest('hex').slice(0, 32)
         const upload = server.uploads.get(uploadId) ?? { sha256: input.sha256, size: Number(input.size), bytes: Buffer.alloc(0) }
         server.uploads.set(uploadId, upload)
-        // As mousse-spaces 509d9f6 answers.
+        // As mousse-spaces answers: another name or type is another upload, and the same file again is the same one.
         return { result: { uploadId, offset: String(upload.bytes.length), complete: upload.bytes.length === upload.size } }
       }
       case 'groups.files.part': {
@@ -158,6 +158,22 @@ it.each([['empty', 0], ['one byte', 1], ['exactly one piece', GROUP_FILE_CHUNK],
   await window.send(1)
   expect(server.sent).toHaveLength(1)
   expect(server.sent[0]!.files.map((file) => file.equals(bytes) || file.toString())).toEqual([true, 'second'])
+  expect(kept()).toEqual([])
+  await run.stop()
+})
+
+it('sends the same file twice, and the same bytes under another name, each in its place and uploaded no more than needed', async () => {
+  const { server, start } = service()
+  const run = start()
+  const window = run.window('w')
+  await window.list()
+  const twice = [await window.add(large), await window.add(large), await window.add(large, 'copy.pdf')]
+  await window.save(1, twice)
+  server.fail.set('groups.send', { code: 'unavailable', lost: true })
+  await expect(window.send(1)).rejects.toEqual(refused('unavailable'))
+  await window.send(1)
+  expect(server.sent.map((one) => one.files.map((file) => file.equals(large)))).toEqual([[true, true, true]])
+  expect(server.parts).toBe(6)
   expect(kept()).toEqual([])
   await run.stop()
 })
