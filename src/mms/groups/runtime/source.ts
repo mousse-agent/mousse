@@ -121,13 +121,18 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
       const owner = !registered && session.rights && sealed && !sealed.lifetime.aborted && session.personal.length
         ? await groups.liveOwner?.(groupId, session, sealed.lifetime) : undefined
       const personal = registered ?? owner?.port
+      const watch = session.watch
       if (personal) {
-        scoped = personalManagement(id, groupId, personal, scoped, owner && session.watch ? {
-          watch: session.watch, ownerKey: owner.ownerKey, still: session.still,
+        let renewDeadline: number | undefined
+        scoped = personalManagement(id, groupId, personal, scoped, owner && watch ? {
+          watch, ownerKey: owner.ownerKey, still: session.still,
           async renew(abort) {
+            // Wait for the original watch to finish renewing before capturing the next epoch.
+            renewDeadline ??= Date.now() + 10_000
+            if (!await groups.watchReady(groupId, watch, abort, renewDeadline - Date.now())) return
             const next = await groups.permissionSession(groupId, abort)
             // A revocation this answer shows ends it, even if the session has ended meanwhile too.
-            if (!next?.watch || next.watch !== session.watch || !next.rights ||
+            if (!next?.watch || next.watch !== watch || !next.rights ||
                 session.personal.some(key => !next.personal.includes(key)) ||
                 session.methods.some(key => !next.methods.includes(key))) return
             if (!next.still()) {

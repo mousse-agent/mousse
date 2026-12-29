@@ -415,49 +415,6 @@ it('reacquires a reader interrupted with withdrawn during confirmation without r
   expect([...first.writes, ...fresh.writes]).toEqual(['add'])
 })
 
-it('waits briefly between unavailable renewal attempts and recovers without repeating admission', async () => {
-  vi.useFakeTimers()
-  try {
-    const { first, fresh, next, renewal, write } = addingAcrossEvent()
-    let calls = 0
-    renewal.renew = async () => {
-      if (++calls === 1) throw new DomainRpcError('unavailable', 'watch renewing')
-      return next
-    }
-    const pending = write()
-    await vi.advanceTimersByTimeAsync(0)
-    expect(calls).toBe(1)
-    await vi.advanceTimersByTimeAsync(150)
-    await expect(pending).resolves.toEqual({ botId, placed: true })
-    expect(calls).toBe(2)
-    expect([...first.writes, ...fresh.writes]).toEqual(['add'])
-  } finally {
-    vi.useRealTimers()
-  }
-})
-
-it('stops waiting during unavailable backoff as soon as the caller aborts', async () => {
-  vi.useFakeTimers()
-  try {
-    const { first, fresh, caller, renewal, write } = addingAcrossEvent()
-    let calls = 0
-    renewal.renew = async () => {
-      calls++
-      throw new DomainRpcError('unavailable', 'watch renewing')
-    }
-    const pending = write()
-    const outcome = expect(pending).rejects.toMatchObject({ code: 'cannot_check' })
-    await vi.advanceTimersByTimeAsync(0)
-    expect(calls).toBe(1)
-    caller.abort()
-    await outcome
-    expect(calls).toBe(1)
-    expect([...first.writes, ...fresh.writes]).toEqual(['add'])
-  } finally {
-    vi.useRealTimers()
-  }
-})
-
 it.each([['unavailable', 4, 'cannot_check'], ['withdrawn', 4, 'cannot_check'], ['access_denied', 1, 'access_denied']] as const)(
   'bounds confirmation after %s while acquiring the reader',
   async (code, attempts, expected) => {
@@ -570,18 +527,19 @@ function sourceAddingAcrossEvents() {
   const permissionSession = vi.spyOn(service, 'permissionSession')
   const privateSession = vi.spyOn(service, 'privateSession')
   const liveOwner = vi.spyOn(service, 'liveOwner')
+  const watchReady = vi.spyOn(service, 'watchReady').mockResolvedValue(true)
   vi.spyOn(service, 'requestSession').mockResolvedValue(undefined)
   const source = groupPermissionSource(async () => service)
-  const runAdd = async () => {
+  const runAdd = async (caller?: AbortSignal) => {
     const handlers = await source.resolve('p', groupId)
     const { snapshotId } = await handlers['groups.personal.list']!({ groupId })
     return handlers['groups.personal.add']!({
       ...add, snapshotId, privateAnswers: [{ kind: 'person', memberId }]
-    })
+    }, caller)
   }
   return {
     service, watch, first, fresh, admitted, makeSession, makeOwner,
-    permissionSession, privateSession, liveOwner, runAdd,
+    permissionSession, privateSession, liveOwner, watchReady, runAdd,
     firstSession: () => makeSession(() => firstStill)
   }
 }
@@ -696,5 +654,67 @@ it.each(['rights-revoked', 'other-owner'] as const)(
     expect(f.fresh.writes).toEqual([])
     expect(f.admitted).not.toHaveBeenCalled()
     await f.service.close()
+  }
+)
+
+it.each(['ready-late', 'replaced', 'aborted', 'deadline'] as const)(
+  'waits for the original watch to become ready during confirmation (%s)',
+  async scenario => {
+    vi.useFakeTimers()
+    try {
+      const f = sourceAddingAcrossEvents()
+      f.watchReady.mockRestore()
+      const sessionObj = { close: async () => {} }
+      let finishReady!: () => void
+      const ready = new Promise<void>(resolve => { finishReady = resolve })
+      const realWatch = {
+        watchId: '1', revision: '7', windows: new Set(['win']),
+        renewing: true, replacing: undefined as unknown, leaving: undefined as unknown, notLive: undefined as unknown,
+        session: sessionObj, ready
+      }
+      const internals = f.service as unknown as {
+        session: object
+        watches: Map<string, typeof realWatch>
+      }
+      internals.session = sessionObj
+      internals.watches.set(groupId, realWatch)
+      f.permissionSession
+        .mockResolvedValueOnce(f.makeSession(() => f.first.lifetime.signal.aborted === false, { watch: realWatch }))
+        .mockResolvedValueOnce(f.makeSession(() => true, { watch: realWatch }))
+      f.privateSession
+        .mockResolvedValueOnce({ lifetime: f.first.lifetime.signal, call: vi.fn() })
+        .mockResolvedValueOnce({ lifetime: f.fresh.lifetime.signal, call: vi.fn() })
+      f.liveOwner
+        .mockResolvedValueOnce(f.makeOwner(f.first.port))
+        .mockResolvedValueOnce(f.makeOwner(f.fresh.port))
+      const caller = new AbortController()
+      const pending = f.runAdd(caller.signal)
+      const outcome = scenario === 'ready-late'
+        ? expect(pending).resolves.toEqual({ botId, placed: true })
+        : expect(pending).rejects.toMatchObject({ code: 'cannot_check' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(f.permissionSession).toHaveBeenCalledTimes(1)
+      if (scenario === 'ready-late') {
+        await vi.advanceTimersByTimeAsync(1500)
+        expect(f.permissionSession).toHaveBeenCalledTimes(1)
+        realWatch.renewing = false
+        finishReady()
+      } else if (scenario === 'replaced') {
+        internals.watches.set(groupId, { ...realWatch, watchId: '2', renewing: false })
+        finishReady()
+      } else if (scenario === 'aborted') {
+        caller.abort()
+      } else {
+        await vi.advanceTimersByTimeAsync(10_000)
+      }
+      await outcome
+      expect(f.permissionSession).toHaveBeenCalledTimes(scenario === 'ready-late' ? 2 : 1)
+      expect(f.first.writes).toEqual(['add'])
+      expect(f.fresh.writes).toEqual([])
+      expect(f.admitted).toHaveBeenCalledTimes(scenario === 'ready-late' ? 1 : 0)
+      await f.service.close()
+    } finally {
+      vi.useRealTimers()
+    }
   }
 )

@@ -276,6 +276,7 @@ it.each(['rights-revoked', 'other-owner', 'authorized-committed', 'persistent-de
       .mockResolvedValueOnce(makeSession(() => s0Still))
       .mockResolvedValueOnce(makeSession(() => true))
       .mockResolvedValueOnce(makeSession(() => true, scenario !== 'rights-revoked'))
+    vi.spyOn(service, 'watchReady').mockResolvedValue(true)
     let readerIdx = 0
     vi.spyOn(service, 'privateSession').mockImplementation(async () => ({
       lifetime: readers[readerIdx++]!.signal, call: vi.fn()

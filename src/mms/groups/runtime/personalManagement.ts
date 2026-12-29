@@ -49,15 +49,6 @@ function check(ok: unknown, code = 'cannot_check'): asserts ok {
 
 const id = (value: string) => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value)
 
-function pause(ms: number, signal: AbortSignal): Promise<void> {
-  if (signal.aborted) return Promise.resolve()
-  return new Promise(resolve => {
-    const done = () => { clearTimeout(timer); signal.removeEventListener('abort', done); resolve() }
-    const timer = setTimeout(done, ms)
-    signal.addEventListener('abort', done, { once: true })
-  })
-}
-
 export function personalManagement(profileId: string, groupId: string, port: PersonalManagementPort,
   ordinary: GroupPermissionHandlers, renewal?: PersonalRenewal): GroupPermissionHandlers {
   const { memberId, stay, lifetime } = port
@@ -242,12 +233,7 @@ export function personalManagement(profileId: string, groupId: string, port: Per
       try {
         reader = await scope.renew(request)
       } catch (error) {
-        if (error instanceof DomainRpcError && (error.code === 'unavailable' || error.code === 'withdrawn') && !request.aborted) {
-          // A watch renewing/replacing causes permissionSession to throw unavailable in 0 ms;
-          // space retries briefly so all attempts are not burned in the same tick.
-          if (error.code === 'unavailable' && left > 1) await pause(150 * (2 ** (4 - left)), request)
-          continue
-        }
+        if (error instanceof DomainRpcError && (error.code === 'unavailable' || error.code === 'withdrawn') && !request.aborted) continue
         throw error
       }
       check(reader && reader.watch === watch && reader.ownerKey === ownerKey)
