@@ -1,3 +1,4 @@
+import type { GroupDraftFile, GroupMessageFile } from './groupFiles'
 import type { GroupMessageMark, GroupPermissionEvent, GroupPermissionMethod } from './groupPermissions'
 
 export type ChannelSummary = {
@@ -63,6 +64,9 @@ export type GroupPage = Channel & {
     mentions?: string[]
     /** One of the `clientMessageIds` asked about: the client matched this message to its own record of that send. */
     clientMessageId?: string
+    files?: GroupMessageFile[]
+    /** The text only stands in for the files, for an app that knows none: it is not shown. */
+    fallback?: true
     mark?: GroupMessageMark
   }[]
 }
@@ -108,7 +112,20 @@ export function isGroupMessageText(value: unknown): value is string {
  * `createdAt` (Unix ms) makes a send recoverable (`groups.send.recoverable`): repeated unchanged, the client knows it
  * again even after it lost its own record. It is there from the first attempt on, or never.
  */
-export type GroupSend = Channel & { clientMessageId: string; text: string; mentions: string[]; createdAt?: number }
+export type GroupSend = Channel & {
+  clientMessageId: string
+  /** Blank only with `files`. */
+  text: string
+  mentions: string[]
+  createdAt?: number
+  /** Kept on this computer (`groups.files.stage`), so only a message that is kept too (`groups.unsent.save`) has any. */
+  files?: GroupDraftFile[]
+}
+/** The request the Group's client gets: its files are uploaded and named by their upload. */
+export type GroupSendRequest = Omit<GroupSend, 'files'> & { files?: string[] }
+/** Whether a message with this text can be sent: it needs words or a file. */
+export const isGroupMessageBody = (text: unknown, files: readonly unknown[] | undefined): text is string =>
+  isGroupMessageText(text) || (!!files?.length && typeof text === 'string' && !/\P{White_Space}/u.test(text) && !groupMessageTooLong(text))
 /** A send that is kept on this computer until it is confirmed. */
 export type KeptGroupSend = GroupSend & { createdAt: number }
 export type GroupReceipt = Channel & {
@@ -177,7 +194,7 @@ export type GroupCalls = {
   'groups.info': [Group & { includeLook?: true }, GroupInfo]
   'groups.channels.info': [Channel, ChannelInfo]
   'groups.open': [Channel & AskSent & { after?: string; includeMeta?: true }, GroupPage]
-  'groups.send': [GroupSend, GroupReceipt]
+  'groups.send': [GroupSendRequest, GroupReceipt]
 } & GroupEditCalls &
   GroupBotCalls &
   GroupServerCalls &

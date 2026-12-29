@@ -1730,6 +1730,10 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'A Group message that is not sent yet waits on the computer it was written on, for its owner; only a local window may save, read, send or remove it.'
   },
   {
+    methods: ['groups.files.offered', 'groups.files.stage', 'groups.files.write', 'groups.files.unstage', 'groups.files.upload', 'groups.files.read'],
+    reason: 'Files of a Group message are sealed on the computer it is written on and read with that computer’s own access; only a local window may add, send or read them.'
+  },
+  {
     methods: ['groups.away'],
     reason: 'A local window says whether anyone can see it, which is about its own connection only.'
   },

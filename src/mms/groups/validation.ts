@@ -1,8 +1,10 @@
 import type { ResponderCalls } from '../../shared/groupResponders'
 import type { GroupAudience, GroupPermissionCalls, GroupPermissionMethod } from '../../shared/groupPermissions'
 import { validDraftInput } from './private/drafts'
+import { GROUP_FILE_CHUNK, isGroupFileName, isGroupFileSize, isGroupFileType, type GroupFileCalls, type GroupFileMethod } from '../../shared/groupFiles'
 import { GROUP_HISTORY_LIMIT } from '../../shared/groupHistory'
 import {
+  isGroupMessageBody,
   isGroupMessageText as text,
   GROUP_CHAT_METHODS,
   GROUP_SENT_IDS,
@@ -145,7 +147,14 @@ const bot = exact(
   { look, inactive: (v) => v === true }
 )
 const messageFields = { messageId: id, sequence, memberId: id, text }
-const messageDetails = { botId: id, mentions: list(id, undefined, 32) }
+const sha256: Rule = (v) => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v)
+const index: Rule = (v) => Number.isSafeInteger(v) && (v as number) >= 0
+const fileInfo = { name: isGroupFileName, type: isGroupFileType, size: isGroupFileSize }
+/** The files of a message, in their order. */
+export const validMessageFiles: Rule = (v) =>
+  Array.isArray(v) && v.length > 0 && v.every((file, at) => exact({ ...fileInfo, index, sha256 })(file) && file.index === at)
+const draftFiles: Rule = (v) => Array.isArray(v) && v.length > 0 && list(exact({ ...fileInfo, fileId: id }), 'fileId', ANY)(v)
+const messageDetails = { botId: id, mentions: list(id, undefined, 32), files: validMessageFiles, fallback: (v: unknown) => v === true }
 const message = exact(messageFields, messageDetails)
 const askSent = { clientMessageIds: list(id, undefined, GROUP_SENT_IDS) }
 // Client operation tokens: 1-128 ASCII letters, digits or `-_:.` (the child's journal key).
@@ -513,13 +522,17 @@ const transferOutputs = {
 const sendFields = {
   ...channel,
   clientMessageId: id,
-  text,
+  text: (v: unknown) => typeof v === 'string',
   mentions: inputList(id, undefined, 32)
 }
+/** A message to be sent, whose text can be blank when it has files. */
+const sendWith = (required: Fields, files: Rule, optional: Fields = {}): Rule => (v) =>
+  exact({ ...sendFields, ...required }, { ...optional, files })(v) &&
+  isGroupMessageBody((v as { text: string }).text, (v as { files?: unknown[] }).files)
 /** When a message was written (Unix ms). */
 const written: Rule = (v) => Number.isSafeInteger(v) && (v as number) >= 1
 const shownName: Rule = (v) => typeof v === 'string' && v.length <= 1000
-const unsentFields = { input: exact({ ...sendFields, createdAt: written }), myMemberId: id, groupName: shownName, channelName: shownName }
+const unsentFields = { input: sendWith({ createdAt: written }, draftFiles), myMemberId: id, groupName: shownName, channelName: shownName }
 const unsentState: Rule = (v) => v === 'queued' || v === 'failed'
 const unsentMessage = exact({ ...unsentFields, order: written, state: unsentState, maybe: flag }, { after: count })
 /** A message as it is kept (`UnsentMessages`). */
@@ -535,6 +548,37 @@ const unsentInputs: Record<GroupUnsentMethod, Rule> = {
 export const validUnsentInput = <M extends GroupUnsentMethod>(method: M, value: unknown): value is GroupUnsentCalls[M][0] =>
   Object.hasOwn(unsentInputs, method) && unsentInputs[method](value)
 
+const uploadId: Rule = (v) => typeof v === 'string' && /^[a-f0-9]{16,128}$/.test(v)
+const base64: Rule = (v) => typeof v === 'string' && v.length <= Math.ceil(GROUP_FILE_CHUNK / 3) * 4 && /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(v)
+const fileInputs: Record<GroupFileMethod, Rule> = {
+  'groups.files.offered': exact(group),
+  'groups.files.stage': exact({ ...channel, ...fileInfo, owner: ownerName }),
+  'groups.files.write': exact({ fileId: id, offset: isGroupFileSize, data: base64 }),
+  'groups.files.unstage': exact({ fileId: id }),
+  'groups.files.upload': exact({ clientMessageId: id }),
+  'groups.files.read': exact({ ...channel, messageId: id, index, offset: isGroupFileSize })
+}
+export const validFileInput = <M extends GroupFileMethod>(method: M, value: unknown): value is GroupFileCalls[M][0] =>
+  Object.hasOwn(fileInputs, method) && fileInputs[method](value)
+
+const uploadStart = exact({ uploadId, offset: isGroupFileSize })
+const uploadPart = exact({ uploadId, offset: isGroupFileSize, complete: flag })
+const fileBytes = exact({ offset: isGroupFileSize, size: isGroupFileSize, sha256, data: base64, more: flag })
+/** Where an upload stands. The client may have more of it than was sent now, never more than there is. */
+export const validUploadStart = (v: unknown, size: string): v is { uploadId: string; offset: string } =>
+  uploadStart(v) && Number((v as { offset: string }).offset) <= Number(size)
+/** The answer to a piece that ended at `end`. */
+export const validUploadPart = (v: unknown, upload: string, end: number, size: string): boolean =>
+  uploadPart(v) && (v as { uploadId: string }).uploadId === upload && Number((v as { offset: string }).offset) === end &&
+  (v as { complete: boolean }).complete === (end === Number(size))
+/** Bytes that follow on from `offset` and end where the file does. */
+export function validFileBytes(v: unknown, offset: string): v is GroupFileCalls['groups.files.read'][1] {
+  if (!fileBytes(v)) return false
+  const read = v as GroupFileCalls['groups.files.read'][1]
+  const end = Number(offset) + Buffer.byteLength(read.data, 'base64')
+  return read.offset === offset && end <= Number(read.size) && read.more === (end < Number(read.size)) && (!read.more || end > Number(offset))
+}
+
 const inputs: Record<GroupMethod, Rule> = {
   'groups.server.review': exact({ locator }),
   'groups.server.trust': exact({ operationId: token, candidateId: hex, fingerprint }),
@@ -546,7 +590,7 @@ const inputs: Record<GroupMethod, Rule> = {
   'groups.info': exact(group, { includeLook: (v) => v === true }),
   'groups.channels.info': exact(channel),
   'groups.open': exact(channel, { after: count, includeMeta: (v) => v === true, ...askSent }),
-  'groups.send': exact(sendFields, { createdAt: written })
+  'groups.send': sendWith({}, (v) => Array.isArray(v) && v.length > 0 && v.every(uploadId), { createdAt: written })
 }
 export const methods = Object.keys(inputs) as GroupMethod[]
 const outputs: Record<GroupMethod, Rule> = {
