@@ -67,6 +67,7 @@ export function responders(api: ReturnType<typeof atlas>) {
     let botId = done.get(change.opId)
     if (!botId) {
       if (change.expectedRevision !== api.group.revision) throw coded('stale_revision')
+      if (change.node && !change.resume && state.elsewhere.get(change.botId ?? '')?.state === 'paused') throw coded('stale_revision')
       const { name, instanceId, model, instructions, allowed, everyone, followUp, look } = change
       botId = change.botId ?? 'made-' + (done.size + 1)
       done.set(change.opId, botId)

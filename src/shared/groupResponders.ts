@@ -61,8 +61,9 @@ export type ResponderComputerCalls = {
    */
   'groups.responders.find': [ResponderPlace & { botId: string }, { bot?: Responder; providers?: LlmProviderOption[]; unchecked?: ResponderComputer[] }]
   'groups.responders.pause': [ResponderPlace & { botId: string; account: string; node?: string }, Record<string, never>]
-  /** As `groups.responders.save`, on `node`, which with a `botId` runs that bot already. A repeat keeps its `opId` and `node`. */
-  'groups.responders.save': [ResponderChange & { node?: string }, { botId: string }]
+  /** As `groups.responders.save`, on `node`, which with a `botId` runs that bot already. A repeat keeps its `opId` and `node`.
+   * There a paused bot is turned on only with `resume`: the person may not see yet that it was paused. */
+  'groups.responders.save': [ResponderChange & { node?: string; resume?: true }, { botId: string }]
 }
 export const RESPONDER_METHODS = [
   'groups.responders.list', 'groups.responders.save', 'groups.responders.pause',

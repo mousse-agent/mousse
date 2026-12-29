@@ -858,7 +858,7 @@ const responderInputs = {
     instanceId: modelPart, model: modelPart,
     instructions: (v) => typeof v === 'string' && v.length <= 2000 && !/[\u0000\p{Cs}]/u.test(v),
     allowed: list(id, undefined, 100)
-  }, { botId: id, everyone: (v) => v === true, followUp: id, look, node })
+  }, { botId: id, everyone: (v) => v === true, followUp: id, look, node, resume: (v) => v === true })
 } satisfies Record<keyof ResponderInputs, Rule>
 
 // A Group bot another of the person's computers asks this one to run, or changes here. Its account, its list of people and
@@ -874,7 +874,7 @@ const computerResponderInputs = {
   'groups.computer.responders.change': exact({
     ...wirePlace, botId: id, opId: id, expectedRevision: count, instanceId: modelPart, model: modelPart,
     instructions: (v) => typeof v === 'string' && v.length <= 2000 && !/[\u0000\p{Cs}]/u.test(v)
-  }, { look }),
+  }, { look, resume: (v) => v === true }),
   'groups.computer.responders.pause': exact({ ...wirePlace, botId: id })
 } satisfies Record<ComputerResponderMethod, Rule>
 

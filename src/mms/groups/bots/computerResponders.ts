@@ -19,7 +19,7 @@ type WirePlace = { spaceId: string; channelId: string; memberId: string }
 type WireSave = WirePlace & Pick<ResponderChange, 'name' | 'instructions' | 'instanceId' | 'model' | 'opId' | 'expectedRevision' | 'look'>
 type WireBot = WirePlace & { botId: string }
 /** A bot that is there keeps its name and its people. */
-type WireChange = WireBot & Omit<WireSave, 'name'>
+type WireChange = WireBot & Omit<WireSave, 'name'> & { resume?: true }
 /** What is told of a bot. Whom it once let in is not. */
 type WireShown = Pick<Responder, 'name' | 'instructions' | 'instanceId' | 'model' | 'look' | 'state'>
 
@@ -79,11 +79,11 @@ export class ServedResponders implements ComputerResponderService {
     }
     if (!bot) throw refusal('not_found')
     const { name, allowed, everyone, followUp } = bot
-    const { opId, expectedRevision, instructions, instanceId, model, look } = asked as Omit<WireChange, 'spaceId'>
+    const { opId, expectedRevision, instructions, instanceId, model, look, resume } = asked as Omit<WireChange, 'spaceId'>
     return responders.save({
       ...place, account, botId, opId, expectedRevision, name, instructions, instanceId, model, allowed,
       ...(everyone ? { everyone } : {}), ...(followUp ? { followUp } : {}), ...(look ? { look } : {})
-    }, still)
+    }, still, resume === true)
   }
 }
 
@@ -225,7 +225,7 @@ export class ComputerResponders {
    * whether that one made the bot, not reaching it now does not make it a no.
    */
   async save(input: Input<'groups.responders.save'>): Promise<{ botId: string }> {
-    const { node, ...change } = input
+    const { node, resume, ...change } = input
     const { opId } = change
     const went = this.uncertain.get(opId)
     if (went !== undefined && went !== node) throw refusal('id_conflict')
@@ -236,8 +236,9 @@ export class ComputerResponders {
     if (change.account !== account) throw refusal('stale_revision')
     const { botId: changed, name, instructions, instanceId, model, expectedRevision, look } = change
     const set = { ...wire, instructions, instanceId, model, opId, expectedRevision, ...(look ? { look } : {}) }
+    if (resume && !changed) throw refusal('invalid_params')
     const [method, sent]: [ComputerResponderMethod, WireSave | WireChange] = changed
-      ? ['groups.computer.responders.change', { ...set, botId: changed }]
+      ? ['groups.computer.responders.change', { ...set, botId: changed, ...(resume ? { resume } : {}) }]
       : ['groups.computer.responders.save', { ...set, name }]
     this.uncertain.set(opId, node)
     let botId: unknown
