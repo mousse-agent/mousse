@@ -120,7 +120,8 @@ export interface ListsState {
   /** Moves when the computer's Settings → Devices change; never the values. */
   devices?: string
   /**
-   * Moves when the computer made, joined, left or deleted a Group, so the reader asks Plus for its Groups again. Random:
+   * Moves when the computer made, joined, left or deleted a Group, so the reader asks Plus for its Groups again, and when
+   * a Group bot that it runs changed. Random:
    * it says nothing of a Group. Only for a reader on the same Mousse ID.
    */
   groups?: string

@@ -48,7 +48,8 @@ loopback address still cannot issue a link.
 - Without the stream (an older Plus or helper, or no connection) Groups are listed when a window opens or comes back, and
   tried again in the same way when that fails. A device that made, joined, left or deleted a Group also tells the
   connected devices of its Mousse ID (`ListsState.groups`, `GroupsMark`), and they ask Plus. That word is random, names
-  no Group and gives no access.
+  no Group and gives no access. It is also said when a Group bot that the computer runs changed, so Agent settings open
+  on another computer read the bot again. Only one with Full there is told anything of it.
 
 ## Reading and sending
 
