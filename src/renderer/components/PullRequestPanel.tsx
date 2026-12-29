@@ -173,15 +173,17 @@ function ReviewerView({ summary, now }: { summary: ReviewerSummary; now: number 
         <span className="pr-panel-badge" data-tone={summary.tone}>{summary.label}</span>
         <span className="pr-panel-time">{facts.join(' · ')}</span>
       </div>
-      <LimitedList
-        name={`reviews:${summary.author}`}
-        items={summary.reviews}
-        initial={PANEL_LIMITS.repliesPerThread}
-        noun={{ one: 'review', many: 'reviews' }}
-        className="pr-panel-reviews"
-        label={`Reviews by ${summary.author}`}
-        render={(review) => <ReviewEntry key={review.id} review={review} now={now} />}
-      />
+      {summary.reviews.length > 0 && (
+        <LimitedList
+          name={`reviews:${summary.author}`}
+          items={summary.reviews}
+          initial={PANEL_LIMITS.repliesPerThread}
+          noun={{ one: 'review', many: 'reviews' }}
+          className="pr-panel-reviews"
+          label={`Reviews by ${summary.author}`}
+          render={(review) => <ReviewEntry key={review.id} review={review} now={now} />}
+        />
+      )}
     </li>
   )
 }

@@ -3,8 +3,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PullRequestMarkdown, openExternalUrl } from '../src/renderer/components/PullRequestMarkdown'
 import { PullRequestPanelView } from '../src/renderer/components/PullRequestPanel'
-import { commentFileLink, commentFileTarget, inlineImageUrl, remarkLink, safeWebUrl, type PullRequestPanelState } from '../src/renderer/components/pullRequestPanelLogic'
-import type { PullRequestComment, PullRequestDetail } from '../src/shared/pullRequests'
+import { commentFileLink, commentFileTarget, inlineImageUrl, remarkLink, safeWebUrl, summarizeReviewers, type PullRequestPanelState } from '../src/renderer/components/pullRequestPanelLogic'
+import type { PullRequestComment, PullRequestDetail, PullRequestReview } from '../src/shared/pullRequests'
 
 const comment = (id: string, patch: Partial<PullRequestComment> = {}): PullRequestComment => ({
   id,
@@ -67,6 +67,22 @@ describe('what the panel shows', () => {
     const html = render({ kind: 'error', message: '<img src=x onerror=alert(1)>', number: 7 })
     expect(html).not.toContain('<img')
     expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;')
+  })
+})
+
+describe('which reviews are listed under a reviewer', () => {
+  it.each<[string, PullRequestReview['state'], string, boolean]>([
+    ['a comment review that only carries line comments', 'commented', '', false],
+    ['one whose text is only an HTML comment', 'commented', '<!-- made by a bot -->\n', false],
+    ['a comment review with words', 'commented', 'Looks close.', true],
+    ['an approval without words', 'approved', '', true],
+    ['a request for changes without words', 'changes_requested', '', true],
+    ['a dismissed review without words', 'dismissed', '', true]
+  ])('%s', (_name, state, body, listed) => {
+    const review: PullRequestReview = { id: 'r1', author: 'grace', authorAssociation: 'MEMBER', state, body, bodyTruncated: false, submittedAt: '2026-10-26T09:00:00Z', edited: false, url: 'https://example.test/r1' }
+    const [summary] = summarizeReviewers([review], [comment('1')])
+    expect(summary.reviews.map(({ id }) => id)).toEqual(listed ? ['r1'] : [])
+    expect(summary).toMatchObject({ verdict: state, reviewCount: 1, lineComments: 1 })
   })
 })
 

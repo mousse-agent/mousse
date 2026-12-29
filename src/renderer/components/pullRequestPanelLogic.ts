@@ -170,7 +170,7 @@ export interface ReviewerSummary {
   reviewCount: number
   /** Line comments this reviewer left. */
   lineComments: number
-  /** Every review of this reviewer, newest first, so the panel lists them under the summary. */
+  /** The reviews listed under the summary, newest first: all but plain comment reviews without words, which only carry line comments. */
   reviews: PullRequestReview[]
 }
 
@@ -219,7 +219,7 @@ export function summarizeReviewers(reviews: readonly PullRequestReview[], commen
       decidedBy,
       reviewCount: list.length,
       lineComments: lineComments.get(author) ?? 0,
-      reviews: newestFirst
+      reviews: newestFirst.filter((review) => review.state !== 'commented' || commentText(review.body) !== '')
     })
   }
   return summaries.sort((a, b) => VERDICT_ORDER.indexOf(a.verdict) - VERDICT_ORDER.indexOf(b.verdict) || (a.author < b.author ? -1 : a.author > b.author ? 1 : 0))
