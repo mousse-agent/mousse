@@ -301,6 +301,7 @@ export class VoiceSession {
       this.input = input
       this.syncInput()
       this.unsubscribers.push(this.target.onStatus(() => this.followStatus()))
+      this.unsubscribers.push(useReadAloudStore.subscribe((now, before) => { if (now.status !== before.status) this.syncWait() }))
       this.unsubscribers.push(this.target.onReply((reply) => this.receiveReply(reply)))
       const offFinal = this.target.onRowFinal?.((rowId) => this.finishRow(rowId))
       if (offFinal) this.unsubscribers.push(offFinal)
@@ -669,12 +670,12 @@ export class VoiceSession {
 
   /**
    * Makes the quiet waiting sound from when the person has said something until the reply is heard, they speak again, or
-   * it is their turn.
+   * it is their turn. A message they have read aloud meanwhile is heard without it.
    */
   private syncWait(): void {
     const { card, stalled } = this.status
     const waits = this.voice.processingCues && !this.closed && !this.endAfterReply && !this.turn.hearing && !card && !stalled &&
-      !this.notice && (this.turn.undecided || (this.turn.waiting && this.unanswered))
+      !this.notice && useReadAloudStore.getState().status !== 'playing' && (this.turn.undecided || (this.turn.waiting && this.unanswered))
     if (waits) this.stopWaitingSound ??= playWaitingSound(this.waitContext ??= new AudioContext())
     else {
       this.stopWaitingSound?.()

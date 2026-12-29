@@ -115,6 +115,8 @@ function writingBot(phone: boolean) {
       at = batch.at
       return ('changes' in batch ? batch.changes : []).flatMap(({ type, data }) => (type === 'bots.reply' ? (data as { text?: string }).text ?? [] : []))
     },
+    /** The reply being written, as a reader that comes in now is sent it. */
+    writing: () => (source.full() as { replies: Array<{ text?: string }> }).replies.map(({ text }) => text),
     close: () => view.close()
   }
 }
@@ -129,6 +131,16 @@ it.each([
   const words = await bot.read()
   bot.writes('end', '[SILENT]')
   expect([...words, ...(await bot.read())]).toEqual(shown)
+  bot.close()
+})
+
+it('a phone that comes in once a reply turned out silent gets none of its words', async () => {
+  const bot = writingBot(true)
+  await bot.read()
+  bot.writes('end', 'Nothing new.')
+  expect(bot.writing()).toEqual(['Nothing new.'])
+  bot.writes('end', 'Nothing new. [SILENT]')
+  expect(bot.writing()).toEqual([])
   bot.close()
 })
 

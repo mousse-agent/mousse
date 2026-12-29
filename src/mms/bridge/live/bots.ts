@@ -422,7 +422,8 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
         } satisfies BotStreamEvents['bots.reply']
         const turn = botMessageActivationId ?? ''
         if (text) writing.set(turn, { ...event, added: false })
-        else if (added) writing.delete(turn)
+        // A new row ends the reply before it, and one whose words turn out to be a mark ("[SILENT]") says nothing.
+        else if (added || text !== undefined) writing.delete(turn)
         return { turn, event }
       }
       const reply = (added: boolean) => (payload: { threadId?: string; message?: TurnMessage }): void => {

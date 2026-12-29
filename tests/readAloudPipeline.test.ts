@@ -170,7 +170,9 @@ describe('markdownToSpeechChunks (single pure pipeline)', () => {
       ['Hold 30 sec, 3 x 10 at 45 lbs, about 450 kcal.', 'Hold thirty seconds, three by ten at forty-five pounds, about four hundred fifty calories.'],
       ['A 4K screen on 5G.', 'A 4K screen on 5G.'],
       ['Due Dec 28.', 'Due December twenty-eighth.'],
-      ['Hmm, the 9:30 one. Mm-hmm.', 'the nine thirty one.']
+      ['Use 9/8 of a cup, then 3/5 of the rest.', 'Use nine eighths of a cup, then three fifths of the rest.'],
+      ['Hmm, the 9:30 one. Mm-hmm.', 'the nine thirty one.'],
+      ['Use 10 mm of clearance, mmm, or 5mm.', 'Use ten millimeters of clearance, or five millimeters.']
     ]
     for (const [markdown, spoken] of rows) expect(markdownToSpeechText(markdown), markdown).toBe(spoken)
   })
@@ -303,6 +305,7 @@ describe('streaming speaker', () => {
   it('has a voice that can act laugh, sigh and cheer where the reply has the emoji for it, and every other voice skip it', () => {
     const eleven = speechCapabilitiesFor({ source: 'provider', providerId: 'speech-elevenlabs', modelId: 'eleven_v4_turbo', label: 'v4 Turbo' })
     const orpheus = speechCapabilitiesFor({ source: 'provider', providerId: 'groq', modelId: 'canopylabs/orpheus-v1-english', label: 'Orpheus EN' })
+    expect(speechCapabilitiesFor({ source: 'provider', providerId: 'speech-groq', modelId: 'canopylabs/orpheus-v1-english', label: 'Orpheus EN' })).toEqual(orpheus)
     const reply = 'You have three things today. 😂 The dentist is the easy one!🎉🎉 Your flight is late.\n\n😮‍💨 It leaves at 9:30 😢'
     const said = (capabilities: ReturnType<typeof speechCapabilitiesFor>) => markdownToSpeechText(reply, { capabilities })
     expect(said(eleven)).toBe('You have three things today. [laughs] The dentist is the easy one! [excited] Your flight is late. [sighs] It leaves at nine thirty [sad].')

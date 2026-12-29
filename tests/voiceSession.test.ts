@@ -25,6 +25,9 @@ const mocks = vi.hoisted(() => ({
   selection: null as DictationSelection | null,
   ttsSelection: true as unknown,
   readAloudActiveKey: null as string | null,
+  /** Whether a message the person chose is read aloud, and what follows it. */
+  readAloudStatus: 'idle',
+  readAloudChanged: (_now: { status: string }, _before: { status: string }) => {},
   holdLocalEngine: vi.fn(),
   /** The waiting sound: how often it began, and whether it goes on. */
   waits: { begun: 0, on: false },
@@ -47,7 +50,10 @@ vi.mock('../src/renderer/voice/waitingSound', () => ({
 }))
 vi.mock('../src/renderer/voice/streamingSpeaker', () => ({ startStreamingSpeaker: mocks.startStreamingSpeaker }))
 vi.mock('../src/renderer/readAloud/readAloudStore', () => ({
-  useReadAloudStore: { getState: () => ({ selection: mocks.ttsSelection, activeKey: mocks.readAloudActiveKey, syncProfile() {}, openPicker: mocks.ttsPicker }) }
+  useReadAloudStore: {
+    getState: () => ({ selection: mocks.ttsSelection, activeKey: mocks.readAloudActiveKey, status: mocks.readAloudStatus, syncProfile() {}, openPicker: mocks.ttsPicker }),
+    subscribe: (listener: typeof mocks.readAloudChanged) => { mocks.readAloudChanged = listener; return () => { mocks.readAloudChanged = () => {} } }
+  }
 }))
 vi.mock('../src/renderer/readAloud/localEngine', () => ({ holdLocalEngine: mocks.holdLocalEngine }))
 vi.mock('../src/renderer/speech/speechPreferences', () => ({
@@ -172,6 +178,7 @@ beforeEach(() => {
   mocks.ttsSelection = true
   mocks.preferences = {}
   mocks.readAloudActiveKey = null
+  mocks.readAloudStatus = 'idle'
   claimMicrophone.mockResolvedValue({ token: 7 })
   voiceAskListeners = new Set()
   saved = { pill: { enabled: false, voice: { endOfTurnMs: 800, processingCues: true } } } as MousseSettings
@@ -1159,6 +1166,12 @@ describe('waiting', () => {
   })
 })
 
+const readAloud = (status: string): void => {
+  const before = { status: mocks.readAloudStatus }
+  mocks.readAloudStatus = status
+  mocks.readAloudChanged({ status }, before)
+}
+
 describe('the waiting sound', () => {
   it('goes from the end of what is said until the reply is heard, and never while the person speaks', async () => {
     await start()
@@ -1200,6 +1213,7 @@ describe('the waiting sound', () => {
   it.each([
     ['a question waits on screen', () => chat.setStatus({ card: true }), () => chat.setStatus({ card: false })],
     ['a usage limit paused it', () => chat.setStatus({ stalled: 'paused' }), undefined],
+    ['another message is read aloud', () => readAloud('playing'), () => readAloud('idle')],
     ['the agent closes voice chat', () => session!.requestEnd(), undefined]
   ])('is quiet once %s', async (_what, stop, goOn) => {
     await start()
@@ -1210,7 +1224,7 @@ describe('the waiting sound', () => {
     stop()
     expect(mocks.waits.on).toBe(false)
     if (!goOn) return
-    notices[0]!.finish()
+    notices[0]?.finish()
     await turned()
     goOn()
     expect(mocks.waits.on).toBe(true)

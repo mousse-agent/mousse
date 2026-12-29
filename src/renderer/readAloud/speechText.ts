@@ -117,7 +117,7 @@ export function speechCapabilitiesFor(target: ReadAloudRoute | ReadAloudSelectio
     return {}
   }
   // Exact match only: do not enable English bracket directions for Arabic Orpheus.
-  if (target.source === 'provider' && target.providerId === 'groq' && target.modelId === 'canopylabs/orpheus-v1-english') {
+  if (target.source === 'provider' && (target.providerId === 'groq' || target.providerId === 'speech-groq') && target.modelId === 'canopylabs/orpheus-v1-english') {
     return { preserveBracketDirections: GROQ_ORPHEUS_ENGLISH_DIRECTIONS, acts: { laugh: '[laugh]', sigh: '[sigh]', excited: '[excited]', sad: '[sad]' } }
   }
   // ElevenLabs acts from its third version on; the older ones read the words in brackets aloud.
@@ -172,8 +172,10 @@ const EVERYDAY_UNITS: Record<string, readonly [one: string, more: string]> = {
   hr: ['hour', 'hours'], hrs: ['hour', 'hours'], cal: ['calorie', 'calories'], kcal: ['calorie', 'calories'],
   lb: ['pound', 'pounds'], lbs: ['pound', 'pounds'], mm: ['millimeter', 'millimeters'], cm: ['centimeter', 'centimeters']
 }
-/** A sound of thought. A voice spells it out or moans it, so it is left to the screen. */
-const HUM_RE = /(?<![\p{L}\p{N}'’-])(?:h+m+|m{2,}|mm-?hmm|mhm)(?![\p{L}\p{N}'’-])[,.!…—-]*\s*/giu
+/** A sound of thought. A voice spells it out or moans it, so it is left to the screen. "10 mm" is a length. */
+const HUM_RE = /(?<![\p{L}\p{N}'’-]|\d\s*)(?:h+m+|m{2,}|mm-?hmm|mhm)(?![\p{L}\p{N}'’-])[,.!…—-]*\s*/giu
+/** What follows a fraction that is an amount: "9/8 of a cup", "3/5 mile". */
+const AMOUNT_RE = /^\s+(?:of|cups?|inch(?:es)?|miles?|teaspoons?|tablespoons?|tsp|tbsp)\b/i
 const SHORT_FORMS: Record<string, string> = {
   idk: "I don't know", imo: 'in my opinion', imho: 'in my humble opinion', tbh: 'to be honest', btw: 'by the way',
   fyi: 'for your information', afaik: 'as far as I know', asap: 'as soon as possible', lgtm: 'looks good to me',
@@ -346,14 +348,15 @@ function expandEnglishPhrasing(input: string): string {
   text = text.replace(/\b(\d+)\s*[-–]\s*(\d+)\b/g, (_m, lo, hi) => `${numberToWords(Number(lo))} to ${numberToWords(Number(hi))}`)
   // Percentages & fractions
   text = text.replace(new RegExp(String.raw`(-?${NUMBER})\s*%`, 'g'), (_m, n) => `${numWords(n)} percent`)
-  text = text.replace(/\b(\d+)\s*\/\s*(\d+)\b/g, (m, n, d) => {
+  text = text.replace(/\b(\d+)\s*\/\s*(\d+)\b/g, (m, n, d, at: number, whole: string) => {
     const num = Number(n)
     const den = Number(d)
     if (den === 0) return m
     if (num === 24 && den === 7) return 'twenty-four seven'
+    const amount = AMOUNT_RE.test(whole.slice(at + m.length))
     // A score or a count (7/10, 12/15, 5/5), not a fraction. A larger first number is neither: a date, a ratio.
-    if (num > den && den > 4) return `${numberToWords(num)} ${numberToWords(den)}`
-    if (num === den || den > 8 || den === 5) return `${numberToWords(num)} out of ${numberToWords(den)}`
+    if (num > den && den > 4 && !amount) return `${numberToWords(num)} ${numberToWords(den)}`
+    if (num === den || (!amount && (den > 8 || den === 5))) return `${numberToWords(num)} out of ${numberToWords(den)}`
     if (den === 2) return `${numberToWords(num)} ${num === 1 ? 'half' : 'halves'}`
     if (den === 4) return `${numberToWords(num)} ${num === 1 ? 'quarter' : 'quarters'}`
     return `${numberToWords(num)} ${ordinalWords(den)}${num === 1 ? '' : 's'}`
