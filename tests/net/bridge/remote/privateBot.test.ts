@@ -1,5 +1,5 @@
 /**
- * Who sees a personal bot from another device (`docs/bots.md`, A private bot). The claim: whoever has Full sees every
+ * Who sees a personal bot from another device (`docs/bots.md`, Which devices see a bot). The claim: whoever has Full sees every
  * bot but a private one, which to them does not exist; and only this computer's own window or command line, or somebody
  * with Full, makes one private.
  */

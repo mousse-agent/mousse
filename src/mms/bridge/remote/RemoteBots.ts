@@ -89,7 +89,7 @@ import {
  * models, as About shows them. Which methods these are, and their keys are the `remote` rows of
  * `BOT_METHODS` (`shared/bots/personal/methodTable.ts`).
  *
- * What a device may do with which bot (`docs/bots.md`, A private bot) is checked in `remoteBotMethods`'s one
+ * What a device may do with which bot (`docs/bots.md`, Which devices see a bot) is checked in `remoteBotMethods`'s one
  * wrapper, so a method added here later is held to it too: a private bot answers exactly as a bot that is not there.
  */
 export const REMOTE_BOT_METHODS: Readonly<Record<RemoteBotMethod, { capability: NodeCapability; mutating: boolean }>> = Object.freeze(

@@ -1,5 +1,6 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import type { BotDeviceSharing } from '../../../shared/access'
 import { atomicWriteJsonSync } from '../../data/AtomicFs'
 
 /**
@@ -176,45 +177,150 @@ export class BotSwitchStore {
 const DEVICE_LISTS_FILE = 'device-access.json'
 
 /**
- * Which bots are private: seen on this computer alone. Any other bot is seen by the devices with Full here
- * (`docs/bots.md`, A private bot). A new bot isn't private.
+ * Which bots are private or shared only with chosen devices. Any other bot is seen by every device with Full here
+ * (`docs/bots.md`, Which devices see a bot). A new bot isn't private.
+ *
+ * Reads v1 (`{ version: 1, others, bots }`) and v2 (`{ version: 2, others, bots, devices }`).
+ * Writes v2 when any per-bot device override exists, else v1 so older readers stay happy.
  */
+interface PrivacyState {
+  key: string
+  broken: boolean
+  others: Choice
+  bots: Map<string, Choice>
+  devices: Map<string, BotDeviceSharing>
+}
+
+const isNodeList = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((id) => typeof id === 'string' && id.length > 0)
+
+function parseSharing(value: unknown): BotDeviceSharing | undefined {
+  if (!plain(value)) return undefined
+  if (value.mode === 'all') {
+    if (value.except === undefined) return { mode: 'all' }
+    if (!isNodeList(value.except)) return undefined
+    const keys = Object.keys(value)
+    if (keys.some((k) => k !== 'mode' && k !== 'except')) return undefined
+    return value.except.length ? { mode: 'all', except: [...new Set(value.except)].sort() } : { mode: 'all' }
+  }
+  if (value.mode === 'chosen') {
+    if (!isNodeList(value.nodes)) return undefined
+    if (Object.keys(value).some((k) => k !== 'mode' && k !== 'nodes')) return undefined
+    return { mode: 'chosen', nodes: [...new Set(value.nodes)].sort() }
+  }
+  return undefined
+}
+
+/** What a change is made on and written from. */
+type Rules = Pick<PrivacyState, 'others' | 'bots' | 'devices'>
+
+/** Which devices with Full reach the bot. */
+const ruleOf = (state: Rules, botId: string): BotDeviceSharing =>
+  (state.bots.get(botId) ?? state.others) === 'closed' ? { mode: 'chosen', nodes: [] } : (state.devices.get(botId) ?? { mode: 'all' })
+
+function putRule(state: Rules, botId: string, rule: BotDeviceSharing): void {
+  const ids = [...new Set((rule.mode === 'all' ? rule.except : rule.nodes) ?? [])].sort()
+  const choice: Choice = rule.mode === 'chosen' && !ids.length ? 'closed' : 'open'
+  if (choice === state.others) state.bots.delete(botId)
+  else state.bots.set(botId, choice)
+  if (ids.length) state.devices.set(botId, rule.mode === 'all' ? { mode: 'all', except: ids } : { mode: 'chosen', nodes: ids })
+  else state.devices.delete(botId)
+}
+
 export class BotPrivacyStore {
-  private readonly switches: BotSwitchStore
   readonly path: string
+  private state?: PrivacyState
+  private readonly listeners = new Set<() => void>()
 
-  constructor(private readonly folder: string, now?: () => number) {
-    // An earlier build's lists are still to be converted: until then every bot is private.
-    this.switches = new BotSwitchStore(folder, BOT_PRIVATE_FILE, now, () => (this.deviceLists() ? 'closed' : 'open'))
-    this.path = this.switches.path
+  constructor(private readonly folder: string, private readonly now: () => number = () => Date.now()) {
+    this.path = join(folder, BOT_PRIVATE_FILE)
   }
 
-  /** Whether the bot is private; also while that can't be read. */
+  /** Whether the bot is private (reaches no other device); also while that can't be read. */
   private(botId: string): boolean {
-    return !this.switches.open(botId)
+    const choice = this.deviceChoice(botId)
+    return choice.mode === 'chosen' && !choice.nodes.length
   }
 
+  /**
+   * Whether `node`, which has Full, may reach `botId`. `pairings`: every pairing with its device, asked for only when the
+   * bot has a rule. The rule is about the device, so one that is left out stays out when it pairs again.
+   */
+  allows(botId: string, node: string, pairings: (node: string) => readonly string[] = (one) => [one]): boolean {
+    const choice = this.deviceChoice(botId)
+    if (choice.mode === 'all') return !choice.except?.length || !pairings(node).some((each) => choice.except!.includes(each))
+    return choice.nodes.length > 0 && pairings(node).some((each) => choice.nodes.includes(each))
+  }
+
+  /** The bot's current per-device sharing rule. */
+  deviceChoice(botId: string): BotDeviceSharing {
+    return ruleOf(this.read(), botId)
+  }
+
+  /** True when the bot is shared with every device that has Full (no exceptions). */
+  every(botId: string): boolean {
+    const choice = this.deviceChoice(botId)
+    return choice.mode === 'all' && !choice.except?.length
+  }
+
+  /** Shortcut (`bots.private.set`): true closes all devices; false opens all Full devices. */
   set(botId: string, on: boolean): void {
-    if (on !== this.private(botId)) this.switches.set(botId, !on)
+    const state = this.read()
+    if (!state.broken && (on ? this.private(botId) : this.every(botId))) return
+    const next = this.mutableBase(state)
+    putRule(next, botId, on ? { mode: 'chosen', nodes: [] } : { mode: 'all' })
+    this.write(next)
   }
 
-  /** Whether no bot is private, so nothing needs looking at. */
+  /** Sets one bot's per-device sharing rule. */
+  setDeviceChoice(botId: string, raw: BotDeviceSharing): void {
+    const choice = parseSharing(raw)
+    if (!choice) throw new Error('Invalid bot device sharing rule.')
+    const next = this.mutableBase(this.read())
+    putRule(next, botId, choice)
+    this.write(next)
+  }
+
+  /** Of the bots in `scope`, the device whose pairings are `nodes` reaches those in `botIds` from now on. No other bot changes. */
+  setForDevice(botIds: readonly string[], nodes: readonly string[], scope: readonly string[]): void {
+    const next = this.mutableBase(this.read())
+    const listing = (ids: readonly string[] | undefined, listed: boolean): string[] => [...(ids ?? []).filter((id) => !nodes.includes(id)), ...(listed ? nodes : [])]
+    for (const botId of scope) {
+      const now = ruleOf(next, botId)
+      const on = botIds.includes(botId)
+      putRule(next, botId, now.mode === 'all' ? { mode: 'all', except: listing(now.except, !on) } : { mode: 'chosen', nodes: listing(now.nodes, on) })
+    }
+    this.write(next)
+  }
+
+  /** Whether no bot is private or restricted for any device, so nothing needs looking at. */
   none(): boolean {
-    const [others, ...closed] = this.switches.standing()
-    return others === 'open' && !closed.length
+    const state = this.read()
+    if (state.broken || state.others !== 'open' || state.devices.size > 0) return false
+    return ![...state.bots.values()].some((choice) => choice === 'closed')
   }
 
-  /** What `private` answers for every bot: the same words while nothing changed. */
+  /** What `allows` answers for every bot and device: the same words while nothing changed. */
   standing(): readonly string[] {
-    return this.switches.standing()
+    const state = this.read()
+    const closed = [...state.bots].filter(([, choice]) => choice === 'closed').map(([id]) => id).sort()
+    const devices = [...state.devices].sort(([a], [b]) => a.localeCompare(b)).map(([id, rule]) => `${id}:${JSON.stringify(rule)}`)
+    return [state.broken ? 'broken' : state.others, ...closed, ...devices]
   }
 
   dropBots(known: (botId: string) => boolean): boolean {
-    return this.switches.dropBots(known)
+    const state = this.read()
+    if (state.broken) return false
+    const bots = new Map([...state.bots].filter(([id]) => known(id)))
+    const devices = new Map([...state.devices].filter(([id]) => known(id)))
+    if (bots.size === state.bots.size && devices.size === state.devices.size) return false
+    this.write({ others: state.others, bots, devices })
+    return true
   }
 
   onChange(listener: () => void): () => void {
-    return this.switches.onChange(listener)
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
   }
 
   /**
@@ -227,9 +333,82 @@ export class BotPrivacyStore {
     const old = join(this.folder, DEVICE_LISTS_FILE)
     if (!existsSync(this.path)) {
       if (!this.deviceLists()) return
-      this.switches.start([...botIds].filter(keptFromSome(old, full)))
+      const closed = [...botIds].filter(keptFromSome(old, full))
+      this.write({ others: 'open', bots: new Map(closed.map((id) => [id, 'closed' as const])), devices: new Map() })
     }
     rmSync(old, { force: true })
+  }
+
+  private mutableBase(state: PrivacyState): Rules {
+    if (state.broken) {
+      if (existsSync(this.path)) copyFileSync(this.path, `${this.path}.corrupt-${this.now()}`)
+      return { others: 'closed', bots: new Map(), devices: new Map() }
+    }
+    return { others: state.others, bots: new Map(state.bots), devices: new Map(state.devices) }
+  }
+
+  private write(next: Rules): void {
+    mkdirSync(this.folder, { recursive: true })
+    const bots = Object.fromEntries(next.bots)
+    if (next.devices.size > 0) {
+      atomicWriteJsonSync(this.path, { version: 2, others: next.others, bots, devices: Object.fromEntries(next.devices) })
+    } else {
+      atomicWriteJsonSync(this.path, { version: 1, others: next.others, bots })
+    }
+    this.state = undefined
+    for (const listener of [...this.listeners]) {
+      try {
+        listener()
+      } catch {
+        // One listener's failure does not keep the others from hearing.
+      }
+    }
+  }
+
+  private read(): PrivacyState {
+    let key: string
+    try {
+      const stat = statSync(this.path)
+      key = `${stat.mtimeMs}:${stat.size}:${stat.ino}`
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
+        const others: Choice = this.deviceLists() ? 'closed' : 'open'
+        if (this.state?.key !== `none:${others}`) this.state = { key: `none:${others}`, broken: false, others, bots: new Map(), devices: new Map() }
+        return this.state!
+      }
+      return { key: 'error', broken: true, others: 'closed', bots: new Map(), devices: new Map() }
+    }
+    if (this.state?.key === key) return this.state
+    this.state = this.parse(key)
+    return this.state
+  }
+
+  private parse(key: string): PrivacyState {
+    const broken: PrivacyState = { key, broken: true, others: 'closed', bots: new Map(), devices: new Map() }
+    let value: unknown
+    try {
+      value = JSON.parse(readFileSync(this.path, 'utf8'))
+    } catch {
+      return broken
+    }
+    if (!plain(value) || (value.version !== 1 && value.version !== 2) || !isChoice(value.others) || !plain(value.bots)) return broken
+    const allowedKeys = value.version === 2 ? ['version', 'others', 'bots', 'devices'] : ['version', 'others', 'bots']
+    if (Object.keys(value).some((name) => !allowedKeys.includes(name))) return broken
+    const bots = new Map<string, Choice>()
+    for (const [id, choice] of Object.entries(value.bots)) {
+      if (!id || !isChoice(choice)) return broken
+      bots.set(id, choice)
+    }
+    const devices = new Map<string, BotDeviceSharing>()
+    if (value.version === 2 && value.devices !== undefined) {
+      if (!plain(value.devices)) return broken
+      for (const [id, raw] of Object.entries(value.devices)) {
+        const parsed = parseSharing(raw)
+        if (!id || !parsed) return broken
+        devices.set(id, parsed)
+      }
+    }
+    return { key, broken: false, others: value.others, bots, devices }
   }
 
   /** Whether an earlier build's file is there, or one it had put aside because it could not be read. */

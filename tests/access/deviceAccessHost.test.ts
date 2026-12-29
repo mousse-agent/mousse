@@ -16,6 +16,8 @@ const fabric = new Fabric()
 let desk: Computer
 /** Two other computers: what each is on `desk`, and `desk` on it. */
 let laptop: { on: Computer; node: NodeId; host: NodeId }, server: typeof laptop
+/** Two bots of `desk`. */
+let alpha: string, beta: string
 
 beforeAll(async () => {
   desk = await fabric.computer('modes-desk')
@@ -27,6 +29,10 @@ beforeAll(async () => {
   }
   laptop = await pair('modes-laptop')
   server = await pair('modes-server')
+  const { service } = desk.mms.personalBots!
+  const make = async (name: string) => (await service.create({ look: { colour: 'teal', accessory: 'cap' }, name, description: 'Helps.', clientRequestId: `make-${name}` })).bot.id
+  alpha = await make('Alpha')
+  beta = await make('Beta')
 }, 120_000)
 afterAll(() => fabric.close(), 60_000)
 beforeEach(() => {
@@ -59,8 +65,102 @@ const changes = (): Array<[AccessMethod, Record<string, unknown>]> => [
   ['deviceAccess.set', { device: server.node, level: 'off' }],
   ['deviceAccess.set', { device: server.node, projects: [null] }],
   ['deviceAccess.clearRules', { device: server.node }],
+  ['deviceAccess.setBots', { device: server.node, botIds: [], scope: [alpha] }],
+  ['deviceAccess.setBot', { botId: alpha, choice: { mode: 'all' } }],
   ['deviceAccess.remove', { device: server.node }]
 ]
+
+describe('which devices with Full use a bot', () => {
+  beforeEach(() => {
+    for (const bot of [alpha, beta]) desk.mms.botPrivacy.set(bot, false)
+  })
+  /** Who reaches each bot, as every list and call of another device asks it. */
+  const seen = () => Object.fromEntries([['alpha', alpha], ['beta', beta]].map(([name, bot]) =>
+    [name, [['laptop', laptop.node], ['server', server.node]].filter(([, node]) => desk.mms.botReach!.canReach(bot!, node as NodeId)).map(([device]) => device)]))
+  const EVERY = { alpha: ['laptop', 'server'], beta: ['laptop', 'server'] }
+  const setBots = (botIds: string[], scope = [alpha, beta]): [AccessMethod, Record<string, unknown>] => ['deviceAccess.setBots', { device: server.node, botIds, scope }]
+  const setBot = (botId: string, choice: unknown): [AccessMethod, Record<string, unknown>] => ['deviceAccess.setBot', { botId, choice }]
+
+  it('is picked on that computer and from a device with Full, by device or by bot', async () => {
+    for (const ask of [local, (method: AccessMethod, params?: Record<string, unknown>) => from(laptop, method, params)]) {
+      const view = (await ask(...setBots([beta]))) as AccessView
+      expect(seen()).toEqual({ alpha: ['laptop'], beta: ['laptop', 'server'] })
+      expect(view.devices.find(({ device }) => device === server.node)!.bots).toEqual({ on: [beta] })
+      await ask(...setBots([alpha, beta]))
+      expect(seen()).toEqual(EVERY)
+      await ask(...setBot(alpha, { mode: 'chosen', nodes: [laptop.node] }))
+      expect(seen()).toEqual({ alpha: ['laptop'], beta: ['laptop', 'server'] })
+      await ask(...setBot(alpha, { mode: 'all' }))
+      expect(seen()).toEqual(EVERY)
+    }
+    // It comes on top of Full, and never instead of it.
+    give(desk, server.node, 'read')
+    expect(seen()).toEqual({ alpha: ['laptop'], beta: ['laptop'] })
+    expect(await refusal(local(...setBots([alpha])))).toBe('bad_request')
+  }, 60_000)
+
+  it('hides a bot from a device it is not shared with, which can neither share it nor change it unseen', async () => {
+    await local(...setBot(beta, { mode: 'chosen', nodes: [server.node] }))
+    const view = (await from(laptop, 'deviceAccess.list')) as AccessView
+    expect(view.bots!.map(({ botId }) => botId)).toEqual([alpha])
+    expect(JSON.stringify(view)).not.toContain(beta)
+    // The same answer as for a bot that is not there.
+    for (const bot of [beta, 'bot_nothing']) expect(await refusal(from(laptop, ...setBot(bot, { mode: 'all' })))).toBe('not_found')
+    // The last bot it lists goes off for the server; the one it doesn't see stays on.
+    for (const scope of [[alpha], [alpha, beta]]) {
+      await from(laptop, ...setBots([], scope))
+      expect(seen()).toEqual({ alpha: ['laptop'], beta: ['server'] })
+    }
+    await from(laptop, ...setBots([alpha, beta]))
+    expect(seen()).toEqual({ alpha: ['laptop', 'server'], beta: ['server'] })
+  }, 60_000)
+
+  it('is not changed by a device for itself', async () => {
+    expect(await refusal(from(laptop, 'deviceAccess.setBots', { device: laptop.node, botIds: [], scope: [alpha] }))).toBe('bad_request')
+    for (const choice of [{ mode: 'chosen', nodes: [server.node] }, { mode: 'all', except: [laptop.node] }])
+      expect(await refusal(from(laptop, ...setBot(alpha, choice)))).toBe('bad_request')
+    expect(seen()).toEqual(EVERY)
+  }, 60_000)
+
+  it('is about the device: one left out stays out when it pairs again', async () => {
+    await local(...setBot(alpha, { mode: 'all', except: [server.node] }))
+    await local(...setBot(beta, { mode: 'chosen', nodes: [server.node] }))
+    expect(seen()).toEqual({ alpha: ['laptop'], beta: ['server'] })
+    // From here the laptop's pairing is a second one of the server.
+    const paired = vi.spyOn(desk.mms.netEngine, 'devicePairings').mockReturnValue([laptop, server].map(({ node }) => ({ node, blocked: false })))
+    try {
+      expect(seen()).toEqual({ alpha: [], beta: ['laptop', 'server'] })
+    } finally {
+      paired.mockRestore()
+    }
+  })
+
+  it('stops a bot no device uses from taking offered messages, and keeps those of the others', async () => {
+    const { botOfferAccess } = desk.mms
+    for (const bot of [alpha, beta]) botOfferAccess!.set(bot, true)
+    await local(...setBot(alpha, { mode: 'chosen', nodes: [] }))
+    await local(...setBot(beta, { mode: 'chosen', nodes: [laptop.node] }))
+    expect([alpha, beta].map((bot) => botOfferAccess!.open(bot))).toEqual([false, true])
+  })
+
+  it('takes nothing that is not a list of bots or a choice', async () => {
+    const device = server.node
+    for (const [method, params] of [
+      ['deviceAccess.setBots', { device, botIds: [alpha] }],
+      ['deviceAccess.setBots', { device, botIds: alpha, scope: [alpha] }],
+      ['deviceAccess.setBots', { device, botIds: [], scope: [alpha], level: 'full' }],
+      ['deviceAccess.setBots', { device: newId('node'), botIds: [], scope: [alpha] }],
+      setBot(alpha, undefined),
+      setBot(alpha, { mode: 'none' }),
+      setBot(alpha, { mode: 'chosen' }),
+      setBot(alpha, { mode: 'chosen', nodes: [''] }),
+      setBot(alpha, { mode: 'all', nodes: [] }),
+      setBot('bot_nothing', { mode: 'all' })
+    ] as Array<[AccessMethod, Record<string, unknown>]>)
+      expect(await refusal(local(method, params)), JSON.stringify([method, params])).not.toBe('done')
+    expect(seen()).toEqual(EVERY)
+  })
+})
 
 describe('what the devices of a computer may do there', () => {
   it('is seen and changed on that computer, and from a device with Full', async () => {
@@ -103,6 +203,17 @@ describe('what the devices of a computer may do there', () => {
     during()
     expect(await refusal(from(laptop, 'deviceAccess.set', { device: server.node, level: 'off' }))).toBe('read_only')
     expect(modeHere(desk, server.node).level).toBe('full')
+    give(desk, laptop.node, 'full')
+    // The same of its bots: Full is there when the change starts, and gone once the devices are read.
+    const host = desk.mms.deviceAccess
+    const asked = host.requireFull.bind(host)
+    vi.spyOn(host, 'requireFull').mockImplementationOnce((caller) => {
+      const store = asked(caller)
+      give(desk, laptop.node, 'read')
+      return store
+    })
+    expect(await refusal(host.handle(laptop.node, 'deviceAccess.setBots', { device: server.node, botIds: [], scope: [alpha] }))).toBe('read_only')
+    expect(desk.mms.botPrivacy.every(alpha)).toBe(true)
   }, 60_000)
 
   it('takes no change that says more or less than it means', async () => {

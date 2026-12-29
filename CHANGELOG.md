@@ -6,6 +6,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- You can now pick which of your devices see each bot, in Settings, Devices or in the bot's settings. The device needs Full access first.
+- A bot's settings have a new, simpler look: everything on one short list, each opening its own page.
+
 - Automations now group repeated runs per automation, collapse the run prompt behind a single row, let you clear Worth a look and No report runs with Undo, and put tuning and schedule controls in a labeled menu.
 - With Pi and local models, the chat now shows a tool as soon as the model starts writing it, such as "Publishing an applet", with about how many tokens it has written so far. Before, nothing showed until it was written.
 - You can now skip a Mousse update. The next version is offered as usual, and Settings still has the one you skipped.
