@@ -3,7 +3,9 @@ import type { Responder, ResponderCalls, ResponderChange, ResponderComputerCalls
 import { groupMessageTooLong, isGroupMessageText, type ChannelInfo, type GroupInfo, type GroupWatchEvent } from '../../../shared/groups'
 import { createSecretCodec, type SecretCodec } from '../../providers/secretCodec'
 import type { GroupSendGuard, GroupService } from '../GroupService'
+import { filesDigest, questionWithFiles } from '../files/questionFiles'
 import type { GroupRights } from '../permissions/rights'
+import { validFileBytes } from '../validation'
 import type { ResponderModels } from './responderModel'
 import { ResponderStore } from './responderStore'
 import { mentionsPage, posted, refusal, registered, runHere, settledReply, validChange, validPause, validPlace, type Kept, type Mention, type Mentions, type SavedAs } from './responderWire'
@@ -840,7 +842,6 @@ export class GroupResponders {
 
   private stumbled(run: Run, error: unknown): void {
     if (!this.current(run)) return
-    console.warn('[groups] diag: a bot waits, ' + String(codeOf(error) ?? (error as Error)?.name))
     if (error instanceof Gone) return this.forget(run)
     run.trouble = error instanceof Lost || error instanceof NoModel || UNREADABLE.has(codeOf(error)) ? 'unavailable' : 'connecting'
     // Nothing tells when a lost place is given back.
@@ -965,12 +966,8 @@ export class GroupResponders {
     const { asking } = run
     if (!asking) return
     try {
-      if ((await this.permitted(run, asking.pending)) === undefined) {
-        console.warn('[groups] diag: the model is stopped, not permitted')
-        asking.stop.abort()
-      }
+      if ((await this.permitted(run, asking.pending)) === undefined) asking.stop.abort()
     } catch (error) {
-      console.warn('[groups] diag: a recheck failed while the model answers, ' + String(codeOf(error) ?? (error as Error)?.name))
       if (run.kept.enrolled || error instanceof Lost || error instanceof Gone) asking.stop.abort()
     }
   }
@@ -1015,23 +1012,26 @@ export class GroupResponders {
   }
 
   /** A saved or interrupted answer must still have the exact grant it started with. */
-  private async permitted(run: Run, question: Pick<Mention, 'memberId' | 'messageId' | 'cursor'>, textDigest?: string) {
+  private async permitted(run: Run, question: Pick<Mention, 'memberId' | 'messageId' | 'cursor'>, textDigest?: string, files = filesDigest((question as Mention).files)) {
     const { memberId, messageId } = question
-    const gone = (why: string) => console.warn('[groups] diag: not permitted, ' + why + (run.kept.pending?.reply !== undefined ? ' (an answer is dropped)' : ''))
     for (let attempt = 0; attempt < TRIES; attempt++) {
       const { seen } = run
       const access = await this.access(run)
       if (run.seen !== seen) continue
-      if (!mayAsk(access, memberId)) return gone('mayAsk')
+      if (!mayAsk(access, memberId)) return
       const authority = await this.authority(run)
       const { groupId, channelId, botId, memberId: hostId, pending } = run.kept
       const old = pending?.messageId === messageId ? pending : undefined
       const still = () => this.alive(run) && run.seen === seen && run.authority === authority && (!checked(authority) || authority.still())
       if (!still()) continue
       if (!run.watching) throw refusal('cannot_check')
-      if (old && (!old.proof || old.cursor !== question.cursor || old.memberId !== memberId || (textDigest && textDigest !== old.proof.textDigest))) return gone('saved')
+      if (old && (!old.proof || old.cursor !== question.cursor || old.memberId !== memberId || (textDigest && textDigest !== old.proof.textDigest))) return
       const hash = textDigest ?? old?.proof?.textDigest
-      if (!hash) return gone('hash')
+      if (!hash) return
+      // Asked again for a kept answer, the question is known by what was kept of it.
+      const attached = textDigest ? files : old?.proof?.filesDigest
+      if (old && textDigest && old.proof?.filesDigest !== attached) return
+      const proofOf = (grant: string) => ({ grant, textDigest: hash, ...(attached ? { filesDigest: attached } : {}) })
       if (checked(authority)) {
         // A notification (or a saved answer) is no proof. Re-read the signed question
         // between the roster and rights reads, both at the same Group revision.
@@ -1039,8 +1039,8 @@ export class GroupResponders {
         if (!still()) continue
         const row = page.mentions.find(m => m.cursor === question.cursor)
         if (!row || row.channelId !== channelId || row.messageId !== messageId || row.memberId !== memberId ||
-            row.truncated || createHash('sha256').update(row.text).digest('hex') !== hash) return gone('row')
-        if (row.allowed !== true) return gone('allowed')
+            row.truncated || createHash('sha256').update(row.text).digest('hex') !== hash || filesDigest(row.files) !== attached) return
+        if (row.allowed !== true) return
         const { personal } = run.kept
         if (personal) {
           const selected = this.deps.route?.(personal.mousseBotId)
@@ -1052,13 +1052,13 @@ export class GroupResponders {
           }
           const proof = await this.deps.personal?.(personal, memberId, run.over.signal)
           if (!still()) continue
-          if (!proof) return gone('personal')
+          if (!proof) return
           if (!route()) throw new NoModel()
           const grant = operation('personal', groupId, channelId, botId, messageId, memberId, access.info.revision, proof.pin, instanceId, model)
-          if (old && old.proof?.grant !== grant) return gone('grant at ' + access.info.revision)
+          if (old && old.proof?.grant !== grant) return
           run.kept = { ...run.kept, instanceId, model }
           return {
-            still: () => still() && route(), proof: { grant, textDigest: hash }, instructions: proof.instructions,
+            still: () => still() && route(), proof: proofOf(grant), instructions: proof.instructions,
             publish: (opId: string, text: string, current: () => boolean) =>
               this.deps.groups.managed('groups.bots.reply', { groupId, botId, opId, channelId, text, replyTo: messageId }, { still: current })
           }
@@ -1068,12 +1068,11 @@ export class GroupResponders {
         if (rights.groupId !== groupId || rights.botId !== botId || rights.personal !== false ||
             typeof rights.set !== 'boolean' || !Number.isSafeInteger(rights.version) ||
             String(rights.version) !== access.info.revision) throw refusal('cannot_check')
-        if (!rights.set) return gone('rights')
-        console.warn('[groups] diag: permitted at revision ' + access.info.revision)
+        if (!rights.set) return
         const grant = operation('checked', groupId, channelId, botId, messageId, memberId, access.info.revision, String(rights.set))
-        if (old && old.proof?.grant !== grant) return gone('grant at ' + access.info.revision)
+        if (old && old.proof?.grant !== grant) return
         return {
-          still, proof: { grant, textDigest: hash },
+          still, proof: proofOf(grant),
           publish: (opId: string, text: string, current: () => boolean) =>
             this.deps.groups.managed('groups.bots.reply', { groupId, botId, opId, channelId, text, replyTo: messageId }, { still: current })
         }
@@ -1083,7 +1082,7 @@ export class GroupResponders {
       this.mustLive(run)
       if (!still()) continue
       if (!permit || (old && old.proof?.grant !== permit.grant)) return
-      return { still, proof: { grant: permit.grant, textDigest: hash }, publish: permit.publish }
+      return { still, proof: proofOf(permit.grant), publish: permit.publish }
     }
     throw refusal('unavailable')
   }
@@ -1121,10 +1120,9 @@ export class GroupResponders {
   /** False when the mention is passed over: nothing is saved then. */
   private async answer(run: Run, mention: Mention): Promise<boolean> {
     this.mustLive(run)
-    const { cursor, messageId, memberId, text } = mention
+    const { cursor, messageId, memberId, text, files } = mention
     const { pending, channelId } = run.kept
     const asks = pending?.messageId === messageId ? pending.asks : 0
-    console.warn('[groups] diag: a question comes, ' + JSON.stringify({ allowed: mention.allowed, here: mention.channelId === channelId, cut: !!mention.truncated, asks }))
     if (run.kept.personal && mention.allowed !== true) return false
     if (mention.channelId !== channelId || mention.allowed === false || mention.truncated || !isGroupMessageText(text) || asks >= ASKS) return false
     const permit = await this.permitted(run, mention, createHash('sha256').update(text).digest('hex'))
@@ -1139,10 +1137,20 @@ export class GroupResponders {
     run.asking = { pending: current, stop }
     let reply = ''
     try {
-      reply = fitted(await untilStopped((async () => this.deps.models.reply({
-        ...settingsOf(run.kept),
-        instructions: permit.instructions ?? run.kept.instructions
-      }, text, signal))(), signal))
+      reply = fitted(await untilStopped((async () => {
+        const settings = { ...settingsOf(run.kept), instructions: permit.instructions ?? run.kept.instructions }
+        if (!files) return this.deps.models.reply(settings, text, signal)
+        // The server checks for each piece that the bot, not only its owner, reads the channel. Only while the answer is allowed.
+        const guard: GroupSendGuard = { still: () => !signal.aborted && permit.still() }
+        // Without a checked session nothing reads the question again before the answer goes out, so no file is bound to it.
+        const question = await questionWithFiles(mention.fallback ? '' : text, files, !checked(run.authority) ? undefined : async (index, offset) => {
+          const read: unknown = await this.deps.groups.managed('groups.files.read', { groupId: run.kept.groupId, botId: run.kept.botId, channelId, messageId, index, offset }, guard)
+          if (!validFileBytes(read, offset)) throw refusal('unavailable')
+          return read
+        }, (images) => this.deps.models.pictures?.(settings, images) === true, signal)
+        if (!guard.still()) throw refusal('withdrawn')
+        return this.deps.models.reply(settings, question.text, signal, question.images)
+      })(), signal))
     } catch (error) {
       this.mustLive(run)
       if (!stop.signal.aborted) console.warn('[groups] a bot could not answer', { code: codeOf(error) ?? (error as Error)?.name })

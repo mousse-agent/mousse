@@ -53,15 +53,36 @@ export class Relay {
     this.losing = undefined
   }
 
+  /** Answers and events wait from now on, until `letThrough`: a slow network. */
+  hold() {
+    this.waiting = []
+  }
+  letThrough() {
+    const all = this.waiting ?? []
+    this.waiting = undefined
+    for (const pass of all) pass()
+  }
+
+  /** The device loses its connections and gets no new one, until `reach`. The server and everybody else go on. */
+  leave() {
+    this.away = true
+    this.waiting = undefined
+    for (const down of this.takes?.clients ?? []) down.terminate()
+  }
+  reach() {
+    this.away = false
+  }
+
   /** A device's connection is taken once the server has taken the relay's. While the server is away there is none. */
   take(request, socket, head) {
     socket.on('error', () => {})
+    if (this.away) return void socket.destroy()
     const up = new WebSocket(`wss://${this.server.host}:${this.server.port}${request.url}`, request.headers['sec-websocket-protocol']?.split(/, */) ?? [], { ca: this.ca, perMessageDeflate: false })
     this.open.add(up)
     up.once('close', () => this.open.delete(up))
     up.on('error', () => socket.destroy())
     socket.once('close', () => up.terminate())
-    up.once('open', () => this.takes.handleUpgrade(request, socket, head, (down) => this.join(down, up)))
+    up.once('open', () => (this.away ? socket.destroy() : this.takes.handleUpgrade(request, socket, head, (down) => this.join(down, up))))
   }
 
   join(down, up) {
@@ -108,7 +129,8 @@ export class Relay {
           return cut()
         }
       }
-      down.send(data)
+      if (this.waiting) this.waiting.push(() => down.send(data))
+      else down.send(data)
     }))
   }
 

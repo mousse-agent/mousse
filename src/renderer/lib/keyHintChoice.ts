@@ -7,7 +7,7 @@ import { useSyncExternalStore } from 'react'
 const PREFIX = 'mousse.keyHint.sendAsIs.'
 const listeners = new Set<() => void>()
 
-export type KeyHintChat = `thread:${string}` | `bot:${string}`
+export type KeyHintChat = `thread:${string}` | `bot:${string}` | `group:${string}`
 
 export function keyHintSilenced(chat: KeyHintChat): boolean {
   try { return localStorage.getItem(PREFIX + chat) === '1' } catch { return false }

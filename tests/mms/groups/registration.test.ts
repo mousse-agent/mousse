@@ -141,6 +141,8 @@ describe('Groups local dispatch', () => {
       'groups.pending.list',
       'groups.permissions',
       'groups.protect',
+      'groups.react',
+      'groups.reactions',
       'groups.reply.part',
       'groups.retention',
       'groups.send',
