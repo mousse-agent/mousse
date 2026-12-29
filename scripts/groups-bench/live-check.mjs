@@ -199,6 +199,12 @@ try {
     await desktop.click('Add a role or a person: Answer questions')
     await press('checkbox', 'Finance')
     await confirmed('Save')
+    // The page closes at once and the save goes on behind it: the server has it only when the app stops saying so.
+    await until('the app has saved who can use Ledger', 25_000, async () => {
+      const said = await desktop.js(`document.querySelector('.group-agent [data-about-page="use"]')?.innerText ?? ''`)
+      if (/Not saved|Needs review|Not confirmed|Couldn’t save/.test(said)) throw new Failed('the app says: ' + said)
+      return (said && !/Saving/.test(said)) || undefined
+    })
     const [jo, sam] = await Promise.all(['jo', 'sam'].map((who) => as(who, ({ ask }) => ask('groups.rights.read', { botId: ledger }))))
     must(jo.abilities.length === 1 && !jo.abilities[0].to.length, 'Jo is told ' + JSON.stringify(jo.abilities))
     must(!sam.abilities.length, 'Sam is told ' + JSON.stringify(sam.abilities))
