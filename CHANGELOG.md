@@ -8,6 +8,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - Your own bot can use tools again when you ask it in a Group, and any bot there can answer in several messages. Other people never get your bot's tools.
 - Bots in a Group can now ask each other for help by mentioning one another. A bot answers only if you may ask it yourself.
+- When a computer doesn't let your phone in over the relay, the phone now says so instead of Offline.
+- "Worked for" in a thread on your phone now leaves out the time it waited for you.
 - A Read-only device keeps the projects you ticked when you change it to Full or Off and back, in Settings, Devices. Before, it went back to all projects.
 - "Interrupted" and "Stopped" now show on the answer that was cut off, with the time it really worked.
 - A thread's earlier answers stay in view when a finished task wakes it. Replies with pictures never fold away.

@@ -145,6 +145,7 @@ interface PendingRequest {
   approval?: ApprovalTag
   /** Saved in the Run Engine database: its row, not this entry, says whether it is still pending. */
   durable: boolean
+  askedAt: string
   resolve: (answers: UserQuestionAnswers) => void
   reject: (error: Error) => void
   timer?: ReturnType<typeof setTimeout>
@@ -475,8 +476,10 @@ export class UserQuestionService extends EventEmitter {
       const timer = timeoutMs === undefined ? undefined : setTimeout(() => this.expire(requestId), timeoutMs)
       signal?.addEventListener('abort', onAbort, { once: true })
 
+      const askedAt = record?.createdAt ?? new Date().toISOString()
       this.pending.set(requestId, {
         threadId,
+        askedAt,
         questions: shown.questions,
         ...(shown.approval ? { approval: shown.approval } : {}),
         durable,
@@ -487,7 +490,7 @@ export class UserQuestionService extends EventEmitter {
         ...(options.onOwnerRelay && !options.approval ? { onOwnerRelay: options.onOwnerRelay } : {})
       })
       // One `pending` event per request: a client that resubscribes reads the snapshot, not a replay.
-      this.emit('pending', record ? this.viewOf(record) : ({ requestId, threadId, questions: shown.questions, ...this.helperOf(requestId) } satisfies PendingUserQuestions & { threadId: string }))
+      this.emit('pending', record ? this.viewOf(record) : ({ requestId, threadId, questions: shown.questions, askedAt, ...this.helperOf(requestId) } satisfies PendingUserQuestions & { threadId: string }))
     })
   }
 
@@ -751,6 +754,7 @@ export class UserQuestionService extends EventEmitter {
         options: question.options.map((option) => ({ id: option.id, label: option.label, decision: option.decision, ...(option.scope ? { scope: option.scope } : {}) })),
         ...(question.allowMultiple ? { allowMultiple: question.allowMultiple } : {})
       })),
+      askedAt: record.createdAt,
       approval: {
         ...(record.reason ? { reason: record.reason } : {}),
         answerPath: record.answerPath,
@@ -787,7 +791,7 @@ export class UserQuestionService extends EventEmitter {
     const out: Array<PendingUserQuestions & { threadId: string }> = []
     for (const [requestId, p] of this.pending) {
       if (p.threadId === threadId && !p.durable) {
-        out.push({ requestId, threadId, questions: p.questions, ...this.helperOf(requestId) })
+        out.push({ requestId, threadId, questions: p.questions, askedAt: p.askedAt, ...this.helperOf(requestId) })
       }
     }
     return [...this.savedPending(threadId), ...out]
@@ -796,7 +800,7 @@ export class UserQuestionService extends EventEmitter {
   listAllPending(): Array<PendingUserQuestions & { threadId: string }> {
     const out: Array<PendingUserQuestions & { threadId: string }> = []
     for (const [requestId, p] of this.pending) {
-      if (!p.durable) out.push({ requestId, threadId: p.threadId, questions: p.questions, ...this.helperOf(requestId) })
+      if (!p.durable) out.push({ requestId, threadId: p.threadId, questions: p.questions, askedAt: p.askedAt, ...this.helperOf(requestId) })
     }
     return [...this.savedPending(), ...out, ...this.listOpenForThread()]
   }
@@ -837,7 +841,7 @@ export class UserQuestionService extends EventEmitter {
     const open = this.openRecord(requestId)
     if (open) return open.status === 'open' ? openView(open) : null
     const p = this.pending.get(requestId)
-    if (p && !p.durable) return { requestId, threadId: p.threadId, questions: p.questions }
+    if (p && !p.durable) return { requestId, threadId: p.threadId, questions: p.questions, askedAt: p.askedAt }
     const record = this.binding?.store.get(requestId)
     if (!record || record.status !== 'pending') return null
     return this.viewOf(record)
