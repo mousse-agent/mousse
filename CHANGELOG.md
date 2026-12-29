@@ -6,7 +6,10 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- When a computer doesn't let your phone in over the relay, the phone now says so instead of Offline.
+- "Worked for" in a thread on your phone now leaves out the time it waited for you.
 - A Read-only device keeps the projects you ticked when you change it to Full or Off and back, in Settings, Devices. Before, it went back to all projects.
+- "Interrupted" and "Stopped" now show on the answer that was cut off, with the time it really worked.
 - A thread's earlier answers stay in view when a finished task wakes it. Replies with pictures never fold away.
 - The Pull request tab is now called GitHub. It lists your project's pull requests, with the ones that wait on you first, and its issues. You can search or paste a link, and each one you open gets its own tab.
 - You can now comment, reply, react and send a review from Mousse, and change labels, reviewers, assignees, the title and the description of a pull request or issue.
@@ -22,12 +25,17 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - New local dictation model: TinyASR for English, Spanish, Italian and Portuguese, a 34 MB download with punctuation.
 - On your phone, pictures in a bot's chat keep their shape when you open the chat again. Before, they could turn into boxes of one size with grey bars.
 - In a Group's Channel info, a plus beside Bots now opens a short menu: Create group bot or Add my bot.
+- Your own messages in a Group channel no longer count as unread for you.
 - The thread you used last now has a faint shade in the thread list, so you can find it again.
 - You can now pick which of your devices see each bot, in Settings, Devices or in the bot's settings. The device needs Full access first.
 - Changing what a device may do in Settings, Devices now takes effect as you pick it, with an Undo. It asks first only when that would stop running work.
 - A bot's settings have a new, simpler look: everything on one short list, each opening its own page.
 - Bot chats now move smoothly. Before, the chat jumped up and down when you sent a message or the bot answered.
 
+- An automation now keeps one thread for all its runs, so each run knows the ones before. Pick "A new thread each run" in its details if you want the old way.
+- You can ask for an automation in the chat you are in, or in a fork of it.
+- Archiving a thread no longer stops its automation, and deleting one no longer deletes it. It goes on in a new thread that starts with its last results.
+- An automation that deletes itself while it runs no longer shows as working forever.
 - Automations now read like a mailbox: what is running, new and earlier on the left, and one run beside it with its steps, what it said and the files it made. Steps move on as they happen, you can answer a question right there, and short files show without opening them.
 - Repeat this… and the + in Automations now start a normal thread where you say what to automate. Its draft stays in view there until you turn it on.
 - With Pi and local models, the chat now shows a tool as soon as the model starts writing it, such as "Publishing an applet", with about how many tokens it has written so far. Before, nothing showed until it was written.
@@ -36,6 +44,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Sending a message in a bot chat no longer flickers its bubble width or splits the typing dots into two bubbles.
 
 - Saving who can use a Group bot now closes right away and finishes in the background. Before, it could keep saying the Group just changed after an earlier save.
+- Creating a Group bot now works like creating your own: pick how it looks, then what it does. It opens right away, and everyone in the Group sees its look.
+- A Group bot now has its own Agent settings beside the chat, like your own bots: its model, instructions, look and who can use it.
+- Choosing who can use a bot in a Group no longer says "Not saved yet" when it was saved.
 - Group bots whose setup is missing on this computer now show "Not set up on this computer" with a Set up button in Bots.
 - Group bots now need a yes before they answer anyone, also those you already have. The Group owner or an admin opens Group settings, then Bots, and chooses who can use "Answer questions".
 - If a Group bot runs on another computer, update Mousse there too. Until then it can't reply.

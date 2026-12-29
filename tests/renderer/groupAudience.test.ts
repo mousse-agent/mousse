@@ -158,12 +158,13 @@ it('takes the names away as soon as the people changed, before the new answer is
   expect(line()).not.toContain('Sam')
 })
 
+const NOTES = { botId: 'notes', name: 'Notes', instanceId: 'claude', model: 'sonnet', instructions: '', allowed: ['mina'], state: 'ready' as const }
 it('says on a bot’s sheet who can read its answers, and that it can’t when it can’t', async () => {
   const who = (everyone: boolean) => {
     const view = useGroupsStore.getState().view!
     const responders = { listed: { account: 'a', models: [], bots: [] }, online: true, waiting: () => undefined, save: vi.fn() }
     return act(async () => {
-      root.render(createElement(GroupResponderDialog, { view: everyone ? view : { ...view, channel: { ...view.channel, revision: '1' } }, responders: responders as never, onClose() {} }))
+      root.render(createElement(GroupResponderDialog, { view: everyone ? view : { ...view, channel: { ...view.channel, revision: '1' } }, bot: NOTES, responders: responders as never, onClose() {} }))
     })
   }
   const sheet = () => document.body.querySelector('[role="dialog"]')!.textContent!

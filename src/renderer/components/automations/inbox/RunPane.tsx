@@ -115,7 +115,7 @@ function Head({ row, run }: { row: MailRow; run: InboxRun | undefined }) {
   const now = new Date()
   const { item } = row
   const next = item && nextText(item, now)
-  const about = item ? [item.paused ? `Paused${item.pausedReason ? `: ${item.pausedReason}` : ''}` : '', rowSentence(item, now), run?.computer ? `on ${run.computer.name}` : ''].filter(Boolean).join(', ') : 'Deleted'
+  const about = item ? [item.paused ? `Paused${item.pausedReason ? `: ${item.pausedReason}` : ''}` : '', rowSentence(item, now), run?.computer ? `on ${run.computer.name}` : ''].filter(Boolean).join(', ') : 'Won’t run again'
   return (
     <header className="mail-from">
       <span className="mail-from-icon"><AutomationIcon item={item} name={row.name} size={20} /></span>
@@ -130,12 +130,14 @@ function Head({ row, run }: { row: MailRow; run: InboxRun | undefined }) {
 
 function RunBody({ row, run, onFile }: { row: MailRow; run: InboxRun; onFile: (file: HandedFileTarget) => void }) {
   const mark = markOf(run)
+  // The step it is on stands in the checklist.
+  const line = mark === 'run' ? 'Working' : runLine(run)
   const steps = shownSteps(run)
   const at = reached(steps)
   const answer = <RunAnswer run={run} onFile={onFile} />
   return (
     <>
-      <div className="mail-result" data-mark={mark} data-testid="mail-result" role="status"><Mark mark={mark} size={16} /><span title={runLine(run)}>{asks(run) ? run.summary ?? runLine(run) : runLine(run)}</span></div>
+      <div className="mail-result" data-mark={mark} data-testid="mail-result" role="status"><Mark mark={mark} size={16} /><span title={line}>{line}</span></div>
       {mark === 'ask' ? <Question run={run} /> : null}
       {mark === 'bad' && run.id === row.runs[0]?.id && row.item ? (
         <div className="mail-acts"><button type="button" className="mail-btn" disabled={row.item.computer.offline} onClick={() => void runNow(row.id)}><Repeat size={14} aria-hidden="true" />Run again</button></div>
@@ -191,15 +193,16 @@ function Question({ run }: { run: InboxRun }) {
   )
 }
 
-/** Its runs, newest first: when, and what came of it. One shows in place of the run above. */
+/** Its runs, newest first: when, and what came of it. One shows in place of the run above; one going on that is above already is left out. */
 function Runs({ row, run }: { row: MailRow; run: InboxRun }) {
   const [limit, setLimit] = useState(RUNS_SHOWN)
   if (row.runs.length < 2) return null
   const now = new Date()
+  const runs = row.runs.filter((entry) => entry.endedAt || entry.id !== run.id)
   return (
     <section className="mail-runs" aria-label="Runs">
       <h3 className="mail-heading"><History size={15} aria-hidden="true" />Runs</h3>
-      {row.runs.slice(0, limit).map((entry) => (
+      {runs.slice(0, limit).map((entry) => (
         <button key={entry.id} type="button" className="mail-run" data-testid="mail-run-row" aria-current={entry.id === run.id || undefined} onClick={() => openAutomation(row.id, entry.id)}>
           <time dateTime={entry.startedAt}>{entry.endedAt ? runTime(entry.startedAt, now) : 'Now'}</time>
           <Mark mark={markOf(entry)} />
@@ -207,7 +210,7 @@ function Runs({ row, run }: { row: MailRow; run: InboxRun }) {
           {entry.files ? <Paperclip size={13} aria-label="Has files" /> : null}
         </button>
       ))}
-      {row.runs.length > limit ? <button type="button" className="mail-link" onClick={() => setLimit(limit + RUNS_MORE)}>Show more</button> : null}
+      {runs.length > limit ? <button type="button" className="mail-link" onClick={() => setLimit(limit + RUNS_MORE)}>Show more</button> : null}
     </section>
   )
 }

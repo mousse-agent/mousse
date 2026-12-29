@@ -1,6 +1,6 @@
 import { readStarter, type Starter } from '../../../../shared/access'
 import type { PermissionMode } from '../../../../shared/permissionMode'
-import { opensThreads } from '../../../../shared/jobMode'
+import { opensThreadEachRun, opensThreads } from '../../../../shared/jobMode'
 import type { JobSchedule, ScheduledJob } from '../../../../shared/types'
 import { AGENT_JOB_LIMIT_DEFAULTS, type AgentJobLimits } from '../../../../shared/agentJobLimits'
 import { isIncognitoThread, isLocalOnlyThread } from '../../../../shared/threadLineage'
@@ -53,7 +53,7 @@ const SELECTION_SCHEMA = {
 
 const WORKSPACE_SCHEMA = {
   type: 'object',
-  description: 'Where a per-run thread works: "project" (the project checkout, the default), "newWorktree" (a fresh Git worktree per run, agent mode only) or "worktree" with path (an existing worktree; the job then runs in the thread that owns it). A job bound to a thread runs in that thread\'s own workspace.',
+  description: 'Where the job works in threads it makes: "project" (the project checkout, the default), "newWorktree" (a fresh Git worktree and a new thread per run, agent mode only) or "worktree" with path (an existing worktree; the job then runs in the thread that owns it). A job bound to a thread runs in that thread\'s own workspace.',
   properties: { kind: { type: 'string', enum: ['project', 'newWorktree', 'worktree'] }, path: { type: 'string' } },
   required: ['kind']
 }
@@ -88,7 +88,7 @@ const FORBIDDEN_INPUTS: Readonly<Record<string, string>> = {
   threadEvent: 'Agent-created jobs cannot wake on a pull request\'s events: use wake with pr instead.',
   keys: 'The saved keys a job\'s runs read are chosen by a person.',
   accessCap: 'The access a job may be granted is set by Mousse from your own; you cannot choose it.',
-  permissionMode: 'A job runs in its thread\'s permission mode, and one that opens a new thread for each run in yours; you cannot choose it.',
+  permissionMode: 'A job runs in its thread\'s permission mode, and one that makes its own threads in yours; you cannot choose it.',
   createdBy: 'createdBy is set by Mousse.',
   starter: 'starter is set by Mousse.'
 }
@@ -140,13 +140,13 @@ function expiryOf(value: unknown): string | null | undefined {
  * agent's hand on the profile's scheduled jobs (docs/run-engine/SPEC.md §15.1). Every agent, a subagent's included, sees
  * and changes every job of the profile, a person's too, across the private line only as every thread tool does; a
  * personal bot sees and changes only the jobs it made ("schedule work in your threads"). A job an agent creates is made
- * at once. One that opens a thread for each run holds the agent's mode for those; one that runs in a thread runs in that
+ * at once. One that makes its own threads holds the agent's mode for those; one that runs in a thread runs in that
  * thread's. An agent makes, changes and starts no job that may do more than itself. A job an agent makes cannot be started by input from outside (no webhook or pull
  * request trigger), and has an end only when one is set. A person sets the minimum cadence, which the tools read at
  * each call. Offered over MCP only.
  */
 /** A private thread's job runs only in a private thread, never in new threads that are shared. */
-const PRIVATE_JOB_REFUSAL = 'This is a private thread: a job that makes a new thread for each run would share that thread with the user\'s other devices. Give threadId (a private thread) so the job runs there.'
+const PRIVATE_JOB_REFUSAL = 'This is a private thread: a job that makes its own thread would share that thread with the user\'s other devices. Give threadId (a private thread) so the job runs there.'
 
 /**
  * Who acts on the jobs: an agent's turn here, or an agent on another of the user's computers, which this computer's
@@ -427,7 +427,7 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
     selection: job.selection ?? null,
     workspace: job.workspace ?? null,
     ...(job.agent ? { agent: job.agent } : {}),
-    ...(job.createThread ? { createThread: true } : {}),
+    ...(opensThreadEachRun(job) ? { newThreadEachRun: true } : opensThreads(job) && job.ownThreadId ? { ownThreadId: job.ownThreadId } : {}),
     ...(job.repeat ? { repeat: job.repeat } : {}),
     createdByAgent: Boolean(job.createdBy),
     createdByYou: job.createdBy?.threadId === who.owner,
@@ -486,12 +486,12 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
       // Read at every listing: the tool is built once, and a person may change the limits at any time.
       get description() {
         const limits = limitsNow()
-        return `Create a scheduled job that runs a prompt later or on a cadence, as a turn in a thread; it is made at once and outlives this run. It runs in its thread's permission mode, and in yours when it opens a new thread per run; a thread that may do more than yours takes no job from you. Leave threadId out for a new thread per run (in projectId, else your thread's project), or bind it to any thread. You may pick a model (selection), a saved agent (agent), a workspace (an existing worktree too), a prompt that starts with "/" (a workflow), a number of runs (repeat) and an optional end (expiresAt). Not allowed: a webhook or pull request trigger, an interval under ${limits.minIntervalMinutes} minutes. A person sets the minimum interval. Set expiresAt if the job should end at a specific time. The job is labelled as made by an agent and each change you make is recorded in your thread. Use schedule_run to start it at once. computer (a name or id from computer_list), or a qualified threadId or projectId of another of the user's computers, makes the job there: it runs on that computer, under the same rules an agent there has, and names a thread or project there (a new thread per run needs projectId). Its id comes back qualified (<computer id>:<job id>).`
+        return `Create a scheduled job that runs a prompt later or on a cadence, as a turn in a thread; it is made at once and outlives this run. It runs in its thread's permission mode, and in yours when it makes its own; a thread that may do more than yours takes no job from you. Leave threadId out and it keeps one thread of its own (in projectId, else your thread's project), so each run knows the ones before; newThreadEachRun starts a new one every time. Or bind it to any thread: yours when the person wants the runs here, a fork of it (thread_fork) when they want a separate thread that knows this conversation. You may pick a model (selection), a saved agent (agent), a workspace (an existing worktree too), a prompt that starts with "/" (a workflow), a number of runs (repeat) and an optional end (expiresAt). Not allowed: a webhook or pull request trigger, an interval under ${limits.minIntervalMinutes} minutes. A person sets the minimum interval. Set expiresAt if the job should end at a specific time. The job is labelled as made by an agent and each change you make is recorded in your thread. Use schedule_run to start it at once. computer (a name or id from computer_list), or a qualified threadId or projectId of another of the user's computers, makes the job there: it runs on that computer, under the same rules an agent there has, and names a thread or project there (its own thread needs projectId). Its id comes back qualified (<computer id>:<job id>).`
       },
       // A personal bot ("schedule work in your threads"): its owner allowed its jobs once, and it names where they run.
       get botDescription() {
         const limits = limitsNow()
-        return `Create a scheduled job for your owner that runs a prompt later or on a cadence, as Mousse's Scheduled jobs do: a turn in one of your owner's threads (threadId) or a new thread per run in one of their projects (projectId). Use it when your owner asks for work in their threads on a schedule; for something only you do at a time, use bot_schedule_add. Your owner allowed this, so nothing asks first. Its runs work in Full access. Not allowed: a webhook or pull request trigger, an interval under ${limits.minIntervalMinutes} minutes. Set expiresAt if the job should end at a specific time. You see and change only the jobs you made. Use schedule_run to start it at once.`
+        return `Create a scheduled job for your owner that runs a prompt later or on a cadence, as Mousse's Scheduled jobs do: a turn in one of your owner's threads (threadId), or in a thread of its own in one of their projects (projectId; newThreadEachRun starts a new one every time). Use it when your owner asks for work in their threads on a schedule; for something only you do at a time, use bot_schedule_add. Your owner allowed this, so nothing asks first. Its runs work in Full access. Not allowed: a webhook or pull request trigger, an interval under ${limits.minIntervalMinutes} minutes. Set expiresAt if the job should end at a specific time. You see and change only the jobs you made. Use schedule_run to start it at once.`
       },
       get botInputSchema() {
         const schema = this.inputSchema as { properties: Record<string, unknown> }
@@ -500,7 +500,7 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
           properties: {
             ...schema.properties,
             threadId: { type: 'string', description: 'Run in this thread of your owner\'s (thread_list).' },
-            projectId: { type: 'string', description: 'Or a new thread per run in this project of your owner\'s (thread_list\'s projects).' }
+            projectId: { type: 'string', description: 'Or a thread of its own in this project of your owner\'s (thread_list\'s projects).' }
           }
         }
       },
@@ -514,9 +514,9 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
             selection: SELECTION_SCHEMA,
             agent: AGENT_SCHEMA,
             workspace: WORKSPACE_SCHEMA,
-            threadId: { type: 'string', description: 'Run in this thread (thread_list); a new thread per run when omitted.' },
-            projectId: { type: 'string', description: 'For a new thread per run: this project (thread_list\'s projects) instead of your thread\'s.' },
-            createThread: { type: 'boolean', description: 'With threadId: true makes a new thread per run in that thread\'s project instead of running in it.' },
+            threadId: { type: 'string', description: 'Run in this thread (thread_list); a thread of its own when omitted.' },
+            projectId: { type: 'string', description: 'For a thread of its own: this project (thread_list\'s projects) instead of your thread\'s.' },
+            newThreadEachRun: { type: 'boolean', description: 'Without threadId: true starts a new thread every run instead of keeping one, for frequent checks that need nothing from the last one.' },
             repeat: { type: 'object', properties: { times: { type: 'integer', minimum: 1 } }, description: 'Stop after this many runs.' },
             expiresAt: { type: 'string', description: 'An optional end, as an ISO date and time.' },
             computer: { type: 'string', description: 'Another of the user\'s computers (computer_list): the job is made and runs there.' },
@@ -555,12 +555,12 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
         if (!who.node && !caller) throw new Error(`Thread ${who.threadId} was not found.`)
         const namedProject = input.projectId !== undefined ? checkProject(input.projectId) : undefined
         if (input.threadId) checkTarget(input.threadId, who)
-        const perRun = !input.threadId || input.createThread === true
-        if (perRun && who.private && input.workspace?.kind !== 'worktree') throw new Error(PRIVATE_JOB_REFUSAL)
+        if (input.threadId && input.newThreadEachRun) throw new Error('Pass threadId or newThreadEachRun, not both.')
+        if (!input.threadId && who.private && input.workspace?.kind !== 'worktree') throw new Error(PRIVATE_JOB_REFUSAL)
         if (bot && !input.threadId && !namedProject)
-          throw new Error('Name where its runs happen: threadId (one of your owner\'s threads) for a turn there, or projectId (one of their projects) for a new thread per run.')
+          throw new Error('Name where its runs happen: threadId (one of your owner\'s threads) for a turn there, or projectId (one of their projects) for a thread of its own.')
         if (who.node && !input.threadId && !namedProject)
-          throw new Error('Name where its runs happen on that computer: threadId (one of its threads) for a turn there, or projectId (one of its projects) for a new thread per run.')
+          throw new Error('Name where its runs happen on that computer: threadId (one of its threads) for a turn there, or projectId (one of its projects) for a thread of its own.')
         const projectId = namedProject ?? (input.threadId ? host.threadMeta?.(input.threadId)?.projectId : bot || who.node ? undefined : caller!.projectId)
         const candidate = { ...(input.threadId ? { threadId: input.threadId } : {}), ...(projectId ? { projectId } : {}), ...(input.selection ? { selection: input.selection } : {}), ...(input.workspace ? { workspace: input.workspace } : {}) }
         const checked = schedules.validate(candidate)
@@ -573,7 +573,7 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
           ...candidate,
           ...(checked.threadId ? { threadId: checked.threadId } : {}),
           ...(checked.selection ? { selection: checked.selection } : {}),
-          ...(input.createThread !== undefined ? { createThread: input.createThread } : {}),
+          ...(input.newThreadEachRun !== undefined ? { newThreadEachRun: input.newThreadEachRun } : {}),
           ...(input.agent ? { agent: input.agent } : {}),
           permissionMode: who.mode(),
           ...(input.tellMe ? { tellMe: input.tellMe } : {}),
@@ -605,9 +605,9 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
             selection: { ...SELECTION_SCHEMA, type: ['object', 'null'] },
             agent: { ...AGENT_SCHEMA, type: ['object', 'null'] },
             workspace: { ...WORKSPACE_SCHEMA, type: ['object', 'null'] },
-            threadId: { type: ['string', 'null'], description: 'A thread to run in (thread_list); null for a new thread per run.' },
-            projectId: { type: ['string', 'null'], description: 'The project of a new thread per run.' },
-            createThread: { type: 'boolean' },
+            threadId: { type: ['string', 'null'], description: 'A thread to run in (thread_list); null for a thread of its own.' },
+            projectId: { type: ['string', 'null'], description: 'The project of the threads it makes.' },
+            newThreadEachRun: { type: 'boolean', description: 'true starts a new thread every run (it leaves the thread it was in); false goes back to one it keeps.' },
             repeat: { type: ['object', 'null'], properties: { times: { type: 'integer', minimum: 1 } } },
             expiresAt: { type: ['string', 'null'], description: 'An end as an ISO date and time, or null to clear it.' }
           },
@@ -625,6 +625,8 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
         const job = findChangeable(requiredId(args, 'jobId'), who)
         const expiresAt = expiryOf(args.expiresAt)
         const { enabled, ...patch } = asScheduledJobPatch(without(args, 'jobId', 'expiresAt'))
+        if (patch.newThreadEachRun && patch.threadId) throw new Error('Pass threadId or newThreadEachRun, not both.')
+        if (patch.newThreadEachRun && job.threadId) patch.threadId = null
         if (Object.keys(patch).length === 0 && enabled === undefined && expiresAt === undefined) throw new Error('Pass at least one field to change.')
         if (patch.schedule) {
           const refusal = scheduleRefusal(patch.schedule, limitsNow().minIntervalMinutes)
@@ -639,9 +641,8 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
         if (typeof patch.threadId === 'string' && namedProject === undefined) projectId = host.threadMeta?.(patch.threadId)?.projectId
         else if (patch.threadId === null && namedProject === undefined && patch.projectId === undefined) projectId = projectOf(job)
         const threadAfter = patch.threadId === undefined ? job.threadId : patch.threadId ?? undefined
-        const perRunAfter = !threadAfter || (patch.createThread ?? job.createThread) === true
         const workspaceAfter = patch.workspace === undefined ? job.workspace : patch.workspace ?? undefined
-        if (perRunAfter && who.private && workspaceAfter?.kind !== 'worktree') throw new Error(PRIVATE_JOB_REFUSAL)
+        if (!threadAfter && who.private && workspaceAfter?.kind !== 'worktree') throw new Error(PRIVATE_JOB_REFUSAL)
         const merged = {
           threadId: threadAfter,
           projectId,
@@ -658,7 +659,7 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
           ...(patch.schedule !== undefined ? { schedule: patch.schedule } : {}),
           ...(patch.threadId !== undefined || checked.threadId ? { threadId: checked.threadId ?? threadAfter } : {}),
           ...(patch.threadId !== undefined || patch.projectId !== undefined ? { projectId } : {}),
-          ...(patch.createThread !== undefined ? { createThread: patch.createThread } : {}),
+          ...(patch.newThreadEachRun !== undefined ? { newThreadEachRun: patch.newThreadEachRun } : {}),
           ...(patch.selection !== undefined ? { selection: patch.selection === null ? undefined : checked.selection ?? patch.selection } : {}),
           ...(patch.agent !== undefined ? { agent: patch.agent ?? undefined } : {}),
           ...(patch.workspace !== undefined ? { workspace: patch.workspace ?? undefined } : {}),
@@ -667,7 +668,7 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
           ...(expiresAt !== undefined ? { expiresAt: expiresAt ?? undefined } : {})
         }
         const next = { ...job, ...changes }
-        // Taken out of its thread, it opens threads of its own from here on, in the caller's mode.
+        // Taken out of its thread, it makes its own from here on, in the caller's mode.
         if (opensThreads(next) && !opensThreads(job)) next.permissionMode = changes.permissionMode = who.mode()
         if (executable || enabled === true) assertMayGive(next, who)
         let updated = Object.keys(changes).length ? schedules.update(job.id, { ...changes, starter: starterOf(who) }) : job

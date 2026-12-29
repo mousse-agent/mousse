@@ -131,7 +131,7 @@ function jobToDefinition(job: ScheduledJob): ScheduledJobDefinition {
     enabled: job.enabled,
     threadId: job.threadId,
     projectId: job.projectId,
-    createThread: job.createThread,
+    newThreadEachRun: job.newThreadEachRun,
     selection: job.selection,
     ...(job.agent?.definitionId ? { agent: { definitionId: job.agent.definitionId } } : {}),
     // An automation's model by hand keeps its entry beside its name (#673); a build that writes only the name drops it.

@@ -239,52 +239,38 @@ export function turnAnswer(messages: SettleTurnMessage[]): { id: string; text: s
 }
 
 /**
- * A finished turn as it reads once the work is done: its answer, the last reply row, comes last.
+ * A finished turn as it reads once the work is done: the answer of each section, its last reply row, comes last.
  * Activity after the answer moves above it, with the compactions made before it. Reply rows before it (the agent's narration between
  * calls) stay where they were, as prose that splits the work into groups. Returns the order to draw
- * the messages in and each message's analysis; a turn with no reply text keeps its order.
+ * the messages in; a section with no reply text keeps its order.
  *
- * Moving activity above the last reply row is for a turn that ran to its end: there the last reply is
+ * Moving activity above the last reply row is for work that ran to its end: there the last reply is
  * the answer, written after the work even when an older turn saved it in a row that opened early. A
- * turn cut off by a Stop or a restart (`cutOff`) has no answer, so when activity follows its last reply
- * row, that row is narration written before the work and the turn keeps the order it ran in.
+ * run cut off by a Stop or a restart (`cutOff`) has no answer, so when its activity follows its last reply
+ * row, that row is narration written before the work and the section keeps the order it ran in.
  */
 export function settleFinishedTurn(
   messages: SettleTurnMessage[],
   analyses: AssistantMessageAnalysis[],
-  cutOff = false,
-): { order: number[]; analyses: AssistantMessageAnalysis[] } {
-  const order = messages.map((_, index) => index);
+  /** The section each message is in (`turnSections`). */
+  sections: readonly number[],
+  /** Whether each message is of a run that was cut off. */
+  cutOff: readonly boolean[],
+): number[] {
   // Messages steered into the turn (a person's rows inside it) split it: what was written before the last of
   // them answered the earlier messages and stays as it was, where it was. Only what came after settles.
-  let from = 0;
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    if (isSteerRow(messages[index]!)) {
-      from = index + 1;
-      break;
-    }
-  }
-  let answer = -1;
-  for (let index = messages.length - 1; index >= from; index -= 1) {
-    if (replyText(messages[index]!)) {
-      answer = index;
-      break;
-    }
-  }
-  if (answer === -1) return { order, analyses };
-  if (cutOff && order.some((index) => index > answer && analyses[index]!.toolsOnly)) return { order, analyses };
-  const after = order.filter((index) => index > answer);
-  const lastWork = after.filter((index) => analyses[index]!.toolsOnly).at(-1) ?? answer;
-  const isWork = (index: number) => analyses[index]!.toolsOnly || (index < lastWork && isWorkCompaction(messages[index]!));
-  return {
-    order: [
-      ...order.filter((index) => index < answer),
-      ...after.filter(isWork),
-      answer,
-      ...after.filter((index) => !isWork(index)),
-    ],
-    analyses,
-  };
+  const settles = messages.map(isSteerRow).lastIndexOf(true) + 1;
+  const toolsOnly = (index: number) => analyses[index]!.toolsOnly;
+  return turnFoldParts(sections.map((section) => ({ section }))).flatMap(({ from, to }) => {
+    const rows = messages.map((_, index) => index).slice(from, to);
+    const answer = rows.filter((index) => index >= settles && replyText(messages[index]!)).at(-1);
+    if (answer === undefined) return rows;
+    const after = rows.filter((index) => index > answer);
+    const lastWork = after.filter(toolsOnly).at(-1);
+    if (lastWork === undefined || (cutOff[answer] && cutOff[lastWork])) return rows;
+    const isWork = (index: number) => toolsOnly(index) || (index < lastWork && isWorkCompaction(messages[index]!));
+    return [...rows.filter((index) => index < answer), ...after.filter(isWork), answer, ...after.filter((index) => !isWork(index))];
+  });
 }
 
 function isSteerRow(message: SettleTurnMessage): boolean {
@@ -308,11 +294,12 @@ const ANSWERS_IN_VIEW = 4;
  * was an answer, and the new run says its own. The newest answers stay in view, and every one that shows more than words
  * (`showsMore`); an older one is in the section of the next answer in view, with the work that led to it. A run that says
  * nothing stays in the section before it. A section's number is its answer's, so a fold that is open stays open as the
- * turn goes on. Rows saved without their run start no section.
+ * turn goes on. Rows saved without their run (a crash, a restart) start no section: they are of the one before them, the
+ * prompt's (`promptRun`) at first.
  */
-export function turnSections(messages: readonly SettleTurnMessage[]): number[] {
+export function turnSections(messages: readonly SettleTurnMessage[], promptRun?: string): number[] {
   const starts: Array<{ at: number; steer: boolean }> = [{ at: 0, steer: true }];
-  let run: string | undefined;
+  let run = promptRun;
   messages.forEach((message, index) => {
     const steer = isSteerRow(message);
     // The run a steered message started goes on in that message's section.
