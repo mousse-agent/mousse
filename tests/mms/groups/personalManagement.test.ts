@@ -366,7 +366,15 @@ it('reacquires a reader interrupted during the feature check without repeating t
   expect([...first.writes, ...fresh.writes]).toEqual(['add'])
 })
 
-it.each([['unavailable', 4, 'cannot_check'], ['access_denied', 1, 'access_denied']] as const)(
+it('reacquires a reader interrupted with withdrawn during confirmation without repeating the admission', async () => {
+  const { first, fresh, renewal, write } = addingAcrossEvent()
+  const renew = vi.spyOn(renewal, 'renew').mockRejectedValueOnce(new DomainRpcError('withdrawn', 'permission epoch changed'))
+  await expect(write()).resolves.toEqual({ botId, placed: true })
+  expect(renew).toHaveBeenCalledTimes(2)
+  expect([...first.writes, ...fresh.writes]).toEqual(['add'])
+})
+
+it.each([['unavailable', 4, 'cannot_check'], ['withdrawn', 4, 'cannot_check'], ['access_denied', 1, 'access_denied']] as const)(
   'bounds confirmation after %s while acquiring the reader',
   async (code, attempts, expected) => {
     const { first, fresh, renewal, write } = addingAcrossEvent()
@@ -420,3 +428,158 @@ it('never renews a write that lost its receipt, even if the visible settings mat
   expect(renew).not.toHaveBeenCalled()
   expect([...first.writes, ...fresh.writes]).toEqual(['change'])
 })
+
+// Reproduces the live-check sequence through groupPermissionSource: an add with privateAnswers
+// commits and ends its session, then placement and private-readers events interrupt renewal.
+function sourceAddingAcrossEvents() {
+  const service = new GroupService('p', 'home', vi.fn())
+  const watch = {}
+  const ownerKey = 'same-login'
+  const journal = new Map<string, string>()
+  const admitted = vi.fn(async (_id: string) => {})
+  const first = fixture()
+  const fresh = fixture()
+  const firstCatalogue = { ...first.catalogue, enabled: ['private_answers'] as const }
+  const freshCatalogue = { ...fresh.catalogue, enabled: ['private_answers'] as const }
+  first.port.stream.list = async () => firstCatalogue
+  fresh.port.stream.list = async () => freshCatalogue
+  let firstStill = true
+  first.port.stream.admit = async (key, build) => {
+    build(firstCatalogue)
+    first.writes.push(key.opId)
+    journal.set(key.opId, key.digest)
+    firstStill = false
+    first.lifetime.abort()
+    throw new DomainRpcError('cannot_check', 'admission ended session')
+  }
+  fresh.port.stream.admit = async (key, build) => {
+    if (journal.get(key.opId) === key.digest) {
+      await admitted(botId)
+      return { botId, placed: true }
+    }
+    build(freshCatalogue)
+    fresh.writes.push(key.opId)
+    return { botId }
+  }
+  const makeSession = (still: () => boolean, opts: { watch?: object; rights?: boolean } = {}) => ({
+    rights: opts.rights ?? true,
+    roles: false,
+    ownerTools: false,
+    privateEnabled: true,
+    draftWorker: false,
+    calendarWorker: false,
+    methods: ['groups.rights.read', 'groups.rights.save'] as ('groups.rights.read' | 'groups.rights.save' |
+      'groups.rights.agree' | 'groups.receipts.list')[],
+    personal: [...personalMethods],
+    personalOps: [...personalMethods, 'groups.owner.session', 'groups.personal.status', 'groups.rights.read', 'groups.rights.save'] as (
+      'groups.owner.session' | 'groups.personal.list' | 'groups.personal.add' | 'groups.personal.status' |
+      'groups.rights.read' | 'groups.rights.save'
+    )[],
+    watch: opts.watch ?? watch,
+    still,
+    call: vi.fn()
+  })
+  const makeOwner = (port: PersonalManagementPort) => ({
+    port, ownerKey, epoch: 'e'.repeat(64), owner: 'o'.repeat(64), nativeProfile: 'n'.repeat(32),
+    verify: vi.fn(async () => {}), phone: vi.fn(), runner: vi.fn()
+  }) as unknown as NonNullable<Awaited<ReturnType<GroupService['liveOwner']>>>
+  const permissionSession = vi.spyOn(service, 'permissionSession')
+  const privateSession = vi.spyOn(service, 'privateSession')
+  const liveOwner = vi.spyOn(service, 'liveOwner')
+  vi.spyOn(service, 'requestSession').mockResolvedValue(undefined)
+  const source = groupPermissionSource(async () => service)
+  const runAdd = async () => {
+    const handlers = await source.resolve('p', groupId)
+    const { snapshotId } = await handlers['groups.personal.list']!({ groupId })
+    return handlers['groups.personal.add']!({
+      ...add, snapshotId, privateAnswers: [{ kind: 'person', memberId }]
+    })
+  }
+  return {
+    service, watch, first, fresh, admitted, makeSession, makeOwner,
+    permissionSession, privateSession, liveOwner, runAdd,
+    firstSession: () => makeSession(() => firstStill)
+  }
+}
+
+it('recovers a committed personal add with private notes across withdrawn and mid-renewal events', async () => {
+  const f = sourceAddingAcrossEvents()
+  const readerForStale = new AbortController()
+  const finalReader = new AbortController()
+  f.permissionSession
+    .mockResolvedValueOnce(f.firstSession())
+    .mockRejectedValueOnce(new DomainRpcError('withdrawn', 'placement event'))
+    .mockResolvedValueOnce(f.makeSession(() => true))
+    .mockResolvedValueOnce(f.makeSession(() => true))
+  f.privateSession
+    .mockResolvedValueOnce({ lifetime: f.first.lifetime.signal, call: vi.fn() })
+    .mockResolvedValueOnce({ lifetime: readerForStale.signal, call: vi.fn() })
+    .mockResolvedValueOnce({ lifetime: finalReader.signal, call: vi.fn() })
+  f.liveOwner
+    .mockResolvedValueOnce(f.makeOwner(f.first.port))
+    .mockImplementationOnce(async () => {
+      readerForStale.abort()
+      throw new DomainRpcError('cannot_check', 'private readers changed')
+    })
+    .mockResolvedValueOnce(f.makeOwner(f.fresh.port))
+  await expect(f.runAdd()).resolves.toEqual({ botId, placed: true })
+  expect(f.permissionSession).toHaveBeenCalledTimes(4)
+  expect(f.first.writes).toEqual(['add'])
+  expect(f.fresh.writes).toEqual([])
+  expect(f.admitted).toHaveBeenCalledTimes(1)
+  await f.service.close()
+})
+
+it('retries a same-watch session that ended right after permissionSession returned', async () => {
+  const f = sourceAddingAcrossEvents()
+  f.permissionSession
+    .mockResolvedValueOnce(f.firstSession())
+    .mockResolvedValueOnce(f.makeSession(() => false))
+    .mockResolvedValueOnce(f.makeSession(() => true))
+  f.privateSession
+    .mockResolvedValueOnce({ lifetime: f.first.lifetime.signal, call: vi.fn() })
+    .mockResolvedValueOnce({ lifetime: f.fresh.lifetime.signal, call: vi.fn() })
+  f.liveOwner
+    .mockResolvedValueOnce(f.makeOwner(f.first.port))
+    .mockResolvedValueOnce(f.makeOwner(f.fresh.port))
+  await expect(f.runAdd()).resolves.toEqual({ botId, placed: true })
+  expect(f.permissionSession).toHaveBeenCalledTimes(3)
+  expect(f.first.writes).toEqual(['add'])
+  expect(f.fresh.writes).toEqual([])
+  expect(f.admitted).toHaveBeenCalledTimes(1)
+  await f.service.close()
+})
+
+it.each(['watch-replaced', 'rights-revoked', 'live-owner-error'] as const)(
+  'stops confirmation immediately on %s through groupPermissionSource',
+  async reason => {
+    const f = sourceAddingAcrossEvents()
+    f.privateSession
+      .mockResolvedValueOnce({ lifetime: f.first.lifetime.signal, call: vi.fn() })
+      .mockResolvedValueOnce({ lifetime: f.fresh.lifetime.signal, call: vi.fn() })
+    if (reason === 'watch-replaced') {
+      f.permissionSession
+        .mockResolvedValueOnce(f.firstSession())
+        .mockResolvedValueOnce(f.makeSession(() => true, { watch: {} }))
+      f.liveOwner.mockResolvedValueOnce(f.makeOwner(f.first.port))
+    } else if (reason === 'rights-revoked') {
+      f.permissionSession
+        .mockResolvedValueOnce(f.firstSession())
+        .mockResolvedValueOnce(f.makeSession(() => true, { rights: false }))
+      f.liveOwner.mockResolvedValueOnce(f.makeOwner(f.first.port))
+    } else {
+      f.permissionSession
+        .mockResolvedValueOnce(f.firstSession())
+        .mockResolvedValueOnce(f.makeSession(() => true))
+      f.liveOwner
+        .mockResolvedValueOnce(f.makeOwner(f.first.port))
+        .mockRejectedValueOnce(new DomainRpcError('cannot_check', 'owner session failed'))
+    }
+    await expect(f.runAdd()).rejects.toMatchObject({ code: 'cannot_check' })
+    expect(f.permissionSession).toHaveBeenCalledTimes(2)
+    expect(f.first.writes).toEqual(['add'])
+    expect(f.fresh.writes).toEqual([])
+    expect(f.admitted).not.toHaveBeenCalled()
+    await f.service.close()
+  }
+)
