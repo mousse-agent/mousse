@@ -12,7 +12,7 @@ import type { AutomationInbox } from '../../src/shared/automationInbox'
 import type { LlmProviderOption } from '../../src/shared/settings'
 import type { Project, ScheduledJob } from '../../src/shared/types'
 import type { Thread } from '../../src/shared/types'
-import { openEdit, setInboxClient, useInboxStore } from '../../src/renderer/components/automations/inbox/inboxStore'
+import { EMPTY_INBOX as EMPTY_STORE, openEdit, setInboxClient, useInboxStore } from '../../src/renderer/components/automations/inbox/inboxStore'
 import { holdsMode, newDraft, threadModeOf, type ScheduledCatalog } from '../../src/renderer/components/scheduled/jobDraft'
 
 const openThread = vi.hoisted(() => vi.fn(async (_threadId: string) => undefined))
@@ -145,7 +145,7 @@ const type = async (input: HTMLInputElement, value: string) => {
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
   await act(async () => { setter.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })) })
 }
-/** Edit details: the full form, in the inbox's pane (Manage's Edit). */
+/** Edit details: the full form, in the inbox's pane (Edit in the menu). */
 const openForm = async (key: string) => {
   await act(async () => { openEdit(key.replace(/^job:/, '')) })
   await act(async () => {})
@@ -153,7 +153,7 @@ const openForm = async (key: string) => {
 
 beforeEach(() => {
   setInboxClient(null)
-  useInboxStore.setState({ index: null, inbox: null, counts: null, loadedAt: 0, filter: {}, openRunId: null, pane: 'run', editJobId: null, manageExpanded: null, actionError: null })
+  useInboxStore.setState(EMPTY_STORE)
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -195,8 +195,8 @@ describe('Edit details, from the inbox', () => {
   it('a paused automation says why, in the list and in its details', async () => {
     const pausedReason = 'Sam no longer has Full here'
     await mount([item({ key: 'job:j1', paused: true, pausedReason }), item({ key: 'job:j2', paused: true })], [job({ enabled: false, state: 'paused', pausedReason })])
-    await act(async () => { useInboxStore.setState({ pane: 'manage' }) })
-    expect($$('[data-testid="inbox-manage-next"]').map((cell) => cell.textContent)).toEqual([`Paused: ${pausedReason}`, 'Paused'])
+    expect($$('[data-testid="mail-row"] time').map((cell) => cell.textContent)).toEqual(['Paused', 'Paused'])
+    expect($('.mail-about')?.textContent).toContain(`Paused: ${pausedReason}`)
     await openForm('job:j1')
     expect($('[data-testid="automation-next"]')?.textContent).toBe(`Paused: ${pausedReason}`)
   })
@@ -233,7 +233,7 @@ describe('Edit details, from the inbox', () => {
     // A Laptop whose Mousse is too old to take them from here: both are off and say why, and nothing is asked.
     act(() => root.unmount())
     setInboxClient(null)
-    useInboxStore.setState({ index: null, inbox: null, loadedAt: 0, editJobId: null })
+    useInboxStore.setState(EMPTY_STORE)
     root = createRoot(host)
     const old = { ...laptop, needsUpdateFor: ['keep', 'resend'] as Array<'keep' | 'resend'> }
     const outdated = await mount([row(old)], [], remote(old))

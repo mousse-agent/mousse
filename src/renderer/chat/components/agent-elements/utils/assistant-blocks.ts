@@ -43,13 +43,14 @@ export function isV5ToolPart(part: unknown): part is ToolPartBase {
 
 /**
  * Rows that need their own surface and never join an activity group or fold behind a finished turn's
- * "Worked for" line: questions and what the user answered, an approval card, a plan to approve.
+ * "Worked for" line: questions and what the user answered, an approval card, a plan to approve. An automation's draft
+ * too, by its tool's own name, whatever server prefix the runtime gave it.
  */
 const STANDALONE_TOOL_TYPES = new Set(["tool-Question", "tool-QuestionAnswers", "tool-QuickAction", "tool-PlanWrite", "tool-Workflow"]);
 
 /** A call drawn on its own surface, never inside a group (see `STANDALONE_TOOL_TYPES`). */
 export function isStandaloneToolType(type: string): boolean {
-  return STANDALONE_TOOL_TYPES.has(type);
+  return STANDALONE_TOOL_TYPES.has(type) || type.endsWith("automation_draft_save");
 }
 
 export type AssistantToolItem = {
@@ -138,7 +139,7 @@ export function analyzeAssistantMessage(
     if (part.type === "tool-TaskOutput") continue;
     if (suppressQuestionTool && part.type === "tool-Question") continue;
     if (part.toolCallId && nestedToolIds.has(part.toolCallId)) continue;
-    if (STANDALONE_TOOL_TYPES.has(part.type)) {
+    if (isStandaloneToolType(part.type)) {
       return notGroupable;
     }
     if (part.toolCallId && cardIds.has(part.toolCallId)) {

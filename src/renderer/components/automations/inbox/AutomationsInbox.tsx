@@ -8,12 +8,11 @@ import { History, Inbox, Paperclip, Plus, Repeat, Search, X, type IconComponent 
 import { useAppStore } from '../../../stores/appStore'
 import { ChatWallpaper } from '../../ChatWallpaper'
 import { DeleteConfirm } from '../AutomationDialogs'
-import { ownedWhenText, viewerTimeZone } from '../automationTime'
 import { whenColumn } from '../DraftCard'
 import { useAutomationLibrary } from '../WhoDoPickers'
 import { DraftPane } from './DraftPane'
 import { EditDetailsPane } from './EditDetailsPane'
-import { GROUPS, inOrder, mailRows, markOf, asks, runLine, runTime, unread, type GroupKey, type MailRow } from './inboxModel'
+import { GROUPS, inOrder, mailRows, markOf, nextText, asks, runLine, runTime, unread, type GroupKey, type MailRow } from './inboxModel'
 import { closeEdit, markSeen, openAutomation, refreshInbox, setInboxFilter, useInboxStore } from './inboxStore'
 import { AutomationIcon, Mark } from './RunParts'
 import { RunPane } from './RunPane'
@@ -171,8 +170,9 @@ function useSeen(run: InboxRun | undefined): void {
 function Row({ row, open, onOpen }: { row: MailRow; open: boolean; onOpen: () => void }) {
   const { item, run } = row
   const now = new Date()
+  const next = item && nextText(item, now)
   const line = run ? asks(run) ? run.summary ?? runLine(run) : runLine(run)
-    : item?.draft ? 'Draft' : item?.next ? `Next ${ownedWhenText(item.next.at, now, item.computer, viewerTimeZone())}` : item ? whenColumn(item, now) : ''
+    : item?.draft ? 'Draft' : next ? `Next ${next}` : item ? whenColumn(item, now) : ''
   return (
     <button type="button" className="mail-row" data-testid="mail-row" data-id={row.id} data-new={row.unread || item?.draft || (run && asks(run)) ? '' : undefined} aria-current={open || undefined} onClick={onOpen}>
       <span className="mail-row-icon"><AutomationIcon item={item} name={row.name} /></span>

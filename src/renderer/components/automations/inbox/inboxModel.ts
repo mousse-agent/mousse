@@ -2,6 +2,7 @@
 // words a run says. Pure functions; the page and the tests share them.
 import type { AutomationItem } from '../../../../shared/automations'
 import { isLiveRunState, type InboxCounts, type InboxRun, type RunStep } from '../../../../shared/automationInbox'
+import { ownedWhenText, viewerTimeZone } from '../automationTime'
 import type { InboxFilter } from './inboxStore'
 
 export type GroupKey = 'running' | 'new' | 'earlier'
@@ -33,8 +34,11 @@ export function markOf(run: InboxRun): RunMark {
   if (asks(run)) return 'ask'
   if (run.state === 'running') return 'run'
   if (isLiveRunState(run.state)) return 'wait'
-  return run.state === 'failed' ? 'bad' : 'ok'
+  // A run that got to its end with a step gone wrong went wrong too, whatever it says of itself.
+  return run.state === 'failed' || wrongStep(run) ? 'bad' : 'ok'
 }
+
+const wrongStep = (run: InboxRun): RunStep | undefined => run.steps?.find((step) => step.state === 'failed')
 
 /** An ended run the person has not opened, unless it had nothing to say. */
 export const unread = (run: InboxRun): boolean => Boolean(run.endedAt) && !run.seenAt && run.level !== 'quiet'
@@ -92,7 +96,7 @@ export function runLine(run: InboxRun): string {
   if (run.state === 'paused_usage') return 'Waiting for the usage limit'
   if (run.state === 'running') return run.steps?.find((step) => step.state === 'doing')?.text ?? 'Working'
   if (run.state === 'failed') return run.error ?? 'It stopped'
-  return run.summary ?? (run.level === 'quiet' ? 'Nothing new' : 'Finished')
+  return run.summary ?? wrongStep(run)?.text ?? (run.level === 'quiet' ? 'Nothing new' : 'Finished')
 }
 
 /** One line of the checklist the page draws. */
@@ -132,6 +136,10 @@ export function projectDotCount(counts: InboxCounts | null | undefined, projectI
 export function dotLabel(count: number): string {
   return `${count} run${count === 1 ? '' : 's'} need${count === 1 ? 's' : ''} you`
 }
+
+/** When it runs next, to stand after "Next": "tomorrow 9:00". */
+export const nextText = (item: AutomationItem, now: Date): string | undefined =>
+  item.next && !item.paused ? ownedWhenText(item.next.at, now, item.computer, viewerTimeZone()).replace(/^To/, 'to') : undefined
 
 export const clock = (at: string): string => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 

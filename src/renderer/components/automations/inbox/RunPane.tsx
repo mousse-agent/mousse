@@ -7,9 +7,8 @@ import type { HandedFileTarget } from '../../../stores/filesStore'
 import { useAppStore } from '../../../stores/appStore'
 import { HandedFileTab } from '../../handedFiles/HandedFileViewer'
 import { RowMenu, type RowMenuItem } from '../../integrations/RowMenu'
-import { ownedWhenText, viewerTimeZone } from '../automationTime'
 import { rowSentence } from '../DraftCard'
-import { asks, clock, markOf, reached, runLine, runTime, shownSteps, type MailRow, type ShownStep } from './inboxModel'
+import { asks, clock, markOf, nextText, reached, runLine, runTime, shownSteps, type MailRow, type ShownStep } from './inboxModel'
 import { answerRun, calibrateRun, closeQuestion, openAutomation, openEdit, runNow, togglePause, useInboxStore } from './inboxStore'
 import { fileIcon, RunAnswer } from './RunAnswer'
 import { AutomationIcon, Mark } from './RunParts'
@@ -77,7 +76,8 @@ export function RunPane({ row, run }: { row: MailRow; run: InboxRun | undefined 
 /** The pane's bar: on to the run's thread, Run now and the rest in the menu. With a file open it holds the tabs. */
 export function PaneBar({ row, run, tabs, go }: { row: MailRow; run?: InboxRun; tabs?: ReactNode; go?: { label: string; open: () => void } }) {
   const { item } = row
-  const threadName = useAppStore((state) => (run?.threadId ? state.threads.find((thread) => thread.id === run.threadId)?.name : undefined))
+  // A thread the run started for itself carries the automation's own name: it is "its thread".
+  const threadName = useAppStore((state) => (run?.threadId ? state.threads.find((thread) => thread.id === run.threadId)?.name : undefined))?.replace(/^Scheduled: .*/, '')
   const tuning = useInboxStore((state) => state.inbox?.tuning)
   const place = go ?? (run && (run.threadId || run.botId) ? { label: `Continue in ${runBotName(run, item) ?? (threadName || 'its thread')}`, open: () => void continueRun(run) } : undefined)
   const offline = Boolean(item?.computer.offline)
@@ -114,14 +114,14 @@ export function PaneBar({ row, run, tabs, go }: { row: MailRow; run?: InboxRun; 
 function Head({ row, run }: { row: MailRow; run: InboxRun | undefined }) {
   const now = new Date()
   const { item } = row
-  const next = item?.next && !item.paused ? `Next run ${ownedWhenText(item.next.at, now, item.computer, viewerTimeZone())}` : undefined
-  const about = item ? [item.paused ? 'Paused' : '', rowSentence(item, now), run?.computer ? `on ${run.computer.name}` : ''].filter(Boolean).join(', ') : 'Deleted'
+  const next = item && nextText(item, now)
+  const about = item ? [item.paused ? `Paused${item.pausedReason ? `: ${item.pausedReason}` : ''}` : '', rowSentence(item, now), run?.computer ? `on ${run.computer.name}` : ''].filter(Boolean).join(', ') : 'Deleted'
   return (
     <header className="mail-from">
       <span className="mail-from-icon"><AutomationIcon item={item} name={row.name} size={20} /></span>
       <div>
         <h2>{row.name}</h2>
-        <span className="mail-about" title={next}>{about}{!run && next ? `. ${next}` : ''}</span>
+        <span className="mail-about" title={next && `Next ${next}`}>{about}{!run && next ? `. Next ${next}` : ''}</span>
       </div>
       {run ? <time dateTime={run.startedAt}>{run.endedAt ? runTime(run.startedAt, now, 'Today') : 'Now'}</time> : null}
     </header>

@@ -107,8 +107,9 @@
   color: var(--text-secondary);
 }
 .mail-find label:focus-within { background: var(--ui-pressed); }
-.mail-find input,
-.mail-find input:focus {
+/* The label carries the fill: light and acrylic themes paint every input white. */
+html[data-theme] .mail-find input,
+html[data-theme] .mail-find input:focus {
   flex: 1;
   min-width: 0;
   height: 28px;
@@ -185,6 +186,10 @@ button.mail-tab { flex: none; gap: 7px; padding: 0 10px 0 8px; }
 .mail-tab[aria-selected='true'] { background: color-mix(in srgb, var(--text-primary) 8.5%, transparent); }
 .mail-file-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .mail-file-view > * { flex: 1; min-height: 0; }
+/* The file lies on the pane, with Save as… on the row of its Source and Preview. */
+.mail-file-view :is(.files-view-toggle, .files-text-preview) { background: none; }
+.mail-file-view .files-handed:has(.files-view-toggle) { position: relative; }
+.mail-file-view .files-handed:has(.files-view-toggle) > .files-handed-bar { position: absolute; z-index: 1; top: 3px; right: 0; border: 0; background: none; }
 
 .mail-read { max-width: 640px; margin: 0 auto; padding: 20px 20px 28px; }
 .mail-from { display: flex; align-items: center; gap: 9px; }
@@ -203,7 +208,7 @@ button.mail-tab { flex: none; gap: 7px; padding: 0 10px 0 8px; }
 
 /* The run, step by step: circles joined by a line. */
 .mail-steps { list-style: none; margin: 18px 0 0; padding: 16px 0 0; border-top: 1px solid var(--ui-line); }
-.mail-steps li {
+.mail-steps > li {
   position: relative;
   display: grid;
   grid-template-columns: 20px minmax(0, 1fr) auto;
@@ -213,8 +218,8 @@ button.mail-tab { flex: none; gap: 7px; padding: 0 10px 0 8px; }
   line-height: 20px;
   color: color-mix(in srgb, var(--text-primary) 84%, transparent);
 }
-.mail-steps li:last-child { min-height: 20px; }
-.mail-steps li:not(:last-child)::before {
+.mail-steps > li:last-child { min-height: 20px; }
+.mail-steps > li:not(:last-child)::before {
   content: '';
   position: absolute;
   left: 9.25px;
@@ -224,8 +229,8 @@ button.mail-tab { flex: none; gap: 7px; padding: 0 10px 0 8px; }
   border-radius: 1px;
   background: color-mix(in srgb, var(--accent) 55%, transparent);
 }
-.mail-steps li:has(+ [data-state='todo'])::before { background: var(--ui-line-strong); }
-.mail-steps time { line-height: 20px; }
+.mail-steps > li:has(+ [data-state='todo'])::before { background: var(--ui-line-strong); }
+.mail-steps > li > time { line-height: 20px; }
 .mail-step-text { overflow-wrap: anywhere; }
 .mail-dot { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: color-mix(in srgb, var(--accent) 30%, var(--pane-surface, var(--bg-primary))); color: var(--text-primary); }
 .mail-dot b { font-size: 12px; font-weight: 700; line-height: 1; }
@@ -240,7 +245,7 @@ button.mail-tab { flex: none; gap: 7px; padding: 0 10px 0 8px; }
 
 /* What it said and made, under the last step it came to. */
 .mail-answer { grid-column: 2 / -1; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; padding: 5px 0 14px; }
-.mail-steps li:last-child .mail-answer { padding-bottom: 2px; }
+.mail-steps > li:last-child .mail-answer { padding-bottom: 2px; }
 .mail-said:not(:empty) { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--ui-line); }
 .mail-said .mail-note { margin: 0; }
 .mail-steps .mail-note { grid-column: 2 / -1; margin: 5px 0 14px; }
@@ -252,6 +257,13 @@ button.mail-tab { flex: none; gap: 7px; padding: 0 10px 0 8px; }
 .mail-file-btn > .mail-file-name { flex: 0 1 auto; }
 .mail-file-btn > .mail-file-caption { flex: 1 1 0; font-weight: 400; color: var(--text-secondary); }
 .mail-file-text { padding: 10px 12px; border-radius: 10px; background: color-mix(in srgb, var(--text-primary) 4%, transparent); }
+/* A file shown in place reads as part of the reply: its headings are lines of it, not titles of their own. */
+.mail-file-text .an-markdown :is(h1, h2, h3, h4) { font-size: 13.5px; line-height: 1.4; }
+.mail-file-text .an-markdown > .space-y-4 > * { margin-top: 8px; margin-bottom: 0; }
+.mail-file-text .an-markdown > .space-y-4 > :first-child { margin-top: 0; }
+.mail-file-text .an-markdown > .space-y-4 > :is(h1, h2, h3, h4) + * { margin-top: 3px; }
+.mail-file-text .an-md-ul, .mail-file-text .an-md-ol, .mail-file-text .an-md-table { font-size: 13px; }
+.mail-file-text :is(.an-md-th, .an-md-td) { padding-block: 5px; }
 .mail-file-picture { display: block; max-width: 100%; max-height: 280px; border-radius: 8px; }
 
 /* Its runs: when, and what came of it. */

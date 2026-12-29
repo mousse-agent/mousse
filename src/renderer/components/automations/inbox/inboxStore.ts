@@ -51,15 +51,24 @@ export function setInboxClient(next: AutomationsClient | null): void {
 }
 
 let reading: Promise<void> | null = null
+let readAgain = false
 
-/** Reads the automations, the runs and the dots again; reads in flight are shared. */
+/** Reads the automations, the runs and the dots again. Asked for while it reads, it reads once more: what changed may have come too late for the first. */
 export function refreshInbox(): Promise<void> {
-  if (reading) return reading
+  if (reading) {
+    readAgain = true
+    return reading
+  }
   const api = inboxClient()
   reading = Promise.all([api.list(), api.inbox(), api.counts()])
     .then(([index, inbox, counts]) => { useInboxStore.setState({ index, inbox, counts, loadError: null, loadedAt: Date.now() }) })
     .catch((cause) => { useInboxStore.setState({ loadError: errorText(cause) }) })
-    .finally(() => { reading = null })
+    .finally(() => {
+      reading = null
+      if (!readAgain) return
+      readAgain = false
+      return refreshInbox()
+    })
   return reading
 }
 
