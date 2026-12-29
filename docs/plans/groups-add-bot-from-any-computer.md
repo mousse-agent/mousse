@@ -62,7 +62,7 @@ The first fill comes from the Bots list, whose copy is on disk per profile (`Rem
 ## Retries and recovery
 
 - A saves the exact submitted request (the choices, `opId`, snapshot ID and computer) durably before sending. If that save fails, nothing is sent. After a restart, A resends that same request, so B's journal answers it as an identical retry. The saved request is deleted once a terminal answer is shown.
-- B reuses the phone admission owner journal: the ID and the intent digest are reserved with the caller binding before admission. An identical retry returns the current state, and a changed intent under the same ID conflicts. It shares that journal's limits: at most three pending adds on B, from phones and computers together, each reserved for ten minutes. No Rust change is needed for this.
+- B reuses the phone admission owner journal: the ID and the intent digest are reserved with the caller binding before admission. An identical retry returns the current state, and a changed intent under the same ID conflicts. It shares that journal's rules: one pending add per bot from each asking device, each reserved for ten minutes and checked again at confirm and commit. Its old cap of three pending adds in all is being removed in the bundled Groups client (mousse-spaces `groups-no-limits-client`); the desktop picks that up with the next `SPACES_COMMIT`.
 - If B goes offline mid-add, A shows `unknown` and keeps the ID. When `PeerDirectory` reports B back, A sends the same request once. A never moves the add to another computer.
 
 ## When the bot's computer is not in the Group
