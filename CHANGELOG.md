@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- In a Group's Channel info, a plus beside Bots now opens a short menu: Create group bot or Add my bot.
 - The thread you used last now has a faint shade in the thread list, so you can find it again.
 - You can now pick which of your devices see each bot, in Settings, Devices or in the bot's settings. The device needs Full access first.
 - A bot's settings have a new, simpler look: everything on one short list, each opening its own page.
