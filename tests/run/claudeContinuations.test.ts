@@ -206,6 +206,21 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
     expect(order).toEqual(['typed'])
   }, 30_000)
 
+  it('a turn in which a helper finished can ask to archive its thread, and the thread is archived once it ends', async () => {
+    const s = await scene({ mcp: true })
+    let answer: Awaited<ReturnType<typeof s.callMousse>> | undefined
+    s.cli.reply = async (message, process) => {
+      // The helper ends while the turn runs, so the turn reads its result; it is owed until the turn has ended.
+      process.emit(textDelta('waiting for the build'), notification('build-1'), roster())
+      expect(s.service.hasBackgroundWork(s.childThread)).toBe(true)
+      answer = await s.callMousse('thread_archive')
+      process.answer(String(message.uuid), 'Done.')
+    }
+    await s.d.orch.send('archive yourself once done', false, { starter: 'local', threadId: s.childThread, clientRequestId: 'archive-1', source: 'gui' })
+    expect(JSON.stringify(answer)).toContain('after_this_turn')
+    await waitFor(() => Boolean(s.d.store.getThread(s.childThread)?.archivedAt), 'the thread to be archived')
+  }, 30_000)
+
   it('a Steer sent while the turn Claude started itself waits for its run reaches that turn while it still writes', async () => {
     const s = await scene()
     // Claude reads the helper's report and starts writing; the continuation's run is made but its turn waits in the lane.
