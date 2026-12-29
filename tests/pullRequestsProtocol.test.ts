@@ -8,6 +8,9 @@ import { WorkspaceResolver } from '../src/mms/workspace/WorkspaceResolver'
 import type { GitPullRequestInfo, GitPullRequestLookup, Thread } from '../src/shared/types'
 import { parsePullRequestDetail } from '../src/mms/git/GitHubCodeHost'
 import { type PullRequestDetail } from '../src/shared/pullRequests'
+import type { PullRequestGuide } from '../src/shared/pullRequestGuide'
+import type { HarnessGateway } from '../src/mms/harness/gateway'
+import type { OneShotRequest } from '../src/mms/harness/driver'
 import { git, gitFoundationFixture } from './fixtures/gitFoundation'
 
 const info = (patch: Partial<GitPullRequestInfo> = {}): GitPullRequestInfo => ({
@@ -153,6 +156,59 @@ describe('pull request methods through the daemon protocol', () => {
       // The branch it was opened on is still accepted once the folder is back on it.
       git(f.repo, 'checkout', '-q', 'feature-a')
       await expect(client.request('pullRequests.draft', { projectId: project.id, expectedBranch: 'feature-a' })).resolves.toMatchObject({ source: 'heuristic' })
+    })
+  })
+
+  describe('writing a guide to a pull request', () => {
+    const HEAD = 'a'.repeat(40)
+    const asked = { host: 'github.com', nameWithOwner: 'acme/app', number: 7, headSha: HEAD, id: 'one' }
+    const setUp = (answer: (request: OneShotRequest) => Promise<{ text: string }>) => {
+      vi.spyOn(mms.gitService.codeHost, 'getPullRequestDetailByIdentity').mockResolvedValue(detailOf({ title: 'Add a thing' }))
+      const read = vi.spyOn(mms.gitService.codeHost, 'readPullRequestDiff')
+        .mockResolvedValue([{ path: 'a.ts', status: 'modified', additions: 1, deletions: 1, version: 'v1', patch: '@@ -1 +1 @@\n-a\n+b' }])
+      const model = vi.spyOn((mms.orchestrator as unknown as { harness: Pick<HarnessGateway, 'oneShot'> }).harness, 'oneShot').mockImplementation((request) => answer(request))
+      return { read, model }
+    }
+    const choose = () => mms.settings.set({ title: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-big' } })
+    const guide = (params: object = {}) => client.request<{ guide: PullRequestGuide }>('pullRequests.guide', { ...asked, ...params })
+
+    it('sends the diff to the chosen title model once, and gives back what holds against it', async () => {
+      const { read, model } = setUp(async () => ({ text: JSON.stringify({ steps: [{ title: 'The change', text: 'It does.', files: ['a.ts', 'made-up.ts'], lines: [{ file: 'a.ts', from: 1, to: 1 }] }] }) }))
+      choose()
+      await expect(guide()).resolves.toEqual({ guide: { headSha: HEAD, steps: [{ title: 'The change', text: 'It does.', look: null, files: ['a.ts'], code: [{ path: 'a.ts', oldStart: 1, newStart: 1, lines: ['+b'] }] }], others: [], notRead: [] } })
+      expect(read.mock.calls).toEqual([[expect.objectContaining({ nameWithOwner: 'acme/app', number: 7 }), HEAD, expect.any(Number)]])
+      expect(model).toHaveBeenCalledTimes(1)
+      expect(JSON.stringify(model.mock.calls[0][0])).toContain('Add a thing')
+    })
+
+    it('reads and sends nothing until a model is chosen', async () => {
+      const { read, model } = setUp(async () => ({ text: '' }))
+      await expect(guide()).rejects.toMatchObject({ code: 'pull_request_guide_no_model' })
+      expect([read.mock.calls, model.mock.calls]).toEqual([[], []])
+    })
+
+    it.each<[string, () => Promise<{ text: string }>, string]>([
+      ['a model that fails', async () => { throw new Error('spawn ENOENT /secret/path') }, 'pull_request_guide_failed'],
+      ['an answer that is no guide', async () => ({ text: 'Sorry, no.' }), 'pull_request_guide_unusable']
+    ])('says what went wrong with %s, in its own words', async (_name, answer, code) => {
+      setUp(answer)
+      choose()
+      const failure = await guide().then(() => null, (error: Error & { code: string }) => error)
+      expect(failure).toMatchObject({ code })
+      expect(failure!.message).not.toMatch(/ENOENT|Sorry/)
+    })
+
+    it('stops the model when it is cancelled, by the id of that one guide', async () => {
+      let stopped = false
+      const { model } = setUp((request) => new Promise((_resolve, reject) => request.signal!.addEventListener('abort', () => { stopped = true; reject(new Error('stopped')) })))
+      choose()
+      const writing = guide().then(() => 'written', () => 'stopped')
+      await vi.waitFor(() => expect(model).toHaveBeenCalled())
+      await expect(client.request('pullRequests.cancelGuide', { id: 'another' })).resolves.toEqual({ cancelled: false })
+      expect(stopped).toBe(false)
+      await expect(client.request('pullRequests.cancelGuide', { id: 'one' })).resolves.toEqual({ cancelled: true })
+      await expect(writing).resolves.toBe('stopped')
+      expect(stopped).toBe(true)
     })
   })
 

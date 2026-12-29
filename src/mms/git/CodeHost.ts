@@ -1,4 +1,5 @@
 import type { UserAction } from './gitPolicy'
+import type { FileDiffText } from './pullRequestGuide'
 import type { IssueDetail } from '../../shared/issues'
 import type { PullRequestChange, PullRequestChanged, PullRequestChoiceKind, PullRequestChoices } from '../../shared/pullRequestChanges'
 import type { PullRequestCommits, PullRequestFileContent, PullRequestFiles } from '../../shared/pullRequestFiles'
@@ -73,6 +74,8 @@ export interface CodeHost {
   listPullRequestFiles(identity: PullRequestIdentity, options?: { commit?: string; force?: boolean }): Promise<PullRequestFiles>
   /** Both sides of one file of that list, as they are at the list's `headSha`; only a file in the list is read. */
   readPullRequestFile(identity: PullRequestIdentity, file: { path: string; headSha: string; commit?: string }): Promise<PullRequestFileContent>
+  /** Every file of that list with its diff as text, at `headSha`; a diff of more than `max` characters is null. */
+  readPullRequestDiff(identity: PullRequestIdentity, headSha: string, max: number): Promise<FileDiffText[]>
   /** A page of the pull request's commits, newest first; `before` is the page's before it. Cached for 30 seconds. */
   listPullRequestCommits(identity: PullRequestIdentity, options?: { before?: string; force?: boolean }): Promise<PullRequestCommits>
   /**

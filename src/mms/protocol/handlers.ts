@@ -59,10 +59,11 @@ import type { ExternalEffect, ThreadAction } from '../../shared/threadActions'
 import type { ThreadWorkspaceMetadata } from '../../shared/workspace'
 import type { SpareWorktrees, StorageWorktreeList } from '../../shared/storage'
 import { COMMIT_SHA } from '../../shared/pullRequestFiles'
-import { parseRepositoryPage, sameLinkedPullRequest, type GitPullRequestInfo, type PullRequestDetail, type PullRequestIdentity, type PullRequestMergeMethod, type PullRequestPushTarget, type RepositoryIdentity, type ThreadPullRequestLink } from '../../shared/pullRequests'
+import { parseRepositoryPage, pullRequestIdentityKey, sameLinkedPullRequest, type GitPullRequestInfo, type PullRequestDetail, type PullRequestIdentity, type PullRequestMergeMethod, type PullRequestPushTarget, type RepositoryIdentity, type ThreadPullRequestLink } from '../../shared/pullRequests'
 import type { IssueDetail } from '../../shared/issues'
 import { parsePullRequestChange, type PullRequestChange } from '../../shared/pullRequestChanges'
 import { PULL_REQUEST_EXISTS, PullRequestReadError } from '../git/GitHubCodeHost'
+import { GUIDE_LIMITS } from '../git/pullRequestGuide'
 import { PullRequestChangeError } from '../git/githubChanges'
 import { PullRequestThreadError, PullRequestThreadService } from '../git/PullRequestThreadService'
 import { PullRequestWatchError } from '../git/PullRequestWatchService'
@@ -1352,6 +1353,9 @@ async function changeableIdentity(ctx: HandlerContext, p: Record<string, unknown
   throw new DomainRpcError('pull_request_not_linked', 'That is not of this folder’s repository, and the thread does not link it.', { ...(threadId ? { threadId } : { projectId }) })
 }
 
+/** Guides being written, by the id the window that asked gave them: Cancel ends one. */
+const guidesWritten = new Map<string, AbortController>()
+
 const PULL_REQUEST_CHANGE_LABELS: Record<PullRequestChange['type'], string> = {
   labels: 'Change labels',
   assignees: 'Change assignees',
@@ -2398,9 +2402,9 @@ const FOLDER_METHODS = new Set([
 /**
  * Methods that skip the generic folder wait. The sidebar batch sets its own volume deadlines. `pullRequests.view` and
  * `issues.view` read by an identity alone; the thread it may name only says which messages must link it, so its project's
- * folder is never waited for.
+ * folder is never waited for. Nor is it for a guide, which reads no folder either.
  */
-const FOLDER_FREE_METHODS = new Set(['git.cancelOperation', 'git.heads', 'pullRequests.watchStatus', 'pullRequests.view', 'issues.view'])
+const FOLDER_FREE_METHODS = new Set(['git.cancelOperation', 'git.heads', 'pullRequests.watchStatus', 'pullRequests.view', 'issues.view', 'pullRequests.guide', 'pullRequests.cancelGuide'])
 
 function readsFolder(method: string): boolean {
   if (FOLDER_FREE_METHODS.has(method)) return false
@@ -6892,6 +6896,42 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       } catch (error) {
         throw pullRequestReadFailure(error, identity.number)
       }
+    }
+    case 'pullRequests.guide': {
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['projectId', 'host', 'nameWithOwner', 'number', 'headSha', 'id'])
+      const identity = repositoryNumber(p)
+      const id = asString(p.id, 'id', 64)
+      const headSha = asString(p.headSha, 'headSha', 64)
+      if (!COMMIT_SHA.test(headSha)) throw new DomainRpcError('invalid_params', 'headSha must be a full commit hash')
+      const { codeHost } = ctx.mms.gitService
+      const stop = new AbortController()
+      guidesWritten.set(id, stop)
+      try {
+        const guide = await ctx.mms.orchestrator.writePullRequestGuide({
+          read: async () => {
+            try {
+              const [{ title, body }, files] = await Promise.all([readPullRequestDetailByIdentity(ctx, identity, false), codeHost.readPullRequestDiff(identity, headSha, GUIDE_LIMITS.file)])
+              return { headSha, title, body, files }
+            } catch (error) {
+              throw error instanceof DomainRpcError ? error : pullRequestReadFailure(error, identity.number)
+            }
+          },
+          projectId: asOptionalString(p.projectId, 256) ?? null,
+          sessionKey: `pull-request-guide:${pullRequestIdentityKey(identity)}`,
+          signal: AbortSignal.any([stop.signal, ctx.mms.requestShutdownSignal, ...(ctx.connection?.lifetime ? [ctx.connection.lifetime] : [])])
+        })
+        return { guide }
+      } finally {
+        guidesWritten.delete(id)
+      }
+    }
+    case 'pullRequests.cancelGuide': {
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['id'])
+      const writing = guidesWritten.get(asString(p.id, 'id', 64))
+      writing?.abort()
+      return { cancelled: writing !== undefined }
     }
     case 'pullRequests.change': {
       const p = isObject(params) ? params : {}

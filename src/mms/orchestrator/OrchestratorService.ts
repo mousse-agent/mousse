@@ -343,6 +343,8 @@ import {
   parsePullRequestDraft,
   type PullRequestDraftInputs
 } from '../git/pullRequestDraft'
+import { buildGuidePrompt, chooseGuideFiles, GUIDE_SYSTEM, guideErrors, readGuideAnswer, type GuideInput } from '../git/pullRequestGuide'
+import { GUIDE_NO_MODEL_CODE, type PullRequestGuide } from '../../shared/pullRequestGuide'
 import {
   COMMIT_SUGGESTION_SYSTEM,
   buildCommitSuggestionPrompt,
@@ -15604,6 +15606,36 @@ export class OrchestratorService extends EventEmitter {
     } catch (error) {
       throw commitSuggestionErrors.create('git_suggest_failed', error)
     }
+  }
+
+  /**
+   * Has the title model write the order a pull request is best read in. Only a model the user chose is used, as for commit
+   * messages: without one this refuses with `pull_request_guide_no_model` before `read` asks the host for the diff.
+   */
+  async writePullRequestGuide(params: {
+    read: () => Promise<GuideInput>
+    /** The project on screen; the title model is resolved in its scope. */
+    projectId: string | null
+    /** Names the provider's cache session. */
+    sessionKey: string
+    signal: AbortSignal
+  }): Promise<PullRequestGuide> {
+    if (!this.hasExplicitTitleModel()) throw guideErrors.create(GUIDE_NO_MODEL_CODE)
+    const input = await params.read()
+    params.signal.throwIfAborted()
+    const chosen = chooseGuideFiles(input.files)
+    if (chosen.read.length === 0) throw guideErrors.create('pull_request_guide_no_diff')
+    const answer = await this.titleModelText(GUIDE_SYSTEM, buildGuidePrompt(input, chosen), {
+      task: 'pull_request_guide',
+      scope: params.projectId ? { kind: 'project', projectId: params.projectId } : { kind: 'device' },
+      sessionKey: params.sessionKey,
+      maxChars: 60_000,
+      signal: params.signal
+    }).catch((error: unknown) => {
+      // The provider's own reason is shown where it has one for a person (signed out, a limit, no answer in time).
+      throw error instanceof AppError || params.signal.aborted ? error : guideErrors.create('pull_request_guide_failed', error)
+    })
+    return readGuideAnswer(answer, input, chosen)
   }
 
   /**

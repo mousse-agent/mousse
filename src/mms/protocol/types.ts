@@ -625,6 +625,8 @@ export const PROTOCOL_METHODS = [
   'pullRequests.files',
   'pullRequests.file',
   'pullRequests.commits',
+  'pullRequests.guide',
+  'pullRequests.cancelGuide',
   'pullRequests.change',
   'pullRequests.draft',
   'pullRequests.create',

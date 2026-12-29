@@ -176,6 +176,7 @@ import type {
 } from '../shared/pullRequests'
 import type { IssueRead } from '../shared/issues'
 import type { PullRequestCommits, PullRequestFileContent, PullRequestFiles } from '../shared/pullRequestFiles'
+import type { PullRequestGuide } from '../shared/pullRequestGuide'
 import type { PullRequestChange, PullRequestChanged, PullRequestChoiceKind, PullRequestChoices, PullRequestTarget } from '../shared/pullRequestChanges'
 import type { ProfileCreateInput, ProfilePublicDto, ProfileUpdateInput } from '../shared/profiles/types'
 import type { WarmStartView } from '../shared/warmStart'
@@ -993,6 +994,11 @@ const api = {
     /** A page of the pull request's commits, newest first; `before` is the page's before it. */
     commits: (target: PullRequestTarget, options?: { before?: string; force?: boolean }): Promise<PullRequestCommits> =>
       invoke('pullRequests:commits', target, options),
+    /** Has the title model write a guide to the pull request as it is at `headSha`. `id` names the work, for Cancel. */
+    guide: (identity: PullRequestIdentity, work: { id: string; headSha: string; projectId?: string }): Promise<PullRequestGuide> =>
+      storageInvoke('pullRequests:guide', identity, work),
+    cancelGuide: (id: string): Promise<void> =>
+      invoke('pullRequests:cancelGuide', id),
     /** The labels or people the pickers of a pull request's or issue's page offer. */
     choices: (target: PullRequestTarget, what: PullRequestChoiceKind): Promise<PullRequestChoices> =>
       invoke('pullRequests:choices', target, what),

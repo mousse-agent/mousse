@@ -32,12 +32,14 @@ import { COMMIT_SHA, type PullRequestCommits, type PullRequestFileContent, type 
 import type { CodeHost, LinkSubject, LinkSubjectQuery } from './CodeHost'
 import { applyGitHubChange, gitHubLabels, gitHubReviewRequests, PullRequestChangeError, readGitHubChoices } from './githubChanges'
 import { actionsJob, readGitHubCheckLog } from './githubChecks'
+import type { FileDiffText } from './pullRequestGuide'
 import { readPageActivity, REMARK_CODE_JQ, remarkCode, RemarkSends } from './githubRemarks'
 import {
   listGitHubCommitFiles,
   listGitHubPullRequestCommits,
   listGitHubPullRequestFiles,
   readGitHubPullRequestFile,
+  readGitHubPullRequestPatches,
   saysNotFound,
   type ListedFiles
 } from './githubPullRequestFiles'
@@ -1219,15 +1221,31 @@ export class GitHubCodeHost implements CodeHost {
 
   async readPullRequestFile(identity: PullRequestIdentity, file: { path: string; headSha: string; commit?: string }): Promise<PullRequestFileContent> {
     const page = await this.readableIdentity(identity)
-    let listed = this.shownFiles.get(filesKey(page, file.commit))
-    if (listed?.list.headSha !== file.headSha) listed = await this.listedFiles(page, file.commit, true)
-    if (listed.list.headSha !== file.headSha) throw new PullRequestReadError('The pull request has new commits. Refresh it to see them.', 'error')
+    const listed = await this.listedAt(page, file.headSha, file.commit)
     const entry = listed.byPath.get(file.path)
     if (!entry) throw new PullRequestReadError(`${file.path} is not changed there.`, 'error')
     return readGitHubPullRequestFile(this.runExecutable, page, listed, entry).catch(async (error: unknown) => {
       if (saysNotFound(error)) throw new PullRequestReadError(`GitHub has no ${file.path} at that commit.`, 'not-found')
       throw await this.detailFailure(undefined, page, page.number, error)
     })
+  }
+
+  async readPullRequestDiff(identity: PullRequestIdentity, headSha: string, max: number): Promise<FileDiffText[]> {
+    const page = await this.readableIdentity(identity)
+    const listed = await this.listedAt(page, headSha)
+    const patches = await readGitHubPullRequestPatches(this.runExecutable, page, listed, max).catch(async (error: unknown) => {
+      rethrowGitPolicyError(error)
+      throw await this.detailFailure(undefined, page, page.number, error)
+    })
+    return listed.list.files.map((file) => ({ ...file, patch: patches.get(file.path) || null }))
+  }
+
+  /** The list as it was shown, at the commit it was shown at. */
+  private async listedAt(page: PullRequestIdentity, headSha: string, commit?: string): Promise<ListedFiles> {
+    const shown = this.shownFiles.get(filesKey(page, commit))
+    const listed = shown?.list.headSha === headSha ? shown : await this.listedFiles(page, commit, true)
+    if (listed.list.headSha !== headSha) throw new PullRequestReadError('The pull request has new commits. Refresh it to see them.', 'error')
+    return listed
   }
 
   async listPullRequestCommits(identity: PullRequestIdentity, options: { before?: string; force?: boolean } = {}): Promise<PullRequestCommits> {
