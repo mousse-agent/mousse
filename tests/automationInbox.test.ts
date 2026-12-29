@@ -127,6 +127,36 @@ describe('the Needs you queue', () => {
     // Answering is not the person's Resolve: Undo does not reopen it.
     expect(runs.undo()).toBeUndefined()
   })
+
+  it('clears Worth a look and No report runs via Resolve without inflating Needs you counts, and Undo puts them back', () => {
+    begin('j1', 'k-look', { threadId: 't-look' })
+    runs.report({ threadId: 't-look' }, 'look', 'Check disk space')
+    const look = runs.finish({ jobId: 'j1', occurrenceKey: 'k-look', failed: false })
+    begin('j2', 'k-none', { threadId: 't-none' })
+    const none = runs.finish({ jobId: 'j2', occurrenceKey: 'k-none', failed: false })
+
+    expect(runs.counts().total).toBe(0)
+    expect(openForPerson(look)).toBe(false)
+    expect(openForPerson(none)).toBe(false)
+
+    expect(runs.resolve(look.id)).toBe(1)
+    expect(runs.resolve(look.id)).toBe(0)
+    expect(resolvedRun(runs.get(look.id)!)).toBe(true)
+    expect(runs.counts().total).toBe(0)
+    expect(runs.list().undo).toMatchObject({ runId: look.id, jobName: 'Job j1' })
+
+    expect(runs.resolve(none.id)).toBe(1)
+    expect(resolvedRun(runs.get(none.id)!)).toBe(true)
+
+    expect(runs.undo()).toBe(none.id)
+    expect(resolvedRun(runs.get(none.id)!)).toBe(false)
+    expect(openForPerson(runs.get(none.id)!)).toBe(false)
+    expect(runs.get(none.id)!.items).toEqual([])
+
+    expect(runs.undo()).toBe(look.id)
+    expect(resolvedRun(runs.get(look.id)!)).toBe(false)
+    expect(runs.get(look.id)!.items).toEqual([])
+  })
 })
 
 describe('Tuning notes', () => {

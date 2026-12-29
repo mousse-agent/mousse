@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Automations now group repeated runs per automation, collapse the run prompt behind a single row, let you clear Worth a look and No report runs with Undo, and put tuning and schedule controls in a labeled menu.
 - Sending a message in a bot chat no longer flickers its bubble width or splits the typing dots into two bubbles.
 
 - Saving who can use a Group bot now closes right away and finishes in the background. Before, it could keep saying the Group just changed after an earlier save.

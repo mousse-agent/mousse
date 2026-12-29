@@ -2,6 +2,7 @@
 // and the words a row says. Pure functions; the page and the tests share them.
 import type { AutomationItem } from '../../../../shared/automations'
 import {
+  canResolveRun,
   isLiveRunState,
   openForBot,
   openForPerson,
@@ -14,9 +15,9 @@ import type { InboxFilter } from './inboxStore'
 
 export type GroupKey = 'live' | 'needs_you' | 'look' | 'fyi' | 'quiet'
 
-/** A row the keyboard can stop on: a run, or one of the two folds. */
+/** A row the keyboard can stop on: a run (optionally collapsing older runs of the same automation in this group), or one of the two folds. */
 export type ListRow =
-  | { kind: 'run'; run: InboxRun; group: GroupKey; resolved?: boolean }
+  | { kind: 'run'; run: InboxRun; group: GroupKey; resolved?: boolean; runCount?: number; collapsedRunIds?: string[] }
   | { kind: 'fold'; fold: 'bots' | 'quiet'; group: GroupKey; count: number }
 
 export interface InboxGroup {
@@ -74,10 +75,34 @@ export function matchesFilter(run: InboxRun, filter: InboxFilter, automations: A
   return true
 }
 
-/** The groups in order, with the folds open or closed. */
+/** Collapse repeated runs of the same automation within a group into its newest row, preserving order. */
+function collapseByJob(runs: readonly InboxRun[], group: GroupKey, markResolved: boolean): ListRow[] {
+  const rows: Extract<ListRow, { kind: 'run' }>[] = []
+  const byJob = new Map<string, Extract<ListRow, { kind: 'run' }>>()
+  for (const run of runs) {
+    const existing = byJob.get(run.jobId)
+    if (existing) {
+      existing.runCount = (existing.runCount ?? 1) + 1
+      existing.collapsedRunIds = [...(existing.collapsedRunIds ?? []), run.id]
+      continue
+    }
+    const row: Extract<ListRow, { kind: 'run' }> = {
+      kind: 'run',
+      run,
+      group,
+      ...(markResolved && resolvedRun(run) ? { resolved: true } : {})
+    }
+    byJob.set(run.jobId, row)
+    rows.push(row)
+  }
+  return rows
+}
+
+/** The groups in order, with the folds open or closed. Repeated Worth a look and FYI runs of one automation collapse unless filtered to that automation. */
 export function inboxGroups(runs: readonly InboxRun[], filter: InboxFilter, automations: AutomationsById, folds: { bots: boolean; quiet: boolean }): InboxGroup[] {
   const shown = runs.filter((run) => matchesFilter(run, filter, automations))
   const of = (key: GroupKey) => shown.filter((run) => groupOf(run) === key)
+  const collapse = !filter.automationId
   const groups: InboxGroup[] = []
   const live = of('live')
   if (live.length) groups.push({ key: 'live', label: GROUP_LABELS.live, count: live.length, rows: live.map((run) => ({ kind: 'run', run, group: 'live' })) })
@@ -91,9 +116,15 @@ export function inboxGroups(runs: readonly InboxRun[], filter: InboxFilter, auto
   }
   if (needRows.length) groups.push({ key: 'needs_you', label: GROUP_LABELS.needs_you, count: mine.length, rows: needRows })
   const look = of('look')
-  if (look.length) groups.push({ key: 'look', label: GROUP_LABELS.look, count: look.length, rows: look.map((run) => ({ kind: 'run', run, group: 'look' })) })
+  if (look.length) {
+    const lookRows = collapse ? collapseByJob(look, 'look', false) : look.map((run): ListRow => ({ kind: 'run', run, group: 'look' }))
+    groups.push({ key: 'look', label: GROUP_LABELS.look, count: lookRows.length, rows: lookRows })
+  }
   const fyi = of('fyi')
-  if (fyi.length) groups.push({ key: 'fyi', label: GROUP_LABELS.fyi, count: fyi.length, rows: fyi.map((run) => ({ kind: 'run', run, group: 'fyi', ...(resolvedRun(run) ? { resolved: true } : {}) })) })
+  if (fyi.length) {
+    const fyiRows = collapse ? collapseByJob(fyi, 'fyi', true) : fyi.map((run): ListRow => ({ kind: 'run', run, group: 'fyi', ...(resolvedRun(run) ? { resolved: true } : {}) }))
+    groups.push({ key: 'fyi', label: GROUP_LABELS.fyi, count: fyiRows.length, rows: fyiRows })
+  }
   const quiet = of('quiet')
   if (quiet.length) {
     const rows: ListRow[] = [{ kind: 'fold', fold: 'quiet', group: 'quiet', count: quiet.length }]
@@ -105,6 +136,10 @@ export function inboxGroups(runs: readonly InboxRun[], filter: InboxFilter, auto
 
 export const rowKey = (row: ListRow) => (row.kind === 'run' ? row.run.id : `fold:${row.fold}`)
 
+export function rowMatchesRunId(row: ListRow, runId: string | null): boolean {
+  return Boolean(runId && row.kind === 'run' && (row.run.id === runId || row.collapsedRunIds?.includes(runId)))
+}
+
 /** The row after (`delta` 1) or before (-1) the cursor, staying at the ends. No cursor: the first or the last row. */
 export function moveCursor(rows: readonly ListRow[], cursor: string | null, delta: 1 | -1): ListRow | undefined {
   if (!rows.length) return undefined
@@ -113,11 +148,13 @@ export function moveCursor(rows: readonly ListRow[], cursor: string | null, delt
   return rows[Math.max(0, Math.min(rows.length - 1, from + delta))]
 }
 
-/** The run `e` resolves: the row under the cursor, else the open run; only one with an open item of the person's. */
+/** The run `e` resolves: the row under the cursor (or the open run inside a collapsed row), else the open run; any run Resolve acts on. */
 export function resolvable(rows: readonly ListRow[], cursor: string | null, openRun: InboxRun | undefined): InboxRun | undefined {
   const row = rows.find((entry) => rowKey(entry) === cursor)
-  const run = row?.kind === 'run' ? row.run : openRun
-  return run && openForPerson(run) ? run : undefined
+  const run = row?.kind === 'run'
+    ? (openRun && rowMatchesRunId(row, openRun.id) ? openRun : row.run)
+    : openRun
+  return run && canResolveRun(run) ? run : undefined
 }
 
 /** The project dot of a project group: runs that need the person in its projects, on every computer that holds them. */
@@ -150,7 +187,7 @@ export function runLine(run: InboxRun, now: Date): string {
   if (run.state === 'waiting_computer') return 'Waiting for its computer'
   if (run.state === 'paused_usage') return run.until ? `Paused for usage · resumes ${runTime(run.until, now)}` : 'Paused for usage'
   if (run.state === 'failed') return `Failed: ${run.error ?? 'it stopped'}`
-  return run.summary ?? (run.level ? RUN_LEVEL_LABELS[run.level] : 'No report')
+  return run.summary ?? (run.level ? RUN_LEVEL_LABELS[run.level] : 'Ended without report')
 }
 
 /** A run with no report says so, never as quiet. */

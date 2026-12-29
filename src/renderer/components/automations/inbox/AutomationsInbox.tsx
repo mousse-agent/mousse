@@ -2,10 +2,10 @@
 // look, FYI and the quiet ones folded), and beside it the open run's thread as the ordinary thread view (the workspace),
 // or Manage, Edit details or the drafts. Keys: j/k, Enter, e, u, 1–4, / and ?.
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { openForPerson, type InboxRun } from '../../../../shared/automationInbox'
+import { canResolveRun, openForPerson, type InboxRun } from '../../../../shared/automationInbox'
 import { pausedText, type AutomationItem } from '../../../../shared/automations'
 import { useCommand } from '../../../commands/commandRegistry'
-import { ChevronRight, CircleAlert, LayoutGrid, Loader2, Search, Undo2, X } from '../../../lib/icons'
+import { ChevronRight, CircleAlert, Loader2, Search, Undo2, X } from '../../../lib/icons'
 import { useAppStore } from '../../../stores/appStore'
 import { createPersonalBotsClient } from '../../../services/personalBotsClient'
 import { ChatWallpaper } from '../../ChatWallpaper'
@@ -16,7 +16,7 @@ import { DraftsPane } from './DraftsPane'
 import { EditDetailsPane } from './EditDetailsPane'
 import { InboxComposer, newKey, useManagerWorking, type InboxComposerHandle } from './InboxComposer'
 import {
-  automationsById, groupOf, inboxGroups, LEVEL_KEYS, moveCursor, noReport, resolvable, rowKey, runLine, runName, runTime,
+  automationsById, groupOf, inboxGroups, LEVEL_KEYS, moveCursor, noReport, resolvable, rowKey, rowMatchesRunId, runLine, runName, runTime,
   type ListRow
 } from './inboxModel'
 import { ManageTable, rowSentence, whenColumn } from './ManageTable'
@@ -108,7 +108,7 @@ export function AutomationsInbox({ active }: { active: boolean }) {
   // filter that hides the open run opens its own first run.
   useEffect(() => {
     if (!active || pane !== 'run' || !inbox) return
-    if (openRunId && rows.some((row) => row.kind === 'run' && row.run.id === openRunId)) return
+    if (openRunId && rows.some((row) => rowMatchesRunId(row, openRunId))) return
     if (openRunId && !filter.automationId && !filter.project && !filter.text) return
     const first = rows.find((row) => row.kind === 'run')
     if (first?.kind === 'run') { openRun(first.run); setCursor(first.run.id) }
@@ -186,12 +186,33 @@ export function AutomationsInbox({ active }: { active: boolean }) {
   return (
     <div className="inbox" data-testid="automations-inbox" data-thread={showsThread || undefined}>
       <aside className="inbox-list" aria-label="Runs">
-        <div className="inbox-head">
-          <InboxComposer ref={composerRef} bots={library.bots} onBotMade={reloadLibrary} />
-          <button type="button" className="inbox-icon-btn" data-testid="inbox-manage-btn" aria-pressed={pane === 'manage'} title="Manage automations" aria-label="Manage automations" onClick={() => (pane === 'manage' ? closePane() : openManage())}>
-            <LayoutGrid size={15} strokeWidth={1.8} />
+        <div className="inbox-nav">
+          <div className="inbox-seg" role="tablist" aria-label="Automations view">
+            <button type="button" role="tab" className="inbox-seg-btn" aria-selected={pane !== 'manage'} onClick={() => { if (pane === 'manage') closePane() }}>
+              Inbox
+            </button>
+            <button type="button" role="tab" className="inbox-seg-btn" data-testid="inbox-manage-btn" aria-selected={pane === 'manage'} aria-pressed={pane === 'manage'} title="Manage automations" onClick={() => (pane === 'manage' ? closePane() : openManage())}>
+              Automations
+            </button>
+          </div>
+          <button
+            type="button"
+            className="inbox-icon-btn"
+            data-testid="inbox-search-toggle"
+            aria-pressed={searching || Boolean(filter.text)}
+            title="Filter runs · /"
+            aria-label="Filter runs"
+            onClick={() => {
+              if (searching || filter.text) { setText(undefined); setSearching(false) }
+              else { setSearching(true); requestAnimationFrame(() => searchRef.current?.focus()) }
+            }}
+          >
+            <Search size={14} strokeWidth={1.8} />
           </button>
           {keysOpen ? <div className="inbox-keys-anchor"><KeysPopover onClose={() => setKeysOpen(false)} /></div> : null}
+        </div>
+        <div className="inbox-head">
+          <InboxComposer ref={composerRef} bots={library.bots} onBotMade={reloadLibrary} />
         </div>
 
         <FilterHeader filter={filter} automation={filter.automationId ? automations.get(filter.automationId) : undefined} now={now} viewerZone={viewerZone} />
@@ -224,7 +245,7 @@ export function AutomationsInbox({ active }: { active: boolean }) {
                 <div className="inbox-group-head"><span>{group.label}</span>{group.count > 0 && <span className="inbox-group-count">{group.count}</span>}</div>
               )}
               {group.rows.map((row) => (
-                <InboxRow key={rowKey(row)} row={row} automation={row.kind === 'run' ? automations.get(row.run.jobId) : undefined} automations={automations} cursor={cursor === rowKey(row)} open={row.kind === 'run' && row.run.id === openRunId && pane === 'run'} folds={folds} now={now} onActivate={() => activate(row)} />
+                <InboxRow key={rowKey(row)} row={row} automation={row.kind === 'run' ? automations.get(row.run.jobId) : undefined} automations={automations} cursor={cursor === rowKey(row)} open={rowMatchesRunId(row, openRunId) && pane === 'run'} folds={folds} now={now} onActivate={() => activate(row)} />
               ))}
             </div>
           ))}
@@ -333,6 +354,9 @@ function InboxRow({ row, automation, automations, cursor, open, folds, now, onAc
         <div className="inbox-row-bottom">
           <RunIcon run={run} automation={automation} resolved={row.resolved} inline />
           <span className={`inbox-row-summary${noReport(run) ? ' is-none' : ''}`}>{runLine(run, now)}</span>
+          {row.runCount && row.runCount > 1 ? (
+            <span className="inbox-chip inbox-run-count" data-testid="inbox-run-count" title={`${row.runCount} runs of ${name}`}>{row.runCount} runs</span>
+          ) : null}
           {bot ? <AssigneeChip name={bot} /> : null}
         </div>
       </div>
@@ -462,10 +486,10 @@ function RunWithoutThread({ run, automation }: { run: InboxRun; automation: Auto
       </div>
       <p className="inbox-run-card-line">{level ? `${level.label}: ` : ''}{runLine(run, now)}</p>
       <div className="inbox-run-card-actions">
-        {openForPerson(run) ? (
-          <button type="button" className="inbox-primary-btn" data-testid="inbox-resolve" disabled={resolving} aria-busy={resolving || undefined} title="Resolve · e" onClick={resolve}>
+        {canResolveRun(run) ? (
+          <button type="button" className="inbox-primary-btn" data-testid="inbox-resolve" disabled={resolving} aria-busy={resolving || undefined} title="Mark done · e" onClick={resolve}>
             {resolving ? <Loader2 size={13} strokeWidth={2} className="inbox-spin" aria-hidden="true" /> : null}
-            {resolving ? 'Resolving…' : 'Resolve'}
+            {resolving ? 'Resolving…' : 'Done'}
           </button>
         ) : null}
         {automation ? <button type="button" className="inbox-text-btn" onClick={() => openEdit(automation.id)}>Edit details</button> : null}

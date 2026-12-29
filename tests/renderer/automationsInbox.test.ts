@@ -477,3 +477,49 @@ describe('the draft card in a chat', () => {
     expect($('[data-testid="chat-draft-card"]')?.getAttribute('data-key')).toBe('job:d1')
   })
 })
+
+describe('grouping repeated runs and clearing Worth a look', () => {
+  it('collapses repeated FYI and Worth a look runs per automation in the sidebar, and shows all runs when filtered', async () => {
+    const fyi1 = run({ jobId: 'deps', level: 'fyi', summary: '90 GB free', threadId: 't-f1' })
+    const fyi2 = run({ jobId: 'deps', level: 'fyi', summary: '73 GB free', threadId: 't-f2' })
+    const fyi3 = run({ jobId: 'deps', level: 'fyi', summary: '45 GB free', threadId: 't-f3' })
+    const look1 = run({ jobId: 'nightly', threadId: 't-l1' })
+    const look2 = run({ jobId: 'nightly', threadId: 't-l2' })
+    await mount([look1, look2, fyi1, fyi2, fyi3], AUTOMATIONS)
+
+    const visibleRuns = [...document.querySelectorAll('[data-testid="inbox-run"]')]
+    expect(visibleRuns).toHaveLength(2)
+    expect($(`[data-run-id="${look1.id}"] [data-testid="inbox-run-count"]`)?.textContent).toBe('2 runs')
+    expect($(`[data-run-id="${fyi1.id}"] [data-testid="inbox-run-count"]`)?.textContent).toBe('3 runs')
+
+    // Filtering to one automation expands all of its runs.
+    await click($(`[data-run-id="${fyi1.id}"] .inbox-row-name`))
+    expect(document.querySelectorAll('[data-testid="inbox-run"]')).toHaveLength(3)
+  })
+
+  it('resolves Worth a look and No report runs with e, and RunStrip shows Done, run switcher, and labeled tuning menu', async () => {
+    const look1 = run({ jobId: 'nightly', level: 'look', summary: 'Try making a group', threadId: 't-l1' })
+    const look2 = run({ jobId: 'nightly', level: 'fyi', summary: 'Yesterday check', threadId: 't-l2' })
+    const mousse = await mount([look1, look2], AUTOMATIONS)
+    await press('e')
+    expect(calls(mousse, 'automations.inbox.resolve')).toEqual([['automations.inbox.resolve', { runId: look1.id }]])
+
+    const { RunStrip } = await import('../../src/renderer/components/automations/inbox/RunStrip')
+    const stripHost = document.createElement('div')
+    document.body.append(stripHost)
+    const stripRoot = createRoot(stripHost)
+    try {
+      await act(async () => stripRoot.render(createElement(RunStrip)))
+      expect(stripHost.querySelector('[data-testid="inbox-resolve"]')?.textContent).toContain('Done')
+      expect(stripHost.querySelectorAll('[data-testid="inbox-run-switcher"] .inbox-run-pill')).toHaveLength(2)
+      // Tuning lives inside the labeled menu, not bare speaker/bell icons.
+      expect(stripHost.querySelector('[data-testid="inbox-too-noisy"]')).toBeNull()
+      await click(stripHost.querySelector('.row-menu-btn'))
+      expect(document.querySelector('[data-testid="inbox-too-noisy"]')?.textContent).toContain('Too noisy')
+      expect(document.querySelector('[data-testid="inbox-should-tell"]')?.textContent).toContain('Should have told me')
+    } finally {
+      act(() => stripRoot.unmount())
+      stripHost.remove()
+    }
+  })
+})

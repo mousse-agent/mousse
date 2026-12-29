@@ -445,6 +445,7 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
   // Last emitted assistant text + whether its source was still streaming.
   // Reset by any non-text push so folds only ever span consecutive rows.
   let lastAssistantText: { text: string; streaming: boolean } | null = null
+  let seenUserPrompt = false
   for (const msg of messages) {
     if (msg.hidden) continue
 
@@ -701,6 +702,10 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
     // And for what Mousse told the agent about work it asked to hear about (`notify`).
     const settleNotice = msg.role === 'user' && msg.settleNotice?.length ? msg.settleNotice : undefined
     if (settleNotice) base.metadata = { ...(base.metadata as object | undefined), settleNotice }
+    if (msg.role === 'user' && !seenUserPrompt && !subagentNotice && !backgroundNotice && !settleNotice) {
+      seenUserPrompt = true
+      base.metadata = { ...(base.metadata as object | undefined), firstUser: true }
+    }
     if (msg.role === 'assistant' && msg.scheduledRun) base.metadata = { ...(base.metadata as object | undefined), scheduledRun: msg.scheduledRun }
     if (!displayText.trim() && !msg.images?.length && extraFiles.length === 0 && references.length === 0 && !subagentNotice && !backgroundNotice && !settleNotice && !handed.length) {
       continue

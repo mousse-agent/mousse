@@ -25,12 +25,13 @@ import { SentChipContext, type SentChipFound } from "./person-markdown";
 import { WithSentQuotes } from "../../../components/QuotePill";
 import { File as FileIcon, IconPhoto } from "../../../lib/icons";
 import { useAppStore } from "../../../stores/appStore";
+import { useInboxStore } from "../../../components/automations/inbox/inboxStore";
 import { showToast } from "../../../components/ui/Toast";
 import { showQuote } from "../../../stores/chatNavigationStore";
 import { sentMessageWords } from "../../../lib/composerReply";
 import { agentOriginOfMessage } from "../../adapters/agentOrigin";
 import type { TurnSenders } from "../../adapters/mousseToUI";
-import { AgentMessageRow } from "./agent-message-row";
+import { AgentMessageRow, AutomationPromptRow } from "./agent-message-row";
 import { markdownPreviewText } from "./utils/preview-text";
 
 export type UserMessageProps = {
@@ -202,8 +203,12 @@ export const UserMessage = memo(function UserMessage({
   const textParts = message.parts?.filter(isTextPart) ?? [];
   const text = textParts.map((p) => p.text).join("");
   const agent = agentOriginOfMessage(message);
-  // An agent's message is one small row that opens on it (`AgentMessageRow`), so it has no fold of its own.
-  const foldable = useTallEnoughToFold(textRef, text, PROMPT_FOLD_HEIGHT, undefined, agent !== undefined);
+  const firstUser = Boolean((message.metadata as { firstUser?: boolean } | undefined)?.firstUser);
+  const isScheduledThread = useAppStore((state) => Boolean(threadId && state.threads.find((t) => t.id === threadId)?.scheduledJobId));
+  const isInboxRunThread = useInboxStore((state) => Boolean(threadId && state.openRunId && state.inbox?.runs.some((r) => r.id === state.openRunId && r.threadId === threadId)));
+  const collapseAutomationPrompt = firstUser && !agent && (isScheduledThread || isInboxRunThread);
+  // An agent's message or collapsed automation prompt opens in place (`OpenableRow`), so it has no fold of its own.
+  const foldable = useTallEnoughToFold(textRef, text, PROMPT_FOLD_HEIGHT, undefined, agent !== undefined || collapseAutomationPrompt);
   const folded = foldable && !expanded;
   const foldLayout = useFoldLayout();
   // Find landing on a match in the folded part opens the prompt, so the match is not hidden under the fold.
@@ -382,6 +387,11 @@ export const UserMessage = memo(function UserMessage({
   if (agent) {
     const what = markdownPreviewText(sentMessageWords(text)) || attachmentsPreview(images.length, [...videos.values(), ...otherFiles].map(({ filename }) => filename), references);
     return <AgentMessageRow messageId={message.id} origin={agent} preview={what} className={className}>{content}</AgentMessageRow>;
+  }
+
+  if (collapseAutomationPrompt) {
+    const what = markdownPreviewText(sentMessageWords(text)) || attachmentsPreview(images.length, [...videos.values(), ...otherFiles].map(({ filename }) => filename), references);
+    return <AutomationPromptRow messageId={message.id} preview={what} className={className}>{content}</AutomationPromptRow>;
   }
 
   return (
