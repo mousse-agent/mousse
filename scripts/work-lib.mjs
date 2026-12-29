@@ -312,10 +312,10 @@ export function workingTreeFingerprint(cwd = process.cwd()) {
     const realIndex = git(['rev-parse', '--path-format=absolute', '--git-path', 'index'], { cwd });
     if (existsSync(realIndex)) {
       // Git reads a file again only when it is not older than the index. With a newer index it would miss an edit of
-      // the same length made in the second the file was staged.
-      const { atime, mtime } = statSync(realIndex);
+      // the same length made in the second the file was staged. Whole seconds, as a Date is rounded and could be later.
+      const second = Number(statSync(realIndex, { bigint: true }).mtimeNs / 1_000_000_000n);
       copyFileSync(realIndex, temp);
-      utimesSync(temp, atime, mtime);
+      utimesSync(temp, second, second);
     }
     else git(['read-tree', 'HEAD'], { cwd, env: { ...process.env, GIT_INDEX_FILE: temp } });
     const env = { ...process.env, GIT_INDEX_FILE: temp };
