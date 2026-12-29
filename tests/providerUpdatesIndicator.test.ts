@@ -121,11 +121,11 @@ describe('Skip', () => {
       entries, target, computers: [computer('self', 'This'), computer('b', 'Laptop')], notesOpen: false, onToggleNotes: () => undefined, onInstall: () => undefined, onOpen: () => undefined
     }))
     const html = shown([...useDownloadsStore.getState().entries, behind], '1.1.0')
-    expect(html.match(/>Skip<\/button>/g)).toHaveLength(1)
+    expect(html.match(/aria-label="Skip this version"/g)).toHaveLength(1)
     expect(html).not.toContain('Hide until a newer version')
     downloadsActions.skipUpdate()
     const after = shown([behind], '1.0.0')
-    expect(after).not.toContain('>Skip</button>')
+    expect(after).not.toContain('aria-label="Skip this version"')
     expect(after).toContain('Hide until a newer version')
   })
 
@@ -135,7 +135,7 @@ describe('Skip', () => {
     vi.stubGlobal('window', { mousse: { updates: { download } }, localStorage: { getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => saved.set(key, value) } })
     offer({})
     expect(rows()).toEqual(['update:available:1.1.0'])
-    expect(list(useDownloadsStore.getState().entries)).toContain('>Skip</button>')
+    expect(list(useDownloadsStore.getState().entries)).toContain('aria-label="Skip this version"')
     downloadsActions.skipUpdate()
     expect(rows()).toEqual([])
     // The next check finds the same version, and Update all leaves it alone.

@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { ArrowUp, Check, CircleAlert, CircleCheck, Copy, Download, Info, Laptop, Loader2, Mic, Monitor, RotateCcw, Server, Settings, VolumeHigh, X, type LucideIcon } from '../../lib/icons'
+import { ArrowUp, Check, CircleAlert, CircleCheck, Copy, Download, Info, Laptop, Loader2, Mic, Monitor, RotateCcw, Server, Settings, SkipForward, VolumeHigh, X, type LucideIcon } from '../../lib/icons'
 import { FloatingPortal, useFloatingPosition, type FloatingPlacement } from '../../lib/floatingLayer'
 import { ProviderIcon } from '../../lib/providerIcons'
 import { turnable } from '../../lib/turning'
@@ -366,11 +366,10 @@ function IconAction({ label, onClick, accent, children }: { label: string; onCli
 /** Leaves this version out of the list until a newer one; Settings still offers it. */
 function SkipUpdate({ onSkipped }: { onSkipped?: () => void }) {
   return (
-    <button type="button" className="downloads-btn" title="Skip this version. You can still install it from Settings."
-      onClick={() => {
-        downloadsActions.skipUpdate()
-        onSkipped?.()
-      }}>Skip</button>
+    <IconAction label="Skip this version" onClick={() => {
+      downloadsActions.skipUpdate()
+      onSkipped?.()
+    }}><SkipForward size={14} /></IconAction>
   )
 }
 

@@ -27,6 +27,7 @@ import ArrowUp02Icon from '@hugeicons/core-free-icons/ArrowUp02Icon'
 import ArrowUpDoubleIcon from '@hugeicons/core-free-icons/ArrowUpDoubleIcon'
 import ArrowUpRight01Icon from '@hugeicons/core-free-icons/ArrowUpRight01Icon'
 import CircleArrowUp02Icon from '@hugeicons/core-free-icons/CircleArrowUp02Icon'
+import SkipForwardIcon from '@hugeicons/core-free-icons/SkipForwardIcon'
 import Key01Icon from '@hugeicons/core-free-icons/Key01Icon'
 import Attachment01Icon from '@hugeicons/core-free-icons/Attachment01Icon'
 import BookOpen01Icon from '@hugeicons/core-free-icons/BookOpen01Icon'
@@ -290,6 +291,7 @@ export const Download = /* @__PURE__ */ createIcon('Download', Download04Icon)
 export const Edit = /* @__PURE__ */ createIcon('Edit', Edit02Icon)
 export const ExternalLink = /* @__PURE__ */ createIcon('ExternalLink', LinkSquare02Icon)
 export const Eye = /* @__PURE__ */ createIcon('Eye', ViewIcon)
+export const SkipForward = /* @__PURE__ */ createIcon('SkipForward', SkipForwardIcon)
 export const EyeOff = /* @__PURE__ */ createIcon('EyeOff', ViewOffSlashIcon)
 export const File = /* @__PURE__ */ createIcon('File', File01Icon)
 export const FileArchive = /* @__PURE__ */ createIcon('FileArchive', FileArchiveIcon)
