@@ -1355,15 +1355,21 @@ async function changeableIdentity(ctx: HandlerContext, p: Record<string, unknown
 }
 
 /**
- * For a call of another computer: the jobs or runs it names are that pull request's own. The host finds them by the
- * repository alone, so an id could name any workflow of it.
+ * For a call of another computer: the jobs or runs it names ran for that pull request's newest commit. The host finds them
+ * by the repository alone, so an id could name any workflow of it.
  */
 async function requireOwnChecks(ctx: HandlerContext, p: Record<string, unknown>, identity: PullRequestIdentity, of: 'job' | 'run', ids: readonly string[]): Promise<void> {
   if (p.threadId === undefined && p.projectId === undefined) return
+  let asked: string | undefined
   for (const force of [false, true]) {
-    const { checkRuns, activity } = await readPullRequestDetailByIdentity(ctx, identity, force)
-    const own = new Set(of === 'job' ? checkRuns.map(({ job }) => job) : [...checkRuns.map(({ run }) => run), ...(activity?.waitingRuns ?? []).map(({ id }) => id)])
-    if (ids.every((id) => own.has(id))) return
+    const { headSha } = await readPullRequestDetailByIdentity(ctx, identity, force)
+    if (headSha === asked) break
+    asked = headSha
+    try {
+      if (await ctx.mms.gitService.codeHost.ranForCommit(identity, headSha, of, ids)) return
+    } catch (error) {
+      throw pullRequestReadFailure(error, identity.number)
+    }
   }
   throw new DomainRpcError('pull_request_not_linked', `That check is not of #${identity.number}. Refresh it to see its checks.`, { number: identity.number })
 }

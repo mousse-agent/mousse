@@ -91,7 +91,7 @@ const callsTo = (run: ReturnType<typeof runner>, kind: 'view' | 'comments') =>
 
 describe('parseCheckRuns', () => {
   it('gives each check its own state and link', () => {
-    expect(parseCheckRuns(JSON.parse(fixture('pr-view')).statusCheckRollup, 'acme/app')).toEqual([
+    expect(parseCheckRuns(JSON.parse(fixture('pr-view')).statusCheckRollup, identity)).toEqual([
       { name: 'build', state: 'passing', url: 'https://github.com/acme/app/actions/runs/1/job/1', workflowName: 'CI', run: '1', job: '1' },
       { name: 'test', state: 'failing', url: 'https://github.com/acme/app/actions/runs/1/job/2', workflowName: 'CI', run: '1', job: '2' },
       { name: 'lint', state: 'pending', url: 'https://github.com/acme/app/actions/runs/1/job/3', workflowName: 'CI', run: '1', job: '3' },
@@ -109,7 +109,7 @@ describe('parseCheckRuns', () => {
       { __typename: 'CheckRun', name: 'w', status: 'COMPLETED', conclusion: 'ACTION_REQUIRED' },
       { __typename: 'CheckRun', name: 'q', status: 'QUEUED', conclusion: '' },
       { __typename: 'CheckRun', name: 'x', status: 'COMPLETED', conclusion: 'TIMED_OUT' }
-    ], 'acme/app').map((check) => [check.name, check.state, check.url])).toEqual([
+    ], identity).map((check) => [check.name, check.state, check.url])).toEqual([
       ['ci/a', 'failing', 'https://ci.example.com/a'],
       ['ci/b', 'pending', null],
       ['ci/c', 'failing', null],

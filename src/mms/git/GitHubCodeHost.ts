@@ -29,7 +29,7 @@ import { COMMIT_SHA, type PullRequestCommits, type PullRequestFileContent, type 
 import type { RepositoryListRead, RepositoryListRequest } from '../../shared/repositoryLists'
 import type { CodeHost, LinkSubject, LinkSubjectQuery } from './CodeHost'
 import { applyGitHubChange, gitHubLabels, gitHubReviewRequests, PullRequestChangeError, readGitHubChoices } from './githubChanges'
-import { actionsJob, readGitHubCheckLog } from './githubChecks'
+import { actionsJob, ranForCommit, readGitHubCheckLog } from './githubChecks'
 import type { FileDiffText } from './pullRequestGuide'
 import { readGitHubList } from './githubLists'
 import { checkItemState, ISSUE_REASONS, parseMergeState, parseReviewDecision, summarizeCheckRollup, upper } from './githubStates'
@@ -361,8 +361,8 @@ function login(value: unknown): string {
     : 'ghost'
 }
 
-/** Each check of gh's statusCheckRollup (check runs and status contexts) with its state and link, and its ids when it is a job of `repository`. */
-export function parseCheckRuns(rollup: unknown, repository: string): PullRequestCheck[] {
+/** Each check of gh's statusCheckRollup (check runs and status contexts) with its state and link, and its ids when it is a job of this repository. */
+export function parseCheckRuns(rollup: unknown, repository: Pick<PullRequestIdentity, 'host' | 'nameWithOwner'>): PullRequestCheck[] {
   const checks: PullRequestCheck[] = []
   for (const entry of Array.isArray(rollup) ? rollup : []) {
     if (!entry || typeof entry !== 'object') continue
@@ -563,7 +563,7 @@ export function parsePullRequestDetail(
     closingIssues: hostReferences(value[CLOSING_ISSUES_FIELD]),
     comments,
     commentsTruncated,
-    checkRuns: parseCheckRuns(value.statusCheckRollup, identity.nameWithOwner),
+    checkRuns: parseCheckRuns(value.statusCheckRollup, identity),
     createdAt: text(value.createdAt),
     updatedAt: text(value.updatedAt),
     mergedAt: text(value.mergedAt) || null,
@@ -1136,6 +1136,10 @@ export class GitHubCodeHost implements CodeHost {
 
   async checkLog(identity: PullRequestIdentity, job: string): Promise<PullRequestCheckLog> {
     return readGitHubCheckLog(this.runExecutable, await this.readableIdentity(identity), job)
+  }
+
+  async ranForCommit(identity: PullRequestIdentity, commit: string, of: 'job' | 'run', ids: readonly string[]): Promise<boolean> {
+    return ranForCommit(this.runExecutable, await this.readableIdentity(identity), commit, of, ids)
   }
 
   async listPullRequestFiles(identity: PullRequestIdentity, options: { commit?: string; force?: boolean } = {}): Promise<PullRequestFiles> {

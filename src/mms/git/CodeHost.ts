@@ -71,6 +71,8 @@ export interface CodeHost {
   listChoices(identity: PullRequestIdentity, what: PullRequestChoiceKind): Promise<PullRequestChoices>
   /** The end of the log of one job of the repository's checks (`PullRequestCheck.job`). A log that can't be read says why in its answer. */
   checkLog(identity: PullRequestIdentity, job: string): Promise<PullRequestCheckLog>
+  /** Whether each of these jobs or runs ran for `commit`. Asked of the host each time: a check's own link can name any it likes. */
+  ranForCommit(identity: PullRequestIdentity, commit: string, of: 'job' | 'run', ids: readonly string[]): Promise<boolean>
   /** The files a pull request changes, or with `commit` one of its commits. Cached for 30 seconds; fails as a detail read does. */
   listPullRequestFiles(identity: PullRequestIdentity, options?: { commit?: string; force?: boolean }): Promise<PullRequestFiles>
   /** Both sides of one file of that list, as they are at the list's `headSha`; only a file in the list is read. */

@@ -128,7 +128,7 @@ const review = (tried?: string): PullRequestChange => ({ type: 'review', verdict
 
 /** A GitHub that keeps what is posted. `next` is what goes wrong with the next post: before or after it is kept. */
 function keeper() {
-  const github = { comments: [] as Array<{ body: string; inReplyTo?: number }>, reviews: [] as Array<{ body: string; approves?: boolean; lines: Array<{ path: string; line: number; body: string; head: string }> }>, next: [] as Array<'before' | 'after' | 'refused' | null>, posts: 0, commandLines: [] as string[] }
+  const github = { comments: [] as Array<{ body: string; inReplyTo?: number }>, reviews: [] as Array<{ body: string; approves?: boolean; pending?: boolean; lines: Array<{ path: string; line: number; body: string; head: string }> }>, next: [] as Array<'before' | 'after' | 'refused' | null>, posts: 0, commandLines: [] as string[] }
   const at = () => new Date().toISOString().replace(/\.\d+Z$/, 'Z')
   const shown = ({ body, inReplyTo }: { body: string; inReplyTo?: number }, id: number) => inReplyTo
     ? { id, node_id: `C${id}`, path: 'src/a.ts', line: 3, start_line: null, side: 'RIGHT', created_at: at(), updated_at: at(), in_reply_to_id: inReplyTo, html_url: `https://github.com/acme/app/pull/7#r${id}`, author_association: 'MEMBER', user: { login: 'octocat' }, body, body_truncated: false }
@@ -140,7 +140,7 @@ function keeper() {
     if (args.includes('user')) return { stdout: 'octocat\n', stderr: '' }
     const input = args.indexOf('--input')
     if (input < 0) {
-      const found = line.includes('reviews(last:') ? github.reviews.map(({ body, approves, lines }) => ({ author: { login: 'octocat' }, body, state: approves ? 'APPROVED' : 'COMMENTED', submittedAt: at(), comments: { nodes: lines.map(({ path, line, body, head }) => ({ path, body, originalLine: line, originalCommit: { oid: head } })) } }))
+      const found = line.includes('reviews(last:') ? github.reviews.map(({ body, approves, pending, lines }) => ({ author: { login: 'octocat' }, body, state: approves ? 'APPROVED' : 'COMMENTED', submittedAt: pending ? null : at(), comments: { nodes: lines.map(({ path, line, body, head }) => ({ path, body, originalLine: line, originalCommit: { oid: head } })) } }))
         : github.comments.flatMap((held, index) => (Boolean(held.inReplyTo) === line.includes('/pulls/') ? [shown(held, index + 1)] : [])).slice(100 * (Number(/&page=(\d+)/.exec(line)?.[1]) - 1)).slice(0, 100)
       return { stdout: JSON.stringify(found), stderr: '' }
     }
@@ -215,9 +215,9 @@ describe('words that are sent once', () => {
     })
   })
 
-  it('does not send a review again when it cannot tell whether it arrived', async () => {
+  it.each([['all sent since', false], ['one of them not submitted yet', true]])('does not send a review again when it cannot tell whether it arrived: 100 others, %s', async (_name, pending) => {
     const { github, codeHost, kept } = keeper()
-    github.reviews.push(...Array.from({ length: 100 }, () => ({ body: 'Another', lines: [] })))
+    github.reviews.push(...Array.from({ length: 100 }, (_, index) => ({ body: 'Another', pending: pending && index === 99, lines: [] })))
     await expect(codeHost.changeByIdentity(pull, 'pull', review(new Date().toISOString()), button)).rejects.toThrow('Look on GitHub')
     expect(kept()).toEqual([])
   })

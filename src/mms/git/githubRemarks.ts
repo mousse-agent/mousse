@@ -285,7 +285,8 @@ export async function applyRemarkChange(writer: RemarkWriter, change: RemarkChan
         ['-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${page.number}`], '.data.repository.pullRequest.reviews.nodes'
       ))
       const isSince = (review: Fields) => text(review.submittedAt) >= from.replace(/\.\d+Z$/, 'Z')
-      if (all.length >= PAGE && all.every(isSince)) throw new Error(TOO_MANY)
+      // One that is not submitted yet has no time, so it does not show that the list goes back far enough.
+      if (all.length >= PAGE && !all.some((review) => text(review.submittedAt) && !isSince(review))) throw new Error(TOO_MANY)
       const reviews = all.filter((review) => text(object(review.author).login).toLowerCase() === viewer && isSince(review))
       const held = reviews.flatMap((review) => list(object(review.comments).nodes))
       // Lines have other numbers in another commit; in the same one, the same words on another line are another comment.

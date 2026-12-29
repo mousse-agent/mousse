@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { actionsJob, CHECK_LOG_LINES, readGitHubCheckLog } from '../src/mms/git/githubChecks'
+import { actionsJob, CHECK_LOG_LINES, ranForCommit, readGitHubCheckLog } from '../src/mms/git/githubChecks'
 import type { ExecutableRunner } from '../src/mms/git/ghRunner'
 
 /** A log as GitHub sends it: a time before each line, colours, groups, and the steps after the one that failed. */
@@ -68,8 +68,25 @@ describe('the end of a failed check\'s log', () => {
     ['https://github.com/Acme/App/actions/runs/9/job/42?pr=7', { run: '9', job: '42' }],
     ['https://github.com/acme/other/actions/runs/9/job/42', null],
     ['https://ci.example.net/acme/app/runs/42', null],
+    ['https://ci.example.net/acme/app/actions/runs/9/job/42', null],
     ['', null]
   ])('is offered only for a job of the pull request\'s own repository: %s', (url, ids) => {
-    expect(actionsJob(url, 'acme/app')).toEqual(ids)
+    expect(actionsJob(url, page)).toEqual(ids)
+  })
+
+  it.each<[string, Record<string, string | Error>, boolean | string]>([
+    ['is this commit\'s when GitHub says so for each', { 41: 'abc', 42: 'abc' }, true],
+    ['is not when one ran for another commit', { 41: 'abc', 42: 'def' }, false],
+    ['is not when the repository has no such job', { 41: 'abc', 42: failure('gh: Not Found (HTTP 404)') }, false],
+    ['is not known when GitHub does not answer', { 41: 'abc', 42: failure('error connecting to api.github.com') }, 'error connecting']
+  ])('%s', async (_name, commits, answer) => {
+    const run: ExecutableRunner = async (_executable, args) => {
+      const commit = commits[/^repos\/acme\/app\/actions\/jobs\/(\d+)$/.exec(args[3])![1]]
+      if (commit instanceof Error) throw commit
+      return { stdout: `${commit}\n`, stderr: '' }
+    }
+    const asked = ranForCommit(run, page, 'abc', 'job', ['41', '42'])
+    if (typeof answer === 'string') await expect(asked).rejects.toMatchObject({ stderr: expect.stringContaining(answer) as string })
+    else await expect(asked).resolves.toBe(answer)
   })
 })

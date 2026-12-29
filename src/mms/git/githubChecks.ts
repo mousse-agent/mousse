@@ -24,10 +24,26 @@ interface Step {
   to: number
 }
 
-/** GitHub's own ids of the run and job a check's page names, when that is an Actions job of `repository`. */
-export function actionsJob(url: string, repository: string): { job: string; run: string } | null {
-  const match = /^https:\/\/[^/]+\/([^/]+\/[^/]+)\/actions\/runs\/(\d{1,20})\/job\/(\d{1,20})(?:[/?#]|$)/.exec(url)
-  return match && match[1].toLowerCase() === repository.toLowerCase() ? { run: match[2], job: match[3] } : null
+/** GitHub's own ids of the run and job a check's page names, when that is an Actions job of this repository. */
+export function actionsJob(url: string, { host, nameWithOwner }: Pick<PullRequestIdentity, 'host' | 'nameWithOwner'>): { job: string; run: string } | null {
+  const match = /^https:\/\/([^/]+\/[^/]+\/[^/]+)\/actions\/runs\/(\d{1,20})\/job\/(\d{1,20})(?:[/?#]|$)/.exec(url)
+  return match && match[1].toLowerCase() === `${host}/${nameWithOwner}`.toLowerCase() ? { run: match[2], job: match[3] } : null
+}
+
+const actionsOf = (page: PullRequestIdentity) => `repos/${page.nameWithOwner.split('/').map(encodeURIComponent).join('/')}/actions`
+
+/** Whether each of these jobs or runs ran for `commit`, as GitHub says itself: a check's own link can name any it likes. */
+export async function ranForCommit(run: ExecutableRunner, page: PullRequestIdentity, commit: string, of: 'job' | 'run', ids: readonly string[]): Promise<boolean> {
+  const commits = await Promise.all(ids.map(async (id) => {
+    try {
+      return (await run('gh', ['api', '--hostname', page.host, `${actionsOf(page)}/${of}s/${id}`, '--jq', '.head_sha'])).stdout.trim()
+    } catch (error) {
+      rethrowGitPolicyError(error)
+      if (/\(HTTP 404\)/.test(ghFailureText(error))) return null
+      throw error
+    }
+  }))
+  return commit !== '' && commits.every((ranFor) => ranFor === commit)
 }
 
 const none = (why: string): PullRequestCheckLog => ({ step: null, lines: [], truncated: false, none: why })
@@ -98,7 +114,7 @@ export class LogEnd {
 }
 
 export async function readGitHubCheckLog(run: ExecutableRunner, page: PullRequestIdentity, job: string): Promise<PullRequestCheckLog> {
-  const address = `repos/${page.nameWithOwner.split('/').map(encodeURIComponent).join('/')}/actions/jobs/${job}`
+  const address = `${actionsOf(page)}/jobs/${job}`
   const failure = (error: unknown): PullRequestCheckLog => {
     rethrowGitPolicyError(error)
     const said = ghFailureText(error)

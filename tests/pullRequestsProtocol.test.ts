@@ -327,7 +327,8 @@ describe('pull request methods through the daemon protocol', () => {
         { id: 'm1', role: 'assistant', content: 'https://github.com/acme/private/pull/7 closes https://github.com/acme/private/issues/8', timestamp: '2026-12-05T00:00:00.000Z' }
       ], { version: 2, fidelity: 'native', activeStartIndex: 0, messages: [] })
       const log = vi.spyOn(codeHost, 'checkLog').mockResolvedValue({ step: null, lines: ['x'], truncated: false, none: null })
-      vi.spyOn(codeHost, 'getPullRequestDetailByIdentity').mockResolvedValue(detailOf({ checkRuns: [{ name: 'Test', state: 'failed', url: null, job: '42', run: '9' }] }))
+      vi.spyOn(codeHost, 'getPullRequestDetailByIdentity').mockResolvedValue(detailOf({}))
+      vi.spyOn(codeHost, 'ranForCommit').mockResolvedValue(true)
       const page = { threadId: thread.id, ...where(target.number, target.nameWithOwner), host: target.host }
       const asks = [
         client.request('pullRequests.change', { threadId: thread.id, ...target, change }),
@@ -353,10 +354,13 @@ describe('pull request methods through the daemon protocol', () => {
     const codeHost = mms.gitService.codeHost
     const log = vi.spyOn(codeHost, 'checkLog').mockResolvedValue({ step: null, lines: ['x'], truncated: false, none: null })
     const written = vi.spyOn(codeHost, 'changeByIdentity').mockResolvedValue({})
-    vi.spyOn(codeHost, 'getPullRequestDetailByIdentity').mockResolvedValue(detailOf({
-      checkRuns: [{ name: 'Test', state: 'failed', url: null, job: '42', run: '9' }],
-      activity: { waitingRuns: [{ id: '10', name: 'Deploy' }] } as never
+    // Any tool may put a link of its choice on a commit: the page then lists job 43, which ran for something else.
+    vi.spyOn(codeHost, 'getPullRequestDetailByIdentity').mockImplementation(async (_identity, { force } = {}) => detailOf({
+      headSha: force ? 'b'.repeat(40) : 'a'.repeat(40),
+      checkRuns: [{ name: 'Test', state: 'failing', url: null, job: '43', run: '8' }]
     }))
+    const ran: Record<string, string> = { 'job 42': 'b', 'run 9': 'a', 'run 10': 'b', 'job 43': 'c', 'run 8': 'c' }
+    vi.spyOn(codeHost, 'ranForCommit').mockImplementation(async (_identity, commit, of, ids) => ids.every((id) => ran[`${of} ${id}`]?.repeat(40) === commit))
     const thread = mms.threads.createThread('Task A')
     mms.threads.updateThreadMeta(thread.id, { pullRequest: {
       number: 7, url: 'https://github.com/acme/private/pull/7', host: 'github.com', nameWithOwner: 'acme/private', headRefName: 'a', baseRefName: 'main',
