@@ -95,6 +95,8 @@ const ACCESS: Record<PullRequestChange['type'], { doing: string; role?: 'triage'
   text: { doing: 'Editing this', role: 'write' },
   draft: { doing: 'Changing the draft state', role: 'write' },
   'update-branch': { doing: 'Updating the branch', role: 'write' },
+  rerun: { doing: 'Running checks again', role: 'write' },
+  'approve-runs': { doing: 'Approving a workflow run', role: 'write' },
   comment: { doing: 'Commenting' },
   reply: { doing: 'Replying' },
   review: { doing: 'Reviewing' },
@@ -223,6 +225,20 @@ export async function applyGitHubChange(
       case 'update-branch':
         await pr('update-branch', ...(change.method === 'rebase' ? ['--rebase'] : []))
         return {}
+      case 'rerun':
+      case 'approve-runs': {
+        const [of, action] = change.type === 'approve-runs' ? ['runs', 'approve'] : change.what === 'job' ? ['jobs', 'rerun'] : ['runs', 'rerun-failed-jobs']
+        let refused: unknown
+        // One run that can't start again (too old, already running) must not hold back the others.
+        for (const id of change.ids) {
+          await api(run, identity, ['--method', 'POST', `${repositoryPath(identity)}/actions/${of}/${id}/${action}`], userRequested).catch((error: unknown) => {
+            rethrowGitPolicyError(error)
+            refused ??= error
+          })
+        }
+        if (refused) throw refused
+        return {}
+      }
       default:
         return await applyRemarkChange({ run, page: identity, userRequested, ...remarks }, change)
     }

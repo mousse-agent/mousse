@@ -9,7 +9,7 @@ import { useAppStore } from '../stores/appStore'
 import { addDraftText, draftKey, forgetFailure, sendDraft, setDraftEdit, setDraftReply, usePageDraft, useSending } from '../stores/pullRequestDrafts'
 import { useGitPullRequestStore } from '../stores/pullRequestStore'
 import { RowMenu, type RowMenuItem } from './integrations/RowMenu'
-import { openExternalUrl } from './PullRequestMarkdown'
+import { AskMenu } from './PullRequestAsk'
 import { PersonMark, readPeople, type PageActions } from './PullRequestPickers'
 import { Body, LimitedList } from './PullRequestPanelParts'
 import { applySuggestion, pathInCheckout, type SuggestionCheckout } from './applySuggestion'
@@ -18,7 +18,7 @@ import {
   authorRole, botTest, firstWords, fullDate, quoted, remarkParts, shownCode, shownName, threadHolds, threadPlace, type ActivityThread, type CodeLine, type HostDetail, type SuggestedLines
 } from './pullRequestActivityLogic'
 import { JumpContext, useKept } from './pullRequestPanelMemory'
-import { PANEL_LIMITS, commentFileTarget, relativeTime } from './pullRequestPanelLogic'
+import { PANEL_LIMITS, commentFileTarget, openExternalUrl, relativeTime } from './pullRequestPanelLogic'
 import { CardPopover } from './sideCard/CardPopover'
 import { showToast } from './ui/Toast'
 
@@ -237,6 +237,7 @@ function RemarkFoot({ remark, thread }: { remark: Remark; thread: ActivityThread
           <ReactionPicker remark={remark} />
           {actions && <button type="button" className="pr-remark-do" onClick={() => compose(`@${shownName(remark.author)} `)}><Reply size={15} strokeWidth={1.8} aria-hidden="true" />Reply</button>}
           <AddToChat remark={remark} place={null} wide />
+          <AskMenu subject={{ type: 'remark', remark }} className="pr-remark-do" placement="below-start" />
         </>
       )}
     </div>
@@ -498,11 +499,16 @@ function ThreadReply({ thread, onResolve }: { thread: ActivityThread; onResolve:
       <RemarkInput label="Reply" value={text} busy={busy} mentions={mentions} onChange={(next) => { forgetFailure(draft, place); setDraftReply(draft, thread.key, next) }} onSend={send}>
         <span className="pr-write-tools">
           {text.trim() && <button type="button" className="pr-panel-action pr-send" disabled={busy} aria-busy={busy} title="Send (Ctrl+Enter)" onClick={send}>{busy ? 'Sending…' : failed ? 'Send again' : 'Reply'}</button>}
+          <ThreadFix thread={thread} />
           {onResolve && <ResolveButton thread={thread} onResolve={onResolve} />}
         </span>
       </RemarkInput>
     </div>
   )
+}
+
+function ThreadFix({ thread }: { thread: ActivityThread }) {
+  return thread.host?.resolved ? null : <AskMenu subject={{ type: 'thread', thread }} />
 }
 
 function ResolveButton({ thread, onResolve }: { thread: ActivityThread; onResolve: () => void }) {
@@ -570,7 +576,7 @@ export const ThreadView = memo(function ThreadView({ thread, now, inDiff }: { th
         )}
         {actions && thread.host?.canReply !== false
           ? <ThreadReply thread={thread} onResolve={resolve} />
-          : resolve && <div className="pr-thread-foot"><ResolveButton thread={thread} onResolve={resolve} /></div>}
+          : <div className="pr-thread-foot"><ThreadFix thread={thread} />{resolve && <ResolveButton thread={thread} onResolve={resolve} />}</div>}
       </div>
     </div>
   )

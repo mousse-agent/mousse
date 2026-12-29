@@ -1,15 +1,17 @@
-import type { ReactNode } from 'react'
+import { useContext, type ReactNode } from 'react'
 import type { HostReference, IssueDetail } from '../../shared/issues'
 import type { PullRequestDetail } from '../../shared/pullRequests'
 import {
-  ArrowLeft, ArrowRight, ChevronDown, CircleAlert, CircleCheck, CircleDot, CircleX, Clock, Copy, ExternalLink, GitBranch, GitMerge, GitPullRequest,
+  ArrowRight, ChevronDown, CircleAlert, CircleCheck, CircleDot, CircleX, Clock, Copy, ExternalLink, GitBranch, GitMerge, GitPullRequest,
   GitPullRequestClosed, GitPullRequestDraft, Milestone, Pencil, RefreshCw, type IconComponent
 } from '../lib/icons'
 import { RowMenu, type RowMenuItem } from './integrations/RowMenu'
-import { openExternalUrl } from './PullRequestMarkdown'
+import { AskContext, AskMenu, StartThreadMenu, type AskTools } from './PullRequestAsk'
+import { openItems } from './pullRequestAskLogic'
 import { LabelPicker, PeoplePicker, PersonMark, labelStyle, type PageActions } from './PullRequestPickers'
-import { countText, mergeStrip, reviewersOf, type MergeStrip } from './pullRequestHeaderLogic'
-import { issueBadge, pullRequestBadge, relativeTime, type RemarkLink } from './pullRequestPanelLogic'
+import { countText, reviewersOf } from './pullRequestHeaderLogic'
+import { mergeStrip, type MergeStrip } from './pullRequestWaits'
+import { issueBadge, openExternalUrl, pullRequestBadge, relativeTime, type RemarkLink } from './pullRequestPanelLogic'
 import { showToast } from './ui/Toast'
 import './pullRequestHeader.css'
 
@@ -22,12 +24,14 @@ export interface HeaderTools {
   checked: string | null
   refreshing: boolean
   onRefresh: () => void
-  /** Back to the thread's own pull request, for one opened from a link. */
-  onBack: (() => void) | null
-  /** The repository, for a page that is not the thread's own pull request. */
+  /** The repository, for a page of another one than the thread's project. */
   repo: string | null
   /** Merge…, for the thread's own open pull request. */
   merge?: ReactNode
+  /** The bell, for a pull request the thread can watch. */
+  watch?: ReactNode
+  /** Links the pull request to the thread, or takes the link away. */
+  link?: RowMenuItem | null
   actions: PageActions | null
   /** Opens the title and description for editing. */
   onEdit: () => void
@@ -44,7 +48,8 @@ const PEOPLE_SHOWN = 5
 
 const STATE_ICONS: Record<string, IconComponent> = { Open: GitPullRequest, Draft: GitPullRequestDraft, Merged: GitMerge, Closed: GitPullRequestClosed }
 
-function stateOf({ kind, page }: HostPage): { label: string; tone: string; Icon: IconComponent } {
+/** Where a pull request or issue stands, by its icon and colour. */
+export function pageState({ kind, page }: { kind: 'pull'; page: Pick<PullRequestDetail, 'state' | 'isDraft'> } | { kind: 'issue'; page: Pick<IssueDetail, 'state' | 'stateReason'> }): { label: string; tone: string; Icon: IconComponent } {
   if (kind === 'pull') {
     const badge = pullRequestBadge(page)
     return { ...badge, Icon: STATE_ICONS[badge.label] }
@@ -54,7 +59,7 @@ function stateOf({ kind, page }: HostPage): { label: string; tone: string; Icon:
 }
 
 function StateWord({ of, className = '' }: { of: HostPage; className?: string }) {
-  const { label, tone, Icon } = stateOf(of)
+  const { label, tone, Icon } = pageState(of)
   return <span className={`pr-head-state ${className}`} data-tone={tone}><Icon size={14} strokeWidth={1.8} aria-hidden="true" />{label}</span>
 }
 
@@ -66,7 +71,7 @@ function copy(text: string, what: string): void {
   )
 }
 
-function menuItems(of: HostPage, { actions, onEdit, onClose }: HeaderTools): RowMenuItem[] {
+function menuItems(of: HostPage, { actions, onEdit, onClose, link }: HeaderTools, ask: AskTools | null): RowMenuItem[] {
   const { kind, page } = of
   const state = (open: boolean, reason?: 'completed' | 'not_planned') => () => void actions?.change({ type: 'state', open, ...(reason ? { reason } : {}) })
   const items: RowMenuItem[] = []
@@ -78,6 +83,10 @@ function menuItems(of: HostPage, { actions, onEdit, onClose }: HeaderTools): Row
         : { label: 'Convert to draft', icon: GitPullRequestDraft, action: 'draft', onSelect: () => void actions.change({ type: 'draft', draft: true }) })
     }
   }
+  // An open issue has these under Start a thread.
+  const asks = ask?.items({ type: 'page' }) ?? []
+  const agent = [...(ask?.starts ?? []), ...(link ? [link] : []), ...(asks.some(({ action }) => action?.startsWith('fix')) ? [] : asks)]
+  items.push(...agent.map((item, index) => ({ ...item, separated: index === 0 && items.length > 0 })))
   items.push({ label: 'Copy link', icon: Copy, separated: items.length > 0, action: 'copy-link', onSelect: () => copy(page.url, 'Link') })
   if (kind === 'pull') items.push({ label: 'Copy checkout command', icon: Copy, action: 'copy-checkout', onSelect: () => copy(`gh pr checkout ${page.number}`, 'Command') })
   items.push({ label: 'Copy number', icon: Copy, action: 'copy-number', onSelect: () => copy(`#${page.number}`, 'Number') })
@@ -95,7 +104,8 @@ function menuItems(of: HostPage, { actions, onEdit, onClose }: HeaderTools): Row
 }
 
 function MoreMenu({ of, tools }: { of: HostPage; tools: HeaderTools }) {
-  return <RowMenu label={`More actions for #${of.page.number}`} buttonClassName="pr-panel-icon-btn pr-panel-menu" iconSize={15} items={menuItems(of, tools)} />
+  const ask = useContext(AskContext)
+  return <RowMenu label={`More actions for #${of.page.number}`} buttonClassName="pr-panel-icon-btn pr-panel-menu" iconSize={15} items={menuItems(of, tools, ask)} />
 }
 
 /** An issue or pull request this page belongs with, by its number; Ctrl or ⌘ opens it in the browser. */
@@ -152,7 +162,6 @@ function Facts({ of, tools }: { of: HostPage; tools: HeaderTools }) {
           {page.labels.length === 0 && <span className="pr-head-caption">Labels</span>}
           {labels.map((label) => (
             <span key={label.name} className="pr-panel-label" title={label.description || undefined} style={labelStyle(label)}>
-              <span className="pr-label-dot" aria-hidden="true" />
               <span className="pr-label-name">{label.name}</span>
             </span>
           ))}
@@ -201,7 +210,7 @@ function Rest({ names }: { names: readonly string[] }) {
   return names.length > 0 ? <span className="pr-head-caption" title={names.join('\n')}>+{names.length}</span> : null
 }
 
-function RefreshButton({ tools: { checked, refreshing, onRefresh } }: { tools: HeaderTools }) {
+export function RefreshButton({ tools: { checked, refreshing, onRefresh } }: { tools: Pick<HeaderTools, 'checked' | 'refreshing' | 'onRefresh'> }) {
   return (
     <button
       type="button"
@@ -220,25 +229,21 @@ function RefreshButton({ tools: { checked, refreshing, onRefresh } }: { tools: H
 /** The page's heading: title, state, branches, size and author, then labels and people. `title` replaces it while it is edited. */
 export function PageHeader({ of, tools, now, title }: { of: HostPage; tools: HeaderTools; now: number; title?: ReactNode }) {
   const { page } = of
-  const { checked, onBack, repo } = tools
+  const { checked, repo } = tools
   const age = relativeTime(page.createdAt, now)
   return (
     <header className="pr-panel-header">
       <div className="pr-head-top">
-        {onBack && (
-          <button type="button" className="pr-panel-icon-btn" onClick={onBack} title="Back to this thread’s pull request" aria-label="Back to this thread’s pull request">
-            <ArrowLeft size={15} strokeWidth={1.8} aria-hidden="true" />
-          </button>
-        )}
         <StateWord of={of} className="pr-head-narrow" />
         {title ?? <h2 className="pr-panel-title">{page.title} <span className="pr-panel-number">#{page.number}</span></h2>}
         <span className="pr-head-tools">
           <RefreshButton tools={tools} />
+            {tools.watch}
           <button type="button" className="pr-panel-icon-btn" onClick={() => openExternalUrl(page.url)} title="Open on GitHub" aria-label="Open on GitHub">
             <ExternalLink size={15} strokeWidth={1.8} aria-hidden="true" />
           </button>
           <MoreMenu of={of} tools={tools} />
-          {tools.merge}
+          {of.kind === 'issue' ? <StartThreadMenu /> : tools.merge}
         </span>
       </div>
       <div className="pr-head-meta">
@@ -260,7 +265,7 @@ export function PageHeader({ of, tools, now, title }: { of: HostPage; tools: Hea
  * `fixed` it is the page's only heading, and takes its own room.
  */
 export function PageBar({ of, tools, below, fixed = false }: { of: HostPage; tools: HeaderTools; below?: ReactNode; fixed?: boolean }) {
-  const { label, tone, Icon } = stateOf(of)
+  const { label, tone, Icon } = pageState(of)
   return (
     <div className="pr-head-bar" data-fixed={fixed || undefined}>
       <div className="pr-head-bar-row">
@@ -271,7 +276,7 @@ export function PageBar({ of, tools, below, fixed = false }: { of: HostPage; too
         <span className="pr-head-tools">
           {fixed && <RefreshButton tools={tools} />}
           <MoreMenu of={of} tools={tools} />
-          {tools.merge}
+          {of.kind === 'issue' ? <StartThreadMenu /> : tools.merge}
         </span>
       </div>
       {below}
@@ -286,6 +291,7 @@ export function MergeStateStrip({ detail, actions }: { detail: PullRequestDetail
   const strip = mergeStrip(detail)
   if (!strip) return null
   const Icon = STRIP_ICONS[strip.tone]
+  const open = openItems(detail)
   const update = (method: 'merge' | 'rebase') => () => void actions?.change({ type: 'update-branch', method })
   return (
     <div className="pr-head-strip" data-tone={strip.tone} role="status">
@@ -305,6 +311,8 @@ export function MergeStateStrip({ detail, actions }: { detail: PullRequestDetail
           ]}
         />
       )}
+      {detail.mergeState === 'conflicting' && <AskMenu subject={{ type: 'conflicts' }} label="Resolve" />}
+      {open.checks.length + open.reviews.length + open.threads.length > 0 && <AskMenu subject={{ type: 'open' }} label="Fix all" />}
     </div>
   )
 }

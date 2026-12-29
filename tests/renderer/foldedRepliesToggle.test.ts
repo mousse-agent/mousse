@@ -127,6 +127,20 @@ const workButtons = () => [...host.querySelectorAll<HTMLButtonElement>('button.t
 const replyButtons = () => [...host.querySelectorAll<HTMLButtonElement>('button.turn-work-replies-toggle')]
 
 describe('folded replies toggle', () => {
+  it("keeps an automation's draft in view once its turn has ended, and folds the other work", () => {
+    const draft = {
+      id: 'd', role: 'assistant', createdAt: at(3),
+      parts: [{ type: 'tool-mcp__mousse__automation_draft_save', toolCallId: 'draft-1', state: 'output-available', input: { name: 'Round-up' }, output: '{"draftId":"d1"}' }]
+    } as unknown as UIMessage
+    const toolRenderers = { automation_draft_save: () => createElement('p', { 'data-testid': 'draft' }, 'Round-up') }
+    act(() => {
+      root.render(createElement(MessageList, { messages: [user('u', 0, 'Every Friday…'), tool('t', 1, 'ls'), draft, reply('r', 5, 'Here it is.')], status: 'ready', toolRenderers }))
+    })
+    expect(host.querySelector('[data-testid="draft"]')?.textContent).toBe('Round-up')
+    expect(workButtons()).toHaveLength(1)
+    expect(workButtons()[0]!.getAttribute('aria-expanded')).toBe('false')
+  })
+
   it('opens only hidden text replies on click, keeps tools and thoughts collapsed, and transitions cleanly with Worked for', () => {
     const messages: UIMessage[] = [
       user('u1', 0, 'Explain QUIC upload and ping Foundation'),

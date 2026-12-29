@@ -7,8 +7,8 @@ export type PullRequestPlace =
   | {
       view: 'files'
       commit: string | null
-      /** GitHub names a file by the SHA-256 of its path. */
-      file?: { hash: string; line: LinePlace | null }
+      /** GitHub names a file by the SHA-256 of its path (`hash`). */
+      file?: ({ hash: string } | { path: string }) & { line: LinePlace | null }
       /** A line comment, by its number. */
       comment?: string
     }
@@ -38,11 +38,12 @@ export function pullRequestPlace(address: string): PullRequestPlace | null {
   return { view: 'files', commit, ...(comment ? { comment: comment[1] } : {}) }
 }
 
-/** The file a link's hash names. */
-export async function fileOfHash(files: readonly PullRequestFile[], hash: string): Promise<PullRequestFile | null> {
+/** The file a place names. */
+export async function fileOfPlace(files: readonly PullRequestFile[], place: { hash: string } | { path: string }): Promise<PullRequestFile | null> {
+  if ('path' in place) return files.find(({ path }) => path === place.path) ?? null
   for (const file of files) {
     const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(file.path)))
-    if ([...digest].map((byte) => byte.toString(16).padStart(2, '0')).join('') === hash) return file
+    if ([...digest].map((byte) => byte.toString(16).padStart(2, '0')).join('') === place.hash) return file
   }
   return null
 }

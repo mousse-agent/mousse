@@ -40,7 +40,7 @@ html[data-acrylic='true'] {
 }
 
 /* ---------- The pane ---------- */
-html[data-theme] :is(.app :is(.sidebar, .chat-workspace), .settings-pane) {
+html[data-theme] :is(.app :is(.sidebar, .chat-workspace, .inbox-pane), .settings-pane) {
   position: relative;
   margin: 0 8px 8px 0;
   border-radius: var(--pane-radius);
@@ -67,7 +67,7 @@ html[data-theme]:not([data-theme='light']) .app :is(.sidebar, .chat-workspace) :
 }
 
 /* The edge light: a 1px ring painted over the pane's content, shaped by the pane's corners. */
-html[data-theme] :is(.app :is(.sidebar, .chat-workspace), .settings-pane)::after,
+html[data-theme] :is(.app :is(.sidebar, .chat-workspace, .inbox-pane), .settings-pane)::after,
 html[data-theme] .app .main-area > :not(.header)::after,
 html[data-theme] .app .browser-dock-host::after {
   content: '';
@@ -86,7 +86,7 @@ html[data-theme] .app .browser-dock-host::after {
 /* In software (Chromium lost the GPU: data-software-rendering, set by the main process), a mask over the whole pane
    is blended on the CPU each time anything under it repaints, such as streaming text. The edge light is then two inset
    shadows, the same lit top over a dimmer ring, which paint as plain rounded rectangles. */
-html[data-theme][data-software-rendering='true'] :is(.app :is(.sidebar, .chat-workspace), .settings-pane)::after,
+html[data-theme][data-software-rendering='true'] :is(.app :is(.sidebar, .chat-workspace, .inbox-pane), .settings-pane)::after,
 html[data-theme][data-software-rendering='true'] .app .main-area > :not(.header)::after,
 html[data-theme][data-software-rendering='true'] .app .browser-dock-host::after {
   padding: 0;
@@ -96,7 +96,7 @@ html[data-theme][data-software-rendering='true'] .app .browser-dock-host::after 
   box-shadow: inset 0 1px 0 var(--specular-top), inset 0 0 0 1px var(--specular-mid);
 }
 
-html[data-theme='high-contrast'][data-software-rendering='true'] :is(.app :is(.sidebar, .chat-workspace), .settings-pane)::after,
+html[data-theme='high-contrast'][data-software-rendering='true'] :is(.app :is(.sidebar, .chat-workspace, .inbox-pane), .settings-pane)::after,
 html[data-theme='high-contrast'][data-software-rendering='true'] .app .main-area > :not(.header)::after,
 html[data-theme='high-contrast'][data-software-rendering='true'] .app .browser-dock-host::after {
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.4);

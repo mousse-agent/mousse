@@ -29,6 +29,7 @@ import type { SubagentSummary } from '../../shared/subagents'
 import type { ThreadBackgroundWork } from '../../shared/backgroundWork'
 import type { AppletReference } from '../../shared/applets'
 import type { ViewedPullRequest } from '../../shared/pullRequests'
+import type { OpenPullRequest } from '../lib/openPullRequests'
 import type { ChatMode, ThreadForkOptions } from '../../shared/types'
 import { DEFAULT_CHAT_MODE } from '../../shared/types'
 import { promptSendKey } from '../lib/newThread'
@@ -301,7 +302,8 @@ export function sameMessageSnapshot(a: ChatMessage[], b: ChatMessage[]): boolean
       left.thinking?.content !== right.thinking?.content ||
       left.thinking?.status !== right.thinking?.status ||
       JSON.stringify(left.presentationParts) !== JSON.stringify(right.presentationParts) ||
-      JSON.stringify(left.handedFiles) !== JSON.stringify(right.handedFiles)
+      JSON.stringify(left.handedFiles) !== JSON.stringify(right.handedFiles) ||
+      JSON.stringify(left.shownPictures) !== JSON.stringify(right.shownPictures)
     ) {
       return false
     }
@@ -625,8 +627,10 @@ export interface AppState {
   mainView: MainView
   /** Surfaces the user opened in the side panel. Agents is added on its own. */
   openedSurfaceKinds: MainView[]
-  /** PR opened from a link in the active thread. Null shows the thread's own PR. */
+  /** The pull request or issue shown in the active thread's panel; null shows the lists. */
   viewedPullRequest: ViewedPullRequest | null
+  /** The ones open there, each a tab of its own (`openPullRequestTabs`). */
+  openPullRequests: OpenPullRequest[]
   openSurfaceKind: (kind: MainView) => void
   closeSurfaceKind: (kind: MainView) => void
   projectTerminalTabs: ProjectTerminalTab[]
@@ -1036,7 +1040,7 @@ const personalWorkspaceKeys = [
   'projectTerminalTabs', 'activeProjectTerminalTabByThread',
   'mainView',
   'sidebarMode', 'mainAreaWidth', 'threadsSidebarWidth', 'threadsSidebarOpen', 'mainAreaOpen', 'panelByThread', 'botPanelById', 'chatMode',
-  'openedSurfaceKinds', 'viewedPullRequest', 'sideCardOn', 'sideCardCollapsed', 'chatsSidebarCollapsed',
+  'openedSurfaceKinds', 'viewedPullRequest', 'openPullRequests', 'sideCardOn', 'sideCardCollapsed', 'chatsSidebarCollapsed',
   'composerDrafts', 'composerReferences', 'composerWorkspaceDrafts', 'newChats', 'sideChatTabs', 'threadsSidebarView', 'lastThreadListView', 'threadFeedOrder',
   'threadFeedGroupByStatus', 'threadFeedWorkingOpen',
   'reviewIgnoreWhitespace', 'queueEditDrafts', 'lastNewThreadProjectId', 'lastNewThreadNode', 'newThreadPicks', 'newProjectParent',
@@ -1271,6 +1275,7 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
     mainView: DEFAULT_MAIN_VIEW as MainView,
     openedSurfaceKinds: [] as MainView[],
     viewedPullRequest: null as ViewedPullRequest | null,
+    openPullRequests: [] as OpenPullRequest[],
     mainAreaWidth: null as number | null,
     threadsSidebarWidth: DEFAULT_THREADS_SIDEBAR_WIDTH,
     threadsSidebarOpen: true,
@@ -1301,6 +1306,7 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
               view: saved.mainView,
               openedSurfaceKinds: saved.openedSurfaceKinds,
               viewedPullRequest: saved.viewedPullRequest,
+              openPullRequests: saved.openPullRequests,
               width: saved.mainAreaWidth,
               sideCardOn: saved.sideCardOn
             }
@@ -1312,6 +1318,7 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
           saved.mainAreaOpen = panel?.open ?? false
           saved.openedSurfaceKinds = panel?.openedSurfaceKinds ?? []
           saved.viewedPullRequest = panel?.viewedPullRequest ?? null
+          saved.openPullRequests = panel?.openPullRequests ?? []
           saved.mainAreaWidth = savedMainAreaWidth(panel?.width)
           saved.sideCardOn = typeof panel?.sideCardOn === 'boolean' ? panel.sideCardOn : true
         }
@@ -1498,7 +1505,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     delete panelByThread[threadId]
     return {
       panelByThread,
-      ...(active ? { mainAreaOpen: false, mainAreaWidth: null, mainView: DEFAULT_MAIN_VIEW, openedSurfaceKinds: [], viewedPullRequest: null, sideCardOn: true } : {})
+      ...(active ? { mainAreaOpen: false, mainAreaWidth: null, mainView: DEFAULT_MAIN_VIEW, openedSurfaceKinds: [], viewedPullRequest: null, openPullRequests: [], sideCardOn: true } : {})
     }
   }),
   sideChatTabs: {},
@@ -1575,6 +1582,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   mainView: DEFAULT_MAIN_VIEW,
   openedSurfaceKinds: [],
   viewedPullRequest: null,
+  openPullRequests: [],
   openSurfaceKind: (kind) => set((state) => ({
     openedSurfaceKinds: state.openedSurfaceKinds.includes(kind)
       ? state.openedSurfaceKinds
@@ -1588,7 +1596,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     const mainView = state.mainView === kind
       ? openedSurfaceKinds[0] ?? state.mainView
       : state.mainView
-    return { openedSurfaceKinds, mainView, ...(kind === 'pullRequest' ? { viewedPullRequest: null } : {}) }
+    return { openedSurfaceKinds, mainView }
   }),
   projectTerminalTabs: [],
   activeProjectTerminalTabByThread: {},

@@ -13,6 +13,7 @@ import { TranscriptThread } from "./thread-images";
 import { useImageGallery } from "./image-gallery";
 import { userMessageImages, userMessageImageTiles } from "./image-sources";
 import { imageDragItem, startDragOut } from "../../../lib/fileDragOut";
+import { GitHubCard } from "../../../components/GitHubQuotes";
 import { ChatReferencePill, REFERENCE_ICONS, openChatReference, referenceTitle } from "../../../components/ReferencePill";
 import { sentChipName, type SentChip } from "../../../../shared/inlineAttachments";
 import { parseChatReference, type ChatReference } from "../../../../shared/chatReferences";
@@ -25,7 +26,6 @@ import { SentChipContext, type SentChipFound } from "./person-markdown";
 import { WithSentQuotes } from "../../../components/QuotePill";
 import { File as FileIcon, IconPhoto } from "../../../lib/icons";
 import { useAppStore } from "../../../stores/appStore";
-import { useInboxStore } from "../../../components/automations/inbox/inboxStore";
 import { showToast } from "../../../components/ui/Toast";
 import { showQuote } from "../../../stores/chatNavigationStore";
 import { sentMessageWords } from "../../../lib/composerReply";
@@ -205,15 +205,7 @@ export const UserMessage = memo(function UserMessage({
   const agent = agentOriginOfMessage(message);
   const firstUser = Boolean((message.metadata as { firstUser?: boolean } | undefined)?.firstUser);
   const isScheduledThread = useAppStore((state) => Boolean(threadId && state.threads.find((t) => t.id === threadId)?.scheduledJobId));
-  const scheduledOpen = useAppStore((state) => state.scheduledOpen);
-  const isInboxRunThread = useInboxStore((state) => {
-    if (!scheduledOpen || !threadId || !state.openRunId) return false;
-    const run = state.inbox?.runs.find((r) => r.id === state.openRunId && r.threadId === threadId);
-    if (!run) return false;
-    const job = state.index?.items.find((item) => item.kind === "job" && item.id === run.jobId);
-    return job?.trigger !== "thread_event";
-  });
-  const collapseAutomationPrompt = firstUser && !agent && (isScheduledThread || isInboxRunThread);
+  const collapseAutomationPrompt = firstUser && !agent && isScheduledThread;
   // An agent's message or collapsed automation prompt opens in place (`OpenableRow`), so it has no fold of its own.
   const foldable = useTallEnoughToFold(textRef, text, PROMPT_FOLD_HEIGHT, undefined, agent !== undefined || collapseAutomationPrompt);
   const folded = foldable && !expanded;
@@ -261,6 +253,8 @@ export const UserMessage = memo(function UserMessage({
     else openFileInPanel({ path, threadId: threadId ?? undefined });
   };
   const openFile = (path: string) => void openUnlessRemoved(path);
+  const quoted = references.filter(({ kind }) => kind === "github");
+  const pills = references.filter(({ kind }) => kind !== "github");
   const chipResolver = sentChipResolver(images, files, references, openImage, openFile);
   // In a thread's transcript a quote pill shows the message its words came from, the nearest before this one.
   const showQuoteOf = transcriptThreadId
@@ -371,9 +365,9 @@ export const UserMessage = memo(function UserMessage({
           onClose={() => setAttachedPath(null)}
         />
       )}
-      {references.length > 0 && (
+      {pills.length > 0 && (
         <div className="flex flex-wrap justify-end gap-2">
-          {references.map((reference) => <ChatReferencePill key={reference.id} reference={reference} />)}
+          {pills.map((reference) => <ChatReferencePill key={reference.id} reference={reference} />)}
         </div>
       )}
       {text && (
@@ -388,6 +382,8 @@ export const UserMessage = memo(function UserMessage({
           <WithSentQuotes text={text} render={(part) => <PromptText text={part} chips={chipResolver} />} onShowQuote={showQuoteOf} />
         </div>
       )}
+      {/* The words name what is below them, as they do for the agent. */}
+      {quoted.map((reference) => <GitHubCard key={reference.id} reference={reference} />)}
     </>
   );
 

@@ -349,7 +349,7 @@ export interface ScheduledJob {
   /** The newest pull request events and what became of each (at most 10). */
   eventLog?: ScheduledEventLogEntry[]
   /**
-   * A draft a manager (the Automation manager or a bot) wrote: stored, never enabled, never run. Turn on makes it an
+   * A draft an agent in a chat or a bot wrote: stored, never enabled, never run. Turn on makes it an
    * ordinary automation the person created; Discard deletes it. Set and cleared by the daemon only.
    */
   draft?: AutomationDraftState
@@ -364,17 +364,15 @@ export interface AutomationDraftState {
   draft: true
   /** The draft's id: the id of the job it is stored as, and keeps after Turn on. */
   draftId: string
-  /** The hidden thread of the manager that wrote it, for "Open conversation". */
-  managerThreadId?: string
-  /** A bot wrote it (Built by a bot); absent: the Automation manager or a person. */
+  /** A bot wrote it (Built by a bot). */
   botId?: string
   /** An agent wrote it in this ordinary chat (`automation_draft_save` there); the chat shows its card. */
   originThreadId?: string
   /** Who does it, as the person picked: a bot; absent: the default agent. */
   who?: { kind: 'bot'; botId: string }
-  /** What still keeps Turn on off, in the manager's and the person's words. */
+  /** What still keeps Turn on off, in words for the agent that wrote it and the person. */
   problems: string[]
-  /** The manager's open question, answered inline under the card. */
+  /** The bot's open question, answered inline under the card. */
   ask?: { question: string; options: string[]; at: string }
   /** Turn on gives it one reusable thread for every run (Result: reuse). */
   reuseThread?: true
@@ -961,7 +959,7 @@ export interface ChatMessage {
   /** Files the turn's model handed the person (`files_attach`), on the turn's last reply (docs/plans/handed-files.md). */
   handedFiles?: import('./handedFiles').HandedFile[]
   /** The picture files the reply shows by their path, each kept with the thread as it was then (`threadFiles/shownPictures.ts`). */
-  shownPictures?: import('./handedFiles').FileRecord[]
+  shownPictures?: import('./handedFiles').ShownPicture[]
   id: string
   role: 'user' | 'assistant' | 'system'
   content: string
@@ -1944,11 +1942,6 @@ export interface Thread {
    * owner sees them, so no client lists or searches them as threads.
    */
   botOwned?: true
-  /**
-   * Set on a profile's Automation manager thread: the hidden, reusable thread the Automations composer sends to. No
-   * list shows it; "Open conversation" on the Automations page opens it.
-   */
-  automationManager?: true
   /**
    * When the thread archives itself (ISO time), as Archive does; the expiry is then removed. Nothing is deleted.
    * A subagent follows its root thread's.

@@ -59,10 +59,11 @@ import type { ExternalEffect, ThreadAction } from '../../shared/threadActions'
 import type { ThreadWorkspaceMetadata } from '../../shared/workspace'
 import type { SpareWorktrees, StorageWorktreeList } from '../../shared/storage'
 import { COMMIT_SHA } from '../../shared/pullRequestFiles'
-import { parseRepositoryPage, sameLinkedPullRequest, type GitPullRequestInfo, type PullRequestDetail, type PullRequestIdentity, type PullRequestMergeMethod, type PullRequestPushTarget, type RepositoryIdentity, type ThreadPullRequestLink } from '../../shared/pullRequests'
+import { parseRepositoryPage, pullRequestIdentityKey, sameLinkedPullRequest, type GitPullRequestInfo, type PullRequestDetail, type PullRequestIdentity, type PullRequestMergeMethod, type PullRequestPushTarget, type RepositoryIdentity, type ThreadPullRequestLink } from '../../shared/pullRequests'
 import type { IssueDetail } from '../../shared/issues'
 import { parsePullRequestChange, type PullRequestChange } from '../../shared/pullRequestChanges'
 import { PULL_REQUEST_EXISTS, PullRequestReadError } from '../git/GitHubCodeHost'
+import { GUIDE_LIMITS } from '../git/pullRequestGuide'
 import { PullRequestChangeError } from '../git/githubChanges'
 import { PullRequestThreadError, PullRequestThreadService } from '../git/PullRequestThreadService'
 import { PullRequestWatchError } from '../git/PullRequestWatchService'
@@ -136,6 +137,7 @@ import {
   asBoundedInt,
   isObject
 } from './validators'
+import { repositoryListRequest } from './repositoryListParams'
 import { FIRST_SEND_BINDING_CAPABILITY, PROTOCOL_CAPABILITIES, PROTOCOL_METHODS, MMS_PROTOCOL_VERSION } from './types'
 import type { ProtocolEventType } from './types'
 import { imageAt, messagesAfter, messagesBefore, newestPage, withNewestImages, withoutImageBytes, withImageBudget } from './transcriptPaging'
@@ -1352,6 +1354,9 @@ async function changeableIdentity(ctx: HandlerContext, p: Record<string, unknown
   throw new DomainRpcError('pull_request_not_linked', 'That is not of this folder’s repository, and the thread does not link it.', { ...(threadId ? { threadId } : { projectId }) })
 }
 
+/** Guides being written, by the id the window that asked gave them: Cancel ends one. */
+const guidesWritten = new Map<string, AbortController>()
+
 const PULL_REQUEST_CHANGE_LABELS: Record<PullRequestChange['type'], string> = {
   labels: 'Change labels',
   assignees: 'Change assignees',
@@ -1360,6 +1365,8 @@ const PULL_REQUEST_CHANGE_LABELS: Record<PullRequestChange['type'], string> = {
   state: 'Close or reopen',
   draft: 'Change draft state',
   'update-branch': 'Update branch',
+  rerun: 'Run checks again',
+  'approve-runs': 'Approve workflow runs',
   comment: 'Comment',
   reply: 'Reply',
   review: 'Send review',
@@ -1594,7 +1601,7 @@ async function asDomainError<T>(run: () => Promise<T>): Promise<T> {
     if (error instanceof PullRequestThreadError) throw new DomainRpcError(error.code, error.message, error.details)
     if (error instanceof PullRequestReadError) {
       const code = error.kind === 'not-found' || error.kind === 'rate-limited' ? PULL_REQUEST_READ_CODES[error.kind] : 'pull_request_unavailable'
-      throw new DomainRpcError(code, error.message, { reason: error.kind })
+      throw new DomainRpcError(code, error.message, { reason: error.kind, ...(error.resetAt ? { resetAt: error.resetAt } : {}) })
     }
     throw error
   }
@@ -2389,16 +2396,16 @@ function scheduledJobOptionsDeps(ctx: HandlerContext): ScheduledJobOptionsDeps {
 const FOLDER_METHOD_PREFIXES = ['git.', 'files.', 'workspace.', 'review.', 'actions.', 'pullRequests.', 'publish.', 'skills.']
 const FOLDER_METHODS = new Set([
   'projects.open', 'projects.identity', 'projects.trustGitSettings', 'projects.icon', 'projects.setIcon', 'projects.setPath', 'orchestrator.trustSetupFolder',
-  'thread.mergeBack', 'threads.delete', 'tasks.create',
+  'thread.mergeBack', 'threads.delete', 'tasks.create', 'repository.list',
   'pty.create', 'editor.folder', 'github.cloneRepository', 'github.createRepository', 'mcp.getConfigSources',
   'mcp.listServers', 'mcp.writeCursorConfig', 'storage.worktrees', 'storage.cleanup.run'
 ])
 /**
  * Methods that skip the generic folder wait. The sidebar batch sets its own volume deadlines. `pullRequests.view` and
  * `issues.view` read by an identity alone; the thread it may name only says which messages must link it, so its project's
- * folder is never waited for.
+ * folder is never waited for. Nor is it for a guide, which reads no folder either.
  */
-const FOLDER_FREE_METHODS = new Set(['git.cancelOperation', 'git.heads', 'pullRequests.watchStatus', 'pullRequests.view', 'issues.view'])
+const FOLDER_FREE_METHODS = new Set(['git.cancelOperation', 'git.heads', 'pullRequests.watchStatus', 'pullRequests.view', 'issues.view', 'pullRequests.guide', 'pullRequests.cancelGuide'])
 
 function readsFolder(method: string): boolean {
   if (FOLDER_FREE_METHODS.has(method)) return false
@@ -6855,6 +6862,18 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         throw pullRequestReadFailure(error, identity.number)
       }
     }
+    case 'pullRequests.checkLog': {
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'projectId', 'host', 'nameWithOwner', 'number', 'job'])
+      const job = asString(p.job, 'job', 20)
+      if (!/^\d+$/.test(job)) throw new DomainRpcError('invalid_params', 'job is not a job of the host')
+      const identity = await changeableIdentity(ctx, p)
+      try {
+        return { log: await ctx.mms.gitService.codeHost.checkLog(identity, job) }
+      } catch (error) {
+        throw pullRequestReadFailure(error, identity.number)
+      }
+    }
     case 'pullRequests.files':
     case 'pullRequests.file':
     case 'pullRequests.commits': {
@@ -6878,6 +6897,42 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       } catch (error) {
         throw pullRequestReadFailure(error, identity.number)
       }
+    }
+    case 'pullRequests.guide': {
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['projectId', 'host', 'nameWithOwner', 'number', 'headSha', 'id'])
+      const identity = repositoryNumber(p)
+      const id = asString(p.id, 'id', 64)
+      const headSha = asString(p.headSha, 'headSha', 64)
+      if (!COMMIT_SHA.test(headSha)) throw new DomainRpcError('invalid_params', 'headSha must be a full commit hash')
+      const { codeHost } = ctx.mms.gitService
+      const stop = new AbortController()
+      guidesWritten.set(id, stop)
+      try {
+        const guide = await ctx.mms.orchestrator.writePullRequestGuide({
+          read: async () => {
+            try {
+              const [{ title, body }, files] = await Promise.all([readPullRequestDetailByIdentity(ctx, identity, false), codeHost.readPullRequestDiff(identity, headSha, GUIDE_LIMITS.file)])
+              return { headSha, title, body, files }
+            } catch (error) {
+              throw error instanceof DomainRpcError ? error : pullRequestReadFailure(error, identity.number)
+            }
+          },
+          projectId: asOptionalString(p.projectId, 256) ?? null,
+          sessionKey: `pull-request-guide:${pullRequestIdentityKey(identity)}`,
+          signal: AbortSignal.any([stop.signal, ctx.mms.requestShutdownSignal, ...(ctx.connection?.lifetime ? [ctx.connection.lifetime] : [])])
+        })
+        return { guide }
+      } finally {
+        guidesWritten.delete(id)
+      }
+    }
+    case 'pullRequests.cancelGuide': {
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['id'])
+      const writing = guidesWritten.get(asString(p.id, 'id', 64))
+      writing?.abort()
+      return { cancelled: writing !== undefined }
     }
     case 'pullRequests.change': {
       const p = isObject(params) ? params : {}
@@ -7041,6 +7096,15 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const pullRequests = await asDomainError(() => ctx.mms.gitService.codeHost.listPullRequests(root, { ...(limit !== undefined ? { limit } : {}), force: asOptionalBoolean(p.force, 'force') === true }))
       return { pullRequests }
     }
+    case 'repository.list': {
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'projectId', 'kind', 'filter', 'rows', 'more', 'force'])
+      const request = repositoryListRequest(p)
+      const root = pullRequestFolder(ctx, p)
+      const list = await asDomainError(() => ctx.mms.gitService.codeHost.readRepositoryList(root, request, { force: asOptionalBoolean(p.force, 'force') === true }))
+      notePullRequestStates(ctx, Object.values(list.parts).flatMap(({ rows }) => rows.filter((row) => row.kind === 'pull')))
+      return { list }
+    }
     case 'pullRequests.resolve': {
       // What a pasted number, URL or `gh pr checkout` command names, read in full, before a thread is started from it.
       const p = isObject(params) ? params : {}
@@ -7104,12 +7168,12 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       return { thread, threads: listedThreadsFor(ctx, threads), version }
     }
     case 'pullRequests.watch': {
-      // Turns a thread's watch of its pull request off, or on to notify (a line in the thread). A watch never wakes the agent.
+      // Turns a thread's watch of its pull request off, or on to notify (a line in the thread) or to wake its agent.
       const p = isObject(params) ? params : {}
       rejectUnknownKeys(p, ['threadId', 'watch', 'number'])
       const threadId = asString(p.threadId, 'threadId', 256)
       const mode = asString(p.watch, 'watch', 16)
-      if (mode !== 'off' && mode !== 'notify') throw new DomainRpcError('invalid_params', 'watch must be off or notify')
+      if (mode !== 'off' && mode !== 'notify' && mode !== 'wake') throw new DomainRpcError('invalid_params', 'watch must be off, notify or wake')
       const number = asOptionalBoundedInt(p.number, 'number', { min: 1, max: Number.MAX_SAFE_INTEGER })
       if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
       ctx.mms.threads.assertThreadAdmission(threadId)

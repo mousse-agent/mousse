@@ -55,7 +55,11 @@ describe('changing a pull request or issue on GitHub', () => {
       ['api --hostname github.com --method PATCH repos/acme/app/pulls/7 -f state=open'], { state: 'open' }],
     ['marks a pull request ready', 'pull', { type: 'draft', draft: false }, '', ['pr ready 7 --repo=github.com/acme/app'], { isDraft: false }],
     ['makes a pull request a draft', 'pull', { type: 'draft', draft: true }, '', ['pr ready 7 --repo=github.com/acme/app --undo'], { isDraft: true }],
-    ['rebases the branch', 'pull', { type: 'update-branch', method: 'rebase' }, '', ['pr update-branch 7 --repo=github.com/acme/app --rebase'], {}]
+    ['rebases the branch', 'pull', { type: 'update-branch', method: 'rebase' }, '', ['pr update-branch 7 --repo=github.com/acme/app --rebase'], {}],
+    ['runs one job again', 'pull', { type: 'rerun', what: 'job', ids: ['42'] }, '', ['api --hostname github.com --method POST repos/acme/app/actions/jobs/42/rerun'], {}],
+    ['runs the failed jobs again', 'pull', { type: 'rerun', what: 'failed-jobs', ids: ['9'] }, '', ['api --hostname github.com --method POST repos/acme/app/actions/runs/9/rerun-failed-jobs'], {}],
+    ['lets waiting runs start', 'pull', { type: 'approve-runs', ids: ['9', '10'] }, '',
+      ['api --hostname github.com --method POST repos/acme/app/actions/runs/9/approve', 'api --hostname github.com --method POST repos/acme/app/actions/runs/10/approve'], {}]
   ])('%s', async (_name, kind, change, answer, commands, changed) => {
     const { codeHost, asked } = host([['', answer]])
     expect(await codeHost.changeByIdentity(pull, kind, change, button)).toEqual(changed)
@@ -83,6 +87,12 @@ describe('changing a pull request or issue on GitHub', () => {
   ])('says why a label was refused: %s', async (stderr, kind, message) => {
     const { codeHost } = host([['', failure(stderr)]])
     await expect(codeHost.changeByIdentity(pull, 'pull', { type: 'labels', add: ['ready'], remove: [] }, button)).rejects.toMatchObject({ kind, message: expect.stringMatching(message) })
+  })
+
+  it('starts the other runs when one can\'t start again, and says why that one did not', async () => {
+    const { codeHost, asked } = host([['runs/9/', failure('gh: This workflow run cannot be retried (HTTP 403)')], ['', '']])
+    await expect(codeHost.changeByIdentity(pull, 'pull', { type: 'rerun', what: 'failed-jobs', ids: ['9', '10'] }, button)).rejects.toThrow(/cannot be retried/)
+    expect(asked).toHaveLength(2)
   })
 
   it('takes a label off that someone else took off first', async () => {
@@ -271,6 +281,8 @@ describe('a change that is not one', () => {
     ['a review that asks for changes without saying which', 'pull', { ...review(), verdict: 'request_changes', comments: [] }],
     ['a line comment outside the repository', 'pull', { ...review(), comments: [{ ...line, path: '../x' }] }],
     ['a face GitHub has not', 'pull', { type: 'react', remark: 'IC_1', content: 'SHRUG', on: true }],
+    ['a run that climbs out', 'pull', { type: 'rerun', what: 'job', ids: ['1/../2'] }],
+    ['a run of nothing', 'pull', { type: 'approve-runs', ids: [] }],
     ['no change', 'pull', null]
   ])('refuses %s', (_name, kind, change) => {
     expect(() => parsePullRequestChange(change, kind)).toThrow()

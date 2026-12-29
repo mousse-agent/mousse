@@ -11,7 +11,7 @@ import type { ThreadWakePayload } from '../src/mms/run/types'
 import type { PullRequestWatchMode, ThreadPullRequestLink } from '../src/shared/pullRequests'
 import type { Thread } from '../src/shared/types'
 import { delegationFixture, type DelegationFixture } from './run/delegationFixture'
-import { FakeGh, stamp, type FakeLineComment } from './fakeGh'
+import { FakeGh, ghFailure, stamp, type FakeLineComment } from './fakeGh'
 
 // Writes of the watch's state can be made to fail, to prove what the handoff does when the disk refuses.
 const fault = vi.hoisted(() => ({ failWrite: (_count: number): boolean => false, writes: 0 }))
@@ -317,6 +317,21 @@ describe('PullRequestWatchService', () => {
     })
   })
 
+  it.each([
+    ['rate-limited', 'gh: API rate limit exceeded for user ID 1. (HTTP 403)'],
+    ['signed-out', 'To get started with GitHub CLI, please run:  gh auth login']
+  ] as const)('says what a paused watch waits out, also after a restart: %s', async (paused, stderr) => {
+    h = setup()
+    await h.watch()
+    h.gh.fail = ([command]) => (command === '--version' ? null : ghFailure(stderr))
+    await h.tick()
+    expect(h.service.status('t1')).toMatchObject({ state: 'paused', paused })
+    expect(h.restart().status('t1')).toMatchObject({ state: 'paused', paused })
+    h.gh.fail = null
+    await h.tick(60 * MINUTE)
+    expect(h.service.status('t1')).toMatchObject({ state: 'watching', paused: null })
+  })
+
   describe('ending', () => {
     it('ends with a line when the pull request is merged or closed', async () => {
       h = setup()
@@ -599,6 +614,17 @@ describe('PullRequestWatchService', () => {
       expect(h.notices).toHaveLength(0)
       expect(h.service.activeAgentWatch('t1')).toBeNull()
       expect(h.service.status('t1')).toMatchObject({ state: 'ended', ended: { reason: 'merged' } })
+    })
+
+    it('a person can have a change wake the agent, from what is open now on', async () => {
+      h = setup()
+      h.gh.conversation = [{ id: 'IC_old', login: 'maria', association: 'MEMBER', body: 'Before', createdAt: stamp(T0 - 60_000) }]
+      await h.watch('wake')
+      expect([h.wakes, h.notices]).toEqual([[], []])
+      h.gh.conversation.push({ id: 'IC_new', login: 'maria', association: 'MEMBER', body: 'Rename this', createdAt: stamp(T0 + 30_000) })
+      await h.tick()
+      expect(h.notices).toEqual([])
+      expect(h.wakes.map(({ payload }) => [payload.text.includes('Rename this'), payload.text.includes('Before')])).toEqual([[true, false]])
     })
 
     it('stopAgentWatch stops wake mode without disturbing a user notify watch, and replays wake deliveries across restart', async () => {

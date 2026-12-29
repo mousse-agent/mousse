@@ -1,4 +1,13 @@
 /* A Group's bots: how each one this computer runs is doing, and the dialog that sets one up (group-entry in groups.css). */
+.group-responders .settings-group-title-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+/* The heading keeps its own height, with or without the button. */
+.group-responders .settings-group-title-row .settings-icon-btn {
+  margin-block: -6px;
+}
 .group-responder-actions {
   display: inline-flex;
   gap: 4px;

@@ -45,7 +45,7 @@ function full<T extends object>(fields: Record<string, unknown>, others: readonl
 }
 
 /** The fields a reader's view decides by, off unless a test sets them. */
-const OFF = { lineage: undefined, localOnly: undefined, botOwned: undefined, archivedAt: undefined, automationManager: undefined }
+const OFF = { lineage: undefined, localOnly: undefined, botOwned: undefined, archivedAt: undefined }
 const thread = (id: string, fields: Partial<Thread>): Thread =>
   full(
     { ...OFF, id, name: `Thread ${id}`, createdAt: at(-60), updatedAt: at(-30), startedAt: at(-60), ...fields },
@@ -76,7 +76,6 @@ function computer() {
     thread('other-loose', { name: 'other loose', projectId: undefined }),
     thread('other-private', { name: 'other private', projectId: 'shared', localOnly: true }),
     thread('other-bot', { name: 'other bot', projectId: 'shared', botOwned: true }),
-    thread('other-manager', { name: 'other manager', projectId: 'shared', automationManager: true }),
     thread('other-remote', { name: 'other remote', projectId: 'shared', startedFrom: { node: 'laptop', agent: { thread: 'far', title: 'other far', mode: 'default', subagent: true } } as Thread['startedFrom'] }),
     thread('moves-in', { name: 'Moves in', projectId: 'other-project' })
   ]
@@ -530,7 +529,6 @@ it('looks at a thread again only when it or the top of its family changed', asyn
 it.each([
   ['a thread is unknown', 'nowhere'],
   ['it is in the trash', 'other-trashed'],
-  ['it is the automation manager', 'other-manager'],
   ['it is a subagent of another computer', 'other-remote'],
   ['its project is not ticked', 'other-thread'],
   ['the top of its family is in a project not ticked', 'other-helper'],
@@ -561,7 +559,7 @@ it('opens nothing but the lists and a thread', async () => {
 })
 
 it.each<[string, Partial<Access>, string[]]>([
-  ['Full', { level: 'full' }, ['fix', 'helper', 'loose', 'orphan', 'elsewhere', 'manager', 'below-manager', 'remote']],
+  ['Full', { level: 'full' }, ['fix', 'helper', 'loose', 'orphan', 'elsewhere', 'remote']],
   ['Off', { level: 'off' }, []],
   ['Read-only, all projects', { projects: null }, ['fix', 'helper', 'loose', 'elsewhere']],
   ['Read-only, one project', { projects: ['shared'] }, ['fix', 'helper']],
@@ -578,8 +576,6 @@ it.each<[string, Partial<Access>, string[]]>([
     { id: 'private', projectId: 'shared', localOnly: true },
     { id: 'below-private', projectId: 'shared', ...below('private') },
     { id: 'of-a-bot', botOwned: true },
-    { id: 'manager', automationManager: true },
-    { id: 'below-manager', projectId: 'shared', ...below('manager') },
     { id: 'remote', projectId: 'shared', startedFrom: { node: 'laptop', agent: { thread: 'far', title: 'Far', mode: 'default', subagent: true } } }
   ] as Thread[]
   const { sees } = deviceSees({ getThread: (id) => rows.find((row) => row.id === id) })

@@ -87,6 +87,20 @@ describe('remote turn input acceptance', () => {
     expect(chatCalls).toBe(0)
   }, 30_000)
 
+  it('a slash workflow an automation starts leaves a question on the thread open, and says which thread and messages are its own', async () => {
+    const thread = store.createThread('Workflow')
+    stubWorkflowChat(thread.id)
+    const answered = vi.fn()
+    orch.setAutomationRunHooks({ notice: () => '', usage: () => undefined, files: () => undefined, turnEnded: () => undefined, answered })
+    const onTurn = vi.fn()
+    const result = await orch.runIsolatedScheduledJob('/review', { jobId: 'job', occurrenceAt: 'o1', occurrenceKey: 'o1', threadId: thread.id, jobName: 'Review', starter: 'local', onTurn })
+    expect(result).toMatchObject({ silent: false, threadId: thread.id })
+    expect(result.error).toBeUndefined()
+    expect(orch.getMessages(thread.id).filter((m) => m.role === 'user').map((m) => m.workflowInvocationId)).toEqual(['invocation-1'])
+    expect(onTurn.mock.calls).toEqual([['invocation-1']])
+    expect(answered).not.toHaveBeenCalled()
+  }, 30_000)
+
   it('does not report acceptance when the thread does not exist or the turn is cancelled first', async () => {
     const accepted = vi.fn()
     expect(

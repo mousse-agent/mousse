@@ -5,7 +5,7 @@ import { FloatingPortal, useFloatingPosition } from '../lib/floatingLayer'
 import { openThreadOnScreen } from '../lib/openThread'
 import { isQualifiedId } from '../../shared/threadRef'
 import { openViewedPullRequest, refreshViewedPullRequest, useGitPullRequestStore } from '../stores/pullRequestStore'
-import { openExternalUrl } from './PullRequestMarkdown'
+import { openExternalUrl } from './pullRequestPanelLogic'
 import { threadAge } from './ThreadRowStatus'
 import { pullRequestGroups, pullRequestIdentityOf, pullRequestStateCounts, pullRequestStateLabel, readsLive, type PullRequestLine } from './threadPullRequestLines'
 

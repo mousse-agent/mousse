@@ -31,6 +31,7 @@ export function opOfTask(task: OneShotTask | undefined): OneShotOp {
   switch (task) {
     case 'branch_name': return 'branch_name'
     case 'pull_request': return 'pr_draft'
+    case 'pull_request_guide': return 'pr_guide'
     case 'commit_message': return 'commit_message'
     case 'chat_digest': return 'bot_digest'
     case 'voice_learning': return 'voice_learning'

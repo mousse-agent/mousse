@@ -6,6 +6,14 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- The Pull request tab now has a Guide. Press Write a guide and an agent reads the diff and puts the files in steps, in the order that is easiest to read. Tick a step when you have read it.
+- The Pull request tab is now called GitHub. It lists your project's pull requests, with the ones that wait on you first, and its issues. You can search, filter or paste a link, and each one you open gets a tab of its own.
+- A failed check in the Pull request tab now opens to the end of its log. You can run failed checks again there, and let waiting runs start.
+- Failed checks, comments and merge conflicts in the Pull request tab now have Fix or Resolve, which gives them to an agent in this thread or a new one. Fix all hands over everything that is open.
+- You can also ask about a check, a comment or the whole pull request, or have it explained without any edits. The chat shows what the agent got as a small card.
+- The Pull request tab now has a bell to watch a pull request. It can tell you about changes or wake the agent, and the open tab updates by itself.
+- You can start a thread from a pull request or issue in its tab, check it out in a new worktree, and link it to your thread or unlink it.
+- Checks are now called passed, failed or running everywhere, and show an icon instead of a dot.
 - The Pull request tab now has Files and Commits. Read every changed file with its comments under their lines, see changed pictures before and after, look at one commit at a time, and mark files as viewed. A link to a file or line opens it there.
 - You can now comment on lines in the Pull request tab's Files: press the button beside a line, or drag over several. Send a comment right away or add it to your review. Comments you have not sent stay with their lines when new commits come in.
 - The Pull request tab now shows everything that happened in one list, in order: comments, reviews with their code, commits and label changes. You can hide what you don't need, and comments by bots start hidden.
@@ -25,11 +33,13 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A pull request now opens even when some of its comments can't be loaded. When it can't be opened at all, the tab offers Open on GitHub.
 - Links to files in pull request descriptions and comments now open the file.
 - Clicking a pull request in a thread's pop-up now opens it in Mousse. Hold Ctrl or Cmd to open it in your browser.
+- In a Group's Channel info, a plus beside Bots now opens a short menu: Create group bot or Add my bot.
 - The thread you used last now has a faint shade in the thread list, so you can find it again.
 - You can now pick which of your devices see each bot, in Settings, Devices or in the bot's settings. The device needs Full access first.
 - A bot's settings have a new, simpler look: everything on one short list, each opening its own page.
 
-- Automations now group repeated runs per automation, collapse the run prompt behind a single row, let you clear Worth a look and No report runs with Undo, and put tuning and schedule controls in a labeled menu.
+- Automations now read like a mailbox: what is running, new and earlier on the left, and one run beside it with its steps, what it said and the files it made. Steps move on as they happen, you can answer a question right there, and short files show without opening them.
+- Repeat this… and the + in Automations now start a normal thread where you say what to automate. Its draft stays in view there until you turn it on.
 - With Pi and local models, the chat now shows a tool as soon as the model starts writing it, such as "Publishing an applet", with about how many tokens it has written so far. Before, nothing showed until it was written.
 - You can now skip a Mousse update. The next version is offered as usual, and Settings still has the one you skipped.
 - An agent asked to archive its thread when done now does so when a helper it used has finished. Before, it was refused because background work was "still running".
@@ -799,6 +809,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - The conversation no longer jumps in width when the side panel opens at another width than the last one.
 - With Thread details open, the conversation no longer jumps to the right as the side panel opens. It stays put until the panel reaches it.
 - A picture among a reply's words now stands on its own line, whole and with no words beside it. Badges and icons stay in their line.
+- A picture an agent shows in a thread now has its own shape as soon as you open the thread, with no grey bars around it.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

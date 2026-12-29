@@ -40,6 +40,10 @@ export type PageEvent = { id: string; at: string; actor: string } & (
 export interface PageActivity {
   /** The login that reads the page: its own comments can be edited and deleted. */
   viewer: string
+  /** The account may push to the repository, so it may run checks again and approve runs. */
+  canWrite: boolean
+  /** Workflow runs of the newest commit that wait for someone to let them start. */
+  waitingRuns: Array<{ id: string; name: string }>
   /** Logins of the authors that are apps. */
   bots: string[]
   /** Oldest first: the newest ones, when there are more than one read holds. */

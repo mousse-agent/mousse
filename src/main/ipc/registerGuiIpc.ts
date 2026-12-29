@@ -235,6 +235,7 @@ import type {
   CreatePullRequestResult,
   PullRequestActionResult,
   PullRequestBaseBranches,
+  PullRequestCheckLog,
   PullRequestDetail,
   PullRequestDraft,
   PullRequestFormInput,
@@ -252,6 +253,8 @@ import type {
 } from '../../shared/pullRequests'
 import type { IssueRead } from '../../shared/issues'
 import type { PullRequestCommits, PullRequestFileContent, PullRequestFiles } from '../../shared/pullRequestFiles'
+import type { PullRequestGuide } from '../../shared/pullRequestGuide'
+import type { RepositoryListRead, RepositoryListRequest } from '../../shared/repositoryLists'
 import type { PullRequestChange, PullRequestChanged, PullRequestChoiceKind, PullRequestChoices, PullRequestTarget } from '../../shared/pullRequestChanges'
 import type {
   GitHubCreateRepositoryInput
@@ -4715,8 +4718,13 @@ export function registerGuiIpc(
       ...(typeof options?.before === 'string' ? { before: options.before } : {}),
       ...(options?.force === true ? { force: true } : {})
     })).commits)
+  registerStorageHandler('pullRequests:guide', async (_e, identity: PullRequestIdentity | undefined, work: { id: string; headSha: string; projectId?: string }) =>
+    (await guiMms.request<{ guide: PullRequestGuide }>('pullRequests.guide', withProjectId({ ...viewedParams(identity), id: work?.id, headSha: work?.headSha }, work?.projectId))).guide)
+  registerHandler('pullRequests:cancelGuide', async (_e, id: string) => { await guiMms.request('pullRequests.cancelGuide', { id }) })
   registerHandler('pullRequests:choices', async (_e, target: PullRequestTarget | undefined, what: PullRequestChoiceKind) =>
     (await guiMms.request<{ choices: PullRequestChoices }>('pullRequests.choices', { ...targetParams(target), what })).choices)
+  registerHandler('pullRequests:checkLog', async (_e, target: PullRequestTarget | undefined, job: string) =>
+    (await guiMms.request<{ log: PullRequestCheckLog }>('pullRequests.checkLog', { ...targetParams(target), job })).log)
   registerHandler('pullRequests:change', async (_e, target: PullRequestTarget | undefined, change: PullRequestChange) =>
     (await guiMms.request<{ changed: PullRequestChanged }>('pullRequests.change', { ...targetParams(target), ...(target?.kind ? { kind: target.kind } : {}), change })).changed)
   registerHandler('pullRequests:draft', async (_e, scope: PullRequestScope, base?: string) => {
@@ -4776,6 +4784,12 @@ export function registerGuiIpc(
     })
     return response.pullRequests
   })
+  registerHandler('repository:list', async (_e, ref: PullRequestRef | undefined, request: RepositoryListRequest & { force?: boolean }) =>
+    (await guiMms.request<{ list: RepositoryListRead }>('repository.list', {
+      ...(typeof ref?.threadId === 'string' ? { threadId: ref.threadId } : {}),
+      ...(typeof ref?.projectId === 'string' ? { projectId: ref.projectId } : {}),
+      ...request
+    })).list)
   // The daemon's refusals (wrong repository, closed, already has a thread) carry codes the dialog words itself.
   registerStorageHandler('pullRequests:resolve', async (_e, projectId: string, reference: string) =>
     guiMms.request<ResolvedPullRequestSummary>('pullRequests.resolve', { projectId, reference })
@@ -4795,7 +4809,13 @@ export function registerGuiIpc(
     const response = await guiMms.request<{ target: PullRequestPushTarget }>('pullRequests.pushTarget', { threadId })
     return response.target
   })
-  // A thread's watch of its pull request: `off` or `notify` (a line in the thread).
+  registerHandler('pullRequests:link', async (_e, threadId: string, number: number) => {
+    await guiMms.request('pullRequests.link', { threadId, number })
+  })
+  registerHandler('pullRequests:unlink', async (_e, threadId: string) => {
+    await guiMms.request('pullRequests.unlink', { threadId })
+  })
+  // A thread's watch of its pull request: `off`, `notify` (a line in the thread) or `wake` (its agent acts on what changed).
   registerHandler('pullRequests:watch', async (_e, threadId: string, watch: PullRequestWatchMode, number?: number) => {
     const response = await guiMms.request<{ status: PullRequestWatchStatus }>('pullRequests.watch', {
       threadId,

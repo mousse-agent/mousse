@@ -1234,13 +1234,28 @@ a.an-md-image-web:focus-visible {
   color: var(--text-primary);
 }
 /* A reply's picture (thread-images.tsx, PictureFrame): one box from the moment it is named, the same while it is read,
-   once shown and when it can't be, so the words below never move. A picture not shown here before gets a fixed box
-   and is fitted into it whole; one shown before keeps its own shape (is-sized: its width and aspect ratio). */
+   once shown and when it can't be, so the words below never move. It has the picture's shape (is-sized: its width and
+   aspect ratio), or, while nothing says what that is, a fixed size (--room high). */
 .an-md-picture {
+  --room: 270px;
   width: 480px;
-  height: 270px;
+  height: var(--room);
   border-radius: 8px;
+}
+.an-md-picture:not(.is-shown) {
   background: color-mix(in srgb, var(--text-secondary) 9%, transparent);
+}
+/* Drawn in a fixed box, it shows as any other: at its top left, in its own shape, with nothing drawn around it. */
+.an-md-picture.is-shown:not(.is-sized, .is-in-line) {
+  align-items: flex-start;
+  justify-content: flex-start;
+}
+.an-md-picture.is-shown:not(.is-sized, .is-in-line) :is(button, img) {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: var(--room);
+  border-radius: inherit;
 }
 /* A picture among a reply's words, in a thread and in a bot's chat (`.bot-image.is-inline`, bots.css): on a line of its
    own, the words before it end above and the words after it start under it. */
@@ -1270,7 +1285,8 @@ a.an-md-image-web:focus-visible {
   margin: 5px 0;
 }
 .an-md-td :is(.an-md-picture, .bot-image.is-inline):not(.is-sized) {
-  height: 135px;
+  --room: 135px;
+  height: var(--room);
 }
 /* Pictures with no words between them share their line, as many as fit (pictureRow.tsx). */
 .an-md-pictures {

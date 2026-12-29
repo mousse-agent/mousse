@@ -158,6 +158,7 @@ import type {
   CreatePullRequestResult,
   PullRequestActionResult,
   PullRequestBaseBranches,
+  PullRequestCheckLog,
   PullRequestDetail,
   PullRequestDraft,
   PullRequestFormInput,
@@ -175,6 +176,8 @@ import type {
 } from '../shared/pullRequests'
 import type { IssueRead } from '../shared/issues'
 import type { PullRequestCommits, PullRequestFileContent, PullRequestFiles } from '../shared/pullRequestFiles'
+import type { PullRequestGuide } from '../shared/pullRequestGuide'
+import type { RepositoryListRead, RepositoryListRequest } from '../shared/repositoryLists'
 import type { PullRequestChange, PullRequestChanged, PullRequestChoiceKind, PullRequestChoices, PullRequestTarget } from '../shared/pullRequestChanges'
 import type { ProfileCreateInput, ProfilePublicDto, ProfileUpdateInput } from '../shared/profiles/types'
 import type { WarmStartView } from '../shared/warmStart'
@@ -992,9 +995,17 @@ const api = {
     /** A page of the pull request's commits, newest first; `before` is the page's before it. */
     commits: (target: PullRequestTarget, options?: { before?: string; force?: boolean }): Promise<PullRequestCommits> =>
       invoke('pullRequests:commits', target, options),
+    /** Has the title model write a guide to the pull request as it is at `headSha`. `id` names the work, for Cancel. */
+    guide: (identity: PullRequestIdentity, work: { id: string; headSha: string; projectId?: string }): Promise<PullRequestGuide> =>
+      storageInvoke('pullRequests:guide', identity, work),
+    cancelGuide: (id: string): Promise<void> =>
+      invoke('pullRequests:cancelGuide', id),
     /** The labels or people the pickers of a pull request's or issue's page offer. */
     choices: (target: PullRequestTarget, what: PullRequestChoiceKind): Promise<PullRequestChoices> =>
       invoke('pullRequests:choices', target, what),
+    /** The end of a failed check's log; `job` is its `PullRequestCheck.job`. */
+    checkLog: (target: PullRequestTarget, job: string): Promise<PullRequestCheckLog> =>
+      invoke('pullRequests:checkLog', target, job),
     /** Changes the labels, people, text, draft or state of a pull request or issue; resolves with what is different now. */
     change: (target: PullRequestTarget, change: PullRequestChange): Promise<PullRequestChanged> =>
       invoke('pullRequests:change', target, change),
@@ -1028,6 +1039,12 @@ const api = {
     /** Where Push goes for a thread linked to a pull request. */
     pushTarget: (threadId: string): Promise<PullRequestPushTarget> =>
       invoke('pullRequests:pushTarget', threadId),
+    /** Links a pull request of the folder's own repository to its thread, in place of the one it had. */
+    link: (threadId: string, number: number): Promise<void> =>
+      invoke('pullRequests:link', threadId, number),
+    /** Takes the thread's link away, and with it the watch. */
+    unlink: (threadId: string): Promise<void> =>
+      invoke('pullRequests:unlink', threadId),
     /** Turns a thread's watch of its pull request off, to notify, or to wake the agent. `number` links that pull request first. */
     watch: (threadId: string, watch: PullRequestWatchMode, number?: number): Promise<PullRequestWatchStatus> =>
       invoke('pullRequests:watch', threadId, watch, number),
@@ -1039,6 +1056,11 @@ const api = {
       ipcRenderer.on('pullRequests:updated', handler)
       return () => ipcRenderer.removeListener('pullRequests:updated', handler)
     }
+  },
+  repository: {
+    /** The pull requests or issues of the folder's repository, in the parts the GitHub tab shows. */
+    list: (ref: PullRequestRef, request: RepositoryListRequest & { force?: boolean }): Promise<RepositoryListRead> =>
+      invoke('repository:list', ref, request)
   },
   editors: {
     list: (options?: { refresh?: boolean }): Promise<EditorInfo[]> =>

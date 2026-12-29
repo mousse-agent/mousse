@@ -3,7 +3,7 @@ import type { IssueDetail, IssueLabel } from '../../shared/issues'
 import type { PullRequestChange, PullRequestChoiceKind, PullRequestChoices, PullRequestTarget } from '../../shared/pullRequestChanges'
 import type { PullRequestDetail } from '../../shared/pullRequests'
 import { ipcErrorLine } from '../lib/errorText'
-import { Check, Clock, Plus, Search, X } from '../lib/icons'
+import { Check, Clock, Plus, Search, Tag, X } from '../lib/icons'
 import { reviewersOf, sameName, type Reviewer } from './pullRequestHeaderLogic'
 import { CardPopover } from './sideCard/CardPopover'
 import { branchSearchAria } from './sideCard/gitSectionLogic'
@@ -64,7 +64,8 @@ export function readPeople(target: PullRequestTarget): readonly string[] {
   return remembered.get(choicesKey(target, 'people'))?.people ?? []
 }
 
-function useChoices(target: PullRequestTarget, what: PullRequestChoiceKind): { choices: PullRequestChoices | null; error: string | null } {
+/** What a picker of the repository offers, as it was read last and then as it is now. */
+export function useChoices(target: PullRequestTarget, what: PullRequestChoiceKind): { choices: PullRequestChoices | null; error: string | null } {
   const key = choicesKey(target, what)
   const [read, setRead] = useState<{ choices: PullRequestChoices | null; error: string | null }>(() => ({ choices: remembered.get(key) ?? null, error: null }))
   useEffect(() => {
@@ -236,7 +237,7 @@ function LabelList({ page, actions, close, anchorRef }: { page: Page; actions: P
       return {
         name: label.name,
         selected,
-        lead: <span className="pr-label-dot" style={labelStyle(label)} aria-hidden="true" />,
+        lead: <Tag className="pr-label-tag" size={14} strokeWidth={1.8} style={labelStyle(label)} aria-hidden="true" />,
         title: label.description || undefined,
         choose: () => send({ type: 'labels', add: selected ? [] : [label.name], remove: selected ? [label.name] : [] }, [label])
       }

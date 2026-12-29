@@ -11,11 +11,11 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { GitSection } from '../../src/renderer/components/sideCard/GitSection'
 import { usePrChecks } from '../../src/renderer/components/automations/inbox/RunParts'
-import { PullRequestPanel } from '../../src/renderer/components/PullRequestPanel'
+import { GitHubPanel } from '../../src/renderer/components/GitHubPanel'
 import { ToastHost } from '../../src/renderer/components/ui/Toast'
 import { forgetThreadLocations } from '../../src/renderer/hooks/useActiveProjectPath'
 import { useAppStore } from '../../src/renderer/stores/appStore'
-import { useGitPullRequestStore } from '../../src/renderer/stores/pullRequestStore'
+import { openThreadPullRequest, useGitPullRequestStore } from '../../src/renderer/stores/pullRequestStore'
 import { useGitStatusStore } from '../../src/renderer/stores/gitStatusStore'
 import type { PullRequestDetail, PullRequestIdentity, ThreadPullRequestLink } from '../../src/shared/pullRequests'
 import { plainPullRequest } from '../fixtures/pullRequestFacts'
@@ -66,11 +66,13 @@ let root: Root
 const settle = async () => { for (let i = 0; i < 20; i++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) }) }
 const show = async (link: ThreadPullRequestLink, id = 't1', seen = () => expect(host.querySelector('#card')?.textContent).toMatch(/change/)) => {
   const thread = { id, name: id, projectId: 'p1', worktreeEnabled: false, ...(id === REMOTE ? { node: NODE } : {}), pullRequest: link } as unknown as Thread
-  useAppStore.setState({ activeThreadId: id, openingThreadId: null, viewedPullRequest: null, profileId: 'prf', projects: [{ id: 'p1', name: 'app', path: '/work/app', createdAt: '', order: 0 }], threads: [thread], messages: [], turnStates: {}, sideCardCollapsed: {} })
+  useAppStore.setState({ activeThreadId: id, openingThreadId: null, viewedPullRequest: null, openPullRequests: [], profileId: 'prf', projects: [{ id: 'p1', name: 'app', path: '/work/app', createdAt: '', order: 0 }], threads: [thread], messages: [], turnStates: {}, sideCardCollapsed: {} })
   await act(async () => root.render(createElement('div', null,
     createElement('div', { id: 'card' }, createElement(GitSection, { threadId: id, projectId: 'p1' })),
-    createElement('div', { id: 'panel' }, createElement(PullRequestPanel)),
+    createElement('div', { id: 'panel' }, createElement(GitHubPanel)),
     createElement('div', { id: 'toasts' }, createElement(ToastHost)))))
+  await settle()
+  await act(async () => openThreadPullRequest(link.url))
   await vi.waitFor(async () => { await settle(); seen() })
 }
 const card = () => host.querySelector('#card')!
@@ -99,7 +101,8 @@ beforeEach(() => {
     pullRequests: {
       get: async () => ({ state: 'none', isDefaultBranch: false }),
       detail: async () => { if (!inFolder) throw new Error("Couldn't find pull request #303"); return inFolder },
-      view, merge, close, mergeMethod: async () => 'squash'
+      view, merge, close, mergeMethod: async () => 'squash',
+      onUpdated: () => () => undefined, watchStatus: async () => null
     }
   }
   host = document.createElement('div')
@@ -151,6 +154,8 @@ it.each([
   expect(panel().textContent).toContain('App change')
   expect(panel().querySelector('.pr-panel-merge')).not.toBeNull()
   expect(view).not.toHaveBeenCalled()
+  // Its tab is named by it, also after the app starts again.
+  expect(useAppStore.getState().openPullRequests).toMatchObject([{ number: 303, title: 'App change' }])
 })
 
 it('a link that can\'t be read says so in the panel on no branch, and Try again reads it', async () => {

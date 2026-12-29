@@ -9,6 +9,7 @@ import type { UIMessage } from 'ai'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mousseToUIMessages } from '../../src/renderer/chat/adapters/mousseToUI'
 import { MessageList } from '../../src/renderer/chat/components/agent-elements/message-list'
 import { resetBotFileImages } from '../../src/renderer/components/bots/BotImages'
 import { resetReplyImages } from '../../src/renderer/chat/components/agent-elements/remote-reply-images'
@@ -108,6 +109,41 @@ describe('an image file a reply shows', () => {
     const names = (element: Element) => [...element.querySelectorAll('img')].map((image) => image.alt).join('')
     expect([...host.querySelectorAll('.an-md-pictures')].map((row) => [names(row), row.textContent!.trim()])).toEqual([['bcab', ''], ['ac', '']])
     expect(host.querySelector('.an-md-p')!.textContent!.replace(/\s+/g, ' ')).toBe('One two three')
+  })
+
+  it('has the shape its reply says from the start, and keeps the box it was drawn in', async () => {
+    const box = (name: string) => { const { style } = host.querySelectorAll<HTMLElement>('.an-md-picture')[name === 'old' ? 0 : 1]!; return [style.width, style.aspectRatio] }
+    const draws = (name: string) => act(async () => {
+      const image = host.querySelector<HTMLImageElement>(`img[alt="${name}"]`)!
+      Object.defineProperties(image, { naturalWidth: { value: 1200 }, naturalHeight: { value: 800 } })
+      image.dispatchEvent(new Event('load'))
+    })
+    const draw = (known: string[], threadId: string, status: 'ready' | 'streaming' = 'ready') => act(async () => root.render(createElement(MessageList, {
+      messages: mousseToUIMessages([{ id: 'a1', role: 'assistant', content: 'A ![old](/home/me/old.png) and ![new](</home/me/new.png>)', timestamp: '2026-01-01T00:00:00.000Z', ...(status === 'streaming' ? { streaming: true } : {}),
+        shownPictures: known.map((name) => ({ name, path: `/home/me/${name}.png`, size: 3, modifiedAt: '', width: 1200, height: 800 })) }]),
+      status, threadId,
+    })))
+    const [OWN, FIXED] = [['480px', '480 / 320'], ['', '']]
+    let read = () => {}
+    replyImage.mockImplementation(() => new Promise((resolve) => { const last = read; read = () => { last(); resolve({ data: new Uint8Array([4]), mimeType: 'image/png', size: 1 }) } }))
+    await draw(['new'], 'thread-sizes')
+    expect([box('old'), box('new')]).toEqual([FIXED, OWN])
+    await act(async () => read())
+    await draws('old')
+    await draws('new')
+    expect([box('old'), box('new')]).toEqual([FIXED, OWN])
+    // A size said once it is drawn moves nothing.
+    await draw(['old', 'new'], 'thread-sizes')
+    expect([box('old'), box('new')]).toEqual([FIXED, OWN])
+    // In a reply still being written, whose size is not said yet, it takes its shape as it is drawn.
+    act(() => root.unmount())
+    root = createRoot(host)
+    await draw([], 'thread-writing', 'streaming')
+    // The words come at a reading pace.
+    await vi.waitFor(async () => { await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) }); expect(box('old')).toEqual(FIXED) }, 3000)
+    await act(async () => read())
+    await draws('old')
+    expect(box('old')).toEqual(OWN)
   })
 
   it('is words, not a row, beside a badge or a link, until the badge turns out to be a picture', async () => {

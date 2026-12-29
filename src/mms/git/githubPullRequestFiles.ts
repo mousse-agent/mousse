@@ -142,6 +142,22 @@ export async function listGitHubCommitFiles(run: ExecutableRunner, identity: Pul
   return listedFiles(entries, commit, full, async () => parent)
 }
 
+/**
+ * The diffs of the files of a list, by path, as the host prints them. One longer than `max` characters is left out, and so
+ * is a file the host gives no lines for, or that a push changed after the list was read.
+ */
+export async function readGitHubPullRequestPatches(run: ExecutableRunner, identity: PullRequestIdentity, { list: { files }, byPath }: ListedFiles, max: number): Promise<Map<string, string>> {
+  const page = async (number: number) => {
+    const { stdout } = await run('gh', [
+      'api', '--hostname', identity.host, `${repositoryPath(identity)}/pulls/${identity.number}/files?per_page=${PAGE}&page=${number}`,
+      '--jq', `[.[] | select(.patch != null and (.patch | length) <= ${max}) | {path: .filename, sha, patch}]`
+    ], { maxOutput: PAGE * max })
+    return list(stdout.trim() ? JSON.parse(stdout) : null)
+  }
+  const entries = (await pages(1, Math.ceil(files.length / PAGE), page)).map(record)
+  return new Map(entries.filter((entry) => byPath.get(text(entry.path))?.version === entry.sha).map((entry) => [text(entry.path), text(entry.patch)]))
+}
+
 function textSide(bytes: Buffer): ReviewFileSide {
   if (bytes.includes(0)) return { binary: true, size: bytes.length }
   let content: string
