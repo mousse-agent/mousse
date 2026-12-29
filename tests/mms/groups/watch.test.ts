@@ -1331,9 +1331,9 @@ describe('a request that failed', () => {
 })
 
 
-// PROPOSED (mousse-spaces#152, not approved): `groups.unbounded` from the client and `limits` on a Group's watch.
+// PROPOSED (mousse-spaces#152, not approved): `groups.limits` from the client and `limits` on a Group's watch.
 describe('messages past the old limits, only past those the client and the Group take', () => {
-  const offers = [...pinned, 'groups.unbounded', 'groups.long-body']
+  const offers = [...pinned, 'groups.limits']
   const both = { limits: { unbounded: true, longBody: true } }
   const long = 'x'.repeat(20_000)
   const many = Array.from({ length: 40 }, (_, i) => 'f'.repeat(24) + i.toString(16).padStart(8, '0'))
@@ -1361,14 +1361,6 @@ describe('messages past the old limits, only past those the client and the Group
     const { child, groups } = await started(offers)
     await watchedWith(child, groups, groupId, both)
     await refused(groups, sendTo(groupId, { text: 'Hi', mentions: many }))
-    expect(written(child)).toBe(0)
-    await groups.close()
-  })
-
-  it('writes past 16K only with a client that offers long messages too', async () => {
-    const { child, groups } = await started([...pinned, 'groups.unbounded'])
-    expect(await watchedWith(child, groups, groupId, both)).toMatchObject({ limits: { unbounded: true, longBody: false } })
-    await refused(groups, sendTo(groupId))
     expect(written(child)).toBe(0)
     await groups.close()
   })

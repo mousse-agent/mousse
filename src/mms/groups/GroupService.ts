@@ -277,9 +277,7 @@ class Session {
   private stopped = false
   offersInvites = false
   /** PROPOSED (mousse-spaces#152, not approved): the client writes past the old limits where a Group's server takes it. */
-  unbounded = false
-  /** PROPOSED (mousse-spaces#152, not approved): the client writes messages over 16K where a Group's server takes it. */
-  longBody = false
+  offersLimits = false
   private inParts = false
   private asksInParts = false
   private finish!: () => void
@@ -321,8 +319,7 @@ class Session {
     this.ready = this.exchange('hello', { version: PIPE_VERSION }, (value): value is { capabilities: GroupCapability[] } => {
       if (!hello(value)) return false
       this.offersInvites = value.capabilities.includes('groups.invite')
-      this.unbounded = (value.capabilities as string[]).includes(UNBOUNDED)
-      this.longBody = (value.capabilities as string[]).includes(LONG_BODY)
+      this.offersLimits = (value.capabilities as string[]).includes(LIMITS)
       this.inParts = (value.capabilities as string[]).includes(REPLY_PARTS)
       this.asksInParts = (value.capabilities as string[]).includes(REQUEST_PARTS)
       return true
@@ -382,8 +379,8 @@ class Session {
 
   /** What a Group's server takes, as far as this client offers to write it too. Neither: the old limits. */
   heard(limits?: GroupLimits): GroupLimits | undefined {
-    const unbounded = this.unbounded && !!limits?.unbounded
-    const longBody = this.longBody && !!limits?.longBody
+    const unbounded = this.offersLimits && !!limits?.unbounded
+    const longBody = this.offersLimits && !!limits?.longBody
     return unbounded || longBody ? { unbounded, longBody } : undefined
   }
 
@@ -717,8 +714,7 @@ const TERMINAL_DENIAL_CODES = new Set([
   'not_plus'
 ])
 /** PROPOSED (mousse-spaces#152, not approved): the client writes past the old limits where a Group's server takes it. */
-const UNBOUNDED = 'groups.unbounded'
-const LONG_BODY = 'groups.long-body'
+const LIMITS = 'groups.limits'
 /** Not advertised to windows: MMS ends a client watch nobody shows any more, when the client offers this. */
 const GROUP_UNWATCH = 'groups.unwatch'
 /** A client with this reads bots' looks in `groups.info`. Mousse itself never sets one. */
