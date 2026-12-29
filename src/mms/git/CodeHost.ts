@@ -1,4 +1,5 @@
 import type { UserAction } from './gitPolicy'
+import type { IssueDetail } from '../../shared/issues'
 import type {
   CreatePullRequestInput,
   GitPullRequestInfo,
@@ -56,6 +57,11 @@ export interface CodeHost {
    * Shares the same per-pull-request 30-second cache as `getPullRequestDetail`.
    */
   getPullRequestDetailByIdentity?(identity: PullRequestIdentity, options?: { force?: boolean; lineComments?: boolean }): Promise<PullRequestDetail>
+  /**
+   * One issue by host, `owner/repo` and number, with its comments; null when that number is a pull request. Cached and
+   * failing as `getPullRequestDetailByIdentity`.
+   */
+  getIssueByIdentity(identity: PullRequestIdentity, options?: { force?: boolean }): Promise<IssueDetail | null>
   /** `userRequested` is the user's Create pull request action; the central Git check (`gitPolicy`) needs it for any change on the host. */
   createPullRequest(cwd: string, input: CreatePullRequestInput, userRequested: UserAction): Promise<GitPullRequestInfo>
   listBaseBranches(cwd: string): Promise<PullRequestBaseBranches>

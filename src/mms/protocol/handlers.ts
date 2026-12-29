@@ -58,7 +58,8 @@ import { PROVIDER_TTS_MAX_CHARS } from '../../shared/voiceModels'
 import type { ExternalEffect, ThreadAction } from '../../shared/threadActions'
 import type { ThreadWorkspaceMetadata } from '../../shared/workspace'
 import type { SpareWorktrees, StorageWorktreeList } from '../../shared/storage'
-import { parsePullRequestReference, sameLinkedPullRequest, type GitPullRequestInfo, type PullRequestDetail, type PullRequestIdentity, type PullRequestMergeMethod, type PullRequestPushTarget, type RepositoryIdentity, type ThreadPullRequestLink } from '../../shared/pullRequests'
+import { parseRepositoryPage, sameLinkedPullRequest, type GitPullRequestInfo, type PullRequestDetail, type PullRequestIdentity, type PullRequestMergeMethod, type PullRequestPushTarget, type RepositoryIdentity, type ThreadPullRequestLink } from '../../shared/pullRequests'
+import type { IssueDetail } from '../../shared/issues'
 import { PULL_REQUEST_EXISTS, PullRequestReadError } from '../git/GitHubCodeHost'
 import { PullRequestThreadError, PullRequestThreadService } from '../git/PullRequestThreadService'
 import { PullRequestWatchError } from '../git/PullRequestWatchService'
@@ -994,19 +995,20 @@ const MESSAGE_URL = /https?:\/\/[^\s<>"'`]+/gi
 const URL_TAIL = /[.,;:!?)\]}*_>]+$/
 
 /**
- * Whether a message of the thread links the pull request, in its text or a text part: an address there that parses
- * (`parsePullRequestReference`, as the window parses the link it opens) to the same host, `owner/repo` (any case) and
- * number. A page or comment of it counts; an address whose normalized path names another pull request does not. A routed
- * `pullRequests.view` reads only such a pull request with this computer's GitHub login, so another computer reads
- * nothing through it that the thread does not already point at.
+ * Whether a message of the thread links the pull request or issue, in its text or a text part: an address there that
+ * parses (`parseRepositoryPage`, as the window parses the link it opens) to the same host, `owner/repo` (any case) and
+ * number. A page or comment of it counts; an address whose normalized path names another number does not. The host
+ * numbers both together and sends an issue's address on to the pull request of that number, so either address names it. A
+ * routed `pullRequests.view` or `issues.view` reads only such a one with this computer's GitHub login, so another
+ * computer reads nothing through it that the thread does not already point at.
  */
-async function threadLinksPullRequest(ctx: HandlerContext, threadId: string, identity: PullRequestIdentity): Promise<boolean> {
+async function threadLinksNumber(ctx: HandlerContext, threadId: string, identity: PullRequestIdentity): Promise<boolean> {
   await ctx.mms.threads.warmThread?.(threadId).catch(() => undefined)
   const host = identity.host.toLowerCase()
   const nameWithOwner = identity.nameWithOwner.toLowerCase()
   const names = (text: string) => [...text.matchAll(MESSAGE_URL)].some(([candidate]) => {
-    const parsed = parsePullRequestReference(candidate.replace(URL_TAIL, ''))
-    return parsed?.host === host && parsed.nameWithOwner?.toLowerCase() === nameWithOwner && parsed.number === identity.number
+    const parsed = parseRepositoryPage(candidate.replace(URL_TAIL, ''))
+    return parsed?.host === host && parsed.nameWithOwner.toLowerCase() === nameWithOwner && parsed.number === identity.number
   })
   return ctx.mms.orchestrator.getMessages(threadId).some((message) => replyTexts(message).some(names))
 }
@@ -1292,6 +1294,35 @@ function pullRequestReadFailure(error: unknown, number: number): DomainRpcError 
   const kind = read?.kind ?? 'error'
   const code = kind === 'not-found' || kind === 'rate-limited' ? PULL_REQUEST_READ_CODES[kind] : 'pull_request_unavailable'
   return new DomainRpcError(code, error instanceof Error ? error.message : String(error), { number, reason: kind, ...(read?.resetAt ? { resetAt: read.resetAt } : {}) })
+}
+
+/**
+ * The pull request or issue a `pullRequests.view` or `issues.view` names. With a thread (a link in a thread a window of
+ * another computer shows, routed here): only one that thread is linked to or its messages link.
+ */
+async function viewedIdentity(ctx: HandlerContext, params: unknown, what: 'pull request' | 'issue'): Promise<{ identity: PullRequestIdentity; force: boolean }> {
+  const p = isObject(params) ? params : {}
+  rejectUnknownKeys(p, ['threadId', 'host', 'nameWithOwner', 'number', 'force'])
+  const host = asString(p.host, 'host', 256).trim().toLowerCase()
+  const nameWithOwner = asString(p.nameWithOwner, 'nameWithOwner', 256).trim()
+  const number = asBoundedInt(p.number, 'number', { min: 1, max: Number.MAX_SAFE_INTEGER })
+  const segments = nameWithOwner.split('/')
+  if (
+    !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?$/i.test(host)
+    || segments.length !== 2
+    || segments.some((segment) => !segment || segment.startsWith('-') || !/^[A-Za-z0-9._-]+$/.test(segment))
+  ) {
+    throw new DomainRpcError('invalid_params', 'host and nameWithOwner must name a valid repository')
+  }
+  const identity = { host, nameWithOwner, number }
+  const threadId = asOptionalString(p.threadId, 256)
+  if (threadId !== undefined) {
+    const thread = ctx.mms.threads.getThread(threadId)
+    if (!thread) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+    if (!sameLinkedPullRequest(thread.pullRequest, identity) && !await threadLinksNumber(ctx, threadId, identity))
+      throw new DomainRpcError('pull_request_not_linked', `That thread is not linked to this ${what}, and none of its messages link it.`, { threadId })
+  }
+  return { identity, force: asOptionalBoolean(p.force, 'force') === true }
 }
 
 async function readPullRequestDetailByIdentity(
@@ -2311,11 +2342,11 @@ const FOLDER_METHODS = new Set([
   'mcp.listServers', 'mcp.writeCursorConfig', 'storage.worktrees', 'storage.cleanup.run'
 ])
 /**
- * Methods that skip the generic folder wait. The sidebar batch sets its own volume deadlines. `pullRequests.view` reads a
- * pull request by its identity alone; the thread it may name only says which messages must link it, so its project's
+ * Methods that skip the generic folder wait. The sidebar batch sets its own volume deadlines. `pullRequests.view` and
+ * `issues.view` read by an identity alone; the thread it may name only says which messages must link it, so its project's
  * folder is never waited for.
  */
-const FOLDER_FREE_METHODS = new Set(['git.cancelOperation', 'git.heads', 'pullRequests.watchStatus', 'pullRequests.view'])
+const FOLDER_FREE_METHODS = new Set(['git.cancelOperation', 'git.heads', 'pullRequests.watchStatus', 'pullRequests.view', 'issues.view'])
 
 function readsFolder(method: string): boolean {
   if (FOLDER_FREE_METHODS.has(method)) return false
@@ -6743,31 +6774,23 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       return { detail }
     }
     case 'pullRequests.view': {
-      const p = isObject(params) ? params : {}
-      rejectUnknownKeys(p, ['threadId', 'host', 'nameWithOwner', 'number', 'force'])
-      const host = asString(p.host, 'host', 256).trim().toLowerCase()
-      const nameWithOwner = asString(p.nameWithOwner, 'nameWithOwner', 256).trim()
-      const number = asBoundedInt(p.number, 'number', { min: 1, max: Number.MAX_SAFE_INTEGER })
-      const segments = nameWithOwner.split('/')
-      if (
-        !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?$/i.test(host)
-        || segments.length !== 2
-        || segments.some((segment) => !segment || segment.startsWith('-') || !/^[A-Za-z0-9._-]+$/.test(segment))
-      ) {
-        throw new DomainRpcError('invalid_params', 'host and nameWithOwner must name a valid repository')
-      }
-      // With a thread (a link in a thread a window of another computer shows, routed here): only a pull request that
-      // thread is linked to or its messages link.
-      const threadId = asOptionalString(p.threadId, 256)
-      if (threadId !== undefined) {
-        const thread = ctx.mms.threads.getThread(threadId)
-        if (!thread) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-        if (!sameLinkedPullRequest(thread.pullRequest, { host, nameWithOwner, number }) && !await threadLinksPullRequest(ctx, threadId, { host, nameWithOwner, number }))
-          throw new DomainRpcError('pull_request_not_linked', 'That thread is not linked to this pull request, and none of its messages link it.', { threadId })
-      }
-      const detail = await readPullRequestDetailByIdentity(ctx, { host, nameWithOwner, number }, asOptionalBoolean(p.force, 'force') === true)
+      const { identity, force } = await viewedIdentity(ctx, params, 'pull request')
+      const detail = await readPullRequestDetailByIdentity(ctx, identity, force)
       notePullRequestStates(ctx, [detail])
       return { detail }
+    }
+    case 'issues.view': {
+      const { identity, force } = await viewedIdentity(ctx, params, 'issue')
+      let issue: IssueDetail | null
+      try {
+        issue = await ctx.mms.gitService.codeHost.getIssueByIdentity(identity, { force })
+      } catch (error) {
+        throw pullRequestReadFailure(error, identity.number)
+      }
+      if (issue) return { issue }
+      const pullRequest = await readPullRequestDetailByIdentity(ctx, identity, force)
+      notePullRequestStates(ctx, [pullRequest])
+      return { pullRequest }
     }
     case 'pullRequests.draft': {
       const p = isObject(params) ? params : {}

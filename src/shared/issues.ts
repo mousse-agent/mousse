@@ -1,0 +1,48 @@
+import type { PullRequestComment, PullRequestDetail, PullRequestIdentity } from './pullRequests'
+
+/** Why an issue was closed, or `reopened` for an open one that was closed before. */
+export type IssueStateReason = 'completed' | 'not_planned' | 'duplicate' | 'reopened'
+
+export interface IssueLabel {
+  name: string
+  /** Six hex digits without the `#`, as the host gives it; empty when it gave none. */
+  color: string
+  description: string
+}
+
+/** A pull request that closes the issue, or did. */
+export interface IssuePullRequest {
+  number: number
+  url: string
+  /** `owner/repo`. */
+  repository: string
+}
+
+/** An issue with everything the panel shows. Its number is of the same row as the repository's pull requests. */
+export interface IssueDetail {
+  identity: PullRequestIdentity
+  number: number
+  title: string
+  url: string
+  state: 'open' | 'closed'
+  stateReason: IssueStateReason | null
+  author: string
+  labels: IssueLabel[]
+  /** Logins. */
+  assignees: string[]
+  milestone: string | null
+  body: string
+  /** The description was cut; the full text is on the host. */
+  bodyTruncated?: boolean
+  /** Oldest first; `path` is null in each. */
+  comments: PullRequestComment[]
+  pullRequests: IssuePullRequest[]
+  createdAt: string
+  updatedAt: string
+  closedAt: string | null
+  /** Outside image address -> GitHub's proxy copy of it, as in `PullRequestDetail`. */
+  imageProxies?: Record<string, string>
+}
+
+/** What an issue's address leads to: the host numbers issues and pull requests together, so it can be a pull request's. */
+export type IssueRead = { issue: IssueDetail } | { pullRequest: PullRequestDetail }

@@ -48,6 +48,7 @@ import CancelSquareIcon from '@hugeicons/core-free-icons/CancelSquareIcon'
 import CheckmarkCircle02Icon from '@hugeicons/core-free-icons/CheckmarkCircle02Icon'
 import CheckmarkSquare01Icon from '@hugeicons/core-free-icons/CheckmarkSquare01Icon'
 import CircleDotDashedIcon from '@hugeicons/core-free-icons/CircleDotDashedIcon'
+import CircleDotIcon from '@hugeicons/core-free-icons/CircleDotIcon'
 import CircleIcon from '@hugeicons/core-free-icons/CircleIcon'
 import MinusSignCircleIcon from '@hugeicons/core-free-icons/MinusSignCircleIcon'
 import CircleGaugeIcon from '@hugeicons/core-free-icons/CircleGaugeIcon'
@@ -273,6 +274,7 @@ export const ChevronRight = /* @__PURE__ */ createIcon('ChevronRight', ArrowRigh
 export const ChevronUp = /* @__PURE__ */ createIcon('ChevronUp', ArrowUp01Icon)
 export const CircleAlert = /* @__PURE__ */ createIcon('CircleAlert', AlertCircleIcon)
 export const CircleCheck = /* @__PURE__ */ createIcon('CircleCheck', CheckmarkCircle02Icon)
+export const CircleDot = /* @__PURE__ */ createIcon('CircleDot', CircleDotIcon)
 export const CircleDotDashed = /* @__PURE__ */ createIcon('CircleDotDashed', CircleDotDashedIcon)
 export const Circle = /* @__PURE__ */ createIcon('Circle', CircleIcon)
 export const CircleMinus = /* @__PURE__ */ createIcon('CircleMinus', MinusSignCircleIcon)

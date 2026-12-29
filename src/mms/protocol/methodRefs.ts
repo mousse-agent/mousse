@@ -366,6 +366,7 @@ const DECLARED = {
   'pullRequests.get': AS_ROUTED,
   'pullRequests.detail': AS_ROUTED,
   'pullRequests.view': AS_ROUTED,
+  'issues.view': AS_ROUTED,
   'pullRequests.draft': AS_ROUTED,
   'pullRequests.create': AS_ROUTED,
   'pullRequests.merge': AS_ROUTED,

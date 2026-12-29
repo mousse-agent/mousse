@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- GitHub issue links now open in Mousse, in the same tab as pull requests. Hold Ctrl or Cmd to open one in your browser.
 - The Pull request tab is easier to read. The text is bigger with more space, comments show at once, and long ones are cut with a button to show the rest.
 - The Pull request tab keeps your place when you look at another tab. It also refreshes by itself while checks run, and says when it last did.
 - A pull request now opens even when some of its comments can't be loaded. When it can't be opened at all, the tab offers Open on GitHub.

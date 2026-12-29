@@ -250,6 +250,7 @@ import type {
   StartPullRequestThreadInput,
   StartPullRequestThreadResult
 } from '../../shared/pullRequests'
+import type { IssueRead } from '../../shared/issues'
 import type {
   GitHubCreateRepositoryInput
 } from '../../shared/github'
@@ -4672,16 +4673,19 @@ export function registerGuiIpc(
     })
     return response.detail
   })
+  const viewedParams = (identity: PullRequestIdentity | undefined, force?: boolean, threadId?: string) => ({
+    ...(typeof threadId === 'string' && threadId ? { threadId } : {}),
+    host: identity?.host,
+    nameWithOwner: identity?.nameWithOwner,
+    number: identity?.number,
+    ...(force === true ? { force } : {})
+  })
   registerHandler('pullRequests:view', async (_e, identity: PullRequestIdentity | undefined, force?: boolean, threadId?: string) => {
-    const response = await guiMms.request<{ detail: PullRequestDetail }>('pullRequests.view', {
-      ...(typeof threadId === 'string' && threadId ? { threadId } : {}),
-      host: identity?.host,
-      nameWithOwner: identity?.nameWithOwner,
-      number: identity?.number,
-      ...(force === true ? { force } : {})
-    })
+    const response = await guiMms.request<{ detail: PullRequestDetail }>('pullRequests.view', viewedParams(identity, force, threadId))
     return response.detail
   })
+  registerHandler('issues:view', (_e, identity: PullRequestIdentity | undefined, force?: boolean, threadId?: string) =>
+    guiMms.request<IssueRead>('issues.view', viewedParams(identity, force, threadId)))
   registerHandler('pullRequests:draft', async (_e, scope: PullRequestScope, base?: string) => {
     const response = await guiMms.request<{ title: string; body: string; base: string; source: 'model' | 'heuristic' }>(
       'pullRequests.draft',

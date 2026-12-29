@@ -1,5 +1,5 @@
 import { parseChatReference, parseMousseFileLink, type ChatReference } from '../../shared/chatReferences'
-import { parsePullRequestReference, type PullRequestIdentity } from '../../shared/pullRequests'
+import { parseRepositoryPage, type ViewedPullRequest } from '../../shared/pullRequests'
 import { useAppStore } from '../stores/appStore'
 import { openViewedPullRequest } from '../stores/pullRequestStore'
 import { visibleThreads } from '../../shared/threadLineage'
@@ -126,13 +126,12 @@ export function isLoopbackUrl(url: string): boolean {
     || host === '0.0.0.0' || host === '[::1]' || host === '[::]'
 }
 
-/** Parses a GitHub pull request URL (`https://github.com/<owner>/<repo>/pull/<number>[/...]`); null for other URLs. */
-export function parseGitHubPullRequestUrl(href: string): PullRequestIdentity | null {
-  if (!/^https?:\/\//i.test(href.trim())) return null
-  const parsed = parsePullRequestReference(href)
-  if (!parsed || !parsed.host || !parsed.nameWithOwner) return null
-  if (parsed.host !== 'github.com') return null
-  return { host: parsed.host, nameWithOwner: parsed.nameWithOwner, number: parsed.number }
+/** The pull request or issue a github.com address names (`/<owner>/<repo>/pull/<number>` or `/issues/<number>`, with anything after it); null for other addresses. */
+export function parseGitHubPage(href: string): ViewedPullRequest | null {
+  const page = parseRepositoryPage(href)
+  if (page?.host !== 'github.com') return null
+  const { kind, ...identity } = page
+  return kind === 'issue' ? { ...identity, kind } : identity
 }
 
 /** The click on a link: with Ctrl or Cmd it goes to the person's own browser. (The window sends a middle click there itself.) */
@@ -143,7 +142,7 @@ export type LinkClick = { ctrlKey: boolean; metaKey: boolean }
  * is not a thread (a bot's chat).
  *
  * A click on a web link opens it in the browser beside the text: a new tab of the thread on screen, or of the bot. A
- * GitHub pull request link opens the pull request panel. Ctrl/Cmd+click goes to the person's own browser, and so does
+ * GitHub pull request or issue link opens the pull request panel. Ctrl/Cmd+click goes to the person's own browser, and so does
  * any click where no browser is beside the text: a thread of another computer, a page such as Settings, and words that
  * are in the side panel themselves (a side chat, a subagent, a file), which a tab would cover.
  */
@@ -166,10 +165,10 @@ export function routeLink(href: string, context: { threadId?: string; projectId?
     if (inThreads && !ownBrowser) {
       const linkThreadId = context.threadId ?? store.activeThreadId
       const node = store.threads.find((thread) => thread.id === linkThreadId)?.node
-      const pullRequest = parseGitHubPullRequestUrl(route.url)
-      if (pullRequest && typeof window !== 'undefined' && typeof window.mousse?.pullRequests?.view === 'function') {
+      const page = parseGitHubPage(route.url)
+      if (page && typeof window !== 'undefined' && typeof window.mousse?.pullRequests?.view === 'function') {
         // A link in a thread of another computer is read there first, with that computer's GitHub login.
-        openViewedPullRequest(node && linkThreadId ? { ...pullRequest, threadId: linkThreadId } : pullRequest)
+        openViewedPullRequest(node && linkThreadId ? { ...page, threadId: linkThreadId } : page)
         return true
       }
     }

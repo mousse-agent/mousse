@@ -5,6 +5,7 @@ import type {
   PullRequestReview,
   PullRequestReviewVerdict
 } from '../../shared/pullRequests'
+import type { IssueDetail } from '../../shared/issues'
 import { formatMousseFileLink } from '../../shared/chatReferences'
 import { GITHUB_CAMO_ORIGIN, safeWebUrl, stripHtmlComments } from '../../shared/pullRequestText'
 import { isGitHubSignedOut } from '../lib/githubSignIn'
@@ -438,14 +439,16 @@ export type PullRequestPanelState =
   | { kind: 'unavailable'; message: string }
   /** GitHub CLI is not signed in, so nothing could be read; `message` is the CLI's own, kept for Details. */
   | { kind: 'signed-out'; message: string }
-  /** The pull request exists but could not be read, and nothing was read before; `message` is the host's. */
+  /** The pull request or issue exists but could not be read, and nothing was read before; `message` is the host's. */
   | { kind: 'error'; message: string; number: number }
   /** `staleError` says why when a refresh failed and the earlier read stays on screen. */
   | { kind: 'ready'; detail: PullRequestDetail; staleError: string | null }
+  /** The same for an issue. */
+  | { kind: 'issue'; issue: IssueDetail; staleError: string | null }
 
-/** One read of the panel's: what it got, or why not (`PullRequestDetailEntry`). */
-interface PanelRead {
-  detail: PullRequestDetail | null
+/** One read of the panel's: what it got, or why not (`ReadEntry`). */
+interface PanelRead<T = PullRequestDetail> {
+  detail: T | null
   error: string | null
   errorReason?: string | null
   resetAt?: string | null
@@ -458,11 +461,11 @@ export function retryAfterLine(resetAt: string | null | undefined, now = Date.no
   return `Try again after ${at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`
 }
 
-function staleError(entry: PanelRead): string | null {
+function staleError(entry: PanelRead<unknown>): string | null {
   return entry.error !== null && entry.errorReason === 'rate-limited' ? `GitHub’s request limit is used up. ${retryAfterLine(entry.resetAt)}` : entry.error
 }
 
-function failedState(entry: PanelRead & { error: string }, number: number): PullRequestPanelState {
+function failedState(entry: PanelRead<unknown> & { error: string }, number: number): PullRequestPanelState {
   if (isGitHubSignedOut({ reason: entry.errorReason, message: entry.error })) return { kind: 'signed-out', message: entry.error }
   if (entry.errorReason === 'gh-missing') return { kind: 'gh-missing' }
   if (entry.errorReason === 'rate-limited') return { kind: 'rate-limited', message: entry.error, resetAt: entry.resetAt ?? null }
@@ -500,6 +503,20 @@ export function viewedPullRequestPanelState(number: number, entry: PanelRead | n
   if (entry?.detail) return { kind: 'ready', detail: entry.detail, staleError: staleError(entry) }
   if (entry?.error) return failedState({ ...entry, error: entry.error }, number)
   return { kind: 'loading' }
+}
+
+/** The same for an issue. */
+export function viewedIssuePanelState(number: number, entry: PanelRead<IssueDetail> | null): PullRequestPanelState {
+  if (entry?.detail) return { kind: 'issue', issue: entry.detail, staleError: staleError(entry) }
+  if (entry?.error) return failedState({ ...entry, error: entry.error }, number)
+  return { kind: 'loading' }
+}
+
+const CLOSED_REASONS = { completed: 'Closed as completed', not_planned: 'Closed as not planned', duplicate: 'Closed as duplicate' } as const
+
+export function issueBadge(issue: Pick<IssueDetail, 'state' | 'stateReason'>): { label: string; tone: PullRequestPanelTone } {
+  if (issue.state === 'open') return { label: 'Open', tone: 'passing' }
+  return { label: issue.stateReason && issue.stateReason !== 'reopened' ? CLOSED_REASONS[issue.stateReason] : 'Closed', tone: 'neutral' }
 }
 
 export type PullRequestBadge = { label: 'Open' | 'Draft' | 'Merged' | 'Closed'; tone: PullRequestPanelTone }

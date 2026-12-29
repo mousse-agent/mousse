@@ -174,7 +174,7 @@ describe('pull request methods through the daemon protocol', () => {
       ['a link in a person\'s message', { role: 'user', text: 'Look at https://github.com/acme/private/pull/7' }, true],
       ['another number that starts the same', 'https://github.com/acme/private/pull/70', false],
       ['another repository', 'https://github.com/acme/private-fork/pull/7', false],
-      ['its issue', 'https://github.com/acme/private/issues/7', false],
+      ['the issue address of its number, which the host sends on to it', 'https://github.com/acme/private/issues/7', true],
       ['only the number', 'PR #7 in acme/private', false]
     ] as const)('with a thread, a message with %s lets it be read: %s', async (_name, said, reads) => {
       const view = vi.spyOn(mms.gitService.codeHost, 'getPullRequestDetailByIdentity')
@@ -192,6 +192,21 @@ describe('pull request methods through the daemon protocol', () => {
         await expect(ask).rejects.toMatchObject({ code: 'pull_request_not_linked' })
         expect(view).not.toHaveBeenCalled()
       }
+    })
+
+    it('reads an issue for a thread only when its messages link it, and answers with the pull request when the number is one', async () => {
+      const readIssue = vi.spyOn(mms.gitService.codeHost, 'getIssueByIdentity')
+        .mockImplementation(async (identity) => (identity.number === 7 ? null : { number: identity.number } as never))
+      vi.spyOn(mms.gitService.codeHost, 'getPullRequestDetailByIdentity').mockResolvedValue(detailOf({ number: 7 }))
+      const thread = mms.threads.createThread('Task A')
+      mms.orchestrator.replaceConversationState(thread.id, [
+        { id: 'm1', role: 'assistant', content: 'See https://github.com/acme/private/issues/7 and https://github.com/acme/private/issues/8#issuecomment-1.', timestamp: '2026-12-05T00:00:00.000Z' }
+      ], { version: 2, fidelity: 'native', activeStartIndex: 0, messages: [] })
+      const ask = (number: number) => client.request('issues.view', { threadId: thread.id, host: 'github.com', nameWithOwner: 'acme/private', number })
+      await expect(ask(8)).resolves.toEqual({ issue: { number: 8 } })
+      await expect(ask(7)).resolves.toMatchObject({ pullRequest: { number: 7 } })
+      await expect(ask(9)).rejects.toMatchObject({ code: 'pull_request_not_linked' })
+      expect(readIssue.mock.calls.map(([identity]) => identity.number)).toEqual([8, 7])
     })
 
     it.each([

@@ -503,6 +503,10 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'pullRequests.view': read('thread', ['threadId', 'host', 'nameWithOwner', 'number', 'force'], KEYS, {
     required: ['host', 'nameWithOwner', 'number']
   }),
+  // The same for an issue the thread's messages link; one that turns out to be a pull request is answered as one.
+  'issues.view': read('thread', ['threadId', 'host', 'nameWithOwner', 'number', 'force'], KEYS, {
+    required: ['host', 'nameWithOwner', 'number']
+  }),
   'pullRequests.baseBranches': read('folder', [...FOLDER], KEYS),
   'pullRequests.mergeMethod': read('folder', [...FOLDER], KEYS),
   'pullRequests.watchStatus': read('thread', ['threadId'], KEYS),

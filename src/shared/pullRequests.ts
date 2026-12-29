@@ -109,10 +109,11 @@ export interface PullRequestIdentity extends RepositoryIdentity {
 }
 
 /**
- * A pull request opened from a chat link. `threadId` is set when the link is in a thread of another computer (its
- * qualified id): the pull request is read there, with that computer's GitHub login, and here when that fails.
+ * A pull request, or with `kind` an issue, opened from a link. `threadId` is set when the link is in a thread of another
+ * computer (its qualified id): it is read there, with that computer's GitHub login, and here when that fails.
  */
 export interface ViewedPullRequest extends PullRequestIdentity {
+  kind?: 'issue'
   threadId?: string
 }
 
@@ -251,6 +252,17 @@ export function parsePullRequestReference(text: string): PullRequestReference | 
   if (command) value = command[1]
   const plain = /^#?(\d+)$/.exec(value)
   if (plain) return POSITIVE_INTEGER.test(plain[1]) ? { number: Number(plain[1]) } : null
+  const page = parseRepositoryPage(value)
+  return page?.kind === 'pull' ? { number: page.number, host: page.host, nameWithOwner: page.nameWithOwner } : null
+}
+
+/**
+ * The pull request or issue a web address of the host names: `https://<host>/<owner>/<repo>/pull/<number>` or
+ * `…/issues/<number>`, with anything after the number. Only `http(s)` without credentials; null for any other text.
+ */
+export function parseRepositoryPage(text: string): (PullRequestIdentity & { kind: 'pull' | 'issue' }) | null {
+  const value = text.trim()
+  if (!value || value.length > PULL_REQUEST_REFERENCE_MAX) return null
   let url: URL
   try {
     url = new URL(value)
@@ -265,9 +277,9 @@ export function parsePullRequestReference(text: string): PullRequestReference | 
       return ''
     }
   })
-  if (!owner || !repository || kind !== 'pull' || number === undefined || !POSITIVE_INTEGER.test(number)) return null
+  if (!owner || !repository || (kind !== 'pull' && kind !== 'issues') || number === undefined || !POSITIVE_INTEGER.test(number)) return null
   if ([owner, repository].some((segment) => /[\s\\/]/.test(segment))) return null
-  return { number: Number(number), host: url.host.toLowerCase(), nameWithOwner: `${owner}/${repository}` }
+  return { kind: kind === 'pull' ? 'pull' : 'issue', number: Number(number), host: url.host.toLowerCase(), nameWithOwner: `${owner}/${repository}` }
 }
 
 /**

@@ -1403,5 +1403,10 @@
     "version": 1,
     "digest": "f57f8729cac80201",
     "security": "ceacd93869361a7a"
+  },
+  "issues.view": {
+    "version": 1,
+    "digest": "7250765e1f6d52d3",
+    "security": "04f7c680ffd36337"
   }
 }

@@ -88,6 +88,46 @@
   white-space: nowrap;
 }
 
+/* An issue's label in its own colour, softened so it reads on a light and a dark theme. */
+.pr-panel-label {
+  flex: none;
+  max-width: 100%;
+  padding: 1px 7px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--label, var(--text-secondary)) 18%, transparent);
+  color: color-mix(in srgb, var(--label, var(--text-secondary)) 55%, var(--text-primary));
+  font-size: 11px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Who, which milestone and which pull request: an icon and a name; the pull request opens. */
+.pr-panel-fact {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 11px;
+}
+
+button.pr-panel-fact {
+  margin: 0 -4px;
+  padding: 1px 4px;
+  border: 0;
+  border-radius: var(--ui-row-radius);
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+button.pr-panel-fact:hover {
+  background: var(--ui-hover);
+  color: var(--text-primary);
+}
+
 /* How old what is shown is; in a narrow panel only Refresh's tooltip says it. */
 .pr-panel-checked {
   flex: none;
@@ -157,7 +197,8 @@
 .pr-panel-line:focus-visible,
 .pr-panel-file-head:focus-visible,
 .pr-panel-check-open:focus-visible,
-.pr-panel-section-toggle:focus-visible {
+.pr-panel-section-toggle:focus-visible,
+button.pr-panel-fact:focus-visible {
   outline: none;
   background-image: var(--ui-focus-layer);
 }

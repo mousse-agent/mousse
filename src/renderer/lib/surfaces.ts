@@ -73,6 +73,8 @@ export function surfaceTabItems(input: {
   browsers?: ReadonlyArray<NativeBrowserTab>
   /** The thread runs on another computer: its browser is one tab, that computer's (`RemoteThreadBrowser`). */
   remoteBrowser?: boolean
+  /** The Pull request tab shows an issue. */
+  issue?: boolean
 }): SurfaceTabItem[] {
   const items: SurfaceTabItem[] = []
   input.browsers?.forEach((tab) => {
@@ -117,7 +119,7 @@ export function surfaceTabItems(input: {
     } else if (kind === 'git') {
       items.push({ key: 'git', view: 'git', label: 'Changes', closable: true })
     } else if (kind === 'pullRequest') {
-      items.push({ key: 'pullRequest', view: 'pullRequest', label: 'Pull request', closable: true })
+      items.push({ key: 'pullRequest', view: 'pullRequest', label: input.issue ? 'Issue' : 'Pull request', closable: true })
     } else if (kind === 'sideChats') {
       items.push({ key: 'sideChats', view: 'sideChats', label: 'Side chats', closable: true })
       appendSideChats()

@@ -2,7 +2,7 @@
 /**
  * Clicking a GitHub pull request link in a chat response opens Mousse's Pull Request viewer side panel
  * instead of a Browser tab, for both the active project's repo and external `owner/repo` links, with a
- * back button to return to the thread's own pull request.
+ * back button to return to the thread's own pull request. An issue link opens there too.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -114,4 +114,19 @@ describe('a pull request link in a thread of another computer', () => {
     expect(askedThere().map((call) => call[0])).toEqual([identity])
     expect(askedHere()).toEqual([])
   })
+})
+
+it('an issue link whose number is a pull request opens as that pull request, and is read as one from then on', async () => {
+  const identity = { host: 'github.com', nameWithOwner: 'acme/app', number: 7 }
+  const issueView = vi.fn(async () => ({ pullRequest: sampleDetail(identity, 'Not an issue') }))
+  ;(window as unknown as { mousse: Record<string, unknown> }).mousse.issues = { view: issueView }
+  await act(async () => {
+    root.render(createElement('div', null, createElement(Markdown, { content: '[It](https://github.com/acme/app/issues/7)' }), createElement(PullRequestPanel)))
+  })
+  await act(async () => { host.querySelector('a')!.click() })
+  await vi.waitFor(() => expect(host.textContent).toContain('Not an issue'))
+  expect(useAppStore.getState().viewedPullRequest).toEqual(identity)
+  await act(async () => { host.querySelector<HTMLElement>('[aria-label="Refresh"]')!.click() })
+  expect(issueView).toHaveBeenCalledTimes(1)
+  expect(viewMock.mock.calls.at(-1)?.[0]).toEqual(identity)
 })

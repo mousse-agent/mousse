@@ -8,7 +8,7 @@ import { useEffect, useRef, useState, type DragEvent } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { PanelTabStrip, type PanelStripTab } from './PanelTabStrip'
 import type { MainView } from '../../shared/types'
-import { FileText, FolderOpen, GitCompare, GitPullRequest, Globe, LayoutGrid, MessageSquare, MessagesSquare, RowSubagent, Terminal } from '../lib/icons'
+import { CircleDot, FileText, FolderOpen, GitCompare, GitPullRequest, Globe, LayoutGrid, MessageSquare, MessagesSquare, RowSubagent, Terminal } from '../lib/icons'
 import { closeSideChat, newSideChat, openSideChat, openSideChats, listedSideChats, showSideChat, shownSideChat, sideChatTitle } from '../stores/sideChatsStore'
 import { useShownBotThread } from '../lib/botThread'
 import { useOpenSubagent } from '../stores/sideThreadStore'
@@ -51,6 +51,7 @@ function ThreadViewTabs() {
   const profileId = useAppStore((state) => state.profileId)
   const activeThreadId = useAppStore((state) => state.activeThreadId)
   const opened = useAppStore((state) => state.openedSurfaceKinds)
+  const issue = useAppStore((state) => state.viewedPullRequest?.kind === 'issue')
   const terminals = useAppStore((state) => state.projectTerminalTabs)
   const threads = useAppStore((state) => state.threads)
   const documentTabs = useAppStore((state) => state.documentTabs)
@@ -97,6 +98,7 @@ function ThreadViewTabs() {
     extensionPanels,
     ...(browserState ? { browsers: browserState.tabs } : {}),
     remoteBrowser: Boolean(threadNode),
+    issue,
     terminalLocations: terminalLocations(terminalNodes.map(({ tab, node }) => ({
       id: tab.id,
       cwd: tab.cwd,
@@ -350,7 +352,7 @@ function ThreadViewTabs() {
     const shownDocument = item.view === 'documents' ? documents.find((tab) => tab.id === item.resourceId) : undefined
     // A document says what it is, as the Documents view's own strip did: an applet, a turn's diff, or Markdown.
     const icon = isChatTab(item) ? MessageSquare : item.view === 'files' && item.resourceId ? FileText
-      : shownDocument?.applet ? LayoutGrid : shownDocument?.turnFile ? GitCompare : TAB_ICONS[item.view]
+      : shownDocument?.applet ? LayoutGrid : shownDocument?.turnFile ? GitCompare : item.view === 'pullRequest' && issue ? CircleDot : TAB_ICONS[item.view]
     const dirty = Boolean(item.view === 'files' && item.resourceId && dirtyPaths?.includes(item.resourceId))
     // A handed file of another computer's thread is named by its path there, and is not a file here to drag or read aloud.
     const handed = item.view === 'files' && item.resourceId ? fileTabTarget(workspace, item.resourceId)?.handed : undefined

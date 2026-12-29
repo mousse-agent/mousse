@@ -368,6 +368,7 @@ export const GIT_ACCESS = {
   'pullRequests.get': 'owned',
   'pullRequests.detail': 'owned',
   'pullRequests.view': 'read',
+  'issues.view': 'read',
   'pullRequests.draft': 'owned',
   'pullRequests.create': 'userRequested',
   'pullRequests.merge': 'userRequested',

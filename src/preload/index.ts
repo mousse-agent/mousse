@@ -173,6 +173,7 @@ import type {
   StartPullRequestThreadInput,
   StartPullRequestThreadResult
 } from '../shared/pullRequests'
+import type { IssueRead } from '../shared/issues'
 import type { ProfileCreateInput, ProfilePublicDto, ProfileUpdateInput } from '../shared/profiles/types'
 import type { WarmStartView } from '../shared/warmStart'
 import type { MousseSettings, MousseSettingsUpdate, SettingsOptions, ThreadNotificationEvent, TitleOptions } from '../shared/settings'
@@ -955,6 +956,11 @@ const api = {
       invoke('git:lastCommitMessage', scope),
     checkUpstream: (scope: GitScope): Promise<GitUpstreamCheck> =>
       invoke('git:checkUpstream', scope)
+  },
+  issues: {
+    /** One issue read by its repository and number, as `pullRequests.view` reads a pull request; the pull request when the number is one. */
+    view: (identity: PullRequestIdentity, force?: boolean, threadId?: string): Promise<IssueRead> =>
+      invoke('issues:view', identity, force, threadId)
   },
   pullRequests: {
     get: (ref: PullRequestRef, branch: string, force?: boolean): Promise<GitPullRequestLookup> =>

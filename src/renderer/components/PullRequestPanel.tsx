@@ -6,7 +6,7 @@ import { useProjectComputerName } from '../hooks/useProjectComputerName'
 import { useTransientError } from '../hooks/useTransientError'
 import { gitScopeFor } from '../lib/activeProject'
 import { GITHUB_SIGN_IN_COMMAND } from '../lib/githubSignIn'
-import { ArrowLeft, Check, ChevronDown, ChevronRight, CircleAlert, Clock, Cloud, Copy, ExternalLink, GitBranch, GitMerge, GitPullRequest, RefreshCw, Terminal } from '../lib/icons'
+import { Check, ChevronDown, ChevronRight, CircleAlert, CircleDot, Clock, Cloud, Copy, ExternalLink, GitBranch, GitMerge, GitPullRequest, RefreshCw, Terminal } from '../lib/icons'
 import { shownServiceThread } from '../lib/newChats'
 import { useAppStore } from '../stores/appStore'
 import {
@@ -17,14 +17,16 @@ import {
   refreshViewedPullRequest,
   useGitPullRequestStore,
   usePullRequestDetail,
+  useViewedIssue,
   useViewedPullRequestDetail
 } from '../stores/pullRequestStore'
 import { formatMousseFileLink } from '../../shared/chatReferences'
-import { parseGitHubPullRequestUrl, routeLink } from '../utils/chatLinks'
+import { parseGitHubPage, routeLink } from '../utils/chatLinks'
 import { useGitActionRunner } from './git/useGitActionRunner'
 import { RowMenu } from './integrations/RowMenu'
 import { ImageProxyContext, RemarkLinksContext, openExternalUrl, type RemarkLinks } from './PullRequestMarkdown'
-import { Body, CommentView, Conversation, ExternalButton, LimitedList, Section } from './PullRequestPanelParts'
+import { IssueBody, IssueFacts } from './IssuePanel'
+import { Body, CommentView, Conversation, Description, ExternalButton, LimitedList, PanelHeader, Section } from './PullRequestPanelParts'
 import { PanelMemoryContext, panelMemory, useKept } from './pullRequestPanelMemory'
 import { PullRequestCreateForm } from './sideCard/PullRequestCreateForm'
 import { PullRequestConfirm, pullRequestActions } from './sideCard/PullRequestConfirm'
@@ -35,7 +37,6 @@ import {
   commentCountLabel,
   commentFileLink,
   commentFileTarget,
-  commentText,
   groupPullRequestComments,
   pullRequestBadge,
   pullRequestPanelState,
@@ -46,6 +47,7 @@ import {
   reviewTone,
   summarizeReviewers,
   threadLineLabel,
+  viewedIssuePanelState,
   viewedPullRequestPanelState,
   type PullRequestFileGroup,
   type PullRequestLineThread,
@@ -277,16 +279,11 @@ function PullRequestPanelDetail({ detail, now, onOpenFile, refreshing, onRefresh
   }
   const groups = useMemo(() => groupPullRequestComments(detail), [detail])
   const reviewers = useMemo(() => summarizeReviewers(detail.reviews, detail.comments), [detail.reviews, detail.comments])
-  const described = useMemo(() => commentText(detail.body) !== '', [detail.body])
   const empty = reviewers.length === 0 && groups.conversation.length === 0 && groups.files.length === 0 && !detail.lineCommentsError
   return (
     <ImageProxyContext.Provider value={detail.imageProxies}>
     <div className="pr-panel-body">
-      {described && (
-        <Section title="Description">
-          <Body text={detail.body} truncated={detail.bodyTruncated === true} url={detail.url} />
-        </Section>
-      )}
+      <Description of={detail} />
       <ChecksSection detail={detail} />
       {empty && <p className="pr-panel-empty">No reviews or comments yet.</p>}
       {reviewers.length > 0 && (
@@ -330,24 +327,8 @@ function PullRequestPanelDetail({ detail, now, onOpenFile, refreshing, onRefresh
   )
 }
 
-function PanelHeader({
-  detail,
-  checked,
-  refreshing,
-  onRefresh,
-  actions,
-  linked
-}: {
-  detail: PullRequestDetail
-  /** "checked 4m ago": how old what is shown is. */
-  checked: string | null
-  refreshing: boolean
-  onRefresh: () => void
-  /** Merge… and the overflow menu of an open pull request. */
-  actions?: ReactNode
-  /** A pull request read by its repository: that repository, and the way back to the thread's own when it was opened from a link. */
-  linked?: { repo: string; onBack: (() => void) | null } | null
-}) {
+/** Under a pull request's title: where it stands, its branches and who opened it; its repository when it was opened from a link. */
+function PullRequestFacts({ detail, repo }: { detail: PullRequestDetail; repo: string | null }) {
   const badge = pullRequestBadge(detail)
   const decision = detail.state === 'open'
     ? detail.reviewDecision === 'approved' ? { label: 'Approved', tone: 'passing' }
@@ -356,56 +337,15 @@ function PanelHeader({
       : null
     : null
   return (
-    <header className="pr-panel-header">
-      <div className="pr-panel-title-row">
-        {linked?.onBack ? (
-          <button
-            type="button"
-            className="pr-panel-icon-btn"
-            onClick={linked.onBack}
-            title="Back to this thread’s pull request"
-            aria-label="Back to this thread’s pull request"
-          >
-            <ArrowLeft size={14} strokeWidth={2} aria-hidden="true" />
-          </button>
-        ) : (
-          <GitPullRequest size={15} strokeWidth={1.8} aria-hidden="true" className="pr-panel-title-icon" />
-        )}
-        <span className="pr-panel-number">#{detail.number}</span>
-        <h2 className="pr-panel-title" title={detail.title}>{detail.title}</h2>
-        {checked && <span className="pr-panel-time pr-panel-checked">{checked}</span>}
-        <button
-          type="button"
-          className="pr-panel-icon-btn"
-          onClick={onRefresh}
-          disabled={refreshing}
-          aria-busy={refreshing}
-          title={refreshing ? 'Refreshing…' : checked ? `Refresh (${checked})` : 'Refresh'}
-          aria-label={refreshing ? 'Refreshing' : 'Refresh'}
-        >
-          <RefreshCw size={14} strokeWidth={2} aria-hidden="true" {...(refreshing ? { className: 'pr-panel-spin' } : {})} />
-        </button>
-        <button
-          type="button"
-          className="pr-panel-icon-btn"
-          onClick={() => openExternalUrl(detail.url)}
-          title="Open on GitHub"
-          aria-label="Open on GitHub"
-        >
-          <ExternalLink size={14} strokeWidth={2} aria-hidden="true" />
-        </button>
-        {actions}
-      </div>
-      <div className="pr-panel-meta">
-        <span className="pr-panel-badge" data-tone={badge.tone}>{badge.label}</span>
-        {decision && <span className="pr-panel-badge" data-tone={decision.tone}>{decision.label}</span>}
-        {linked && <span className="pr-panel-repo" title={linked.repo}>{linked.repo}</span>}
-        <span className="pr-panel-branches" title={`${detail.headRefName} into ${detail.baseRefName}`}>
-          {detail.headRefName} → {detail.baseRefName}
-        </span>
-        {detail.author && <span className="pr-panel-time">by {detail.author}</span>}
-      </div>
-    </header>
+    <div className="pr-panel-meta">
+      <span className="pr-panel-badge" data-tone={badge.tone}>{badge.label}</span>
+      {decision && <span className="pr-panel-badge" data-tone={decision.tone}>{decision.label}</span>}
+      {repo && <span className="pr-panel-repo" title={repo}>{repo}</span>}
+      <span className="pr-panel-branches" title={`${detail.headRefName} into ${detail.baseRefName}`}>
+        {detail.headRefName} → {detail.baseRefName}
+      </span>
+      {detail.author && <span className="pr-panel-time">by {detail.author}</span>}
+    </div>
   )
 }
 
@@ -460,7 +400,13 @@ const COPIED_MS = 2_000
  * GitHub CLI is not signed in: what to run and where, a copy of that command, Try again once it is done, and the
  * CLI's own words under Details. The command is fixed text; nothing from the failure is copied.
  */
-export function SignedOutNotice({ message, computerName, onRetry, url = null }: { message: string; computerName: string | null; onRetry: () => void; url?: string | null }) {
+export function SignedOutNotice({ message, computerName, onRetry, url = null, what = 'Pull requests' }: {
+  message: string
+  computerName: string | null
+  onRetry: () => void
+  url?: string | null
+  what?: 'Pull requests' | 'Issues'
+}) {
   const [copy, setCopy] = useState<'idle' | 'copied' | 'failed'>('idle')
   useEffect(() => {
     if (copy === 'idle') return
@@ -477,14 +423,14 @@ export function SignedOutNotice({ message, computerName, onRetry, url = null }: 
     <div className="pr-panel-notice pr-panel-empty-state pr-panel-signin" role="status">
       <span className="pr-panel-empty-icon" aria-hidden="true"><GitPullRequest size={18} strokeWidth={1.8} /></span>
       <p className="pr-panel-empty-title pr-panel-signin-title">{computerName ? `Sign in to GitHub CLI on ${computerName}` : 'Sign in to GitHub CLI'}</p>
-      <p className="pr-panel-empty-line">Pull requests are read with GitHub CLI.</p>
+      <p className="pr-panel-empty-line">{what} are read with GitHub CLI.</p>
       <div className="pr-panel-signin-row">
         <code className="pr-panel-signin-command" title={where}>{GITHUB_SIGN_IN_COMMAND}</code>
         <button type="button" className="pr-panel-action" title={where} onClick={copyCommand}>
           {copy === 'copied' ? <Check size={13} strokeWidth={2} aria-hidden="true" /> : <Copy size={13} strokeWidth={2} aria-hidden="true" />}
           {copy === 'copied' ? 'Copied' : 'Copy command'}
         </button>
-        <button type="button" className="pr-panel-action" onClick={onRetry} title="Read the pull request again">
+        <button type="button" className="pr-panel-action" onClick={onRetry} title="Read it again">
           <RefreshCw size={13} strokeWidth={2} aria-hidden="true" />
           Try again
         </button>
@@ -515,7 +461,9 @@ export interface PullRequestPanelViewProps {
   computerName?: string | null
   /** A pull request read by its repository: that repository, and the way back to the thread's own when it was opened from a link. */
   linked?: { repo: string; onBack: (() => void) | null } | null
-  /** The pull request's address when it is known, for Open on GitHub where it could not be read. */
+  /** An issue is viewed, also while it loads or can't be read. */
+  issue?: boolean
+  /** The pull request's or issue's address when it is known, for Open on GitHub where it could not be read. */
   url?: string | null
   /** When what is shown was read (ms). */
   checkedAt?: number | null
@@ -537,12 +485,13 @@ export function PullRequestPanelView({
   createAction,
   computerName = null,
   linked = null,
+  issue = false,
   url = null,
   checkedAt = null,
   onOpenLink = openLinkOutside
 }: PullRequestPanelViewProps) {
-  const detail = state.kind === 'ready' ? state.detail : null
-  const shownUrl = detail?.url ?? null
+  const shown = state.kind === 'ready' ? state.detail : state.kind === 'issue' ? state.issue : null
+  const shownUrl = shown?.url ?? null
   const memory = useMemo(() => (shownUrl ? panelMemory(shownUrl) : null), [shownUrl])
   const scroller = useRef<HTMLDivElement>(null)
   // Coming back to a pull request finds it where it was left; another one starts where that one was.
@@ -551,12 +500,19 @@ export function PullRequestPanelView({
   }, [memory])
   const openLink = useRef(onOpenLink)
   openLink.current = onOpenLink
-  const repository = detail?.baseRepository ?? ''
-  const headSha = detail?.headSha || 'HEAD'
+  const repository = shown?.identity.nameWithOwner ?? ''
+  const ref = (state.kind === 'ready' && state.detail.headSha) || 'HEAD'
   const links = useMemo((): RemarkLinks | null => (
-    shownUrl ? { url: shownUrl, repository, ref: headSha, onOpen: (link) => openLink.current(link) } : null
-  ), [shownUrl, repository, headSha])
+    shownUrl ? { url: shownUrl, repository, ref, onOpen: (link) => openLink.current(link) } : null
+  ), [shownUrl, repository, ref])
   const age = checkedAt === null ? '' : relativeTime(new Date(checkedAt).toISOString(), now)
+  const header = {
+    checked: age ? (age === 'now' ? 'checked now' : `checked ${age} ago`) : null,
+    refreshing,
+    onRefresh,
+    onBack: linked?.onBack ?? null
+  }
+  const things = issue ? 'Issues' : 'Pull requests'
   return (
     <div
       ref={scroller}
@@ -564,16 +520,17 @@ export function PullRequestPanelView({
       data-state={state.kind}
       onScroll={(event) => { if (memory) memory.scrollTop = event.currentTarget.scrollTop }}
     >
-      {state.kind === 'ready' ? (
+      {state.kind === 'ready' || state.kind === 'issue' ? (
         <>
-          <PanelHeader
-            detail={state.detail}
-            checked={age ? (age === 'now' ? 'checked now' : `checked ${age} ago`) : null}
-            refreshing={refreshing}
-            onRefresh={onRefresh}
-            actions={headerActions}
-            linked={linked}
-          />
+          {state.kind === 'ready' ? (
+            <PanelHeader page={state.detail} icon={GitPullRequest} actions={headerActions} {...header}>
+              <PullRequestFacts detail={state.detail} repo={linked?.repo ?? null} />
+            </PanelHeader>
+          ) : (
+            <PanelHeader page={state.issue} icon={CircleDot} {...header}>
+              <IssueFacts issue={state.issue} now={now} onOpenLink={onOpenLink} />
+            </PanelHeader>
+          )}
           {headerBelow}
           {state.staleError && (
             <p className="pr-panel-error" role="alert" title={state.staleError}>
@@ -582,12 +539,14 @@ export function PullRequestPanelView({
           )}
           <PanelMemoryContext.Provider value={memory}>
             <RemarkLinksContext.Provider value={links}>
-              <PullRequestPanelDetail key={state.detail.url} detail={state.detail} now={now} onOpenFile={onOpenFile} refreshing={refreshing} onRefresh={onRefresh} />
+              {state.kind === 'ready'
+                ? <PullRequestPanelDetail key={state.detail.url} detail={state.detail} now={now} onOpenFile={onOpenFile} refreshing={refreshing} onRefresh={onRefresh} />
+                : <IssueBody key={state.issue.url} issue={state.issue} now={now} />}
             </RemarkLinksContext.Provider>
           </PanelMemoryContext.Provider>
         </>
       ) : state.kind === 'loading' ? (
-        <div className="pr-panel-notice"><DelayedLoader label="Loading the pull request" /></div>
+        <div className="pr-panel-notice"><DelayedLoader label={issue ? 'Loading the issue' : 'Loading the pull request'} /></div>
       ) : state.kind === 'no-branch' ? (
         <EmptyState icon={GitBranch} title="No branch">Open a project on a Git branch to see its pull request.</EmptyState>
       ) : state.kind === 'none' ? (
@@ -602,16 +561,16 @@ export function PullRequestPanelView({
         <EmptyState icon={Cloud} title="Not on GitHub">This project’s remote isn’t a GitHub repository, so its pull requests aren’t shown here.</EmptyState>
       ) : state.kind === 'gh-missing' ? (
         <EmptyState icon={Terminal} title="GitHub CLI isn’t installed" action={<RetryActions url={url} onRetry={onRefresh} />}>
-          Pull requests are read with GitHub CLI (gh). Install it, then try again.
+          {things} are read with GitHub CLI (gh). Install it, then try again.
         </EmptyState>
       ) : state.kind === 'signed-out' ? (
-        <SignedOutNotice message={state.message} computerName={computerName} onRetry={onRefresh} url={url} />
+        <SignedOutNotice message={state.message} computerName={computerName} onRetry={onRefresh} url={url} what={things} />
       ) : state.kind === 'rate-limited' ? (
         <EmptyState icon={Clock} title="GitHub’s request limit is used up" details={state.message} action={<RetryActions url={url} onRetry={onRefresh} />}>
           {retryAfterLine(state.resetAt, now)}
         </EmptyState>
       ) : (
-        <EmptyState icon={CircleAlert} title="Couldn’t read pull requests" role="alert" details={state.message} action={<RetryActions url={url} onRetry={onRefresh} />}>
+        <EmptyState icon={CircleAlert} title={issue ? 'Couldn’t read the issue' : 'Couldn’t read pull requests'} role="alert" details={state.message} action={<RetryActions url={url} onRetry={onRefresh} />}>
           It may be a network or GitHub problem.
         </EmptyState>
       )}
@@ -703,7 +662,7 @@ function HeaderActions({ row, running, onAsk }: { row: PullRequestFoundRow; runn
   )
 }
 
-/** The pull request of the active thread, or a GitHub pull request clicked from chat: reviews and comments grouped by file and line, read through the daemon. */
+/** The pull request of the active thread, or a GitHub pull request or issue clicked from chat: reviews and comments grouped by file and line, read through the daemon. */
 export function PullRequestPanel() {
   const threadId = useAppStore(shownServiceThread)
   const source = useActiveThreadPullRequest(threadId)
@@ -721,6 +680,7 @@ export function PullRequestPanel() {
   const threadIdentity = entry?.detail?.identity ?? source.detail?.identity ?? null
   const matchesThreadPr = Boolean(
     viewedCandidate
+    && !viewedCandidate.kind
     && threadIdentity
     && viewedCandidate.number === threadIdentity.number
     && viewedCandidate.host.toLowerCase() === threadIdentity.host.toLowerCase()
@@ -730,11 +690,13 @@ export function PullRequestPanel() {
   const elsewhere = (lookup ? lookup.state !== 'found' : branch === null) ? source.elsewhere : null
   const viewedIdentity = matchesThreadPr ? null : viewedCandidate ?? elsewhere?.viewed ?? null
   const viewedEntry = useViewedPullRequestDetail(viewedIdentity)
+  const issueEntry = useViewedIssue(viewedIdentity)
+  const issue = viewedIdentity?.kind === 'issue'
   const [refreshing, setRefreshing] = useState(false)
   const state = viewedIdentity
-    ? viewedPullRequestPanelState(viewedIdentity.number, viewedEntry)
+    ? issue ? viewedIssuePanelState(viewedIdentity.number, issueEntry) : viewedPullRequestPanelState(viewedIdentity.number, viewedEntry)
     : pullRequestPanelState({ hasBranch: path !== null && branch !== null, branch, lookup, entry })
-  const shownEntry = viewedIdentity ? viewedEntry : entry
+  const shownEntry = viewedIdentity ? (issue ? issueEntry : viewedEntry) : entry
   const computerName = useProjectComputerName(projectId)
   // A read that ended after the last tick must not look like it is from the future.
   const now = Math.max(useVisibleNow(), shownEntry?.fetchedAt ?? 0)
@@ -774,10 +736,10 @@ export function PullRequestPanel() {
     if (link) routeLink(link, { threadId: threadId ?? undefined })
   }
 
-  // A pull request opens here, a file of the checked out repository in Files, and any other page in the person's browser.
+  // A pull request or issue opens here, a file of the checked out repository in Files, and any other page in the person's browser.
   const openLink = (link: RemarkLink) => {
     if (link.file && sameRepoAsThread) routeLink(formatMousseFileLink(link.file.path, link.file.line), { threadId: threadId ?? undefined })
-    else if (parseGitHubPullRequestUrl(link.url)) routeLink(link.url, { threadId: threadId ?? undefined })
+    else if (parseGitHubPage(link.url)) routeLink(link.url, { threadId: threadId ?? undefined })
     else openExternalUrl(link.url)
   }
 
@@ -844,7 +806,7 @@ export function PullRequestPanel() {
 
   // Known even when it can't be read: the one viewed, the one the branch has, or the one the thread is linked to.
   const knownUrl = viewedIdentity
-    ? `https://${viewedIdentity.host}/${viewedIdentity.nameWithOwner}/pull/${viewedIdentity.number}`
+    ? `https://${viewedIdentity.host}/${viewedIdentity.nameWithOwner}/${issue ? 'issues' : 'pull'}/${viewedIdentity.number}`
     : lookup?.state === 'found' ? lookup.pullRequest.url : source.link?.url ?? null
 
   return (
@@ -852,6 +814,7 @@ export function PullRequestPanel() {
       <PullRequestPanelView
         state={state}
         now={now}
+        issue={issue}
         url={knownUrl}
         checkedAt={shownEntry?.checkedAt ?? null}
         onOpenLink={openLink}

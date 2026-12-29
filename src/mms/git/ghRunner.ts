@@ -144,6 +144,6 @@ export function classifyGhFailure(message: string): GhFailureKind {
   // A rate-limit message can suggest signing in; the limit is what the caller must wait out.
   if (text.includes('rate limit')) return 'rate-limited'
   if (text.includes('gh auth login') || text.includes('not logged in')) return 'unauthenticated'
-  if (text.includes('could not resolve to a pullrequest') || text.includes('http 404')) return 'not-found'
+  if (text.includes('could not resolve to a pullrequest') || text.includes('could not resolve to an issue') || text.includes('http 404')) return 'not-found'
   return 'error'
 }
