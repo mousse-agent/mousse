@@ -17,8 +17,6 @@ const codeOf = (error: unknown) => (error as { code?: string } | null)?.code
 
 export const INSTRUCTIONS_MAX = 2000
 const OTHER_ACCOUNT = 'You are signed in as someone else now'
-const CONNECTING_MS = 2000
-const CHECK_MS = 15_000
 
 /**
  * Whether a bot can be added where this person is: every member may add one to #general, and only who manages a private
@@ -68,7 +66,10 @@ function why(code?: string) {
   return refusal(code)
 }
 
-/** This account's bots that answer in the channel shown from this computer, read again while Channel or Group info is open. */
+/**
+ * This account's bots that answer in the channel shown from this computer. Read again when the service says that they
+ * changed, when the Group did, and after a reconnect, as a word may have been lost while there was none. Never by time.
+ */
 export function useGroupResponders(view: GroupView) {
   const { groupId, myMemberId: memberId, revision } = view.group
   const { channelId, memberIds } = view.channel
@@ -103,18 +104,33 @@ export function useGroupResponders(view: GroupView) {
       shown.current = null
     }
   }, [at])
-  useEffect(() => {
-    void load()
-  }, [load, revision, online])
 
   const here = read?.at === at ? read : undefined
   const listed = here?.listed
   useEffect(() => {
-    if (!listed?.bots.length) return
-    const connecting = listed.bots.some((bot) => bot.state === 'connecting')
-    const timer = setTimeout(() => void load(), connecting ? CONNECTING_MS : CHECK_MS)
-    return () => clearTimeout(timer)
-  }, [here, listed, load])
+    // Words that come during a read, also the first, are one more read after it: that one may have seen the bots as they were.
+    let reading = false
+    let again = false
+    let over = false
+    const read = async () => {
+      again = true
+      if (reading) return
+      reading = true
+      while (again && !over) {
+        again = false
+        await load()
+      }
+      reading = false
+    }
+    const off = (window.mousse as Partial<typeof window.mousse> | undefined)?.chats?.onGroupBotsChanged?.((change) => {
+      if (change.groupId === groupId) void read()
+    })
+    void read()
+    return () => {
+      over = true
+      off?.()
+    }
+  }, [load, groupId, revision, online])
 
   /** The request that waits for an answer, for a bot or (without one) for a new bot here. */
   const waiting = (botId?: string, account = listed?.account) =>

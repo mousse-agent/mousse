@@ -521,6 +521,33 @@ try {
     must(found.bot?.computer?.id === bNode && found.bot.state === 'ready', 'A finds it at ' + JSON.stringify(found.bot?.computer ?? found))
   })
 
+  await check('the list of bots is not read by time, and shows a pause at once (#4401)', async () => {
+    const reads = () => said.split('[app-b] [groups] diag: the list is read').length - 1
+    const { info, place: at } = await generalOf(desktopB, bGroupId)
+    await desktopB.openChannel('Harbour Bakery', 'general')
+    await desktopB.click('Channel info')
+    const shown = () => desktopB.js(`document.querySelector('.group-details[aria-label="Channel info"]')?.innerText ?? ''`)
+    await until('B shows its bot as ready', 30_000, async () => /Ready/.test(await shown()) || undefined)
+    await sleep(3_000)
+    const before = reads()
+    must(before > 0, 'the reads are not counted')
+    // It was read every 15 seconds before.
+    await sleep(40_000)
+    const idle = reads() - before
+    must(idle === 0, `it was read ${idle} times in 40 s in which nothing changed`)
+    await desktopB.picture(join(out, '2a-list-ready.png'))
+    const { account, bots } = await desktopB.request('groups.responders.list', at)
+    const { state: _state, computer: _computer, botId: _botId, ...settings } = bots.find((b) => b.botId === botId)
+    const paused = Date.now()
+    await desktopB.request('groups.responders.pause', { ...at, botId, account })
+    await until('B shows the pause', 5_000, async () => /Paused/.test(await shown()) || undefined, 50)
+    const pauseMs = Date.now() - paused
+    await desktopB.picture(join(out, '2b-list-paused.png'))
+    await desktopB.request('groups.responders.save', { ...at, ...settings, botId, account, opId: id(), expectedRevision: info.revision })
+    await until('B shows it as ready again', 15_000, async () => /Ready/.test(await shown()) || undefined, 50)
+    return `no read in 40 s; a pause shows after ${pauseMs} ms`
+  })
+
   const asks = async (text) => {
     const { place: at } = await generalOf(desktopA, aGroupId)
     const replies = async () => (await desktopA.request('groups.open', { groupId: aGroupId, channelId: at.channelId, includeMeta: true })).messages.filter((m) => m.botId === botId)

@@ -62,7 +62,7 @@ export function registerResponders(
       }
     })
   }
-  register('groups.responders.list', (service, params) => service.list(params))
+  register('groups.responders.list', (service, params) => (console.warn('[groups] diag: the list is read'), service.list(params)))
   register('groups.responders.save', (service, params) => service.save(params))
   register('groups.responders.pause', (service, params) => service.pause(params))
   register('groups.responders.choices', (service, params) => service.choices(params))

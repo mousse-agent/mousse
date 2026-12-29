@@ -2102,6 +2102,10 @@ export class MmsProfileServices {
       groups: this.groups,
       models: responderModels(harness),
       suggested: () => botModels.suggested(),
+      changed: (groupId) => this.events.emit({
+        channel: 'protocol:event',
+        data: { type: 'ui.notify', data: { kind: 'groups.bots', groupId, profileId: this.profileId } }
+      }),
       recoverPersonal: this.personalBots ? async (groupId, botId, signal) => {
         const session = await this.groups.permissionSession(groupId, signal)
         if (!session?.still() || !session.rights) return
@@ -2140,6 +2144,7 @@ export class MmsProfileServices {
         return this.bridgeService.callComputerGroup(node as NodeId, method, params, options)
       }
     })
+    const offModels = harness.instances.subscribe(({ type }) => { if (type === 'snapshots') this.groupResponders.modelsChanged() })
     const offPermissions = this.groups.subscribePrivate(({ groupId, what }) => {
       if (what === 'roles' || what === 'rights') this.groupResponders.permissionsChanged(groupId)
     })
@@ -2153,6 +2158,7 @@ export class MmsProfileServices {
     })
     const offGroups = this.netEngine.plus.onGroups((heard) => managedHosted.heardFromPlus(heard))
     this.platform.onDispose(() => {
+      offModels()
       offPermissions()
       offLinkChange()
       offGroups()

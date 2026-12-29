@@ -7,7 +7,7 @@
  */
 import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { atlas } from '../fixtures/groups/atlas'
 import { responders } from '../fixtures/groups/responders'
 import { act } from './testAct'
@@ -172,6 +172,122 @@ it('adds a bot to the channel that nobody can ask yet, and says who can change t
   await act(async () => useGroupsStore.getState().reread())
   await settle()
   expect(info()).toContain('Ready')
+})
+
+describe('without asking again by time', () => {
+  let tell: (groupId?: string) => Promise<void>
+  let lists: number
+  let hold: Promise<void> | undefined
+  beforeEach(() => {
+    const heard = new Set<(change: { groupId: string }) => void>()
+    lists = 0
+    hold = undefined
+    tell = async (groupId = 'atlas') => {
+      await act(async () => heard.forEach((cb) => cb({ groupId })))
+      await settle()
+    }
+    const { request } = service
+    ;(window as { mousse?: unknown }).mousse = {
+      chats: { onGroupBotsChanged: (cb: (change: { groupId: string }) => void) => (heard.add(cb), () => heard.delete(cb)) },
+      platformRequest: { request: async (method: string, input: never) => {
+        const answer = await request(method, input)
+        if (method === 'groups.responders.list') {
+          lists++
+          await hold
+        }
+        return answer
+      } }
+    }
+  })
+  const say = (state: 'ready' | 'connecting' | 'unavailable') => { service.state.bots.get('general')![0].state = state }
+
+  it('reads the bots once when told that one changed here, and never otherwise', async () => {
+    notes()
+    say('connecting')
+    // From before the window opens, so a timer that it starts counts too. It goes on by itself for what waits a moment.
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      await open()
+      const before = lists
+      await act(async () => vi.advanceTimersByTimeAsync(120_000))
+      expect(lists).toBe(before)
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(info()).toContain('Connecting…')
+    say('ready')
+    const before = lists
+    await tell('another-group')
+    expect(lists).toBe(before)
+    await tell()
+    expect(lists).toBe(before + 1)
+    expect(info()).toContain('Ready')
+  })
+
+  it('reads once more after a read during which words came, however many', async () => {
+    notes()
+    say('connecting')
+    await open()
+    let go = () => {}
+    hold = new Promise((resolve) => (go = resolve))
+    const before = lists
+    await tell()
+    say('ready')
+    await tell()
+    await tell()
+    expect(lists).toBe(before + 1)
+    hold = undefined
+    await act(async () => go())
+    await settle()
+    expect(lists).toBe(before + 2)
+    expect(info()).toContain('Ready')
+  })
+
+  it('reads once more after the first read too, however many words came', async () => {
+    notes()
+    say('connecting')
+    let go = () => {}
+    hold = new Promise((resolve) => (go = resolve))
+    await open()
+    const first = lists
+    say('ready')
+    await tell()
+    await tell()
+    expect(lists).toBe(first)
+    hold = undefined
+    await act(async () => go())
+    await settle()
+    expect(lists).toBe(first + 1)
+    expect(info()).toContain('Ready')
+  })
+
+  it('reads them after a reconnect, when a word may have been missed', async () => {
+    notes()
+    await open()
+    say('unavailable')
+    await act(async () => useGroupsStore.setState({ online: false }))
+    await act(async () => useGroupsStore.setState({ online: true }))
+    await settle()
+    expect(info()).toContain('Can’t answer now')
+  })
+
+  it('shows what the account that is signed in now has, once told', async () => {
+    notes()
+    await open()
+    service.state.account = 'account-jo'
+    service.state.bots.clear()
+    await tell()
+    expect(info()).not.toContain('Ready')
+  })
+
+  it('hears nothing more once it is closed', async () => {
+    notes()
+    await open()
+    await act(async () => root.render(null))
+    const before = lists
+    await tell()
+    expect(lists).toBe(before)
+  })
 })
 
 it('finishes a save whose answer was lost with the same request, also after the dialog was closed', async () => {

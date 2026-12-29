@@ -268,7 +268,7 @@ jobs:
           server="$RUNNER_TEMP/spaces-target/x86_64-unknown-linux-gnu/release/mousse-spaces"
           client="$RUNNER_TEMP/spaces-target/x86_64-unknown-linux-gnu/debug/mousse-spaces-client"
           helper="$RUNNER_TEMP/net-target/x86_64-unknown-linux-gnu/debug/mousse-helper"
-          timeout --kill-after=30s 10m node scripts/groups-bench/two-computer-group-bot-check.mjs \
+          timeout --kill-after=30s 14m node scripts/groups-bench/two-computer-group-bot-check.mjs \
             --server "$server" --client "$client" --helper "$helper" --fleet "$fleet" \
             --out "$RUNNER_TEMP/two-computer" 2>&1 | tee "$RUNNER_TEMP/two-computer/run.txt"
       - name: Summary
