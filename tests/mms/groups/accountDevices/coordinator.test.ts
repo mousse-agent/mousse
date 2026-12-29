@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
-import { F3_GRACE_MS, type HelperFreshListReply } from '../../../../src/mms/groups/accountDevices'
+import {
+  AccountDeviceJoinCoordinator,
+  F3_GRACE_MS,
+  PendingTicketOutbox,
+  TicketChallengeStore,
+  type HelperFreshListReply,
+  type OutboxStoragePort
+} from '../../../../src/mms/groups/accountDevices'
 import {
   ACCOUNT_A,
   ACCOUNT_B,
@@ -9,11 +16,14 @@ import {
   HELPER_SCOPE,
   MEMBER,
   NOW,
+  SCOPE,
   TICKET,
   deferred,
   freshOk,
   freshOkFor,
-  setupCoordinator
+  refreshOk,
+  setupCoordinator,
+  vault
 } from './helpers'
 
 describe('AccountDeviceJoinCoordinator (failure, recovery, stale scope, key_changed)', () => {
@@ -335,5 +345,215 @@ describe('AccountDeviceJoinCoordinator (failure, recovery, stale scope, key_chan
     expect(revokedFlow.outbox.listPending()[0]?.status).toBe('revoked')
     expect(revokedFlow.outbox.readForRedeem(GROUP, MEMBER)).toBeNull()
     expect(revokedFlow.outbox.dispatchTrigger('groups.slots.changed')).toHaveLength(0)
+  })
+})
+
+describe('AccountDeviceJoinCoordinator (restart recovery, account isolation, terminal states, stale replies)', () => {
+  const persistentStorage = (): OutboxStoragePort & { peek: () => string | null } => {
+    let raw: string | null = null
+    return {
+      read: () => raw,
+      write: (v) => { raw = v },
+      remove: () => { raw = null },
+      peek: () => raw
+    }
+  }
+
+  const baseTicket = (binding?: string) => ({
+    groupId: GROUP,
+    memberId: MEMBER,
+    writerEndpoint: '4'.repeat(32),
+    ticketId: TICKET,
+    secret: 'secret-value',
+    descriptor: 'desc',
+    tagKey: '5'.repeat(64),
+    ...(binding !== undefined ? { binding } : {})
+  })
+
+  it('reloads a persisted held_client_error ticket on start and revalidates binding, expiry, and fresh ok before redeeming', async () => {
+    const storage = persistentStorage()
+    const osVault = vault()
+    const firstOutbox = new PendingTicketOutbox(SCOPE, storage, () => osVault)
+    firstOutbox.enqueue(baseTicket('binding-value'))
+    expect(firstOutbox.markHeldClientError(GROUP, MEMBER, 'invalid_challenge', SCOPE, firstOutbox.currentEpoch())).toBe(true)
+    expect(storage.peek()).not.toBeNull()
+
+    // Restart with fresh outbox + challenge store; same scope loads as held_client_error.
+    const reloaded = new PendingTicketOutbox(SCOPE, storage, () => osVault)
+    expect(reloaded.load()).toEqual({ loaded: true, count: 1 })
+    expect(reloaded.listPending()[0]?.status).toBe('held_client_error')
+
+    const makeClient = (redeemDeviceTicket = vi.fn(async () => ({ ok: true as const, mode: 'session' as const, deviceId: 'dev-1', freshUntil: NOW + F3_GRACE_MS }))) => ({
+      requestTicketChallenge: vi.fn(async () => ({ challenge: CHALLENGE_1, expiresAt: NOW + 600_000 })),
+      redeemDeviceTicket,
+      refreshAccountDevice: vi.fn(async () => ({ ok: true as const, state: 'ok' as const, freshUntil: NOW + F3_GRACE_MS })),
+      openAccountDevice: vi.fn(async () => ({ ok: true as const, state: 'ok' as const, freshUntil: NOW + F3_GRACE_MS })),
+      readMemberRights: vi.fn(async () => {})
+    })
+    const makeHelper = (listFresh: (input: { readonly fresh: string }) => Promise<HelperFreshListReply>) => ({
+      listFresh,
+      listRefresh: vi.fn(async () => refreshOk()),
+      bind: vi.fn(async () => ({ state: 'ok' as const, binding: 'b', ...HELPER_SCOPE })),
+      publishSlots: vi.fn(async () => ({ state: 'ok' as const, ...HELPER_SCOPE })),
+      readSlots: vi.fn(async () => ({ state: 'ok' as const, offers: [], ...HELPER_SCOPE })),
+      subscribe: () => () => {}
+    })
+
+    // Ordinary start release makes it pending; expired list and non-fresh reply still refuse with no redeem.
+    expect(reloaded.dispatchTrigger('start')).toMatchObject([{ groupId: GROUP, memberId: MEMBER, status: 'pending' }])
+
+    const expiredRedeem = vi.fn(async () => ({ ok: true as const, mode: 'session' as const, deviceId: 'dev-1', freshUntil: NOW + F3_GRACE_MS }))
+    const expiredCoord = new AccountDeviceJoinCoordinator(
+      reloaded,
+      new TicketChallengeStore(),
+      makeHelper(async ({ fresh }) => freshOkFor(fresh, { not_after: NOW - 1 })),
+      makeClient(expiredRedeem),
+      () => NOW,
+      { desktopEnabled: true }
+    )
+    expect(await expiredCoord.attemptFirstLink(GROUP, MEMBER)).toMatchObject({ outcome: 'gate_refused', state: 'list_expired' })
+    expect(expiredRedeem).not.toHaveBeenCalled()
+
+    // Non-fresh reply (list seen earlier, no fresh_envelope) is refused with no redeem.
+    const cachedRedeem = vi.fn(async () => ({ ok: true as const, mode: 'session' as const, deviceId: 'dev-1', freshUntil: NOW + F3_GRACE_MS }))
+    const cachedCoord = new AccountDeviceJoinCoordinator(
+      reloaded,
+      new TicketChallengeStore(),
+      makeHelper(async () => ({ ...refreshOk() } as unknown as HelperFreshListReply)),
+      makeClient(cachedRedeem),
+      () => NOW,
+      { desktopEnabled: true }
+    )
+    expect(await cachedCoord.attemptFirstLink(GROUP, MEMBER)).toMatchObject({ outcome: 'gate_refused', state: 'cached_list_refused' })
+    expect(cachedRedeem).not.toHaveBeenCalled()
+
+    // Missing binding refuses with no redeem.
+    const noBindStorage = persistentStorage()
+    const noBindOutbox = new PendingTicketOutbox(SCOPE, noBindStorage, () => osVault)
+    noBindOutbox.enqueue(baseTicket(undefined))
+    noBindOutbox.markHeldClientError(GROUP, MEMBER, 'bad_request', SCOPE, noBindOutbox.currentEpoch())
+    const noBindReloaded = new PendingTicketOutbox(SCOPE, noBindStorage, () => osVault)
+    expect(noBindReloaded.load()).toEqual({ loaded: true, count: 1 })
+    noBindReloaded.dispatchTrigger('start')
+    const noBindRedeem = vi.fn(async () => ({ ok: true as const, mode: 'session' as const, deviceId: 'dev-1', freshUntil: NOW + F3_GRACE_MS }))
+    const noBindCoord = new AccountDeviceJoinCoordinator(
+      noBindReloaded,
+      new TicketChallengeStore(),
+      makeHelper(async ({ fresh }) => freshOkFor(fresh)),
+      makeClient(noBindRedeem),
+      () => NOW,
+      { desktopEnabled: true }
+    )
+    expect(await noBindCoord.attemptFirstLink(GROUP, MEMBER)).toEqual({ outcome: 'missing_binding' })
+    expect(noBindRedeem).not.toHaveBeenCalled()
+
+    // Valid fresh ok + fresh:true + matching scope and binding redeems cleanly.
+    const okRedeem = vi.fn(async () => ({ ok: true as const, mode: 'session' as const, deviceId: 'dev-1', freshUntil: NOW + F3_GRACE_MS }))
+    const okCoord = new AccountDeviceJoinCoordinator(
+      reloaded,
+      new TicketChallengeStore(),
+      makeHelper(async ({ fresh }) => freshOkFor(fresh)),
+      makeClient(okRedeem),
+      () => NOW,
+      { desktopEnabled: true }
+    )
+    expect(await okCoord.attemptFirstLink(GROUP, MEMBER)).toMatchObject({ outcome: 'redeemed', deviceId: 'dev-1' })
+    expect(okRedeem).toHaveBeenCalledTimes(1)
+  })
+
+  it('never moves or retries held or pending tickets from account A under account B even with the same group/member ids', async () => {
+    const scopeB = { profileId: 'p1', account: ACCOUNT_B, link: 1 }
+    for (const status of ['pending', 'held_client_error'] as const) {
+      const storage = persistentStorage()
+      const osVault = vault()
+      const outboxA = new PendingTicketOutbox(SCOPE, storage, () => osVault)
+      outboxA.enqueue(baseTicket('binding-a'))
+      if (status === 'held_client_error') {
+        outboxA.markHeldClientError(GROUP, MEMBER, 'invalid_challenge', SCOPE, outboxA.currentEpoch())
+      }
+      expect(storage.peek()).not.toBeNull()
+
+      // Restart under account B with the same groupId/memberId: rejected and wiped.
+      const outboxB = new PendingTicketOutbox(scopeB, storage, () => osVault)
+      expect(outboxB.load()).toEqual({ loaded: false, reason: 'scope_mismatch' })
+      expect(storage.peek()).toBeNull()
+      expect(outboxB.listPending()).toHaveLength(0)
+      expect(outboxB.dispatchTrigger('start')).toHaveLength(0)
+      expect(outboxB.dispatchTrigger('account_changed')).toHaveLength(0)
+
+      // Live switch from account A to account B also clears the ticket.
+      const live = setupCoordinator()
+      if (status === 'held_client_error') {
+        live.outbox.markHeldClientError(GROUP, MEMBER, 'bad_request', SCOPE, live.outbox.currentEpoch())
+      }
+      live.coordinator.switchScope(scopeB, 'account_switch')
+      expect(live.outbox.listPending()).toHaveLength(0)
+      expect(live.outbox.dispatchTrigger('start')).toHaveLength(0)
+      expect(live.outbox.dispatchTrigger('account_changed')).toHaveLength(0)
+      expect(await live.coordinator.attemptFirstLink(GROUP, MEMBER)).toEqual({ outcome: 'missing_ticket' })
+      expect(live.client.redeemDeviceTicket).not.toHaveBeenCalled()
+    }
+  })
+
+  it.each(['revoked', 'denied'] as const)(
+    'keeps terminal %s tickets terminal after restart reload, start/account_changed triggers, and duplicate enqueue',
+    async (terminalStatus) => {
+      const storage = persistentStorage()
+      const osVault = vault()
+      const outbox = new PendingTicketOutbox(SCOPE, storage, () => osVault)
+      outbox.enqueue(baseTicket('binding-value'))
+      expect(outbox.markTerminal(GROUP, MEMBER, terminalStatus, terminalStatus, SCOPE, outbox.currentEpoch())).toBe(true)
+
+      const reloaded = new PendingTicketOutbox(SCOPE, storage, () => osVault)
+      expect(reloaded.load()).toEqual({ loaded: true, count: 1 })
+      expect(reloaded.listPending()[0]?.status).toBe(terminalStatus)
+      for (const trigger of ['start', 'account_changed', 'reconnect', 'list_changed', 'groups.slots.changed', 'challenge_invalidated'] as const) {
+        expect(reloaded.dispatchTrigger(trigger), trigger).toHaveLength(0)
+      }
+      expect(reloaded.readForRedeem(GROUP, MEMBER)).toBeNull()
+      expect(reloaded.enqueue(baseTicket('binding-value')).persisted).toEqual({ persisted: false, reason: 'terminal_entry' })
+      expect(reloaded.listPending()[0]?.status).toBe(terminalStatus)
+    }
+  )
+
+  it('drops stale helper and server replies without mutating the outbox', async () => {
+    // 1. Stale helper reply (older account or link) grants nothing and leaves lastError/status/attempts unchanged.
+    for (const stale of [
+      { account: ACCOUNT_B, link: 1 },
+      { account: ACCOUNT_A, link: 0 }
+    ]) {
+      const { coordinator, outbox, client } = setupCoordinator({
+        listFresh: async ({ fresh }) => freshOkFor(fresh, stale)
+      })
+      const before = outbox.listPending()
+      expect(await coordinator.attemptFirstLink(GROUP, MEMBER)).toMatchObject({
+        outcome: 'gate_refused',
+        state: 'stale_scope'
+      })
+      expect(client.redeemDeviceTicket).not.toHaveBeenCalled()
+      expect(outbox.listPending()).toEqual(before)
+    }
+
+    // 2. Late server redeem reply from account A's epoch arriving after switching to account B
+    //    (even when account B has a ticket with the exact same groupId and memberId) changes nothing.
+    const redeemStarted = deferred<void>()
+    const redeemWait = deferred<{ ok: true; mode: 'session'; deviceId: string; freshUntil: number }>()
+    const { coordinator, outbox, challenges } = setupCoordinator(
+      {},
+      { redeemDeviceTicket: () => { redeemStarted.resolve(); return redeemWait.promise } }
+    )
+    const oldAttempt = coordinator.attemptFirstLink(GROUP, MEMBER)
+    await redeemStarted.promise
+
+    const scopeB = { profileId: 'p1', account: ACCOUNT_B, link: 2 }
+    coordinator.switchScope(scopeB, 'account_switch')
+    outbox.enqueue(baseTicket('binding-b'))
+    challenges.issue({ memberId: MEMBER, ticketId: TICKET, challenge: CHALLENGE_2, expiresAt: NOW + 600_000, scope: { account: ACCOUNT_B, link: 2 } })
+    const bBefore = outbox.listPending()
+
+    redeemWait.resolve({ ok: true, mode: 'session', deviceId: 'dev-a', freshUntil: NOW + F3_GRACE_MS })
+    expect(await oldAttempt).toEqual({ outcome: 'cancelled_stale_scope' })
+    expect(outbox.listPending()).toEqual(bBefore)
+    expect(challenges.verify({ memberId: MEMBER, ticketId: TICKET, challenge: CHALLENGE_2, scope: { account: ACCOUNT_B, link: 2 }, now: NOW }).ok).toBe(true)
   })
 })
