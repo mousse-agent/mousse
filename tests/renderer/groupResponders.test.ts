@@ -509,7 +509,19 @@ it('shows and changes a bot of another computer with that computer’s models, a
     expect(save).not.toHaveProperty('computer')
   }
   expect(service.state.saves.at(-1)).toMatchObject({ instructions: 'New' })
+  expect(service.state.saves.map((save) => save.resume)).toEqual([undefined, undefined, true])
   expect(service.state.bots.size).toBe(0)
+})
+
+it('leaves a bot paused that was paused on its own computer meanwhile, and then says so', async () => {
+  onStudio()
+  await openNotes()
+  service.state.elsewhere.get('notes')!.state = 'paused'
+  await pickTalk('pi/big')
+  expect(service.state.saves).toHaveLength(1)
+  expect(service.state.elsewhere.get('notes')).toMatchObject({ state: 'paused', model: 'small' })
+  expect(agent()!.textContent).toContain('Paused')
+  expect(talk().value).toBe('pi/small')
 })
 
 it('keeps a bot in sight and locked while its computer is offline, and shows nothing of it once access ended', async () => {
