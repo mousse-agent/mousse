@@ -14,9 +14,9 @@ export interface PageActions {
   target: PullRequestTarget
   /**
    * Shows a change at once and sends it; resolves with why the host refused it, else null. The page says why too, unless
-   * `onRefused` says it was said where the change was made.
+   * `onRefused`, given the reason and its code, says it was said where the change was made.
    */
-  change: (change: PullRequestChange, labels?: readonly IssueLabel[], onRefused?: (reason: string) => boolean) => Promise<string | null>
+  change: (change: PullRequestChange, labels?: readonly IssueLabel[], onRefused?: (reason: string, code: string | null) => boolean) => Promise<string | null>
 }
 
 type Page = PullRequestDetail | IssueDetail

@@ -1,8 +1,11 @@
-import { useContext, useLayoutEffect, useMemo, useRef, type FocusEvent, type MouseEvent, type ReactNode } from 'react'
+import { useContext, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type MouseEvent, type ReactNode } from 'react'
+import type { PullRequestChange } from '../../shared/pullRequestChanges'
 import { ChevronDown, Pencil } from '../lib/icons'
-import { PullRequestMarkdown } from './PullRequestMarkdown'
+import { PullRequestMarkdown, TaskTicksContext } from './PullRequestMarkdown'
+import type { PageActions } from './PullRequestPickers'
 import { JumpContext, useKept } from './pullRequestPanelMemory'
 import { PANEL_LIMITS, commentText, openExternalUrl, showFirst, showLast } from './pullRequestPanelLogic'
+import { withTask } from './pullRequestTasks'
 
 /**
  * A list that draws some of its items and gives the rest on request, so a pull request with thousands of remarks stays
@@ -146,8 +149,24 @@ function Clipped({ name, children }: { name: string; children: ReactNode }) {
   )
 }
 
+interface TextSaved { from: string; to: string }
+/** Saves a text with one of its boxes ticked or not; resolves with why the host refused it, else null. */
+export type SaveTasks = (text: TextSaved) => Promise<string | null>
+
+export function savesTasks(actions: PageActions, changeOf: (text: TextSaved) => PullRequestChange): SaveTasks {
+  return async (text) => {
+    let changed = false
+    const refused = await actions.change(changeOf(text), undefined, (_reason, code) => {
+      changed = code === 'pull_request_text_changed'
+      return true
+    })
+    // The page is read again after a refusal, so the box is there to tick in the new text.
+    return changed ? 'The text changed on GitHub before this was saved. Tick the box again in the new text.' : refused
+  }
+}
+
 /** The description, whole, with Edit where it can be changed; nothing for one with no words. */
-export function Description({ of, onEdit }: { of: { body: string; bodyTruncated?: boolean; url: string }; onEdit: (() => void) | null }) {
+export function Description({ of, onEdit, saveTasks }: { of: { body: string; bodyTruncated?: boolean; url: string }; onEdit: (() => void) | null; saveTasks: SaveTasks | null }) {
   if (!commentText(of.body)) return null
   const edit = onEdit && (
     <button type="button" className="pr-head-add pr-edit-open" title="Edit title and description" aria-label="Edit title and description" onClick={onEdit}>
@@ -156,18 +175,38 @@ export function Description({ of, onEdit }: { of: { body: string; bodyTruncated?
   )
   return (
     <Section title="Description" fold="description" action={edit}>
-      <Body text={of.body} truncated={of.bodyTruncated === true} url={of.url} />
+      <Body text={of.body} truncated={of.bodyTruncated === true} url={of.url} saveTasks={saveTasks} />
     </Section>
   )
 }
 
-/** A remark's text: markdown without HTML comments. `clip` names a comment's, which is cut when it is long; a description shows whole. */
-export function Body({ text, truncated, url, clip }: { text: string; truncated: boolean; url: string; clip?: string }) {
+/**
+ * A remark's text: markdown without HTML comments. `clip` names a comment's, which is cut when it is long; a description
+ * shows whole. With `saveTasks` its boxes can be ticked, except in a text that was cut when it was read.
+ */
+export function Body({ text, truncated, url, clip, saveTasks = null }: { text: string; truncated: boolean; url: string; clip?: string; saveTasks?: SaveTasks | null }) {
   const prepared = useMemo(() => commentText(text), [text])
+  const [refused, setRefused] = useState<string | null>(null)
+  const latest = useRef({ text, saveTasks })
+  latest.current = { text, saveTasks }
+  const tickable = saveTasks !== null && !truncated
+  const ticks = useMemo(() => tickable
+    ? {
+        text: prepared,
+        onTick: async (at: number, done: boolean) => {
+          const { text: from, saveTasks: save } = latest.current
+          const to = withTask(from, at, done)
+          if (to === null || !save) return
+          setRefused(null)
+          setRefused(await save({ from, to }))
+        }
+      }
+    : null, [prepared, tickable])
   if (!prepared) return null
   const content = (
     <>
-      <PullRequestMarkdown text={prepared} name={clip} />
+      <TaskTicksContext.Provider value={ticks}><PullRequestMarkdown text={prepared} name={clip} /></TaskTicksContext.Provider>
+      {refused && <p className="pr-panel-error" role="alert">{refused}</p>}
       {truncated && (
         <button type="button" className="pr-panel-rest" onClick={() => openExternalUrl(url)}>
           … open the full text on the host

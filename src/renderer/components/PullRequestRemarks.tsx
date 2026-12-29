@@ -11,7 +11,7 @@ import { useGitPullRequestStore } from '../stores/pullRequestStore'
 import { RowMenu, type RowMenuItem } from './integrations/RowMenu'
 import { AskMenu } from './PullRequestAsk'
 import { PersonMark, readPeople, type PageActions } from './PullRequestPickers'
-import { Body, LimitedList } from './PullRequestPanelParts'
+import { Body, LimitedList, savesTasks, type SaveTasks } from './PullRequestPanelParts'
 import { applySuggestion, pathInCheckout, type SuggestionCheckout } from './applySuggestion'
 import { RemarkInput, type Mentions } from './RemarkInput'
 import {
@@ -385,9 +385,9 @@ function EditRemark({ remark, edit }: { remark: Remark; edit: { from: string; to
   )
 }
 
-function RemarkBody({ remark, thread }: { remark: Remark; thread: ActivityThread | null }) {
+function RemarkBody({ remark, thread, saveTasks }: { remark: Remark; thread: ActivityThread | null; saveTasks: SaveTasks | null }) {
   const parts = useMemo(() => remarkParts(remark.body, thread), [remark.body, thread])
-  if (parts.length < 2 && parts[0]?.type !== 'suggestion') return <Body text={remark.body} truncated={remark.bodyTruncated} url={remark.url} clip={remark.id} />
+  if (parts.length < 2 && parts[0]?.type !== 'suggestion') return <Body text={remark.body} truncated={remark.bodyTruncated} url={remark.url} clip={remark.id} saveTasks={saveTasks} />
   return (
     <>
       {parts.map((part, index) => (part.type === 'text'
@@ -463,7 +463,7 @@ export const RemarkView = memo(function RemarkView({ remark, now, thread = null,
             onDelete={own && 'createdAt' in remark ? () => setDeleting(true) : null}
           />
         </header>
-        {edit && actions ? <EditRemark remark={remark} edit={edit} /> : <RemarkBody remark={remark} thread={thread} />}
+        {edit && actions ? <EditRemark remark={remark} edit={edit} /> : <RemarkBody remark={remark} thread={thread} saveTasks={own ? savesTasks(actions, (text) => ({ type: 'edit', remark: remarkNodeId(remark), ...text })) : null} />}
         {deleting && (
           <div className="pr-remark-delete" role="group" aria-label="Delete this comment?">
             Delete this comment?

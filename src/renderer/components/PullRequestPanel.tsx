@@ -44,7 +44,7 @@ import { AskContext, usePageAsk, type AskTools } from './PullRequestAsk'
 import { CommentDock, ReviewBar } from './PullRequestDock'
 import { ChecksSection } from './PullRequestChecks'
 import { FailedReadNotice } from './PullRequestNotices'
-import { Description } from './PullRequestPanelParts'
+import { Description, savesTasks } from './PullRequestPanelParts'
 import { WatchButton } from './PullRequestWatch'
 import { RemarkToolsContext, SelectedThreadContext, usePageTools } from './PullRequestRemarks'
 import type { SuggestionCheckout } from './applySuggestion'
@@ -71,6 +71,7 @@ import {
 import {
   GIT_BUSY_REASON,
   elsewherePullRequestRow,
+  gitErrorCode,
   gitErrorMessage,
   pullRequestRows,
   type GitAction,
@@ -258,7 +259,9 @@ function PanelPage({ of, tools: given, now, compact, below, staleError, newCommi
       {newCommits && <NewCommits {...newCommits} />}
     </>
   )
-  const description = editing ? <DescriptionEditor editing={editing} /> : <Description of={page} onEdit={actions && (() => edit('body'))} />
+  const { viewer, canWrite } = page.activity ?? { viewer: null, canWrite: false }
+  const saveTasks = actions && (canWrite || viewer?.toLowerCase() === page.author.toLowerCase()) ? savesTasks(actions, (body) => ({ type: 'text', body })) : null
+  const description = editing ? <DescriptionEditor editing={editing} /> : <Description of={page} onEdit={actions && (() => edit('body'))} saveTasks={saveTasks} />
   return (
     <SelectedThreadContext.Provider value={selected}>
       {frame(of.kind === 'pull' && actions && segment === 'files' ? (
@@ -542,7 +545,7 @@ export function PullRequestPanel({ viewed }: { viewed: ViewedPullRequest }) {
         if (change.type === 'update-branch') expectCommits(false)
         const reason = gitErrorMessage(error)
         // The form that holds the text says it itself.
-        if (change.type !== 'text' && !onRefused?.(reason)) setRefused({ key: targetKey, reason })
+        if (!onRefused?.(reason, gitErrorCode(error)) && change.type !== 'text') setRefused({ key: targetKey, reason })
         return reason
       }
     }
