@@ -1,3 +1,4 @@
+import type { ComputerResponderMethod } from '../../shared/bridge/computerGroups'
 import type { ResponderCalls, ResponderComputerCalls } from '../../shared/groupResponders'
 import type { GroupAudience, GroupPermissionCalls, GroupPermissionMethod } from '../../shared/groupPermissions'
 import { validDraftInput } from './private/drafts'
@@ -858,6 +859,21 @@ const responderInputs = {
     allowed: list(id, undefined, 100)
   }, { botId: id, everyone: (v) => v === true, followUp: id, look, node })
 } satisfies Record<keyof ResponderInputs, Rule>
+
+// A new Group bot another of the person's computers asks this one to run. Its account, its list of people and this
+// computer's own groupId are never taken from the request.
+const wirePlace = { spaceId: id, channelId: id, memberId: id }
+const computerResponderInputs = {
+  'groups.computer.responders.choices': exact(wirePlace),
+  'groups.computer.responders.save': exact({
+    ...wirePlace, name, opId: id, expectedRevision: count, instanceId: modelPart, model: modelPart,
+    instructions: (v) => typeof v === 'string' && v.length <= 2000 && !/[\u0000\p{Cs}]/u.test(v)
+  }, { look })
+} satisfies Record<ComputerResponderMethod, Rule>
+
+export function validComputerResponder(method: string, value: unknown): boolean {
+  return Object.hasOwn(computerResponderInputs, method) && computerResponderInputs[method as ComputerResponderMethod](value)
+}
 
 export function validResponderInput<M extends keyof ResponderInputs>(
   method: M, value: unknown
