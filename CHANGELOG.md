@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Scroll up in a Group channel to read all its older messages. Before, only the newest 240 could show.
 - Double-click a message, or the empty space beside it, to reply to it. This works in bot chats and Groups.
 - Select part of a message in a Group to have it read aloud or to reply to just that part, as in bot chats.
 - In a Group you can now tag a thread with #, press Up to bring back your last message, click a quote to see where it came from, and reply in private conversations.

@@ -55,8 +55,12 @@ loopback address still cannot issue a link.
 - A channel opened for the first time shows the latest page of up to 12 messages.
   Opened again, also after a restart, it shows the messages this computer kept at
   once and reads only what came after them. The composer opens once the server
-  answered. A channel keeps up to 240 messages. Older history cannot be requested
-  through this interface.
+  answered.
+- Scrolling up near the first message shown reads the page of up to 12 messages before it
+  (`groups.history`, `groupEarlier.ts`), and so on up to the first message, or to what
+  retention removed. There is no limit to how many a window shows. Only the reader asks:
+  one page at a time, and a page that failed waits for Retry. A channel that is not on
+  screen keeps its newest 240 messages in the window.
 - A channel keeps itself up to date; there is nothing to press. Live updates (`groups.watch`) bring new messages in
   every channel of the Group, however many there are, and nothing is read on a timer. When they stop, only the
   connection is tried again, with growing pauses of up to 30 seconds. Once it is back, what came meanwhile is read
