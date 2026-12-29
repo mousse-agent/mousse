@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
+import { BOT_TURN_WINDOW_MS } from '../../src/shared/bots/personal/definition'
 import { botFixture, chatOf, createBot, finish, flush, scriptedInternet, start, type BotFixture } from './botFixture'
 
 const openFixtures: BotFixture[] = []
@@ -127,6 +128,13 @@ describe('bot browser human handoff waiting', () => {
     const d2 = await start(f, workId, 2)
     expect(d2.prepared.prompt).toContain('tab-shared')
 
+    // A delayed browser callback still names the first run, even on the same thread and tab.
+    expect(f.bots.parkBrowserAsk({
+      threadId: turn.payload.threadId, runId: turn.payload.runId, tabThreadId: 'home-owner',
+      tabId: 'tab-shared', askId: 'ask_late', reason: 'Old step', title: 'Step 1', url: 'https://portal.example.test/1'
+    })).toBe(false)
+    expect(chatOf(f, botId).some((m) => m.browserAsk?.askId === 'ask_late')).toBe(false)
+
     // Genuine second ask on dispatch 2 parks again cleanly.
     expect(f.bots.parkBrowserAsk({
       threadId: d2.payload.threadId,
@@ -224,10 +232,13 @@ describe('bot browser human handoff waiting', () => {
     expect(f.store.activation(wOpen.workId)).toMatchObject({ status: 'blocked', endReason: 'browser_human', offline: false })
     expect(net.checks).toBe(0)
 
-    // Internet comes back and any scheduled timers fire: still NO dispatch 2 before explicit Resume.
-    await net.back()
-    for (const timer of f.timers.splice(0)) timer.fn()
-    await flush()
+    // Fire reconnect timers without expiring the other two turns before their outages.
+    const reconnect = async () => {
+      await net.back()
+      for (const timer of f.timers.splice(0)) if (timer.ms < BOT_TURN_WINDOW_MS) timer.fn()
+      await flush()
+    }
+    await reconnect()
     expect(f.store.dispatches(wOpen.workId)).toHaveLength(1)
     expect(f.store.activation(wOpen.workId)).toMatchObject({ status: 'blocked', endReason: 'browser_human' })
 
@@ -256,9 +267,7 @@ describe('bot browser human handoff waiting', () => {
     expect(f.store.activation(wEarly.workId)).toMatchObject({ status: 'running', offline: true })
     expect(f.store.dispatches(wEarly.workId)).toHaveLength(1)
 
-    await net.back()
-    for (const timer of f.timers.splice(0)) timer.fn()
-    await flush()
+    await reconnect()
     expect(f.store.activation(wEarly.workId)).toMatchObject({ status: 'running', offline: false })
     expect(f.store.dispatches(wEarly.workId)).toHaveLength(2)
     const earlyD2 = await start(f, wEarly.workId, 2)
@@ -269,9 +278,7 @@ describe('bot browser human handoff waiting', () => {
     net.gone = true
     await finish(f, wNormal.turn.payload, 'failed', { outcome: { error: '[provider_timeout] Network down' } })
     expect(f.store.activation(wNormal.workId)).toMatchObject({ status: 'running', offline: true })
-    await net.back()
-    for (const timer of f.timers.splice(0)) timer.fn()
-    await flush()
+    await reconnect()
     expect(f.store.activation(wNormal.workId)).toMatchObject({ status: 'running', offline: false })
     expect(f.store.dispatches(wNormal.workId)).toHaveLength(2)
   })

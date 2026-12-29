@@ -7,7 +7,7 @@ import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'no
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { keepToolImages, resetToolImages, takeToolImages } from '../../src/mms/bots/chat/toolImages'
+import { keepToolImages } from '../../src/mms/bots/chat/toolImages'
 import { saveBotPicture } from '../../src/mms/bots/images/pictures'
 
 const disk = vi.hoisted(() => ({ full: false }))
@@ -27,7 +27,6 @@ const NOW = new Date(2026, 10, 26, 9, 30, 0)
 const folders: string[] = []
 afterEach(() => {
   disk.full = false
-  resetToolImages()
   for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true })
 })
 
@@ -56,10 +55,11 @@ describe('a picture saved in a bot\'s files folder', () => {
   it('from a tool, not saved, is not promised to the owner and the bot is told', () => {
     const files = filesFolder()
     disk.full = true
-    const note = keepToolImages({ activationId: 'act-full', filesFolder: files, source: 'browser-screenshot', images: [{ data: PNG.toString('base64') }], now: NOW })
+    const waiting = { read: () => [], write: vi.fn() }
+    const note = keepToolImages({ waiting, activationId: 'act-full', filesFolder: files, source: 'browser-screenshot', images: [{ data: PNG.toString('base64') }], now: NOW })
     expect(note).not.toContain('Your owner sees')
     expect(note).toContain('could not be saved')
-    expect(takeToolImages('act-full')).toEqual([])
+    expect(waiting.write).not.toHaveBeenCalled()
     expect(pictures(files)).toEqual([])
   })
 })

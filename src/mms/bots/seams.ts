@@ -9,13 +9,14 @@ import type { BotModelRows, BotPickMiss } from '../../shared/bots/personal/model
 import type { BotQuestionAsk, BotQuestionStatus } from '../../shared/bots/personal/questions'
 import type { BotCard } from '../../shared/bots/personal/cards'
 import type { BotWakeEvent } from '../../shared/bots/personal/wakes'
-import type { BotJobStopCause } from '../../shared/bots/personal/jobs'
+import type { BotJob, BotJobStopCause } from '../../shared/bots/personal/jobs'
 import type { JobSetupFailure } from '../../shared/bots/personal/jobs'
 import type { BotSandboxPolicy } from '../../shared/bots/personal/sandbox'
 import type { BotJournalKind, BotJournalWho, BotMemoryEntry, BotMemoryForgetResult, BotMemoryListing } from '../../shared/bots/personal/memory'
 import type { Enforceability, ProviderSelection, RunPolicy } from '../../shared/harness/types'
 import type { BotStoreTx } from './store/BotStore'
 import type { BotMemoryStore } from './memory/BotMemoryStore'
+import type { ReviewOffer } from './memory/itemReviews'
 import type { OwnerAskLaunch, OwnerAskLaunchKind, OwnerAskLaunchResult, OwnerAskTarget } from './ownerAsks'
 import type { PermissionMode } from '../../shared/permissionMode'
 
@@ -102,11 +103,29 @@ export interface BotToolHost {
     settle(botId: string, from: string, launch: OwnerAskLaunch, result: OwnerAskLaunchResult & {
       title?: string; project?: string; sent?: string
     }): { jobId: string } | undefined
-    /** `send`: a message of work, which a restart the owner's tap chose for that thread may be; no other call is one. */
-    checkThread(botId: string, from: string, threadId: string, options?: { send?: true }): void
+    /**
+     * `send`: a message of work, which a restart the owner's tap chose for that thread may be; no other call is one.
+     * `runId`: the run the call names, whose own ask decides.
+     */
+    checkThread(botId: string, from: string, threadId: string, options?: { send?: true; runId?: string }): void
+    /** The one saved ask the thread works on now: that of its running turn, or the only one an idle thread has. */
     trackedThread(botId: string, threadId: string): string | undefined
+    /** Whether any saved ask of the bot works in the thread, running or not. */
+    hasAsks(botId: string, threadId: string): boolean
+    /** Saved work joins its current attempt alone. An unsaved message cannot join a saved ask. */
+    joins(botId: string, ask: string | undefined, threadId: string, runId: string): boolean
+    /** Whether the turn was issued for one ask on the thread while it now works on another: it may inform that one, never steer it. */
+    givenOther(botId: string, from: string, threadId: string): boolean
     /** A job's thread on another computer ended (`thread_wait` there); `stoppedBy`: who or what stopped it, when known. */
     remoteEnded(botId: string, threadId: string, runId: string, status: 'done' | 'failed' | 'stopped', stoppedBy?: BotJobStopCause): void
+    /** The live main turn `runId` opened finding `ref` with memory_read. */
+    reviewRead(botId: string, from: string, runId: string, ref: string): void
+    /** A finding was given to other items. */
+    reviewsChanged(): void
+    /** The reviews the live main turn `runId` holds, for its own item saves (`BotItemSave.reviews`). */
+    reviewsHeld(botId: string, from: string, runId: string): ReviewOffer[]
+    /** Only a live owner chat or the principal worker for the current attempt may record claims. */
+    evidence(botId: string, from: string, runId: string, item: string): { ask: string; attempt?: string; outside: boolean } | undefined
     item(botId: string, from: string, input: { ask?: string; id?: string; source?: string; state?: string }): string | undefined
     attempt(botId: string, ask: string): string | undefined
   }
@@ -156,7 +175,7 @@ export interface BotToolHost {
    * instead of the Work row; one the bot doesn't have is refused and nothing starts.
    */
   work: {
-    start(botId: string, from: string, input: { title: string; brief: string; key: string; model?: BotWorkModel; slot?: string }): Promise<BotWorkStarted>
+    start(botId: string, from: string, input: { title: string; brief: string; key: string; model?: BotWorkModel; slot?: string; worker?: string }): Promise<BotWorkStarted>
     replay?(botId: string, workId: string): BotWorkStarted | undefined
     list(botId: string): BotWorkList
     stop(botId: string, workId: string, starter: Starter): Promise<'stopped' | 'ended' | 'not_found'>
@@ -275,7 +294,7 @@ export interface BotToolHost {
    * bot keeps that job. Absent: no ledger here.
    */
   jobs?: {
-    open(botId: string, from: string, input: { threadId: string; title: string; project?: string; sent: string }): { jobId: string }
+    open(botId: string, from: string, input: { threadId: string; title: string; project?: string; sent: string; runId?: string }): { jobId: string }
     /**
      * The run that started job `jobId` never started its agent: its thread's worktree could not be set up. The job ends
      * as failed with why, once, unless it already moved or ended. Absent: the caller waits for setup instead.
@@ -351,8 +370,16 @@ export interface BotWorkModel {
   name: BotWorkModelName
 }
 
+/** The chat turn that started work. `asked`: the owner's messages it had read, when they were several: the work is given them all. */
+export interface BotWorkChat {
+  turn: string
+  asked?: string[]
+}
+
 /** `work_start`'s answer: the work's id, and whether it runs now or waits behind others (their titles). */
 export interface BotWorkStarted {
+  /** Actual binding of a requested worker, once chosen. */
+  worker?: string
   /** This request found existing work; no new activation was started. */
   replayed?: true
   workId: string
@@ -408,14 +435,33 @@ export interface BotActivityCalls {
 export type BotDispatchEnd = 'settled' | 'wall' | 'reload' | 'stopped' | 'failed'
 
 /**
+ * What a private chat turn's view of the work that goes on is built from, beside the bot's own work in its situation:
+ * the jobs, and what the owner's messages in this turn point at, resolved from their records. Apart from the jobs, it only
+ * decides what a view too long for its budget shows first: nothing here targets or permits an action.
+ */
+export interface BotChatWork {
+  /** Idle private workers offered only in the owner’s private chat. */
+  workers?: readonly { workId: string; title: string }[]
+  /** The bot's jobs on threads that still work or wait for a person. */
+  jobs: readonly BotJob[]
+  /** The work and jobs whose own message the owner replies to, by id. */
+  replyTo: readonly string[]
+  /** The work and jobs of the same request as this turn or a message it replies to, by id. */
+  related: readonly string[]
+  /** What the owner wrote in this turn, joined messages included. */
+  words: string
+  /** When the bot's work last took a note, by its id. */
+  touched: Readonly<Record<string, string>>
+}
+
+/**
  * The context packs (bot-context.md §5). WP6 implements; WP2's engine calls at each main dispatch.
- * Each pack is built once per activation and frozen: later dispatches of the same activation get the
- * same text, until a memory save or forget drops the frozen packs.
+ * The initial packs can be reused on retry. Work continuations and recovery read the current pack.
  */
 export interface BotContextProvider {
   /** The chat pack, placed in `turnPreamble` right after `clearConversationContext(homeThreadId)`. */
   /** `compact`: a compact turn's (`BotPromptProfile`), with the short memory protocol (`BOT_LOCAL_MEMORY_PROTOCOL`). */
-  chatPreamble(input: { botId: string; activationId: string; compact?: true }): Promise<string>
+  chatPreamble(input: { botId: string; activationId: string; work?: BotChatWork; compact?: true }): Promise<string>
   /**
    * With chat epochs on (docs/plans/bot-context.md §14): the chat turn's pack, the base of a new epoch (`fresh`: the
    * engine clears the home context first) or the delta of the running one (the turn resumes the thread's conversation).
@@ -425,7 +471,11 @@ export interface BotContextProvider {
    * The whole chat pack, built now and not frozen: what a turn on a running epoch is given again after its runtime
    * compacted the conversation (its own pack holds only what was new).
    */
-  chatPackNow?(input: { botId: string; activationId: string; compact?: true }): string
+  chatPackNow?(input: { botId: string; activationId: string; work?: BotChatWork; compact?: true }): string
+  /**
+   * The current work list for a message joining a live turn. Empty on Group turns.
+   */
+  chatWorkNow?(input: { botId: string; activationId: string; work: BotChatWork }): string
   /**
    * The runtime opened a new conversation in place of the one the turn was to go on in: the whole pack, now the turn's
    * own (a continuation sends it again), and the running epoch goes on from it.
@@ -438,8 +488,10 @@ export interface BotContextProvider {
   endChatEpoch?(botId: string, reason: BotChatEpochEnd, side?: BotChatEpochSide): void
   /** The list of Mousse tools the running chat epoch `epochId` holds: a later turn of it lists them only when they changed. */
   epochTools?(botId: string, epochId: string): BotEpochTools | undefined
-  /** The run brief. `scheduleId` absent: a manual run. */
-  runPreamble(input: { botId: string; activationId: string; scheduleId?: string; input: string; compact?: true }): Promise<string>
+  /** The run brief. `scheduleId` absent: a manual run, or work; `chat`: the chat turn that started it, for work. */
+  runPreamble(input: { botId: string; activationId: string; scheduleId?: string; chat?: BotWorkChat; input: string; compact?: true }): Promise<string>
+  /** Rebuild from current records after a compaction, continuation or session replacement. */
+  runPackNow(input: { botId: string; activationId: string; scheduleId?: string; chat?: BotWorkChat; compact?: true }): string
   /**
    * After every dispatch, including one ended by a wall or a reload. It runs capture for the dispatch's
    * thread and moves the chat window and summary. If it throws `bot_journal_failed`, the engine fails
@@ -476,6 +528,14 @@ export interface BotJournalInput {
   json?: unknown
 }
 
+/** The dispatch a work thread last ran, once every row the thread holds is in the journal under the work that wrote it. */
+export interface BotWorkerCapture {
+  threadId: string
+  activationId: string
+  n: number
+  runId: string
+}
+
 /** The bot journal. WP6 implements; WP2 calls. It is the only writer of `bot_journal`. */
 export interface BotJournal {
   /** Writes a journal row inside the caller's `bots.db` transaction (for `bot_messages` rows and engine events). */
@@ -487,6 +547,12 @@ export interface BotJournal {
    * admitted. `failedBots`: bots whose journal could not be written (the engine marks them stuck).
    */
   catchUp(): Promise<void | { failedBots: string[] }>
+  /**
+   * Whether `activationId` was the last to run in the work thread and all of the thread is copied, each row known to be of
+   * the dispatch that wrote it. Synchronous, for the transaction that gives the thread to another work: undefined (a write,
+   * a dispatch or a Forget since, a row nobody can place, or a thread that can't be read) means the thread is not reused.
+   */
+  workerCaptured?(input: { botId: string; threadId: string; activationId: string }): BotWorkerCapture | undefined
 }
 
 /** Owner-side memory operations. WP6 implements; the `bots.memory.*` handlers and the engine's purge call it. */
