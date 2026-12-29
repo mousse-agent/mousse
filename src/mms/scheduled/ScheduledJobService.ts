@@ -65,7 +65,7 @@ export interface ScheduledRunLedger {
   begin(input: { jobId: string; jobName: string; occurrenceKey: string; projectId?: string; botId?: string; activationId?: string; state?: 'queued' | 'running' }): unknown
   update(jobId: string, occurrenceKey: string, patch: { threadId?: string; engineRunId?: string; turnId?: string; state?: InboxRunState; until?: string }): void
   finish(input: { jobId: string; occurrenceKey: string; jobName?: string; projectId?: string; botId?: string; failed: boolean; silent?: boolean; error?: string; threadId?: string }): { level?: RunLevel; summary?: string }
-  openEngineRuns(): Array<{ jobId: string; occurrenceKey: string; engineRunId: string }>
+  openRuns(): Array<{ jobId: string; occurrenceKey: string; engineRunId?: string }>
 }
 
 /** How often stored webhook payloads nothing references are swept. */
@@ -611,13 +611,14 @@ export class ScheduledJobService extends EventEmitter {
 
   /**
    * A job deleted while it ran, often by its own agent once its work was done, holds no occurrence any more to settle:
-   * its run ends in the inbox when the Run Engine says it did.
+   * its run ends in the inbox when the Run Engine says it did. One with no run there (a saved agent's, a workflow's) ends
+   * when it returns (`executeJob`); here it was cut off.
    */
   private endRunsOfDeletedJobs(): void {
     this.record('finish of a deleted job', (ledger) => {
-      for (const { jobId, occurrenceKey, engineRunId } of ledger.openEngineRuns()) {
-        if (this.store.getJob(jobId)) continue
-        const view = this.store.probeRun(engineRunId)
+      for (const { jobId, occurrenceKey, engineRunId } of ledger.openRuns()) {
+        if (this.store.getJob(jobId) || (!engineRunId && this.inFlight.has(jobId))) continue
+        const view = engineRunId ? this.store.probeRun(engineRunId) : 'absent'
         if (view === 'unavailable' || (view !== 'absent' && !TERMINAL_RUN_STATUSES.has(view.status))) continue
         const { status, error } = occurrenceResultOfRun(view === 'absent' ? { status: 'interrupted' } : view)
         ledger.finish({ jobId, occurrenceKey, failed: status !== 'ok', ...(error ? { error } : {}) })
@@ -1083,6 +1084,10 @@ export class ScheduledJobService extends EventEmitter {
 
       // After external work: verify claim is still current before any side effects.
       if (!claimToken || !this.store.isRunClaimCurrent(job.id, claimToken)) {
+        if (!result.runId && !result.status && !this.store.getJob(job.id)) {
+          const error = result.error ?? (result.waiting ? 'Waits for you in its thread' : result.aborted ? 'Stopped' : undefined)
+          this.record('finish of a deleted job', (ledger) => ledger.finish({ jobId: job.id, occurrenceKey, failed: Boolean(error), silent: result.silent, ...(error ? { error } : {}) }))
+        }
         return
       }
 
