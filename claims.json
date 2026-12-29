@@ -2,17 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "automations-keep-their-thread",
-      "session": "pc-0db3bc-88ab50",
-      "machine": "pc-0db3bc",
-      "branch": "automations-keep-their-thread",
-      "paths": [
-        "src/mms/scheduled"
-      ],
-      "claimedAt": "2026-12-29T20:50:02.166Z",
-      "expiresAt": "2026-12-29T22:50:02.166Z"
-    },
-    {
       "task": "bot-picture-sizes",
       "session": "pc-0db3bc-0ab479",
       "machine": "pc-0db3bc",
