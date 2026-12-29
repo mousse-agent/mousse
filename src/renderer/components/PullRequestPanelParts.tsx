@@ -1,9 +1,8 @@
-import { memo, useLayoutEffect, useMemo, useRef, type FocusEvent, type MouseEvent, type ReactNode } from 'react'
-import type { PullRequestComment } from '../../shared/pullRequests'
-import { ExternalLink, Pencil } from '../lib/icons'
+import { useContext, useLayoutEffect, useMemo, useRef, type FocusEvent, type MouseEvent, type ReactNode } from 'react'
+import { ChevronDown, Pencil } from '../lib/icons'
 import { PullRequestMarkdown, openExternalUrl } from './PullRequestMarkdown'
-import { useKept } from './pullRequestPanelMemory'
-import { PANEL_LIMITS, commentText, relativeTime, showFirst, showLast } from './pullRequestPanelLogic'
+import { JumpContext, useKept } from './pullRequestPanelMemory'
+import { PANEL_LIMITS, commentText, showFirst, showLast } from './pullRequestPanelLogic'
 
 /**
  * A list that draws some of its items and gives the rest on request, so a pull request with thousands of remarks stays
@@ -17,6 +16,7 @@ export function LimitedList<T>({
   noun,
   className,
   label,
+  holds,
   render
 }: {
   /** Unique in the panel; how many show is remembered under it. */
@@ -27,9 +27,17 @@ export function LimitedList<T>({
   noun: { one: string; many: string }
   className: string
   label?: string
+  /** Whether an item has the remark a link leads to: the list then shows enough to reach it. */
+  holds?: (item: T, remark: string) => boolean
   render: (item: T, index: number) => ReactNode
 }) {
   const [shown, setShown] = useKept<number>(`shown:${name}`, initial)
+  const jump = useContext(JumpContext)
+  useLayoutEffect(() => {
+    const at = jump && holds ? items.findIndex((item) => holds(item, jump.id)) : -1
+    const reach = newest ? items.length - at : at + 1
+    if (at >= 0 && reach > shown) setShown(reach)
+  }, [jump])
   const visible = newest ? showLast(items, shown) : showFirst(items, shown)
   const next = Math.min(PANEL_LIMITS.step, visible.hidden)
   const more = visible.hidden > 0 && (
@@ -49,24 +57,40 @@ export function LimitedList<T>({
   )
 }
 
-export function Section({ title, count, action, children }: { title: string; count?: string | number; action?: ReactNode; children?: ReactNode }) {
+/** A part of the page under a title that stays on top while it is read, and folds it. `fold` is unique in the panel. */
+export function Section({ title, fold, count, tools, action, remarks = false, children }: {
+  title: string
+  fold: string
+  count?: ReactNode
+  /** At the title's end while the part is open. */
+  tools?: ReactNode
+  action?: ReactNode
+  /** The remarks are in it: a link to one opens it. */
+  remarks?: boolean
+  children?: ReactNode
+}) {
+  const [open, setOpen] = useKept(`section:${fold}`, true)
+  const jump = useContext(JumpContext)
+  useLayoutEffect(() => { if (jump && remarks) setOpen(true) }, [jump])
+  const box = useRef<HTMLElement>(null)
+  const toggle = () => {
+    setOpen(!open)
+    // Folded from far down, its title stays where it is read.
+    if (open) requestAnimationFrame(() => box.current?.scrollIntoView({ block: 'nearest' }))
+  }
   return (
-    <section className="pr-panel-section" aria-label={title}>
+    <section ref={box} className="pr-panel-section" aria-label={title} data-section={fold}>
       <h3 className="pr-panel-section-title">
-        {title}
-        {count !== undefined && <span className="pr-panel-count">{count}</span>}
+        <button type="button" className="pr-panel-section-toggle" aria-expanded={open} onClick={toggle}>
+          <ChevronDown size={13} strokeWidth={2} aria-hidden="true" className="pr-panel-toggle-chevron" />
+          {title}
+          {count !== undefined && <span className="pr-panel-count">{count}</span>}
+        </button>
+        {open && tools}
         {action}
       </h3>
-      {children}
+      {open && children}
     </section>
-  )
-}
-
-export function ExternalButton({ url, label }: { url: string; label: string }) {
-  return (
-    <button type="button" className="pr-panel-link" title={label} aria-label={label} onClick={() => openExternalUrl(url)}>
-      <ExternalLink size={12} strokeWidth={2} aria-hidden="true" />
-    </button>
   )
 }
 
@@ -131,7 +155,7 @@ export function Description({ of, onEdit }: { of: { body: string; bodyTruncated?
     </button>
   )
   return (
-    <Section title="Description" action={edit}>
+    <Section title="Description" fold="description" action={edit}>
       <Body text={of.body} truncated={of.bodyTruncated === true} url={of.url} />
     </Section>
   )
@@ -152,40 +176,4 @@ export function Body({ text, truncated, url, clip }: { text: string; truncated: 
     </>
   )
   return clip ? <Clipped name={clip}>{content}</Clipped> : content
-}
-
-export const CommentView = memo(function CommentView({ comment, now }: { comment: PullRequestComment; now: number }) {
-  const age = relativeTime(comment.createdAt, now)
-  return (
-    <article className="pr-panel-comment" data-comment-id={comment.id}>
-      <header className="pr-panel-comment-head">
-        <span className="pr-panel-author">{comment.author}</span>
-        {age && <span className="pr-panel-time" title={comment.createdAt}>{age}</span>}
-        {comment.edited && <span className="pr-panel-time">edited</span>}
-        <ExternalButton url={comment.url} label="Open this comment" />
-      </header>
-      <Body text={comment.body} truncated={comment.bodyTruncated} url={comment.url} clip={comment.id} />
-    </article>
-  )
-})
-
-/** The comments under the description, oldest first; a long conversation starts at its newest ones. */
-export function Conversation({ comments, now }: { comments: readonly PullRequestComment[]; now: number }) {
-  return (
-    <Section title="Conversation" count={comments.length}>
-      <LimitedList
-        name="conversation"
-        items={comments}
-        newest
-        noun={{ one: 'comment', many: 'comments' }}
-        className="pr-panel-conversation"
-        label="Conversation"
-        render={(comment) => (
-          <li key={comment.id}>
-            <CommentView comment={comment} now={now} />
-          </li>
-        )}
-      />
-    </Section>
-  )
 }

@@ -300,9 +300,9 @@ function byTime(a: PullRequestComment, b: PullRequestComment): number {
 
 /**
  * Splits a pull request's comments into the conversation and, per file, the threads on its lines.
- * A reply (`inReplyTo`) joins the thread of the comment it answers, however deep the chain; a reply
- * whose parent is not in the list (the host held only the newest line comments) starts a thread of its
- * own. A comment on a file with no line left is `outdated`. Comments are read once and nothing is
+ * A reply (`inReplyTo`) joins the thread of the comment it answers, however deep the chain; replies
+ * whose parent is not in the list (it was deleted, or the host held only the newest line comments) are a
+ * thread of their own. A comment on a file with no line left is `outdated`. Comments are read once and nothing is
  * mutated, so calling it again on a refreshed detail gives the same keys.
  */
 export function groupPullRequestComments(detail: Pick<PullRequestDetail, 'comments'>): PullRequestCommentGroups {
@@ -333,8 +333,16 @@ export function groupPullRequestComments(detail: Pick<PullRequestDetail, 'commen
 
   const threads = new Map<string, PullRequestLineThread>()
   const replies: PullRequestComment[] = []
-  for (const comment of lineComments) {
+  // Replies whose first comment is gone (deleted, or not read) stay together, under the oldest of them.
+  const orphaned = new Map<string, PullRequestComment>()
+  const startOf = (comment: PullRequestComment): PullRequestComment => {
     const root = rootOf(comment)
+    if (root.inReplyTo === null || byId.has(root.inReplyTo)) return root
+    if (!orphaned.has(root.inReplyTo)) orphaned.set(root.inReplyTo, root)
+    return orphaned.get(root.inReplyTo)!
+  }
+  for (const comment of lineComments) {
+    const root = startOf(comment)
     if (root.id === comment.id) {
       threads.set(comment.id, {
         key: comment.id,
@@ -352,7 +360,7 @@ export function groupPullRequestComments(detail: Pick<PullRequestDetail, 'commen
   }
   for (const reply of replies) {
     // The root was seen as a root above, unless the chain looped; then the reply is its own thread.
-    const thread = threads.get(rootOf(reply).id)
+    const thread = threads.get(startOf(reply).id)
     if (thread) {
       thread.replies.push(reply)
     } else {
@@ -392,19 +400,6 @@ export function groupPullRequestComments(detail: Pick<PullRequestDetail, 'commen
     files: [...files.values()].sort((a, b) => compareText(a.path, b.path)),
     lineCommentCount: lineComments.length
   }
-}
-
-/** "Line 14", "Lines 12–14", "Line 14 (old version)" or "Outdated". */
-export function threadLineLabel(thread: Pick<PullRequestLineThread, 'line' | 'startLine' | 'side' | 'outdated'>): string {
-  if (thread.outdated || thread.line === null) return 'Outdated'
-  const range = thread.startLine !== null && thread.startLine < thread.line
-    ? `Lines ${thread.startLine}–${thread.line}`
-    : `Line ${thread.line}`
-  return thread.side === 'LEFT' ? `${range} (old version)` : range
-}
-
-export function commentCountLabel(count: number, truncated = false): string {
-  return `${count}${truncated ? '+' : ''} ${count === 1 && !truncated ? 'comment' : 'comments'}`
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -89,7 +89,7 @@ export function DescriptionEditor({ editing }: { editing: TextEditing }) {
   const area = useRef<HTMLTextAreaElement>(null)
   useEffect(() => { if (draft.focus === 'body') area.current?.focus() }, [draft.focus])
   return (
-    <Section title="Description">
+    <Section title="Description" fold="description">
       {titleOnly ? <p className="pr-panel-note">The description is too long to edit here.</p> : (
         <textarea
           ref={area}
