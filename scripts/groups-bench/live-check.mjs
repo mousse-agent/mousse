@@ -264,10 +264,35 @@ try {
     await desktop.click('Add a bot')
     await until('both choices are there', 20_000, async () => (await items()) === 'Create group bot,Add my bot' || undefined)
     await picture('6b-bots-menu')
+    // From the press to the first frame that shows the dialog, by the window's own clock.
+    await desktop.js(`void (window.groupBotOpened = new Promise((done) => addEventListener('pointerdown', () => {
+      const from = performance.now()
+      const look = () => requestAnimationFrame(() => (document.querySelector('[role=dialog]') ? done(Math.round(performance.now() - from)) : look()))
+      look()
+    }, { capture: true, once: true })))`)
     await desktop.click('Create group bot')
     await until('the Group bot dialog is there', 20_000, async () => /^Add a bot to #/.test(await dialog()) || undefined)
+    const opened = await desktop.js('window.groupBotOpened')
     await picture('6c-create-group-bot')
     await desktop.click('Close')
+    must(opened < 1000, `the dialog took ${opened} ms`)
+    return `dialog ${opened} ms after the press`
+  })
+
+  await check('what a new Group bot can run on is there without a question to the Group server', async () => {
+    const { groups } = await desktop.request('groups.list', {})
+    const { groupId, myMemberId: memberId } = groups.find((g) => g.name === 'Harbour Bakery')
+    const { channels } = await desktop.request('groups.info', { groupId })
+    const at = { groupId, channelId: channels.find((c) => c.name === 'general').channelId, memberId }
+    const timed = (method) => desktop.js(`(async () => {
+      const from = performance.now()
+      await window.mousse.platformRequest.request(${JSON.stringify(method)}, ${JSON.stringify(at)})
+      return Math.round(performance.now() - from)
+    })()`)
+    const choices = await timed('groups.responders.choices')
+    const list = await timed('groups.responders.list')
+    must(choices < 1000, `the choices took ${choices} ms`)
+    return `choices ${choices} ms, list ${list} ms`
   })
 
   await check('one of her own bots joins once, with only what she gave', async () => {
