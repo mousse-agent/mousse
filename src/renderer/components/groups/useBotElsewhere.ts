@@ -19,9 +19,12 @@ export function useBotElsewhere(view: GroupView, botId: string, wanted: boolean,
   const told = useComputersTold()
   const [read, setRead] = useState<{ at: string; found?: Found; failed?: true }>()
   const asks = useRef(0)
+  /** The newest read while it is on its way, and whether a word came since it began. */
+  const reading = useRef<{ ask: number; again: boolean }>(undefined)
   const load = useCallback(async () => {
     const ask = ++asks.current
     if (!wanted) return setRead(undefined)
+    const now = (reading.current = { ask, again: false })
     let found: Found | undefined
     try {
       found = (await window.mousse.platformRequest.request('groups.responders.find' as never, { groupId, channelId, memberId, botId } as never)) as Found
@@ -30,6 +33,7 @@ export function useBotElsewhere(view: GroupView, botId: string, wanted: boolean,
       if ((error as { code?: string } | null)?.code === 'method_not_available') found = {}
     }
     if (ask !== asks.current) return
+    reading.current = undefined
     setRead((before) => {
       if (!found) return { at, failed: true, found: before?.at === at ? before.found : undefined }
       // One that only went offline still runs it: what it said stays in sight, and nothing can be changed. One that this
@@ -39,6 +43,7 @@ export function useBotElsewhere(view: GroupView, botId: string, wanted: boolean,
       const gone = !found.bot && home && found.unchecked?.find((c) => c.node === home.id && c.offline)
       return { at, found: gone ? { ...last, bot: { ...last!.bot!, computer: { ...home, offline: true } } } : found }
     })
+    if (now.again) void load()
   }, [at, wanted, groupId, channelId, memberId, botId])
   useEffect(() => {
     void load()
@@ -46,11 +51,14 @@ export function useBotElsewhere(view: GroupView, botId: string, wanted: boolean,
       asks.current++
     }
   }, [load, revision, told])
-  // A word that comes during a read starts another one, and only the newest answer counts.
+  // Words that come during a read are one more read after it. They never put its answer aside, or a computer that says
+  // something all the time would keep the bot from being shown.
   useEffect(() => {
     if (!wanted) return
     return (window.mousse as Partial<typeof window.mousse> | undefined)?.chats?.onGroupBotsChanged?.(({ node }) => {
-      if (node) void load()
+      if (!node) return
+      if (reading.current?.ask === asks.current) reading.current.again = true
+      else void load()
     })
   }, [load, wanted])
 
