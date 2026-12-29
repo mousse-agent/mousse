@@ -18,6 +18,7 @@ import { useAppStore } from '../../../src/renderer/stores/appStore'
 import { useProfileGroups } from '../../../src/renderer/stores/profileGroups'
 import { atlas } from './atlas'
 import { responders } from './responders'
+import { schedules } from './schedules'
 import { phoneBotReview } from './phoneBot'
 import { useGroupSection, type GroupSection } from '../../../src/renderer/components/groups/groupSection'
 import { atlasChat, posterChat, posterReplies } from './chat'
@@ -91,6 +92,17 @@ if (asked && params.has('unread')) asked.held.get('p-prices')!.conversation.unre
 const replies = chat && !allowed && sampleReplies(chat, timed(posterReplies(now)))
 // The sample service of Group bots: `bots` shows each state, `bot-add` and `bot-edit` open the dialog, `many=1` fills it.
 const sampleBots = responders(api)
+// `view=bots`: schedules in each state. The plus beside the heading opens the dialog.
+const sampleSchedules = schedules()
+if (mode.startsWith('bot')) {
+  const at = (hours: number) => new Date(now + hours * 36e5).toISOString()
+  const base = { revision: '1', botId: 'bot-0', paused: false }
+  sampleSchedules.state.byChannel.set('general', [
+    { ...base, id: 's-1', text: 'Which release steps are still open today?', when: { days: [1, 2, 3, 4, 5], time: '09:00', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }, nextAt: at(15) },
+    { ...base, id: 's-2', text: 'Summarize what shipped this week.', when: { days: [5], time: '17:00', timeZone: 'America/New_York' }, paused: true, pausedReason: 'Its bot is no longer in this channel.' },
+    { ...base, id: 's-3', text: 'Any new bug reports?', when: { days: [0, 1, 2, 3, 4, 5, 6], time: '18:30', timeZone: 'Europe/Berlin' }, nextAt: at(20), skipped: { at: at(-4), reason: 'The Group could not be reached.' } }
+  ])
+}
 useGroupSection.setState({ section: (params.get('part') ?? 'general') as GroupSection })
 // `settings` with part=people, bots, permissions or advanced opens that part, with every control offered.
 if (mode === 'settings') {
@@ -125,6 +137,7 @@ Object.assign(window, {
         if (asked && method === 'groups.hosted.state') return { available: false, linked: false, groupsOwner: 'sample', recoveryScope: '', displayName: '' }
         if (asked && method === 'groups.capabilities') return { capabilities: ['groups.list', ...asked.offered] }
         if (asked?.offered.includes(method as never)) return asked.request(method, input)
+        if (method.startsWith('groups.schedules.')) return sampleSchedules.request(method, input)
         if (method === 'groups.responders.list' && asked) return sampleBots.request(method, input)
         if (chat && method.startsWith('groups.')) return chat.request(method, input)
         if (method === 'groups.bots.notes') return { bots: [] }
