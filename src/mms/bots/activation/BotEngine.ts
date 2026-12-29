@@ -4184,10 +4184,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // Work of a bot whose MCP is on (every bot's is, unless its owner switched it off) reads the owner's servers first
     // when the listing is cold, old or changed (bounded, at most `BOT_MCP_WARM_MS`; a warm one returns at once), so it is
     // offered their tools. A chat turn never waits for them: it is offered the tools of the listing it finds, and a cold
-    // listing is read beside it. The two reads are independent, so they run side by side.
+    // listing is read beside it. The two reads are independent, so they run side by side. A turn in a chat Group does
+    // wait: it is one answer, with no next message whose turn would have them.
     const mcpOn = this.host.mcp && current && !this.defaultsOff(current.botId).mcp ? this.host.mcp : undefined
-    if (mcpOn && current?.lane === 'chat') void mcpOn.warm()
-    const mcp = current?.lane === 'chat' ? undefined : mcpOn
+    const waits = current?.lane !== 'chat' || this.groupQuestions.get(current.id)?.alone === true
+    if (mcpOn && !waits) void mcpOn.warm()
+    const mcp = waits ? mcpOn : undefined
     await Promise.all([
       mcp ? mcp.warm() : undefined,
       // The turn's command sandbox is started once here (kept while it starts), so the turn reads a tested policy; one that

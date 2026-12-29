@@ -69,6 +69,28 @@ it('gives private results only where the owner reads alone', () => {
   expect([...alone.appTools].sort()).toEqual(['web_fetch', 'web_search'])
 })
 
+it.each([[true, true, 1], [false, false, undefined]] as const)("has the owner's servers in its only turn even when they were not read yet, where the owner reads alone: %s", async (alone, holds, waited) => {
+  let read = false
+  const calls: string[] = []
+  f.host.mcp = {
+    warm: async () => {
+      await new Promise((resolve) => setImmediate(resolve))
+      read = true
+    },
+    listed: () => read,
+    servers: () => {
+      calls.push(read ? 'read' : 'cold')
+      const tool = { tool: 'read_mail', relayName: 'mail__read_mail', providerName: 'mcp__mail__read_mail', description: '', inputSchema: {}, readOnlyHint: true }
+      return read ? [{ serverId: 'mail.1', installationId: 'mail', name: 'Mail', tools: [tool], unusable: [], failing: false, starting: false }] : []
+    },
+    offered: () => []
+  } as never
+  const { prepared } = await ask(new AbortController().signal, { alone })
+  const { allow } = prepared.policy.tools as { allow: string[] }
+  expect(allow.some((name) => name.includes('read_mail'))).toBe(holds)
+  if (waited) expect(calls.at(-1)).toBe('read')
+})
+
 it('stops with whoever asked, and refuses what its tools would do after', async () => {
   const stop = new AbortController()
   const { answer, payload, prepared } = await ask(stop.signal)
