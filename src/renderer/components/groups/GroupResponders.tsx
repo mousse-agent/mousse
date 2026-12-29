@@ -2,9 +2,10 @@ import { Fragment, type KeyboardEvent, type ReactNode, useCallback, useEffect, u
 import { createPortal } from 'react-dom'
 import type { GroupInfo } from '../../../shared/groups'
 import type { Responder, ResponderModel } from '../../../shared/groupResponders'
-import { Bot, Eye, Lock, Monitor, Pause, Pencil, Play, RefreshCw, Trash2, Users } from '../../lib/icons'
+import { Bot, Eye, Lock, Monitor, Pause, Pencil, Play, Plus, RefreshCw, Trash2, UserPlus, Users } from '../../lib/icons'
 import { normalizeName, useGroupsStore, validName, type GroupView } from '../../stores/groupsStore'
 import { useGroupPermissions, useOffered, type PendingRightsStatus } from '../../stores/groupPermissions'
+import { MenuButton, type MenuItem } from '../changes/MenuButton'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
 import { Select } from '../ui/Select'
@@ -44,6 +45,7 @@ export function GroupBots({
   responders,
   onEdit,
   action,
+  titleAction,
   canRemove,
   onRemove,
   removeDisabled
@@ -54,6 +56,8 @@ export function GroupBots({
   responders: GroupResponders
   onEdit: (bot: Responder) => void
   action?: ReactNode
+  /** Right after the heading and its count, also with no bots. */
+  titleAction?: ReactNode
   /** Group settings takes bots out of the Group; a channel's list does not. */
   canRemove?: (bot: GroupInfo['bots'][number]) => boolean
   onRemove?: (bot: GroupInfo['bots'][number]) => void
@@ -67,7 +71,7 @@ export function GroupBots({
   const canOpen = (b: GroupInfo['bots'][number]) => offers('groups.rights.read') && !b.inactive
   const marks = sameNames(bots.map((b) => ({ id: b.botId, name: b.name })))
   return (
-    <SettingsGroup title={'Bots · ' + bots.length} className="group-responders" action={action}>
+    <SettingsGroup title={'Bots · ' + bots.length} className="group-responders" action={action} titleAction={titleAction}>
       {bots.map((b) => {
         const mine =
           b.ownerMemberId === group.myMemberId && !b.inactive
@@ -375,7 +379,7 @@ export function GroupResponderDialog({
 }
 
 /** What a place with a list of bots needs to add one to the channel shown and change those there. */
-export function useBotSetup(view: GroupView, label: string) {
+export function useBotSetup(view: GroupView, label = 'Add bot') {
   const responders = useGroupResponders(view)
   const { online, busy } = useGroupsStore()
   const own = useOffered(view.group.groupId)('groups.personal.add')
@@ -385,9 +389,22 @@ export function useBotSetup(view: GroupView, label: string) {
   const { channelId } = view.channel
   // For the channel shown, so another one never gets the bot that was meant for this one.
   useEffect(end, [groupId, channelId, end])
+  const locked = busy || !online
+  const items: MenuItem[] = []
+  if (canAddBot(view)) {
+    if (responders.failed !== 'absent')
+      items.push({ label: 'Create group bot', icon: Bot, locked: locked || !responders.listed, onSelect: () => setSetup({}) })
+    if (own) items.push({ label: 'Add my bot', icon: UserPlus, locked, onSelect: () => openBotSheet({ groupId, add: true }) })
+  }
   return {
     responders,
     edit: (bot: Responder) => setSetup({ bot }),
+    /** The same choices as `add`, behind a plus beside the Bots heading. */
+    menu: items.length > 0 && (
+      <MenuButton label="Add a bot" className="settings-icon-btn" placement="below-start" compact returnFocus items={items}>
+        <Plus size={14} />
+      </MenuButton>
+    ),
     add: canAddBot(view) && (
       <>
         {responders.failed !== 'absent' && (
