@@ -48,7 +48,7 @@ it.each([false, true])('an executing run reports after expiry without a wall car
   // A late schedule_done is harmless: expiry already ended it and owns the quiet line.
   f.bots.tools.schedules.done(turn.payload.threadId, 'Finished after expiry.')
   if (wall) f.bots.raiseWall(row.id, { dispatchN: 1, kind: 'gate', permission: { tool: 'write' }, reason: 'Need write.' })
-  f.automationRuns.report({ threadId: '', activationId: row.id }, 'fyi', 'Checked.')
+  f.automationRuns.report({ threadId: '', activationId: row.id }, { level: 'fyi', summary: 'Checked.' })
   await finish(f, turn.payload, 'completed', { text: 'Checked.' })
   expect(chatOf(f, botId).filter(message => message.activationId === row.id).some(message => message.ask)).toBe(false)
   const report = chatOf(f, botId).find(message => message.kind === 'run_report' && message.text === 'Checked.')

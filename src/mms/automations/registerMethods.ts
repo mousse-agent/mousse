@@ -1,10 +1,10 @@
 import type { Starter } from '../../shared/access'
 import { starterOfCaller } from '../protocol/threadVisibility'
-import { AUTOMATIONS_CAPABILITY, type AutomationIndex, type ManagerTurn } from '../../shared/automations'
+import { AUTOMATIONS_CAPABILITY, type AutomationIndex } from '../../shared/automations'
 import { isId } from '../../shared/net'
 import { isKeyName, MAX_KEY_VALUE_BYTES } from '../../shared/automationKeys'
 import type { ScheduledJob } from '../../shared/types'
-import type { AutomationInbox, InboxCounts, TuningNote } from '../../shared/automationInbox'
+import type { AutomationInbox, InboxCounts, RunAnswer, TuningNote } from '../../shared/automationInbox'
 import type { DraftWho } from './AutomationDrafts'
 import { DomainRpcError, domainObject, type DomainHandlerRegistry } from '../protocol/domainRegistry'
 import { KEYS, jobPaths, type MethodRefs } from '../../shared/bridge/refDeclarations'
@@ -27,21 +27,14 @@ export interface AutomationsDomain {
   resend(jobId: string, occurrenceId: string, starter: Starter): { occurrenceId: string }
   /** Saved keys: their names in the profile's secret store (never values), and storing one typed into a masked field. */
   keys: { list(): string[]; set(name: string, value: string): void }
-  /** Drafts: Turn on (the person's creation), Discard, a blank one to set up by hand, and an answered question. */
+  /** Drafts: Turn on (the person's creation), Discard, an answered question, and Who does it. */
   drafts: {
     turnOn(draftId: string, starter: Starter): ScheduledJob
     discard(draftId: string): void
-    blank(projectId: string | undefined, starter: Starter): ScheduledJob
     answered(draftId: string): void
     /** The person changed Who on a draft's card. */
     setWho(draftId: string, who: DraftWho): ScheduledJob
-    /** The person's Who for the next drafts a manager (the Automation manager, or a bot) writes. */
-    nextWho(botId: string | undefined, who: DraftWho): void
   }
-  /** The Automation manager's hidden thread, made the first time. Its turns work in the project the composer picked. */
-  managerThread(projectId?: string): { id: string }
-  /** How a turn of the manager's thread stands, by its run id; another thread's run reads as unknown. */
-  managerTurn(runId: string): ManagerTurn
   /**
    * The inbox: runs, the Needs you queue, Tuning notes and this month's usage, for who asks (as `index`): a window of
    * this computer gets the other computers' runs too; another computer gets only the runs it may see.
@@ -49,13 +42,12 @@ export interface AutomationsDomain {
   inbox: {
     list(viewer: 'window' | 'computer' | 'local', signal?: AbortSignal): AutomationInbox | Promise<AutomationInbox>
     counts(viewer: 'window' | 'computer' | 'local', signal?: AbortSignal): InboxCounts | Promise<InboxCounts>
-    /** Resolve: every open item of the run. Opening a run never does this. */
+    /** What an ended run said and made, read from its thread. */
+    answer(runId: string): Promise<RunAnswer>
+    /** The person opened an ended run: it is no longer new, and a failure no longer waits. */
+    seen(runId: string, forComputer: boolean): boolean
+    /** "Mark as answered": every open item of the run. */
     resolve(runId: string): number
-    /**
-     * Undo the person's last Resolve; the run it reopened. `runId`: only when the last Resolve is that run's (the one the
-     * page offered). `forComputer`: only a Resolve of a run that computer may see.
-     */
-    undo(runId?: string, forComputer?: boolean): string | undefined
     /** Too noisy / Should have told me: a Tuning note, or taken back when given again. */
     calibrate(runId: string, kind: TuningNote['kind']): TuningNote | undefined
     removeTuning(noteId: string): boolean
@@ -73,10 +65,6 @@ const BY_DRAFT: MethodRefs = { ...KEYS, params: { jobs: ['draftId'] } }
 const DRAFT_TO_JOB: MethodRefs = { ...BY_DRAFT, result: jobPaths('job') }
 /** Who does a draft's work (`who.botId`), answered with the draft's job. */
 const DRAFT_WHO_TO_JOB: MethodRefs = { ...KEYS, params: { jobs: ['draftId'], bots: ['who.botId'] }, result: jobPaths('job') }
-/** Who the next draft a bot (`botId`) or the manager writes is for. */
-const NEXT_WHO: MethodRefs = { ...KEYS, params: { bots: ['botId', 'who.botId'] } }
-/** A blank draft, answered with its job. */
-const NEW_DRAFT: MethodRefs = { ...KEYS, result: jobPaths('job') }
 
 export function registerAutomationMethods(
   domains: DomainHandlerRegistry,
@@ -224,67 +212,6 @@ export function registerAutomationMethods(
       }
     }
   })
-  domains.register({
-    method: 'automations.drafts.nextWho', refs: NEXT_WHO,
-    scope: 'profile',
-    capability: AUTOMATIONS_CAPABILITY,
-    validate: (params): Record<string, unknown> => {
-      const p = domainObject(params ?? {}, ['profileId', 'botId', 'who'])
-      if (p.botId !== undefined && (typeof p.botId !== 'string' || !p.botId || p.botId.length > 256)) throw new DomainRpcError('invalid_params', 'botId is a bot id')
-      return { ...p, who: whoOf(p.who) }
-    },
-    async handle(context, params, binding) {
-      personOnly(context.connection?.clientType)
-      ;(await bound(binding)).drafts.nextWho(params.botId as string | undefined, params.who as DraftWho)
-      return { ok: true }
-    }
-  })
-  domains.register({
-    method: 'automations.drafts.create', refs: NEW_DRAFT,
-    scope: 'profile',
-    capability: AUTOMATIONS_CAPABILITY,
-    validate: (params) => {
-      const p = domainObject(params ?? {}, ['profileId', 'projectId'])
-      if (p.projectId !== undefined && (typeof p.projectId !== 'string' || p.projectId.length > 256)) throw new DomainRpcError('invalid_params', 'projectId is a project id')
-      return p
-    },
-    async handle(context, params, binding) {
-      personOnly(context.connection?.clientType)
-      try {
-        return { job: (await bound(binding)).drafts.blank(params.projectId as string | undefined, starterOfCaller(context.connection)) }
-      } catch (error) {
-        return refused(error)
-      }
-    }
-  })
-  domains.register({
-    method: 'automations.manager.thread', refs: routedRefsOr('automations.manager.thread', KEYS),
-    scope: 'profile',
-    capability: AUTOMATIONS_CAPABILITY,
-    validate: (params) => {
-      const p = domainObject(params ?? {}, ['profileId', 'projectId'])
-      if (p.projectId !== undefined && (typeof p.projectId !== 'string' || p.projectId.length > 256)) throw new DomainRpcError('invalid_params', 'projectId is a project id')
-      return p
-    },
-    async handle(context, params, binding) {
-      if (context.connection?.clientType !== 'gui') throw new DomainRpcError('forbidden', 'The Automation manager is used from a Mousse window.')
-      return { threadId: (await bound(binding)).managerThread(params.projectId as string | undefined || undefined).id }
-    }
-  })
-  domains.register({
-    method: 'automations.manager.turn', refs: routedRefsOr('automations.manager.turn', KEYS),
-    scope: 'profile',
-    capability: AUTOMATIONS_CAPABILITY,
-    validate: (params) => {
-      const p = domainObject(params ?? {}, ['profileId', 'runId'])
-      if (typeof p.runId !== 'string' || !p.runId.startsWith('run:') || p.runId.length > 512) throw new DomainRpcError('invalid_params', 'runId is a run id')
-      return p
-    },
-    async handle(context, params, binding) {
-      if (context.connection?.clientType !== 'gui') throw new DomainRpcError('forbidden', 'The Automation manager is used from a Mousse window.')
-      return { turn: (await bound(binding)).managerTurn(params.runId as string) }
-    }
-  })
   // ── The inbox ──
   const runIdOf = (params: unknown, extra: string[] = []) => {
     const p = domainObject(params ?? {}, ['profileId', 'runId', ...extra])
@@ -326,6 +253,25 @@ export function registerAutomationMethods(
     }
   })
   domains.register({
+    method: 'automations.inbox.answer', refs: routedRefsOr('automations.inbox.answer', KEYS),
+    scope: 'profile',
+    capability: AUTOMATIONS_CAPABILITY,
+    validate: (params) => runIdOf(params),
+    async handle(_context, params, binding) {
+      return (await bound(binding)).inbox.answer(params.runId as string)
+    }
+  })
+  domains.register({
+    method: 'automations.inbox.seen', refs: routedRefsOr('automations.inbox.seen', KEYS),
+    scope: 'profile',
+    capability: AUTOMATIONS_CAPABILITY,
+    validate: (params) => runIdOf(params),
+    async handle(context, params, binding) {
+      notBridge(context.connection)
+      return { seen: (await bound(binding)).inbox.seen(params.runId as string, Boolean(context.connection?.bridgeCaller)) }
+    }
+  })
+  domains.register({
     method: 'automations.inbox.resolve', refs: routedRefsOr('automations.inbox.resolve', KEYS),
     scope: 'profile',
     capability: AUTOMATIONS_CAPABILITY,
@@ -333,23 +279,6 @@ export function registerAutomationMethods(
     async handle(context, params, binding) {
       notBridge(context.connection)
       return { resolved: (await bound(binding)).inbox.resolve(params.runId as string) }
-    }
-  })
-  domains.register({
-    method: 'automations.inbox.undo', refs: routedRefsOr('automations.inbox.undo', KEYS),
-    scope: 'profile',
-    capability: AUTOMATIONS_CAPABILITY,
-    validate: (params) => {
-      const p = domainObject(params ?? {}, ['profileId', 'runId'])
-      if (p.runId !== undefined) runIdOf(params)
-      return p
-    },
-    async handle(context, params, binding) {
-      notBridge(context.connection)
-      // The Resolve the page offered, when it names it; from another computer, only one of a run it may see.
-      const offered = typeof params.runId === 'string' ? params.runId : undefined
-      const runId = (await bound(binding)).inbox.undo(offered, Boolean(context.connection?.bridgeCaller))
-      return runId ? { runId } : {}
     }
   })
   domains.register({

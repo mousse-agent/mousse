@@ -353,18 +353,15 @@ export class MousseMainService extends MmsProfileServices {
         drafts: {
           turnOn: (draftId, starter) => services.automationDrafts.turnOn(draftId, starter),
           discard: (draftId) => services.automationDrafts.discard(draftId),
-          blank: (projectId, starter) => services.automationDrafts.blank(projectId, starter),
           answered: (draftId) => services.automationDrafts.answered(draftId),
-          setWho: (draftId, who) => services.automationDrafts.setWho(draftId, who),
-          nextWho: (botId, who) => services.automationDrafts.nextWho(botId ? { botId } : {}, who)
+          setWho: (draftId, who) => services.automationDrafts.setWho(draftId, who)
         },
-        managerThread: (projectId) => services.automationManagerThread(projectId),
-        managerTurn: (runId) => services.automationManagerTurn(runId),
         inbox: {
           list: (viewer, signal) => viewer === 'window' ? services.automationInboxForWindow(signal) : viewer === 'computer' ? services.automationInboxForComputer() : services.automationInbox(),
           counts: (viewer, signal) => viewer === 'window' ? services.automationInboxCountsForWindow(signal) : viewer === 'computer' ? services.automationInboxCountsForComputer() : services.automationInboxCounts(),
+          answer: (runId) => services.automationRunAnswer(runId),
+          seen: (runId, forComputer) => services.automationRuns?.seen(runId, forComputer ? (run) => services.inboxRunShared(run) : undefined) ?? false,
           resolve: (runId) => services.automationRuns?.resolve(runId) ?? 0,
-          undo: (runId, forComputer) => services.automationRuns?.undo({ ...(runId ? { runId } : {}), ...(forComputer ? { only: (run: string) => services.inboxRunShared(run) } : {}) }),
           calibrate: (runId, kind) => {
             if (!services.automationRuns) throw new Error('The automations inbox is not available in this profile.')
             return services.automationRuns.calibrate(runId, kind)

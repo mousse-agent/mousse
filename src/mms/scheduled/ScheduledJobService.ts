@@ -62,7 +62,7 @@ export interface ScheduledBotRunner {
  */
 export interface ScheduledRunLedger {
   begin(input: { jobId: string; jobName: string; occurrenceKey: string; projectId?: string; botId?: string; activationId?: string; state?: 'queued' | 'running' }): unknown
-  update(jobId: string, occurrenceKey: string, patch: { threadId?: string; engineRunId?: string; state?: InboxRunState; until?: string }): void
+  update(jobId: string, occurrenceKey: string, patch: { threadId?: string; engineRunId?: string; turnId?: string; state?: InboxRunState; until?: string }): void
   finish(input: { jobId: string; occurrenceKey: string; jobName?: string; projectId?: string; botId?: string; failed: boolean; silent?: boolean; error?: string; threadId?: string }): { level?: RunLevel; summary?: string }
 }
 
@@ -1057,7 +1057,8 @@ export class ScheduledJobService extends EventEmitter {
             throw new Error('Scheduled claim was lost before its run was recorded')
           }
           this.record('admitted', (ledger) => ledger.update(job.id, occurrenceKey, { engineRunId: runId }))
-        }
+        },
+        onTurn: (turnId) => this.record('turn', (ledger) => ledger.update(job.id, occurrenceKey, { turnId }))
       })
 
       // After external work: verify claim is still current before any side effects.

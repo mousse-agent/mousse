@@ -23,8 +23,8 @@ export function threadEventsOfOccurrence(occurrenceKey: string | undefined): Thr
 }
 
 const PHRASE: Record<ThreadEventKind, string> = {
-  checks_failed: 'checks failed',
-  checks_passed: 'checks passed',
+  checks_failed: 'checks fail',
+  checks_passed: 'checks pass',
   review: 'gets a review',
   comment: 'gets a comment'
 }
@@ -41,7 +41,7 @@ export function eventNouns(kinds: readonly ThreadEventKind[]): string {
   return THREAD_EVENT_KINDS.filter((kind) => kinds.includes(kind)).map((kind) => NOUN[kind]).join(', ')
 }
 
-/** "#712 gets a review", "#712 checks failed", "#712 gets activity" (all four), "#712: review, comment". */
+/** "#712 gets a review", "#712 checks fail", "#712 gets activity" (all four), "#712: review, comment". */
 export function threadEventText(number: number, kinds: readonly ThreadEventKind[]): string {
   const chosen = THREAD_EVENT_KINDS.filter((kind) => kinds.includes(kind))
   if (chosen.length === THREAD_EVENT_KINDS.length) return `#${number} gets activity`
@@ -53,8 +53,8 @@ export function threadEventText(number: number, kinds: readonly ThreadEventKind[
 export const THREAD_EVENT_CHOICES: ReadonlyArray<{ value: string; label: string; events: ThreadEventKind[] }> = [
   { value: 'review', label: 'Gets a review', events: ['review'] },
   { value: 'comment', label: 'Gets a comment', events: ['comment'] },
-  { value: 'checks_failed', label: 'Checks failed', events: ['checks_failed'] },
-  { value: 'checks_passed', label: 'Checks passed', events: ['checks_passed'] },
+  { value: 'checks_failed', label: 'Checks fail', events: ['checks_failed'] },
+  { value: 'checks_passed', label: 'Checks pass', events: ['checks_passed'] },
   { value: 'any', label: 'Any of these', events: [...THREAD_EVENT_KINDS] }
 ]
 
