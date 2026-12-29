@@ -152,6 +152,14 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     sources: ['src/shared/pullRequestText.ts', 'src/renderer/components/PullRequestMarkdown.tsx']
   },
   {
+    label: 'Attachments in pull requests and issues (GitHub)',
+    kind: 'contacted',
+    hosts: ['private-user-images.githubusercontent.com'],
+    when: 'When the pull request panel shows a description or comment with an image or video attached on GitHub, in a private repository too.',
+    sends: 'a request for the file at the address GitHub gave your sign-in for it, which stops working after a few minutes.',
+    sources: ['src/shared/pullRequestText.ts']
+  },
+  {
     label: 'Providers you set up',
     kind: 'contacted',
     hosts: ['api.anthropic.com', 'api.openai.com', 'auth.openai.com', 'opencode.ai', 'grok.com', 'cli-chat-proxy.grok.com', 'api.x.ai', 'ai-gateway.vercel.sh', 'openrouter.ai'],
