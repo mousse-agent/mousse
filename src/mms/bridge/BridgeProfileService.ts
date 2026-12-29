@@ -49,7 +49,7 @@ import { BotRouter } from './routed/BotRouter'
 import { REMOTE_BOTS_DB, SqliteRemoteBots } from './routed/remoteBotStore'
 import { RemoteAutomations } from './routed/remoteAutomations'
 import { RoutedStaging } from './routed/staging'
-import type { ComputerGroupMethod } from '../../shared/bridge/computerGroups'
+import type { ComputerGroupMethod, ComputerResponderMethod } from '../../shared/bridge/computerGroups'
 import { routedNetMethod, type RoutedReply } from '../../shared/bridge/routed'
 import { isBotLiveKind, type LivePosition, type LiveSubject } from '../../shared/bridge/live'
 import type { Channel } from '../netEngine/session/transport'
@@ -321,6 +321,7 @@ export class BridgeProfileService {
     // (`docs/plans/groups-add-bot-from-any-computer.md`).
     const computerGroups = new ComputerGroupRoutes({
       groups: () => services.groups,
+      responders: () => services.servedResponders,
       rpc: rt.rpc,
       access: rt.access,
       devices,
@@ -881,10 +882,10 @@ export class BridgeProfileService {
   computerGroupVersion(node: NodeId, signal?: AbortSignal): Promise<number | undefined> {
     return this.router.client.computerGroupVersion(node, signal)
   }
-  /** Calls one of `COMPUTER_GROUP_METHODS` on `node` without going through `ROUTED_METHODS`. */
+  /** Calls one of `COMPUTER_GROUP_METHODS` or `COMPUTER_RESPONDER_METHODS` on `node` without going through `ROUTED_METHODS`. */
   callComputerGroup(
     node: NodeId,
-    method: ComputerGroupMethod,
+    method: ComputerGroupMethod | ComputerResponderMethod,
     params: Record<string, unknown>,
     options?: { deadlineMs?: number; signal?: AbortSignal }
   ): Promise<RoutedReply> {

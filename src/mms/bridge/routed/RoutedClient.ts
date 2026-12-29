@@ -1,7 +1,7 @@
 import { ACCESS_VERSION } from '../../../shared/access'
 import { NetError, newId, type NodeId, type RpcId } from '../../../shared/net'
 import { busyError } from '../../../shared/net/busy'
-import { COMPUTER_GROUP_METHODS, type ComputerGroupMethod } from '../../../shared/bridge/computerGroups'
+import { COMPUTER_GROUP_METHODS, COMPUTER_RESPONDER_METHODS, type ComputerGroupMethod, type ComputerResponderMethod } from '../../../shared/bridge/computerGroups'
 import {
   ROUTED_AGENT_KEY,
   ROUTED_RUN_WAIT_DEADLINE_MS,
@@ -385,17 +385,17 @@ export class RoutedClient {
   }
 
   /**
-   * Calls one of the two same-account computer Group methods (`COMPUTER_GROUP_METHODS`) without going through
+   * Calls a same-account computer Group method (`COMPUTER_GROUP_METHODS`, `COMPUTER_RESPONDER_METHODS`) without going through
    * `ROUTED_METHODS` or the 30s reconnect loop: the asking-side store owns durable retry with the exact same `opId`.
    * Returns the raw `RoutedReply` envelope so callers handle `not_in_group` / `not_available` directly.
    */
   async callComputerGroup(
     node: NodeId,
-    method: ComputerGroupMethod,
+    method: ComputerGroupMethod | ComputerResponderMethod,
     params: Record<string, unknown>,
     options: { deadlineMs?: number; signal?: AbortSignal } = {}
   ): Promise<RoutedReply> {
-    if (!COMPUTER_GROUP_METHODS.includes(method))
+    if (!([...COMPUTER_GROUP_METHODS, ...COMPUTER_RESPONDER_METHODS] as string[]).includes(method))
       throw new DomainRpcError('not_available_remotely', `${method} is not available from another computer.`)
     const computer = this.deps.computer(node)
     const status = this.deps.status?.(node)
@@ -417,7 +417,7 @@ export class RoutedClient {
     const versions = await this.guard(node, session, computer, () => this.infoWithSignal(node, session, asked))
     if ((versions?.routed?.[method] ?? 0) < 1)
       return { ok: false, error: { code: 'not_available', message: 'This request is unavailable.' } }
-    const adds = method === 'groups.computer.personal.add'
+    const adds = method === 'groups.computer.personal.add' || method === 'groups.computer.responders.save'
     try {
       const reply = await session.rpc(routedNetMethod(method), params, {
         id: newId('rpc'),

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ComputerGroupRoutes, type ComputerGroupPeer } from '../../../../src/mms/bridge/routed/computerGroups'
 import { BotPrivacyStore } from '../../../../src/mms/bots/definitions/BotSwitchStore'
 import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
-import { COMPUTER_GROUP_METHODS } from '../../../../src/shared/bridge/computerGroups'
+import { COMPUTER_GROUP_METHODS, COMPUTER_RESPONDER_METHODS } from '../../../../src/shared/bridge/computerGroups'
 import { ROUTED_METHODS, routedNetMethod, routedVersions, type RoutedReply } from '../../../../src/shared/bridge/routed'
 import { GROUP_PERMISSION_METHODS } from '../../../../src/shared/groupPermissions'
 import { newId, type NodeId } from '../../../../src/shared/net'
@@ -56,8 +56,14 @@ async function setup() {
     computerAvailable: vi.fn(async () => true),
     computerRequest: vi.fn(async (method: string, _raw: unknown, peer: ComputerGroupPeer): Promise<unknown> => (peers.push(peer), { method }))
   }
+  const responders = {
+    available: vi.fn(() => true),
+    request: vi.fn(async (method: string, _raw: unknown, peer: ComputerGroupPeer): Promise<unknown> => (peers.push(peer), { method }))
+  }
+  const setup: { on: boolean } = { on: false }
   const routes = new ComputerGroupRoutes({
     groups: () => groups,
+    responders: () => (setup.on ? responders : undefined),
     rpc: f.targetRpc,
     access: f.access,
     devices: f.devices,
@@ -72,7 +78,7 @@ async function setup() {
   const call = (method: string, params: Record<string, unknown> = { groupId: 'g' }) =>
     f.caller().rpc(routedNetMethod(method), params, { id: newId('rpc'), deadlineMs: 20_000 }) as Promise<RoutedReply>
   const caller = { source: 'engine', node: f.callerNode, user: f.targetIdentity.self()!.user, grant: 'grant-1', endpoint: 'e' } as never
-  return { f, peersMap, privateBots, peers, groups, routes, call, caller, pairingsChanged: () => listeners.forEach((tell) => tell()) }
+  return { f, peersMap, privateBots, peers, groups, responders, setup, routes, call, caller, pairingsChanged: () => listeners.forEach((tell) => tell()) }
 }
 
 describe("a same-account computer's routed gate", () => {
@@ -243,6 +249,72 @@ describe("a same-account computer's routed gate", () => {
       throw new DomainRpcError('not_in_group', 'private')
     })
     expect(await t.call(LIST)).toEqual(NOT)
+  })
+})
+
+describe('setting up a Group bot that this computer runs', () => {
+  const [CHOICES, SAVE] = COMPUTER_RESPONDER_METHODS
+  const start = async () => {
+    const t = await setup()
+    t.setup.on = true
+    return t
+  }
+
+  it('is offered and answered only with Full, and apart from adding a personal bot', async () => {
+    const t = await start()
+    expect(await t.routes.versions(t.caller)).toMatchObject({ [CHOICES]: 1, [SAVE]: 1 })
+    t.groups.computerAvailable.mockResolvedValue(false)
+    expect(await t.routes.versions(t.caller)).toEqual({ [CHOICES]: 1, [SAVE]: 1 })
+    expect(await t.call(SAVE)).toEqual({ ok: true, result: { method: SAVE } })
+    expect(t.groups.computerRequest).not.toHaveBeenCalled()
+    t.responders.available.mockReturnValue(false)
+    expect(await t.routes.versions(t.caller)).toEqual({})
+    expect(await t.call(SAVE)).toEqual(NOT)
+    t.responders.available.mockReturnValue(true)
+    for (const level of ['read', 'off'] as const) {
+      allow(t.f.devices, t.f.callerNode, level)
+      expect(await t.routes.versions(t.caller)).not.toHaveProperty([SAVE])
+      for (const method of COMPUTER_RESPONDER_METHODS) await expect(t.call(method)).rejects.toMatchObject({ code: 'forbidden' })
+    }
+    t.f.devices.forget([t.f.callerNode])
+    await expect(t.call(SAVE)).rejects.toMatchObject({ code: 'forbidden' })
+    expect(t.responders.request).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses another account even with Full', async () => {
+    const t = await start()
+    t.peersMap.clear()
+    for (const method of COMPUTER_RESPONDER_METHODS) expect(await t.call(method)).toEqual(NOT)
+    expect(t.responders.request).not.toHaveBeenCalled()
+  })
+
+  it('stops what is on its way once Full ends, and says that a save may have happened', async () => {
+    const t = await start()
+    for (const [method, said] of [[CHOICES, 'not_available'], [SAVE, 'outcome_uncertain']] as const) {
+      allow(t.f.devices, t.f.callerNode, 'full')
+      t.responders.request.mockImplementationOnce(async (_method, _raw, peer) => {
+        expect(peer.evidence()).toBeDefined()
+        allow(t.f.devices, t.f.callerNode, 'read')
+        expect(peer.evidence()).toBeUndefined()
+        return { botId: 'a'.repeat(32) }
+      })
+      expect(await t.call(method)).toMatchObject({ ok: false, error: { code: said } })
+    }
+  })
+
+  it('names a refusal, and calls every other failure of a save uncertain without its words', async () => {
+    const t = await start()
+    const say = async (method: string, error: unknown) => {
+      t.responders.request.mockRejectedValueOnce(error)
+      const reply = await t.call(method)
+      expect(JSON.stringify(reply)).not.toContain('private')
+      return reply.ok ? 'ok' : reply.error.code
+    }
+    for (const code of ['unsupported', 'access_denied', 'stale_revision', 'unprotected', 'not_in_group', 'not_available'])
+      expect(await say(SAVE, new DomainRpcError(code, 'private'))).toBe(code)
+    for (const error of [new DomainRpcError('unavailable', 'private'), new DomainRpcError('timeout', 'private'), new Error('private')])
+      expect(await say(SAVE, error)).toBe('outcome_uncertain')
+    expect(await say(CHOICES, new DomainRpcError('unavailable', 'private'))).toBe('not_available')
   })
 })
 
