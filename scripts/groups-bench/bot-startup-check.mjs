@@ -352,8 +352,12 @@ async function runSplitReplyScenario() {
         await desktop.request('bots.permissions.set', { botId: mousseBotId, permissionId: perm.id, enabled: true })
       }
     }
-    const beforePrivate = await desktop.request('bots.chat.list', { botId: mousseBotId, limit: 50 })
-    priorPrivateSeq = (beforePrivate?.messages ?? []).reduce((max, m) => Math.max(max, m.seq ?? 0), 0)
+    // bots.create posts the bot's first message in the background; wait for it before recording priorPrivateSeq.
+    const beforePrivate = await until('the bot posts its first private message', 30_000, async () => {
+      const list = await desktop.request('bots.chat.list', { botId: mousseBotId, limit: 50 })
+      return list?.messages?.some((m) => m.author === 'bot') ? list : undefined
+    })
+    priorPrivateSeq = (beforePrivate.messages ?? []).reduce((max, m) => Math.max(max, m.seq ?? 0), 0)
 
     await desktop.click('Channel info')
     await desktop.click('Add a bot')
@@ -372,24 +376,36 @@ async function runSplitReplyScenario() {
     await sleep(1500)
     assertKeyringAccepted()
 
-    await desktop.request('groups.send', {
+    const questionText = `@${BOT} please save a note and reply ${SPLIT_TRIGGER}`
+    const sent = await desktop.request('groups.send', {
       groupId,
       channelId: generalId,
       clientMessageId: id(),
-      text: `@${BOT} please save a note and reply ${SPLIT_TRIGGER}`,
+      text: questionText,
       mentions: [botId]
     })
     const page = await until('two split replies appear in #general', 60_000, async () => {
       const now = await desktop.request('groups.open', { groupId, channelId: generalId })
       return now.messages.filter((m) => m.botId === botId).length >= 2 ? now : undefined
     })
-    const replies = page.messages.filter((m) => m.botId === botId).map((m) => m.text.trim())
+    const botMessages = page.messages.filter((m) => m.botId === botId)
+    const replies = botMessages.map((m) => m.text.trim())
     must(JSON.stringify(replies) === JSON.stringify(['one', 'two']), `expected ["one","two"], saw ${JSON.stringify(replies)}`)
+    const questionId = sent?.messageId ?? page.messages.find((m) => !m.botId && m.text.trim() === questionText)?.messageId
+    if (questionId && botMessages.some((m) => m.replyTo !== undefined)) {
+      for (const reply of botMessages) {
+        must(reply.replyTo === questionId, `expected replyTo ${questionId}, saw ${String(reply.replyTo)}`)
+      }
+    }
     const toolCalls = existsSync(toolLog) ? readFileSync(toolLog, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []
     must(toolCalls.length === 1, `expected exactly 1 bench_note tool call, saw ${toolCalls.length}`)
     const afterPrivate = await desktop.request('bots.chat.list', { botId: mousseBotId, limit: 50 })
-    const leaked = (afterPrivate?.messages ?? []).filter((m) => (m.seq ?? 0) > priorPrivateSeq)
-    must(!leaked.length, `expected nothing in bot private chat, saw ${leaked.length} message(s)`)
+    const allPrivate = afterPrivate?.messages ?? []
+    const leaked = allPrivate.filter((m) => (m.seq ?? 0) > priorPrivateSeq)
+    must(!leaked.length, `expected nothing new in bot private chat, saw ${leaked.length} message(s)`)
+    const forbidden = new Set([questionText, 'one', 'two', SPLIT_TRIGGER])
+    const leakedText = allPrivate.filter((m) => forbidden.has((m.text ?? '').trim()))
+    must(!leakedText.length, `expected no Group text in bot private chat, saw ${leakedText.length} match(es)`)
     await picture('split-reply')
   }, { stops: true })
 }
