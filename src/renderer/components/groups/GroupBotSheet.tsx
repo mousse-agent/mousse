@@ -13,6 +13,7 @@ import { DelayedLoader } from '../ui/DelayedLoader'
 import { Modal } from '../ui/Modal'
 import { Select } from '../ui/Select'
 import { Checkbox } from '../ui/Tick'
+import { AboutPage } from '../bots/AgentSettingsParts'
 import { BotFace } from '../bots/face/BotFace'
 import { ChipPicker, type ChipItem } from './ChipPicker'
 import { RosterAvatar } from './GroupEditors'
@@ -23,10 +24,19 @@ import { GroupFact } from './GroupPane'
 import { abilityWords, CANT_CONFIRM, CHANGED_AT_ONCE, GROUP_CHANGED, refusedWords } from './groupNotices'
 import { sameNames } from './sameNames'
 
-/** The bot whose sheet is open, or that one of this person's own is being added: here, or as asked for on their phone. */
-type SheetAt = { groupId: string; botId: string } | { groupId: string; add: true } | { groupId: string; reviewId: string }
+/** A page of a bot's Agent settings (`GroupBotSettings`), in place of its list. */
+export type BotPage = 'use' | 'prompt'
+/** The bot whose settings are open, or that one of this person's own is being added: here, or as asked for on their phone. */
+type SheetAt = { groupId: string; botId: string; page?: BotPage } | { groupId: string; add: true } | { groupId: string; reviewId: string }
 export const useBotSheet = create<{ at?: SheetAt; adding?: boolean; addingOn?: string }>(() => ({}))
 export const openBotSheet = (at: SheetAt | undefined) => useBotSheet.setState({ at, adding: false, addingOn: undefined })
+/** Whether a bot's Agent settings are open in this Group. */
+export const useBotSettingsOpen = (groupId: string) => useBotSheet(({ at }) => !!at && 'botId' in at && at.groupId === groupId)
+/** Closes a bot's Agent settings, and nothing that is being added. */
+export function closeBotSettings() {
+  const { at } = useBotSheet.getState()
+  if (at && 'botId' in at) openBotSheet(undefined)
+}
 onPermissionsForgotten(({ account }) => {
   if (account && useBotSheet.getState().at) openBotSheet(undefined)
 })
@@ -559,7 +569,8 @@ export function SheetFrame({ title, busy, footer, onClose, children }: { title: 
   )
 }
 
-function EditSheet({ view, botId, onClose }: { view: GroupView; botId: string; onClose(): void }) {
+/** Who can use a bot and what it covers: the Can use page of its Agent settings. Saving goes back to the list. */
+export function GroupBotAccess({ view, botId, onClose }: { view: GroupView; botId: string; onClose(): void }) {
   const { groupId } = view.group
   const online = useGroupsStore((s) => s.online)
   const offers = useOffered(groupId)
@@ -690,11 +701,11 @@ function EditSheet({ view, botId, onClose }: { view: GroupView; botId: string; o
               : ''
   const shownAlert = problem || (outdated ? CHANGED_AT_ONCE : '') || pendingMessage
   return (
-    <SheetFrame
-      title={bot.name}
-      busy={busy}
-      onClose={close}
-      footer={
+    <AboutPage
+      id="use"
+      title="Can use"
+      onBack={close}
+      footer={(outdated || pendingFailed || canEdit) && (
         <>
           {(outdated || pendingFailed) && (
             <button type="button" className="settings-btn" onClick={seeNewVersion}>
@@ -721,8 +732,9 @@ function EditSheet({ view, botId, onClose }: { view: GroupView; botId: string; o
             </button>
           )}
         </>
-      }
+      )}
     >
+      <div className="group-bot-access">
       {!form || !displayRights ? (
         <>
           {pendingRefused && <p ref={alert} role="alert">{refusedWords(pending?.code ?? 'access_denied')}</p>}
@@ -805,7 +817,8 @@ function EditSheet({ view, botId, onClose }: { view: GroupView; botId: string; o
           )}
         </>
       )}
-    </SheetFrame>
+      </div>
+    </AboutPage>
   )
 }
 
@@ -1268,6 +1281,7 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
   )
 }
 
+/** The dialog that adds one of this person's own bots. */
 export function GroupBotSheet({ view }: { view: GroupView }) {
   const at = useBotSheet((s) => s.at)
   const adding = useBotSheet((s) => s.adding)
@@ -1278,11 +1292,10 @@ export function GroupBotSheet({ view }: { view: GroupView }) {
   useEffect(() => {
     if (at && !here) close()
   }, [at, here, close])
-  // `GroupPhoneBot` shows that one.
-  if (!here || 'reviewId' in here) return null
-  if ('add' in here) {
+  // `GroupPhoneBot` and `GroupBotSettings` show the others.
+  if (here && 'add' in here) {
     const offered = offers('groups.personal.add')
     return offered || adding ? <AddSheet view={view} onClose={close} offered={offered} /> : null
   }
-  return offers('groups.rights.read') ? <EditSheet key={here.botId} view={view} botId={here.botId} onClose={close} /> : null
+  return null
 }
