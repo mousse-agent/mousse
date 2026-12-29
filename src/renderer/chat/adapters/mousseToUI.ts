@@ -702,13 +702,13 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
     // And for what Mousse told the agent about work it asked to hear about (`notify`).
     const settleNotice = msg.role === 'user' && msg.settleNotice?.length ? msg.settleNotice : undefined
     if (settleNotice) base.metadata = { ...(base.metadata as object | undefined), settleNotice }
-    if (msg.role === 'user' && !seenUserPrompt && !subagentNotice && !backgroundNotice && !settleNotice) {
-      seenUserPrompt = true
-      base.metadata = { ...(base.metadata as object | undefined), firstUser: true }
-    }
     if (msg.role === 'assistant' && msg.scheduledRun) base.metadata = { ...(base.metadata as object | undefined), scheduledRun: msg.scheduledRun }
     if (!displayText.trim() && !msg.images?.length && extraFiles.length === 0 && references.length === 0 && !subagentNotice && !backgroundNotice && !settleNotice && !handed.length) {
       continue
+    }
+    if (msg.role === 'user' && !seenUserPrompt && !subagentNotice && !backgroundNotice && !settleNotice) {
+      seenUserPrompt = true
+      base.metadata = { ...(base.metadata as object | undefined), firstUser: true }
     }
     // Fold exact-duplicate consecutive assistant text (provider double-adds,
     // persisted twins). Both sides must be settled: a streaming partial can

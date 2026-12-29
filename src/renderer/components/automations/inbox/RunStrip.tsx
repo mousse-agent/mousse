@@ -5,6 +5,7 @@ import { useMemo } from 'react'
 import type { AutomationItem } from '../../../../shared/automations'
 import { canResolveRun, resolvedRun, type InboxRun, type TuningNote } from '../../../../shared/automationInbox'
 import { Check, ExternalLink, GitMerge, Play, Undo2 } from '../../../lib/icons'
+import { errorText } from '../../../lib/errorText'
 import { createPersonalBotsClient } from '../../../services/personalBotsClient'
 import { useAppStore } from '../../../stores/appStore'
 import { clearViewedPullRequest } from '../../../stores/pullRequestStore'
@@ -72,7 +73,9 @@ function Strip({ run, jobRuns, automation, tuning, undoRunId }: {
         await window.mousse.scheduled.pause(automation.id)
       }
     }
-    void work().then(() => refreshInbox(), () => refreshInbox())
+    void work()
+      .catch((cause) => useInboxStore.setState({ actionError: errorText(cause) }))
+      .finally(() => { void refreshInbox() })
   }
 
   const menuItems: RowMenuItem[] = []

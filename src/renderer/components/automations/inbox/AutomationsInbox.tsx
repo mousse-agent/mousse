@@ -104,6 +104,17 @@ export function AutomationsInbox({ active }: { active: boolean }) {
   const openRunRecord = runs.find((run) => run.id === openRunId)
   const metaOf = (jobId: string) => inbox?.meta.find((entry) => entry.jobId === jobId)
 
+  // Keep cursor in sync when openRunId changes externally (e.g. RunStrip's inline switcher) or its row collapses.
+  const lastSyncedOpenRef = useRef<string | null>(openRunId)
+  useEffect(() => {
+    const openChanged = openRunId !== lastSyncedOpenRef.current
+    lastSyncedOpenRef.current = openRunId
+    const cursorMissing = Boolean(cursor && !rows.some((row) => rowKey(row) === cursor))
+    if (!openRunId || (!openChanged && !cursorMissing)) return
+    const match = rows.find((row) => rowMatchesRunId(row, openRunId))
+    if (match) setCursor(rowKey(match))
+  }, [openRunId, rows, cursor])
+
   // A run opens beside the list as soon as there is one (the first that needs the person, else the newest), and a
   // filter that hides the open run opens its own first run.
   useEffect(() => {
@@ -188,10 +199,10 @@ export function AutomationsInbox({ active }: { active: boolean }) {
       <aside className="inbox-list" aria-label="Runs">
         <div className="inbox-nav">
           <div className="inbox-seg" role="tablist" aria-label="Automations view">
-            <button type="button" role="tab" className="inbox-seg-btn" aria-selected={pane !== 'manage'} onClick={() => { if (pane === 'manage') closePane() }}>
+            <button type="button" role="tab" className="inbox-seg-btn" aria-selected={pane === 'run'} onClick={() => { if (pane !== 'run') closePane() }}>
               Inbox
             </button>
-            <button type="button" role="tab" className="inbox-seg-btn" data-testid="inbox-manage-btn" aria-selected={pane === 'manage'} aria-pressed={pane === 'manage'} title="Manage automations" onClick={() => (pane === 'manage' ? closePane() : openManage())}>
+            <button type="button" role="tab" className="inbox-seg-btn" data-testid="inbox-manage-btn" aria-selected={pane === 'manage'} title="Manage automations" onClick={() => (pane === 'manage' ? closePane() : openManage())}>
               Automations
             </button>
           </div>

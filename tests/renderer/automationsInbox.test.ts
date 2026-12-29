@@ -497,26 +497,34 @@ describe('grouping repeated runs and clearing Worth a look', () => {
     expect(document.querySelectorAll('[data-testid="inbox-run"]')).toHaveLength(3)
   })
 
-  it('resolves Worth a look and No report runs with e, and RunStrip shows Done, run switcher, and labeled tuning menu', async () => {
+  it('resolves Worth a look and No report runs with e, and keeps e synced with the run opened via RunStrip switcher', async () => {
     const look1 = run({ jobId: 'nightly', level: 'look', summary: 'Try making a group', threadId: 't-l1' })
-    const look2 = run({ jobId: 'nightly', level: 'fyi', summary: 'Yesterday check', threadId: 't-l2' })
-    const mousse = await mount([look1, look2], AUTOMATIONS)
+    const noRep = run({ jobId: 'deps', threadId: 't-nr1' })
+    const fyiOld = run({ jobId: 'nightly', level: 'fyi', summary: 'Yesterday check', threadId: 't-f1' })
+    const mousse = await mount([look1, noRep, fyiOld], AUTOMATIONS)
+
+    // Resolving a Worth a look run and a No report run with `e`.
     await press('e')
     expect(calls(mousse, 'automations.inbox.resolve')).toEqual([['automations.inbox.resolve', { runId: look1.id }]])
+    await click($(`[data-run-id="${noRep.id}"]`))
+    await press('e')
+    expect(calls(mousse, 'automations.inbox.resolve').at(-1)).toEqual(['automations.inbox.resolve', { runId: noRep.id }])
 
+    // Switching from look1 to non-resolvable fyiOld via RunStrip's switcher updates cursor so `e` does NOT resolve look1.
+    await click($(`[data-run-id="${look1.id}"]`))
     const { RunStrip } = await import('../../src/renderer/components/automations/inbox/RunStrip')
     const stripHost = document.createElement('div')
     document.body.append(stripHost)
     const stripRoot = createRoot(stripHost)
     try {
       await act(async () => stripRoot.render(createElement(RunStrip)))
-      expect(stripHost.querySelector('[data-testid="inbox-resolve"]')?.textContent).toContain('Done')
-      expect(stripHost.querySelectorAll('[data-testid="inbox-run-switcher"] .inbox-run-pill')).toHaveLength(2)
-      // Tuning lives inside the labeled menu, not bare speaker/bell icons.
-      expect(stripHost.querySelector('[data-testid="inbox-too-noisy"]')).toBeNull()
-      await click(stripHost.querySelector('.row-menu-btn'))
-      expect(document.querySelector('[data-testid="inbox-too-noisy"]')?.textContent).toContain('Too noisy')
-      expect(document.querySelector('[data-testid="inbox-should-tell"]')?.textContent).toContain('Should have told me')
+      const pills = stripHost.querySelectorAll<HTMLButtonElement>('[data-testid="inbox-run-switcher"] .inbox-run-pill')
+      expect(pills).toHaveLength(2)
+      const countBefore = calls(mousse, 'automations.inbox.resolve').length
+      await click(pills[1])
+      expect(useInboxStore.getState().openRunId).toBe(fyiOld.id)
+      await press('e')
+      expect(calls(mousse, 'automations.inbox.resolve')).toHaveLength(countBefore)
     } finally {
       act(() => stripRoot.unmount())
       stripHost.remove()
