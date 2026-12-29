@@ -64,6 +64,7 @@ jobs:
           tests/extensions/trustAndInstaller.test.ts tests/extensions/manifestAndSafety.test.ts
           tests/renderer/groupPrivate.test.ts tests/renderer/groupServiceFit.test.ts
           tests/renderer/groupPrivateReads.test.ts tests/renderer/groupRights.test.ts
+          tests/renderer/groupResponders.test.ts tests/renderer/botAboutPanel.test.ts
           tests/renderer/serverTrust.test.ts tests/renderer/hostedGroupCreation.test.ts tests/renderer/groupsWorkspace.test.ts
           tests/renderer/groupDevices.test.ts tests/net/bridge/routed/phoneGroups.test.ts
   live:

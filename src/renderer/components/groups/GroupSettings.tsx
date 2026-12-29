@@ -248,7 +248,7 @@ function GroupRetention({ view, disabled }: { view: GroupView; disabled: boolean
 }
 
 /** Asks before a person or a bot is taken out of the Group. What it says is of the Group as it was opened for. */
-function RemoveFromGroup({ view, removal, called, onClose }: {
+export function RemoveFromGroup({ view, removal, called, onClose }: {
   view: GroupView
   removal: Removal
   called: string

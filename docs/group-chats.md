@@ -200,15 +200,16 @@ actions you can use. For settings specific to one channel, open **Channel info**
    anything private. **Lives on** shows when another of your computers can run it: it then uses that computer's models.
    Everyone in the Group sees its look. **Create bot**, then wait for **Ready**.
 
-   Nobody can ask it at first. The Group owner or an admin opens **Group settings > Bots**, then **What it can
-   do** beside the bot, and chooses who can use **Answer questions**: everyone, or roles and people. Their
+   Nobody can ask it at first. The Group owner or an admin opens **Group settings > Bots**, then **Agent
+   settings** beside the bot, then **Can use**, and chooses who can use **Answer questions**: everyone, or roles and people. Their
    questions use your model and account. This is the same for every bot and every Group, also for bots that
    were added before. A Group on your own server needs that server updated first: until then the choice is not
    there, and its bots answer nobody. A computer that runs a bot needs the update too.
 3. Type `@` and pick the bot from the list. Type the question and send it. A typed or pasted name alone
    is ordinary text. If two bots have the same name, check the owner before choosing.
-4. To change its model or to pause replies, open **Channel info** on the same computer, profile and
-   account. **Group settings > Bots** also lists bots for other channels. Open the bot’s own channel to edit it.
+4. To change its model, instructions or look, or to pause replies, open **Channel info** on the same computer,
+   profile and account, then **Agent settings** beside the bot. A change to a paused bot turns it on again, and the
+   button says so. **Group settings > Bots** also lists bots for other channels. Open the bot’s own channel to edit it.
 
 Everyone in the channel can read the answer. The selected model runs on the bot owner’s account. It receives
 the bot’s instructions and the single message that addressed it, without tools, personal memory, files, private

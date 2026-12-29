@@ -2,7 +2,7 @@ import { Fragment, type ReactNode, useCallback, useEffect, useRef, useState } fr
 import { createPortal } from 'react-dom'
 import type { GroupInfo } from '../../../shared/groups'
 import type { Responder, ResponderModel } from '../../../shared/groupResponders'
-import { Bot, Eye, Lock, Monitor, Pause, Pencil, Play, Plus, RefreshCw, Trash2, UserPlus, Users } from '../../lib/icons'
+import { Bot, Eye, Lock, Monitor, Pause, Play, Plus, RefreshCw, Settings, Trash2, UserPlus } from '../../lib/icons'
 import { useGroupsStore, type GroupView } from '../../stores/groupsStore'
 import { useGroupPermissions, useOffered, type PendingRightsStatus } from '../../stores/groupPermissions'
 import { MenuButton, type MenuItem } from '../changes/MenuButton'
@@ -22,7 +22,7 @@ import '../../styles/group-responders.css'
 
 const modelKey = ({ instanceId, model }: ResponderModel) => JSON.stringify([instanceId, model])
 
-const STATES: Record<Responder['state'], { text: string; tone?: string }> = {
+export const STATES: Record<Responder['state'], { text: string; tone?: string }> = {
   ready: { text: 'Ready', tone: 'settings-status-ok' },
   connecting: { text: 'Connecting…' },
   paused: { text: 'Paused' },
@@ -30,7 +30,7 @@ const STATES: Record<Responder['state'], { text: string; tone?: string }> = {
   not_set_up: { text: 'Not set up on this computer', tone: 'settings-status-warn' }
 }
 
-const RIGHTS_STATUS: Record<PendingRightsStatus, { text: string; tone?: string }> = {
+export const RIGHTS_STATUS: Record<PendingRightsStatus, { text: string; tone?: string }> = {
   saving: { text: 'Saving…' },
   failed: { text: 'Not saved yet', tone: 'settings-status-warn' },
   conflict: { text: 'Needs review', tone: 'settings-status-warn' },
@@ -68,7 +68,7 @@ export function GroupBots({
   const { listed, failed, busy, alert, online } = responders
   const offers = useOffered(group.groupId)
   const pendingRights = useGroupPermissions((s) => s.pendingRights)
-  // Everyone can see what a bot can do for them. The sheet itself says whether anything can be changed.
+  // Everyone can see what a bot can do for them. Its settings say themselves whether anything can be changed.
   const canOpen = (b: GroupInfo['bots'][number]) => offers('groups.rights.read') && !b.inactive
   const marks = sameNames(bots.map((b) => ({ id: b.botId, name: b.name })))
   return (
@@ -121,15 +121,15 @@ export function GroupBots({
                 'Inactive'
               ) : mine || canRemove?.(b) || canOpen(b) ? (
                 <span className="group-responder-actions">
-                  {canOpen(b) && (
+                  {(mine || canOpen(b)) && (
                     <button
                       type="button"
                       className="settings-icon-btn"
-                      title="What it can do"
-                      aria-label={'What ' + called + ' can do'}
+                      title="Agent settings"
+                      aria-label={'Agent settings of ' + called}
                       onClick={() => openBotSheet({ groupId: group.groupId, botId: b.botId })}
                     >
-                      <Users size={14} />
+                      <Settings size={14} />
                     </button>
                   )}
                   {mine && unrun && (
@@ -143,17 +143,7 @@ export function GroupBots({
                       Set up
                     </button>
                   )}
-                  {mine && !unrun && (<>
-                  <button
-                    type="button"
-                    className="settings-icon-btn"
-                    title="Edit"
-                    aria-label={'Edit ' + called}
-                    disabled={!online || !!busy}
-                    onClick={() => onEdit(mine)}
-                  >
-                    <Pencil size={14} />
-                  </button>
+                  {mine && !unrun && (
                   <button
                     type="button"
                     className="settings-icon-btn"
@@ -165,7 +155,7 @@ export function GroupBots({
                   >
                     {mine.state === 'paused' ? <Play size={14} /> : <Pause size={14} />}
                   </button>
-                  </>)}
+                  )}
                   {canRemove?.(b) && (
                     <button
                       type="button"
@@ -341,8 +331,7 @@ export function GroupResponderDialog({
           {left <= 200 && ` ${left} characters left.`}
         </p>
         <p>
-          Who can ask it is chosen by the Group owner or an admin, under “What it can do” in the
-          list of bots.
+          Who can ask it is chosen by the Group owner or an admin, under “Can use” in its Agent settings.
         </p>
         {error && <p ref={problem} role="alert">{error}</p>}
         <div role="status" className="group-create-status">
