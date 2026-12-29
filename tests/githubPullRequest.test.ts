@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { classifyGhFailure, createGitHubCli, type ExecutableRunner } from '../src/mms/git/ghRunner'
-import { classifyPullRequestFailure, GitHubCodeHost, LINE_COMMENT_JQ, parseOwnPullRequests, parsePushUrls, parseRemotes, parseRemoteUrl, remoteForIdentity, summarizeCheckRollup } from '../src/mms/git/GitHubCodeHost'
+import { classifyPullRequestFailure, GitHubCodeHost, LINE_COMMENT_JQ, parseOwnPullRequests, parsePushUrls, parseRemotes, parseRemoteUrl, remoteForIdentity } from '../src/mms/git/GitHubCodeHost'
+import { summarizeCheckRollup } from '../src/mms/git/githubStates'
 import { parsePullRequestReference, pullRequestIdentityKey, pullRequestReferenceMismatch } from '../src/shared/pullRequests'
 import { FakeGh, ghFailure, stamp } from './fakeGh'
 

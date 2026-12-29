@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { rm } from 'node:fs/promises'
 import { basename } from 'node:path'
 import { mousseGitEnv } from './gitEnv'
 import { assertGitAllowed, type UserAction } from './gitPolicy'
@@ -19,6 +20,7 @@ export type ExecutableRunner = (
     cwd?: string
     /** Added to the process environment. */ env?: Record<string, string>
     /** Longer than the default minute, for a download. */ timeoutMs?: number
+    /** Bytes it may print, where more than the default megabyte is expected. */ maxOutput?: number
     /**
      * Any of the next three makes it a followed command, for a download of any length: it has no total time limit, and
      * a stop ends everything it started.
@@ -36,7 +38,7 @@ export const execRunner: ExecutableRunner = async (executable, args, options) =>
   const cwd = options?.cwd ?? process.cwd()
   if (/^gh(\.exe)?$/i.test(basename(executable))) assertGitAllowed({ executable: 'gh', cwd, args, userRequested: options?.userRequested })
   const timeout = options?.timeoutMs ?? 60_000
-  const maxBuffer = 1024 * 1024
+  const maxBuffer = options?.maxOutput ?? 1024 * 1024
   const env = { ...process.env, ...options?.env }
   if (options?.signal || options?.onLine || options?.silenceMs !== undefined) {
     const { silenceMs, signal, onLine } = options
@@ -130,6 +132,26 @@ export function processMessage(error: unknown): string {
   return stderr || message || 'Unknown command failure'
 }
 
+/**
+ * Removes a temp folder, retrying briefly, and never throws. A scanner or a just-ended gh can hold the
+ * file for a moment on Windows; a leftover temp folder must not turn a pull request that was created
+ * into an error.
+ */
+export async function removeTempFolder(directory: string, remove: typeof rm = rm): Promise<void> {
+  try {
+    await remove(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+  } catch {
+    // Left for the operating system's temp cleanup.
+  }
+}
+
+/** The first line of a failed `gh` call that says something, without gh's leading cross mark. */
+export function ghFailureText(error: unknown): string {
+  const message = processMessage(error)
+  const line = message.split(/\r?\n/).map((part) => part.replace(/^[X✗!]\s+/, '').trim()).find(Boolean)
+  return line ?? message
+}
+
 export function isMissingExecutable(error: unknown): boolean {
   return Boolean(error && typeof error === 'object' && (error as { code?: unknown }).code === 'ENOENT')
 }
@@ -144,6 +166,6 @@ export function classifyGhFailure(message: string): GhFailureKind {
   // A rate-limit message can suggest signing in; the limit is what the caller must wait out.
   if (text.includes('rate limit')) return 'rate-limited'
   if (text.includes('gh auth login') || text.includes('not logged in')) return 'unauthenticated'
-  if (text.includes('could not resolve to a pullrequest') || text.includes('http 404')) return 'not-found'
+  if (text.includes('could not resolve to a pullrequest') || text.includes('could not resolve to an issue') || text.includes('http 404')) return 'not-found'
   return 'error'
 }
