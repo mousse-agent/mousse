@@ -1063,6 +1063,38 @@ it('reconciles from the save answer and fresh read on reopen even when no change
   await until(() => expect(find('Everyone', ability('Create events'))!.getAttribute('aria-checked')).toBe('true'))
 })
 
+it.each(['cannot_check', 'busy'])('takes a confirmed save for saved when its own event came first and the read after it fails with %s', async (code) => {
+  await start('sam', 'scout')
+  const { request } = service
+  let failRead = false
+  await act(async () => linkPermissions((async (method: string, input: unknown) => {
+    if (method === 'groups.rights.read' && failRead) {
+      failRead = false
+      throw Object.assign(new Error(), { code })
+    }
+    const answer = await request(method, input)
+    if (method === 'groups.rights.save') {
+      permissionsChanged({ groupId: 'atlas', what: 'rights' })
+      failRead = true
+    }
+    return answer
+  }) as never, service.offered))
+  await until(() => expect(ability('Create events')).toBeTruthy())
+  const told = new Set<string>()
+  const stop = useGroupPermissions.subscribe(({ pendingRights }) => pendingRights.forEach(({ status }) => told.add(status)))
+  await press('Everyone', ability('Create events'))
+  await press('Save')
+  await until(() => expect(saves()).toHaveLength(1))
+  await until(() => expect(useGroupPermissions.getState().pendingRights.size).toBe(0))
+  stop()
+  expect(failRead).toBe(false)
+  expect([...told]).toEqual(['saving'])
+  expect(given('create_event')).toEqual([{ kind: 'everyone' }])
+  await reopen('scout')
+  await until(() => expect(find('Everyone', ability('Create events'))!.getAttribute('aria-checked')).toBe('true'))
+  expect(saves()).toHaveLength(1)
+})
+
 it('keeps pending choice when stale_revision re-read fails and recovers on retry', async () => {
   await start('sam', 'scout')
   const { request } = service
