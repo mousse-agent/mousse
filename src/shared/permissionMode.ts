@@ -115,9 +115,6 @@ export function permissionModeFixed(thread: Pick<Thread, 'startedAt' | 'firstSen
 /** What an agent is told when it gives work to a thread in a looser mode than its own (`ceiling_exceeded`). */
 export const LOOSER_THREAD = 'That thread may do more than this one.'
 
-/** What an agent is told when it gives a job to a thread whose mode a person can still choose. */
-export const UNFIXED_THREAD = "That thread's permission mode is chosen with its first message, so it takes no scheduled job from you yet. Send it a message first."
-
 /** What a refusal says of a mode the agent doesn't have, with the reason when something on its computer turned it off. */
 export function missingPermissionMode(agent: string, mode: PermissionMode, supported: readonly PermissionMode[], limits?: PermissionLimits): string {
   const why = limits?.unavailable?.[mode] ?? (mode === 'full' && limits?.bypassDisabled ? 'Claude Code settings disallow bypassing permissions' : undefined)
