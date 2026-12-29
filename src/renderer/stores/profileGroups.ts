@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { createStore } from 'zustand/vanilla'
 import { joinGroupHistory, type GroupHistory } from '../../shared/groupHistory'
-import { GROUP_CACHED, GROUP_CHAT_METHODS, GROUP_SENT_IDS, GROUP_TRANSFER_METHODS, GROUP_TRUST_METHODS } from '../../shared/groups'
+import { GROUP_CACHED, GROUP_CHAT_METHODS, GROUP_REACTION_METHODS, GROUP_SENT_IDS, GROUP_TRANSFER_METHODS, GROUP_TRUST_METHODS } from '../../shared/groups'
 import type {
   GroupCachedInput,
   GroupCachedReply,
@@ -41,6 +41,7 @@ import {
 } from '../components/groups/groupMentions'
 import type { PrivateWith } from '../../shared/groupPermissions'
 import { showToast } from '../components/ui/Toast'
+import { createGroupReactions } from './groupReactions'
 import { createGroupOutbox, nobodys, unsent, type ParkedMessages } from './groupOutbox'
 import { offersServers, serverCreation } from './serverGroupCreation'
 import { hostedCreation } from './hostedGroupCreation'
@@ -99,7 +100,9 @@ function conversation(
   /** Whether the Group's client knows a send again after a restart, so it can be kept until it is confirmed. */
   recovers: () => boolean = () => false,
   /** MMS holds the Groups of another account than it told, or can't tell any more: it is asked again (`identify`). */
-  askOwner: () => void = () => undefined
+  askOwner: () => void = () => undefined,
+  /** Whether the Group's client keeps reactions. */
+  reacts: () => boolean = () => false
 ) {
   const store = createStore(() => ({
     drafts: new Map<string, GroupDraft>(),
@@ -145,6 +148,7 @@ function conversation(
   let failing: { id: string; error: unknown; retry: ReadRetry } | undefined
   // The reader's place in the channel last shown, kept while its view is read again.
   let place: { target: object; at: ReadingPlace } | undefined
+  const reactions = createGroupReactions(call, reacts)
   function invalidate() {
     store.setState((s) => ({ revision: s.revision + 1 }))
   }
@@ -158,6 +162,7 @@ function conversation(
   const scopeOf = (groupId = '', channelId = '') => JSON.stringify([groupId, channelId])
   const lose = (groupId?: string, channelId?: string) => {
     forgetPermissions(groupId, channelId)
+    reactions.forget(groupId, channelId)
     const at = scopeOf(groupId, channelId)
     losses.set(at, (losses.get(at) ?? 0) + 1)
   }
@@ -407,6 +412,7 @@ function conversation(
   }
   return {
     store,
+    reactions,
     outbox,
     key,
     channelKey,
@@ -503,7 +509,10 @@ function conversation(
       store.setState({ liveMentions })
     },
     /** The server says these messages cannot be read: they are not shown beside that error. */
-    forgetHistory: (view: GroupView) => forgetHistory(key(view)),
+    forgetHistory(view: GroupView) {
+      reactions.forget(view.group.groupId, view.channel.channelId)
+      forgetHistory(key(view))
+    },
     /** Another account signed in, or out: nothing read before is shown again. */
     forgetAllHistory() {
       lose()
@@ -875,10 +884,11 @@ export function profileGroups(profile: string) {
   let olderPages = false
   let sentNames = false
   let recoverable = false
+  let reactable = false
   const chat = conversation(call, () => messageMeta, () => current() && ready, () => olderPages, () => sentNames, parked.get(profile), beforeRead, () => recoverable, () => {
     ownerOwed = true
     void rehost()
-  })
+  }, () => reactable)
   parked.delete(profile)
   // Closing would lose a message on its way: say so once, then let the person close anyway.
   let warnedAt = 0
@@ -1269,6 +1279,7 @@ export function profileGroups(profile: string) {
   function changed(event: GroupWatchEvent) {
     if (!current() || !watchable || state().chat !== chat) return
     if (event.reason === 'permissions') return permissionsChanged(event)
+    if (event.reason === 'reaction') return chat.reactions.changed(event)
     // Who is in the Group or its channels decides who can read them.
     if (event.reason === 'revision') {
       if (event.groupId === watching) chat.store.setState({ told: { groupId: event.groupId, revision: event.revision } })
@@ -1405,6 +1416,7 @@ export function profileGroups(profile: string) {
     olderPages = has('groups.history')
     sentNames = olderPages && has('groups.messages.sent')
     recoverable = has('groups.send.recoverable')
+    reactable = GROUP_REACTION_METHODS.every(has)
     for (const method of CHAT_EDIT_METHODS)
       if (edits.has(method)) port[method] = ((input: never) => call(CHAT_EDIT_OPS[method], input)) as never
       else delete port[method]
