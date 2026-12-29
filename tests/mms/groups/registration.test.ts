@@ -233,7 +233,8 @@ describe('Local Group bot setup', () => {
       { tools: ['files'] }, { mousseBotId: 'private' }, { allowed: ['everyone'] }, { allowed: [] },
       { allowed: [pause.botId] }, { allowed: [owner, owner] }, { everyone: false }, { everyone: undefined },
       { everyone: true, allowed: [owner, pause.botId] },
-      { followUp: 'Notes' }, { followUp: [pause.botId] }, { followUp: undefined }, { botId: pause.botId, followUp: pause.botId }, { instructions: 'x'.repeat(2001) }
+      { followUp: 'Notes' }, { followUp: [pause.botId] }, { followUp: undefined }, { botId: pause.botId, followUp: pause.botId }, { instructions: 'x'.repeat(2001) },
+      { look: 'orange' }, { look: 'v1|orange|beret|mouse|oval' }, { look: undefined }
     ]) await expect(domains.dispatch(context(), 'groups.responders.save', { ...save, ...bad })).rejects.toMatchObject({ code: 'invalid_params' })
     expect(resolve).not.toHaveBeenCalled()
     const closed = new AbortController()
@@ -259,6 +260,8 @@ describe('Local Group bot setup', () => {
       oneShot: async (request) => { sent.push(request); return { text: 'Hello there' } }
     })
     expect(models.list().map((m) => m.model)).toEqual(['chat'])
+    // The picker offers what may be saved, and nothing else.
+    expect(models.providers!()).toEqual([{ id: 'pi', instanceId: 'pi', label: 'Assistant', models: [{ id: 'chat', label: 'Chat' }] }])
     const { signal } = new AbortController()
     expect(await models.reply(choice, 'Hello', signal)).toBe('Hello there')
     held = false
