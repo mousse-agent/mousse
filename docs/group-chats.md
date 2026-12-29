@@ -209,9 +209,10 @@ actions you can use. For settings specific to one channel, open **Channel info**
 4. To change its model or to pause replies, open **Channel info** on the same computer, profile and
    account. **Group settings > Bots** also lists bots for other channels. Open the bot’s own channel to edit it.
 
-Everyone in the channel can read the answer. The selected model runs on the bot owner’s account. It receives
-the bot’s instructions and the single message that addressed it, without tools, personal memory, files, private
-conversations or channel history. The picker lists channel bots. Who can ask it is part of the Group, and the
+Everyone in the channel can read the answer, which can be several messages. The selected model runs on the bot owner’s
+account. It receives the bot’s instructions and the single message that addressed it, without tools, personal memory,
+files, private conversations or channel history. Only a personal bot that its own owner asks has tools
+([below](#tools-of-a-personal-bot)). The picker lists channel bots. Who can ask it is part of the Group, and the
 Group's server checks it before an answer is posted. A bot can appear in #general even when set up for a
 different channel. It answers only in its own channel and only for the people it was given to. **Everyone** never
 reaches into another channel, and is only for people: a bot that writes `@` and a name asks nobody.
@@ -222,10 +223,34 @@ The bot can catch up on mentions made while Mousse was closed. Saving new settin
 from the latest message and skips older unanswered mentions. If a pause cannot be saved, retry it before
 quitting or the bot may run again at startup.
 
+### Tools of a personal bot
+
+When the owner of a personal bot asks it in a channel, the bot answers with a turn of its own runtime
+(`BotEngine.answerInGroup`) and can use tools. Nobody else's question gets there: other people get the same answer
+without tools as from any Group bot.
+
+| Who is in the Group | What the bot can use |
+|---|---|
+| Other people too | Web search and web pages |
+| Only its owner | Also the owner's MCP servers, connected extensions and skills, as far as they are on for the bot |
+
+- **Never there:** its memory and own instructions, files, private chats, threads, secrets, other bots, commands, the browser and the computer. What it
+  would have to ask first is refused. No card appears for it, neither there nor in the private chat.
+- **When someone joins,** or anything else in the Group changes, an answer under way stops and nothing of it is posted.
+  People who join later can read what was posted before.
+- **The turn** runs on a thread that keeps no words, in a session its runtime does not save (Antigravity keeps its own
+  copy). Nothing of it is in the private chat.
+- **After a stop of Mousse** the question is asked once more with the web alone, as the first try may have acted already.
+
+### Several messages in one answer
+
+A bot separates messages with a line `[NEXT MESSAGE]` (`replyMessages.ts`), at most 10. Each is a reply to the same
+question under an operation of its own, and the permission is checked before each. After a lost connection or a restart
+only the missing ones are posted. When the permission ends in between, the rest is dropped.
+
 ### Earlier personal bots
 
-Personal bots can no longer be added to Groups. Creating a Group bot starts fresh. No earlier permission,
-pending reply or personal session carries over.
+No permission, pending reply or session from when personal bots first answered in Groups carries over.
 
 What a bot said in a Group before stays readable: its messages with its name, picture and owner, whom a message named,
 and its questions with their choices and what became of them (`src/shared/groupQuestions.ts`). A question can't be
