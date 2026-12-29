@@ -11,7 +11,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MousseConfigStore } from '../../../src/mms/config/MousseConfigStore'
 import { ChannelRollups } from '../../../src/mms/groups/rollups/ChannelRollups'
 import type { RollupLine } from '../../../src/mms/groups/rollups/rollupModel'
-import { summaryLine } from '../../../src/mms/groups/rollups/summaryLine'
 import { ScheduledRollups } from '../../../src/mms/groups/rollups/ScheduledRollups'
 import { ChannelSchedules } from '../../../src/mms/groups/schedules/ChannelSchedules'
 import { DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
@@ -162,6 +161,8 @@ describe('what it posts', () => {
     expect(group.posts).toHaveLength(1)
     const [{ text, mentions }] = group.posts as [Said]
     const [head, body] = text.split('\n\n')
+    // The clock of the computer that runs the tests decides the zone.
+    expect(head).toMatch(/ for \d+ [A-Z][a-z]{2} \d{4}, \d\d:\d\d GMT/)
     for (const part of ['Scheduled summary', '#help', '2 messages', 'Written by Chat model', 'not by Mina']) expect(head).toContain(part)
     expect(body).not.toContain('@')
     expect(mentions).toEqual([])
@@ -188,18 +189,21 @@ describe('what it posts', () => {
     await schedules.saveRollup(change({ opId: hex(31) }))
     await scheduler.tickNow()
     expect(group.posts).toHaveLength(2)
-    group.say(summaryLine({ channel: 'help', messages: 240, partial: true, model: 'Their model', owner: 'Ann' }) + '\n\nAll quiet')
+    // Written by hand, as Ann's own schedule posts it from her computer.
+    const heading = 'Scheduled summary of #help for 30 Dec 2026, 09:00 GMT-3: 2 messages. Written by Their model, not by Ann.'
+    group.say(`${heading}\n\nAll quiet\n\nEnd of the scheduled summary for 30 Dec 2026, 09:00 GMT-3.`)
     for (let day = 0; day < 3; day++) {
       now += DAY
       await scheduler.tickNow()
     }
     expect(group.posts).toHaveLength(2)
     expect(read).toHaveLength(2)
-    group.say('Ann prints it')
+    const answer = `${heading}\n\nThat one is wrong: Ann prints it`
+    group.say(answer)
     now += DAY
     await scheduler.tickNow()
     expect(group.posts).toHaveLength(4)
-    expect(read.slice(2)).toEqual([['Ann prints it'], ['Ann prints it']])
+    expect(read.slice(2)).toEqual([[answer], [answer]])
   })
 
   it('covers what was said while it was written once, in the next one', async () => {

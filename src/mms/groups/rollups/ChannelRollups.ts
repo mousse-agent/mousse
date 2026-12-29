@@ -4,7 +4,7 @@ import { isGroupMessageText, type ChannelInfo, type GroupInfo, type GroupPage } 
 import { refusal } from '../bots/responderWire'
 import type { GroupService } from '../GroupService'
 import type { RollupLine } from './rollupModel'
-import { isScheduledSummary } from './summaryLine'
+import { isScheduledSummary } from './summaryFormat'
 import { withoutMentions } from './withoutMentions'
 
 export interface ChannelRollupsDeps {

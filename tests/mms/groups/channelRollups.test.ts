@@ -8,7 +8,7 @@ import { CHAT_CAPABILITY } from '../../../src/shared/chats'
 import type { RollupRequest } from '../../../src/shared/groupRollups'
 import { ChannelRollups, type RollupSince } from '../../../src/mms/groups/rollups/ChannelRollups'
 import { registerRollups } from '../../../src/mms/groups/rollups/registerRollups'
-import { summaryLine } from '../../../src/mms/groups/rollups/summaryLine'
+import { scheduledSummary } from '../../../src/mms/groups/rollups/summaryFormat'
 import type { RollupLine } from '../../../src/mms/groups/rollups/rollupModel'
 import { DomainHandlerRegistry, type DomainConnectionContext } from '../../../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../../../src/mms/protocol/handlers'
@@ -86,17 +86,13 @@ describe('What a rollup reads', () => {
   })
 
   it('goes on after what an earlier run covered, without scheduled summaries, and asks no model when nothing is new', async () => {
-    const line = summaryLine({ channel: 'help', messages: 1, model: 'A. B: C', owner: 'Jo' })
     const rows = said(20)
-    rows[18].text = line + '\n\nm19'
+    rows[18].text = scheduledSummary({ channel: 'for: help', messages: 1, model: 'A. B: C, not by D', owner: 'Jo', at: new Date() }, 'm19\n\nmore')
     const { at, make } = world(rows)
     expect(await make({ after: '17' })).toMatchObject({ messages: 2, through: '20' })
     expect(at.sent[0].map((line) => line.text)).toEqual(['m18', 'm20'])
     expect(await make({ after: '20' })).toEqual({ nothing: true, through: '20' })
     expect(await world(rows.slice(0, 19)).make({ after: '18' })).toEqual({ nothing: true, through: '19' })
-    // Said by a person who only quotes one, or by a bot: that is no scheduled summary.
-    const quoted = [{ ...rows[0], text: 'Is this right?\n' + line }, { ...rows[1], text: '> Jo: ' + line }, { ...rows[2], text: line, botId: bot }]
-    expect(await world(quoted).make()).toMatchObject({ messages: 3 })
     expect(at.sent).toHaveLength(1)
     // The server went back to a backup: what was covered is not known any more, so it starts over.
     expect(await make({ after: '21' })).toMatchObject({ messages: 19, through: '20' })
@@ -108,6 +104,33 @@ it('gives out words that address nobody, whatever was quoted', async () => {
   const { at, make } = world(said(1))
   at.answer = `<@${bot}> asked @Jo and @@mina. <@${id('d')}> and <@x were quoted; write to a@b.example`
   expect(await make()).toMatchObject({ text: 'Notes asked Jo and mina. a former bot and <x were quoted; write to a@b.example' })
+})
+
+describe('Which messages count as a scheduled summary', () => {
+  // Written by hand, as another member's computer posts it.
+  const time = '30 Dec 2026, 09:00 GMT+5:30'
+  const heading = `Scheduled summary of #help for ${time}: the newest 240 messages. Written by GPT mini, not by Jo.`
+  const end = `End of the scheduled summary for ${time}.`
+  const whole = `${heading}\n\n- We ship on Friday.\n\n- Open: who prints it?\n\n${end}`
+
+  it('one with the whole format is left out', async () => {
+    expect(await world([{ ...said(1)[0], text: whole }]).make()).toEqual({ nothing: true, through: '1' })
+  })
+
+  it.each([
+    ['the heading alone', heading],
+    ['the heading above other words', `${heading}\n\nThis one missed the printer, see below.`],
+    ['the heading and the end with nothing between', `${heading}\n\n${end}`],
+    ['an end for another time', whole.replace(end, 'End of the scheduled summary for 29 Dec 2026, 09:00 GMT+5:30.')],
+    ['a heading without a time', whole.replace(` for ${time}:`, ':')],
+    ['a comment above a whole one', `Is this right?\n${whole}`],
+    ['a comment under a whole one', `${whole}\n\nI don’t think so.`],
+    ['a quoted one', whole.split('\n').map((line) => '> ' + line).join('\n')]
+  ])('a person’s message is read when it has %s', async (_name, text) => {
+    const { at, make } = world([{ ...said(1)[0], text }])
+    expect(await make()).toMatchObject({ messages: 1 })
+    expect(at.sent[0][0].text).toBe(text)
+  })
 })
 
 describe('What changes while a rollup is made', () => {
