@@ -181,6 +181,28 @@ describe('parsePullRequestDetail', () => {
 describe('image proxies', () => {
   const hasJq = spawnSync('jq', ['--version'], { stdio: 'ignore' }).status === 0
 
+  it.skipIf(!hasJq)('finds the signed copy of each attached image and video, by its lasting address', async () => {
+    const id = (last: number) => `40790887-169c-48e5-9c76-7d3412e7c23${last}`
+    const signed = (last: number, type: string, origin = 'https://private-user-images.githubusercontent.com') => `${origin}/5/74-${id(last)}.${type}?jwt=a.b.c`
+    const body_html = [
+      `<img width="100%" alt="a" src="${signed(1, 'png')}">`,
+      `<video src="${signed(2, 'mp4')}" data-canonical-src="${signed(2, 'mp4')}" controls="controls"></video>`,
+      '<source media="(prefers-color-scheme: dark)" srcset="https://camo.githubusercontent.com/dark" data-canonical-src="https://example.test/dark.png">',
+      `<img src="${signed(3, 'png', 'https://example.test')}" alt="https://private-user-images.githubusercontent.com/">`
+    ].join('\n')
+    const run = runner({
+      imagePage: async (endpoint, args) => ok(execFileSync('jq', ['-c', args[args.indexOf('--jq') + 1]!], {
+        input: JSON.stringify(endpoint === 'repos/acme/app/pulls/7' ? { body_html } : []), encoding: 'utf8'
+      })),
+      page: async () => ok('[]')
+    })
+    expect((await new GitHubCodeHost(run).getPullRequestDetail('/repo', 7)).imageProxies).toEqual({
+      [`https://github.com/user-attachments/assets/${id(1)}`]: signed(1, 'png'),
+      [`https://github.com/user-attachments/assets/${id(2)}`]: signed(2, 'mp4'),
+      'https://example.test/dark.png': 'https://camo.githubusercontent.com/dark'
+    })
+  })
+
   it.skipIf(!hasJq)('projects camo image tags from all four recorded REST responses through the Git policy', async () => {
     // Response excerpts from Azure/kafka-sink-azure-kusto#211 and mousse-agent/mousse#2655.
     const recorded = JSON.parse(fixture('pr-camo-rest'))
@@ -201,10 +223,12 @@ describe('image proxies', () => {
     })
     const detail = await new GitHubCodeHost(run).getPullRequestDetail('/repo', 7)
     const images = Object.entries(detail.imageProxies ?? {})
-    expect(images).toHaveLength(5)
+    expect(images).toHaveLength(7)
     expect(images.every(([, proxy]) => new URL(proxy).origin === 'https://camo.githubusercontent.com')).toBe(true)
     expect(images.map(([original]) => new URL(original).pathname.split('/').pop())).toEqual(expect.arrayContaining([
-      'giphy.gif', 'explain-change.svg', 'major.svg', 'major-16.svg', 'demo%281%29.gif'
+      'giphy.gif', 'explain-change.svg', 'major.svg', 'major-16.svg', 'demo%281%29.gif',
+      // The pictures' dark looks.
+      'explain-change-dark.svg', 'major-dark.svg'
     ]))
     expect(detail.imageProxies?.['https://example.test/demo%281%29.gif?x=1&y=2']).toBe('https://camo.githubusercontent.com/gif/image')
     expect(detail.authorAssociation).toBe('MEMBER')

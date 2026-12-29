@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useMemo, useRef, type FocusEvent, type ReactNode } from 'react'
+import { memo, useLayoutEffect, useMemo, useRef, type FocusEvent, type MouseEvent, type ReactNode } from 'react'
 import type { PullRequestComment } from '../../shared/pullRequests'
 import { ExternalLink, Pencil } from '../lib/icons'
 import { PullRequestMarkdown, openExternalUrl } from './PullRequestMarkdown'
@@ -99,6 +99,10 @@ function Clipped({ name, children }: { name: string; children: ReactNode }) {
   const showFocused = (event: FocusEvent<HTMLElement>) => {
     if (clipped && box.current && event.target.getBoundingClientRect().bottom > box.current.getBoundingClientRect().bottom) setFull(true)
   }
+  // A part folded in it opens to its end, not under the fade.
+  const showOpened = (event: MouseEvent<HTMLElement>) => {
+    if (!full && (event.target as Element).closest('summary')) setFull(true)
+  }
   const toggle = () => {
     setFull(!full)
     // Its start stays on screen when the end the button was at goes away.
@@ -106,7 +110,7 @@ function Clipped({ name, children }: { name: string; children: ReactNode }) {
   }
   return (
     <>
-      <div ref={box} className="pr-panel-clip" data-clipped={clipped || undefined} onFocus={showFocused}>
+      <div ref={box} className="pr-panel-clip" data-clipped={clipped || undefined} onFocus={showFocused} onClick={showOpened}>
         <div ref={content}>{children}</div>
       </div>
       {long && (
@@ -139,7 +143,7 @@ export function Body({ text, truncated, url, clip }: { text: string; truncated: 
   if (!prepared) return null
   const content = (
     <>
-      <PullRequestMarkdown text={prepared} />
+      <PullRequestMarkdown text={prepared} name={clip} />
       {truncated && (
         <button type="button" className="pr-panel-rest" onClick={() => openExternalUrl(url)}>
           … open the full text on the host

@@ -42,6 +42,14 @@ export function loadEmoji(): Promise<EmojiEntry[]> {
   return loading
 }
 
+let named: { entries: readonly EmojiEntry[]; names: ReadonlyMap<string, string> } | undefined
+
+/** Each emoji of `entries` by every name it has. */
+export function emojiByName(entries: readonly EmojiEntry[]): ReadonlyMap<string, string> {
+  if (named?.entries !== entries) named = { entries, names: new Map(entries.flatMap((entry) => entry.names.map((name) => [name, entry.emoji] as const))) }
+  return named.names
+}
+
 /** How well an emoji fits: its own name, then a word people use for it, then the start of either; -1 for no match. */
 function rank(entry: EmojiEntry, query: string): number {
   if (entry.names.includes(query)) return 0

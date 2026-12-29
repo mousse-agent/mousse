@@ -29,7 +29,8 @@ import {
 import { formatMousseFileLink } from '../../shared/chatReferences'
 import { parseGitHubPage, routeLink } from '../utils/chatLinks'
 import { useGitActionRunner } from './git/useGitActionRunner'
-import { ImageProxyContext, RemarkLinksContext, openExternalUrl, type RemarkLinks } from './PullRequestMarkdown'
+import { RemarkLinksContext, openExternalUrl, type RemarkLinks } from './PullRequestMarkdown'
+import { RemarkMediaProvider } from './PullRequestMedia'
 import { IssueBody } from './IssuePanel'
 import { DescriptionEditor, TitleInput, useTextEditing, type TextDraft } from './PullRequestEdit'
 import { MergeStateStrip, PageBar, PageHeader, type HeaderTools, type HostPage } from './PullRequestHeader'
@@ -291,8 +292,7 @@ function PullRequestPanelDetail({ detail, now, description, strip, onOpenFile, r
   const reviewers = useMemo(() => summarizeReviewers(detail.reviews, detail.comments), [detail.reviews, detail.comments])
   const empty = reviewers.length === 0 && groups.conversation.length === 0 && groups.files.length === 0 && !detail.lineCommentsError
   return (
-    <ImageProxyContext.Provider value={detail.imageProxies}>
-    <div className="pr-panel-body">
+    <RemarkMediaProvider copies={detail.imageProxies} refreshing={refreshing} onRefresh={onRefresh}>
       {strip}
       {description}
       <ChecksSection detail={detail} />
@@ -333,8 +333,7 @@ function PullRequestPanelDetail({ detail, now, description, strip, onOpenFile, r
           />
         </Section>
       )}
-    </div>
-    </ImageProxyContext.Provider>
+    </RemarkMediaProvider>
   )
 }
 
@@ -501,7 +500,7 @@ function PanelPage({ of, tools: given, now, compact, below, staleError, onOpenFi
         )}
         {of.kind === 'pull'
           ? <PullRequestPanelDetail detail={of.page} now={now} description={description} strip={<MergeStateStrip detail={of.page} actions={actions} />} onOpenFile={onOpenFile} refreshing={given.refreshing} onRefresh={given.onRefresh} />
-          : <IssueBody issue={of.page} now={now} description={description} />}
+          : <IssueBody issue={of.page} now={now} description={description} refreshing={given.refreshing} onRefresh={given.onRefresh} />}
       </div>
     </>
   )

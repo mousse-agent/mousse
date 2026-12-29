@@ -26,7 +26,7 @@ import {
 import type { HostReference, IssueDetail, IssueStateReason } from '../../shared/issues'
 import type { PullRequestChange, PullRequestChanged, PullRequestChoiceKind, PullRequestChoices } from '../../shared/pullRequestChanges'
 import { UNCHECKED_ASSOCIATION } from '../../shared/pullRequestSeed'
-import { GITHUB_CAMO_ORIGIN, htmlImageAttribute, safeWebUrl } from '../../shared/pullRequestText'
+import { GITHUB_CAMO_ORIGIN, GITHUB_SIGNED_ORIGIN, attachmentAddress, htmlImageAttribute, safeWebUrl } from '../../shared/pullRequestText'
 import type { CodeHost, LinkSubject, LinkSubjectQuery } from './CodeHost'
 import { applyGitHubChange, gitHubLabels, gitHubReviewRequests, PullRequestChangeError, readGitHubChoices } from './githubChanges'
 import {
@@ -302,7 +302,8 @@ async function withoutUnknownField<T>(read: (fields: string) => Promise<T>, fiel
 
 const IMAGE_PROXY_LIMIT = 300
 const IMAGE_MEDIA_HEADER = 'Accept: application/vnd.github.full+json'
-const IMAGE_TAGS_JQ = `[limit(${IMAGE_PROXY_LIMIT}; (if type == "array" then .[] else . end) | .body_html? // empty | strings | scan("<img [^>]*>") | select(contains("data-canonical-src=") and contains("${GITHUB_CAMO_ORIGIN}/")) | select(utf8bytelength <= 4096))] | if (tojson | utf8bytelength) > 1000000 then [] else . end`
+/** The images and videos of a page's remarks that GitHub serves from its proxy, or from a signed address. */
+const IMAGE_TAGS_JQ = `[limit(${IMAGE_PROXY_LIMIT}; (if type == "array" then .[] else . end) | .body_html? // empty | strings | scan("<(?:img|source|video) [^>]*>") | select((contains("data-canonical-src=") and contains("${GITHUB_CAMO_ORIGIN}/")) or contains("${GITHUB_SIGNED_ORIGIN}/")) | select(utf8bytelength <= 4096))] | if (tojson | utf8bytelength) > 1000000 then [] else . end`
 
 function unescapeAttribute(value: string | null): string | null {
   return value?.replace(/&(amp|quot|apos|#39|lt|gt);/g, (_, name: string) => ({ amp: '&', quot: '"', apos: "'", '#39': "'", lt: '<', gt: '>' })[name] ?? '') ?? null
@@ -313,9 +314,13 @@ function addImageProxies(proxies: Map<string, string>, tags: unknown): void {
   for (const tag of tags) {
     if (proxies.size >= IMAGE_PROXY_LIMIT) break
     if (typeof tag !== 'string') continue
-    const original = safeWebUrl(unescapeAttribute(htmlImageAttribute(tag, 'data-canonical-src')))
-    const proxy = safeWebUrl(unescapeAttribute(htmlImageAttribute(tag, 'src')))
-    if (original && proxy && new URL(proxy).origin === GITHUB_CAMO_ORIGIN && !proxies.has(original)) proxies.set(original, proxy)
+    const proxy = safeWebUrl(unescapeAttribute(htmlImageAttribute(tag, 'src') ?? htmlImageAttribute(tag, 'srcset')))
+    if (!proxy) continue
+    const origin = new URL(proxy).origin
+    const original = origin === GITHUB_SIGNED_ORIGIN
+      ? attachmentAddress(proxy)
+      : origin === GITHUB_CAMO_ORIGIN ? safeWebUrl(unescapeAttribute(htmlImageAttribute(tag, 'data-canonical-src'))) : null
+    if (original && !proxies.has(original)) proxies.set(original, proxy)
   }
 }
 
