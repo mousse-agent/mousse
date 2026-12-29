@@ -247,6 +247,8 @@ it('answers groups.personal.list, groups.roles.list, groups.private.list and gro
         .mockResolvedValueOnce(s1)
       f.privateSession.mockReset()
       f.privateSession.mockResolvedValueOnce(f.makePrivate(f.s1Life.signal, 2))
+      f.liveOwner.mockReset()
+      f.liveOwner.mockResolvedValueOnce(f.makeOwner(f.fresh.port))
     }
     const params = method === 'groups.private.list' ? { groupId, channelId } : { groupId }
     const result = await f.dispatch(method, params)
