@@ -6,11 +6,12 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- Pictures you open from a chat can now be zoomed: click the picture, use the buttons under it, Ctrl or Cmd with the wheel, or a pinch, then drag to move around.
+- A thread's earlier answers stay in view when a finished task wakes it. Replies with pictures never fold away.
 - The Pull request tab is now called GitHub. It lists your project's pull requests, with the ones that wait on you first, and its issues. You can search or paste a link, and each one you open gets its own tab.
 - You can now comment, reply, react and send a review from Mousse, and change labels, reviewers, assignees, the title and the description of a pull request or issue.
 - The GitHub tab now shows every changed file and commit. Press the button beside a line to comment on it, and mark files as viewed.
 - A failed check now opens to the end of its log. Press Fix to give a failed check, a comment or a merge conflict to an agent.
+- Pictures you open from a chat can now be zoomed: click the picture, use the buttons under it, Ctrl or Cmd with the wheel, or a pinch, then drag to move around.
 - You can now have an agent write a guide to a pull request: the files in steps, in the order that is easiest to read.
 - The bell on a pull request now watches it for you. It can tell you about changes or wake the agent.
 - Descriptions and comments now look as they do on GitHub, with larger text, videos, pictures and diagrams, and comments load by themselves.
