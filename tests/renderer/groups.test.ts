@@ -422,7 +422,8 @@ it('keeps the last good Groups list during an in-flight refresh and after a fail
 
 it.each([
   ['unavailable', 'by itself', "Could not reach this Group's server right now."],
-  ['busy', 'by itself', 'The Group server is busy right now.'],
+  ['busy', 'by itself', 'Groups are busy right now.'],
+  ['rate_limited', 'by itself', 'The Group server is busy right now.'],
   ['storage_unavailable', 'by itself', 'Local Group storage is unavailable right now.'],
   ['trust_failed', 'at a word', "Could not verify this Group's server. Check that your computer's clock is accurate."],
   ['pass_required', 'at a word', 'Could not confirm access to this Group right now.'],
