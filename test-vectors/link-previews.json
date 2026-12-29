@@ -1,0 +1,284 @@
+{
+ "about": "Links that show a preview: what is asked about, and what a message shows beside it. The same file in mousse and mousse-client.",
+ "links": [
+  {
+   "typed": "https://www.youtube.com/watch?v=AbCdEfGhI_1&t=42s&list=PL1&si=track",
+   "address": "https://www.youtube.com/watch?v=AbCdEfGhI_1",
+   "tall": false
+  },
+  {
+   "typed": "https://youtu.be/AbCdEfGhI_1?si=track",
+   "address": "https://www.youtube.com/watch?v=AbCdEfGhI_1",
+   "tall": false
+  },
+  {
+   "typed": "https://m.youtube.com/watch?app=desktop&v=AbCdEfGhI_1",
+   "address": "https://www.youtube.com/watch?v=AbCdEfGhI_1",
+   "tall": false
+  },
+  {
+   "typed": "https://music.youtube.com/watch?v=AbCdEfGhI_1",
+   "address": "https://www.youtube.com/watch?v=AbCdEfGhI_1",
+   "tall": false
+  },
+  {
+   "typed": "https://www.youtube.com/live/AbCdEfGhI_1?feature=shared",
+   "address": "https://www.youtube.com/watch?v=AbCdEfGhI_1",
+   "tall": false
+  },
+  {
+   "typed": "https://youtube.com/shorts/AbCdEfGhI_1?feature=share",
+   "address": "https://www.youtube.com/shorts/AbCdEfGhI_1",
+   "tall": true
+  },
+  {
+   "typed": "http://www.youtube.com/watch?v=AbCdEfGhI_1",
+   "address": "https://www.youtube.com/watch?v=AbCdEfGhI_1",
+   "tall": false
+  },
+  {
+   "typed": "https://www.youtube.com/watch?v=short",
+   "address": null
+  },
+  {
+   "typed": "https://www.youtube.com/@channel",
+   "address": null
+  },
+  {
+   "typed": "https://www.youtube.com/",
+   "address": null
+  },
+  {
+   "typed": "https://www.youtube.com/redirect?q=https://evil.example/&v=AbCdEfGhI_1",
+   "address": null
+  },
+  {
+   "typed": "https://www.instagram.com/reel/Code_12-ab/?igsh=secret==",
+   "address": "https://www.instagram.com/reel/Code_12-ab/",
+   "tall": true
+  },
+  {
+   "typed": "https://www.instagram.com/reels/Code_12-ab/",
+   "address": "https://www.instagram.com/reel/Code_12-ab/",
+   "tall": true
+  },
+  {
+   "typed": "https://instagram.com/some.name/reel/Code_12-ab/",
+   "address": "https://www.instagram.com/reel/Code_12-ab/",
+   "tall": true
+  },
+  {
+   "typed": "https://www.instagram.com/p/Code_12-ab/?img_index=2",
+   "address": "https://www.instagram.com/p/Code_12-ab/",
+   "tall": false
+  },
+  {
+   "typed": "https://www.instagram.com/share/reel/Tok_en123",
+   "address": "https://www.instagram.com/share/reel/Tok_en123/",
+   "tall": true
+  },
+  {
+   "typed": "https://www.instagram.com/share/Tok_en123",
+   "address": "https://www.instagram.com/share/Tok_en123/",
+   "tall": false
+  },
+  {
+   "typed": "https://www.instagram.com/reels/audio/1234567890/",
+   "address": null
+  },
+  {
+   "typed": "https://www.instagram.com/some.name/",
+   "address": null
+  },
+  {
+   "typed": "https://www.instagram.com/stories/some.name/123456789/",
+   "address": null
+  },
+  {
+   "typed": "https://www.instagram.com/direct/t/123456789/",
+   "address": null
+  },
+  {
+   "typed": "https://www.facebook.com/reel/1234567890123?mibextid=x&fbclid=y",
+   "address": "https://www.facebook.com/reel/1234567890123/",
+   "tall": true
+  },
+  {
+   "typed": "https://www.facebook.com/watch/?v=1234567890123&ref=sharing",
+   "address": "https://www.facebook.com/watch/?v=1234567890123",
+   "tall": false
+  },
+  {
+   "typed": "https://m.facebook.com/watch?v=1234567890123",
+   "address": "https://www.facebook.com/watch/?v=1234567890123",
+   "tall": false
+  },
+  {
+   "typed": "https://www.facebook.com/Some.Page/videos/a-title/1234567890123/",
+   "address": "https://www.facebook.com/watch/?v=1234567890123",
+   "tall": false
+  },
+  {
+   "typed": "https://www.facebook.com/Some.Page/posts/pfbid02AbCdEfGhIjKl",
+   "address": "https://www.facebook.com/Some.Page/posts/pfbid02AbCdEfGhIjKl",
+   "tall": false
+  },
+  {
+   "typed": "https://www.facebook.com/share/r/1AbCdEfGh2/?mibextid=x",
+   "address": "https://www.facebook.com/share/r/1AbCdEfGh2/",
+   "tall": true
+  },
+  {
+   "typed": "https://www.facebook.com/share/v/1AbCdEfGh2/",
+   "address": "https://www.facebook.com/share/v/1AbCdEfGh2/",
+   "tall": false
+  },
+  {
+   "typed": "https://www.facebook.com/share/1AbCdEfGh2/",
+   "address": "https://www.facebook.com/share/1AbCdEfGh2/",
+   "tall": false
+  },
+  {
+   "typed": "https://fb.watch/aBcDeF123/",
+   "address": "https://fb.watch/aBcDeF123/",
+   "tall": false
+  },
+  {
+   "typed": "https://www.facebook.com/messages/t/1234567890123",
+   "address": null
+  },
+  {
+   "typed": "https://www.facebook.com/l.php?u=https://evil.example",
+   "address": null
+  },
+  {
+   "typed": "https://www.facebook.com/login/?next=https://www.facebook.com/reel/1234567890123",
+   "address": null
+  },
+  {
+   "typed": "https://youtube.com.evil.example/watch?v=AbCdEfGhI_1",
+   "address": null
+  },
+  {
+   "typed": "https://evil.example/www.youtube.com/watch?v=AbCdEfGhI_1",
+   "address": null
+  },
+  {
+   "typed": "https://notyoutube.com/watch?v=AbCdEfGhI_1",
+   "address": null
+  },
+  {
+   "typed": "https://me:pw@www.youtube.com/watch?v=AbCdEfGhI_1",
+   "address": null
+  },
+  {
+   "typed": "https://www.youtube.com@evil.example/watch?v=AbCdEfGhI_1",
+   "address": null
+  },
+  {
+   "typed": "https://www.youtube.com:8443/watch?v=AbCdEfGhI_1",
+   "address": null
+  },
+  {
+   "typed": "https://127.0.0.1/reel/Code_12-ab/",
+   "address": null
+  },
+  {
+   "typed": "http://localhost:3000/watch?v=AbCdEfGhI_1",
+   "address": null
+  },
+  {
+   "typed": "file:///reel/Code_12-ab/",
+   "address": null
+  },
+  {
+   "typed": "https://example.com/",
+   "address": null
+  }
+ ],
+ "messages": [
+  {
+   "text": "https://www.instagram.com/reel/Code_12-ab/?igsh=abc",
+   "link": "https://www.instagram.com/reel/Code_12-ab/?igsh=abc",
+   "words": "",
+   "dismissed": "<https://www.instagram.com/reel/Code_12-ab/?igsh=abc>"
+  },
+  {
+   "text": "Look at this https://www.instagram.com/reel/Code_12-ab/?igsh=abc",
+   "link": "https://www.instagram.com/reel/Code_12-ab/?igsh=abc",
+   "words": "Look at this",
+   "dismissed": "Look at this <https://www.instagram.com/reel/Code_12-ab/?igsh=abc>"
+  },
+  {
+   "text": "https://youtu.be/AbCdEfGhI_1\nwatch it tonight",
+   "link": "https://youtu.be/AbCdEfGhI_1",
+   "words": "watch it tonight",
+   "dismissed": "<https://youtu.be/AbCdEfGhI_1>\nwatch it tonight"
+  },
+  {
+   "text": "Before\nhttps://youtu.be/AbCdEfGhI_1\nafter",
+   "link": "https://youtu.be/AbCdEfGhI_1",
+   "words": "Before\nafter",
+   "dismissed": "Before\n<https://youtu.be/AbCdEfGhI_1>\nafter"
+  },
+  {
+   "text": "I saw https://youtu.be/AbCdEfGhI_1 yesterday",
+   "link": "https://youtu.be/AbCdEfGhI_1",
+   "words": "I saw https://youtu.be/AbCdEfGhI_1 yesterday",
+   "dismissed": "I saw <https://youtu.be/AbCdEfGhI_1> yesterday"
+  },
+  {
+   "text": "See (https://youtu.be/AbCdEfGhI_1).",
+   "link": "https://youtu.be/AbCdEfGhI_1",
+   "words": "See (https://youtu.be/AbCdEfGhI_1).",
+   "dismissed": "See (<https://youtu.be/AbCdEfGhI_1>)."
+  },
+  {
+   "text": "https://youtu.be/AbCdEfGhI_1 and https://www.instagram.com/reel/Code_12-ab/?igsh=abc",
+   "link": "https://youtu.be/AbCdEfGhI_1",
+   "words": "and https://www.instagram.com/reel/Code_12-ab/?igsh=abc",
+   "dismissed": "<https://youtu.be/AbCdEfGhI_1> and <https://www.instagram.com/reel/Code_12-ab/?igsh=abc>"
+  },
+  {
+   "text": "https://example.com/private?token=1 https://youtu.be/AbCdEfGhI_1",
+   "link": "https://youtu.be/AbCdEfGhI_1",
+   "words": "https://example.com/private?token=1",
+   "dismissed": "https://example.com/private?token=1 <https://youtu.be/AbCdEfGhI_1>"
+  },
+  {
+   "text": "<https://www.instagram.com/reel/Code_12-ab/?igsh=abc>",
+   "link": null,
+   "dismissed": "<https://www.instagram.com/reel/Code_12-ab/?igsh=abc>"
+  },
+  {
+   "text": "`https://youtu.be/AbCdEfGhI_1`",
+   "link": null,
+   "dismissed": "`https://youtu.be/AbCdEfGhI_1`"
+  },
+  {
+   "text": "```\nhttps://youtu.be/AbCdEfGhI_1\n```",
+   "link": null,
+   "dismissed": "```\nhttps://youtu.be/AbCdEfGhI_1\n```"
+  },
+  {
+   "text": "```\nhttps://youtu.be/AbCdEfGhI_1\nhttps://www.instagram.com/reel/Code_12-ab/?igsh=abc",
+   "link": null,
+   "dismissed": "```\nhttps://youtu.be/AbCdEfGhI_1\nhttps://www.instagram.com/reel/Code_12-ab/?igsh=abc"
+  },
+  {
+   "text": "> https://youtu.be/AbCdEfGhI_1\nwhat is this?",
+   "link": null,
+   "dismissed": "> https://youtu.be/AbCdEfGhI_1\nwhat is this?"
+  },
+  {
+   "text": "[the video](https://youtu.be/AbCdEfGhI_1)",
+   "link": null,
+   "dismissed": "[the video](https://youtu.be/AbCdEfGhI_1)"
+  },
+  {
+   "text": "no link here",
+   "link": null,
+   "dismissed": "no link here"
+  }
+ ]
+}

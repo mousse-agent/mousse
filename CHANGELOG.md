@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- YouTube, Instagram and Facebook links you send now show a preview. Press × above the text box to send only the link.
 - A Read-only device keeps the projects you ticked when you change it to Full or Off and back, in Settings, Devices. Before, it went back to all projects.
 - A thread's earlier answers stay in view when a finished task wakes it. Replies with pictures never fold away.
 - The Pull request tab is now called GitHub. It lists your project's pull requests, with the ones that wait on you first, and its issues. You can search or paste a link, and each one you open gets its own tab.

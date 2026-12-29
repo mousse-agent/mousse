@@ -34,6 +34,8 @@ import { BotSettingsLine } from './BotSettingsLine'
 import { BotSteps } from './BotSteps'
 import { BotFilesProvider, BotMarkdown, BotPathChip, OwnerMarkdown, chatBotId, chatThreadId, fileActions, useChatBotId } from './BotFiles'
 import { BotMessageFold } from './BotMessageFold'
+import { useLinkCard } from '../LinkPreview'
+import { copiedLinkText } from '../../../shared/linkPreview'
 import { BotAppletPane, BotMessageApplets, type BotOpenApplet } from './BotApplets'
 import { shownApplets } from '../../../shared/bots/personal/remoteApplets'
 import { BotPictureActions, BotReplyMedia } from './BotReplyMedia'
@@ -408,21 +410,23 @@ const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, unsen
   // Its time on its last line where that line has room, as in a bot's bubble (bubbleTime.ts).
   const bubble = useRef<HTMLDivElement>(null)
   useBubbleTime(bubble)
+  const { card, words } = useLinkCard(message.text)
   return <article className={`chat-participant-message from-person bot-you${starts ? ' is-group-start' : ''}${quoted ? ' is-quoted' : ''}${pending ? ' is-pending' : ''}`} data-message-id={message.id} data-turn-key={message.id}>
     {quoted && <BotReplyQuote botId={botId} quote={message.replyTo!} botName={botName} source={asked} />}
     <div className="bot-you-line">
       {!pending && onReply && <span className="bot-you-actions">
-        {message.text && <CopyButton text={message.text} />}
+        {message.text && <CopyButton text={copiedLinkText(message.text)} />}
         <ReplyButton onReply={() => onReply(message)} />
       </span>}
       {/* As in a messaging app: the pictures first, the words under them, then any other files. */}
       <div className="bot-you-content">
         {!!message.attachments?.length && <BotImageFiles files={message.attachments} pictures={message.pictures} />}
         {message.text && <div ref={bubble} data-mousse="user-message" className="bot-you-bubble">
-          <BotMessageFold id={message.id} measureKey={message.text} expanded={expanded} onToggle={onToggleExpand}
+          {card}
+          <BotMessageFold id={message.id} measureKey={words} expanded={expanded} onToggle={onToggleExpand}
             foot={(time || pending) ? <BubbleTime at={message.action?.askedAt ?? message.at} label={message.action?.status === 'open' ? 'Asked · ' : undefined} pending={pending && !unsent} /> : undefined}>
             <div className="bot-find-text" data-find-text data-message-id={message.id} data-part-index="0">
-              <WithSentQuotes text={message.text} render={(part) => <OwnerMarkdown text={part} files={message.attachments ?? NO_OWNER_FILES} className="bot-markdown" />} />
+              {words && <WithSentQuotes text={words} render={(part) => <OwnerMarkdown text={part} files={message.attachments ?? NO_OWNER_FILES} className="bot-markdown" />} />}
             </div>
           </BotMessageFold>
           {marks?.reaction && <span className="bot-reaction" role="img" aria-label={`${botName} reacted ${marks.reaction}`} title={`${botName} reacted`}>{marks.reaction}</span>}
@@ -1280,6 +1284,7 @@ function BotChatComposer({ bot, canSetup, working, files, references, mentionBot
         onAttachedFilesChange={(next) => store().setAttachments(bot.id, next)}
         mentionBots={mentionBots}
         chipTypedBots
+        linkPreviews
         commandSuggestions={commandSuggestions}
         // A bot of another computer takes words, files and the `/` commands (run there): no dropped references (a
         // dropped thread goes in as its link instead), and a pasted key is offered to keep in its computer's secret

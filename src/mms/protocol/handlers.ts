@@ -5511,6 +5511,14 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const providers = [...new Set(trends.map((trend) => trend.id.split('#')[0]!))].flatMap((id) => cachedUsage(ctx.mms, id) ?? [])
       return { trends, accounts: accountTrendProviders(trends, providers) }
     }
+    // What a link in a message shows of its video, reel or post, read from its site by this computer (`linkPreviews/`).
+    // Null for any address that is not one of those (`previewLinkOf`). Another device asks through its own row.
+    case 'links.preview': {
+      if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', 'A link is read by the computer that shows it')
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['profileId', 'url'])
+      return { preview: await ctx.mms.linkPreviews.get(asString(p.url, 'url', 2048)) }
+    }
     // Usage history read from the coding agents' own logs on this computer (`usageHistory/`). Another of the
     // person's computers asks over the device link to show it beside its own; it gets the numbers, not the paths.
     case 'usage.history': {

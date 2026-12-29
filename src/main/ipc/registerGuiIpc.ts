@@ -365,6 +365,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...SOURCE_CONTROL_METHODS,
   'projects.setSettings',
   'projects.quickActions',
+  'links.preview',
   'quickActions.get',
   'quickActions.change',
   'projects.open',

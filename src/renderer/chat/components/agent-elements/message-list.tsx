@@ -38,6 +38,7 @@ import { isQualifiedId } from "../../../../shared/threadRef";
 import { ErrorMessage } from "./error-message";
 import { errorAction, offersRollback } from "../../adapters/mousseToUI";
 import { useTurnActions } from "./turn-actions";
+import { copiedLinkText } from "../../../../shared/linkPreview";
 import { sentMessageWords } from "../../../lib/composerReply";
 import { ReviewWithMenu } from "../../../components/ReviewModelMenu";
 import type { CustomToolRendererProps } from "./types";
@@ -3522,7 +3523,7 @@ const TurnRow = memo(function TurnRow({
               )}
               {showUserToolbar && editingPromptId !== turn.userMsg.id && (
                 <MessageToolbar
-                  text={showCopyToolbar ? text : ""}
+                  text={showCopyToolbar ? copiedLinkText(text) : ""}
                   timestamp={userTimestamp}
                   heightClass="h-[28px]"
                   hoverClass="group-hover/user-message:opacity-100 group-hover/user-message:pointer-events-auto"

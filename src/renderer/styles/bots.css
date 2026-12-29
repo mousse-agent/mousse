@@ -1156,6 +1156,9 @@ html[data-theme='high-contrast'] :is(.bot-conversation, .group-conversation) .ch
   html[data-theme='system'] :is(.bot-conversation, .group-conversation) .chat-input-area:is(.bot-input-area, .group-input-area) .composer { --bot-glint: transparent; --bot-sheen: none; box-shadow: var(--ui-raised-shadow); }
 }
 :is(.bot-conversation, .group-conversation) .chat-input-area:is(.bot-input-area, .group-input-area) .composer-attachments { flex: 1 0 100%; border-radius: 22px 22px 0 0; }
+/* A linked video's preview takes the line above the field, its corners following the box's. */
+.bot-conversation .chat-input-area.bot-input-area .composer-link-preview { flex: 1 0 calc(100% - 16px); border-radius: 15px; }
+.bot-conversation .chat-input-area.bot-input-area .composer-link-preview > .link-preview-picture { border-radius: 10px; }
 /* A real basis keeps the field and its buttons on one line under a row of attachments. */
 :is(.bot-conversation, .group-conversation) .chat-input-area:is(.bot-input-area, .group-input-area) .composer-input-wrap { flex: 1 1 200px; min-width: 0; min-height: 44px; max-height: 176px; }
 /* The key hint takes its own line under the field and buttons. */

@@ -17,6 +17,7 @@ import { SecretVault, secretThreadBusy } from './secrets/SecretVault'
 import { vaultSignInSecrets } from './secrets/signInSecrets'
 import { BugReportService } from './bugReports/BugReportService'
 import { WebPictures } from './webPictures/WebPictures'
+import { LinkPreviews } from './linkPreviews/LinkPreviews'
 import { gitHubRunner } from './git/ghRunner'
 import { userAction } from './git/gitPolicy'
 import { SecretShares } from './secrets/SecretShares'
@@ -3283,6 +3284,13 @@ export class MmsProfileServices {
   get webPictures(): WebPictures {
     this.webPicturesKept ??= new WebPictures({ folder: join(this.homeDir, 'web-pictures') })
     return this.webPicturesKept
+  }
+
+  private linkPreviewsKept?: LinkPreviews
+  /** The previews of links people send, read and kept by this service for its windows and phones. */
+  get linkPreviews(): LinkPreviews {
+    this.linkPreviewsKept ??= new LinkPreviews({ folder: join(this.homeDir, 'link-previews') })
+    return this.linkPreviewsKept
   }
 
   getProfileId(): string {
