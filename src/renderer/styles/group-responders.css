@@ -42,7 +42,12 @@
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 12px;
-  align-items: end;
+  align-items: start;
+}
+/* As high as the choice beside it. */
+.group-dialog .group-schedule-when input {
+  height: 28px;
+  padding-block: 0;
 }
 .group-responder .ui-select {
   width: 100%;
