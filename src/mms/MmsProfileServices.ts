@@ -2080,7 +2080,7 @@ export class MmsProfileServices {
       () => this.groupsMark.moved()
     )
     const managedHosted = this.managedHosted
-    const groupModels = responderModels(harness)
+    const rollupModels = responderModels(harness)
     const groupsOwnerNow = () => {
       if (this.requests.stopping) return undefined
       const owner = managedHosted.groupsOwner()
@@ -2090,7 +2090,7 @@ export class MmsProfileServices {
     this.channelRollups = new ChannelRollups({
       groups: this.groups,
       owner: groupsOwnerNow,
-      models: { list: () => groupModels.list(), summarize: (route, lines, signal) => rollupReply(harness, route, lines, signal) }
+      models: { list: () => rollupModels.list(), summarize: (route, lines, signal) => rollupReply(harness, route, lines, signal) }
     })
     // A remembered owner is enough to hold an unsent draft, but starting a public reply also
     // requires the live sign-in to agree. Nothing from the retired personal bridge is loaded.
@@ -2099,7 +2099,7 @@ export class MmsProfileServices {
       root: join(this.homeDir, 'groups', 'responders'),
       profileId: this.profileId,
       groups: this.groups,
-      models: groupModels,
+      models: responderModels(harness),
       recoverPersonal: this.personalBots ? async (groupId, botId, signal) => {
         const session = await this.groups.permissionSession(groupId, signal)
         if (!session?.still() || !session.rights) return
