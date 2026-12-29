@@ -50,14 +50,15 @@ export function filesProblem(held: readonly BoxFile[]): string | undefined {
 }
 
 /** What the person should know of the files before the message goes, and which ones it is about. */
-export function filesWarning(held: readonly BoxFile[]): { title: string; about: readonly BoxFile[] } | undefined {
+export function filesWarnings(held: readonly BoxFile[]): { title: string; about: readonly BoxFile[] }[] {
   const of = (warning: FileWarning) => held.filter((one) => one.state === 'ready' && one.warning === warning)
   const keys = of('key')
-  if (keys.length) return { title: 'The pasted text looks like it holds a key. Whoever reads this message can use it.', about: keys }
   const photos = of('place')
-  if (!photos.length) return undefined
   const what = photos.length === 1 ? photos[0]!.attached.file.name : `${photos.length} photos`
-  return { title: `Mousse can’t take the location out of ${what}. Whoever reads this message may see where it was taken.`, about: photos }
+  return [
+    { title: 'The pasted text looks like it holds a key. Whoever reads this message can use it.', about: keys },
+    { title: `Mousse can’t take the location out of ${what}. Whoever reads this message may see where it was taken.`, about: photos }
+  ].filter(({ about }) => about.length)
 }
 
 const wordsFor = (error: unknown) => {
