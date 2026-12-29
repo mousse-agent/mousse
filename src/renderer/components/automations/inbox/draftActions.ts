@@ -37,13 +37,12 @@ export function draftThreadId(item: AutomationItem): string | undefined {
   return item.draft?.originThreadId ?? useInboxStore.getState().inbox?.meta.find((meta) => meta.jobId === item.id)?.originThreadId
 }
 
-/** A quick answer to the question under a draft: the question closes, and the answer goes to who wrote the draft. */
+/** A quick answer to the question under a bot's draft: the question closes, and the answer goes to the bot. */
 export async function answerDraft(item: AutomationItem, answer: string): Promise<void> {
   const text = draftAnswerMessage({ text: answer, ...(item.where ? { project: { id: item.where.projectId, name: item.where.name } } : {}), draftId: item.id })
-  const threadId = draftThreadId(item)
+  const botId = item.draft?.botId
   await andRefresh((async () => {
     await inboxClient().answered(item.id)
-    if (item.draft?.botId) await createPersonalBotsClient(window.mousse.platformRequest).send(item.draft.botId, text, crypto.randomUUID())
-    else if (threadId) await window.mousse.orchestrator.sendToThread(threadId, { content: text, await: 'ack' })
+    if (botId) await createPersonalBotsClient(window.mousse.platformRequest).send(botId, text, crypto.randomUUID())
   })())
 }
