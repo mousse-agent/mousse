@@ -34,6 +34,8 @@ export interface HeaderTools {
   /** Asks before the pull request is closed. */
   onClose: () => void
   onOpenLink: (link: RemarkLink) => void
+  /** Overview, Files and Commits of a pull request. */
+  segments?: ReactNode
 }
 
 /** Labels and people drawn before "+3". */
@@ -199,10 +201,26 @@ function Rest({ names }: { names: readonly string[] }) {
   return names.length > 0 ? <span className="pr-head-caption" title={names.join('\n')}>+{names.length}</span> : null
 }
 
+function RefreshButton({ tools: { checked, refreshing, onRefresh } }: { tools: HeaderTools }) {
+  return (
+    <button
+      type="button"
+      className="pr-panel-icon-btn"
+      onClick={onRefresh}
+      disabled={refreshing}
+      aria-busy={refreshing}
+      title={refreshing ? 'Refreshing…' : checked ? `Refresh (${checked})` : 'Refresh'}
+      aria-label={refreshing ? 'Refreshing' : 'Refresh'}
+    >
+      <RefreshCw size={15} strokeWidth={1.8} aria-hidden="true" {...(refreshing ? { className: 'pr-panel-spin' } : {})} />
+    </button>
+  )
+}
+
 /** The page's heading: title, state, branches, size and author, then labels and people. `title` replaces it while it is edited. */
 export function PageHeader({ of, tools, now, title }: { of: HostPage; tools: HeaderTools; now: number; title?: ReactNode }) {
   const { page } = of
-  const { checked, refreshing, onRefresh, onBack, repo } = tools
+  const { checked, onBack, repo } = tools
   const age = relativeTime(page.createdAt, now)
   return (
     <header className="pr-panel-header">
@@ -215,17 +233,7 @@ export function PageHeader({ of, tools, now, title }: { of: HostPage; tools: Hea
         <StateWord of={of} className="pr-head-narrow" />
         {title ?? <h2 className="pr-panel-title">{page.title} <span className="pr-panel-number">#{page.number}</span></h2>}
         <span className="pr-head-tools">
-          <button
-            type="button"
-            className="pr-panel-icon-btn"
-            onClick={onRefresh}
-            disabled={refreshing}
-            aria-busy={refreshing}
-            title={refreshing ? 'Refreshing…' : checked ? `Refresh (${checked})` : 'Refresh'}
-            aria-label={refreshing ? 'Refreshing' : 'Refresh'}
-          >
-            <RefreshCw size={15} strokeWidth={1.8} aria-hidden="true" {...(refreshing ? { className: 'pr-panel-spin' } : {})} />
-          </button>
+          <RefreshButton tools={tools} />
           <button type="button" className="pr-panel-icon-btn" onClick={() => openExternalUrl(page.url)} title="Open on GitHub" aria-label="Open on GitHub">
             <ExternalLink size={15} strokeWidth={1.8} aria-hidden="true" />
           </button>
@@ -242,20 +250,26 @@ export function PageHeader({ of, tools, now, title }: { of: HostPage; tools: Hea
         {checked && <span className="pr-panel-time pr-head-wide pr-head-checked">{checked}</span>}
       </div>
       <Facts of={of} tools={tools} />
+      {tools.segments}
     </header>
   )
 }
 
-/** The heading in one row, over the page once its title scrolled away; `below` is the question Merge… or Close asked. */
-export function PageBar({ of, tools, below }: { of: HostPage; tools: HeaderTools; below?: ReactNode }) {
+/**
+ * The heading in one row, over the page once its title scrolled away; `below` is the question Merge… or Close asked. With
+ * `fixed` it is the page's only heading, and takes its own room.
+ */
+export function PageBar({ of, tools, below, fixed = false }: { of: HostPage; tools: HeaderTools; below?: ReactNode; fixed?: boolean }) {
   const { label, tone, Icon } = stateOf(of)
   return (
-    <div className="pr-head-bar">
+    <div className="pr-head-bar" data-fixed={fixed || undefined}>
       <div className="pr-head-bar-row">
         <span className="pr-head-state" data-tone={tone} role="img" aria-label={label} title={label}><Icon size={15} strokeWidth={1.8} aria-hidden="true" /></span>
         <span className="pr-head-bar-title" title={of.page.title}>{of.page.title}</span>
         <span className="pr-panel-number">#{of.page.number}</span>
+        {tools.segments}
         <span className="pr-head-tools">
+          {fixed && <RefreshButton tools={tools} />}
           <MoreMenu of={of} tools={tools} />
           {tools.merge}
         </span>

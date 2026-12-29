@@ -1,0 +1,594 @@
+/*
+ * Files and Commits of a pull request, and the switch between them and its Overview. Files fills the panel under a head of
+ * one row: the tree and the open file scroll on their own. Rows are one line; the open file and a viewed one are said by
+ * a fill and by dimming, never by a bar.
+ */
+
+/* ---------- Overview, Files, Commits ---------- */
+
+.pr-segments {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  margin-left: -10px;
+}
+
+.pr-segment {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--ui-row-radius);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.pr-segment:hover {
+  color: var(--text-primary);
+}
+
+.pr-segment[aria-selected='true'] {
+  background: var(--ui-selected-fill, var(--ui-selected));
+  color: var(--text-primary);
+}
+
+.pr-segment:focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
+}
+
+.pr-segment-count {
+  color: var(--ui-faint);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pr-head-bar-row .pr-segments {
+  margin-left: auto;
+}
+
+.pr-head-bar-row .pr-segments + .pr-head-tools {
+  margin-left: 0;
+}
+
+.pr-head-bar[data-fixed] {
+  position: static;
+  flex: none;
+  height: auto;
+}
+
+.pr-head-bar[data-fixed] .pr-head-bar-row {
+  animation: none;
+}
+
+/* ---------- the page ---------- */
+
+.pr-panel:has(> .pr-panel-body > .pr-files) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding-bottom: 0;
+}
+
+.pr-panel-body:has(> .pr-files) {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.pr-files {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  font-size: 12.5px;
+}
+
+/* ---------- the tree ---------- */
+
+.pr-tree {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: clamp(220px, 27%, 320px);
+  min-height: 0;
+  padding: 6px 0 8px;
+  border-right: 1px solid var(--ui-line);
+}
+
+.pr-tree-search {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 14px 0 16px;
+  color: var(--text-secondary);
+}
+
+.pr-tree-search input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  outline: none;
+}
+
+.pr-tree-search input::placeholder {
+  color: var(--ui-faint);
+}
+
+.pr-tree-viewed {
+  flex: none;
+  color: var(--ui-faint);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pr-tree-scroll {
+  position: relative;
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 8px;
+}
+
+.pr-tree-scroll > div {
+  box-sizing: border-box;
+}
+
+.pr-tree-row,
+.pr-tree-tests {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  box-sizing: border-box;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--ui-row-radius);
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pr-tree-row svg,
+.pr-tree-tests svg {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.pr-tree-row:hover,
+.pr-tree-tests:hover {
+  background: var(--ui-hover);
+}
+
+.pr-tree-row[aria-current] {
+  background: var(--ui-selected-fill, var(--ui-selected));
+}
+
+.pr-tree-row:focus-visible,
+.pr-tree-tests:focus-visible,
+.pr-commit:focus-visible,
+.pr-file-jump:focus-visible,
+.pr-file-viewed:focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
+}
+
+.pr-tree-row[data-kind='folder'] {
+  color: var(--text-secondary);
+}
+
+.pr-tree-row[data-in-folder] {
+  padding-left: 22px;
+}
+
+/* A long folder loses its start: its end tells it from the ones around it. */
+.pr-tree-row[data-kind='folder'] .pr-tree-name {
+  direction: rtl;
+  text-align: left;
+}
+
+.pr-tree-row[data-viewed] {
+  color: var(--ui-faint);
+}
+
+.pr-tree-row[data-viewed] svg {
+  color: inherit;
+}
+
+.pr-tree-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pr-tree-name[data-word='deleted'] {
+  text-decoration: line-through;
+}
+
+.pr-tree-tests {
+  flex: none;
+  width: calc(100% - 16px);
+  margin: 4px 8px 0;
+  color: var(--text-secondary);
+}
+
+.pr-tree-none {
+  flex: none;
+  margin: 0;
+  padding: 6px 16px;
+  color: var(--text-secondary);
+}
+
+/* ---------- the open file ---------- */
+
+.pr-file {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.pr-file-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 40px;
+  padding: 0 12px 0 16px;
+  border-bottom: 1px solid var(--ui-line);
+}
+
+/* The folder gives way first: the name is what is looked for. */
+.pr-file-path {
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+}
+
+.pr-file-folder {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ui-faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pr-file-name {
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pr-file-tools {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.pr-file-commits.new-thread-chip {
+  max-width: 220px;
+  height: 28px;
+  font-size: 12.5px;
+}
+
+.pr-file-commits .ui-select-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pr-file-commits .ui-select-value > svg {
+  flex: none;
+}
+
+.pr-file-commits .ui-select-value > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pr-file-tools .pr-panel-icon-btn[aria-pressed='true'] {
+  background: var(--ui-selected-fill, var(--ui-selected));
+  color: var(--text-primary);
+}
+
+.pr-file-viewed {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--ui-row-radius);
+  background: var(--ui-hover);
+  color: var(--text-primary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.pr-file-viewed:hover {
+  background: var(--ui-pressed);
+}
+
+.pr-file-viewed[aria-pressed='true'] {
+  color: var(--text-secondary);
+}
+
+.pr-file-jump {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  height: 28px;
+  margin-left: -6px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--ui-row-radius);
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.pr-file-jump:hover {
+  background: var(--ui-hover);
+}
+
+.pr-file-jump > svg {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.pr-file-scroll {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overflow-anchor: none;
+}
+
+.pr-file .changes-card-note {
+  margin: 0;
+  padding: 14px 16px;
+}
+
+/* ---------- comments on lines ---------- */
+
+.pr-file-remark {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--text-primary);
+  font-family: var(--font-sans, inherit);
+  font-size: 12px;
+  line-height: normal;
+  white-space: normal;
+}
+
+.pr-file-remark > .pr-panel-thread {
+  box-sizing: border-box;
+  max-width: 760px;
+  margin: 6px 12px 10px;
+  padding: 8px 12px 10px;
+  border-radius: 9px;
+  background: var(--ui-hover);
+}
+
+/* The line above says which line; "outdated" is on the thread already. */
+.pr-file-remark[data-in-place] .pr-panel-line,
+.pr-file-remark > .pr-panel-thread[data-outdated] .pr-panel-line,
+.pr-file-remark[data-in-place] .pr-panel-thread-head:not(:has(> :not(.pr-panel-line))) {
+  display: none;
+}
+
+/* Its replies stand in the thread's own box. */
+.pr-file-remark .pr-panel-replies {
+  padding: 0;
+  background: none;
+}
+
+.pr-file-rest {
+  padding: 14px 4px 24px;
+}
+
+.pr-file-rest-title {
+  margin: 0 12px 4px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+/* ---------- pictures ---------- */
+
+.pr-pictures {
+  display: grid;
+  gap: 16px;
+  padding: 14px 16px 24px;
+}
+
+@container (min-width: 900px) {
+  .pr-pictures[data-both] {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+.pr-picture {
+  min-width: 0;
+  margin: 0;
+}
+
+.pr-picture figcaption {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.pr-picture-facts {
+  color: var(--ui-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Squares behind it show where a picture is see-through. */
+.pr-picture img {
+  display: block;
+  max-width: 100%;
+  max-height: 60vh;
+  border-radius: var(--ui-row-radius);
+  background: repeating-conic-gradient(var(--ui-hover) 0 25%, transparent 0 50%) 0 0 / 16px 16px;
+}
+
+/* ---------- commits ---------- */
+
+.pr-commits {
+  margin: 10px -8px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pr-commit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--ui-row-radius);
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pr-commit:hover {
+  background: var(--ui-hover);
+}
+
+.pr-commit-checks {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+}
+
+.pr-commit-checks[data-tone='passing'] {
+  color: var(--success);
+}
+
+.pr-commit-checks[data-tone='failing'] {
+  color: var(--danger);
+}
+
+.pr-commit-checks[data-tone='pending'] {
+  color: var(--warning);
+}
+
+.pr-commit-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pr-commit-facts {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.pr-commit-facts code {
+  color: var(--ui-faint);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+}
+
+/* ---------- a narrow panel ---------- */
+
+@container (max-width: 700px) {
+  .pr-head-bar-row:has(> .pr-segments) {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
+  .pr-head-bar-row > .pr-head-bar-title {
+    flex: 0 1 auto;
+    max-width: calc(100% - 170px);
+  }
+
+  .pr-head-bar-row > .pr-segments {
+    order: 1;
+    flex-basis: 100%;
+  }
+
+  .pr-head-bar-row > .pr-segments + .pr-head-tools {
+    margin-left: auto;
+  }
+}
+
+@container (max-width: 560px) {
+  .pr-file-head {
+    padding: 0 10px 0 14px;
+  }
+
+  .pr-file-tools {
+    gap: 2px;
+  }
+
+  .pr-file-viewed {
+    padding: 0;
+  }
+
+  .pr-commit {
+    flex-wrap: wrap;
+    gap: 2px 8px;
+    padding-block: 6px;
+  }
+
+  .pr-commit-title {
+    flex-basis: calc(100% - 22px);
+  }
+
+  .pr-commit-facts {
+    padding-left: 22px;
+  }
+}

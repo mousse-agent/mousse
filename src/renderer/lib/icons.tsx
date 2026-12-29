@@ -93,6 +93,7 @@ import FolderAddIcon from '@hugeicons/core-free-icons/FolderAddIcon'
 import FolderLibraryIcon from '@hugeicons/core-free-icons/FolderLibraryIcon'
 import FolderOpenIcon from '@hugeicons/core-free-icons/FolderOpenIcon'
 import FolderSearchIcon from '@hugeicons/core-free-icons/FolderSearchIcon'
+import LayoutTwoColumnIcon from '@hugeicons/core-free-icons/LayoutTwoColumnIcon'
 import GitBranchIcon from '@hugeicons/core-free-icons/GitBranchIcon'
 import GitCommitHorizontalIcon from '@hugeicons/core-free-icons/GitCommitHorizontalIcon'
 import GitCompareIcon from '@hugeicons/core-free-icons/GitCompareIcon'
@@ -289,6 +290,7 @@ export const Clock = /* @__PURE__ */ createIcon('Clock', Clock01Icon)
 export const Cloud = /* @__PURE__ */ createIcon('Cloud', CloudIcon)
 export const Coins = /* @__PURE__ */ createIcon('Coins', Coins01Icon)
 export const Code2 = /* @__PURE__ */ createIcon('Code2', SourceCodeIcon)
+export const Columns2 = /* @__PURE__ */ createIcon('Columns2', LayoutTwoColumnIcon)
 export const Copy = /* @__PURE__ */ createIcon('Copy', Copy01Icon)
 export const Cpu = /* @__PURE__ */ createIcon('Cpu', CpuIcon)
 export const Crosshair = /* @__PURE__ */ createIcon('Crosshair', Target01Icon)

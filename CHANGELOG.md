@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- The Pull request tab now has Files and Commits. Read every changed file with its comments under their lines, see changed pictures before and after, look at one commit at a time, and mark files as viewed. A link to a file or line opens it there.
 - You can now change a GitHub pull request or issue from its tab: labels, reviewers, assignees, title, description, draft, close and reopen.
 - The Pull request tab now says why a pull request can't merge yet, and has Update branch when it is behind.
 - The Pull request tab now plays videos and shows images from private repositories. Click an image to see it large and step through the others. GIFs have a pause button.
