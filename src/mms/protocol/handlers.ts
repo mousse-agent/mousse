@@ -58,6 +58,7 @@ import { PROVIDER_TTS_MAX_CHARS } from '../../shared/voiceModels'
 import type { ExternalEffect, ThreadAction } from '../../shared/threadActions'
 import type { ThreadWorkspaceMetadata } from '../../shared/workspace'
 import type { SpareWorktrees, StorageWorktreeList } from '../../shared/storage'
+import { COMMIT_SHA } from '../../shared/pullRequestFiles'
 import { parseRepositoryPage, sameLinkedPullRequest, type GitPullRequestInfo, type PullRequestDetail, type PullRequestIdentity, type PullRequestMergeMethod, type PullRequestPushTarget, type RepositoryIdentity, type ThreadPullRequestLink } from '../../shared/pullRequests'
 import type { IssueDetail } from '../../shared/issues'
 import { parsePullRequestChange, type PullRequestChange } from '../../shared/pullRequestChanges'
@@ -6841,6 +6842,30 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const identity = await changeableIdentity(ctx, p)
       try {
         return { choices: await ctx.mms.gitService.codeHost.listChoices(identity, p.what) }
+      } catch (error) {
+        throw pullRequestReadFailure(error, identity.number)
+      }
+    }
+    case 'pullRequests.files':
+    case 'pullRequests.file':
+    case 'pullRequests.commits': {
+      const p = isObject(params) ? params : {}
+      const own = { 'pullRequests.files': ['commit', 'force'], 'pullRequests.file': ['commit', 'headSha', 'file'], 'pullRequests.commits': ['before', 'force'] }[method]
+      rejectUnknownKeys(p, ['threadId', 'projectId', 'host', 'nameWithOwner', 'number', ...own])
+      const sha = (value: unknown, name: string) => {
+        if (typeof value !== 'string' || !COMMIT_SHA.test(value)) throw new DomainRpcError('invalid_params', `${name} must be a full commit hash`)
+        return value
+      }
+      const commit = p.commit === undefined ? {} : { commit: sha(p.commit, 'commit') }
+      const force = asOptionalBoolean(p.force, 'force') === true
+      const file = method === 'pullRequests.file' ? { ...commit, headSha: sha(p.headSha, 'headSha'), path: asString(p.file, 'file', 4096) } : null
+      const before = asOptionalString(p.before, 512)
+      const identity = await changeableIdentity(ctx, p)
+      const { codeHost } = ctx.mms.gitService
+      try {
+        if (file) return { content: await codeHost.readPullRequestFile(identity, file) }
+        if (method === 'pullRequests.files') return { files: await codeHost.listPullRequestFiles(identity, { ...commit, force }) }
+        return { commits: await codeHost.listPullRequestCommits(identity, { ...(before ? { before } : {}), force }) }
       } catch (error) {
         throw pullRequestReadFailure(error, identity.number)
       }

@@ -251,6 +251,7 @@ import type {
   StartPullRequestThreadResult
 } from '../../shared/pullRequests'
 import type { IssueRead } from '../../shared/issues'
+import type { PullRequestCommits, PullRequestFileContent, PullRequestFiles } from '../../shared/pullRequestFiles'
 import type { PullRequestChange, PullRequestChanged, PullRequestChoiceKind, PullRequestChoices, PullRequestTarget } from '../../shared/pullRequestChanges'
 import type {
   GitHubCreateRepositoryInput
@@ -4691,6 +4692,25 @@ export function registerGuiIpc(
     ...viewedParams(target, false, target?.threadId),
     ...(typeof target?.projectId === 'string' && !target.threadId ? { projectId: target.projectId } : {})
   })
+  registerHandler('pullRequests:files', async (_e, target: PullRequestTarget | undefined, options?: { commit?: string; force?: boolean }) =>
+    (await guiMms.request<{ files: PullRequestFiles }>('pullRequests.files', {
+      ...targetParams(target),
+      ...(typeof options?.commit === 'string' ? { commit: options.commit } : {}),
+      ...(options?.force === true ? { force: true } : {})
+    })).files)
+  registerHandler('pullRequests:file', async (_e, target: PullRequestTarget | undefined, file: { path: string; headSha: string; commit?: string }) =>
+    (await guiMms.request<{ content: PullRequestFileContent }>('pullRequests.file', {
+      ...targetParams(target),
+      headSha: file?.headSha,
+      file: file?.path,
+      ...(typeof file?.commit === 'string' ? { commit: file.commit } : {})
+    })).content)
+  registerHandler('pullRequests:commits', async (_e, target: PullRequestTarget | undefined, options?: { before?: string; force?: boolean }) =>
+    (await guiMms.request<{ commits: PullRequestCommits }>('pullRequests.commits', {
+      ...targetParams(target),
+      ...(typeof options?.before === 'string' ? { before: options.before } : {}),
+      ...(options?.force === true ? { force: true } : {})
+    })).commits)
   registerHandler('pullRequests:choices', async (_e, target: PullRequestTarget | undefined, what: PullRequestChoiceKind) =>
     (await guiMms.request<{ choices: PullRequestChoices }>('pullRequests.choices', { ...targetParams(target), what })).choices)
   registerHandler('pullRequests:change', async (_e, target: PullRequestTarget | undefined, change: PullRequestChange) =>

@@ -174,6 +174,7 @@ import type {
   StartPullRequestThreadResult
 } from '../shared/pullRequests'
 import type { IssueRead } from '../shared/issues'
+import type { PullRequestCommits, PullRequestFileContent, PullRequestFiles } from '../shared/pullRequestFiles'
 import type { PullRequestChange, PullRequestChanged, PullRequestChoiceKind, PullRequestChoices, PullRequestTarget } from '../shared/pullRequestChanges'
 import type { ProfileCreateInput, ProfilePublicDto, ProfileUpdateInput } from '../shared/profiles/types'
 import type { WarmStartView } from '../shared/warmStart'
@@ -974,6 +975,15 @@ const api = {
      */
     view: (identity: PullRequestIdentity, force?: boolean, threadId?: string): Promise<PullRequestDetail> =>
       invoke('pullRequests:view', identity, force, threadId),
+    /** The files a pull request changes, or with `commit` one of its commits. */
+    files: (target: PullRequestTarget, options?: { commit?: string; force?: boolean }): Promise<PullRequestFiles> =>
+      invoke('pullRequests:files', target, options),
+    /** Both sides of one file of that list, as they are at the list's `headSha`. */
+    file: (target: PullRequestTarget, file: { path: string; headSha: string; commit?: string }): Promise<PullRequestFileContent> =>
+      invoke('pullRequests:file', target, file),
+    /** A page of the pull request's commits, newest first; `before` is the page's before it. */
+    commits: (target: PullRequestTarget, options?: { before?: string; force?: boolean }): Promise<PullRequestCommits> =>
+      invoke('pullRequests:commits', target, options),
     /** The labels or people the pickers of a pull request's or issue's page offer. */
     choices: (target: PullRequestTarget, what: PullRequestChoiceKind): Promise<PullRequestChoices> =>
       invoke('pullRequests:choices', target, what),

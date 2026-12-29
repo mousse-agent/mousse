@@ -1,6 +1,7 @@
 import type { UserAction } from './gitPolicy'
 import type { IssueDetail } from '../../shared/issues'
 import type { PullRequestChange, PullRequestChanged, PullRequestChoiceKind, PullRequestChoices } from '../../shared/pullRequestChanges'
+import type { PullRequestCommits, PullRequestFileContent, PullRequestFiles } from '../../shared/pullRequestFiles'
 import type {
   CreatePullRequestInput,
   GitPullRequestInfo,
@@ -65,6 +66,12 @@ export interface CodeHost {
   getIssueByIdentity(identity: PullRequestIdentity, options?: { force?: boolean }): Promise<IssueDetail | null>
   /** What a labels or people picker offers for the repository of a pull request or issue. Cached for 30 seconds; fails as a detail read does. */
   listChoices(identity: PullRequestIdentity, what: PullRequestChoiceKind): Promise<PullRequestChoices>
+  /** The files a pull request changes, or with `commit` one of its commits. Cached for 30 seconds; fails as a detail read does. */
+  listPullRequestFiles(identity: PullRequestIdentity, options?: { commit?: string; force?: boolean }): Promise<PullRequestFiles>
+  /** Both sides of one file of that list, as they are at the list's `headSha`; only a file in the list is read. */
+  readPullRequestFile(identity: PullRequestIdentity, file: { path: string; headSha: string; commit?: string }): Promise<PullRequestFileContent>
+  /** A page of the pull request's commits, newest first; `before` is the page's before it. Cached for 30 seconds. */
+  listPullRequestCommits(identity: PullRequestIdentity, options?: { before?: string; force?: boolean }): Promise<PullRequestCommits>
   /**
    * Changes one pull request or issue, named by its repository and number, and returns what the host says is different
    * now. A refusal throws a `PullRequestChangeError` with the reason for a person.

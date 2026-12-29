@@ -144,12 +144,20 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     sources: ['src/renderer/index.html']
   },
   {
-    label: 'Images in pull requests (GitHub image proxy)',
+    label: 'Images in pull requests (GitHub)',
     kind: 'contacted',
-    hosts: ['camo.githubusercontent.com'],
-    when: 'When the pull request panel shows a description or comment with an image from outside GitHub: the panel loads GitHub\'s proxy copy of it instead of the outside server.',
-    sends: 'a request for the image, as GitHub\'s own page makes.',
+    hosts: ['camo.githubusercontent.com', 'private-user-images.githubusercontent.com'],
+    when: 'When the pull request panel shows a description or comment with an image or video: one attached on GitHub, or GitHub\'s proxy copy of one from outside GitHub instead of the outside server.',
+    sends: 'a request for it, as GitHub\'s own page makes.',
     sources: ['src/shared/pullRequestText.ts', 'src/renderer/components/PullRequestMarkdown.tsx']
+  },
+  {
+    label: 'Pictures a pull request changes (GitHub)',
+    kind: 'contacted',
+    hosts: ['raw.githubusercontent.com'],
+    when: 'When you open a changed picture under Files in the pull request panel.',
+    sends: 'a request for the picture before and after, as GitHub\'s own page makes.',
+    sources: ['src/mms/git/githubPullRequestFiles.ts', 'src/renderer/components/pullRequestFiles/PictureSides.tsx']
   },
   {
     label: 'Providers you set up',

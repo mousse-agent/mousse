@@ -511,6 +511,17 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'pullRequests.choices': read('folder', [...FOLDER, 'host', 'nameWithOwner', 'number', 'what'], KEYS, {
     required: ['host', 'nameWithOwner', 'number', 'what']
   }),
+  // What a pull request there changes: its files or one commit's (`commit`), both sides of one file of that list, and its
+  // commits. Only a pull request the thread names or the folder's repository has, and only files and commits of it.
+  'pullRequests.files': read('folder', [...FOLDER, 'host', 'nameWithOwner', 'number', 'commit', 'force'], KEYS, {
+    required: ['host', 'nameWithOwner', 'number']
+  }),
+  'pullRequests.file': read('folder', [...FOLDER, 'host', 'nameWithOwner', 'number', 'commit', 'headSha', 'file'], KEYS, {
+    required: ['host', 'nameWithOwner', 'number', 'headSha', 'file']
+  }),
+  'pullRequests.commits': read('folder', [...FOLDER, 'host', 'nameWithOwner', 'number', 'before', 'force'], KEYS, {
+    required: ['host', 'nameWithOwner', 'number']
+  }),
   'pullRequests.baseBranches': read('folder', [...FOLDER], KEYS),
   'pullRequests.mergeMethod': read('folder', [...FOLDER], KEYS),
   'pullRequests.watchStatus': read('thread', ['threadId'], KEYS),

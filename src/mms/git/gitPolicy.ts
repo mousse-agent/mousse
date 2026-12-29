@@ -741,12 +741,30 @@ function gitEffect(sub: string, rest: readonly string[], stdin: string | undefin
   }
 }
 
+/**
+ * A question to GitHub's GraphQL API, which only takes a POST: `api [--hostname <host>] graphql` with nothing but fields
+ * and `--jq` after it, one of them the document, given in the command itself (`-f`; `-F` could read it from a file). A
+ * document changes something only through a `mutation`, so one without that word reads.
+ */
+function ghAsksGraphQL(args: readonly string[]): boolean {
+  const rest = args.slice(args[1] === '--hostname' ? 3 : 1)
+  if (rest[0] !== 'graphql' || rest.length % 2 === 0) return false
+  const documents: string[] = []
+  for (let at = 1; at < rest.length; at += 2) {
+    const [flag, value] = [rest[at], rest[at + 1]]
+    if (flag !== '-f' && flag !== '-F' && flag !== '--jq') return false
+    if (flag !== '--jq' && value.startsWith('query=')) documents.push(flag === '-f' ? value.slice(6) : '')
+  }
+  return documents.length === 1 && /^\s*query\b/.test(documents[0]) && !/\b(?:mutation|subscription)\b/i.test(documents[0])
+}
+
 /** `gh` commands that only read. Everything else (create, merge, close, clone, checkout, a POST) needs the user's request. */
 function ghReads(args: readonly string[]): boolean {
   const [first, second] = args
   if (first === '--version' || first === 'version' || first === '--help') return true
   if (first === 'auth') return second === 'status'
   if (first === 'api') {
+    if (ghAsksGraphQL(args)) return true
     const method = args.findIndex((arg) => arg === '-X' || arg === '--method')
     const verb = method >= 0 ? args[method + 1]?.toUpperCase() : args.find((arg) => arg.startsWith('--method='))?.slice(9).toUpperCase()
     const fields = args.some((arg) => /^(-f|-F|--field|--raw-field|--input)(=|$)/.test(arg))
