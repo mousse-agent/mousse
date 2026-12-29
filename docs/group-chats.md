@@ -232,7 +232,8 @@ message, so bots can pass a question on (A to B to C) but never in a circle. Thi
 
 The desktop checks access before asking the model and before posting. A bot needs secure storage on its
 computer. The OS vault protects its settings and any reply waiting to be posted in `groups/responders`.
-The bot can catch up on mentions made while Mousse was closed. Saving new settings or resuming starts
+The bot can catch up on mentions made while Mousse was closed. A personal bot can't: each start of Mousse is a new
+login of its owner, so it goes on from the latest message and drops an answer that was not finished. Saving new settings or resuming starts
 from the latest message and skips older unanswered mentions. If a pause cannot be saved, retry it before
 quitting or the bot may run again at startup.
 
@@ -257,13 +258,14 @@ without tools as from any Group bot.
   People who join later can read what was posted before.
 - **The turn** runs on a thread that keeps no words, in a session its runtime does not save (Antigravity keeps its own
   copy). Nothing of it is in the private chat.
-- **After a stop of Mousse** the question is asked once more with the web alone, as the first try may have acted already.
+- **When an answer is cut off** within the same login, the question is asked once more with the web alone, as the first try
+  may have acted already. After a restart of Mousse it is dropped.
 
 ### Several messages in one answer
 
 A bot separates messages with a line `[NEXT MESSAGE]` (`replyMessages.ts`), at most 10. Each is a reply to the same
-question under an operation of its own, and the permission is checked before each. After a lost connection or a restart
-only the missing ones are posted. When the permission ends in between, the rest is dropped.
+question under an operation of its own, and the permission is checked before each. After a lost connection or, for a
+bot that is not personal, a restart only the missing ones are posted. When the permission ends in between, the rest is dropped.
 
 ### Channel rollups
 
