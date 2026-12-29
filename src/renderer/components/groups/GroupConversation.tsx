@@ -77,7 +77,7 @@ function ownWords({ botId, text }: GroupDisplayMessage): string {
   return asked ? asked.lead || asked.question.question : sentMessageWords(text)
 }
 
-function senderName({ botId, memberId }: GroupDisplayMessage, group: Pick<GroupInfo, 'members' | 'bots'>): string {
+function senderName({ botId, memberId }: Pick<GroupDisplayMessage, 'botId' | 'memberId'>, group: Pick<GroupInfo, 'members' | 'bots'>): string {
   return botId
     ? (group.bots.find((b) => b.botId === botId)?.name ?? 'Former bot')
     : (group.members.find((m) => m.memberId === memberId)?.name ?? 'Former member')
