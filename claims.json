@@ -15,6 +15,18 @@
       "expiresAt": "2026-12-28T14:48:00.209Z"
     },
     {
+      "task": "pr-tab-basics",
+      "session": "pc-0db3bc-6b6ff3",
+      "machine": "pc-0db3bc",
+      "branch": "pr-tab-basics",
+      "paths": [
+        "src/renderer/components/pullRequestPanelLogic.ts",
+        "src/mms/git/GitHubCodeHost.ts"
+      ],
+      "claimedAt": "2026-12-29T12:53:46.086Z",
+      "expiresAt": "2026-12-29T13:53:46.086Z"
+    },
+    {
       "task": "remote-device-requests",
       "session": "pc-0db3bc-6d3761",
       "machine": "pc-0db3bc",
