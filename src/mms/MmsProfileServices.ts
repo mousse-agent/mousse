@@ -200,7 +200,7 @@ import { ThreadExpiryService } from './lifecycle/ThreadExpiryService'
 import { ThreadHideService } from './lifecycle/ThreadHideService'
 import { IncognitoThreadReaper, type IncognitoRootState } from './lifecycle/IncognitoThreadReaper'
 import { threadAncestors } from './secrets/threadAncestors'
-import { threadFolderGoesForGood, threadFolderIncognito, threadFolderIncognitoRoot, threadFolderRoot } from './data/expiredThreads'
+import { threadFolderGoesForGood, threadFolderIncognito, threadFolderIncognitoRoot, threadFolderMeta, threadFolderRoot } from './data/expiredThreads'
 import { DomainHandlerRegistry, DomainRpcError } from './protocol/domainRegistry'
 import type { ThreadRouterPort } from './protocol/threadRouterPort'
 import type { BotRouterPort } from './protocol/botRouterPort'
@@ -2650,8 +2650,9 @@ export class MmsProfileServices {
    * What a deleted thread keeps outside its folder, removed before the folder (`ThreadDeleteDeps.removeOwnData`): an Undo
    * release it prepared is let go, its copies go (`releaseDeletedThreadCopies`), its browser's tabs close and its site
    * data goes, an incognito chat's or an expired thread's snapshots go with it (a person's delete keeps them, as it keeps
-   * the work), and its scheduled jobs, workflow records and scratch folders go (`removeThreadOwnData`). Each part is
-   * tried whatever the others did; what is left keeps the thread in the trash for the next try.
+   * the work), and its workflow records, scratch folders and the scheduled jobs that end with it go
+   * (`removeThreadOwnData`). Each part is tried whatever the others did; what is left keeps the thread in the trash for
+   * the next try.
    */
   private async removeDeletedThreadData(taskId: string, location: string): Promise<void> {
     // A release left prepared would keep its receipt reserved in the repository for good; one that can't be reached
@@ -2668,7 +2669,7 @@ export class MmsProfileServices {
     if (threadFolderGoesForGood(location)) {
       await remove('snapshots', () => releaseThreadSnapshots(location, undefined, { discardAuthorized: true, ...(threadFolderIncognito(location) ? { removeNow: true } : {}) }))
     }
-    await remove('scheduled jobs and workflow records', () => removeThreadOwnData({ profileId: this.profileId, profileHome: this.homeDir, lifecycleRoot: this.threads.lifecycleStore.root, jobs: this.scheduled }, taskId))
+    await remove('scheduled jobs and workflow records', () => removeThreadOwnData({ profileId: this.profileId, profileHome: this.homeDir, lifecycleRoot: this.threads.lifecycleStore.root, thread: threadFolderMeta(location), jobs: this.scheduled }, taskId))
     if (left.length) throw leftBehindError(left)
   }
 

@@ -27,6 +27,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Changing what a device may do in Settings, Devices now takes effect as you pick it, with an Undo. It asks first only when that would stop running work.
 - A bot's settings have a new, simpler look: everything on one short list, each opening its own page.
 
+- An automation now keeps one thread for all its runs, so each run knows the ones before. Pick "A new thread each run" in its details if you want the old way.
+- You can ask for an automation in the chat you are in, or in a fork of it.
+- Archiving a thread no longer stops its automation, and deleting one no longer deletes it. It goes on in a new thread that starts with its last results.
 - An automation that deletes itself while it runs no longer shows as working forever.
 - Automations now read like a mailbox: what is running, new and earlier on the left, and one run beside it with its steps, what it said and the files it made. Steps move on as they happen, you can answer a question right there, and short files show without opening them.
 - Repeat this… and the + in Automations now start a normal thread where you say what to automate. Its draft stays in view there until you turn it on.
