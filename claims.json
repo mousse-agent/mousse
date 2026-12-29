@@ -15,6 +15,19 @@
       "expiresAt": "2026-12-29T15:06:28.307Z"
     },
     {
+      "task": "pr-tab-agent",
+      "session": "pc-0db3bc-d67bad",
+      "machine": "pc-0db3bc",
+      "branch": "pr-tab-agent",
+      "paths": [
+        "src/renderer/components/PullRequestPanel.tsx",
+        "src/mms/git/githubChecks.ts",
+        "src/shared/pullRequestAsk.ts"
+      ],
+      "claimedAt": "2026-12-29T15:06:20.608Z",
+      "expiresAt": "2026-12-29T17:06:20.608Z"
+    },
+    {
       "task": "thread-picture-sizes",
       "session": "pc-0db3bc-a1d6c1",
       "machine": "pc-0db3bc",
