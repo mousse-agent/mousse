@@ -648,13 +648,16 @@ it.each([undefined, false] as const)(
 
     // confirmSave shares the same source.ts renewal gate.
     const saveFlow = sourceAddingAcrossEvents()
+    saveFlow.first.rights.abilities.push({
+      abilityId: 'answer', kind: 'answer', version: 1,
+      name: 'Answer questions', about: 'Reply using the text and skills chosen here.', to: []
+    })
     let s0Still = true
-    const save = saveFlow.first.port.save
-    saveFlow.first.port.save = async (edit, signal) => {
-      const receipt = await save(edit, signal)
+    saveFlow.first.port.save = async edit => {
+      saveFlow.first.writes.push(edit.opId)
       s0Still = false
       saveFlow.first.lifetime.abort()
-      return receipt
+      return { version: ++saveFlow.first.rights.version }
     }
     saveFlow.privateSession
       .mockResolvedValueOnce({ lifetime: saveFlow.first.lifetime.signal, call: vi.fn() })
