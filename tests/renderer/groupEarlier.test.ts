@@ -579,12 +579,11 @@ it('leaves out what a page brings of messages whose time was over, and shows wha
 })
 
 /** What MMS says when the time of every message of the channel it kept is over, the last one of them `head`. */
-const allOver = (head: number) =>
-  act(async () => {
-    const what = { groupId: 'atlas', channelId: 'design', profileId: useGroupsStore.getState().profile! }
-    forgotten!({ ...what, before: String(head + 1) })
-    forgotten!(what)
-  })
+const allOver = (head: number) => {
+  const what = { groupId: 'atlas', channelId: 'design', profileId: useGroupsStore.getState().profile! }
+  forgotten!({ ...what, before: String(head + 1) })
+  forgotten!(what)
+}
 
 it('keeps nothing of a channel whose time is over, also from after the last message MMS had', async () => {
   const s = server(40)
@@ -593,7 +592,7 @@ it('keeps nothing of a channel whose time is over, also from after the last mess
   const { chat, view } = useGroupsStore.getState()
   // Its server is not reached, so nothing else can take them away.
   s.silent = true
-  await allOver(35)
+  await act(async () => allOver(35))
   expect(shown()).toEqual([])
   expect(chat!.store.getState().history.has(chat!.key(view!))).toBe(false)
 })
@@ -605,7 +604,7 @@ it('shows a message that arrives as the time of all before it ends', async () =>
   s.heads.design = 21
   await act(async () => {
     push!({ groupId: 'atlas', channelId: 'design', reason: 'message', head: '21' })
-    void allOver(20)
+    allOver(20)
   })
   await until(() => expect(shown()).toEqual([21]))
   await settle()
