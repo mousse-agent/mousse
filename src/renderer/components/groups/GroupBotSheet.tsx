@@ -833,12 +833,34 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
   const [added, setAdded] = useState<{ botName: string; placement: 'pending' | 'refused' }>()
   const pendingForGroup = useMemo(() => remote.pending.find((p) => p.request.groupId === groupId), [remote.pending, groupId])
   useEffect(() => {
-    if (!sent && !remoteSent && pendingForGroup) {
+    if (!sent && !remoteSent && pendingForGroup && !remote.outcomes.has(pendingForGroup.request.opId)) {
       setRemoteSent({ node: pendingForGroup.node, computer: pendingForGroup.computer, request: pendingForGroup.request })
       setChosen(`remote:${pendingForGroup.node}:${pendingForGroup.request.mousseBotId}`)
       setProblem((prev) => prev || CANT_CONFIRM)
     }
-  }, [sent, remoteSent, pendingForGroup])
+  }, [sent, remoteSent, pendingForGroup, remote.outcomes])
+  const recoveredOutcome = remoteSent ? remote.outcomes.get(remoteSent.request.opId) : undefined
+  useEffect(() => {
+    if (!remoteSent || !recoveredOutcome) return
+    setRemoteSent(undefined)
+    if (recoveredOutcome.state === 'added') {
+      void useGroupsStore.getState().reread()
+      permissionsChanged({ groupId, what: 'audience' })
+      onClose()
+      return
+    }
+    if (recoveredOutcome.state === 'refused') {
+      void refreshGroupComputers(groupId)
+      setProblem(refusedWords(recoveredOutcome.reason ?? ''))
+      return
+    }
+    if (recoveredOutcome.state === 'not_in_group') {
+      setProblem(elsewhereWords({ computer: recoveredOutcome.computer, state: 'not_in_group', joining: recoveredOutcome.joining }))
+      return
+    }
+    void refreshGroupComputers(groupId)
+    setProblem(refusedWords('not_available'))
+  }, [remoteSent, recoveredOutcome, groupId, onClose])
   const place = remoteSent
     ? group.channels.find((c) => c.channelId === remoteSent.request.channelId)
     : sent

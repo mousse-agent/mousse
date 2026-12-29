@@ -6,7 +6,8 @@ import type {
   GroupComputerAddResult,
   GroupComputerBotsResult,
   GroupComputerCalls,
-  PendingComputerAdd
+  PendingComputerAdd,
+  RecentComputerAddOutcome
 } from '../../shared/groupsComputerPersonal'
 import { onPermissionsForgotten } from './groupPermissions'
 
@@ -29,6 +30,8 @@ type ComputerBotsState = {
   lists: ReadonlyMap<string, GroupComputerBotsResult>
   /** Saved pending adds waiting for a terminal answer or reconnect retry. */
   pending: PendingComputerAdd[]
+  /** Recently completed terminal outcomes by `opId` (for reconciling after background recovery). */
+  outcomes: ReadonlyMap<string, RecentComputerAddOutcome>
   /** True once `groups.computers.list` has answered for this link. */
   loaded: boolean
 }
@@ -38,6 +41,7 @@ const EMPTY: ComputerBotsState = {
   computers: [],
   lists: new Map(),
   pending: [],
+  outcomes: new Map(),
   loaded: false
 }
 
@@ -47,6 +51,8 @@ const get = useGroupComputerBotsStore.getState
 const set = useGroupComputerBotsStore.setState
 
 let era = 0
+let refreshSeq = 0
+const listSeqs = new Map<string, number>()
 let customRequest: ComputerRequest | undefined
 let customSubscribe: ((cb: () => void) => () => void) | undefined
 
@@ -75,7 +81,9 @@ export function linkGroupComputerBots(
 
 export function resetGroupComputerBots(): void {
   era++
-  set({ ...EMPTY, lists: new Map() })
+  refreshSeq++
+  listSeqs.clear()
+  set({ ...EMPTY, lists: new Map(), outcomes: new Map() })
 }
 
 onPermissionsForgotten(({ account }) => {
@@ -92,6 +100,7 @@ export async function refreshGroupComputers(groupId: string): Promise<void> {
   const req = requestFn()
   if (!req) return
   const since = era
+  const myRefresh = ++refreshSeq
   let listed: GroupComputerCalls['groups.computers.list'][1]
   let pendingReply: GroupComputerCalls['groups.computers.pending.list'][1] | undefined
   try {
@@ -102,10 +111,13 @@ export async function refreshGroupComputers(groupId: string): Promise<void> {
   } catch {
     return
   }
-  if (since !== era) return
+  if (since !== era || myRefresh !== refreshSeq) return
   const prev = get()
   const accountChanged = listed.account === null || (prev.account !== null && prev.account !== listed.account)
-  if (accountChanged) era++
+  if (accountChanged) {
+    era++
+    listSeqs.clear()
+  }
   const currentEra = era
   const nextNodes = new Set(listed.computers.map((c) => c.node))
   const nextLists = new Map<string, GroupComputerBotsResult>()
@@ -114,29 +126,41 @@ export async function refreshGroupComputers(groupId: string): Promise<void> {
       if (nextNodes.has(entry.node)) nextLists.set(key, entry)
     }
   }
+  const nextOutcomes = new Map<string, RecentComputerAddOutcome>()
+  if (listed.account) {
+    if (pendingReply?.account === listed.account) {
+      for (const outcome of pendingReply.outcomes ?? []) nextOutcomes.set(outcome.opId, outcome)
+    } else if (!accountChanged) {
+      for (const [opId, outcome] of prev.outcomes) nextOutcomes.set(opId, outcome)
+    }
+  }
   set({
     account: listed.account,
     computers: listed.computers,
     lists: nextLists,
     pending: listed.account ? (pendingReply?.account === listed.account ? pendingReply.pending : accountChanged ? [] : prev.pending) : [],
+    outcomes: nextOutcomes,
     loaded: true
   })
   if (!listed.account) return
 
-  // Ask each computer independently so rows appear as each answer arrives; never wait for all together.
+  // Ask each computer independently so rows appear as each answer arrives; skip computers still probing v1.
   for (const computer of listed.computers) {
+    if (computer.probing) continue
     const key = listKey(groupId, computer.node)
+    const seq = (listSeqs.get(key) ?? 0) + 1
+    listSeqs.set(key, seq)
     void req('groups.computers.bots.list', { groupId, node: computer.node })
       .then((result) => {
-        if (currentEra !== era) return
+        if (currentEra !== era || listSeqs.get(key) !== seq) return
         if (result.account && result.account !== get().account) return
         if (!get().computers.some((c) => c.node === computer.node)) return
         set((state) => {
           const updated = new Map(state.lists)
           if (result.state === 'offline') {
             const existing = updated.get(key)
-            // Keep last known rows while offline; otherwise record the offline state.
-            if (existing?.state === 'ok') {
+            // Keep last known rows across consecutive offline replies; otherwise record offline.
+            if (existing?.bots?.length || existing?.state === 'ok') {
               updated.set(key, { ...existing, state: 'offline', computer: result.computer })
             } else {
               updated.set(key, result)
@@ -148,11 +172,11 @@ export async function refreshGroupComputers(groupId: string): Promise<void> {
         })
       })
       .catch(() => {
-        if (currentEra !== era) return
+        if (currentEra !== era || listSeqs.get(key) !== seq) return
         set((state) => {
           const updated = new Map(state.lists)
           const existing = updated.get(key)
-          if (existing?.state === 'ok') updated.set(key, { ...existing, state: 'offline' })
+          if (existing?.bots?.length || existing?.state === 'ok') updated.set(key, { ...existing, state: 'offline' })
           else updated.set(key, { node: computer.node, computer: computer.name, groupId, state: 'offline', account: state.account ?? undefined })
           return { lists: updated }
         })
