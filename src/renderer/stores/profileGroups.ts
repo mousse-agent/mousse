@@ -41,6 +41,7 @@ import {
 } from '../components/groups/groupMentions'
 import type { PrivateWith } from '../../shared/groupPermissions'
 import { showToast } from '../components/ui/Toast'
+import { createGroupEarlier } from './groupEarlier'
 import { createGroupReactions } from './groupReactions'
 import { createGroupOutbox, nobodys, unsent, type ParkedMessages } from './groupOutbox'
 import { offersServers, serverCreation } from './serverGroupCreation'
@@ -50,11 +51,16 @@ import { CHAT_JOIN_METHODS, chatGroupJoin } from './chatGroupJoin'
 type Calls = GroupCalls & HostedGroupCalls & GroupUnsentCalls & { [GROUP_CACHED]: [GroupCachedInput, GroupCachedReply] } & { 'groups.capabilities': [Record<string, never>, GroupCapabilities] }
 
 /** The messages shown for one channel, with the people and bots that wrote them. */
-export type ShownHistory = GroupHistory & Pick<GroupInfo, 'members' | 'bots'>
+export type ShownHistory = GroupHistory & Pick<GroupInfo, 'members' | 'bots'> & {
+  /** Older messages up to this one are not asked for (`groupEarlier`). */
+  stop?: string
+}
 /** Where a scrolled-up reader is: the first message in sight and its distance from the top. */
 export type ReadingPlace = { messageId: string; offset: number }
 /** Channels whose messages a window keeps, so switching back shows them at once. */
 const SHOWN_CHANNELS = 20
+/** The newest messages kept of a channel that is not on screen. The one on screen keeps all that were read. */
+const OFF_SCREEN_MESSAGES = 240
 /** While MMS can't tell whose Groups these are, it is asked again after these waits, then after the last one. */
 /** Older pages read to close a gap before starting over at the latest messages. */
 const GAP_PAGES = 4
@@ -126,11 +132,22 @@ function conversation(
     // `full`: the client already watches as many Groups as it can.
     live: 'off' as 'off' | 'on' | 'reconnecting' | 'full'
   }))
-  function show(id: string, history: GroupHistory, { members, bots }: Pick<GroupInfo, 'members' | 'bots'>) {
+  function show(id: string, history: GroupHistory, { members, bots }: Pick<GroupInfo, 'members' | 'bots'>, stop?: string) {
     const next = new Map(store.getState().history)
+    const first = history.messages[0]
+    stop ??= next.get(id)?.stop
+    // A server that has such messages after all decides: it was restored, or keeps them longer.
+    if (stop && first && BigInt(first.sequence) <= BigInt(stop)) stop = undefined
     next.delete(id)
-    next.set(id, { head: history.head, floor: history.floor, messages: history.messages, members, bots })
+    next.set(id, { head: history.head, floor: history.floor, messages: history.messages, members, bots, ...(stop ? { stop } : {}) })
     while (next.size > SHOWN_CHANNELS) next.delete(next.keys().next().value!)
+    // Only the channel on screen is shown: the others give back what was read of them page by page.
+    for (const [other, kept] of next)
+      if (other !== id && kept.messages.length > OFF_SCREEN_MESSAGES) {
+        const messages = kept.messages.slice(-OFF_SCREEN_MESSAGES)
+        next.set(other, { ...kept, messages })
+        reactions.keep(other, messages.map((m) => m.messageId))
+      }
     store.setState({ history: next })
   }
   // Unsent text nobody can reach now, by channel and member: its Group is not listed, or it is not known whose Groups
@@ -163,6 +180,10 @@ function conversation(
   const lose = (groupId?: string, channelId?: string) => {
     forgetPermissions(groupId, channelId)
     reactions.forget(groupId, channelId)
+    earlier.forget((id) => {
+      const [group, channel] = JSON.parse(id) as string[]
+      return (groupId ?? group) === group && (channelId ?? channel) === channel
+    })
     const at = scopeOf(groupId, channelId)
     losses.set(at, (losses.get(at) ?? 0) + 1)
   }
@@ -296,6 +317,30 @@ function conversation(
     markRead(page)
     return page
   }
+  const earlier = createGroupEarlier({
+    key,
+    offered: readsOlder,
+    shown: (view) => store.getState().history.get(key(view)),
+    answered: (view) => current(view) && store.getState().read === view,
+    holds: (view) => holds(view.group.groupId, view.channel.channelId),
+    async read(view, before, since) {
+      const told = shown()
+      if (told) await told
+      const { groupId } = view.group
+      const { channelId } = view.channel
+      const page = await ask(view, 'groups.history', { groupId, channelId, before, ...(includeMeta() ? { includeMeta: true } : {}) }, since)
+      if (page.groupId !== groupId || page.channelId !== channelId) throw offline()
+      return page
+    },
+    show: (view, history, stop) => show(key(view), history, view.group, stop),
+    refused(view) {
+      // As for any refusal: nothing of it stays, and the channel's own read says what became of the access.
+      reactions.forget(view.group.groupId, view.channel.channelId)
+      forgetHistory(key(view))
+      invalidate()
+    },
+    outdated: invalidate
+  })
   const toldUnmarked = new Set<string>()
   const outbox = createGroupOutbox({
     online,
@@ -413,6 +458,7 @@ function conversation(
   return {
     store,
     reactions,
+    earlier,
     outbox,
     key,
     channelKey,
@@ -530,7 +576,9 @@ function conversation(
           [...s.history].flatMap(([id, shown]) => {
             if (!about(id)) return [[id, shown] as const]
             const messages = before ? shown.messages.filter((m) => BigInt(m.sequence) >= BigInt(before)) : []
-            return messages.length ? [[id, { ...shown, messages }] as const] : []
+            if (!before || !messages.length) return []
+            const stop = String(BigInt(before) - 1n)
+            return [[id, { ...shown, messages, stop: shown.stop && BigInt(shown.stop) > BigInt(stop) ? shown.stop : stop }] as const]
           })
         )
       }))
