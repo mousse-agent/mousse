@@ -656,6 +656,106 @@ it('keeps a bot in sight and locked while its computer is offline, and shows not
   expect([talk().value, talk().disabled]).toEqual(['pi/small', false])
 })
 
+describe('a bot of another computer whose settings stay open', () => {
+  let word: (change?: { groupId?: string; node?: string }) => Promise<void>
+  let finds: number
+  /** Each read of the bot waits here, with what that computer said when it was asked. */
+  let held: (() => void)[] | undefined
+  beforeEach(() => {
+    const heard = new Set<(change: { groupId?: string; node?: string }) => void>()
+    finds = 0
+    held = undefined
+    word = async (change = { node: 'studio' }) => {
+      await act(async () => heard.forEach((cb) => cb(change)))
+      await settle()
+    }
+    const { request } = service
+    ;(window as { mousse?: unknown }).mousse = {
+      chats: { onGroupBotsChanged: (cb: (change: { groupId?: string; node?: string }) => void) => (heard.add(cb), () => heard.delete(cb)) },
+      platformRequest: { request: async (method: string, input: never) => {
+        const answer = await request(method, input)
+        if (method === 'groups.responders.find') {
+          finds++
+          if (held) await new Promise<void>((resolve) => held!.push(resolve))
+        }
+        return answer
+      } }
+    }
+    onStudio()
+  })
+  const there = (state: 'ready' | 'paused') => { service.state.elsewhere.get('notes')!.state = state }
+  const says = () => agent()!.textContent
+
+  it('shows a pause and a resume made there once told, and asks for neither by time', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      await openNotes()
+      const before = finds
+      there('paused')
+      await act(async () => vi.advanceTimersByTimeAsync(120_000))
+      // A bot of this computer changed: nothing about that one.
+      await word({ groupId: 'atlas' })
+      expect(finds).toBe(before)
+      await word()
+      expect(finds).toBe(before + 1)
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(says()).toContain('Paused')
+    there('ready')
+    await word()
+    expect(says()).not.toContain('Paused')
+    expect(find('Pause')!.disabled).toBe(false)
+  })
+
+  it('takes the newest answer, whichever comes last', async () => {
+    await openNotes()
+    held = []
+    await word()
+    there('paused')
+    await word()
+    const [older, newer] = held
+    await act(async () => newer())
+    await settle()
+    expect(says()).toContain('Paused')
+    await act(async () => older())
+    await settle()
+    expect(says()).toContain('Paused')
+  })
+
+  it('takes the controls away with the access, and shows a pause made meanwhile once it is back', async () => {
+    await openNotes()
+    service.state.computers = [{ node: 'studio', name: 'Studio', unavailable: 'Needs Full on Studio.' }]
+    there('paused')
+    await word()
+    expect(agent()!.querySelector('select')).toBeNull()
+    expect(says()).toContain('Needs Full on Studio.')
+    expect(says()).not.toContain('Paused')
+    service.state.computers = [{ node: 'studio', name: 'Studio' }]
+    await word()
+    expect(says()).toContain('Paused')
+  })
+
+  it('shows a pause made while that computer was out of reach once it is heard again', async () => {
+    await openNotes()
+    service.state.computers = [{ node: 'studio', name: 'Studio', offline: true, unavailable: 'Studio is offline.' }]
+    await word()
+    expect(find('Pause')!.disabled).toBe(true)
+    there('paused')
+    service.state.computers = [{ node: 'studio', name: 'Studio' }]
+    await word()
+    expect(says()).toContain('Paused')
+  })
+
+  it('hears nothing more once it is closed', async () => {
+    await openNotes()
+    await act(async () => openBotSheet(undefined))
+    const before = finds
+    await word()
+    expect(finds).toBe(before)
+  })
+})
+
 it('finishes a lost change on the computer it was sent to', async () => {
   onStudio()
   await openNotes()
