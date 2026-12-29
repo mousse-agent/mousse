@@ -115,7 +115,7 @@ function conversation(
     // The messages of the channels shown lately, least recently first.
     history: new Map<string, ShownHistory>(),
     // Live-arrived mention IDs per channel and message sequence, with the ID of the message they were verified
-    // against (bounded to 240 per channel).
+    // against (bounded to 240 per channel, but for the messages on screen).
     liveMentions: new Map<string, Map<string, { messageId: string; mentions: readonly string[] }>>(),
     /** The channels whose message is still in its box, as it could not be kept. */
     notKept: new Map<string, NotKept>(),
@@ -550,7 +550,12 @@ function conversation(
       const liveMentions = new Map(store.getState().liveMentions)
       const entries = new Map(liveMentions.get(id))
       entries.set(sequence, { messageId, mentions })
-      while (entries.size > 240) entries.delete(entries.keys().next().value!)
+      const { view } = state()
+      const first = view && key(view) === id ? store.getState().history.get(id)?.messages[0]?.sequence : undefined
+      for (const oldest of entries.keys()) {
+        if (entries.size <= 240 || (first !== undefined && BigInt(oldest) >= BigInt(first))) break
+        entries.delete(oldest)
+      }
       liveMentions.set(id, entries)
       store.setState({ liveMentions })
     },
@@ -580,6 +585,13 @@ function conversation(
             const stop = String(BigInt(before) - 1n)
             return [[id, { ...shown, messages, stop: shown.stop && BigInt(shown.stop) > BigInt(stop) ? shown.stop : stop }] as const]
           })
+        ),
+        liveMentions: new Map(
+          [...s.liveMentions].flatMap(([id, marked]) => {
+            if (!about(id)) return [[id, marked] as const]
+            const left = before ? [...marked].filter(([sequence]) => BigInt(sequence) >= BigInt(before)) : []
+            return left.length ? [[id, new Map(left)] as const] : []
+          })
         )
       }))
       // The open channel asks the server what it may still show. While its own leave is being settled it stays as it is.
@@ -591,7 +603,8 @@ function conversation(
     forgetGroupHistory(groupId: string) {
       lose(groupId)
       outbox.refuse(groupId)
-      store.setState((s) => ({ history: new Map([...s.history].filter(([id]) => JSON.parse(id)[0] !== groupId)) }))
+      const others = ([id]: [string, unknown]) => JSON.parse(id)[0] !== groupId
+      store.setState((s) => ({ history: new Map([...s.history].filter(others)), liveMentions: new Map([...s.liveMentions].filter(others)) }))
     },
     /**
      * Whose Groups MMS says these are (`local`: of no account), or null when it can't tell. True when it is known again
