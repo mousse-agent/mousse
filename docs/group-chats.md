@@ -196,8 +196,9 @@ actions you can use. For settings specific to one channel, open **Channel info**
 1. Open the channel on the desktop that will run the bot. Choose **Channel info**, then **+** beside
    **Bots** and **Create group bot**.
    In a private channel you need permission to manage it. Bots cannot post where only admins can post.
-2. Give it a name, choose a model and optionally add instructions. Leave out anything private.
-   Save and wait for **Ready**.
+2. Pick how it looks, then **Next**. Give it a name, optionally say what it should do and choose a model. Leave out
+   anything private. **Lives on** shows when another of your computers can run it: it then uses that computer's models.
+   Everyone in the Group sees its look. **Create bot**, then wait for **Ready**.
 
    Nobody can ask it at first. The Group owner or an admin opens **Group settings > Bots**, then **What it can
    do** beside the bot, and chooses who can use **Answer questions**: everyone, or roles and people. Their
