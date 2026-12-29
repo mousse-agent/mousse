@@ -71,7 +71,8 @@ const okList = (node: string, computer: string, rolesVersion: number): GroupComp
 async function openAddSheet(
   makeRemoteRequest: (service: ReturnType<typeof permissions>) => <M extends keyof GroupComputerCalls>(method: M, params: GroupComputerCalls[M][0]) => Promise<GroupComputerCalls[M][1]>,
   bots: BotSummary[] = [],
-  spaceId: string | undefined = SPACE_ID
+  /** `null`: a Group without a Space (self-hosted). `undefined` would take the default. */
+  spaceId: string | null = SPACE_ID
 ) {
   const api = atlas()
   const service = permissions(api, 'sam')
@@ -183,7 +184,7 @@ it('does not offer remote computer rows when a Group has no spaceId (self-hosted
       return { account: ACCOUNT, computers: [{ node: NODE_B, name: 'AGIbook', offline: false }] } as never
     },
     [{ id: `${NODE_B}:pip`, name: 'Pip', look: {}, lives: { node: NODE_B, name: 'AGIbook' } } as unknown as BotSummary],
-    undefined
+    null
   )
   await until(() => expect(dialog()).toBeTruthy())
   expect(remoteCalls).toEqual([])
