@@ -414,8 +414,15 @@ export class RoutedClient {
       ...(options.signal ? [options.signal] : []),
       AbortSignal.timeout(deadlineMs)
     ])
-    const versions = await this.guard(node, session, computer, () => this.infoWithSignal(node, session, asked))
-    if ((versions?.routed?.[method] ?? 0) < 1)
+    const offers = async () =>
+      ((await this.guard(node, session, computer, () => this.infoWithSignal(node, session, asked)))?.routed?.[method] ?? 0) >= 1
+    let offered = await offers()
+    if (!offered) {
+      // What it offers is read once for each connection, but these come with access given there meanwhile. Asked once more.
+      this.infoCache.delete(session)
+      offered = await offers()
+    }
+    if (!offered)
       return { ok: false, error: { code: 'not_available', message: 'This request is unavailable.' } }
     const adds = COMPUTER_GROUP_CHANGES.has(method)
     try {
