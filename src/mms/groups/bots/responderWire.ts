@@ -1,5 +1,7 @@
+import type { GroupMessageFile } from '../../../shared/groupFiles'
 import type { ResponderChange, ResponderPlace } from '../../../shared/groupResponders'
 import { DomainRpcError } from '../../protocol/domainRegistry'
+import { validMessageFiles } from '../validation'
 
 /** What the responder asks of the Groups client with a bot's key, and takes back. Any other shape is refused. */
 
@@ -79,12 +81,12 @@ export type Kept = Omit<ResponderChange, 'botId'> & {
   /** The last mention that is done with. Missing: mentions up to now are not answered (`prime`). */
   cursor?: string
   /** The mention being answered. */
-  pending?: { cursor: string; messageId: string; memberId: string; asks: number; proof?: { grant: string; textDigest: string }; reply?: string }
+  pending?: { cursor: string; messageId: string; memberId: string; asks: number; proof?: { grant: string; textDigest: string; filesDigest?: string }; reply?: string }
 }
 const pending: Rule = (v) =>
   shape(v, { cursor: count, messageId: id, memberId: id, asks: (n) => Number.isSafeInteger(n) }, {
     reply: (r) => typeof r === 'string',
-    proof: (p) => shape(p, { grant: (g) => typeof g === 'string' && !!g, textDigest: (d) => typeof d === 'string' && /^[0-9a-f]{64}$/.test(d) })
+    proof: (p) => shape(p, { grant: (g) => typeof g === 'string' && !!g, textDigest: (d) => typeof d === 'string' && /^[0-9a-f]{64}$/.test(d) }, { filesDigest: (d) => typeof d === 'string' && /^[0-9a-f]{64}$/.test(d) })
   })
 export const validKept = (value: unknown): value is Kept =>
   shape(
@@ -116,7 +118,7 @@ export function runHere(value: unknown, groupId: string): string[] {
   return given.bots.map((bot) => bot.botId)
 }
 
-export type Mention = { cursor: string; channelId: string; messageId: string; memberId: string; sequence: string; text: string; truncated?: true; allowed?: boolean }
+export type Mention = { cursor: string; channelId: string; messageId: string; memberId: string; sequence: string; text: string; truncated?: true; allowed?: boolean; files?: GroupMessageFile[]; fallback?: true }
 export type Mentions = { head: string; mentions: Mention[] }
 
 /** A page of the bot's mentions: its own, and each after the one before it. */
@@ -124,7 +126,7 @@ export function mentionsPage(value: unknown, groupId: string, botId: string, aft
   let last = after === undefined ? undefined : BigInt(after)
   const mention: Rule = (v) => {
     const fields = { cursor: count, channelId: id, messageId: id, memberId: id, sequence: count, text: (t: unknown) => typeof t === 'string' }
-    if (!shape(v, fields, { truncated: (t) => t === true, allowed: (a) => typeof a === 'boolean' })) return false
+    if (!shape(v, fields, { truncated: (t) => t === true, allowed: (a) => typeof a === 'boolean', files: validMessageFiles, fallback: (f) => f === true })) return false
     const cursor = BigInt((v as Mention).cursor)
     const later = last === undefined || cursor > last
     last = cursor

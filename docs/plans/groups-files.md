@@ -1,9 +1,9 @@
 # Files in Groups: what is missing and the proposed contract
 
-**Status: proposal, nothing here is built.** It changes the Spaces protocol and storage, so it needs the level 3
-decision of the `design` skill before code. Read against mousse `9337398db0`, mousse-spaces main `3089b15` and the
-open wire proposal mousse-spaces #152 (`30e5545`). It details package 12 of
-[Groups where teams work](groups-where-teams-work.md).
+**Status: the desktop side is built and offered nowhere yet.** It follows the wire contract of mousse-spaces #166
+(`docs/groups-files-reactions.md`), which waits for the owner's approval, and is offered in a Group only once that
+Group's client and server both announce it. It details package 12 of [Groups where teams work](groups-where-teams-work.md).
+The gap described below is as of mousse `9337398db0`.
 
 ## The problem
 
@@ -38,29 +38,14 @@ every current app, and 16 KiB holds no useful picture.
 
 For the composer lane. Names may still change with the decision.
 
-```ts
-/** What the composer holds. MMS copied and sealed the bytes; no path comes back. */
-type GroupDraftFile = { fileId: string; name: string; type: string; size: number }
-/** What a message shows. Bytes are asked for by message and index, never by hash or path. */
-type GroupMessageFile = { index: number; name: string; type: string; size: number }
-
-type GroupSend = Channel & {
-  clientMessageId: string; text: string; mentions: string[]; createdAt?: number
-  files?: string[] // fileIds in order; `text` may be blank only when this is not empty
-}
-// GroupPage['messages'][number] gains `files?: GroupMessageFile[]`
-```
-
-| Call (window to MMS) | Does |
-|---|---|
-| `groups.files.stage` `{owner, groupId, channelId, name, type, path}` | Copies the file sealed into the profile, returns `GroupDraftFile`. The path is read once and not kept |
-| `groups.files.unstage` `{fileId}` | Removes a file no message uses |
-| `groups.files.read` `{groupId, channelId, messageId, index}` | Streams a file for a preview or a download |
+The types and window calls are in `src/shared/groupFiles.ts`. The window streams each file to MMS in pieces
+(`groups.files.stage`, then `write`), so no path of this computer is asked for or kept. MMS seals each piece
+(`src/mms/groups/files/stagedFiles.ts`), uploads a kept message's files a few seconds at a time (`upload`), and only then
+sends it. A file of a message is read in pieces by message and index (`read`), and the server checks access each time.
 
 - **Offered:** the window reads `groups.files` from `groups.features` of that Group. Without it the composer keeps
   `allowAttachments={false}`. A Group on an older server therefore stays as it is now.
-- **Composer:** it can keep using `AttachedFile`. Stage on attach through the paths Bots already uses for picked,
-  dropped and pasted files. Keep the chip on a failed stage and offer Retry. Keep `fileId`s in the channel's draft.
+- **Composer:** it can keep using `AttachedFile`. Stage on attach, the same for picked, dropped and pasted files. Keep the chip on a failed stage and offer Retry. Keep `fileId`s in the channel's draft.
 - **Send:** allow blank text when at least one file is staged and none is still staging. The outbox takes over the
   files when `groups.unsent.save` answers. Clear the chips then, not before.
 - **Private question:** `private.ask` needs the same `files` field. Until sealed files exist, hide attach when the
@@ -101,10 +86,10 @@ Recommendation: a second connection with the same sign-in, larger chunks and sev
 
 ## Needed from Plus
 
-- Hosted nodes store the bytes. Decide where (the node's disk or object storage) and include them in backup, move,
-  restore and Group deletion.
+- Nothing new for storage: the bytes live in each Group's own database file. The volume it is on has no backup, and
+  restoring an older Group file is not supported. Whether files change that is an open question for operations.
 - Check that the hosted route allows a second, long-lived connection.
-- No price or limit is proposed here. A full disk must answer `storage_unavailable`, and the message stays unsent.
+- No limit is set on a file's size or on how many a message has. Pieces, resuming and one request at a time bound the work. A full disk must answer `storage_unavailable`, and the message stays unsent.
 
 ## Bots
 

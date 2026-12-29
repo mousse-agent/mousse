@@ -10,8 +10,10 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Double-click a message, or the empty space beside it, to reply to it. This works in bot chats and Groups.
 - Select part of a message in a Group to have it read aloud or to reply to just that part, as in bot chats.
 - In a Group you can now tag a thread with #, press Up to bring back your last message, click a quote to see where it came from, and reply in private conversations.
+- In a Group you can add pictures and files with paste, drop or the attach button, see pictures in the chat and download the rest. Your Group's server needs an update first.
 - A Group now warns you when your message looks like it holds a key, and can take it out for you.
 - Replying in a Group now shows the message you reply to above the text box, and quotes show as neat pills once sent.
+- On your phone, pictures in a bot's chat keep their shape when you open the chat again. Before, they could turn into boxes of one size with grey bars.
 - In a Group's Channel info, a plus beside Bots now opens a short menu: Create group bot or Add my bot.
 - The thread you used last now has a faint shade in the thread list, so you can find it again.
 - You can now pick which of your devices see each bot, in Settings, Devices or in the bot's settings. The device needs Full access first.

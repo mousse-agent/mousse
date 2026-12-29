@@ -1,0 +1,151 @@
+// @vitest-environment jsdom
+/**
+ * Files in a Group's message box and in its messages. Silent faults: a message that goes without a file it shows, a file
+ * that follows a person to another account, a picture shown after access was lost, and where a photo was taken.
+ * Inputs: a file that is added, removed while it is added, fails and is tried again; a send before all are ready; a
+ * picture or a download answered after access was lost, cut short, or of other bytes than its message names.
+ */
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { createGroupFiles } from '../../src/renderer/stores/groupFiles'
+import { withoutPhotoDetails } from '../../src/renderer/lib/photoDetails'
+import { canSendText } from '../../src/renderer/components/groups/groupMentions'
+import { GROUP_FILE_CHUNK, type GroupMessageFile } from '../../src/shared/groupFiles'
+
+const place = { groupId: 'g', channelId: 'c' }
+const BOX = JSON.stringify(['g', 'c', 'me'])
+const coded = (code: string) => Object.assign(new Error(), { code })
+const attached = (id: string, bytes: BlobPart = 'words', name = 'a.txt', type = 'text/plain') => ({ id, file: new File([bytes], name, { type }) })
+const until = (check: () => void) => vi.waitFor(check)
+
+/** Takes every file; `fail` refuses the next call of a method. */
+function setup() {
+  const fail = new Map<string, string>()
+  const staged = new Map<string, { name: string; size: string; bytes: number[] }>()
+  const gone: string[] = []
+  const hold: { method?: string; release?: () => void } = {}
+  let next = 0
+  let content = new Uint8Array([1, 2, 3])
+  const files = createGroupFiles((async (method: string, input: any) => {
+    if (hold.method === method) await new Promise<void>((resolve) => (hold.release = resolve))
+    const code = fail.get(method)
+    fail.delete(method)
+    if (code) throw coded(code)
+    if (method === 'groups.files.offered') return { offered: true }
+    if (method === 'groups.files.stage') {
+      const fileId = 'f' + ++next
+      staged.set(fileId, { name: input.name, size: input.size, bytes: [] })
+      return { fileId }
+    }
+    if (method === 'groups.files.write') {
+      staged.get(input.fileId)!.bytes.push(...Buffer.from(input.data, 'base64'))
+      return { offset: '0', complete: false }
+    }
+    if (method === 'groups.files.unstage') return gone.push(input.fileId), {}
+    const at = Number(input.offset)
+    const piece = content.subarray(at, at + 2)
+    return { offset: input.offset, size: String(content.length), sha256: 'x', data: Buffer.from(piece).toString('base64'), more: at + piece.length < content.length }
+  }) as never)
+  return { files, fail, staged, gone, hold, serve: (bytes: Uint8Array<ArrayBuffer>) => (content = bytes) }
+}
+const states = (files: ReturnType<typeof createGroupFiles>) => files.list(BOX).map((one) => one.state)
+
+let revoked: string[]
+beforeEach(() => {
+  revoked = []
+  let n = 0
+  URL.createObjectURL = () => `blob:${++n}`
+  URL.revokeObjectURL = (url) => void revoked.push(url)
+})
+afterEach(() => vi.restoreAllMocks())
+
+it('is ready only once every file is, and hands over exactly those', async () => {
+  const { files, staged, hold } = setup()
+  hold.method = 'groups.files.write'
+  files.set(BOX, place, 'me', [attached('1'), attached('2', new Uint8Array(GROUP_FILE_CHUNK + 1), 'b.bin', '')])
+  expect(files.ready(BOX)).toBeUndefined()
+  await until(() => expect(hold.release).toBeDefined())
+  hold.method = undefined
+  hold.release!()
+  await until(() => expect(files.ready(BOX)).toHaveLength(2))
+  expect(files.ready(BOX)).toMatchObject([{ fileId: 'f1', name: 'a.txt', size: '5' }, { fileId: 'f2', type: 'application/octet-stream', size: String(GROUP_FILE_CHUNK + 1) }])
+  expect(staged.get('f2')!.bytes).toHaveLength(GROUP_FILE_CHUNK + 1)
+  const sent = files.ready(BOX)!.slice(0, 1)
+  files.taken(BOX, sent)
+  expect(files.ready(BOX)).toMatchObject([{ fileId: 'f2' }])
+})
+
+it('keeps a file that failed in its place, holds the message, and adds it again when asked', async () => {
+  const { files, fail, gone } = setup()
+  fail.set('groups.files.write', 'storage_unavailable')
+  files.set(BOX, place, 'me', [attached('1')])
+  await until(() => expect(states(files)).toEqual(['failed']))
+  expect(gone).toEqual(['f1'])
+  expect(files.ready(BOX)).toBeUndefined()
+  files.retry(BOX, place, 'me')
+  await until(() => expect(files.ready(BOX)).toMatchObject([{ fileId: 'f2' }]))
+})
+
+it('lets go of a file that was removed while it was added, and of every one when its box is lost', async () => {
+  const { files, gone, hold } = setup()
+  hold.method = 'groups.files.write'
+  files.set(BOX, place, 'me', [attached('1')])
+  await until(() => expect(hold.release).toBeDefined())
+  files.set(BOX, place, 'me', [])
+  hold.method = undefined
+  hold.release!()
+  await until(() => expect(gone).toEqual(['f1']))
+  files.set(BOX, place, 'me', [attached('2')])
+  await until(() => expect(states(files)).toEqual(['ready']))
+  files.clear(() => true)
+  expect(files.list(BOX)).toEqual([])
+  expect(gone).toEqual(['f1', 'f2'])
+})
+
+const file: GroupMessageFile = { index: 0, name: 'a.png', type: 'image/png', size: '3', sha256: 'x' }
+const of = { ...place, messageId: 'm', file }
+
+it('reads a picture once, and never shows one that comes after access was lost', async () => {
+  const { files, hold } = setup()
+  expect(await files.picture(of)).toBe(await files.picture(of))
+  files.forget('g', 'c')
+  expect(files.shown(of)).toBeUndefined()
+  expect(revoked).toHaveLength(1)
+  hold.method = 'groups.files.read'
+  const late = files.picture(of)
+  await until(() => expect(hold.release).toBeDefined())
+  files.forget('g', 'c')
+  hold.method = undefined
+  hold.release!()
+  await expect(late.catch((error) => error.code)).resolves.toBe('withdrawn')
+  expect(files.shown(of)).toBeUndefined()
+})
+
+it.each([
+  ['is shorter than its message says', new Uint8Array([1, 2]), 'trust_failed'],
+  ['is longer than its message says', new Uint8Array([1, 2, 3, 4]), 'trust_failed']
+])('takes no file that %s', async (_, bytes, code) => {
+  const { files, serve } = setup()
+  serve(bytes)
+  await expect(files.download(of, () => true)).rejects.toMatchObject({ code })
+})
+
+it('sends files without words, but no reply or blank line without either', () => {
+  const reply = { messageId: 'm1', sender: 'Sam', text: 'Which crane?' }
+  expect([canSendText('', undefined, [1]), canSendText('', reply, [1]), canSendText('  ', undefined, []), canSendText('', reply)]).toEqual([true, true, false, false])
+})
+
+/** A JPEG with a GPS position in its EXIF block, on its side (orientation 6). */
+function photo(): Uint8Array<ArrayBuffer> {
+  const exif = [0x45, 0x78, 0x69, 0x66, 0, 0, 0x4d, 0x4d, 0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0, ...Buffer.from('GPS 12.97N 77.59E')]
+  return new Uint8Array([0xff, 0xd8, 0xff, 0xe1, 0, exif.length + 2, ...exif, 0xff, 0xdb, 0, 4, 9, 9, 0xff, 0xda, 0, 2, 7, 7, 7, 0xff, 0xd9])
+}
+it('takes where a photo was taken out of it, and leaves the picture and which way up it goes', async () => {
+  const clean = await withoutPhotoDetails(new File([photo()], 'p.jpg', { type: 'image/jpeg' }))
+  const bytes = Buffer.from(await clean.arrayBuffer())
+  expect(bytes.toString('latin1')).not.toContain('GPS')
+  expect(bytes.subarray(-13).equals(Buffer.from(photo()).subarray(-13))).toBe(true)
+  // Cleaned again it is the same: the orientation is all that is left to find.
+  expect(Buffer.from(await (await withoutPhotoDetails(clean)).arrayBuffer()).equals(bytes)).toBe(true)
+  const text = new File(['GPS'], 'n.txt', { type: 'text/plain' })
+  expect(await withoutPhotoDetails(text)).toBe(text)
+})
