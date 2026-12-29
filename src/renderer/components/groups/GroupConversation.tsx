@@ -850,12 +850,8 @@ export function GroupTranscript({
   useEffect(() => {
     if (head !== undefined) chat.outbox.settle(chatKey, head)
   }, [chat, chatKey, head, outgoing])
-  useLayoutEffect(() => {
-    const view = log.current
-    if (!view) return
-    // A message sent from this window is followed to the end once. One's own from another device is like any other.
-    if (sending && sending !== followed.current) chat.keepPlace((place.current = undefined))
-    followed.current = sending
+  /** At the end for who reads the latest messages; otherwise the message being read goes back to where it was. */
+  const settle = (view: HTMLElement) => {
     const reading = place.current
     if (!reading) view.scrollTop = view.scrollHeight
     else {
@@ -863,6 +859,14 @@ export function GroupTranscript({
       if (row) view.scrollTop += wordsOf(row).getBoundingClientRect().top - view.getBoundingClientRect().top - reading.offset
     }
     lastTop.current = view.scrollTop
+  }
+  useLayoutEffect(() => {
+    const view = log.current
+    if (!view) return
+    // A message sent from this window is followed to the end once. One's own from another device is like any other.
+    if (sending && sending !== followed.current) chat.keepPlace((place.current = undefined))
+    followed.current = sending
+    settle(view)
   }, [visible, sending, chat, earlier?.state])
   const onScroll = () => {
     const view = log.current!
@@ -878,9 +882,9 @@ export function GroupTranscript({
     lastTop.current = view.scrollTop
     if (up && view.scrollTop < view.clientHeight && !jumping.has(view)) earlier?.load()
   }
-  // A picture took its room: who reads the latest messages stays with them.
+  // A picture took its room.
   const onSize = () => {
-    if (log.current && !place.current) log.current.scrollTop = log.current.scrollHeight
+    if (log.current) settle(log.current)
   }
   /** The pictures here that are read, for stepping through them. */
   const pictures = () =>
