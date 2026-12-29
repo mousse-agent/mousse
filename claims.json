@@ -2,6 +2,18 @@
   "version": 1,
   "claims": [
     {
+      "task": "archive-after-finished-helper",
+      "session": "pc-0db3bc-ac134e",
+      "machine": "pc-0db3bc",
+      "branch": "archive-after-finished-helper",
+      "paths": [
+        "src/mms/orchestrator/OrchestratorService.ts",
+        "tests/run/agentArchivesOwnThread.test.ts"
+      ],
+      "claimedAt": "2026-12-29T09:06:59.842Z",
+      "expiresAt": "2026-12-29T11:06:59.842Z"
+    },
+    {
       "task": "bot-worked-time",
       "session": "pc-0db3bc-3547f5",
       "machine": "pc-0db3bc",
