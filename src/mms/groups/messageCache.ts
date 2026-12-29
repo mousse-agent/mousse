@@ -291,9 +291,10 @@ export class GroupMessageCache {
     else this.drop(groupId, channelId)
     const before = pastBefore(entry, now)
     if (before !== undefined) this.raise(keyOf(groupId, channelId), BigInt(before) - 1n)
-    // One nobody opened for long is not watched any more, so all of it goes, whatever its time.
-    if (!left) this.onForgotten({ groupId, channelId, ...(allPast(entry, now) ? { before } : {}) })
-    else if (before !== undefined) this.onForgotten({ groupId, channelId, before })
+    if (before !== undefined) this.onForgotten({ groupId, channelId, before })
+    // Nothing of it is watched any more, so all of it goes, also what a window has from after the last message here, as
+    // of a server that went back since. What is within its time is read again.
+    if (!left) this.onForgotten({ groupId, channelId })
     return left
   }
 

@@ -637,7 +637,7 @@ describe('kept Group messages', () => {
     await app.read(GENERAL, G, '3')
     now += DAY / 2
     app.cache.sweep()
-    expect(app.told).toEqual(expect.arrayContaining([{ groupId: G, channelId: GENERAL, before: '4' }, { groupId: G, channelId: DESIGN, before: '3' }]))
+    expect(app.told).toEqual(expect.arrayContaining([{ groupId: G, channelId: GENERAL, before: '4' }, { groupId: G, channelId: DESIGN, before: '3' }, { groupId: G, channelId: DESIGN }]))
     expect(app.texts()).toEqual(['m4'])
   })
 
@@ -790,7 +790,7 @@ describe('kept Group messages', () => {
     for (let step = 0; step * STEP <= reads * STEP + 6 * HOUR; step++) {
       now = began + DAYS * DAY + step * STEP
       app.cache.sweep()
-      const over = Number(app.told.at(-1)?.before ?? 1) - 1
+      const over = Number(app.told.findLast((what) => what.before)?.before ?? 1) - 1
       // Messages 1 to step + 1 are past their time now.
       if (over > Math.min(step, reads) + 1) early.push(step)
       const first = began + over * STEP + DAYS * DAY
@@ -800,7 +800,8 @@ describe('kept Group messages', () => {
       if (kept && Number(kept.sequence) <= Math.min(step, reads) + 1) late.push(step)
     }
     expect({ early, late }).toEqual({ early: [], late: [] })
-    expect(app.told.at(-1)).toEqual({ groupId: G, channelId: GENERAL, before: String(reads + 2) })
+    // How far their time is over, and then that nothing of the channel is watched here any more.
+    expect(app.told.slice(-2)).toEqual([{ groupId: G, channelId: GENERAL, before: String(reads + 2) }, { groupId: G, channelId: GENERAL }])
   }, 30_000)
 
   it.each<[string, (s: Server, app: ReturnType<typeof start>, pass: () => void) => unknown]>([
@@ -945,7 +946,7 @@ describe('kept Group messages', () => {
       expect([app.texts(), app.told]).toEqual([['m1', 'm2', 'm3'], []])
       now += DAY
       app.cache.sweep()
-      expect(app.told).toContainEqual({ groupId: G, channelId: GENERAL, before: '4' })
+      expect(app.told).toContainEqual({ groupId: G, channelId: GENERAL })
     }
   )
 

@@ -574,6 +574,41 @@ it('leaves out what a page brings of messages whose time was over, and shows wha
   expect(s.asked).toEqual([])
 })
 
+/** What MMS says when the time of every message of the channel it kept is over, the last one of them `head`. */
+const allOver = (head: number) =>
+  act(async () => {
+    const what = { groupId: 'atlas', channelId: 'design', profileId: useGroupsStore.getState().profile! }
+    forgotten!({ ...what, before: String(head + 1) })
+    forgotten!(what)
+  })
+
+it('keeps nothing of a channel whose time is over, also from after the last message MMS had', async () => {
+  const s = server(40)
+  await open(s)
+  await readBack(1)
+  const { chat, view } = useGroupsStore.getState()
+  // Its server is not reached, so nothing else can take them away.
+  s.silent = true
+  await allOver(35)
+  expect(shown()).toEqual([])
+  expect(chat!.store.getState().history.has(chat!.key(view!))).toBe(false)
+})
+
+it('shows a message that arrives as the time of all before it ends', async () => {
+  const s = server(20)
+  await open(s)
+  // Its page is on its way when the word comes, so that one is dropped.
+  s.heads.design = 21
+  await act(async () => {
+    push!({ groupId: 'atlas', channelId: 'design', reason: 'message', head: '21' })
+    void allOver(20)
+  })
+  await until(() => expect(shown()).toEqual([21]))
+  await settle()
+  expect(shown()).toEqual([21])
+  expect(s.asked).toEqual([])
+})
+
 it('never shows again what was over or removed, when the server went back to a backup that has it', async () => {
   const s = server(40)
   await open(s)
