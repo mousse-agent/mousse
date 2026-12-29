@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it } from 'vitest'
 import type { GroupQuestion } from '../../../src/mms/bots/activation/BotEngine'
 import { groupTurnManifest } from '../../../src/mms/bots/grants/compile'
 import type { BotManifest } from '../../../src/shared/bots/personal/definition'
+import { appToolRegistry, fakeAppToolHost } from '../../run/appToolsFixture'
 import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from '../../bots/botFixture'
 
 const hex = (c: string) => c.repeat(32)
@@ -49,11 +50,19 @@ it("holds none of the owner's private tools, and asks for none in the private ch
   for (const tool of ['memory_search', 'memory_save', 'thread_read', 'thread_create', 'secret_request', 'bot_send', 'work_start', 'permission_ask', 'question_ask'])
     expect(allow).not.toContain(tool)
   expect(prepared.authority.secretFetch).toBeUndefined()
+  expect(prepared.authority.heldOnly).toBe(true)
   const refused = prepared.authority.check({ kind: 'app', tool: 'memory_save', args: {} })
   expect(refused.ok).toBe(false)
   expect(refused).toHaveProperty('refused')
   expect(f.store.escalations({ activationId: groupTurn().id })).toEqual([])
   expect(groupTurn().status).toBe('running')
+})
+
+it('is shown the tools it holds and no others', () => {
+  const { registry } = appToolRegistry(f.runs, fakeAppToolHost().host)
+  const names = (more: object) => registry.listFor({ readOnly: false, threadId: 'g', botRole: 'activation', botTurnTools: new Set(['web_search']), ...more }).map((tool) => tool.name)
+  expect(names({}).length).toBeGreaterThan(5)
+  expect(names({ botHeldOnly: true })).toEqual(['web_search'])
 })
 
 it('gives private results only where the owner reads alone', () => {

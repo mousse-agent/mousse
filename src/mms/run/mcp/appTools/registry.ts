@@ -635,7 +635,7 @@ export class ToolRegistry {
       readOnly: this.options.readOnlyThread?.(threadId) === true,
       ...(this.options.subagentThread?.(threadId) === true ? { subagent: true } : {}),
       ...bot,
-      ...(turn?.bot && turn.threadId === threadId ? { botTurnTools: turn.bot.appTools, ...(turn.bot.catalogue ? { botCatalogue: turn.bot.catalogue } : {}) } : {})
+      ...(turn?.bot && turn.threadId === threadId ? { botTurnTools: turn.bot.appTools, ...(turn.bot.heldOnly ? { botHeldOnly: true as const } : {}), ...(turn.bot.catalogue ? { botCatalogue: turn.bot.catalogue } : {}) } : {})
     }
     const listed = this.listFor(listing)
     // A bot's thread reads each tool as a bot uses it.

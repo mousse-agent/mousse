@@ -6282,6 +6282,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const readOnly = input.threadsReadOnly ? 'not_owner' as const : this.threadsActFor(row) ? undefined : 'not_owner' as const
     const authority: BotAuthority = {
       ...base,
+      ...(group ? { heldOnly: true as const } : {}),
       // A bound service's read: work, a scheduled run, and the chat's own turns (a quick call, within the chat's budgets).
       ...(input.role === 'activation' && !group && (row.lane === 'chat' || row.trigger.kind === 'work' || row.trigger.kind === 'schedule') ? {
         secretFetch: (
