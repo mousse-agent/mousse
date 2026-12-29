@@ -403,7 +403,9 @@ try {
     if (!bGroup?.groupId) throw new Failed('computer B did not list Harbour Bakery after openChannel')
     bGroupId = bGroup.groupId
     const bFeat = await desktopB.request('groups.features', { groupId: bGroupId }).catch((e) => ({ err: String(e?.code ?? e) }))
-    note(`computer B group handle resolved (distinctFromA=${bGroupId !== aGroupId} distinctFromSpaceId=${bGroupId !== spaceId} matchedSpaceId=${bGroup.spaceId === spaceId} discovered=${bGroup.discovered} features.private=${bFeat?.private} features.err=${bFeat?.err ?? ''})`)
+    const bPersonal = await desktopB.request('groups.personal.list', { groupId: bGroupId }).catch((e) => ({ err: String(e?.code ?? e) }))
+    const keep = (arr) => (arr ?? []).filter((m) => /personal|private|rights|roles|features|audience/.test(m)).join(',')
+    note(`computer B group handle resolved (distinctFromA=${bGroupId !== aGroupId} distinctFromSpaceId=${bGroupId !== spaceId} matchedSpaceId=${bGroup.spaceId === spaceId} discovered=${bGroup.discovered} features.private=${bFeat?.private} feat=[${bFeat.err ?? keep(bFeat.methods)}] personal=${bPersonal.err ?? (bPersonal.bots ?? []).map((b) => b.name).join(',')})`)
   })
 
   await check('A creates a local bot and B creates Travel planner', async () => {
@@ -431,8 +433,6 @@ try {
       note(`computers.list diag accountSet=${!!listRes.account} plusLinked=${!!status.plus?.linkedAccount} accountState=${status.account?.state} count=${(listRes.computers ?? []).length} entries=${JSON.stringify((listRes.computers ?? []).map((c) => ({ name: c.name, offline: c.offline, probing: c.probing })))}`)
       throw error
     })
-    // Probe once before refreshing groups.list on B, or after? We already refreshed once above and logged discovered.
-    await desktopB.request('groups.list', {}).catch(() => undefined)
     let lastListLog = ''
     await until('groups.computers.bots.list on A returns Travel planner from B', 45_000, async () => {
       const res = await desktopA.request('groups.computers.bots.list', { groupId: aGroupId, spaceId, node: bNode })
@@ -455,6 +455,11 @@ try {
       ])
       const keep = (arr) => (arr ?? []).filter((m) => /personal|private|rights|roles|features|audience/.test(m)).join(',')
       note(`A diag (${tag}): caps=[${caps.err ?? keep(caps.capabilities)}] feat.private=${feat.private} feat=[${feat.err ?? keep(feat.methods)}] personal=${personal.err ?? (personal.bots ?? []).map((b) => b.name).join(',')}`)
+      if (desktopB && tag === 'after-open-info') {
+        const bHasOwn = await desktopB.has('Add my own bot').catch(() => false)
+        const bAddClick = bHasOwn || (await desktopB.click('Channel info', 3000).then(() => desktopB.has('Add my own bot')).catch(() => false))
+        note(`B diag: hasAddOwn=${bAddClick}`)
+      }
     }
     if (!(await desktopA.has('Add my own bot'))) await desktopA.click('Channel info')
     await dumpA('after-open-info')
