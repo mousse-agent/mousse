@@ -5,7 +5,7 @@ import { isGroupPicture, type GroupDraftFile, type GroupFileInfo, type GroupMess
 import { formatBytes } from '../../../shared/storage'
 import { useImageGallery } from '../../chat/components/agent-elements/image-gallery'
 import { Download, FileText, Loader2 } from '../../lib/icons'
-import { SHOWN_BY_ITSELF, type BoxFile, type GroupFiles, type PictureOf } from '../../stores/groupFiles'
+import { SHOWN_BY_ITSELF, type BoxFile, type FileWarning, type GroupFiles, type PictureOf } from '../../stores/groupFiles'
 import type { GroupView } from '../../stores/groupsStore'
 import type { ProfileChat } from '../../stores/profileGroups'
 import type { AttachedFile } from '../ChatComposer'
@@ -47,6 +47,17 @@ export function filesProblem(held: readonly BoxFile[]): string | undefined {
   if (codes.has('storage_unavailable')) return `There was no room on this computer for ${what}.`
   if (codes.has('unreadable')) return `Mousse couldn’t read ${what}. It may have been moved or deleted.`
   return `Mousse couldn’t add ${what} just now.`
+}
+
+/** What the person should know of the files before the message goes, and which ones it is about. */
+export function filesWarning(held: readonly BoxFile[]): { title: string; about: readonly BoxFile[] } | undefined {
+  const of = (warning: FileWarning) => held.filter((one) => one.state === 'ready' && one.warning === warning)
+  const keys = of('key')
+  if (keys.length) return { title: 'The pasted text looks like it holds a key. Whoever reads this message can use it.', about: keys }
+  const photos = of('place')
+  if (!photos.length) return undefined
+  const what = photos.length === 1 ? photos[0]!.attached.file.name : `${photos.length} photos`
+  return { title: `Mousse can’t take the location out of ${what}. Whoever reads this message may see where it was taken.`, about: photos }
 }
 
 const wordsFor = (error: unknown) => {

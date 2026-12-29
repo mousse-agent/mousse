@@ -32,7 +32,7 @@ import { canSendText, draftMentions, draftReply, draftText, MAX_MENTIONS, mentio
 import { parseWireBotLook } from './groupBotLooks'
 import { removeUnsent } from './UnsentGroupMessages'
 import { useAskPrivately, useKeptDrafts, useNewPrivate, useUnderMessages } from './PrivateConversations'
-import { filesProblem, GroupMessageFiles, useComposerFiles, type ComposerFiles } from './GroupMessageFiles'
+import { filesProblem, filesWarning, GroupMessageFiles, useComposerFiles, type ComposerFiles } from './GroupMessageFiles'
 import { ImageGalleryProvider } from '../../chat/components/agent-elements/image-gallery'
 import { isGroupPicture, type GroupDraftFile } from '../../../shared/groupFiles'
 import type { ChipStatus } from '../../lib/attachmentPreparation'
@@ -557,6 +557,7 @@ export function GroupChatComposer({
     [held]
   )
   const problem = held && filesProblem(held)
+  const warning = held && filesWarning(held)
   // A message goes with all of its files or not at all, and never around the lock.
   const filesHold = !held?.length ? null
     : closed ? 'Files can’t be sent privately yet'
@@ -630,6 +631,14 @@ export function GroupChatComposer({
         <ComposerNotice tone="info" title="Files can’t be sent privately yet." actions={[{ label: 'Remove files', disabled, onClick: () => files!.set([]) }]} />
       )}
       {!closed && problem && <ComposerNotice tone="error" wrap title={problem} actions={[{ label: 'Try again', disabled, onClick: files!.retry }]} />}
+      {!closed && !problem && warning && (
+        <ComposerNotice
+          tone="warning"
+          wrap
+          title={warning.title}
+          actions={[{ label: 'Remove', disabled, onClick: () => files!.set(held!.filter((one) => !warning.about.includes(one)).map((one) => one.attached)) }]}
+        />
+      )}
       {tooLong && <ComposerNotice tone="error" title="Shorten your message to send it." />}
       {valid && notKept && !closed && (
         <ComposerNotice

@@ -28,6 +28,7 @@ import ArrowUp02Icon from '@hugeicons/core-free-icons/ArrowUp02Icon'
 import ArrowUpDoubleIcon from '@hugeicons/core-free-icons/ArrowUpDoubleIcon'
 import ArrowUpRight01Icon from '@hugeicons/core-free-icons/ArrowUpRight01Icon'
 import CircleArrowUp02Icon from '@hugeicons/core-free-icons/CircleArrowUp02Icon'
+import BulbIcon from '@hugeicons/core-free-icons/BulbIcon'
 import Key01Icon from '@hugeicons/core-free-icons/Key01Icon'
 import Attachment01Icon from '@hugeicons/core-free-icons/Attachment01Icon'
 import BookOpen01Icon from '@hugeicons/core-free-icons/BookOpen01Icon'
@@ -49,6 +50,7 @@ import CancelSquareIcon from '@hugeicons/core-free-icons/CancelSquareIcon'
 import CheckmarkCircle02Icon from '@hugeicons/core-free-icons/CheckmarkCircle02Icon'
 import CheckmarkSquare01Icon from '@hugeicons/core-free-icons/CheckmarkSquare01Icon'
 import CircleDotDashedIcon from '@hugeicons/core-free-icons/CircleDotDashedIcon'
+import CircleDotIcon from '@hugeicons/core-free-icons/CircleDotIcon'
 import CircleIcon from '@hugeicons/core-free-icons/CircleIcon'
 import MinusSignCircleIcon from '@hugeicons/core-free-icons/MinusSignCircleIcon'
 import CircleGaugeIcon from '@hugeicons/core-free-icons/CircleGaugeIcon'
@@ -91,6 +93,7 @@ import FolderAddIcon from '@hugeicons/core-free-icons/FolderAddIcon'
 import FolderLibraryIcon from '@hugeicons/core-free-icons/FolderLibraryIcon'
 import FolderOpenIcon from '@hugeicons/core-free-icons/FolderOpenIcon'
 import FolderSearchIcon from '@hugeicons/core-free-icons/FolderSearchIcon'
+import LayoutTwoColumnIcon from '@hugeicons/core-free-icons/LayoutTwoColumnIcon'
 import GitBranchIcon from '@hugeicons/core-free-icons/GitBranchIcon'
 import GitCommitHorizontalIcon from '@hugeicons/core-free-icons/GitCommitHorizontalIcon'
 import GitCompareIcon from '@hugeicons/core-free-icons/GitCompareIcon'
@@ -99,6 +102,7 @@ import GithubIcon from '@hugeicons/core-free-icons/GithubIcon'
 import GitMergeIcon from '@hugeicons/core-free-icons/GitMergeIcon'
 import GitPullRequestIcon from '@hugeicons/core-free-icons/GitPullRequestIcon'
 import GitPullRequestClosedIcon from '@hugeicons/core-free-icons/GitPullRequestClosedIcon'
+import GitPullRequestDraftIcon from '@hugeicons/core-free-icons/GitPullRequestDraftIcon'
 import Globe02Icon from '@hugeicons/core-free-icons/Globe02Icon'
 import ArrowExpandDiagonal01Icon from '@hugeicons/core-free-icons/ArrowExpandDiagonal01Icon'
 import GridViewIcon from '@hugeicons/core-free-icons/GridViewIcon'
@@ -171,7 +175,11 @@ import SlidersHorizontalIcon from '@hugeicons/core-free-icons/SlidersHorizontalI
 import SmartPhone01Icon from '@hugeicons/core-free-icons/SmartPhone01Icon'
 import SourceCodeIcon from '@hugeicons/core-free-icons/SourceCodeIcon'
 import SparklesIcon from '@hugeicons/core-free-icons/SparklesIcon'
+import QuoteDownIcon from '@hugeicons/core-free-icons/QuoteDownIcon'
 import SmileIcon from '@hugeicons/core-free-icons/SmileIcon'
+import SmilePlusIcon from '@hugeicons/core-free-icons/SmilePlusIcon'
+import SortByDown02Icon from '@hugeicons/core-free-icons/SortByDown02Icon'
+import SortByUp02Icon from '@hugeicons/core-free-icons/SortByUp02Icon'
 import Moon02Icon from '@hugeicons/core-free-icons/Moon02Icon'
 import FlaskConicalIcon from '@hugeicons/core-free-icons/FlaskConicalIcon'
 import SquareIcon from '@hugeicons/core-free-icons/SquareIcon'
@@ -275,6 +283,7 @@ export const ChevronRight = /* @__PURE__ */ createIcon('ChevronRight', ArrowRigh
 export const ChevronUp = /* @__PURE__ */ createIcon('ChevronUp', ArrowUp01Icon)
 export const CircleAlert = /* @__PURE__ */ createIcon('CircleAlert', AlertCircleIcon)
 export const CircleCheck = /* @__PURE__ */ createIcon('CircleCheck', CheckmarkCircle02Icon)
+export const CircleDot = /* @__PURE__ */ createIcon('CircleDot', CircleDotIcon)
 export const CircleDotDashed = /* @__PURE__ */ createIcon('CircleDotDashed', CircleDotDashedIcon)
 export const Circle = /* @__PURE__ */ createIcon('Circle', CircleIcon)
 export const CircleMinus = /* @__PURE__ */ createIcon('CircleMinus', MinusSignCircleIcon)
@@ -285,6 +294,7 @@ export const Clock = /* @__PURE__ */ createIcon('Clock', Clock01Icon)
 export const Cloud = /* @__PURE__ */ createIcon('Cloud', CloudIcon)
 export const Coins = /* @__PURE__ */ createIcon('Coins', Coins01Icon)
 export const Code2 = /* @__PURE__ */ createIcon('Code2', SourceCodeIcon)
+export const Columns2 = /* @__PURE__ */ createIcon('Columns2', LayoutTwoColumnIcon)
 export const Copy = /* @__PURE__ */ createIcon('Copy', Copy01Icon)
 export const Cpu = /* @__PURE__ */ createIcon('Cpu', CpuIcon)
 export const Crosshair = /* @__PURE__ */ createIcon('Crosshair', Target01Icon)
@@ -318,6 +328,7 @@ export const GitHub = /* @__PURE__ */ createIcon('GitHub', GithubIcon)
 export const GitMerge = /* @__PURE__ */ createIcon('GitMerge', GitMergeIcon)
 export const GitPullRequest = /* @__PURE__ */ createIcon('GitPullRequest', GitPullRequestIcon)
 export const GitPullRequestClosed = /* @__PURE__ */ createIcon('GitPullRequestClosed', GitPullRequestClosedIcon)
+export const GitPullRequestDraft = /* @__PURE__ */ createIcon('GitPullRequestDraft', GitPullRequestDraftIcon)
 export const Globe = /* @__PURE__ */ createIcon('Globe', Globe02Icon)
 export const Maximize = /* @__PURE__ */ createIcon('Maximize', ArrowExpandDiagonal01Icon)
 export const FullScreen = /* @__PURE__ */ createIcon('FullScreen', FullScreenIcon)
@@ -338,6 +349,7 @@ export const Keyboard = /* @__PURE__ */ createIcon('Keyboard', KeyboardIcon)
 export const Laptop = /* @__PURE__ */ createIcon('Laptop', LaptopIcon)
 export const Layers = /* @__PURE__ */ createIcon('Layers', Layers01Icon)
 export const LayoutGrid = /* @__PURE__ */ createIcon('LayoutGrid', GridViewIcon)
+export const Lightbulb = /* @__PURE__ */ createIcon('Lightbulb', BulbIcon)
 export const Link2 = /* @__PURE__ */ createIcon('Link2', Link01Icon)
 export const Unlink = /* @__PURE__ */ createIcon('Unlink', Unlink01Icon)
 export const ListTree = /* @__PURE__ */ createIcon('ListTree', Structure01Icon)
@@ -412,6 +424,9 @@ export const BrainMemory = /* @__PURE__ */ createIcon('BrainMemory', Brain03Icon
 export const SidebarRight = /* @__PURE__ */ createIcon('SidebarRight', SidebarRight01Icon)
 export const Sparkles = /* @__PURE__ */ createIcon('Sparkles', SparklesIcon)
 export const Smile = /* @__PURE__ */ createIcon('Smile', SmileIcon)
+export const SmilePlus = /* @__PURE__ */ createIcon('SmilePlus', SmilePlusIcon)
+export const SortNewest = /* @__PURE__ */ createIcon('SortNewest', SortByDown02Icon)
+export const SortOldest = /* @__PURE__ */ createIcon('SortOldest', SortByUp02Icon)
 export const Moon = /* @__PURE__ */ createIcon('Moon', Moon02Icon)
 export const FlaskConical = /* @__PURE__ */ createIcon('FlaskConical', FlaskConicalIcon)
 export const Square = /* @__PURE__ */ createIcon('Square', SquareIcon)
@@ -425,6 +440,7 @@ export const Terminal = /* @__PURE__ */ createIcon('Terminal', TerminalIcon)
 export const TerminalSquare = /* @__PURE__ */ createIcon('TerminalSquare', ComputerTerminal01Icon)
 export const Trash2 = /* @__PURE__ */ createIcon('Trash2', Delete02Icon)
 export const Undo2 = /* @__PURE__ */ createIcon('Undo2', Undo02Icon)
+export const Quote = /* @__PURE__ */ createIcon('Quote', QuoteDownIcon)
 export const Reply = /* @__PURE__ */ createIcon('Reply', ArrowTurnBackwardIcon)
 export const Upload = /* @__PURE__ */ createIcon('Upload', Upload04Icon)
 export const User = /* @__PURE__ */ createIcon('User', UserIcon)

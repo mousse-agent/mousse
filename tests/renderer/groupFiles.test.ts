@@ -10,7 +10,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createGroupFiles } from '../../src/renderer/stores/groupFiles'
 import { withoutPhotoDetails } from '../../src/renderer/lib/photoDetails'
-import { GroupMessageFiles } from '../../src/renderer/components/groups/GroupMessageFiles'
+import { filesWarning, GroupMessageFiles } from '../../src/renderer/components/groups/GroupMessageFiles'
 import { canSendText } from '../../src/renderer/components/groups/groupMentions'
 import { GROUP_FILE_CHUNK, type GroupMessageFile } from '../../src/shared/groupFiles'
 
@@ -161,12 +161,49 @@ function photo(): Uint8Array<ArrayBuffer> {
   return new Uint8Array([0xff, 0xd8, 0xff, 0xe1, 0, exif.length + 2, ...exif, 0xff, 0xdb, 0, 4, 9, 9, 0xff, 0xda, 0, 2, 7, 7, 7, 0xff, 0xd9])
 }
 it('takes where a photo was taken out of it, and leaves the picture and which way up it goes', async () => {
-  const clean = await withoutPhotoDetails(new File([photo()], 'p.jpg', { type: 'image/jpeg' }))
+  const { file: clean, left } = await withoutPhotoDetails(new File([photo()], 'p.jpg', { type: 'image/jpeg' }))
+  expect(left).toBe(false)
   const bytes = Buffer.from(await clean.arrayBuffer())
   expect(bytes.toString('latin1')).not.toContain('GPS')
   expect(bytes.subarray(-13).equals(Buffer.from(photo()).subarray(-13))).toBe(true)
   // Cleaned again it is the same: the orientation is all that is left to find.
-  expect(Buffer.from(await (await withoutPhotoDetails(clean)).arrayBuffer()).equals(bytes)).toBe(true)
+  expect(Buffer.from(await (await withoutPhotoDetails(clean)).file.arrayBuffer()).equals(bytes)).toBe(true)
   const text = new File(['GPS'], 'n.txt', { type: 'text/plain' })
-  expect(await withoutPhotoDetails(text)).toBe(text)
+  expect(await withoutPhotoDetails(text)).toEqual({ file: text, left: false })
+})
+
+/** A WebP whose EXIF block has a GPS position and says that it lies on its side (orientation 6). */
+function webp(): Uint8Array<ArrayBuffer> {
+  const block = (name: string, ...data: number[]) => [...Buffer.from(name), data.length, 0, 0, 0, ...data, ...(data.length % 2 ? [0] : [])]
+  const exif = [0x4d, 0x4d, 0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0, ...Buffer.from('GPS 12.97N 77.59E')]
+  const blocks = [...block('VP8X', 0x1c, 0, 0, 0, 1, 0, 0, 1, 0, 0), ...block('VP8L', 1, 2, 3), ...block('EXIF', ...exif), ...block('XMP ', ...Buffer.from('GPS too'))]
+  return new Uint8Array([...Buffer.from('RIFF'), blocks.length + 4, 0, 0, 0, ...Buffer.from('WEBP'), ...blocks])
+}
+it('takes it out of a WebP too, and leaves a file whose blocks and sizes are right', async () => {
+  const { file: clean, left } = await withoutPhotoDetails(new File([webp()], 'p.webp', { type: 'image/webp' }))
+  const bytes = Buffer.from(await clean.arrayBuffer())
+  expect(left).toBe(false)
+  expect(bytes.toString('latin1')).not.toMatch(/GPS|XMP /)
+  expect(bytes.readUInt32LE(4)).toBe(bytes.length - 8)
+  // Transparency (0x10) and its EXIF block (0x08), which now only says how the picture is turned; no XMP (0x04).
+  expect(bytes[20]).toBe(0x18)
+  expect(bytes.subarray(30, 42)).toEqual(Buffer.from([...Buffer.from('VP8L'), 3, 0, 0, 0, 1, 2, 3, 0]))
+  expect(bytes.subarray(42, 46).toString()).toBe('EXIF')
+  expect(bytes[42 + 8 + 19]).toBe(6)
+})
+
+it.each([
+  ['a photo of a kind it can’t clean', { id: '1', file: new File(['x'], 'beach.HEIC') }, 'beach.HEIC'],
+  ['a photo it can’t read', { id: '1', file: new File([photo().subarray(0, 12)], 'cut.jpg', { type: 'image/jpeg' }) }, 'cut.jpg'],
+  ['a long paste with a key in it', { id: '1', pastedText: true, file: new File(['log\nuse sk-E5SyntheticKeyForTestsOnly123456AAAAAAAAAAAAAAAA\n'], 'p.txt', { type: 'text/plain' }) }, 'holds a key'],
+  ['a long paste without one', { id: '1', pastedText: true, file: new File(['log'], 'p.txt', { type: 'text/plain' }) }, undefined],
+  ['a photo it cleaned', { id: '1', file: new File([photo()], 'p.jpg', { type: 'image/jpeg' }) }, undefined]
+])('warns of %s where that is due, and holds nothing back', async (_, one, words) => {
+  const { files } = setup()
+  files.set(BOX, place, 'me', [one])
+  await until(() => expect(states(files)).toEqual(['ready']))
+  const warning = filesWarning(files.list(BOX))
+  if (words === undefined) return expect(warning).toBeUndefined()
+  expect(warning!.title).toContain(words)
+  expect(warning!.about).toEqual(files.list(BOX))
 })

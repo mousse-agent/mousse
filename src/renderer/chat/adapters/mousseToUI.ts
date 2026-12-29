@@ -572,6 +572,16 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
       continue
     }
 
+    // A line of Mousse's own whose text is for the agent (what changed on a watched pull request): its short words.
+    if (msg.role === 'system' && msg.noticeLine) {
+      base.metadata = { ...base.metadata as object, notice: true }
+      base.parts = [{ type: 'text', text: msg.noticeLine } as unknown as UIMessage['parts'][number]]
+      base.role = 'assistant'
+      out.push(base)
+      lastAssistantText = null
+      continue
+    }
+
     if (msg.kind === 'progress' || msg.kind === 'warning' || msg.kind === 'context_compaction' || msg.kind === 'context_cleared') {
       if (msg.kind === 'context_cleared') base.metadata = { ...base.metadata as object, contextCleared: true }
       if (msg.kind === 'context_compaction') base.metadata = { ...base.metadata as object, compaction: true, compacting: msg.streaming === true,

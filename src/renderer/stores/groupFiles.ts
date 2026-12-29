@@ -1,14 +1,17 @@
 import { createStore } from 'zustand/vanilla'
 import { attachmentFileName } from '../../shared/bots/personal/attachments'
 import { GROUP_FILE_CHUNK, isGroupFileName, isGroupFileType, isGroupPicture, type GroupDraftFile, type GroupFileCalls, type GroupMessageFile } from '../../shared/groupFiles'
+import { pastedSecretShape } from '../../shared/secretShapes'
 import type { AttachedFile } from '../components/ChatComposer'
 import { withoutPhotoDetails } from '../lib/photoDetails'
 import { base64ToBytes, bytesToBase64 } from '../speechRelay/audioEncoding'
 
 type Call = <M extends keyof GroupFileCalls>(method: M, input: GroupFileCalls[M][0]) => Promise<GroupFileCalls[M][1]>
 type Place = { groupId: string; channelId: string }
+/** What the person should know before others get a file: a long paste holds a `key`, or a photo may say its `place`. */
+export type FileWarning = 'key' | 'place'
 /** A file in a message box: being sealed on this computer, ready to go with a message, or not taken (`code`). */
-export type BoxFile = { attached: AttachedFile } & ({ state: 'adding' } | { state: 'ready'; file: GroupDraftFile } | { state: 'failed'; code?: string })
+export type BoxFile = { attached: AttachedFile } & ({ state: 'adding' } | { state: 'ready'; file: GroupDraftFile; warning?: FileWarning } | { state: 'failed'; code?: string })
 export type PictureOf = Place & { messageId: string; file: GroupMessageFile }
 
 /** Pictures up to this size show by themselves; a larger one when it is asked for. */
@@ -69,7 +72,9 @@ export function createGroupFiles(
       let fileId: string | undefined
       try {
         if (owner === undefined) throw failed('unavailable')
-        const source = await withoutPhotoDetails(attached.file)
+        const { file: source, left } = await withoutPhotoDetails(attached.file)
+        // A long paste is a file, so the message box itself never sees the key in it.
+        const warning: FileWarning | undefined = attached.pastedText && pastedSecretShape(await source.text()) ? 'key' : left ? 'place' : undefined
         const info = { name: nameFor(attached.label ? `${attached.label}.txt` : source.name), type: isGroupFileType(source.type) ? source.type : 'application/octet-stream', size: String(source.size) }
         if (!wanted()) return
         ;({ fileId } = await call('groups.files.stage', { ...place, owner, ...info }))
@@ -80,7 +85,7 @@ export function createGroupFiles(
         }
         if (!wanted()) return unstage(fileId)
         const file = { ...info, fileId }
-        change(box, id, ({ attached }) => ({ attached, state: 'ready', file }))
+        change(box, id, ({ attached }) => ({ attached, state: 'ready', file, ...(warning ? { warning } : {}) }))
       } catch (error) {
         if (fileId) unstage(fileId)
         // A file that was moved, deleted or is a folder can't be read (`NotFoundError`, `NotReadableError`).

@@ -144,9 +144,10 @@ export function createGroupReactions(call: Call, offered: () => boolean) {
       // Opened again: what is kept shows at once, and nobody told what changed since.
       if (place !== open) {
         retry.stop()
+        // Also what was asked about and not answered yet: that answer can be of before a restore too.
+        doubt(place, new Set([...place.entries.keys(), ...place.asked]))
         place.asked.clear()
         place.refused = false
-        doubt(place, [...place.entries.keys()])
       }
       open = place
       kept.delete(at.id)

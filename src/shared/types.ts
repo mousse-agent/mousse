@@ -1038,6 +1038,11 @@ export interface ChatMessage {
    */
   secretShare?: { shareId: string; names: string[] }
   /**
+   * What the chat shows for a line of Mousse's own whose `content` is written for the agent, such as what changed on a
+   * watched pull request. Without it such a line is not shown.
+   */
+  noticeLine?: string
+  /**
    * Set on the row Mousse writes when a bot relayed its owner's answer to a question of this thread
    * (docs/plans/owner-answer-relay.md): the owner's words live here, never in `content`, so Forget blanks them and
    * handoffs and search never carry them.

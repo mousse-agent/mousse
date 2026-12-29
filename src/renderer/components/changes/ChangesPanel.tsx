@@ -40,6 +40,7 @@ import {
 } from './changesApi'
 import {
   changesKeyAction,
+  isTextInput,
   defaultScope,
   fileSignature,
   hunkLineCounts,
@@ -83,6 +84,7 @@ import { ChangesDiff, type HunkActions, type LineRange } from './ChangesDiff'
 import { ChangesFooter } from './ChangesFooter'
 import { ChangesHeader, type SyncChipModel } from './ChangesHeader'
 import { startDragOut } from '../../lib/fileDragOut'
+import { KeyHelp } from './KeyHelp'
 import { FileJump, type JumpRow } from './FileJump'
 import { MenuButton } from './MenuButton'
 import './changes.css'
@@ -104,14 +106,6 @@ interface Row extends ReviewFileEntry {
   api?: ChangedFile
   /** On Uncommitted: which of Git's two diffs the file is in, so its card reads both ends. */
   parts?: UncommittedParts
-}
-
-function isTextInput(target: EventTarget | null): boolean {
-  const element = target as HTMLElement | null
-  if (!element) return false
-  if (element.isContentEditable) return true
-  const tag = element.tagName
-  return tag === 'TEXTAREA' || (tag === 'INPUT' && !['checkbox', 'radio', 'button'].includes((element as HTMLInputElement).type)) || tag === 'SELECT'
 }
 
 /**
@@ -460,7 +454,7 @@ export function ChangesPanel() {
     onDefaultBranch: (source.lookup as { isDefaultBranch?: boolean } | null)?.isDefaultBranch === true,
     push: model?.pushButton ? { label: model.pushButton.label, count: model.pushButton.count, enabled: model.pushButton.disabledReason === undefined } : null,
     canCreatePullRequest: model?.createRow != null,
-    pullRequest: prRow?.kind === 'found' ? { number: prRow.value, checks: prRow.checks } : null
+    pullRequest: prRow?.kind === 'found' ? { number: prRow.value, url: prRow.url, checks: prRow.checks } : null
   })
   // Hunks are computed with whitespace changes, so Include and Revert wait while the tab ignores whitespace.
   const revertScope = revertAllowed({ scopeId, showsUncommitted, turnRunning: false, apiAvailable: api !== null })
@@ -1108,16 +1102,7 @@ export function ChangesPanel() {
         onPick={(path) => setOpen(path)}
         onClose={() => setJumpOpen(false)}
       />
-      <Modal open={helpOpen} title="Keyboard shortcuts" onClose={() => setHelpOpen(false)} className="changes-help">
-        <dl className="changes-help-list">
-          {KEY_HELP.map(([key, text]) => (
-            <div key={key} className="changes-help-row">
-              <dt><kbd>{key}</kbd></dt>
-              <dd>{text}</dd>
-            </div>
-          ))}
-        </dl>
-      </Modal>
+      <KeyHelp open={helpOpen} keys={KEY_HELP} onClose={() => setHelpOpen(false)} />
       <Modal open={reverted !== null} title="Restore reverted" onClose={() => setReverted(null)} className="changes-restore">
         {reverted && reverted.length === 0 ? (
           <p className="changes-empty">Nothing to restore</p>
