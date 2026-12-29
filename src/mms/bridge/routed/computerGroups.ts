@@ -187,7 +187,20 @@ export class ComputerGroupRoutes {
     } catch (error) {
       const code = error instanceof DomainRpcError && same(before ?? NOBODY, this.evidence(caller)) ? error.code : ''
       const allowed = code !== 'earlier_access' || method === 'groups.computer.personal.add'
-      return { ok: false, error: allowed && Object.hasOwn(TOLD, code) ? { code, message: TOLD[code]! } : UNAVAILABLE }
+      const joining =
+        code === 'not_in_group' &&
+        error instanceof DomainRpcError &&
+        (error.details as { joining?: unknown } | undefined)?.joining === true
+      return {
+        ok: false,
+        error: allowed && Object.hasOwn(TOLD, code)
+          ? {
+              code,
+              message: joining ? 'This computer is still joining this Group.' : TOLD[code]!,
+              ...(code === 'not_in_group' ? { details: { joining } } : {})
+            }
+          : UNAVAILABLE
+      }
     }
   }
 }

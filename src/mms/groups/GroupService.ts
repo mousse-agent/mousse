@@ -727,7 +727,9 @@ export class GroupService {
     // Never open, join, auto-bind or enroll the Group on B as a side effect of list or add. A Group this computer only
     // discovered is not joined yet. A joined one needs no window open on it: the session below works without a watch,
     // as responders use it, and it never enrolls (only `groups.open` and `groups.info` do).
-    if (this.discoveredIds.has(groupId)) throw failure('not_in_group')
+    if (this.discoveredIds.has(groupId)) {
+      throw new DomainRpcError('not_in_group', 'This computer is still joining this Group.', { joining: true })
+    }
     let session
     try {
       session = await this.permissionSession(groupId, peer.lifetime)

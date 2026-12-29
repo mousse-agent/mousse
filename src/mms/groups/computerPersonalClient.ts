@@ -91,6 +91,8 @@ export interface ComputerPersonalClientDeps {
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+const isJoining = (error: { code: string; details?: unknown }): boolean =>
+  error.code === 'not_in_group' && (error.details as { joining?: unknown } | undefined)?.joining === true
 const samePeer = (
   a: { device: string; pairing: string } | undefined,
   b: { device: string; pairing: string } | undefined
@@ -525,8 +527,10 @@ export class ComputerPersonalClient {
       }
       if (!reply.ok) {
         this.listCache.delete(cacheKey)
-        const state = reply.error.code === 'not_in_group' ? 'not_in_group' : 'not_available'
-        return { node, computer, groupId, state, account }
+        if (reply.error.code === 'not_in_group') {
+          return { node, computer, groupId, state: 'not_in_group', joining: isJoining(reply.error), account }
+        }
+        return { node, computer, groupId, state: 'not_available', account }
       }
       const parsed = parseListResult(reply.result)
       if (!parsed) {
@@ -681,9 +685,10 @@ export class ComputerPersonalClient {
         if (!reply.ok) {
           const code = reply.error.code
           if (code === 'not_in_group') {
+            const joining = isJoining(reply.error)
             this.removePending(record)
-            this.recordOutcome(record, computer, { state: 'not_in_group' })
-            return { state: 'not_in_group', opId: record.request.opId, node, computer }
+            this.recordOutcome(record, computer, { state: 'not_in_group', joining })
+            return { state: 'not_in_group', opId: record.request.opId, node, computer, joining }
           }
           if (TERMINAL_REFUSAL_CODES.has(code)) {
             this.removePending(record)
