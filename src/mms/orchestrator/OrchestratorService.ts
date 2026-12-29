@@ -21679,6 +21679,13 @@ export class OrchestratorService extends EventEmitter {
 
   private resolveScheduledWorkflowThread(ingress: ScheduledJobIngress): string {
     if (!this.threadStore) throw new Error('Scheduled workflow thread store is unavailable')
+    // One that waits goes on in the thread it is in, wherever the job's next runs go.
+    const waitsIn = ingress.resumeWaiting && ingress.claim?.threadId ? this.threadStore.getThread(ingress.claim.threadId)?.id : undefined
+    if (waitsIn) {
+      this.threadStore.setArchiveAfterRun(waitsIn, true)
+      ingress.onThreadChosen?.(waitsIn, false)
+      return waitsIn
+    }
     if (!ingress.newThreadEachRun) return this.chooseScheduledThread(ingress).threadId
     // Named by its occurrence, so a workflow that waits resumes in the thread it started in.
     return this.threadStore.ensureExecutionThread(

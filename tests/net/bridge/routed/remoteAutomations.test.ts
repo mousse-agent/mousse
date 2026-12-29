@@ -45,6 +45,10 @@ describe('one owning computer per automation', () => {
     const opens = await t.dispatch('scheduled.create', { node: t.node, input: manual('Opens threads', { permissionMode: 'full' }) })
     expect(t.owner.scheduled.getJob(opens.job.id.split(':')[1])).toMatchObject({ permissionMode: 'full' })
     const thread = t.owner.threads.createThread('Full', undefined, undefined, { started: true })
+    // The thread it keeps is named as that computer's, so Edit details can tell it from the others.
+    t.owner.scheduled.updateJob(opens.job.id.split(':')[1], { ownThreadId: thread.id })
+    const { remoteJobs } = await t.dispatch('automations.list', {})
+    expect(remoteJobs.find((entry: { id: string }) => entry.id === opens.job.id).ownThreadId).toBe(t.qualified(thread.id))
     t.owner.threads.updateThreadMeta(thread.id, { permissionMode: 'full' })
     const { job } = await t.dispatch('scheduled.create', { node: t.node, input: manual('Full', { threadId: t.qualified(thread.id) }) })
     expect(t.owner.scheduled.getJob(job.id.split(':')[1])).toEqual(expect.objectContaining({ threadId: thread.id, permissionMode: undefined }))

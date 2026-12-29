@@ -53,6 +53,11 @@ describe('the thread an automation runs in', () => {
     const diary = make(services, 'Diary', { threadId: secret.id })
     const review = make(services, 'On review', { schedule: { kind: 'manual' }, threadId: lesson.id, threadEvent: { threadId: lesson.id, number: 7, events: ['review'] } })
     const elsewhere = make(services, 'Elsewhere', { threadId: other.id })
+    // It wakes on that pull request and runs in threads of its own, so it needs the thread too.
+    const watching = make(services, 'Watching', { schedule: { kind: 'manual' }, newThreadEachRun: true, threadEvent: { threadId: lesson.id, number: 7, events: ['review'] } })
+    // It ran in the private thread before.
+    const ran = (threadId: string) => ({ runAt: '2026-12-01T08:00:00.000Z', status: 'ok' as const, output: `Said in ${threadId}`, threadId })
+    services.scheduled.updateJob(elsewhere.id, { runHistory: [ran(secret.id), ran(other.id)] })
 
     for (const id of [lesson.id, secret.id]) {
       await services.orchestrator.archiveThread(id, true, { waitForStop: true })
@@ -65,7 +70,8 @@ describe('the thread an automation runs in', () => {
     expect(left.threadId).toBeUndefined()
     expect(services.scheduled.getJob(diary.id)).toBeUndefined()
     expect(services.scheduled.getJob(review.id)).toBeUndefined()
-    expect(services.scheduled.getJob(elsewhere.id)).toMatchObject({ threadId: other.id })
+    expect(services.scheduled.getJob(watching.id)).toBeUndefined()
+    expect(services.scheduled.getJob(elsewhere.id)).toMatchObject({ threadId: other.id, runHistory: [ran(other.id)] })
   }, 60_000)
 
   it('archived, still wakes it on its pull request', async () => {

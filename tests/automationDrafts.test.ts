@@ -361,6 +361,9 @@ describe('the automation tools', () => {
     const on = drafts.turnOn(save('here').job.id, 'local')
     const editor = { starter: 'local' as const, threadId: 'chat-1' }
     expect(drafts.update({ id: on.id, prompt: 'Review them all.' }, editor)).toMatchObject({ thread: 'chat-1' })
+    // It works in that chat's project, so it does not take another alone.
+    expect(() => drafts.update({ id: on.id, project: 'p1' }, editor)).toThrow('leave project out')
+    expect(service.getJob(on.id)).toMatchObject({ threadId: 'chat-1', projectId: undefined })
     expect(drafts.update({ id: on.id, thread: 'each_run', project: 'p1' }, { ...editor, threadId: 'chat-2', permissionMode: 'ask' })).toMatchObject({ thread: 'each_run', permissionMode: 'ask' })
     expect(drafts.update({ id: on.id, thread: 'own' }, editor)).toMatchObject({ thread: 'own', permissionMode: 'ask' })
   })

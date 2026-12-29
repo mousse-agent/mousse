@@ -324,10 +324,10 @@ export class AutomationDrafts {
     // In a chosen thread it works in that thread's project, or in none when the thread has none.
     const place = fields.thread === undefined ? undefined : this.placeOf(fields.thread, from)
     const inThread = place ? place.threadId : current?.trigger?.threadEvent ? undefined : current?.threadId
+    const named = fields.project === undefined ? undefined : this.resolveProject(fields.project, bot ? [] : problems)
     const projectId = place?.threadId ? place.projectId
-      : fields.project !== undefined ? this.resolveProject(fields.project, bot ? [] : problems)
+      : fields.project !== undefined ? named
       : current?.projectId ?? (bot || inThread ? undefined : this.resolveProject(undefined, problems))
-    if (place?.threadId && fields.project && this.resolveProject(fields.project, problems) !== projectId) problems.push('In a thread it works in that thread\'s project: leave project out, or pick thread own or each_run.')
 
     if (!name) problems.push('Give it a name.')
     let schedule: JobSchedule = { kind: 'manual' }
@@ -391,11 +391,13 @@ export class AutomationDrafts {
     // As asked, else as before. One that starts to wake on a pull request runs in that one's thread, and leaves it when it stops.
     const wokeIn = current?.trigger?.threadEvent?.threadId
     const goes = place ?? (boundThread && (fields.trigger || !current) ? { threadId: boundThread } : fields.trigger && wokeIn && wokeIn === current?.threadId ? undefined : current)
+    const runsIn = goes?.threadId ? this.deps.thread(goes.threadId) : undefined
+    if (runsIn && named && named !== runsIn.projectId) problems.push('In a thread it works in that thread\'s project: leave project out, or pick thread own or each_run.')
     const job: Partial<ScheduledJob> & { name: string; prompt: string; schedule: JobSchedule } = {
       name: name || 'New automation',
       prompt,
       schedule,
-      projectId,
+      projectId: runsIn && named ? runsIn.projectId : projectId,
       // An automation keeps who it has (a model or a saved agent made before); a draft's Who is its `who`.
       selection: current?.selection,
       agent: current?.agent,

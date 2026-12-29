@@ -79,13 +79,18 @@ export interface ThreadOwnDataDeps {
 /**
  * A job that ran in the deleted thread goes on in a thread of its own, in the same project and mode. Deleted with the
  * thread are a private thread's jobs (or those of one that can't be read), which must not run in a shared one, and those
- * that need what goes with it: its pull request, or its worktree.
+ * that need what goes with it: its pull request, wherever they run, or its worktree. A job that left a private thread
+ * before keeps nothing of what it said there.
  */
 function releaseJobs(jobs: NonNullable<ThreadOwnDataDeps['jobs']>, threadId: string, thread: Partial<Thread> | undefined): void {
   const shared = thread && !thread.localOnly && !thread.lineage
   for (const job of jobs.listJobs()) {
-    if (job.threadId !== threadId) continue
-    const goesOn = shared && job.trigger?.threadEvent?.threadId !== threadId && job.workspace?.kind !== 'worktree'
+    const watches = job.trigger?.threadEvent?.threadId === threadId
+    if (job.threadId !== threadId && !watches) {
+      if (!shared && job.runHistory?.some((run) => run.threadId === threadId)) jobs.updateJob(job.id, { runHistory: job.runHistory.filter((run) => run.threadId !== threadId) })
+      continue
+    }
+    const goesOn = shared && !watches && job.workspace?.kind !== 'worktree'
     if (goesOn) jobs.updateJob(job.id, { threadId: undefined, projectId: job.projectId ?? thread.projectId, permissionMode: thread.permissionMode })
     else jobs.deleteJob(job.id)
   }

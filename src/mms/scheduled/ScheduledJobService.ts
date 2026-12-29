@@ -98,8 +98,8 @@ const LAST_RESULTS = 3
 const LAST_RESULT_CHARS = 1_000
 
 /** The job's last results, oldest first, as the first message of a thread it keeps carries them; undefined without any. */
-export function lastResultsOf(job: Pick<ScheduledJob, 'runHistory'>): string | undefined {
-  const results = (job.runHistory ?? []).filter((run) => run.status === 'ok' && !run.silent && run.output?.trim()).slice(-LAST_RESULTS).map((run) => {
+export function lastResultsOf(job: Pick<ScheduledJob, 'runHistory'>, isPrivate: (threadId: string) => boolean): string | undefined {
+  const results = (job.runHistory ?? []).filter((run) => run.status === 'ok' && !run.silent && run.output?.trim() && !(run.threadId && isPrivate(run.threadId))).slice(-LAST_RESULTS).map((run) => {
     const text = run.output!.trim()
     const at = new Date(run.endedAt ?? run.runAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
     return `${at}: ${text.length > LAST_RESULT_CHARS ? `${text.slice(0, LAST_RESULT_CHARS)}…` : text}`
@@ -532,9 +532,16 @@ export class ScheduledJobService extends EventEmitter {
     this.lifecycle.assertAccepting()
     // The live status is derived when listed; a patch that carries it back never stores it.
     const { liveStatus: _status, liveThreadId: _thread, ...stored } = patch
+    // A job taken out of a private thread leaves what was said there behind.
+    const from = 'threadId' in stored ? this.store.getJob(id) : undefined
+    if (from?.threadId && stored.threadId !== from.threadId && this.isPrivate(from.threadId)) stored.runHistory = from.runHistory?.filter((run) => run.threadId !== from.threadId)
     const job = this.editBotSchedule(id, () => this.store.updateJob(id, stored))
     if (job) this.emitUpdated()
     return job
+  }
+
+  private isPrivate(threadId: string): boolean {
+    return Boolean(this.threadStore?.getThread(threadId)?.localOnly)
   }
 
   deleteJob(id: string): boolean {
@@ -631,18 +638,21 @@ export class ScheduledJobService extends EventEmitter {
         if (view === 'unavailable' || (view !== 'absent' && !TERMINAL_RUN_STATUSES.has(view.status))) continue
         const { status, error } = occurrenceResultOfRun(view === 'absent' ? { status: 'interrupted' } : view)
         const { level } = ledger.finish({ jobId, occurrenceKey, failed: status !== 'ok', ...(error ? { error } : {}) })
-        if (status === 'ok') this.putAway(threadId, level)
+        if (status === 'ok') this.putAway(jobId, threadId, level)
       }
     })
   }
 
   /**
    * A thread the run opened (`Thread.archiveAfterRun`) goes to Archived once the run went well and asks nothing: its reply
-   * is in the run record, and the thread stays reachable from it.
+   * is in the run record, and the thread stays reachable from it. While another automation's run waits on it, it stays:
+   * that one's end puts it away.
    */
-  private putAway(threadId: string | undefined, level: RunLevel | undefined): void {
+  private putAway(jobId: string, threadId: string | undefined, level: RunLevel | undefined): void {
     try {
-      if (threadId && level !== 'needs_you' && this.threadStore?.getThread(threadId)?.archiveAfterRun) this.threadStore.setThreadArchived(threadId, true)
+      if (!threadId || level === 'needs_you' || !this.threadStore?.getThread(threadId)?.archiveAfterRun) return
+      if (this.store.listJobs().some((job) => job.id !== jobId && (job.pendingOccurrence ?? job.runClaim)?.threadId === threadId)) return
+      this.threadStore.setThreadArchived(threadId, true)
     } catch {
       /* best effort */
     }
@@ -1038,7 +1048,7 @@ export class ScheduledJobService extends EventEmitter {
         projectId: job.projectId,
         newThreadEachRun: opensThreadEachRun(job),
         ownThreadId: job.ownThreadId,
-        lastResults: opensThreads(job) && !opensThreadEachRun(job) ? lastResultsOf(job) : undefined,
+        lastResults: opensThreads(job) && !opensThreadEachRun(job) ? lastResultsOf(job, (threadId) => this.isPrivate(threadId)) : undefined,
         jobName: job.name,
         selection: job.selection,
         ...(job.agent ? { agent: job.agent } : {}),
@@ -1074,7 +1084,7 @@ export class ScheduledJobService extends EventEmitter {
           const error = result.error ?? (result.waiting ? 'Waits for you in its thread' : result.aborted ? 'Stopped' : undefined)
           this.record('finish of a deleted job', (ledger) => {
             const { level } = ledger.finish({ jobId: job.id, occurrenceKey, failed: Boolean(error), silent: result.silent, ...(error ? { error } : {}) })
-            if (!error) this.putAway(result.threadId, level)
+            if (!error) this.putAway(job.id, result.threadId, level)
           })
         }
         return
@@ -1219,7 +1229,7 @@ export class ScheduledJobService extends EventEmitter {
       /* a listener never breaks the scheduler */
     }
     // A new worktree holds the run's work, so its thread stays open unless there is nothing in it.
-    if (outcome === 'nothing_new' || (outcome === 'done' && job.workspace?.kind !== 'newWorktree')) this.putAway(threadId, report.level)
+    if (outcome === 'nothing_new' || (outcome === 'done' && job.workspace?.kind !== 'newWorktree')) this.putAway(job.id, threadId, report.level)
   }
 
   private interruptOwnedRun(jobId: string, claimToken: string, reason: string): void {

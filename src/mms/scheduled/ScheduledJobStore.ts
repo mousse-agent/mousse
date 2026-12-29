@@ -1118,7 +1118,9 @@ export class ScheduledJobStore {
         const resumedWaiting = job.lastStatus === 'waiting'
         const missed = resumedWaiting || job.waitingBehind ? undefined : missedWhileOffline(job, job.nextRunAt, now, options.downtime)
         job.state = 'running'
-        job.runClaim = { ...newRunClaim(job.nextRunAt), ...(resumedWaiting ? { resumedWaiting: true } : {}), ...(missed ? { missed } : {}) }
+        // The thread a waiting workflow goes on in.
+        const waitsIn = resumedWaiting && isWorkflowPrompt(job.prompt) ? job.runHistory?.at(-1)?.threadId : undefined
+        job.runClaim = { ...newRunClaim(job.nextRunAt), ...(resumedWaiting ? { resumedWaiting: true } : {}), ...(waitsIn ? { threadId: waitsIn } : {}), ...(missed ? { missed } : {}) }
         due.push({ ...job, runClaim: { ...job.runClaim } })
         dirty = true
       }
@@ -1525,7 +1527,7 @@ export class ScheduledJobStore {
       const occurrenceKey = job.runClaim.occurrenceKey
 
       if (resultStatus === 'waiting') {
-        const record: ScheduledJobRunRecord = { runAt: now, status: 'waiting', output, silent, ...(job.runClaim.missed ? { missed: job.runClaim.missed } : {}) }
+        const record: ScheduledJobRunRecord = { runAt: now, status: 'waiting', output, silent, ...(details?.threadId ? { threadId: details.threadId } : {}), ...(job.runClaim.missed ? { missed: job.runClaim.missed } : {}) }
         job.lastRunAt = now
         job.lastStatus = 'waiting'
         job.lastError = undefined
