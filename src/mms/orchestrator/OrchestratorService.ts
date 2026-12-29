@@ -28,7 +28,7 @@ import { keepShownPicture } from '../threadFiles/shownPictures'
 import { replyPictureFiles } from '../webPictures/replyWebImage'
 import { APPLETS_PER_MESSAGE, AppletValidationError, appendStagedApplets, modelFacingReplyText, publishedApplets, redactAppletFences, redactAppletTail, validateAppletSubmission, type AppletReference, type AppletSubmission } from '../../shared/applets'
 import { appletRevisionFromEdits, readAppletSource } from '../applets/appletSource'
-import { logDebug, logWarn } from '../log/diag'
+import { logDebug, logInfo, logWarn } from '../log/diag'
 import { ConversationActionService, assertConversationBoundary } from '../actions/ConversationActionService'
 import { existsSync, mkdirSync } from 'node:fs'
 import { sha256Hex } from '../../shared/agents/hashes'
@@ -684,6 +684,8 @@ interface TurnExecutionOptions extends SenderDevice {
   source?: string
   /** As `QueuedMessage.taskRunId`. */
   taskRunId?: string
+  /** As `QueuedMessage.keepsStopHold`. */
+  keepsStopHold?: true
   queueItemId?: string
   claimOwnerToken?: string
   returnQueuedNotices?: () => void
@@ -1129,6 +1131,8 @@ export interface TurnStartPayload extends SenderDevice {
   source?: string
   /** As `QueuedMessage.taskRunId`. */
   taskRunId?: string
+  /** As `QueuedMessage.keepsStopHold`. */
+  keepsStopHold?: true
   queueItemId?: string
   claimOwnerToken?: string
   /** The caller already set `session.turnAdmitted`; the turn inherits it. */
@@ -1253,6 +1257,11 @@ function errorInstanceId(error: unknown): string | undefined {
 const NAMING_FAILURE_COOLDOWN_MS = 60_000
 /** How long a turn's start waits for its running list (`runningNoteFor`) before it starts without the note. */
 const RUNNING_NOTE_BUDGET_MS = 2_500
+
+/** Whether two turns were bound to the same instance, home, settings, model and effort, on the same known account. */
+function ranAlike(a: ExecutionBinding, b: ExecutionBinding): boolean {
+  return a.accountId !== undefined && (['instanceId', 'driver', 'homeId', 'configRevision', 'accountGeneration', 'accountId', 'model', 'effort'] as const).every((key) => a[key] === b[key])
+}
 
 /** What the running list tells of a thread: its title, project, bot and parent. */
 function runningThreadInfo(thread: Thread | undefined, botOf: (threadId: string) => string | undefined): RunningThreadInfo | undefined {
@@ -5435,8 +5444,9 @@ export class OrchestratorService extends EventEmitter {
       // when no newer run on it is active or queued (a Stop aimed at an old run must not end the process a
       // newer one is using).
       const stale = engine.getRun(runId)
-      // A replay of that Stop already did this once; it does not do it again for what has started since.
-      if (!result.replayed && stale?.threadId === target && !engine.listRuns(target).some((run) => !TERMINAL_RUN_STATUSES.has(run.status) && !this.isWaitingContinuation(run, engine))) await this.stopProviderWork(target)
+      // A replay of that Stop already did this once; it does not do it again for what has started since. Nor does a Stop
+      // for other work than the bot's now on the thread, whose process this is, turn or no turn.
+      if (!result.replayed && !result.otherBotWork && stale?.threadId === target && !engine.listRuns(target).some((run) => !TERMINAL_RUN_STATUSES.has(run.status) && !this.isWaitingContinuation(run, engine))) await this.stopProviderWork(target)
       return {
         status: 'ignored',
         reason: result.reason ?? 'run_not_active',
@@ -5629,7 +5639,7 @@ export class OrchestratorService extends EventEmitter {
       launchedSince?: string
       /**
        * A personal bot's own Stop: what that bot queued on the thread is not held for the person, and runs after the
-       * stopped turn (`releaseOwnQueuedAfterStop`). What anyone else queued stays held.
+       * stopped turn (`releaseQueuedAfterStop`). What anyone else queued stays held.
        */
       releaseQueuedOfBot?: string
     } = {}
@@ -5643,12 +5653,16 @@ export class OrchestratorService extends EventEmitter {
       return { ok: stopped.stopped, status: stopped.stopped ? 'stopped' : 'rejected', reason: stopped.message, replayed: false, threadId, threads: [threadId], activeRuns: [], cancelledRuns: [], delegations: [] }
     }
     // A bot work's row in the thread tree: a person's or an agent's Stop goes to the bots through the bot port, which stop
-    // the work as `work_stop` does (and its thread with it). Work that has ended already, as when the bots' own Stop
+    // the work as `work_stop` does (and its thread with it), and whatever they answer is the answer: it never goes on
+    // below, where it would end whatever the thread runs now. Work that has ended already, as when the bots' own Stop
     // reaches its thread, is stopped below as any thread is, in the same step as the call: whoever ends the turn right
     // after asking for its Stop (`RemoteApi`) finds the queue held.
     if (reason === 'user' || reason === 'agent' || reason === 'remote') {
-      if (this.runEngine.runningBotWork(threadId) && await this.runEngine.stopBotWork(threadId, { starter, runId: opts.runId, clientRequestId: opts.clientRequestId }) === 'stopped')
-        return { ok: true, status: 'stopped', replayed: false, threadId, threads: [threadId], activeRuns: [], cancelledRuns: [], delegations: [] }
+      const botWork = this.runEngine.stopBotWork(threadId, { starter, runId: opts.runId, clientRequestId: opts.clientRequestId })
+      if (botWork) {
+        const stopped = await botWork
+        return { ok: stopped.status === 'stopped', ...stopped }
+      }
     }
     // A `/compact` the thread runs stops with it; the full history stays. A goal stops with its thread, and the goal turn
     // waiting in the queue goes. With a run engine, only once it took the Stop: a Stop it refuses (a run that already
@@ -5722,25 +5736,32 @@ export class OrchestratorService extends EventEmitter {
         // The turn may be one the drain above began: it does not start either.
         void this.endTurnSetups([threadId])
       }
-      this.removeStoppedQueueEntries(result, opts.clearQueue === true, opts.actor !== undefined)
-      if (opts.releaseQueuedOfBot) this.releaseOwnQueuedAfterStop(threadId, opts.releaseQueuedOfBot)
+      const apart = opts.clearQueue === true ? new Set<string>() : this.queuedApartFrom(result, reason)
+      this.removeStoppedQueueEntries(result, opts.clearQueue === true, opts.actor !== undefined, apart)
+      if (opts.releaseQueuedOfBot || apart.size) this.releaseQueuedAfterStop(threadId, opts.releaseQueuedOfBot, apart, reason !== 'agent')
     }
     // A replayed Stop reaches the provider only for threads that have no work newer than the Stop: a process
     // that a later run started (and its helpers) is not the one this Stop was for.
     const providerThreads = result.replayed ? result.threads.filter((id) => !this.hasWorkAfterStop(id, result.generations[id])) : result.threads
-    const worked = await Promise.all(providerThreads.map((id) => this.stopProviderWork(id)))
-    // A person's Stop reaches the threads the stopped ones launched while they run work an agent started: a creator
-    // that is stopped leaves no fan-out running behind it (an agent's own Stop of a thread does not cascade).
-    // The cascade keeps the cause of the Stop that started it: an agent's `task_cancel` stays the agent's below.
-    // An archive stops only the thread's own work and its subagents: a thread it handed work to carries on (#2004), and
-    // so does one a Stop that names its launched threads leaves out (`onlyLaunched`).
-    if (!result.replayed && !opts.actor && reason !== 'archived') {
-      const only = launchedFilter(opts)
-      await this.stopLaunchedThreads(result.threads, opts.byAgent === true, starter, only)
-      // And the threads they launched on other computers, there (kept until it is delivered).
-      this.stopRemoteLaunches(result.threads, reason === 'deleted' || reason === 'expired' ? reason : 'stopped', starter, only)
+    let worked: boolean[]
+    const stopEnded = this.noteStopping(result.threads)
+    try {
+      worked = await Promise.all(providerThreads.map((id) => this.stopProviderWork(id)))
+      // A person's Stop reaches the threads the stopped ones launched while they run work an agent started: a creator
+      // that is stopped leaves no fan-out running behind it (an agent's own Stop of a thread does not cascade).
+      // The cascade keeps the cause of the Stop that started it: an agent's `task_cancel` stays the agent's below.
+      // An archive stops only the thread's own work and its subagents: a thread it handed work to carries on (#2004), and
+      // so does one a Stop that names its launched threads leaves out (`onlyLaunched`).
+      if (!result.replayed && !opts.actor && reason !== 'archived') {
+        const only = launchedFilter(opts)
+        await this.stopLaunchedThreads(result.threads, opts.byAgent === true, starter, only)
+        // And the threads they launched on other computers, there (kept until it is delivered).
+        this.stopRemoteLaunches(result.threads, reason === 'deleted' || reason === 'expired' ? reason : 'stopped', starter, only)
+      }
+      await setupsEnded
+    } finally {
+      stopEnded()
     }
-    await setupsEnded
     const stoppedAnything = aborted || compactionStopped || monitorsStopped > 0 || worked.some(Boolean) || result.activeRuns.length + result.cancelledRuns.length + result.delegations.length > 0
     return { ok: stoppedAnything, ...result }
   }
@@ -5848,14 +5869,36 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
+   * The messages waiting on the thread a Stop was aimed at that are work of their own (`BotThreads.waitsForItself`): for a
+   * saved ask of the owner that none of the stopped runs worked on. The Stop of one ask never takes back another. None
+   * when the thread itself goes (archived, deleted), or nothing there was stopped: that Stop is of what waits.
+   */
+  private queuedApartFrom(result: StopResult, reason: string): Set<string> {
+    if (!this.botThreads?.waitsForItself || !(reason === 'user' || reason === 'agent' || reason === 'remote' || reason === LAUNCHER_STOP_REASON)) return new Set()
+    const { threadId } = result
+    const items = this.pendingQueueOf(threadId)
+    const session = this.loadedSession(threadId)
+    // A turn still being set up is stopped with its claimed message, whose run has not started.
+    const settingUp = session?.setupStop?.signal.aborted && !session.activeTurn ? items.filter((item) => item.state === 'claimed').flatMap((item) => item.runId ?? []) : []
+    const stopped = [...[...result.activeRuns, ...result.cancelledRuns].filter((run) => run.threadId === threadId).map((run) => run.runId), ...settingUp]
+    try {
+      return new Set(items.filter((item) => item.state === 'pending' && item.clientRequestId && this.botThreads!.waitsForItself!(threadId, item.clientRequestId, stopped)).map((item) => item.id))
+    } catch (error) {
+      console.warn('what waits behind a stopped turn could not be told apart', { threadId, error: error instanceof Error ? error.message : String(error) })
+      return new Set()
+    }
+  }
+
+  /**
    * After a Stop's transaction: the queue entries that belong to the work it stopped leave the
    * durable queues of the subtree, under each thread's queue lock and after the generation was
    * raised. In a subagent everything queued goes; in the thread the Stop was aimed at only what
    * delivers a subagent's result (a steer that missed its turn, whose notice rows the Stop
    * acknowledged) and the entries of runs it cancelled; what a person queued there stays unless
-   * `clearQueue` (as a Stop always did). A message whose turn is still being set up counts as waiting.
+   * `clearQueue`. A message whose turn is still being set up counts as waiting. `apart`: entries
+   * that are work of their own, which stay (`queuedApartFrom`).
    */
-  private removeStoppedQueueEntries(result: StopResult, clearQueue: boolean, byAgent = false): void {
+  private removeStoppedQueueEntries(result: StopResult, clearQueue: boolean, byAgent = false, apart: ReadonlySet<string> = new Set()): void {
     const cancelled = new Set(result.cancelledRuns.map((run) => run.runId))
     for (const id of result.threads) {
       const isRoot = id === result.threadId
@@ -5869,6 +5912,7 @@ export class OrchestratorService extends EventEmitter {
       // with the Stop instead of starting its next queued turn; an agent's own Stop clears nothing of the kind.
       const removable = (item: QueuedMessage): boolean => {
         if (item.state === 'claimed' && !settingUp) return false
+        if (apart.has(item.id)) return false
         if (!byAgent && item.origin?.kind === 'agent') return true
         if (item.runId && cancelled.has(item.runId)) return true
         if (item.inboxIds?.length) return true
@@ -5987,13 +6031,34 @@ export class OrchestratorService extends EventEmitter {
    * in the thread, so it never looks stopped while something still runs. Never throws.
    */
   async stopProviderWork(threadId: string, instanceId?: string, waitForExit = false): Promise<boolean> {
+    const stopEnded = this.noteStopping([threadId])
     try {
       return (await this.harness.stopThread(threadId, instanceId, waitForExit)) === 'stopped'
     } catch (error) {
+      this.providerStopFailed.add(threadId)
       const message = error instanceof Error ? error.message : String(error)
       console.warn('provider stop failed', { threadId, error: message })
       this.noteProviderNotice(threadId, `Stop could not end everything this chat started. ${message}`)
       return false
+    } finally {
+      stopEnded()
+    }
+  }
+
+  /** How many Stops are still ending what each thread ran: a turn started there meanwhile could be ended by one. */
+  private readonly stopsInProgress = new Map<string, number>()
+  /** Threads whose agent could not be stopped: something of theirs may run until this daemon ends. */
+  private readonly providerStopFailed = new Set<string>()
+
+  /** Counts a Stop of `threadIds` as in progress until the returned function is called. */
+  private noteStopping(threadIds: readonly string[]): () => void {
+    for (const id of threadIds) this.stopsInProgress.set(id, (this.stopsInProgress.get(id) ?? 0) + 1)
+    return () => {
+      for (const id of threadIds) {
+        const left = (this.stopsInProgress.get(id) ?? 1) - 1
+        if (left > 0) this.stopsInProgress.set(id, left)
+        else this.stopsInProgress.delete(id)
+      }
     }
   }
 
@@ -9133,10 +9198,14 @@ export class OrchestratorService extends EventEmitter {
     try {
       // Only threads where one of its messages has a run that has not started: one query, so the settings save that
       // switches it off never reads the queue of every thread the bot ever messaged.
-      threads = [...new Set(bot.threadIds.flatMap((from) => [
-        ...engine.store.receiptThreadsWithWaitingRuns(`thread_send:${from}:`, 'send'),
-        ...engine.store.receiptThreadsWithWaitingRuns(`thread_create:${from}:`, 'send')
-      ]))]
+      threads = [...new Set([
+        ...bot.threadIds.flatMap((from) => [
+          ...engine.store.receiptThreadsWithWaitingRuns(`thread_send:${from}:`, 'send'),
+          ...engine.store.receiptThreadsWithWaitingRuns(`thread_create:${from}:`, 'send')
+        ]),
+        // A saved ask's message names its ask, not its sender: the sender is read from the message below.
+        ...engine.store.receiptThreadsWithWaitingRuns(OWNER_ASK_REQUEST_PREFIX, 'send')
+      ])]
     } catch (error) {
       console.warn('the threads a bot messaged could not be read', { error: error instanceof Error ? error.message : String(error) })
       return 0
@@ -9418,6 +9487,7 @@ export class OrchestratorService extends EventEmitter {
         {
           source: payload.source,
           taskRunId: payload.taskRunId,
+          keepsStopHold: payload.keepsStopHold,
           sentFrom: payload.sentFrom,
           localSender: payload.localSender,
           queueItemId: payload.queueItemId,
@@ -9499,6 +9569,7 @@ export class OrchestratorService extends EventEmitter {
     let text: string | undefined
     let messageId: string | undefined
     let unanswered = false
+    let earlier: OrchestratorResponse['earlier']
     try {
       const externalSignal = AbortSignal.any([signal, prepared.authority.time.signal])
       const inline = prepared.inlineImages ? await prepared.inlineImages(externalSignal) : undefined
@@ -9521,11 +9592,12 @@ export class OrchestratorService extends EventEmitter {
       text = response.error ? response.partial : response.message
       if (!response.error && response.messageId) messageId = response.messageId
       unanswered = !response.error && Boolean(response.steerUnanswered)
+      if (!response.error) earlier = response.earlier
     } catch (error) {
       const settled = engine.getRun(payload.runId)
       if (!settled || (!TERMINAL_RUN_STATUSES.has(settled.status) && settled.status !== 'queued')) throw error
     } finally {
-      dispatcher.settle(payload, { ...(text !== undefined ? { text } : {}), ...(messageId ? { messageId } : {}), ...(unanswered ? { unanswered: true } : {}) })
+      dispatcher.settle(payload, { ...(text !== undefined ? { text } : {}), ...(messageId ? { messageId } : {}), ...(unanswered ? { unanswered: true } : {}), ...(earlier ? { earlier } : {}) })
     }
   }
 
@@ -13873,14 +13945,21 @@ export class OrchestratorService extends EventEmitter {
     if (this.lifecycle.stopping) return 'stopping'
     if (this.residency.isWarming(threadId)) return 'reloading'
     if (this.residency.isViewed(threadId)) return 'shown in a window'
-    // No turn.
-    if (session.isTurnRunning() || session.turnAdmitted || session.activeTurn) return 'turn running'
-    if (session.drainAfterSettle || session.abortRequested || session.stopping || session.setupStop || session.executionLease)
-      return 'turn settling'
-    if (session.deleted) return 'deleted'
-    // Nothing only memory knows.
-    if (session.failedConnectionRequest) return 'retry pending'
-    if (session.messages.some(isOpenActivityRow)) return 'open activity row'
+    return this.threadWorkReason(threadId, session, store)
+  }
+
+  /** What of the thread runs, waits or settles, or undefined when nothing does. `session`: when it is loaded. */
+  private threadWorkReason(threadId: string, session: ThreadSession | undefined, store: ThreadDataStore): string | undefined {
+    if (session) {
+      // No turn.
+      if (session.isTurnRunning() || session.turnAdmitted || session.activeTurn) return 'turn running'
+      if (session.drainAfterSettle || session.abortRequested || session.stopping || session.setupStop || session.executionLease)
+        return 'turn settling'
+      if (session.deleted) return 'deleted'
+      // Nothing only memory knows.
+      if (session.failedConnectionRequest) return 'retry pending'
+      if (session.messages.some(isOpenActivityRow)) return 'open activity row'
+    }
     // Lifecycle work of the orchestrator.
     if (this.compactions.has(threadId) || this.titleWork.has(threadId) || this.folderWaits.has(threadId) || this.definitionStops.get(threadId)?.size)
       return 'lifecycle work'
@@ -13908,6 +13987,95 @@ export class OrchestratorService extends EventEmitter {
     return undefined
   }
 
+  /** Whether the loaded thread holds something disk does not. A timed save on its way is finished first. */
+  private sessionUnsaved(session: ThreadSession, store: ThreadDataStore): boolean {
+    const { threadId } = session
+    if (store.threadDataUnsaved(threadId, { messages: session.messages })) return true
+    const contextState = this.getContextStateForSave(threadId)
+    if (contextState === undefined && !store.threadDataHasContextState(threadId)) return false
+    return store.threadDataUnsaved(threadId, { contextState: contextState ?? null })
+  }
+
+  /** `BotEngineHost.workerIdle`. Loads no session and changes nothing; a refusal is logged with its reason. */
+  workerIdle(input: { botId: string; threadId: string; homeThreadId: string; runId: string }): boolean {
+    let reason: string | undefined
+    try {
+      reason = this.workerBusyReason(input)
+    } catch (error) {
+      reason = `it could not be checked (${error instanceof Error ? error.message : String(error)})`
+    }
+    if (reason) logInfo('orchestrator', `a bot's work thread takes no other work: ${reason} ${JSON.stringify({ threadId: input.threadId, runId: input.runId })}`)
+    return reason === undefined
+  }
+
+  /** Why the bot's private work thread may not take other work, or undefined when all of it is proven over. */
+  private workerBusyReason({ botId, threadId, homeThreadId, runId }: { botId: string; threadId: string; homeThreadId: string; runId: string }): string | undefined {
+    const store = this.threadStore
+    if (!store || !this.persistFn) return 'no saver'
+    if (this.lifecycle.stopping) return 'Mousse is stopping'
+    // The bot's own private work thread, in use.
+    const thread = store.getThread(threadId)
+    const record = store.lifecycleStore.get(threadId)
+    if (!thread || record?.state !== 'active' || record.pendingFork || record.operations.length || thread.archivedAt) return 'thread unavailable'
+    const bots = this.botThreads
+    if (!thread.botOwned || thread.projectId || thread.lineage || record.parentTaskId !== homeThreadId || bots?.roleOf(threadId) !== 'activation' ||
+      bots.homeOf?.(threadId) !== homeThreadId || bots.botOf?.(threadId)?.botId !== botId) return 'not a private work thread of this bot'
+    // Its last run is the one given, and it ended, with its end saved.
+    const engine = this.runEngine
+    const last = engine.store.latestRun(threadId)
+    if (last?.runId !== runId || last.source !== 'bot') return 'another run came last'
+    if (!TERMINAL_RUN_STATUSES.has(last.status) || this.unsavedRunEnds.has(runId) || this.staleRuns.has(runId)) return 'run not ended'
+    // Nothing comes, runs, waits or settles there.
+    if (this.sendsInFlight.has(threadId) || this.leaseWaits.has(threadId) || this.turnHandoffs.has(threadId) || this.residency.isWarming(threadId)) return 'message on its way'
+    const session = this.boundSession.threadId === threadId ? this.boundSession : this.sessions.get(threadId)
+    const work = this.threadWorkReason(threadId, session, store)
+    if (work) return work
+    if (this.persistTimers.has(threadId) || (session && this.sessionUnsaved(session, store))) return 'transcript not saved'
+    // No Stop is still ending it, and what its agents ran is gone.
+    if (this.stopsInProgress.has(threadId)) return 'Stop in progress'
+    if (this.providerStopFailed.has(threadId)) return 'its agent could not be stopped'
+    if (engine.epoch === null || !engine.daemonEpochs.cleanSince(last.requestedAt, engine.epoch)) return 'Mousse ended abruptly since its last run'
+    const bindings = engine.store.threadBindings(threadId)
+    if (!bindings?.length) return 'the agent it ran on is not known'
+    if (!this.harness.threadQuiet?.(threadId, bindings.map((binding) => binding.instanceId))) return 'its agent may still run something'
+    return undefined
+  }
+
+  /** `BotEngineHost.workerCompatible`. A refusal is logged with its reason. */
+  workerCompatible({ threadId, runId, selection }: { threadId: string; runId: string; selection: ProviderSelection }): boolean {
+    let reason: string | undefined
+    try {
+      const resolved = this.harness.resolveStored(selection, { purpose: 'turn', scope: this.threadScope(threadId) })
+      reason = this.workerMismatch(threadId, runId, undefined, (binding) => this.harness.runsAs?.(binding, resolved) ?? false)
+    } catch (error) {
+      reason = `it could not be checked (${error instanceof Error ? error.message : String(error)})`
+    }
+    if (reason) logInfo('orchestrator', `a bot's work thread does not suit other work: ${reason} ${JSON.stringify({ threadId, runId })}`)
+    return reason === undefined
+  }
+
+  /**
+   * Why a turn may not go on in a private work thread's history, or undefined when every run there, `runId` (the
+   * dispatch before it) included, ran as the turn does (`same`). `current`: the turn's own run, once it started.
+   */
+  private workerMismatch(threadId: string, runId: string, current: string | undefined, same: (binding: ExecutionBinding) => boolean): string | undefined {
+    const { store } = this.runEngine
+    const last = store.getRun(runId)
+    if (last?.threadId !== threadId || last.source !== 'bot' || runId === current || !this.runEngine.bindingForRun(runId)) return 'what the work before it ran on is not known'
+    const bindings = store.threadBindings(threadId, current)
+    if (!bindings) return 'what an earlier run there ran on is not known'
+    return bindings.every(same) ? undefined : 'its provider, account, settings or model are not proven the same'
+  }
+
+  /** Fails a bot's turn that may not go on in its thread's history (`PreparedBotTurn.workerPredecessorRunId`). */
+  private holdWorkerTurn(bot: PreparedBotTurn | undefined, threadId: string, runId: string, same: (binding: ExecutionBinding) => boolean): void {
+    if (!bot?.workerPredecessorRunId) return
+    const reason = this.workerMismatch(threadId, bot.workerPredecessorRunId, runId, same)
+    if (!reason) return
+    logInfo('orchestrator', `a bot's turn does not go on in its work thread: ${reason} ${JSON.stringify({ threadId, runId })}`)
+    throw new AppError({ code: 'bot_worker_changed', message: 'The provider, account or model of this work changed, so it can\'t go on in the same conversation.', errorInfo: { category: 'unavailable', retryable: false } })
+  }
+
   /**
    * Releases an idle thread from memory in one synchronous step: checks the rule, saves only what is owed, then drops
    * the session and the thread database cache entry. Emits nothing. A send, Steer or reload runs entirely before or
@@ -13921,12 +14089,7 @@ export class OrchestratorService extends EventEmitter {
       // Disk must have everything. A pending persist was owed anyway; otherwise a dry run says whether a save is.
       // Never an unconditional save: a save moves the thread's time and would reorder the sidebar.
       const timer = this.persistTimers.get(threadId)
-      const owed = (): boolean => {
-        if (store.threadDataUnsaved(threadId, { messages: session.messages })) return true
-        const contextState = this.getContextStateForSave(threadId)
-        if (contextState === undefined && !store.threadDataHasContextState(threadId)) return false
-        return store.threadDataUnsaved(threadId, { contextState: contextState ?? null })
-      }
+      const owed = (): boolean => this.sessionUnsaved(session, store)
       if (timer || owed()) {
         if (timer) clearTimeout(timer)
         this.persistTimers.delete(threadId)
@@ -16695,19 +16858,22 @@ export class OrchestratorService extends EventEmitter {
    * first, in the order they were queued, and run once the stopped turn has ended, as a message a person sends after
    * their own Stop does; that turn then lifts the hold on the rest, as any turn that starts does. Messages anyone else
    * queued stay held until then, also after a restart, and so does its own once the conversation has changed since. Best effort: a queue that cannot be saved stays held.
+   * `apart`: messages that are work of their own (`queuedApartFrom`), released the same way whoever pressed Stop; with
+   * `byPerson`, their turn leaves the rest held (`keepsStopHold`).
    */
-  private releaseOwnQueuedAfterStop(threadId: string, botId: string): void {
+  private releaseQueuedAfterStop(threadId: string, botId: string | undefined, apart: ReadonlySet<string>, byPerson: boolean): void {
     const session = this.boundSession.threadId === threadId ? this.boundSession : this.sessions.get(threadId)
     if (!session || session.deleted || threadId === '__unbound__') return
     const own = (item: QueuedMessage): boolean => item.state === 'pending' && item.intent === 'normal' && !item.internal && !item.heldForChangedHistory
-      && item.origin?.kind === 'agent' && !item.origin.from && item.origin.bot?.id === botId
+      && (apart.has(item.id) || (botId !== undefined && item.origin?.kind === 'agent' && !item.origin.from && item.origin.bot?.id === botId))
     let released = false
     const release = (items: QueuedMessage[]): QueuedMessage[] => {
       const pending = listPendingQueue(items).filter((entry) => !entry.internal).map((entry) => entry.id)
       const first = listPendingQueue(items).filter(own).map((entry) => entry.id)
       if (first.length === 0) return items
       released = true
-      return liftStopHold(reorderQueuedMessages(items, [...first, ...pending.filter((id) => !first.includes(id))]), new Set(first))
+      const lifted = liftStopHold(reorderQueuedMessages(items, [...first, ...pending.filter((id) => !first.includes(id))]), new Set(first))
+      return byPerson ? lifted.map((item) => (apart.has(item.id) && first.includes(item.id) ? { ...item, keepsStopHold: true as const } : item)) : lifted
     }
     try {
       session.queue = this.queueStore ? this.queueStore.mutate(threadId, release) : release(session.queue)
@@ -18820,8 +18986,9 @@ export class OrchestratorService extends EventEmitter {
     this.noteQueueWait(session)
     this.applyRequestedAbort(session, turn)
     if (admission.accepted) nameAcceptedFirstBranch()
-    // The thread runs again: what a Stop held in its queue goes on after this turn, as after any turn that ends.
-    if (!turn.abort.signal.aborted) this.releaseStopHold(session)
+    // The thread runs again: what a Stop held in its queue goes on after this turn, as after any turn that ends. Not for
+    // work of its own that a person's Stop left waiting: they stopped the rest, and it stays theirs to send.
+    if (!turn.abort.signal.aborted && !opts?.keepsStopHold) this.releaseStopHold(session)
     // A person's turn lets the settle notices held for them go on after it too.
     if (!turn.abort.signal.aborted && isFollowUpSource(opts?.source ?? 'gui')) this.releaseHeldNotices(session)
     // A new turn: an archive its agent asked for at the end of an earlier one, and that was kept, no longer stands.
@@ -18987,6 +19154,9 @@ export class OrchestratorService extends EventEmitter {
         // Read-only with no folder to hold it in: refuse rather than run with every tool.
         throw new AppError({ code: 'read_only_needs_folder', message: 'This read-only subagent has no folder to be held read-only in, so it cannot run.', errorInfo: { category: 'unavailable', retryable: false } })
       }
+      // Before any of the thread's history is prepared for this provider and account.
+      if (opts?.bot?.workerPredecessorRunId) await this.harness.readAccount?.(instance.instanceId)
+      this.holdWorkerTurn(opts?.bot, session.threadId, engineRunId, (binding) => this.harness.runsAs?.(binding, instance) ?? false)
       // Prepare fork, merge-back, and provider-switch transfers before binding.
       const modelOverride = opts?.modelOverride ?? session.modelOverride
       const planning: { failed: boolean; nativeFork?: boolean } = { failed: false }
@@ -19010,6 +19180,8 @@ export class OrchestratorService extends EventEmitter {
         cwd: opts?.bot ? opts.bot.scratch : session.projectCwd,
         ...this.turnApprovals(session.threadId, engineRunId, opts)
       }, botNow?.policy ?? opts?.bot?.policy)
+      // Binding read the account again.
+      this.holdWorkerTurn(opts?.bot, session.threadId, engineRunId, (earlier) => ranAlike(earlier, binding))
       turnBoundaryMark(session.threadId, 'bind')
       // Every runtime owns its loop, context and tools and receives prior turns as a prompt preamble.
       // An edited prompt's first turn: the model is told the files were not rewound, and which ones differ.
@@ -19363,6 +19535,7 @@ export class OrchestratorService extends EventEmitter {
             control: turnControl,
             host: adapterHost,
             ...(app ? { app } : {}),
+            ...(opts?.bot?.workerPredecessorRunId ? { sameAccountOnly: true as const } : {}),
             // A bot turn: the activation's shared counts and spend (its instructions are in the preamble).
             ...(opts?.bot ? {
               counters: opts.bot.runtimeCounters ?? opts.bot.authority.counters,
@@ -19699,6 +19872,7 @@ export class OrchestratorService extends EventEmitter {
     // own: the row that ends the turn (the open one, else the last closed one) holds the rest.
     const shownReplies = this.transcript.closedReplies().map((reply) => stripActionBlocks(reply.content))
     const earlierReplies = this.activeAssistantMessageId ? shownReplies : shownReplies.slice(0, -1)
+    const earlierReply = this.activeAssistantMessageId ? this.transcript.closedReplies().at(-1) : this.transcript.closedReplies().at(-2)
     // The streamed row never held the applet fences, so it is matched on the reply text alone.
     const finalReplyText = unshownReplyText(replyOnlyText, earlierReplies)
     // The fences end that last row, judged on the row alone (an earlier row is a reply of its own; `appendStagedApplets`).
@@ -19859,7 +20033,8 @@ export class OrchestratorService extends EventEmitter {
       message: opts?.bot && steerUnanswered ? finalText : (opts?.bot ? finalText : displayText) || 'Done.',
       actions,
       ...(opts?.bot && steerUnanswered ? { steerUnanswered: true } : {}),
-      ...(opts?.bot && finalMessageId ? { messageId: finalMessageId } : {})
+      ...(opts?.bot && finalMessageId ? { messageId: finalMessageId } : {}),
+      ...(opts?.bot && earlierReply ? { earlier: { text: stripActionBlocks(earlierReply.content), messageId: earlierReply.id } } : {})
     }
     // The answer is complete: windows show the turn finished now. Its checkpoint may wait minutes for the repository's
     // lease behind another thread's. The run stays `finalizing` until the checkpoint is recorded: the thread's next
@@ -20115,6 +20290,7 @@ export class OrchestratorService extends EventEmitter {
         claimOwnerToken: claimToken,
         source: queued.source,
         ...(queued.taskRunId ? { taskRunId: queued.taskRunId } : {}),
+        ...(queued.keepsStopHold ? { keepsStopHold: true as const } : {}),
         sentFrom: queued.sentFrom,
         localSender: queued.localSender,
         admissionHeld,

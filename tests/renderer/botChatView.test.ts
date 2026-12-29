@@ -408,6 +408,21 @@ describe('while it works', () => {
     expect(order()).toEqual(['again', 'and this', 'typing'])
     expect(transcript().querySelector('.bot-you.is-pending')).toBeNull()
   })
+
+  it('starts the words beside its dots anew under a reply it posts while it works on', async () => {
+    const chat = { ...inbox, state: 'working' as const, stateText: 'Working…', chat: { activationId: 'act1' } }
+    fake.chats.inbox = [message(1, { id: 'o1', author: 'owner', text: 'plan it, then a quiz' })]
+    fake.live.inbox = { activationId: 'act1', status: 'Writing the plan' }
+    await open(chat)
+    await settle()
+    const doing = () => transcript().querySelector('.bot-typing')?.textContent
+    expect(doing()).toContain('Writing the plan')
+    fake.live.inbox = { activationId: 'act1' }
+    await act(async () => { useBotsStore.setState({ statuses: {} }); fake.emit.message('inbox', message(2, { text: 'Your plan: plan.md', activationId: 'act1' })) })
+    // The dots come back a moment after its reply, as it works on.
+    await vi.waitFor(async () => { await settle(); expect(doing()).toBeDefined() }, { timeout: 5_000 })
+    expect(doing()).not.toContain('Writing the plan')
+  })
 })
 
 describe('the composer', () => {

@@ -3,6 +3,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { decodeInstanceConfig, type HarnessDriver } from '../../src/mms/harness/driver'
+import { AcpAdapter } from '../../src/mms/harness/drivers/acp/adapter'
+import { ClaudeSubscriptionAdapter } from '../../src/mms/harness/drivers/claudeCode/adapter'
+import { CodexAdapter } from '../../src/mms/harness/drivers/codex/adapter'
 import { claudeCodeDriver } from '../../src/mms/harness/drivers/claudeCode'
 import { createHarnessGateway, type Harness, type TurnSpec } from '../../src/mms/harness/gateway'
 import { instanceStateDir } from '../../src/mms/harness/instances'
@@ -125,6 +128,42 @@ async function startOn(harness: Harness, instanceId: string, options: { threadId
   const binding = await harness.bind(harness.resolveStored({ instanceId, llmProvider: '', model: 'm' }, { purpose: 'turn' }), { mode: 'agent' })
   return { binding, turn: harness.startTurn(turnSpec(instanceId, binding, options)) }
 }
+
+describe('whether a thread is quiet (`threadQuiet`)', () => {
+  it('not while a turn of it has not settled, whatever its runtime says; then only by the word of every runtime it ran on', async () => {
+    const gate = deferred()
+    const { adapter, script } = gatedAdapter(gate.promise)
+    const { harness } = fakeHarness(() => adapter)
+    const { instanceId } = await harness.instances.add({ driver: 'claude', config: { displayName: 'Work' } })
+    adapter.threadQuiet = () => true
+    const { turn } = await startOn(harness, instanceId, { threadId: 'thread-1', attemptId: 'a1' })
+    await vi.waitFor(() => expect(script.started).toHaveLength(1))
+    expect(harness.threadQuiet!('thread-1', [instanceId])).toBe(false)
+    expect(harness.threadQuiet!('thread-2', [instanceId])).toBe(true)
+    gate.resolve()
+    await turn.result
+    expect(harness.threadQuiet!('thread-1', [instanceId])).toBe(true)
+
+    // A runtime that holds something of the thread is believed, though none of its known turns ran there.
+    adapter.threadQuiet = (threadId) => threadId !== 'thread-1'
+    expect(harness.threadQuiet!('thread-1', [])).toBe(false)
+    // One that cannot tell proves nothing for a thread it ran, and is no matter for one it did not.
+    delete adapter.threadQuiet
+    expect(harness.threadQuiet!('thread-1', [instanceId])).toBe(false)
+    expect(harness.threadQuiet!('thread-1', [])).toBe(true)
+    adapter.threadQuiet = () => undefined
+    expect(harness.threadQuiet!('thread-1', [instanceId])).toBe(false)
+    expect(harness.threadQuiet!('thread-1', [])).toBe(true)
+    await harness.stop()
+    expect(harness.threadQuiet!('thread-1', [])).toBe(false)
+  })
+
+  it('an agent that is not running, or one with nothing to say of its threads, says it can\'t tell', () => {
+    const acp = { driver: 'opencode', label: 'OpenCode', capabilities: piCapabilities } as never
+    for (const adapter of [new CodexAdapter(() => null), new ClaudeSubscriptionAdapter(() => null), new AcpAdapter(() => null, acp), new AcpAdapter(() => ({ chat: async () => '', configured: () => true }), acp)])
+      expect(adapter.threadQuiet('thread-1')).toBeUndefined()
+  })
+})
 
 describe('stopping chats when an instance is removed or turned off', () => {
   it('removing stops a running turn with the runtime\'s stop and interrupt, tells the thread, and ends it with the typed error', async () => {

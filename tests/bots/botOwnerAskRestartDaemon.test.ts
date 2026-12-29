@@ -273,6 +273,11 @@ describe('a saved local work result reaches its owner through the bot chat', () 
     let workId: string | undefined
     let ask: string | undefined
     let item: string | undefined
+    let other: string | undefined
+    let settled: ToolCallResult | undefined
+    let receipt: ToolCallResult | undefined
+    let listed: ToolCallResult | undefined
+    let source: string | undefined
     let premature: ToolCallResult | undefined
     let workerStarted = false
     let releasesWork!: () => void
@@ -284,12 +289,22 @@ describe('a saved local work result reaches its owner through the bot chat', () 
         expect(input.prompt).toContain('[ASK_COMPLETE]')
         // Only its report closes the request, never the work before it lands.
         premature = await callTool(mcp, 'item_save', { id: item, state: 'done' })
+        if (scenario === 'partial') {
+          receipt = await callTool(mcp, 'item_save', { id: item, reliesOn: { claim: 'A successful launch is required.', source } })
+          listed = await callTool(mcp, 'item_list', { query: item })
+          const found = JSON.parse((await callTool(mcp, 'item_save', { id: item, found: { claim: 'The folder moved to another drive.', source } })).text!)
+          const target = found.related.items.find((entry: { item: string }) => entry.item.split('@')[0] === other)
+          settled = await callTool(mcp, 'item_save', { id: item, affects: { finding: found.evidence.found, items: [target.item] } })
+        }
         if (scenario === 'clear during work') await workWait
         return scenario === 'partial' ? partial : `${answer}\n[ASK_COMPLETE]`
       }
       if (input.prompt.includes(request) && !workId) {
-        const saved = await callTool(mcp, 'asks_save', { asks: [request] })
-        ;({ ask, item } = (JSON.parse(saved.text!) as { asks: Array<{ ask: string; item: string }> }).asks[0]!)
+        const saved = await callTool(mcp, 'asks_save', { asks: [request, 'Write the backup guide.'] })
+        const [first, second] = (JSON.parse(saved.text!) as { asks: Array<{ ask: string; item: string }> }).asks
+        ;({ ask, item } = first!)
+        other = second!.item
+        source = `j${daemon.store.get("SELECT seq FROM bot_journal WHERE bot_id = ? AND kind = 'owner_msg' ORDER BY seq DESC LIMIT 1", BOT)?.seq}`
         const created = await callTool(mcp, 'thread_create', { kind: 'subagent', ask, title: 'Install folder', brief })
         workId = (JSON.parse(created.text!) as { workId: string }).workId
         return 'I started the Work item. I will send the result when it comes back.'
@@ -312,6 +327,21 @@ describe('a saved local work result reaches its owner through the bot chat', () 
     const expected = scenario === 'partial' ? partial : answer
     await vi.waitFor(() => expect(replies().filter((entry) => entry.text === expected)).toHaveLength(1), { timeout: 30_000 })
     expect(premature?.text).toContain('closes this item when its report lands')
+    if (scenario === 'partial') {
+      expect(receipt?.text).toContain('reliesOn')
+      const ref = JSON.parse(receipt!.text!).evidence.reliesOn
+      const launch = daemon.store.get('SELECT request_key FROM bot_owner_ask_launches WHERE work_id = ?', workId!)
+      expect(JSON.parse(listed!.text!).asks[0].evidence).toMatchObject([{ ref, source, kind: 'reliesOn' }])
+      expect(listed?.text).not.toContain('A successful launch')
+      const row = daemon.store.get('SELECT json, activation_id FROM bot_journal WHERE seq = ?', Number(ref.slice(1)))
+      expect(row?.activation_id).toBe(workId)
+      expect(JSON.parse(String(row?.json))).toMatchObject({ ask, item, attempt: launch!.request_key })
+      // The work itself settled what its finding affects: the other request holds a review, and nothing was started for it.
+      const { finding, items } = JSON.parse(settled!.text!).affects
+      expect(items[0]).toMatch(new RegExp(`^${other}@`))
+      expect(JSON.parse(String(daemon.store.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', BOT, `review:${finding.slice(1)}:${other}`)?.value))).toMatchObject({ status: 'pending' })
+      expect(daemon.store.all("SELECT 1 FROM bot_activations WHERE bot_id = ? AND lane = 'run'", BOT)).toHaveLength(1)
+    }
     // One message from each turn: the handoff's short line, then the work's report under the owner's request.
     const report = replies().find((entry) => entry.text === expected)!
     expect(report).toMatchObject({ kind: 'run_report', activationId: workId })
@@ -322,5 +352,110 @@ describe('a saved local work result reaches its owner through the bot chat', () 
     const itemState = JSON.parse(String(daemon.store.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', BOT, `item:${item!.slice(1)}`)?.value)).state
     if (scenario === 'partial') expect(itemState).not.toBe('done')
     else expect(itemState).toBe('done')
+  })
+})
+
+describe('two saved asks on one thread, over the whole daemon', () => {
+  const SECOND = 'Write the release notes.'
+
+  /** The first ask's run works on its thread, and the second waits there behind it. */
+  async function waiting() {
+    const FIRST = 'Fix the login page.'
+    let threadId: string | undefined
+    const asks: string[] = []
+    const turns: string[] = []
+    let stopped: ToolCallResult | undefined
+    const w = await world(async (input, mcp) => {
+      if (input.threadId === threadId) {
+        turns.push(input.prompt)
+        return turns.length === 1 ? { hold: true } : 'Wrote the release notes.'
+      }
+      const save = async (text: string) => {
+        const saved = await callTool(mcp, 'asks_save', { asks: [text] })
+        asks.push((JSON.parse(saved.text!) as { asks: Array<{ ask: string }> }).asks[0]!.ask)
+        return asks.at(-1)
+      }
+      if (input.prompt.includes(FIRST) && !asks.length) {
+        const created = await callTool(mcp, 'thread_create', { kind: 'thread', ask: await save(FIRST), title: 'Work', message: FIRST, projectId: w.state.projectId })
+        threadId = (JSON.parse(created.text!) as { threadId: string }).threadId
+        return 'Started.'
+      }
+      if (input.prompt.includes(SECOND) && asks.length === 1) {
+        const sent = await callTool(mcp, 'thread_send', { threadId, ask: await save(SECOND), content: SECOND })
+        return sent.isError ? `Not sent: ${sent.text}` : 'It waits there.'
+      }
+      if (input.prompt.includes('Stop the login work.') && !stopped) {
+        const active = w.state.mms!.runEngine.getActiveRun(threadId!)!.runId
+        stopped = await callTool(mcp, 'thread_stop', { threadId, runId: active })
+        return 'Stopped.'
+      }
+      return '[SILENT]'
+    })
+    const daemon = await w.boot(1)
+    const bots = daemon.mms.personalBots!
+    const draft = bots.save(definition)
+    bots.publish(BOT, draft.draftHash)
+    bots.approve(BOT, botManifestDigest(definition.permissions))
+    w.state.projectId = daemon.mms.projects.openProject(w.folder).id
+    const say = (text: string) => bots.service.chatSend({ botId: BOT, text, clientRequestId: randomUUID() })
+    const runs = () => daemon.mms.runEngine.store.listRuns(threadId!, { limit: 10 }).reverse()
+    await say(FIRST)
+    await vi.waitFor(() => expect(turns).toHaveLength(1), { timeout: 30_000 })
+    await say(SECOND)
+    await vi.waitFor(() => expect(runs()).toHaveLength(2), { timeout: 30_000 })
+    const [first, second] = runs()
+    expect([first!.status, second!.status]).toEqual(['running', 'queued'])
+    await vi.waitFor(() => {
+      expect(daemon.store.jobsOfOwnerAsk(BOT, asks[1]!)).toHaveLength(1)
+      // The chat turn that sent it is over: from here only the Stop or the withdrawal under test acts on it.
+      expect(daemon.store.all("SELECT 1 FROM bot_activations WHERE bot_id = ? AND status IN ('queued', 'running')", BOT)).toEqual([])
+    }, { timeout: 30_000 })
+    return { daemon, bots, threadId: threadId!, asks, turns, say, runs, first, second }
+  }
+
+  it('taking "use your threads" from the bot withdraws the ask that waits, and it never runs', async () => {
+    const { daemon, bots, threadId, turns, runs } = await waiting()
+    bots.withdrawThreadMessages(BOT)
+    expect(runs()[1]!.status).toBe('cancelled')
+    expect(runs()[0]!.status).toBe('running')
+    expect(daemon.mms.orchestrator.listQueue(threadId).filter((item) => item.content.includes(SECOND))).toEqual([])
+    expect(turns).toHaveLength(1)
+  })
+
+  // Who stops A while B waits behind it: the person in the thread, or the bot when its owner tells it to.
+  it.each(['person', 'bot'] as const)('a Stop of the first by the %s leaves the second waiting, and it runs exactly once', async (who) => {
+    const { daemon, threadId, asks, turns, say, runs, first, second } = await waiting()
+    if (who === 'person') await daemon.mms.orchestrator.stopThread(threadId, 'user', { starter: 'local', runId: first!.runId, clientRequestId: 'person-stop' })
+    else await say('Stop the login work.')
+    await vi.waitFor(() => expect(runs()[1]!.status).toBe('completed'), { timeout: 30_000 })
+    // The same Stop again reaches nothing newer.
+    if (who === 'person') await daemon.mms.orchestrator.stopThread(threadId, 'user', { starter: 'local', runId: first!.runId, clientRequestId: 'person-stop' })
+    await vi.waitFor(() => expect(daemon.store.jobsOfOwnerAsk(BOT, asks[1]!)[0]).toMatchObject({ state: 'done' }), { timeout: 30_000 })
+    expect(runs().map((run) => [run.runId, run.status])).toEqual([[first!.runId, 'interrupted'], [second!.runId, 'completed']])
+    expect(turns.filter((prompt) => prompt.includes(SECOND))).toHaveLength(1)
+    expect(daemon.store.jobsOfOwnerAsk(BOT, asks[0]!)[0]).toMatchObject({ state: 'stopped' })
+  })
+
+  it.each(['person', 'bot'] as const)('what a person queued behind both, after a Stop by the %s', async (who) => {
+    const { daemon, threadId, turns, say, runs, first } = await waiting()
+    const { orchestrator } = daemon.mms
+    orchestrator.enqueueForThread(threadId, 'My own words.', { starter: 'local' })
+    const mine = () => orchestrator.listQueue(threadId).find((item) => item.content.includes('My own words.'))
+    if (who === 'person') await orchestrator.stopThread(threadId, 'user', { starter: 'local', runId: first!.runId, clientRequestId: 'person-stop' })
+    else await say('Stop the login work.')
+    await vi.waitFor(() => expect(runs()[1]!.status).toBe('completed'), { timeout: 30_000 })
+    if (who === 'bot') {
+      // A bot's Stop holds it only until the thread runs again, as its tool says.
+      await vi.waitFor(() => expect(turns.some((prompt) => prompt.includes('My own words.'))).toBe(true), { timeout: 30_000 })
+      return
+    }
+    // The second ask's run is its own: it does not send what the person's Stop held for them.
+    await vi.waitFor(() => expect(daemon.mms.runEngine.getActiveRun(threadId)).toBeFalsy(), { timeout: 30_000 })
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    expect(mine()).toMatchObject({ state: 'pending', heldAfterStop: true })
+    expect(turns.some((prompt) => prompt.includes('My own words.'))).toBe(false)
+    // Their next message carries the thread on, and it with it.
+    void orchestrator.send({ content: 'Carry on.' }, false, { threadId, source: 'gui', starter: 'local' })
+    await vi.waitFor(() => expect(turns.some((prompt) => prompt.includes('My own words.'))).toBe(true), { timeout: 30_000 })
   })
 })

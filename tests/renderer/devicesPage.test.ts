@@ -382,6 +382,29 @@ describe('the mode of a device', () => {
     expect(pill('Studio')!.title).toContain('Read-only · 1 project and No project')
   })
 
+  it.each(['Full', 'Off'])('has the same projects ticked again after %s and back', async (between) => {
+    const d = start({ level: 'read', projects: ['app'] })
+    await page()
+    await click(choice(between, here()))
+    await click(choice('Read-only', here()))
+    expect(d.called('deviceAccess.set').at(-1)).toEqual({ device: 'n1', level: 'read', projects: ['app'] })
+    expect([tick('All projects', here())!.checked, tick('App', here())!.checked, tick('Site', here())!.checked]).toEqual([false, true, false])
+  })
+
+  it('keeps All projects when it was picked last, however fast', async () => {
+    let done = () => undefined as void
+    const d = daemon({ devices: [device({ node: 'n1' })] }, { 'deviceAccess.set': () => new Promise((answer) => (done = () => answer({}))) }, { modes: { n1: { level: 'full', ticked: ['app'] } }, tickable })
+    await page()
+    await click(choice('Read-only', here()))
+    await click(tick('All projects', here()))
+    await click(choice('Off', here()))
+    await click(choice('Read-only', here()))
+    expect(tick('All projects', here())!.checked).toBe(true)
+    await act(async () => done())
+    await flush()
+    expect(d.called('deviceAccess.set')).toEqual([['app'], null].map((projects) => ({ device: 'n1', level: 'read', projects })))
+  })
+
   // Another window changes it between a change here and its Undo.
   it.each<[string, Partial<AccessRow>, boolean]>([
     ['nothing else changed', {}, false],

@@ -6,12 +6,14 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A Read-only device keeps the projects you ticked when you change it to Full or Off and back, in Settings, Devices. Before, it went back to all projects.
 - A thread's earlier answers stay in view when a finished task wakes it. Replies with pictures never fold away.
 - The Pull request tab is now called GitHub. It lists your project's pull requests, with the ones that wait on you first, and its issues. You can search or paste a link, and each one you open gets its own tab.
 - You can now comment, reply, react and send a review from Mousse, and change labels, reviewers, assignees, the title and the description of a pull request or issue.
 - The GitHub tab now shows every changed file and commit. Press the button beside a line to comment on it, and mark files as viewed.
 - A failed check now opens to the end of its log. Press Fix to give a failed check, a comment or a merge conflict to an agent.
 - Pictures you open from a chat can now be zoomed: click the picture, use the buttons under it, Ctrl or Cmd with the wheel, or a pinch, then drag to move around.
+- Right-clicking a thread under Working no longer folds the list away while the menu is open.
 - You can now have an agent write a guide to a pull request: the files in steps, in the order that is easiest to read.
 - The bell on a pull request now watches it for you. It can tell you about changes or wake the agent.
 - Descriptions and comments now look as they do on GitHub, with larger text, videos, pictures and diagrams, and comments load by themselves.
@@ -53,6 +55,21 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A Group no longer shows up a second time as "Group from another device" while Mousse checks your access to it. Once access is back, the one you had open opens by itself.
 - On Windows, saving a secret works again after Mousse restarts. Before, it could fail with "Nothing was stored" and earlier secrets seemed to be gone; they come back by themselves.
 - Agents and bots now link every pull request they mention, so you can open it from the reply.
+- Your bot tells you what it is about to do right away when you give it a longer job, and that line stays in the chat.
+- Your bot does longer jobs beside the chat, several at once if you ask for several, so it stays free to answer you.
+- When you send your bot several requests in a row, each finished file reaches you right away. Before, they all waited for the last one.
+- Your bot reads less of each page when it looks things up, and switches to another search when one stops working, so research is quicker and uses less.
+- Your bot reuses what it learned in earlier work for a related request, also after a restart, and keeps each request separate.
+- When one request changes something another depends on, such as a date or an allergy, your bot checks the other work too.
+- Your bot can handle separate requests in one project thread, and stop or report on each one on its own.
+- Your bot asks you less: it settles routine details from what it already knows, and only the job that needs your permission waits for it.
+- Your bot no longer loses requests sent together, marks the wrong one done or adds its own introduction to its to-do list.
+- Your bot withdraws an old Send card when you change or drop the request it belongs to.
+- Your bot keeps attachments across restarts and warns you if a file goes missing.
+- Turning off one of a bot's permissions closes its old approval cards.
+- Your bot reads long messages to the end, and its background work picks up memory you changed since it started.
+- You can reverse a rule you gave your bot, such as "always ask" to "never ask". A cancelled or expired rule stays out of later chats.
+- Forget History and Reset now also hide old titles and reports from your bot's recent work.
 - When Mousse restarts or crashes while a bot or agent is replying, it now goes on in the same conversation. Before, it started a new one and could lose track of what it was doing.
 - Personal bots no longer answer in Groups, and can no longer be added there. You can still read what they said, remove them and delete the notes they kept.
 - You can now remove a bot from a Group or withdraw one that waits for approval, even when bots can no longer be added there.
