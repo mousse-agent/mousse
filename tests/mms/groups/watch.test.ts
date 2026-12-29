@@ -386,7 +386,7 @@ describe('groups.watch', () => {
     await groups.close()
   })
 
-  it('answers every idle pass.needed of a burst far above the old 16, one at a time, in order and once', async () => {
+  it('answers every idle pass.needed of a burst far above the old 16, one at a time and in order', async () => {
     const { child, groups } = await started()
     let release!: () => void
     const held = new Promise<void>((resolve) => (release = resolve))
@@ -398,8 +398,6 @@ describe('groups.watch', () => {
     await watched(child, groups, [])
     const keys = Array.from({ length: 40 }, (_, i) => '04' + i.toString(16).padStart(2, '0').repeat(64))
     for (const devicePublicKey of keys) child.receive({ ev: 'pass.needed', purpose: 'open', groupId, spaceId: groupId, devicePublicKey })
-    // The same renewal again while it still waits is answered by the one waiting.
-    for (const devicePublicKey of keys.slice(5, 10)) child.receive({ ev: 'pass.needed', purpose: 'open', groupId, spaceId: groupId, devicePublicKey })
     await tick()
     // The broker still has the first: the others wait their turn, none is dropped.
     expect(supplied).toEqual(keys.slice(0, 1))

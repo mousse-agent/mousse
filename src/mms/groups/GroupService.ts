@@ -820,7 +820,7 @@ export class GroupService {
   })
   readonly delegationWakes: DelegationWakes
   private readonly watches = new Map<string, Watch>()
-  private readonly passQueues = new Map<Session, { chain: Promise<void>; pending: number; waiting: Set<string> }>()
+  private readonly passQueues = new Map<Session, { chain: Promise<void>; pending: number }>()
   private readonly discoveredIds = new Set<string>()
   /** The windows (`connection`) that nobody can see now. */
   private readonly away = new Set<string>()
@@ -1500,16 +1500,11 @@ export class GroupService {
     if (!broker || this.disposed || this.session !== session) return
     let entry = this.passQueues.get(session)
     if (!entry) {
-      entry = { chain: Promise.resolve(), pending: 0, waiting: new Set() }
+      entry = { chain: Promise.resolve(), pending: 0 }
       this.passQueues.set(session, entry)
     }
-    // The same renewal already waiting answers this one too: a broker that is slow does not collect copies.
-    const same = JSON.stringify(event)
-    if (entry.waiting.has(same)) return
-    entry.waiting.add(same)
     entry.pending++
     const run = async () => {
-      entry!.waiting.delete(same)
       try {
         if (!this.disposed && this.session === session && this.broker === broker) await broker([event])
       } catch {
