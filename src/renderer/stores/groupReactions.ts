@@ -56,6 +56,18 @@ export function createGroupReactions(call: Call, offered: () => boolean) {
   function publish() {
     store.setState({ channels: new Map([...kept].map(([id, { entries }]) => [id, new Map(entries)])) })
   }
+  /** Forgets the reactions of messages that are not kept any more, but for a pick on its way. */
+  function only(place: Kept, messageIds: readonly string[]) {
+    const left = new Set(messageIds)
+    let had = false
+    for (const id of new Set([...place.asked, ...place.entries.keys()])) {
+      if (left.has(id) || place.sending.has(id)) continue
+      place.asked.delete(id)
+      place.due.delete(id)
+      had = place.entries.delete(id) || had
+    }
+    if (had) publish()
+  }
   /** An answer older than what is known changes nothing. */
   function take(place: Kept, { messageId, version, reactions }: GroupReactions) {
     const before = place.entries.get(messageId)
@@ -135,9 +147,17 @@ export function createGroupReactions(call: Call, offered: () => boolean) {
       kept.set(at.id, place)
       while (kept.size > KEPT_CHANNELS) kept.delete(kept.keys().next().value!)
       place.shown = shown
+      only(place, shown)
       const fresh = shown.filter((id) => !place.asked.has(id))
       for (const id of fresh) place.asked.add(id)
       if (fresh.length && !place.refused) again(place, fresh)
+    },
+    /** Of a channel that is not on screen, only these messages are still kept. */
+    keep(id: string, messageIds: readonly string[]) {
+      const place = kept.get(id)
+      if (!place) return
+      place.shown = messageIds
+      only(place, messageIds)
     },
     hide(id: string) {
       if (open?.id !== id) return
