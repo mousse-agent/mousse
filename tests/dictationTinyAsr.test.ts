@@ -59,3 +59,21 @@ describe('loadTinyAsr with the bundled library', () => {
     expect(() => loadTinyAsr({ ...exports, tinyasr_version: () => 11 }, new Uint8Array(1), new Uint8Array(1))).toThrow('version 11 is not supported')
   })
 })
+
+describe('the Language setting with TinyASR', () => {
+  const tinyAsr = { source: 'local', modelId: 'tinyasr-en-es-it-pt' }
+
+  it.each([
+    ['auto', 'en'],
+    ['es', 'es'],
+    ['de', 'en']
+  ])('offers only the pack languages and shows what %s transcribes in: %s', async (saved, shown) => {
+    const { dictationLanguageChoice } = await import('../src/renderer/speech/speechPreferences')
+    expect(dictationLanguageChoice(tinyAsr, saved)).toEqual({ codes: ['en', 'es', 'it', 'pt'], value: shown })
+  })
+
+  it('leaves other models with Auto-detect and every language', async () => {
+    const { dictationLanguageChoice } = await import('../src/renderer/speech/speechPreferences')
+    expect(dictationLanguageChoice({ source: 'local', modelId: 'whisper-base' }, 'de')).toEqual({ codes: null, value: 'de' })
+  })
+})

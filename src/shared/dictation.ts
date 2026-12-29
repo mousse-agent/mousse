@@ -114,6 +114,8 @@ export interface TinyAsrSttModel extends LocalSttModelBase {
   recognizer: string
   /** Silero VAD (`.onnx`) the library detects pauses with. */
   voiceActivity: string
+  /** Language codes the pack names, in its order; the first is used when the chosen one is missing. */
+  languages: readonly string[]
 }
 
 export type LocalSttModel = TransformersSttModel | NemoTransducerSttModel | CohereAsrSttModel | TinyAsrSttModel
@@ -475,6 +477,7 @@ export const TINYASR_EN_ES_IT_PT: TinyAsrSttModel = {
   maxSegmentSeconds: 30,
   recognizer: 'models/en-es-it-pt.tzf',
   voiceActivity: 'models/silero_vad.onnx',
+  languages: ['en', 'es', 'it', 'pt'],
   files: [
     {
       path: 'models/silero_vad.onnx',
