@@ -15,15 +15,6 @@
       "expiresAt": "2026-12-29T15:06:28.307Z"
     },
     {
-      "task": "pr-tab-activity",
-      "session": "pc-0db3bc-7b9a0b",
-      "machine": "pc-0db3bc",
-      "branch": "pr-tab-activity",
-      "paths": [],
-      "claimedAt": "2026-12-29T14:48:01.062Z",
-      "expiresAt": "2026-12-29T16:48:01.062Z"
-    },
-    {
       "task": "thread-picture-sizes",
       "session": "pc-0db3bc-a1d6c1",
       "machine": "pc-0db3bc",
