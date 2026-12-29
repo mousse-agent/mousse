@@ -24,7 +24,8 @@ import { formatMousseFileLink } from '../../shared/chatReferences'
 import { parseGitHubPage, routeLink } from '../utils/chatLinks'
 import { useGitActionRunner } from './git/useGitActionRunner'
 import { RowMenu } from './integrations/RowMenu'
-import { ImageProxyContext, RemarkLinksContext, openExternalUrl, type RemarkLinks } from './PullRequestMarkdown'
+import { RemarkLinksContext, openExternalUrl, type RemarkLinks } from './PullRequestMarkdown'
+import { RemarkMediaProvider } from './PullRequestMedia'
 import { IssueBody, IssueFacts } from './IssuePanel'
 import { Body, CommentView, Conversation, Description, ExternalButton, LimitedList, PanelHeader, Section } from './PullRequestPanelParts'
 import { PanelMemoryContext, panelMemory, useKept } from './pullRequestPanelMemory'
@@ -281,8 +282,7 @@ function PullRequestPanelDetail({ detail, now, onOpenFile, refreshing, onRefresh
   const reviewers = useMemo(() => summarizeReviewers(detail.reviews, detail.comments), [detail.reviews, detail.comments])
   const empty = reviewers.length === 0 && groups.conversation.length === 0 && groups.files.length === 0 && !detail.lineCommentsError
   return (
-    <ImageProxyContext.Provider value={detail.imageProxies}>
-    <div className="pr-panel-body">
+    <RemarkMediaProvider copies={detail.imageProxies} refreshing={refreshing} onRefresh={onRefresh}>
       <Description of={detail} />
       <ChecksSection detail={detail} />
       {empty && <p className="pr-panel-empty">No reviews or comments yet.</p>}
@@ -322,8 +322,7 @@ function PullRequestPanelDetail({ detail, now, onOpenFile, refreshing, onRefresh
           />
         </Section>
       )}
-    </div>
-    </ImageProxyContext.Provider>
+    </RemarkMediaProvider>
   )
 }
 
@@ -541,7 +540,7 @@ export function PullRequestPanelView({
             <RemarkLinksContext.Provider value={links}>
               {state.kind === 'ready'
                 ? <PullRequestPanelDetail key={state.detail.url} detail={state.detail} now={now} onOpenFile={onOpenFile} refreshing={refreshing} onRefresh={onRefresh} />
-                : <IssueBody key={state.issue.url} issue={state.issue} now={now} />}
+                : <IssueBody key={state.issue.url} issue={state.issue} now={now} refreshing={refreshing} onRefresh={onRefresh} />}
             </RemarkLinksContext.Provider>
           </PanelMemoryContext.Provider>
         </>

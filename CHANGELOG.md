@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- The Pull request tab now plays videos and shows images from private repositories. Click an image to see it large and step through the others. GIFs have a pause button.
+- Descriptions and comments in the Pull request tab now look as they do on GitHub, with notes, folded parts, diagrams, formulas, wide tables and coloured code you can copy. Numbers like #123, names and commits are links.
 - GitHub issue links now open in Mousse, in the same tab as pull requests. Hold Ctrl or Cmd to open one in your browser.
 - The Pull request tab is easier to read. The text is bigger with more space, comments show at once, and long ones are cut with a button to show the rest.
 - The Pull request tab keeps your place when you look at another tab. It also refreshes by itself while checks run, and says when it last did.

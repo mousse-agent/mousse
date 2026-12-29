@@ -7,7 +7,7 @@ import type {
 } from '../../shared/pullRequests'
 import type { IssueDetail } from '../../shared/issues'
 import { formatMousseFileLink } from '../../shared/chatReferences'
-import { GITHUB_CAMO_ORIGIN, safeWebUrl, stripHtmlComments } from '../../shared/pullRequestText'
+import { GITHUB_CAMO_ORIGIN, GITHUB_SIGNED_ORIGIN, attachmentAddress, safeWebUrl, stripHtmlComments } from '../../shared/pullRequestText'
 import { isGitHubSignedOut } from '../lib/githubSignIn'
 import type { PullRequestCheckRowTone } from './sideCard/gitSectionLogic'
 
@@ -47,21 +47,43 @@ export function showLast<T>(items: readonly T[], shown: number): { items: readon
 
 export { safeWebUrl }
 
-/**
- * An image address the panel draws inline: GitHub's own attachment and image hosts over https only. An outside image
- * is drawn through GitHub's proxy copy of it when `proxies` (original address -> camo address, from the host) has one.
- * Anything else stays a link, so a comment can't make the app fetch from an arbitrary server.
- */
-export function inlineImageUrl(value: string | null | undefined, proxies?: Readonly<Record<string, string>>): string | null {
-  const safe = safeWebUrl(value)
-  if (!safe) return null
-  const direct = githubImageUrl(safe)
-  if (direct || !proxies) return direct
-  const proxied = Object.hasOwn(proxies, safe) ? safeWebUrl(proxies[safe]) : null
-  return proxied && new URL(proxied).origin === GITHUB_CAMO_ORIGIN ? proxied : null
+/** Opens a web address in the user's own browser, never inside the app. */
+export function openExternalUrl(url: string): void {
+  const safe = safeWebUrl(url)
+  if (safe) window.open(safe, '_blank', 'noopener,noreferrer')
 }
 
-function githubImageUrl(safe: string): string | null {
+/**
+ * The address an image or video of a remark is loaded from; null for one that is only linked. GitHub's own hosts and its
+ * copies (`PullRequestDetail.imageProxies`) are the only ones: a remark must not make the app fetch from a server its
+ * author picked, which would tell that server who reads it.
+ */
+export function inlineMediaUrl(value: string | null | undefined, copies?: Readonly<Record<string, string>>): string | null {
+  const safe = safeWebUrl(value)
+  if (!safe) return null
+  // An attachment of a private repository only loads from its signed address.
+  const attached = attachmentAddress(safe)
+  return (attached && copyAt(attached, GITHUB_SIGNED_ORIGIN, copies)) ?? githubMediaUrl(safe) ?? copyAt(safe, GITHUB_CAMO_ORIGIN, copies)
+}
+
+function copyAt(address: string, origin: string, copies: Readonly<Record<string, string>> | undefined): string | null {
+  const copy = copies && Object.hasOwn(copies, address) ? safeWebUrl(copies[address]) : null
+  return copy && new URL(copy).origin === origin ? copy : null
+}
+
+/** Whether a signed address has ended (or its end can't be read); one that is not signed never does. */
+export function signedAddressEnded(address: string, now: number): boolean {
+  const token = new URL(address).searchParams.get('jwt')
+  if (!token) return false
+  try {
+    const { exp } = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))) as { exp?: unknown }
+    return typeof exp !== 'number' || exp * 1000 <= now
+  } catch {
+    return true
+  }
+}
+
+function githubMediaUrl(safe: string): string | null {
   const url = new URL(safe)
   if (url.protocol !== 'https:') return null
   const host = url.hostname.toLowerCase()

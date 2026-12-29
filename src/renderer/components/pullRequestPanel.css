@@ -692,9 +692,12 @@ button.pr-panel-line:hover {
 .pr-panel-markdown p,
 .pr-panel-markdown ul,
 .pr-panel-markdown ol,
-.pr-panel-markdown pre,
 .pr-panel-markdown blockquote,
-.pr-panel-markdown table {
+.pr-panel-markdown details,
+.pr-panel-markdown dl,
+.pr-panel-code,
+.pr-panel-callout,
+.pr-panel-table {
   margin: 0 0 10px;
 }
 
@@ -763,7 +766,8 @@ button.pr-panel-line:hover {
   text-decoration: underline;
 }
 
-.pr-panel-markdown code {
+.pr-panel-markdown :not(pre) > code,
+.pr-panel-markdown :is(tt, samp) {
   padding: 0.15em 0.4em;
   border-radius: 4px;
   background: var(--ui-pressed);
@@ -780,19 +784,6 @@ button.pr-panel-line:hover {
   white-space: nowrap;
 }
 
-.pr-panel-markdown pre {
-  padding: 10px 12px;
-  overflow-x: auto;
-  border-radius: var(--ui-row-radius);
-  background: var(--ui-pressed);
-  line-height: 1.5;
-}
-
-.pr-panel-markdown pre code {
-  padding: 0;
-  background: transparent;
-}
-
 .pr-panel-markdown blockquote {
   padding: 6px 10px;
   border-radius: var(--ui-row-radius);
@@ -800,14 +791,93 @@ button.pr-panel-line:hover {
   color: var(--text-secondary);
 }
 
-.pr-panel-markdown blockquote > :last-child {
+/* The last block of a tinted or folded part ends with it. */
+.pr-panel-markdown :is(blockquote, details, li, td, th, .pr-panel-callout > div) > :last-child {
   margin-bottom: 0;
 }
 
-.pr-panel-markdown table {
-  width: 100%;
+.pr-panel-code [data-streamdown='code-block'] {
+  margin: 0;
+}
+
+/* A quote that says what it is (`> [!NOTE]`): tinted in the colour of its kind. */
+.pr-panel-callout {
+  --callout: var(--accent);
+  display: flex;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--ui-row-radius);
+  background: color-mix(in srgb, var(--callout) 10%, transparent);
+}
+
+.pr-panel-callout[data-kind='tip'] {
+  --callout: var(--success);
+}
+
+.pr-panel-callout[data-kind='warning'] {
+  --callout: var(--warning);
+}
+
+.pr-panel-callout[data-kind='caution'] {
+  --callout: var(--danger);
+}
+
+.pr-panel-callout > svg {
+  flex: none;
+  margin-top: 3px;
+  color: var(--callout);
+}
+
+.pr-panel-callout > div {
+  min-width: 0;
+  flex: 1;
+}
+
+.pr-panel-markdown .pr-panel-callout-title {
+  margin: 0 0 2px;
+  font-weight: 600;
+}
+
+.pr-panel-markdown kbd {
+  padding: 0.1em 0.45em;
+  border-radius: 4px;
+  background: var(--ui-pressed);
+  font-family: inherit;
+  font-size: 0.85em;
+  white-space: nowrap;
+}
+
+.pr-panel-markdown summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.pr-panel-markdown summary::marker {
+  color: var(--text-secondary);
+  font-size: 0.8em;
+}
+
+.pr-panel-markdown details[open] > summary {
+  margin-bottom: 8px;
+}
+
+.pr-panel-markdown dt {
+  font-weight: 600;
+}
+
+.pr-panel-markdown dd {
+  margin: 0 0 6px 16px;
+}
+
+/* A table as wide as the column while its words fit; a wider one scrolls sideways. */
+.pr-panel-table {
+  overflow-x: auto;
+}
+
+.pr-panel-table > table {
+  min-width: 100%;
   border-collapse: collapse;
-  table-layout: fixed;
+  overflow-wrap: break-word;
 }
 
 .pr-panel-markdown th,
@@ -818,13 +888,30 @@ button.pr-panel-line:hover {
   vertical-align: top;
 }
 
-/* An image from GitHub, scaled to the column; it opens full size in the browser. */
+/* An image from GitHub, scaled to the column; a click opens it in the preview. */
 .pr-panel-image {
+  position: relative;
   display: inline-block;
   max-width: 100%;
+  margin-block: 3px;
   vertical-align: top;
-  border-radius: var(--ui-row-radius);
   line-height: 0;
+}
+
+.pr-panel-image-open {
+  position: relative;
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: var(--ui-row-radius);
+  background: none;
+  cursor: zoom-in;
+}
+
+/* The width its author gave is the box's; the image fills it. */
+.pr-panel-image[data-sized] > .pr-panel-image-open {
+  width: 100%;
 }
 
 .pr-panel-image img {
@@ -833,13 +920,61 @@ button.pr-panel-line:hover {
   border-radius: var(--ui-row-radius);
 }
 
-.pr-panel-image:hover img,
-.pr-panel-image:focus-visible img {
+/* A stopped GIF: its first frame stands over the one that would move. */
+.pr-panel-image img[data-stopped] {
+  visibility: hidden;
+}
+
+.pr-panel-image canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: var(--ui-row-radius);
+}
+
+.pr-panel-image-open:is(:hover, :focus-visible) :is(img, canvas) {
   filter: brightness(1.12);
 }
 
-.pr-panel-image:focus-visible {
+.pr-panel-image-open:focus-visible {
   outline: none;
+}
+
+/* On the picture itself, so it is dark in every look. */
+.pr-panel-gif {
+  position: absolute;
+  bottom: 8px;
+  left: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 6px;
+  background: rgb(0 0 0 / 72%);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.pr-panel-gif:is(:hover, :focus-visible) {
+  outline: none;
+  background: rgb(0 0 0 / 90%);
+}
+
+.pr-panel-video {
+  display: inline-block;
+  vertical-align: top;
+}
+
+.pr-panel-video video {
+  width: 100%;
+  height: 100%;
+  border-radius: var(--ui-row-radius);
+  background: #000;
 }
 
 .pr-panel-image-omitted {

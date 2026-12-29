@@ -1,7 +1,8 @@
 import type { CSSProperties } from 'react'
 import type { IssueDetail } from '../../shared/issues'
 import { GitPullRequest, Milestone, User } from '../lib/icons'
-import { ImageProxyContext, openExternalUrl } from './PullRequestMarkdown'
+import { openExternalUrl } from './PullRequestMarkdown'
+import { RemarkMediaProvider } from './PullRequestMedia'
 import { Conversation, Description } from './PullRequestPanelParts'
 import { issueBadge, relativeTime, type RemarkLink } from './pullRequestPanelLogic'
 
@@ -62,13 +63,11 @@ export function IssueFacts({ issue, now, onOpenLink }: { issue: IssueDetail; now
 }
 
 /** An issue's description and comments. */
-export function IssueBody({ issue, now }: { issue: IssueDetail; now: number }) {
+export function IssueBody({ issue, now, refreshing, onRefresh }: { issue: IssueDetail; now: number; refreshing: boolean; onRefresh: () => void }) {
   return (
-    <ImageProxyContext.Provider value={issue.imageProxies}>
-      <div className="pr-panel-body">
-        <Description of={issue} />
-        {issue.comments.length > 0 ? <Conversation comments={issue.comments} now={now} /> : <p className="pr-panel-empty">No comments yet.</p>}
-      </div>
-    </ImageProxyContext.Provider>
+    <RemarkMediaProvider copies={issue.imageProxies} refreshing={refreshing} onRefresh={onRefresh}>
+      <Description of={issue} />
+      {issue.comments.length > 0 ? <Conversation comments={issue.comments} now={now} /> : <p className="pr-panel-empty">No comments yet.</p>}
+    </RemarkMediaProvider>
   )
 }

@@ -65,11 +65,12 @@ function visit(node: MathTreeNode, source: string): void {
 /**
  * Math for chat Markdown: `$x$` (only when it does not look like money),
  * `$$x$$`, `\(x\)`, `\[x\]`, and `$$` / `\[` blocks. Nodes are the ones
- * `mdast-util-math` defines. Run it after remark-gfm.
+ * `mdast-util-math` defines. Run it after remark-gfm. `backslash: false` leaves
+ * `\(` and `\[` the plain brackets they are on GitHub.
  */
-export function remarkMousseMath(this: Processor): (tree: Root, file: { value: unknown }) => void {
+export function remarkMousseMath(this: Processor, options?: { backslash?: boolean }): (tree: Root, file: { value: unknown }) => void {
   const data = this.data();
-  (data.micromarkExtensions ??= []).push(mousseMath(), mathTables());
+  (data.micromarkExtensions ??= []).push(mousseMath(options), mathTables());
   (data.fromMarkdownExtensions ??= []).push(mathFromMarkdown());
   return (tree, file) => visit(tree as unknown as MathTreeNode, String(file.value));
 }
