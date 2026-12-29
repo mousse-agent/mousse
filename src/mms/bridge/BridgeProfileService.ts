@@ -121,7 +121,7 @@ export class BridgeProfileService {
     this.peers = options.peers ?? new PeerDirectory({ net, engine: () => undefined })
     const reach = createBotReach({
       privacy: services.botPrivacy,
-      pairings: (node) => (services.netEngine ? pairingsOf(services, node as NodeId) : [node]),
+      deviceKey: (node) => services.netEngine?.deviceKey(node as NodeId) ?? node,
       full: (node) => isFull(node as NodeId),
       devices: () => this.peers.accountDevices(),
       changes: [

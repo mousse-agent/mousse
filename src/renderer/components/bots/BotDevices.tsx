@@ -12,13 +12,12 @@ import { Switch } from '../settings/SettingsRow'
 const chosen = (choice: BotDeviceSharing, { device }: AccessRow) => (choice.mode === 'all' ? !choice.except?.includes(device) : choice.nodes.includes(device))
 
 /**
- * The choice that lets in the devices `on` picks and, with `later`, those paired afterwards. It is made anew from the
- * listed devices, each by the one id its row has: the bot's computer adds a device's other pairings itself, so an id
- * left over from the choice before would bring back a device just switched off.
+ * The choice that lets in the devices `on` picks and, with `later`, those paired afterwards. Chosen ones are only
+ * devices with Full, as the page shows: one that is given Full later is like a device added later.
  */
 export function sharingOf(devices: readonly AccessRow[], on: (row: AccessRow) => boolean, later: boolean): BotDeviceSharing {
   const ids = (rows: readonly AccessRow[]) => rows.map((row) => row.device)
-  if (!later) return { mode: 'chosen', nodes: ids(devices.filter(on)) }
+  if (!later) return { mode: 'chosen', nodes: ids(devices.filter((row) => row.level === 'full' && on(row))) }
   const except = ids(devices.filter((row) => !on(row)))
   return except.length ? { mode: 'all', except } : { mode: 'all' }
 }
@@ -66,7 +65,7 @@ export function useBotDevices(bot: BotSummary) {
     error,
     summary: !seen.length ? `Only ${home?.name ?? 'this computer'}` : seen.length === full.length && later ? 'All devices' : seen.length === 1 ? seen[0]!.name : `${seen.length} devices`,
     set: (device: string, next: boolean) => void save(sharingOf(devices, (row) => (row.device === device ? next : on(row)), later)),
-    setLater: (next: boolean) => void save(sharingOf(devices, on, next)),
+    setLater: (next: boolean) => void save(sharingOf(devices, (row) => (next && row.level !== 'full') || on(row), next)),
     setAll: (next: boolean) => void save(sharingOf(devices, (row) => (row.level === 'full' && !row.caller ? next : on(row)), later))
   }
 }

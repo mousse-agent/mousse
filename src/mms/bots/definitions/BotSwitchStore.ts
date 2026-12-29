@@ -180,6 +180,8 @@ const DEVICE_LISTS_FILE = 'device-access.json'
  * Which bots are private or shared only with chosen devices. Any other bot is seen by every device with Full here
  * (`docs/bots.md`, Which devices see a bot). A new bot isn't private.
  *
+ * A rule names devices by their own key (`NetEngineService.deviceKey`), never by a pairing's id: pairing again makes a new id.
+ *
  * Reads v1 (`{ version: 1, others, bots }`) and v2 (`{ version: 2, others, bots, devices }`).
  * Writes v2 when any per-bot device override exists, else v1 so older readers stay happy.
  */
@@ -242,14 +244,10 @@ export class BotPrivacyStore {
     return choice.mode === 'chosen' && !choice.nodes.length
   }
 
-  /**
-   * Whether `node`, which has Full, may reach `botId`. `pairings`: every pairing with its device, asked for only when the
-   * bot has a rule. The rule is about the device, so one that is left out stays out when it pairs again.
-   */
-  allows(botId: string, node: string, pairings: (node: string) => readonly string[] = (one) => [one]): boolean {
+  /** Whether `device`, which has Full, may reach `botId`. */
+  allows(botId: string, device: string): boolean {
     const choice = this.deviceChoice(botId)
-    if (choice.mode === 'all') return !choice.except?.length || !pairings(node).some((each) => choice.except!.includes(each))
-    return choice.nodes.length > 0 && pairings(node).some((each) => choice.nodes.includes(each))
+    return choice.mode === 'all' ? !choice.except?.includes(device) : choice.nodes.includes(device)
   }
 
   /** The bot's current per-device sharing rule. */
@@ -281,10 +279,12 @@ export class BotPrivacyStore {
     this.write(next)
   }
 
-  /** Of the bots in `scope`, the device whose pairings are `nodes` reaches those in `botIds` from now on. No other bot changes. */
-  setForDevice(botIds: readonly string[], nodes: readonly string[], scope: readonly string[]): void {
+  /** Of the bots in `scope`, `device` reaches those in `botIds` from now on. No other bot changes. */
+  setForDevice(botIds: readonly string[], device: string, scope: readonly string[]): void {
+    // Nothing to change: a file that can't be read stays as it is.
+    if (!scope.length) return
     const next = this.mutableBase(this.read())
-    const listing = (ids: readonly string[] | undefined, listed: boolean): string[] => [...(ids ?? []).filter((id) => !nodes.includes(id)), ...(listed ? nodes : [])]
+    const listing = (ids: readonly string[] | undefined, listed: boolean): string[] => [...(ids ?? []).filter((id) => id !== device), ...(listed ? [device] : [])]
     for (const botId of scope) {
       const now = ruleOf(next, botId)
       const on = botIds.includes(botId)

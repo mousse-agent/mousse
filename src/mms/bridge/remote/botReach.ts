@@ -52,13 +52,13 @@ function accountDelegations(
  */
 export function createBotReach(options: {
   privacy: Pick<BotPrivacyStore, 'allows' | 'none' | 'standing'>
-  /** Every pairing with the device `node` is one of: a bot is shared with a device, not with one pairing. */
-  pairings?(node: string): readonly string[]
+  /** The key of the device a pairing is with: a bot is shared with a device, not with one pairing. */
+  deviceKey?(node: string): string
   full(node: string): boolean
   devices(): readonly string[] | undefined
   changes: Array<(listener: () => void) => () => void>
 }): BotReachPort & { close(): void } {
-  const allows = (botId: string, node: string): boolean => options.privacy.allows(botId, node, options.pairings)
+  const allows = (botId: string, node: string): boolean => options.privacy.allows(botId, options.deviceKey?.(node) ?? node)
   const listeners = new Set<() => void>()
   /** All that decides who sees what, or undefined when it can't be read: then anything may have changed. */
   const standing = (): string | undefined => {

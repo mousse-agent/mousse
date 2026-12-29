@@ -149,15 +149,15 @@ describe('which bots are private after the update from lists of devices', () => 
     expect(privacy.allows('bot_b', 'nod_future')).toBe(false)
 
     // Scoped update leaving bot_b out leaves bot_b untouched.
-    privacy.setForDevice(['bot_c'], ['nod_phone'], ['bot_a', 'bot_c'])
+    privacy.setForDevice(['bot_c'], 'nod_phone', ['bot_a', 'bot_c'])
     expect(privacy.allows('bot_a', 'nod_phone')).toBe(false)
     expect(privacy.allows('bot_b', 'nod_phone')).toBe(true)
     expect(privacy.allows('bot_c', 'nod_phone')).toBe(true)
 
     // None of the bots in scope: the others stay as they are, and a bot left with no device is private.
-    privacy.setForDevice([], ['nod_phone'], ['bot_c'])
+    privacy.setForDevice([], 'nod_phone', ['bot_c'])
     expect(privacy.allows('bot_b', 'nod_phone')).toBe(true)
-    privacy.setForDevice([], ['nod_phone'], ['bot_b'])
+    privacy.setForDevice([], 'nod_phone', ['bot_b'])
     expect(privacy.allows('bot_b', 'nod_phone')).toBe(false)
     expect(privacy.private('bot_b')).toBe(true)
 

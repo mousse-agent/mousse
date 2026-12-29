@@ -278,11 +278,9 @@ describe('the command sandbox in About', () => {
 describe('which devices see the bot', () => {
   const row = (device: string, over: Partial<AccessRow> = {}): AccessRow => ({ device, name: device, kind: 'computer', direction: 'both', online: true, level: 'full', projects: null, ...over })
 
-  it("is made anew from the listed devices, so another pairing's id left in the old choice brings nothing back", () => {
-    const devices = [row('phone'), row('laptop')]
-    // The computer keeps both pairings of the phone; the phone's row has one of them.
-    const kept = new Set(['phone', 'phone-2', 'laptop'])
-    const on = (device: AccessRow) => device.device !== 'phone' && kept.has(device.device)
+  it('chooses only devices with Full, as the page shows', () => {
+    const devices = [row('phone'), row('laptop'), row('mini', { level: 'read' })]
+    const on = (device: AccessRow) => device.device !== 'phone'
     expect(sharingOf(devices, on, false)).toEqual({ mode: 'chosen', nodes: ['laptop'] })
     expect(sharingOf(devices, on, true)).toEqual({ mode: 'all', except: ['phone'] })
     expect(sharingOf(devices, () => true, true)).toEqual({ mode: 'all' })
@@ -302,9 +300,9 @@ describe('which devices see the bot', () => {
     await click(button('phone can use Inbox helper'))
     expect(sent).toEqual([{ botId: 'b1', choice: { mode: 'chosen', nodes: ['laptop'] } }])
     await vi.waitFor(() => expect(button('phone can use Inbox helper')?.getAttribute('aria-checked')).toBe('false'))
-    // Those added later join without changing who sees it now.
+    // Those added later join without changing who sees it now; so does one that is given Full later.
     await click(button('Devices added later can use Inbox helper'))
-    expect(sent.at(-1)).toEqual({ botId: 'b1', choice: { mode: 'all', except: ['phone', 'mini'] } })
+    expect(sent.at(-1)).toEqual({ botId: 'b1', choice: { mode: 'all', except: ['phone'] } })
     await click(button('Back'))
     expect(line('Devices')?.textContent).toBe('Deviceslaptop')
   })

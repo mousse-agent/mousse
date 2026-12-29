@@ -163,19 +163,14 @@ export class DeviceAccessHost {
     const devices = await this.devices(caller)
     // Looked up after the wait: a device that lost Full in between reads nothing.
     if (!this.mayChange(caller)) return { devices: [], tickable: [] }
-    const privacy = this.services.botPrivacy
     const visibleBots = this.botsFor(caller)
-    const listedNodes = new Set(devices.flatMap(({ nodes }) => nodes))
     const bots: DeviceBotSummary[] | undefined = visibleBots.length
       ? visibleBots.map((bot) => {
-          const rule = privacy.deviceChoice(bot.id)
-          const choice: BotDeviceSharing =
-            caller === undefined
-              ? rule
-              : rule.mode === 'all'
-                ? { mode: 'all', ...(rule.except?.filter((id) => listedNodes.has(id as NodeId)).length ? { except: rule.except.filter((id) => listedNodes.has(id as NodeId)) } : {}) }
-                : { mode: 'chosen', nodes: rule.nodes.filter((id) => listedNodes.has(id as NodeId)) }
-          return { botId: bot.id, name: bot.name, look: bot.look, every: privacy.every(bot.id), choice }
+          const rule = this.services.botPrivacy.deviceChoice(bot.id)
+          const named = (rule.mode === 'all' ? rule.except : rule.nodes) ?? []
+          const listed = devices.map(({ device }) => device.device).filter((node) => named.includes(this.keyOf(node)))
+          const choice: BotDeviceSharing = rule.mode === 'chosen' ? { mode: 'chosen', nodes: listed } : listed.length ? { mode: 'all', except: listed } : { mode: 'all' }
+          return { botId: bot.id, name: bot.name, look: bot.look, every: rule.mode === 'all' && !listed.length, choice }
         })
       : undefined
     return {
@@ -207,7 +202,7 @@ export class DeviceAccessHost {
     // A bot the caller doesn't reach stays as it is.
     const reached = new Set(this.botsFor(caller).map((bot) => bot.id))
     const changed = parsedScope.filter((id) => reached.has(id))
-    this.services.botPrivacy.setForDevice(wanted, known.nodes, changed)
+    this.services.botPrivacy.setForDevice(wanted, this.keyOf(known.device.device), changed)
     for (const botId of changed) this.sharingChanged(botId)
     return this.list(caller)
   }
@@ -217,17 +212,19 @@ export class DeviceAccessHost {
     const { botId, choice, ...rest } = params
     if (Object.keys(rest).length) throw bad(`${Object.keys(rest)[0]} is no part of setting a bot.`)
     if (typeof botId !== 'string' || !botId || botId.length > 128) throw bad('botId is one of the bots here.')
-    const parsed = parseBotSharing(choice)
+    const asked = parseBotSharing(choice)
+    const devices = await this.devices(caller)
+    this.requireFull(caller)
     if (!this.botsFor(caller).some((bot) => bot.id === botId)) throw new DomainRpcError('not_found', 'That bot is no longer on this computer.')
-    // Expand any chosen/except ID to all pairing IDs of that device so dual pairings stay aligned.
-    const expand = (ids: readonly string[] | undefined): string[] =>
-      ids ? [...new Set(ids.flatMap((id) => pairingsOf(this.services, id as NodeId)))] : []
-    const normalized: BotDeviceSharing =
-      parsed.mode === 'all'
-        ? { mode: 'all', ...(parsed.except?.length ? { except: expand(parsed.except) } : {}) }
-        : { mode: 'chosen', nodes: expand(parsed.nodes) }
-    if (caller !== undefined && !this.allowRuleForCaller(normalized, caller)) throw bad('A computer can’t remove its own access to this bot.')
-    this.services.botPrivacy.setDeviceChoice(botId, normalized)
+    const keys = (ids: readonly string[] = []) => devices.filter(({ nodes }) => nodes.some((node) => ids.includes(node))).map(({ device }) => this.keyOf(device.device))
+    // A device left out and since removed isn't listed, so whoever asks can't name it: it stays left out.
+    const now = this.services.botPrivacy.deviceChoice(botId)
+    const listed = keys(devices.flatMap(({ nodes }) => nodes))
+    const gone = now.mode === 'all' ? (now.except ?? []).filter((key) => !listed.includes(key)) : []
+    const next: BotDeviceSharing = asked.mode === 'all' ? { mode: 'all', except: [...keys(asked.except), ...gone] } : { mode: 'chosen', nodes: keys(asked.nodes) }
+    if (caller !== undefined && (next.mode === 'all' ? next.except!.includes(this.keyOf(caller)) : !next.nodes.includes(this.keyOf(caller))))
+      throw bad('A computer can’t remove its own access to this bot.')
+    this.services.botPrivacy.setDeviceChoice(botId, next)
     this.sharingChanged(botId)
     return this.list(caller)
   }
@@ -238,17 +235,16 @@ export class DeviceAccessHost {
     return caller === undefined ? bots : bots.filter((bot) => this.reaches(bot.id, caller))
   }
   private reaches(botId: string, node: NodeId): boolean {
-    return this.services.botPrivacy.allows(botId, node, (one) => pairingsOf(this.services, one as NodeId))
+    return this.services.botPrivacy.allows(botId, this.keyOf(node))
+  }
+  /** What a bot's rule names the device by. It is the same after the device pairs again, which its pairing's id is not. */
+  private keyOf(node: string): string {
+    return this.services.netEngine.deviceKey(node as NodeId)
   }
   /** A bot no other device reaches takes no offered messages either, as with Make private. */
   private sharingChanged(botId: string): void {
     if (this.services.botPrivacy.private(botId)) this.services.botOfferAccess?.set(botId, false)
     this.services.personalBots?.privacyChanged(botId)
-  }
-
-  private allowRuleForCaller(choice: BotDeviceSharing, caller: NodeId): boolean {
-    if (choice.mode === 'all') return !(choice.except ?? []).includes(caller)
-    return choice.nodes.includes(caller)
   }
 
   /** What `change` would end here: the work of a device that has Full now and would not after it. */

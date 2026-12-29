@@ -2,6 +2,7 @@
  * Who may see and change what the devices of a computer may do there (`docs/plans/access-by-device.md`), between real
  * services: its own windows and command line, two computers with Full, one with less, and a phone.
  */
+import { createHash } from 'node:crypto'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { endsText, executeAccessCommand, prepareAccessCommand } from '../../src/cli/commands/access'
 import { parseArgs } from '../../src/cli/parseArgs'
@@ -122,17 +123,35 @@ describe('which devices with Full use a bot', () => {
     expect(seen()).toEqual(EVERY)
   }, 60_000)
 
-  it('is about the device: one left out stays out when it pairs again', async () => {
+  it('is about the device: it keeps its bots, and goes without the others, when it pairs again', async () => {
+    // Identities as the helper gives them: a device's key comes from its own.
+    const identity = (name: string) => createHash('sha256').update(name).digest('hex')
+    const home = await fabric.computer('again-home', undefined, identity('again-home'))
+    const guest = await fabric.computer('again-guest', undefined, identity('again-guest'))
+    const { callerOnOwner: before } = await fabric.pair(home, guest)
+    const { service } = home.mms.personalBots!
+    const make = async (name: string) => (await service.create({ look: { colour: 'teal', accessory: 'cap' }, name, description: 'Helps.', clientRequestId: `again-${name}` })).bot.id
+    const [out, kept] = [await make('Out'), await make('Kept')]
+    const ask = (method: AccessMethod, params: Record<string, unknown> = {}) => home.dispatch(method, params, true) as Promise<AccessView>
+    await ask('deviceAccess.setBot', { botId: out, choice: { mode: 'all', except: [before] } })
+    await ask('deviceAccess.setBot', { botId: kept, choice: { mode: 'chosen', nodes: [before] } })
+    const reach = (node: NodeId) => [out, kept].map((bot) => home.mms.botReach!.canReach(bot, node))
+    expect(reach(before)).toEqual([false, true])
+
+    // What every way of pairing again writes: a new row under a new id, with the mode of the old one.
+    const { localId: _id, ownEnrollment: _own, ...row } = peersOf(home).get(before)!
+    const { localId: after } = peersOf(home).replaceWith(before, row)
+    expect([after === before, modeHere(home, after).level]).toEqual([false, 'full'])
+    expect(reach(after)).toEqual([false, true])
+    const { devices, bots } = await ask('deviceAccess.list')
+    expect(devices.map(({ device, bots }) => [device, bots?.on])).toEqual([[after, [kept]]])
+    expect(bots!.map(({ choice }) => choice)).toEqual(expect.arrayContaining([{ mode: 'all', except: [after] }, { mode: 'chosen', nodes: [after] }]))
+  }, 60_000)
+
+  it('still leaves out a device that was removed, when the others are changed', async () => {
+    desk.mms.botPrivacy.setDeviceChoice(alpha, { mode: 'all', except: ['cmp_gone'] })
     await local(...setBot(alpha, { mode: 'all', except: [server.node] }))
-    await local(...setBot(beta, { mode: 'chosen', nodes: [server.node] }))
-    expect(seen()).toEqual({ alpha: ['laptop'], beta: ['server'] })
-    // From here the laptop's pairing is a second one of the server.
-    const paired = vi.spyOn(desk.mms.netEngine, 'devicePairings').mockReturnValue([laptop, server].map(({ node }) => ({ node, blocked: false })))
-    try {
-      expect(seen()).toEqual({ alpha: [], beta: ['laptop', 'server'] })
-    } finally {
-      paired.mockRestore()
-    }
+    expect(desk.mms.botPrivacy.deviceChoice(alpha)).toEqual({ mode: 'all', except: ['cmp_gone', server.node].sort() })
   })
 
   it('stops a bot no device uses from taking offered messages, and keeps those of the others', async () => {
