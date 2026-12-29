@@ -1,12 +1,17 @@
+import { EventEmitter } from 'node:events'
+import { PassThrough, Writable } from 'node:stream'
 import { expect, it, vi } from 'vitest'
 import { CHAT_CAPABILITY } from '../../../src/shared/chats'
+import { GROUP_CHAT_METHODS } from '../../../src/shared/groups'
 import type { BotRights, GroupPermissionMethod } from '../../../src/shared/groupPermissions'
 import { GroupService } from '../../../src/mms/groups/GroupService'
 import { LargeReplies } from '../../../src/mms/groups/largeReplies'
 import { registerPermissions, type GroupPermissionSource } from '../../../src/mms/groups/registerPermissions'
 import { admissionOps } from '../../../src/mms/groups/runtime/livePersonal'
 import { personalMethods, type PersonalManagementPort } from '../../../src/mms/groups/runtime/personalManagement'
+import { PrivateSessions } from '../../../src/mms/groups/runtime/session'
 import { groupPermissionSource } from '../../../src/mms/groups/runtime/source'
+import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
 import { DomainHandlerRegistry, DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
 
 const groupId = 'a'.repeat(32)
@@ -391,4 +396,347 @@ it('fails closed when renewal fails or when the account switches during the wait
   gate.resolve(true)
   await expect(pending).rejects.toMatchObject({ code: 'unavailable' })
   await switched.service.close()
+})
+
+class Child extends EventEmitter {
+  requests: { id: number; op: string; input: unknown }[] = []
+  stdin = new Writable({
+    write: (bytes: Buffer, _encoding, done) => {
+      this.requests.push(JSON.parse(bytes.subarray(5).toString()))
+      done()
+    }
+  })
+  stdout = new PassThrough()
+  kill = vi.fn((_signal?: NodeJS.Signals) => this.emit('close'))
+  receive(value: unknown) {
+    this.stdout.emit('data', Buffer.from(jsonFrame(value)))
+  }
+}
+
+const tick = () => new Promise(resolve => setTimeout(resolve, 0))
+
+function realWatchHarness() {
+  const child = new Child()
+  const service = new GroupService('p', 'home', vi.fn(), () => child)
+  vi.spyOn(service, 'privateSession').mockResolvedValue(undefined)
+  vi.spyOn(service, 'requestSession').mockResolvedValue(undefined)
+  const source = groupPermissionSource(async () => service)
+  const domains = new DomainHandlerRegistry()
+  registerPermissions(domains, async () => service, new LargeReplies(), source)
+  const connBinding = { profileId: 'p', epoch: 1 }
+  const connLife = new AbortController()
+  const dispatch = <M extends GroupPermissionMethod>(method: M, params: Record<string, unknown>) =>
+    domains.dispatch({
+      get mms(): never { throw new Error('must not touch live profile') },
+      globalSequence: () => 1,
+      connection: { id: 'window', clientType: 'gui', binding: connBinding, lifetime: connLife.signal, capabilities: new Set([CHAT_CAPABILITY]) }
+    }, method, params)
+  return { child, service, dispatch }
+}
+
+async function openChild(child: Child, service: GroupService) {
+  const listed = service.listed()
+  await tick()
+  child.receive({ re: 1, result: { version: 2, capabilities: [...GROUP_CHAT_METHODS, ...allCaps] } })
+  await listed
+  const internals = service as unknown as {
+    session: object
+    watches: Map<string, {
+      session: object
+      input: { groupId: string; channels: { channelId: string; head: string }[] }
+      channels: { channelId: string; head: string }[]
+      revision?: string
+      shown: Map<string, string>
+      ready: Promise<void>
+      permissionEpoch?: symbol
+      renewing?: boolean
+      replacing?: { watchId?: string }
+      leaving?: boolean
+      notLive?: unknown
+      windows: Map<string, () => void>
+      cancel: AbortController
+      waiting: number
+      watchId?: string
+    }>
+  }
+  const ready = deferred<void>()
+  const watch = {
+    session: internals.session,
+    input: { groupId, channels: [{ channelId, head: '0' }] },
+    channels: [{ channelId, head: '0' }],
+    revision: '1',
+    shown: new Map<string, string>(),
+    ready: ready.promise,
+    permissionEpoch: Symbol(),
+    renewing: true,
+    replacing: undefined as { watchId?: string } | undefined,
+    leaving: undefined as boolean | undefined,
+    notLive: undefined as unknown,
+    windows: new Map([['w', () => {}]]),
+    cancel: new AbortController(),
+    waiting: 0,
+    watchId: '1'
+  }
+  internals.watches.set(groupId, watch)
+  return { internals, watch, ready }
+}
+
+it('R1: waits on watchReady and acquires once when real GroupService.permissionSession throws unavailable for a renewing watch', async () => {
+  const f = realWatchHarness()
+  const { watch, ready } = await openChild(f.child, f.service)
+  const watchReady = vi.spyOn(f.service, 'watchReady')
+  const pending = f.dispatch('groups.roles.list', { groupId })
+  await vi.waitFor(() => expect(watchReady).toHaveBeenCalledTimes(1))
+  expect(f.child.requests.filter(req => req.op === 'groups.features')).toHaveLength(0)
+
+  watch.renewing = false
+  watch.revision = '2'
+  watch.permissionEpoch = Symbol()
+  ready.resolve()
+
+  const replyOp = async (op: string, result: unknown) => {
+    await vi.waitFor(() => expect(f.child.requests.at(-1)?.op).toBe(op))
+    const req = f.child.requests.at(-1)!
+    f.child.receive({ re: req.id, result })
+  }
+  await replyOp('groups.features', { methods: ['groups.roles.list'], private: true })
+  await replyOp('groups.roles.list', { groupId, version: 2, roles: [], canEdit: true })
+  await replyOp('groups.info', {
+    groupId, name: 'Atlas', myMemberId: memberId, revision: '2', role: 'owner', retentionDays: 0,
+    membersCanAddChannels: false, membersCanInvite: false, members: [{ memberId, name: 'Mina', role: 'owner' }],
+    channels: [{ channelId, name: 'general', isGeneral: true, unread: 0 }], bots: []
+  })
+  await replyOp('groups.features', { methods: ['groups.roles.list'], private: true })
+  await expect(pending).resolves.toEqual({ groupId, version: 2, canEdit: true, roles: [] })
+  await f.service.close()
+})
+
+it('R1: propagates unavailable without retrying when the watch is not renewing, was replaced, or the call is a write', async () => {
+  // Non-renewing watch (notLive) -> unavailable, watchReady never called.
+  const notRenewing = realWatchHarness()
+  const nr = await openChild(notRenewing.child, notRenewing.service)
+  nr.watch.renewing = false
+  nr.watch.notLive = 'missing'
+  const nrWait = vi.spyOn(notRenewing.service, 'watchReady')
+  await expect(notRenewing.dispatch('groups.roles.list', { groupId })).rejects.toMatchObject({ code: 'unavailable' })
+  expect(nrWait).not.toHaveBeenCalled()
+  await notRenewing.service.close()
+
+  // Replaced watch object (even if the replacement is renewing) -> unavailable, watchReady never called.
+  const replaced = realWatchHarness()
+  const rp = await openChild(replaced.child, replaced.service)
+  const rpWait = vi.spyOn(replaced.service, 'watchReady')
+  const origIsRenewing = replaced.service.isWatchRenewing.bind(replaced.service)
+  vi.spyOn(replaced.service, 'isWatchRenewing').mockImplementation((gid, w) => {
+    rp.internals.watches.set(gid, { ...rp.watch, watchId: '2', renewing: true })
+    return origIsRenewing(gid, w)
+  })
+  await expect(replaced.dispatch('groups.roles.list', { groupId })).rejects.toMatchObject({ code: 'unavailable' })
+  expect(rpWait).not.toHaveBeenCalled()
+  await replaced.service.close()
+
+  // Write arriving while the watch is renewing -> never retried, keeps unavailable (not not_available).
+  const write = realWatchHarness()
+  await openChild(write.child, write.service)
+  const writeWait = vi.spyOn(write.service, 'watchReady')
+  await expect(write.dispatch('groups.private.send', {
+    groupId, conversationId: 'e'.repeat(32), clientMessageId: 'f'.repeat(32), text: 'hello', mentions: [], audienceVersion: 1
+  })).rejects.toMatchObject({ code: 'unavailable' })
+  expect(writeWait).not.toHaveBeenCalled()
+  await write.service.close()
+})
+
+it('R2: never retries a live private refusal even when PrivateSessions aborts the sealed lifetime, and preserves its original code', async () => {
+  // Real PrivateSessions + privateRuntime: refusal aborts sealed.lifetime while session.still() stays true.
+  for (const code of ['access_denied', 'stale_revision', 'cannot_check'] as const) {
+    const f = harness()
+    const sessions = new PrivateSessions()
+    let listCalls = 0
+    const sealed = await sessions.open(groupId, undefined, async op => {
+      if (op === 'groups.features') return { groupId, private: true, methods: [...privateOps] }
+      if (op === 'groups.private.channels') return { groupId, memberId, ownerId: memberId, channelIds: [channelId] }
+      if (op === 'groups.private.list') {
+        listCalls++
+        throw new DomainRpcError(code, 'live refusal')
+      }
+      throw new DomainRpcError('not_available', op)
+    })
+    f.permissionSession.mockResolvedValueOnce(f.s0())
+    f.privateSession.mockResolvedValueOnce(sealed)
+    f.liveOwner.mockResolvedValueOnce(f.makeOwner(f.first.port))
+    await expect(f.dispatch('groups.private.list', { groupId, channelId }), code).rejects.toMatchObject({ code: 'cannot_check' })
+    expect(sealed?.lifetime.aborted).toBe(true)
+    expect(listCalls).toBe(1)
+    expect(f.permissionSession).toHaveBeenCalledTimes(1)
+    expect(f.watchReady).not.toHaveBeenCalled()
+    await f.service.close()
+  }
+
+  // Missing sealed reader while session.still() is true is never renewal evidence.
+  const missing = harness()
+  missing.permissionSession.mockResolvedValueOnce(missing.s0())
+  missing.privateSession.mockResolvedValueOnce(undefined)
+  await expect(missing.dispatch('groups.private.list', { groupId, channelId })).rejects.toMatchObject({ code: 'not_available' })
+  expect(missing.permissionSession).toHaveBeenCalledTimes(1)
+  expect(missing.watchReady).not.toHaveBeenCalled()
+  await missing.service.close()
+
+  // Live-session refusal returning its original code directly is preserved without retry.
+  for (const code of ['access_denied', 'stale_revision'] as const) {
+    let calls = 0
+    let renewCalls = 0
+    const src: GroupPermissionSource = {
+      methods: ['groups.private.list'],
+      available: async () => ['groups.private.list'],
+      subscribe: () => () => {},
+      resolve: async () => ({
+        'groups.private.list': async () => {
+          calls++
+          throw new DomainRpcError(code, 'refused')
+        },
+        readRenewal: {
+          ended: () => false,
+          renew: async () => { renewCalls++; return {} }
+        }
+      })
+    }
+    const domains = new DomainHandlerRegistry()
+    const svc = new GroupService('p', 'home', vi.fn())
+    registerPermissions(domains, async () => svc, new LargeReplies(), src)
+    await expect(domains.dispatch({
+      get mms(): never { throw new Error('must not touch live profile') },
+      globalSequence: () => 1,
+      connection: { id: 'window', clientType: 'gui', binding: { profileId: 'p', epoch: 1 }, lifetime: new AbortController().signal, capabilities: new Set([CHAT_CAPABILITY]) }
+    }, 'groups.private.list', { groupId, channelId }), code).rejects.toMatchObject({ code })
+    expect(calls).toBe(1)
+    expect(renewCalls).toBe(0)
+    await svc.close()
+  }
+})
+
+it('R3: rechecks session liveness after groups.capabilities() in groups.features and never returns a stale offer', async () => {
+  // Non-owner session revoked while capabilities is pending -> renewed offer has no rights methods.
+  const f = harness()
+  const capsGate = deferred<string[]>()
+  vi.spyOn(f.service, 'capabilities').mockImplementationOnce(() => capsGate.promise as never)
+  const initial = f.s0()
+  initial.personal = []
+  const revoked = f.s1({ rights: false })
+  revoked.methods = ['groups.roles.list']
+  revoked.personal = []
+  f.permissionSession
+    .mockResolvedValueOnce(initial)
+    .mockResolvedValueOnce(revoked)
+  f.privateSession
+    .mockResolvedValueOnce(f.makePrivate(f.s0Life.signal, 1))
+    .mockResolvedValueOnce(f.makePrivate(f.s1Life.signal, 2))
+
+  const pending = f.dispatch('groups.features', { groupId })
+  await vi.waitFor(() => expect(f.service.capabilities).toHaveBeenCalledTimes(1))
+  f.endFirst()
+  capsGate.resolve(allCaps)
+  const result = await pending as { methods: string[] }
+  expect(result.methods).toContain('groups.roles.list')
+  expect(result.methods).not.toContain('groups.rights.read')
+  expect(result.methods).not.toContain('groups.rights.save')
+  expect(result.methods).not.toContain('groups.personal.add')
+  expect(result.methods).not.toContain('groups.personal.list')
+  expect(f.permissionSession).toHaveBeenCalledTimes(2)
+  await f.service.close()
+
+  // Owner-bound session revoked while capabilities is pending -> cannot_check, never the old offer.
+  const ownerRevoked = harness()
+  const ownerGate = deferred<string[]>()
+  vi.spyOn(ownerRevoked.service, 'capabilities').mockImplementationOnce(() => ownerGate.promise as never)
+  const lostRights = ownerRevoked.s1({ rights: false })
+  lostRights.methods = ['groups.roles.list']
+  lostRights.personal = []
+  ownerRevoked.permissionSession
+    .mockResolvedValueOnce(ownerRevoked.s0())
+    .mockResolvedValueOnce(lostRights)
+  ownerRevoked.privateSession
+    .mockResolvedValueOnce(ownerRevoked.makePrivate(ownerRevoked.s0Life.signal, 1))
+    .mockResolvedValueOnce(ownerRevoked.makePrivate(ownerRevoked.s1Life.signal, 2))
+  ownerRevoked.liveOwner.mockResolvedValueOnce(ownerRevoked.makeOwner(ownerRevoked.first.port))
+  const ownerPending = ownerRevoked.dispatch('groups.features', { groupId })
+  await vi.waitFor(() => expect(ownerRevoked.service.capabilities).toHaveBeenCalledTimes(1))
+  ownerRevoked.endFirst()
+  ownerGate.resolve(allCaps)
+  await expect(ownerPending).rejects.toMatchObject({ code: 'cannot_check' })
+  await ownerRevoked.service.close()
+
+  // Revoked while capabilities is pending and renewal fails -> cannot_check, never the old offer.
+  const failed = harness()
+  const failedGate = deferred<string[]>()
+  vi.spyOn(failed.service, 'capabilities').mockImplementationOnce(() => failedGate.promise as never)
+  failed.permissionSession.mockResolvedValueOnce(failed.s0())
+  failed.privateSession.mockResolvedValueOnce(failed.makePrivate(failed.s0Life.signal, 1))
+  failed.liveOwner.mockResolvedValueOnce(failed.makeOwner(failed.first.port))
+  failed.watchReady.mockResolvedValueOnce(false)
+  const failedPending = failed.dispatch('groups.features', { groupId })
+  await vi.waitFor(() => expect(failed.service.capabilities).toHaveBeenCalledTimes(1))
+  failed.endFirst()
+  failedGate.resolve(allCaps)
+  await expect(failedPending).rejects.toMatchObject({ code: 'cannot_check' })
+  await failed.service.close()
+})
+
+it('R4: preserves original codes without retrying live-session errors and fails closed on lost private verification', async () => {
+  for (const code of ['cannot_check', 'unavailable', 'withdrawn', 'stale_revision', 'not_available'] as const) {
+    let calls = 0
+    let renewCalls = 0
+    const src: GroupPermissionSource = {
+      methods: ['groups.rights.read'],
+      available: async () => ['groups.rights.read'],
+      subscribe: () => () => {},
+      resolve: async () => ({
+        'groups.rights.read': async () => {
+          calls++
+          throw new DomainRpcError(code, 'live failure')
+        },
+        readRenewal: {
+          ended: () => false,
+          renew: async () => { renewCalls++; return {} }
+        }
+      })
+    }
+    const domains = new DomainHandlerRegistry()
+    const svc = new GroupService('p', 'home', vi.fn())
+    registerPermissions(domains, async () => svc, new LargeReplies(), src)
+    await expect(domains.dispatch({
+      get mms(): never { throw new Error('must not touch live profile') },
+      globalSequence: () => 1,
+      connection: { id: 'window', clientType: 'gui', binding: { profileId: 'p', epoch: 1 }, lifetime: new AbortController().signal, capabilities: new Set([CHAT_CAPABILITY]) }
+    }, 'groups.rights.read', target), code).rejects.toMatchObject({ code })
+    expect(calls).toBe(1)
+    expect(renewCalls).toBe(0)
+    await svc.close()
+  }
+
+  for (const privateVerified of [false, undefined] as const) {
+    for (const method of ['groups.rights.read', 'groups.private.list'] as const) {
+      const f = harness()
+      f.permissionSession
+        .mockResolvedValueOnce(f.s0())
+        .mockResolvedValueOnce(f.s1({ privateVerified }))
+      f.privateSession
+        .mockResolvedValueOnce(f.makePrivate(f.s0Life.signal, 1))
+        .mockResolvedValueOnce(f.makePrivate(f.s1Life.signal, 2))
+      f.liveOwner
+        .mockResolvedValueOnce(f.makeOwner(f.first.port))
+        .mockResolvedValueOnce(f.makeOwner(f.fresh.port))
+      if (method === 'groups.rights.read') {
+        f.first.port.classify = async () => { f.endFirst(); throw new DomainRpcError('cannot_check', 'ended') }
+      } else {
+        f.privateSession.mockReset()
+        f.privateSession
+          .mockImplementationOnce(async () => { f.endFirst(); return f.makePrivate(f.s0Life.signal, 1) })
+          .mockResolvedValueOnce(f.makePrivate(f.s1Life.signal, 2))
+      }
+      const params = method === 'groups.private.list' ? { groupId, channelId } : target
+      await expect(f.dispatch(method, params), `${method}:${String(privateVerified)}`).rejects.toMatchObject({ code: 'cannot_check' })
+      expect(f.permissionSession).toHaveBeenCalledTimes(2)
+      await f.service.close()
+    }
+  }
 })
