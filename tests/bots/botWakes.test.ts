@@ -224,4 +224,16 @@ describe('a wake-up with nothing to say', () => {
     await finish(f, turn.payload, 'completed', { text: 'Killed. [SILENT]' })
     expect(postedBy(turn.activation.id).map((message) => message.text)).toEqual(['Killed.'])
   })
+
+  // The owner watched the words come before the turn's last step, so a turn that then has nothing to add keeps them.
+  it.each([
+    ['the owner', '[SILENT]', ['On it, comparing the fares.']],
+    ['the owner', 'Started. It takes an hour.', ['Started. It takes an hour.']],
+    ['a wake-up', '[SILENT]', []]
+  ] as const)('a turn of %s that said a line, started work and ended with %j posts %j', async (who, text, posted) => {
+    const turn = who === 'the owner' ? await chat('Compare the fares', 'm4') : await wakeUp().then(async ({ row }) => ({ activation: row, ...(await start(f, row.id)) }))
+    await f.bots.tools.work.start(botId, turn.activation.id, { title: 'Fares', brief: 'Compare the fares.', key: 'k2' })
+    await finish(f, turn.payload, 'completed', { text, messageId: 't-end', earlier: { text: 'On it, comparing the fares.', messageId: 't-line' } })
+    expect(postedBy(turn.activation.id).map((message) => message.text).filter(Boolean)).toEqual(posted)
+  })
 })

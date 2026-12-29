@@ -200,6 +200,8 @@ export interface AccessRow extends Access {
   platform?: string
   /** Nobody has picked a mode for it yet, so it is Off. */
   fresh?: true
+  /** While it isn't Read-only: the projects ticked when it last was. Left out when it had all of them, or never was. */
+  ticked?: ProjectScope
   /** It is the one that asks. */
   caller?: true
   /** Its removal started and has not finished: remove it again. */

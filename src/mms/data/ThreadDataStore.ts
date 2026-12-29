@@ -2185,7 +2185,8 @@ export class ThreadDataStore extends EventEmitter {
    */
   transcriptStamp(id: string): string | undefined {
     const threadDir = this.getThreadDir(id)
-    return threadDbStampOf(threadDir)
+    // The first read after a clean shutdown can create an empty WAL without changing the transcript.
+    return threadDbStampOf(threadDir, { ignoreEmptyWal: true })
   }
 
   /**

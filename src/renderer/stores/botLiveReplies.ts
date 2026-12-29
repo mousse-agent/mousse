@@ -20,9 +20,10 @@ import { assistantDisplayText } from '../chat/adapters/mousseToUI'
  * What counts as the reply: the latest plain text of the chat's turn. Once its words show they stay until the turn's
  * next text takes their place or its message is posted: a step (a tool call) after them, or the owner writing again (a
  * steer, which reaches the turn through its runtime and cuts the words where they stood), never takes the chat back to
- * the typing dots. A new message in the turn's thread (its turn starting) ends it, and so does a later message of the
- * turn that is the silent marker, whole: the turn posts nothing. A reply older than a bot message the chat already
- * holds is never shown: it was posted already.
+ * the typing dots. A new message in the turn's thread (its turn starting) ends it. A later message of the turn that is
+ * the silent marker, whole, leaves them: they are posted as its reply. In a turn that answers another bot it ends them,
+ * as that turn posts nothing. A reply older than a bot message the chat already holds is never shown: it was posted
+ * already.
  *
  * Where it shows: at the chat's end, until the owner writes again. What the owner sends after its first words goes under
  * them (`place`), so the words of a turn that still works never sit below newer messages.
@@ -192,10 +193,10 @@ function isReplyText(message: ReplyNote): boolean {
  * (`readSilentReply`), in a message of that thread written since. Its first characters as they are written (`[SIL`) are
  * not, since a reply may begin with "[", nor is a late update of an earlier one.
  */
-function endsSilent(message: ReplyNote, reply: Pick<ReplyUpdate, 'writtenAt'> | undefined): boolean {
+function endsSilent(message: ReplyNote, reply: Pick<ReplyUpdate, 'writtenAt'>): boolean {
   const read = readSilentReply(assistantDisplayText(message.content))
   if (!read.marked || !read.silent) return false
-  const at = Date.parse(message.timestamp ?? ''), since = Date.parse(reply?.writtenAt ?? '')
+  const at = Date.parse(message.timestamp ?? ''), since = Date.parse(reply.writtenAt ?? '')
   return Number.isNaN(at) || Number.isNaN(since) || at >= since
 }
 
@@ -329,10 +330,8 @@ function noteReply(bot: BotSummary, message: ReplyNote, added: boolean): void {
   if (!chatTurnShown(bot)) return
   const text = liveReplyText(message.content)
   if (!text) {
-    // Its words became nothing to show (the silent marker): what it showed goes. So do the words before a step when the
-    // turn's message after it is the silent marker.
-    const shown = [held.get(bot.id), replies.get(bot.id)]
-    if (shown.some((reply) => reply && (reply.messageId === message.id || endsSilent(message, reply)))) drop(bot.id)
+    // Its words became nothing to show: what it showed goes. Words before a step stay, as the turn's reply.
+    if ([held.get(bot.id), replies.get(bot.id)].some((reply) => reply?.messageId === message.id)) drop(bot.id)
     return
   }
   if (finished.get(bot.id)?.includes(message.id)) return

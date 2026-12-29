@@ -3,6 +3,9 @@ import { jobLine, jobStopWords, type BotJob, type BotJobAsker, type BotJobState,
 export { jobStopCauseOf } from '../../shared/bots/personal/jobs'
 import { modelFacingReplyText } from '../../shared/applets'
 import type { ChatMessage } from '../../shared/types'
+import type { RunRecord } from '../run/types'
+import { CARRIES_ON_SOURCES } from '../run/delegation/sources'
+import { ownerAskLaunchKey } from './ownerAsks'
 import type { BotActivationRow } from './store/BotStore'
 
 /**
@@ -27,6 +30,75 @@ export interface JobThreadView {
   runId?: string
 }
 
+
+/** What names one piece of work on a thread: the owner's ask a job does, else the job itself. */
+export function workOf(job: Pick<BotJob, 'id' | 'ownerAsk'>): string {
+  return job.ownerAsk ? askWork(job.ownerAsk) : `job:${job.id}`
+}
+
+export function askWork(ask: string): string {
+  return `ask:${ask}`
+}
+
+/** Whose work a run is: `work` (`workOf`), and for a saved ask the attempt (its launch's key) the run was made for. */
+export interface RunOwner {
+  work: string
+  ask?: string
+  attempt?: string
+}
+
+/** One receipt that ties work to a run of its thread: the request that starts or joins it, and the run once known. */
+export interface WorkClaim extends RunOwner {
+  key?: string
+  runId?: string
+}
+
+/** Turns that carry on or deliver something, so one with no recorded cause may be any work's (`runOwners`). */
+const CAUSED_SOURCES: ReadonlySet<string> = new Set([...CARRIES_ON_SOURCES, 'thread-notice', 'steer', 'steer-late', 'steer-followup', 'setup-retry'])
+
+/**
+ * Whose work each run of thread `threadId` is, by evidence alone, never by its place in the thread or which ask is the
+ * newest there. `named`: the work whose own receipts (`claims`) name the run, as the request that started it or one that
+ * joined it. `owners`: all it is known to work on: the request that started it, else the owners of the runs it names as
+ * its cause (the one it carries on, those behind the notices it delivers), and whatever joined it. Empty: nobody's that is
+ * tracked here, such as a person's message. Undefined: it can't be told, as a cause is missing or was never recorded; no
+ * caller may then take the run for one's own, nor for another's. `runs`: the thread's, all of them; `run` and
+ * `wakeCauses` read the run engine.
+ */
+export function runOwners(threadId: string, runs: readonly RunRecord[], claims: readonly WorkClaim[], engine: { run(runId: string): RunRecord | null | undefined; wakeCauses(runId: string): string[] }): { owners(runId: string): readonly RunOwner[] | undefined; named(run: RunRecord): readonly RunOwner[] } {
+  const joined = new Map<string, RunRecord[]>()
+  for (const run of runs) if (run.outcome?.joinedRunId) joined.set(run.outcome.joinedRunId, [...(joined.get(run.outcome.joinedRunId) ?? []), run])
+  const known = new Map<string, readonly RunOwner[] | undefined>()
+  const distinct = (owners: readonly RunOwner[]) => [...new Map(owners.map(({ work, ask, attempt }) => [`${work}\n${attempt ?? ''}`, { work, ...(ask ? { ask } : {}), ...(attempt ? { attempt } : {}) }])).values()]
+  const started = (run: RunRecord) => {
+    const key = ownerAskLaunchKey(run.clientRequestId) ?? run.clientRequestId
+    return key === null ? [] : claims.filter((claim) => claim.key === key)
+  }
+  const named = (run: RunRecord) => distinct([
+    ...started(run), ...claims.filter((claim) => claim.runId === run.runId),
+    ...(joined.get(run.runId) ?? []).flatMap((message) => [...started(message), ...claims.filter((claim) => claim.runId === message.runId)])
+  ])
+  const ownersOf = (runId: string): readonly RunOwner[] | undefined => {
+    if (known.has(runId)) return known.get(runId)
+    // A line of causes that comes back to this run says nothing.
+    known.set(runId, undefined)
+    const run = engine.run(runId)
+    const owners = run ? resolve(run) : undefined
+    known.set(runId, owners)
+    return owners
+  }
+  const resolve = (run: RunRecord): readonly RunOwner[] | undefined => {
+    // Another thread's run started or told something here: no work of this thread's.
+    if (run.threadId !== threadId) return []
+    if (started(run).length) return named(run)
+    const { continuationOf, noticeRuns } = run.outcome ?? {}
+    const causes = continuationOf ? [continuationOf] : noticeRuns ?? (run.source === 'wake' ? engine.wakeCauses(run.runId) : [])
+    if (!causes.length) return CAUSED_SOURCES.has(run.source) ? undefined : named(run)
+    const from = causes.map(ownersOf)
+    return from.includes(undefined) ? undefined : distinct([...from.flatMap((owners) => owners!), ...named(run)])
+  }
+  return { owners: ownersOf, named }
+}
 
 /**
  * A thread's standing as a job state: it works (its run, a queued message or its subagents go on, or a usage limit

@@ -19,6 +19,7 @@ import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { saveBotItem } from '../../src/mms/bots/memory/items'
 import { BOT_THREADS_PERMISSION } from '../../src/shared/bots/personal/manifest'
 import { MIN_FOLLOW_UP_MINUTES, RESTART_CHOICE_MESSAGE, questionAsksOf } from '../../src/shared/bots/personal/questions'
+import { wakeThreads } from '../../src/mms/run/delegation/wake'
 import { jobStopCauseOf } from '../../src/shared/bots/personal/jobs'
 import { BOT_THREADS_NOT_OWNER_TEXT } from '../../src/shared/bots/personal/walls'
 import type { Thread } from '../../src/shared/types'
@@ -82,7 +83,7 @@ async function world() {
         ...(options.predecessor ? { predecessorRunId: options.predecessor } : {})
       })
       beforeReply?.(threadId)
-      return { runId: run.runId, sequence: run.sequence, queued: false, replayed: run.replayed }
+      return { runId: run.runId, sequence: run.sequence, queued: f.runs.getActiveRun(threadId) !== null && f.runs.getActiveRun(threadId)?.runId !== run.runId, replayed: run.replayed }
     },
     assertBotMayDirect: () => undefined
   })
@@ -101,10 +102,10 @@ async function world() {
       return { status: 'sent', runId: `remote-run-${remoteSends.length}`, queued: false, replayed: false }
     }
   }
-  // The job's view of its thread, as `jobThreadIn` gives it: its last run, and who or what stopped it.
-  f.host.jobThread = (threadId) => {
-    const last = f.runs.listRuns(threadId, { limit: 1 })[0]
-    const status = !last || ['queued', 'starting', 'running'].includes(last.status) ? 'running' : last.status === 'interrupted' ? 'stopped' : last.status === 'failed' ? 'failed' : 'done'
+  // The job's view of its thread, as `jobThreadIn` gives it: its last run (or the run asked for), and who or what stopped it.
+  f.host.jobThread = (threadId, runId) => {
+    const last = runId ? f.runs.getRun(runId) : f.runs.getActiveRun(threadId) ?? f.runs.listRuns(threadId, { limit: 1 })[0]
+    const status = !last || ['queued', 'starting', 'running'].includes(last.status) ? 'running' : last.status === 'interrupted' || last.status === 'cancelled' ? 'stopped' : last.status === 'failed' ? 'failed' : 'done'
     const stoppedBy = status === 'stopped' ? jobStopCauseOf(last as never) : undefined
     // As in production: the run id only once that run has ended.
     const ended = last && status !== 'running'
@@ -416,6 +417,42 @@ describe('continuing an owner ask (issue #2541)', () => {
     expect(w.sends.filter((send) => send.recovers)).toHaveLength(0)
   })
 
+  it('a notice of work that more work followed cannot close the ask; the notice of that later work can', async () => {
+    const w = await world()
+    const { ask, threadId, firstRun, jobId } = await launched(w)
+    w.end(firstRun, 'completed')
+    await w.jobEnded(threadId)
+    const owner = await w.ownerTurn('Make the button blue too.')
+    const sent = await owner.call('thread_send', { threadId, ask, content: 'Make the button blue too.' })
+    expect(sent.isError, sent.text).toBeFalsy()
+    const stale = await w.queuedTurn(`job:${jobId}:`)
+    expect(refused(await stale.call('item_save', { ask, state: 'done' }))).toMatch(/newer work/)
+    await finish(w.f, stale.turn.payload, 'completed', { text: '[SILENT]' })
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'Sent.' })
+    w.end(w.f.runs.listRuns(threadId, { limit: 1 })[0]!.runId, 'completed')
+    await w.jobEnded(threadId)
+    const [current] = w.f.store.jobsOfOwnerAsk(w.botId, ask)
+    const notice = await w.queuedTurn(`job:${current!.id}:`)
+    const closed = await notice.call('item_save', { ask, state: 'done' })
+    expect(closed.isError, closed.text).toBeFalsy()
+  })
+
+  it.each(['failed', 'completed'] as const)('a notice of work that more work followed cannot close the ask either once that later work %s', async (end) => {
+    const w = await world()
+    const { ask, threadId, firstRun, jobId } = await launched(w)
+    w.end(firstRun, 'completed')
+    await w.jobEnded(threadId)
+    const owner = await w.ownerTurn('Make the button blue too.')
+    const sent = await owner.call('thread_send', { threadId, ask, content: 'Make the button blue too.' })
+    expect(sent.isError, sent.text).toBeFalsy()
+    const stale = await w.queuedTurn(`job:${jobId}:`)
+    // A run that completed may have said it changed nothing.
+    w.end(w.f.runs.listRuns(threadId, { limit: 1 })[0]!.runId, end)
+    await w.jobEnded(threadId)
+    expect(w.f.store.jobsOfOwnerAsk(w.botId, ask)[0]!.state).toBe(end === 'failed' ? 'failed' : 'done')
+    expect(refused(await stale.call('item_save', { ask, state: 'done' }))).toMatch(/newer work/)
+  })
+
   it('work on another computer: a restart, a recovery, or a turn the owner did not start on stopped work is refused before anything is sent; ordinary follow-ups go within the device', async () => {
     const w = await world()
     const threadId = `${REMOTE_NODE}:t1`
@@ -566,6 +603,9 @@ describe('continuing an owner ask (issue #2541)', () => {
     expect(saved!.text).toBe('Fix the stop labels')
     const [same] = (await tapped.call('asks_save', { asks: ['Fix the stop labels'] })).data!.asks as Array<{ ask: string }>
     expect(same!.ask).toBe(saved!.ask)
+    // Also once its item says it differently.
+    expect((await tapped.call('item_save', { ask: saved!.ask, text: 'Fix the stop labels on the map' })).isError).toBeFalsy()
+    expect((await tapped.call('asks_save', { asks: ['Fix the stop labels'] })).data!.asks).toMatchObject([{ ask: saved!.ask }])
     const created = await tapped.call('thread_create', { kind: 'thread', ask: saved!.ask, title: 'Fix labels', message: 'Fix the stop labels', projectId: 'project' })
     expect(created.isError).toBeFalsy()
     expect((await tapped.call('thread_create', { kind: 'thread', ask: saved!.ask, title: 'Fix labels', message: 'Fix the stop labels', projectId: 'project' })).data).toMatchObject({ replayed: true })
@@ -693,5 +733,499 @@ describe('continuing an owner ask (issue #2541)', () => {
     const told = await w.queuedTurn('botmsg:', beta)
     expect(w.f.store.activation(told.id)?.trigger).toMatchObject({ starter: PHONE })
     expect(refused(await told.call('thread_create', { kind: 'thread', ask: docs!.ask, title: 'Docs', message: 'Tidy the docs.', projectId: 'project' }))).toBeUndefined()
+  })
+})
+
+/**
+ * Two of the owner's asks on one thread: each keeps its own run, Stop, job and notice.
+ *
+ * Inputs: where A stands (running, done, stopped by the owner, cut off by a restart), where B stands (waiting, running,
+ * done, its receipt lost), when A's end is seen (before or after B starts), and who sends next (the owner, A's notice, a wake).
+ */
+describe('two owner asks on one thread', () => {
+  const running = (w: Awaited<ReturnType<typeof world>>, runId: string) => {
+    w.f.runs.markStarting(runId)
+    w.f.runs.markRunning(runId)
+  }
+  const ended = (w: Awaited<ReturnType<typeof world>>, runId: string, status: 'completed' | 'interrupted' = 'completed', interruptedBy = 'user') =>
+    w.f.runs.markTerminal(runId, status, status === 'interrupted' ? { interruptedBy } as never : undefined)
+
+  /** Ask A's run works on its thread, and the owner's ask B is sent there in a turn of its own, which stays open. */
+  async function both(w: Awaited<ReturnType<typeof world>>) {
+    const steerRun = vi.fn(async (_threadId: string, runId: string) => ({ status: 'accepted' as const, runId, sequence: 1, replayed: false }))
+    ;(w.host as { steerRun?: unknown }).steerRun = steerRun
+    const a = await launched(w, 'Fix the login page.')
+    running(w, a.firstRun)
+    const owner = await w.ownerTurn('Write the docs there too.')
+    const [saved] = (await owner.call('asks_save', { asks: ['Write the docs'] })).data!.asks as Array<{ ask: string }>
+    const send = () => owner.call('thread_send', { threadId: a.threadId, ask: saved!.ask, content: 'Write the docs.' })
+    return { a, b: saved!.ask, owner, send, steerRun, job: (ask: string) => w.f.store.jobsOfOwnerAsk(w.botId, ask)[0] }
+  }
+  const issuedOf = (w: Awaited<ReturnType<typeof world>>, id: string) => (w.f.store.activation(id)?.trigger as { issued?: { ask?: string; run?: string } }).issued
+
+  it('a second ask waits in a run of its own; more work joins the running turn only for the ask that turn works on', async () => {
+    const w = await world()
+    const { a, b, owner, send, steerRun, job } = await both(w)
+    const sent = await send()
+    expect(sent.isError).toBeFalsy()
+    expect(steerRun).not.toHaveBeenCalled()
+    expect(sent.data!.runId).not.toBe(a.firstRun)
+    expect(job(b)!.id).not.toBe(a.jobId)
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'Sent.' })
+    // The owner's next words for A reach A's run, named or not, though B is the thread's newest ask.
+    const more = await w.ownerTurn('Login needs a captcha.')
+    expect((await more.call('thread_send', { threadId: a.threadId, content: 'Add a captcha.' })).data).toMatchObject({ ask: a.ask, runId: a.firstRun, delivery: 'presented' })
+    // More for B waits too: it never goes into A's turn.
+    const later = await more.call('thread_send', { threadId: a.threadId, ask: b, content: 'Docs in English.' })
+    expect(later.data).toMatchObject({ ask: b, job: { jobId: job(b)!.id } })
+    expect(later.data!.runId).not.toBe(a.firstRun)
+    expect(steerRun).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['while B waits', 'after B started'] as const)('A\'s end, seen %s, is reported for A\'s run alone, and its notice carries A on without touching B', async (when) => {
+    const w = await world()
+    const { a, b, owner, send, steerRun, job } = await both(w)
+    const runB = (await send()).data!.runId as string
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'Sent.' })
+    ended(w, a.firstRun)
+    if (when === 'after B started') running(w, runB)
+    await w.jobEnded(a.threadId)
+    expect(job(a.ask)).toMatchObject({ id: a.jobId, state: 'done' })
+    expect(job(b)).toMatchObject({ state: 'running' })
+    const notice = await w.queuedTurn(`job:${a.jobId}:`)
+    expect(issuedOf(w, notice.id)).toMatchObject({ ask: a.ask, run: a.firstRun })
+    if (when === 'while B waits') running(w, runB)
+    // The notice's turn sends with no ask named: it is A's work, in a run behind B's.
+    const more = await notice.call('thread_send', { threadId: a.threadId, content: 'Check it once more.' })
+    expect(more.data).toMatchObject({ ask: a.ask, job: { jobId: a.jobId } })
+    expect(more.data!.runId).not.toBe(runB)
+    expect(steerRun).not.toHaveBeenCalled()
+    await finish(w.f, notice.turn.payload, 'completed', { text: '[SILENT]' })
+    // B's own end is B's.
+    ended(w, runB)
+    await w.jobEnded(a.threadId)
+    expect(job(b)).toMatchObject({ state: 'done' })
+    expect(job(a.ask)).toMatchObject({ state: 'running' })
+    expect(issuedOf(w, (await w.queuedTurn(`job:${job(b)!.id}:`)).id)).toMatchObject({ ask: b, run: runB })
+  })
+
+  it('a lost receipt of B changes nothing of A, and the retry takes the run B already has', async () => {
+    const w = await world()
+    const { a, b, send, job } = await both(w)
+    w.beforeReply = () => { throw new Error('connection lost') }
+    expect((await send()).isError).toBe(true)
+    w.beforeReply = undefined
+    const [runB] = w.f.runs.listRuns(a.threadId, { limit: 1 })
+    expect(runB!.runId).not.toBe(a.firstRun)
+    // A ends while B's receipt is still open: A is reported as done, by its own run.
+    ended(w, a.firstRun)
+    await w.jobEnded(a.threadId)
+    expect(job(a.ask)).toMatchObject({ id: a.jobId, state: 'done' })
+    expect(w.f.store.noticeIssuedFor(a.jobId, a.firstRun)).toBe(true)
+    expect((await send()).data).toMatchObject({ ask: b, runId: runB!.runId })
+    expect(w.f.runs.listRuns(a.threadId)).toHaveLength(2)
+    expect(w.f.store.jobsOfOwnerAsk(w.botId, b)).toHaveLength(1)
+    expect(job(a.ask)).toMatchObject({ state: 'done' })
+  })
+
+  it('what the thread says while A works is A\'s, though B is the thread\'s newest ask', async () => {
+    const w = await world()
+    const { a, b, owner, send } = await both(w)
+    await send()
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'Sent.' })
+    await w.f.bots.threadMessage(w.botId, a.threadId, { message: 'Which captcha?', title: 'Login', requestKey: 'q1' })
+    const told = await w.queuedTurn('threadmsg:')
+    expect(issuedOf(w, told.id)).toMatchObject({ ask: a.ask })
+    // Its wake carries that on too.
+    const wake = await w.f.bots.addWake(w.botId, told.id, { brief: 'Check the captcha.', dueAt: new Date(w.f.clock.now + 3_600_000).toISOString() })
+    if ('held' in wake) throw new Error('held')
+    const saved = JSON.parse(String(w.f.store.get('SELECT owner_asks_json FROM bot_reminders WHERE id = ?', wake.wakeId)!.owner_asks_json)) as Array<{ ask: string }>
+    expect(saved.map((entry) => entry.ask)).toEqual([a.ask])
+    expect(b).not.toBe(a.ask)
+  })
+
+  it('Stop of the chat turn that sent B takes back B\'s waiting run and leaves A\'s thread alone', async () => {
+    const w = await world()
+    const { a, owner, send, job, b } = await both(w)
+    const runB = (await send()).data!.runId as string
+    const stopped: Array<readonly string[]> = []
+    w.f.host.stopThread = (_threadId, _starter, opts) => { stopped.push(opts?.onlyLaunched ?? []) }
+    await w.f.bots.stop(owner.id, 'local')
+    expect(stopped).toEqual([[]])
+    expect(w.f.runs.getRun(runB)?.status).toBe('cancelled')
+    expect(w.f.runs.getRun(a.firstRun)?.status).toBe('running')
+    await w.jobEnded(a.threadId)
+    expect(job(b)).toMatchObject({ state: 'stopped' })
+    expect(job(a.ask)).toMatchObject({ state: 'running' })
+  })
+
+  it.each([
+    ['A stopped by the owner', 'A'],
+    ['B stopped by the owner after A finished', 'B']
+  ] as const)('%s: only that ask needs the owner to go on', async (_name, which) => {
+    const w = await world()
+    const { a, b, owner, send, job } = await both(w)
+    const runB = (await send()).data!.runId as string
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'Sent.' })
+    ended(w, a.firstRun, which === 'A' ? 'interrupted' : 'completed')
+    running(w, runB)
+    if (which === 'B') {
+      w.f.runs.stopSubtree({ threadId: a.threadId, reason: 'user', starter: 'local', clientRequestId: 'owner-stop' })
+      ended(w, runB, 'interrupted')
+    } else ended(w, runB)
+    await w.jobEnded(a.threadId)
+    const [stoppedAsk, otherAsk] = which === 'A' ? [a.ask, b] : [b, a.ask]
+    expect(job(stoppedAsk)).toMatchObject({ state: 'stopped' })
+    expect(job(otherAsk)).toMatchObject({ state: 'done' })
+    const notice = await w.queuedTurn('job:')
+    expect(refused(await notice.call('thread_send', { threadId: a.threadId, ask: stoppedAsk, content: 'Go on.' }))).toMatch(/was stopped, so only your owner/)
+    expect((await notice.call('thread_send', { threadId: a.threadId, ask: otherAsk, content: 'Go on.' })).data).toMatchObject({ ask: otherAsk })
+  })
+
+  it('Stop of a turn that handed over both asks reaches the running one too, also with more work of its own queued', async () => {
+    const w = await world()
+    const owner = await w.ownerTurn('Fix the login page, then write the docs there.')
+    const [login, docs] = (await owner.call('asks_save', { asks: ['Fix the login page', 'Write the docs'] })).data!.asks as Array<{ ask: string }>
+    const threadId = (await owner.call('thread_create', { kind: 'thread', ask: login!.ask, title: 'Login', message: 'Fix it.', projectId: 'project' })).data!.threadId as string
+    running(w, w.f.runs.listRuns(threadId)[0]!.runId)
+    const runB = (await owner.call('thread_send', { threadId, ask: docs!.ask, content: 'Write the docs.' })).data!.runId as string
+    expect((await owner.call('thread_send', { threadId, ask: login!.ask, content: 'Then the footer.', queue: true })).isError).toBeFalsy()
+    const stopped: Array<readonly string[]> = []
+    w.f.host.stopThread = (_threadId, _starter, opts) => { stopped.push(opts?.onlyLaunched ?? []) }
+    await w.f.bots.stop(owner.id, 'local')
+    expect(stopped).toEqual([[threadId]])
+    expect(w.f.runs.getRun(runB)?.status).toBe('cancelled')
+  })
+
+  it('a run of A that a restart cut off is carried on once B followed it, in a run of its own', async () => {
+    const w = await world()
+    const { a, owner, send, job } = await both(w)
+    const runB = (await send()).data!.runId as string
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'Sent.' })
+    ended(w, a.firstRun, 'interrupted', 'daemon_restart')
+    running(w, runB)
+    await w.jobEnded(a.threadId)
+    const notice = await w.queuedTurn(`job:${a.jobId}:`)
+    const more = await notice.call('thread_send', { threadId: a.threadId, content: 'Carry on.' })
+    expect(more.data).toMatchObject({ ask: a.ask, job: { jobId: a.jobId } })
+    expect([a.firstRun, runB]).not.toContain(more.data!.runId)
+    // Once: the thread can recover only its newest run, and the same turn asking again sends nothing more.
+    expect((await notice.call('thread_send', { threadId: a.threadId, content: 'Carry on.' })).data).toMatchObject({ runId: more.data!.runId })
+    expect(w.f.runs.listRuns(a.threadId)).toHaveLength(3)
+    expect(job(a.ask)).toMatchObject({ state: 'running' })
+  })
+
+  it('a note for A still unread when A ends never reaches B', async () => {
+    const w = await world()
+    const { a, owner, send } = await both(w)
+    await send()
+    expect((await owner.call('thread_send', { threadId: a.threadId, intent: 'note', attention: 'none', content: 'The captcha key is in the vault.' })).isError).toBeFalsy()
+    const waiting = () => w.f.runs.inbox.listPending(a.threadId).map((row) => (row.payload as { assignment?: string }).assignment)
+    expect(waiting()).toEqual([a.ask])
+    ended(w, a.firstRun)
+    await w.jobEnded(a.threadId)
+    expect(waiting()).toEqual([])
+  })
+
+  it('two asks an older build put on one run both end with it', async () => {
+    const w = await world()
+    const { a, b, owner, job } = await both(w)
+    const ledger = w.f.bots.tools.ownerAsks!
+    const launch = ledger.reserve(w.botId, owner.id, owner.turn.payload.threadId, { ask: b, kind: 'send', destination: a.threadId, payload: { content: 'Write the docs.' } })!
+    ledger.settle(w.botId, owner.id, launch, { threadId: a.threadId, runId: a.firstRun, sent: 'Write the docs.' })
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'Sent.' })
+    ended(w, a.firstRun)
+    await w.jobEnded(a.threadId)
+    expect([job(a.ask)!.state, job(b)!.state]).toEqual(['done', 'done'])
+  })
+
+  it('an ask sent to a thread that works on a job with no saved ask gets a job of its own', async () => {
+    const w = await world()
+    const setup = await w.ownerTurn('Run the tests.')
+    w.threads.set('tests-thread', { id: 'tests-thread', name: 'Tests', projectId: 'project', startedByBot: { botId: w.botId, name: 'Alpha' } } as Thread)
+    const first = await w.runOn('tests-thread', 'first')
+    running(w, first.runId)
+    const plain = w.f.bots.openJob(w.botId, setup.id, { threadId: 'tests-thread', title: 'Tests', sent: 'Run the tests.', runId: first.runId })
+    const [saved] = (await setup.call('asks_save', { asks: ['Write the docs'] })).data!.asks as Array<{ ask: string }>
+    const sent = await setup.call('thread_send', { threadId: 'tests-thread', ask: saved!.ask, content: 'Write the docs.' })
+    await finish(w.f, setup.turn.payload, 'completed', { text: 'Sent.' })
+    ended(w, first.runId)
+    await w.jobEnded('tests-thread')
+    expect(w.f.store.job(plain.jobId)).toMatchObject({ state: 'done' })
+    expect(w.f.store.job(plain.jobId)!.ownerAsk).toBeUndefined()
+    expect(w.f.store.jobsOfOwnerAsk(w.botId, saved!.ask)).toEqual([expect.objectContaining({ state: 'running' })])
+    ended(w, sent.data!.runId as string)
+  })
+
+  /** A run nothing sent for an ask: a person's message, or one whose recorded link says what it carries on. */
+  const other = (w: Awaited<ReturnType<typeof world>>, threadId: string, outcome?: Record<string, unknown>, source = 'gui') =>
+    w.f.runs.store.createRun({ threadId, starter: 'local', source, clientRequestId: `other-${Math.random()}`, ...(outcome ? { outcome: outcome as never } : {}) }).runId
+
+  it('a person\'s own run after A is not A\'s: more work for A never joins it, its end says nothing of A, and its Stop leaves B waiting', async () => {
+    const w = await world()
+    const { a, b, owner, steerRun, job } = await both(w)
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'Saved.' })
+    const person = other(w, a.threadId)
+    ended(w, a.firstRun)
+    running(w, person)
+    // A ends with its own run while the person's goes on, with only one ask ever sent there.
+    await w.jobEnded(a.threadId)
+    expect(job(a.ask)).toMatchObject({ state: 'done' })
+    const notice = await w.queuedTurn(`job:${a.jobId}:`)
+    expect(issuedOf(w, notice.id)).toMatchObject({ ask: a.ask, run: a.firstRun })
+    const more = await notice.call('thread_send', { threadId: a.threadId, content: 'Check it once more.' })
+    expect(more.data).toMatchObject({ ask: a.ask })
+    expect(more.data!.runId).not.toBe(person)
+    expect(steerRun).not.toHaveBeenCalled()
+    // What the thread says in the person's run was not said for A.
+    await finish(w.f, notice.turn.payload, 'completed', { text: '[SILENT]' })
+    await w.f.bots.threadMessage(w.botId, a.threadId, { message: 'Which colour?', title: 'Login', requestKey: 'q-person' })
+    const told = await w.queuedTurn('threadmsg:')
+    expect(issuedOf(w, told.id)).toBeUndefined()
+    await finish(w.f, told.turn.payload, 'completed', { text: '[SILENT]' })
+    ended(w, person, 'interrupted')
+    await w.jobEnded(a.threadId)
+    expect(job(a.ask)).toMatchObject({ state: 'running' })
+    const second = await w.ownerTurn('Docs now.')
+    const sent = await second.call('thread_send', { threadId: a.threadId, ask: b, content: 'Write the docs.' })
+    expect(w.f.bots.waitsForItself(a.threadId, sent.data!.attempt as string, [person])).toBe(true)
+  })
+
+  it('a run whose recorded link is missing is nobody\'s known work: nothing joins it, settles on it, or outlives its Stop', async () => {
+    const w = await world()
+    const { a, b, owner, send, steerRun, job } = await both(w)
+    const first = (await send()).data!
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'Sent.' })
+    ended(w, a.firstRun)
+    running(w, first.runId as string)
+    const unknown = other(w, a.threadId, { continuationOf: 'missing' }, 'restart')
+    ended(w, first.runId as string)
+    running(w, unknown)
+    await w.jobEnded(a.threadId)
+    // Each ends by its own run, never by the unknown one.
+    expect([job(a.ask)!.state, job(b)!.state]).toEqual(['done', 'done'])
+    expect(w.f.store.noticeIssuedFor(job(b)!.id, first.runId as string)).toBe(true)
+    const more = await w.ownerTurn('Docs in English.')
+    const sent = await more.call('thread_send', { threadId: a.threadId, ask: b, content: 'Docs in English.' })
+    expect(sent.data!.runId).not.toBe(unknown)
+    expect(steerRun).not.toHaveBeenCalled()
+    // It may be the ask's own work, so its Stop takes what waits with it.
+    expect(w.f.bots.waitsForItself(a.threadId, sent.data!.attempt as string, [unknown])).toBe(false)
+    ended(w, unknown, 'interrupted')
+    await w.jobEnded(a.threadId)
+    expect(job(b)).toMatchObject({ state: 'running' })
+  })
+
+  it.each([
+    ['a restart\'s continuation', 'restart', (run: string) => ({ continuationOf: run })],
+    ['the turn a notice of its own work started', 'thread-notice', (run: string) => ({ noticeRuns: [run] })]
+  ] as const)('%s is still A\'s: A\'s work joins it, A ends with it, and its Stop leaves B', async (_name, source, link) => {
+    const w = await world()
+    const { a, b, owner, send, steerRun, job } = await both(w)
+    const sentB = (await send()).data!
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'Sent.' })
+    const next = other(w, a.threadId, link(a.firstRun), source)
+    ended(w, a.firstRun, 'interrupted', 'daemon_restart')
+    running(w, next)
+    const more = await w.ownerTurn('Add a captcha.')
+    expect((await more.call('thread_send', { threadId: a.threadId, content: 'Add a captcha.' })).data).toMatchObject({ ask: a.ask, runId: next, delivery: 'presented' })
+    const forB = await more.call('thread_send', { threadId: a.threadId, ask: b, content: 'Docs in English.' })
+    expect(forB.data!.runId).not.toBe(next)
+    expect(steerRun).toHaveBeenCalledTimes(1)
+    expect(w.f.bots.waitsForItself(a.threadId, sentB.attempt as string, [next])).toBe(true)
+    await finish(w.f, more.turn.payload, 'completed', { text: 'Sent.' })
+    ended(w, next)
+    await w.jobEnded(a.threadId)
+    expect(job(a.ask)).toMatchObject({ state: 'done' })
+    expect(w.f.store.noticeIssuedFor(a.jobId, next)).toBe(true)
+    expect(job(b)).toMatchObject({ state: 'running' })
+  })
+
+  it('a wake from A\'s own background work is A\'s; one that says nothing of what set it is nobody\'s known work', async () => {
+    const w = await world()
+    const { a, b, owner, send, steerRun, job } = await both(w)
+    const sentB = (await send()).data!
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'Sent.' })
+    // B's run waits; the Run Engine itself starts each wake on the idle thread.
+    w.f.runs.markTerminal(sentB.runId as string, 'cancelled')
+    ended(w, a.firstRun)
+    const wakeFor = (setByRun?: string) => {
+      w.f.runs.inbox.append({ threadId: a.threadId, starter: 'local', runId: null, kind: 'reconcile_notice', payload: { kind: 'monitor_event', monitorId: 'mon', monitorKind: 'background', description: 'Build', events: [], attention: 'needed', end: { reason: 'exit', message: 'done' }, ...(setByRun ? { setByRun } : {}) } as never })
+      const [runId] = wakeThreads(w.f.runs.store, w.f.runs.outbox, undefined, new Date().toISOString(), undefined, a.threadId).wakes
+      running(w, runId!)
+      return runId!
+    }
+    const own = wakeFor(a.firstRun)
+    expect(w.f.bots.waitsForItself(a.threadId, sentB.attempt as string, [own])).toBe(true)
+    const more = await w.ownerTurn('Add a captcha.')
+    expect((await more.call('thread_send', { threadId: a.threadId, ask: a.ask, content: 'Add a captcha.' })).data).toMatchObject({ runId: own, delivery: 'presented' })
+    expect(steerRun).toHaveBeenCalledTimes(1)
+    await finish(w.f, more.turn.payload, 'completed', { text: 'Sent.' })
+    ended(w, own)
+    await w.jobEnded(a.threadId)
+    expect(w.f.store.noticeIssuedFor(a.jobId, own)).toBe(true)
+    const unplaced = wakeFor()
+    expect(w.f.bots.waitsForItself(a.threadId, sentB.attempt as string, [unplaced])).toBe(false)
+    // The person stops it: it may have been A's, so only they carry A on.
+    ended(w, unplaced, 'interrupted')
+    await w.jobEnded(a.threadId)
+    expect(job(a.ask)).toMatchObject({ state: 'done' })
+    const notice = await w.queuedTurn(`job:${a.jobId}:`)
+    expect(refused(await notice.call('thread_send', { threadId: a.threadId, ask: a.ask, content: 'Go on.' }))).toMatch(/was stopped, so only your owner/)
+    expect(b).not.toBe(a.ask)
+  })
+
+  it('a message of B that an older build put into A\'s continuation makes that run both asks\', never B\'s alone', async () => {
+    const w = await world()
+    const { a, b, owner, steerRun } = await both(w)
+    const next = other(w, a.threadId, { continuationOf: a.firstRun }, 'restart')
+    ended(w, a.firstRun, 'interrupted', 'daemon_restart')
+    running(w, next)
+    const ledger = w.f.bots.tools.ownerAsks!
+    const launch = ledger.reserve(w.botId, owner.id, owner.turn.payload.threadId, { ask: b, kind: 'send', destination: a.threadId, payload: { content: 'Write the docs.' } })!
+    ledger.settle(w.botId, owner.id, launch, { threadId: a.threadId, runId: next, sent: 'Write the docs.' })
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'Sent.' })
+    const more = await w.ownerTurn('Docs in English.')
+    expect((await more.call('thread_send', { threadId: a.threadId, ask: b, content: 'Docs in English.' })).data!.runId).not.toBe(next)
+    expect(steerRun).not.toHaveBeenCalled()
+    await finish(w.f, more.turn.payload, 'completed', { text: 'Sent.' })
+    ended(w, next)
+    await w.jobEnded(a.threadId)
+    expect(w.f.store.noticeIssuedFor(a.jobId, next)).toBe(true)
+  })
+
+  it('a turn that two asks\' work started belongs to neither alone: more work for one waits', async () => {
+    const w = await world()
+    const { a, b, owner, send, steerRun } = await both(w)
+    const runB = (await send()).data!.runId as string
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'Sent.' })
+    ended(w, a.firstRun)
+    running(w, runB)
+    ended(w, runB)
+    const shared = other(w, a.threadId, { noticeRuns: [a.firstRun, runB] }, 'thread-notice')
+    running(w, shared)
+    const more = await w.ownerTurn('More docs.')
+    expect((await more.call('thread_send', { threadId: a.threadId, ask: b, content: 'More docs.' })).data!.runId).not.toBe(shared)
+    expect(steerRun).not.toHaveBeenCalled()
+  })
+
+  it('an unsaved message from another bot cannot join the running ask', async () => {
+    const w = await world()
+    const beta = (await w.otherBot('Beta')).botId
+    const turn = await w.ownerTurn('Check back on the docs later.', beta)
+    const dueAt = new Date(w.f.clock.now + 60_000).toISOString()
+    await w.f.bots.addWake(beta, turn.id, { brief: 'Check back on the docs.', dueAt })
+    await finish(w.f, turn.turn.payload, 'completed', { text: 'Later.' })
+    const { a, owner, steerRun } = await both(w)
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'Saved.' })
+    const wake = await w.wakeFires(dueAt, beta)
+    const sent = await wake.call('thread_send', { threadId: a.threadId, content: 'Check the docs.' })
+    expect(sent.data).toMatchObject({ delivery: 'queued', notJoined: 'other_ask_running' })
+    expect(steerRun).not.toHaveBeenCalled()
+  })
+
+  it.each(['shared', 'unknown'])('a %s last run cannot authorize a restart choice for either job', async (kind) => {
+    const w = await world()
+    const { a, b, owner, send, job } = await both(w)
+    const runB = (await send()).data!.runId as string
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'Sent.' })
+    ended(w, a.firstRun)
+    running(w, runB)
+    ended(w, runB)
+    const last = other(w, a.threadId, { noticeRuns: [a.firstRun, kind === 'shared' ? runB : 'missing'] }, 'thread-notice')
+    running(w, last)
+    ended(w, last)
+    await w.jobEnded(a.threadId)
+    const more = await w.ownerTurn('What can I restart?')
+    for (const ask of [a.ask, b]) {
+      const card = questionAsksOf({ question: 'Restart?', choices: [{ label: 'Restart', restart: [job(ask)!.id] }, 'No'], other: false })
+      if ('problem' in card) throw new Error(card.problem)
+      expect(w.f.bots.askOwner(w.botId, more.id, card)).toMatchObject({ asked: false, text: expect.stringContaining(job(ask)!.id) })
+    }
+  })
+
+  it('an unnamed message to a thread two asks work in says to name one, and sends nothing', async () => {
+    const w = await world()
+    const { a, b, owner, send } = await both(w)
+    const runB = (await send()).data!.runId as string
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'Sent.' })
+    ended(w, a.firstRun)
+    running(w, runB)
+    ended(w, runB)
+    await w.jobEnded(a.threadId)
+    const more = await w.ownerTurn('Go on there.')
+    const before = w.sends.length
+    const why = refused(await more.call('thread_send', { threadId: a.threadId, content: 'Go on.' }))
+    expect(why).toContain(a.ask)
+    expect(why).toContain(b)
+    expect(w.sends).toHaveLength(before)
+    expect((await more.call('thread_send', { threadId: a.threadId, ask: a.ask, content: 'Go on.' })).data).toMatchObject({ ask: a.ask })
+  })
+
+  it('a replacement attempt on the same thread takes nothing from the earlier attempt\'s run, and shares its Stop', async () => {
+    const w = await world()
+    const steerRun = vi.fn(async (_threadId: string, runId: string) => ({ status: 'accepted' as const, runId, sequence: 1, replayed: false }))
+    ;(w.host as { steerRun?: unknown }).steerRun = steerRun
+    const a = await launched(w)
+    running(w, a.firstRun)
+    ended(w, a.firstRun)
+    await w.jobEnded(a.threadId)
+    // Late work of the first attempt still goes on as the owner asks for another attempt there.
+    const late = other(w, a.threadId, { noticeRuns: [a.firstRun] }, 'thread-notice')
+    running(w, late)
+    const owner = await w.ownerTurn('Do the login page again from scratch.')
+    const retry = await owner.call('thread_send', { threadId: a.threadId, ask: a.ask, retryFrom: w.f.bots.tools.ownerAsks!.attempt(w.botId, a.ask), content: 'Start over.' })
+    expect(retry.isError).toBeFalsy()
+    const again = retry.data!.runId as string
+    expect(again).not.toBe(late)
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'Sent.' })
+    const more = await w.ownerTurn('With a captcha.')
+    expect((await more.call('thread_send', { threadId: a.threadId, ask: a.ask, content: 'With a captcha.' })).data!.runId).not.toBe(late)
+    expect(steerRun).not.toHaveBeenCalled()
+    expect(w.f.bots.waitsForItself(a.threadId, retry.data!.attempt as string, [late])).toBe(false)
+    await finish(w.f, more.turn.payload, 'completed', { text: 'Sent.' })
+    const job = () => w.f.store.jobsOfOwnerAsk(w.botId, a.ask)[0]!
+    const id = job().id
+    ended(w, late)
+    await w.jobEnded(a.threadId)
+    expect(job()).toMatchObject({ id, state: 'running' })
+    expect(w.f.store.noticeIssuedFor(id, late)).toBe(false)
+  })
+
+  it('a long history changes nothing: A\'s run is still A\'s, and its end still reported, more than 200 runs later', async () => {
+    const w = await world()
+    const { a, b, owner, send, steerRun, job } = await both(w)
+    const sentB = (await send()).data!
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'Sent.' })
+    for (let index = 0; index < 230; index += 1) other(w, a.threadId)
+    const more = await w.ownerTurn('Add a captcha.')
+    expect((await more.call('thread_send', { threadId: a.threadId, content: 'Add a captcha.' })).data).toMatchObject({ ask: a.ask, runId: a.firstRun })
+    expect((await more.call('thread_send', { threadId: a.threadId, ask: b, content: 'Docs in English.' })).data!.runId).not.toBe(a.firstRun)
+    expect(steerRun).toHaveBeenCalledTimes(1)
+    expect(w.f.bots.waitsForItself(a.threadId, sentB.attempt as string, [a.firstRun])).toBe(true)
+    await finish(w.f, more.turn.payload, 'completed', { text: 'Sent.' })
+    ended(w, a.firstRun)
+    await w.jobEnded(a.threadId)
+    expect(job(a.ask)).toMatchObject({ state: 'done' })
+    expect(w.f.store.noticeIssuedFor(a.jobId, a.firstRun)).toBe(true)
+    expect(job(b)).toMatchObject({ state: 'running' })
+  })
+
+  it('a person\'s run on a thread whose job has no saved ask ends its job as before', async () => {
+    const w = await world()
+    const setup = await w.ownerTurn('Run the tests.')
+    w.threads.set('tests-thread', { id: 'tests-thread', name: 'Tests', projectId: 'project', startedByBot: { botId: w.botId, name: 'Alpha' } } as Thread)
+    const first = await w.runOn('tests-thread', 'first')
+    running(w, first.runId)
+    const plain = w.f.bots.openJob(w.botId, setup.id, { threadId: 'tests-thread', title: 'Tests', sent: 'Run the tests.', runId: first.runId })
+    await finish(w.f, setup.turn.payload, 'completed', { text: 'Sent.' })
+    const person = other(w, 'tests-thread')
+    ended(w, first.runId)
+    running(w, person)
+    await w.jobEnded('tests-thread')
+    expect(w.f.store.job(plain.jobId)).toMatchObject({ state: 'running' })
+    ended(w, person)
+    await w.jobEnded('tests-thread')
+    expect(w.f.store.job(plain.jobId)).toMatchObject({ state: 'done' })
   })
 })

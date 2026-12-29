@@ -198,6 +198,26 @@ describe('EffectWorker turn limit', () => {
     expect(started).toEqual(['boot-0'])
   })
 
+  it("prioritizes only a fresh owner's bot chat ahead of the startup backlog", async () => {
+    const { outbox, worker, store, started } = setup({ maxTurns: 1 })
+    resumed(outbox, 1)
+    worker.start()
+    await waitFor(() => started.length === 1, 'the first')
+    const now = new Date().toISOString()
+    const old = new Date(Date.now() - 60_000).toISOString()
+    const bot = (threadId: string, ownerChatAt?: string, dispatchN = 1, requestedAt = now) => {
+      const { runId } = store.createRun({ starter: 'local', threadId, source: 'bot', requestedAt })
+      outbox.enqueue({ threadId, runId, kind: 'turn.start', payload: { kind: 'bot', threadId, runId, activationId: threadId, dispatchN, ownerChatAt } })
+    }
+    bot('work')
+    bot('recovered-message', old)
+    bot('recovered-run', now, 1, old)
+    bot('continuation', now, 2)
+    bot('owner', now)
+    await waitFor(() => started.includes('owner'), 'the new bot chat')
+    expect(started).toEqual(['boot-0', 'owner'])
+  })
+
   it("a person's message from before the restart, re-enqueued at boot, is not a new one", async () => {
     const { outbox, worker, started, send } = setup({ maxTurns: 1 })
     resumed(outbox, 1)

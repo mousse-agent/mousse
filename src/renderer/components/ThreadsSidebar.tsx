@@ -1260,7 +1260,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     : null
   const workingShown = contentView === 'threads' && workingOpen && workingRows.length > 0 && feedRows.length > 0
   const { crowded: workingCrowded, rest: workingRest, full: workingFull, reach: workingReach } = useWorkingRoom(asideRef, workingShown)
-  const sectionFocus = useSectionFocus(asideRef, workingShown && workingCrowded, openedSection)
+  const sectionFocus = useSectionFocus(asideRef, workingShown && workingCrowded, openedSection, contextMenu !== null)
   // At rest it hides threads: its foot fades, and the open thread, when it is one of them, scrolls into the peek.
   const workingClipped = workingShown && workingCrowded && sectionFocus !== 'working'
   useOpenRowInPeek(asideRef, workingClipped && openedSection === 'working' ? heldOpenId : null, workingRest)

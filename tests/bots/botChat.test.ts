@@ -6,7 +6,7 @@
  * that cannot be written makes the bot stuck rather than run unrecorded (bot-context.md §4).
  */
 import { randomUUID } from 'node:crypto'
-import { readdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BotEngine } from '../../src/mms/bots/activation/BotEngine'
@@ -216,7 +216,7 @@ describe('bots.chat.send', () => {
     steer.attached()
     const second = await f.bots.service.chatAccept({ botId, text: 'also hetzner raised prices', clientRequestId: `hetzner-${_label}` })
     const read = steer.take()!
-    expect(read.text).toContain('has not been sent, and what you write next replaces it')
+    expect(read.text).toContain('Only your last reply this turn stays in the chat')
     steer.accepted(read.token, { messageId: 't-table', text: 'Hourly VPS table' })
     const posted = () => chatOf(f, botId).filter((row) => row.activationId === activationId && row.author === 'bot').map((row) => row.text)
     expect(posted()).toEqual([])
@@ -252,6 +252,107 @@ describe('bots.chat.send', () => {
     steer.accepted(second.token, { messageId: 't-2', text: 'Two have parking.' })
     await finish(f, running.payload, 'completed', end)
     expect(chatOf(f, botId).filter((row) => row.activationId === activationId && row.author === 'bot').map((row) => row.text)).toEqual([reply])
+  })
+
+  // A reply that hands over a file is a finished answer: it is posted when the owner's next message reaches the turn, and
+  // what the turn writes after it follows as a message of its own. A reply held after it is not lost with it.
+  it.each([
+    ['an answer after it', 'completed', { text: 'Quiz is next.', messageId: 't-2' }, ['Your plan: plan.md', 'Quiz is next.']],
+    ['nothing after it', 'completed', { text: 'Your plan: [plan.md](plan.md)', messageId: 't-1' }, ['Your plan: plan.md']],
+    ['only the silent marker', 'completed', { text: '[SILENT]', messageId: 't-2', earlier: { text: 'Your plan: [plan.md](plan.md)', messageId: 't-1' } }, ['Your plan: plan.md']],
+    ['a held reply, then a failure', 'failed', { outcome: { error: 'boom' } }, ['Your plan: plan.md', 'And the quiz?']]
+  ] as const)('a reply that hands over a file is posted before the owner\'s next message is answered (%s)', async (label, status, end, replies) => {
+    const { message } = await f.bots.service.chatAccept({ botId, text: 'Write a plan', clientRequestId: `plan-${label}` })
+    await flush()
+    const activationId = message.activationId!
+    const running = await start(f, activationId)
+    const steer = running.prepared.steer!
+    steer.attached()
+    writeFileSync(join(f.bots.filesFolder(botId), 'plan.md'), 'Day 1')
+    await f.bots.service.chatAccept({ botId, text: 'and a quiz', clientRequestId: `quiz-${label}` })
+    const doing = (...rows: Array<[string, string]>) => {
+      f.bots.stepStarted(running.payload.threadId, () => [...rows.map(([id, content]) => ({ id, role: 'assistant' as const, content, timestamp: '' })), { id: 'step', role: 'system' as const, kind: 'tool_call' as const, content: '', timestamp: '' }], undefined)
+      return f.bots.liveActivity(botId)?.status
+    }
+    expect(doing(['t-0', 'Writing the plan'])).toBe('Writing the plan')
+    steer.accepted(steer.take()!.token, { messageId: 't-1', text: 'Your plan: [plan.md](plan.md)' })
+    const posted = () => chatOf(f, botId).filter((row) => row.activationId === activationId && row.author === 'bot' && row.kind === 'text')
+    expect(posted()).toMatchObject([{ text: 'Your plan: plan.md', replyTo: { id: message.id }, attachments: [{ name: 'plan.md' }] }])
+    // The plan is in the chat now, so the typing dots say neither that it is written nor its words; its next words they do.
+    expect(doing(['t-0', 'Writing the plan'], ['t-1', 'Your plan: [plan.md](plan.md)'])).toBeUndefined()
+    expect(doing(['t-1', 'Your plan: [plan.md](plan.md)'], ['t-n', 'Writing the quiz'])).toBe('Writing the quiz')
+    if (status === 'failed') {
+      await f.bots.service.chatAccept({ botId, text: 'hello?', clientRequestId: `hello-${label}` })
+      steer.accepted(steer.take()!.token, { messageId: 't-2', text: 'And the quiz?' })
+    }
+    await finish(f, running.payload, status, end)
+    expect(posted().map((row) => row.text)).toEqual(replies)
+  })
+
+  it.each([
+    ['its file moved since', '', ['Your plan: plan.md']],
+    ['the turn made an applet since', '\n\n```mousse-applet\n{}\n```', ['Your plan: plan.md', '```mousse-applet\n{}\n```']]
+  ])('a reply posted before the owner\'s next message is not posted again when the turn ends on it (%s)', async (label, added, replies) => {
+    const { message } = await f.bots.service.chatAccept({ botId, text: 'Write a plan', clientRequestId: `plan-${label}` })
+    await flush()
+    const running = await start(f, message.activationId!)
+    const steer = running.prepared.steer!
+    steer.attached()
+    const drafts = join(f.bots.filesFolder(botId), 'drafts')
+    mkdirSync(drafts)
+    writeFileSync(join(drafts, 'plan.md'), 'Day 1')
+    const text = 'Your plan: [plan.md](drafts/plan.md)'
+    await f.bots.service.chatAccept({ botId, text: 'move drafts to archive', clientRequestId: `move-${label}` })
+    steer.accepted(steer.take()!.token, { messageId: 't-1', text })
+    renameSync(drafts, join(f.bots.filesFolder(botId), 'archive'))
+    await finish(f, running.payload, 'completed', { text: text + added, messageId: 't-1' })
+    expect(chatOf(f, botId).filter((row) => row.activationId === message.activationId && row.author === 'bot').map((row) => row.text)).toEqual(replies)
+  })
+
+  it.each([
+    ['after its words', 'Your budget: [budget.csv](budget.csv)\n\n```mousse-applet\n{}\n```', 'Your budget: budget.csv\n\n[Applet]', '```mousse-applet\n{}\n```'],
+    ['before its words', '~~~ mousse-applet\n{}\n~~~\nThe same as a sheet: [budget.csv](budget.csv)', '[Applet]\nThe same as a sheet: budget.csv', '~~~ mousse-applet\n{}\n~~~']
+  ])('a reply with a file and an applet %s is posted at once, and its applet alone once the turn that publishes it ends', async (label, text, early, applet) => {
+    const { message } = await f.bots.service.chatAccept({ botId, text: 'Write a budget', clientRequestId: `budget-${label}` })
+    await flush()
+    const running = await start(f, message.activationId!)
+    const steer = running.prepared.steer!
+    steer.attached()
+    writeFileSync(join(f.bots.filesFolder(botId), 'budget.csv'), 'rent,1')
+    await f.bots.service.chatAccept({ botId, text: 'thanks', clientRequestId: `thanks-${label}` })
+    steer.accepted(steer.take()!.token, { messageId: 't-1', text })
+    const posted = () => chatOf(f, botId).filter((row) => row.activationId === message.activationId && row.author === 'bot')
+    expect(posted()).toMatchObject([{ text: early, attachments: [{ name: 'budget.csv' }] }])
+    await finish(f, running.payload, 'completed', { text, messageId: 't-1' })
+    expect(posted().map((row) => [row.text.split('\n\nApplet unavailable')[0]!.trim(), row.attachments?.length ?? 0])).toEqual([[early, 1], [applet, 0]])
+  })
+
+  it('a reply posted before the owner\'s next message whose file is missing keeps its words, and the turn\'s last reply says the file is missing', async () => {
+    const { message } = await f.bots.service.chatAccept({ botId, text: 'Write a plan', clientRequestId: 'plan-gone' })
+    await flush()
+    const running = await start(f, message.activationId!)
+    const steer = running.prepared.steer!
+    steer.attached()
+    await f.bots.service.chatAccept({ botId, text: 'when do we meet?', clientRequestId: 'meet-gone' })
+    steer.accepted(steer.take()!.token, { messageId: 't-1', text: 'Your plan covers three days: [plan.md](plan.md)' })
+    await finish(f, running.payload, 'completed', { text: 'At three.', messageId: 't-2' })
+    const [plan, last, ...more] = chatOf(f, botId).filter((row) => row.activationId === message.activationId && row.author === 'bot').map((row) => row.text)
+    expect(plan).toBe('Your plan covers three days: plan.md')
+    expect(last).toMatch(/deliver an attachment[\s\S]*At three\./)
+    expect(more).toEqual([])
+  })
+
+  it('a chat cleared while its turn took in the next message gets nothing more of that turn', async () => {
+    const { message } = await f.bots.service.chatAccept({ botId, text: 'Write a plan', clientRequestId: 'plan-cleared' })
+    await flush()
+    const { steer } = (await start(f, message.activationId!)).prepared
+    steer!.attached()
+    writeFileSync(join(f.bots.filesFolder(botId), 'plan.md'), 'Day 1')
+    await f.bots.service.chatAccept({ botId, text: 'and a quiz', clientRequestId: 'quiz-cleared' })
+    const { token } = steer!.take()!
+    await f.bots.service.chatClear(botId, 'local')
+    steer!.accepted(token, { messageId: 't-1', text: 'Your plan: [plan.md](plan.md)' })
+    expect(chatOf(f, botId)).toEqual([])
   })
 
   it('a reply the owner\'s next message reached is posted when the turn then fails', async () => {

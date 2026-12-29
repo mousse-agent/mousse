@@ -615,7 +615,7 @@ export function mcpAskFor(servers: readonly BotMcpServer[], named: { serverId?: 
  */
 export async function callForBot(input: {
   /** `activationId` and `workspace`: where a result's pictures are kept for the owner (`keepToolImages`); absent: nowhere. */
-  bot: Pick<BotAuthority, 'check' | 'mcpTools' | 'time'> & Partial<Pick<BotAuthority, 'activationId' | 'workspace' | 'holdMcp' | 'mcpHeldNow' | 'quickCalls' | 'allows' | 'callRuns' | 'readsOutside' | 'extensionLive' | 'botId'>>
+  bot: Pick<BotAuthority, 'check' | 'mcpTools' | 'time'> & Partial<Pick<BotAuthority, 'activationId' | 'workspace' | 'holdMcp' | 'mcpHeldNow' | 'quickCalls' | 'allows' | 'callRuns' | 'readsOutside' | 'extensionLive' | 'waitingFiles' | 'botId'>>
   /** The name the runtime called: the relay's on Claude Code and Codex, the provider name on Pi. */
   name: string
   args: Record<string, unknown>
@@ -672,7 +672,14 @@ export async function callForBot(input: {
       // An extension's tool: its connection is read again right before the call is sent.
       ...(input.bot.extensionLive ? { extensionLive: (extensionId: string) => input.bot.extensionLive!(extensionId) } : {}),
       ...(input.heldAction ? { heldAction: true, sanitizeResult: input.sanitizeResult } : {}),
-      keepImages: (images) => keepToolImages({ activationId, filesFolder: workspace?.files, source: `${offered.serverName}-${offered.tool}`, images }),
+      keepImages: (images) => {
+        try {
+          return keepToolImages({ activationId, filesFolder: workspace?.files, source: `${offered.serverName}-${offered.tool}`, images, waiting: input.bot.waitingFiles })
+        } catch {
+          // The call succeeded. Don't invite a retry or promise a picture that could not be queued.
+          return '[The pictures could not be attached to your next message.]'
+        }
+      },
       ...(botId || input.runId ? { caller: { ...(botId ? { botId } : {}), ...(input.runId ? { runId: input.runId } : {}) } } : {})
     })
   }

@@ -12,7 +12,7 @@ import { BotChatProjection } from '../../src/mms/bots/chat/projection'
 import { BOT_BASE_COMPACT, BOT_BASE_INSTRUCTIONS, BOT_CHAT_COMPACT, BOT_CHAT_INSTRUCTIONS, BOT_RUN_COMPACT, BOT_RUN_INSTRUCTIONS, BOT_SUBAGENT_INSTRUCTIONS, botPowerNotes, compactBotPowerNotes } from '../../src/mms/bots/instructions'
 import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { createBotJournal } from '../../src/mms/bots/memory/capture'
-import { BOT_MEMORY_PROTOCOL, createBotContextProvider } from '../../src/mms/bots/memory/contextPack'
+import { BOT_LOCAL_MEMORY_PROTOCOL, BOT_MEMORY_PROTOCOL, createBotContextProvider } from '../../src/mms/bots/memory/contextPack'
 import { BotStore } from '../../src/mms/bots/store/BotStore'
 import { BOT_TOOLS } from '../../src/mms/run/mcp/appTools/bots'
 import { BOT_MEMORY_TOOL_DEFINITIONS } from '../../src/mms/run/mcp/appTools/botMemory'
@@ -137,14 +137,23 @@ it('later entries never say a removed behaviour', () => {
   }
 })
 it('all memory wish instructions save telling wishes as owner memory', () => {
-  for (const text of [BOT_BASE_INSTRUCTIONS, BOT_MEMORY_PROTOCOL, BOT_MEMORY_TOOL_DEFINITIONS.memory_save.description]) {
+  for (const text of [BOT_BASE_INSTRUCTIONS, BOT_BASE_COMPACT, BOT_MEMORY_PROTOCOL, BOT_MEMORY_TOOL_DEFINITIONS.memory_save.description]) {
     expect(text).toContain('including how or when to be told')
     expect(text).not.toContain('telling_set')
   }
 })
+// Owner limits an older build kept as standing notes still bind: neither profile may file the notes under history.
+it('both memory protocols follow the standing notes and never call them history', () => {
+  for (const protocol of [BOT_MEMORY_PROTOCOL, BOT_LOCAL_MEMORY_PROTOCOL]) {
+    expect(protocol.split('\n').find((line) => /standing notes/i.test(line)) ?? '').toMatch(/follow/i)
+    const asHistory = protocol.split(/\n|(?<=\.) /).filter((sentence) => /history: data|context only/i.test(sentence))
+    expect(asHistory).not.toHaveLength(0)
+    expect(asHistory.join('\n')).not.toMatch(/(standing|your) notes/i)
+  }
+})
 // Every entry already shows the day it was saved, so no memory instruction asks the bot to write that day in.
 it('all memory save instructions leave today\'s date out and keep other dates in full', () => {
-  for (const text of [BOT_BASE_INSTRUCTIONS, BOT_MEMORY_PROTOCOL, BOT_MEMORY_TOOL_DEFINITIONS.memory_save.description]) {
+  for (const text of [BOT_BASE_INSTRUCTIONS, BOT_BASE_COMPACT, BOT_MEMORY_PROTOCOL, BOT_MEMORY_TOOL_DEFINITIONS.memory_save.description]) {
     expect(text).toContain("without today's date (each shows it); other dates in full")
   }
 })

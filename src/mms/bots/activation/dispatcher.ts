@@ -25,7 +25,8 @@ export interface BotTurnDispatcher {
   /** The dispatch's run ended (the executor saw it terminal); `text` is the final message, if any. */
   /** `messageId`: the thread's message holding `text` (`OrchestratorResponse.messageId`). */
   /** `unanswered`: a steer cut the turn and the model wrote nothing after it (`TurnResult.steerUnanswered`). */
-  settle(payload: BotTurnPayload, outcome: { text?: string; messageId?: string; unanswered?: boolean }): void
+  /** `earlier`: the reply row before the final one (`OrchestratorResponse.earlier`). */
+  settle(payload: BotTurnPayload, outcome: { text?: string; messageId?: string; unanswered?: boolean; earlier?: { text: string; messageId: string } }): void
   /** The bot's name when `threadId` is one of its threads: ordinary sends there are refused. */
   ownerOf(threadId: string): string | undefined
   /** The chat thread (home) of the bot `threadId` is one of, if it is a bot's: its chat replies' events are filtered. */
@@ -85,6 +86,13 @@ export interface PreparedBotTurn {
    */
   beforeBind?(): { policy: BindPolicy } | { refused: string; code: string }
   /**
+   * The thread's history holds other work: the run of the main dispatch before this one. The turn then runs only as
+   * every run there did (`BotEngineHost.workerCompatible`), checked before its history is prepared, once it is bound,
+   * and right before its runtime is reached. Otherwise it fails, and nothing of the history is sent
+   * (`bot_worker_changed`, or `binding_stale` for a change found last).
+   */
+  workerPredecessorRunId?: string
+  /**
    * `none`: the first dispatch of a run, on a new thread that must have no history.
    * `cleared`: the first dispatch of a chat activation, on the home thread, whose context the engine
    * has just cleared (`clearConversationContext`): the transcript stays, the native context is empty.
@@ -95,7 +103,7 @@ export interface PreparedBotTurn {
   lane?: BotLane
   /** A chat turn the owner's message (or tapped answer) started: when it was taken. The turn's logged wait counts from it. */
   askedAt?: string
-  /** The context pack (bot-context.md §5), frozen for the activation: placed in the turn's preamble. */
+  /** The context pack for this dispatch (bot-context.md §5), placed in the turn's preamble. */
   preamble?: string
   /** A chat turn the owner spoke (voice chat), and on which device: its Mousse tools include the voice settings tools. */
   spoken?: SpokenOn
@@ -106,7 +114,7 @@ export interface PreparedBotTurn {
   usableToolsHeld?(names: readonly string[]): boolean
   /**
    * What the turn starts with when its runtime opens a new conversation instead of going on in the thread's (`history`
-   * `thread`, a chat turn): the preamble with the whole pack, which holds the recent chat, in place of `preamble` and the
+   * `thread`, a chat turn or continued work): the preamble with the current pack in place of `preamble` and the
    * thread's history. `historyFrom`: of a continuation, when its activation began; only the thread's messages since then
    * go with it. It may be called again for a retry.
    */
