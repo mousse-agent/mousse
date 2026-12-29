@@ -304,8 +304,9 @@ async function check(name, act) {
     note(`passed  ${name}${more ? '  ' + more : ''}`)
     return true
   } catch (error) {
-    results.push({ name, passed: false, why: redact(error.message), ms: Date.now() - start })
-    note(`FAILED  ${name}: ${error.message}`)
+    const why = error instanceof Error ? error.message : JSON.stringify(error)
+    results.push({ name, passed: false, why: redact(why), ms: Date.now() - start })
+    note(`FAILED  ${name}: ${why}`)
     await picture('failed-' + results.length).catch(() => {})
     throw error
   }
@@ -341,10 +342,18 @@ try {
   let bNode
   await check('computer B signs in to the same account and both link automatically over hosted relay', async () => {
     await turnOnNetworking(desktopB)
-    const link = await desktopB.request('netEngine.plus.signIn', {})
+    const link = await until('computer B starts Mousse ID sign-in', 30_000, async () => {
+      try {
+        return await desktopB.request('netEngine.plus.signIn', {})
+      } catch (error) {
+        if (error?.code === 'peer_offline') return undefined
+        throw error
+      }
+    })
     const code = link.browserUrl || link.userCode
     if (!code) throw new Failed('computer B got no sign-in code')
     await proxy.approve(code)
+    note('computer B sign-in approved')
 
     await until('computer A lists computer B as an automatic same-account computer (connected)', 90_000, async () => {
       const status = await desktopA.request('netEngine.status', {})
@@ -452,7 +461,7 @@ try {
     return `${outcome}; addedCount=${added.length}`
   })
 } catch (error) {
-  note(`stopped: ${error.message}`)
+  note(`stopped: ${error instanceof Error ? error.message : JSON.stringify(error)}`)
 } finally {
   await desktopA.stop().catch((e) => note('desktopA stop failed: ' + e.message))
   await desktopB.stop().catch((e) => note('desktopB stop failed: ' + e.message))
