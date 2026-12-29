@@ -2,19 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "applet-input",
-      "session": "pc-0db3bc-3d57e7",
-      "machine": "pc-0db3bc",
-      "branch": "applet-input",
-      "paths": [
-        "src/renderer/components/applets",
-        "src/main/applets",
-        "src/shared/appletGuidance.ts"
-      ],
-      "claimedAt": "2026-12-28T05:46:58.505Z",
-      "expiresAt": "2026-12-28T07:46:58.505Z"
-    },
-    {
       "task": "bot-worked-time",
       "session": "pc-0db3bc-3547f5",
       "machine": "pc-0db3bc",
@@ -37,17 +24,6 @@
       ],
       "claimedAt": "2026-12-28T07:41:35.356Z",
       "expiresAt": "2026-12-28T09:41:35.356Z"
-    },
-    {
-      "task": "paused-resume",
-      "session": "pc-0db3bc-0be222",
-      "machine": "pc-0db3bc",
-      "branch": "paused-resume",
-      "paths": [
-        "src/mms/run/MessageQueue.ts"
-      ],
-      "claimedAt": "2026-12-27T22:55:41.628Z",
-      "expiresAt": "2026-12-28T07:39:50.827Z"
     },
     {
       "task": "quick-actions-leftovers",
@@ -76,6 +52,19 @@
       ],
       "claimedAt": "2026-12-28T09:13:00.162Z",
       "expiresAt": "2026-12-28T14:13:00.162Z"
+    },
+    {
+      "task": "skip-app-update",
+      "session": "pc-0db3bc-f3f3a9",
+      "machine": "pc-0db3bc",
+      "branch": "skip-app-update",
+      "paths": [
+        "src/renderer/components/downloads",
+        "src/renderer/stores/downloadsStore.ts",
+        "src/renderer/stores/updateStore.ts"
+      ],
+      "claimedAt": "2026-12-29T08:45:03.422Z",
+      "expiresAt": "2026-12-29T10:45:03.422Z"
     },
     {
       "task": "thread-picture-sizes",
