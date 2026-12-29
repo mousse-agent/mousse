@@ -1,6 +1,6 @@
 import type { ComputerResponderMethod } from '../../../shared/bridge/computerGroups'
 import type { RoutedReply } from '../../../shared/bridge/routed'
-import type { ResponderCalls, ResponderChange, ResponderComputer, ResponderComputerCalls, ResponderModel, ResponderPlace } from '../../../shared/groupResponders'
+import type { Responder, ResponderCalls, ResponderChange, ResponderComputer, ResponderComputerCalls, ResponderModel, ResponderPlace } from '../../../shared/groupResponders'
 import type { LlmProviderOption } from '../../../shared/settings'
 import type { ComputerGroupPeer, ComputerResponderService } from '../../bridge/routed/computerGroups'
 import { DomainRpcError } from '../../protocol/domainRegistry'
@@ -9,14 +9,19 @@ import type { GroupResponders } from './GroupResponders'
 import { refusal } from './responderWire'
 
 /**
- * A new Group bot on another of the person's computers. The computer that will run it makes it: it checks the person, the
- * access and the Group by itself, registers the bot with a key of its own and uses its own models. The asking computer
+ * A Group bot on another of the person's computers. The computer that runs it makes and changes it: it checks the person,
+ * the access and the Group by itself, registers the bot with a key of its own and uses its own models. The asking computer
  * sends only what was typed and chosen. Nothing ever runs on the asking computer instead.
  */
 
 /** What goes to the other computer. Its Group is named by `spaceId`: a `groupId` holds on one computer only. */
 type WirePlace = { spaceId: string; channelId: string; memberId: string }
 type WireSave = WirePlace & Pick<ResponderChange, 'name' | 'instructions' | 'instanceId' | 'model' | 'opId' | 'expectedRevision' | 'look'>
+type WireBot = WirePlace & { botId: string }
+/** A bot that is there keeps its name and its people. */
+type WireChange = WireBot & Omit<WireSave, 'name'>
+/** What is told of a bot. Whom it once let in is not. */
+type WireShown = Pick<Responder, 'name' | 'instructions' | 'instanceId' | 'model' | 'look' | 'state'>
 
 const CHOICES_MS = 15_000
 const SAVE_MS = 60_000
@@ -27,7 +32,7 @@ const codeOf = (error: unknown) => (error as { code?: unknown } | null)?.code
 export class ServedResponders implements ComputerResponderService {
   constructor(
     private readonly deps: {
-      responders: Pick<GroupResponders, 'available' | 'choicesAt' | 'save'>
+      responders: Pick<GroupResponders, 'available' | 'choicesAt' | 'list' | 'save' | 'pause'>
       /** This computer's own Group for a Space (`GroupService.joinedHere`). It never joins one for this. */
       joined(spaceId: string): { groupId?: string; joining: boolean }
       /** Whose bots this computer runs. */
@@ -44,7 +49,7 @@ export class ServedResponders implements ComputerResponderService {
     const account = this.deps.account()
     const still = () => !peer.lifetime.aborted && !!peer.evidence() && this.deps.account() === account
     if (!account || peer.agent !== false || peer.caller.starter !== peer.caller.node || !still()) throw refusal('not_available')
-    const { spaceId, ...asked } = structuredClone(raw) as WirePlace | WireSave
+    const { spaceId, ...asked } = structuredClone(raw) as WirePlace | WireSave | WireChange
     const { groupId, joining } = this.deps.joined(spaceId)
     if (!groupId) throw new DomainRpcError('not_in_group', 'This computer is not in this Group.', { joining })
     const place = { groupId, channelId: asked.channelId, memberId: asked.memberId }
@@ -53,8 +58,32 @@ export class ServedResponders implements ComputerResponderService {
       if (!still()) throw refusal('not_available')
       return choices
     }
+    if (method !== 'groups.computer.responders.save') return this.ofBot(method, place, asked as Omit<WireBot, 'spaceId'>, account, still)
     // Only its owner is on the list, and that grants nothing: who may ask it is chosen in the Group.
     return this.deps.responders.save({ ...(asked as Omit<WireSave, 'spaceId'>), ...place, account, allowed: [asked.memberId] }, still)
+  }
+
+  /** A bot this computer runs already, for its owner alone: the list has no other, and no personal bot. */
+  private async ofBot(method: ComputerResponderMethod, place: ResponderPlace, asked: Omit<WireBot, 'spaceId'>, account: string, still: () => boolean) {
+    const { responders } = this.deps
+    const { botId } = asked
+    if (method === 'groups.computer.responders.pause') return responders.pause({ ...place, botId, account })
+    const { bots, providers = [] } = await responders.list(place)
+    if (!still()) throw refusal('not_available')
+    const bot = bots.find((one) => one.botId === botId)
+    if (method === 'groups.computer.responders.read') {
+      if (!bot) return {}
+      const { name, instructions, instanceId, model, look, state } = bot
+      const shown: WireShown = { name, instructions, instanceId, model, state, ...(look ? { look } : {}) }
+      return { bot: shown, providers }
+    }
+    if (!bot) throw refusal('not_found')
+    const { name, allowed, everyone, followUp } = bot
+    const { opId, expectedRevision, instructions, instanceId, model, look } = asked as Omit<WireChange, 'spaceId'>
+    return responders.save({
+      ...place, account, botId, opId, expectedRevision, name, instructions, instanceId, model, allowed,
+      ...(everyone ? { everyone } : {}), ...(followUp ? { followUp } : {}), ...(look ? { look } : {})
+    }, still)
   }
 }
 
@@ -78,7 +107,7 @@ const AWAY = new Set<unknown>(['computer_offline', 'computer_connecting', 'compu
 /** These say that this try did nothing, not what became of an earlier one. */
 const NOT_ASKED = new Set<unknown>(['peer_offline', 'not_available', 'not_in_group'])
 /** The other computer said no, and made nothing. Any other answer leaves it open. */
-const REFUSED = new Set<unknown>(['access_denied', 'forbidden', 'stale_revision', 'invalid_params', 'invalid_request', 'name_unavailable', 'limit', 'id_conflict', 'unsupported'])
+const REFUSED = new Set<unknown>(['not_found', 'access_denied', 'forbidden', 'stale_revision', 'invalid_params', 'invalid_request', 'name_unavailable', 'limit', 'id_conflict', 'unsupported'])
 /** Its secure storage failed, perhaps after the Group took the bot. The same request finishes it. */
 const SEALED = new Set<unknown>(['unprotected', 'storage_unavailable'])
 
@@ -97,6 +126,18 @@ function offered(value: unknown): { providers: LlmProviderOption[]; suggested?: 
   return { providers: listed, ...(suggested && start ? { suggested: { instanceId: suggested.instanceId, model: suggested.model } } : {}) }
 }
 
+const STATES = new Set<unknown>(['ready', 'connecting', 'paused', 'unavailable', 'not_set_up'] satisfies Responder['state'][])
+const words = (value: unknown, most: number): value is string => typeof value === 'string' && value.length <= most
+/** The bot as that computer has it, or undefined where it doesn't run it. */
+function shown(value: unknown, botId: string, memberId: string, computer: NonNullable<Responder['computer']>): Responder | undefined {
+  const { bot } = (value ?? {}) as { bot?: WireShown }
+  if (bot === undefined) return
+  const { name, instructions, instanceId, model, look, state } = bot ?? {}
+  if (!text(name) || !words(instructions, 2000) || !words(instanceId, 512) || !words(model, 512) || !STATES.has(state) ||
+      (look !== undefined && !words(look, 64))) throw refusal('not_available')
+  return { botId, name, instructions, instanceId, model, state, allowed: [memberId], ...(look ? { look } : {}), computer }
+}
+
 export class ComputerResponders {
   /** Requests whose outcome is not known, and the computer each went to. */
   private readonly uncertain = new Map<string, string>()
@@ -107,8 +148,53 @@ export class ComputerResponders {
     return this.deps.local.list(place)
   }
 
-  pause(input: ResponderCalls['groups.responders.pause'][0]): Promise<Record<string, never>> {
-    return this.deps.local.pause(input)
+  /** Repeated, it changes nothing, so a lost answer only means to look again. */
+  async pause(input: Input<'groups.responders.pause'>): Promise<Record<string, never>> {
+    const { node, ...asked } = input
+    if (!node) return this.deps.local.pause(asked)
+    const { account, wire } = this.bound(node, asked)
+    if (asked.account !== account) throw refusal('stale_revision')
+    await this.ask(node, 'groups.computer.responders.pause', { ...wire, botId: asked.botId }, CHOICES_MS)
+    return {}
+  }
+
+  /**
+   * Which of the person's other computers runs a bot. All are asked at once and none is waited for once one says that it
+   * does. One that has the bot's key but was never set up counts only when no other runs it.
+   */
+  async find({ botId, ...place }: Input<'groups.responders.find'>): Promise<Output<'groups.responders.find'>> {
+    const { computers } = await this.computers(place)
+    const unchecked: ResponderComputer[] = []
+    let found: { bot: Responder; providers: LlmProviderOption[] } | undefined
+    await new Promise<void>((done) => {
+      let left = computers.length
+      if (!left) done()
+      for (const computer of computers)
+        void this.lookOn(computer, place, botId).then((there) => {
+          if (there && 'unavailable' in there) unchecked.push(there)
+          else if (there && (!found || found.bot.state === 'not_set_up')) found = there
+          if (!--left || (found && found.bot.state !== 'not_set_up')) done()
+        })
+    })
+    return found ? { ...found } : unchecked.length ? { unchecked: [...unchecked] } : {}
+  }
+
+  private async lookOn(computer: ResponderComputer, place: ResponderPlace, botId: string) {
+    const { node, name, unavailable } = computer
+    if (unavailable) return { ...computer, unavailable }
+    try {
+      const { wire, same } = this.bound(node, place)
+      const reply = await this.ask(node, 'groups.computer.responders.read', { ...wire, botId }, CHOICES_MS)
+      if (!same()) throw refusal('stale_revision')
+      const bot = shown(reply, botId, place.memberId, { id: node, name })
+      return bot && { bot, providers: offered(reply).providers }
+    } catch (error) {
+      const code = codeOf(error)
+      if (code === 'not_in_group') return
+      return code === 'peer_offline'
+        ? { node, name, offline: true as const, unavailable: `${name} is offline.` }
+        : { node, name, unavailable: `${name} can’t be asked now. It may need an update.` }
+    }
   }
 
   /** The person's other computers, as New bot lists them. None for a self-hosted Group: each computer is its own member there. */
@@ -142,23 +228,26 @@ export class ComputerResponders {
     const went = this.uncertain.get(opId)
     if (went !== undefined && went !== node) throw refusal('id_conflict')
     if (!node) return this.deps.local.save(change)
-    // Only a new bot, with nobody but its owner on the list. One that is there is changed on the computer that runs it.
-    if (change.botId || change.followUp || change.everyone || change.allowed.length !== 1 || change.allowed[0] !== change.memberId) throw refusal('invalid_params')
+    // With nobody but its owner on the list. That computer keeps the name and the people of a bot it runs already.
+    if (change.followUp || change.everyone || change.allowed.length !== 1 || change.allowed[0] !== change.memberId) throw refusal('invalid_params')
     const { account, wire, same } = this.bound(node, change, went !== undefined)
     if (change.account !== account) throw refusal('stale_revision')
-    const { name, instructions, instanceId, model, expectedRevision, look } = change
-    const sent: WireSave = { ...wire, name, instructions, instanceId, model, opId, expectedRevision, ...(look ? { look } : {}) }
+    const { botId: changed, name, instructions, instanceId, model, expectedRevision, look } = change
+    const set = { ...wire, instructions, instanceId, model, opId, expectedRevision, ...(look ? { look } : {}) }
+    const [method, sent]: [ComputerResponderMethod, WireSave | WireChange] = changed
+      ? ['groups.computer.responders.change', { ...set, botId: changed }]
+      : ['groups.computer.responders.save', { ...set, name }]
     this.uncertain.set(opId, node)
     let botId: unknown
     try {
-      botId = ((await this.ask(node, 'groups.computer.responders.save', sent, SAVE_MS)) as { botId?: unknown } | null)?.botId
+      botId = ((await this.ask(node, method, sent, SAVE_MS)) as { botId?: unknown } | null)?.botId
     } catch (error) {
       const code = codeOf(error)
       if (!REFUSED.has(code) && !SEALED.has(code) && (went !== undefined || !NOT_ASKED.has(code))) throw refusal('outcome_uncertain')
       if (!SEALED.has(code)) this.uncertain.delete(opId)
       throw error
     }
-    if (typeof botId !== 'string' || !/^[a-f0-9]{32}$/.test(botId)) throw refusal('outcome_uncertain')
+    if (typeof botId !== 'string' || !/^[a-f0-9]{32}$/.test(botId) || (changed && botId !== changed)) throw refusal('outcome_uncertain')
     this.uncertain.delete(opId)
     // It was made for whoever asked. Another person who signed in here meanwhile is told nothing of it.
     if (!same()) throw refusal('stale_revision')
