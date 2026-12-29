@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { ArrowUp, Check, CircleAlert, CircleCheck, Copy, Download, Info, Laptop, Loader2, Mic, Monitor, RotateCcw, Server, Settings, SkipForward, VolumeHigh, X, type LucideIcon } from '../../lib/icons'
+import { ArrowUp, Check, CircleAlert, CircleCheck, Copy, Download, Info, Laptop, Loader2, Mic, Monitor, RotateCcw, Server, Settings, VolumeHigh, X, type LucideIcon } from '../../lib/icons'
 import { FloatingPortal, useFloatingPosition, type FloatingPlacement } from '../../lib/floatingLayer'
 import { ProviderIcon } from '../../lib/providerIcons'
 import { turnable } from '../../lib/turning'
@@ -247,10 +247,7 @@ export function DownloadsList({ entries, target, plan, computers, notesOpen, onT
   const behind = entries.find((entry) => entry.kind === 'computers')
   const releaseAction = section && !notApplied && (
     own?.phase === 'available'
-      ? <>
-          <SkipUpdate onSkipped={onHide} />
-          <IconAction label="Download update" accent onClick={() => void updateActions.download()}><Download size={14} /></IconAction>
-        </>
+      ? <IconAction label="Download update" accent onClick={() => void updateActions.download()}><Download size={14} /></IconAction>
       : own?.phase === 'ready' && !own.error
         ? <button type="button" className="downloads-btn" onClick={onInstall}>Restart to update</button>
         : undefined
@@ -265,6 +262,7 @@ export function DownloadsList({ entries, target, plan, computers, notesOpen, onT
             notesOpen={notesOpen}
             onToggleNotes={onToggleNotes}
             action={releaseAction}
+            skip={own?.phase === 'available' && <SkipUpdate onSkipped={onHide} />}
             close={behind && own?.phase !== 'available' && <ModalClose label="Hide until a newer version" onClose={() => {
               downloadsActions.dismiss(behind.id)
               onHide?.()
@@ -366,10 +364,10 @@ function IconAction({ label, onClick, accent, children }: { label: string; onCli
 /** Leaves this version out of the list until a newer one; Settings still offers it. */
 function SkipUpdate({ onSkipped }: { onSkipped?: () => void }) {
   return (
-    <IconAction label="Skip this version" onClick={() => {
+    <button type="button" className="update-notes-toggle downloads-skip" title="You can still install it from Settings" onClick={() => {
       downloadsActions.skipUpdate()
       onSkipped?.()
-    }}><SkipForward size={14} /></IconAction>
+    }}>Skip this version</button>
   )
 }
 
@@ -395,7 +393,7 @@ function CommandLine({ command }: { command: string }) {
  * The version the computers update to, once, above them, with what it brings: the newest release's first items, the
  * rest on request. Only an update offered here has notes. `close` sits in the header's top-right corner, as a dialog's.
  */
-function UpdateRelease({ target, notesOpen, onToggleNotes, action, close }: { target?: string; notesOpen: boolean; onToggleNotes: () => void; action?: ReactNode; close?: ReactNode }) {
+function UpdateRelease({ target, notesOpen, onToggleNotes, action, skip, close }: { target?: string; notesOpen: boolean; onToggleNotes: () => void; action?: ReactNode; skip?: ReactNode; close?: ReactNode }) {
   const offered = useUpdateStore((s) => Boolean(target && s.availableVersion === target))
   const notes = useUpdateStore((s) => s.releaseNotes)
   const omitted = useUpdateStore((s) => s.omittedReleaseCount)
@@ -410,6 +408,7 @@ function UpdateRelease({ target, notesOpen, onToggleNotes, action, close }: { ta
         </header>
       )}
       {offered && <ReleaseNotes state={{ releaseNotes: notes, omittedReleaseCount: omitted }} clip={RELEASE_CLIP} expanded={notesOpen} onToggle={onToggleNotes} />}
+      {skip}
     </section>
   )
 }
@@ -463,7 +462,8 @@ function DownloadRow({ entry, releaseAbove, notesOpen, onToggleNotes, onInstall,
   const actions: ReactNode[] = []
   if (update) {
     const hasNotes = Boolean(notes?.some((group) => group.items.length > 0))
-    if (hasNotes && !releaseAbove && entry.phase !== 'installing') {
+    // Skip is under the notes, so an update without notes opens too.
+    if ((hasNotes || entry.phase === 'available') && !releaseAbove && entry.phase !== 'installing') {
       actions.push(
         <button key="notes" type="button" className={`downloads-icon-btn${notesOpen ? ' pressed' : ''}`}
           title="What's changed" aria-label="What's changed" aria-expanded={notesOpen} onClick={onToggleNotes}>
@@ -472,7 +472,6 @@ function DownloadRow({ entry, releaseAbove, notesOpen, onToggleNotes, onInstall,
       )
     }
     if (entry.phase === 'available') {
-      actions.push(<SkipUpdate key="skip" onSkipped={onHide} />)
       actions.push(<IconAction key="download" label="Download update" accent onClick={() => void updateActions.download()}><Download size={14} /></IconAction>)
     } else if (entry.phase === 'failed') {
       actions.push(<IconAction key="retry" label="Try again" onClick={() => downloadsActions.retry(entry)}><RotateCcw size={14} /></IconAction>)
@@ -513,6 +512,7 @@ function DownloadRow({ entry, releaseAbove, notesOpen, onToggleNotes, onInstall,
       </div>
       {offer?.manual && offer.command && entry.phase === 'available' && <CommandLine command={offer.command} />}
       {update && !releaseAbove && notesOpen && notes && <ReleaseNotes state={{ releaseNotes: notes, omittedReleaseCount: omitted }} />}
+      {update && !releaseAbove && notesOpen && entry.phase === 'available' && <SkipUpdate onSkipped={onHide} />}
     </li>
   )
 }

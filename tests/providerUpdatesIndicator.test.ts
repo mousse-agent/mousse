@@ -35,8 +35,8 @@ const seed = (entries: DownloadEntry[]) => {
   useDownloadsStore.setState({ entries })
   Object.assign(useDownloadsStore.getInitialState(), { entries })
 }
-const list = (entries: DownloadEntry[]) => renderToStaticMarkup(createElement(DownloadsList, {
-  entries, notesOpen: false, onToggleNotes: () => undefined, onInstall: () => undefined, onOpen: () => undefined
+const list = (entries: DownloadEntry[], notesOpen = false) => renderToStaticMarkup(createElement(DownloadsList, {
+  entries, notesOpen, onToggleNotes: () => undefined, onInstall: () => undefined, onOpen: () => undefined
 }))
 const op = (patch: Partial<ProviderOperationEvent> & Pick<ProviderOperationEvent, 'phase'>): ProviderOperationEvent =>
   ({ operationId: 'op-1', instanceId: 'claude', kind: 'update', ...patch }) as ProviderOperationEvent
@@ -121,11 +121,11 @@ describe('Skip', () => {
       entries, target, computers: [computer('self', 'This'), computer('b', 'Laptop')], notesOpen: false, onToggleNotes: () => undefined, onInstall: () => undefined, onOpen: () => undefined
     }))
     const html = shown([...useDownloadsStore.getState().entries, behind], '1.1.0')
-    expect(html.match(/aria-label="Skip this version"/g)).toHaveLength(1)
+    expect(html.match(/>Skip this version</g)).toHaveLength(1)
     expect(html).not.toContain('Hide until a newer version')
     downloadsActions.skipUpdate()
     const after = shown([behind], '1.0.0')
-    expect(after).not.toContain('aria-label="Skip this version"')
+    expect(after).not.toContain('>Skip this version<')
     expect(after).toContain('Hide until a newer version')
   })
 
@@ -135,7 +135,10 @@ describe('Skip', () => {
     vi.stubGlobal('window', { mousse: { updates: { download } }, localStorage: { getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => saved.set(key, value) } })
     offer({})
     expect(rows()).toEqual(['update:available:1.1.0'])
-    expect(list(useDownloadsStore.getState().entries)).toContain('aria-label="Skip this version"')
+    // Only once the row's details are open, with or without notes.
+    expect(list(useDownloadsStore.getState().entries)).toContain('aria-expanded="false"')
+    expect(list(useDownloadsStore.getState().entries)).not.toContain('>Skip this version<')
+    expect(list(useDownloadsStore.getState().entries, true)).toContain('>Skip this version<')
     downloadsActions.skipUpdate()
     expect(rows()).toEqual([])
     // The next check finds the same version, and Update all leaves it alone.
