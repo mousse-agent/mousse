@@ -3,7 +3,7 @@ import {
   normalizePermissionMode,
   type PermissionMode
 } from '../../../shared/permissionMode'
-import { opensThreads } from '../../../shared/jobMode'
+import { opensThreadEachRun, opensThreads } from '../../../shared/jobMode'
 import type { ModelOverride } from '../../../shared/providerInstances'
 import type { LlmProviderOption } from '../../../shared/settings'
 import type {
@@ -59,7 +59,10 @@ export interface JobDraft {
   /** The mode of the threads it opens (`ScheduledJob.permissionMode`); `''` when none is picked. */
   permissionMode: '' | PermissionMode
   projectId: string
+  /** `''`: a thread of its own, or a new one each run (`eachRun`). */
   threadId: string
+  /** With no thread chosen: each run gets a new thread, instead of one the automation keeps. */
+  eachRun: boolean
   workspaceKind: WorkspaceKind
   worktreePath: string
   /** When the person hears about a run. */
@@ -87,6 +90,7 @@ export function newDraft(): JobDraft {
     permissionMode: '',
     projectId: '',
     threadId: '',
+    eachRun: false,
     workspaceKind: 'project',
     worktreePath: '',
     tellMe: DEFAULT_TELL_ME
@@ -108,10 +112,20 @@ export function draftFromJob(job: ScheduledJob): JobDraft {
     permissionMode: job.permissionMode ? normalizePermissionMode(job.permissionMode) : '',
     projectId: job.projectId ?? '',
     threadId: job.threadId ?? '',
+    eachRun: opensThreadEachRun(job),
     workspaceKind: job.workspace?.kind ?? 'project',
     worktreePath: job.workspace?.kind === 'worktree' ? job.workspace.path : '',
     tellMe: tellMeOf(job)
   }
+}
+
+/** The Thread field's choice of a new thread each run, beside the threads' ids and `''` (its own thread). */
+export const EACH_RUN = 'each_run'
+
+/** What a pick in the Thread field changes. A new worktree each run goes only with a new thread each run. */
+export function pickThread(draft: JobDraft, value: string): Partial<JobDraft> {
+  if (value === EACH_RUN) return { threadId: '', eachRun: true }
+  return { threadId: value, eachRun: false, ...(value === '' && draft.workspaceKind === 'newWorktree' ? { workspaceKind: 'project' as const } : {}) }
 }
 
 /** A job on an existing worktree runs on the thread that owns it, so its thread is not a choice. */
@@ -120,7 +134,7 @@ export const threadIsChosen = (draft: JobDraft): boolean => draft.workspaceKind 
 /** The workspace field applies to a job with a project that does not run on a thread of its own choosing. */
 export const showsWorkspace = (draft: JobDraft): boolean => draft.projectId !== '' && !threadIsChosen(draft)
 
-/** Whether the job opens a thread for each run, whose mode is picked here; in a thread it runs in that thread's. */
+/** Whether the job makes its own threads, whose mode is picked here; in a chosen one it runs in that thread's. */
 export const holdsMode = (draft: JobDraft): boolean => opensThreads({ threadId: draft.threadId || undefined, workspace: workspaceOf(draft) })
 
 /** The mode of the thread the job runs in; undefined when the form can't tell which one, or it isn't in the list. */
@@ -239,10 +253,11 @@ export function patchOf(initial: JobDraft, draft: JobDraft): ScheduledJobPatch {
   if (workspace?.kind === 'worktree') {
     // The worktree's owner is worked out again from its path, so the old thread must not travel with a new path.
     if (workspaceChanged) patch.threadId = null
-  } else if (draft.threadId !== initial.threadId) {
+  } else {
     // Leaving a worktree job drops the thread it owned; the editor clears it from the draft.
-    patch.threadId = draft.threadId || null
-    patch.createThread = draft.threadId === ''
+    if (draft.threadId !== initial.threadId) patch.threadId = draft.threadId || null
+    // A new worktree each run means a new thread each run: leaving it, the choice is written down.
+    if (!draft.threadId && (workspaceChanged || draft.eachRun !== initial.eachRun)) patch.newThreadEachRun = draft.eachRun
   }
   return patch
 }

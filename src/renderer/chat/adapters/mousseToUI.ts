@@ -446,7 +446,6 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
   // Last emitted assistant text + whether its source was still streaming.
   // Reset by any non-text push so folds only ever span consecutive rows.
   let lastAssistantText: { text: string; streaming: boolean } | null = null
-  let seenUserPrompt = false
   for (const msg of messages) {
     if (msg.hidden) continue
 
@@ -719,10 +718,8 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
     if (!displayText.trim() && !msg.images?.length && extraFiles.length === 0 && references.length === 0 && !subagentNotice && !backgroundNotice && !settleNotice && !handed.length) {
       continue
     }
-    if (msg.role === 'user' && !seenUserPrompt && !subagentNotice && !backgroundNotice && !settleNotice) {
-      seenUserPrompt = true
-      base.metadata = { ...(base.metadata as object | undefined), firstUser: true }
-    }
+    // An automation's prompt, which nobody typed.
+    if (msg.role === 'user' && msg.scheduled) base.metadata = { ...(base.metadata as object | undefined), automation: true }
     // Fold exact-duplicate consecutive assistant text (provider double-adds,
     // persisted twins). Both sides must be settled: a streaming partial can
     // legitimately equal its predecessor transiently.

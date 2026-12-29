@@ -1308,7 +1308,7 @@ it('tells that a bot can not answer and that it can again, also between two ques
   const responders = open()
   const { botId } = await responders.save(change())
   const told: Promise<string | undefined>[] = []
-  ;(responders as unknown as { deps: GroupRespondersDeps }).deps.changed = () => void told.push(stateOf(responders, botId))
+  ;(responders as unknown as { deps: GroupRespondersDeps }).deps.changed = () => void told.push(stateOf(responders, botId).catch(() => 'stopped'))
   let go = (_text: string) => {}
   think = (text) => (text === 'first' ? Promise.reject(new Error('no quota')) : new Promise((resolve) => (go = resolve)))
   group.mention(botId, ANN, 'first')

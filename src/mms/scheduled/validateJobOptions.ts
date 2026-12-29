@@ -54,14 +54,13 @@ export function scheduledJobOptionsDepsFrom(sources: ScheduledJobOptionsSources)
 /** The fields of a job these checks read; the caller passes the job as it would be after the change. */
 export type ScheduledJobOptionsInput = Pick<ScheduledJob, 'threadId' | 'projectId' | 'selection' | 'workspace'>
 
-/** The thread that owns a ready worktree at `path`, among the threads of one project. */
+/** The thread that owns a ready worktree at `path`, among the threads of one project; an archived one when no other does. */
 export function findWorktreeOwner(
   threads: Thread[],
   path: string,
   loadWorkspace: (threadId: string) => ThreadWorkspaceMetadata | undefined
 ): Thread | undefined {
-  for (const thread of threads) {
-    if (thread.archivedAt) continue
+  for (const thread of [...threads.filter((entry) => !entry.archivedAt), ...threads.filter((entry) => entry.archivedAt)]) {
     let workspace: ThreadWorkspaceMetadata | undefined
     try {
       workspace = loadWorkspace(thread.id)
