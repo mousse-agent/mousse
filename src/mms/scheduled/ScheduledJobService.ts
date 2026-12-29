@@ -19,6 +19,7 @@ import {
   TICKER_INTERVAL_MS,
   recordTickerHeartbeat,
   readTickerHeartbeat,
+  occurrenceResultOfRun,
   type ScheduledRunDetails,
   type SchedulerDowntime,
   starterOfOccurrence
@@ -64,6 +65,7 @@ export interface ScheduledRunLedger {
   begin(input: { jobId: string; jobName: string; occurrenceKey: string; projectId?: string; botId?: string; activationId?: string; state?: 'queued' | 'running' }): unknown
   update(jobId: string, occurrenceKey: string, patch: { threadId?: string; engineRunId?: string; turnId?: string; state?: InboxRunState; until?: string }): void
   finish(input: { jobId: string; occurrenceKey: string; jobName?: string; projectId?: string; botId?: string; failed: boolean; silent?: boolean; error?: string; threadId?: string }): { level?: RunLevel; summary?: string }
+  openEngineRuns(): Array<{ jobId: string; occurrenceKey: string; engineRunId: string }>
 }
 
 /** How often stored webhook payloads nothing references are swept. */
@@ -586,6 +588,7 @@ export class ScheduledJobService extends EventEmitter {
   occurrenceSettled(event: ScheduledOccurrenceSettled): void {
     try {
       const before = this.store.getJob(event.jobId)
+      if (!before) return this.endRunsOfDeletedJobs()
       const threadId = before?.pendingOccurrence?.occurrenceKey === event.occurrenceKey ? before.pendingOccurrence.threadId : before?.runClaim?.threadId
       const silent = event.status === 'ok' && typeof event.text === 'string' && isSilentOutput(event.text)
       const job = this.store.completeOccurrence(
@@ -604,6 +607,22 @@ export class ScheduledJobService extends EventEmitter {
     } catch (error) {
       this.lastTickError = error instanceof Error ? error.message : String(error)
     }
+  }
+
+  /**
+   * A job deleted while it ran, often by its own agent once its work was done, holds no occurrence any more to settle:
+   * its run ends in the inbox when the Run Engine says it did.
+   */
+  private endRunsOfDeletedJobs(): void {
+    this.record('finish of a deleted job', (ledger) => {
+      for (const { jobId, occurrenceKey, engineRunId } of ledger.openEngineRuns()) {
+        if (this.store.getJob(jobId)) continue
+        const view = this.store.probeRun(engineRunId)
+        if (view === 'unavailable' || (view !== 'absent' && !TERMINAL_RUN_STATUSES.has(view.status))) continue
+        const { status, error } = occurrenceResultOfRun(view === 'absent' ? { status: 'interrupted' } : view)
+        ledger.finish({ jobId, occurrenceKey, failed: status !== 'ok', ...(error ? { error } : {}) })
+      }
+    })
   }
 
   /** A per-run thread that is done leaves the sidebar and stops counting toward the job's cap; only a thread this job made is touched. */
@@ -766,6 +785,7 @@ export class ScheduledJobService extends EventEmitter {
       // Jobs this process is already running are not claimed again, and a catch-up after downtime starts a few
       // runs per tick, not every overdue job in the same second; the rest stay due and follow shortly.
       this.sweepWebhookPayloadsIfDue()
+      this.endRunsOfDeletedJobs()
       let saved = false
       const dueJobs = this.store.claimDueJobs(tickAt, { limit: MAX_STARTS_PER_TICK, skipJobIds: new Set(this.inFlight.keys()), ...(this.downtime ? { downtime: this.downtime } : {}), onSaved: () => { saved = true } })
       // What the tick changed (a job that ended at its time, a timed pause that ended, a claim) is told like any other change.

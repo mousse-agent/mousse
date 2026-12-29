@@ -99,8 +99,9 @@ export const GROUPS: ReadonlyArray<[GroupKey, string]> = [['running', 'Running']
 /** The rows as the list shows them, group by group: what the arrow keys walk. */
 export const inOrder = (rows: readonly MailRow[]): MailRow[] => GROUPS.flatMap(([key]) => rows.filter((row) => row.group === key))
 
-/** What a run says in one line: the step it is on, then its result, or why it went wrong. */
+/** What a run says in one line: what it asks, the step it is on, then its result, or why it went wrong. */
 export function runLine(run: InboxRun): string {
+  if (asks(run)) return run.summary ?? 'Waiting for you'
   if (run.state === 'queued') return 'Waiting to start'
   if (run.state === 'waiting_computer') return 'Waiting for its computer'
   if (run.state === 'paused_usage') return 'Waiting for the usage limit'
@@ -116,19 +117,13 @@ export interface ShownStep {
   at?: string
 }
 
-/**
- * The checklist of a run: its own steps, and where it waits for the person, a step that says so. A run going on that
- * named none has one, for what it does now; an ended one has none.
- */
+/** The checklist of a run: its own steps, and where it waits for the person, a step that says so. */
 export function shownSteps(run: InboxRun): ShownStep[] {
   const steps: ShownStep[] = [...(run.steps ?? [])]
+  if (!steps.length || !asks(run)) return steps
   const doing = steps.findIndex((step) => step.state === 'doing')
-  if (asks(run)) {
-    if (doing >= 0) steps[doing] = { ...steps[doing]!, state: 'ask' }
-    else if (steps.length || !run.endedAt) steps.splice(reached(steps) + 1, 0, { text: 'Waiting for you', state: 'ask' })
-  } else if (!run.endedAt && doing < 0) {
-    steps.splice(reached(steps) + 1, 0, { text: runLine(run), state: 'doing' })
-  }
+  if (doing >= 0) steps[doing] = { ...steps[doing]!, state: 'ask' }
+  else steps.splice(reached(steps) + 1, 0, { text: 'Waiting for you', state: 'ask' })
   return steps
 }
 

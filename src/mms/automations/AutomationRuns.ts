@@ -381,6 +381,12 @@ export class AutomationRuns {
     return this.get(id)!
   }
 
+  /** Runs that are not over here and have a run of the Run Engine, which says when they are. */
+  openEngineRuns(): Array<{ jobId: string; occurrenceKey: string; engineRunId: string }> {
+    return this.rows('SELECT job_id, occurrence_key, engine_run_id FROM runs WHERE ended_at IS NULL AND engine_run_id IS NOT NULL')
+      .map((row) => ({ jobId: String(row.job_id), occurrenceKey: String(row.occurrence_key), engineRunId: String(row.engine_run_id) }))
+  }
+
   /** Open bot runs still need settlement even after their automation has been removed. */
   openBotRuns(): Array<{ jobId: string; botId: string; activationId: string }> {
     return this.rows('SELECT job_id, bot_id, activation_id FROM runs WHERE ended_at IS NULL AND bot_id IS NOT NULL AND activation_id IS NOT NULL')

@@ -850,7 +850,8 @@ describe('scheduled jobs run as turns', () => {
           finish: (input) => {
             runs.report({ threadId: thread.id }, { level: 'needs_you', summary: 'Pin or patch?' })
             return runs.finish(input)
-          }
+          },
+          openEngineRuns: () => runs.openEngineRuns()
         })
         const asks = () => runs.list().runs.map((run) => openForPerson(run))
         const ran = async (times: number) => {
@@ -869,6 +870,39 @@ describe('scheduled jobs run as turns', () => {
         expect(states.at(-1)).toBe('running')
         await waitFor(() => runs.get(asked!.id)?.state === 'done', 'the answered run to end')
         expect(runs.get(asked!.id)!.endedAt! > asked!.endedAt!).toBe(true)
+      } finally {
+        runs.close()
+      }
+    })
+  })
+
+  describe('an automation its own run deletes', () => {
+    it('ends that run in the inbox when its turn ends, and at the next tick one that was left going', async () => {
+      const remove: Array<() => void> = []
+      const w = boot([claudeAdapter(() => { remove.shift()!(); return 'The Mac build is out.' })])
+      const runs = new AutomationRuns({ profileHome: fx.home })
+      try {
+        const run = async (name: string) => {
+          const job = addJob(w, { name, projectId: projectOf(w).id, selection: CLAUDE })
+          remove.push(() => w.service.deleteJob(job.id))
+          await runNow(w, job)
+          const turn = () => w.engine.listRuns(runs.list().runs.find((entry) => entry.jobName === name)?.threadId ?? '')[0]
+          await waitFor(() => turn()?.status === 'completed', 'the turn to end')
+          expect(w.jobs.getJob(job.id)).toBeUndefined()
+        }
+        w.service.setRunLedger(runs)
+        await run('Retry')
+        await waitFor(() => Boolean(runs.list().runs[0]?.endedAt), 'the run to end')
+        expect(runs.list().runs[0]).toMatchObject({ jobName: 'Retry', state: 'done' })
+
+        // As one that ended with nobody to say so: a restart, or a version that did not.
+        w.service.setRunLedger({ begin: (input) => runs.begin(input), update: (...change) => runs.update(...change), finish: (input) => runs.finish(input), openEngineRuns: () => [] })
+        await run('Left')
+        const left = () => runs.list().runs.find((entry) => entry.jobName === 'Left')
+        expect(left()).toMatchObject({ state: 'running' })
+        w.service.setRunLedger(runs)
+        await w.tick()
+        expect(left()).toMatchObject({ state: 'done' })
       } finally {
         runs.close()
       }
