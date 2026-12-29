@@ -1,8 +1,8 @@
 import { useContext, useLayoutEffect, useMemo, useRef, type FocusEvent, type MouseEvent, type ReactNode } from 'react'
 import { ChevronDown, Pencil } from '../lib/icons'
-import { PullRequestMarkdown, openExternalUrl } from './PullRequestMarkdown'
+import { PullRequestMarkdown } from './PullRequestMarkdown'
 import { JumpContext, useKept } from './pullRequestPanelMemory'
-import { PANEL_LIMITS, commentText, showFirst, showLast } from './pullRequestPanelLogic'
+import { PANEL_LIMITS, commentText, openExternalUrl, showFirst, showLast } from './pullRequestPanelLogic'
 
 /**
  * A list that draws some of its items and gives the rest on request, so a pull request with thousands of remarks stays

@@ -37,7 +37,7 @@ import { parseGitHubPage, routeLink } from '../utils/chatLinks'
 import { useGitActionRunner } from './git/useGitActionRunner'
 import type { RowMenuItem } from './integrations/RowMenu'
 import { isWatchOnlyThread } from './NativeHelperNotice'
-import { RemarkLinksContext, openExternalUrl, type RemarkLinks } from './PullRequestMarkdown'
+import { RemarkLinksContext, type RemarkLinks } from './PullRequestMarkdown'
 import { RemarkMediaProvider } from './PullRequestMedia'
 import { IssueBody } from './IssuePanel'
 import { DescriptionEditor, TitleInput, useTextEditing, type TextDraft } from './PullRequestEdit'
@@ -63,6 +63,7 @@ import { PullRequestConfirm, pullRequestActions } from './sideCard/PullRequestCo
 import { pageThreads, remarkAt, sameAddress, threadHolds } from './pullRequestActivityLogic'
 import {
   commentFileLink,
+  openExternalUrl,
   pullRequestPanelState,
   pullRequestQuestionIdentity,
   relativeTime,

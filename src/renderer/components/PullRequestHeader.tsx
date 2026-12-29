@@ -8,10 +8,9 @@ import {
 import { RowMenu, type RowMenuItem } from './integrations/RowMenu'
 import { AskContext, AskMenu, StartThreadMenu, type AskTools } from './PullRequestAsk'
 import { openItems } from './pullRequestAskLogic'
-import { openExternalUrl } from './PullRequestMarkdown'
 import { LabelPicker, PeoplePicker, PersonMark, labelStyle, type PageActions } from './PullRequestPickers'
 import { countText, mergeStrip, reviewersOf, type MergeStrip } from './pullRequestHeaderLogic'
-import { issueBadge, pullRequestBadge, relativeTime, type RemarkLink } from './pullRequestPanelLogic'
+import { issueBadge, openExternalUrl, pullRequestBadge, relativeTime, type RemarkLink } from './pullRequestPanelLogic'
 import { showToast } from './ui/Toast'
 import './pullRequestHeader.css'
 
