@@ -1894,8 +1894,10 @@ export class OrchestratorService extends EventEmitter {
     usage(input: { threadId: string; runId?: string; provider?: string; model: string; input: number; output: number; cacheRead: number; cacheWrite: number; costUsd?: number }): void
     /** A turn's reply hands over `count` more files. */
     files(turn: { threadId: string; runId?: string }, count: number): void
-    /** The person wrote in the thread. */
-    answered(threadId: string): void
+    /** The person wrote in the thread; `turnId` is the turn (engine run) their message starts. */
+    answered(threadId: string, turnId?: string): void
+    /** A turn ended, with `error` when it failed. */
+    turnEnded(turnId: string, error?: string): void
   }
   setAutomationRunHooks(hooks: OrchestratorService['automationRunHooks']): void { this.automationRunHooks = hooks }
   /** Tells the Automations inbox something; what it can't record never stops a turn. */
@@ -16423,7 +16425,7 @@ export class OrchestratorService extends EventEmitter {
     if (!addedMessage.hidden) this.emitMessageAdded(addedMessage)
     for (const message of after) this.emitMessageAdded(message)
     if (displayUserMessage && !scheduled && !agent && !subagentNotice?.length && !backgroundNotice?.length && !settleNotice?.length)
-      this.toldAutomations((hooks) => hooks.answered(session.threadId))
+      this.toldAutomations((hooks) => hooks.answered(session.threadId, runId))
     return { claimAccepted: true }
   }
 
@@ -17672,6 +17674,13 @@ export class OrchestratorService extends EventEmitter {
       this.settleRunAfterTurn(opts?.runId, requeued, turnFailure, !opts?.bot && (this.lifecycle.stopping || this.isShutdownAbort(opts?.externalSignal?.reason)))
       if (opts?.schedule && opts.runId && !requeued) this.reportScheduledOccurrence(session, opts.schedule, opts.runId, turnResponse)
       if (opts?.schedule) this.scheduledTurnThreads.delete(session.threadId)
+      if (opts?.runId && !requeued) {
+        const { runId } = opts
+        this.toldAutomations((hooks) => {
+          const run = this.runEngine.getRun(runId)
+          hooks.turnEnded(runId, run?.status === 'completed' ? undefined : run?.outcome?.error ?? (run?.status === 'paused' ? 'The usage limit was reached' : 'It was stopped'))
+        })
+      }
       // The one place a turn lets go of its thread, in the same step that ends its admission: what waits for the lease
       // never finds a finished turn still running, and no other turn can hold the lease yet.
       this.releaseTurnLease(session, session.executionLease)

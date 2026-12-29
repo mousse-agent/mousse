@@ -159,6 +159,42 @@ describe('the Needs you queue', () => {
     expect([before, asked, other].map((run) => openForPerson(runs.get(run.id)!))).toEqual([false, true, true])
   })
 
+  it('goes on with the run whose question is answered: the same steps move on, and it ends as new, asks again or fails', () => {
+    begin('j1', 'k1', { threadId: 't1' })
+    runs.report({ threadId: 't1' }, { level: 'needs_you', summary: 'Delete the build?', options: ['Delete', 'Keep'], steps: [{ text: 'Found a build', state: 'done' }, { text: 'Delete it', state: 'todo' }] })
+    const { id } = runs.finish({ jobId: 'j1', occurrenceKey: 'k1', failed: false })
+    const now = () => runs.get(id)!
+    const open = () => now().items.filter((item) => !item.resolvedAt).map((item) => item.kind)
+
+    runs.answered('t1', 'turn-2')
+    expect(now()).toMatchObject({ state: 'running' })
+    expect(now().endedAt).toBeUndefined()
+    expect(open()).toEqual([])
+    // A turn of the thread that is not the answer's reports nothing on it; the answer's does.
+    expect(() => runs.report({ threadId: 't1', runId: 'turn-9' }, { level: 'fyi', summary: 'Other work' })).toThrow(RunReportError)
+    runs.report({ threadId: 't1', runId: 'turn-2' }, { steps: [{ text: 'Found a build', state: 'done' }, { text: 'Deleting it', state: 'doing' }] })
+    expect(runs.openAsk('t1', 'ask-1', 'approval')).toBe(true)
+    expect(open()).toEqual(['approval'])
+    runs.closeAsk('ask-1')
+    runs.addFiles({ threadId: 't1', runId: 'turn-2' }, 1)
+    runs.report({ threadId: 't1', runId: 'turn-2' }, { level: 'needs_you', summary: 'Empty the bin too?' })
+    expect(open()).toEqual([])
+    runs.seen(id)
+    runs.turnEnded('turn-2')
+    expect(now()).toMatchObject({ state: 'done', summary: 'Empty the bin too?', files: 1, steps: [{ state: 'done' }, { state: 'done' }] })
+    expect(now().seenAt).toBeUndefined()
+    expect(open()).toEqual(['needs_you'])
+
+    runs.answered('t1', 'turn-3')
+    runs.turnEnded('turn-3', 'The usage limit was reached')
+    expect(now()).toMatchObject({ state: 'failed', error: 'The usage limit was reached' })
+    expect(open()).toEqual(['failed'])
+
+    // Nothing is asked now: a message on the thread starts nothing of the run's.
+    runs.answered('t1', 'turn-4')
+    expect(now().state).toBe('failed')
+  })
+
   it('makes an approval or a question on a run\'s thread an item until it is answered where it was asked', () => {
     begin('j1', 'k1', { threadId: 't1' })
     expect(runs.openAsk('not-a-run', 'q0', 'ask')).toBe(false)

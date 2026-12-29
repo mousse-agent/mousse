@@ -1725,7 +1725,8 @@ export class MmsProfileServices {
         notice: (jobId, jobName) => runs.notice(jobId, jobName),
         usage: ({ threadId, runId, ...usage }) => { runs.addUsage({ threadId, ...(runId ? { runId } : {}) }, usage) },
         files: (caller, count) => { runs.addFiles(caller, count) },
-        answered: (threadId) => { runs.answered(threadId) }
+        answered: (threadId, turnId) => { runs.answered(threadId, turnId) },
+        turnEnded: (turnId, error) => { runs.turnEnded(turnId, error) }
       })
     }
     // Agents' schedule tools: the same checks and store the protocol uses.

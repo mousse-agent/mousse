@@ -274,7 +274,7 @@ export function runReportNotice(input: { name?: string; context?: string; tuning
     '- quiet: nothing worth saying. "Nothing new"',
     '- fyi: done, worth a line. "3 patch updates merged"',
     '- look: the person should look when they can. "checkout.spec failed 3 times"',
-    '- needs_you: the person must decide or act. "Pin lodash or patch it?" Pass options with up to 3 short answers they can press: ["Pin lodash 4", "Patch the calls"]. What they press comes back to you here as their message.',
+    '- needs_you: the person must decide or act. "Pin lodash or patch it?" Pass options with up to 3 short answers they can press: ["Pin lodash 4", "Patch the calls"]. What they press comes back to you here as their message, and this run goes on: report its steps and its result again.',
     'Your last reply is what the person reads: the answer first, in a few short lines or one small table, with the numbers they need in it. Attach a file only for what is too long for that, with its main result as the caption.',
     'If you cannot call run_report and there is nothing new, reply with exactly [SILENT].'
   ]

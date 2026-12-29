@@ -833,7 +833,12 @@ describe('scheduled jobs run as turns', () => {
       const w = boot([piAdapter(() => 'Pin lodash or patch the calls?')])
       const runs = new AutomationRuns({ profileHome: fx.home })
       try {
-        w.orch.setAutomationRunHooks({ notice: () => 'notice', usage: () => undefined, files: () => undefined, answered: (threadId) => runs.answered(threadId) })
+        const states: string[] = []
+        w.orch.setAutomationRunHooks({
+          notice: () => 'notice', usage: () => undefined, files: () => undefined,
+          answered: (threadId, turnId) => { runs.answered(threadId, turnId); states.push(runs.list().runs[0]!.state) },
+          turnEnded: (turnId, error) => runs.turnEnded(turnId, error)
+        })
         const project = projectOf(w)
         const thread = w.store.createThread('Dependencies', project.id, project.path)
         const job = addJob(w, { threadId: thread.id })
@@ -856,8 +861,13 @@ describe('scheduled jobs run as turns', () => {
         await w.orch.send('An agent asks', false, { threadId: thread.id, clientRequestId: 'agent-1', agent: { threadId: 'other', title: 'Other' } } as never)
         expect(w.orch.getMessages(thread.id).find((message) => message.content === 'An agent asks')?.origin).toBeDefined()
         expect(asks()).toEqual([true, true])
+        const [asked] = runs.list().runs
         await w.orch.send('Pin lodash 4', false, { threadId: thread.id, clientRequestId: 'person-1' })
         expect(asks()).toEqual([false, false])
+        // The newest run that asked went on with the turn the answer started, and ended with it.
+        expect(states.at(-1)).toBe('running')
+        await waitFor(() => runs.get(asked!.id)?.state === 'done', 'the answered run to end')
+        expect(runs.get(asked!.id)!.endedAt! > asked!.endedAt!).toBe(true)
       } finally {
         runs.close()
       }
