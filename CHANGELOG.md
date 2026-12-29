@@ -12,6 +12,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - On your phone, pictures in a bot's chat keep their shape when you open the chat again. Before, they could turn into boxes of one size with grey bars.
 - Creating a Group bot now works like creating your own: pick how it looks, then what it does. It opens right away, and everyone in the Group sees its look.
 - In a Group's Channel info, a plus beside Bots now opens a short menu: Create group bot or Add my bot.
+- Choosing who can use a bot in a Group no longer says "Not saved yet" when it was saved.
 - The thread you used last now has a faint shade in the thread list, so you can find it again.
 - You can now pick which of your devices see each bot, in Settings, Devices or in the bot's settings. The device needs Full access first.
 - Changing what a device may do in Settings, Devices now takes effect as you pick it, with an Undo. It asks first only when that would stop running work.
