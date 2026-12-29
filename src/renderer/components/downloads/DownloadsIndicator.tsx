@@ -15,7 +15,7 @@ import {
   type DownloadKind,
   type DownloadsSummary
 } from '../../stores/downloadsStore'
-import { offeredVersion, updateActions, useSkippedUpdate, useUpdateStore } from '../../stores/updateStore'
+import { isSkipped, updateActions, useSkippedUpdate, useUpdateStore } from '../../stores/updateStore'
 import { offersEverywhere, SELF_NODE, type RolloutRow } from '../../../shared/updateRollout'
 import { canRetryRow, readRollout, rolloutActions, rowName, rowReason, rowStatus, rowTone, useRolloutStore } from '../../lib/updateRollout'
 import type { ComputerUpdateRow } from '../../lib/updateEverywhere'
@@ -71,8 +71,7 @@ export function DownloadsIndicator({ variant }: { variant: DownloadsIndicatorVar
   const entries = useDownloadsStore((s) => s.entries)
   const version = useUpdateStore((s) => s.availableVersion)
   // The version Update everywhere brings every computer to: the one offered here, or this computer's own.
-  const skipped = useSkippedUpdate((s) => s.version)
-  const target = useUpdateStore((s) => offeredVersion(s, skipped) ?? s.currentVersion)
+  const target = useUpdateStore((s) => s.availableVersion ?? s.currentVersion)
   const [open, setOpen] = useState(false)
   const [confirming, setConfirming] = useState(false)
   const [everywhere, setEverywhere] = useState<string | null>(null)
@@ -165,7 +164,11 @@ function DownloadsPopover({ anchorRef, placement, entries, target, onClose, onIn
   const contentRef = useRef<HTMLDivElement>(null)
   const [notesOpen, setNotesOpen] = useState(false)
   const plan = useRolloutStore((s) => (s.planFor === target ? s.plan : undefined))
-  const computers = useComputerUpdateRows(target)
+  const skippedVersion = useSkippedUpdate((s) => s.version)
+  const skipped = useUpdateStore((s) => isSkipped(s, skippedVersion))
+  const rows = useComputerUpdateRows(target)
+  // A skipped version is not offered to the other computers either.
+  const computers = skipped ? [] : rows
   const style = useFloatingPosition({ open: true, anchorRef, contentRef, placement, deps: [entries.length, notesOpen, plan?.length, computers.length] })
   // Which computers Update everywhere would reach, asked when the list opens with other computers paired.
   const others = computers.length > 1 || entries.some((entry) => entry.kind === 'computers' || entry.kind === 'rollout')
@@ -394,7 +397,7 @@ function CommandLine({ command }: { command: string }) {
  * rest on request. Only an update offered here has notes. `close` sits in the header's top-right corner, as a dialog's.
  */
 function UpdateRelease({ target, notesOpen, onToggleNotes, action, skip, close }: { target?: string; notesOpen: boolean; onToggleNotes: () => void; action?: ReactNode; skip?: ReactNode; close?: ReactNode }) {
-  const offered = useUpdateStore((s) => Boolean(target && s.availableVersion === target))
+  const offered = useUpdateStore((s) => Boolean(s.availableVersion))
   const notes = useUpdateStore((s) => s.releaseNotes)
   const omitted = useUpdateStore((s) => s.omittedReleaseCount)
   const version = formatVersion(target)

@@ -24,21 +24,22 @@ function readSkipped(): string | undefined {
   }
 }
 
-/** The version the person skipped: the downloads list offers the next one, and Settings still offers this one. */
+/** The version the person skipped: the downloads list leaves it out until a newer one, and Settings still offers it. */
 export const useSkippedUpdate = create<{ version?: string }>(() => ({ version: readSkipped() }))
 
-export function skipUpdate(version: string): void {
+/** Remembers the skipped version; none once it is wanted after all. */
+export function setSkippedUpdate(version: string | undefined): void {
   useSkippedUpdate.setState({ version })
   try {
-    window.localStorage.setItem(SKIPPED_KEY, version)
+    if (version) window.localStorage.setItem(SKIPPED_KEY, version)
+    else window.localStorage.removeItem(SKIPPED_KEY)
   } catch {
     // Offered again next time.
   }
 }
 
-/** The version the downloads list offers: none while it is the skipped one, until it is downloaded from Settings. */
-export function offeredVersion(state: UpdateState, skipped = useSkippedUpdate.getState().version): string | undefined {
-  return state.phase === 'available' && state.availableVersion === skipped ? undefined : state.availableVersion
+export function isSkipped(state: UpdateState, skipped = useSkippedUpdate.getState().version): boolean {
+  return state.phase === 'available' && state.availableVersion === skipped
 }
 
 let subscribed = false
