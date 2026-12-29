@@ -109,11 +109,16 @@ export type GroupLimits = { unbounded: boolean; longBody: boolean }
 /** Mentions one message may hold where its Group does not take more (`GroupLimits.unbounded`). */
 export const GROUP_SEND_MENTIONS = 32
 /**
+ * Off until the extra mentions record (`mousse-spaces-message-mentions-v1`) is read and written end to end, with no
+ * mention lost and none told twice. Until then no message names more than `GROUP_SEND_MENTIONS`, whatever its Group takes.
+ */
+export const SEND_EXTRA_MENTIONS: boolean = false
+/**
  * Whether a message can be sent to its Group as it is: within the old limits, or past each one its Group takes. Every
  * reader takes more already (`isReadGroupMessageText`).
  */
 export const groupSendFits = (text: string, mentions: number, limits?: GroupLimits) =>
-  (mentions <= GROUP_SEND_MENTIONS || !!limits?.unbounded) &&
+  (mentions <= GROUP_SEND_MENTIONS || (SEND_EXTRA_MENTIONS && !!limits?.unbounded)) &&
   (limits?.longBody ? isReadGroupMessageText(text) : isGroupMessageText(text))
 
 // Rust str::trim uses Unicode White_Space. JS trim drops U+FEFF and misses

@@ -1348,12 +1348,20 @@ describe('messages past the old limits, only past those the client and the Group
   const written = (child: Child) => child.requests.filter((r) => r.op === 'groups.send').length
   const refused = (groups: GroupService, send: GroupSend) => expect(groups.call('groups.send', send)).rejects.toMatchObject({ code: 'invalid_params' })
 
-  it('sends past both when both are taken, and tells the window', async () => {
+  it('sends a long message when both are taken, and tells the window', async () => {
     const { child, groups } = await started(offers)
     expect(await watchedWith(child, groups, groupId, both)).toMatchObject(both)
-    void groups.call('groups.send', sendTo(groupId, { mentions: many })).catch(() => undefined)
+    void groups.call('groups.send', sendTo(groupId, { mentions: many.slice(0, 32) })).catch(() => undefined)
     await tick()
     expect(written(child)).toBe(1)
+    await groups.close()
+  })
+
+  it('names no more than 32 bots in a message until the extra mentions record is complete, whatever the Group takes', async () => {
+    const { child, groups } = await started(offers)
+    await watchedWith(child, groups, groupId, both)
+    await refused(groups, sendTo(groupId, { text: 'Hi', mentions: many }))
+    expect(written(child)).toBe(0)
     await groups.close()
   })
 
@@ -1361,9 +1369,7 @@ describe('messages past the old limits, only past those the client and the Group
     const { child, groups } = await started([...pinned, 'groups.unbounded'])
     expect(await watchedWith(child, groups, groupId, both)).toMatchObject({ limits: { unbounded: true, longBody: false } })
     await refused(groups, sendTo(groupId))
-    void groups.call('groups.send', sendTo(groupId, { text: 'Hi', mentions: many })).catch(() => undefined)
-    await tick()
-    expect(written(child)).toBe(1)
+    expect(written(child)).toBe(0)
     await groups.close()
   })
 
@@ -1387,10 +1393,12 @@ describe('messages past the old limits, only past those the client and the Group
 
   it('goes past only the limit its Group takes', async () => {
     const { child, groups } = await started(offers)
-    await watchedWith(child, groups, groupId, { limits: { unbounded: true, longBody: false } })
-    await refused(groups, sendTo(groupId))
-    void groups.call('groups.send', sendTo(groupId, { text: 'Hi', mentions: many })).catch(() => undefined)
+    await watchedWith(child, groups, groupId, { limits: { unbounded: false, longBody: true } })
+    void groups.call('groups.send', sendTo(groupId)).catch(() => undefined)
     await tick()
+    expect(written(child)).toBe(1)
+    child.receive({ re: child.requests.at(-1)!.id, error: 'unavailable' })
+    await refused(groups, sendTo(groupId, { text: 'Hi', mentions: many }))
     expect(written(child)).toBe(1)
     await groups.close()
   })

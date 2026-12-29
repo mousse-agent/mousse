@@ -4,7 +4,7 @@ import type { BotWatcherCard } from '../../../shared/bots/personal/cards'
 import type { BotChip } from '../../../shared/bots/personal/chat'
 import { BOT_COLOUR_HEX, normalizeBotLook } from '../../../shared/bots/personal/look'
 import { readGroupQuestion } from '../../../shared/groupQuestions'
-import { isGroupMessageText, isReadGroupMessageText, groupMessageTooLong, type GroupInfo, type GroupPage, type GroupSend, type GroupSummary } from '../../../shared/groups'
+import { isGroupMessageText, isReadGroupMessageText, SEND_EXTRA_MENTIONS, groupMessageTooLong, type GroupInfo, type GroupPage, type GroupSend, type GroupSummary } from '../../../shared/groups'
 import { ArrowUpRight, Lock, LockOpen } from '../../lib/icons'
 import { CopyButton } from '../../chat/components/agent-elements/copy-button'
 import { ReadAloudButton } from '../../readAloud/ReadAloudButton'
@@ -424,7 +424,7 @@ export function GroupChatComposer({
   // keep them.
   const limits = useGroupsStore((s) => (closed ? undefined : s.limits.get(view.group.groupId)))
   const fitsText = limits?.longBody ? isReadGroupMessageText : isGroupMessageText
-  const tooMany = !limits?.unbounded && selected.size > MAX_MENTIONS
+  const tooMany = !(SEND_EXTRA_MENTIONS && limits?.unbounded) && selected.size > MAX_MENTIONS
   const composerField = useCallback(
     () => composerArea.current?.querySelector<HTMLTextAreaElement>('textarea') ?? null,
     [composerArea]
