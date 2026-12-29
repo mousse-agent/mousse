@@ -27,7 +27,7 @@ export interface MailRow {
 
 /** What a run waits for the person to answer: a question, or a permission. */
 export function asks(run: Pick<InboxRun, 'items'>): boolean {
-  return run.items.some((item) => !item.resolvedAt && item.assignee.kind === 'person' && item.kind !== 'failed' && item.kind !== 'look')
+  return run.items.some((item) => !item.resolvedAt && item.assignee.kind === 'person' && item.kind !== 'failed')
 }
 
 /**

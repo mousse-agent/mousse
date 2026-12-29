@@ -318,7 +318,6 @@ const PHRASES: Record<string, Phrase> = {
   'automations.request.resend': AUTOMATION_RUN,
   'automations.inbox.seen': AUTOMATION_INBOX,
   'automations.inbox.resolve': AUTOMATION_INBOX,
-  'automations.inbox.undo': AUTOMATION_INBOX,
   'automations.inbox.calibrate': AUTOMATION_INBOX,
   'automations.tuning.remove': AUTOMATION_INBOX,
   'providers.instances.add': PROVIDER,

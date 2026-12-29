@@ -84,7 +84,6 @@ export type ListsThread = Pick<
       | 'titleSource'
       | 'createdByThreadId'
       | 'native'
-      | 'automationManager'
       | 'runsOn'
       | 'firstSendPending'
       | 'goal'

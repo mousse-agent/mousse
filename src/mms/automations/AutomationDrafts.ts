@@ -8,7 +8,7 @@ import { botScheduleProblem, botWhenOf } from '../scheduled/botJobs'
 import { isExpired } from '../scheduled/agentJobLimits'
 
 /**
- * Automation drafts: what the Automation manager (or a bot) builds from a person's words, in the contract of the v4
+ * Automation drafts: what an agent in a chat or a bot builds from a person's words, in the contract of the v4
  * page (Trigger → Agent → Result). A draft is a stored job that is never enabled and never runs. Turn on makes it an
  * ordinary automation the person created (no agent limits, no end); Discard deletes it.
  * The app tools (`automation_*`) and the page's methods (`automations.drafts.*`) both act through this one service.
@@ -21,8 +21,8 @@ export type DraftTrigger =
   | { kind: 'thread_event'; threadId: string; events: ThreadEventKind[] }
 
 /**
- * Who does the work: the default agent or a bot. The person picks it (the composer's Who, or the draft's card); the
- * manager never does. `saved_agent` is only read back from an automation made before saved agents were removed.
+ * Who does the work: the default agent or a bot. The person picks it on the draft's card; the agent that wrote it
+ * never does. `saved_agent` is only read back from an automation made before saved agents were removed.
  */
 export type DraftWho = { kind: 'default' } | { kind: 'bot'; botId: string }
 export type DraftAgent = DraftWho | { kind: 'saved_agent'; id: string }
@@ -57,9 +57,8 @@ export interface AutomationContract {
   createdFrom?: { threadId: string }
 }
 
-/** Who wrote a draft: the manager's hidden thread, a bot, or an agent in an ordinary chat (`originThreadId`). */
+/** Who wrote a draft: a bot, or an agent in an ordinary chat (`originThreadId`). */
 export interface DraftWriter {
-  managerThreadId?: string
   botId?: string
   originThreadId?: string
 }
@@ -68,7 +67,7 @@ export interface DraftAuthor extends DraftWriter {
   starter: Starter
 }
 
-/** Who calls `automation_update` or `automation_pause`: a bot, or any other agent's thread (the manager's included). */
+/** Who calls `automation_update` or `automation_pause`: a bot, or any other agent's thread. */
 export type AutomationEditor = { starter: Starter } & ({ botId: string; ownerBegan: boolean } | { threadId: string; permissionMode?: PermissionMode })
 
 /** What the drafts keep beside a job: the chat it was made from and what "this" meant there (`AutomationRuns`). */
@@ -192,7 +191,7 @@ function parseFields(args: Record<string, unknown>): DraftFields {
   const fields: DraftFields = {}
   if (args.name !== undefined) fields.name = text(args.name, 'name', MAX_NAME)
   if (args.trigger !== undefined) fields.trigger = parseTrigger(args.trigger)
-  // Who is the person's pick: the manager never chooses it.
+  // Who is the person's pick: an agent never chooses it.
   if (args.agent !== undefined) fail('Who does it is picked by the person, not by you: leave agent out.')
   if (args.prompt !== undefined) fields.prompt = text(args.prompt, 'prompt')
   if (args.project !== undefined) fields.project = args.project === null ? null : text(args.project, 'project', 256)
@@ -243,10 +242,6 @@ export function contractOf(job: ScheduledJob, projectName: (id: string) => strin
 
 export class AutomationDrafts {
   constructor(private readonly deps: AutomationDraftsDeps) {}
-
-  /** The Who the person picked for the next draft each manager writes (`nextWho`): the manager's, or a bot's. */
-  private readonly pendingWho = new Map<string, DraftWho>()
-  private authorKey = (author: DraftWriter) => (author.botId ? `bot:${author.botId}` : 'manager')
 
   private now(): Date {
     return this.deps.now?.() ?? new Date()
@@ -305,8 +300,9 @@ export class AutomationDrafts {
    * The job a draft's fields make, with what keeps Turn on off. `current` is the job being changed (a draft, or an
    * automation for `update`); its values fill what the fields leave out.
    */
-  private build(fields: DraftFields, current: ScheduledJob | undefined, who: DraftWho | undefined = current?.draft?.who): { job: Partial<ScheduledJob> & { name: string; prompt: string; schedule: JobSchedule }; problems: string[]; reuseThread: boolean; request: boolean } {
+  private build(fields: DraftFields, current: ScheduledJob | undefined): { job: Partial<ScheduledJob> & { name: string; prompt: string; schedule: JobSchedule }; problems: string[]; reuseThread: boolean; request: boolean } {
     const problems: string[] = []
+    const who = current?.draft?.who
     const before = current ? contractOf(current, this.projectName) : undefined
     const name = fields.name ?? before?.name ?? ''
     const trigger = fields.trigger ?? before?.trigger ?? { kind: 'cli' }
@@ -397,19 +393,18 @@ export class AutomationDrafts {
   save(args: Record<string, unknown>, author: DraftAuthor): { draftId: string; problems: string[] } {
     const draftId = args.draftId === undefined ? undefined : text(args.draftId, 'draftId', 256)
     const current = draftId ? this.draftJob(draftId) : undefined
-    // A bot changes only its own drafts, an ordinary chat only the ones it wrote, and the manager its own and the person's.
+    // A bot changes only its own drafts, an ordinary chat only the ones it wrote.
     if (current && current.draft!.botId !== author.botId) fail(`No draft ${draftId}.`)
     if (current && author.originThreadId && current.draft!.originThreadId !== author.originThreadId) fail(`No draft ${draftId}.`)
     const fields = parseFields(args)
-    const who = current ? current.draft!.who : this.pendingWho.get(this.authorKey(author))
-    const { job, problems, reuseThread, request } = this.build(fields, current, who)
+    const who = current?.draft!.who
+    const { job, problems, reuseThread, request } = this.build(fields, current)
     const draft = {
       draft: true as const,
       draftId: current?.id ?? '',
-      ...(author.managerThreadId ?? current?.draft?.managerThreadId ? { managerThreadId: author.managerThreadId ?? current?.draft?.managerThreadId } : {}),
       ...(author.botId ? { botId: author.botId } : {}),
       ...(author.originThreadId ?? current?.draft?.originThreadId ? { originThreadId: author.originThreadId ?? current?.draft?.originThreadId } : {}),
-      ...(who?.kind === 'bot' ? { who } : {}),
+      ...(who ? { who } : {}),
       problems,
       // A new save answers the open question unless it asks again (`automation_ask`).
       ...(reuseThread ? { reuseThread: true as const } : {}),
@@ -434,7 +429,7 @@ export class AutomationDrafts {
       ...(job.tellMe ? { tellMe: job.tellMe } : {}),
       ...(job.cliName ? { cliName: job.cliName } : {}),
       // The mode of the agent that wrote it; the person can pick another before they turn it on.
-      permissionMode: this.deps.threadMode(author.originThreadId ?? author.managerThreadId),
+      permissionMode: this.deps.threadMode(author.originThreadId),
       starter: author.starter,
       draft
     })
@@ -457,11 +452,6 @@ export class AutomationDrafts {
     return job.bot ? 'Only the assigned bot or a person changes this automation.' : undefined
   }
 
-  /** The person picked Who in the composer: the next drafts this manager writes take it. */
-  nextWho(author: DraftWriter, who: DraftWho): void {
-    this.pendingWho.set(this.authorKey(author), who.kind === 'bot' ? { kind: 'bot', botId: who.botId } : { kind: 'default' })
-  }
-
   /** The person changed Who on a draft's card. */
   setWho(draftId: string, who: DraftWho): ScheduledJob {
     const job = this.draftJob(draftId)
@@ -471,12 +461,6 @@ export class AutomationDrafts {
     this.recheck(job.id)
     this.deps.changed?.()
     return this.deps.get(job.id)!
-  }
-
-  /** "Set up by hand": a blank draft the person fills in with Edit details. */
-  blank(projectId: string | undefined, starter: Starter): ScheduledJob {
-    const { draftId } = this.save({ name: 'New automation', trigger: { kind: 'cli' }, prompt: '', ...(projectId ? { project: projectId } : {}) }, { starter })
-    return this.deps.get(draftId)!
   }
 
   /** `automation_ask`: one open question under the draft, with quick answers. A new one replaces the last, and `replaced` tells the asker which. */
@@ -493,7 +477,7 @@ export class AutomationDrafts {
     return { draftId: job.id, ...(job.draft!.ask ? { replaced: job.draft!.ask.question } : {}) }
   }
 
-  /** The person answered the open question (the answer goes to the manager as a message). */
+  /** The person answered the open question (the answer goes to the bot as a message). */
   answered(draftId: string): void {
     const job = this.draftJob(draftId)
     if (!job.draft!.ask) return
@@ -524,7 +508,7 @@ export class AutomationDrafts {
     if (!changes.length && args.enabled !== true) fail('Pass at least one field to change.')
     if (job.draft) {
       if (args.enabled !== undefined) fail('Use automation_enable to turn on a draft.')
-      this.save({ ...args, draftId: id }, { ...(job.draft.managerThreadId ? { managerThreadId: job.draft.managerThreadId } : {}), ...(job.draft.botId ? { botId: job.draft.botId } : {}), ...(job.draft.originThreadId ? { originThreadId: job.draft.originThreadId } : {}), starter: editor.starter })
+      this.save({ ...args, draftId: id }, { ...(job.draft.botId ? { botId: job.draft.botId } : {}), ...(job.draft.originThreadId ? { originThreadId: job.draft.originThreadId } : {}), starter: editor.starter })
       return this.contract(this.deps.get(id)!)
     }
     if (resume && isExpired(job, this.now())) fail('This automation has ended.')
@@ -674,8 +658,7 @@ export class AutomationDrafts {
       }
       return { id: draft.id, enabled: false, problems, automation: this.contract(this.deps.get(draft.id) ?? draft) }
     }
-    const by = author.managerThreadId ?? author.originThreadId
-    const on = this.turnOn(draftId, author.starter, by ? { threadId: by } : undefined, ownerBegan)
+    const on = this.turnOn(draftId, author.starter, author.originThreadId ? { threadId: author.originThreadId } : undefined, ownerBegan)
     return { id: on.id, enabled: true, problems: [], automation: this.contract(on) }
   }
 

@@ -1,7 +1,7 @@
 /**
  * The automation inbox of another computer, over two real daemons linked by Bridge. The runs stay with the computer
- * that ran them: a window of this computer lists them with its own (labelled, by qualified ids) and resolves,
- * calibrates and undoes there; the owner answers only for automations it lets another computer see.
+ * that ran them: a window of this computer lists them with its own (labelled, by qualified ids) and resolves
+ * and calibrates there; the owner answers only for automations it lets another computer see.
  */
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -35,15 +35,11 @@ const list = (): Promise<AutomationInbox> => t.dispatch('automations.inbox.list'
 const counts = (): Promise<InboxCounts> => t.dispatch('automations.inbox.counts', {})
 
 describe('the inbox of another computer', () => {
-  it('resolves, undoes, calibrates and removes a note there, by the qualified id', async () => {
+  it('resolves, calibrates and removes a note there, by the qualified id', async () => {
     const job = t.owner.scheduled.createJob({ name: 'Nightly', prompt: 'x', schedule: { kind: 'manual' } })
     const run = failedRun(job.id)
     expect((await t.dispatch('automations.inbox.resolve', { runId: t.qualified(run.id) })).resolved).toBe(1)
     expect(open(run.id)).toBe(false)
-    // The newest Resolve of any computer is offered for Undo, and undone on its computer.
-    expect((await list()).undo?.runId).toBe(t.qualified(run.id))
-    await t.dispatch('automations.inbox.undo', { runId: t.qualified(run.id) })
-    expect(open(run.id)).toBe(true)
 
     await t.dispatch('automations.inbox.calibrate', { runId: t.qualified(run.id), kind: 'noisy' })
     const [note] = t.owner.automationRuns!.tuning(job.id)
@@ -88,15 +84,6 @@ describe('the inbox of another computer', () => {
     expect((await t.refused(t.dispatch('automations.tuning.remove', { noteId: t.qualified(note.id) }))).code).toBe('note_not_found')
     expect(open(run.id)).toBe(true)
     expect(t.owner.automationRuns!.tuning(hidden.id)).toHaveLength(1)
-    // A person on the owner resolved it: Undo from here leaves that Resolve, and undoes nothing older in its place.
-    const shared = t.owner.scheduled.createJob({ name: 'Shared', prompt: 'x', schedule: { kind: 'manual' } })
-    const older = failedRun(shared.id)
-    t.owner.automationRuns!.resolve(older.id)
-    t.owner.automationRuns!.resolve(run.id)
-    expect((await list()).undo?.runId).not.toBe(t.qualified(run.id))
-    for (const runId of [run.id, older.id]) expect((await t.dispatch('automations.inbox.undo', { runId: t.qualified(runId) })).runId).toBeUndefined()
-    expect(open(run.id)).toBe(false)
-    expect(open(older.id)).toBe(false)
     // Still hidden once its thread is in the trash: the thread's own record says it was private.
     await t.owner.trashThread(secret.id)
     expect(t.owner.threads.getThread(secret.id)).toBeUndefined()
@@ -137,24 +124,6 @@ describe('the inbox of another computer', () => {
     expect(inbox.month.byJob[t.qualified(job.id)]?.tokens ?? 0).toBe(0)
     expect((await t.refused(t.dispatch('automations.tuning.remove', { noteId: t.qualified(hiddenNote.id) }))).code).toBe('note_not_found')
     expect(t.owner.automationRuns!.tuning(job.id)).toHaveLength(2)
-  }, 60_000)
-
-  it('offers the newest Resolve of either computer, and Undo of an older offer leaves a newer Resolve', async () => {
-    const job = t.owner.scheduled.createJob({ name: 'Order', prompt: 'x', schedule: { kind: 'manual' } })
-    const there = failedRun(job.id)
-    const here = t.caller.automationRuns!.finish({ jobId: 'local-order', jobName: 'Local', occurrenceKey: 'here-order', failed: true })
-    await t.dispatch('automations.inbox.resolve', { runId: t.qualified(there.id) })
-    await new Promise((resolve) => setTimeout(resolve, 5))
-    await t.dispatch('automations.inbox.resolve', { runId: here.id })
-    expect((await list()).undo?.runId).toBe(here.id)
-    // A window still offering the owner's older Resolve, after a newer one there: nothing is undone.
-    const later = failedRun(job.id)
-    t.owner.automationRuns!.resolve(later.id)
-    expect((await t.dispatch('automations.inbox.undo', { runId: t.qualified(there.id) })).runId).toBeUndefined()
-    expect(open(there.id)).toBe(false)
-    expect(open(later.id)).toBe(false)
-    await t.dispatch('automations.inbox.undo', { runId: here.id })
-    expect(t.caller.automationRuns!.get(here.id)!.items.some((item) => !item.resolvedAt)).toBe(true)
   }, 60_000)
 
   it('says to update Mousse on an owner without the routed inbox, and that an unreachable one cannot be read; this computer’s runs still show', async () => {

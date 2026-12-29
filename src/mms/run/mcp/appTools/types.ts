@@ -172,8 +172,8 @@ export interface AppToolTurn {
   bot?: BotAuthority
   /**
    * The thread's tool catalogue is on for this turn (docs/plans/local-tool-catalogue.md): a thread's turn on a Pi
-   * connection whose switch is on, never a bot's, an agent definition's, an automation run's or the Automation manager
-   * thread's. Its requests declare only the core tools (`threadCatalogue.ts`), every other tool is reached through
+   * connection whose switch is on, never a bot's, an agent definition's or an automation run's. Its requests
+   * declare only the core tools (`threadCatalogue.ts`), every other tool is reached through
    * `tool_catalogue` and `use_tool`, and its session text is the catalogue's. Named apart from a bot's `bot.catalogue`.
    */
   threadCatalogue?: true

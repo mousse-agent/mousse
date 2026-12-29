@@ -47,8 +47,8 @@ export interface RunModelUsage {
 /** Who resolves a Needs you item: the person, or the automation's bot when its Who is a bot. */
 export type InboxAssignee = { kind: 'person' } | { kind: 'bot'; botId: string }
 
-/** Why an item is in Needs you: the report said so, the run failed, it waits on an approval or question, or a Worth a look / No report run was cleared. */
-export type InboxItemKind = 'needs_you' | 'failed' | 'approval' | 'ask' | 'look'
+/** Why an item is in Needs you: the report said so, the run failed, or it waits on an approval or question. */
+export type InboxItemKind = 'needs_you' | 'failed' | 'approval' | 'ask'
 
 export interface InboxItem {
   id: string
@@ -56,9 +56,8 @@ export interface InboxItem {
   kind: InboxItemKind
   assignee: InboxAssignee
   createdAt: string
-  /** Absent while it is open. Opening the run closes a `failed` one; the others close when they are answered, or by Resolve. */
+  /** Absent while it is open. Opening the run closes a `failed` one; the others close when they are answered, or marked as answered. */
   resolvedAt?: string
-  resolvedBy?: 'person' | 'answered'
 }
 
 /** One line of a run's checklist: what is to do, being done, done or failed there. */
@@ -170,11 +169,6 @@ export interface AutomationInbox {
     label: string
     byJob: Record<string, InboxMonthUsage>
   }
-  /**
-   * The last Resolve the person made, for Undo (`u`), and when it was made (`at`): the window offers the newest of every
-   * computer's. A run of another computer is undone there.
-   */
-  undo?: { runId: string; jobName: string; at?: string }
   /** Other computers whose runs are not in this list now (a window's list only). */
   unavailable?: InboxUnavailable[]
   generatedAt: string
@@ -206,24 +200,6 @@ export function inboxCountsOf(runs: readonly Pick<InboxRun, 'items' | 'projectId
 /** A run is in Needs you while it has an open item assigned to the person. */
 export function openForPerson(run: Pick<InboxRun, 'items'>): boolean {
   return run.items.some((item) => !item.resolvedAt && item.assignee.kind === 'person')
-}
-
-/** Its open items are all a bot's ("Assigned to bots"). */
-export function openForBot(run: Pick<InboxRun, 'items'>): boolean {
-  const open = run.items.filter((item) => !item.resolvedAt)
-  return open.length > 0 && open.every((item) => item.assignee.kind === 'bot')
-}
-
-/** It had items and every one is resolved. */
-export function resolvedRun(run: Pick<InboxRun, 'items'>): boolean {
-  return run.items.length > 0 && run.items.every((item) => item.resolvedAt)
-}
-
-/** Whether Resolve acts on this run: an open item of the person's, or an ended Worth a look / No report run not yet cleared. */
-export function canResolveRun(run: Pick<InboxRun, 'items' | 'state' | 'level'>): boolean {
-  if (openForPerson(run)) return true
-  if (openForBot(run) || resolvedRun(run)) return false
-  return run.state === 'done' && (!run.level || run.level === 'look')
 }
 
 // ── Notifications: the per-automation level filter (the old Tell me) ─────────────────────────────
