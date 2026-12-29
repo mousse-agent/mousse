@@ -183,6 +183,7 @@ import { profileDrafts } from './groups/runtime/approvalDraftWorker'
 import { approvalDraftModel } from './groups/runtime/approvalDraftModel'
 import { bindCalendarWorker } from './groups/runtime/calendarWorker'
 import { digest as groupChoiceDigest } from './groups/abilities/inputs'
+import { ComputerResponders, ServedResponders } from './groups/bots/computerResponders'
 import { GroupResponders } from './groups/bots/GroupResponders'
 import { responderModels } from './groups/bots/responderModel'
 import { ChannelRollups } from './groups/rollups/ChannelRollups'
@@ -484,6 +485,10 @@ export class MmsProfileServices {
   readonly groupResponders: GroupResponders
   readonly channelRollups: ChannelRollups
   readonly channelSchedules: ChannelSchedules
+  /** The window's side of Group bots: this computer's, and a new one on another of the person's computers. */
+  readonly computerResponders: ComputerResponders
+  /** What another of the person's computers may ask for here. */
+  readonly servedResponders: ServedResponders
   /** What an earlier version kept of its Group bots' replies (`savedReplies.ts`). */
   private readonly groupBotReplies: ReturnType<typeof fileBridgeStore>
   /** Groups this profile created on Mousse Plus (issue #3287). */
@@ -2162,6 +2167,23 @@ export class MmsProfileServices {
         return undefined
       },
       owner: groupsOwnerNow
+    })
+    this.servedResponders = new ServedResponders({
+      responders: this.groupResponders,
+      joined: (spaceId) => this.groups.joinedHere(spaceId),
+      // Only of a signed-in person: another computer is theirs by their Mousse ID.
+      account: () => (spacesTransport.linked() ? groupsOwnerNow() : undefined)
+    })
+    this.computerResponders = new ComputerResponders({
+      local: this.groupResponders,
+      account: () => (spacesTransport.linked() ? groupsOwnerNow() : undefined),
+      computers: () => this.botRouter?.otherComputers?.() ?? [],
+      paired: (node) => this.netEngine.accountComputerPairing(node as NodeId),
+      spaceOf: (groupId) => managedHosted.spaceOf(groupId),
+      call: (node, method, params, options) => {
+        if (!this.bridgeService) throw new DomainRpcError('peer_offline', 'Networking is unavailable.')
+        return this.bridgeService.callComputerGroup(node as NodeId, method, params, options)
+      }
     })
     const offModels = harness.instances.subscribe(({ type }) => { if (type === 'snapshots') this.groupResponders.modelsChanged() })
     const offPermissions = this.groups.subscribePrivate(({ groupId, what }) => {

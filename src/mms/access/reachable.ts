@@ -3,7 +3,7 @@ import type { LiveKind } from '../../shared/bridge/live'
 import { ROUTED_METHODS, ROUTED_TRANSPORT_METHODS, THREAD_VIEW_STREAM_METHOD, routedNetMethod } from '../../shared/bridge/routed'
 import type { TunnelKind } from '../../shared/net/tunnel'
 import { PHONE_GROUP_METHODS } from '../../shared/bridge/phoneGroups'
-import { COMPUTER_GROUP_METHODS } from '../../shared/bridge/computerGroups'
+import { COMPUTER_GROUP_METHODS, COMPUTER_RESPONDER_METHODS } from '../../shared/bridge/computerGroups'
 import { PHONE_SPEECH_METHODS } from '../../shared/speechRelay'
 import { VOICE_LEARNING_REMOTE_METHODS } from '../../shared/voiceLearning'
 import { BRIDGE_REMOTE_METHODS } from '../bridge/remote/capabilities'
@@ -66,7 +66,7 @@ export const REACHABLE: Readonly<Record<AccessNetwork, ReadonlySet<string>>> = {
     ...Object.keys(BRIDGE_REMOTE_METHODS)
   ]),
   // Only a phone paired with this computer itself (`routed/phoneGroups.ts`) or a verified same-account computer (`routed/computerGroups.ts`) is answered.
-  engine: new Set([...BOTH, ...PHONE_GROUP_METHODS.map(routedNetMethod), ...COMPUTER_GROUP_METHODS.map(routedNetMethod), ...EXCHANGE, ...Object.values(VIEW_NAMES), ...Object.values(TUNNEL_NAMES), THREAD_VIEW_STREAM_METHOD, BOT_BROWSER_WATCH])
+  engine: new Set([...BOTH, ...PHONE_GROUP_METHODS.map(routedNetMethod), ...COMPUTER_GROUP_METHODS.map(routedNetMethod), ...COMPUTER_RESPONDER_METHODS.map(routedNetMethod), ...EXCHANGE, ...Object.values(VIEW_NAMES), ...Object.values(TUNNEL_NAMES), THREAD_VIEW_STREAM_METHOD, BOT_BROWSER_WATCH])
 }
 
 /** Knowing each other and asking for access: passes for every device, Off too. */

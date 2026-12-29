@@ -1,3 +1,4 @@
+import type { ComputerResponderMethod } from '../../shared/bridge/computerGroups'
 import type { ResponderCalls, ResponderComputerCalls } from '../../shared/groupResponders'
 import type { RollupCalls, RollupRequest } from '../../shared/groupRollups'
 import type { ChannelScheduleCalls } from '../../shared/groupSchedules'
@@ -929,7 +930,7 @@ export function validHostedInput(method: HostedGroupMethod, value: unknown): boo
 
 const responderPlace = { ...channel, memberId: id }
 const node: Rule = (v) => typeof v === 'string' && v.length > 0 && v.length <= 128
-type ResponderInputs = Omit<ResponderCalls, 'groups.responders.save'> & ResponderComputerCalls
+type ResponderInputs = Omit<ResponderCalls, 'groups.responders.save' | 'groups.responders.pause'> & ResponderComputerCalls
 const account: Rule = (v) => v === 'local' || id(v)
 const modelPart: Rule = (v) => typeof v === 'string' && v.length > 0 && v.length <= 512 && !/[\p{Cc}\p{Cs}]/u.test(v)
 const rollupRequest = exact({ ...responderPlace, account, instanceId: modelPart, model: modelPart })
@@ -938,14 +939,36 @@ const responderInputs = {
   'groups.responders.list': exact(responderPlace),
   'groups.responders.computers': exact(responderPlace),
   'groups.responders.choices': exact(responderPlace, { node }),
-  'groups.responders.pause': exact({ ...responderPlace, account, botId: id }),
+  'groups.responders.find': exact({ ...responderPlace, botId: id }),
+  'groups.responders.pause': exact({ ...responderPlace, account, botId: id }, { node }),
   'groups.responders.save': exact({
     ...responderPlace, account, name, opId: id, expectedRevision: count,
     instanceId: modelPart, model: modelPart,
     instructions: (v) => typeof v === 'string' && v.length <= 2000 && !/[\u0000\p{Cs}]/u.test(v),
     allowed: list(id, undefined, 100)
-  }, { botId: id, everyone: (v) => v === true, followUp: id, look, node })
+  }, { botId: id, everyone: (v) => v === true, followUp: id, look, node, resume: (v) => v === true })
 } satisfies Record<keyof ResponderInputs, Rule>
+
+// A Group bot another of the person's computers asks this one to run, or changes here. Its account, its list of people and
+// this computer's own groupId are never taken from the request, nor is the name of one that is here.
+const wirePlace = { spaceId: id, channelId: id, memberId: id }
+const computerResponderInputs = {
+  'groups.computer.responders.choices': exact(wirePlace),
+  'groups.computer.responders.save': exact({
+    ...wirePlace, name, opId: id, expectedRevision: count, instanceId: modelPart, model: modelPart,
+    instructions: (v) => typeof v === 'string' && v.length <= 2000 && !/[\u0000\p{Cs}]/u.test(v)
+  }, { look }),
+  'groups.computer.responders.read': exact({ ...wirePlace, botId: id }),
+  'groups.computer.responders.change': exact({
+    ...wirePlace, botId: id, opId: id, expectedRevision: count, instanceId: modelPart, model: modelPart,
+    instructions: (v) => typeof v === 'string' && v.length <= 2000 && !/[\u0000\p{Cs}]/u.test(v)
+  }, { look, resume: (v) => v === true }),
+  'groups.computer.responders.pause': exact({ ...wirePlace, botId: id })
+} satisfies Record<ComputerResponderMethod, Rule>
+
+export function validComputerResponder(method: string, value: unknown): boolean {
+  return Object.hasOwn(computerResponderInputs, method) && computerResponderInputs[method as ComputerResponderMethod](value)
+}
 
 export function validResponderInput<M extends keyof ResponderInputs>(
   method: M, value: unknown

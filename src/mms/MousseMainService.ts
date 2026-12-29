@@ -330,7 +330,7 @@ export class MousseMainService extends MmsProfileServices {
       permissions
     )
     registerGroupWatch(this.domains, async (profileId) => (await profile(profileId)).groups)
-    registerResponders(this.domains, async (profileId) => (await profile(profileId)).groupResponders, largeGroupReplies)
+    registerResponders(this.domains, async (profileId) => (await profile(profileId)).computerResponders, largeGroupReplies)
     registerRollups(this.domains, async (profileId) => {
       const { channelRollups, channelSchedules } = await profile(profileId)
       return { rollups: channelRollups, schedules: channelSchedules }

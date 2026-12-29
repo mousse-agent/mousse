@@ -19,14 +19,15 @@ on:
       - 'tests/renderer/groupsWorkspace.test.ts'
       - 'src/main/ipc/groupConsent.ts'
       - 'tests/mms/groups/**'
+      - 'tests/renderer/groupResponders.test.ts'
       - 'src/mms/bridge/routed/computerGroups.ts'
       - 'src/renderer/stores/groupComputerBots.ts'
       - 'tests/net/bridge/routed/computerGroups.test.ts'
+      - 'tests/net/bridge/routed/computerResponderCalls.test.ts'
       - 'tests/net/bridge/routed/computerGroupVersion.test.ts'
       - 'src/mms/bridge/routed/RoutedClient.ts'
       - 'tests/renderer/groupRemoteBotAdd.test.ts'
       - 'tests/renderer/groupBotsElsewhere.test.ts'
-      - 'tests/renderer/groupResponders.test.ts'
       - 'scripts/groups-bench/**'
       - 'scripts/groups-bench.mjs'
       - 'tests/groupsBench*.test.ts'
@@ -83,7 +84,8 @@ jobs:
           tests/renderer/groupResponders.test.ts tests/renderer/botAboutPanel.test.ts
           tests/renderer/serverTrust.test.ts tests/renderer/hostedGroupCreation.test.ts tests/renderer/groupsWorkspace.test.ts
           tests/renderer/groupDevices.test.ts tests/net/bridge/routed/phoneGroups.test.ts
-          tests/net/bridge/routed/computerGroups.test.ts tests/net/bridge/routed/computerGroupVersion.test.ts
+          tests/net/bridge/routed/computerGroups.test.ts tests/net/bridge/routed/computerResponderCalls.test.ts
+          tests/net/bridge/routed/computerGroupVersion.test.ts
           tests/renderer/groupRemoteBotAdd.test.ts tests/renderer/groupBotsElsewhere.test.ts
   live:
     if: github.event_name != 'pull_request' && !(github.event_name == 'workflow_dispatch' && inputs.bot_startup)
