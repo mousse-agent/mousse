@@ -1354,6 +1354,20 @@ async function changeableIdentity(ctx: HandlerContext, p: Record<string, unknown
   throw new DomainRpcError('pull_request_not_linked', 'That is not of this folder’s repository, and the thread does not link it.', { ...(threadId ? { threadId } : { projectId }) })
 }
 
+/**
+ * For a call of another computer: the jobs or runs it names are that pull request's own. The host finds them by the
+ * repository alone, so an id could name any workflow of it.
+ */
+async function requireOwnChecks(ctx: HandlerContext, p: Record<string, unknown>, identity: PullRequestIdentity, of: 'job' | 'run', ids: readonly string[]): Promise<void> {
+  if (p.threadId === undefined && p.projectId === undefined) return
+  for (const force of [false, true]) {
+    const { checkRuns, activity } = await readPullRequestDetailByIdentity(ctx, identity, force)
+    const own = new Set(of === 'job' ? checkRuns.map(({ job }) => job) : [...checkRuns.map(({ run }) => run), ...(activity?.waitingRuns ?? []).map(({ id }) => id)])
+    if (ids.every((id) => own.has(id))) return
+  }
+  throw new DomainRpcError('pull_request_not_linked', `That check is not of #${identity.number}. Refresh it to see its checks.`, { number: identity.number })
+}
+
 /** Guides being written, by the id the window that asked gave them: Cancel ends one. */
 const guidesWritten = new Map<string, AbortController>()
 
@@ -6868,6 +6882,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const job = asString(p.job, 'job', 20)
       if (!/^\d+$/.test(job)) throw new DomainRpcError('invalid_params', 'job is not a job of the host')
       const identity = await changeableIdentity(ctx, p)
+      await requireOwnChecks(ctx, p, identity, 'job', [job])
       try {
         return { log: await ctx.mms.gitService.codeHost.checkLog(identity, job) }
       } catch (error) {
@@ -6947,6 +6962,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         throw new DomainRpcError('invalid_params', error instanceof Error ? error.message : String(error))
       }
       const identity = await changeableIdentity(ctx, p)
+      if (change.type === 'rerun' || change.type === 'approve-runs') await requireOwnChecks(ctx, p, identity, change.type === 'rerun' && change.what === 'job' ? 'job' : 'run', change.ids)
       try {
         return { changed: await ctx.mms.gitService.codeHost.changeByIdentity(identity, kind, change, gitUserAction(ctx, PULL_REQUEST_CHANGE_LABELS[change.type])) }
       } catch (error) {

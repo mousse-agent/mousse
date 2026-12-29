@@ -161,8 +161,9 @@ function ReviewMenu({ page, label }: { page: PullRequestDetail; label?: string }
         let head = page.headSha
         if (ready.length > 0) {
           // After a push the lines are looked for first. A comment that can't go is said before anything is sent.
-          head = await placeLines(draft, actions.target, page.headSha)
-          went = readyLines(pageDraft(draft).lines).filter(({ id }) => ready.some((line) => line.id === id))
+          const placed = await placeLines(draft, actions.target, page.headSha)
+          head = placed.head
+          went = readyLines(placed.lines).filter(({ id }) => ready.some((line) => line.id === id))
           if (went.length < ready.length) return `The code under ${counted(ready.length - went.length, 'comment')} changed in a later push. Send it again to leave ${ready.length - went.length === 1 ? 'that one' : 'those'} out.`
         }
         const comments = went.map(({ path, line, startLine, side, body }) => ({ path, line, ...(startLine ? { startLine } : {}), side, body }))

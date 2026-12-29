@@ -121,3 +121,18 @@ it('follows the lines of an unsent comment through pushes, and holds it back onl
   expect(await after('b')).toEqual({ line: 4, of: 'b', sent: 1 })
   expect(await after('d')).toEqual({ line: 3, of: 'd', sent: 1 })
 })
+
+it('sends no review with lines of two commits when a push is seen while they are looked for', async () => {
+  const drafts = await opened()
+  const { placeLines } = await import('../../src/renderer/components/pullRequestFiles/placeLines')
+  const [b, c] = ['b', 'c'].map((commit) => commit.repeat(40))
+  const [placed] = [{ ...structuredClone(comment), path: 'src/b.ts', head: b }, structuredClone(comment)].map((line) => drafts.addLineComment(drafts.key, line as never))
+  window.mousse = { pullRequests: {
+    files: async () => ({ headSha: b, files: ['src/a.ts', 'src/b.ts'].map((path) => ({ path, status: 'modified', additions: 1, deletions: 0, version: b })), truncated: false }),
+    file: async () => {
+      drafts.changeLineComment(drafts.key, placed, { head: c, line: 90 })
+      return { original: { content: 'x\ny\n' }, modified: { content: 'x\ny\nconst a = 1\n' } }
+    }
+  } } as never
+  await expect(placeLines(drafts.key, page as never, b)).rejects.toThrow('Send it again')
+})

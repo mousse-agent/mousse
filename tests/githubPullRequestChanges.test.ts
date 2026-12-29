@@ -141,7 +141,7 @@ function keeper() {
     const input = args.indexOf('--input')
     if (input < 0) {
       const found = line.includes('reviews(last:') ? github.reviews.map(({ body, approves, lines }) => ({ author: { login: 'octocat' }, body, state: approves ? 'APPROVED' : 'COMMENTED', submittedAt: at(), comments: { nodes: lines.map(({ path, line, body, head }) => ({ path, body, originalLine: line, originalCommit: { oid: head } })) } }))
-        : github.comments.flatMap((held, index) => (Boolean(held.inReplyTo) === line.includes('/pulls/') ? [shown(held, index + 1)] : []))
+        : github.comments.flatMap((held, index) => (Boolean(held.inReplyTo) === line.includes('/pulls/') ? [shown(held, index + 1)] : [])).slice(100 * (Number(/&page=(\d+)/.exec(line)?.[1]) - 1)).slice(0, 100)
       return { stdout: JSON.stringify(found), stderr: '' }
     }
     github.posts++
@@ -197,6 +197,15 @@ describe('words that are sent once', () => {
       expect([kept(), github.posts]).toEqual([[words], 1])
     })
 
+    it('that GitHub kept behind more than one read of others counts as sent', async () => {
+      const { github, codeHost, kept } = keeper()
+      github.comments.push(...Array.from({ length: 120 }, (_, index) => ({ body: `Other ${index}`, ...(_name === 'a reply' ? { inReplyTo: 44 } : {}) })))
+      github.next = ['after']
+      await codeHost.changeByIdentity(pull, 'pull', change(), button)
+      await codeHost.changeByIdentity(pull, 'pull', change(new Date().toISOString()), button)
+      expect(kept().filter((body) => body === words)).toEqual([words])
+    })
+
     it('that GitHub refused is not looked for, and can be sent again', async () => {
       const { github, codeHost, kept } = keeper()
       github.next = ['refused']
@@ -204,6 +213,13 @@ describe('words that are sent once', () => {
       await codeHost.changeByIdentity(pull, 'pull', change(), button)
       expect(kept()).toEqual([words])
     })
+  })
+
+  it('does not send a review again when it cannot tell whether it arrived', async () => {
+    const { github, codeHost, kept } = keeper()
+    github.reviews.push(...Array.from({ length: 100 }, () => ({ body: 'Another', lines: [] })))
+    await expect(codeHost.changeByIdentity(pull, 'pull', review(new Date().toISOString()), button)).rejects.toThrow('Look on GitHub')
+    expect(kept()).toEqual([])
   })
 
   it('does not take the wordless review a reply made for a review that failed', async () => {

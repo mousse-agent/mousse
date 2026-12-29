@@ -232,6 +232,11 @@ export interface RemarkWriter {
   lineComment: { jq: string; maxOutput: number; parse: (stdout: string) => PullRequestComment[] | null }
 }
 
+/** The most the host gives in one read, and how many of those an earlier try is looked for in. */
+const PAGE = 100
+const MAX_PAGES = 20
+const TOO_MANY = 'So much was written there since that Mousse can’t tell whether it arrived. Look on GitHub before you send it again.'
+
 export async function applyRemarkChange(writer: RemarkWriter, change: RemarkChange): Promise<PullRequestChanged> {
   const { run, page, userRequested } = writer
   const repository = `repos/${page.nameWithOwner.split('/').map(encodeURIComponent).join('/')}`
@@ -275,10 +280,13 @@ export async function applyRemarkChange(writer: RemarkWriter, change: RemarkChan
     const viewer = (await writer.viewer())?.toLowerCase()
     if (!viewer) throw new Error('GitHub did not say which account is signed in.')
     if (sent.type === 'review') {
-      const reviews = list(await ask(
-        'query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviews(last:30){nodes{author{login} body state submittedAt comments(first:100){nodes{path body originalLine originalCommit{oid}}}}}}}}',
+      const all = list(await ask(
+        'query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviews(last:100){nodes{author{login} body state submittedAt comments(first:100){nodes{path body originalLine originalCommit{oid}}}}}}}}',
         ['-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${page.number}`], '.data.repository.pullRequest.reviews.nodes'
-      )).filter((review) => text(object(review.author).login).toLowerCase() === viewer && text(review.submittedAt) >= from.replace(/\.\d+Z$/, 'Z'))
+      ))
+      const isSince = (review: Fields) => text(review.submittedAt) >= from.replace(/\.\d+Z$/, 'Z')
+      if (all.length >= PAGE && all.every(isSince)) throw new Error(TOO_MANY)
+      const reviews = all.filter((review) => text(object(review.author).login).toLowerCase() === viewer && isSince(review))
       const held = reviews.flatMap((review) => list(object(review.comments).nodes))
       // Lines have other numbers in another commit; in the same one, the same words on another line are another comment.
       const comments = sent.comments.filter((comment) => !held.some((other) => other.path === comment.path && sameWords(comment.body, other.body)
@@ -291,13 +299,17 @@ export async function applyRemarkChange(writer: RemarkWriter, change: RemarkChan
       return { answer: {}, rest: { ...sent, comments, ...(spoke ? { verdict: 'comment', body: '' } : {}) } }
     }
     const address = sent.type === 'comment'
-      ? `${repository}/issues/${page.number}/comments?since=${encodeURIComponent(from)}&per_page=100`
-      : `${repository}/pulls/${page.number}/comments?since=${encodeURIComponent(from)}&sort=created&direction=desc&per_page=100`
-    const { stdout } = await run('gh', ['api', '--hostname', page.host, address, '--jq', sent.type === 'comment' ? `[.[] | ${COMMENT_JQ}]` : writer.lineComment.jq], { maxOutput: writer.lineComment.maxOutput })
-    const comments = sent.type === 'comment' ? list(JSON.parse(stdout)).map(conversationComment) : writer.lineComment.parse(stdout) ?? []
-    const comment = comments.find((other) => other.author.toLowerCase() === viewer && other.createdAt >= from.replace(/\.\d+Z$/, 'Z') && (sent.type === 'comment' || other.inReplyTo === sent.to)
-      && (sameWords(sent.body, other.body) || (other.bodyTruncated && sent.body.trimStart().startsWith(other.body.trimStart()))))
-    return comment ? { answer: { added: comment } } : null
+      ? `${repository}/issues/${page.number}/comments?since=${encodeURIComponent(from)}&per_page=${PAGE}`
+      : `${repository}/pulls/${page.number}/comments?since=${encodeURIComponent(from)}&sort=created&direction=desc&per_page=${PAGE}`
+    for (let at = 1; at <= MAX_PAGES; at++) {
+      const { stdout } = await run('gh', ['api', '--hostname', page.host, `${address}&page=${at}`, '--jq', sent.type === 'comment' ? `[.[] | ${COMMENT_JQ}]` : writer.lineComment.jq], { maxOutput: writer.lineComment.maxOutput })
+      const comments = sent.type === 'comment' ? list(JSON.parse(stdout)).map(conversationComment) : writer.lineComment.parse(stdout) ?? []
+      const comment = comments.find((other) => other.author.toLowerCase() === viewer && other.createdAt >= from.replace(/\.\d+Z$/, 'Z') && (sent.type === 'comment' || other.inReplyTo === sent.to)
+        && (sameWords(sent.body, other.body) || (other.bodyTruncated && sent.body.trimStart().startsWith(other.body.trimStart()))))
+      if (comment) return { answer: { added: comment } }
+      if (list(JSON.parse(stdout)).length < PAGE) return null
+    }
+    throw new Error(TOO_MANY)
   }
 
   const deliver = async (sent: Sent): Promise<PullRequestChanged> => {

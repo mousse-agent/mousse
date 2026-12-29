@@ -9,10 +9,11 @@ const isPlaced = ({ head, lostIn }: PendingLineComment, commit: string): boolean
 
 /**
  * Finds the lines of a page's unsent comments in its newest commit, after a push: a comment whose lines moved goes with
- * them, and one whose lines changed is marked, stays, and is not sent. Returns that commit, which every comment that can
- * be sent is then on. Throws when the files can't be read.
+ * them, and one whose lines changed is marked, stays, and is not sent. Returns that commit with the comments as they are
+ * on it. Throws when the files can't be read, and when a push seen meanwhile took a comment on to a newer commit: the
+ * same line is other code there.
  */
-export async function placeLines(draft: string, target: PullRequestTarget, headSha: string): Promise<string> {
+export async function placeLines(draft: string, target: PullRequestTarget, headSha: string): Promise<{ head: string; lines: readonly PendingLineComment[] }> {
   const { headSha: head, files } = await currentPullRequestFiles(target, headSha)
   const waiting = pageDraft(draft).lines.filter((line) => !isPlaced(line, head))
   await Promise.all(waiting.map(async (line) => {
@@ -21,7 +22,9 @@ export async function placeLines(draft: string, target: PullRequestTarget, headS
       ? { lostIn: head }
       : { head, lostIn: undefined, line: at + line.anchor.lines.length - 1, startLine: line.anchor.lines.length > 1 ? at : undefined })
   }))
-  return head
+  const { lines } = pageDraft(draft)
+  if (!lines.every((line) => isPlaced(line, head))) throw new Error('New commits came in just now. Send it again.')
+  return { head, lines }
 
   async function placeIn(line: PendingLineComment): Promise<number | null> {
     const file = files.find((candidate) => candidate.path === line.path)

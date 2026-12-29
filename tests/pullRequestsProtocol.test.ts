@@ -327,6 +327,7 @@ describe('pull request methods through the daemon protocol', () => {
         { id: 'm1', role: 'assistant', content: 'https://github.com/acme/private/pull/7 closes https://github.com/acme/private/issues/8', timestamp: '2026-12-05T00:00:00.000Z' }
       ], { version: 2, fidelity: 'native', activeStartIndex: 0, messages: [] })
       const log = vi.spyOn(codeHost, 'checkLog').mockResolvedValue({ step: null, lines: ['x'], truncated: false, none: null })
+      vi.spyOn(codeHost, 'getPullRequestDetailByIdentity').mockResolvedValue(detailOf({ checkRuns: [{ name: 'Test', state: 'failed', url: null, job: '42', run: '9' }] }))
       const page = { threadId: thread.id, ...where(target.number, target.nameWithOwner), host: target.host }
       const asks = [
         client.request('pullRequests.change', { threadId: thread.id, ...target, change }),
@@ -345,6 +346,34 @@ describe('pull request methods through the daemon protocol', () => {
         ? [[expect.objectContaining({ number: target.number }), 'kind' in target ? 'issue' : 'pull', change, { via: 'button', label: 'Change labels' }]]
         : [])
     })
+  })
+
+  // The host finds a job or a run by its repository alone, so an id could name any workflow of it.
+  it('reads and runs, for a thread, only the checks of the pull request it links', async () => {
+    const codeHost = mms.gitService.codeHost
+    const log = vi.spyOn(codeHost, 'checkLog').mockResolvedValue({ step: null, lines: ['x'], truncated: false, none: null })
+    const written = vi.spyOn(codeHost, 'changeByIdentity').mockResolvedValue({})
+    vi.spyOn(codeHost, 'getPullRequestDetailByIdentity').mockResolvedValue(detailOf({
+      checkRuns: [{ name: 'Test', state: 'failed', url: null, job: '42', run: '9' }],
+      activity: { waitingRuns: [{ id: '10', name: 'Deploy' }] } as never
+    }))
+    const thread = mms.threads.createThread('Task A')
+    mms.threads.updateThreadMeta(thread.id, { pullRequest: {
+      number: 7, url: 'https://github.com/acme/private/pull/7', host: 'github.com', nameWithOwner: 'acme/private', headRefName: 'a', baseRefName: 'main',
+      headRepository: 'acme/private', isCrossRepository: false, linkedAt: '2026-12-05T00:00:00.000Z'
+    } })
+    const page = { threadId: thread.id, host: 'github.com', nameWithOwner: 'acme/private', number: 7 }
+    const change = (asked: object) => client.request('pullRequests.change', { ...page, change: asked })
+    const asks = (job: string, run: string, waits: string) => [
+      () => client.request('pullRequests.checkLog', { ...page, job }),
+      () => change({ type: 'rerun', what: 'job', ids: [job] }),
+      () => change({ type: 'rerun', what: 'failed-jobs', ids: [run] }),
+      () => change({ type: 'approve-runs', ids: [waits] })
+    ]
+    for (const ask of asks('43', '8', '11')) await expect(ask()).rejects.toMatchObject({ code: 'pull_request_not_linked' })
+    expect([log.mock.calls.length, written.mock.calls.length]).toEqual([0, 0])
+    for (const ask of asks('42', '9', '10')) await expect(ask()).resolves.toBeTruthy()
+    expect([log.mock.calls.length, written.mock.calls.length]).toEqual([1, 3])
   })
 
   describe('starting a thread from a pull request, and pushing to its branch', () => {

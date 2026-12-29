@@ -798,6 +798,8 @@ export async function closePullRequest(target: PullRequestActionTarget): Promise
 // ---------------------------------------------------------------------------------------------
 
 interface WaitingChange extends PendingChange {
+  /** Which computer sends it, with its GitHub login: the same page can be open from two. */
+  target: PullRequestTarget
   settle: (error?: unknown) => void
 }
 
@@ -861,13 +863,13 @@ function setPending(key: string, next: (pending: readonly PendingChange[]) => re
 }
 
 /** The first change that waits, and with it the ones of the same list right after: a row of ticks is one request, additions first. */
-function nextChange(queue: WaitingChange[]): { batch: WaitingChange[]; change: PullRequestChange } {
-  const first = queue[0].change
-  if (!('add' in first)) return { batch: queue.splice(0, 1), change: first }
-  const end = queue.findIndex(({ change }) => change.type !== first.type)
+function nextChange(queue: WaitingChange[]): { batch: WaitingChange[]; change: PullRequestChange; target: PullRequestTarget } {
+  const { change: first, target } = queue[0]
+  if (!('add' in first)) return { batch: queue.splice(0, 1), change: first, target }
+  const end = queue.findIndex(({ change, target: to }) => change.type !== first.type || to.threadId !== target.threadId || to.projectId !== target.projectId)
   const batch = queue.splice(0, end < 0 ? queue.length : end)
   const joined = joinNameChanges(batch.flatMap(({ change }) => ('add' in change ? [change] : [])))
-  return { batch, change: { type: first.type, ...joined } }
+  return { batch, change: { type: first.type, ...joined }, target }
 }
 
 const READ_AFTER: ReadonlySet<PullRequestChange['type']> = new Set(['state', 'draft', 'update-branch', 'review'])
@@ -876,9 +878,9 @@ const READ_AFTER: ReadonlySet<PullRequestChange['type']> = new Set(['state', 'dr
 const RUNS_AFTER: ReadonlySet<PullRequestChange['type']> = new Set(['rerun', 'approve-runs'])
 const RUNS_WAIT_MS = 5_000
 
-async function sendChanges(target: PullRequestTarget, key: string, queue: WaitingChange[]): Promise<void> {
+async function sendChanges(key: string, queue: WaitingChange[]): Promise<void> {
   while (queue.length > 0) {
-    const { batch, change } = nextChange(queue)
+    const { batch, change, target } = nextChange(queue)
     let failure: { error: unknown } | null = null
     try {
       const changed = await window.mousse.pullRequests.change(target, change)
@@ -914,12 +916,12 @@ export function changePullRequest(target: PullRequestTarget, change: PullRequest
   const key = pullRequestIdentityKey(target)
   return new Promise((resolve, reject) => {
     setPending(key, (pending) => [...pending, { change, labels }])
-    const waiting: WaitingChange = { change, labels, settle: (error) => (error === undefined ? resolve() : reject(error)) }
+    const waiting: WaitingChange = { change, labels, target, settle: (error) => (error === undefined ? resolve() : reject(error)) }
     const queue = changeQueues.get(key)
     if (queue) return void queue.push(waiting)
     const started = [waiting]
     changeQueues.set(key, started)
-    void sendChanges(target, key, started)
+    void sendChanges(key, started)
   })
 }
 

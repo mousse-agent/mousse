@@ -83,6 +83,13 @@ it('sends the ticks made while one is on its way as one change, by what was aske
   expect(useGitPullRequestStore.getState().pendingChanges).toEqual({})
 })
 
+it('goes through the computer it was asked on, also when the page was open from another one first', async () => {
+  const from = (threadId: string) => ({ ...target, threadId })
+  await act(async () => { for (const [to, name] of [['pc:1', 'a'], ['pc:1', 'b'], ['mac:2', 'c']]) void changePullRequest(from(to), labels([name])) })
+  for (const name of ['a', 'b', 'c']) await change.answer({ labels: [label(name)] })
+  expect(change.call.mock.calls).toEqual([[from('pc:1'), labels(['a'])], [from('pc:1'), labels(['b'])], [from('mac:2'), labels(['c'])]])
+})
+
 it('is not undone by a read that began before it', async () => {
   await act(async () => { void refreshViewedPullRequest(target, { force: true }) })
   await ask(labels(['ready'], ['bug']))
