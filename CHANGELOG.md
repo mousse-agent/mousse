@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Groups no longer stall on "server is busy" when you open many channels at once, and Add your bot no longer spins.
+- On your phone, pictures in a bot's chat keep their shape when you open the chat again. Before, they could turn into boxes of one size with grey bars.
 - In a Group's Channel info, a plus beside Bots now opens a short menu: Create group bot or Add my bot.
 - The thread you used last now has a faint shade in the thread list, so you can find it again.
 - You can now pick which of your devices see each bot, in Settings, Devices or in the bot's settings. The device needs Full access first.

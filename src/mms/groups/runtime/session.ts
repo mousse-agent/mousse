@@ -25,6 +25,16 @@ export function privateCapabilities(caps: readonly string[]): boolean {
   return ['groups.features', ...operations].every(key => caps.includes(key))
 }
 
+/** Native proof that a Group offers complete private operations on this watch. */
+export function verifiedPrivateOffer(groupId: string, offer: Record<string, unknown> | null | undefined): boolean {
+  const methods = offer?.methods
+  return offer?.private === true && offer.partial === undefined && offer.next === undefined &&
+    (offer.groupId === undefined || offer.groupId === groupId) &&
+    Array.isArray(methods) && methods.every(key => typeof key === 'string') &&
+    new Set(methods).size === methods.length &&
+    operations.every(key => methods.includes(key))
+}
+
 export function publicationCapabilities(caps: readonly string[]): boolean {
   return privateCapabilities(caps) && publicationMethods.every(key => caps.includes(key))
 }
@@ -323,14 +333,9 @@ export class PrivateSessions {
     try {
       const offer = await dispatch('groups.features', { groupId }, lifetime)
       if (lifetime.aborted) refuse()
-      const methods = offer?.methods
       // The native proof and the complete method set must arrive together on
       // this watch. A handover hint alone cannot authorize a private operation.
-      if (offer?.private !== true || offer.partial !== undefined || offer.next !== undefined ||
-          (offer.groupId !== undefined && offer.groupId !== groupId) ||
-          !Array.isArray(methods) || !methods.every(key => typeof key === 'string') ||
-          new Set(methods).size !== methods.length ||
-          !operations.every(key => methods.includes(key))) {
+      if (!verifiedPrivateOffer(groupId, offer)) {
         revoke()
         return undefined
       }
