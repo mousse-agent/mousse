@@ -13,7 +13,7 @@ export const AUTOMATIONS_METHODS = [
   'automations.list', 'automations.keep', 'automations.request.resend', 'automations.keys.list', 'automations.keys.set',
   'automations.drafts.turnOn', 'automations.drafts.discard', 'automations.drafts.create', 'automations.drafts.answered', 'automations.drafts.setWho', 'automations.drafts.nextWho',
   'automations.manager.thread', 'automations.manager.turn',
-  'automations.inbox.list', 'automations.inbox.counts', 'automations.inbox.resolve', 'automations.inbox.undo', 'automations.inbox.calibrate', 'automations.tuning.remove'
+  'automations.inbox.list', 'automations.inbox.counts', 'automations.inbox.answer', 'automations.inbox.seen', 'automations.inbox.resolve', 'automations.inbox.undo', 'automations.inbox.calibrate', 'automations.tuning.remove'
 ] as const
 export type AutomationsMethod = (typeof AUTOMATIONS_METHODS)[number]
 export const AUTOMATIONS_CAPABILITY = 'automations.v1'

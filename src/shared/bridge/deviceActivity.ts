@@ -316,6 +316,7 @@ const PHRASES: Record<string, Phrase> = {
   'scheduled.run': AUTOMATION_RUN,
   'automations.keep': AUTOMATION,
   'automations.request.resend': AUTOMATION_RUN,
+  'automations.inbox.seen': AUTOMATION_INBOX,
   'automations.inbox.resolve': AUTOMATION_INBOX,
   'automations.inbox.undo': AUTOMATION_INBOX,
   'automations.inbox.calibrate': AUTOMATION_INBOX,

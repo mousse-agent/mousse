@@ -1892,8 +1892,22 @@ export class OrchestratorService extends EventEmitter {
   private automationRunHooks?: {
     notice(jobId: string, jobName?: string): string
     usage(input: { threadId: string; runId?: string; provider?: string; model: string; input: number; output: number; cacheRead: number; cacheWrite: number; costUsd?: number }): void
+    /** A turn's reply hands over `count` more files. */
+    files(turn: { threadId: string; runId?: string }, count: number): void
+    /** The person wrote in the thread; `turnId` is the turn (engine run) their message starts or joins. */
+    answered(threadId: string, turnId: string): void
+    /** A turn ended, with `error` when it failed. */
+    turnEnded(turnId: string, error?: string): void
   }
   setAutomationRunHooks(hooks: OrchestratorService['automationRunHooks']): void { this.automationRunHooks = hooks }
+  /** Tells the Automations inbox something; what it can't record never stops a turn. */
+  private toldAutomations(tell: (hooks: NonNullable<OrchestratorService['automationRunHooks']>) => void): void {
+    try {
+      if (this.automationRunHooks) tell(this.automationRunHooks)
+    } catch (error) {
+      logDebug('OrchestratorService', 'the automations inbox could not be told', error)
+    }
+  }
   /** A scheduled run's hidden first message; the plain [SILENT] notice when the inbox cannot say more. */
   private scheduledNotice(scheduled: ScheduledTurnRef): string {
     try {
@@ -3568,6 +3582,7 @@ export class OrchestratorService extends EventEmitter {
       }
       this.persist(true)
       queue.finishConsumed(item.id, token)
+      if (!item.origin && !item.inboxIds?.length) this.toldAutomations((hooks) => hooks.answered(threadId, runId))
     }
     if (!read) return
     // A spoken steer makes the rest of the turn a spoken one, on the device it was said on.
@@ -16410,6 +16425,9 @@ export class OrchestratorService extends EventEmitter {
 
     if (!addedMessage.hidden) this.emitMessageAdded(addedMessage)
     for (const message of after) this.emitMessageAdded(message)
+    // A workflow an automation starts has no run of its own here, and no person wrote it.
+    if (runId && displayUserMessage && !scheduled && !agent && !subagentNotice?.length && !backgroundNotice?.length && !settleNotice?.length)
+      this.toldAutomations((hooks) => hooks.answered(session.threadId, runId))
     return { claimAccepted: true }
   }
 
@@ -17658,6 +17676,13 @@ export class OrchestratorService extends EventEmitter {
       this.settleRunAfterTurn(opts?.runId, requeued, turnFailure, !opts?.bot && (this.lifecycle.stopping || this.isShutdownAbort(opts?.externalSignal?.reason)))
       if (opts?.schedule && opts.runId && !requeued) this.reportScheduledOccurrence(session, opts.schedule, opts.runId, turnResponse)
       if (opts?.schedule) this.scheduledTurnThreads.delete(session.threadId)
+      if (opts?.runId && !requeued) {
+        const { runId } = opts
+        this.toldAutomations((hooks) => {
+          const run = this.runEngine.getRun(runId)
+          hooks.turnEnded(runId, run?.status === 'completed' ? undefined : run?.outcome?.error ?? (run?.status === 'paused' ? 'The usage limit was reached' : 'It was stopped'))
+        })
+      }
       // The one place a turn lets go of its thread, in the same step that ends its admission: what waits for the lease
       // never finds a finished turn still running, and no other turn can hold the lease yet.
       this.releaseTurnLease(session, session.executionLease)
@@ -19206,6 +19231,7 @@ export class OrchestratorService extends EventEmitter {
         const checked = attaching.then(async () => {
           const { files, answer } = await checkHandedFiles(args, { ...(session.projectCwd ? { folder: session.projectCwd } : {}), threadDir: this.resolveThreadDir(session.threadId) ?? undefined, held: stagedFiles })
           stagedFiles.push(...files)
+          if (files.length) this.toldAutomations((hooks) => hooks.files({ threadId: session.threadId, runId: engineRunId }, files.length))
           return answer
         })
         attaching = checked.catch(() => undefined)
@@ -20970,10 +20996,13 @@ export class OrchestratorService extends EventEmitter {
             threadId: workflowThreadId,
             signal: this.lifecycle.signal,
             terminalOnly: ingress.resumeWaiting === true,
-            onWorkflowPrepared: ingress.onWorkflowPrepared
+            onWorkflowPrepared: (invocationId) => {
+              ingress.onWorkflowPrepared?.(invocationId)
+              ingress.onTurn?.(invocationId)
+            }
           })
         : null
-      if (workflow) return workflow
+      if (workflow) return { ...workflow, threadId: workflowThreadId }
       if (!ingress) return { text: '', silent: false, error: 'A scheduled run needs its job' }
       if (ingress.agent) return await this.runScheduledAgentTurn(prompt, ingress, ingress.agent.definitionId)
       return await this.runScheduledTurn(prompt, ingress)
@@ -21143,6 +21172,7 @@ export class OrchestratorService extends EventEmitter {
       return { text: '', silent: false, error: error instanceof Error ? error.message : String(error), threadId, transcriptWritten: true }
     }
     const runId = `schedule-agent:${ingress.jobId}:${uuidv4()}`
+    ingress.onTurn?.(runId)
     const at = new Date().toISOString()
     this.scheduledTurnThreads.add(threadId)
     try {

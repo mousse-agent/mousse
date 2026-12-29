@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { ProfileDatabase, type Migration } from '../run/db/ProfileDatabase'
 import {
   isRunLevel,
+  RUN_STEP_STATES,
   runReportNotice,
   tuningText,
   TUNING_IN_PROMPT,
@@ -14,15 +15,18 @@ import {
   type InboxRunState,
   type RunLevel,
   type RunModelUsage,
+  type RunStep,
+  type RunStepState,
   type TuningNote
 } from '../../shared/automationInbox'
 
 /**
  * The Automations inbox in the daemon (`automations/automations.db`): one row per run of an automation, from the
- * moment the scheduler claims it until it ends, with the report its agent gave (`run_report`), the tokens and known
- * cost of its turn, and the Needs you queue: unresolved items (a `needs_you` report, a failed run, an open approval or
- * question on the run's thread), each assigned to the person or to the automation's bot. Opening a run never changes
- * the queue; only Resolve (and Undo), or answering the approval or question where it was asked, does. Tuning notes
+ * moment the scheduler claims it until it ends, with the steps and the report its agent gave (`run_report`), whether the
+ * person opened it, the tokens and known cost of its turn, and the Needs you queue: unresolved items (a `needs_you`
+ * report, a failed run, an open approval or question on the run's thread), each assigned to the person or to the
+ * automation's bot. Opening a run closes its failure; a question closes when it is answered, there or in the thread, and
+ * the run goes on with the turn that answer starts (`goingOn`). Resolve closes either. What a run said and made is not kept here: it is its thread's (`runAnswer.ts`). Tuning notes
  * (calibration given on a run) and what an automation was made from live here too.
  */
 
@@ -86,19 +90,40 @@ const MIGRATIONS: readonly Migration[] = [
         context TEXT
       ) STRICT;
     `
+  },
+  {
+    // A run's checklist, suggested answers, its reply's files, when the person opened it, and the turns that are no
+    // engine run of its own: a workflow's, a saved agent's and those their answers started. What ended before this was on the page all along, so none of it is new.
+    version: 2,
+    sql: `
+      ALTER TABLE runs ADD COLUMN steps TEXT;
+      ALTER TABLE runs ADD COLUMN options TEXT;
+      ALTER TABLE runs ADD COLUMN files INTEGER;
+      ALTER TABLE runs ADD COLUMN seen_at TEXT;
+      ALTER TABLE runs ADD COLUMN turns TEXT;
+      CREATE INDEX runs_ended ON runs(ended_at);
+      UPDATE runs SET seen_at = ended_at WHERE ended_at IS NOT NULL;
+    `
   }
 ]
 
 /** How long an ended run is kept (`prune`, at profile open). */
 const KEEP_RUNS_DAYS = 180
 
-/** How many runs the inbox lists, newest first; runs with an open item are always listed. */
+/** How many ended runs the inbox lists, the last to end first; a run still going or with an open item is always listed. */
 const LIST_LIMIT = 400
 const MAX_SUMMARY = 300
+const MAX_STEPS = 20
+const MAX_STEP = 140
+const MAX_OPTIONS = 3
+const MAX_OPTION = 60
 /** How long the page offers Undo for the last Resolve under the list (`u` undoes it later too). */
 const UNDO_OFFER_MS = 15 * 60_000
 
 type Row = Record<string, unknown>
+
+/** The `turns` of a run with one more. */
+const withTurn = (turns: unknown, turnId: string): string => JSON.stringify([...new Set([...listOf<string>(turns), turnId])])
 
 const str = (value: unknown): string | undefined => (typeof value === 'string' && value ? value : undefined)
 
@@ -116,14 +141,20 @@ function reasonText(reason: string): string {
   return text ? text.charAt(0).toUpperCase() + text.slice(1) : 'Failed'
 }
 
-function usageOf(raw: unknown): RunModelUsage[] {
+/** A stored list (usage, steps, options); one that can't be read is empty. */
+function listOf<T>(raw: unknown): T[] {
   try {
     const parsed = JSON.parse(String(raw ?? '[]')) as unknown
-    return Array.isArray(parsed) ? (parsed as RunModelUsage[]) : []
+    return Array.isArray(parsed) ? (parsed as T[]) : []
   } catch {
     return []
   }
 }
+
+const usageOf = (raw: unknown): RunModelUsage[] => listOf<RunModelUsage>(raw)
+
+/** The first line with words, at most `max` characters. */
+const lineOf = (text: string, max: number): string => (text.trim().split(/\r?\n/).find((part) => part.trim()) ?? '').trim().slice(0, max)
 
 export interface RunBegin {
   jobId: string
@@ -151,6 +182,38 @@ export interface RunFinish {
 /** Why `run_report` was refused, in the words the agent reads. */
 export class RunReportError extends Error {}
 
+/** What a `run_report` call says: the steps so far, or how the run ended (`level` with `summary`), or both. */
+export interface RunReport {
+  level?: unknown
+  summary?: unknown
+  steps?: unknown
+  options?: unknown
+}
+
+/** The steps a report names, each with the time it came to its state: its place in the list says which step it is. */
+function stepsOf(value: unknown, before: readonly RunStep[], now: string): RunStep[] {
+  if (!Array.isArray(value) || value.length > MAX_STEPS) throw new RunReportError(`steps is a list of at most ${MAX_STEPS} { text, state }`)
+  return value.map((entry: { text?: unknown; state?: unknown } | null, index) => {
+    const text = typeof entry?.text === 'string' ? lineOf(entry.text, MAX_STEP) : ''
+    const state = entry?.state as RunStepState
+    if (!text || !RUN_STEP_STATES.includes(state)) throw new RunReportError('each step is { text, state }, with state todo, doing, done or failed')
+    if (state === 'todo') return { text, state }
+    const held = before[index]
+    return { text, state, at: held?.state === state && held.at ? held.at : now }
+  })
+}
+
+/** The stored steps of a run that ended: the one it was on ends with it. */
+function endedSteps(raw: unknown, now: string, failed: boolean): string | null {
+  const steps = listOf<RunStep>(raw).map((step): RunStep => (step.state === 'doing' ? { ...step, state: failed ? 'failed' : 'done', at: now } : step))
+  return steps.length ? JSON.stringify(steps) : null
+}
+
+function optionsOf(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length > MAX_OPTIONS || value.some((entry) => typeof entry !== 'string')) throw new RunReportError(`options is a list of at most ${MAX_OPTIONS} short answers`)
+  return (value as string[]).map((entry) => lineOf(entry, MAX_OPTION)).filter(Boolean)
+}
+
 export interface AutomationRunsOptions {
   profileHome: string
   clock?: () => number
@@ -160,6 +223,11 @@ export interface AutomationRunsOptions {
 export class AutomationRuns {
   readonly db: ProfileDatabase
   private readonly listeners = new Set<() => void>()
+  /**
+   * Ended runs that go on because the person answered what they asked, by the turn that answer started: they are live
+   * until it ends (`turnEnded`). Kept in memory only: after a restart such a run is ended, as its row says.
+   */
+  private readonly goingOn = new Map<string, { runId: string; threadId: string; files: number; reported?: true }>()
   private readonly clock: () => number
 
   constructor(private readonly options: AutomationRunsOptions) {
@@ -253,7 +321,7 @@ export class AutomationRuns {
           `UPDATE runs SET occurrence_key = ?, state = ?, until = NULL, thread_id = COALESCE(?, thread_id), activation_id = COALESCE(?, activation_id) WHERE id = ?`,
           input.occurrenceKey, input.state ?? 'running', input.threadId ?? null, input.activationId ?? null, String(held.id)
         )
-        if (another) this.run('UPDATE runs SET level = NULL, summary = NULL, reported_at = NULL WHERE id = ?', String(held.id))
+        if (another) this.run('UPDATE runs SET level = NULL, summary = NULL, reported_at = NULL, steps = NULL, options = NULL, files = NULL WHERE id = ?', String(held.id))
         return String(held.id)
       }
       const number = Number(this.row('SELECT COALESCE(MAX(number), 0) + 1 AS next FROM runs WHERE job_id = ?', input.jobId)?.next ?? 1)
@@ -271,23 +339,26 @@ export class AutomationRuns {
     return this.get(id)!
   }
 
-  /** What became known about a live run: its thread, its engine run, that it waits (behind a thread, or a usage limit). */
-  update(jobId: string, occurrenceKey: string, patch: { threadId?: string; engineRunId?: string; state?: InboxRunState; until?: string }): void {
-    const row = this.row('SELECT id, ended_at FROM runs WHERE job_id = ? AND occurrence_key = ?', jobId, occurrenceKey)
+  /**
+   * What became known about a live run: its thread, its engine run (or, with none, what names its messages: `turnId`),
+   * that it waits (behind a thread, or a usage limit).
+   */
+  update(jobId: string, occurrenceKey: string, patch: { threadId?: string; engineRunId?: string; turnId?: string; state?: InboxRunState; until?: string }): void {
+    const row = this.row('SELECT id, turns FROM runs WHERE job_id = ? AND occurrence_key = ?', jobId, occurrenceKey)
     if (!row) return
     this.run(
-      `UPDATE runs SET thread_id = COALESCE(?, thread_id), engine_run_id = COALESCE(?, engine_run_id),
+      `UPDATE runs SET thread_id = COALESCE(?, thread_id), engine_run_id = COALESCE(?, engine_run_id), turns = COALESCE(?, turns),
          state = CASE WHEN ended_at IS NULL AND ? IS NOT NULL THEN ? ELSE state END,
          until = CASE WHEN ? IS NOT NULL THEN ? ELSE until END WHERE id = ?`,
-      patch.threadId ?? null, patch.engineRunId ?? null, patch.state ?? null, patch.state ?? null, patch.until ?? null, patch.until ?? null, String(row.id)
+      patch.threadId ?? null, patch.engineRunId ?? null, patch.turnId ? withTurn(row.turns, patch.turnId) : null, patch.state ?? null, patch.state ?? null, patch.until ?? null, patch.until ?? null, String(row.id)
     )
     this.changed()
   }
 
   /**
    * The run ended: done or failed. With no report, a `[SILENT]` reply is quiet and anything else is No report. A
-   * failed run is a Needs you item; a `needs_you` report is one too. Made when it was never begun (a run refused
-   * before its turn).
+   * failed run is a Needs you item; a `needs_you` report is one too. The step it was on ends with it. Made when it was
+   * never begun (a run refused before its turn).
    */
   finish(input: RunFinish & { projectId?: string; botId?: string }): InboxRun {
     const id = this.db.transaction(() => {
@@ -299,9 +370,10 @@ export class AutomationRuns {
       const runId = String(row.id)
       const rawLevel = str(row.level) ?? (input.silent && !input.failed ? 'quiet' : null)
       const level = row.activation_id && isRunLevel(rawLevel) ? this.options.botReportLevel?.(String(row.activation_id), rawLevel) ?? rawLevel : rawLevel
+      const now = this.now()
       this.run(
-        `UPDATE runs SET state = ?, ended_at = COALESCE(ended_at, ?), until = NULL, level = ?, error = ?, thread_id = COALESCE(?, thread_id) WHERE id = ?`,
-        input.failed ? 'failed' : 'done', this.now(), level, input.failed ? (input.error ?? 'Failed') : null, input.threadId ?? null, runId
+        `UPDATE runs SET state = ?, ended_at = COALESCE(ended_at, ?), until = NULL, level = ?, error = ?, thread_id = COALESCE(?, thread_id), steps = ? WHERE id = ?`,
+        input.failed ? 'failed' : 'done', now, level, input.failed ? (input.error ?? 'Failed') : null, input.threadId ?? null, endedSteps(row.steps, now, input.failed), runId
       )
       if (input.failed) this.ensureItem(runId, 'failed', '', assigneeOf(String(row.assignee)))
       this.syncReportItem(runId)
@@ -350,13 +422,21 @@ export class AutomationRuns {
   /**
    * The live run a caller's turn belongs to: the run its engine run is, else the bot activation's. On its thread alone
    * only a run that is running now counts, and only for a turn that is not another engine run: a person's turn on a
-   * reused thread while a run waits (a usage limit, a deferral) is not the run's. Undefined otherwise.
+   * reused thread while a run waits (a usage limit, a deferral) is not the run's, unless it answers what a run asked
+   * (`answered`). Undefined otherwise.
    */
   liveRunFor(caller: { threadId: string; runId?: string; activationId?: string }): InboxRun | undefined {
+    const goesOn = this.goesOnFor(caller)
+    if (goesOn) return this.get(goesOn.runId)
     const row = (caller.runId ? this.row('SELECT id FROM runs WHERE engine_run_id = ? AND ended_at IS NULL', caller.runId) : undefined)
       ?? (caller.activationId ? this.row('SELECT id FROM runs WHERE activation_id = ? AND ended_at IS NULL', caller.activationId) : undefined)
       ?? this.runningOnThread(caller)
     return row ? this.get(String(row.id)) : undefined
+  }
+
+  /** The answered run a caller's turn goes on with; by its thread alone when the caller names no turn. */
+  private goesOnFor(caller: { threadId: string; runId?: string }) {
+    return caller.runId ? this.goingOn.get(caller.runId) : [...this.goingOn.values()].find((run) => run.threadId === caller.threadId)
   }
 
   /** The run going now on the caller's thread, unless the caller is an engine run that is not that run's. */
@@ -373,21 +453,42 @@ export class AutomationRuns {
     return isRunLevel(row?.level) ? (row!.level as RunLevel) : undefined
   }
 
-  /** `run_report`: the run's level and one line. At most one report per run; a second call replaces the first. */
-  report(caller: { threadId: string; runId?: string; activationId?: string }, level: unknown, summary: unknown): InboxRun {
-    if (!isRunLevel(level)) throw new RunReportError('level is quiet, fyi, look or needs_you')
-    if (typeof summary !== 'string' || !summary.trim()) throw new RunReportError('summary is one short line saying why')
+  /**
+   * `run_report`: the steps so far, as often as they change, and how the run ended: its level, one line and the answers
+   * a question suggests. Each call replaces what it names; the rest stays.
+   */
+  report(caller: { threadId: string; runId?: string; activationId?: string }, report: RunReport): InboxRun {
+    const ends = report.level !== undefined || report.summary !== undefined
+    if (!ends && report.steps === undefined) throw new RunReportError('Pass steps while you work, or level and summary when you are done.')
+    if (ends && !isRunLevel(report.level)) throw new RunReportError('level is quiet, fyi, look or needs_you')
+    const summary = typeof report.summary === 'string' ? lineOf(report.summary, MAX_SUMMARY) : ''
+    if (ends && !summary) throw new RunReportError('summary is the result in a few words')
     const run = this.liveRunFor(caller)
     if (!run) throw new RunReportError('This thread has no automation run going now; run_report is for an automation\'s own run.')
-    const activationId = str(this.row('SELECT activation_id FROM runs WHERE id = ?', run.id)?.activation_id)
-    const reportedLevel = activationId ? this.options.botReportLevel?.(activationId, level) ?? level : level
-    const line = summary.trim().split(/\r?\n/).find((part) => part.trim())!.trim().slice(0, MAX_SUMMARY)
+    const steps = report.steps === undefined ? undefined : stepsOf(report.steps, run.steps ?? [], this.now())
+    const options = report.options === undefined ? [] : optionsOf(report.options)
     this.db.transaction(() => {
-      this.run('UPDATE runs SET level = ?, summary = ?, reported_at = ? WHERE id = ?', reportedLevel, line, this.now(), run.id)
+      if (steps) this.run('UPDATE runs SET steps = ? WHERE id = ?', steps.length ? JSON.stringify(steps) : null, run.id)
+      if (!ends) return
+      const activationId = str(this.row('SELECT activation_id FROM runs WHERE id = ?', run.id)?.activation_id)
+      const level = activationId ? this.options.botReportLevel?.(activationId, report.level as RunLevel) ?? report.level as RunLevel : report.level as RunLevel
+      this.run('UPDATE runs SET level = ?, summary = ?, options = ?, reported_at = ? WHERE id = ?', level, summary, level === 'needs_you' && options.length ? JSON.stringify(options) : null, this.now(), run.id)
       this.syncReportItem(run.id)
     })
+    const goesOn = this.goesOnFor(caller)
+    if (goesOn && ends) goesOn.reported = true
     this.changed()
     return this.get(run.id)!
+  }
+
+  /** How many files the reply of the run going on this turn hands over. A turn that is no run's changes nothing. */
+  addFiles(caller: { threadId: string; runId?: string }, count: number): void {
+    const goesOn = this.goesOnFor(caller)
+    if (goesOn) return void (goesOn.files += count)
+    const run = this.liveRunFor(caller)
+    if (!run) return
+    this.run('UPDATE runs SET files = COALESCE(files, 0) + ? WHERE id = ?', count, run.id)
+    this.changed()
   }
 
   /**
@@ -396,7 +497,7 @@ export class AutomationRuns {
    */
   private syncReportItem(runId: string): void {
     const row = this.row('SELECT level, ended_at, assignee FROM runs WHERE id = ?', runId)
-    if (!row?.ended_at) return
+    if (!row?.ended_at || this.goesOn(runId)) return
     if (row.level === 'needs_you') this.ensureItem(runId, 'needs_you', '', assigneeOf(String(row.assignee)))
     else this.run(`DELETE FROM items WHERE run_id = ? AND kind = 'needs_you' AND resolved_at IS NULL`, runId)
   }
@@ -405,7 +506,8 @@ export class AutomationRuns {
 
   /** One request's usage on a run's turn, added to its model's line. A thread with no live run is not counted. */
   addUsage(caller: { threadId: string; runId?: string }, usage: RunModelUsage): boolean {
-    const row = (caller.runId ? this.row('SELECT id, usage FROM runs WHERE engine_run_id = ?', caller.runId) : undefined)
+    const goesOn = this.goesOnFor(caller)
+    const row = (caller.runId ? this.row('SELECT id, usage FROM runs WHERE id = ? OR engine_run_id = ?', goesOn?.runId ?? null, caller.runId) : undefined)
       ?? this.runningOnThread(caller)
     if (!row) return false
     const lines = usageOf(row.usage)
@@ -432,14 +534,22 @@ export class AutomationRuns {
     )
   }
 
+  /** Its item is open, again if it was resolved: a run that went on asks once more, or failed. */
+  private openItem(runId: string, kind: InboxItemKind): void {
+    const assignee = assigneeOf(String(this.row('SELECT assignee FROM runs WHERE id = ?', runId)?.assignee))
+    this.ensureItem(runId, kind, '', assignee)
+    this.run(`UPDATE items SET resolved_at = NULL, resolved_by = NULL, resolve_batch = NULL WHERE run_id = ? AND kind = ? AND ref = ''`, runId, kind)
+  }
+
   /**
    * An approval or a question opened on a thread: an item of the run going on it, assigned to the person (they answer
    * it). Nothing when the thread has no live automation run.
    */
   openAsk(threadId: string, requestId: string, kind: 'approval' | 'ask'): boolean {
-    const row = this.row('SELECT id FROM runs WHERE thread_id = ? AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1', threadId)
-    if (!row) return false
-    this.ensureItem(String(row.id), kind, requestId, { kind: 'person' })
+    const runId = this.goesOnFor({ threadId })?.runId
+      ?? str(this.row('SELECT id FROM runs WHERE thread_id = ? AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1', threadId)?.id)
+    if (!runId) return false
+    this.ensureItem(runId, kind, requestId, { kind: 'person' })
     this.changed()
     return true
   }
@@ -451,6 +561,67 @@ export class AutomationRuns {
     this.run(`UPDATE items SET resolved_at = ?, resolved_by = 'answered' WHERE ref = ? AND kind IN ('approval', 'ask') AND resolved_at IS NULL`, this.now(), requestId)
     this.changed()
     return true
+  }
+
+  /**
+   * The person opened an ended run: it, and what its automation ran before it, is no longer new, and a failure they have
+   * now seen no longer waits for them. A question does, until it is answered (`answered`, `closeAsk`, `resolve`).
+   * `only`: the runs another computer may see; those before it that it may not stay new.
+   */
+  seen(runId: string, only: (runId: string) => boolean = () => true): boolean {
+    const run = this.get(runId)
+    if (!run?.endedAt) return false
+    const now = this.now()
+    const touched = this.db.transaction(() => {
+      const opened = this.rows(`SELECT id FROM runs WHERE job_id = ? AND number <= ? AND ended_at IS NOT NULL AND (seen_at IS NULL
+        OR id IN (SELECT run_id FROM items WHERE resolved_at IS NULL AND kind = 'failed' AND assignee = 'person'))`, run.jobId, run.number).map((row) => String(row.id)).filter(only)
+      for (const id of opened) {
+        this.run('UPDATE runs SET seen_at = COALESCE(seen_at, ?) WHERE id = ?', now, id)
+        this.run(`UPDATE items SET resolved_at = ?, resolved_by = 'person' WHERE run_id = ? AND resolved_at IS NULL AND kind = 'failed' AND assignee = 'person'`, now, id)
+      }
+      return opened.length
+    })
+    if (touched) this.changed()
+    return touched > 0
+  }
+
+  /**
+   * The person wrote in this thread: what its ended runs asked them is answered, and the newest that asked goes on with
+   * the turn that reads their message, unless that turn is a run of its own.
+   */
+  answered(threadId: string, turnId: string): void {
+    const asked = this.rows(`SELECT items.id AS id, runs.id AS run_id FROM items JOIN runs ON runs.id = items.run_id WHERE items.resolved_at IS NULL AND items.kind = 'needs_you'
+      AND items.assignee = 'person' AND runs.thread_id = ? AND runs.ended_at IS NOT NULL ORDER BY runs.started_at DESC, runs.number DESC`, threadId)
+    if (!asked.length) return
+    const now = this.now()
+    this.db.transaction(() => { for (const item of asked) this.run(`UPDATE items SET resolved_at = ?, resolved_by = 'answered' WHERE id = ?`, now, String(item.id)) })
+    if (!this.row('SELECT id FROM runs WHERE engine_run_id = ? AND ended_at IS NULL', turnId)) this.goingOn.set(turnId, { runId: String(asked[0]!.run_id), threadId, files: 0 })
+    this.changed()
+  }
+
+  /** Whether an answer has this ended run going on now. */
+  private goesOn(runId: string): boolean {
+    return [...this.goingOn.values()].some((run) => run.runId === runId)
+  }
+
+  /**
+   * A turn ended. One that an answer started ends its run again, as new to the person as any other: with what it reported
+   * since, or failed. Any other turn changes nothing.
+   */
+  turnEnded(turnId: string, error?: string): void {
+    const run = this.goingOn.get(turnId)
+    if (!run) return
+    this.goingOn.delete(turnId)
+    this.db.transaction(() => {
+      const row = this.row('SELECT steps, level, turns, files FROM runs WHERE id = ?', run.runId)
+      if (!row) return
+      const now = this.now()
+      const steps = endedSteps(row.steps, now, error !== undefined)
+      this.run('UPDATE runs SET state = ?, error = ?, ended_at = ?, seen_at = NULL, steps = ?, files = ?, turns = ? WHERE id = ?', error === undefined ? 'done' : 'failed', error ?? null, now, steps, run.files || (error === undefined ? null : row.files as number | null), withTurn(row.turns, turnId), run.runId)
+      if (error !== undefined) this.openItem(run.runId, 'failed')
+      if (run.reported && row.level === 'needs_you') this.openItem(run.runId, 'needs_you')
+    })
+    this.changed()
   }
 
   /** Resolve: every open item of the run, or clear an ended Worth a look / No report run into FYI. One Undo takes it back. Opening a run never calls this. */
@@ -592,18 +763,27 @@ export class AutomationRuns {
     })
   }
 
-  /** A deleted automation: its notes and meta go; its runs (and their threads) stay in the inbox's history. */
-  forgetAutomation(jobId: string): void {
+  /**
+   * A deleted automation: its notes and meta go; its runs (and their threads) stay in the inbox's history. `spent`: it
+   * ran as often as it was made to, and what it asked the person still waits for them.
+   */
+  forgetAutomation(jobId: string, { spent = false }: { spent?: boolean } = {}): void {
     this.db.transaction(() => {
       this.run('DELETE FROM tuning WHERE job_id = ?', jobId)
       this.run('DELETE FROM meta WHERE job_id = ?', jobId)
       // Nothing of a deleted automation waits for anyone.
-      this.run(`UPDATE items SET resolved_at = ?, resolved_by = 'answered' WHERE resolved_at IS NULL AND run_id IN (SELECT id FROM runs WHERE job_id = ?)`, this.now(), jobId)
+      if (!spent) this.run(`UPDATE items SET resolved_at = ?, resolved_by = 'answered' WHERE resolved_at IS NULL AND run_id IN (SELECT id FROM runs WHERE job_id = ?)`, this.now(), jobId)
     })
     this.changed()
   }
 
   // ── Reads ───────────────────────────────────────────────────────────────────────────────────────
+
+  /** What a run's messages are named by (`ChatMessage.turnId`): its own turn, then those its answers started. None for a bot's. */
+  turnsOf(runId: string): string[] {
+    const row = this.row('SELECT engine_run_id, turns FROM runs WHERE id = ?', runId)
+    return [...(str(row?.engine_run_id) ? [String(row!.engine_run_id)] : []), ...listOf<string>(row?.turns)]
+  }
 
   get(runId: string): InboxRun | undefined {
     const row = this.row('SELECT * FROM runs WHERE id = ?', runId)
@@ -635,6 +815,9 @@ export class AutomationRuns {
 
   private runOf(row: Row, items: InboxItem[]): InboxRun {
     const level = isRunLevel(row.level) ? (row.level as RunLevel) : undefined
+    const steps = listOf<RunStep>(row.steps)
+    const options = listOf<string>(row.options)
+    const goesOn = this.goesOn(String(row.id))
     return {
       id: String(row.id),
       jobId: String(row.job_id),
@@ -644,12 +827,16 @@ export class AutomationRuns {
       ...(str(row.thread_id) ? { threadId: String(row.thread_id) } : {}),
       ...(str(row.bot_id) ? { botId: String(row.bot_id) } : {}),
       startedAt: String(row.started_at),
-      ...(str(row.ended_at) ? { endedAt: String(row.ended_at) } : {}),
-      state: String(row.state) as InboxRunState,
+      ...(str(row.ended_at) && !goesOn ? { endedAt: String(row.ended_at) } : {}),
+      state: goesOn ? 'running' : String(row.state) as InboxRunState,
       ...(str(row.until) ? { until: String(row.until) } : {}),
       ...(level ? { level } : {}),
       ...(str(row.summary) ? { summary: String(row.summary) } : {}),
       ...(str(row.error) ? { error: String(row.error) } : {}),
+      ...(steps.length ? { steps } : {}),
+      ...(options.length ? { options } : {}),
+      ...(typeof row.files === 'number' && row.files > 0 ? { files: row.files } : {}),
+      ...(str(row.seen_at) ? { seenAt: String(row.seen_at) } : {}),
       usage: usageOf(row.usage),
       items
     }
@@ -663,17 +850,14 @@ export class AutomationRuns {
     return { key, since: start.toISOString(), label: `API keys · ${now.toLocaleDateString('en-GB', { month: 'short' })}` }
   }
 
-  /** The inbox: the newest runs (and every run with an open item), the Tuning notes, meta and this month's usage. */
+  /** The inbox: the runs that ended last, every run still going or with an open item, the Tuning notes, meta and this month's usage. */
   list(options: { limit?: number } = {}): AutomationInbox {
     const limit = Math.max(1, Math.min(options.limit ?? LIST_LIMIT, 2_000))
-    const newest = this.rows('SELECT * FROM runs ORDER BY started_at DESC LIMIT ?', limit)
+    const newest = this.rows('SELECT * FROM runs WHERE ended_at IS NOT NULL ORDER BY ended_at DESC LIMIT ?', limit)
     const seen = new Set(newest.map((row) => String(row.id)))
-    const waiting = this.rows('SELECT runs.* FROM runs JOIN items ON items.run_id = runs.id WHERE items.resolved_at IS NULL').filter((row) => {
-      if (seen.has(String(row.id))) return false
-      seen.add(String(row.id))
-      return true
-    })
-    const rows = [...newest, ...waiting]
+    const goingOn = JSON.stringify([...this.goingOn.values()].map((run) => run.runId))
+    const open = this.rows(`SELECT * FROM runs WHERE ended_at IS NULL OR id IN (SELECT run_id FROM items WHERE resolved_at IS NULL) OR id IN (SELECT value FROM json_each(?))`, goingOn)
+    const rows = [...newest, ...open.filter((row) => !seen.has(String(row.id)))]
     const items = this.itemsOf(rows.map((row) => String(row.id)))
     const runs = rows.map((row) => this.runOf(row, items.get(String(row.id)) ?? [])).sort((a, b) => b.startedAt.localeCompare(a.startedAt))
     const month = this.month()

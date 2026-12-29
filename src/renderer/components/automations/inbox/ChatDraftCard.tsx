@@ -104,7 +104,7 @@ export function reportOf(input: Record<string, unknown>, output: unknown): { lev
   return { ...(isRunLevel(source.level) ? { level: source.level } : {}), ...(typeof source.summary === 'string' ? { summary: source.summary } : {}) }
 }
 
-/** An automation run's `run_report`, in its thread: the level it reported and its one line. */
+/** An automation run's `run_report`, in its thread: the step it is on, or the level it reported and its one line. */
 export function RunReportCard({ input, output, status }: CustomToolRendererProps) {
   const threadId = useAppStore((s) => s.activeThreadId)
   // A runtime that keeps neither the call's arguments nor its result (an ACP agent): the report the inbox holds for
@@ -114,6 +114,10 @@ export function RunReportCard({ input, output, status }: CustomToolRendererProps
   const report = given.level ? given : held ? { level: held.level, ...(held.summary ? { summary: held.summary } : {}) } : given
   const view = report.level ? LEVEL_VIEW[report.level] : undefined
   if (status === 'error') return <p className="inbox-draft-writing" data-testid="run-report-failed">The report was not taken.</p>
+  // The steps so far: the one it is on, else the last one it named.
+  const steps = !given.level && Array.isArray(input.steps) ? input.steps as Array<{ text?: unknown; state?: unknown } | null> : []
+  const step = steps.find((entry) => entry?.state === 'doing') ?? steps.filter((entry) => entry?.state !== 'todo').at(-1) ?? steps[0]
+  if (typeof step?.text === 'string') return <p className="inbox-run-report" data-testid="run-report-step"><span className="inbox-run-report-summary" title={step.text}>{step.text}</span></p>
   return (
     <p className="inbox-run-report" data-testid="run-report" data-level={report.level}>
       {view?.icon}
