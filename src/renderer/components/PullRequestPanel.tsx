@@ -326,7 +326,7 @@ export interface PullRequestPanelViewProps {
  * A pull request or issue that was read: its head, the question or notice under it, and its text and conversation, or a
  * pull request's files or commits. `frame` is the panel's scroller; the comment box stands under it.
  */
-function PanelPage({ of, tools: given, now, compact, below, staleError, newCommits, frame, scroller, onJump }: {
+function PanelPage({ of, tools: given, now, compact, below, staleError, newCommits, frame, scroller, onScrolled, onJump }: {
   of: HostPage
   tools: Omit<HeaderTools, 'onEdit' | 'segments'>
   now: number
@@ -337,6 +337,8 @@ function PanelPage({ of, tools: given, now, compact, below, staleError, newCommi
   newCommits: { line: string; onShow: () => void } | null
   frame: (content: ReactNode) => ReactNode
   scroller: RefObject<HTMLDivElement | null>
+  /** The scroller is at another place, also when no scroll said so. */
+  onScrolled: (panel: HTMLElement) => void
   /** Goes to a remark of the page, or, with null, is done with the one that was gone to. */
   onJump: (remark: string | null) => void
 }) {
@@ -358,7 +360,9 @@ function PanelPage({ of, tools: given, now, compact, below, staleError, newCommi
   useLayoutEffect(() => {
     if (shown.current === segment) return
     shown.current = segment
-    if (scroller.current) scroller.current.scrollTop = scrolls.current.get(segment) ?? 0
+    if (!scroller.current) return
+    scroller.current.scrollTop = scrolls.current.get(segment) ?? 0
+    onScrolled(scroller.current)
   }, [segment])
   const [selectedThread, selectThread] = useKept<string | null>('selected', null)
   const selected = useMemo(() => ({ key: selectedThread, select: selectThread }), [selectedThread])
@@ -509,8 +513,10 @@ export function PullRequestPanelView({
   const [compact, setCompact] = useState(false)
   const scrolled = (panel: HTMLElement) => {
     if (memory) memory.scrollTop = panel.scrollTop
+    // The bar takes over where the switch between the parts would leave, so there is one of it at any time.
+    const parts = panel.querySelector<HTMLElement>('.pr-panel-header > .pr-segments')
     const top = panel.querySelector<HTMLElement>('.pr-head-top')
-    setCompact(top !== null && panel.scrollTop > top.offsetTop + top.offsetHeight)
+    setCompact(parts ? panel.scrollTop > parts.offsetTop - 8 : top !== null && panel.scrollTop > top.offsetTop + top.offsetHeight)
   }
   const age = checkedAt === null ? '' : relativeTime(new Date(checkedAt).toISOString(), now)
   const tools: Omit<HeaderTools, 'onEdit' | 'segments'> = {
@@ -546,6 +552,7 @@ export function PullRequestPanelView({
                 newCommits={newCommits}
                 frame={frame}
                 scroller={scroller}
+                onScrolled={scrolled}
                 onJump={(id) => setJump(id === null ? null : { url: shownUrl, id })}
               />
             </JumpContext.Provider>
