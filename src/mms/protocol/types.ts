@@ -637,6 +637,7 @@ export const PROTOCOL_METHODS = [
   'pullRequests.link',
   'pullRequests.unlink',
   'pullRequests.list',
+  'repository.list',
   'pullRequests.resolve',
   'pullRequests.startThread',
   'pullRequests.pushTarget',

@@ -42,7 +42,7 @@ export const NewBotDialogHost = lazyNamed(() => import('../components/bots/NewBo
 export const FilesPanel = lazyNamed(() => import('../components/FilesPanel'), 'FilesPanel')
 export const ProjectTerminalPanel = lazyNamed(() => import('../components/ProjectTerminalPanel'), 'ProjectTerminalPanel')
 export const ChangesPanel = lazyNamed(() => import('../components/changes/ChangesPanel'), 'ChangesPanel')
-export const PullRequestPanel = lazyNamed(() => import('../components/PullRequestPanel'), 'PullRequestPanel')
+export const GitHubPanel = lazyNamed(() => import('../components/GitHubPanel'), 'GitHubPanel')
 export const DocumentPanel = lazyNamed(() => import('../components/DocumentPanel'), 'DocumentPanel')
 export const SideChatsPanel = lazyNamed(() => import('../components/sideChats/SideChatsPanel'), 'SideChatsPanel')
 export const SubagentSidePanel = lazyNamed(() => import('../components/sideChats/SubagentSidePanel'), 'SubagentSidePanel')
@@ -87,7 +87,7 @@ export function preloadSurface(view: string): void {
     case 'files': warmChunk(FilesPanel.preload); return
     case 'terminal': warmChunk(ProjectTerminalPanel.preload); return
     case 'git': warmChunk(ChangesPanel.preload); return
-    case 'pullRequest': warmChunk(PullRequestPanel.preload); return
+    case 'pullRequest': warmChunk(GitHubPanel.preload); return
     case 'sideChats': warmChunk(SideChatsPanel.preload); return
     case 'documents': warmChunk(DocumentPanel.preload); return
     case 'subagent': warmChunk(SubagentSidePanel.preload); return

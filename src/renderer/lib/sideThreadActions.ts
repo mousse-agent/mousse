@@ -7,6 +7,7 @@ import { openThread } from './openThread'
 import { confirmNavigation } from '../services/navigationGuards'
 import { shouldOpenBotThreadInSidePanel, shouldOpenSubagentInSidePanel, type ClickModifiers } from './sidePanelOpen'
 import { surfaceTabItems } from './surfaces'
+import { openPullRequestTabs } from './openPullRequests'
 import { documentTabsForThread, useAppStore } from '../stores/appStore'
 import { useChatsStore } from '../stores/chatsStore'
 import { fileWorkspaceScope, useFileWorkspaceStore } from '../stores/filesStore'
@@ -136,6 +137,7 @@ export function closeSubagentSideTab(parentThreadId: string): void {
     terminals: app.projectTerminalTabs.filter((tab) => tab.ownerThreadId === parentThreadId || tab.ownerThreadId === null),
     documents: documentTabsForThread(app.documentTabs, parentThreadId),
     sideChats: openSideChats(app, parentThreadId).map(({ id, name }) => ({ id, title: name })),
+    pullRequests: openPullRequestTabs(app),
     remoteBrowser: Boolean(app.threads.find((entry) => entry.id === parentThreadId)?.node)
   })
   if (remaining.length === 0 || botThreadShownNow()) {

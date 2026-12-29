@@ -388,7 +388,7 @@ export interface FooterInput {
   /** Push or Publish when there is something to push; null otherwise. */
   push: { label: 'Push' | 'Publish'; count: number | null; enabled: boolean } | null
   canCreatePullRequest: boolean
-  pullRequest: { number: number; checks: 'passing' | 'failing' | 'pending' | null } | null
+  pullRequest: { number: number; url: string; checks: 'passing' | 'failing' | 'pending' | null } | null
 }
 
 export type FooterState =
@@ -399,7 +399,7 @@ export type FooterState =
   | { kind: 'review-uncommitted'; count: number }
   | { kind: 'push'; label: string; enabled: boolean }
   | { kind: 'create-pr' }
-  | { kind: 'pull-request'; number: number; checks: 'passing' | 'failing' | 'pending' | null }
+  | { kind: 'pull-request'; number: number; url: string; checks: 'passing' | 'failing' | 'pending' | null }
   | { kind: 'none' }
 
 export function footerState(input: FooterInput): FooterState {
@@ -421,7 +421,7 @@ export function footerState(input: FooterInput): FooterState {
     return { kind: 'push', label: `${input.push.label}${count}`, enabled: input.push.enabled }
   }
   if (input.canCreatePullRequest) return { kind: 'create-pr' }
-  if (input.pullRequest) return { kind: 'pull-request', number: input.pullRequest.number, checks: input.pullRequest.checks }
+  if (input.pullRequest) return { kind: 'pull-request', ...input.pullRequest }
   return { kind: 'none' }
 }
 

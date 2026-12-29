@@ -68,7 +68,7 @@ describe('what the panel shows', () => {
   const found = { state: 'found' as const, pullRequest: detail() }
 
   it('escapes a host message instead of rendering it', () => {
-    const html = render({ kind: 'error', message: '<img src=x onerror=alert(1)>', number: 7 })
+    const html = render({ kind: 'error', message: '<img src=x onerror=alert(1)>' })
     expect(html).not.toContain('<img')
     expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;')
   })

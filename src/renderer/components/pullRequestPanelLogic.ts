@@ -440,12 +440,8 @@ export function commentFileLink(comment: Pick<PullRequestComment, 'path' | 'line
 // What the panel shows
 // ---------------------------------------------------------------------------------------------
 
-export type PullRequestPanelState =
-  /** No project, no repository, or no branch to look up. */
-  | { kind: 'no-branch' }
-  | { kind: 'loading' }
-  /** The branch has no pull request. */
-  | { kind: 'none'; branch: string | null }
+/** Why nothing could be read. */
+export type FailedRead =
   /** The repository has no remote yet, so there is nowhere to look for pull requests. */
   | { kind: 'no-remote' }
   /** The repository's remote is not on GitHub. */
@@ -454,12 +450,14 @@ export type PullRequestPanelState =
   | { kind: 'gh-missing' }
   /** The host refuses more requests for now, until `resetAt` (ISO) when it said; `message` is its own. */
   | { kind: 'rate-limited'; message: string; resetAt: string | null }
-  /** The host could not be asked for another reason; `message` is the host's. */
-  | { kind: 'unavailable'; message: string }
   /** GitHub CLI is not signed in, so nothing could be read; `message` is the CLI's own, kept for Details. */
   | { kind: 'signed-out'; message: string }
-  /** The pull request or issue exists but could not be read, and nothing was read before; `message` is the host's. */
-  | { kind: 'error'; message: string; number: number }
+  /** Any other reason; `message` is the host's. */
+  | { kind: 'error'; message: string }
+
+export type PullRequestPanelState =
+  | { kind: 'loading' }
+  | FailedRead
   /** `staleError` says why when a refresh failed and the earlier read stays on screen. */
   | { kind: 'ready'; detail: PullRequestDetail; staleError: string | null }
   /** The same for an issue. */
@@ -480,55 +478,37 @@ export function retryAfterLine(resetAt: string | null | undefined, now = Date.no
   return `Try again after ${at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`
 }
 
-function staleError(entry: PanelRead<unknown>): string | null {
+/** Why what is shown could not be read again, in one line. */
+export function staleError(entry: Pick<PanelRead<unknown>, 'error' | 'errorReason' | 'resetAt'>): string | null {
   return entry.error !== null && entry.errorReason === 'rate-limited' ? `GitHub’s request limit is used up. ${retryAfterLine(entry.resetAt)}` : entry.error
 }
 
-function failedState(entry: PanelRead<unknown> & { error: string }, number: number): PullRequestPanelState {
-  if (isGitHubSignedOut({ reason: entry.errorReason, message: entry.error })) return { kind: 'signed-out', message: entry.error }
-  if (entry.errorReason === 'gh-missing') return { kind: 'gh-missing' }
-  if (entry.errorReason === 'rate-limited') return { kind: 'rate-limited', message: entry.error, resetAt: entry.resetAt ?? null }
-  return { kind: 'error', message: entry.error, number }
+export function failedRead({ error: message, errorReason: reason, resetAt }: { error: string; errorReason?: string | null; resetAt?: string | null }): FailedRead {
+  if (isGitHubSignedOut({ reason, message })) return { kind: 'signed-out', message }
+  if (reason === 'gh-missing') return { kind: 'gh-missing' }
+  // GitHub CLI's words for a repository with no remote at all ("no git remotes found").
+  if (/no git remotes? found/i.test(message)) return { kind: 'no-remote' }
+  if (reason === 'not-github') return { kind: 'not-github' }
+  if (reason === 'rate-limited') return { kind: 'rate-limited', message, resetAt: resetAt ?? null }
+  return { kind: 'error', message }
 }
 
-/** The state the panel shows, from the branch lookup and the read of the pull request it found. */
-export function pullRequestPanelState(input: {
-  hasBranch: boolean
-  branch: string | null
-  lookup: GitPullRequestLookup | null
-  /** The read of the pull request the lookup found. */
-  entry: PanelRead | null
-}): PullRequestPanelState {
-  if (!input.hasBranch) return { kind: 'no-branch' }
-  const { lookup, entry } = input
-  if (entry?.detail) return { kind: 'ready', detail: entry.detail, staleError: staleError(entry) }
-  if (!lookup) return { kind: 'loading' }
-  if (lookup.state === 'unavailable') {
-    if (isGitHubSignedOut({ reason: lookup.reason, message: lookup.message })) return { kind: 'signed-out', message: lookup.message }
-    if (lookup.reason === 'gh-missing') return { kind: 'gh-missing' }
-    // GitHub CLI's words for a repository with no remote at all ("no git remotes found").
-    if (/no git remotes? found/i.test(lookup.message)) return { kind: 'no-remote' }
-    if (lookup.reason === 'not-github') return { kind: 'not-github' }
-    if (lookup.reason === 'rate-limited') return { kind: 'rate-limited', message: lookup.message, resetAt: lookup.resetAt ?? null }
-    return { kind: 'unavailable', message: lookup.message }
-  }
-  if (lookup.state === 'none') return { kind: 'none', branch: input.branch }
-  if (entry?.error) return failedState({ ...entry, error: entry.error }, lookup.pullRequest.number)
-  return { kind: 'loading' }
+/** The state the page shows for the thread's own pull request, from the branch's lookup and the read of the one it found. */
+export function pullRequestPanelState(lookup: GitPullRequestLookup | null, entry: PanelRead | null): PullRequestPanelState {
+  if (!entry?.detail && lookup?.state === 'unavailable') return failedRead({ error: lookup.message, errorReason: lookup.reason, resetAt: lookup.resetAt })
+  return viewedPullRequestPanelState(entry)
 }
 
-/** Panel state for a pull request opened explicitly from a chat link (by repository identity, independent of any branch). */
-export function viewedPullRequestPanelState(number: number, entry: PanelRead | null): PullRequestPanelState {
+/** The state for a pull request read by its repository and number. */
+export function viewedPullRequestPanelState(entry: PanelRead | null): PullRequestPanelState {
   if (entry?.detail) return { kind: 'ready', detail: entry.detail, staleError: staleError(entry) }
-  if (entry?.error) return failedState({ ...entry, error: entry.error }, number)
-  return { kind: 'loading' }
+  return entry?.error ? failedRead({ ...entry, error: entry.error }) : { kind: 'loading' }
 }
 
 /** The same for an issue. */
-export function viewedIssuePanelState(number: number, entry: PanelRead<IssueDetail> | null): PullRequestPanelState {
+export function viewedIssuePanelState(entry: PanelRead<IssueDetail> | null): PullRequestPanelState {
   if (entry?.detail) return { kind: 'issue', issue: entry.detail, staleError: staleError(entry) }
-  if (entry?.error) return failedState({ ...entry, error: entry.error }, number)
-  return { kind: 'loading' }
+  return entry?.error ? failedRead({ ...entry, error: entry.error }) : { kind: 'loading' }
 }
 
 const CLOSED_REASONS = { completed: 'Closed as completed', not_planned: 'Closed as not planned', duplicate: 'Closed as duplicate' } as const

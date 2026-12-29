@@ -12,27 +12,27 @@ import {
   type PullRequestBaseBranches,
   type PullRequestCheck,
   type PullRequestCheckLog,
-  type PullRequestCheckState,
   type PullRequestComment,
   type PullRequestDetail,
   type PullRequestIdentity,
   type PullRequestListItem,
   type PullRequestMergeMethod,
-  type PullRequestMergeState,
   type PullRequestReview,
-  type PullRequestReviewDecision,
   type PullRequestReviewVerdict,
   type RepositoryIdentity
 } from '../../shared/pullRequests'
-import type { HostReference, IssueDetail, IssueStateReason } from '../../shared/issues'
+import type { HostReference, IssueDetail } from '../../shared/issues'
 import type { PullRequestChange, PullRequestChanged, PullRequestChoiceKind, PullRequestChoices } from '../../shared/pullRequestChanges'
 import { UNCHECKED_ASSOCIATION } from '../../shared/pullRequestSeed'
 import { GITHUB_CAMO_ORIGIN, GITHUB_SIGNED_ORIGIN, attachmentAddress, htmlImageAttribute, safeWebUrl } from '../../shared/pullRequestText'
 import { COMMIT_SHA, type PullRequestCommits, type PullRequestFileContent, type PullRequestFiles } from '../../shared/pullRequestFiles'
+import type { RepositoryListRead, RepositoryListRequest } from '../../shared/repositoryLists'
 import type { CodeHost, LinkSubject, LinkSubjectQuery } from './CodeHost'
 import { applyGitHubChange, gitHubLabels, gitHubReviewRequests, PullRequestChangeError, readGitHubChoices } from './githubChanges'
 import { actionsJob, readGitHubCheckLog } from './githubChecks'
 import type { FileDiffText } from './pullRequestGuide'
+import { readGitHubList } from './githubLists'
+import { checkItemState, ISSUE_REASONS, parseMergeState, parseReviewDecision, summarizeCheckRollup, upper } from './githubStates'
 import { readPageActivity, REMARK_CODE_JQ, remarkCode, RemarkSends } from './githubRemarks'
 import {
   listGitHubCommitFiles,
@@ -54,47 +54,8 @@ import {
   type GhFailureKind
 } from './ghRunner'
 
-const FAILED_CONCLUSIONS = new Set(['FAILURE', 'TIMED_OUT', 'CANCELLED', 'STARTUP_FAILURE'])
-const FAILED_STATES = new Set(['FAILURE', 'ERROR'])
-const PENDING_STATES = new Set(['PENDING', 'EXPECTED'])
-/** A workflow run held until a maintainer approves it; it has not run and has not failed. */
-const WAITING_CONCLUSION = 'ACTION_REQUIRED'
-
 /** The `code` of the error a create fails with when the branch already has a pull request (another client was first). */
 export const PULL_REQUEST_EXISTS = 'pull_request_exists'
-
-export interface PullRequestCheckSummary {
-  checks: PullRequestCheckState
-  checkCounts: GitPullRequestInfo['checkCounts']
-}
-
-function upper(value: unknown): string {
-  return typeof value === 'string' ? value.toUpperCase() : ''
-}
-
-/** Maps gh's statusCheckRollup (CheckRun and StatusContext items) to one summary. */
-export function summarizeCheckRollup(rollup: unknown): PullRequestCheckSummary {
-  const counts = { passed: 0, failed: 0, pending: 0, waiting: 0, total: 0 }
-  for (const item of Array.isArray(rollup) ? rollup : []) {
-    if (!item || typeof item !== 'object') continue
-    const { status, conclusion, state } = item as Record<string, unknown>
-    counts.total++
-    if (FAILED_CONCLUSIONS.has(upper(conclusion)) || FAILED_STATES.has(upper(state))) counts.failed++
-    else if (upper(conclusion) === WAITING_CONCLUSION) {
-      counts.waiting++
-      counts.pending++
-    } else if ((upper(status) && upper(status) !== 'COMPLETED') || PENDING_STATES.has(upper(state))) counts.pending++
-    else counts.passed++
-  }
-  const checks: PullRequestCheckState = counts.failed > 0
-    ? 'failing'
-    : counts.pending > 0
-      ? 'pending'
-      : counts.total > 0
-        ? 'passing'
-        : 'none'
-  return { checks, checkCounts: counts }
-}
 
 const PULL_REQUEST_FIELDS = 'number,title,url,state,isDraft,statusCheckRollup,isCrossRepository,headRefName,baseRefName'
 /** Enough to find this repository's own pull request among forks with a branch of the same name. */
@@ -400,18 +361,6 @@ function login(value: unknown): string {
     : 'ghost'
 }
 
-/** The state one check shows. Skipped and neutral runs are neither passing nor failing, so they are named apart. */
-function checkItemState(item: Record<string, unknown>): PullRequestCheck['state'] {
-  const conclusion = upper(item.conclusion)
-  const status = upper(item.status)
-  const state = upper(item.state)
-  if (FAILED_CONCLUSIONS.has(conclusion) || FAILED_STATES.has(state)) return 'failing'
-  if (conclusion === WAITING_CONCLUSION) return 'waiting'
-  if ((status && status !== 'COMPLETED') || PENDING_STATES.has(state)) return 'pending'
-  if (conclusion === 'SKIPPED' || conclusion === 'NEUTRAL') return 'skipped'
-  return 'passing'
-}
-
 /** Each check of gh's statusCheckRollup (check runs and status contexts) with its state and link, and its ids when it is a job of `repository`. */
 export function parseCheckRuns(rollup: unknown, repository: string): PullRequestCheck[] {
   const checks: PullRequestCheck[] = []
@@ -436,15 +385,6 @@ export function parseCheckRuns(rollup: unknown, repository: string): PullRequest
     })
   }
   return checks
-}
-
-/** The host's review decision; an empty one (no review required, none given) is null. */
-export function parseReviewDecision(value: unknown): PullRequestReviewDecision | null {
-  const decision = upper(value)
-  if (decision === 'APPROVED') return 'approved'
-  if (decision === 'CHANGES_REQUESTED') return 'changes_requested'
-  if (decision === 'REVIEW_REQUIRED') return 'review_required'
-  return null
 }
 
 function reviewVerdict(value: unknown): PullRequestReviewVerdict {
@@ -633,8 +573,6 @@ export function parsePullRequestDetail(
   }
 }
 
-const ISSUE_REASONS: Record<string, IssueStateReason> = { COMPLETED: 'completed', NOT_PLANNED: 'not_planned', DUPLICATE: 'duplicate', REOPENED: 'reopened' }
-
 function objects(value: unknown): Array<Record<string, unknown>> {
   return (Array.isArray(value) ? value : []).filter((entry) => entry && typeof entry === 'object')
 }
@@ -689,23 +627,6 @@ export function parseIssueDetail(identity: PullRequestIdentity, viewJson: string
     updatedAt: text(value.updatedAt),
     closedAt: text(value.closedAt) || null
   }
-}
-
-const MERGE_STATES: Record<string, PullRequestMergeState> = {
-  CLEAN: 'clean',
-  // Hooks run after the merge; the merge itself is clean.
-  HAS_HOOKS: 'clean',
-  UNSTABLE: 'unstable',
-  BLOCKED: 'blocked',
-  BEHIND: 'behind',
-  DIRTY: 'conflicting',
-  DRAFT: 'draft'
-}
-
-/** GitHub's `mergeable` and `mergeStateStatus` as one state; a conflict wins over whatever else is said. */
-export function parseMergeState(mergeable: unknown, mergeStateStatus: unknown): PullRequestMergeState {
-  if (upper(mergeable) === 'CONFLICTING') return 'conflicting'
-  return MERGE_STATES[upper(mergeStateStatus)] ?? 'unknown'
 }
 
 const MERGE_METHODS: Record<string, PullRequestMergeMethod> = { MERGE: 'merge', SQUASH: 'squash', REBASE: 'rebase' }
@@ -970,6 +891,7 @@ export class GitHubCodeHost implements CodeHost {
   /** Commits a pull request was seen to have. */
   private readonly seenCommits = new Map<string, Set<string>>()
   private readonly lists: ReadCache<PullRequestListItem[]>
+  private readonly tabLists: ReadCache<RepositoryListRead>
   private readonly viewers: ReadCache<string>
   private readonly linkSubjects: ReadCache<LinkSubject | null>
 
@@ -985,6 +907,7 @@ export class GitHubCodeHost implements CodeHost {
     this.fileLists = new ReadCache(LOOKUP_TTL_MS, clock)
     this.commitPages = new ReadCache(LOOKUP_TTL_MS, clock)
     this.lists = new ReadCache(LOOKUP_TTL_MS, clock)
+    this.tabLists = new ReadCache(LOOKUP_TTL_MS, clock)
     this.viewers = new ReadCache(IDENTITY_TTL_MS, clock)
     this.linkSubjects = new ReadCache(LOOKUP_TTL_MS, clock)
   }
@@ -1312,7 +1235,7 @@ export class GitHubCodeHost implements CodeHost {
   /** After a change, whatever its outcome: what was read before it may no longer be so. */
   private forgetReads(identity: RepositoryIdentity): void {
     const prefix = repositoryPrefix(identity)
-    for (const cache of [this.lookups, this.lists, this.details, this.issues, this.fileLists, this.commitPages]) cache.invalidatePrefix(prefix)
+    for (const cache of [this.lookups, this.lists, this.tabLists, this.details, this.issues, this.fileLists, this.commitPages]) cache.invalidatePrefix(prefix)
   }
 
   private async readIssue(issue: PullRequestIdentity): Promise<IssueDetail | null> {
@@ -1545,8 +1468,7 @@ export class GitHubCodeHost implements CodeHost {
     // Whatever was read before the pull request existed no longer describes the branch.
     const identity = await this.repositoryIdentity(cwd).catch(() => null)
     if (identity) {
-      this.lookups.invalidatePrefix(repositoryPrefix(identity))
-      this.lists.invalidatePrefix(repositoryPrefix(identity))
+      for (const cache of [this.lookups, this.lists, this.tabLists]) cache.invalidatePrefix(repositoryPrefix(identity))
     }
 
     // The pull request exists even when it cannot be read back, so a failed read must not look like a failed create.
@@ -1748,6 +1670,25 @@ export class GitHubCodeHost implements CodeHost {
         }
       },
       { force: options.force, cacheError: (error) => error instanceof PullRequestReadError && (error.kind === 'unauthenticated' || error.kind === 'not-github' || error.kind === 'rate-limited') }
+    )
+  }
+
+  async readRepositoryList(cwd: string, request: RepositoryListRequest, options: { force?: boolean } = {}): Promise<RepositoryListRead> {
+    const probe = await this.probeGh()
+    if (!probe.ok) throw new PullRequestReadError(probe.message, probe.reason)
+    let identity: RepositoryIdentity
+    try {
+      identity = await this.repositoryIdentity(cwd)
+    } catch (error) {
+      throw await this.listFailure(cwd, null, error)
+    }
+    return this.tabLists.read(
+      `${repositoryPrefix(identity)}${JSON.stringify(request)}`,
+      () => readGitHubList(this.runExecutable, identity, request, this.clock()).catch(async (error: unknown) => {
+        rethrowGitPolicyError(error)
+        throw await this.listFailure(cwd, identity, error)
+      }),
+      { force: options.force, cacheError: isLastingReadError }
     )
   }
 

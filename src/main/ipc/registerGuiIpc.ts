@@ -254,6 +254,7 @@ import type {
 import type { IssueRead } from '../../shared/issues'
 import type { PullRequestCommits, PullRequestFileContent, PullRequestFiles } from '../../shared/pullRequestFiles'
 import type { PullRequestGuide } from '../../shared/pullRequestGuide'
+import type { RepositoryListRead, RepositoryListRequest } from '../../shared/repositoryLists'
 import type { PullRequestChange, PullRequestChanged, PullRequestChoiceKind, PullRequestChoices, PullRequestTarget } from '../../shared/pullRequestChanges'
 import type {
   GitHubCreateRepositoryInput
@@ -4783,6 +4784,12 @@ export function registerGuiIpc(
     })
     return response.pullRequests
   })
+  registerHandler('repository:list', async (_e, ref: PullRequestRef | undefined, request: RepositoryListRequest & { force?: boolean }) =>
+    (await guiMms.request<{ list: RepositoryListRead }>('repository.list', {
+      ...(typeof ref?.threadId === 'string' ? { threadId: ref.threadId } : {}),
+      ...(typeof ref?.projectId === 'string' ? { projectId: ref.projectId } : {}),
+      ...request
+    })).list)
   // The daemon's refusals (wrong repository, closed, already has a thread) carry codes the dialog words itself.
   registerStorageHandler('pullRequests:resolve', async (_e, projectId: string, reference: string) =>
     guiMms.request<ResolvedPullRequestSummary>('pullRequests.resolve', { projectId, reference })

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { mergeStrip, reviewersOf } from '../src/renderer/components/pullRequestHeaderLogic'
+import { reviewersOf } from '../src/renderer/components/pullRequestHeaderLogic'
+import { mergeStrip } from '../src/renderer/components/pullRequestWaits'
 import type { PullRequestDetail, PullRequestReview } from '../src/shared/pullRequests'
 
 const review = (author: string, state: PullRequestReview['state'], patch: Partial<PullRequestReview> = {}): PullRequestReview => ({
