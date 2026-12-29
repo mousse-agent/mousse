@@ -51,7 +51,13 @@ export type ResponderComputer = { node: string; name: string; offline?: true; un
 export type ResponderComputerCalls = {
   'groups.responders.computers': [ResponderPlace, { computers: ResponderComputer[] }]
   /** What one computer can run a Group bot on. Without `node`: this one, read without asking the Group's server. */
-  'groups.responders.choices': [ResponderPlace & { node?: string }, { node?: string; account: string; providers: LlmProviderOption[] }]
+  'groups.responders.choices': [ResponderPlace & { node?: string }, {
+    node?: string
+    account: string
+    providers: LlmProviderOption[]
+    /** One of them that is not billed by use, to start on. */
+    suggested?: ResponderModel
+  }]
   /** As `groups.responders.save`, on `node`. A repeat keeps its `opId` and `node`. */
   'groups.responders.save': [ResponderChange & { node?: string }, { botId: string }]
 }
