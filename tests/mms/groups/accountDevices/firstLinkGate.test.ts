@@ -77,6 +77,7 @@ describe('evaluateFirstLinkGate', () => {
       { name: 'invalid challenge (client bug)', reply: { state: 'invalid_challenge', account: ACCOUNT_A, link: 1 }, expected: 'invalid_challenge', newChallenge: false },
       { name: 'bad request (client bug)', reply: { state: 'bad_request', account: ACCOUNT_A, link: 1 }, expected: 'bad_request', newChallenge: false },
       { name: 'list seen earlier without fresh proof', reply: refreshOk(), expected: 'cached_list_refused' },
+      { name: 'explicit fresh false refused', reply: { ...freshOk(), fresh: false } as unknown as HelperFreshListReply, expected: 'cached_list_refused' },
       { name: 'missing fresh_envelope', reply: freshOk({ fresh_envelope: '' }), expected: 'cached_list_refused' },
       { name: 'missing verified_online_at', reply: freshOk({ verified_online_at: 0 }), expected: 'cached_list_refused' },
       { name: 'list past not_after (no F3 grace)', reply: freshOk({ not_after: NOW - 1 }), expected: 'list_expired' },
@@ -201,8 +202,7 @@ describe('real mousse-plus-fresh-v1 fixture from Net spec/vectors/groups.json', 
       challenges: openChallenges(),
       now: issuedAtMs,
       deviceNamedAsComputer: true,
-      desktopEnabled: true,
-      accountSigningPublicKeyHex: plusFresh.signingPublicKey
+      desktopEnabled: true
     })
     expect(result).toMatchObject({
       allowed: true,
@@ -213,9 +213,16 @@ describe('real mousse-plus-fresh-v1 fixture from Net spec/vectors/groups.json', 
     })
   })
 
-  it('refuses one byte changed in the list or envelope, bad base64url padding, wrong challenge, and expired times', () => {
+  it('refuses one byte changed in bound fields, bad base64url padding, wrong challenge, expired times, and helper refusal of a bad signature', () => {
     const wrongChallenge = `${plusFresh.challenge.slice(0, -1)}4`
-    const envByteLen = Buffer.from(plusFresh.envelope, 'hex').byteLength
+    const envBytes = Buffer.from(plusFresh.envelope, 'hex')
+    // Locate exact field offsets inside the canonical CBOR record bytes for targeted one-byte flips.
+    const challengeOffset = envBytes.indexOf(Buffer.from(plusFresh.challenge, 'hex'))
+    const digestOffset = envBytes.indexOf(Buffer.from(plusFresh.listDigest, 'hex'))
+    const domainOffset = envBytes.indexOf(Buffer.from('mousse-plus-fresh-v1', 'ascii'))
+    expect(challengeOffset).toBeGreaterThan(0)
+    expect(digestOffset).toBeGreaterThan(0)
+    expect(domainOffset).toBeGreaterThan(0)
 
     // One byte changed in listEnvelope -> list digest mismatch.
     expect(evaluateFirstLinkGate({
@@ -226,35 +233,56 @@ describe('real mousse-plus-fresh-v1 fixture from Net spec/vectors/groups.json', 
       currentScope: fixtureScope,
       challenges: openChallenges(),
       now: issuedAtMs,
-      desktopEnabled: true,
-      accountSigningPublicKeyHex: plusFresh.signingPublicKey
+      desktopEnabled: true
     })).toMatchObject({ allowed: false, state: 'fresh_proof_invalid', reason: 'list_digest_mismatch' })
 
-    // One byte changed in envelope signature -> invalid signature.
+    // One byte changed in envelope challenge field -> challenge mismatch.
     expect(evaluateFirstLinkGate({
       memberId: MEMBER,
       ticketId: TICKET,
       requestedChallenge: plusFresh.challenge,
-      helperReply: fixtureReply({ fresh_envelope: flipByte(plusFresh.envelope, envByteLen - 1) }),
+      helperReply: fixtureReply({ fresh_envelope: flipByte(plusFresh.envelope, challengeOffset) }),
       currentScope: fixtureScope,
       challenges: openChallenges(),
       now: issuedAtMs,
-      desktopEnabled: true,
-      accountSigningPublicKeyHex: plusFresh.signingPublicKey
-    })).toMatchObject({ allowed: false, state: 'fresh_proof_invalid', reason: 'invalid_signature' })
+      desktopEnabled: true
+    })).toMatchObject({ allowed: false, state: 'fresh_proof_invalid', reason: 'challenge_mismatch' })
 
-    // One byte changed in envelope record (endpoint byte) -> invalid signature.
+    // One byte changed in envelope listDigest field -> list digest mismatch.
     expect(evaluateFirstLinkGate({
       memberId: MEMBER,
       ticketId: TICKET,
       requestedChallenge: plusFresh.challenge,
-      helperReply: fixtureReply({ fresh_envelope: flipByte(plusFresh.envelope, envByteLen - 70) }),
+      helperReply: fixtureReply({ fresh_envelope: flipByte(plusFresh.envelope, digestOffset) }),
       currentScope: fixtureScope,
       challenges: openChallenges(),
       now: issuedAtMs,
-      desktopEnabled: true,
-      accountSigningPublicKeyHex: plusFresh.signingPublicKey
-    })).toMatchObject({ allowed: false, state: 'fresh_proof_invalid' })
+      desktopEnabled: true
+    })).toMatchObject({ allowed: false, state: 'fresh_proof_invalid', reason: 'list_digest_mismatch' })
+
+    // One byte changed in envelope domain string -> invalid record fields.
+    expect(evaluateFirstLinkGate({
+      memberId: MEMBER,
+      ticketId: TICKET,
+      requestedChallenge: plusFresh.challenge,
+      helperReply: fixtureReply({ fresh_envelope: flipByte(plusFresh.envelope, domainOffset) }),
+      currentScope: fixtureScope,
+      challenges: openChallenges(),
+      now: issuedAtMs,
+      desktopEnabled: true
+    })).toMatchObject({ allowed: false, state: 'fresh_proof_invalid', reason: 'invalid_record_fields' })
+
+    // Signature verification belongs to the helper & Groups server: desktop admits nothing unless helper says ok.
+    expect(evaluateFirstLinkGate({
+      memberId: MEMBER,
+      ticketId: TICKET,
+      requestedChallenge: plusFresh.challenge,
+      helperReply: { state: 'unavailable', account: plusFresh.account, link: 1 },
+      currentScope: fixtureScope,
+      challenges: openChallenges(),
+      now: issuedAtMs,
+      desktopEnabled: true
+    })).toMatchObject({ allowed: false, state: 'plus_unreachable', requestNewChallengeOnNextTrigger: true })
 
     // Padded base64url rejected.
     expect(evaluateFirstLinkGate({
@@ -265,8 +293,7 @@ describe('real mousse-plus-fresh-v1 fixture from Net spec/vectors/groups.json', 
       currentScope: fixtureScope,
       challenges: openChallenges(),
       now: issuedAtMs,
-      desktopEnabled: true,
-      accountSigningPublicKeyHex: plusFresh.signingPublicKey
+      desktopEnabled: true
     })).toMatchObject({ allowed: false, state: 'fresh_proof_invalid', reason: 'invalid_base64url' })
 
     // Wrong challenge -> challenge mismatch even when the wrong challenge is open.
@@ -278,8 +305,7 @@ describe('real mousse-plus-fresh-v1 fixture from Net spec/vectors/groups.json', 
       currentScope: fixtureScope,
       challenges: openChallenges(wrongChallenge),
       now: issuedAtMs,
-      desktopEnabled: true,
-      accountSigningPublicKeyHex: plusFresh.signingPublicKey
+      desktopEnabled: true
     })).toMatchObject({ allowed: false, state: 'fresh_proof_invalid', reason: 'challenge_mismatch' })
 
     // Expired challenge at the fixture's own expiry.
@@ -291,8 +317,7 @@ describe('real mousse-plus-fresh-v1 fixture from Net spec/vectors/groups.json', 
       currentScope: fixtureScope,
       challenges: openChallenges(),
       now: challengeExpiresAtMs,
-      desktopEnabled: true,
-      accountSigningPublicKeyHex: plusFresh.signingPublicKey
+      desktopEnabled: true
     })).toMatchObject({ allowed: false, state: 'fresh_proof_invalid', reason: 'challenge_expired' })
 
     // Expired list past the fixture's own not_after.
@@ -312,8 +337,7 @@ describe('real mousse-plus-fresh-v1 fixture from Net spec/vectors/groups.json', 
       currentScope: fixtureScope,
       challenges: longChallenge,
       now: listNotAfterMs + 1,
-      desktopEnabled: true,
-      accountSigningPublicKeyHex: plusFresh.signingPublicKey
+      desktopEnabled: true
     })).toMatchObject({ allowed: false, state: 'list_expired' })
   })
 })

@@ -297,4 +297,43 @@ describe('AccountDeviceJoinCoordinator (failure, recovery, stale scope, key_chan
       reason: 'challenge_reused'
     })
   })
+
+  it('grants no access until server redeem succeeds and stops on revocation', async () => {
+    const redeemStarted = deferred<void>()
+    const redeemWait = deferred<{ ok: true; mode: 'session'; deviceId: string; freshUntil: number }>()
+    const pendingFlow = setupCoordinator(
+      {},
+      { redeemDeviceTicket: () => { redeemStarted.resolve(); return redeemWait.promise } }
+    )
+
+    const attempt = pendingFlow.coordinator.attemptFirstLink(GROUP, MEMBER)
+    await redeemStarted.promise
+    // Helper returned state: "ok", fresh: true, but server has not confirmed redeem yet.
+    expect(pendingFlow.outbox.listPending()[0]?.status).toBe('pending')
+    expect(pendingFlow.challenges.verify({ memberId: MEMBER, ticketId: TICKET, challenge: CHALLENGE_1, scope: HELPER_SCOPE, now: NOW }).ok).toBe(true)
+
+    redeemWait.resolve({ ok: true, mode: 'session', deviceId: 'dev-1', freshUntil: NOW + F3_GRACE_MS })
+    expect(await attempt).toEqual({
+      outcome: 'redeemed',
+      deviceId: 'dev-1',
+      mode: 'session',
+      freshUntil: NOW + F3_GRACE_MS
+    })
+    expect(pendingFlow.outbox.listPending()[0]?.status).toBe('redeemed')
+
+    // Revocation stops access without unlinking the account.
+    const revokedFlow = setupCoordinator(
+      {},
+      { redeemDeviceTicket: async () => ({ ok: false as const, error: 'revoked' as const }) }
+    )
+    expect(await revokedFlow.coordinator.attemptFirstLink(GROUP, MEMBER)).toMatchObject({
+      outcome: 'server_error',
+      error: 'revoked',
+      disposition: { state: 'revoked', retryable: false, keepPending: false, clearOutbox: false }
+    })
+    expect(revokedFlow.outbox.lastClearReason()).toBeNull()
+    expect(revokedFlow.outbox.listPending()[0]?.status).toBe('revoked')
+    expect(revokedFlow.outbox.readForRedeem(GROUP, MEMBER)).toBeNull()
+    expect(revokedFlow.outbox.dispatchTrigger('groups.slots.changed')).toHaveLength(0)
+  })
 })
