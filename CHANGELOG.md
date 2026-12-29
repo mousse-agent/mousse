@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Groups no longer stall on "server is busy" when you open many channels at once, and Add your bot no longer spins.
 - The thread you used last now has a faint shade in the thread list, so you can find it again.
 - You can now pick which of your devices see each bot, in Settings, Devices or in the bot's settings. The device needs Full access first.
 - A bot's settings have a new, simpler look: everything on one short list, each opening its own page.
