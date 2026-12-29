@@ -991,7 +991,7 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
 }
 
 .dp-bot-name {
-  flex: 1;
+  margin-right: auto;
   min-width: 0;
   overflow: hidden;
   font-size: 12.5px;
