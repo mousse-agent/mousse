@@ -291,9 +291,13 @@ export interface ScheduledJob {
   pausedReason?: string
   /** A pause with an end: the scheduler resumes the job at this time. Absent: paused until resumed. */
   resumeAt?: string
+  /** The thread its runs go to, as chosen; absent: the automation makes its own (`opensThreads`). */
   threadId?: string
   projectId?: string
-  createThread?: boolean
+  /** Each run gets a new thread, instead of them all going to one the automation keeps. */
+  newThreadEachRun?: boolean
+  /** The thread it made and keeps (`opensThreads`); set by the daemon with the run that made it. */
+  ownThreadId?: string
   /** The lowest run level the person hears about (absent reads as Worth a look; `tellMeOf`). */
   tellMe?: TellMe
   /**
@@ -310,7 +314,7 @@ export interface ScheduledJob {
   /** A bot's occurrence that did not start, and why (the bot was paused, or its last run still waited). Cleared when one starts. */
   botSkip?: { at: string; reason: string }
   workspace?: ScheduledJobWorkspace
-  /** The mode of the threads it opens, one for each run. Absent on a job that runs in a thread (its mode is the thread's) or is a bot's (`opensThreads`). */
+  /** The mode of the threads it opens. Absent on a job that runs in a thread (its mode is the thread's) or is a bot's (`opensThreads`). */
   permissionMode?: PermissionMode
   /** Daemon-only: who made it, or edited or resumed it last. Its runs are theirs. */
   starter: Starter
@@ -374,8 +378,6 @@ export interface AutomationDraftState {
   problems: string[]
   /** The bot's open question, answered inline under the card. */
   ask?: { question: string; options: string[]; at: string }
-  /** Turn on gives it one reusable thread for every run (Result: reuse). */
-  reuseThread?: true
   /**
    * A signed request starts it (an `http` trigger). Its URL and secret are set up by the person (`scheduled.webhook.enable`),
    * which a draft may have before Turn on; until then it shows as On request and cannot be turned on.
@@ -410,7 +412,7 @@ export interface CreateScheduledJobInput {
   schedule: JobSchedule
   threadId?: string
   projectId?: string
-  createThread?: boolean
+  newThreadEachRun?: boolean
   selection?: ModelOverride
   agent?: ScheduledJobAgent
   workspace?: ScheduledJobWorkspace
@@ -440,7 +442,7 @@ export interface ScheduledJobPatch {
   schedule?: JobSchedule
   threadId?: string | null
   projectId?: string | null
-  createThread?: boolean
+  newThreadEachRun?: boolean
   selection?: ModelOverride | null
   /** `null` clears it: a model (the selection, else the default agent) does the work again. */
   agent?: ScheduledJobAgent | null
@@ -1022,7 +1024,7 @@ export interface ChatMessage {
    */
   questionAnswers?: AnsweredQuestion[]
   /**
-   * Set on a scheduled job's result appended to its thread when it ran on another thread (a
+   * Set by earlier versions on a scheduled job's result appended to its thread when it ran on another thread (a
    * workflow's): that thread and run, which the transcript links to.
    */
   scheduledRun?: { jobId: string; threadId: string; runId?: string }
@@ -1969,7 +1971,7 @@ export interface Thread {
   accessCeiling?: import('./settings').AgentAccessLevel
   /** Set on a subagent created after workspace bindings were recorded, and on a scheduled per-run thread. */
   workspaceBinding?: SubagentWorkspaceBinding
-  /** Set on the per-run thread a scheduled job created; counts the job's open per-run threads. */
+  /** Set on a thread a scheduled job made: the one it keeps, or one for a single run. */
   scheduledJobId?: string
   /**
    * Explicit model selection for this thread; absent means use global settings. `instanceId` is

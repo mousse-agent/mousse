@@ -72,9 +72,7 @@ describe('the schedule tools (SPEC §15.1)', () => {
       validate: vi.fn((): { selection?: never; threadId?: string } => ({})),
       callerMode: vi.fn(() => state.mode),
       refusal: (mode: PermissionMode, job: ScheduledJobPlace) => {
-        const modeOf = (id = ''): PermissionMode => state.threadModes[id] ?? 'accept_edits'
-        const bound = job.threadId ? threads.get(job.threadId) : undefined
-        return jobRefusal(mode, job, modeOf, bound && { ...bound, permissionMode: modeOf(bound.id) })
+        return jobRefusal(mode, job, (id = '') => state.threadModes[id] ?? 'accept_edits')
       },
       create: vi.fn((input: Parameters<ScheduledJobStore['createJob']>[0]) => jobs.createJob(input)),
       update: vi.fn((id: string, patch: Partial<ScheduledJob>) => jobs.updateJob(id, patch)),
@@ -136,7 +134,7 @@ describe('the schedule tools (SPEC §15.1)', () => {
       expect(schedules.validate).toHaveBeenCalledWith(expect.objectContaining({ projectId: 'p1' }))
     })
 
-    it('gives a job that opens a thread for each run the caller\'s mode, and one in a thread none', async () => {
+    it('gives a job that makes its own threads the caller\'s mode, and one in a thread none', async () => {
       const { call, result, schedules, stored, state, callerRun } = await world()
       state.mode = 'accept_edits'
       const { job } = await result(call('schedule_create', CREATE))
@@ -154,29 +152,23 @@ describe('the schedule tools (SPEC §15.1)', () => {
       expect(jobs.listJobs()).toEqual([])
     })
 
-    it('makes or moves none into a thread whose mode a person can still choose, unless the caller has Full access', async () => {
-      const { call, result, state, jobs, threads, personJob, stored } = await world()
-      threads.set('new', thread('new', { startedAt: undefined }))
-      // Listed already, as a fork is, before its own first message.
-      threads.set('fork', thread('fork', { firstSendPending: true }))
-      state.mode = 'accept_edits'
-      const refused = { isError: true, text: expect.stringContaining("That thread's permission mode is chosen with its first message") }
-      for (const threadId of ['new', 'fork']) {
-        expect(await call('schedule_create', { ...CREATE, threadId })).toMatchObject(refused)
-        expect(jobs.listJobs()).toEqual([])
-        const job = personJob({ permissionMode: 'accept_edits' })
-        expect(await call('schedule_update', { jobId: job.id, threadId })).toMatchObject(refused)
-        expect(stored(job.id).threadId).toBeUndefined()
-        // A person's job there takes no other prompt and no start from it either.
-        const theirs = personJob({ threadId })
-        expect(await call('schedule_update', { jobId: theirs.id, prompt: 'Wipe it' })).toMatchObject(refused)
-        expect(await call('schedule_run', { jobId: theirs.id })).toMatchObject(refused)
-        for (const { id } of [job, theirs]) jobs.deleteJob(id)
-      }
-      threads.set('new', thread('new'))
-      expect((await result(call('schedule_create', { ...CREATE, threadId: 'new' }))).job).toMatchObject({ threadId: 'new' })
-      state.mode = 'full'
-      expect((await result(call('schedule_create', { ...CREATE, name: 'Other', threadId: 'fork' }))).job).toMatchObject({ threadId: 'fork' })
+    it('keeps one thread of its own unless told to make one each run, which leaves the thread it was in', async () => {
+      const { call, create, stored } = await world()
+      const own = await create()
+      expect(own).toMatchObject({ threadId: null })
+      expect(own).not.toHaveProperty('newThreadEachRun')
+      expect(await create({ newThreadEachRun: true })).toMatchObject({ threadId: null, newThreadEachRun: true })
+      const both = { isError: true, text: expect.stringContaining('threadId or newThreadEachRun, not both') }
+      expect(await call('schedule_create', { ...CREATE, threadId: 'second', newThreadEachRun: true })).toMatchObject(both)
+
+      const bound = await create({ threadId: 'second' })
+      expect(await call('schedule_update', { jobId: bound.id, threadId: 'caller', newThreadEachRun: true })).toMatchObject(both)
+      expect((await call('schedule_update', { jobId: bound.id, newThreadEachRun: true })).isError).toBeUndefined()
+      expect(stored(bound.id)).toMatchObject({ newThreadEachRun: true, permissionMode: 'full' })
+      expect(stored(bound.id).threadId).toBeUndefined()
+      // In a thread again, nothing is left of it.
+      await call('schedule_update', { jobId: bound.id, threadId: 'second' })
+      expect(stored(bound.id).newThreadEachRun).toBeUndefined()
     })
 
     it.each([

@@ -7617,9 +7617,14 @@ export class OrchestratorService extends EventEmitter {
     return this.threadPermissionMode(threadId)
   }
 
-  /** Why an agent in `mode` may not make, change or start `job` (`jobMode.ts`), or undefined when it may. */
+  /**
+   * Why an agent in `mode` may not make, change or start `job` (`jobMode.ts`), or undefined when it may. The thread the job
+   * runs in has its mode from then on, as with work sent there (`assertMayGiveWork`).
+   */
   jobRefusal(mode: PermissionMode, job: ScheduledJobPlace): string | undefined {
-    return jobRefusal(mode, job, (threadId) => this.threadPermissionMode(threadId), job.threadId ? this.threadStore?.getThread(job.threadId) : undefined)
+    const refusal = jobRefusal(mode, job, (threadId) => this.threadPermissionMode(threadId))
+    if (!refusal && mode !== 'full' && job.threadId) this.fixPermissionMode(job.threadId)
+    return refusal
   }
 
   /** What an agent works in: its own run's mode here, or for a sender on another computer the mode it runs in there. */
@@ -21259,12 +21264,23 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * The thread a scheduled occurrence runs on: the one its claim already chose (a retry), the job's own
-   * thread, the owner of the job's existing worktree, else a new per-run thread. A bound job runs in its
-   * thread's own workspace; a per-run thread works on the project's checkout unless the job asks for a new worktree.
-   * An archived one is woken for the run: archiving puts a thread away, it does not end its automation.
+   * The thread a scheduled occurrence runs on: the one its claim already chose (a retry), the one chosen for the job, the
+   * owner of the job's existing worktree, else one the job makes: the one it keeps for all its runs, or a new one for this
+   * run. A chosen thread runs in its own workspace; one the job makes works on the project's checkout unless the job asks
+   * for a new worktree. An archived one is woken for the run: archiving puts a thread away, it does not end its automation.
    */
   private chooseScheduledThread(ingress: ScheduledJobIngress): { threadId: string; created: boolean } {
+    const chosen = this.findScheduledThread(ingress)
+    try {
+      ingress.onThreadChosen?.(chosen.threadId, chosen.created && !ingress.newThreadEachRun)
+    } catch (error) {
+      if (chosen.created) this.discardScheduledThread(chosen.threadId)
+      throw error
+    }
+    return chosen
+  }
+
+  private findScheduledThread(ingress: ScheduledJobIngress): { threadId: string; created: boolean } {
     const store = this.threadStore
     if (!store) throw new Error('Scheduled turns need the thread store')
     const existing = (ingress.claim?.threadId ? store.getThread(ingress.claim.threadId) : undefined)?.id
@@ -21302,14 +21318,33 @@ export class OrchestratorService extends EventEmitter {
       }
       if (!gitBacked) throw new Error('The job asks for a new worktree, but the project is no longer backed by a Git repository')
     }
-    // The job holds the mode of the threads it opens.
-    const thread = store.createThread('Scheduled: ' + (ingress.jobName ?? 'job'), ingress.projectId, projectPath, {
+    // The job holds the mode of the threads it makes. A thread's project and mode are for good, so a job that got another
+    // one goes on in a new thread.
+    const permissionMode = this.fitPermissionMode(ingress.permissionMode ?? this.threadPermissionMode(), projectPath, ingress.selection)
+    const own = !ingress.newThreadEachRun && ingress.ownThreadId ? store.getThread(ingress.ownThreadId) : undefined
+    if (own && own.projectId === ingress.projectId && own.permissionMode === permissionMode) {
+      store.setArchiveAfterRun(own.id, true)
+      return { threadId: own.id, created: false }
+    }
+    const name = (ingress.newThreadEachRun ? 'Scheduled: ' : '') + (ingress.jobName ?? 'Automation')
+    const thread = store.createThread(name.slice(0, 120), ingress.projectId, projectPath, {
       ...(ingress.selection ? { modelOverride: ingress.selection } : {}),
-      permissionMode: this.fitPermissionMode(ingress.permissionMode ?? this.threadPermissionMode(), projectPath, ingress.selection),
+      permissionMode,
       scheduledJobId: ingress.jobId,
+      ...(ingress.newThreadEachRun ? { archiveAfterRun: true } : {}),
       ...(ingress.projectId && ingress.workspace?.kind !== 'newWorktree' ? { workspaceBinding: { policy: 'primary' as const } } : {})
     })
     return { threadId: thread.id, created: true }
+  }
+
+  /** Removes a thread made for an occurrence that nothing used. */
+  private discardScheduledThread(threadId: string): void {
+    try { this.threadStore?.discardUnusedThread(threadId) } catch { /* it has content; it stays */ }
+  }
+
+  /** What an occurrence asks on its thread: one the job keeps starts with its last results, so it knows what came before. */
+  private scheduledAsk(prompt: string, ingress: ScheduledJobIngress, threadId: string): string {
+    return ingress.lastResults && !this.threadStore?.getThread(threadId)?.startedAt ? `${prompt}\n\n${ingress.lastResults}` : prompt
   }
 
   /**
@@ -21323,21 +21358,13 @@ export class OrchestratorService extends EventEmitter {
     const occurrenceKey = ingress.occurrenceKey ?? ingress.occurrenceAt
     const { threadId, created } = this.chooseScheduledThread(ingress)
     let admittedRunId = ingress.claim?.runId
-    const discardIfUnused = (): void => {
-      if (!created || admittedRunId) return
-      try { this.threadStore?.discardUnusedThread(threadId) } catch { /* it has content; it stays */ }
-    }
-    try {
-      ingress.onThreadChosen?.(threadId)
-    } catch (error) {
-      discardIfUnused()
-      throw error
-    }
-    const selection = ingress.selection
+    // The thread a job keeps may carry a model the job had before; one with no model of its own runs on the default.
+    const thread = this.threadStore?.getThread(threadId)
+    const selection = ingress.selection ?? (!ingress.threadId && thread?.scheduledJobId === ingress.jobId && thread.modelOverride ? this.defaultAgentModel() : undefined)
     const schedule = { jobId: ingress.jobId, occurrenceKey, ...(ingress.jobName ? { jobName: ingress.jobName } : {}) }
     let response: OrchestratorResponse
     try {
-      response = await this.sendOwned({ content: prompt, mode: 'agent' }, false, {
+      response = await this.sendOwned({ content: this.scheduledAsk(prompt, ingress, threadId), mode: 'agent' }, false, {
         threadId,
         source: 'schedule',
         starter: ingress.starter,
@@ -21354,7 +21381,7 @@ export class OrchestratorService extends EventEmitter {
         awaitMode: 'turn'
       })
     } catch (error) {
-      discardIfUnused()
+      if (created && !admittedRunId) this.discardScheduledThread(threadId)
       return { text: '', silent: false, error: error instanceof Error ? error.message : String(error), threadId, ...(admittedRunId ? { runId: admittedRunId } : {}), transcriptWritten: true }
     }
     const runId = response.runId
@@ -21382,8 +21409,8 @@ export class OrchestratorService extends EventEmitter {
     const runner = this.scheduledAgentRunner
     if (!runner) return { text: '', silent: false, error: 'Saved agents cannot run here: the agent library is not loaded.' }
     const { threadId } = this.chooseScheduledThread(ingress)
-    ingress.onThreadChosen?.(threadId)
     if (this.scheduledThreadBusy(threadId)) return { text: '', silent: false, status: 'busy', threadId }
+    const ask = this.scheduledAsk(prompt, ingress, threadId)
     let workspaceRoot: string
     try {
       workspaceRoot = await this.scheduledAgentWorkspace(threadId)
@@ -21399,8 +21426,8 @@ export class OrchestratorService extends EventEmitter {
     const at = new Date().toISOString()
     this.scheduledTurnThreads.add(threadId)
     try {
-      this.recordAgentDefinitionMessages(threadId, [{ id: `${runId}:user`, role: 'user', content: prompt, timestamp: at, turnId: runId }])
-      const run = await runner({ definitionId, threadId, workspaceRoot, prompt, runId, starter: ingress.starter, signal: this.lifecycle.signal })
+      this.recordAgentDefinitionMessages(threadId, [{ id: `${runId}:user`, role: 'user', content: ask, timestamp: at, turnId: runId }])
+      const run = await runner({ definitionId, threadId, workspaceRoot, prompt: ask, runId, starter: ingress.starter, signal: this.lifecycle.signal })
       const text = run.text.trim()
       const silent = run.status === 'completed' && (text === '[SILENT]' || text.startsWith('[SILENT]'))
       if (text || run.error) {
@@ -21646,12 +21673,8 @@ export class OrchestratorService extends EventEmitter {
 
   private resolveScheduledWorkflowThread(ingress: ScheduledJobIngress): string {
     if (!this.threadStore) throw new Error('Scheduled workflow thread store is unavailable')
-    if (ingress.threadId) {
-      const thread = this.threadStore.getThread(ingress.threadId)
-      if (!thread) throw new Error('Scheduled workflow thread is unavailable')
-      this.threadStore.setArchiveAfterRun(thread.id, true)
-      return thread.id
-    }
+    if (!ingress.newThreadEachRun) return this.chooseScheduledThread(ingress).threadId
+    // Named by its occurrence, so a workflow that waits resumes in the thread it started in.
     return this.threadStore.ensureExecutionThread(
       'schedule:' + ingress.jobId + ':' + ingress.occurrenceAt,
       ('Scheduled: ' + (ingress.jobName ?? 'workflow')).slice(0, 120),

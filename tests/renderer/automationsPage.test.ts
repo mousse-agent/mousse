@@ -13,7 +13,7 @@ import type { LlmProviderOption } from '../../src/shared/settings'
 import type { Project, ScheduledJob } from '../../src/shared/types'
 import type { Thread } from '../../src/shared/types'
 import { EMPTY_INBOX as EMPTY_STORE, openEdit, setInboxClient, useInboxStore } from '../../src/renderer/components/automations/inbox/inboxStore'
-import { holdsMode, newDraft, threadModeOf, type ScheduledCatalog } from '../../src/renderer/components/scheduled/jobDraft'
+import { draftFromJob, EACH_RUN, holdsMode, newDraft, patchOf, pickThread, threadModeOf, type ScheduledCatalog } from '../../src/renderer/components/scheduled/jobDraft'
 
 const openThread = vi.hoisted(() => vi.fn(async (_threadId: string) => undefined))
 vi.mock('../../src/renderer/lib/openThread', () => ({ openThread }))
@@ -54,13 +54,30 @@ function job(patch: Partial<ScheduledJob> = {}): ScheduledJob {
 }
 
 describe('job draft', () => {
-  it('holds a mode only for a job that opens a thread for each run, and names its thread\'s for the others', () => {
+  it('holds a mode only for a job that makes its own threads, and names its thread\'s for the others', () => {
     const asking = { ...catalog, threads: [{ id: 't2', name: 'Strict', projectId: 'p1', permissionMode: 'ask' }] as unknown as ScheduledCatalog['threads'] }
     expect(holdsMode(newDraft())).toBe(true)
     const inThread = { ...newDraft(), projectId: 'p1', threadId: 't2' }
     expect([holdsMode(inThread), threadModeOf(inThread, asking)]).toEqual([false, 'ask'])
     const inWorktree = { ...newDraft(), projectId: 'p1', workspaceKind: 'worktree' as const, worktreePath: '/wt' }
     expect([holdsMode(inWorktree), threadModeOf(inWorktree, catalog)]).toEqual([false, undefined])
+  })
+
+  it('saves where the runs go: its own thread, a new one each run, or a thread', () => {
+    const from = (extra: Partial<ScheduledJob>, value: string) => {
+      const draft = draftFromJob({ name: 'n', prompt: 'p', schedule: { kind: 'manual' }, projectId: 'p1', ...extra } as ScheduledJob)
+      return patchOf(draft, { ...draft, ...pickThread(draft, value) })
+    }
+    expect(from({}, EACH_RUN)).toEqual({ newThreadEachRun: true })
+    expect(from({ newThreadEachRun: true }, '')).toEqual({ newThreadEachRun: false })
+    expect(from({ threadId: 't1' }, EACH_RUN)).toEqual({ threadId: null, newThreadEachRun: true })
+    expect(from({ threadId: 't1' }, '')).toEqual({ threadId: null })
+    expect(from({ newThreadEachRun: true }, 't1')).toEqual({ threadId: 't1' })
+    // A new worktree each run is a new thread each run: one goes with the other, and the thread choice stays when it goes.
+    const worktrees = draftFromJob({ name: 'n', prompt: 'p', schedule: { kind: 'manual' }, projectId: 'p1', workspace: { kind: 'newWorktree' } } as ScheduledJob)
+    expect(worktrees.eachRun).toBe(true)
+    expect(patchOf(worktrees, { ...worktrees, ...pickThread(worktrees, '') })).toEqual({ workspace: null, newThreadEachRun: false })
+    expect(patchOf(worktrees, { ...worktrees, workspaceKind: 'project' })).toEqual({ workspace: null, newThreadEachRun: true })
   })
 })
 

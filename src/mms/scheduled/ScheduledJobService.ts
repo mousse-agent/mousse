@@ -28,7 +28,7 @@ import type { BackgroundWorkflowTurnResult, ScheduledJobIngress } from '../platf
 import { hasPlaceholders, renderPrompt } from './promptPlaceholders'
 import { requestRefusal } from '../../shared/requestTrigger'
 import { eventNouns, threadEventsOfOccurrence } from '../../shared/threadEvents'
-import { isWorkflowPrompt } from '../../shared/jobMode'
+import { isWorkflowPrompt, opensThreadEachRun, opensThreads } from '../../shared/jobMode'
 
 /** Runs one tick starts at most; a catch-up after downtime follows over the next ticks instead of in one second. */
 const MAX_STARTS_PER_TICK = 30
@@ -94,7 +94,19 @@ export function generateWebhookSecret(): string {
   return `whsec_${randomBytes(32).toString('base64url')}`
 }
 
-/** What the orchestrator reports when a scheduled turn's Run Engine run ends. */
+const LAST_RESULTS = 3
+const LAST_RESULT_CHARS = 1_000
+
+/** The job's last results, oldest first, as the first message of a thread it keeps carries them; undefined without any. */
+export function lastResultsOf(job: Pick<ScheduledJob, 'runHistory'>): string | undefined {
+  const results = (job.runHistory ?? []).filter((run) => run.status === 'ok' && !run.silent && run.output?.trim()).slice(-LAST_RESULTS).map((run) => {
+    const text = run.output!.trim()
+    const at = new Date(run.endedAt ?? run.runAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
+    return `${at}: ${text.length > LAST_RESULT_CHARS ? `${text.slice(0, LAST_RESULT_CHARS)}…` : text}`
+  })
+  return results.length ? `Your last results:\n\n${results.join('\n\n')}` : undefined
+}
+
 /**
  * The saved agent a run used, marked `changed` when it was published again since the last run that used it (the
  * person sees "agent changed since last run" on that run).
@@ -1024,7 +1036,9 @@ export class ScheduledJobService extends EventEmitter {
         occurrenceKey,
         threadId: job.threadId,
         projectId: job.projectId,
-        createThread: job.createThread,
+        newThreadEachRun: opensThreadEachRun(job),
+        ownThreadId: job.ownThreadId,
+        lastResults: opensThreads(job) && !opensThreadEachRun(job) ? lastResultsOf(job) : undefined,
         jobName: job.name,
         selection: job.selection,
         ...(job.agent ? { agent: job.agent } : {}),
@@ -1038,8 +1052,8 @@ export class ScheduledJobService extends EventEmitter {
             throw new Error('Scheduled workflow claim was lost before admission')
           }
         },
-        onThreadChosen: (threadId) => {
-          if (!claimToken || !this.store.markClaimThread(job.id, claimToken, threadId)) {
+        onThreadChosen: (threadId, keep) => {
+          if (!claimToken || !this.store.markClaimThread(job.id, claimToken, threadId, keep)) {
             throw new Error('Scheduled claim was lost before its thread was chosen')
           }
           // Known before the turn starts, so the run's own tools (run_report) find it.
@@ -1107,41 +1121,6 @@ export class ScheduledJobService extends EventEmitter {
       if (result.error && result.threadId) this.discardOrphanedThread({ jobId: job.id, threadId: result.threadId, runId: result.runId })
 
       const silent = result.silent || (!result.threadId && isSilentOutput(result.text))
-      const writeThread = !silent && !result.transcriptWritten
-
-      if (writeThread && this.threadStore) {
-        // The result thread and message are named by the occurrence. A crash after this write and
-        // before the occurrence is recorded delivers the same result again on recovery; it then
-        // finds both and writes nothing, so one occurrence never appears twice.
-        const resultKey = `scheduled-result:${job.id}:${occurrenceKey}`
-        // A result that ran on another thread (a workflow's own thread) links to it.
-        const ranOn = (target: string) => result.threadId && result.threadId !== target
-          ? { scheduledRun: { jobId: job.id, threadId: result.threadId, ...(result.runId ? { runId: result.runId } : {}) } }
-          : {}
-        const deliver = (threadId: string, content: string): void => {
-          this.threadStore!.mutateThreadData(threadId, (current) => current.messages.some((message) => message.id === resultKey) ? {} : ({
-            messages: [
-              ...current.messages,
-              { id: resultKey, role: 'assistant', content, timestamp: new Date().toISOString(), ...ranOn(threadId) }
-            ]
-          }))
-        }
-        if (job.createThread) {
-          const name = `Scheduled: ${job.name}`.slice(0, 120)
-          let thread: { id: string }
-          try {
-            thread = this.threadStore.ensureExecutionThread(resultKey, name, job.projectId, undefined, { permissionMode: job.permissionMode })
-          } catch (error) {
-            // A job whose project was removed still keeps its result, on a thread outside any project.
-            if (!job.projectId || !/project is unavailable/i.test(error instanceof Error ? error.message : String(error))) throw error
-            thread = this.threadStore.ensureExecutionThread(resultKey, name, undefined, undefined, { permissionMode: job.permissionMode })
-          }
-          deliver(thread.id, result.text)
-        } else if (job.threadId) {
-          deliver(job.threadId, `[Scheduled: ${job.name}]\n\n${result.text}`)
-        }
-      }
-
       const settled = this.store.getJob(job.id)?.runClaim?.settledResult
       const recorded = this.store.markJobRun(
         job.id,

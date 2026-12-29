@@ -14,10 +14,12 @@ import {
   cronFormOf,
   cronOfForm,
   cronParts,
+  EACH_RUN,
   holdsMode,
   isUnchanged,
   threadModeOf,
   patchOf,
+  pickThread,
   scheduleOf,
   showsWorkspace,
   validateDraft,
@@ -304,7 +306,7 @@ export function AutomationDetail({
   const projectThreads = catalog.threads.filter((thread) => !draft.projectId || thread.projectId === draft.projectId)
   const threadLocked = draft.workspaceKind === 'worktree' && draft.projectId !== ''
   const threadOptions: SelectOption[] = [
-    { value: '', label: threadLocked ? 'The thread that owns the worktree' : 'A new thread each run' },
+    ...(threadLocked ? [{ value: '', label: 'The thread that owns the worktree' }] : [{ value: '', label: 'Its own thread' }, { value: EACH_RUN, label: 'A new thread each run' }]),
     ...(!threadLocked && draft.threadId && !projectThreads.some((thread) => thread.id === draft.threadId) ? [{ value: draft.threadId, label: 'Unknown thread' }] : []),
     ...projectThreads.map((thread) => ({ value: thread.id, label: thread.name }))
   ]
@@ -618,7 +620,7 @@ export function AutomationDetail({
 
           {bot ? null : <>
           <FormRow label="Thread" htmlFor={id('thread')}>
-            <Select id={id('thread')} className="automation-field-select" value={threadLocked ? '' : draft.threadId} options={threadOptions} disabled={threadLocked} onChange={(threadId) => patch({ threadId })} />
+            <Select id={id('thread')} className="automation-field-select" value={threadLocked ? '' : draft.threadId || (draft.eachRun ? EACH_RUN : '')} options={threadOptions} disabled={threadLocked} onChange={(value) => patch(pickThread(draft, value))} />
           </FormRow>
 
           {workspaceShown ? (
@@ -640,7 +642,7 @@ export function AutomationDetail({
                 className="automation-field-select"
                 value={draft.workspaceKind}
                 options={workspaceChoices(draft)}
-                onChange={(workspaceKind) => patch({ workspaceKind, ...(draft.workspaceKind === 'worktree' && workspaceKind !== 'worktree' ? { threadId: '' } : {}) })}
+                onChange={(workspaceKind) => patch({ workspaceKind, ...(workspaceKind === 'newWorktree' ? { eachRun: true } : {}), ...(draft.workspaceKind === 'worktree' && workspaceKind !== 'worktree' ? { threadId: '' } : {}) })}
               />
             </FormRow>
           ) : draft.threadId ? <FormRow label="Runs in"><span className="automation-form-value">The thread's own workspace</span></FormRow> : null}

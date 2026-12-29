@@ -1136,7 +1136,7 @@ export class ThreadDataStore extends EventEmitter {
 
   /**
    * `lineage`, `modelOverride`, `workspaceBinding` and `scheduledJobId` are written with the first
-   * `meta.json`, so a subagent or a scheduled per-run thread never exists without them. `ownerThreadId` makes the new thread owned by that thread in
+   * `meta.json`, so a subagent or an automation's thread never exists without them. `ownerThreadId` makes the new thread owned by that thread in
    * the lifecycle store: trashing, restoring or purging the owner takes this thread along.
    */
   createThread(
@@ -1173,8 +1173,10 @@ export class ThreadDataStore extends EventEmitter {
       answeredAs?: Thread['answeredAs']
       /** See `Thread.hidden`. */
       hidden?: boolean
-      /** A thread an automation makes for one run: it goes to Archived after it (`Thread.archiveAfterRun`). */
+      /** See `Thread.scheduledJobId`. */
       scheduledJobId?: string
+      /** A thread an automation makes for one run: it goes to Archived after it (`Thread.archiveAfterRun`). */
+      archiveAfterRun?: boolean
       /** See `Thread.runsOn`: a remote subagent's stand-in. */
       runsOn?: ThreadRunsOn
       /** See `Thread.native`: a native helper's watch-only mirror. */
@@ -1216,7 +1218,8 @@ export class ThreadDataStore extends EventEmitter {
     if (opts?.permissionMode) meta.permissionMode = opts.permissionMode
     meta.settingsRevision = 0
     if (opts?.workspaceBinding) meta.workspaceBinding = structuredClone(opts.workspaceBinding)
-    if (opts?.scheduledJobId) Object.assign(meta, { scheduledJobId: opts.scheduledJobId, archiveAfterRun: true })
+    if (opts?.scheduledJobId) meta.scheduledJobId = opts.scheduledJobId
+    if (opts?.archiveAfterRun === true) meta.archiveAfterRun = true
     if (opts?.runsOn) meta.runsOn = structuredClone(opts.runsOn)
     if (opts?.native) meta.native = structuredClone(opts.native)
     if (opts?.localOnly === true || opts?.incognito === true) meta.localOnly = true
