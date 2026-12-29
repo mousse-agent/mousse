@@ -30,6 +30,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In voice chat, your bot answers first and then does its saving, logging and file edits. Before, you waited in silence for those.
 - Your bot says so when it disagrees, and changes its mind for a good reason, not because you press.
 - In voice chat on your phone, you hear your bot's reply while it is being written. Before, you waited until all of it was there.
+- While you wait for a reply, voice chat now beeps quietly instead of saying "One moment" and other phrases.
 - Your bot does longer jobs beside the chat, several at once if you ask for several, so it stays free to answer you.
 - When you send your bot several requests in a row, each finished file reaches you right away. Before, they all waited for the last one.
 - Your bot reads less of each page when it looks things up, and switches to another search when one stops working, so research is quicker and uses less.
@@ -115,7 +116,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In the first setup, Clone now opens on top of the page, and what you type no longer ends up in the message box behind it.
 - Mousse can now install Claude Code for you. Before, it only said "Not found".
 - Starting voice chat on your phone now gets the speech models on your computer ready right away. Before, the computer refused, so the first answer was slow.
-- Asking in voice chat to speak faster, change the pause, turn the fillers off or end voice chat now works on the device you talk on, also when the bot or agent runs on another computer. If that device can't do it, you are told so.
+- Asking in voice chat to speak faster, change the pause, turn the waiting sound off or end voice chat now works on the device you talk on, also when the bot or agent runs on another computer. If that device can't do it, you are told so.
 - Interrupting a spoken reply on your phone now also stops the voice on your computer, so the next answer starts sooner.
 - Switches are now small keys that stay down and light up when on, and a tick box is a line that folds into a tick.
 - Starting voice chat again within five minutes no longer waits for the voice to load.
@@ -470,7 +471,6 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - You can mute a thread to silence its notifications and badge count, or hide it for a set time, until it replies, or forever, and bring it back from the Hidden filter or search.
 - Short or quiet dictation clips are recognized more reliably with Moonshine speech models instead of coming back empty or cut off.
 - In voice chat you can always talk over a reply to stop it, and the Interrupt by voice setting is gone.
-- Voice chat's "One moment" style updates now start at once and no longer hold up the reply.
 - Read Aloud and voice replies sound calmer: natural pauses at commas, dashes, colons and sentence ends, and no clipped word endings.
 - Kokoro read aloud sounds more natural: English words are pronounced the way the voice was trained, and short replies no longer sound rushed.
 - Short spoken words like "yes" or "stop" are recognized more often with Parakeet speech models.
