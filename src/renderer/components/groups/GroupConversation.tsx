@@ -5,6 +5,7 @@ import type { BotChip } from '../../../shared/bots/personal/chat'
 import { BOT_COLOUR_HEX, normalizeBotLook } from '../../../shared/bots/personal/look'
 import { readGroupQuestion } from '../../../shared/groupQuestions'
 import { isGroupMessageText, groupMessageTooLong, type GroupInfo, type GroupPage, type GroupSend, type GroupSummary } from '../../../shared/groups'
+import { expandComposerQuotes } from '../../lib/composerQuotes'
 import { ArrowUpRight, Lock, LockOpen } from '../../lib/icons'
 import { CopyButton } from '../../chat/components/agent-elements/copy-button'
 import { ReadAloudButton } from '../../readAloud/ReadAloudButton'
@@ -15,10 +16,12 @@ import { BubbleTime, clampBotTools, DayLine, ReplyButton, SendingIcon, useReclam
 import { BotComposer } from '../bots/BotComposer'
 import { BotSteps } from '../bots/BotSteps'
 import { useBubbleTime } from '../bots/bubbleTime'
+import { replyOnDoubleClick } from '../bots/replyGesture'
 import { BotFace } from '../bots/face/BotFace'
 import { placeMessages } from '../bots/messageGroups'
 import { ChatAvatar } from '../chats/ChatsSidebar'
 import { ComposerNotice, ComposerNoticeSlot } from '../ComposerNotice'
+import { WithSentQuotes } from '../QuotePill'
 import { draftMentions, draftText, MAX_MENTIONS, mentionChoices, selectedIds, type GroupEdit } from './groupMentions'
 import { parseWireBotLook } from './groupBotLooks'
 import { removeUnsent } from './UnsentGroupMessages'
@@ -121,6 +124,8 @@ function NotSentLine({ maybe, onRetry, onRemove }: { maybe?: boolean; onRetry():
   )
 }
 
+const asWritten = (text: string) => text
+
 function GroupMessageRow({
   groupId,
   channelId,
@@ -214,7 +219,7 @@ function GroupMessageRow({
           <div className="bot-you-content">
             <div ref={bubble} data-mousse="user-message" className="bot-you-bubble">
               <div className="group-message-text" dir="auto">
-                {text}
+                <WithSentQuotes text={text} render={asWritten} />
               </div>
               {!!mentions?.length && <MentionChips mentions={mentions} group={group} />}
               {at ? <BubbleTime at={at} pending={sending} /> : sending && <SendingIcon />}
@@ -268,7 +273,7 @@ function GroupMessageRow({
             )}
             {message.mark?.earlierTo && <p className="group-mark">Earlier today, to “{message.mark.earlierTo}”</p>}
             <div className="group-message-text" dir="auto" data-read-aloud-key={`group:${groupId}:${channelId}:${message.messageId}`}>
-              {asked ? asked.lead : text}
+              {asked ? asked.lead : isBot ? text : <WithSentQuotes text={text} render={asWritten} />}
             </div>
             {asked && (
               <GroupQuestionCard
@@ -424,8 +429,10 @@ export function GroupChatComposer({
     [composerArea]
   )
   const notKept = useStore(chat.store, (s) => s.notKept.get(chat.key(view)))
-  const valid = !tooMany && isGroupMessageText(draft)
-  const tooLong = !valid && groupMessageTooLong(draft)
+  // As it is sent, with the words of its quotes.
+  const words = expandComposerQuotes(draft)
+  const valid = !tooMany && isGroupMessageText(words)
+  const tooLong = !valid && groupMessageTooLong(words)
 
   // Capture the old range before the browser changes it. Replacing a selection with identical text fires
   // input but no React change, so that case also has to clear the picks that were replaced.
@@ -531,7 +538,7 @@ export function GroupChatComposer({
             </button>
           )
         }
-        isTextValid={tooMany || (closed && !ready) ? never : isGroupMessageText}
+        isTextValid={tooMany || (closed && !ready) ? never : canBeSent}
         onSend={handleSend}
       />
     </div>
@@ -539,6 +546,7 @@ export function GroupChatComposer({
 }
 
 const never = () => false
+const canBeSent = (value: string) => isGroupMessageText(expandComposerQuotes(value))
 const NONE: readonly Outgoing[] = []
 /** What a transcript needs of the messages on their way: a channel's outbox, or a private conversation's. */
 export type TranscriptOutbox = {
@@ -659,6 +667,8 @@ export function GroupTranscript({
       aria-label={label}
       aria-busy={busy || undefined}
       onScroll={onScroll}
+      data-quote-source
+      {...replyOnDoubleClick}
     >
       {lead}
       {removed && <p className="chat-start-hint">Older messages were removed.</p>}
