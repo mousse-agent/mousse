@@ -102,7 +102,7 @@ loopback address still cannot issue a link.
 - Send plain text with Enter or the send button. Shift+Enter adds a line break.
   Messages must fit in 16 KiB of UTF-8 and contain at least one character
   outside Unicode White_Space. Valid text is sent without trimming or normalization.
-  Admin-only channels hide the composer for members. Groups carry no files yet.
+  Admin-only channels hide the composer for members.
 - **Refresh Groups** and switching channels keep unsent drafts in memory for
   the same window, profile, Group, member and channel. Losing access or posting
   rights clears the affected draft. Restoring access does not bring it back.
@@ -216,8 +216,8 @@ actions you can use. For settings specific to one channel, open **Channel info**
    button says so. **Group settings > Bots** also lists bots for other channels. Open the bot’s own channel to edit it.
 
 Everyone in the channel can read the answer, which can be several messages. The selected model runs on the bot owner’s
-account. It receives the bot’s instructions and the single message that addressed it, without tools, personal memory,
-files, private conversations or channel history. Only a personal bot that its own owner asks has tools
+account. It receives the bot’s instructions and the single message that addressed it with its files, without tools,
+personal memory, other files, private conversations or channel history. Only a personal bot that its own owner asks has tools
 ([below](#tools-of-a-personal-bot)). The picker lists channel bots. Who can ask it is part of the Group, and the
 Group's server checks it before an answer is posted. A bot can appear in #general even when set up for a
 different channel. It answers only in its own channel and only for the people it was given to. **Everyone** never
@@ -247,8 +247,12 @@ without tools as from any Group bot.
 | Other people too | Web search and web pages |
 | Only its owner | Also the owner's MCP servers, connected extensions and skills, as far as they are on for the bot |
 
-- **Never there:** its memory and own instructions, files, private chats, threads, secrets, other bots, commands, the browser and the computer. What it
+- **Never there:** its memory and own instructions, the owner's files, private chats, threads, secrets, other bots, commands, the browser and the computer. What it
   would have to ask first is refused. No card appears for it, neither there nor in the private chat.
+- **Files of the question:** the turn gets them as any Group bot does: pictures its model takes, text files as quoted
+  text, and the names of the rest. They are read from the Group a piece at a time, each only while the bot may still
+  answer, and are never kept with the turn. Its tools can't open them, or any other file of the Group. If the question
+  has other files by the time a message is to be posted, that message and the rest are dropped.
 - **When someone joins,** or anything else in the Group changes, an answer under way stops and nothing of it is posted.
   People who join later can read what was posted before.
 - **The turn** runs on a thread that keeps no words, in a session its runtime does not save (Antigravity keeps its own
