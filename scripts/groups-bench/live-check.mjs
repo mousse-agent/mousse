@@ -300,7 +300,12 @@ try {
     const info = await desktop.request('groups.info', { groupId })
     const added = info.bots.filter((b) => b.name === 'Travel planner')
     must(added.length === 1, `Mina sees it ${added.length} times`)
-    const own = await desktop.request('groups.rights.read', { groupId, botId: added[0].botId })
+    // The Group just changed, so the app renews what it knows of its permissions: a read in that moment is asked again.
+    const own = await until("the app can read the bot's rights", 20_000, async () => {
+      const read = await desktop.js(`window.mousse.platformRequest.request('groups.rights.read', ${JSON.stringify({ groupId, botId: added[0].botId })}).then((rights) => ({ rights }), (error) => ({ code: String(error?.code) }))`)
+      must(read.rights || read.code === 'cannot_check', 'the rights can not be read: ' + read.code)
+      return read.rights
+    })
     must(own.privateAnswers?.length === 1 && own.privateAnswers[0].kind === 'person' &&
       own.privateAnswers[0].memberId === info.myMemberId, 'the private grant did not name Mina alone')
     await as('jo', async ({ ask }) => {
