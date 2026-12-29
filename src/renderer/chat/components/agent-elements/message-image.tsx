@@ -4,7 +4,7 @@ import { useImageGallery } from "./image-gallery";
 import { cn } from "./utils/cn";
 import { WebPictureNotShown } from "./picture-not-shown";
 
-/** `framed`: it fills the box it is drawn in (a reply's picture box, `thread-images.tsx`), fitted whole. */
+/** `framed`: it fills the box it is drawn in (a reply's picture box, `thread-images.tsx`), fitted whole and never past its own size. */
 type MessageImageProps = ComponentProps<"img"> & { node?: unknown; framed?: boolean };
 
 /**
@@ -47,7 +47,7 @@ export function MessageImage({ src, alt, className, node: _node, framed, ...prop
           alt={alt ?? ""}
           loading="lazy"
           decoding="async"
-          className={cn(framed ? "block h-full w-full object-contain" : "block max-w-full rounded-lg", className)}
+          className={cn(framed ? "block h-full w-full object-scale-down" : "block max-w-full rounded-lg", className)}
         />
       </button>
       {!gallery && <ImageLightbox open={open} onClose={() => setOpen(false)} images={[image]} />}
