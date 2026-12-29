@@ -376,6 +376,13 @@ describe('kept Group messages', () => {
       await app.groups.call('groups.history', { groupId: G, channelId: GENERAL, before: '19' })
       await app.groups.call('groups.history', { groupId: G, channelId: GENERAL, before: '7' })
     }, server().texts(30)],
+    ['nothing of the run before a gap, also when a page of it comes late', async (s, app) => {
+      s.messages.set(`${G}/${GENERAL}`, s.texts(100))
+      await app.read()
+      s.messages.get(`${G}/${GENERAL}`)!.push(...s.texts(300).slice(100))
+      await app.read()
+      await app.groups.call('groups.history', { groupId: G, channelId: GENERAL, before: '89' })
+    }, server().texts(300).slice(288)],
     ['retention', (s, app) => ((s.floor = 2), app.read(GENERAL, G, '3')), ['m3']],
     ['retention of everything', (s, app) => ((s.floor = 3), app.read(GENERAL, G, '3')), []],
     ['a server restored to an earlier message', (s, app) => (s.messages.set(`${G}/${GENERAL}`, ['m1', 'm2']), app.read()), ['m1', 'm2']],
