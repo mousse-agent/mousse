@@ -1333,7 +1333,7 @@ describe('a request that failed', () => {
 
 // PROPOSED (mousse-spaces#152, not approved): `groups.unbounded` from the client and `limits` on a Group's watch.
 describe('messages past the old limits, only past those the client and the Group take', () => {
-  const offers = [...pinned, 'groups.unbounded']
+  const offers = [...pinned, 'groups.unbounded', 'groups.long-body']
   const both = { limits: { unbounded: true, longBody: true } }
   const long = 'x'.repeat(20_000)
   const many = Array.from({ length: 40 }, (_, i) => 'f'.repeat(24) + i.toString(16).padStart(8, '0'))
@@ -1354,6 +1354,34 @@ describe('messages past the old limits, only past those the client and the Group
     void groups.call('groups.send', sendTo(groupId, { mentions: many })).catch(() => undefined)
     await tick()
     expect(written(child)).toBe(1)
+    await groups.close()
+  })
+
+  it('writes past 16K only with a client that offers long messages too', async () => {
+    const { child, groups } = await started([...pinned, 'groups.unbounded'])
+    expect(await watchedWith(child, groups, groupId, both)).toMatchObject({ limits: { unbounded: true, longBody: false } })
+    await refused(groups, sendTo(groupId))
+    void groups.call('groups.send', sendTo(groupId, { text: 'Hi', mentions: many })).catch(() => undefined)
+    await tick()
+    expect(written(child)).toBe(1)
+    await groups.close()
+  })
+
+  it('follows the client word that what the server takes changed, and tells the windows', async () => {
+    const { child, groups } = await started(offers)
+    const events: GroupWatchEvent[] = []
+    await watchedWith(child, groups, groupId, {}, events)
+    await refused(groups, sendTo(groupId))
+    child.receive({ ev: 'groups.changed', groupId, reason: 'capabilities', limits: { unbounded: true, longBody: true } })
+    expect(events).toContainEqual({ groupId, reason: 'limits', limits: { unbounded: true, longBody: true } })
+    void groups.call('groups.send', sendTo(groupId)).catch(() => undefined)
+    await tick()
+    expect(written(child)).toBe(1)
+    child.receive({ re: child.requests.at(-1)!.id, error: 'unavailable' })
+    child.receive({ ev: 'groups.changed', groupId, reason: 'capabilities', limits: { unbounded: false, longBody: false } })
+    expect(events.at(-1)).toEqual({ groupId, reason: 'limits' })
+    await refused(groups, sendTo(groupId))
+    expect(child.kill).not.toHaveBeenCalled()
     await groups.close()
   })
 
@@ -1411,7 +1439,7 @@ describe('messages past the old limits, only past those the client and the Group
     expect(reopen.op).toBe('groups.watch')
     child.receive({ re: reopen.id, result: { groupId, channels: [{ channelId, head: '4' }] } })
     await tick()
-    expect(events).toContainEqual({ groupId, reason: 'coverage', channelIds: [channelId] })
+    expect(events).toContainEqual({ groupId, reason: 'limits' })
     await refused(groups, sendTo(groupId))
     expect(written(child)).toBe(0)
     await groups.close()

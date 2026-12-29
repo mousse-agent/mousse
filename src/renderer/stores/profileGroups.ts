@@ -1276,9 +1276,10 @@ export function profileGroups(profile: string) {
       if (event.groupId === watching) chat.store.setState({ told: { groupId: event.groupId, revision: event.revision } })
       permissionsMissed(event.groupId)
     }
+    // PROPOSED (mousse-spaces#152): what its server takes changed. The client checks each send itself.
+    if (event.reason === 'limits') return noteLimits(event.groupId, event.limits)
     if (event.reason === 'coverage') {
       noteCoverage(event.groupId, event.notLive)
-      noteLimits(event.groupId, event.limits)
       if (event.groupId !== watching || !covered) return
       covered = new Set(event.channelIds)
       const live = chat.store.getState().live

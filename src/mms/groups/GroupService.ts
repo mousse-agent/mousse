@@ -278,6 +278,8 @@ class Session {
   offersInvites = false
   /** PROPOSED (mousse-spaces#152, not approved): the client writes past the old limits where a Group's server takes it. */
   unbounded = false
+  /** PROPOSED (mousse-spaces#152, not approved): the client writes messages over 16K where a Group's server takes it. */
+  longBody = false
   private inParts = false
   private asksInParts = false
   private finish!: () => void
@@ -320,6 +322,7 @@ class Session {
       if (!hello(value)) return false
       this.offersInvites = value.capabilities.includes('groups.invite')
       this.unbounded = (value.capabilities as string[]).includes(UNBOUNDED)
+      this.longBody = (value.capabilities as string[]).includes(LONG_BODY)
       this.inParts = (value.capabilities as string[]).includes(REPLY_PARTS)
       this.asksInParts = (value.capabilities as string[]).includes(REQUEST_PARTS)
       return true
@@ -377,6 +380,13 @@ class Session {
     return reply
   }
 
+  /** What a Group's server takes, as far as this client offers to write it too. Neither: the old limits. */
+  heard(limits?: GroupLimits): GroupLimits | undefined {
+    const unbounded = this.unbounded && !!limits?.unbounded
+    const longBody = this.longBody && !!limits?.longBody
+    return unbounded || longBody ? { unbounded, longBody } : undefined
+  }
+
   async watch(
     { shown: _shown, ...all }: GroupWatchInput,
     install: (ack: WatchAck) => void,
@@ -412,6 +422,8 @@ class Session {
           }
         : {})
     }
+    // `accept` below is a method of its own object: what this client takes is read from the session itself.
+    const heard = (limits?: GroupLimits) => this.heard(limits)
     return new Promise((resolve, reject) => {
       this.enqueue(GROUP_WATCH, request, {
         hold: () => (signal.aborted ? failure() : undefined),
@@ -425,7 +437,7 @@ class Session {
             revision: ack.revision,
             notLive: ack.notLive,
             // Only from a client that offers it: what this Group's server takes, as heard on this very watch.
-            ...(this.unbounded && ack.limits ? { limits: { unbounded: ack.limits.unbounded, longBody: ack.limits.longBody } } : {}),
+            ...(heard(ack.limits) ? { limits: heard(ack.limits) } : {}),
             watchId: ack.watchId,
             resumes,
             mentions,
@@ -706,6 +718,7 @@ const TERMINAL_DENIAL_CODES = new Set([
 ])
 /** PROPOSED (mousse-spaces#152, not approved): the client writes past the old limits where a Group's server takes it. */
 const UNBOUNDED = 'groups.unbounded'
+const LONG_BODY = 'groups.long-body'
 /** Not advertised to windows: MMS ends a client watch nobody shows any more, when the client offers this. */
 const GROUP_UNWATCH = 'groups.unwatch'
 /** A client with this reads bots' looks in `groups.info`. Mousse itself never sets one. */
@@ -1385,6 +1398,15 @@ export class GroupService {
     const { event: pushed, watchId } = parsed
     const watch = this.watches.get(pushed.groupId)
     if (!watch || watch.session !== session) return true
+    // PROPOSED (mousse-spaces#152): its server takes more, or less, from now on. The windows show it; sends check it.
+    if (pushed.reason === 'capabilities') {
+      if (watchId && watch.watchId && watchId !== watch.watchId) return true
+      const limits = session.heard(pushed.limits)
+      if (JSON.stringify(watch.limits ?? null) === JSON.stringify(limits ?? null)) return true
+      watch.limits = limits
+      this.deliver(watch, { groupId: pushed.groupId, reason: 'limits', ...(limits ? { limits } : {}) })
+      return true
+    }
     // The replaced watch ended, as asked, or by itself just before: the one that follows it says how the Group stands.
     if (pushed.reason === 'ended' && watch.replacing && watchId === watch.replacing.watchId) return true
     // Messages expired unread: the window reads the channel, which says so.
@@ -1588,14 +1610,15 @@ export class GroupService {
           watch.passRenewals = 0
           // Every window of the Group hears which channels are covered now, also after the server was updated.
           // So does what it takes: a server moved back to an older version takes only the old limits again.
-          if (wasNotLive || ack.notLive || wasLimits !== JSON.stringify(ack.limits ?? null))
+          if (wasNotLive || ack.notLive)
             this.deliver(watch, {
               groupId,
               reason: 'coverage',
               channelIds: ack.channels.map((c) => c.channelId),
-              ...(ack.notLive ? { notLive: ack.notLive } : {}),
-              ...(ack.limits ? { limits: ack.limits } : {})
+              ...(ack.notLive ? { notLive: ack.notLive } : {})
             })
+          if (wasLimits !== JSON.stringify(ack.limits ?? null))
+            this.deliver(watch, { groupId, reason: 'limits', ...(ack.limits ? { limits: ack.limits } : {}) })
           for (const { channelId, head, maxRead } of ack.channels) {
             const prev = was.channels.find((c) => c.channelId === channelId)
             if (!prev) this.deliver(watch, { groupId, channelId, reason: 'message', head, begins: true })

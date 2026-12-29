@@ -425,7 +425,9 @@ export type GroupWatchEvent =
   // `channelsAdded` are covered from here on, `channelsRemoved` no longer.
   | (Group & { reason: 'revision'; revision: string; channelsAdded?: string[]; channelsRemoved?: string[] })
   // Another window's channel took a place: which channels are covered now, and which are not.
-  | (Group & { reason: 'coverage'; channelIds: string[]; notLive?: GroupNotLive; limits?: GroupLimits })
+  | (Group & { reason: 'coverage'; channelIds: string[]; notLive?: GroupNotLive })
+  // PROPOSED (mousse-spaces#152): what this Group's server takes past the old limits changed. Absent: the old limits.
+  | (Group & { reason: 'limits'; limits?: GroupLimits })
   // The watch stopped (`access_denied` after a removal, `unavailable` when the client or its connection went away).
   | (Group & { reason: 'ended'; error: string })
   // Who can read or ask, or a request, changed for this person: what to read again.
