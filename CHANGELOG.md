@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- In a Group you just made, you can add your bots right away. Before, Add bot could stay missing until you opened the Group again.
 - When a computer doesn't let your phone in over the relay, the phone now says so instead of Offline.
 - "Worked for" in a thread on your phone now leaves out the time it waited for you.
 - A Read-only device keeps the projects you ticked when you change it to Full or Off and back, in Settings, Devices. Before, it went back to all projects.
