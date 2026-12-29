@@ -15,6 +15,24 @@ export function stripHtmlComments(text: string): string {
 }
 
 export const GITHUB_CAMO_ORIGIN = 'https://camo.githubusercontent.com'
+/** Where the host serves a file attached to a remark, for a few minutes, to anyone who holds the signed address. */
+export const GITHUB_SIGNED_ORIGIN = 'https://private-user-images.githubusercontent.com'
+
+const ATTACHMENT_ID = '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})'
+const ATTACHMENT_PATH = new RegExp(`^/(?:user-attachments/assets|[^/]+/[^/]+/assets/\\d+)/${ATTACHMENT_ID}$`)
+const SIGNED_PATH = new RegExp(`-${ATTACHMENT_ID}\\.\\w+$`)
+
+/**
+ * The lasting address of a file attached to a remark, from any address the host writes for it (the signed one too);
+ * null for any other address. It is how a signed copy is found for what a remark's text names.
+ */
+export function attachmentAddress(value: string | null | undefined): string | null {
+  const safe = safeWebUrl(value)
+  if (!safe) return null
+  const { origin, pathname } = new URL(safe)
+  const id = origin === GITHUB_SIGNED_ORIGIN ? SIGNED_PATH.exec(pathname) : origin === 'https://github.com' ? ATTACHMENT_PATH.exec(pathname) : null
+  return id ? `https://github.com/user-attachments/assets/${id[1]}` : null
+}
 
 export function htmlImageAttribute(tag: string, name: string): string | null {
   const match = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i').exec(tag)

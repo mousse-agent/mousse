@@ -40,7 +40,7 @@ export interface IssueDetail {
   createdAt: string
   updatedAt: string
   closedAt: string | null
-  /** Outside image address -> GitHub's proxy copy of it, as in `PullRequestDetail`. */
+  /** Address in a remark -> where GitHub serves it, as in `PullRequestDetail`. */
   imageProxies?: Record<string, string>
 }
 
