@@ -159,6 +159,8 @@ export class ModelStandin {
     const stream = body.stream !== false
     const messages = Array.isArray(body.messages) ? body.messages : []
     const { text, hasToolResult } = lastUserTurn(messages)
+    // Made-up words of the check: which request came tells a question from the app's own.
+    this.asked = [...(this.asked ?? []), text.slice(0, 120)]
     const tools = Array.isArray(body.tools) ? body.tools : []
     const isEngine = tools.length > 0
     if (isEngine) this.stats.engine += 1

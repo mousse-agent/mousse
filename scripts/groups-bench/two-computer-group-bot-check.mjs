@@ -315,6 +315,7 @@ async function check(name, act) {
     const why = error instanceof Error ? error.message : JSON.stringify(error)
     results.push({ name, passed: false, why: redact(why), ms: Date.now() - start })
     note(`FAILED  ${name}: ${why}`)
+    note(`the model was asked: ${JSON.stringify(model.asked ?? [])}`)
     await picture('failed-' + results.length).catch(() => {})
     throw error
   }

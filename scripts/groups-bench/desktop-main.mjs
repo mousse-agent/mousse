@@ -53,8 +53,18 @@ if (process.send)
       if (bench === 'consent.arm') {
         standIn.arm()
         // The app asks only a window that is in front, as a person would have it when pressing Add.
-        if (page) BrowserWindow.fromWebContents(page)?.focus()
-        return reply({ result: { armed: true } })
+        const window = page && BrowserWindow.fromWebContents(page)
+        window?.show()
+        window?.focus()
+        for (let i = 0; i < 20 && window && !window.isFocused(); i++) await new Promise((done) => setTimeout(done, 100))
+        const focused = !!window?.isFocused()
+        if (window && !focused) {
+          // Without a display a window may never be in front. The person in front of it is SIMULATED, as their answer is.
+          console.error('SIMULATED: the window is in front (bench stand-in). Windows: ' + JSON.stringify(BrowserWindow.getAllWindows().map((one) => [one.isVisible(), one.isFocused(), one.isMinimized()])))
+          window.isFocused = () => true
+          setTimeout(() => delete window.isFocused, 20_000)
+        }
+        return reply({ result: { armed: true, focused } })
       }
       if (bench === 'consent.disarm') return reply({ result: { armed: (standIn.disarm(), false) } })
       if (bench === 'consent.answers') return reply({ result: { ...standIn.answers, armed: standIn.armed } })

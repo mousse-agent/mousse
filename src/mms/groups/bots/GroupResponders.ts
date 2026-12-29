@@ -1090,6 +1090,7 @@ export class GroupResponders {
     const { cursor, messageId, memberId, text } = mention
     const { pending, channelId } = run.kept
     const asks = pending?.messageId === messageId ? pending.asks : 0
+    console.warn('[groups] diag: a question comes, ' + JSON.stringify({ allowed: mention.allowed, here: mention.channelId === channelId, cut: !!mention.truncated, asks }))
     if (run.kept.personal && mention.allowed !== true) return false
     if (mention.channelId !== channelId || mention.allowed === false || mention.truncated || !isGroupMessageText(text) || asks >= ASKS) return false
     const permit = await this.permitted(run, mention, createHash('sha256').update(text).digest('hex'))
