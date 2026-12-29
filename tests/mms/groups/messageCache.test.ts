@@ -807,11 +807,12 @@ describe('kept Group messages', () => {
   it.each<[string, (s: Server, app: ReturnType<typeof start>, pass: () => void) => unknown]>([
     ['their time was over', (_s, app, pass) => (pass(), app.cache.sweep())],
     ['the server removed them', async (s, app) => {
-      s.floor = 3
-      await app.read()
+      s.floor = 2
+      await app.read(DESIGN)
       s.floor = 0
     }],
-    ['the channel was lost', (s, app) => (s.groups.set(G, [DESIGN]), app.list())],
+    // Every Group keeps #general, so it is another channel that can be lost alone.
+    ['the channel was lost', (s, app) => (s.groups.set(G, [GENERAL]), app.list())],
     ['the Group was lost', (s, app) => (s.groups.delete(G), app.list())],
     ['another account signed in', (_s, app) => app.cache.setAccount('jo@example.com')]
   ])('go from memory and disk when %s, and a server that still answers with them brings none back', async (_name, lose) => {
@@ -822,15 +823,15 @@ describe('kept Group messages', () => {
     app.cache.setAccount('mina@example.com')
     await app.list()
     await app.groups.call('groups.info', { groupId: G })
-    await app.read()
+    await app.read(DESIGN)
     const onDisk = () => readableNow().map((file) => file.text).join()
-    expect([app.texts(), onDisk().includes('"m1"')]).toEqual([['m1', 'm2', 'm3'], true])
+    expect([app.texts(DESIGN), onDisk().includes('"d1"')]).toEqual([['d1', 'd2'], true])
     await lose(s, app, () => (now += DAY))
     for (let i = 0; i < 2; i++) {
-      expect(app.texts() ?? []).toEqual([])
-      expect(onDisk()).not.toContain('"m1"')
-      await app.read()
-      await app.groups.call('groups.history', { groupId: G, channelId: GENERAL, before: '3' })
+      expect(app.texts(DESIGN) ?? []).toEqual([])
+      expect(onDisk()).not.toContain('"d1"')
+      await app.read(DESIGN)
+      await app.groups.call('groups.history', { groupId: G, channelId: DESIGN, before: '2' })
     }
   })
 
