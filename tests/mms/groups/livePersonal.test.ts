@@ -238,7 +238,7 @@ it.each(['rights-revoked', 'other-owner', 'authorized-committed', 'persistent-de
     let addCalls = 0
     let ownerCalls = 0
     const makeSession = (still: () => boolean, rights = true) => ({
-      rights, roles: false, ownerTools: false, privateEnabled: true, draftWorker: false, calendarWorker: false,
+      rights, roles: false, ownerTools: false, privateEnabled: true, privateVerified: true, draftWorker: false, calendarWorker: false,
       methods: ['groups.rights.read', 'groups.rights.save'] as ('groups.rights.read' | 'groups.rights.save' |
         'groups.rights.agree' | 'groups.receipts.list')[],
       personal: ['groups.personal.list', 'groups.personal.add'] as ('groups.personal.list' | 'groups.personal.add')[],

@@ -24,7 +24,7 @@ import { calendarSettings, type CalendarIdentity, type CalendarSettingsScope } f
 import { revisionFromValue } from '../integrations/revision'
 import { personalMethods, type PersonalManagementPort } from './runtime/personalManagement'
 import { PhoneReviews } from './runtime/phoneReviews'
-import { PrivateSessions, approvalOps, privateCapabilities, publicationCapabilities, requestOps, type Dispatch, type PrivateOp, type PublicationOp } from './runtime/session'
+import { PrivateSessions, approvalOps, privateCapabilities, publicationCapabilities, requestOps, verifiedPrivateOffer, type Dispatch, type PrivateOp, type PublicationOp } from './runtime/session'
 import { command, groupClientInstalled, groupServerLocalOnly, groupProfileProvisioned, provisionEmptyProfile, Replies, spawnGroupClient, type GroupChild } from './pipe'
 import type { GroupMessageCache } from './messageCache'
 import type { UnsentMessages } from './unsentMessages'
@@ -2224,7 +2224,8 @@ export class GroupService {
     // Handover risk can be known even without a live reader watch. This is
     // informational only. The separate private session authorizes each call.
     const privateEnabled = typeof reply.private === 'boolean' ? reply.private : undefined
-    return { methods, roles, rights, call, still, privateEnabled,
+    const privateVerified = verifiedPrivateOffer(groupId, reply) && privateCapabilities(caps)
+    return { methods, roles, rights, call, still, privateEnabled, privateVerified,
       draftWorker: rights && privateEnabled === true && privateCapabilities(caps) && privateCapabilities(offered) &&
         draftOps.every(enabled) && approvalOps.every(enabled) && new Set(offered).size === offered.length,
       ownerTools: reply.ownerTools === true && enabled('groups.owner.tools.observe'),

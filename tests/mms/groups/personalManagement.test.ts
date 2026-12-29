@@ -502,11 +502,12 @@ function sourceAddingAcrossEvents() {
     fresh.writes.push(key.opId)
     return { botId }
   }
-  const makeSession = (still: () => boolean, opts: { watch?: object; rights?: boolean } = {}) => ({
+  const makeSession = (still: () => boolean, opts: { watch?: object; rights?: boolean; privateVerified?: boolean } = {}) => ({
     rights: opts.rights ?? true,
     roles: false,
     ownerTools: false,
-    privateEnabled: true,
+    privateEnabled: opts.privateVerified ?? true,
+    privateVerified: 'privateVerified' in opts ? opts.privateVerified : true,
     draftWorker: false,
     calendarWorker: false,
     methods: ['groups.rights.read', 'groups.rights.save'] as ('groups.rights.read' | 'groups.rights.save' |
@@ -623,6 +624,55 @@ it.each(['watch-replaced', 'rights-revoked', 'live-owner-error'] as const)(
     expect(f.fresh.writes).toEqual([])
     expect(f.admitted).not.toHaveBeenCalled()
     await f.service.close()
+  }
+)
+
+it.each([undefined, false] as const)(
+  'stops confirmAdd and confirmSave renewal when privateVerified is %s without calling liveOwner or admitted',
+  async privateVerified => {
+    // confirmAdd
+    const addFlow = sourceAddingAcrossEvents()
+    addFlow.privateSession
+      .mockResolvedValueOnce({ lifetime: addFlow.first.lifetime.signal, call: vi.fn() })
+    addFlow.permissionSession
+      .mockResolvedValueOnce(addFlow.firstSession())
+      .mockResolvedValueOnce(addFlow.makeSession(() => true, { privateVerified }))
+    addFlow.liveOwner.mockResolvedValueOnce(addFlow.makeOwner(addFlow.first.port))
+    await expect(addFlow.runAdd()).rejects.toMatchObject({ code: 'cannot_check' })
+    expect(addFlow.permissionSession).toHaveBeenCalledTimes(2)
+    expect(addFlow.liveOwner).toHaveBeenCalledTimes(1)
+    expect(addFlow.first.writes).toEqual(['add'])
+    expect(addFlow.fresh.writes).toEqual([])
+    expect(addFlow.admitted).not.toHaveBeenCalled()
+    await addFlow.service.close()
+
+    // confirmSave shares the same source.ts renewal gate.
+    const saveFlow = sourceAddingAcrossEvents()
+    let s0Still = true
+    const save = saveFlow.first.port.save
+    saveFlow.first.port.save = async (edit, signal) => {
+      const receipt = await save(edit, signal)
+      s0Still = false
+      saveFlow.first.lifetime.abort()
+      return receipt
+    }
+    saveFlow.privateSession
+      .mockResolvedValueOnce({ lifetime: saveFlow.first.lifetime.signal, call: vi.fn() })
+    saveFlow.permissionSession
+      .mockResolvedValueOnce(saveFlow.makeSession(() => s0Still))
+      .mockResolvedValueOnce(saveFlow.makeSession(() => true, { privateVerified }))
+    saveFlow.liveOwner.mockResolvedValueOnce(saveFlow.makeOwner(saveFlow.first.port))
+    const source = groupPermissionSource(async () => saveFlow.service)
+    const handlers = await source.resolve('p', groupId)
+    await expect(handlers['groups.rights.save']!({
+      ...target, expectedVersion: 1, rolesVersion: 1, opId: 'save-private-check', about: '', skills: [],
+      abilities: [{ abilityId: 'answer', version: 1, to: [{ kind: 'everyone' }] }]
+    })).rejects.toMatchObject({ code: 'cannot_check' })
+    expect(saveFlow.permissionSession).toHaveBeenCalledTimes(2)
+    expect(saveFlow.liveOwner).toHaveBeenCalledTimes(1)
+    expect(saveFlow.first.writes).toEqual(['save-private-check'])
+    expect(saveFlow.admitted).not.toHaveBeenCalled()
+    await saveFlow.service.close()
   }
 )
 

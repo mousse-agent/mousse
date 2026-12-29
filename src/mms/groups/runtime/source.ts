@@ -132,7 +132,7 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
             if (!await groups.watchReady(groupId, watch, abort, renewDeadline - Date.now())) return
             const next = await groups.permissionSession(groupId, abort)
             // A revocation this answer shows ends it, even if the session has ended meanwhile too.
-            if (!next?.watch || next.watch !== watch || !next.rights || next.privateEnabled === false ||
+            if (!next?.watch || next.watch !== watch || !next.rights || next.privateVerified !== true ||
                 session.personal.some(key => !next.personal.includes(key)) ||
                 session.methods.some(key => !next.methods.includes(key))) return
             if (!next.still()) {
