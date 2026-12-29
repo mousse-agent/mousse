@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import type { ChatReference, GitHubQuote } from '../../shared/chatReferences'
-import { ChevronDown, ChevronRight, CircleX, ExternalLink, FileText, GitBranch, GitPullRequest, MessageSquare, X, type IconComponent } from '../lib/icons'
+import { BookOpen, ChevronDown, ChevronRight, CircleX, ExternalLink, FileText, GitBranch, GitPullRequest, MessageSquare, X, type IconComponent } from '../lib/icons'
 import { parseGitHubPage, routeLink } from '../utils/chatLinks'
 import { CardPopover } from './sideCard/CardPopover'
 import './gitHubQuotes.css'
@@ -8,7 +8,7 @@ import './gitHubQuotes.css'
 /** What a message hands over from a pull request or issue: one row for each thing, which opens to the exact words the agent gets. */
 
 const ICONS: Record<GitHubQuote['what'], IconComponent> = {
-  check: CircleX, thread: MessageSquare, comment: MessageSquare, review: MessageSquare, description: FileText, branches: GitBranch, code: FileText
+  check: CircleX, thread: MessageSquare, comment: MessageSquare, review: MessageSquare, description: FileText, branches: GitBranch, code: FileText, guide: BookOpen
 }
 /** Rows drawn before "Show 8 more". */
 const ROWS_SHOWN = 4

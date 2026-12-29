@@ -30,6 +30,19 @@ export function guideSize({ steps, others, notRead }: PullRequestGuide): string 
   return `${steps.length} ${steps.length === 1 ? 'step' : 'steps'} through ${covered < all ? `${countText(covered)} of ` : ''}${countText(all)} ${all === 1 ? 'file' : 'files'}.`
 }
 
+/** What each file is called: its name, with the folders that tell it from another file here of the same name. */
+export function shortNames(paths: Iterable<string>): Map<string, string> {
+  const parts = new Map([...new Set(paths)].map((path) => [path, path.split('/')]))
+  const alike = new Map<string, string[][]>()
+  for (const own of parts.values()) alike.set(own.at(-1)!, [...alike.get(own.at(-1)!) ?? [], own])
+  return new Map([...parts].map(([path, own]) => {
+    let from = own.length - 1
+    const tail = (of: string[]) => of.slice(from - own.length).join('/')
+    while (from > 0 && alike.get(own.at(-1)!)!.some((other) => other !== own && tail(other) === tail(own))) from--
+    return [path, own.slice(from).join('/')]
+  }))
+}
+
 /** What a guide of an older commit says about that; null for one of what the page shows. */
 export function guideAge(guide: Pick<PullRequestGuide, 'headSha'>, headSha: string, commits: Pick<CommitList, 'commits' | 'before'> | null): string | null {
   if (guide.headSha === headSha) return null

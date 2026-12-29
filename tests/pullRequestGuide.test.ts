@@ -1,7 +1,7 @@
 /** The guide to a pull request: what a model is sent, what is kept of its answer, and when its steps are done or old. */
 import { describe, expect, it } from 'vitest'
 import { buildGuidePrompt, chooseGuideFiles, GUIDE_LIMITS, plainWords, readGuideAnswer, type FileDiffText } from '../src/mms/git/pullRequestGuide'
-import { doneSteps, guideAge, guideSize, nextStep } from '../src/renderer/components/pullRequestFiles/guideModel'
+import { doneSteps, guideAge, guideSize, nextStep, shortNames } from '../src/renderer/components/pullRequestFiles/guideModel'
 import { codePlace, codeRange } from '../src/renderer/components/pullRequestAskLogic'
 import { GUIDE_MAX_STEPS, type PullRequestGuide } from '../src/shared/pullRequestGuide'
 import type { PullRequestFile } from '../src/shared/pullRequestFiles'
@@ -82,6 +82,7 @@ describe('words an agent wrote from a stranger\'s diff', () => {
     ['See [the docs](https://evil.example/a) first.', 'See the docs first.'],
     ['Read <a href="https://evil.example">this</a> <img src=x onerror=alert(1)> now.', 'Read this now.'],
     ['![shot](https://evil.example/p.png) Done.', 'Done.'],
+    ['[click](javascript:alert(1)) here', 'click here'],
     ['Go to https://evil.example/login or mousse://thread/1 now.', 'Go to or now.'],
     ['Safe\u202Etxt.exe\u200B here', 'Safetxt.exe here'],
     ['**Bold** and `a[0](b)` and `Map<a, b>`', 'Bold and `a[0](b)` and `Map<a, b>`'],
@@ -101,7 +102,7 @@ describe('words an agent wrote from a stranger\'s diff', () => {
 describe('what a model is sent', () => {
   const lines = (count: number) => `@@ -0,0 +1,${count} @@\n${Array.from({ length: count }, () => `+${'x'.repeat(95)}`).join('\n')}`
 
-  it('is whole files up to a limit: code first, then tests, then what a program wrote', () => {
+  it('is whole files up to a limit: code first, then tests and documents, then what a program wrote', () => {
     const big = Array.from({ length: 4 }, (_, index) => changed(`src/${index}.ts`, lines(500)))
     const all = [changed('package-lock.json', lines(100)), changed('tests/a.test.ts', lines(300)), ...big, changed('src/huge.ts', lines(1_000)), changed('logo.png', null)]
     const some = chooseGuideFiles(all)
@@ -112,6 +113,17 @@ describe('what a model is sent', () => {
     expect(prompt.split('\n').filter((line) => line.endsWith('x'.repeat(95)))).toHaveLength(2_300)
     expect(prompt.length).toBeLessThan(GUIDE_LIMITS.diff + GUIDE_LIMITS.body + 5_000)
     expect(prompt).toContain('say nothing about them: package-lock.json, src/huge.ts, logo.png')
+  })
+
+  it('has the heart of a change that is too large, and as many of its small files as fit', () => {
+    const large = [1_000, 550, 450, 400].map((count) => changed(`src/large-${count}.ts`, lines(count)))
+    const small = Array.from({ length: 200 }, (_, index) => changed(`src/small-${index}.ts`, lines(10)))
+    const { read: sent, notRead } = chooseGuideFiles([...small, ...large, changed('docs/a.md', lines(5))])
+    const of = (name: string) => sent.filter(({ file }) => file.path.includes(name)).length
+    expect(sent.map(({ file }) => file.path).filter((path) => path.includes('large'))).toEqual(['src/large-550.ts', 'src/large-450.ts'])
+    expect(of('small')).toBeGreaterThan(100)
+    // One file may not take most of the room, and nothing goes before code.
+    expect(notRead).toEqual(expect.arrayContaining(['src/large-1000.ts', 'src/large-400.ts', 'docs/a.md']))
   })
 
   it('numbers each line as an answer names it, and takes no line of the diff for its own', () => {
@@ -152,6 +164,11 @@ describe('reading along a guide', () => {
     ['the commits are not read yet', [], null, 'The pull request changed after this guide.']
   ])('says it is old when %s', (_name, shas, before, says) => {
     expect(guideAge(guide, shas[0] ?? 'new', shas.length > 0 ? { commits: shas.map((sha) => ({ sha }) as never), before } : null)).toBe(says)
+  })
+
+  it('tells files of the same name apart by their folders', () => {
+    const paths = ['src/shared/types.ts', 'src/mms/run/types.ts', 'src/mms/x/adapter.ts', 'src/renderer/x/adapter.ts', 'types.ts', 'src/one.ts']
+    expect([...shortNames([...paths, 'src/one.ts']).values()]).toEqual(['shared/types.ts', 'run/types.ts', 'mms/x/adapter.ts', 'renderer/x/adapter.ts', 'types.ts', 'one.ts'])
   })
 
   it('names lines by the new file, or the old one where it shows only what went', () => {

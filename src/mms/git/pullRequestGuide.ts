@@ -32,8 +32,8 @@ export const GUIDE_LIMITS = {
   /** Files that are not sent and are still named. */
   named: 200,
   title: 80,
-  text: 320,
-  look: 260,
+  text: 400,
+  look: 300,
   /** Places a step shows, and lines of each. */
   places: 3,
   lines: 20
@@ -42,8 +42,8 @@ export const GUIDE_LIMITS = {
 export const guideErrors = createErrorProvider({
   [GUIDE_NO_MODEL_CODE]: { category: 'unavailable', retryable: false, message: 'Choose a model for thread titles first. It writes the guide too.' },
   pull_request_guide_no_diff: { category: 'invalid', retryable: false, message: 'There is nothing to read: GitHub shows no lines for these files.' },
-  pull_request_guide_failed: { category: 'unavailable', retryable: true, message: 'The model did not answer. Check it in Settings, then try again.' },
-  pull_request_guide_unusable: { category: 'unavailable', retryable: true, message: 'The model’s answer was not a guide to this pull request. Try again.' }
+  pull_request_guide_failed: { category: 'unavailable', retryable: true, message: 'The model did not answer. Check it in Settings.' },
+  pull_request_guide_unusable: { category: 'unavailable', retryable: true, message: 'The model’s answer was not a guide to this pull request.' }
 })
 
 // ---------------------------------------------------------------------------------------------
@@ -54,8 +54,10 @@ const LOCK_FILE = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock
 const GENERATED = /(?:^|\/)(?:node_modules|vendor|third_party|dist|__snapshots__|__generated__|generated)\/|\.(?:min\.(?:js|css)|map|snap|pb\.go|g\.dart|designer\.cs)$|(?:_pb2(?:_grpc)?\.pyi?|[._-]generated\.[^/]+)$/i
 const TEST = /(?:^|\/)(?:tests?|__tests__|specs?|e2e|fixtures?|testdata)\/|[._-](?:test|spec|e2e)\.[^/]+$/i
 
-/** Which files go out first when not all fit: code, then tests, then what a program wrote. */
-const rank = (path: string): number => (LOCK_FILE.test(path) || GENERATED.test(path) ? 2 : TEST.test(path) ? 1 : 0)
+const DOCUMENT = /(?:^|\/)docs?\/|\.(?:md|mdx|rst|txt)$/i
+
+/** Which files go out first when not all fit: code, then tests and documents, then what a program wrote. */
+const rank = (path: string): number => (LOCK_FILE.test(path) || GENERATED.test(path) ? 2 : TEST.test(path) || DOCUMENT.test(path) ? 1 : 0)
 
 const HUNK_HEAD = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/
 
@@ -93,15 +95,21 @@ function printed(file: FileDiffText): string {
 /** The files whose whole diff is sent, in the pull request's order, and the ones that are not. */
 export function chooseGuideFiles(files: readonly FileDiffText[]): { read: Array<{ file: FileDiffText; text: string }>; notRead: string[] } {
   const all = files.map((file) => ({ file, text: file.patch ? printed(file) : '' }))
-  // The small ones first: one very large file would leave out many that are read in a moment.
-  const inTurn = all.filter(({ text }) => text !== '' && text.length <= GUIDE_LIMITS.file)
-    .sort((a, b) => rank(a.file.path) - rank(b.file.path) || a.text.length - b.text.length)
   const sent = new Set<FileDiffText>()
   let room: number = GUIDE_LIMITS.diff
-  for (const { file, text } of inTurn) {
-    if (text.length > room) break
-    room -= text.length
-    sent.add(file)
+  const send = (some: typeof all, keep: number) => {
+    for (const { file, text } of some) {
+      if (sent.has(file) || text.length > room - keep) continue
+      room -= text.length
+      sent.add(file)
+    }
+  }
+  for (const turn of [0, 1, 2]) {
+    const own = all.filter(({ file, text }) => rank(file.path) === turn && text !== '' && text.length <= GUIDE_LIMITS.file).sort((a, b) => a.text.length - b.text.length)
+    // Half of the room goes to the largest changes, which the others are about, and the rest to as many as fit.
+    send([...own].reverse(), room / 2)
+    send(own, 0)
+    if (own.some(({ file }) => !sent.has(file))) break
   }
   return { read: all.filter(({ file }) => sent.has(file)), notRead: files.filter((file) => !sent.has(file)).map(({ path }) => path) }
 }
@@ -119,9 +127,9 @@ export function buildGuidePrompt(input: GuideInput, { read, notRead }: ReturnTyp
     '',
     `- 3 to ${GUIDE_MAX_STEPS} steps, fewer when only one or two files changed. Begin with what the rest builds on (data, rules, types), then what uses it, then what people see, and end with tests and documents.`,
     '- title: what the step is about, in at most 8 words.',
-    '- text: one or two short sentences in plain words: what the change does there, and what it means for the next steps. Say only what the diff shows.',
-    '- files: the files to read in the step, by their exact path. Every file goes in one step, the one it is understood in. A step may have many files.',
-    '- look: one sentence that names what to check, only where a mistake would be costly or easy to miss: a permission, lost data, a race, a changed default. Leave it out everywhere else. Do not claim there is a mistake.',
+    '- text: one or two short sentences in plain words, at most 35 words in all: the idea of the change there and what it means for the next steps, not a list of names. Say only what the diff shows, and leave out what you would have to guess.',
+    '- files: the files to read in the step, by their exact path. Every file goes in one step, the one it is understood in. A step may have many files, and a file with a tiny change goes with the one it follows from: leave none out.',
+    '- look: one sentence that names what to check, only where a mistake would be costly or easy to miss: a permission, lost data, a race, a changed default. At most 3 steps of the guide have one; leave it out of the others. Do not claim there is a mistake.',
     `- lines: up to ${GUIDE_LIMITS.places} places in the step’s files that show what it is about, each at most 12 lines, by the numbers printed before the lines. A removed line has its number in the old file: for those add "side":"old".`,
     '- Plain text, with names of code in `backticks`. No links and no other Markdown.',
     '',
@@ -161,8 +169,8 @@ export function plainWords(value: unknown, max: number): string {
   if (typeof value !== 'string') return ''
   const plain = flatten(value.replace(UNSEEN, ''), 8_000).split(CODE_SPAN).map((part, index) => (index % 2 ? part : part
     .replace(TAG, '')
-    .replace(/!\[[^\]]*\](?:\([^)]*\))?/g, '')
-    .replace(/\[([^\]]+)\](?:\([^)]*\)|\[[^\]]*\])/g, '$1')
+    .replace(/!\[[^\]]*\](?:\((?:[^()]|\([^()]*\))*\))?/g, '')
+    .replace(/\[([^\]]+)\](?:\((?:[^()]|\([^()]*\))*\)|\[[^\]]*\])/g, '$1')
     .replace(/<?\b[a-z][a-z0-9+.-]*:\/\/[^\s>)]+[>)]?/gi, '')
     .replace(/\*\*|__/g, '')))
   return fit(plain.join('').replace(/\s+/g, ' ').replace(/ ([.,;:!?])/g, '$1').trim(), max)

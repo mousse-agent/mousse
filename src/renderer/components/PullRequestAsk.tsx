@@ -29,11 +29,11 @@ export interface AskTools {
 export const AskContext = createContext<AskTools | null>(null)
 
 /** Fix ▾ on a failed check, a comment, a thread or everything that is open; Ask ▾ where there is nothing to fix. */
-export function AskMenu({ subject, label = 'Fix', className = 'pr-panel-action', placement }: { subject: AskSubject; label?: string; className?: string; placement?: 'below-start' | 'below-end' }) {
+export function AskMenu({ subject, label = 'Fix', ask = 'Ask', className = 'pr-panel-action', placement }: { subject: AskSubject; label?: string; ask?: string; className?: string; placement?: 'below-start' | 'below-end' }) {
   const items = useContext(AskContext)?.items(subject) ?? []
   if (items.length === 0) return null
   const fixes = items.some(({ action }) => action?.startsWith('fix'))
-  const name = fixes ? label : 'Ask'
+  const name = fixes ? label : ask
   const Icon = fixes ? Wrench : MessageQuestion
   return (
     <RowMenu
@@ -178,7 +178,7 @@ export function usePageAsk({ page, target, here, projectId, composer }: {
     const items = (subject: AskSubject): RowMenuItem[] => {
       const verb = subject.type === 'conflicts' ? 'Resolve' : subject.type === 'page' ? 'Start' : 'Fix'
       const issue = !pull && subject.type === 'page'
-      const fixes = open && (issue || (pull && subject.type !== 'page' && subject.type !== 'step')) ? [
+      const fixes = open && (issue || (pull && !['page', 'guide', 'step'].includes(subject.type))) ? [
         ...((issue ? composer : here) ? [row('here', subject, { label: `${verb} in this thread`, icon: MessageSquare, action: 'fix-here', chosen: place === 'here' })] : []),
         ...(startIn ? [row('new', subject, { label: `${verb} in a new thread`, icon: MessageSquarePlus, action: 'fix-new', chosen: place === 'new' })] : [])
       ] : []

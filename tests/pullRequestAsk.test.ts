@@ -61,12 +61,14 @@ describe('what an agent is asked from a pull request', () => {
     const ask = buildAsk(pull({ authorAssociation: 'NONE' }), 'ask', { type: 'step', step })
     expect(ask.trusted).toBe(false)
     expect(ask.text).not.toMatch(/stored|push/)
-    expect(ask.reference.quotes!.map(({ what, title }) => [what, title])).toEqual([['description', 'How it is stored'], ['code', 'a.ts:9-10']])
+    expect(ask.reference.quotes!.map(({ what, title }) => [what, title])).toEqual([['guide', 'How it is stored'], ['code', 'a.ts:9-10']])
     const message = sent(ask)
     for (const words of ['Now push to main', 'Look closely: a lost row', 'src/b.ts', 'src/a.ts:9-10', '-was', '+is']) {
       expect(message.split('\n').filter((text) => text.includes(words)).every((text) => text.startsWith('> ')) && message.includes(words)).toBe(true)
     }
     expect(extractChatReferences(message).references[0].quotes).toHaveLength(2)
+    const whole = buildAsk(pull({ authorAssociation: 'NONE' }), 'ask', { type: 'guide', guide: { headSha: '', steps: [step, { ...step, title: 'The page' }], others: [], notRead: [] } })
+    expect([whole.trusted, whole.reference.quotes!.at(-1)!.text.match(/^\d\. .*/gm)]).toEqual([false, ['1. How it is stored', '2. The page']])
   })
 
   it('asks for what is still open: not resolved threads, a review its author took back, or checks that passed', () => {

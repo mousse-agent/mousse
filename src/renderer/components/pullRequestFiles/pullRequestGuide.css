@@ -8,6 +8,10 @@
   font-size: 13px;
 }
 
+.pr-guide > .pr-head-strip {
+  margin: 0 0 12px;
+}
+
 .pr-guide-line {
   margin: 0;
   color: var(--text-secondary);
@@ -191,8 +195,9 @@
   border-radius: var(--ui-row-radius);
 }
 
-.pr-guide-toggle:focus-visible {
+.pr-guide-head > .pr-guide-title > button.pr-guide-toggle:focus-visible {
   outline: none;
+  background: none;
 }
 
 .pr-guide-toggle:focus-visible::after {
@@ -250,6 +255,7 @@
 .pr-guide-chevron {
   flex: none;
   color: var(--ui-faint);
+  pointer-events: none;
 }
 
 .pr-guide-head:has([aria-expanded='true']) > .pr-guide-chevron,

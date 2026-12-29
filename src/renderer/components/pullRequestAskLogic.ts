@@ -1,6 +1,6 @@
 import { GITHUB_MAX_QUOTES, GITHUB_QUOTE_MAX_CHARS, type ChatReference, type GitHubQuote } from '../../shared/chatReferences'
 import { flatten, isTrustedAssociation, quotable, stripHtmlComments } from '../../shared/pullRequestSeed'
-import type { GuideCode, GuideStep } from '../../shared/pullRequestGuide'
+import type { GuideCode, GuideStep, PullRequestGuide } from '../../shared/pullRequestGuide'
 import type { PullRequestCheck, PullRequestCheckLog, PullRequestComment, PullRequestDetail, PullRequestReview } from '../../shared/pullRequests'
 import { activityEntries, codeLines, shownCode, shownName, threadPlace, type ActivityThread, type HostDetail } from './pullRequestActivityLogic'
 import { summarizeReviewers } from './pullRequestPanelLogic'
@@ -10,12 +10,13 @@ import { summarizeReviewers } from './pullRequestPanelLogic'
  * that say who wrote them (`ChatReference` of kind `github`). No React or store imports, so tests can load it.
  */
 
-/** `BotSwitchStore.ts:88-96`, or with the folders in front: the lines a guide shows, in the new file, or the old one when it only shows what went. */
-export function codePlace(code: GuideCode, whole = false): string {
+/** `BotSwitchStore.ts:88-96`: the lines a guide shows, with the file as `name`. */
+export function codePlace(code: GuideCode, name = code.path.slice(code.path.lastIndexOf('/') + 1)): string {
   const { from, to } = codeRange(code)
-  return `${whole ? code.path : code.path.slice(code.path.lastIndexOf('/') + 1)}:${from}${to > from ? `-${to}` : ''}`
+  return `${name}:${from}${to > from ? `-${to}` : ''}`
 }
 
+/** Its lines in the new file, or in the old one when it only shows what went. */
 export function codeRange(code: GuideCode): { side: 'additions' | 'deletions'; from: number; to: number } {
   const lines = codeLines(code)
   const added = lines.flatMap(({ newLine }) => newLine ?? [])
@@ -32,6 +33,8 @@ export type AskSubject =
   | { type: 'conflicts' }
   /** The whole pull request or issue. */
   | { type: 'page' }
+  /** The guide of a pull request, and one of its steps. */
+  | { type: 'guide'; guide: PullRequestGuide }
   | { type: 'step'; step: GuideStep }
 
 export type AskAction = 'fix' | 'explain' | 'ask'
@@ -127,17 +130,21 @@ function branchesQuote(page: PullRequestDetail): Quoted {
   return { what: 'branches', title: flatten(`${head} into ${page.baseRefName}`, 300), text: `Base branch: ${flatten(page.baseRefName, 300)}\nBranch: ${flatten(head, 300)}`, associations: [page.authorAssociation] }
 }
 
-/** A step of the guide: its words, which an agent wrote from the diff, and the diff it shows. */
-function stepQuotes(page: HostDetail, { title, text, look, files, code }: GuideStep): Quoted[] {
-  const associations = 'authorAssociation' in page ? [page.authorAssociation] : ['NONE']
-  const words = paragraphs(title, text, look && `Look closely: ${look}`, `Files:\n${files.slice(0, 40).join('\n')}${files.length > 40 ? `\n… and ${files.length - 40} more` : ''}`)
+const stepWords = ({ title, text, look, files }: GuideStep, name = title): string =>
+  paragraphs(name, text, look && `Look closely: ${look}`, `Files:\n${files.slice(0, 40).join('\n')}${files.length > 40 ? `\n… and ${files.length - 40} more` : ''}`)
+
+/** Words an agent wrote from the diff: as much to be trusted as whoever wrote that. */
+const guideQuote = (page: PullRequestDetail, title: string, text: string): Quoted => ({ what: 'guide', title, text, associations: [page.authorAssociation] })
+
+/** A step of the guide, and the diff it shows. */
+function stepQuotes(page: PullRequestDetail, step: GuideStep): Quoted[] {
   return [
-    { what: 'description', title, text: words, associations },
-    ...code.map((part): Quoted => ({
+    guideQuote(page, step.title, stepWords(step)),
+    ...step.code.map((part): Quoted => ({
       what: 'code',
       title: codePlace(part),
-      text: paragraphs(codePlace(part, true), codeLines(part).map(({ kind, text }) => `${MARKS[kind]}${text}`).join('\n')),
-      associations
+      text: paragraphs(codePlace(part, part.path), codeLines(part).map(({ kind, text }) => `${MARKS[kind]}${text}`).join('\n')),
+      associations: [page.authorAssociation]
     }))
   ]
 }
@@ -205,6 +212,9 @@ function taskOf(action: AskAction, subject: AskSubject, name: string, open: Open
     }
     case 'conflicts':
       return `${name[0].toUpperCase()}${name.slice(1)} conflicts with its base branch, named below. Merge the newest base branch into this one, resolve the conflicts so that both sides keep working, and test what they touch.`
+    case 'guide':
+      if (action === 'explain') return `Explain ${name}, step by step as in its guide below. Don’t change anything.`
+      return `Look at ${name} and the guide to it below. What should I know before I read it?`
     case 'step':
       if (action === 'explain') return `Explain the part of ${name} below: what it changes, how it does it and what to look at closely. Don’t change anything.`
       return `What does the part of ${name} below change, and is it right?`
@@ -225,8 +235,9 @@ export function buildAsk(page: HostDetail, action: AskAction, subject: AskSubjec
       : subject.type === 'remark' ? [remarkQuote(subject.remark, ALONE)]
         : subject.type === 'conflicts' && pull ? [branchesQuote(pull)]
           : open && pull ? [...open.checks.map((check) => checkQuote(pull, check, logOf(check), AMONG)), ...open.reviews.map((review) => remarkQuote(review, AMONG)), ...open.threads.map((thread) => threadQuote(thread, AMONG))]
-            : subject.type === 'step' ? stepQuotes(page, subject.step)
-              : pageQuotes(page)
+            : subject.type === 'step' && pull ? stepQuotes(pull, subject.step)
+              : subject.type === 'guide' && pull ? [...pageQuotes(pull), guideQuote(pull, 'Guide', subject.guide.steps.map((step, index) => stepWords(step, `${index + 1}. ${step.title}`)).join('\n\n'))]
+                : pageQuotes(page)
   let chars = 0
   let count = 0
   while (count < all.length && count < GITHUB_MAX_QUOTES && (count === 0 || chars + all[count].text.length <= MAX_CHARS)) chars += all[count++].text.length

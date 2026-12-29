@@ -14,8 +14,8 @@ import { codePlace, codeRange } from '../pullRequestAskLogic'
 import { codeLines } from '../pullRequestActivityLogic'
 import { useKept } from '../pullRequestPanelMemory'
 import { CodeLines } from '../PullRequestRemarks'
-import { fileName, pullRequestViewedKey, type LinePlace } from './filesModel'
-import { doneSteps, guideAge, guideSize, nextStep, stepFiles } from './guideModel'
+import { pullRequestViewedKey, type LinePlace } from './filesModel'
+import { doneSteps, guideAge, guideSize, nextStep, shortNames, stepFiles } from './guideModel'
 import './pullRequestGuide.css'
 
 type OpenFile = (path: string, line: LinePlace | null) => void
@@ -33,13 +33,13 @@ function FileLink({ path, here, onOpen, className = 'pr-guide-file', children }:
   return <button type="button" className={className} disabled={!here} title={here ? `Open ${path} in Files` : `${path} is not changed any more`} onClick={onOpen}>{children}</button>
 }
 
-function Excerpt({ code, here, current, onOpen }: { code: GuideCode; here: boolean; current: boolean; onOpen: OpenFile }) {
+function Excerpt({ code, name, here, current, onOpen }: { code: GuideCode; name: string; here: boolean; current: boolean; onOpen: OpenFile }) {
   const lines = useMemo(() => codeLines(code), [code])
   const { side, from } = codeRange(code)
   return (
     <div className="pr-guide-code">
-      <FileLink path={code.path} here={here} className="pr-guide-place" onOpen={() => onOpen(code.path, current ? { side, line: from } : null)}>{codePlace(code)}</FileLink>
-      <CodeLines lines={lines} path={code.path} label={`Lines of ${codePlace(code, true)}`} />
+      <FileLink path={code.path} here={here} className="pr-guide-place" onOpen={() => onOpen(code.path, current ? { side, line: from } : null)}>{codePlace(code, name)}</FileLink>
+      <CodeLines lines={lines} path={code.path} label={`Lines of ${codePlace(code, code.path)}`} />
       {code.more && <p className="pr-guide-cut">It goes on in the file.</p>}
     </div>
   )
@@ -55,12 +55,14 @@ function Seconds({ since }: { since: number }) {
   return <span className="pr-guide-seconds" aria-hidden="true">{Math.max(0, Math.floor((now - since) / 1_000))} s</span>
 }
 
-function Step({ step, number, done, open, files, current, onToggle, onTick, onOpen }: {
+function Step({ step, number, done, open, files, names, current, onToggle, onTick, onOpen }: {
   step: GuideStep
   number: number
   done: boolean
   open: boolean
   files: ReadonlyMap<string, PullRequestFile>
+  /** `shortNames` of the guide's files. */
+  names: ReadonlyMap<string, string>
   /** The guide is of what the page shows, so its lines are where it says. */
   current: boolean
   onToggle: () => void
@@ -71,7 +73,7 @@ function Step({ step, number, done, open, files, current, onToggle, onTick, onOp
   const own = stepFiles(step, files).length
   const shown = new Set(step.code.map(({ path }) => path))
   const rest = step.files.filter((path) => !shown.has(path))
-  const link = (path: string) => <FileLink key={path} path={path} here={files.has(path)} onOpen={() => onOpen(path, null)}>{fileName(path)}</FileLink>
+  const link = (path: string) => <FileLink key={path} path={path} here={files.has(path)} onOpen={() => onOpen(path, null)}>{names.get(path)!}</FileLink>
   return (
     <li className="pr-guide-step" data-done={done || undefined}>
       <button
@@ -79,7 +81,7 @@ function Step({ step, number, done, open, files, current, onToggle, onTick, onOp
         className="pr-guide-circle"
         aria-pressed={done}
         aria-label={`Step ${number}: ${done ? 'viewed' : `mark ${plural(own, 'file')} as viewed`}`}
-        title={own === 0 ? undefined : done ? 'Not viewed yet' : `Mark ${plural(own, 'file')} as viewed`}
+        title={own === 0 ? undefined : done ? 'Mark as not viewed' : `Mark ${plural(own, 'file')} as viewed`}
         disabled={own === 0}
         onClick={onTick}
       >
@@ -105,10 +107,10 @@ function Step({ step, number, done, open, files, current, onToggle, onTick, onOp
                 <span><strong>Look closely:</strong> <Words text={step.look} /></span>
               </p>
             )}
-            {step.code.map((code, index) => <Excerpt key={index} code={code} here={files.has(code.path)} current={current} onOpen={onOpen} />)}
+            {step.code.map((code, index) => <Excerpt key={index} code={code} name={names.get(code.path)!} here={files.has(code.path)} current={current} onOpen={onOpen} />)}
             <div className="pr-guide-foot">
               {rest.length > 0 && <div className="pr-guide-list">{shown.size > 0 && <span>Also in this step</span>}{rest.map(link)}</div>}
-              <AskMenu subject={{ type: 'step', step }} className="pr-panel-action pr-guide-ask" placement="below-end" />
+              <AskMenu subject={{ type: 'step', step }} ask="Ask about this" className="pr-panel-action pr-guide-ask" placement="below-end" />
             </div>
           </div>
         )}
@@ -157,6 +159,7 @@ export function PullRequestGuideView({ target, headSha, fileCount, onOpen }: { t
   const read = usePullRequestFiles(target, null, headSha)
   const commits = usePullRequestCommits(target, headSha, guide !== null && !current)
   const files = useMemo(() => new Map((read?.value?.files ?? []).map((file) => [file.path, file])), [read?.value])
+  const names = useMemo(() => shortNames(guide?.steps.flatMap((step) => [...step.files, ...step.code.map(({ path }) => path)]) ?? []), [guide])
   const marks = useChangesStore((state) => state.viewed)
   const keyOf = (path: string) => pullRequestViewedKey(target, null, path)
   const done = guide ? doneSteps(guide.steps, files, (file) => viewedState(marks[keyOf(file.path)], file.version) === 'viewed') : []
@@ -179,9 +182,10 @@ export function PullRequestGuideView({ target, headSha, fileCount, onOpen }: { t
   const write = (label: string) => (elsewhere
     ? <p className="pr-guide-line">This page is read by another computer. Open the pull request there to write a guide.</p>
     : <button type="button" className="pr-panel-action" onClick={() => void writeGuide(target, headSha)}>{label}</button>)
+  // No model chosen yet is a step to take, not a fault.
   const failure = failed && !writing && (
-    <p className="pr-panel-error pr-guide-failed" role="alert">
-      {failed.reason}
+    <p className={`${failed.noModel ? 'pr-guide-line' : 'pr-panel-error'} pr-guide-failed`} role="alert">
+      {failed.noModel ? failed.reason : `Couldn’t write the guide. ${failed.reason}`}
       {failed.noModel && <button type="button" className="pr-panel-action" onClick={() => openSettingsSection('agents', 'agents-title-model')}>Open settings</button>}
     </p>
   )
@@ -218,7 +222,7 @@ export function PullRequestGuideView({ target, headSha, fileCount, onOpen }: { t
       {failure}
       <div className="pr-guide-intro">
         <p className="pr-guide-line">{guideSize(guide)} Written by an agent from the diff, so check it against the code.</p>
-        <AskMenu subject={{ type: 'page' }} placement="below-end" />
+        <AskMenu subject={{ type: 'guide', guide }} ask="Ask about this" placement="below-end" />
       </div>
       <ol className="pr-guide-steps">
         {guide.steps.map((step, index) => (
@@ -229,6 +233,7 @@ export function PullRequestGuideView({ target, headSha, fileCount, onOpen }: { t
             done={done[index]}
             open={open.includes(index)}
             files={files}
+            names={names}
             current={current}
             onToggle={() => setOpened({ of: guide, steps: open.includes(index) ? open.filter((at) => at !== index) : [...open, index] })}
             onTick={() => tick(index)}

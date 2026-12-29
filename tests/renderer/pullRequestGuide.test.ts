@@ -73,7 +73,7 @@ it('says why one was not written and keeps the button, and shows nothing of one 
   await open()
   api.guide.mockRejectedValueOnce(Object.assign(new Error('Choose a model for thread titles first.'), { code: 'pull_request_guide_no_model' }))
   await press('Write a guide')
-  expect(host.querySelector('[role="alert"]')?.textContent).toContain('Choose a model for thread titles first.')
+  expect(host.querySelector('[role="alert"]')?.textContent).toBe('Choose a model for thread titles first.Open settings')
   expect(button('Open settings')).toBeDefined()
   let answer: (guide: PullRequestGuide) => void = () => undefined
   api.guide.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve }))
