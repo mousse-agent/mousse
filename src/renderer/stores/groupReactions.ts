@@ -133,11 +133,15 @@ export function createGroupReactions(call: Call, offered: () => boolean) {
     refresh(id: string) {
       if (open?.id === id) again(open, open.shown)
     },
-    changed({ groupId, channelId, messageId }: Extract<GroupWatchEvent, { reason: 'reaction' }>) {
+    changed({ groupId, channelId, messageId, version }: Extract<GroupWatchEvent, { reason: 'reaction' }>) {
       // Any other channel is read when it is opened.
       if (!open || open.groupId !== groupId || open.channelId !== channelId) return
       if (messageId === undefined) again(open, open.shown)
-      else if (open.shown.includes(messageId)) again(open, [messageId])
+      else if (open.shown.includes(messageId)) {
+        // This window's own pick, mostly: its answer had it already.
+        const known = open.entries.get(messageId)
+        if (!known || version === undefined || BigInt(version) > BigInt(known.version)) again(open, [messageId])
+      }
     },
     /** Sets this person's reaction: shown at once. When it fails, what the server has shows again, and it is said. */
     async react(id: string, messageId: string, emoji: string | null) {

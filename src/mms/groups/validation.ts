@@ -385,12 +385,11 @@ const editOutputs = {
   'groups.join.cancel': (v) => joinResult(v) || exact({ ...joinOp, state: (s) => s === 'retry' })(v)
 } satisfies Record<keyof GroupEditCalls, Rule>
 
-/** One emoji, with its skin tone or joined parts: never words, which would be shown as a reaction. */
-const emoji: Rule = (v) =>
-  typeof v === 'string' &&
-  v.length <= 64 &&
-  /^(?:[\p{Extended_Pictographic}\p{Regional_Indicator}\p{Emoji_Modifier}\u200d\ufe0f\u{e0020}-\u{e007f}]+|[0-9#*]\ufe0f?\u20e3)$/u.test(v) &&
-  /[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u.test(v)
+/** What Spaces takes as a reaction: at most 32 bytes, without ASCII, spaces or control characters. */
+const emoji: Rule = (v) => typeof v === 'string' && v.length > 0 && Buffer.byteLength(v) <= 32 && !/[\x00-\x7f\s\p{Cc}\p{Cs}]/u.test(v)
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+// Only for what is sent: a server that knows newer emoji than this app must not make a whole answer unreadable.
+const oneEmoji: Rule = (v) => emoji(v) && [...graphemes.segment(v as string)].length === 1
 const somebody: Rule = (v) => list(id, undefined, ANY)(v) && (v as unknown[]).length > 0
 // Everyone is under one emoji at most.
 const reactions = {
@@ -404,7 +403,7 @@ const reactions = {
 }
 const reactionInputs = {
   'groups.reactions': exact({ ...channel, messageIds: (v) => list(id, undefined, GROUP_REACTION_IDS)(v) && (v as unknown[]).length > 0 }),
-  'groups.react': exact({ ...channel, messageId: id, emoji: (v) => v === null || emoji(v) })
+  'groups.react': exact({ ...channel, messageId: id, emoji: (v) => v === null || oneEmoji(v) })
 } satisfies Record<keyof GroupReactionCalls, Rule>
 const reactionOutputs = {
   'groups.reactions': exact({ ...channel, messages: list(exact(reactions), 'messageId', GROUP_REACTION_IDS) }),
@@ -800,7 +799,7 @@ const changes: Rule[] = [
     { ...watchTag, mentions: list(id, undefined, 32), messageId: id }
   ),
   exact({ ev: (v) => v === 'groups.changed', ...channel, reason: (v) => v === 'read', maxRead: count }, watchTag),
-  exact({ ev: (v) => v === 'groups.changed', ...channel, reason: (v) => v === 'reaction', messageId: id }, watchTag),
+  exact({ ev: (v) => v === 'groups.changed', ...channel, reason: (v) => v === 'reaction', messageId: id, version: count }, watchTag),
   exact({ ev: (v) => v === 'groups.changed', ...group, reason: (v) => v === 'revision', revision: count }, { ...watchTag, channelsAdded: list(id), channelsRemoved: list(id) }),
   // Retention removed messages up to `floor` before they were pushed.
   exact({ ev: (v) => v === 'groups.changed', ...channel, reason: (v) => v === 'reset', cause: (v) => v === 'floor', floor: count }, watchTag),

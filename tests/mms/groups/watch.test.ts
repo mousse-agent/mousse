@@ -776,7 +776,7 @@ describe('groups.watch dispatch', () => {
   })
 
   it('asks for reaction changes only of a client that keeps them, and drops them otherwise and for other channels', async () => {
-    const reaction = { groupId, channelId, reason: 'reaction', messageId: 'd'.repeat(32) }
+    const reaction = { groupId, channelId, reason: 'reaction', messageId: 'd'.repeat(32), version: '2' }
     for (const [capabilities, asks] of [[pinned, false], [[...pinned, 'groups.reactions', 'groups.react'], true]] as const) {
       const { child, groups } = await started([...capabilities])
       const events: GroupWatchEvent[] = []

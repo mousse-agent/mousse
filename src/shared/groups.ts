@@ -286,8 +286,7 @@ export type GroupReactions = {
   reactions: { emoji: string; memberIds: string[] }[]
 }
 /**
- * Reactions to a channel's messages. They need a client and a server that keep them (mousse-spaces has no such operation
- * yet): without both methods advertised, or where a Group's server refuses the read, no reaction is offered.
+ * Reactions to a channel's messages. They need a client and a server that keep them (mousse-spaces #166): without both methods advertised, or where a Group's server refuses the read, no reaction is offered.
  */
 export type GroupReactionCalls = {
   /** Those of messages on screen. A message that is not named in the answer cannot be read any more. */
@@ -415,7 +414,7 @@ export type GroupWatchEvent =
   | (Channel & { reason: 'message'; head: string; mentions?: string[]; messageId?: string; begins?: true })
   | (Channel & { reason: 'read'; maxRead: string })
   // Someone's reaction changed: read again for that message, or for all on screen when changes may have been missed.
-  | (Channel & { reason: 'reaction'; messageId?: string })
+  | (Channel & { reason: 'reaction'; messageId?: string; version?: string })
   // `channelsAdded` are covered from here on, `channelsRemoved` no longer.
   | (Group & { reason: 'revision'; revision: string; channelsAdded?: string[]; channelsRemoved?: string[] })
   // Another window's channel took a place: which channels are covered now, and which are not.

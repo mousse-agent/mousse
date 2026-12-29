@@ -226,8 +226,8 @@ it('takes only reactions of the messages asked about, one per person, and only e
   const set = { ...channel, messageId }
   expect(validReply('groups.react', { ...set, emoji: '👍🏽' }, { ...channel, ...mine })).toBe(true)
   expect(validReply('groups.react', { ...set, messageId: botA, emoji: '👍🏽' }, { ...channel, ...mine })).toBe(false)
-  for (const emoji of ['❤️', '👩‍👩‍👧', '🇳🇱', '1️⃣', null]) expect(validInput('groups.react', { ...set, emoji })).toBe(true)
-  for (const emoji of ['', 'a', '1', '👍 ok', '\u200d', undefined]) expect(validInput('groups.react', { ...set, emoji })).toBe(false)
+  for (const emoji of ['❤️', '👩‍👩‍👧', '🇳🇱', null]) expect(validInput('groups.react', { ...set, emoji })).toBe(true)
+  for (const emoji of ['', 'a', '1️⃣', '👍 ok', '👍👍', '\u00a0', '👍' + '\u0301'.repeat(15), undefined]) expect(validInput('groups.react', { ...set, emoji })).toBe(false)
   const ids = Array.from({ length: 65 }, (_, i) => i.toString(16).padStart(32, '0'))
   expect(validInput('groups.reactions', { ...channel, messageIds: ids.slice(1) })).toBe(true)
   for (const messageIds of [[], ids]) expect(validInput('groups.reactions', { ...channel, messageIds })).toBe(false)

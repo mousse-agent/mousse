@@ -101,6 +101,15 @@ it('keeps the newer state when an older answer comes late, and reads again what 
   expect(shown('m1')).toEqual([['👍', 'me', 'sam']])
 })
 
+it('reads a changed message only when it does not have that version yet', async () => {
+  const { reactions, calls } = await opened(row('m1', '3'))
+  const changed = (version: string) => reactions.changed({ groupId: 'g', channelId: 'c', reason: 'reaction', messageId: 'm1', version })
+  changed('3')
+  expect(calls).toHaveLength(1)
+  changed('10')
+  expect(calls).toHaveLength(2)
+})
+
 it('drops every answer that comes after access was lost', async () => {
   const { reactions, calls, read } = await opened(row('m1', '1'))
   reactions.refresh('k')
