@@ -96,9 +96,11 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
     const makeReadRenewal = (
       watch: object,
       ended: (method: GroupPermissionMethod) => boolean,
-      requireOwnerKey?: string
+      requireOwnerKey?: string,
+      error?: DomainRpcError
     ): ReadRenewal => ({
       ended,
+      ...(error ? { error } : {}),
       async renew(method, abort) {
         if (abort?.aborted) return undefined
         if (!await groups.watchReady(groupId, watch, abort, 10_000)) return undefined
@@ -113,7 +115,20 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
         return resolveWith(id, groupId, abort, { allowRenew: false, watch, ownerKey: requireOwnerKey, nextSession: next })
       }
     })
-    const session = opts.nextSession ?? await groups.permissionSession(groupId, signal)
+    const beforeWatch = allowRenew && !opts.nextSession ? groups.activeWatch(groupId) : undefined
+    let session: Session | undefined
+    try {
+      session = opts.nextSession ?? await groups.permissionSession(groupId, signal)
+    } catch (error) {
+      // Only treat permissionSession's unavailable throw as renewal evidence while the
+      // same watch object is actively renewing or replacing on the active session.
+      if (!signal?.aborted && allowRenew && beforeWatch &&
+          error instanceof DomainRpcError && error.code === 'unavailable' &&
+          groups.isWatchRenewing(groupId, beforeWatch)) {
+        return { readRenewal: makeReadRenewal(beforeWatch, () => true, undefined, error) }
+      }
+      throw error
+    }
     if (!session?.still()) {
       return !signal?.aborted && allowRenew && session?.watch
         ? { readRenewal: makeReadRenewal(session.watch, () => true) }
@@ -224,17 +239,15 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
         return save(edit, abort)
       }
     }
+    // Require renewal evidence independent of the read's own failure: only when the
+    // permission session, watch or epoch ended — never merely an aborted/missing sealed reader.
     const readRenewal = allowRenew && watch
-      ? makeReadRenewal(watch, method => {
-          if (!session.still()) return true
-          if (personal && (method === 'groups.rights.read' || method === 'groups.personal.list') && personal.lifetime.aborted) return true
-          if (method === 'groups.private.list' && session.privateVerified === true && (!sealed || sealed.lifetime.aborted)) return true
-          return false
-        }, owner?.ownerKey)
+      ? makeReadRenewal(watch, () => !session.still(), owner?.ownerKey)
       : undefined
     if (!sealed || sealed.lifetime.aborted) {
       return {
         ...scoped,
+        still: session.still,
         ...(session.privateEnabled === undefined ? {} : { privateEnabled: session.privateEnabled }),
         ...(readRenewal ? { readRenewal } : {})
       }
@@ -245,6 +258,6 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
       Object.assign(scoped, groups.phoneReviews.handlers)
     const calendar = session.ownerTools && session.rights ? groups.calendarOwner(groupId) : undefined
     const records = nativeRecords(groupId, session, lifetime, personal ? scoped['groups.rights.read'] : undefined)
-    return { ...scoped, ...handlers, ...calendar, ...records, ...(readRenewal ? { readRenewal } : {}) }
+    return { ...scoped, ...handlers, ...calendar, ...records, still: session.still, ...(readRenewal ? { readRenewal } : {}) }
   }
 }
