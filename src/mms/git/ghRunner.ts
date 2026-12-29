@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { rm } from 'node:fs/promises'
 import { basename } from 'node:path'
 import { mousseGitEnv } from './gitEnv'
 import { assertGitAllowed, type UserAction } from './gitPolicy'
@@ -128,6 +129,26 @@ export function processMessage(error: unknown): string {
   const stderr = typeof value.stderr === 'string' ? value.stderr.trim() : ''
   const message = typeof value.message === 'string' ? value.message.trim() : ''
   return stderr || message || 'Unknown command failure'
+}
+
+/**
+ * Removes a temp folder, retrying briefly, and never throws. A scanner or a just-ended gh can hold the
+ * file for a moment on Windows; a leftover temp folder must not turn a pull request that was created
+ * into an error.
+ */
+export async function removeTempFolder(directory: string, remove: typeof rm = rm): Promise<void> {
+  try {
+    await remove(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+  } catch {
+    // Left for the operating system's temp cleanup.
+  }
+}
+
+/** The first line of a failed `gh` call that says something, without gh's leading cross mark. */
+export function ghFailureText(error: unknown): string {
+  const message = processMessage(error)
+  const line = message.split(/\r?\n/).map((part) => part.replace(/^[X✗!]\s+/, '').trim()).find(Boolean)
+  return line ?? message
 }
 
 export function isMissingExecutable(error: unknown): boolean {

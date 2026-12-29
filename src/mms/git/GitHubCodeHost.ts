@@ -1,6 +1,6 @@
 import { rethrowGitPolicyError, type UserAction } from './gitPolicy'
 import { branchOfHeadRef } from './repositoryFacts'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -23,15 +23,19 @@ import {
   type PullRequestReviewVerdict,
   type RepositoryIdentity
 } from '../../shared/pullRequests'
-import type { IssueDetail, IssueLabel, IssuePullRequest, IssueStateReason } from '../../shared/issues'
+import type { HostReference, IssueDetail, IssueStateReason } from '../../shared/issues'
+import type { PullRequestChange, PullRequestChanged, PullRequestChoiceKind, PullRequestChoices } from '../../shared/pullRequestChanges'
 import { UNCHECKED_ASSOCIATION } from '../../shared/pullRequestSeed'
 import { GITHUB_CAMO_ORIGIN, htmlImageAttribute, safeWebUrl } from '../../shared/pullRequestText'
 import type { CodeHost, LinkSubject, LinkSubjectQuery } from './CodeHost'
+import { applyGitHubChange, gitHubLabels, gitHubReviewRequests, PullRequestChangeError, readGitHubChoices } from './githubChanges'
 import {
   classifyGhFailure,
+  ghFailureText,
   gitHubRunner,
   isMissingExecutable,
   processMessage,
+  removeTempFolder,
   type ExecutableRunner,
   type GhFailureKind
 } from './ghRunner'
@@ -44,19 +48,6 @@ const WAITING_CONCLUSION = 'ACTION_REQUIRED'
 
 /** The `code` of the error a create fails with when the branch already has a pull request (another client was first). */
 export const PULL_REQUEST_EXISTS = 'pull_request_exists'
-
-/**
- * Removes a temp folder, retrying briefly, and never throws. A scanner or a just-ended gh can hold the
- * file for a moment on Windows; a leftover temp folder must not turn a pull request that was created
- * into an error.
- */
-export async function removeTempFolder(directory: string, remove: typeof rm = rm): Promise<void> {
-  try {
-    await remove(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
-  } catch {
-    // Left for the operating system's temp cleanup.
-  }
-}
 
 export interface PullRequestCheckSummary {
   checks: PullRequestCheckState
@@ -189,6 +180,8 @@ const CONVERSATION_EDIT_MAX_PAGES = 5
 
 export interface PullRequestDetailMetadata {
   authorAssociation?: string
+  reviewRequests?: string[] | null
+  commitCount?: number | null
   commentEdits?: ReadonlyMap<string, string>
   reviewEdits?: ReadonlyMap<string, string>
 }
@@ -236,14 +229,21 @@ export function parseConversationCommentEditsPage(stdout: string): Array<{ id: s
 
 /**
  * What `gh pr view` reads for a pull request in full. The author's association is not among them: gh 2.98 and later
- * refuse `authorAssociation` there ("Unknown JSON field"), so it is read from the REST API beside the view. Edit
- * timestamps for edited conversation comments are also read from the REST issue-comments endpoint when needed.
+ * refuse `authorAssociation` there ("Unknown JSON field"), so it is read from the REST API beside the view
+ * (`PULL_REQUEST_FACTS_JQ`), with what would make the view slow (every commit) or fail (teams, for a token that may not
+ * read the organization). Edit timestamps for edited conversation comments are also read from the REST issue-comments
+ * endpoint when needed.
  */
 const PULL_REQUEST_DETAIL_FIELDS = [
   'number', 'title', 'url', 'state', 'isDraft', 'body', 'author', 'baseRefName', 'headRefName', 'headRefOid',
   'headRepository', 'headRepositoryOwner', 'isCrossRepository', 'reviewDecision', 'reviews', 'comments',
-  'statusCheckRollup', 'updatedAt', 'mergedAt', 'closedAt', 'mergeable', 'mergeStateStatus'
+  'statusCheckRollup', 'createdAt', 'updatedAt', 'mergedAt', 'closedAt', 'mergeable', 'mergeStateStatus',
+  'labels', 'assignees', 'additions', 'deletions', 'changedFiles'
 ].join(',')
+/** The issues a merge closes; an older gh refuses the field ("Unknown JSON field"). */
+const CLOSING_ISSUES_FIELD = 'closingIssuesReferences'
+/** What the REST read of a pull request adds to the view. */
+export const PULL_REQUEST_FACTS_JQ = '{association: .author_association, commits, reviewers: [.requested_reviewers[]?.login], teams: [.requested_teams[]?.slug]}'
 
 /**
  * Conversation comments and reviews are kept whole while their texts together are at most this many bytes. That is far
@@ -291,6 +291,14 @@ export const ISSUE_VIEW_JQ = [
  * 2,000 characters, so a page of 100 stays far below the runner's 1 MiB output limit.
  */
 export const LINE_COMMENT_JQ = `[.[] | {id, path, line, start_line, side, created_at, updated_at, in_reply_to_id, html_url, author_association, user: {login: .user.login}, body: .body[:${LINE_COMMENT_BODY_CHARS}], body_truncated: (.body | length > ${LINE_COMMENT_BODY_CHARS})}]`
+
+/** Reads `fields` and `newer`, and again without `newer` when this gh is too old to know it. */
+async function withoutUnknownField<T>(read: (fields: string) => Promise<T>, fields: string, newer: string): Promise<T> {
+  return read(`${fields},${newer}`).catch((error: unknown) => {
+    if (/unknown json field/i.test(processMessage(error))) return read(fields)
+    throw error
+  })
+}
 
 const IMAGE_PROXY_LIMIT = 300
 const IMAGE_MEDIA_HEADER = 'Accept: application/vnd.github.full+json'
@@ -408,7 +416,7 @@ function reviewVerdict(value: unknown): PullRequestReviewVerdict {
   return 'commented'
 }
 
-function parseReviews(value: unknown, pullRequestUrl: string, edits?: ReadonlyMap<string, string>): PullRequestReview[] {
+function parseReviews(value: unknown, pullRequestUrl: string, headSha: string, edits?: ReadonlyMap<string, string>): PullRequestReview[] {
   const reviews: PullRequestReview[] = []
   for (const entry of Array.isArray(value) ? value : []) {
     if (!entry || typeof entry !== 'object') continue
@@ -416,6 +424,7 @@ function parseReviews(value: unknown, pullRequestUrl: string, edits?: ReadonlyMa
     const id = text(item.id)
     if (!id) continue
     const editedAt = edits?.get(id) ?? (text(item.lastEditedAt) || null)
+    const commit = text((item.commit as { oid?: unknown } | null | undefined)?.oid)
     reviews.push({
       id,
       author: login(item.author),
@@ -424,6 +433,7 @@ function parseReviews(value: unknown, pullRequestUrl: string, edits?: ReadonlyMa
       body: text(item.body),
       bodyTruncated: item.bodyTruncated === true,
       submittedAt: text(item.submittedAt) || null,
+      outdated: Boolean(commit && headSha && commit !== headSha),
       edited: item.includesCreatedEdit === true || Boolean(editedAt),
       ...(editedAt ? { editedAt } : {}),
       url: text(item.url) || pullRequestUrl
@@ -555,10 +565,19 @@ export function parsePullRequestDetail(
     baseRepository: identity.nameWithOwner,
     isCrossRepository: value.isCrossRepository === true,
     reviewDecision: parseReviewDecision(value.reviewDecision),
-    reviews: parseReviews(value.reviews, info.url, meta.reviewEdits),
+    reviews: parseReviews(value.reviews, info.url, text(value.headRefOid), meta.reviewEdits),
+    reviewRequests: meta.reviewRequests ?? null,
+    assignees: logins(value.assignees),
+    labels: gitHubLabels(value.labels),
+    additions: numberOrNull(value.additions) ?? 0,
+    deletions: numberOrNull(value.deletions) ?? 0,
+    changedFiles: numberOrNull(value.changedFiles) ?? 0,
+    commitCount: meta.commitCount ?? null,
+    closingIssues: hostReferences(value[CLOSING_ISSUES_FIELD]),
     comments,
     commentsTruncated,
     checkRuns: parseCheckRuns(value.statusCheckRollup),
+    createdAt: text(value.createdAt),
     updatedAt: text(value.updatedAt),
     mergedAt: text(value.mergedAt) || null,
     closedAt: text(value.closedAt) || null,
@@ -571,6 +590,19 @@ const ISSUE_REASONS: Record<string, IssueStateReason> = { COMPLETED: 'completed'
 
 function objects(value: unknown): Array<Record<string, unknown>> {
   return (Array.isArray(value) ? value : []).filter((entry) => entry && typeof entry === 'object')
+}
+
+function logins(value: unknown): string[] {
+  return objects(value).map((person) => text(person.login)).filter(Boolean)
+}
+
+/** The issues or pull requests in one of gh's `…References` fields. */
+function hostReferences(value: unknown): HostReference[] {
+  return objects(value).flatMap((entry): HostReference[] => {
+    const repository = entry.repository as { name?: unknown; owner?: unknown } | null | undefined
+    const name = repositoryOf(repository?.owner, repository)
+    return typeof entry.number === 'number' && text(entry.url) && name ? [{ number: entry.number, url: text(entry.url), repository: name }] : []
+  })
 }
 
 /**
@@ -599,21 +631,13 @@ export function parseIssueDetail(identity: PullRequestIdentity, viewJson: string
     state: state === 'OPEN' ? 'open' : 'closed',
     stateReason: ISSUE_REASONS[upper(value.stateReason)] ?? null,
     author: login(value.author),
-    labels: objects(value.labels).map((label): IssueLabel => ({
-      name: text(label.name),
-      color: /^[0-9a-f]{6}$/i.test(text(label.color)) ? text(label.color) : '',
-      description: text(label.description)
-    })).filter((label) => label.name),
-    assignees: objects(value.assignees).map((assignee) => text(assignee.login)).filter(Boolean),
+    labels: gitHubLabels(value.labels),
+    assignees: logins(value.assignees),
     milestone: value.milestone && typeof value.milestone === 'object' ? text((value.milestone as { title?: unknown }).title) || null : null,
     body: text(value.body),
     ...(value.bodyTruncated === true ? { bodyTruncated: true } : {}),
     comments: parseConversationComments(value.comments, url),
-    pullRequests: objects(value[ISSUE_PULL_REQUESTS_FIELD]).flatMap((entry): IssuePullRequest[] => {
-      const repository = entry.repository as { name?: unknown; owner?: unknown } | null | undefined
-      const name = repositoryOf(repository?.owner, repository)
-      return typeof entry.number === 'number' && text(entry.url) && name ? [{ number: entry.number, url: text(entry.url), repository: name }] : []
-    }),
+    pullRequests: hostReferences(value[ISSUE_PULL_REQUESTS_FIELD]),
     createdAt: text(value.createdAt),
     updatedAt: text(value.updatedAt),
     closedAt: text(value.closedAt) || null
@@ -661,13 +685,6 @@ export function parseDefaultMergeMethod(stdout: string): PullRequestMergeMethod 
   const preferred = MERGE_METHODS[upper(value.viewerDefaultMergeMethod)]
   if (preferred && allowed[preferred]) return preferred
   return (['squash', 'merge', 'rebase'] as const).find((method) => allowed[method]) ?? null
-}
-
-/** The first line of a failed `gh` call that says something, without gh's leading cross mark. */
-function ghFailureText(error: unknown): string {
-  const message = processMessage(error)
-  const line = message.split(/\r?\n/).map((part) => part.replace(/^[X✗!]\s+/, '').trim()).find(Boolean)
-  return line ?? message
 }
 
 /** Parses `gh repo view --json nameWithOwner,url`; the host is the host of the repository's web URL. */
@@ -892,6 +909,7 @@ export class GitHubCodeHost implements CodeHost {
   private readonly lookups: ReadCache<GitPullRequestLookup>
   private readonly details: ReadCache<PullRequestDetail>
   private readonly issues: ReadCache<IssueDetail | null>
+  private readonly choices: ReadCache<PullRequestChoices>
   private readonly lists: ReadCache<PullRequestListItem[]>
   private readonly viewers: ReadCache<string>
   private readonly linkSubjects: ReadCache<LinkSubject | null>
@@ -904,6 +922,7 @@ export class GitHubCodeHost implements CodeHost {
     this.lookups = new ReadCache(LOOKUP_TTL_MS, clock)
     this.details = new ReadCache(LOOKUP_TTL_MS, clock)
     this.issues = new ReadCache(LOOKUP_TTL_MS, clock)
+    this.choices = new ReadCache(LOOKUP_TTL_MS, clock)
     this.lists = new ReadCache(LOOKUP_TTL_MS, clock)
     this.viewers = new ReadCache(IDENTITY_TTL_MS, clock)
     this.linkSubjects = new ReadCache(LOOKUP_TTL_MS, clock)
@@ -1123,15 +1142,40 @@ export class GitHubCodeHost implements CodeHost {
     )
   }
 
+  async listChoices(identity: PullRequestIdentity, what: PullRequestChoiceKind): Promise<PullRequestChoices> {
+    const page = await this.readableIdentity(identity)
+    return this.choices.read(`${repositoryPrefix(page)}${what}`, () => readGitHubChoices(this.runExecutable, page, what).catch(async (error: unknown) => {
+      rethrowGitPolicyError(error)
+      throw await this.detailFailure(undefined, page, page.number, error)
+    }), { cacheError: isLastingReadError })
+  }
+
+  async changeByIdentity(identity: PullRequestIdentity, kind: 'pull' | 'issue', change: PullRequestChange, userRequested: UserAction): Promise<PullRequestChanged> {
+    const page = await this.readableIdentity(identity)
+    try {
+      return await applyGitHubChange(this.runExecutable, page, kind, change, userRequested)
+    } catch (error) {
+      if (error instanceof PullRequestChangeError && error.kind === 'access') {
+        const viewer = await this.viewerLoginForHost(page.host)
+        if (viewer) throw new PullRequestChangeError(`${error.message} You are signed in as ${viewer}.`, 'access')
+      }
+      throw error
+    } finally {
+      this.forgetReads(page)
+    }
+  }
+
+  /** After a change, whatever its outcome: what was read before it may no longer be so. */
+  private forgetReads(identity: RepositoryIdentity): void {
+    const prefix = repositoryPrefix(identity)
+    for (const cache of [this.lookups, this.lists, this.details, this.issues]) cache.invalidatePrefix(prefix)
+  }
+
   private async readIssue(issue: PullRequestIdentity): Promise<IssueDetail | null> {
-    const view = (fields: string) => this.runExecutable(
+    const { stdout } = await withoutUnknownField((fields) => this.runExecutable(
       'gh',
       ['issue', 'view', String(issue.number), '--repo', `${issue.host}/${issue.nameWithOwner}`, '--json', fields, '--jq', ISSUE_VIEW_JQ]
-    ).then((result) => result.stdout)
-    const stdout = await view(`${ISSUE_FIELDS},${ISSUE_PULL_REQUESTS_FIELD}`).catch((error: unknown) => {
-      if (/unknown json field/i.test(processMessage(error))) return view(ISSUE_FIELDS)
-      throw error
-    })
+    ), ISSUE_FIELDS, ISSUE_PULL_REQUESTS_FIELD)
     const detail = parseIssueDetail(issue, stdout)
     if (!detail) throw new PullRequestReadError('GitHub CLI returned an unexpected issue response.', 'error')
     if (detail === 'pull-request') return null
@@ -1151,14 +1195,14 @@ export class GitHubCodeHost implements CodeHost {
     const repo = `repos/${encodeURIComponent(owner)}/${encodeURIComponent(repository)}`
     const pull = `${repo}/pulls/${pullRequest.number}`
     const execOptions = cwd ? { cwd } : {}
-    const viewArgs = [
+    const readView = (fields: string) => this.runExecutable('gh', [
       'pr', 'view', String(pullRequest.number),
       ...(explicitRepo ? ['--repo', `${pullRequest.host}/${pullRequest.nameWithOwner}`] : []),
-      '--json', PULL_REQUEST_DETAIL_FIELDS, '--jq', PULL_REQUEST_VIEW_JQ
-    ]
-    const [{ stdout: view }, authorAssociation] = await Promise.all([
-      this.runExecutable('gh', viewArgs, execOptions),
-      this.readAuthorAssociation(cwd, pullRequest.host, pull)
+      '--json', fields, '--jq', PULL_REQUEST_VIEW_JQ
+    ], execOptions)
+    const [{ stdout: view }, facts] = await Promise.all([
+      withoutUnknownField(readView, PULL_REQUEST_DETAIL_FIELDS, CLOSING_ISSUES_FIELD),
+      this.readPullRequestFacts(cwd, pullRequest, pull)
     ])
     const editedConversationIds = editedConversationCommentIds(view)
     const commentEdits = editedConversationIds.size > 0
@@ -1189,7 +1233,7 @@ export class GitHubCodeHost implements CodeHost {
       if (lastCount < LINE_COMMENT_PAGE_SIZE) break
     }
     const truncated = pages.length === LINE_COMMENT_MAX_PAGES && lastCount === LINE_COMMENT_PAGE_SIZE
-    const detail = parsePullRequestDetail(pullRequest, view, pages, truncated, { authorAssociation, commentEdits })
+    const detail = parsePullRequestDetail(pullRequest, view, pages, truncated, { ...facts, commentEdits })
     if (!detail) throw new PullRequestReadError('GitHub CLI returned an unexpected pull request response.', 'error')
     if (lineCommentsError) detail.lineCommentsError = lineCommentsError
     // Fetch previews after the detail reads so they cannot exhaust the quota first.
@@ -1223,18 +1267,24 @@ export class GitHubCodeHost implements CodeHost {
   }
 
   /**
-   * How the pull request's author relates to the repository (`OWNER`, `MEMBER`, `CONTRIBUTOR`…), from the REST API.
-   * A failed or unreadable answer (often GitHub's rate limit) is `UNCHECKED`: never trusted, as `NONE` is, but not
-   * reported as the person being a stranger. A pull request must still open when it cannot be read.
+   * What `gh pr view` leaves out, from the REST API: how the author relates to the repository (`OWNER`, `MEMBER`,
+   * `CONTRIBUTOR`…), who is asked to review and how many commits there are. A failed or unreadable answer (often
+   * GitHub's rate limit) leaves the last two unknown and the association `UNCHECKED`: never trusted, as `NONE` is, but
+   * not reported as the person being a stranger. A pull request must still open when it cannot be read.
    */
-  private async readAuthorAssociation(cwd: string | undefined, host: string, pull: string): Promise<string> {
+  private async readPullRequestFacts(cwd: string | undefined, pullRequest: PullRequestIdentity, pull: string): Promise<Required<Pick<PullRequestDetailMetadata, 'authorAssociation' | 'reviewRequests' | 'commitCount'>>> {
     try {
-      const { stdout } = await this.runExecutable('gh', ['api', '--hostname', host, pull, '--jq', '.author_association'], cwd ? { cwd } : {})
-      const association = stdout.trim().toUpperCase()
-      return /^[A-Z_]{1,40}$/.test(association) ? association : UNCHECKED_ASSOCIATION
+      const { stdout } = await this.runExecutable('gh', ['api', '--hostname', pullRequest.host, pull, '--jq', PULL_REQUEST_FACTS_JQ], cwd ? { cwd } : {})
+      const facts = JSON.parse(stdout) as Record<string, unknown>
+      const association = upper(facts.association)
+      return {
+        authorAssociation: /^[A-Z_]{1,40}$/.test(association) ? association : UNCHECKED_ASSOCIATION,
+        reviewRequests: gitHubReviewRequests(facts, pullRequest.nameWithOwner),
+        commitCount: numberOrNull(facts.commits)
+      }
     } catch (error) {
       rethrowGitPolicyError(error)
-      return UNCHECKED_ASSOCIATION
+      return { authorAssociation: UNCHECKED_ASSOCIATION, reviewRequests: null, commitCount: null }
     }
   }
 
@@ -1403,11 +1453,7 @@ export class GitHubCodeHost implements CodeHost {
       if (isMissingExecutable(error)) throw new Error('GitHub CLI (gh) was not found. Install it and try again.')
       throw new Error(ghFailureText(error))
     } finally {
-      if (identity) {
-        this.lookups.invalidatePrefix(repositoryPrefix(identity))
-        this.lists.invalidatePrefix(repositoryPrefix(identity))
-        this.details.invalidatePrefix(repositoryPrefix(identity))
-      }
+      if (identity) this.forgetReads(identity)
     }
     const { stdout } = await this.runExecutable('gh', ['pr', 'view', String(number), '--json', PULL_REQUEST_FIELDS], { cwd })
     const pullRequest = parsePullRequestJson(stdout)

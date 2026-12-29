@@ -60,7 +60,9 @@ import type { ThreadWorkspaceMetadata } from '../../shared/workspace'
 import type { SpareWorktrees, StorageWorktreeList } from '../../shared/storage'
 import { parseRepositoryPage, sameLinkedPullRequest, type GitPullRequestInfo, type PullRequestDetail, type PullRequestIdentity, type PullRequestMergeMethod, type PullRequestPushTarget, type RepositoryIdentity, type ThreadPullRequestLink } from '../../shared/pullRequests'
 import type { IssueDetail } from '../../shared/issues'
+import { parsePullRequestChange, type PullRequestChange } from '../../shared/pullRequestChanges'
 import { PULL_REQUEST_EXISTS, PullRequestReadError } from '../git/GitHubCodeHost'
+import { PullRequestChangeError } from '../git/githubChanges'
 import { PullRequestThreadError, PullRequestThreadService } from '../git/PullRequestThreadService'
 import { PullRequestWatchError } from '../git/PullRequestWatchService'
 import type { ChatMessage, FileGrepResponse, FileSearchResponse, FollowedFolder, GitChangesResult, GitCommitSelection, GitHeadsResult, GitIncludeRequest, GitRestoreRevertedResult, GitOperationKind, GitOperationOptions, GitPullStrategy, GitStatusSnapshot, NewThreadChoice, OrchestratorSendInput, OrchestratorSendRequest, ScheduledJob, ScheduledSettings, ScheduledThreadEventTrigger, Thread, ThreadEventKind, ThreadSearchResult } from '../../shared/types'
@@ -1303,6 +1305,22 @@ function pullRequestReadFailure(error: unknown, number: number): DomainRpcError 
 async function viewedIdentity(ctx: HandlerContext, params: unknown, what: 'pull request' | 'issue'): Promise<{ identity: PullRequestIdentity; force: boolean }> {
   const p = isObject(params) ? params : {}
   rejectUnknownKeys(p, ['threadId', 'host', 'nameWithOwner', 'number', 'force'])
+  const identity = repositoryNumber(p)
+  const threadId = asOptionalString(p.threadId, 256)
+  if (threadId !== undefined && !await threadNames(ctx, threadId, identity))
+    throw new DomainRpcError('pull_request_not_linked', `That thread is not linked to this ${what}, and none of its messages link it.`, { threadId })
+  return { identity, force: asOptionalBoolean(p.force, 'force') === true }
+}
+
+/** Whether the thread is linked to the pull request, or a message of it links the pull request or issue. */
+async function threadNames(ctx: HandlerContext, threadId: string, identity: PullRequestIdentity): Promise<boolean> {
+  const thread = ctx.mms.threads.getThread(threadId)
+  if (!thread) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+  return sameLinkedPullRequest(thread.pullRequest, identity) || threadLinksNumber(ctx, threadId, identity)
+}
+
+/** The pull request or issue a call names by `host`, `nameWithOwner` and `number`. */
+function repositoryNumber(p: Record<string, unknown>): PullRequestIdentity {
   const host = asString(p.host, 'host', 256).trim().toLowerCase()
   const nameWithOwner = asString(p.nameWithOwner, 'nameWithOwner', 256).trim()
   const number = asBoundedInt(p.number, 'number', { min: 1, max: Number.MAX_SAFE_INTEGER })
@@ -1314,15 +1332,39 @@ async function viewedIdentity(ctx: HandlerContext, params: unknown, what: 'pull 
   ) {
     throw new DomainRpcError('invalid_params', 'host and nameWithOwner must name a valid repository')
   }
-  const identity = { host, nameWithOwner, number }
+  return { host, nameWithOwner, number }
+}
+
+/**
+ * The pull request or issue whose page is changed. A window here names it alone. A call for a thread or project (routed
+ * here from another computer) reaches one the thread names, or one of the folder's own repository, as `pullRequests.merge`
+ * and `pullRequests.close` do; nothing else can be changed through this computer's GitHub login.
+ */
+async function changeableIdentity(ctx: HandlerContext, p: Record<string, unknown>): Promise<PullRequestIdentity> {
+  const identity = repositoryNumber(p)
   const threadId = asOptionalString(p.threadId, 256)
-  if (threadId !== undefined) {
-    const thread = ctx.mms.threads.getThread(threadId)
-    if (!thread) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-    if (!sameLinkedPullRequest(thread.pullRequest, identity) && !await threadLinksNumber(ctx, threadId, identity))
-      throw new DomainRpcError('pull_request_not_linked', `That thread is not linked to this ${what}, and none of its messages link it.`, { threadId })
-  }
-  return { identity, force: asOptionalBoolean(p.force, 'force') === true }
+  const projectId = asOptionalString(p.projectId, 256)
+  if (threadId === undefined && projectId === undefined) return identity
+  if (threadId !== undefined && await threadNames(ctx, threadId, identity)) return identity
+  const repository = await ctx.mms.gitService.codeHost.repositoryIdentity(pullRequestFolder(ctx, p)).catch(() => null)
+  if (repository && sameLinkedPullRequest({ ...repository, number: identity.number }, identity)) return identity
+  throw new DomainRpcError('pull_request_not_linked', 'That is not of this folder’s repository, and the thread does not link it.', { ...(threadId ? { threadId } : { projectId }) })
+}
+
+const PULL_REQUEST_CHANGE_LABELS: Record<PullRequestChange['type'], string> = {
+  labels: 'Change labels',
+  assignees: 'Change assignees',
+  reviewers: 'Change reviewers',
+  text: 'Edit title and description',
+  state: 'Close or reopen',
+  draft: 'Change draft state',
+  'update-branch': 'Update branch'
+}
+
+const PULL_REQUEST_CHANGE_CODES: Record<PullRequestChangeError['kind'], string> = {
+  access: 'pull_request_no_access',
+  'text-changed': 'pull_request_text_changed',
+  failed: 'pull_request_change_failed'
 }
 
 async function readPullRequestDetailByIdentity(
@@ -6791,6 +6833,36 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const pullRequest = await readPullRequestDetailByIdentity(ctx, identity, force)
       notePullRequestStates(ctx, [pullRequest])
       return { pullRequest }
+    }
+    case 'pullRequests.choices': {
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'projectId', 'host', 'nameWithOwner', 'number', 'what'])
+      if (p.what !== 'labels' && p.what !== 'people') throw new DomainRpcError('invalid_params', 'what must be labels or people')
+      const identity = await changeableIdentity(ctx, p)
+      try {
+        return { choices: await ctx.mms.gitService.codeHost.listChoices(identity, p.what) }
+      } catch (error) {
+        throw pullRequestReadFailure(error, identity.number)
+      }
+    }
+    case 'pullRequests.change': {
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'projectId', 'host', 'nameWithOwner', 'number', 'kind', 'change'])
+      if (p.kind !== undefined && p.kind !== 'issue') throw new DomainRpcError('invalid_params', 'kind must be issue')
+      const kind = p.kind === 'issue' ? 'issue' : 'pull'
+      let change: PullRequestChange
+      try {
+        change = parsePullRequestChange(p.change, kind)
+      } catch (error) {
+        throw new DomainRpcError('invalid_params', error instanceof Error ? error.message : String(error))
+      }
+      const identity = await changeableIdentity(ctx, p)
+      try {
+        return { changed: await ctx.mms.gitService.codeHost.changeByIdentity(identity, kind, change, gitUserAction(ctx, PULL_REQUEST_CHANGE_LABELS[change.type])) }
+      } catch (error) {
+        const code = PULL_REQUEST_CHANGE_CODES[error instanceof PullRequestChangeError ? error.kind : 'failed']
+        throw new DomainRpcError(code, error instanceof Error ? error.message : String(error), { number: identity.number })
+      }
     }
     case 'pullRequests.draft': {
       const p = isObject(params) ? params : {}

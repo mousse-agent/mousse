@@ -1,3 +1,5 @@
+import type { HostReference, IssueLabel } from './issues'
+
 /**
  * Pull request types shared by the daemon, the desktop app and other clients. They name
  * no hosting service: a `CodeHost` implementation fills them in.
@@ -136,6 +138,8 @@ export interface PullRequestReview {
   body: string
   bodyTruncated: boolean
   submittedAt: string | null
+  /** The review was made on another commit than the newest one. */
+  outdated: boolean
   /** The author changed the review after posting it. */
   edited: boolean
   /** When the review body was last edited, by the host's clock; absent when never edited or unknown. */
@@ -182,6 +186,18 @@ export interface PullRequestDetail extends GitPullRequestInfo {
   isCrossRepository: boolean
   reviewDecision: PullRequestReviewDecision | null
   reviews: PullRequestReview[]
+  /** Who is asked to review and has not since: logins, and teams as `owner/team`. Null when the host did not say. */
+  reviewRequests: string[] | null
+  /** Logins. */
+  assignees: string[]
+  labels: IssueLabel[]
+  additions: number
+  deletions: number
+  changedFiles: number
+  /** Null when the host did not say. */
+  commitCount: number | null
+  /** The issues a merge closes. */
+  closingIssues: HostReference[]
   /** Conversation comments and line comments, oldest first. */
   comments: PullRequestComment[]
   /** More line comments exist than the newest ones held in `comments`. */
@@ -190,6 +206,7 @@ export interface PullRequestDetail extends GitPullRequestInfo {
   lineCommentsError?: string
   /** Every check with its own state and link. */
   checkRuns: PullRequestCheck[]
+  createdAt: string
   updatedAt: string
   mergedAt: string | null
   closedAt: string | null

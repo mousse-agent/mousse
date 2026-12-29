@@ -174,6 +174,7 @@ import type {
   StartPullRequestThreadResult
 } from '../shared/pullRequests'
 import type { IssueRead } from '../shared/issues'
+import type { PullRequestChange, PullRequestChanged, PullRequestChoiceKind, PullRequestChoices, PullRequestTarget } from '../shared/pullRequestChanges'
 import type { ProfileCreateInput, ProfilePublicDto, ProfileUpdateInput } from '../shared/profiles/types'
 import type { WarmStartView } from '../shared/warmStart'
 import type { MousseSettings, MousseSettingsUpdate, SettingsOptions, ThreadNotificationEvent, TitleOptions } from '../shared/settings'
@@ -973,6 +974,12 @@ const api = {
      */
     view: (identity: PullRequestIdentity, force?: boolean, threadId?: string): Promise<PullRequestDetail> =>
       invoke('pullRequests:view', identity, force, threadId),
+    /** The labels or people the pickers of a pull request's or issue's page offer. */
+    choices: (target: PullRequestTarget, what: PullRequestChoiceKind): Promise<PullRequestChoices> =>
+      invoke('pullRequests:choices', target, what),
+    /** Changes the labels, people, text, draft or state of a pull request or issue; resolves with what is different now. */
+    change: (target: PullRequestTarget, change: PullRequestChange): Promise<PullRequestChanged> =>
+      invoke('pullRequests:change', target, change),
     draft: (scope: PullRequestScope, base?: string): Promise<PullRequestDraft> =>
       invoke('pullRequests:draft', scope, base),
     create: (scope: PullRequestScope, input: PullRequestFormInput): Promise<CreatePullRequestResult> =>

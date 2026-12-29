@@ -228,6 +228,39 @@ describe('pull request methods through the daemon protocol', () => {
     })
   })
 
+  // Every change below would be written with this computer's GitHub login.
+  describe('changing the page of a pull request or issue', () => {
+    const change = { type: 'labels', add: ['ready'], remove: [] }
+    const where = (number: number, nameWithOwner = 'acme/private') => ({ host: 'github.com', nameWithOwner, number })
+
+    it.each([
+      ['one its messages link', where(7), true],
+      ['the issue they link', { ...where(8), kind: 'issue' }, true],
+      ['one of its folder\'s own repository', where(99, 'Acme/App'), true],
+      ['another number of a linked repository', where(9), false],
+      ['the same number of another repository', where(7, 'acme/other'), false],
+      ['the same one on another host', { ...where(7), host: 'git.example.net' }, false]
+    ] as const)('for a thread, %s: %s', async (_name, target, may) => {
+      const codeHost = mms.gitService.codeHost
+      const written = vi.spyOn(codeHost, 'changeByIdentity').mockResolvedValue({ labels: [] })
+      const read = vi.spyOn(codeHost, 'listChoices').mockResolvedValue({ labels: [], people: [], truncated: false, canChange: true })
+      vi.spyOn(codeHost, 'repositoryIdentity').mockResolvedValue({ host: 'github.com', nameWithOwner: 'acme/app' })
+      const thread = mms.threads.createThread('Task A', mms.projects.openProject(f.repo).id)
+      mms.orchestrator.replaceConversationState(thread.id, [
+        { id: 'm1', role: 'assistant', content: 'https://github.com/acme/private/pull/7 closes https://github.com/acme/private/issues/8', timestamp: '2026-12-05T00:00:00.000Z' }
+      ], { version: 2, fidelity: 'native', activeStartIndex: 0, messages: [] })
+      const asks = [client.request('pullRequests.change', { threadId: thread.id, ...target, change }), client.request('pullRequests.choices', { threadId: thread.id, ...where(target.number, target.nameWithOwner), host: target.host, what: 'labels' })]
+      for (const ask of asks) {
+        if (may) await expect(ask).resolves.toBeTruthy()
+        else await expect(ask).rejects.toMatchObject({ code: 'pull_request_not_linked' })
+      }
+      expect(read).toHaveBeenCalledTimes(may ? 1 : 0)
+      expect(written.mock.calls).toEqual(may
+        ? [[expect.objectContaining({ number: target.number }), 'kind' in target ? 'issue' : 'pull', change, { via: 'button', label: 'Change labels' }]]
+        : [])
+    })
+  })
+
   describe('starting a thread from a pull request, and pushing to its branch', () => {
     const identity = { host: 'github.com', nameWithOwner: 'acme/app' }
     const link = (patch: Partial<NonNullable<Thread['pullRequest']>> = {}): NonNullable<Thread['pullRequest']> => ({

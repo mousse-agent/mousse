@@ -287,6 +287,7 @@ const PHRASES: Record<string, Phrase> = {
   'pullRequests.draft': PULL_REQUEST,
   'pullRequests.merge': PULL_REQUEST,
   'pullRequests.close': PULL_REQUEST,
+  'pullRequests.change': PULL_REQUEST,
   'pullRequests.link': PULL_REQUEST,
   'pullRequests.unlink': PULL_REQUEST,
   'pullRequests.pushTarget': PULL_REQUEST,

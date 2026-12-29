@@ -251,6 +251,7 @@ import type {
   StartPullRequestThreadResult
 } from '../../shared/pullRequests'
 import type { IssueRead } from '../../shared/issues'
+import type { PullRequestChange, PullRequestChanged, PullRequestChoiceKind, PullRequestChoices, PullRequestTarget } from '../../shared/pullRequestChanges'
 import type {
   GitHubCreateRepositoryInput
 } from '../../shared/github'
@@ -4686,6 +4687,14 @@ export function registerGuiIpc(
   })
   registerHandler('issues:view', (_e, identity: PullRequestIdentity | undefined, force?: boolean, threadId?: string) =>
     guiMms.request<IssueRead>('issues.view', viewedParams(identity, force, threadId)))
+  const targetParams = (target: PullRequestTarget | undefined) => ({
+    ...viewedParams(target, false, target?.threadId),
+    ...(typeof target?.projectId === 'string' && !target.threadId ? { projectId: target.projectId } : {})
+  })
+  registerHandler('pullRequests:choices', async (_e, target: PullRequestTarget | undefined, what: PullRequestChoiceKind) =>
+    (await guiMms.request<{ choices: PullRequestChoices }>('pullRequests.choices', { ...targetParams(target), what })).choices)
+  registerHandler('pullRequests:change', async (_e, target: PullRequestTarget | undefined, change: PullRequestChange) =>
+    (await guiMms.request<{ changed: PullRequestChanged }>('pullRequests.change', { ...targetParams(target), ...(target?.kind ? { kind: target.kind } : {}), change })).changed)
   registerHandler('pullRequests:draft', async (_e, scope: PullRequestScope, base?: string) => {
     const response = await guiMms.request<{ title: string; body: string; base: string; source: 'model' | 'heuristic' }>(
       'pullRequests.draft',

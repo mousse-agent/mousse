@@ -507,6 +507,10 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'issues.view': read('thread', ['threadId', 'host', 'nameWithOwner', 'number', 'force'], KEYS, {
     required: ['host', 'nameWithOwner', 'number']
   }),
+  // The labels or people a pull request or issue there can get, for the pickers of its page.
+  'pullRequests.choices': read('folder', [...FOLDER, 'host', 'nameWithOwner', 'number', 'what'], KEYS, {
+    required: ['host', 'nameWithOwner', 'number', 'what']
+  }),
   'pullRequests.baseBranches': read('folder', [...FOLDER], KEYS),
   'pullRequests.mergeMethod': read('folder', [...FOLDER], KEYS),
   'pullRequests.watchStatus': read('thread', ['threadId'], KEYS),
@@ -924,6 +928,11 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // `method` is the one the person confirmed; an owner from before version 2 picks its own.
   'pullRequests.merge': write('folder', [...FOLDER, 'number', 'headSha', 'method'], KEYS, { required: ['number'], version: 2, since: { method: 2 } }),
   'pullRequests.close': write('folder', [...FOLDER, 'number'], KEYS, { required: ['number'] }),
+  // Labels, people, text, draft and state of one pull request or issue: of the folder's own repository, as a merge or close
+  // is, or one the thread links (`handlers.ts`).
+  'pullRequests.change': write('folder', [...FOLDER, 'host', 'nameWithOwner', 'number', 'kind', 'change'], KEYS, {
+    required: ['host', 'nameWithOwner', 'number', 'change']
+  }),
   'pullRequests.link': write('thread', ['threadId', 'number'], KEYS, { required: ['number'] }),
   'pullRequests.unlink': write('thread', ['threadId'], KEYS),
   'pullRequests.pushTarget': write('thread', ['threadId'], KEYS),

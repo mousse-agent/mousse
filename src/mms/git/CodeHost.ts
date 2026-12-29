@@ -1,5 +1,6 @@
 import type { UserAction } from './gitPolicy'
 import type { IssueDetail } from '../../shared/issues'
+import type { PullRequestChange, PullRequestChanged, PullRequestChoiceKind, PullRequestChoices } from '../../shared/pullRequestChanges'
 import type {
   CreatePullRequestInput,
   GitPullRequestInfo,
@@ -62,6 +63,13 @@ export interface CodeHost {
    * failing as `getPullRequestDetailByIdentity`.
    */
   getIssueByIdentity(identity: PullRequestIdentity, options?: { force?: boolean }): Promise<IssueDetail | null>
+  /** What a labels or people picker offers for the repository of a pull request or issue. Cached for 30 seconds; fails as a detail read does. */
+  listChoices(identity: PullRequestIdentity, what: PullRequestChoiceKind): Promise<PullRequestChoices>
+  /**
+   * Changes one pull request or issue, named by its repository and number, and returns what the host says is different
+   * now. A refusal throws a `PullRequestChangeError` with the reason for a person.
+   */
+  changeByIdentity(identity: PullRequestIdentity, kind: 'pull' | 'issue', change: PullRequestChange, userRequested: UserAction): Promise<PullRequestChanged>
   /** `userRequested` is the user's Create pull request action; the central Git check (`gitPolicy`) needs it for any change on the host. */
   createPullRequest(cwd: string, input: CreatePullRequestInput, userRequested: UserAction): Promise<GitPullRequestInfo>
   listBaseBranches(cwd: string): Promise<PullRequestBaseBranches>

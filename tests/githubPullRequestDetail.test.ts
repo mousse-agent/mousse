@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import type { ExecutableRunner } from '../src/mms/git/ghRunner'
 import { assertGitAllowed, GitPolicyError } from '../src/mms/git/gitPolicy'
-import { CONVERSATION_COMMENT_EDITS_JQ, GitHubCodeHost, LINE_COMMENT_JQ, parseCheckRuns, parseConversationCommentEditsPage, parsePullRequestDetail, PULL_REQUEST_VIEW_JQ, PullRequestReadError } from '../src/mms/git/GitHubCodeHost'
+import { CONVERSATION_COMMENT_EDITS_JQ, GitHubCodeHost, LINE_COMMENT_JQ, parseCheckRuns, parseConversationCommentEditsPage, parsePullRequestDetail, PULL_REQUEST_FACTS_JQ, PULL_REQUEST_VIEW_JQ, PullRequestReadError } from '../src/mms/git/GitHubCodeHost'
 import type { PullRequestIdentity } from '../src/shared/pullRequests'
 import { isTrustedAssociation } from '../src/shared/pullRequestSeed'
 
@@ -38,6 +38,9 @@ function newestFirst(first: number, count: number) {
   const items = Array.from({ length: count }, (_, index) => projected(first + index, new Date(Date.UTC(2026, 9, 26, 0, 0, 0) + (first + index) * 60_000).toISOString().replace('.000Z', 'Z')))
   return items.reverse()
 }
+
+/** What `PULL_REQUEST_FACTS_JQ` leaves of the REST pull request. */
+const facts = (association: string, patch: Record<string, unknown> = {}) => JSON.stringify({ association, commits: 1, reviewers: [], teams: [], ...patch })
 
 interface Setup {
   view?: string | (() => Promise<{ stdout: string; stderr: string }>)
@@ -76,7 +79,7 @@ const runner = (setup: Setup = {}) =>
       if (!setup.imagePage) throw failure('HTTP 415: Unsupported Media Type')
       return setup.imagePage(args[3] ?? '', args)
     }
-    if (isAssociationRead(args)) return (setup.association ?? (async () => ok('MEMBER\n')))()
+    if (isAssociationRead(args)) return (setup.association ?? (async () => ok(facts('MEMBER'))))()
     if (isIssueCommentsRead(args)) return (setup.conversationEdits ?? (async () => ok('[]')))(commentPage(args), args)
     if (args[0] === 'api') return (setup.page ?? (async () => ok('[]')))(commentPage(args), args)
     throw new Error(`unexpected ${args.join(' ')}`)
@@ -280,7 +283,7 @@ describe('GitHubCodeHost.getPullRequestDetail', () => {
       'reviewRequests', 'reviews', 'state', 'statusCheckRollup', 'title', 'updatedAt', 'url'
     ])
     const run = runner({
-      association: async () => ok('OWNER\n'),
+      association: async () => ok(facts('OWNER', { commits: 5, reviewers: ['linus', 'mona'], teams: ['core'] })),
       conversationEdits: async () => ok(JSON.stringify([
         { id: 'IC_first', created_at: '2026-10-26T09:50:00Z', updated_at: '2026-10-26T10:15:00Z' },
         { id: 'IC_second', created_at: '2026-10-26T09:05:00Z', updated_at: '2026-10-26T09:05:00Z' }
@@ -290,16 +293,35 @@ describe('GitHubCodeHost.getPullRequestDetail', () => {
     const [view] = callsTo(run, 'view')
     const fields = String(view[1][4]).split(',')
     expect(fields.filter((field) => !GH_2_98_PR_VIEW_FIELDS.has(field))).toEqual([])
-    expect(run).toHaveBeenCalledWith('gh', ['api', '--hostname', 'github.com', 'repos/acme/app/pulls/7', '--jq', '.author_association'], { cwd: '/repo' })
+    expect(run).toHaveBeenCalledWith('gh', ['api', '--hostname', 'github.com', 'repos/acme/app/pulls/7', '--jq', PULL_REQUEST_FACTS_JQ], { cwd: '/repo' })
     expect(run).toHaveBeenCalledWith(
       'gh',
       ['api', '--hostname', 'github.com', 'repos/acme/app/issues/7/comments?per_page=100&page=1', '--jq', CONVERSATION_COMMENT_EDITS_JQ],
       { cwd: '/repo' }
     )
-    expect(detail.authorAssociation).toBe('OWNER')
+    expect(detail).toMatchObject({ authorAssociation: 'OWNER', commitCount: 5, reviewRequests: ['linus', 'mona', 'acme/core'] })
     expect(detail.comments.find((comment) => comment.id === 'IC_first')?.editedAt).toBe('2026-10-26T10:15:00Z')
     expect(detail.comments.find((comment) => comment.id === 'IC_second')?.editedAt).toBeUndefined()
     expect(parseConversationCommentEditsPage('not json')).toBeNull()
+  })
+
+  it('reads labels, people, size and the issues it closes, and which verdicts are about an older commit', async () => {
+    const head = '0123456789abcdef0123456789abcdef01234567'
+    const review = (id: string, oid: string) => ({ id, author: { login: 'grace' }, state: 'APPROVED', body: '', submittedAt: '2026-10-26T09:00:00Z', commit: { oid } })
+    const view = JSON.stringify({
+      ...JSON.parse(fixture('pr-view')),
+      labels: [{ id: 'LA_1', name: 'ready', color: '22a778', description: 'Checks pass' }, { id: 'LA_2', name: 'odd', color: 'nope' }],
+      assignees: [{ login: 'ada' }], additions: 1297, deletions: 377, changedFiles: 36,
+      closingIssuesReferences: [{ number: 4290, url: 'https://github.com/acme/app/issues/4290', repository: { name: 'app', owner: { login: 'acme' } } }],
+      reviews: [review('old', 'f'.repeat(40)), review('new', head)]
+    })
+    const detail = await new GitHubCodeHost(runner({ view })).getPullRequestDetail('/repo', 7)
+    expect(detail).toMatchObject({
+      labels: [{ name: 'ready', color: '22a778', description: 'Checks pass' }, { name: 'odd', color: '', description: '' }],
+      assignees: ['ada'], additions: 1297, deletions: 377, changedFiles: 36,
+      closingIssues: [{ number: 4290, url: 'https://github.com/acme/app/issues/4290', repository: 'acme/app' }]
+    })
+    expect(detail.reviews.map(({ id, outdated }) => [id, outdated])).toEqual([['old', true], ['new', false]])
   })
 
   it('opens the pull request as unchecked, and so untrusted, when its author\'s association cannot be read', async () => {

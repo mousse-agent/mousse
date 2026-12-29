@@ -10,8 +10,8 @@ export interface IssueLabel {
   description: string
 }
 
-/** A pull request that closes the issue, or did. */
-export interface IssuePullRequest {
+/** Another issue or pull request, by its address: one that closes this one, or that this one closes. */
+export interface HostReference {
   number: number
   url: string
   /** `owner/repo`. */
@@ -36,7 +36,8 @@ export interface IssueDetail {
   bodyTruncated?: boolean
   /** Oldest first; `path` is null in each. */
   comments: PullRequestComment[]
-  pullRequests: IssuePullRequest[]
+  /** The pull requests that close it, or did. */
+  pullRequests: HostReference[]
   createdAt: string
   updatedAt: string
   closedAt: string | null
