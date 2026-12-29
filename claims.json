@@ -63,6 +63,18 @@
       "expiresAt": "2026-12-29T15:06:28.307Z"
     },
     {
+      "task": "mousse/feat-groups-reply-quote-selection",
+      "session": "pc-edd4ed-a61c12",
+      "machine": "pc-edd4ed",
+      "branch": "mousse/feat-groups-reply-quote-selection",
+      "paths": [
+        "src/mms/groups",
+        "src/renderer/components/groups"
+      ],
+      "claimedAt": "2026-12-29T19:30:03.561Z",
+      "expiresAt": "2026-12-29T21:30:03.561Z"
+    },
+    {
       "task": "pr-tab-agent",
       "session": "pc-0db3bc-d67bad",
       "machine": "pc-0db3bc",
