@@ -17,6 +17,7 @@ import {
   changePullRequest,
   clearViewedPullRequest,
   createPullRequestForBranch,
+  openViewedPullRequest,
   refreshPullRequest,
   refreshPullRequestDetail,
   refreshViewedPullRequest,
@@ -658,7 +659,11 @@ export function PullRequestPanel() {
     change.catch((error: unknown) => setRefused({ key: targetKey, reason: gitErrorMessage(error) }))
   }
   const link: RowMenuItem | null = !mayLink ? null : isLinked
-    ? { label: 'Unlink from this thread', icon: Unlink, action: 'unlink', onSelect: () => relink(window.mousse.pullRequests.unlink(ownThreadId)) }
+    ? { label: 'Unlink from this thread', icon: Unlink, action: 'unlink', onSelect: () => {
+        // It stays open here, so it can be linked again.
+        if (target) openViewedPullRequest(target)
+        relink(window.mousse.pullRequests.unlink(ownThreadId))
+      } }
     : { label: 'Link to this thread', icon: Link2, action: 'link', onSelect: () => relink(window.mousse.pullRequests.link(ownThreadId, pull.number)) }
   // The thread's watch saw a change: the open page has it too.
   const reread = useRef(readAgain)

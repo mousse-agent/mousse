@@ -372,6 +372,7 @@
 .pr-start {
   height: 28px;
   margin-left: 4px;
+  color: var(--text-primary);
   font-size: 12.5px;
 }
 

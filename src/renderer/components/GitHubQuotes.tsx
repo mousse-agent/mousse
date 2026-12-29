@@ -19,8 +19,8 @@ const pageNumber = (url: string): string => {
   return page ? `#${page.number}` : 'GitHub'
 }
 
-function Quote({ quote, page }: { quote: GitHubQuote; page?: string }) {
-  const [open, setOpen] = useState(false)
+function Quote({ quote, page, opened = false }: { quote: GitHubQuote; page?: string; opened?: boolean }) {
+  const [open, setOpen] = useState(opened)
   const Icon = ICONS[quote.what]
   const Chevron = open ? ChevronDown : ChevronRight
   return (
@@ -36,7 +36,8 @@ function Quote({ quote, page }: { quote: GitHubQuote; page?: string }) {
   )
 }
 
-export function GitHubCard({ reference }: { reference: ChatReference }) {
+/** `opened` shows the words of a single quote at once. */
+export function GitHubCard({ reference, opened }: { reference: ChatReference; opened?: boolean }) {
   const { title, url = '', quotes = [], leftOut = 0 } = reference
   const [all, setAll] = useState(false)
   const shown = all ? quotes : quotes.slice(0, ROWS_SHOWN)
@@ -50,7 +51,7 @@ export function GitHubCard({ reference }: { reference: ChatReference }) {
   return (
     <div className="github-quotes" role="group" aria-label={title}>
       {!one && <div className="github-quotes-head"><GitPullRequest size={13} strokeWidth={1.8} aria-hidden="true" /><span className="github-quote-title">{title}</span>{open}</div>}
-      <ul data-one={one || undefined}>{shown.map((quote, index) => <Quote key={index} quote={quote} page={one ? page : undefined} />)}</ul>
+      <ul data-one={one || undefined}>{shown.map((quote, index) => <Quote key={index} quote={quote} page={one ? page : undefined} opened={one && opened} />)}</ul>
       {one && open}
       {quotes.length > shown.length && <button type="button" className="github-quotes-more" onClick={() => setAll(true)}>Show {quotes.length - shown.length} more</button>}
       {leftOut > 0 && <p className="github-quotes-left">{leftOut} more left out, to keep the message short</p>}
@@ -71,7 +72,7 @@ export function GitHubPill({ reference, onRemove }: { reference: ChatReference; 
       </button>
       {onRemove && <button type="button" className="composer-attachment-remove" onClick={onRemove} aria-label={`Remove ${reference.title}`}><X size={12} /></button>}
       <CardPopover open={open} anchorRef={anchor} placement="above-start" label={reference.title} className="github-quotes-popover" onClose={() => setOpen(false)}>
-        <GitHubCard reference={reference} />
+        <GitHubCard reference={reference} opened />
       </CardPopover>
     </span>
   )
