@@ -328,12 +328,22 @@ describe('the mode of a device', () => {
     }
   })
 
-  it('saves what was picked while the pick before it was still being saved', async () => {
+  // What the first pick lets the device start isn't known before that pick is through.
+  it.each<[string, boolean, object, string[]]>([
+    ['is saved next', true, {}, ['full', 'off']],
+    ['is saved next after a failed one too', false, {}, ['full', 'off']],
+    ['asks about work that began in between', true, { turns: 2 }, ['full']]
+  ])('a pick made while the one before it is being saved %s', async (_what, works, began, sent) => {
     const modes: Record<string, Partial<AccessRow>> = { n1: { level: 'read' } }
+    let ends: object = {}
     let done = () => undefined as void
     const d = daemon({ devices: [device({ node: 'n1' })] }, {
-      'deviceAccess.set': (params: unknown) => new Promise((answer) => (done = () => {
-        modes.n1 = { level: (params as { level: AccessRow['level'] }).level }
+      'deviceAccess.ends': () => ends,
+      'deviceAccess.set': (params: unknown) => new Promise((answer, fail) => (done = () => {
+        const { level } = params as { level: AccessRow['level'] }
+        if (level === 'full' && !works) return fail(new Error('It didn’t work.'))
+        modes.n1 = { level }
+        ends = began
         answer({})
       }))
     }, { modes, tickable })
@@ -344,11 +354,9 @@ describe('the mode of a device', () => {
     expect(checked()).toEqual(['Off'])
     await act(async () => done())
     await flush()
-    expect(d.called('deviceAccess.set').slice(1)).toEqual([{ device: 'n1', level: 'off' }])
-    await act(async () => done())
-    await flush()
+    expect(d.called('deviceAccess.set').map((params) => (params as { level: string }).level)).toEqual(sent)
     expect(checked()).toEqual(['Off'])
-    expect(d.called('deviceAccess.set')).toHaveLength(2)
+    expect(!!button('Save', here())).toBe(sent.length === 1)
   })
 
   it('goes back to what it is when it can’t be saved, and says why', async () => {

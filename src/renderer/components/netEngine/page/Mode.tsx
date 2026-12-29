@@ -112,7 +112,8 @@ export function DeviceMode({ row, now, fixed }: { row: AccessRow; /** What it ma
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const answer = draft && !sameMode(draft, held) ? given(draft) : undefined
-  const ends = useEnds(answer && { device: row.device, ...answer }, node)
+  // Asked only once the save before it is through: until then, what it would stop can still change.
+  const ends = useEnds(!busy && answer ? { device: row.device, ...answer } : undefined, node)
   // The page's own question covers what ends too.
   const ready = !busy && !!answer && (ends === '' || (ends !== undefined && !!row.caller))
   const at = { ...(node ? { node } : {}), device: row.device }
@@ -120,8 +121,10 @@ export function DeviceMode({ row, now, fixed }: { row: AccessRow; /** What it ma
   const undo = async (mine: GivenAccess, back: GivenAccess) => {
     const found = rowOf(await accessCall('deviceAccess.list', node ? { node } : {}), [row.device])
     // It takes back its own change only.
-    if (found && sameMode(found, mine)) await accessCall('deviceAccess.set', { ...at, ...back })
-    else showToast({ key: 'devices-change', message: `${row.name} was changed since.` })
+    if (found && sameMode(found, mine)) {
+      await accessCall('deviceAccess.set', { ...at, ...back })
+      setSaved(back)
+    } else showToast({ key: 'devices-change', message: `${row.name} was changed since.` })
   }
   const save = async () => {
     if (!answer) return
@@ -129,7 +132,7 @@ export function DeviceMode({ row, now, fixed }: { row: AccessRow; /** What it ma
     setError('')
     try {
       const asked = sure ? await sure({ device: row.device, ...answer }, ends) : {}
-      if (!asked) return setDraft(undefined)
+      if (!asked) return
       await accessCall('deviceAccess.set', { ...at, ...answer, ...asked })
       showToast({
         key: 'devices-change',
@@ -138,12 +141,11 @@ export function DeviceMode({ row, now, fixed }: { row: AccessRow; /** What it ma
         ...(asked.confirmed ? {} : { action: { label: 'Undo', run: () => void undo(answer, given(held) ?? { level: 'off' }).catch(() => undefined).then(reload) } })
       })
       setSaved(answer)
-      // What was picked meanwhile is saved next.
-      setDraft((newest) => (newest === draft ? undefined : newest))
     } catch (cause) {
       setError(errorText(cause))
-      setDraft(undefined)
     } finally {
+      // What was picked meanwhile is saved next.
+      setDraft((newest) => (newest === draft ? undefined : newest))
       setBusy(false)
       reload()
     }
