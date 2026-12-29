@@ -303,7 +303,8 @@ export function AutomationDetail({
     ...(manyComputers ? projectsOn(catalog.projects, remoteNode ?? '') : catalog.projects).map((project) => ({ value: project.id, label: project.name })),
     ...(draft.projectId && !catalog.projects.some((project) => project.id === draft.projectId) ? [{ value: draft.projectId, label: 'Removed project' }] : [])
   ]
-  const projectThreads = catalog.threads.filter((thread) => !draft.projectId || thread.projectId === draft.projectId)
+  // The thread it keeps for itself is "Its own thread".
+  const projectThreads = catalog.threads.filter((thread) => (!draft.projectId || thread.projectId === draft.projectId) && (thread.id !== job.ownThreadId || thread.id === draft.threadId))
   const threadLocked = draft.workspaceKind === 'worktree' && draft.projectId !== ''
   const threadOptions: SelectOption[] = [
     ...(threadLocked ? [{ value: '', label: 'The thread that owns the worktree' }] : [{ value: '', label: 'Its own thread' }, { value: EACH_RUN, label: 'A new thread each run' }]),

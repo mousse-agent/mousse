@@ -206,6 +206,19 @@ describe('Edit details, from the inbox', () => {
     expect(mousse.scheduled.update).toHaveBeenCalledWith('j1', { keys: ['GITHUB_TOKEN', 'NPM_TOKEN'] })
   })
 
+  it('lists the thread an automation keeps for itself once, as its own', async () => {
+    catalogThreads = [{ id: 't-own', name: 'Nightly' }, { id: 't-chat', name: 'Refunds' }] as Thread[]
+    try {
+      await mount([item({ key: 'job:j1' })], [job({ ownThreadId: 't-own' })])
+      await openForm('job:j1')
+      await click($('[data-testid="automation-more"]'))
+      await click([...document.querySelectorAll('label')].find((label) => label.textContent === 'Thread')?.control)
+      expect($$('[role="listbox"] [role="option"]').map((option) => option.textContent)).toEqual(['Its own thread', 'A new thread each run', 'Refunds'])
+    } finally {
+      catalogThreads = []
+    }
+  })
+
   it('a paused automation says why, in the list and in its details', async () => {
     const pausedReason = 'Sam no longer has Full here'
     await mount([item({ key: 'job:j1', paused: true, pausedReason }), item({ key: 'job:j2', paused: true })], [job({ enabled: false, state: 'paused', pausedReason })])
