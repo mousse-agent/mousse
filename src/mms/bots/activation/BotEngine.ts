@@ -9001,7 +9001,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (line && !body && !nameQuestion && !toolImages && !asks.length && !waiting && !questions.length && !cards) {
       this.chat.lastWord(line.id, chips)
       this.clearChatDraft(row)
-      return this.readPromises(row)
+      return this.readPromises(row, line.id)
     }
     // Ordinary tool chips never justify an empty chat bubble on their own; only a handoff (`handedOff`), tool image,
     // card, ask, question, report, waiting room notice, or name question does.
@@ -9074,10 +9074,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /** What a chat turn's reply says the bot will still do is listed once it is posted, never before: the owner sees it at once. */
-  private readPromises(row: BotActivationRow): void {
+  private readPromises(row: BotActivationRow, said?: string): void {
     const context = this.host.context
     if (context?.afterReply) queueMicrotask(() => {
-      try { context.afterReply!({ botId: row.botId, activationId: row.id }) } catch { /* the next chat turn reads it */ }
+      try { context.afterReply!({ botId: row.botId, activationId: row.id, ...(said ? { said } : {}) }) } catch { /* the next chat turn reads it */ }
     })
   }
 

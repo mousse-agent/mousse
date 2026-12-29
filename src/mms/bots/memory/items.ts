@@ -380,6 +380,8 @@ const PROMISE_REPLIES_PER_PASS = 50
  */
 export function trackReplyPromises(store: BotMemoryStore, botId: string, input: {
   activationId?: string
+  /** The line `activationId`'s turn said before its last tools, when it is the turn's reply: what it was doing then, those did. */
+  said?: string
   isIntroduction?: (activationId: string) => boolean
   namedBy?: (activationId: string) => string[]
 } = {}): number {
@@ -393,10 +395,10 @@ export function trackReplyPromises(store: BotMemoryStore, botId: string, input: 
   // A dispatch's reply (`bm_<activation>_d<n>`), by its words as posted, also one that carries a permission card (`ask`):
   // not a question's bubble, a service line, or the cards a journal row carries after the words.
   const rows = store.db.statement(`SELECT j.seq AS seq, j.at AS at, j.activation_id AS activationId, m.id AS id, m.text AS text FROM bot_journal j JOIN bot_messages m ON m.id = substr(j.source_key, 4)
-    WHERE j.bot_id = ? AND j.seq > ? AND j.kind IN ('bot_msg', 'ask') AND j.who = 'bot' AND j.lane = 'chat' AND j.redacted_at IS NULL AND j.source_key GLOB 'bm:bm_*_d[0-9]*'
-    ORDER BY j.seq LIMIT ?`).all(botId, read, PROMISE_REPLIES_PER_PASS) as Array<{ seq: number; at: string; activationId: string | null; id: string; text: string }>
+    WHERE j.bot_id = ? AND j.seq > ? AND j.kind IN ('bot_msg', 'ask') AND j.who = 'bot' AND j.lane = 'chat' AND j.redacted_at IS NULL AND (j.source_key GLOB 'bm:bm_*_d[0-9]*' OR j.source_key = ?)
+    ORDER BY j.seq LIMIT ?`).all(botId, read, input.said ? `bm:${input.said}` : null, PROMISE_REPLIES_PER_PASS) as Array<{ seq: number; at: string; activationId: string | null; id: string; text: string }>
   // The glob also takes a question's bubble of a turn whose id has "_d<digit>" in it: only a reply's id ends in one.
-  const replies = rows.filter((row) => /_d\d+$/.test(row.id))
+  const replies = rows.filter((row) => row.id === input.said || /_d\d+$/.test(row.id))
   const last = rows.length < PROMISE_REPLIES_PER_PASS
     ? Number(store.db.statement('SELECT MAX(seq) AS seq FROM bot_journal WHERE bot_id = ?').get(botId)?.seq ?? read)
     : rows[rows.length - 1]!.seq
@@ -410,6 +412,7 @@ export function trackReplyPromises(store: BotMemoryStore, botId: string, input: 
       if (!promises.length || (reply.activationId && input.isIntroduction?.(reply.activationId))) continue
       const handed = reply.activationId ? input.namedBy?.(reply.activationId) ?? [] : []
       for (const [index, promise] of promises.entries()) {
+        if (promise.started && reply.id === input.said) continue
         // Open items, and those closed since the reply; a closed item's note tracks nothing.
         const items = botItems(store, botId).filter((item) => !item.closedAt || item.closedAt > reply.at)
         const ownTurn = (item: BotItem) => !item.closedAt && Boolean(reply.activationId) && item.activationId === reply.activationId
