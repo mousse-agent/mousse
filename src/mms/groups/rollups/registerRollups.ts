@@ -16,7 +16,7 @@ export function registerRollups(domains: DomainHandlerRegistry, resolve: (profil
   function register<M extends keyof RollupCalls>(
     method: M,
     refs: MethodRefs,
-    valid: (params: unknown) => boolean,
+    valid: (params: unknown) => params is RollupCalls[M][0],
     call: (services: Services, params: RollupCalls[M][0], signal: AbortSignal) => Promise<RollupCalls[M][1]>
   ) {
     domains.register<RollupCalls[M][0]>({
@@ -47,6 +47,6 @@ export function registerRollups(domains: DomainHandlerRegistry, resolve: (profil
     })
   }
   register('groups.rollups.create', { result: { text: ['text'] } }, validRollupRequest, ({ rollups }, params, signal) => rollups.create(params, signal))
-  register('groups.rollups.schedules', 'none', (v) => validRollupScheduleInput('groups.rollups.schedules', v), ({ schedules }, params) => schedules.listRollups(params))
-  register('groups.rollups.schedule', 'none', (v) => validRollupScheduleInput('groups.rollups.schedule', v), ({ schedules }, params) => schedules.saveRollup(params))
+  register('groups.rollups.schedules', 'none', (v): v is RollupCalls['groups.rollups.schedules'][0] => validRollupScheduleInput('groups.rollups.schedules', v), ({ schedules }, params) => schedules.listRollups(params))
+  register('groups.rollups.schedule', 'none', (v): v is RollupCalls['groups.rollups.schedule'][0] => validRollupScheduleInput('groups.rollups.schedule', v), ({ schedules }, params) => schedules.saveRollup(params))
 }
