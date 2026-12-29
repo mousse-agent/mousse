@@ -1,0 +1,350 @@
+import { describe, expect, it, vi } from 'vitest'
+import {
+  AccountDeviceJoinCoordinator,
+  F3_GRACE_MS,
+  PendingTicketOutbox,
+  TicketChallengeStore,
+  canUseAccountDevices,
+  evaluateAccessFreshness,
+  evaluateFirstLinkGate,
+  evaluateRefreshList,
+  isAccountDevicesEnabled,
+  mapServerAccountDeviceError,
+  type AccountDevicesClientPort,
+  type AccountDevicesHelperPort,
+  type HelperFreshListReply,
+  type HelperRefreshListReply,
+  type HelperScope,
+  type OutboxScope,
+  type OutboxStoragePort
+} from '../../../../src/mms/groups/accountDevices'
+import type { SecretCodec } from '../../../../src/mms/providers/secretCodec'
+
+const ACCOUNT_A = 'a'.repeat(32)
+const ACCOUNT_B = 'b'.repeat(32)
+const GROUP = '1'.repeat(32)
+const MEMBER = '2'.repeat(32)
+const TICKET = '3'.repeat(32)
+const CHALLENGE_1 = 'c'.repeat(64)
+const CHALLENGE_2 = 'd'.repeat(64)
+const NOW = 1_700_000_000_000
+const SCOPE: OutboxScope = { profileId: 'p1', account: ACCOUNT_A, link: 1 }
+const HELPER_SCOPE: HelperScope = { account: ACCOUNT_A, link: 1 }
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+function memoryStorage(): OutboxStoragePort {
+  let raw: string | null = null
+  return {
+    read: () => raw,
+    write: (v) => { raw = v },
+    remove: () => { raw = null }
+  }
+}
+
+function vault(): SecretCodec {
+  return {
+    encryptionRequired: true,
+    canEncrypt: () => true,
+    osProtected: () => true,
+    encrypt: (plain) => Buffer.from(plain, 'utf8'),
+    decrypt: (stored) => stored.toString('utf8')
+  }
+}
+
+function freshOk(overrides: Partial<Extract<HelperFreshListReply, { state: 'ok' }>> = {}): HelperFreshListReply {
+  return {
+    state: 'ok',
+    fresh: true,
+    list: 'list-b64',
+    chain: 'chain-b64',
+    not_after: NOW + 60_000,
+    order: { epoch: 1, sequence: 1 },
+    list_issued_at: NOW - 1000,
+    issued_at: NOW - 500,
+    verified_online_at: NOW - 500,
+    fresh_envelope: 'mousse-plus-fresh-v1-b64url',
+    account: ACCOUNT_A,
+    link: 1,
+    ...overrides
+  }
+}
+
+function refreshOk(overrides: Partial<Extract<HelperRefreshListReply, { state: 'ok' }>> = {}): HelperRefreshListReply {
+  return {
+    state: 'ok',
+    list: 'list-b64',
+    chain: 'chain-b64',
+    not_after: NOW + 60_000,
+    order: { epoch: 1, sequence: 1 },
+    list_issued_at: NOW - 1000,
+    verified_online_at: NOW - 500,
+    account: ACCOUNT_A,
+    link: 1,
+    ...overrides
+  }
+}
+
+describe('account-devices capability check', () => {
+  it('stays disabled by default and requires desktop, server, and helper flags', () => {
+    expect(isAccountDevicesEnabled()).toBe(false)
+    expect(canUseAccountDevices(['account-devices'], ['groups-slots'])).toBe(false)
+    expect(canUseAccountDevices(['account-devices'], [], true)).toBe(false)
+    expect(canUseAccountDevices([], ['groups-slots'], true)).toBe(false)
+    expect(canUseAccountDevices(['account-devices'], ['groups-slots'], true)).toBe(true)
+  })
+})
+
+describe('evaluateFirstLinkGate', () => {
+  const setup = () => {
+    const challenges = new TicketChallengeStore()
+    challenges.issue({ memberId: MEMBER, ticketId: TICKET, challenge: CHALLENGE_1, expiresAt: NOW + 600_000, scope: HELPER_SCOPE })
+    return challenges
+  }
+
+  it('allows only an online-verified fresh reply bound to an open challenge and active scope', () => {
+    const challenges = setup()
+    const ok = evaluateFirstLinkGate({
+      memberId: MEMBER,
+      ticketId: TICKET,
+      requestedChallenge: CHALLENGE_1,
+      helperReply: freshOk(),
+      currentScope: HELPER_SCOPE,
+      challenges,
+      now: NOW,
+      deviceNamedAsComputer: true,
+      desktopEnabled: true
+    })
+    expect(ok).toMatchObject({ allowed: true, state: 'allowed', challenge: CHALLENGE_1, freshEnvelope: 'mousse-plus-fresh-v1-b64url' })
+  })
+
+  it('refuses disabled, cached/earlier-run lists, offline/error states, stale scope, and expired lists', () => {
+    const challenges = setup()
+    const cases: Array<{ name: string; reply: HelperFreshListReply | HelperRefreshListReply | null; enabled?: boolean; now?: number; named?: boolean; expected: string }> = [
+      { name: 'disabled', reply: freshOk(), enabled: false, expected: 'disabled' },
+      { name: 'missing reply', reply: null, expected: 'no_verified_list' },
+      { name: 'stale account', reply: freshOk({ account: ACCOUNT_B }), expected: 'stale_scope' },
+      { name: 'stale link', reply: freshOk({ link: 0 }), expected: 'stale_scope' },
+      { name: 'Plus unreachable', reply: { state: 'unavailable', account: ACCOUNT_A, link: 1 }, expected: 'plus_unreachable' },
+      { name: 'no list this run', reply: { state: 'none', account: ACCOUNT_A, link: 1 }, expected: 'no_verified_list' },
+      { name: 'key changed', reply: { state: 'key_changed', account: ACCOUNT_A, link: 1 }, expected: 'key_changed' },
+      { name: 'invalid challenge', reply: { state: 'invalid_challenge', account: ACCOUNT_A, link: 1 }, expected: 'fresh_proof_invalid' },
+      { name: 'list seen earlier without fresh proof', reply: refreshOk(), expected: 'cached_list_refused' },
+      { name: 'missing fresh_envelope', reply: freshOk({ fresh_envelope: '' }), expected: 'cached_list_refused' },
+      { name: 'missing verified_online_at', reply: freshOk({ verified_online_at: 0 }), expected: 'cached_list_refused' },
+      { name: 'list past not_after (no F3 grace)', reply: freshOk({ not_after: NOW - 1 }), expected: 'list_expired' },
+      { name: 'device omitted from list', reply: freshOk(), named: false, expected: 'device_not_on_list' }
+    ]
+
+    for (const row of cases) {
+      const result = evaluateFirstLinkGate({
+        memberId: MEMBER,
+        ticketId: TICKET,
+        requestedChallenge: CHALLENGE_1,
+        helperReply: row.reply,
+        currentScope: HELPER_SCOPE,
+        challenges,
+        now: row.now ?? NOW,
+        deviceNamedAsComputer: row.named,
+        desktopEnabled: row.enabled ?? true
+      })
+      expect(result.allowed, row.name).toBe(false)
+      if (!result.allowed) expect(result.state, row.name).toBe(row.expected)
+    }
+  })
+
+  it('refuses challenge reuse, expiry, and replacement', () => {
+    const challenges = setup()
+    // Expired challenge refused.
+    expect(evaluateFirstLinkGate({
+      memberId: MEMBER,
+      ticketId: TICKET,
+      requestedChallenge: CHALLENGE_1,
+      helperReply: freshOk({ not_after: NOW + 900_000 }),
+      currentScope: HELPER_SCOPE,
+      challenges,
+      now: NOW + 600_000,
+      desktopEnabled: true
+    })).toMatchObject({ allowed: false, state: 'fresh_proof_invalid', reason: 'challenge_expired', requestNewChallengeOnNextTrigger: true })
+
+    // Replacing with CHALLENGE_2 refuses CHALLENGE_1.
+    challenges.issue({ memberId: MEMBER, ticketId: TICKET, challenge: CHALLENGE_2, expiresAt: NOW + 600_000, scope: HELPER_SCOPE })
+    expect(evaluateFirstLinkGate({
+      memberId: MEMBER,
+      ticketId: TICKET,
+      requestedChallenge: CHALLENGE_1,
+      helperReply: freshOk(),
+      currentScope: HELPER_SCOPE,
+      challenges,
+      now: NOW,
+      desktopEnabled: true
+    })).toMatchObject({ allowed: false, state: 'fresh_proof_invalid', reason: 'challenge_replaced', requestNewChallengeOnNextTrigger: true })
+
+    // Consuming CHALLENGE_2 prevents reuse.
+    expect(challenges.consume(CHALLENGE_2)).toBe(true)
+    expect(evaluateFirstLinkGate({
+      memberId: MEMBER,
+      ticketId: TICKET,
+      requestedChallenge: CHALLENGE_2,
+      helperReply: freshOk(),
+      currentScope: HELPER_SCOPE,
+      challenges,
+      now: NOW,
+      desktopEnabled: true
+    })).toMatchObject({ allowed: false, state: 'fresh_proof_invalid', reason: 'challenge_reused', requestNewChallengeOnNextTrigger: true })
+  })
+})
+
+describe('error mapping and F3 refresh freshness', () => {
+  it('maps every required server error code to its state disposition', () => {
+    const table: Array<[string, string, boolean, boolean]> = [
+      ['issuer_suspended', 'issuer_suspended', true, false],
+      ['fresh_proof_invalid', 'fresh_proof_invalid', true, true],
+      ['current_list_needed', 'current_list_needed', true, false],
+      ['ticket_unknown', 'ticket_unknown', true, false],
+      ['handoff_needed', 'handoff_needed', true, false],
+      ['suspended', 'suspended', false, false],
+      ['revoked', 'revoked', false, false],
+      ['denied', 'denied', false, false],
+      ['key_changed', 'key_changed', false, false]
+    ]
+    for (const [code, state, keepPending, newChallenge] of table) {
+      expect(mapServerAccountDeviceError(code)).toMatchObject({
+        state,
+        keepPending,
+        requestNewChallengeOnNextTrigger: newChallenge,
+        clearOutbox: code === 'key_changed'
+      })
+    }
+    expect(mapServerAccountDeviceError('something_else')).toMatchObject({ state: 'unknown_error', retryable: false })
+  })
+
+  it('bounds access strictly by server freshUntil and rechecks rights on every refresh', () => {
+    expect(evaluateAccessFreshness({ serverState: 'ok', serverFreshUntil: NOW + 1000, now: NOW })).toEqual({ usable: true, state: 'ok', freshUntil: NOW + 1000 })
+    expect(evaluateAccessFreshness({ serverState: 'ok', serverFreshUntil: NOW - 1, now: NOW })).toEqual({ usable: false, state: 'expired' })
+    expect(evaluateAccessFreshness({ serverState: 'expired', serverFreshUntil: NOW + 1000, now: NOW })).toEqual({ usable: false, state: 'expired' })
+    expect(evaluateAccessFreshness({ serverState: 'suspended', serverFreshUntil: NOW + 1000, now: NOW })).toEqual({ usable: false, state: 'expired' })
+    expect(evaluateAccessFreshness({ serverState: 'revoked', serverFreshUntil: NOW + 1000, now: NOW })).toEqual({ usable: false, state: 'revoked' })
+
+    const refreshed = evaluateRefreshList({ helperReply: refreshOk(), currentScope: HELPER_SCOPE, now: NOW })
+    expect(refreshed).toMatchObject({ ok: true, recheckRights: true, maxFreshUntil: NOW + 60_000 + F3_GRACE_MS })
+
+    const expired = evaluateRefreshList({ helperReply: refreshOk({ not_after: NOW - 1 }), currentScope: HELPER_SCOPE, now: NOW })
+    expect(expired).toEqual({ ok: false, state: 'list_expired', recheckRights: true })
+  })
+})
+
+describe('AccountDeviceJoinCoordinator', () => {
+  const setupCoordinator = (
+    helperOverrides: Partial<AccountDevicesHelperPort> = {},
+    clientOverrides: Partial<AccountDevicesClientPort> = {}
+  ) => {
+    const outbox = new PendingTicketOutbox(SCOPE, memoryStorage(), vault)
+    outbox.enqueue({
+      groupId: GROUP,
+      memberId: MEMBER,
+      writerEndpoint: '4'.repeat(32),
+      ticketId: TICKET,
+      secret: 'secret-value',
+      descriptor: 'desc',
+      tagKey: '5'.repeat(64),
+      binding: 'binding-value'
+    })
+    const challenges = new TicketChallengeStore()
+    const helper: AccountDevicesHelperPort = {
+      listFresh: vi.fn(async () => freshOk()),
+      listRefresh: vi.fn(async () => refreshOk()),
+      bind: vi.fn(async () => ({ state: 'ok' as const, binding: 'b', ...HELPER_SCOPE })),
+      publishSlots: vi.fn(async () => ({ state: 'ok' as const, ...HELPER_SCOPE })),
+      readSlots: vi.fn(async () => ({ state: 'ok' as const, offers: [], ...HELPER_SCOPE })),
+      subscribe: () => () => {},
+      ...helperOverrides
+    }
+    const client: AccountDevicesClientPort = {
+      requestTicketChallenge: vi.fn(async () => ({ challenge: CHALLENGE_1, expiresAt: NOW + 600_000 })),
+      redeemDeviceTicket: vi.fn(async () => ({ ok: true as const, mode: 'session' as const, deviceId: 'dev-1', freshUntil: NOW + F3_GRACE_MS })),
+      refreshAccountDevice: vi.fn(async () => ({ ok: true as const, state: 'ok' as const, freshUntil: NOW + F3_GRACE_MS })),
+      openAccountDevice: vi.fn(async () => ({ ok: true as const, state: 'ok' as const, freshUntil: NOW + F3_GRACE_MS })),
+      readMemberRights: vi.fn(async () => {}),
+      ...clientOverrides
+    }
+    const coordinator = new AccountDeviceJoinCoordinator(outbox, challenges, helper, client, () => NOW, { desktopEnabled: true })
+    return { outbox, challenges, helper, client, coordinator }
+  }
+
+  it('cancels the pending ticket and refuses redemption on unlink BEFORE redeeming', async () => {
+    const listStarted = deferred<void>()
+    const waitList = deferred<HelperFreshListReply>()
+    const redeemSpy = vi.fn(async () => ({ ok: true as const, mode: 'session' as const, deviceId: 'dev-1', freshUntil: NOW + F3_GRACE_MS }))
+    const { coordinator, outbox } = setupCoordinator(
+      { listFresh: () => { listStarted.resolve(); return waitList.promise } },
+      { redeemDeviceTicket: redeemSpy }
+    )
+
+    const attempt = coordinator.attemptFirstLink(GROUP, MEMBER)
+    await listStarted.promise
+    // Unlink arrives while the fresh list request is still in flight, before redeeming.
+    coordinator.cancel('unlink')
+    waitList.resolve(freshOk())
+
+    expect(await attempt).toEqual({ outcome: 'cancelled_stale_scope' })
+    expect(outbox.listPending()).toHaveLength(0)
+    expect(redeemSpy).not.toHaveBeenCalled()
+  })
+
+  it('cancels the pending ticket and refuses redemption on account switch BEFORE redeeming', async () => {
+    const listStarted = deferred<void>()
+    const waitList = deferred<HelperFreshListReply>()
+    const redeemSpy = vi.fn(async () => ({ ok: true as const, mode: 'session' as const, deviceId: 'dev-1', freshUntil: NOW + F3_GRACE_MS }))
+    const { coordinator, outbox } = setupCoordinator(
+      { listFresh: () => { listStarted.resolve(); return waitList.promise } },
+      { redeemDeviceTicket: redeemSpy }
+    )
+
+    const attempt = coordinator.attemptFirstLink(GROUP, MEMBER)
+    await listStarted.promise
+    coordinator.switchScope({ profileId: 'p1', account: ACCOUNT_B, link: 2 }, 'account_switch')
+    waitList.resolve(freshOk())
+
+    expect(await attempt).toEqual({ outcome: 'cancelled_stale_scope' })
+    expect(outbox.listPending()).toHaveLength(0)
+    expect(redeemSpy).not.toHaveBeenCalled()
+  })
+
+  it('waits for the next trigger after fresh_proof_invalid and consumes the challenge only on success', async () => {
+    let call = 0
+    const { coordinator, outbox, challenges } = setupCoordinator(
+      {},
+      {
+        requestTicketChallenge: async () => ({ challenge: ++call === 1 ? CHALLENGE_1 : CHALLENGE_2, expiresAt: NOW + 600_000 }),
+        redeemDeviceTicket: async ({ freshEnvelope }) => {
+          void freshEnvelope
+          return call === 1
+            ? { ok: false as const, error: 'fresh_proof_invalid' as const }
+            : { ok: true as const, mode: 'session' as const, deviceId: 'dev-1', freshUntil: NOW + F3_GRACE_MS }
+        }
+      }
+    )
+
+    const first = await coordinator.attemptFirstLink(GROUP, MEMBER)
+    expect(first).toMatchObject({ outcome: 'server_error', error: 'fresh_proof_invalid' })
+    // Failed redemption does not consume the challenge.
+    expect(challenges.verify({ memberId: MEMBER, ticketId: TICKET, challenge: CHALLENGE_1, scope: HELPER_SCOPE, now: NOW }).ok).toBe(true)
+    // Immediate retry before the next trigger is refused.
+    expect(await coordinator.attemptFirstLink(GROUP, MEMBER)).toMatchObject({ outcome: 'gate_refused', reason: 'awaiting_next_trigger' })
+
+    // Next trigger unlocks a new challenge request and succeeds.
+    expect(outbox.dispatchTrigger('groups.slots.changed')).toHaveLength(1)
+    expect(await coordinator.attemptFirstLink(GROUP, MEMBER)).toMatchObject({ outcome: 'redeemed', deviceId: 'dev-1' })
+    // Successful redemption consumes CHALLENGE_2.
+    expect(challenges.verify({ memberId: MEMBER, ticketId: TICKET, challenge: CHALLENGE_2, scope: HELPER_SCOPE, now: NOW })).toMatchObject({ ok: false, reason: 'challenge_reused' })
+  })
+})
