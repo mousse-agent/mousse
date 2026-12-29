@@ -152,7 +152,9 @@ export class GroupPersonalBots {
 
   async list({ groupId }: List[0]): Promise<List[1]> {
     const snapshot = await this.store.list(groupId)
-    return GroupPersonalBots.choices(snapshot, groupId)
+    // Desktop only: a phone's list (`choices` alone) never learns of the bots of other computers.
+    const elsewhere = snapshot.joinedElsewhere
+    return { ...GroupPersonalBots.choices(snapshot, groupId), ...(elsewhere?.length ? { joinedElsewhere: [...elsewhere] } : {}) }
   }
 
   static choices(snapshot: PersonalCatalogue, groupId: string): List[1] {
@@ -162,7 +164,6 @@ export class GroupPersonalBots {
       bots: snapshot.bots.map(({ mousseBotId, name, look, joined }) => ({
         mousseBotId, name, joined, about: '', ...(look ? { look } : {})
       })),
-      ...(snapshot.joinedElsewhere?.length ? { joinedElsewhere: [...snapshot.joinedElsewhere] } : {}),
       template: {
         groupId, personal: true, about: '', abilities, canEdit: true, agreements: [],
         groupOwner: snapshot.members.find(m => m.stay === snapshot.groupOwner)!.memberId,

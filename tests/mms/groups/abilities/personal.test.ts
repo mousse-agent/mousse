@@ -134,3 +134,8 @@ it('names the owner bots in the Group that live on another computer, apart from 
   })
   expect(await new GroupPersonalBots(none).list({ groupId: 'team' })).not.toHaveProperty('joinedElsewhere')
 })
+
+it('never gives a phone the bots of other computers in the Group', () => {
+  const { snapshot } = fixture()
+  expect(GroupPersonalBots.choices({ ...snapshot, joinedElsewhere: ['theirs'] }, 'team')).not.toHaveProperty('joinedElsewhere')
+})
