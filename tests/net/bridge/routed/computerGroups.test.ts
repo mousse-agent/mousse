@@ -17,6 +17,7 @@ import { admissionOps, livePersonal, phoneOps, type ComputerPeer, type PersonalO
 import { computerAuthority, computerOutcome, type ComputerFlight } from '../../../../src/mms/groups/runtime/computerPersonal'
 import { validComputerProposal, validPermissionInput } from '../../../../src/mms/groups/validation'
 import { GroupService } from '../../../../src/mms/groups/GroupService'
+import { ManagedHosted } from '../../../../src/mms/groups/hosted/ManagedHosted'
 import { allow } from '../../../access/modes'
 import { cleanup, fixture } from '../hub/fixture'
 import { cleanupAll, linked } from './routerFixture'
@@ -594,20 +595,22 @@ describe('computer personal bot authority and journal execution', () => {
 
   function serviceOnB(
     discovered: string[],
-    groups: Array<{ groupId: string; spaceId?: string; discovered?: true; unreachable?: string; joinedId?: string }> = [
-      { groupId, spaceId }
-    ],
-    spaceMap: Record<string, string> = {}
+    entries: Array<{ groupId: string; spaceId: string }> = [{ groupId, spaceId }],
+    opts: { told?: string[]; unjoined?: string[] } = {}
   ) {
+    const dir = mkdtempSync(join(tmpdir(), 'mousse-hosted-lookup-'))
     const permissionSession = vi.fn()
     const privateSession = vi.fn()
     const liveOwner = vi.fn()
-    const readGroupsListPage = vi.fn(async () => ({ groups }))
-    const service = Object.create(GroupService.prototype) as {
+    const call = vi.fn(async () => { throw new Error('unexpected native call') })
+    const service = Object.create(GroupService.prototype) as GroupService & {
       watches: Map<string, unknown>
       discoveredIds: Set<string>
-      spaceLookup?: (id: string) => string | undefined
-      readGroupsListPage: typeof readGroupsListPage
+      setPassBroker: GroupService['setPassBroker']
+      setListFilter: GroupService['setListFilter']
+      setJoinedGroupLookup: GroupService['setJoinedGroupLookup']
+      setGate: GroupService['setGate']
+      call: typeof call
       permissionSession: typeof permissionSession
       privateSession: typeof privateSession
       liveOwner: typeof liveOwner
@@ -616,57 +619,162 @@ describe('computer personal bot authority and journal execution', () => {
     // No window on B has the Group open.
     service.watches = new Map()
     service.discoveredIds = new Set(discovered)
-    service.spaceLookup = (id) => spaceMap[id]
-    service.readGroupsListPage = readGroupsListPage
+    service.setPassBroker = vi.fn()
+    service.setListFilter = vi.fn()
+    service.setGate = vi.fn()
+    service.setJoinedGroupLookup = GroupService.prototype.setJoinedGroupLookup.bind(service)
+    service.call = call
     service.permissionSession = permissionSession
     service.privateSession = privateSession
     service.liveOwner = liveOwner
+    const hosted = new ManagedHosted(
+      join(dir, 'managed.json'),
+      {
+        available: async () => true,
+        linked: () => true,
+        account: () => '1'.repeat(32),
+        post: async () => ({ status: 200, body: new Uint8Array() })
+      },
+      service as never
+    )
+    const internal = hosted as unknown as {
+      spaces: Map<string, string>
+      told?: Set<string>
+      unjoined: Map<string, string>
+    }
+    for (const entry of entries) internal.spaces.set(entry.groupId, entry.spaceId)
+    if (opts.told) internal.told = new Set(opts.told)
+    if (opts.unjoined) for (const s of opts.unjoined) internal.unjoined.set(s, '0'.repeat(32))
     const node = newId('node') as NodeId
+    const period = new AbortController()
     const peer: ComputerPeer = {
       caller: { node, user: 'owner', starter: node, fullControl: false },
       agent: false,
       computerName: 'AGIbook',
-      lifetime: new AbortController().signal,
+      lifetime: period.signal,
       evidence: () => ({ device: 'comp-a', pairing: 'pair-1', computer: 'comp-b' }),
       isBotPrivate: () => false
     }
-    return { service, peer, readGroupsListPage, permissionSession, privateSession, liveOwner }
+    return {
+      service, hosted, peer, period, call, permissionSession, privateSession, liveOwner,
+      cleanup: () => rmSync(dir, { recursive: true, force: true })
+    }
   }
 
   it('returns not_in_group with joining: true without opening, joining, or binding a Group B only discovered', async () => {
-    const t = serviceOnB([groupId], [{ groupId, spaceId, discovered: true }])
-    await expect(t.service.computerRequest(LIST, { spaceId }, t.peer)).rejects.toMatchObject({
-      code: 'not_in_group',
-      details: { joining: true }
-    })
-    expect(t.permissionSession).not.toHaveBeenCalled()
-    expect(t.privateSession).not.toHaveBeenCalled()
-    expect(t.liveOwner).not.toHaveBeenCalled()
+    const t = serviceOnB([groupId], [{ groupId, spaceId }])
+    try {
+      await expect(t.service.computerRequest(LIST, { spaceId }, t.peer)).rejects.toMatchObject({
+        code: 'not_in_group',
+        details: { joining: true }
+      })
+      expect(t.call).not.toHaveBeenCalled()
+      expect(t.permissionSession).not.toHaveBeenCalled()
+      expect(t.privateSession).not.toHaveBeenCalled()
+      expect(t.liveOwner).not.toHaveBeenCalled()
+    } finally {
+      t.cleanup()
+    }
   })
 
-  it('returns not_in_group with joining: false when no joined or discovered Group matches spaceId', async () => {
-    const t = serviceOnB([], [{ groupId: '9'.repeat(32), spaceId: '8'.repeat(32) }])
-    await expect(t.service.computerRequest(LIST, { spaceId }, t.peer)).rejects.toMatchObject({
-      code: 'not_in_group'
-    })
-    expect(t.permissionSession).not.toHaveBeenCalled()
+  it('returns not_in_group with joining: true on a fresh start before ManagedHosted map is filled', async () => {
+    const t = serviceOnB([], [])
+    try {
+      await expect(t.service.computerRequest(LIST, { spaceId }, t.peer)).rejects.toMatchObject({
+        code: 'not_in_group',
+        details: { joining: true }
+      })
+      expect(t.call).not.toHaveBeenCalled()
+      expect(t.permissionSession).not.toHaveBeenCalled()
+    } finally {
+      t.cleanup()
+    }
   })
 
-  it('resolves cross-device spaceId to B own local groupId (different from A) and serves without an open window', async () => {
-    const bGroupId = '7'.repeat(32)
-    // Summary omits spaceId; spaceLookup resolves B's joined handle to the shared spaceId.
-    const t = serviceOnB([], [{ groupId: bGroupId }], { [bGroupId]: spaceId })
-    const computer = vi.fn(async () => ({ bots: [] }))
-    t.permissionSession.mockResolvedValue({ still: () => true, rights: true })
-    t.privateSession.mockResolvedValue({ lifetime: new AbortController().signal })
-    t.liveOwner.mockResolvedValue({ computer })
-    await expect(t.service.computerRequest(LIST, { spaceId }, t.peer)).resolves.toEqual({ bots: [] })
-    const addWire = { ...baseInput, snapshotId: '0'.repeat(64) }
-    await expect(t.service.computerRequest(ADD, addWire, t.peer)).resolves.toEqual({ bots: [] })
-    expect(t.permissionSession).toHaveBeenCalledWith(bGroupId, t.peer.lifetime)
-    expect(t.liveOwner).toHaveBeenCalledWith(bGroupId, expect.anything(), expect.anything())
-    expect(computer).toHaveBeenCalledWith(t.peer, spaceId, LIST, { spaceId }, expect.anything())
-    expect(computer).toHaveBeenCalledWith(t.peer, spaceId, ADD, addWire, expect.anything())
+  it('returns not_in_group without joining: true when populated map has no match for spaceId', async () => {
+    const t = serviceOnB([], [{ groupId: '9'.repeat(32), spaceId: '8'.repeat(32) }], { told: ['8'.repeat(32)] })
+    try {
+      let caught: unknown
+      try {
+        await t.service.computerRequest(LIST, { spaceId }, t.peer)
+      } catch (error) {
+        caught = error
+      }
+      expect(caught).toMatchObject({ code: 'not_in_group' })
+      expect((caught as DomainRpcError).details).toBeUndefined()
+      expect(t.call).not.toHaveBeenCalled()
+      expect(t.permissionSession).not.toHaveBeenCalled()
+    } finally {
+      t.cleanup()
+    }
+  })
+
+  it('resolves cross-device spaceId past 16 joined Groups with zero native groups.list calls', async () => {
+    const entries = Array.from({ length: 17 }, (_, i) => ({
+      groupId: (i + 1).toString(16).padStart(32, '0'),
+      spaceId: (i + 100).toString(16).padStart(32, '0')
+    }))
+    const target = entries[16]!
+    const t = serviceOnB([], entries)
+    try {
+      const computer = vi.fn(async () => ({ bots: [] }))
+      t.permissionSession.mockResolvedValue({ still: () => true, rights: true })
+      t.privateSession.mockResolvedValue({ lifetime: new AbortController().signal })
+      t.liveOwner.mockResolvedValue({ computer })
+      await expect(t.service.computerRequest(LIST, { spaceId: target.spaceId }, t.peer)).resolves.toEqual({ bots: [] })
+      const addWire = { ...baseInput, spaceId: target.spaceId, snapshotId: '0'.repeat(64) }
+      await expect(t.service.computerRequest(ADD, addWire, t.peer)).resolves.toEqual({ bots: [] })
+      expect(t.call).not.toHaveBeenCalled()
+      expect(t.permissionSession).toHaveBeenCalledWith(target.groupId, t.peer.lifetime)
+      expect(t.liveOwner).toHaveBeenCalledWith(target.groupId, expect.anything(), expect.anything())
+      expect(computer).toHaveBeenCalledWith(t.peer, target.spaceId, LIST, { spaceId: target.spaceId }, expect.anything())
+      expect(computer).toHaveBeenCalledWith(t.peer, target.spaceId, ADD, addWire, expect.anything())
+    } finally {
+      t.cleanup()
+    }
+  })
+
+  it('drops the result on cancel during permissionSession without stopping the shared client or another watch', async () => {
+    const t = serviceOnB([], [{ groupId, spaceId }])
+    try {
+      const stop = vi.fn()
+      const gate = Promise.withResolvers<Record<string, unknown>>()
+      const otherOp = Promise.withResolvers<Record<string, unknown>>()
+      const activeWatch = { session: { stop }, windows: new Map() }
+      t.service.watches.set('other-group', activeWatch)
+      // Run real GroupService.permissionSession against a fake shared session so cancel cannot invoke stop().
+      const fakeService = t.service as unknown as {
+        disposed: boolean
+        era: number
+        session: unknown
+        slots: { active: number }
+        connect: () => unknown
+        clientRequest: (op: string, params: unknown, opts: { still(): boolean }) => Promise<unknown>
+      }
+      const clientRequest = vi.fn(() => gate.promise)
+      const sharedSession = { stop, over: false, listed: async () => ['groups.features', 'groups.roles', 'groups.rights.answer', 'groups.bots.reply.checked'] }
+      fakeService.disposed = false
+      fakeService.era = 1
+      fakeService.session = sharedSession
+      fakeService.slots = { active: 0 }
+      fakeService.connect = () => sharedSession
+      fakeService.clientRequest = clientRequest
+      fakeService.permissionSession = GroupService.prototype.permissionSession.bind(t.service)
+
+      const pendingComputer = t.service.computerRequest(LIST, { spaceId }, t.peer)
+      const inFlightOther = otherOp.promise
+      await vi.waitFor(() => expect(clientRequest).toHaveBeenCalledTimes(1))
+      t.period.abort()
+      gate.resolve({ methods: ['groups.roles.list', 'groups.rights.read'] })
+      otherOp.resolve({ ok: true })
+      await expect(pendingComputer).rejects.toMatchObject({ code: 'not_available' })
+      await expect(inFlightOther).resolves.toEqual({ ok: true })
+      expect(t.call).not.toHaveBeenCalled()
+      expect(stop).not.toHaveBeenCalled()
+      expect(t.service.watches.get('other-group')).toBe(activeWatch)
+    } finally {
+      t.cleanup()
+    }
   })
 
   it('forwards joining detail on not_in_group without leaking when caller authority drops', async () => {
