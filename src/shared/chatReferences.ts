@@ -6,7 +6,7 @@ export const MOUSSE_REFERENCE_MIME = 'application/x-mousse-reference'
 export type ChatReferenceKind = 'file' | 'folder' | 'project' | 'thread' | 'terminal' | 'browser' | 'agent' | 'review-comment' | 'github'
 
 /** What a quote of a `github` reference is. */
-export const GITHUB_QUOTES = ['check', 'thread', 'comment', 'review', 'description', 'branches'] as const
+export const GITHUB_QUOTES = ['check', 'thread', 'comment', 'review', 'description', 'branches', 'code'] as const
 
 /** One thing from a pull request or issue, with the words exactly as the agent gets them. Other people wrote them. */
 export interface GitHubQuote {
@@ -205,7 +205,7 @@ export const THREAD_REFERENCE_NOTE = 'Use the Thread ID above with thread_read a
 const BLOCK_RE = /\n?\[Mousse references data="([^"]+)"\]\n([\s\S]*?)\n\[\/Mousse references\]\s*/g
 
 const QUOTE_NAMES: Record<GitHubQuote['what'], string> = {
-  check: 'Failing check', thread: 'Review thread', comment: 'Comment', review: 'Review', description: 'Description', branches: 'Branches'
+  check: 'Failing check', thread: 'Review thread', comment: 'Comment', review: 'Review', description: 'Description', branches: 'Branches', code: 'Part of the diff'
 }
 
 /** All a `github` reference tells the agent. Names from GitHub are inside the quotes too, so nothing there reads as Mousse's words. */

@@ -88,6 +88,7 @@ import { DelayedLoader } from './ui/DelayedLoader'
 
 /** Its own chunk, with the diff viewer in it: a pull request opens without waiting for either. */
 const PullRequestFilesView = lazyNamed(() => import('./pullRequestFiles/PullRequestFilesView'), 'PullRequestFilesView')
+const PullRequestGuideView = lazyNamed(() => import('./pullRequestFiles/PullRequestGuideView'), 'PullRequestGuideView')
 
 /** The overview of a pull request that was read. */
 function PullRequestPanelDetail({ detail, actions, now, description, strip, refreshing, onRefresh }: {
@@ -268,7 +269,7 @@ export interface PullRequestPanelViewProps {
 
 /**
  * A pull request or issue that was read: its head, the question or notice under it, and its text and conversation, or a
- * pull request's files or commits. `frame` is the panel's scroller; the comment box stands under it.
+ * pull request's files, commits or guide. `frame` is the panel's scroller; the comment box stands under it.
  */
 function PanelPage({ of, tools: given, now, compact, below, staleError, newCommits, frame, scroller, onScrolled, onJump }: {
   of: HostPage
@@ -391,6 +392,8 @@ function PanelPage({ of, tools: given, now, compact, below, staleError, newCommi
             {of.kind === 'pull'
               ? actions && segment === 'commits'
                 ? <PullRequestCommitsView target={actions.target} headSha={of.page.headSha} now={now} onOpen={(commit) => go({ view: 'files', commit })} />
+                : actions && segment === 'guide'
+                  ? <Suspense fallback={null}><PullRequestGuideView target={actions.target} headSha={of.page.headSha} fileCount={of.page.changedFiles} onOpen={(path, line) => go({ view: 'files', commit: null, file: { path, line } })} /></Suspense>
                 : <PullRequestPanelDetail detail={of.page} actions={actions} now={now} description={description} strip={<MergeStateStrip detail={of.page} actions={actions} />} refreshing={given.refreshing} onRefresh={given.onRefresh} />
               : <IssueBody issue={of.page} now={now} description={description} refreshing={given.refreshing} onRefresh={given.onRefresh} />}
           </div>

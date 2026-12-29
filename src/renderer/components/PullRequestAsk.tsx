@@ -178,7 +178,7 @@ export function usePageAsk({ page, target, here, projectId, composer }: {
     const items = (subject: AskSubject): RowMenuItem[] => {
       const verb = subject.type === 'conflicts' ? 'Resolve' : subject.type === 'page' ? 'Start' : 'Fix'
       const issue = !pull && subject.type === 'page'
-      const fixes = open && (issue || (pull && subject.type !== 'page')) ? [
+      const fixes = open && (issue || (pull && subject.type !== 'page' && subject.type !== 'step')) ? [
         ...((issue ? composer : here) ? [row('here', subject, { label: `${verb} in this thread`, icon: MessageSquare, action: 'fix-here', chosen: place === 'here' })] : []),
         ...(startIn ? [row('new', subject, { label: `${verb} in a new thread`, icon: MessageSquarePlus, action: 'fix-new', chosen: place === 'new' })] : [])
       ] : []

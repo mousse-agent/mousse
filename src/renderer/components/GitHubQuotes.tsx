@@ -8,7 +8,7 @@ import './gitHubQuotes.css'
 /** What a message hands over from a pull request or issue: one row for each thing, which opens to the exact words the agent gets. */
 
 const ICONS: Record<GitHubQuote['what'], IconComponent> = {
-  check: CircleX, thread: MessageSquare, comment: MessageSquare, review: MessageSquare, description: FileText, branches: GitBranch
+  check: CircleX, thread: MessageSquare, comment: MessageSquare, review: MessageSquare, description: FileText, branches: GitBranch, code: FileText
 }
 /** Rows drawn before "Show 8 more". */
 const ROWS_SHOWN = 4

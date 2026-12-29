@@ -1,13 +1,27 @@
 import { GITHUB_MAX_QUOTES, GITHUB_QUOTE_MAX_CHARS, type ChatReference, type GitHubQuote } from '../../shared/chatReferences'
 import { flatten, isTrustedAssociation, quotable, stripHtmlComments } from '../../shared/pullRequestSeed'
+import type { GuideCode, GuideStep } from '../../shared/pullRequestGuide'
 import type { PullRequestCheck, PullRequestCheckLog, PullRequestComment, PullRequestDetail, PullRequestReview } from '../../shared/pullRequests'
-import { activityEntries, shownCode, shownName, threadPlace, type ActivityThread, type HostDetail } from './pullRequestActivityLogic'
+import { activityEntries, codeLines, shownCode, shownName, threadPlace, type ActivityThread, type HostDetail } from './pullRequestActivityLogic'
 import { summarizeReviewers } from './pullRequestPanelLogic'
 
 /**
  * What the agent gets from a pull request or issue: a short task in the person's words, and what it is about as quotes
  * that say who wrote them (`ChatReference` of kind `github`). No React or store imports, so tests can load it.
  */
+
+/** `BotSwitchStore.ts:88-96`, or with the folders in front: the lines a guide shows, in the new file, or the old one when it only shows what went. */
+export function codePlace(code: GuideCode, whole = false): string {
+  const { from, to } = codeRange(code)
+  return `${whole ? code.path : code.path.slice(code.path.lastIndexOf('/') + 1)}:${from}${to > from ? `-${to}` : ''}`
+}
+
+export function codeRange(code: GuideCode): { side: 'additions' | 'deletions'; from: number; to: number } {
+  const lines = codeLines(code)
+  const added = lines.flatMap(({ newLine }) => newLine ?? [])
+  const numbers = added.length > 0 ? added : lines.flatMap(({ oldLine }) => oldLine ?? [])
+  return { side: added.length > 0 ? 'additions' : 'deletions', from: numbers[0] ?? 1, to: numbers[numbers.length - 1] ?? 1 }
+}
 
 export type AskSubject =
   | { type: 'check'; check: PullRequestCheck }
@@ -18,6 +32,7 @@ export type AskSubject =
   | { type: 'conflicts' }
   /** The whole pull request or issue. */
   | { type: 'page' }
+  | { type: 'step'; step: GuideStep }
 
 export type AskAction = 'fix' | 'explain' | 'ask'
 
@@ -112,6 +127,21 @@ function branchesQuote(page: PullRequestDetail): Quoted {
   return { what: 'branches', title: flatten(`${head} into ${page.baseRefName}`, 300), text: `Base branch: ${flatten(page.baseRefName, 300)}\nBranch: ${flatten(head, 300)}`, associations: [page.authorAssociation] }
 }
 
+/** A step of the guide: its words, which an agent wrote from the diff, and the diff it shows. */
+function stepQuotes(page: HostDetail, { title, text, look, files, code }: GuideStep): Quoted[] {
+  const associations = 'authorAssociation' in page ? [page.authorAssociation] : ['NONE']
+  const words = paragraphs(title, text, look && `Look closely: ${look}`, `Files:\n${files.slice(0, 40).join('\n')}${files.length > 40 ? `\n… and ${files.length - 40} more` : ''}`)
+  return [
+    { what: 'description', title, text: words, associations },
+    ...code.map((part): Quoted => ({
+      what: 'code',
+      title: codePlace(part),
+      text: paragraphs(codePlace(part, true), codeLines(part).map(({ kind, text }) => `${MARKS[kind]}${text}`).join('\n')),
+      associations
+    }))
+  ]
+}
+
 export interface OpenItems {
   checks: PullRequestCheck[]
   reviews: PullRequestReview[]
@@ -143,6 +173,7 @@ function subjectKey(subject: AskSubject): string {
     case 'check': return `check:${subject.check.job ?? subject.check.name}`
     case 'thread': return `thread:${subject.thread.key}`
     case 'remark': return `remark:${subject.remark.id}`
+    case 'step': return `step:${subject.step.title}`
     default: return subject.type
   }
 }
@@ -174,6 +205,9 @@ function taskOf(action: AskAction, subject: AskSubject, name: string, open: Open
     }
     case 'conflicts':
       return `${name[0].toUpperCase()}${name.slice(1)} conflicts with its base branch, named below. Merge the newest base branch into this one, resolve the conflicts so that both sides keep working, and test what they touch.`
+    case 'step':
+      if (action === 'explain') return `Explain the part of ${name} below: what it changes, how it does it and what to look at closely. Don’t change anything.`
+      return `What does the part of ${name} below change, and is it right?`
     case 'page':
       if (action === 'fix') return `Work on ${name}, quoted below: find what it takes and make the change.`
       if (action === 'explain') return `Explain ${name}: what it is about, how it does it and what to look at closely. Don’t change anything.`
@@ -191,7 +225,8 @@ export function buildAsk(page: HostDetail, action: AskAction, subject: AskSubjec
       : subject.type === 'remark' ? [remarkQuote(subject.remark, ALONE)]
         : subject.type === 'conflicts' && pull ? [branchesQuote(pull)]
           : open && pull ? [...open.checks.map((check) => checkQuote(pull, check, logOf(check), AMONG)), ...open.reviews.map((review) => remarkQuote(review, AMONG)), ...open.threads.map((thread) => threadQuote(thread, AMONG))]
-            : pageQuotes(page)
+            : subject.type === 'step' ? stepQuotes(page, subject.step)
+              : pageQuotes(page)
   let chars = 0
   let count = 0
   while (count < all.length && count < GITHUB_MAX_QUOTES && (count === 0 || chars + all[count].text.length <= MAX_CHARS)) chars += all[count++].text.length
