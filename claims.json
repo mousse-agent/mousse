@@ -2,18 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "archive-after-finished-helper",
-      "session": "pc-0db3bc-ac134e",
-      "machine": "pc-0db3bc",
-      "branch": "archive-after-finished-helper",
-      "paths": [
-        "src/mms/orchestrator/OrchestratorService.ts",
-        "tests/run/agentArchivesOwnThread.test.ts"
-      ],
-      "claimedAt": "2026-12-29T09:06:59.842Z",
-      "expiresAt": "2026-12-29T11:06:59.842Z"
-    },
-    {
       "task": "bot-worked-time",
       "session": "pc-0db3bc-3547f5",
       "machine": "pc-0db3bc",
@@ -25,17 +13,6 @@
       ],
       "claimedAt": "2026-12-28T12:48:00.209Z",
       "expiresAt": "2026-12-28T14:48:00.209Z"
-    },
-    {
-      "task": "fold-compaction",
-      "session": "pc-0db3bc-f2c5c5",
-      "machine": "pc-0db3bc",
-      "branch": "fold-compaction",
-      "paths": [
-        "src/renderer/chat/components/agent-elements"
-      ],
-      "claimedAt": "2026-12-28T07:41:35.356Z",
-      "expiresAt": "2026-12-28T09:41:35.356Z"
     },
     {
       "task": "quick-actions-leftovers",
