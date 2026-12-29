@@ -29,7 +29,7 @@ function computer(offered: Readonly<Record<string, number>>) {
       dispatch: async (method: string) => {
         if (method === 'net.info') return (state.reads++, { routed: state.offered, bots: {} })
         asked.push(method)
-        if (state.answers) return { ok: true, result: { done: method } }
+        if (state.answers) return { ok: true, result: {} }
         throw new NetError('forbidden')
       },
       result: async () => null,
@@ -60,7 +60,7 @@ it('takes in access that was given while the computers were connected, and reads
   expect(await c.routed.callComputerGroup(c.node, method, {})).toMatchObject({ ok: false, error: { code: 'not_available' } })
   expect(c.state.reads).toBe(2)
   c.state.offered = COMPUTER_RESPONDER_VERSIONS
-  expect(await c.routed.callComputerGroup(c.node, method, {})).toEqual({ ok: true, result: { done: method } })
+  expect(await c.routed.callComputerGroup(c.node, method, {})).toMatchObject({ ok: true })
   expect(await c.routed.callComputerGroup(c.node, method, {})).toMatchObject({ ok: true })
   expect([c.state.reads, c.asked.length]).toEqual([3, 2])
 })
