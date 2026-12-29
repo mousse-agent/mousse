@@ -180,6 +180,8 @@ async function runDefaultScenario() {
     await desktop.start()
     await desktop.enter()
     await desktop.openChannel(GROUP, 'design')
+    await until('the app accepts the keyring and writes message-cache/key', 15_000, () => existsSync(join(minaGroups, 'message-cache', 'key')) || undefined)
+    assertKeyringAccepted()
   }, { stops: true })
 
   await check('add personal bot through the real sheet and confirm keyring-backed responder start', async () => {
@@ -332,6 +334,8 @@ async function runSplitReplyScenario() {
     await desktop.start()
     await desktop.enter()
     await desktop.openChannel(GROUP, 'general')
+    await until('the app accepts the keyring and writes message-cache/key', 15_000, () => existsSync(join(minaGroups, 'message-cache', 'key')) || undefined)
+    assertKeyringAccepted()
     await desktop.request('mcp.listServers', {})
     await desktop.request('mcp.listTools', { serverId: 'bench-note' })
   }, { stops: true })
