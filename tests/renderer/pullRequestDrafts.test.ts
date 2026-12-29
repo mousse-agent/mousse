@@ -12,6 +12,7 @@ async function opened(): Promise<Drafts & { key: string }> {
   const drafts = await import('../../src/renderer/stores/pullRequestDrafts')
   return { ...drafts, key: drafts.draftKey(page) }
 }
+const comment = { path: 'src/a.ts', line: 3, side: 'RIGHT', body: 'Rename it', head: 'a'.repeat(40), anchor: { before: [], lines: ['const a = 1'], after: [] } } as const
 const clearText = (words: string) => (held: { text: string }) => (held.text === words ? { text: '' } : {})
 
 beforeEach(() => localStorage.clear())
@@ -51,7 +52,7 @@ it('sends once while one is on its way, and keeps what was written meanwhile', a
 it('knows after a restart that a send had begun', async () => {
   const before = await opened()
   before.setDraftReply(before.key, '44', 'Fixed')
-  before.addLineComment(before.key, { path: 'src/a.ts', line: 3, side: 'RIGHT', body: 'Rename it' })
+  before.addLineComment(before.key, structuredClone(comment) as never)
   void before.sendDraft(before.key, 'reply:44', 'Fixed', () => new Promise(() => undefined), () => ({ replies: {} }))
   const after = await opened()
   expect(after.pageDraft(after.key)).toMatchObject({ replies: { 44: 'Fixed' }, lines: [{ body: 'Rename it' }] })
@@ -59,4 +60,34 @@ it('knows after a restart that a send had begun', async () => {
   await after.sendDraft(after.key, 'reply:44', 'Fixed', send, () => ({ replies: {} }))
   expect(send.mock.calls[0][0].tried).toEqual(expect.any(String))
   expect(after.pageDraft(after.key).replies).toEqual({})
+})
+
+it('leaves a line comment out of the review while it is written, and once its code changed', async () => {
+  const { key, addLineComment, changeLineComment, pageDraft, readyLines } = await opened()
+  const add = (body: string, change = {}) => { const id = addLineComment(key, { ...structuredClone(comment) as never as Parameters<typeof addLineComment>[1], body }); changeLineComment(key, id, change); return id }
+  add('ready')
+  add('being written', { open: true })
+  add('its code changed', { lostIn: 'b'.repeat(40) })
+  add(' ')
+  expect(readyLines(pageDraft(key).lines).map(({ body }) => body)).toEqual(['ready'])
+  expect(pageDraft(key).lines).toHaveLength(4)
+})
+
+it('looks for a line comment that was tried alone before it goes out with the review', async () => {
+  const { key, addLineComment, linePlace, sendDraft } = await opened()
+  const id = addLineComment(key, structuredClone(comment) as never)
+  await sendDraft(key, linePlace(id), 'Rename it', async () => 'GitHub didn’t answer', () => ({}))
+  const send = vi.fn(async (_name: RemarkSend) => null)
+  await sendDraft(key, 'review', 'the review', send, () => ({ lines: [] }), [linePlace(id)])
+  expect(send.mock.calls[0][0].tried).toEqual(expect.any(String))
+})
+
+it('puts discarded line comments back as they were', async () => {
+  const { key, addLineComment, removeLineComments, pageDraft } = await opened()
+  const ids = [0, 1].map(() => addLineComment(key, structuredClone(comment) as never))
+  const before = pageDraft(key).lines
+  const undo = removeLineComments(key, ids)
+  expect(pageDraft(key).lines).toEqual([])
+  undo()
+  expect(pageDraft(key).lines).toEqual(before)
 })

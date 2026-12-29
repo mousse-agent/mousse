@@ -26,6 +26,7 @@ import {
   useWithPendingChanges,
   viewedPullRequestKey
 } from '../stores/pullRequestStore'
+import { forgetTaken } from '../stores/pullRequestDrafts'
 import { clearPullRequestPlace, usePullRequestFilesStore } from '../stores/pullRequestFilesStore'
 import type { PullRequestPlace } from './pullRequestFiles/pullRequestPlace'
 import { formatMousseFileLink } from '../../shared/chatReferences'
@@ -38,13 +39,14 @@ import { DescriptionEditor, TitleInput, useTextEditing, type TextDraft } from '.
 import { MergeStateStrip, PageBar, PageHeader, type HeaderTools, type HostPage } from './PullRequestHeader'
 import type { PageActions } from './PullRequestPickers'
 import { ActivitySection } from './PullRequestActivity'
-import { CommentDock } from './PullRequestDock'
+import { CommentDock, ReviewBar } from './PullRequestDock'
 import { Description, LimitedList, Section } from './PullRequestPanelParts'
 import { RemarkToolsContext, SelectedThreadContext, usePageTools } from './PullRequestRemarks'
 import { JumpContext, PanelMemoryContext, panelMemory, useKept, useKeptRef } from './pullRequestPanelMemory'
 import { remarkHash, takePanelMerge, tookPanelRemark, useAskedRemark } from './pullRequestPanelRequests'
 import { PageSegments, type PageSegment } from './pullRequestFiles/PageSegments'
 import { PullRequestCommitsView } from './pullRequestFiles/PullRequestCommitsView'
+import { usePlacedLines } from './pullRequestFiles/placeLines'
 import './pullRequestFiles/pullRequestFiles.css'
 import { useShownHead } from './useShownHead'
 import { PullRequestCreateForm } from './sideCard/PullRequestCreateForm'
@@ -374,6 +376,10 @@ function PanelPage({ of, tools: given, now, compact, below, staleError, newCommi
     go(place)
   }, [place])
   const files = useMemo(() => (of.kind === 'pull' ? pageThreads(of.page) : []), [page])
+  // Comments that wait for a review follow their lines after a push, and ones that were sent are the page's own once it has them.
+  const words = useContext(RemarkToolsContext)?.draft ?? null
+  usePlacedLines(words, of.kind === 'pull' ? actions?.target ?? null : null, of.kind === 'pull' ? of.page.headSha : '')
+  useLayoutEffect(() => { if (words) forgetTaken(words, page.comments) }, [words, page.comments])
   // A link to a comment stays in Files when that shows it; the Overview has every one.
   const jump = useContext(JumpContext)
   useEffect(() => {
@@ -418,6 +424,7 @@ function PanelPage({ of, tools: given, now, compact, below, staleError, newCommi
               onPlaceTaken={() => setLinked(null)}
               onNotHere={onJump}
               onShowCommits={() => show('commits')}
+              footer={<ReviewBar page={of.page} />}
             />
           </Suspense>
         </RemarkMediaProvider>

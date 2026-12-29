@@ -645,6 +645,25 @@ button.pr-remark-reaction:hover {
   padding-left: var(--ui-menu-row-x);
 }
 
+.pr-review-line {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pr-review-line:hover span {
+  text-decoration: underline;
+}
+
 .pr-review-lines code {
   flex: none;
   color: var(--text-secondary);
@@ -674,6 +693,34 @@ button.pr-remark-reaction:hover {
 
 .pr-review .pr-edit-actions {
   margin-top: 6px;
+}
+
+/* ---------- the review, under the files ---------- */
+
+.pr-review-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  margin-top: auto;
+  padding: 8px 12px 8px 16px;
+  border-top: 1px solid var(--ui-line);
+  font-size: 12.5px;
+}
+
+.pr-review-bar-text {
+  display: flex;
+  flex: 1 1 auto;
+  gap: 10px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.pr-review-bar .pr-panel-action {
+  height: 28px;
+  padding: 0 11px;
+  font-size: 12.5px;
 }
 
 /* ---------- new commits, and a narrow panel ---------- */

@@ -134,7 +134,7 @@ export function Age({ at, now, before = '', after = '' }: { at: string | null; n
 }
 
 /** An icon button beside a remark, named by its tooltip. */
-function ToolButton({ label, icon: Glyph, onClick, className = '' }: { label: string; icon: typeof Reply; onClick: () => void; className?: string }) {
+export function ToolButton({ label, icon: Glyph, onClick, className = '' }: { label: string; icon: typeof Reply; onClick: () => void; className?: string }) {
   return (
     <button type="button" className={`pr-remark-tool ${className}`} title={label} aria-label={label} onClick={onClick}>
       <Glyph size={15} strokeWidth={1.8} aria-hidden="true" />

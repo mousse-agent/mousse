@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - The Pull request tab now has Files and Commits. Read every changed file with its comments under their lines, see changed pictures before and after, look at one commit at a time, and mark files as viewed. A link to a file or line opens it there.
+- You can now comment on lines in the Pull request tab's Files: press the button beside a line, or drag over several. Send a comment right away or add it to your review. Comments you have not sent stay with their lines when new commits come in.
 - The Pull request tab now shows everything that happened in one list, in order: comments, reviews with their code, commits and label changes. You can hide what you don't need, and comments by bots start hidden.
 - You can now comment, reply, react, resolve threads and send a review from the Pull request tab, and edit or delete your own comments. What you write is kept until it is sent, also after a restart.
 - GitHub issues in Mousse now have the same list and comment box, and can be closed with a comment.

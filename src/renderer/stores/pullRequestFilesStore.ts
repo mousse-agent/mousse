@@ -65,17 +65,23 @@ function withList<T>(all: Record<string, HostList<T>>, key: string, next: HostLi
   return Object.fromEntries([...keys.slice(Math.max(0, keys.length + 1 - MAX_LISTS)).map((other) => [other, others[other]]), [key, next]])
 }
 
-async function readList<K extends 'files' | 'commits'>(which: K, key: string, askedAt: string, read: () => Promise<NonNullable<FilesState[K][string]['value']>>): Promise<void> {
-  const known = () => usePullRequestFilesStore.getState()[which][key] as HostList<unknown> | undefined
-  const set = (next: HostList<unknown>) => usePullRequestFilesStore.setState((state) => ({ [which]: withList(state[which] as Record<string, HostList<unknown>>, key, next) }))
-  if (known()?.reading) return
-  const value = known()?.value ?? null
-  set({ value, error: null, reading: true, askedAt })
-  try {
-    set({ value: await read(), error: null, reading: false, askedAt })
-  } catch (error) {
-    set({ value, error: ipcErrorLine(error) || 'GitHub could not be read.', reading: false, askedAt })
-  }
+/** Reads on their way: whoever asks for the same list meanwhile waits for the same one. */
+const flights = new Map<string, Promise<void>>()
+
+function readList<K extends 'files' | 'commits'>(which: K, key: string, askedAt: string, read: () => Promise<NonNullable<FilesState[K][string]['value']>>): Promise<void> {
+  const name = `${which}\u0000${key}`
+  const flight = flights.get(name) ?? (async () => {
+    const value = (usePullRequestFilesStore.getState()[which][key] as HostList<unknown> | undefined)?.value ?? null
+    const set = (next: HostList<unknown>) => usePullRequestFilesStore.setState((state) => ({ [which]: withList(state[which] as Record<string, HostList<unknown>>, key, next) }))
+    set({ value, error: null, reading: true, askedAt })
+    try {
+      set({ value: await read(), error: null, reading: false, askedAt })
+    } catch (error) {
+      set({ value, error: ipcErrorLine(error) || 'GitHub could not be read.', reading: false, askedAt })
+    }
+  })().finally(() => flights.delete(name))
+  flights.set(name, flight)
+  return flight
 }
 
 export function readPullRequestFiles(target: PullRequestTarget, commit: string | null, headSha: string, force = false): Promise<void> {
@@ -97,12 +103,25 @@ export function readEarlierCommits(target: PullRequestTarget): Promise<void> {
   })
 }
 
+/** Whether a list is of what the page shows. One that was on its way when a push came is asked for again once it is there. */
+const isCurrent = (read: HostList<PullRequestFiles> | null | undefined, headSha: string): boolean => Boolean(read) && (read!.askedAt === headSha || read!.value?.headSha === headSha)
+
+/** The pull request's files as its page shows them, read when they were not yet. */
+export async function currentPullRequestFiles(target: PullRequestTarget, headSha: string): Promise<PullRequestFiles> {
+  const known = () => usePullRequestFilesStore.getState().files[listKey(target)]
+  if (known()?.reading) await readPullRequestFiles(target, null, headSha)
+  if (!isCurrent(known(), headSha) || !known().value || known().error) await readPullRequestFiles(target, null, headSha, known() !== undefined)
+  const { value, error } = known()
+  if (!value || error) throw new Error(error ?? 'GitHub could not be read.')
+  return value
+}
+
 /** The files of the pull request, or of one of its commits; read while something shows them, and again after a push. */
 export function usePullRequestFiles(target: PullRequestTarget, commit: string | null, headSha: string): FilesRead | null {
   const key = listKey(target, commit)
   const read = usePullRequestFilesStore((state) => state.files[key] ?? null)
-  // A commit never changes. A list that was on its way when a push came is asked for again once it is there.
-  const current = read !== null && (commit !== null || read.askedAt === headSha || read.value?.headSha === headSha)
+  // A commit never changes.
+  const current = commit !== null ? read !== null : isCurrent(read, headSha)
   useEffect(() => {
     if (!current) void readPullRequestFiles(target, commit, headSha, read !== null)
   }, [key, current, headSha, read?.reading])

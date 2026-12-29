@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Virtualizer } from '@pierre/diffs/react'
 import type { PullRequestTarget } from '../../../shared/pullRequestChanges'
 import { PULL_REQUEST_MAX_FILES, isPicturePath, type PullRequestFile } from '../../../shared/pullRequestFiles'
@@ -7,6 +7,7 @@ import { DiffWorkers } from '../../lib/diffWorkers'
 import { useWidth } from '../../lib/usageCharts'
 import { useAppStore } from '../../stores/appStore'
 import { useChangesStore } from '../../stores/changesStore'
+import { pageDraft } from '../../stores/pullRequestDrafts'
 import { readPullRequestFile, readPullRequestFiles, usePullRequestCommits, usePullRequestFiles, usePullRequestFilesView } from '../../stores/pullRequestFilesStore'
 import { FileJump } from '../changes/FileJump'
 import { KeyHelp } from '../changes/KeyHelp'
@@ -16,11 +17,13 @@ import { threadHolds, type ActivityFile, type ActivityThread } from '../pullRequ
 import { countText } from '../pullRequestHeaderLogic'
 import { relativeTime } from '../pullRequestPanelLogic'
 import { JumpContext, useKept, useKeptRef } from '../pullRequestPanelMemory'
+import { useRemarkTools } from '../PullRequestRemarks'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { Select } from '../ui/Select'
 import { FilesTree, LineCounts } from './FilesTree'
 import { FOLDED_LINES, TREE_MIN_WIDTH, fileName, folderOf, inTreeOrder, listedFiles, pullRequestViewedKey, threadPlace, type LinePlace } from './filesModel'
-import { PullRequestFileDiff, type FilePosition } from './PullRequestFileDiff'
+import { threadsOfCommit } from './lineComments'
+import { PullRequestFileDiff, type FilePosition, type LineKeys } from './PullRequestFileDiff'
 import { fileOfHash, type PullRequestPlace } from './pullRequestPlace'
 
 const ALL = 'all'
@@ -29,6 +32,7 @@ const NO_FILES: readonly PullRequestFile[] = []
 const NO_THREADS: readonly ActivityThread[] = []
 /** The Changes tab's keys that mean something here. */
 const KEYS = KEY_HELP.filter(([key]) => ['N', 'P', 'J / K', 'F'].includes(key))
+const LINE_KEYS: typeof KEY_HELP = [['C', 'Comment on the line'], ['↑ / ↓', 'Choose a line, with Shift several']]
 /** How long a file is looked at before the next one is read too. */
 const READ_AHEAD_MS = 400
 
@@ -45,17 +49,21 @@ interface PullRequestFilesViewProps {
   /** A comment a link leads to is on none of the files. */
   onNotHere: (comment: string) => void
   onShowCommits: () => void
+  /** Under the file. */
+  footer: ReactNode
 }
 
 /**
  * What a pull request changes, one file at a time beside the tree of its files, as a whole or one commit at a time. Marks
  * of viewed files stay in Mousse. A narrow panel has a menu of the files in the tree's place.
  */
-export function PullRequestFilesView({ target, headSha, remarks, now, place, onPlaceTaken, onNotHere, onShowCommits }: PullRequestFilesViewProps) {
+export function PullRequestFilesView({ target, headSha, remarks, now, place, onPlaceTaken, onNotHere, onShowCommits, footer }: PullRequestFilesViewProps) {
   const [commit, setCommit] = useKept<string | null>('files:commit', null)
   const [opened, setOpened] = useKept<Readonly<Record<string, string>>>('files:open', {})
   const [query, setQuery] = useKept('files:query', '')
   const [unfolded, setUnfolded] = useKept<readonly string[]>('files:unfolded', [])
+  const { draft, actions } = useRemarkTools()
+  const lineKeys = useRef<LineKeys>(null)
   const positions = useKeptRef('files:positions', () => new Map<string, FilePosition>())
   const { split, wrap, showTests } = usePullRequestFilesView()
   const ignoreWhitespace = useAppStore((state) => state.reviewIgnoreWhitespace)
@@ -93,8 +101,7 @@ export function PullRequestFilesView({ target, headSha, remarks, now, place, onP
   const viewedCount = files.reduce((count, file) => count + (viewedOf(file) === 'viewed' ? 1 : 0), 0)
   const viewedText = `${countText(viewedCount)} of ${countText(files.length)} viewed`
 
-  // A comment stands at a line of the newest commit, so one commit's files are shown without them.
-  const remarksOf = useMemo(() => new Map(commit ? [] : remarks.map((group) => [group.path, group])), [remarks, commit])
+  const remarksOf = useMemo(() => new Map((commit ? threadsOfCommit(remarks, commit) : remarks).map((group) => [group.path, group])), [remarks, commit])
   const threads = (current && remarksOf.get(current.path)?.threads) || NO_THREADS
 
   const open = (path: string, line: LinePlace | null = null) => {
@@ -129,15 +136,19 @@ export function PullRequestFilesView({ target, headSha, remarks, now, place, onP
     let gone = false
     void (async () => {
       const thread = place.comment ? [...remarksOf.values()].flatMap((group) => group.threads).find((candidate) => threadHolds(candidate, place.comment!)) : undefined
-      const file = thread ? byPath.get(thread.path) : place.file ? await fileOfHash(list.files, place.file.hash) : null
+      const unsent = place.comment ? pageDraft(draft).lines.find(({ id }) => id === place.comment) : undefined
+      const file = thread || unsent ? byPath.get((thread ?? unsent)!.path) : place.file ? await fileOfHash(list.files, place.file.hash) : null
       if (gone) return
-      if (file) open(file.path, thread ? threadPlace(thread) : place.file?.line ?? null)
-      if (file && thread) {
+      const line = thread ? threadPlace(thread)
+        : unsent ? unsent.lostIn ? null : { side: unsent.side === 'LEFT' ? 'deletions' as const : 'additions' as const, line: unsent.line }
+          : place.file?.line ?? null
+      if (file) open(file.path, line)
+      if (file && place.comment && (thread || unsent)) {
         unfold(file.path)
-        setJump({ id: place.comment! })
+        setJump({ id: place.comment })
       }
       onPlaceTaken()
-      if (!file && place.comment) onNotHere(place.comment)
+      if (!file && place.comment && !unsent) onNotHere(place.comment)
     })()
     return () => { gone = true }
   }, [place, commit, list])
@@ -155,6 +166,10 @@ export function PullRequestFilesView({ target, headSha, remarks, now, place, onP
   onKey.current = (event) => {
     if (event.defaultPrevented || jumpOpen || helpOpen) return
     const at = current ? order.indexOf(current.path) : -1
+    if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && !event.ctrlKey && !event.metaKey && !event.altKey && !isTextInput(event.target)) {
+      if (lineKeys.current?.step(event.key === 'ArrowDown' ? 1 : -1, event.shiftKey)) event.preventDefault()
+      return
+    }
     switch (changesKeyAction(event, isTextInput(event.target))) {
       case 'viewed-next': viewedAndNext(); break
       case 'previous': if (at > 0) open(order[at - 1]); break
@@ -162,7 +177,8 @@ export function PullRequestFilesView({ target, headSha, remarks, now, place, onP
       case 'previous-hunk': setFocusedHunk(stepHunk(hunks.length, focusedHunk, -1)); break
       case 'file-jump': setJumpOpen(true); break
       case 'help': setHelpOpen(true); break
-      case 'leave-selection': if (focusedHunk === null) return; setFocusedHunk(null); break
+      case 'comment': if (!lineKeys.current?.comment()) return; break
+      case 'leave-selection': if (lineKeys.current?.clear()) break; if (focusedHunk === null) return; setFocusedHunk(null); break
       default: return
     }
     event.preventDefault()
@@ -218,7 +234,7 @@ export function PullRequestFilesView({ target, headSha, remarks, now, place, onP
             : list.truncated ? `Only the first ${countText(PULL_REQUEST_MAX_FILES)} files are listed` : null}
         />
       )}
-      <div ref={pane} className="pr-file">
+      <div ref={pane} className="pr-file" tabIndex={-1}>
         <div className="pr-file-head">
           {narrow && current
             ? <button type="button" className="pr-file-jump" title="Jump to a file (F)" onClick={() => setJumpOpen(true)}>{path}<ChevronDown size={13} strokeWidth={2} aria-hidden="true" /></button>
@@ -288,7 +304,8 @@ export function PullRequestFilesView({ target, headSha, remarks, now, place, onP
           <JumpContext.Provider value={jump}><Virtualizer key={`${scope}\0${current.path}`} className="pr-file-scroll">
             <PullRequestFileDiff
               file={current}
-              read={() => readPullRequestFile(target, { path: current.path, headSha: list.headSha, commit })}
+              ofCommit={commit !== null}
+              read={async () => ({ ...await readPullRequestFile(target, { path: current.path, headSha: list.headSha, commit }), head: list.headSha })}
               version={`${list.headSha} ${current.version}`}
               onRetry={retryList}
               split={split && canSplit}
@@ -302,9 +319,11 @@ export function PullRequestFilesView({ target, headSha, remarks, now, place, onP
               onWent={() => setGoTo(null)}
               position={positions.current.get(keyOf(current.path)) ?? null}
               onPosition={(position) => positions.current.set(keyOf(current.path), position)}
+              keys={lineKeys}
             />
           </Virtualizer></JumpContext.Provider>
         )}</DiffWorkers>
+        {footer}
       </div>
       <FileJump
         open={jumpOpen}
@@ -313,7 +332,7 @@ export function PullRequestFilesView({ target, headSha, remarks, now, place, onP
         onPick={(picked) => open(picked)}
         onClose={() => setJumpOpen(false)}
       />
-      <KeyHelp open={helpOpen} keys={KEYS} onClose={() => setHelpOpen(false)} />
+      <KeyHelp open={helpOpen} keys={actions && !commit ? [...KEYS, ...LINE_KEYS] : KEYS} onClose={() => setHelpOpen(false)} />
     </div>
   )
 }

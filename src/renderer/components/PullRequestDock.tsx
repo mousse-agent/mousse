@@ -1,23 +1,39 @@
-import { useRef, useState, type RefObject } from 'react'
+import { useMemo, useRef, useState, type RefObject } from 'react'
 import type { IssueDetail } from '../../shared/issues'
-import type { ReviewVerdict } from '../../shared/pullRequestRemarks'
+import { MAX_REVIEW_COMMENTS, type ReviewVerdict } from '../../shared/pullRequestRemarks'
 import type { PullRequestDetail } from '../../shared/pullRequests'
 import { useDictation } from '../dictation/useDictation'
-import { Check, ChevronDown, CircleCheck, CircleDot, CircleX, Eye, Mic, Pencil, Stop, X } from '../lib/icons'
-import { forgetFailure, removeLineComment, sendDraft, setDraftText, setDraftVerdict, usePageDraft, useSending } from '../stores/pullRequestDrafts'
+import { Check, ChevronDown, CircleCheck, CircleDot, CircleX, Eye, Mic, Pencil, Stop, Trash2, X } from '../lib/icons'
+import { forgetFailure, linePlace, linesTaken, pageDraft, readyLines, removeLineComments, sendDraft, setDraftText, setDraftVerdict, usePageDraft, useSending, type PendingLineComment } from '../stores/pullRequestDrafts'
+import { setPullRequestPlace } from '../stores/pullRequestFilesStore'
 import { RowMenu } from './integrations/RowMenu'
+import { placeLines } from './pullRequestFiles/placeLines'
 import { useRemarkTools } from './PullRequestRemarks'
 import { RemarkInput } from './RemarkInput'
 import { CardPopover } from './sideCard/CardPopover'
 import { Spinner } from './ui/Spinner'
+import { showToast } from './ui/Toast'
 
-const lineCount = (count: number): string => `${count} line ${count === 1 ? 'comment' : 'comments'}`
+const counted = (count: number, what = 'comment'): string => `${count} ${what}${count === 1 ? '' : 's'}`
+
+/** The line comments of the review: the ones that go out with it, and the ones whose code changed, which stay. */
+function useReviewLines(draft: string): { ready: PendingLineComment[]; left: PendingLineComment[] } {
+  const lines = usePageDraft(draft, (held) => held.lines)
+  return useMemo(() => ({ ready: readyLines(lines), left: lines.filter((line) => !line.open && line.lostIn) }), [lines])
+}
+
+/** Takes comments that were not sent away, with an Undo. */
+export function discardLines(draft: string, lines: readonly PendingLineComment[]): void {
+  const undo = removeLineComments(draft, lines.map(({ id }) => id))
+  if (!lines.some(({ body }) => body.trim())) return
+  showToast({ key: 'line-comments-discarded', message: lines.length === 1 ? 'Comment discarded' : `${lines.length} comments discarded`, action: { label: 'Undo', run: undo } })
+}
 
 /** The comment box under the page: a comment, a review of a pull request, or closing an issue with a comment. */
 export function CommentDock({ of }: { of: { kind: 'pull'; page: PullRequestDetail } | { kind: 'issue'; page: IssueDetail } }) {
   const { draft, actions, mentions } = useRemarkTools()
   const text = usePageDraft(draft, (held) => held.text)
-  const lines = usePageDraft(draft, (held) => held.lines.length)
+  const { ready } = useReviewLines(draft)
   const comment = useSending(draft, 'comment')
   const review = useSending(draft, 'review')
   const [preview, setPreview] = useState(false)
@@ -56,7 +72,7 @@ export function CommentDock({ of }: { of: { kind: 'pull'; page: PullRequestDetai
           <Dictate input={input} text={text} draft={draft} disabled={busy || preview} onText={change} />
           {written && <button type="button" className="pr-panel-action pr-send" disabled={busy} aria-busy={comment.busy} title="Send (Ctrl+Enter)" onClick={() => void send()}>{comment.busy ? 'Sending…' : comment.failed ? 'Send again' : 'Comment'}</button>}
           {of.kind === 'pull'
-            ? (of.page.state === 'open' || lines > 0) && <ReviewMenu page={of.page} />
+            ? (of.page.state === 'open' || ready.length > 0) && <ReviewMenu page={of.page} />
             : of.page.state === 'open'
               ? (
                 <RowMenu
@@ -78,8 +94,8 @@ export function CommentDock({ of }: { of: { kind: 'pull'; page: PullRequestDetai
   )
 }
 
-/** Speech into the comment box, with the composer's own dictation. */
-function Dictate({ input, text, draft, disabled, onText }: { input: RefObject<HTMLTextAreaElement | null>; text: string; draft: string; disabled: boolean; onText: (text: string) => void }) {
+/** Speech into a comment, with the composer's own dictation. */
+export function Dictate({ input, text, draft, disabled, onText }: { input: RefObject<HTMLTextAreaElement | null>; text: string; draft: string; disabled: boolean; onText: (text: string) => void }) {
   const dictation = useDictation({
     disabled,
     draftKey: draft,
@@ -114,9 +130,12 @@ function Dictate({ input, text, draft, disabled, onText }: { input: RefObject<HT
   )
 }
 
-function ReviewMenu({ page }: { page: PullRequestDetail }) {
+/** The review: its overall comment, its line comments, the decision, and Send. `label` names it where nothing else does. */
+function ReviewMenu({ page, label }: { page: PullRequestDetail; label?: string }) {
   const { draft, actions, mentions, viewer } = useRemarkTools()
-  const { text, verdict, lines } = usePageDraft(draft, (held) => held)
+  const text = usePageDraft(draft, (held) => held.text)
+  const verdict = usePageDraft(draft, (held) => held.verdict)
+  const { ready, left } = useReviewLines(draft)
   const { busy, failed } = useSending(draft, 'review')
   const comment = useSending(draft, 'comment')
   const [open, setOpen] = useState(false)
@@ -126,38 +145,58 @@ function ReviewMenu({ page }: { page: PullRequestDetail }) {
   const own = viewer !== null && viewer.toLowerCase() === page.author.toLowerCase()
   const chosen: ReviewVerdict = own ? 'comment' : verdict
   const choices: Array<{ verdict: ReviewVerdict; label: string; detail: string }> = [
-    { verdict: 'comment', label: 'Comment', detail: lines.length > 0 ? `With your ${lineCount(lines.length)}` : 'Without a decision' },
+    { verdict: 'comment', label: 'Comment', detail: ready.length > 0 ? `With your ${counted(ready.length, 'line comment')}` : 'Without a decision' },
     { verdict: 'approve', label: 'Approve', detail: own ? 'Not on your own pull request' : 'Counts toward merging' },
     { verdict: 'request_changes', label: 'Request changes', detail: own ? 'Not on your own pull request' : 'Says it should not merge yet' }
   ]
-  const missing = chosen === 'request_changes' && !written ? 'Say what should change' : chosen === 'comment' && !written && lines.length === 0 ? 'Write a comment first' : null
+  const missing = ready.length > MAX_REVIEW_COMMENTS
+    ? `One review takes ${MAX_REVIEW_COMMENTS} line comments. Send some with Comment now`
+    : chosen === 'request_changes' && !written ? 'Say what should change' : chosen === 'comment' && !written && ready.length === 0 ? 'Write a comment first' : null
   const send = async () => {
     if (!actions || busy || comment.busy || missing) return
-    const comments = lines.map(({ id: _id, ...line }) => line)
+    let went = ready
     const sent = await sendDraft(
-      draft, 'review', JSON.stringify([chosen, text, comments, page.headSha]),
-      (sending) => actions.change({ type: 'review', verdict: chosen, body: text, head: page.headSha, comments, send: sending }, undefined, () => true),
-      (held) => ({ ...(held.text === text ? { text: '' } : {}), verdict: 'comment', lines: held.lines.filter((line) => !lines.some(({ id }) => id === line.id)) })
+      draft, 'review', JSON.stringify([chosen, text, ready.map(({ id, body }) => [id, body])]),
+      async (sending) => {
+        let head = page.headSha
+        if (ready.length > 0) {
+          // After a push the lines are looked for first. A comment that can't go is said before anything is sent.
+          head = await placeLines(draft, actions.target, page.headSha)
+          went = readyLines(pageDraft(draft).lines).filter(({ id }) => ready.some((line) => line.id === id))
+          if (went.length < ready.length) return `The code under ${counted(ready.length - went.length, 'comment')} changed in a later push. Send it again to leave ${ready.length - went.length === 1 ? 'that one' : 'those'} out.`
+        }
+        const comments = went.map(({ path, line, startLine, side, body }) => ({ path, line, ...(startLine ? { startLine } : {}), side, body }))
+        return actions.change({ type: 'review', verdict: chosen, body: text, head, comments, send: sending }, undefined, () => true)
+      },
+      (held) => ({ ...(held.text === text ? { text: '' } : {}), verdict: 'comment', lines: held.lines.filter((line) => !went.some(({ id, body }) => id === line.id && body === line.body)) }),
+      ready.map(({ id }) => linePlace(id))
     )
-    if (sent) setOpen(false)
+    if (!sent) return
+    linesTaken(draft, went)
+    setOpen(false)
   }
+  const row = (line: PendingLineComment) => (
+    <li key={line.id}>
+      <button type="button" className="pr-review-line" title={`${line.path}, line ${line.line}`} onClick={() => { setOpen(false); setPullRequestPlace(page.identity, { view: 'files', commit: null, comment: line.id }) }}>
+        <code>{line.path.slice(line.path.lastIndexOf('/') + 1)}:{line.line}</code>
+        <span>{line.body}</span>
+      </button>
+      <button type="button" className="pr-remark-tool" title="Remove" aria-label={`Remove the comment on ${line.path} line ${line.line}`} disabled={busy} onClick={() => discardLines(draft, [line])}><X size={13} strokeWidth={2} aria-hidden="true" /></button>
+    </li>
+  )
   return (
     <>
-      <button ref={anchor} type="button" className="pr-panel-action pr-review-open" aria-haspopup="dialog" aria-expanded={open} disabled={comment.busy} onClick={() => setOpen(!open)}>
-        Review{lines.length > 0 && <span className="pr-panel-count">{lines.length}</span>}<ChevronDown size={12} strokeWidth={2} aria-hidden="true" />
+      <button ref={anchor} type="button" className={`pr-panel-action pr-review-open${label ? ' pr-send' : ''}`} aria-haspopup="dialog" aria-expanded={open} disabled={comment.busy} onClick={() => setOpen(!open)}>
+        {label ?? 'Review'}{!label && ready.length > 0 && <span className="pr-panel-count">{ready.length}</span>}<ChevronDown size={12} strokeWidth={2} aria-hidden="true" />
       </button>
-      <CardPopover open={open} anchorRef={anchor} placement="above-end" label="Review" className="pr-review" initialFocusRef={input} sizeKey={`${text.length}:${failed}:${lines.length}`} onClose={() => setOpen(false)}>
+      <CardPopover open={open} anchorRef={anchor} placement="above-end" label="Review" className="pr-review" initialFocusRef={input} sizeKey={`${text.length}:${failed}:${ready.length}:${left.length}`} onClose={() => setOpen(false)}>
         <RemarkInput label="Overall comment" value={text} busy={busy} mentions={mentions} inputRef={input} onChange={(next) => { forgetFailure(draft, 'review'); setDraftText(draft, next) }} onSend={() => void send()} />
-        {lines.length > 0 && (
-          <ul className="pr-review-lines" aria-label="Your line comments">
-            {lines.map((line) => (
-              <li key={line.id}>
-                <code title={line.path}>{line.path.slice(line.path.lastIndexOf('/') + 1)}:{line.line}</code>
-                <span title={line.body}>{line.body}</span>
-                <button type="button" className="pr-remark-tool" title="Remove" aria-label={`Remove the comment on ${line.path} line ${line.line}`} disabled={busy} onClick={() => removeLineComment(draft, line.id)}><X size={13} strokeWidth={2} aria-hidden="true" /></button>
-              </li>
-            ))}
-          </ul>
+        {ready.length > 0 && <ul className="pr-review-lines" aria-label="Your line comments">{ready.map(row)}</ul>}
+        {left.length > 0 && (
+          <>
+            <p className="pr-picker-foot">Not sent, their code changed:</p>
+            <ul className="pr-review-lines" aria-label="Line comments that are not sent">{left.map(row)}</ul>
+          </>
         )}
         <div role="radiogroup" aria-label="Decision" data-mousse-decision="">
           {choices.map((choice) => {
@@ -177,5 +216,23 @@ function ReviewMenu({ page }: { page: PullRequestDetail }) {
         </div>
       </CardPopover>
     </>
+  )
+}
+
+/** Under the files: the comments that wait for the review, while there are any. */
+export function ReviewBar({ page }: { page: PullRequestDetail }) {
+  const { draft, actions } = useRemarkTools()
+  const { ready, left } = useReviewLines(draft)
+  const { busy } = useSending(draft, 'review')
+  if (!actions || ready.length + left.length === 0) return null
+  return (
+    <div className="pr-review-bar">
+      <span className="pr-review-bar-text" role="status">
+        {ready.length > 0 && <span>{counted(ready.length)}<span className="pr-review-bar-where"> in your review</span>, not sent yet</span>}
+        {left.length > 0 && <span className="pr-panel-time">{ready.length > 0 ? `${left.length} left out, the code changed` : `${counted(left.length)} can’t be sent, the code changed`}</span>}
+      </span>
+      <button type="button" className="pr-panel-action" aria-label="Discard" title="Discard" disabled={busy} onClick={() => discardLines(draft, [...ready, ...left])}><Trash2 size={13} strokeWidth={1.8} aria-hidden="true" /><span>Discard</span></button>
+      <ReviewMenu page={page} label="Submit review" />
+    </div>
   )
 }
