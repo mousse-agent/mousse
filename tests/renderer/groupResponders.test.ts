@@ -34,6 +34,7 @@ const click = async (label: string) => {
 const addBot = async () => {
   await click('Add a bot')
   await click('Create group bot')
+  if (find('Next')) await click('Next')
 }
 const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
 const field = (label: string) =>
@@ -51,8 +52,17 @@ const pick = async (label: string, of = 'Model') => {
   const option = [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].find((o) => o.textContent === label)!
   await act(async () => option.click())
 }
+/** New bot's model, from the entry named. */
+const pickModel = async (entry: string) => {
+  const row = () => dialog()!.querySelector<HTMLElement>(`button[aria-label^="New bot's model"]`)!
+  await act(async () => row().click())
+  const option = () => [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].find((o) => o.title.includes(entry))
+  if (!option()) await act(async () => document.body.querySelector<HTMLElement>(`[role="tab"][aria-label="${entry}"]`)!.click())
+  await act(async () => option()!.click())
+  if (document.body.querySelector('[role="listbox"][aria-label="Select model"]')) await act(async () => row().click())
+}
 const dialog = () => document.body.querySelector('[role="dialog"]')
-const submit = async (label = 'Add bot') => {
+const submit = async (label = 'Create bot') => {
   await act(async () => [...dialog()!.querySelectorAll('button')].find((b) => b.textContent === label)!.click())
   await settle()
 }
@@ -92,20 +102,20 @@ afterEach(() => {
 it('adds a bot to the channel that nobody can ask yet, and says who can change that', async () => {
   await open()
   await addBot()
-  expect(dialog()!.textContent).toMatch(/Nobody can ask it at first\. Who can is chosen by the Group owner or an admin/)
+  expect(dialog()!.textContent).toMatch(/Nobody can ask it at first\. The Group owner or an admin chooses who can/)
   expect(find('Add people')).toBeUndefined()
   const revision = api.group.revision
   await type('Bot name', '  Helper ')
-  await pick('GPT mini')
-  expect(dialog()!.textContent).toContain('go to GPT mini')
+  await pickModel('OpenAI')
   await type('Instructions', 'Be brief.')
-  await act(async () => [...dialog()!.querySelectorAll('button')].find((b) => b.textContent === 'Add bot')!.click())
+  await act(async () => [...dialog()!.querySelectorAll('button')].find((b) => b.textContent === 'Create bot')!.click())
   await settle()
   expect(service.state.saves).toEqual([
     {
       groupId: 'atlas', channelId: 'general', memberId: 'mina', account: service.state.account,
       opId: expect.stringMatching(/^[0-9a-f]{32}$/), expectedRevision: revision,
-      name: 'Helper', instanceId: 'openai', model: 'mini', instructions: 'Be brief.', allowed: ['mina']
+      name: 'Helper', instanceId: 'openai', model: 'mini', instructions: 'Be brief.', allowed: ['mina'],
+      look: expect.stringMatching(/^v1(\|[a-z0-9_]+){5}$/)
     }
   ])
   expect(dialog()).toBeNull()
@@ -121,9 +131,8 @@ it('finishes a save whose answer was lost with the same request, also after the 
   await open()
   await addBot()
   await type('Bot name', 'Helper')
-  await pick('Claude Sonnet')
   service.state.loseAnswer = true
-  await act(async () => [...dialog()!.querySelectorAll('button')].find((b) => b.textContent === 'Add bot')!.click())
+  await act(async () => [...dialog()!.querySelectorAll('button')].find((b) => b.textContent === 'Create bot')!.click())
   await settle()
   expect(dialog()!.textContent).toContain('Can’t confirm yet')
   await click('Close')
@@ -144,9 +153,8 @@ it('keeps what was written when the Group changed, and saves it for the new revi
   await open()
   await addBot()
   await type('Bot name', 'Helper')
-  await pick('Claude Sonnet')
   api.group.revision = String(BigInt(api.group.revision) + 1n)
-  const submit = () => act(async () => [...dialog()!.querySelectorAll('button')].find((b) => b.textContent === 'Add bot')!.click())
+  const submit = () => act(async () => [...dialog()!.querySelectorAll('button')].find((b) => b.textContent === 'Create bot')!.click())
   await submit()
   await settle()
   expect(dialog()!.querySelector('[role="alert"]')!.textContent).toContain('This Group changed')
@@ -162,9 +170,8 @@ it('drops what was written once somebody else is signed in', async () => {
   await open()
   await addBot()
   await type('Bot name', 'Helper')
-  await pick('Claude Sonnet')
   service.state.account = 'account-jo'
-  await act(async () => [...dialog()!.querySelectorAll('button')].find((b) => b.textContent === 'Add bot')!.click())
+  await act(async () => [...dialog()!.querySelectorAll('button')].find((b) => b.textContent === 'Create bot')!.click())
   await settle()
   expect(dialog()).toBeNull()
   expect(service.state.bots.size).toBe(0)
@@ -177,14 +184,13 @@ it('closes at once when somebody else signed in while a save went unanswered', a
   await open()
   await addBot()
   await type('Bot name', 'Helper')
-  await pick('Claude Sonnet')
   const { request } = service
   ;(window as { mousse?: unknown }).mousse = { platformRequest: { request: async (method: string, input: never) => {
     if (method !== 'groups.responders.save') return request(method, input)
     service.state.account = 'account-jo'
     throw Object.assign(new Error(), { code: 'unavailable' })
   } } }
-  await act(async () => [...dialog()!.querySelectorAll('button')].find((b) => b.textContent === 'Add bot')!.click())
+  await act(async () => [...dialog()!.querySelectorAll('button')].find((b) => b.textContent === 'Create bot')!.click())
   await settle()
   expect(dialog()).toBeNull()
   await addBot()
@@ -196,13 +202,12 @@ it.each(['not_found', 'unsupported', 'limit', 'access_denied'])('lets a save tha
   await open()
   await addBot()
   await type('Bot name', 'Helper')
-  await pick('Claude Sonnet')
   const { request } = service
   ;(window as { mousse?: unknown }).mousse = { platformRequest: { request: async (method: string, input: never) => {
     if (method === 'groups.responders.save') throw Object.assign(new Error(), { code })
     return request(method, input)
   } } }
-  await act(async () => [...dialog()!.querySelectorAll('button')].find((b) => b.textContent === 'Add bot')!.click())
+  await act(async () => [...dialog()!.querySelectorAll('button')].find((b) => b.textContent === 'Create bot')!.click())
   await settle()
   expect(dialog()!.querySelector('[role="alert"]')!.textContent).toBeTruthy()
   expect(field('Bot name')!.value).toBe('Helper')
@@ -213,7 +218,6 @@ it.each(['unprotected', 'storage_unavailable'])('explains a secure storage failu
   await open()
   await addBot()
   await type('Bot name', 'Helper')
-  await pick('Claude Sonnet')
   const { request } = service
   const attempts: unknown[] = []
   ;(window as { mousse?: unknown }).mousse = { platformRequest: { request: async (method: string, input: never) => {
@@ -223,13 +227,139 @@ it.each(['unprotected', 'storage_unavailable'])('explains a secure storage failu
     }
     return request(method, input)
   } } }
-  await act(async () => [...dialog()!.querySelectorAll('button')].find((b) => b.textContent === 'Add bot')!.click())
+  await act(async () => [...dialog()!.querySelectorAll('button')].find((b) => b.textContent === 'Create bot')!.click())
   await settle()
   expect(dialog()!.querySelector('[role="alert"]')!.textContent).toContain('secure storage')
   await click('Try again')
   expect(attempts).toHaveLength(2)
   expect(attempts[1]).toEqual(attempts[0])
   expect(dialog()).toBeNull()
+})
+
+/** The service, with some calls answered by the test. */
+const answering = (own: (method: string, input: never) => Promise<unknown> | undefined) => {
+  const { request } = service
+  ;(window as { mousse?: unknown }).mousse = { platformRequest: { request: (method: string, input: never) => own(method, input) ?? request(method, input) } }
+}
+const button = (label: string) => [...dialog()!.querySelectorAll('button')].find((b) => b.textContent === label)
+const LAPTOP = { node: 'nod_laptop', name: 'Laptop' }
+const STUDIO = { node: 'nod_studio', name: 'Studio' }
+const withComputers = () => {
+  service.state.computers = [{ ...LAPTOP }, { ...STUDIO }]
+  service.state.providers.set(LAPTOP.node, [{ id: 'claude', instanceId: 'claude', label: 'Laptop Claude', models: [{ id: 'opus', label: 'Claude Opus' }] }])
+  service.state.providers.set(STUDIO.node, [{ id: 'openai', instanceId: 'openai', label: 'Studio OpenAI', models: [{ id: 'mini', label: 'GPT mini' }] }])
+}
+const LIVES_ON = 'Computer the new bot lives on'
+
+it('opens at once while the Group’s server has not answered, and keeps the look that was picked', async () => {
+  await open()
+  let answer = () => {}
+  const waits = new Promise<void>((resolve) => (answer = resolve))
+  answering((method, input) => method === 'groups.responders.choices' ? waits.then(() => service.request(method, input)) : undefined)
+  await click('Add a bot')
+  await click('Create group bot')
+  await click('Shuffle')
+  await click('Yellow')
+  await click('Next')
+  await type('Bot name', 'Helper')
+  expect(button('Create bot')!.disabled).toBe(true)
+  await act(async () => answer())
+  await settle()
+  await submit()
+  expect(service.state.saves[0].look).toMatch(/^v1\|yellow\|/)
+  expect(api.group.bots.at(-1)!.look).toBe(service.state.saves[0].look)
+})
+
+it('shows only the models of the computer picked last, whichever answers first, and creates there', async () => {
+  withComputers()
+  const held = new Map<string, () => void>()
+  answering((method, input) => {
+    const { node } = input as { node?: string }
+    if (method !== 'groups.responders.choices' || !node) return undefined
+    return new Promise<void>((resolve) => held.set(node, resolve)).then(() => service.request(method, input))
+  })
+  await open()
+  await addBot()
+  await type('Bot name', 'Helper')
+  await pick('Laptop', LIVES_ON)
+  // This computer’s model went with it.
+  expect(button('Create bot')!.disabled).toBe(true)
+  await pick('Studio', LIVES_ON)
+  await act(async () => held.get(STUDIO.node)!())
+  await settle()
+  await act(async () => held.get(LAPTOP.node)!())
+  await settle()
+  await submit()
+  expect(service.state.saves).toHaveLength(1)
+  expect(service.state.saves[0]).toMatchObject({ node: STUDIO.node, instanceId: 'openai', model: 'mini', account: service.state.account })
+})
+
+it('takes no answer of this computer for another one’s', async () => {
+  withComputers()
+  answering((method, input) => method === 'groups.responders.choices' && (input as { node?: string }).node
+    ? service.request(method, {} as never) : undefined)
+  await open()
+  await addBot()
+  await type('Bot name', 'Helper')
+  await pick('Laptop', LIVES_ON)
+  expect(button('Create bot')!.disabled).toBe(true)
+  expect(dialog()!.querySelector('[role="status"]')!.textContent).toContain('Laptop')
+})
+
+it('leaves the form open when the other computer was offline, but keeps a request that may have arrived', async () => {
+  withComputers()
+  const codes = ['peer_offline', 'timeout', 'peer_offline']
+  const asked: { opId: string; node?: string }[] = []
+  answering((method, input) => {
+    if (method !== 'groups.responders.save' || !codes.length) return undefined
+    asked.push(input)
+    return Promise.reject(Object.assign(new Error(), { code: codes.shift() }))
+  })
+  await open()
+  await addBot()
+  await type('Bot name', 'Helper')
+  await pick('Laptop', LIVES_ON)
+  await submit()
+  // Nothing was sent: it can still be changed.
+  expect(field('Bot name')!.disabled).toBe(false)
+  await submit()
+  expect(field('Bot name')!.disabled).toBe(true)
+  await click('Try again')
+  // Offline now says nothing of the request before.
+  expect(field('Bot name')!.disabled).toBe(true)
+  await click('Try again')
+  expect(dialog()).toBeNull()
+  expect(asked[1].opId).not.toBe(asked[0].opId)
+  expect(asked[2]).toEqual(asked[1])
+  expect(service.state.saves).toEqual([asked[1]])
+  expect(asked.every(({ node }) => node === LAPTOP.node)).toBe(true)
+})
+
+it('lets go of an unanswered request only when asked, as another request', async () => {
+  await open()
+  await addBot()
+  await type('Bot name', 'Helper')
+  service.state.loseAnswer = true
+  await submit()
+  expect(field('Bot name')!.disabled).toBe(true)
+  await click('Make a new request')
+  expect(field('Bot name')!.value).toBe('Helper')
+  await type('Bot name', 'Second')
+  await submit()
+  expect(service.state.saves.map(({ name }) => name)).toEqual(['Helper', 'Second'])
+  expect(service.state.saves[1].opId).not.toBe(service.state.saves[0].opId)
+})
+
+it('creates nothing once the right to add a bot is gone', async () => {
+  await open()
+  await addBot()
+  await type('Bot name', 'Helper')
+  expect(button('Create bot')!.disabled).toBe(false)
+  const view = useGroupsStore.getState().view!
+  await act(async () => useGroupsStore.setState({ view: { ...view, channel: { ...view.channel, adminsOnly: true } } }))
+  expect(button('Create bot')!.disabled).toBe(true)
+  await submit()
+  expect(service.state.saves).toEqual([])
 })
 
 it('changes, pauses and resumes its own bot, never its name', async () => {
