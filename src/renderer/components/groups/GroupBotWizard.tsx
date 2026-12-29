@@ -221,7 +221,7 @@ export function GroupBotWizard({ view, responders, onClose }: { view: GroupView;
                   {left <= 200 && ` ${left} characters left.`}
                 </GroupFact>
                 <GroupFact icon={Users}>
-                  Nobody can ask it at first. The Group owner or an admin chooses who can, and their questions use your account.
+                  Nobody can ask it at first. The Group owner or an admin chooses who can, under “Can use” in its Agent settings. Their questions use your account.
                 </GroupFact>
               </div>
             </>
