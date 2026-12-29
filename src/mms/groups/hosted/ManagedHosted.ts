@@ -1000,6 +1000,8 @@ export class ManagedHosted {
     }
     const active = new Map<string, DiscoveredSpace>()
     const seenCursors = new Set<string>()
+    /** Every Space a page named, active or not: a page that names none new is not getting anywhere. */
+    const seenSpaces = new Set<string>()
     let cursor: string | undefined
     let complete = false
 
@@ -1034,9 +1036,14 @@ export class ManagedHosted {
           return failed()
         }
       }
+      let fresh = 0
       for (const entry of items) {
         if (!(entry instanceof Map)) continue
         const spaceId = hex(entry.get(1), 16)
+        if (spaceId && !seenSpaces.has(spaceId)) {
+          seenSpaces.add(spaceId)
+          fresh++
+        }
         const state = entry.get(2)
         if (!spaceId || state !== 'active') continue
         const role = entry.get(3)
@@ -1062,7 +1069,8 @@ export class ManagedHosted {
         break
       }
       const nextCursor = hex(nextRaw, 16)
-      if (!nextCursor || seenCursors.has(nextCursor)) {
+      // There is no cap on pages, so one that brought nothing new ends the scan, as a cursor seen before does.
+      if (!nextCursor || seenCursors.has(nextCursor) || !fresh) {
         complete = false
         break
       }

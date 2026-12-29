@@ -1394,6 +1394,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     let cycle = false
     /** Pages of one Group each, far above the old cap of 32 pages. */
     let many = 0
+    let stuck = false
     let hold = false
     let heldResolve: ((reply: { status: number; body: Uint8Array }) => void) | undefined
     const transport = {
@@ -1410,6 +1411,12 @@ describe('hosted Groups through the chat Group client (D3)', () => {
           return new Promise<{ status: number; body: Uint8Array }>((resolve) => {
             heldResolve = resolve
           })
+        }
+        if (stuck) {
+          // An empty page with a cursor never seen before, each time.
+          const cursor = Buffer.alloc(16)
+          cursor.writeUInt32BE(pageCalls, 12)
+          return { status: 200, body: encodeCbor(new Map<number, CborValue>([[1, []], [2, cursor], [3, 1]])) }
         }
         if (many) {
           const at = decoded.has(1) ? Buffer.from(decoded.get(1) as Uint8Array).readUInt32BE(12) : 0
@@ -1494,6 +1501,14 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       expect(syncedInputs.at(-1)).toMatchObject({ complete: true })
       expect((syncedInputs.at(-1)!.spaces as unknown[]).length).toBe(50)
       many = 0
+
+      // Pages that name nothing new under ever new cursors end the scan, incomplete.
+      stuck = true
+      const callsBefore = pageCalls
+      await managed.sync()
+      expect(pageCalls - callsBefore).toBe(1)
+      expect(syncedInputs.at(-1)).toMatchObject({ complete: false })
+      stuck = false
 
       // 3. Stale linkGeneration discards result without calling groups.hosted.sync.
       const syncsBefore = syncedInputs.length
