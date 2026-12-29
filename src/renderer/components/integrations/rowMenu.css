@@ -39,6 +39,11 @@
 .row-menu-item.danger { color: var(--danger, #e07a8a); }
 .row-menu-item:disabled { opacity: 0.45; cursor: default; }
 
+.row-menu-item.has-icon { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.row-menu-item.has-icon svg { flex: none; color: var(--text-secondary); }
+.row-menu-item.has-icon.danger svg { color: inherit; }
+.row-menu-line { flex: none; height: 1px; margin: 4px 3px; background: var(--ui-line); }
+
 /* Two-line rows (rule 15 in settings.css): the name, then a quieter line of what it does or needs. */
 .row-menu-item.has-detail {
   display: flex;

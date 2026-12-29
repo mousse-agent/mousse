@@ -1,5 +1,5 @@
 /*
- * The pull request panel. A selected thread and a hovered row are marked with a background only,
+ * The pull request panel; its head is in pullRequestHeader.css. A selected thread and a hovered row are marked with a background only,
  * never a bar on a side or an edge; replies are set apart by indentation and a tint. Rows are 12px and tight;
  * what people wrote (descriptions, reviews, comments) is 14px and airy, on a column no wider than reads well.
  */
@@ -9,18 +9,16 @@
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px max(16px, calc((100% - 760px) / 2)) 24px;
+  padding-bottom: 24px;
   container-type: inline-size;
   font-size: 12px;
   color: var(--text-primary);
 }
 
-.pr-panel-header {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--border);
+/* What is read keeps to a column; the head goes across the panel. */
+.pr-panel-column,
+.pr-panel > .pr-panel-notice {
+  padding-inline: max(16px, calc((100% - 760px) / 2));
 }
 
 .pr-panel-repo {
@@ -30,25 +28,13 @@
   white-space: nowrap;
 }
 
-.pr-panel-title-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.pr-panel-title-icon {
-  flex: none;
-  color: var(--text-secondary);
-}
-
 /* Refresh, Open on GitHub and Back: icon-only, named by their tooltip. */
 .pr-panel-icon-btn {
   display: inline-grid;
   flex: none;
   place-items: center;
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   border: 0;
   border-radius: var(--ui-row-radius);
@@ -69,38 +55,6 @@
 .pr-panel-icon-btn:focus-visible {
   outline: none;
   background-image: var(--ui-focus-layer);
-}
-
-.pr-panel-number {
-  flex: none;
-  color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
-}
-
-.pr-panel-title {
-  flex: 1 1 auto;
-  min-width: 0;
-  margin: 0;
-  overflow: hidden;
-  font-size: 14px;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* An issue's label in its own colour, softened so it reads on a light and a dark theme. */
-.pr-panel-label {
-  flex: none;
-  max-width: 100%;
-  padding: 1px 7px;
-  overflow: hidden;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--label, var(--text-secondary)) 18%, transparent);
-  color: color-mix(in srgb, var(--label, var(--text-secondary)) 55%, var(--text-primary));
-  font-size: 11px;
-  line-height: 16px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 /* Who, which milestone and which pull request: an icon and a name; the pull request opens. */
@@ -126,32 +80,6 @@ button.pr-panel-fact {
 button.pr-panel-fact:hover {
   background: var(--ui-hover);
   color: var(--text-primary);
-}
-
-/* How old what is shown is; in a narrow panel only Refresh's tooltip says it. */
-.pr-panel-checked {
-  flex: none;
-}
-
-@container (max-width: 440px) {
-  .pr-panel-checked {
-    display: none;
-  }
-}
-
-.pr-panel-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  color: var(--text-secondary);
-}
-
-.pr-panel-branches {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .pr-panel-action,
@@ -849,20 +777,6 @@ button.pr-panel-line:hover {
 /* Holds the panel and its header actions without a box of its own. */
 .pr-panel-host {
   display: contents;
-}
-
-.pr-panel-merge {
-  height: 26px;
-}
-
-.pr-panel-action.pr-panel-menu {
-  width: 26px;
-  padding: 0;
-  justify-content: center;
-}
-
-.pr-panel-action.pr-panel-menu[aria-expanded='true'] {
-  background: var(--ui-pressed);
 }
 
 .pr-panel-create[aria-disabled='true'] {

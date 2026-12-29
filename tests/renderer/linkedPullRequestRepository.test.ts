@@ -17,6 +17,7 @@ import { useAppStore } from '../../src/renderer/stores/appStore'
 import { useGitPullRequestStore } from '../../src/renderer/stores/pullRequestStore'
 import { useGitStatusStore } from '../../src/renderer/stores/gitStatusStore'
 import type { PullRequestDetail, PullRequestIdentity, ThreadPullRequestLink } from '../../src/shared/pullRequests'
+import { plainPullRequest } from '../fixtures/pullRequestFacts'
 import type { GitStatusSnapshot, Thread } from '../../src/shared/types'
 import { qualifyId } from '../../src/shared/threadRef'
 
@@ -33,7 +34,7 @@ const pull = (nameWithOwner: string, title: string): PullRequestDetail => ({
   identity: { host: 'github.com', nameWithOwner, number: 303 },
   body: '', author: 'ada', authorAssociation: 'OWNER', headRefName: 'feature', baseRefName: 'main', headSha: 'abc1234',
   headRepository: nameWithOwner, baseRepository: nameWithOwner, isCrossRepository: false, mergeState: 'clean', reviewDecision: null,
-  reviews: [], comments: [], commentsTruncated: false, checkRuns: [], updatedAt: '2026-12-20T12:00:00Z', mergedAt: null, closedAt: null
+  reviews: [], comments: [], commentsTruncated: false, ...plainPullRequest, checkRuns: [], updatedAt: '2026-12-20T12:00:00Z', mergedAt: null, closedAt: null
 })
 const linkTo = (nameWithOwner: string, host = 'github.com'): ThreadPullRequestLink => ({
   number: 303, url: `https://github.com/${nameWithOwner}/pull/303`, host, nameWithOwner, headRefName: 'feature', baseRefName: 'main',
@@ -63,7 +64,7 @@ const show = async (link: ThreadPullRequestLink, id = 't1') => {
 }
 const card = () => host.querySelector('#card')!
 const panel = () => host.querySelector('#panel')!
-const mergeOrClose = () => [...host.querySelectorAll('.side-card-git-pr-merge, .side-card-git-pr-close, .pr-panel-merge, .pr-panel-menu')]
+const mergeHere = () => [...host.querySelectorAll('.side-card-git-pr-merge, .side-card-git-pr-close, .pr-panel-merge')]
 
 beforeEach(() => {
   inFolder = null
@@ -102,7 +103,7 @@ it.each([
   ['has another pull request of that number, ready to merge', true, null, 't1'],
   ['has another one of that number, and the folder is on a branch', true, 'work', 't1'],
   ['has another one of that number, on another computer', true, null, REMOTE]
-] as const)('a link to another repository shows that one, without Merge or Close, when the folder\'s %s', async (_name, sameNumber, onBranch, threadId) => {
+] as const)('a link to another repository shows that one, without Merge, when the folder\'s %s', async (_name, sameNumber, onBranch, threadId) => {
   inFolder = sameNumber ? pull(FOLDER_REPO, 'App change') : null
   branch = onBranch
   await show(linkTo(OTHER_REPO), threadId)
@@ -112,7 +113,7 @@ it.each([
     expect(surface.textContent).not.toContain('App change')
   }
   expect(host.querySelector('[role="alert"]')).toBeNull()
-  expect(mergeOrClose()).toEqual([])
+  expect(mergeHere()).toEqual([])
   // A thread of another computer is read with that computer's GitHub login.
   expect(view.mock.calls[0]![2]).toBe(threadId === REMOTE ? REMOTE : undefined)
   // Coming back to the window reads the same one again, never the folder's.

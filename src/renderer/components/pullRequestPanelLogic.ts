@@ -131,7 +131,7 @@ export function remarkLink(href: string | null | undefined, page: RemarkPage | n
 // Reviews
 // ---------------------------------------------------------------------------------------------
 
-export type PullRequestPanelTone = 'passing' | 'failing' | 'pending' | 'neutral'
+export type PullRequestPanelTone = 'passing' | 'failing' | 'pending' | 'neutral' | 'done'
 
 const REVIEW_LABELS: Record<PullRequestReviewVerdict, string> = {
   approved: 'Approved',
@@ -516,13 +516,14 @@ const CLOSED_REASONS = { completed: 'Closed as completed', not_planned: 'Closed 
 
 export function issueBadge(issue: Pick<IssueDetail, 'state' | 'stateReason'>): { label: string; tone: PullRequestPanelTone } {
   if (issue.state === 'open') return { label: 'Open', tone: 'passing' }
-  return { label: issue.stateReason && issue.stateReason !== 'reopened' ? CLOSED_REASONS[issue.stateReason] : 'Closed', tone: 'neutral' }
+  const reason = issue.stateReason && issue.stateReason !== 'reopened' ? issue.stateReason : null
+  return { label: reason ? CLOSED_REASONS[reason] : 'Closed', tone: reason === 'completed' ? 'done' : 'neutral' }
 }
 
 export type PullRequestBadge = { label: 'Open' | 'Draft' | 'Merged' | 'Closed'; tone: PullRequestPanelTone }
 
 export function pullRequestBadge(pullRequest: { state: 'open' | 'closed' | 'merged'; isDraft: boolean }): PullRequestBadge {
-  if (pullRequest.state === 'merged') return { label: 'Merged', tone: 'neutral' }
+  if (pullRequest.state === 'merged') return { label: 'Merged', tone: 'done' }
   if (pullRequest.state === 'closed') return { label: 'Closed', tone: 'failing' }
   return pullRequest.isDraft ? { label: 'Draft', tone: 'neutral' } : { label: 'Open', tone: 'passing' }
 }

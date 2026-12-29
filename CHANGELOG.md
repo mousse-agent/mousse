@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- You can now change a GitHub pull request or issue from its tab: labels, reviewers, assignees, title, description, draft, close and reopen.
+- The Pull request tab now says why a pull request can't merge yet, and has Update branch when it is behind.
 - GitHub issue links now open in Mousse, in the same tab as pull requests. Hold Ctrl or Cmd to open one in your browser.
 - The Pull request tab is easier to read. The text is bigger with more space, comments show at once, and long ones are cut with a button to show the rest.
 - The Pull request tab keeps your place when you look at another tab. It also refreshes by itself while checks run, and says when it last did.

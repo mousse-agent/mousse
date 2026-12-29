@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { MoreHorizontal, type IconComponent } from '../../lib/icons'
 import { FloatingPortal, useFloatingPosition, type FloatingPlacement } from '../../lib/floatingLayer'
 import './rowMenu.css'
@@ -18,6 +18,9 @@ export interface RowMenuItem {
   testId?: string
   /** A second, quieter line under the label: what the item does, or what it needs first. */
   detail?: string
+  icon?: IconComponent
+  /** A line above it sets it apart from the items before. */
+  separated?: boolean
 }
 
 /**
@@ -87,11 +90,10 @@ export function RowMenu({ label, items, disabled, buttonClassName = 'settings-ic
     </button>
     {open && <FloatingPortal>
       <div ref={panelRef} className="row-menu" role="menu" aria-label={label} style={style}>
-        {items.map((item) => <button
-          key={item.label}
+        {items.map((item) => <Fragment key={item.label}>{item.separated && <div className="row-menu-line" role="separator" />}<button
           type="button"
           role="menuitem"
-          className={`row-menu-item${item.danger ? ' danger' : ''}${item.detail ? ' has-detail' : ''}`}
+          className={`row-menu-item${item.danger ? ' danger' : ''}${item.detail ? ' has-detail' : item.icon ? ' has-icon' : ''}`}
           // An item with a detail line stays focusable while unavailable, so its need is read out.
           disabled={item.disabled && !item.detail}
           aria-disabled={item.disabled && item.detail ? true : undefined}
@@ -100,7 +102,7 @@ export function RowMenu({ label, items, disabled, buttonClassName = 'settings-ic
           data-testid={item.testId}
           aria-label={item.ariaLabel}
           onClick={() => { if (item.disabled) return; setOpen(false); buttonRef.current?.focus(); item.onSelect() }}
-        >{item.detail ? <><span className="row-menu-item-label">{item.label}</span><span className="row-menu-item-detail">{item.detail}</span></> : item.label}</button>)}
+        >{item.detail ? <><span className="row-menu-item-label">{item.label}</span><span className="row-menu-item-detail">{item.detail}</span></> : item.icon ? <><item.icon size={14} aria-hidden="true" />{item.label}</> : item.label}</button></Fragment>)}
       </div>
     </FloatingPortal>}
   </>

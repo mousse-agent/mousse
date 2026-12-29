@@ -1,0 +1,570 @@
+/*
+ * The head of a pull request's or issue's page: its title and tools, where it stands, labels and people, and the strip
+ * that says whether it can merge. It goes across the panel. In a narrow panel (`pr-head-narrow`) the state moves up
+ * beside the tools and the title gets a row of its own; what `pr-head-wide` marks is left out there.
+ */
+
+.pr-panel-header {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 20px 12px;
+  border-bottom: 1px solid var(--ui-line);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+}
+
+.pr-head-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pr-panel-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  padding: 2px 0;
+  overflow-wrap: anywhere;
+  color: var(--text-primary);
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 24px;
+}
+
+.pr-panel-number {
+  flex: none;
+  color: var(--ui-faint);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.pr-head-tools {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.pr-panel-icon-btn.pr-panel-menu[aria-expanded='true'] {
+  background: var(--ui-pressed);
+  color: var(--text-primary);
+}
+
+.pr-panel-merge {
+  height: 28px;
+  margin-left: 4px;
+  font-size: 12.5px;
+}
+
+.pr-head-meta,
+.pr-head-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  min-width: 0;
+}
+
+.pr-head-state {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+}
+
+.pr-head-narrow {
+  display: none;
+}
+
+.pr-head-state[data-tone='passing'],
+.pr-head-size [data-tone='passing'] {
+  color: var(--success);
+}
+
+.pr-head-state[data-tone='failing'],
+.pr-head-size [data-tone='failing'] {
+  color: var(--danger);
+}
+
+.pr-head-state[data-tone='done'] {
+  color: var(--hue-1);
+}
+
+.pr-head-branches,
+.pr-head-into {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.pr-head-into {
+  flex: none;
+  max-width: 60%;
+}
+
+.pr-head-branches code {
+  min-width: 0;
+  padding: 1px 6px;
+  overflow: hidden;
+  border-radius: 5px;
+  background: var(--ui-hover);
+  color: var(--text-secondary);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pr-head-size {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.pr-head-checked {
+  margin-left: auto;
+}
+
+.pr-head-caption {
+  flex: none;
+  color: var(--ui-faint);
+}
+
+.pr-head-labels,
+.pr-head-people,
+.pr-head-links {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pr-head-links {
+  color: var(--text-primary);
+}
+
+/* The plus of a picker, and the other small icon buttons between words. */
+.pr-head-add {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--ui-row-radius);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.pr-head-add:hover,
+.pr-head-add[aria-expanded='true'] {
+  background: var(--ui-hover);
+  color: var(--text-primary);
+}
+
+.pr-head-add:focus-visible,
+.pr-picker-option:focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
+}
+
+/* A label in its own colour, softened so it reads on a light and a dark theme. */
+.pr-panel-label {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  max-width: 220px;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--label, var(--text-secondary)) 18%, transparent);
+  color: color-mix(in srgb, var(--label, var(--text-secondary)) 45%, var(--text-primary));
+  font-size: 12px;
+}
+
+.pr-label-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pr-label-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--label, var(--text-secondary)) 85%, var(--text-primary));
+}
+
+/* A person: the initial in a quiet colour of their own, and at its corner where their review stands. */
+.pr-person {
+  position: relative;
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--chat-hue) 28%, var(--pane-surface, var(--bg-primary)));
+  color: color-mix(in srgb, var(--chat-hue) 45%, var(--text-primary));
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.pr-person-mark {
+  position: absolute;
+  right: -4px;
+  bottom: -3px;
+  display: grid;
+  place-items: center;
+  width: 12px;
+  height: 12px;
+  border: 1.5px solid var(--pane-surface, var(--bg-primary));
+  border-radius: 50%;
+  background: var(--text-secondary);
+  color: var(--pane-surface, var(--bg-primary));
+}
+
+.pr-person-mark[data-mark='approved'] {
+  background: var(--success);
+}
+
+.pr-person-mark[data-mark='changes'] {
+  background: var(--danger);
+}
+
+/* A verdict on an older commit: the same mark, hollow. */
+.pr-person-mark[data-outdated] {
+  background: var(--pane-surface, var(--bg-primary));
+  box-shadow: inset 0 0 0 1px currentcolor;
+  color: var(--success);
+}
+
+.pr-person-mark[data-mark='changes'][data-outdated] {
+  color: var(--danger);
+}
+
+.pr-head-people .pr-person {
+  margin-right: 2px;
+}
+
+/* ---------- the one row over the page ---------- */
+
+/* It takes no room, so the page under it never moves when it comes and goes. */
+.pr-head-bar {
+  position: sticky;
+  z-index: 3;
+  top: 0;
+  height: 0;
+}
+
+.pr-head-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 20px;
+  border-bottom: 1px solid var(--ui-line);
+  background: var(--pane-surface, var(--bg-primary));
+  font-size: 13px;
+  animation: pr-head-bar-in 120ms ease;
+}
+
+.pr-head-bar > .pr-panel-confirm {
+  padding: 0 20px 12px;
+  border-bottom: 1px solid var(--ui-line);
+  background: var(--pane-surface, var(--bg-primary));
+}
+
+.pr-head-bar > .pr-panel-note,
+.pr-head-bar > .pr-panel-error {
+  margin: 0;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--ui-line);
+  background: var(--pane-surface, var(--bg-primary));
+}
+
+.pr-head-bar-title {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@keyframes pr-head-bar-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pr-head-bar-row {
+    animation: none;
+  }
+}
+
+/* The Merge or Close confirmation sits under the head. */
+.pr-panel-confirm .side-card-git-pr-confirm {
+  margin: 0;
+  padding: 10px 0 0;
+}
+
+/* ---------- whether it can merge ---------- */
+
+.pr-head-strip {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 36px;
+  margin-top: 12px;
+  padding: 4px 5px 4px 12px;
+  border-radius: 9px;
+  background: var(--ui-hover);
+  font-size: 13px;
+}
+
+.pr-head-strip > svg {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.pr-head-strip[data-tone='ready'] > svg {
+  color: var(--success);
+}
+
+.pr-head-strip[data-tone='blocked'] > svg {
+  color: var(--warning);
+}
+
+.pr-head-strip[data-tone='conflict'] > svg {
+  color: var(--danger);
+}
+
+.pr-head-strip-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 4px 0;
+  overflow-wrap: anywhere;
+}
+
+.pr-head-strip .pr-panel-action {
+  font-size: 12.5px;
+}
+
+/* ---------- pickers ---------- */
+
+.pr-picker {
+  width: min(264px, calc(100vw - 16px));
+  font-size: 12.5px;
+}
+
+.pr-picker-list {
+  max-height: 260px;
+}
+
+.pr-picker-group + .pr-picker-group {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--ui-line);
+}
+
+.pr-picker-title {
+  margin: 0;
+  padding: 4px var(--ui-menu-row-x) 2px;
+  color: var(--ui-faint);
+  font-size: 11.5px;
+}
+
+.side-card-git-option.pr-picker-option {
+  justify-content: flex-start;
+  height: 28px;
+}
+
+/* The tick says it; a filled row would only shout. */
+.side-card-git-option.pr-picker-option[aria-selected='true']:not([data-active='true']) {
+  background: transparent;
+}
+
+.side-card-git-option.pr-picker-option[aria-selected='true'][data-active='true'] {
+  background: var(--ui-hover);
+}
+
+.pr-picker-option[aria-disabled='true'] {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.side-card-git-option .pr-person,
+.side-card-git-option .pr-person-mark {
+  overflow: visible;
+}
+
+.side-card-git-option .pr-person-mark svg {
+  color: inherit;
+}
+
+.pr-picker-tick {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 14px;
+}
+
+.pr-picker-name {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.pr-picker-note {
+  flex: none;
+  color: var(--ui-faint);
+  font-size: 12px;
+}
+
+.pr-picker-foot {
+  margin: 4px 0 0;
+  padding: 6px var(--ui-menu-row-x) 4px;
+  border-top: 1px solid var(--ui-line);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.pr-picker-foot.pr-picker-error {
+  color: var(--danger);
+}
+
+/* ---------- editing the title and description ---------- */
+
+.pr-edit-open {
+  margin-left: auto;
+}
+
+.pr-edit-title,
+.pr-edit-body {
+  box-sizing: border-box;
+  border: 1px solid var(--ui-line-strong);
+  border-radius: var(--ui-control-radius);
+  background: var(--ui-raised);
+  color: var(--text-primary);
+  font: inherit;
+  outline: none;
+}
+
+.pr-edit-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 30px;
+  padding: 0 9px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.pr-edit-body {
+  display: block;
+  width: 100%;
+  min-height: 160px;
+  max-height: 60vh;
+  padding: 9px 11px;
+  font-size: 13.5px;
+  line-height: 1.55;
+  field-sizing: content;
+  resize: vertical;
+}
+
+.pr-edit-title:focus,
+.pr-edit-body:focus {
+  border-color: rgba(var(--accent-rgb), 0.55);
+}
+
+.pr-edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.pr-edit-actions .pr-panel-action {
+  height: 28px;
+  padding: 0 12px;
+  font-size: 12.5px;
+}
+
+.pr-edit-save {
+  background: var(--ui-pressed);
+  font-weight: 600;
+}
+
+/* ---------- a narrow panel ---------- */
+
+/* The counts of files and commits are also in the tooltip of the size beside them. */
+@container (max-width: 900px) {
+  .pr-head-counts {
+    display: none;
+  }
+}
+
+@container (max-width: 480px) {
+  .pr-head-wide {
+    display: none;
+  }
+
+  .pr-head-narrow {
+    display: inline-flex;
+    min-height: 28px;
+  }
+
+  .pr-panel-header {
+    gap: 5px;
+    padding: 8px 14px 10px;
+  }
+
+  .pr-head-top {
+    flex-wrap: wrap;
+    align-items: center;
+    row-gap: 2px;
+  }
+
+  .pr-panel-title,
+  .pr-edit-title {
+    flex-basis: 100%;
+    order: 1;
+    font-size: 15px;
+    line-height: 21px;
+  }
+
+  .pr-head-bar-row {
+    padding-inline: 14px;
+  }
+
+  .pr-head-strip-why {
+    display: inline-block;
+  }
+
+  .pr-head-strip-why::first-letter {
+    text-transform: uppercase;
+  }
+
+  .pr-head-facts {
+    column-gap: 10px;
+  }
+
+  /* Faces need no caption here; an empty list keeps the word, or its plus would say nothing. */
+  .pr-head-people:not([data-empty]) .pr-head-caption:first-child {
+    display: none;
+  }
+
+  .pr-head-labels {
+    margin-right: auto;
+  }
+}

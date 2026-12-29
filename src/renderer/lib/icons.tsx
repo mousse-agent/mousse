@@ -99,6 +99,7 @@ import GithubIcon from '@hugeicons/core-free-icons/GithubIcon'
 import GitMergeIcon from '@hugeicons/core-free-icons/GitMergeIcon'
 import GitPullRequestIcon from '@hugeicons/core-free-icons/GitPullRequestIcon'
 import GitPullRequestClosedIcon from '@hugeicons/core-free-icons/GitPullRequestClosedIcon'
+import GitPullRequestDraftIcon from '@hugeicons/core-free-icons/GitPullRequestDraftIcon'
 import Globe02Icon from '@hugeicons/core-free-icons/Globe02Icon'
 import ArrowExpandDiagonal01Icon from '@hugeicons/core-free-icons/ArrowExpandDiagonal01Icon'
 import GridViewIcon from '@hugeicons/core-free-icons/GridViewIcon'
@@ -318,6 +319,7 @@ export const GitHub = /* @__PURE__ */ createIcon('GitHub', GithubIcon)
 export const GitMerge = /* @__PURE__ */ createIcon('GitMerge', GitMergeIcon)
 export const GitPullRequest = /* @__PURE__ */ createIcon('GitPullRequest', GitPullRequestIcon)
 export const GitPullRequestClosed = /* @__PURE__ */ createIcon('GitPullRequestClosed', GitPullRequestClosedIcon)
+export const GitPullRequestDraft = /* @__PURE__ */ createIcon('GitPullRequestDraft', GitPullRequestDraftIcon)
 export const Globe = /* @__PURE__ */ createIcon('Globe', Globe02Icon)
 export const Maximize = /* @__PURE__ */ createIcon('Maximize', ArrowExpandDiagonal01Icon)
 export const FullScreen = /* @__PURE__ */ createIcon('FullScreen', FullScreenIcon)

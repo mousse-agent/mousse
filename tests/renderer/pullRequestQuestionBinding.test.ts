@@ -9,6 +9,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { GitPullRequestInfo, GitPullRequestLookup, PullRequestDetail, PullRequestMergeMethod } from '../../src/shared/pullRequests'
 import type { GitStatusSnapshot } from '../../src/shared/types'
+import { plainPullRequest } from '../fixtures/pullRequestFacts'
 
 const merge = vi.fn(async (_target: unknown, _headSha?: string, method?: PullRequestMergeMethod) => ({ method }))
 const close = vi.fn(async () => ({}))
@@ -66,6 +67,7 @@ const detail = (number: number, repo: string, headSha: string) => ({
   reviews: [],
   comments: [],
   commentsTruncated: false,
+  ...plainPullRequest,
   checkRuns: [],
   updatedAt: '2026-10-26T12:00:00Z',
   mergedAt: null,

@@ -1,6 +1,6 @@
 import { memo, useLayoutEffect, useMemo, useRef, type FocusEvent, type ReactNode } from 'react'
 import type { PullRequestComment } from '../../shared/pullRequests'
-import { ArrowLeft, ExternalLink, RefreshCw, type GitPullRequest } from '../lib/icons'
+import { ExternalLink, Pencil } from '../lib/icons'
 import { PullRequestMarkdown, openExternalUrl } from './PullRequestMarkdown'
 import { useKept } from './pullRequestPanelMemory'
 import { PANEL_LIMITS, commentText, relativeTime, showFirst, showLast } from './pullRequestPanelLogic'
@@ -49,72 +49,13 @@ export function LimitedList<T>({
   )
 }
 
-/** The panel's heading, of a pull request and of an issue alike: number, title, Refresh and Open on GitHub, with `children` under them. */
-export function PanelHeader({ page, icon: Glyph, checked, refreshing, onRefresh, onBack, actions, children }: {
-  page: { number: number; title: string; url: string }
-  icon: typeof GitPullRequest
-  /** "checked 4m ago": how old what is shown is. */
-  checked: string | null
-  refreshing: boolean
-  onRefresh: () => void
-  /** Back to the thread's own pull request, for one opened from a link. */
-  onBack: (() => void) | null
-  /** Merge… and the overflow menu of an open pull request. */
-  actions?: ReactNode
-  children: ReactNode
-}) {
-  return (
-    <header className="pr-panel-header">
-      <div className="pr-panel-title-row">
-        {onBack ? (
-          <button
-            type="button"
-            className="pr-panel-icon-btn"
-            onClick={onBack}
-            title="Back to this thread’s pull request"
-            aria-label="Back to this thread’s pull request"
-          >
-            <ArrowLeft size={14} strokeWidth={2} aria-hidden="true" />
-          </button>
-        ) : (
-          <Glyph size={15} strokeWidth={1.8} aria-hidden="true" className="pr-panel-title-icon" />
-        )}
-        <span className="pr-panel-number">#{page.number}</span>
-        <h2 className="pr-panel-title" title={page.title}>{page.title}</h2>
-        {checked && <span className="pr-panel-time pr-panel-checked">{checked}</span>}
-        <button
-          type="button"
-          className="pr-panel-icon-btn"
-          onClick={onRefresh}
-          disabled={refreshing}
-          aria-busy={refreshing}
-          title={refreshing ? 'Refreshing…' : checked ? `Refresh (${checked})` : 'Refresh'}
-          aria-label={refreshing ? 'Refreshing' : 'Refresh'}
-        >
-          <RefreshCw size={14} strokeWidth={2} aria-hidden="true" {...(refreshing ? { className: 'pr-panel-spin' } : {})} />
-        </button>
-        <button
-          type="button"
-          className="pr-panel-icon-btn"
-          onClick={() => openExternalUrl(page.url)}
-          title="Open on GitHub"
-          aria-label="Open on GitHub"
-        >
-          <ExternalLink size={14} strokeWidth={2} aria-hidden="true" />
-        </button>
-        {actions}
-      </div>
-      {children}
-    </header>
-  )
-}
-
-export function Section({ title, count, children }: { title: string; count?: string | number; children?: ReactNode }) {
+export function Section({ title, count, action, children }: { title: string; count?: string | number; action?: ReactNode; children?: ReactNode }) {
   return (
     <section className="pr-panel-section" aria-label={title}>
       <h3 className="pr-panel-section-title">
         {title}
         {count !== undefined && <span className="pr-panel-count">{count}</span>}
+        {action}
       </h3>
       {children}
     </section>
@@ -177,11 +118,16 @@ function Clipped({ name, children }: { name: string; children: ReactNode }) {
   )
 }
 
-/** The description, whole; nothing for one with no words. */
-export function Description({ of }: { of: { body: string; bodyTruncated?: boolean; url: string } }) {
+/** The description, whole, with Edit where it can be changed; nothing for one with no words. */
+export function Description({ of, onEdit }: { of: { body: string; bodyTruncated?: boolean; url: string }; onEdit: (() => void) | null }) {
   if (!commentText(of.body)) return null
+  const edit = onEdit && (
+    <button type="button" className="pr-head-add pr-edit-open" title="Edit title and description" aria-label="Edit title and description" onClick={onEdit}>
+      <Pencil size={14} strokeWidth={1.8} aria-hidden="true" />
+    </button>
+  )
   return (
-    <Section title="Description">
+    <Section title="Description" action={edit}>
       <Body text={of.body} truncated={of.bodyTruncated === true} url={of.url} />
     </Section>
   )

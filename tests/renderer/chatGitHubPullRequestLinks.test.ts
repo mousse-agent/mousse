@@ -12,6 +12,7 @@ import { Markdown } from '../../src/renderer/chat/components/agent-elements/mark
 import { PullRequestPanel } from '../../src/renderer/components/PullRequestPanel'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { useGitPullRequestStore } from '../../src/renderer/stores/pullRequestStore'
+import { plainPullRequest } from '../fixtures/pullRequestFacts'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -50,6 +51,7 @@ function sampleDetail(identity: PullRequestIdentity, title: string): PullRequest
       path: null, line: null, startLine: null, side: null, inReplyTo: null
     }],
     commentsTruncated: false,
+    ...plainPullRequest,
     checkRuns: [{ name: 'CI', state: 'passing', url: null }],
     updatedAt: '2026-11-24T00:00:00Z',
     mergedAt: null,
