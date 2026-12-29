@@ -208,7 +208,7 @@ function AgentSettings({ view, bot, page }: { view: GroupView; bot: GroupBot; pa
                 disabled={!!responders.busy || (paused && locked)}
                 onClick={() => {
                   setPicked(undefined)
-                  void (paused ? responders.resume(mine) : responders.pause(mine))
+                  void (paused ? responders.resume(settings.latest ?? mine) : responders.pause(mine))
                 }}
               >
                 {paused ? <Play size={15} aria-hidden /> : <Pause size={15} aria-hidden />}

@@ -454,6 +454,29 @@ it.each(['stale_revision', 'unsupported', 'access_denied'])('goes back to the mo
   expect([talk().value, talk().disabled]).toEqual(['claude/sonnet', false])
 })
 
+it('keeps a change that was saved when another follows before the bots are read again', async () => {
+  notes()
+  await open()
+  await click('Agent settings of Notes')
+  const { request } = service
+  const held: (() => void)[] = []
+  let saved = false
+  ;(window as { mousse?: unknown }).mousse = { platformRequest: { request: async (method: string, input: never) => {
+    const answer = await request(method, input)
+    if (method === 'groups.responders.save') saved = true
+    if (method === 'groups.responders.list' && saved) await new Promise<void>((resolve) => held.push(resolve))
+    return answer
+  } } }
+  await pickTalk('openai/mini')
+  expect(talk().value).toBe('openai/mini')
+  await editInstructions('New')
+  await click('Save')
+  expect(service.state.saves[1]).toMatchObject({ instanceId: 'openai', model: 'mini', instructions: 'New' })
+  await act(async () => held.splice(0).forEach((answer) => answer()))
+  await click('Back')
+  expect(talk().value).toBe('openai/mini')
+})
+
 it('turns a paused bot on only when told that a change does', async () => {
   notes('paused')
   await open()
