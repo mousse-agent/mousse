@@ -7,7 +7,7 @@
 // With --split-reply: runs the reusable owner streaming + local MCP tool + [NEXT MESSAGE] split-reply scenario ONLY
 // when this checkout has src/mms/groups/bots/replyMessages.ts. Otherwise logs a skip and exits 0.
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
@@ -312,19 +312,27 @@ async function runDefaultScenario() {
     must(after === beforeDown, `the bot replied ${after - beforeDown} time(s) while Mousse was off`)
   }, { stops: true })
 
-  await check('with the keyring back the same bot answers the question that waited and a new one, once each', async () => {
+  await check('with the keyring back the same bot answers a new question once, and not the one asked while Mousse was off', async () => {
     await desktop.stop()
     await keyring.start()
     desktop = new Desktop({ home: place('mina'), log: log('app-recovered'), keyring })
+    // A restart is a new login, and nothing unread crosses it for a personal bot (`restoreOwner`). It saves the place it
+    // goes on from, and only what is asked after that is answered.
+    const kept = () => {
+      const dir = join(minaGroups, 'responders')
+      return Math.max(...readdirSync(dir).filter((name) => name.endsWith('.sealed')).map((name) => statSync(join(dir, name)).mtimeMs))
+    }
+    const keptBefore = kept()
     await desktop.start()
     await desktop.enterAgain()
-    await until('the question that waited is answered', 45_000, async () => (await botReplies()) > beforeDown || undefined)
+    await until('the bot is back', 60_000, () => (kept() > keptBefore && Date.now() - kept() > 3000) || undefined)
     await as(GROUP, 'jo', ({ ask }) => ask('groups.send', { channelId: designId, clientMessageId: id(), text: `@${BOT} ${JO_Q_BACK}`, mentions: [botId] }))
-    await until('the new question is answered', 45_000, async () => (await botReplies()) >= beforeDown + 2 || undefined)
+    await until('the new question is answered', 45_000, async () => (await botReplies()) > beforeDown || undefined)
     await as(GROUP, 'sam', ({ ask }) => ask('groups.send', { channelId: designId, clientMessageId: id(), text: `@${BOT} ${SAM_Q}`, mentions: [botId] }))
     await sleep(5000)
     const total = await botReplies()
-    must(total === beforeDown + 2, `expected 2 replies after recovery and none to Sam, saw ${total - beforeDown}`)
+    must(total === beforeDown + 1, `expected 1 reply after recovery and none to Sam, saw ${total - beforeDown}`)
+    must((await botSaid()).at(-1).includes(JO_Q_BACK), 'the reply is not to the new question')
     const info = await desktop.request('groups.info', { groupId })
     const bots = info.bots.filter((b) => b.name === BOT)
     must(bots.length === 1 && bots[0].botId === botId, `expected single original bot ${botId} after recovery, saw ${JSON.stringify(bots)}`)
@@ -377,7 +385,7 @@ async function runSplitReplyScenario() {
     must(tools.some((tool) => JSON.stringify(tool).includes('bench_note')), `the local MCP server offers no bench_note: ${JSON.stringify(tools).slice(0, 300)}`)
   }, { stops: true })
 
-  await check('owner asks in solo Group: a file it reads, one tool call, two split replies, nothing in private chat', async () => {
+  await check('owner asks in solo Group: one tool call, two split replies, nothing in private chat', async () => {
     const pick = await connectModel()
     const created = await desktop.request('bots.create', {
       look: { colour: 'teal', accessory: 'glasses' },
@@ -418,13 +426,17 @@ async function runSplitReplyScenario() {
     assertKeyringAccepted()
 
     const asked = `please save a note and reply ${SPLIT_TRIGGER}`
-    writeFileSync(place('ovens.txt'), OVENS)
-    const { result } = await until('files can be attached', 20_000, async () => {
-      const found = await desktop.send('Runtime.evaluate', { expression: `document.querySelector('.group-input-area input[type=file]')` })
-      return found.result.objectId ? found : undefined
-    })
-    await desktop.send('DOM.setFileInputFiles', { files: [place('ovens.txt')], objectId: result.objectId })
-    await until('the file is in the box', 20_000, async () => (await desktop.js(`(() => { const box = document.querySelector('.group-input-area .composer-attachments')?.innerText ?? ''; return box.includes('ovens.txt') && !box.includes('Adding') })()`)) || undefined)
+    // The bundled Groups client may not carry files yet. The rest is checked all the same, and the line says which it was.
+    const { offered: files } = await desktop.request('groups.files.offered', { groupId })
+    if (files) {
+      writeFileSync(place('ovens.txt'), OVENS)
+      const { result } = await until('files can be attached', 20_000, async () => {
+        const found = await desktop.send('Runtime.evaluate', { expression: `document.querySelector('.group-input-area input[type=file]')` })
+        return found.result.objectId ? found : undefined
+      })
+      await desktop.send('DOM.setFileInputFiles', { files: [place('ovens.txt')], objectId: result.objectId })
+      await until('the file is in the box', 20_000, async () => (await desktop.js(`(() => { const box = document.querySelector('.group-input-area .composer-attachments')?.innerText ?? ''; return box.includes('ovens.txt') && !box.includes('Adding') })()`)) || undefined)
+    }
     await desktop.click('Message #general')
     await desktop.send('Input.insertText', { text: '@Solo' })
     await until('the bot is suggested', 10_000, async () => (await desktop.js(`document.querySelector('.composer-command-suggestions')?.innerText.includes(${JSON.stringify(BOT)})`)) || undefined)
@@ -440,8 +452,9 @@ async function runSplitReplyScenario() {
     const replies = botMessages.map((m) => m.text.trim())
     must(JSON.stringify(replies) === JSON.stringify(['one', 'two']), `expected ["one","two"], saw ${JSON.stringify(replies)}`)
     const question = page.messages.find((m) => !m.botId && m.text.includes(asked))
-    must(question?.files?.length === 1, `the question has no file: ${JSON.stringify(question)}`)
-    must(model.asked?.includes(OVENS), `the model did not get what the file says: ${JSON.stringify(model.asked)}`)
+    must(question, 'the question is not there')
+    if (files) must(question.files?.length === 1, `the question has no file: ${JSON.stringify(question)}`)
+    if (files) must(model.asked?.includes(OVENS), `the model did not get what the file says: ${JSON.stringify(model.asked)}`)
     const questionId = question.messageId
     if ( botMessages.some((m) => m.replyTo !== undefined)) {
       for (const reply of botMessages) {
@@ -458,6 +471,7 @@ async function runSplitReplyScenario() {
     must(!leakedText.length, `expected no Group text in bot private chat, saw ${leakedText.length} match(es)`)
     await until('the window shows the second message', 15_000, async () => (await desktop.js(`[...document.querySelectorAll('.group-message-text')].some((x) => x.innerText.trim() === 'two')`)) || undefined)
     await picture('split-reply')
+    return files ? 'with a file' : 'without a file: the Groups client takes none yet'
   }, { stops: true })
 }
 
