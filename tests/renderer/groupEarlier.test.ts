@@ -398,6 +398,8 @@ it('asks for nothing when the browser moves the view because something above it 
 
 /** Scrolls up page by page, to the first message there is unless `pages` says how far. */
 async function readBack(pages = 60) {
+  // Offered once what is shown was read to its end.
+  await until(() => expect(control('Earlier messages')).toBeDefined())
   for (; pages && control('Earlier messages'); pages--) {
     const first = shown()[0]
     await scrollTo(200)
