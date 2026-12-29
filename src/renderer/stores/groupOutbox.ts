@@ -1,4 +1,5 @@
 import { createStore } from 'zustand/vanilla'
+import type { GroupDraftFile } from '../../shared/groupFiles'
 import { GROUP_SEND_NOT_TAKEN, GROUP_SEND_PASSING, type GroupPage, type GroupReceipt, type GroupSend, type GroupUnsentList } from '../../shared/groups'
 
 type Message = GroupPage['messages'][number]
@@ -30,6 +31,8 @@ export type Outgoing = {
   saved?: true
   /** It was given up, and what is kept does not say so yet: after a restart it would be sent by itself. */
   loose?: true
+  /** The list of its files does not fit one signed record: the same message never goes. */
+  tooManyFiles?: true
   /** Its place among the messages of its channel. */
   order: number
   /** Whose Groups these were when it was written, and what its Group and channel were called. */
@@ -229,6 +232,8 @@ export function createGroupOutbox(
         const { input, maybe, saved } = message
         const id = input.clientMessageId
         let code: string | undefined = 'offline'
+        // It failed while its files were uploaded: the message itself never went out.
+        let before = false
         const expired = () => Date.now() - message.since >= GIVE_UP_MS
         if (!held && !store.getState().missing.has(channel) && !refusing.has(input.groupId) && !refusing.has(channel) && port.online() && !(message.waited && expired())) {
           change(channel, id, { maybe: true })
@@ -248,6 +253,7 @@ export function createGroupOutbox(
             }
           } catch (error) {
             code = (error as { code?: string } | null)?.code
+            before = (error as { uploading?: boolean } | null)?.uploading === true
           } finally {
             // However it ended, no attempt takes this long: the computer slept meanwhile.
             if (Date.now() - started >= 2 * GIVE_UP_MS) waitedAll(channel)
@@ -264,10 +270,10 @@ export function createGroupOutbox(
           }
           // A conflict says nothing about the first attempt, not even when the message is there without its mention. One
           // that MMS holds (`held`) was refused in an attempt whose answer did not come here.
-          if (GROUP_SEND_NOT_TAKEN.has(code) || !(GROUP_SEND_PASSING.has(code) || code === 'id_conflict' || code === 'held')) change(channel, id, { maybe })
+          if (before || GROUP_SEND_NOT_TAKEN.has(code) || !(GROUP_SEND_PASSING.has(code) || code === 'id_conflict' || code === 'held')) change(channel, id, { maybe })
         }
         if (!GROUP_SEND_PASSING.has(code) || expired()) {
-          change(channel, id, { state: 'failed' })
+          change(channel, id, { state: 'failed', ...(code === 'limit' && input.files ? { tooManyFiles: true as const } : {}) })
           tries = 0
           const unclear = !!find(channel, id)?.maybe
           if (saved) giveUp(channel, id, unclear)
@@ -397,7 +403,7 @@ export function createGroupOutbox(
         if (failed?.state !== 'failed') return
         put(channel, [
           ...list(channel).filter((m) => m !== failed),
-          { ...failed, state: 'queued', order: Date.now(), since: Date.now(), before: undefined, waited: false, loose: undefined }
+          { ...failed, state: 'queued', order: Date.now(), since: Date.now(), before: undefined, waited: false, loose: undefined, tooManyFiles: undefined }
         ])
         void run(channel)
       }
@@ -540,6 +546,8 @@ export type TimelineRow<M extends Message = Message> = {
   mentions?: readonly string[]
   /** Set while the message is not confirmed. */
   outgoing?: Outgoing
+  /** The files of a message written in this window, which it can show without reading them back. */
+  files?: readonly GroupDraftFile[]
 }
 
 /** The channel's history with the messages written here in place. One is the server's copy only by the ID it was confirmed with. */
@@ -554,7 +562,8 @@ export function groupTimeline<M extends Message>(
     return {
       key: mine?.clientMessageId ?? message.messageId,
       message,
-      mentions: message.mentions ?? mine?.mentions
+      mentions: message.mentions ?? mine?.mentions,
+      files: mine?.files
     }
   })
   const shown = new Set(history.map((m) => m.messageId))
@@ -563,14 +572,14 @@ export function groupTimeline<M extends Message>(
     return index < 0 ? rows.length : index
   }
   for (const m of outgoing) {
-    const { clientMessageId: key, text, mentions } = m.input
+    const { clientMessageId: key, text, mentions, files } = m.input
     if (m.state === 'sent') {
       if (shown.has(m.messageId!)) continue
       const message = { messageId: m.messageId!, sequence: m.sequence!, memberId: myMemberId, text }
-      rows.splice(at(m.sequence!), 0, { key, message, mentions })
+      rows.splice(at(m.sequence!), 0, { key, message, mentions, files })
       continue
     }
-    const row = { key, message: { messageId: key, sequence: '', memberId: myMemberId, text }, mentions, outgoing: m }
+    const row = { key, message: { messageId: key, sequence: '', memberId: myMemberId, text }, mentions, files, outgoing: m }
     if (m.before) rows.splice(at(m.before), 0, row)
     else rows.push(row)
   }

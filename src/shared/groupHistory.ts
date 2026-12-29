@@ -3,8 +3,8 @@ import type { GroupPage } from './groups'
 /** A contiguous run of a channel's messages. Messages never change once sent; only retention (`floor`) removes them. */
 export type GroupHistory = Pick<GroupPage, 'head' | 'floor' | 'messages'>
 
-/** The messages of one channel kept by a window, and on disk by MMS. */
-export const GROUP_HISTORY_LIMIT = 240
+/** The newest messages of a channel that MMS keeps for its next open, in memory and on disk. A window shows as many as were read. */
+export const GROUP_CACHED_MESSAGES = 240
 
 const last = (history: GroupHistory) => history.messages.at(-1)?.sequence
 
@@ -30,7 +30,7 @@ export function joinGroupHistory(older: GroupHistory, newer: GroupHistory): Grou
     ...kept.filter((m) => start === undefined || BigInt(m.sequence) < start),
     ...added,
     ...kept.filter((m) => end !== undefined && BigInt(m.sequence) > end)
-  ].slice(-GROUP_HISTORY_LIMIT)
+  ]
   return {
     head: last({ head: newer.head, messages }) ?? newer.head,
     ...(floor ? { floor: String(floor) } : {}),

@@ -138,6 +138,26 @@ it('keeps the lock with its words: emptied, left and back again, until the perso
   await until(() => expect(open).toMatchObject([{ text: 'My budget is 4000' }]))
 })
 
+it('keeps a reply to a private message in its own conversation, with its quote through a refusal', async () => {
+  await start('priya')
+  await until(() => expect(replies()).toBeTruthy())
+  await openReplies()
+  await until(() => expect(box('Reply privately')).toBeTruthy())
+  const area = box('Reply privately')!.closest<HTMLElement>('.group-input-area')!
+  const log = host.querySelector('[role="log"][aria-label="Private messages"]')!
+  await act(async () => log.querySelector<HTMLButtonElement>('button[aria-label="Reply"]')!.click())
+  const quoted = area.querySelector('.composer-reply-text')!.textContent!
+  expect(host.querySelectorAll('.composer-reply-text')).toHaveLength(1)
+  await type('Reply privately', 'Thanks')
+  service.addReader('kim')
+  await enter('Reply privately')
+  await until(() => expect(text()).toContain('Nothing was sent.'))
+  expect(area.querySelector('.composer-reply-text')!.textContent).toBe(quoted)
+  await press('Send')
+  await until(() => expect(service.held.get('p-prices')!.messages.at(-1)!.text).toBe(`> ${quoted}\n\nThanks`))
+  expect(open).toEqual([])
+})
+
 it('sends nothing to readers the person has not seen, and gives the words back', async () => {
   await start('priya')
   await until(() => expect(replies()).toBeTruthy())

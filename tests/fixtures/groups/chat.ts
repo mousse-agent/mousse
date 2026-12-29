@@ -1,4 +1,4 @@
-import type { GroupMethod, GroupReceipt, GroupSend } from '../../../src/shared/groups'
+import type { GroupMethod, GroupReactions, GroupReceipt, GroupSend } from '../../../src/shared/groups'
 import type { GroupDisplayMessage } from '../../../src/renderer/components/groups/GroupConversation'
 import type { atlas } from './atlas'
 
@@ -75,8 +75,28 @@ export function atlasChat(
   const waiting: (() => void)[] = []
   /** The answer to each message taken, by the ID its sender gave it. */
   const receipts = new Map<string, GroupReceipt>()
+  /** Who reacted to each message, and how often that changed. */
+  const reacted = new Map<string, { version: number; by: Map<string, string> }>()
+  const reactionsOf = (messageId: string): GroupReactions => {
+    const { version, by } = reacted.get(messageId) ?? { version: 0, by: new Map<string, string>() }
+    return {
+      messageId,
+      version: String(version),
+      reactions: [...new Set(by.values())].map((emoji) => ({ emoji, memberIds: [...by].filter(([, e]) => e === emoji).map(([id]) => id) }))
+    }
+  }
   const sample = {
     sending,
+    reactionsOf,
+    /** Sets one person's reaction, as from any of their devices. */
+    react(messageId: string, memberId: string, emoji: string | null) {
+      const { version, by } = reacted.get(messageId) ?? { version: 0, by: new Map<string, string>() }
+      if ((by.get(memberId) ?? null) === emoji) return
+      const next = new Map(by)
+      next.delete(memberId)
+      if (emoji !== null) next.set(memberId, emoji)
+      reacted.set(messageId, { version: version + 1, by: next })
+    },
     /** Lets the message that waits longest through. */
     release: () => waiting.shift()?.(),
     dated,
@@ -116,7 +136,7 @@ export function atlasChat(
         case 'groups.away':
           return {}
         case 'groups.capabilities':
-          return { capabilities: ['groups.list'] }
+          return { capabilities: ['groups.list', 'groups.reactions', 'groups.react'] }
         case 'groups.list':
           return api['groups.list'](input)
         case 'groups.info':
@@ -128,6 +148,13 @@ export function atlasChat(
         case 'groups.open': {
           const { after = '0' } = input as { after?: string }
           return { groupId, channelId, head: String(log.length), messages: log.filter((m) => Number(m.sequence) > Number(after)) }
+        }
+        case 'groups.reactions':
+          return { groupId, channelId, messages: (input as { messageIds: string[] }).messageIds.map(reactionsOf) }
+        case 'groups.react': {
+          const { messageId, emoji } = input as { messageId: string; emoji: string | null }
+          sample.react(messageId, sample.me(groupId), emoji)
+          return { groupId, channelId, ...reactionsOf(messageId) }
         }
         case 'groups.send': {
           const message = input as GroupSend
