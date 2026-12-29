@@ -886,9 +886,9 @@ export function GroupTranscript({
     lastTop.current = view.scrollTop
     if (up && view.scrollTop < view.clientHeight && !jumping.has(view)) earlier?.load()
   }
-  // A picture took its room.
+  // A picture took its room. A jump to a message is left to end where it goes.
   const onSize = () => {
-    if (log.current) settle(log.current)
+    if (log.current && !jumping.has(log.current)) settle(log.current)
   }
   /** The pictures here that are read, for stepping through them. */
   const pictures = () =>
