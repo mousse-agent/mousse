@@ -276,7 +276,8 @@ export class GroupMessageCache {
     if (left) this.save(left)
     else this.drop(entry.groupId, entry.channelId)
     const { groupId, channelId } = entry
-    this.onForgotten({ groupId, channelId, ...(left ? { before: left.messages[0].sequence } : {}) })
+    // By the time, not by what is kept here: a window can show older messages than these that are still within it.
+    this.onForgotten({ groupId, channelId, ...(left ? { before: left.seen[0].from } : {}) })
     return left
   }
 
