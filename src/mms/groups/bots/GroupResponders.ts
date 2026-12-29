@@ -71,6 +71,8 @@ type Run = {
   /** The last answer could not be made or was refused. */
   failed: boolean
   trouble?: 'connecting' | 'unavailable'
+  /** What the last permission rested on (`changedSince`). */
+  facts?: Record<string, string>
   /** The last trouble that was logged. */
   why?: string
   asking?: { pending: Pending; stop: AbortController }
@@ -862,7 +864,10 @@ export class GroupResponders {
     try {
       if ((await this.permitted(run, asking.pending)) === undefined) asking.stop.abort()
     } catch (error) {
-      if (run.kept.enrolled || error instanceof Lost || error instanceof Gone) asking.stop.abort()
+      if (run.kept.enrolled || error instanceof Lost || error instanceof Gone) {
+        console.warn('[groups] a bot stops answering', { code: codeOf(error) ?? (error as Error)?.name })
+        asking.stop.abort()
+      }
     }
   }
 
@@ -910,18 +915,18 @@ export class GroupResponders {
       const { seen } = run
       const access = await this.access(run)
       if (run.seen !== seen) continue
-      if (!mayAsk(access, memberId) || !mayAsk(access, askerId)) return
+      if (!mayAsk(access, memberId) || !mayAsk(access, askerId)) return this.passed('not in the channel')
       // A bot that was removed, or taken out of the channel, asks nothing any more.
-      if (from && !askable(access, run.kept.botId).some((bot) => bot.botId === from && bot.ownerMemberId === memberId)) return
+      if (from && !askable(access, run.kept.botId).some((bot) => bot.botId === from && bot.ownerMemberId === memberId)) return this.passed('the asking bot is gone')
       const authority = await this.authority(run)
       const { groupId, channelId, botId, memberId: hostId, pending } = run.kept
       const old = pending?.messageId === messageId ? pending : undefined
       const still = () => this.alive(run) && run.seen === seen && run.authority === authority && (!checked(authority) || authority.still())
       if (!still()) continue
       if (!run.watching) throw refusal('cannot_check')
-      if (old && (!old.proof || old.cursor !== question.cursor || old.memberId !== memberId || old.botId !== from || old.askerId !== question.askerId || (textDigest && textDigest !== old.proof.textDigest))) return
+      if (old && (!old.proof || old.cursor !== question.cursor || old.memberId !== memberId || old.botId !== from || old.askerId !== question.askerId || (textDigest && textDigest !== old.proof.textDigest))) return this.passed('another question')
       const hash = textDigest ?? old?.proof?.textDigest
-      if (!hash) return
+      if (!hash) return this.passed('no question')
       if (checked(authority)) {
         // A notification (or a saved answer) is no proof. Re-read the signed question
         // between the roster and rights reads, both at the same Group revision.
@@ -930,8 +935,8 @@ export class GroupResponders {
         const row = page.mentions.find(m => m.cursor === question.cursor)
         if (!row || row.channelId !== channelId || row.messageId !== messageId || row.memberId !== memberId ||
             row.botId !== from || row.askerId !== question.askerId ||
-            row.truncated || createHash('sha256').update(row.text).digest('hex') !== hash) return
-        if (row.allowed !== true) return
+            row.truncated || createHash('sha256').update(row.text).digest('hex') !== hash) return this.passed(row ? 'the question changed' : 'the question is not listed')
+        if (row.allowed !== true) return this.passed(row.allowed === false ? 'not allowed' : 'allowed is not known')
         const { personal } = run.kept
         const asks = await this.asks()
         if (!still()) continue
@@ -952,14 +957,16 @@ export class GroupResponders {
           }
           const proof = await this.deps.personal?.(personal, askerId, run.over.signal)
           if (!still()) continue
-          if (!proof) return
+          if (!proof) return this.passed('no proof of the personal bot')
           // The owner of the bot that asks needs the same yes as the person it asks for.
           const caller = from ? await this.deps.personal?.(personal, memberId, run.over.signal) : undefined
           if (!still()) continue
-          if (from && !caller) return
+          if (from && !caller) return this.passed('no proof for the asking bot')
           if (!route()) throw new NoModel()
+          const facts = { revision: access.info.revision, proof: proof.pin, model: instanceId + ' ' + model, caller: caller?.pin ?? '' }
           const grant = operation('personal', groupId, channelId, botId, messageId, memberId, access.info.revision, proof.pin, instanceId, model, ...(from ? [from, askerId, caller!.pin] : []))
-          if (old && old.proof?.grant !== grant) return
+          if (old && old.proof?.grant !== grant) return this.passed(this.changedSince(run, facts))
+          run.facts = facts
           run.kept = { ...run.kept, instanceId, model }
           return {
             still: () => still() && route(), proof: { grant, textDigest: hash }, instructions: proof.instructions, note, publish,
@@ -971,22 +978,36 @@ export class GroupResponders {
         if (rights.groupId !== groupId || rights.botId !== botId || rights.personal !== false ||
             typeof rights.set !== 'boolean' || !Number.isSafeInteger(rights.version) ||
             String(rights.version) !== access.info.revision) throw refusal('cannot_check')
-        if (!rights.set) return
+        if (!rights.set) return this.passed('no rights set')
+        const facts = { revision: access.info.revision }
         const grant = operation('checked', groupId, channelId, botId, messageId, memberId, access.info.revision, String(rights.set), ...(from ? [from, askerId] : []))
-        if (old && old.proof?.grant !== grant) return
+        if (old && old.proof?.grant !== grant) return this.passed(this.changedSince(run, facts))
+        run.facts = facts
         return {
           still, proof: { grant, textDigest: hash }, note, publish
         }
       }
       // That log says nothing of what one bot asks another.
-      if (run.kept.personal || from) return
+      if (run.kept.personal || from) return this.passed('no checked session')
       const permit = await authority.permit({ groupId, channelId, botId, hostId, memberId, messageId, textDigest: hash }, run.over.signal)
       this.mustLive(run)
       if (!still()) continue
-      if (!permit || (old && old.proof?.grant !== permit.grant)) return
+      if (!permit || (old && old.proof?.grant !== permit.grant)) return this.passed('no permit')
       return { still, proof: { grant: permit.grant, textDigest: hash }, note: '', publish: permit.publish }
     }
     throw refusal('unavailable')
+  }
+
+  /** A question or an answer is passed over: why goes to the log, never a word of the Group or who it is about. */
+  private passed(why: string): undefined {
+    console.warn('[groups] a bot passes a question over', { why })
+    return undefined
+  }
+
+  /** What an answer rested on that is another now, by name only. */
+  private changedSince({ facts }: Run, now: Record<string, string>): string {
+    if (!facts) return 'the grant is another since a restart'
+    return 'changed since it was asked: ' + Object.keys(now).filter((key) => facts[key] !== now[key]).join(', ')
   }
 
   /** Asked each time: the client can be replaced by another version while Mousse runs. */
