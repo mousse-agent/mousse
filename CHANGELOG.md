@@ -48,6 +48,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In voice chat on your phone, you hear your bot's reply while it is being written. Before, you waited until all of it was there.
 - While you wait for a reply, voice chat now sounds three soft falling notes instead of saying "One moment" and other phrases.
 - The voice can now laugh, sigh, or sound excited or sad where it fits. Pick ElevenLabs v4 Turbo, new in the list of voices, to hear it.
+- With ElevenLabs you can now pick any voice of your account, also ones you cloned. Until you pick one, you keep hearing George if your account has him.
 - The Supertonic voice no longer reads words like "yawn" or "scream" aloud when a reply has them as tags.
 - Your bot does longer jobs beside the chat, several at once if you ask for several, so it stays free to answer you.
 - When you send your bot several requests in a row, each finished file reaches you right away. Before, they all waited for the last one.

@@ -661,6 +661,32 @@ describe('speech-only connections', () => {
   })
 
   it.each([
+    { account: ['clone', 'JBFqnCBsd6RMkjVDRZzb'], picked: undefined, spoken: 'JBFqnCBsd6RMkjVDRZzb', what: 'keeps George while no voice is picked, wherever the account lists him' },
+    { account: ['clone', 'JBFqnCBsd6RMkjVDRZzb'], picked: 'clone', spoken: 'clone', what: 'speaks with the picked voice' },
+    { account: ['clone', 'other'], picked: undefined, spoken: 'clone', what: 'takes the first voice of an account without George' }
+  ])('$what, once the ElevenLabs list is in', async ({ account, picked, spoken }) => {
+    const providerId = 'speech-elevenlabs'
+    const modelId = 'eleven_multilingual_v2'
+    const read = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ voices: account.map((id) => ({ voice_id: id, name: id })) }))
+    onTestFinished(() => read.mockRestore())
+    const paths: string[] = []
+    const play: typeof fetch = async (input) => {
+      paths.push(new URL(String(input)).pathname)
+      return new Response('mock', { headers: { 'content-type': 'audio/mpeg' } })
+    }
+    await service.setSpeechKey(providerId, 'fixture-key')
+    await service.refreshVoices()
+    const { can } = service.voiceModels([]).find((entry) => entry.modelId === modelId)!
+    expect(can.speak!.voices.map(({ id }) => id)).toEqual(account)
+    tellVoiceAbility(providerId, modelId, can)
+    const voice = voiceFor(parseSpeechPreferences({ voices: picked ? { [`provider:${providerId}:${modelId}`]: picked } : {} }), { source: 'provider', providerId, modelId, label: 'Eleven' })
+    // What the window asks for, and what the service takes by itself when a request names no voice.
+    await service.synthesizeSpeech({ providerId, modelId, voice, text: 'Hello' }, play)
+    if (!picked) await service.synthesizeSpeech({ providerId, modelId, text: 'Hello' }, play)
+    expect(new Set(paths)).toEqual(new Set([`/v1/text-to-speech/${spoken}`]))
+  })
+
+  it.each([
     ['cartesia', 'api.cartesia.ai', '/stt', '/tts/bytes'],
     ['deepgram', 'api.deepgram.com', '/v1/listen', '/v1/speak'],
     ['elevenlabs', 'api.elevenlabs.io', '/v1/speech-to-text', '/v1/text-to-speech/JBFqnCBsd6RMkjVDRZzb'],

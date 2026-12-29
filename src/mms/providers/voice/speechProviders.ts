@@ -119,9 +119,15 @@ function vercelHeaders(kind: 'speech' | 'transcription', model: string): Record<
 
 const json = { 'Content-Type': 'application/json' }
 
+/** The account's voices. The default stays the one spoken before the list came, as long as the account has it. */
+function withAccountVoices({ speak: before }: VoiceAbility, account: VoiceAbility): VoiceAbility {
+  const kept = account.speak?.voices.find(({ id }) => id === before?.defaultVoice)
+  return account.speak && kept ? { ...account, speak: { ...account.speak, defaultVoice: kept.id } } : account
+}
+
 export function speechPlug(id: SpeechProviderId, router: OpenRouterVoices, account?: VoiceAbility): VoicePlug {
   const models = services[id].models.map((model) =>
-    id === 'speech-elevenlabs' && account && model.can.speak ? { ...model, can: account } : model
+    id === 'speech-elevenlabs' && account && model.can.speak ? { ...model, can: withAccountVoices(model.can, account) } : model
   )
   const live = id === 'speech-openrouter' ? router.models() : []
   const listed = [...live, ...models.filter(({ can }) => !live.some((row) => can.listen ? row.can.listen : row.can.speak))]
