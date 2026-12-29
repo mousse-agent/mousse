@@ -292,7 +292,7 @@ export class GroupResponders {
     const { account, still } = this.mine()
     // Not those made while the Group is read.
     const known = [...this.runs.values()].filter((run) => run.kept.groupId === at.groupId)
-    const { info, channel } = await this.read(at)
+    const { info, channel } = await this.look(at)
     if (!still()) throw refusal('unavailable')
     if (info.myMemberId !== at.memberId) throw refusal('access_denied')
     for (const run of known) if (this.current(run) && !info.bots.some((bot) => bot.botId === run.kept.botId)) this.forget(run)
@@ -447,7 +447,7 @@ export class GroupResponders {
     if (before && before.request !== asked.request) throw refusal('id_conflict')
     if (before?.over) throw refusal('stale_revision')
 
-    const { info, channel } = await this.read(change)
+    const { info, channel } = await this.look(change)
     if (!still()) throw refusal('unavailable')
     if (info.myMemberId !== change.memberId) throw refusal('access_denied')
     if (adopting && !(await this.adoptable(change, info, channel, still))) throw refusal('not_found')
@@ -851,6 +851,16 @@ export class GroupResponders {
     }
   }
 
+  /** For a window: both at once. The server checks a save against its revision. */
+  private async look({ groupId, channelId }: ResponderPlace): Promise<Access> {
+    const [info, channel] = await Promise.all([
+      this.deps.groups.call('groups.info', { groupId }),
+      this.deps.groups.call('groups.channels.info', { groupId, channelId })
+    ])
+    return { info, channel }
+  }
+
+  /** For a running bot: the channel after the Group, so a change between them shows in their revisions. */
   private async read({ groupId, channelId }: ResponderPlace): Promise<Access> {
     const info = await this.deps.groups.call('groups.info', { groupId })
     return { info, channel: await this.deps.groups.call('groups.channels.info', { groupId, channelId }) }
