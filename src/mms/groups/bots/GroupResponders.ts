@@ -386,8 +386,8 @@ export class GroupResponders {
   }
 
   /**
-   * Makes a new bot, or changes or resumes one that was made here. Answers once the bot listens, or could not yet
-   * (`connecting`). An `opId` stands for one request: repeated, also after a lost answer or a restart, it answers with
+   * Makes a new bot, or changes or resumes one that was made here. A new bot is answered for once it is in the channel
+   * and kept here, and starts to listen behind it (`connecting`); a changed one once it listens or could not yet. An `opId` stands for one request: repeated, also after a lost answer or a restart, it answers with
    * the same bot and changes nothing that was done since. A new request goes on with a bot that was never finished.
    */
   async save(input: ResponderChange): Promise<ResponderCalls['groups.responders.save'][1]> {
@@ -495,7 +495,8 @@ export class GroupResponders {
     }
     const run = made ?? this.adopt(await this.register(change, asked, begun, still))
     const { botId } = run.kept
-    await this.join(change, botId, still)
+    // Everyone's bots are in #general: there is nothing to add it to.
+    if (!channel.isGeneral) await this.join(change, botId, still)
     // Paused, changed again, removed or signed out meanwhile.
     if (!still() || this.runs.get(botId) !== run) throw refusal('stale_revision')
     const { instructions, instanceId, model, allowed, everyone, followUp } = change
@@ -510,7 +511,9 @@ export class GroupResponders {
     delete next.pending
     this.keep(next)
     this.open.get(botId)?.delete(opId)
-    await this.adopt(next).begun
+    const { begun: listens } = this.adopt(next)
+    // Its watch and first read can take long on a slow connection. The bot is made either way.
+    if (change.botId) await listens
     return { botId }
   }
 

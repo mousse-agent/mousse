@@ -195,8 +195,15 @@ const open = (rights: GroupRespondersDeps['rights'] | null = checked, personal?:
   })
   running.push(responders)
   responders.start()
+  // A new bot starts to listen behind its save. Here each save is waited out, but for those sent with `saveOnly`.
+  responders.save = async (input) => {
+    const made = await saveOnly(responders, input)
+    await settled()
+    return made
+  }
   return responders
 }
+const saveOnly = (responders: GroupResponders, input: ResponderChange) => GroupResponders.prototype.save.call(responders, input)
 const place = { groupId: GROUP, channelId: HELP, memberId: ME }
 const change = (more: Partial<ResponderChange> = {}): ResponderChange => ({
   ...place, name: 'Helper', instructions: 'Be kind to beginners', instanceId: 'claude', model: 'small', allowed: [ME, ANN],
@@ -234,6 +241,51 @@ it('makes a bot in the chosen channel that answers each later mention once, with
   expect([...group.posted.values()]).toEqual([{ channelId: HELP, text: 'answer to @Helper hello' }])
   expect(requests).toHaveLength(1)
   expect(requests[0]).toMatchObject({ text: '@Helper hello', settings: { name: 'Helper', instructions: 'Be kind to beginners', instanceId: 'claude', model: 'small' } })
+})
+
+it.each(['groups.watch', 'groups.bots.mentions'])('has made a new bot while %s still waits for an answer, and only then calls it ready', async (step) => {
+  const responders = open()
+  let go = () => {}
+  const waits = new Promise<void>((resolve) => (go = resolve))
+  group.before = (op) => (op === step ? waits : undefined)
+  const { botId } = await saveOnly(responders, change())
+  expect(group.help.botIds).toEqual([botId])
+  expect(await stateOf(responders, botId)).toBe('connecting')
+  // Asked for again meanwhile, it is the same bot.
+  expect(await saveOnly(responders, change({ expectedRevision: '5' }))).toEqual({ botId })
+  expect(group.bots.size).toBe(1)
+  go()
+  await settled()
+  expect(await stateOf(responders, botId)).toBe('ready')
+})
+
+it('makes a bot that could not listen yet, and listens once it can', async () => {
+  const responders = open()
+  group.before = (op) => {
+    if (op === 'groups.watch') throw no('unavailable')
+  }
+  const { botId } = await saveOnly(responders, change())
+  await settled()
+  expect(await stateOf(responders, botId)).toBe('connecting')
+  group.before = () => undefined
+  responders.wake()
+  await settled()
+  expect(await stateOf(responders, botId)).toBe('ready')
+  expect(group.bots.size).toBe(1)
+})
+
+it.each([[GENERAL, 3], [HELP, 5]])('makes a bot in %s with %i waits for the server', async (channelId, waits) => {
+  const responders = open()
+  // Calls sent together are waited for together.
+  let rounds = 0
+  let round: Promise<void> | undefined
+  group.before = () => (round ??= new Promise<void>((resolve) => setImmediate(() => {
+    rounds++
+    round = undefined
+    resolve()
+  })))
+  await saveOnly(responders, change({ channelId }))
+  expect(rounds).toBe(waits)
 })
 
 it('answers in general without touching its roster', async () => {
