@@ -58,6 +58,9 @@ async function check(name, act, { stops = false } = {}) {
     return true
   } catch (error) {
     results.push({ name, passed: false, why: error.message, ms: Date.now() - start })
+    // What the model was asked, and what the bot said, tell where an answer was lost.
+    const heard = desktop && groupId && botId ? await botSaid().catch((e) => 'not read: ' + e.message) : 'no bot yet'
+    console.log(`        model ${JSON.stringify(model.stats)}, tools offered ${JSON.stringify(model.offered ?? [])}, bot said ${JSON.stringify(heard)}`)
     console.log(`FAILED  ${name}\n        ${error.message}`)
     if (stops) throw error
     return false
@@ -77,7 +80,8 @@ const model = new ModelStandin(option['split-reply'] ? {
   oneShotReply: (text) => `Bench reply: ${text.replace(/\s+/g, ' ').trim().slice(0, 80)}`
 })
 
-let desktop
+let desktop, groupId, botId, botChannel
+const botSaid = async () => (await desktop.request('groups.open', { groupId, channelId: botChannel })).messages.filter((m) => m.botId === botId).map((m) => m.text)
 const picture = (name) => desktop?.picture(join(out, name + '.png'))
 const dialog = () => desktop.js(`document.querySelector('[role=dialog]')?.innerText.replace(/\\n+/g, ' / ') ?? ''`)
 
@@ -164,7 +168,7 @@ async function runDefaultScenario() {
   const SAM_Q = 'Sam is not allowed to ask.'
   const JO_Q_DOWN = 'Question while keyring is unavailable.'
   const JO_Q_BACK = 'Second allowed question after recovery.'
-  let minaGroups, groupId, designId, botId
+  let minaGroups, designId
 
   await check('start server, keyring, loopback model and Group', async () => {
     await model.start()
@@ -187,6 +191,7 @@ async function runDefaultScenario() {
       const { members } = await mina.request('groups.info', { groupId })
       const member = (name) => members.find((m) => m.name === name).memberId
       ;({ channelId: designId } = await mina.request('groups.channels.create', { groupId, opId: id(), expectedRevision: info.revision, name: 'design', memberIds: [member('Mina'), member('Jo'), member('Sam')], botIds: [] }))
+      botChannel = designId
     } finally {
       await mina.stop()
     }
@@ -310,7 +315,7 @@ async function runSplitReplyScenario() {
   const GROUP = 'Solo Notes'
   const BOT = 'Solo helper'
   const toolLog = place('mcp-calls.jsonl')
-  let minaGroups, groupId, generalId, botId, mousseBotId, priorPrivateSeq = 0
+  let minaGroups, generalId, mousseBotId, priorPrivateSeq = 0
 
   await check('start solo Group with local MCP tool and streaming loopback model', async () => {
     await model.start()
@@ -329,6 +334,7 @@ async function runSplitReplyScenario() {
       const info = await mina.group(GROUP)
       groupId = info.groupId
       generalId = info.channels.find((c) => c.name === 'general').channelId
+      botChannel = generalId
     } finally {
       await mina.stop()
     }
