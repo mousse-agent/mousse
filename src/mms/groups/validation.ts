@@ -212,6 +212,16 @@ export function validPhoneProposal(method: string, value: unknown): boolean {
   return Object.hasOwn(phoneInputs, method) && phoneInputs[method as keyof typeof phoneInputs](value)
 }
 
+// Same-account computer calls carry no claimed memberId; B reads its own verified Group session.
+const computerInputs = {
+  'groups.computer.personal.list': exact(group),
+  'groups.computer.personal.add': exact(admission, admissionOptions)
+}
+
+export function validComputerProposal(method: string, value: unknown): boolean {
+  return Object.hasOwn(computerInputs, method) && computerInputs[method as keyof typeof computerInputs](value)
+}
+
 const permissionInputs: Record<GroupPermissionMethod, Rule> = {
   'groups.features': exact(group),
   'groups.audience': (v) => validAudienceInput(v) || exact({ ...channel, conversationId: id })(v),
