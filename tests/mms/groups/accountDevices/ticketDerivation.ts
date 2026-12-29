@@ -1,18 +1,18 @@
 import { createHash, hkdfSync } from 'node:crypto'
 
 /**
- * Join-ticket ID, secret, and hash derivations for self-hosted account-wide Group membership.
+ * TEST & VERIFICATION HELPER ONLY — not on the desktop production path.
  *
- * PROVISIONAL / DESIGN GAPS (mousse-spaces `docs/groups-account-devices.md` at 99eaf19):
- * 1. The design doc omits explicit HKDF hash, salt, and secret output length. The values below
- *    follow `mousse-net`'s existing `pairmail.rs` convention (HKDF-SHA256, empty salt -> RFC 5869
- *    32 zero bytes, 32-byte expanded output) and `src/mms/net/` usage. Confirm against the Spaces
- *    implementation before enabling `account-devices`.
- * 2. Design doc line 407 writes `SHA-256(secret)`, whereas the Spaces #156 handoff specifies
- *    `SHA-256("spaces/ticket-hash/v1" || secret)`. This module uses the domain-separated form
- *    from the handoff; confirm before wiring.
- * 3. TODO: import the shared vector file from `mousse-net` `spec/vectors/` once published. Do not
- *    treat local self-check test vectors as matching that future file.
+ * The Net helper derives join tickets in production and returns `{ id, secret }`.
+ * This helper matches the exact specification confirmed by Net (98fbee):
+ *   - HKDF-SHA256 (RFC 5869), salt empty (32 zero bytes in extract), IKM = 32-byte seed,
+ *     info = ASCII prefix || raw 16-byte group || raw 16-byte member, L = 32.
+ *   - `id` = first 16 bytes of HKDF(seed, "spaces/ticket-id/v1" || group || member).
+ *   - `secret` = HKDF(seed, "spaces/ticket/v1" || group || member).
+ *   - `hash` (for IssueDeviceTicket) = SHA-256("spaces/ticket-hash/v1" || secret).
+ *
+ * TODO: import the shared vector file from `mousse-net` `spec/vectors/` (including the
+ * fresh-envelope fixture) once published.
  */
 
 export const TICKET_ID_INFO_PREFIX = 'spaces/ticket-id/v1'
@@ -25,7 +25,8 @@ export const TICKET_ID_BYTES = 16
 export const TICKET_SECRET_BYTES = 32
 
 const encoder = new TextEncoder()
-const EMPTY_SALT = new Uint8Array(0)
+// RFC 5869 extract treats an empty salt as HashLen (32) zero bytes for SHA-256.
+const EMPTY_SALT = new Uint8Array(32)
 const TICKET_ID_PREFIX_BYTES = encoder.encode(TICKET_ID_INFO_PREFIX)
 const TICKET_SECRET_PREFIX_BYTES = encoder.encode(TICKET_SECRET_INFO_PREFIX)
 const TICKET_HASH_PREFIX_BYTES = encoder.encode(TICKET_HASH_PREFIX)
@@ -54,7 +55,6 @@ function assertLength(value: Uint8Array, expected: number, label: string): void 
   }
 }
 
-/** PROVISIONAL: HKDF-SHA256, empty salt, first 16 bytes of `info = "spaces/ticket-id/v1" || group || member`. */
 export function deriveTicketId(
   seed: Uint8Array,
   group: Uint8Array,
@@ -64,10 +64,9 @@ export function deriveTicketId(
   assertLength(group, SERVER_ID_BYTES, 'group id')
   assertLength(member, SERVER_ID_BYTES, 'member id')
   const info = concatBytes(TICKET_ID_PREFIX_BYTES, group, member)
-  return new Uint8Array(hkdfSync('sha256', seed, EMPTY_SALT, info, TICKET_ID_BYTES))
+  return new Uint8Array(hkdfSync('sha256', seed, EMPTY_SALT, info, TICKET_SECRET_BYTES)).slice(0, TICKET_ID_BYTES)
 }
 
-/** PROVISIONAL: HKDF-SHA256, empty salt, 32 bytes of `info = "spaces/ticket/v1" || group || member`. */
 export function deriveTicketSecret(
   seed: Uint8Array,
   group: Uint8Array,
@@ -80,7 +79,6 @@ export function deriveTicketSecret(
   return new Uint8Array(hkdfSync('sha256', seed, EMPTY_SALT, info, TICKET_SECRET_BYTES))
 }
 
-/** PROVISIONAL: `SHA-256("spaces/ticket-hash/v1" || secret)` (see discrepancy note above). */
 export function deriveTicketHash(secret: Uint8Array): Uint8Array {
   assertLength(secret, TICKET_SECRET_BYTES, 'ticket secret')
   const hash = createHash('sha256')
