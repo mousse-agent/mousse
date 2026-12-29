@@ -18,7 +18,7 @@ const { useGroupsStore } = await import('../../src/renderer/stores/groupsStore')
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 let host: HTMLElement, root: Root, api: ReturnType<typeof atlas>, service: ReturnType<typeof schedules>
 let profile = 0
-let changed: (() => void) | undefined
+const changed = new Set<() => void>()
 const before = (window as { mousse?: unknown }).mousse
 
 const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
@@ -58,7 +58,7 @@ beforeEach(() => {
   service = schedules()
   ;(window as { mousse?: unknown }).mousse = {
     platformRequest: { request: service.request },
-    chats: { onGroupsChanged: (tell: () => void) => ((changed = tell), () => (changed = undefined)) }
+    chats: { onGroupsChanged: (tell: () => void) => (changed.add(tell), () => changed.delete(tell)) }
   }
   host = document.createElement('div')
   document.body.append(host)
@@ -109,7 +109,7 @@ it('closes what one person wrote when another one is signed in', async () => {
   await click('Add schedule')
   await write('Something private')
   service.state.account = 'account-jo'
-  await act(async () => changed!())
+  await act(async () => changed.forEach((tell) => tell()))
   await settle()
   expect(dialog()).toBeNull()
 })

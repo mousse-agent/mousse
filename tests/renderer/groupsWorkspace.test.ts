@@ -153,7 +153,8 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
   const listeners = new Set<(state: string) => void>()
   let reopened: (() => void) | undefined
   let pushed: ((event: GroupWatchEvent) => void) | undefined
-  let changed: ((change: { profileId: string; reason: 'send' | 'list' | 'disconnect' }) => void) | undefined
+  // As in the preload: the store and an open Channel info each listen.
+  const changed = new Set<(change: { profileId: string; reason: 'send' | 'list' | 'disconnect' }) => void>()
   const accounts = new Set<(change: object) => void>()
   let forgotten: ((what: GroupForgotten & { profileId: string }) => void) | undefined
   const open = vi.fn(async (input: { groupId: string; channelId: string; after?: string }) => ({
@@ -256,11 +257,9 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
           forgotten = undefined
         }
       },
-      onGroupsChanged: (fn: typeof changed) => {
-        changed = fn
-        return () => {
-          changed = undefined
-        }
+      onGroupsChanged: (fn: Parameters<typeof changed.add>[0]) => {
+        changed.add(fn)
+        return () => changed.delete(fn)
       }
     },
     netEngine: {
@@ -301,10 +300,10 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
       }),
     forget: (what: GroupForgotten) => act(async () => forgotten?.({ ...what, profileId: useGroupsStore.getState().profile! })),
     accountChanged: () => act(async () => accounts.forEach((fn) => fn({}))),
-    relist: () => act(async () => changed?.({ profileId: useGroupsStore.getState().profile!, reason: 'list' })),
+    relist: () => act(async () => changed.forEach((fn) => fn({ profileId: useGroupsStore.getState().profile!, reason: 'list' }))),
     disconnect: (profileId: string) =>
       act(async () => {
-        changed?.({ profileId, reason: 'disconnect' })
+        changed.forEach((fn) => fn({ profileId, reason: 'disconnect' }))
       }),
     connection: (state: string) =>
       act(async () => {
@@ -7329,8 +7328,10 @@ it('adds and removes Groups of another device without touching the open Group, i
   expect(after.view).toBe(before.view)
   expect(after.panel).toBe('channel')
   expect(document.body.querySelector('textarea')?.value).toBe('Not sent yet')
-  // Only the list was read: the open Group's live updates were never dropped.
-  expect(new Set(client.request.mock.calls.slice(calls).map(([method]) => method as string))).toEqual(new Set(['groups.list']))
+  // Only the lists were read, with the schedules Channel info shows: the open Group's live updates were never dropped.
+  expect(new Set(client.request.mock.calls.slice(calls).map(([method]) => method as string))).toEqual(
+    new Set(['groups.list', 'groups.schedules.list', 'groups.rollups.schedules'])
+  )
 })
 
 it('shows the names of Groups of another device by itself, while the person writes in another Group', async () => {
