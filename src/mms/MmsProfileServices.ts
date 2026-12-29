@@ -2299,7 +2299,7 @@ export class MmsProfileServices {
         return !record || record.state === 'active'
       },
       runStore: () => this.runEngine.store,
-      notify: (threadId, text, messageId) => this.orchestrator.noteThreadUpdate(threadId, text, { messageId }),
+      notify: (threadId, text, messageId, noticeLine) => this.orchestrator.noteThreadUpdate(threadId, text, { messageId, noticeLine }),
       wake: (threadId, payload, key) => { postNote(this.runEngine, key, payload, threadId, this.runEngine.store.starterOf(payload.setByRun)) },
       projectFolders: () => this.projects.listProjects().map((project) => project.path),
       onChanged: (threadId) => this.orchestrator.backgroundWorkChanged(threadId),

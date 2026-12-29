@@ -2,7 +2,8 @@ import { useActiveFileWorkspace } from '../hooks/useActiveFileWorkspace'
 import { Suspense, useCallback, useEffect } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 // Each surface is its own chunk, loaded when the panel first draws it and preloaded once the window has painted.
-import { ChangesPanel, DocumentPanel, FilesPanel, ProjectTerminalPanel, PullRequestPanel, SideChatsPanel, SubagentSidePanel, mountKeptPanel, useKeptPanel } from '../lib/lazySurfaces'
+import { useOpenPullRequests } from '../stores/pullRequestStore'
+import { ChangesPanel, DocumentPanel, FilesPanel, GitHubPanel, ProjectTerminalPanel, SideChatsPanel, SubagentSidePanel, mountKeptPanel, useKeptPanel } from '../lib/lazySurfaces'
 // Shared markdown rules, once loaded here with the Documents panel: kept in place so the stylesheet's order holds.
 import '../styles/chat-markdown.css'
 import { KeepMounted, KeepMountedStack } from './KeepMounted'
@@ -68,6 +69,7 @@ export function MainViewPanel({ open = true, closing = false, botTarget = null }
   const documents = documentTabsForThread(documentTabs, activeThreadId)
   const sideChatIds = useAppStore(useShallow((s) => openSideChats(s, s.activeThreadId).map((thread) => thread.id)))
   const openSubagent = useOpenSubagent(activeThreadId)
+  const pullRequests = useOpenPullRequests()
   const { workspace } = useActiveFileWorkspace()
   const installedExtensions = useExtensionsStore((s) => s.installed)
   const panelSessions = useExtensionsStore((s) => s.openSessions)
@@ -88,7 +90,8 @@ export function MainViewPanel({ open = true, closing = false, botTarget = null }
     ...(openSubagent ? { openSubagent: { id: openSubagent.id, title: openSubagent.title } } : {}),
     extensionPanels,
     ...(browsers ? { browsers } : {}),
-    remoteBrowser: threadRemote
+    remoteBrowser: threadRemote,
+    pullRequests
   })
   // A thread without surfaces shows the picker, while every thread's terminals stay mounted.
   const empty = items.length === 0
@@ -121,7 +124,7 @@ export function MainViewPanel({ open = true, closing = false, botTarget = null }
     if (empty) return <OpenSurfacePicker />
     switch (mainView) {
       case 'git': return <ChangesPanel />
-      case 'pullRequest': return <PullRequestPanel />
+      case 'pullRequest': return <GitHubPanel />
       case 'sideChats': return <SideChatsPanel />
       case 'documents': return <DocumentPanel />
       case 'subagent': return <SubagentSidePanel />

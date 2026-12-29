@@ -9,7 +9,7 @@ import {
   GitPullRequestClosed
 } from '../../lib/icons'
 import { openSurface } from '../../lib/surfaces'
-import { openViewedPullRequest, type LinkedElsewhere } from '../../stores/pullRequestStore'
+import { openThreadPullRequest, openViewedPullRequest, type LinkedElsewhere } from '../../stores/pullRequestStore'
 import { useActiveThreadPullRequest, type ActiveThreadPullRequest } from '../../hooks/useActiveThreadPullRequest'
 import { useAppStore } from '../../stores/appStore'
 import { useTransientError } from '../../hooks/useTransientError'
@@ -94,7 +94,7 @@ interface PullRequestLinkProps {
   onChange?: PullRequestChange
   /** Reads the merge method when the Merge confirmation opens, so it can name it. */
   readMergeMethod?: PullRequestMergeMethodRead
-  /** Opens the pull request panel on it; without one, the panel opens on the thread's own. */
+  /** Opens it in the side panel; without one, as a pull request of the thread's folder. */
   onOpen?: () => void
 }
 
@@ -104,7 +104,7 @@ interface PullRequestLinkProps {
  * pull request has Merge (the primary action once GitHub would merge it; dimmed with the reason otherwise) and Close,
  * each confirmed first. The Merge confirmation names the merge method it will use.
  */
-export function PullRequestLink({ row, running = null, onChange, readMergeMethod, onOpen = () => openSurface('pullRequest') }: PullRequestLinkProps) {
+export function PullRequestLink({ row, running = null, onChange, readMergeMethod, onOpen = () => openThreadPullRequest(row.url) }: PullRequestLinkProps) {
   const Icon = PULL_REQUEST_ICONS[row.state]
   const [confirm, setConfirm] = useState<'merge' | 'close' | null>(null)
   const mergeRef = useRef<HTMLButtonElement>(null)
@@ -541,7 +541,8 @@ function nothingShown(source: ActiveThreadPullRequest): ActiveThreadPullRequest 
     detail: null,
     detailError: null,
     linked: false,
-    elsewhere: null
+    elsewhere: null,
+    unread: null
   }
 }
 

@@ -63,6 +63,13 @@ describe('mousseToUIMessages standardize layer', () => {
   })
 })
 
+it('shows the short words of a line written for the agent, and nothing of one without', () => {
+  const line = { content: 'Update on pull request #45. Quoted from GitHub: …', noticeLine: 'Pull request #45: jonas commented' }
+  const [shown] = mousseToUIMessages([base(line)])
+  expect(shown).toMatchObject({ role: 'assistant', metadata: { notice: true }, parts: [{ type: 'text', text: line.noticeLine }] })
+  expect(mousseToUIMessages([base({ content: line.content })])[0]?.role ?? 'system').toBe('system')
+})
+
 describe('durable applet presentation', () => {
   const reference = { appletId: 'chart', revisionId: 'rev1', sourceHash: 'hash', title: 'Costs', description: 'A comparison' }
   const presentationParts: ChatMessage['presentationParts'] = [{ type: 'text', text: 'Before' }, { type: 'applet', reference }, { type: 'text', text: 'After' }]

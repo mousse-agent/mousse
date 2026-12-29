@@ -2,7 +2,7 @@ import { useState } from 'react'
 import type { BotAskCard } from '../../../shared/bots/personal/chat'
 import { BOT_SERVER_OPEN_BROWSER, botServerOpenOnPort, forwardUrl, serverAskHostPort } from '../../../shared/bots/personal/localServers'
 import { useBotSandbox } from '../../stores/botSandboxStore'
-import { openExternalUrl } from '../PullRequestMarkdown'
+import { openExternalUrl } from '../pullRequestPanelLogic'
 
 /**
  * A server ask as quick replies under the bot's bubble (docs/plans/bot-sandbox-setting.md "Local servers"): the bot's
