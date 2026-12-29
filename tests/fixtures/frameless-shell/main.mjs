@@ -19,8 +19,26 @@ app.whenReady().then(async () => {
   })
   await win.loadFile(path.join(dir, 'index.html'))
 
+  // A picture can still be of the page before a change. Each change also colours a corner that no check looks at, and
+  // only a picture with that colour is of the page after it.
+  let changes = 0
+  const pictureAfter = async (mark) => {
+    for (const end = Date.now() + 10_000; ; ) {
+      const img = await win.webContents.capturePage()
+      const [blue, green, red] = img.toBitmap()
+      if (red === mark[0] && green === mark[1] && blue === mark[2]) return img
+      if (Date.now() > end) throw new Error(`no picture of the page after change ${changes}: its corner is ${[red, green, blue]}, not ${mark}`)
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+  }
+
   const measure = async (setupCode) => {
-    await win.webContents.executeJavaScript(`(() => { ${setupCode} })()`)
+    const mark = [255, 0, ++changes * 40]
+    await win.webContents.executeJavaScript(`(() => {
+      ${setupCode}
+      const corner = document.getElementById('mark') ?? document.body.appendChild(Object.assign(document.createElement('div'), { id: 'mark' }))
+      corner.style.cssText = 'position:fixed;left:0;top:0;width:4px;height:4px;z-index:2147483647;background:rgb(${mark})'
+    })()`)
     await win.webContents.executeJavaScript('new Promise(r => setTimeout(r, 80))')
     const info = await win.webContents.executeJavaScript(`(() => {
       const sb = document.querySelector('.threads-sidebar')
@@ -64,7 +82,7 @@ app.whenReady().then(async () => {
       }
     })()`)
 
-    const img = await win.webContents.capturePage()
+    const img = await pictureAfter(mark)
     const bmp = img.toBitmap()
     const { width, height } = img.getSize()
     const sx = width / info.vw
