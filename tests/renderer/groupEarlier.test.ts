@@ -1,0 +1,322 @@
+// @vitest-environment jsdom
+/**
+ * Scrolling up in a Group channel shows every older message its reader may read, and keeps the one being read in place.
+ * What goes wrong silently: a cutoff, a hidden gap, a page of another channel or of access that was lost, a message past
+ * the retention that comes back, and a view that jumps.
+ * Inputs: how many messages there are; what happens while a page is on its way (a new message, another channel, another
+ * account, another profile, access lost, the time of some messages over); how it ends (answered, failed, refused, a
+ * retention that moved past what is shown); how many messages were missed meanwhile.
+ */
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { GroupForgotten, GroupWatchEvent } from '../../src/shared/groups'
+import { atlas } from '../fixtures/groups/atlas'
+import { atlasChat } from '../fixtures/groups/chat'
+import { fakeBots, installPreload } from './fakeBotsClient'
+
+vi.mock('../../src/renderer/dictation/microphone', () => ({}))
+vi.mock('../../src/renderer/components/editors/MarkdownPreview', () => ({ MarkdownPreview: () => null }))
+vi.mock('../../src/renderer/components/ComposerQuestionModal', () => ({ ComposerQuestionModal: () => null }))
+const { GroupConversation } = await import('../../src/renderer/components/groups/GroupConversation')
+const { useGroupsStore } = await import('../../src/renderer/stores/groupsStore')
+const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
+const { useProfileGroups } = await import('../../src/renderer/stores/profileGroups')
+const { setBotsClient } = await import('../../src/renderer/stores/botsStore')
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+const PAGE = 12
+/** jsdom has no layout, so the list gets one: rows of one height under the line that offers older messages. */
+const ROW = 20, LINE = 36, SCREEN = 100
+const coded = (code: string) => Object.assign(new Error(), { code })
+const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i)
+
+let host: HTMLElement
+let root: Root
+let profile = 0
+let push: ((event: GroupWatchEvent) => void) | undefined
+let forgotten: ((what: GroupForgotten & { profileId: string }) => void) | undefined
+
+/** A Groups server with the paging rules of the native client: 12 messages a page, `limit` past that. */
+function server(count: number) {
+  const s = {
+    heads: { design: count, general: 2 } as Record<string, number>,
+    floor: 0,
+    denied: false,
+    /** Nothing that is opened is answered. */
+    silent: false,
+    /** The `before` of every older page asked for. */
+    asked: [] as number[],
+    /** What an older page waits for, or fails with. */
+    older: undefined as (() => Promise<void>) | undefined,
+    page(channelId: string, above: number, below: number) {
+      const head = s.heads[channelId]
+      const messages = range(Math.max(above, s.floor) + 1, Math.min(below - 1, head)).slice(-PAGE)
+        .map((n) => ({ messageId: `${channelId}-${n}`, sequence: String(n), memberId: 'sam', text: `${channelId} ${n}` }))
+      return { groupId: 'atlas', channelId, head: String(head), ...(s.floor ? { floor: String(s.floor) } : {}), messages }
+    }
+  }
+  return s
+}
+
+function Window({ id }: { id: string }) {
+  useProfileGroups(id, true)
+  const view = useGroupsStore((state) => state.view)
+  const chat = useGroupsStore((state) => state.chat)
+  return view && chat ? createElement(GroupConversation, { key: chat.key(view), chat, view }) : null
+}
+const until = (check: () => void) => act(() => vi.waitFor(check))
+const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 10)))
+const list = () => host.querySelector<HTMLElement>('.group-transcript')!
+const rows = () => [...host.querySelectorAll<HTMLElement>('.group-transcript > article')]
+const shown = () => rows().map((row) => Number(row.dataset.messageId!.split('-')[1]))
+const control = (name: string) => [...host.querySelectorAll('button')].find((b) => b.textContent === name)
+const scrollTo = (top: number) =>
+  act(async () => {
+    list().scrollTop = top
+    list().dispatchEvent(new Event('scroll', { bubbles: true }))
+  })
+/** Where a message sits on screen. */
+const topOf = (n: number) => host.querySelector(`[data-message-id="design-${n}"]`)!.getBoundingClientRect().top
+
+async function show(id: string) {
+  await act(async () => {
+    useChatsStore.getState().activate(id)
+    root.render(createElement(Window, { key: id, id }))
+  })
+}
+async function open(s: ReturnType<typeof server>) {
+  const sample = atlasChat(atlas())
+  const bots = fakeBots()
+  installPreload(bots, {
+    platformRequest: {
+      request: async (method: string, input: never) => {
+        const { groupId, channelId, after, before, channelIds } = input as { groupId: string; channelId: string; after?: string; before: string; channelIds: string[] }
+        if (method === 'groups.capabilities') return { capabilities: ['groups.list', 'groups.watch', 'groups.history'] }
+        if (method === 'groups.watch') return { groupId, channels: channelIds.map((id) => ({ channelId: id, head: String(s.heads[id] ?? 0) })) }
+        if (method === 'groups.unwatch') return {}
+        if (method === 'groups.open') {
+          if (s.silent) return new Promise(() => {})
+          if (s.denied) throw coded('access_denied')
+          if (after !== undefined && s.heads[channelId] - Number(after) > PAGE) throw coded('limit')
+          return s.page(channelId, Number(after ?? 0), Infinity)
+        }
+        if (method === 'groups.history') {
+          s.asked.push(Number(before))
+          const page = s.page(channelId, 0, Number(before))
+          await s.older?.()
+          if (s.denied) throw coded('access_denied')
+          return page
+        }
+        return sample.request(method, input)
+      }
+    },
+    chats: {
+      onGroupWatch: (fn: typeof push) => ((push = fn), () => (push = undefined)),
+      onGroupsForgotten: (fn: typeof forgotten) => ((forgotten = fn), () => (forgotten = undefined))
+    }
+  })
+  setBotsClient(bots.client)
+  await show(`earlier-${++profile}`)
+  await until(() => expect(useGroupsStore.getState().groups.length).toBeGreaterThan(0))
+  await act(() => useGroupsStore.getState().open('atlas', 'design'))
+  await until(() => expect(shown()).toEqual(range(s.heads.design - PAGE + 1, s.heads.design)))
+  await until(() => expect(useGroupsStore.getState().chat!.store.getState().live).toBe('on'))
+}
+/** Holds every older page until the test lets it through. */
+function hold(s: ReturnType<typeof server>) {
+  const gate = Promise.withResolvers<void>()
+  s.older = () => gate.promise
+  return async () => {
+    s.older = undefined
+    await act(async () => gate.resolve())
+    await settle()
+  }
+}
+const forget = (what: GroupForgotten) => act(async () => forgotten!({ ...what, profileId: useGroupsStore.getState().profile! }))
+
+beforeEach(() => {
+  host = document.body.appendChild(document.createElement('div'))
+  root = createRoot(host)
+  const isList = (e: Element) => e.classList.contains('group-transcript')
+  const line = () => (host.querySelector('.group-earlier') ? LINE : 0)
+  vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (this: Element) { return isList(this) ? SCREEN : 0 })
+  vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) { return isList(this) ? line() + rows().length * ROW : 0 })
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    const row = this.closest<HTMLElement>('.group-transcript > article')
+    const top = row ? line() + rows().indexOf(row) * ROW - list().scrollTop : 0
+    return { top, bottom: top + (row ? ROW : SCREEN), left: 0, right: 0, width: 0, height: row ? ROW : SCREEN, x: 0, y: top } as DOMRect
+  })
+})
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+  vi.restoreAllMocks()
+  useGroupsStore.getState().activate(null)
+  setBotsClient(null)
+})
+
+it('shows all 300 messages as the reader scrolls up, page by page, and each page leaves the message being read in place', async () => {
+  const s = server(300)
+  await open(s)
+  const chat = useGroupsStore.getState().chat!
+  // Opening a channel asks for no older page.
+  expect(s.asked).toEqual([])
+  for (let first = 289; first > 1; first -= PAGE) {
+    await scrollTo(50)
+    const reading = Number(chat.place()!.messageId.split('-')[1])
+    // The first row the line above leaves in sight.
+    expect(reading).toBe(first)
+    await until(() => expect(shown()[0]).toBe(first - PAGE))
+    // Where it was at 50 down: under the line that offers older messages.
+    expect(topOf(reading)).toBe(LINE - 50)
+  }
+  expect(shown()).toEqual(range(1, 300))
+  expect(s.asked).toHaveLength(24)
+  await scrollTo(200)
+  await scrollTo(0)
+  await settle()
+  expect(s.asked).toHaveLength(24)
+  expect(control('Earlier messages')).toBeUndefined()
+
+  // Mentions that came live stay for as long as their messages are on screen.
+  const { view } = useGroupsStore.getState()
+  const id = chat.key(view!)
+  act(() => { for (const n of range(1, 300)) chat.recordMentions(view!.group, 'design', String(n), `design-${n}`, ['build']) })
+  expect(chat.store.getState().liveMentions.get(id)!.size).toBe(300)
+
+  // Off screen the channel gives back what was read of it, but for the newest messages.
+  await act(() => useGroupsStore.getState().open('atlas', 'general'))
+  await until(() => expect(shown()).toEqual([1, 2]))
+  expect(chat.store.getState().history.get(id)!.messages.map((m) => Number(m.sequence))).toEqual(range(61, 300))
+}, 60_000)
+
+it('asks once while a page is on its way, and joins a message that arrives meanwhile', async () => {
+  const s = server(40)
+  await open(s)
+  const release = hold(s)
+  await scrollTo(50)
+  await scrollTo(40)
+  await scrollTo(30)
+  const before = topOf(29)
+  s.heads.design = 41
+  await act(async () => push!({ groupId: 'atlas', channelId: 'design', reason: 'message', head: '41' } as GroupWatchEvent))
+  await until(() => expect(shown()).toEqual(range(29, 41)))
+  expect(topOf(29)).toBe(before)
+  await release()
+  expect(shown()).toEqual(range(17, 41))
+  expect(topOf(29)).toBe(before)
+  expect(s.asked).toEqual([29])
+})
+
+it('keeps what is shown when a page fails, asks again only with Retry, and goes on from there', async () => {
+  const s = server(40)
+  await open(s)
+  s.older = async () => { throw coded('unavailable') }
+  await scrollTo(50)
+  await until(() => expect(host.querySelector('.group-earlier [role="alert"]')).not.toBeNull())
+  expect(shown()).toEqual(range(29, 40))
+  await scrollTo(60)
+  await scrollTo(10)
+  await settle()
+  expect(s.asked).toEqual([29])
+  s.older = undefined
+  await act(async () => control('Retry')!.click())
+  await until(() => expect(shown()).toEqual(range(17, 40)))
+  expect(host.querySelector('.group-earlier [role="alert"]')).toBeNull()
+  await scrollTo(50)
+  await until(() => expect(shown()).toEqual(range(5, 40)))
+  expect(s.asked).toEqual([29, 29, 17])
+})
+
+it('reads older messages of a channel too short to scroll, with the wheel or the button', async () => {
+  const s = server(40)
+  await open(s)
+  await act(async () => {
+    list().scrollTop = 0
+    list().dispatchEvent(new WheelEvent('wheel', { deltaY: -40, bubbles: true }))
+  })
+  await until(() => expect(shown()).toEqual(range(17, 40)))
+  await act(async () => control('Earlier messages')!.click())
+  await until(() => expect(shown()).toEqual(range(5, 40)))
+})
+
+it.each<[string, (s: ReturnType<typeof server>) => unknown]>([
+  ['another channel was opened', () => act(() => useGroupsStore.getState().open('atlas', 'general'))],
+  ['another Group was opened', () => act(() => useGroupsStore.getState().open('second', 'general'))],
+  ['another account signed in', () => act(async () => useGroupsStore.getState().chat!.forgetAllHistory())],
+  ['another profile was opened', () => show(`earlier-${++profile}`)],
+  ['access to the channel was lost', () => forget({ groupId: 'atlas', channelId: 'design' })],
+  ['access to the Group was lost', () => forget({ groupId: 'atlas' })]
+])('drops a page that is answered after %s', async (_when, change) => {
+  const s = server(40)
+  await open(s)
+  const release = hold(s)
+  await scrollTo(50)
+  expect(s.asked).toEqual([29])
+  // Whatever is opened now is not answered, so only the late page could show something of the channel.
+  s.silent = true
+  await change(s)
+  await release()
+  expect(host.querySelectorAll('[data-message-id^="design-"]')).toHaveLength(0)
+  expect(host.querySelector('.group-earlier')).toBeNull()
+  const { chat } = useGroupsStore.getState()
+  const sequences = [...(chat?.store.getState().history ?? [])].flatMap(([id, { messages }]) => (id.includes('"design"') ? messages.map((m) => m.sequence) : []))
+  // A channel left for another one keeps what was shown of it, never the late page.
+  expect(sequences).not.toContain('28')
+})
+
+it('takes the channel off screen when the older page itself is refused', async () => {
+  const s = server(40)
+  await open(s)
+  const chat = useGroupsStore.getState().chat!
+  act(() => chat.recordMentions(useGroupsStore.getState().view!.group, 'design', '40', 'design-40', ['build']))
+  s.denied = true
+  await scrollTo(50)
+  await until(() => expect(shown()).toEqual([]))
+  await forget({ groupId: 'atlas', channelId: 'design' })
+  expect(chat.store.getState().liveMentions.size).toBe(0)
+  expect(chat.store.getState().history.size).toBe(0)
+})
+
+it('drops what the server removed when an older page says so, and asks for nothing before it', async () => {
+  const s = server(40)
+  await open(s)
+  s.floor = 34
+  await scrollTo(50)
+  await until(() => expect(shown()).toEqual(range(35, 40)))
+  expect(host.textContent).toContain('Older messages were removed.')
+  await scrollTo(60)
+  await scrollTo(0)
+  await settle()
+  expect(s.asked).toEqual([29])
+})
+
+it('never asks again for messages whose time is over, also when the server still has them', async () => {
+  const s = server(40)
+  await open(s)
+  const release = hold(s)
+  await scrollTo(50)
+  await forget({ groupId: 'atlas', channelId: 'design', before: '32' })
+  await release()
+  expect(shown()).toEqual(range(32, 40))
+  await scrollTo(60)
+  await scrollTo(0)
+  await settle()
+  expect(s.asked).toEqual([29])
+  expect(control('Earlier messages')).toBeUndefined()
+})
+
+it('closes the gap to what was missed under the older messages, and goes on reading before them', async () => {
+  const s = server(60)
+  await open(s)
+  await scrollTo(50)
+  await until(() => expect(shown()).toEqual(range(37, 60)))
+  // More than one page came while nothing was live.
+  s.heads.design = 90
+  await act(async () => useGroupsStore.getState().chat!.invalidate())
+  await until(() => expect(shown()).toEqual(range(37, 90)))
+  await scrollTo(50)
+  await until(() => expect(shown()).toEqual(range(25, 90)))
+  expect(s.asked.at(-1)).toBe(37)
+})
