@@ -202,8 +202,7 @@ export class DeviceAccessHost {
     // A bot the caller doesn't reach stays as it is.
     const reached = new Set(this.botsFor(caller).map((bot) => bot.id))
     const changed = parsedScope.filter((id) => reached.has(id))
-    this.services.botPrivacy.setForDevice(wanted, this.keyOf(known.device.device), changed)
-    for (const botId of changed) this.sharingChanged(botId)
+    this.share(changed, () => this.services.botPrivacy.setForDevice(wanted, this.keyOf(known.device.device), changed))
     return this.list(caller)
   }
 
@@ -229,8 +228,7 @@ export class DeviceAccessHost {
     const next: BotDeviceSharing = asked.mode === 'all' ? { mode: 'all', except: [...keys(asked.except), ...gone] } : { mode: 'chosen', nodes: keys(asked.nodes) }
     if (caller !== undefined && (next.mode === 'all' ? next.except!.includes(this.keyOf(caller)) : !next.nodes.includes(this.keyOf(caller))))
       throw bad('A computer can’t remove its own access to this bot.')
-    this.services.botPrivacy.setDeviceChoice(botId, next)
-    this.sharingChanged(botId)
+    this.share([botId], () => this.services.botPrivacy.setDeviceChoice(botId, next))
     return this.list(caller)
   }
 
@@ -246,10 +244,19 @@ export class DeviceAccessHost {
   private keyOf(node: string): string {
     return this.services.netEngine.deviceKey(node as NodeId)
   }
-  /** A bot no other device reaches takes no offered messages either, as with Make private. */
-  private sharingChanged(botId: string): void {
-    if (this.services.botPrivacy.private(botId)) this.services.botOfferAccess?.set(botId, false)
-    this.services.personalBots?.privacyChanged(botId)
+  /**
+   * Saves with `save`. Of `botIds`, one that no other device reaches from now on takes no offered messages either, as with
+   * Make private; one whose rule stays as it was keeps what its owner chose for them.
+   */
+  private share(botIds: readonly string[], save: () => void): void {
+    const { botPrivacy, botOfferAccess, personalBots } = this.services
+    const rule = (botId: string) => JSON.stringify(botPrivacy.deviceChoice(botId))
+    const before = botIds.map(rule)
+    save()
+    for (const botId of botIds.filter((id, index) => rule(id) !== before[index])) {
+      if (botPrivacy.private(botId)) botOfferAccess?.set(botId, false)
+      personalBots?.privacyChanged(botId)
+    }
   }
 
   /** What `change` would end here: the work of a device that has Full now and would not after it. */

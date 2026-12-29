@@ -169,6 +169,12 @@ describe('which bots are private after the update from lists of devices', () => 
     expect(seen.length).toBeGreaterThanOrEqual(4)
     off()
 
+    // A rule that says more than it may leaves every bot private.
+    const damaged = mkdtempSync(join(tmpdir(), 'bot-rule-'))
+    writeFileSync(join(damaged, 'private.json'), JSON.stringify({ version: 2, others: 'open', bots: {}, devices: { bot_a: { mode: 'all', nodes: ['nod_phone'] } } }))
+    expect(new BotPrivacyStore(damaged).allows('bot_b', 'nod_phone')).toBe(false)
+    rmSync(damaged, { recursive: true, force: true })
+
     // A fresh instance re-reads the persisted state from disk.
     const reloaded = new BotPrivacyStore(folder)
     expect(reloaded.allows('bot_a', 'nod_laptop')).toBe(true)

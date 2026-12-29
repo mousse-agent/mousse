@@ -199,10 +199,9 @@ const isNodeList = (value: unknown): value is string[] =>
 function parseSharing(value: unknown): BotDeviceSharing | undefined {
   if (!plain(value)) return undefined
   if (value.mode === 'all') {
+    if (Object.keys(value).some((k) => k !== 'mode' && k !== 'except')) return undefined
     if (value.except === undefined) return { mode: 'all' }
     if (!isNodeList(value.except)) return undefined
-    const keys = Object.keys(value)
-    if (keys.some((k) => k !== 'mode' && k !== 'except')) return undefined
     return value.except.length ? { mode: 'all', except: [...new Set(value.except)].sort() } : { mode: 'all' }
   }
   if (value.mode === 'chosen') {

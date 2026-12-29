@@ -39,6 +39,7 @@ export function HereCard({ view, row }: { view: DeviceView; row?: AccessRow }) {
   const why = here && cannot(place)[here.change]
   const level = here?.level ?? row?.level
   const bots = access?.bots
+  const about = useAbout()
   const showBots = level === 'full' && !!bots?.length && !!row
   const botsOpen = showBots && sub?.node === node && sub.page === 'bots'
   const givenIds = new Set(row?.bots?.on ?? [])
@@ -54,7 +55,7 @@ export function HereCard({ view, row }: { view: DeviceView; row?: AccessRow }) {
 
   return (
     <Side id="here" label={place.start}>
-      <SideName name={place.start} sub={useAbout()} />
+      <SideName name={place.start} sub={about} />
       <div key={node} className="dp-uses">
         {row && <DeviceMode row={row} now={row.fresh && !why ? {} : { level, projects: row.projects }} fixed={!!why || !can('deviceAccess.set')} />}
         {showBots && (

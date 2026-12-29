@@ -181,7 +181,7 @@ export interface DeviceBotSummary {
   botId: string
   name: string
   look: BotLook
-  /** Shared with every device that has Full (no exceptions). */
+  /** Shared with every device listed with Full, and those added later. */
   every: boolean
   /** Current sharing rule (local callers, or remote Full callers sanitized to listed devices). */
   choice?: BotDeviceSharing

@@ -163,6 +163,10 @@ describe('which devices with Full use a bot', () => {
     await local(...setBot(alpha, { mode: 'chosen', nodes: [] }))
     await local(...setBot(beta, { mode: 'chosen', nodes: [laptop.node] }))
     expect([alpha, beta].map((bot) => botOfferAccess!.open(bot))).toEqual([false, true])
+    // Opened to them again while private, it stays open when only another bot changes.
+    botOfferAccess!.set(alpha, true)
+    await local(...setBots([]))
+    expect(botOfferAccess!.open(alpha)).toBe(true)
   })
 
   it('takes nothing that is not a list of bots or a choice', async () => {

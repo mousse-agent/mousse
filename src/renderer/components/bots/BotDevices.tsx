@@ -30,6 +30,7 @@ export function useBotDevices(bot: BotSummary) {
   const { answer, read } = useAnswer(`bot devices ${bot.id}`, () => accessCall<AccessView>('deviceAccess.list', at))
   // A switch moves at once; the next read confirms it, a refusal puts it back.
   const [pending, setPending] = useState<BotDeviceSharing | null>(null)
+  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => { setPending(null) }, [answer])
   useEffect(() => { setPending(null); setError(null) }, [bot.id])
@@ -41,6 +42,7 @@ export function useBotDevices(bot: BotSummary) {
   const full = devices.filter((row) => row.level === 'full')
   const save = async (next: BotDeviceSharing) => {
     setPending(next)
+    setBusy(true)
     setError(null)
     try {
       await accessCall('deviceAccess.setBot', { ...at, botId, choice: next })
@@ -51,6 +53,7 @@ export function useBotDevices(bot: BotSummary) {
       setPending(null)
       setError(errorText(cause))
     }
+    setBusy(false)
     read()
   }
   const later = choice.mode === 'all'
@@ -61,7 +64,7 @@ export function useBotDevices(bot: BotSummary) {
     on,
     later,
     allOn: seen.length === full.length,
-    busy: pending !== null,
+    busy,
     error,
     summary: !seen.length ? `Only ${home?.name ?? 'this computer'}` : seen.length === full.length && later ? 'All devices' : seen.length === 1 ? seen[0]!.name : `${seen.length} devices`,
     set: (device: string, next: boolean) => void save(sharingOf(devices, (row) => (row.device === device ? next : on(row)), later)),
