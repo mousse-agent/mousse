@@ -22,8 +22,12 @@ async function whole(file: GroupMessageFile, read: (index: number, offset: strin
   const hash = createHash('sha256')
   for (let offset = 0; ; ) {
     signal.throwIfAborted()
-    const piece = await read(file.index, String(offset))
-    if (piece.size !== file.size || piece.sha256 !== file.sha256) return undefined
+    const piece = await read(file.index, String(offset)).catch((error: unknown) => {
+      // The Group checked the bytes and they are not the ones its author sent. Asking again changes nothing.
+      if ((error as { code?: unknown } | null)?.code === 'invalid_request') return undefined
+      throw error
+    })
+    if (!piece || piece.size !== file.size || piece.sha256 !== file.sha256) return undefined
     const bytes = Buffer.from(piece.data, 'base64')
     parts.push(bytes)
     hash.update(bytes)

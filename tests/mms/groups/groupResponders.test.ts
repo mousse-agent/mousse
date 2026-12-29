@@ -1590,3 +1590,17 @@ it('reads no file where the answer is not checked against the question again, an
   expect(requests[0]!.text).toContain('"log.txt" (text/plain) is attached, but you can\'t open it')
   expect(requests[0]!.text).not.toContain('boom')
 })
+
+it('answers when the Group finds a file damaged, reads it once, and says it could not be opened', async () => {
+  const responders = open()
+  const { botId } = await responders.save(change())
+  group.after = (op) => {
+    if (op === 'groups.files.read') throw no('invalid_request')
+  }
+  group.attach(botId, ANN, 'What does it say?', [['log.txt', 'text/plain', 'boom']])
+  await settled()
+  expect(group.count('groups.files.read')).toBe(1)
+  expect(requests).toHaveLength(1)
+  expect(requests[0]!.text).toContain('"log.txt" (text/plain) is attached, but you can\'t open it')
+  expect(group.posted.size).toBe(1)
+})
