@@ -10,6 +10,7 @@ import { codeHighlighter } from "./code-highlighter";
 import { codeBlockPre } from "./code-block";
 import { classifyLink, inlineCodeFileHref, routeLink, safeMarkdownUrl } from "../../../utils/chatLinks";
 import { useLinkClick } from "../../../hooks/useLinkClick";
+import { PictureRow } from "../../../lib/pictureRow";
 import { LinkLabel, threadLinkLabel } from "./link-label-view";
 import { ThreadChip } from "../../../components/ThreadChip";
 import { BotTag } from "../../../components/bots/BotTag";
@@ -281,7 +282,7 @@ function withoutBreaksBetweenBlocks(children: ReactNode): ReactNode {
 const tagOf = (part: ReactNode) => (isValidElement<{ node?: { tagName?: unknown } }>(part) ? part.props.node?.tagName ?? part.type : undefined);
 
 /**
- * Pictures stand on a line of their own, those with no words between them side by side (`.an-md-pictures`). The line
+ * Pictures stand on a line of their own, those with no words between them side by side (`PictureRow`). The line
  * break the source has beside one is that line's end: prose draws a newline as a break (see above), which would leave an
  * empty line there.
  */
@@ -298,8 +299,12 @@ function withPictureLines(children: ReactNode): ReactNode {
   const drawn: ReactNode[] = [];
   for (let index = 0; index < lines.length; index += 1) {
     let end = index;
-    for (let next = index; tagOf(lines[next]) === "img"; next = lines[end + 1] === " " ? end + 2 : end + 1) end = next;
-    drawn.push(end > index ? <span key={`pictures-${index}`} className="an-md-pictures">{lines.slice(index, end + 1)}</span> : lines[index]);
+    let count = 1;
+    for (let next = index; tagOf(lines[next]) === "img"; next = lines[end + 1] === " " ? end + 2 : end + 1) {
+      if (next > index) count += 1;
+      end = next;
+    }
+    drawn.push(end > index ? <PictureRow key={`pictures-${index}`} count={count}>{lines.slice(index, end + 1)}</PictureRow> : lines[index]);
     index = end;
   }
   return drawn;

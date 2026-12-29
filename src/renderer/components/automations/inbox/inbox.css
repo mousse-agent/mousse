@@ -28,11 +28,49 @@
   background: var(--vscode-sideBar-background, rgba(var(--surface-strong-rgb), 0.72));
 }
 
+.inbox-nav {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 8px 4px;
+}
+
+.inbox-seg {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  gap: 2px;
+}
+
+.inbox-seg-btn {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  transition: background 0.12s, color 0.12s;
+}
+
+.inbox .inbox-seg-btn { color: var(--text-secondary); }
+.inbox .inbox-seg-btn:hover { color: var(--text-primary); }
+.inbox .inbox-seg-btn[aria-selected='true'] {
+  background: var(--ui-raised);
+  color: var(--text-primary);
+  box-shadow: var(--ui-specular);
+}
+
 .inbox-head {
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 10px 8px 8px;
+  padding: 4px 8px 8px;
 }
 
 /* The composer: the sidebar's one field, with its send button inside. Focus lights it with the accent, never an edge. */
@@ -42,8 +80,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 34px;
-  margin-right: 4px;
+  height: 32px;
   padding: 0 5px 0 12px;
   border-radius: 10px;
   background: var(--ui-hover);
@@ -473,14 +510,53 @@
   flex-direction: column;
 }
 
+.inbox-strip-wrap {
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--ui-line);
+}
+
 .inbox-strip {
   display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px 10px 16px;
+}
+
+.inbox-strip-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.inbox-strip-meta {
+  display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
+  min-width: 0;
+}
+
+.inbox-strip-schedule {
+  font-size: 12px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inbox-strip-paused {
+  color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
+}
+
+.inbox-strip-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   flex-shrink: 0;
-  height: 40px;
-  padding: 0 10px 0 14px;
-  border-bottom: 1px solid var(--ui-line);
 }
 
 .inbox-strip-state { display: inline-grid; place-items: center; }
@@ -508,18 +584,64 @@
 .inbox-strip-spacer { flex: 1; }
 
 .inbox-resolve-btn {
-  display: inline-grid;
-  place-items: center;
-  width: 30px;
-  height: 26px;
-  margin-left: 4px;
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--accent) 20%, transparent);
-  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  background: color-mix(in srgb, var(--success) 15%, transparent);
+  color: var(--success);
+  transition: background 0.15s;
 }
 
-.inbox .inbox-resolve-btn { color: var(--accent); }
-.inbox-resolve-btn:hover { background: color-mix(in srgb, var(--accent) 30%, transparent); }
+.inbox .inbox-resolve-btn { color: var(--success); }
+.inbox-resolve-btn:hover { background: color-mix(in srgb, var(--success) 24%, transparent); }
+
+.inbox-run-switcher {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 16px 8px;
+  border-top: 1px solid var(--ui-line);
+  overflow-x: auto;
+}
+
+.inbox-run-switcher-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  margin-right: 2px;
+  flex-shrink: 0;
+}
+
+.inbox-run-pill {
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 11px;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+  transition: background 0.12s, color 0.12s;
+}
+
+.inbox-run-pill:hover {
+  background: var(--ui-hover);
+  color: var(--text-primary);
+}
+
+.inbox-run-pill[data-active] {
+  background: var(--ui-raised);
+  color: var(--text-primary);
+  box-shadow: var(--ui-specular);
+}
+
+.inbox-run-pill.is-more { background: transparent; }
 
 /* ── Manage ── */
 .inbox-manage {
@@ -838,16 +960,20 @@
 
 /* ── The run strip, above the run's thread in the conversation ── */
 .inbox-strip-name {
-  max-width: 220px;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13px;
+  padding: 0;
+  text-align: left;
+  font-size: 14px;
   font-weight: 600;
+  letter-spacing: -0.015em;
   color: var(--text-primary);
 }
-.inbox-strip button { color: inherit; }
-.inbox-strip .inbox-resolve-btn { color: var(--accent); }
+.inbox-strip-name:hover { text-decoration: underline; text-underline-offset: 2px; text-decoration-color: color-mix(in srgb, currentColor 45%, transparent); }
+:where(.inbox-strip-wrap button) { color: inherit; }
+.inbox-strip-wrap .inbox-resolve-btn { color: var(--success); }
 
 /* ── Panes ── */
 .inbox-drafts,

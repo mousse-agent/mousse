@@ -406,7 +406,7 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 .bot-you-line { display: flex; align-items: flex-end; gap: 6px; min-width: 0; max-width: 100%; }
 .bot-you-content { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; min-width: 0; max-width: 100%; }
 .bot-you-bubble { position: relative; max-width: 100%; padding: 7px 13px 5px; border-radius: 16px 16px 5px 16px; background: rgba(var(--accent-rgb), .2); color: var(--text-primary); }
-.bot-you-bubble > .bot-bubble-time { display: block; margin-top: 1px; text-align: right; }
+.bot-you-bubble > .bot-bubble-time { display: block; width: fit-content; margin-top: 1px; margin-left: auto; text-align: right; }
 .bot-you-content > .bot-bubble-time { padding-right: 4px; }
 /* The bot's reaction on the owner's message (work it started), on the bubble's lower left corner. */
 .bot-reaction { position: absolute; left: 10px; bottom: -8px; padding: 0 4px; border-radius: 10px; font-size: 12px; line-height: 17px; background: var(--surface-elevated, #2e2f38); box-shadow: 0 0 0 2px var(--bg-primary, #000); cursor: default; }
@@ -794,66 +794,80 @@ html[data-theme='high-contrast'][data-software-rendering='true'] .app .bot-chat-
 .bot-side-empty > p { max-width: 260px; margin: 0; }
 .bot-side-empty > .settings-btn { height: 30px; padding: 0 var(--space-12); border-radius: var(--ui-control-radius); }
 
-/* About (the side panel's Agent settings) takes Settings' tokens (.settings-scope): its spacing ramp, type scale, group
-   surface, row anatomy and icon buttons, so it reads like the rest of the app rather than a page of its own. The header
-   pairs the mouse with what it does now; sections fold as Settings' do. */
-.bot-about { position: relative; display: flex; flex-direction: column; flex-shrink: 0; min-width: 0; }
-/* One rhythm: the same gap between every section, open or not, and the same gap from a header to its content. The
-   panel's sides are one inset throughout. */
-.bot-about { --bot-about-x: var(--space-16); --bot-about-gap: var(--space-8); }
+/* About (the side panel's Agent settings) in Settings' tokens (.settings-scope) and on the panel's one pane: no boxes in
+   it. A list that fits the panel (the mouse and what it does, how full its context is, its model, then one line for each
+   page, with Settings' hued tiles), and pages that take the list's place, their rows flat with a hairline between. */
+.bot-about { --bot-about-x: var(--space-16); position: relative; display: flex; flex-direction: column; flex-shrink: 0; min-width: 0; }
 .bot-about-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: var(--space-12) var(--bot-about-x) var(--space-24); }
+.bot-about-page { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.bot-about-page > .bot-about-scroll { padding-top: 0; }
+.bot-about-page.from-right { animation: bot-side-from-right var(--ui-dur-slow) cubic-bezier(0.22, 1, 0.36, 1) backwards; }
+.bot-about-scroll.from-left { animation: bot-side-from-left var(--ui-dur-slow) cubic-bezier(0.22, 1, 0.36, 1) backwards; }
+@media (prefers-reduced-motion: reduce) { .bot-about-page.from-right, .bot-about-scroll.from-left { animation: none; } }
 
-.bot-about-head { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; column-gap: var(--space-16); padding: var(--space-4) 0 var(--space-16); border-bottom: 1px solid var(--ui-line); }
-.bot-about-id { display: flex; flex-direction: column; min-width: 0; }
-.bot-about-name { display: flex; align-items: center; gap: var(--space-8); }
-.bot-about-name h2 { flex: 1; min-width: 0; margin: 0; font-size: var(--settings-fs-heading); font-weight: 600; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bot-about-close { margin: -2px calc(-1 * var(--space-4)) 0 0; }
-.bot-about-doing { margin: 2px 0 var(--space-8); font-size: 13px; line-height: 1.4; color: var(--text-primary); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.bot-about-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-12); row-gap: 2px; margin: 0; font-size: var(--settings-fs-small); line-height: 1.45; font-variant-numeric: tabular-nums; }
-.bot-about-facts dt { color: var(--text-secondary); }
-.bot-about-facts dd { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
-/* Only status words take colour (Settings rule 12). */
 .bot-about .is-ok { color: var(--success); }
 .bot-about .is-warn { color: var(--warning); }
 .bot-about .is-bad { color: var(--danger); }
+.bot-about .is-quiet { color: var(--text-secondary); }
 
-/* A section: Settings' fold heading at row size, a full-width hit area, and one quiet summary while closed. */
-.bot-about-fold { margin-top: var(--bot-about-gap); }
-.bot-about-fold:first-of-type { margin-top: var(--space-12); }
-.bot-about-fold-head, .bot-about-memory { display: flex; align-items: center; gap: var(--space-8); width: calc(100% + 2 * var(--space-8)); min-height: 36px; margin: 0 calc(-1 * var(--space-8)); padding: 0 var(--space-8); border-radius: var(--ui-row-radius); text-align: left; color: var(--text-primary); transition: background-color .15s; }
-.bot-about-fold-head:hover, .bot-about-memory:hover { background: var(--ui-hover); }
-.bot-about-fold-icon { flex-shrink: 0; color: var(--text-secondary); }
-.bot-about-fold-title { flex-shrink: 0; font-size: var(--settings-fs-row); font-weight: 600; }
-.bot-about-fold-summary { flex: 1; min-width: 0; text-align: right; font-size: var(--settings-fs-small); color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.bot-about-fold.is-open .bot-about-fold-summary { visibility: hidden; }
-.bot-about-fold-chevron { flex-shrink: 0; margin-left: auto; color: var(--text-secondary); transition: transform 180ms var(--ui-collapse-ease-close); }
-.bot-about-fold-summary + .bot-about-fold-chevron { margin-left: 0; }
-.bot-about-fold.is-open .bot-about-fold-chevron { transform: rotate(90deg); transition-duration: 160ms; transition-timing-function: var(--ui-collapse-ease); }
-/* A section's content opens under its header (Collapse) and spans the header row, edge to edge: its cards line up
-   with the row's hover fill; plain lines keep the header's inset. */
-.bot-about-fold > .ui-collapse { margin: 0 calc(-1 * var(--space-8)); }
-.bot-about-fold-body { padding: var(--space-8) 0 0; }
-.bot-about-fold-body > .bot-about-empty { padding: 0 var(--space-8); }
-.bot-about-memory { margin-top: var(--bot-about-gap); }
+.bot-about-head { display: flex; align-items: center; gap: var(--space-12); }
+.bot-about-id { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
+.bot-about-id h2 { margin: 0; font-size: var(--settings-fs-title); font-weight: 600; line-height: 1.3; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bot-about-doing { margin: 0; font-size: var(--settings-fs-small); line-height: 1.4; color: var(--text-secondary); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+/* The last icon's glyph, not its hit area, ends on the panel's inset. */
+.bot-about-actions { display: flex; flex: none; align-self: flex-start; margin-right: -6px; }
+
+/* How full the context is, on two lines; pressed, its page says the rest. */
+.bot-about-meter { display: flex; flex-direction: column; gap: var(--space-8); width: calc(100% + 2 * var(--space-8)); margin: var(--space-12) calc(-1 * var(--space-8)) 0; padding: var(--space-8); border-radius: var(--ui-row-radius); font-size: var(--settings-fs-small); text-align: left; color: var(--text-secondary); font-variant-numeric: tabular-nums; transition: background-color .15s; }
+.bot-about-meter-line { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px var(--space-12); }
+.bot-about-meter-line b { font-weight: 600; color: var(--text-primary); }
+.bot-about-meter-bar { display: block; height: 4px; border-radius: 2px; overflow: hidden; background: color-mix(in srgb, var(--text-primary) 9%, transparent); }
+.bot-about-meter-bar > span { display: block; height: 100%; border-radius: inherit; background: color-mix(in srgb, var(--text-primary) 62%, transparent); }
+
+.bot-about-group { margin-top: var(--space-16); }
+.bot-about-group > h3 { margin: 0 0 var(--space-4); font-size: 13px; font-weight: 600; line-height: 1.4; color: var(--text-primary); }
+
+.bot-about-nav { display: flex; flex-direction: column; gap: 1px; margin-inline: calc(-1 * var(--space-8)); }
+.bot-about-nav::before { content: ''; height: 1px; margin: 0 var(--space-8) var(--space-12); background: var(--ui-line); }
+.bot-about-nav-row { display: flex; align-items: center; gap: var(--space-8); min-height: 36px; padding: 0 var(--space-8); border-radius: var(--ui-row-radius); text-align: left; transition: background-color .15s; }
+.bot-about-nav-row:hover, .bot-about-meter:hover { background: var(--ui-hover); }
+.bot-about-nav-title { flex: none; font-size: var(--settings-fs-row); color: var(--text-primary); }
+.bot-about-nav-summary { flex: 1; min-width: 0; text-align: right; font-size: var(--settings-fs-small); color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.bot-about-nav-chevron { flex: none; margin-left: auto; color: var(--text-secondary); }
+.bot-about-nav-summary + .bot-about-nav-chevron { margin-left: 0; }
+
+.bot-about-page-head { display: flex; flex: none; align-items: center; gap: var(--space-4); min-height: 44px; padding: 0 var(--bot-about-x) 0 var(--space-8); }
+.bot-about-page-head h2 { flex: 1; min-width: 0; margin: 0; font-size: 14px; font-weight: 600; }
+.bot-about-page-action { height: 26px; margin-right: calc(-1 * var(--space-8)); padding: 0 var(--space-8); border-radius: var(--ui-control-radius); font-size: var(--settings-fs-small); color: var(--text-secondary); }
+.bot-about-page-action:hover:not(:disabled) { color: var(--text-primary); background: var(--ui-hover); }
+.bot-about-page-action:disabled { opacity: .5; }
+
 /* About read only (a bot of another computer without Full there): its instructions as text, then why. */
-.bot-about-read { margin-top: var(--space-12); }
-.bot-about-read .bot-about-fold-title { display: block; margin: 0 0 var(--space-4); }
+.bot-about-read { margin-top: var(--space-16); }
+.bot-about-read h3 { margin: 0 0 var(--space-4); font-size: 13px; font-weight: 600; }
 .bot-about-description { margin: 0; font-size: var(--settings-fs-small); line-height: 1.5; color: var(--text-primary); white-space: pre-wrap; overflow-wrap: anywhere; }
 .bot-about-why { margin-top: var(--space-12); }
 
-/* Rows on a section's surface: Settings' anatomy, tightened for a side panel. */
-.bot-about-surface { --settings-surface-x: var(--space-12); --settings-row-y: 10px; }
-.bot-about .settings-item { flex-wrap: nowrap; column-gap: var(--space-12); min-height: 0; }
-.bot-about .settings-item-lead { width: 18px; margin-right: calc(-1 * var(--space-4)); align-self: flex-start; padding-top: 1px; }
-.bot-about .settings-item-text { flex: 1 1 0; gap: 2px; }
-.bot-about .settings-item-title { font-size: 13px; line-height: 1.4; }
+/* A page's rows: Settings' anatomy, tightened for a side panel. */
+.bot-about-rows { display: flex; flex-direction: column; }
+.bot-about .settings-item { flex-wrap: nowrap; column-gap: var(--space-12); min-height: 44px; padding: var(--space-8) 0; }
+.bot-about-rows > .settings-item:first-child { border-top: 0; }
+.bot-about .settings-item.indent { padding-left: 28px; }
+.bot-about .settings-item-lead { width: 16px; margin-right: 0; }
+.bot-about .settings-item-text { flex: 1 1 0; gap: 1px; }
+.bot-about .settings-item-title { font-size: 13px; }
 .bot-about .settings-item-desc { font-size: 12px; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.bot-about .settings-item-control { gap: var(--space-4); flex-shrink: 0; }
-.bot-about .settings-item-control .settings-btn.danger.confirm { height: var(--settings-control-h); padding: 0 var(--space-8); border-radius: var(--ui-control-radius); font-size: 12px; }
-.bot-about-status { margin-left: var(--space-8); font-size: 12px; color: var(--warning); white-space: nowrap; }
-.bot-about-value { font-size: var(--settings-fs-small); white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--text-primary); }
-.bot-about-permission.is-off .settings-item-lead, .bot-about-permission.is-off .settings-item-title { opacity: .55; }
+.bot-about .settings-item-control { flex-shrink: 0; gap: var(--space-4); }
+.bot-about .settings-item-control > span { display: inline-flex; }
+.bot-about .settings-item.is-off :is(.settings-item-lead, .settings-item-title) { opacity: .55; }
 .bot-about-permission .settings-item-desc { -webkit-line-clamp: 1; }
+/* Remove waits for the pointer or the keyboard, before the control that stays, so the controls keep one edge. */
+.bot-about .settings-item-control > .settings-icon-btn.danger { opacity: 0; transition: opacity .12s; }
+.bot-about .settings-item:is(:hover, :focus-within) .settings-item-control > .settings-icon-btn.danger { opacity: 1; }
+.bot-about-status { margin-left: var(--space-8); font-size: 12px; white-space: nowrap; }
+.bot-about-value { font-size: var(--settings-fs-small); white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* A group of its own under a page's rows (Devices: messages from other computers' bots). */
+.bot-about-rows + .bot-about-rows { margin-top: var(--space-16); }
 /* About's one Sandbox row: its state on the right, opening the Sandbox dialog. */
 .bot-sandbox-open { display: inline-flex; align-items: center; gap: 4px; height: var(--settings-control-h, 28px); padding: 0 6px 0 var(--space-8, 8px); border-radius: 7px; font-size: var(--settings-fs-small, 12.5px); color: var(--text-secondary); white-space: nowrap; transition: color .15s, background-color .15s; }
 .bot-sandbox-open:hover, .bot-sandbox-open:focus-visible { color: var(--text-primary); background: var(--ui-hover); }
@@ -878,7 +892,7 @@ html[data-theme='high-contrast'][data-software-rendering='true'] .app .bot-chat-
 .bot-new-sandbox .bot-sandbox-where { margin: 0 0 4px; }
 
 /* Context: the composer's context bar and breakdown, laid open. */
-.bot-about .bot-about-context { flex-direction: column; align-items: stretch; justify-content: flex-start; gap: var(--space-8); }
+.bot-about-context { display: flex; flex-direction: column; gap: var(--space-8); padding: var(--space-4) 0 var(--space-12); }
 .bot-about-context-top { display: flex; align-items: baseline; gap: var(--space-8); font-variant-numeric: tabular-nums; }
 .bot-about-context-share { font-size: 22px; font-weight: 600; line-height: 1.1; letter-spacing: -.01em; }
 .bot-about-context-of { font-size: var(--settings-fs-small); color: var(--text-secondary); }
@@ -888,34 +902,42 @@ html[data-theme='high-contrast'][data-software-rendering='true'] .app .bot-chat-
 
 /* An automation: its name, when it runs, what each run does, and how its last run went. */
 .bot-about-automation .settings-item-desc { display: flex; flex-direction: column; gap: 2px; -webkit-line-clamp: unset; }
-.bot-about-when { color: var(--text-secondary); }
 .bot-about-does { color: color-mix(in srgb, var(--text-primary) 78%, transparent); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 
-/* Runs on: the model rows and the device choice, as one block on the surface; its rows stack. Scoped to About so
-   Settings' row layout (.settings-item, loaded later with the Settings page) never turns it into one squeezed row. */
-.bot-about .bot-about-setup-body { display: block; padding: var(--space-8) 0; }
-.bot-about-line { display: grid; grid-template-columns: var(--bot-row-label, 78px) minmax(0, 1fr); column-gap: var(--space-8); align-items: center; padding: 3px 0; font-size: 12px; }
-.bot-about-setup .bot-about-row { font-size: 12px; }
+/* The model rows and the computer, as the list under them reads: a label, and its value alone at the right. The control
+   covers its whole row, so the row lights and opens anywhere. */
+.bot-about .bot-model-rows.is-values { display: block; padding: 0; }
+.bot-about :is(.is-values .bot-model-row, .bot-about-line) { position: relative; display: flex; align-items: center; gap: var(--space-12); min-height: 34px; margin: 0 calc(-1 * var(--space-8)); padding: 0 var(--space-8); border-radius: var(--ui-row-radius); font-size: 13px; transition: background-color .15s; }
+.bot-about :is(.is-values .bot-model-row, .bot-about-line):is(:hover, :has(> .open, .settings-model-btn.open)):not(:has(button:disabled)) { background: var(--ui-hover); }
+.bot-about-line > span:first-child { flex: none; }
+.bot-about .settings-model-picker.quiet { flex: 1; width: auto; border: 0; }
+.bot-about .settings-model-picker.quiet > .settings-model-btn { justify-content: flex-end; gap: 7px; padding: 0; font-size: var(--settings-fs-small); }
+.bot-about .bot-about-line > .ui-select.quiet { flex: 1; justify-content: flex-end; gap: 7px; width: auto; height: var(--settings-control-h); padding: 0; border: 0; font-size: var(--settings-fs-small); }
+.bot-about :is(.settings-model-picker.quiet > .settings-model-btn, .bot-about-line > .ui-select.quiet) { background: none; }
+.bot-about :is(.settings-model-picker.quiet > .settings-model-btn, .bot-about-line > .ui-select.quiet)::after { content: ''; position: absolute; inset: 0; border-radius: var(--ui-row-radius); }
+.bot-about :is(.settings-model-picker.quiet > .settings-model-btn, .bot-about-line > .ui-select.quiet):focus-visible::after { background-image: var(--ui-focus-layer); }
+.bot-about .quiet .settings-model-btn-label { flex: 0 1 auto; }
+.bot-about .quiet :is(.settings-model-btn-level, .settings-model-btn-label.empty) { color: var(--text-secondary); }
+.bot-about .quiet .settings-model-btn-level { flex: none; }
+.bot-about .ui-select.quiet .ui-select-value { flex: 0 1 auto; }
 
-.bot-about-fold .bot-prompt-head { min-height: 0; margin: 0 0 var(--space-4); justify-content: flex-end; }
-.bot-about-fold .bot-prompt-head h3 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-
-/* Pause and Delete stay at the panel's bottom edge, under every section. */
-.bot-about-foot { display: flex; flex: none; gap: var(--space-8); padding: var(--space-12) var(--bot-about-x); border-top: 1px solid var(--ui-line); }
-.bot-about-foot .settings-btn { flex: 1; gap: 6px; height: 30px; border-radius: var(--ui-control-radius); font-size: var(--settings-fs-small); }
+/* The page names it: the prompt's own heading is only read out. */
+.bot-about .bot-prompt-head { min-height: 0; margin: 0 0 var(--space-4); justify-content: flex-end; }
+.bot-about .bot-prompt-head h3 { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
+.bot-about .bot-prompt-mark::before { content: none; }
+/* Mousse's own text: a row that opens its dialog, under the owner's words. */
+.bot-about .bot-sysinstr-entry { display: flex; width: calc(100% + 2 * var(--space-8)); min-height: 36px; margin-top: var(--space-12); font-size: 13px; color: var(--text-primary); opacity: 1; }
+.bot-about .bot-sysinstr-entry > svg { margin-left: auto; color: var(--text-secondary); }
+.bot-about .bot-sysinstr-entry:disabled { opacity: .5; }
+/* The Sandbox row's chevron ends where the switches do. */
+.bot-about .bot-sandbox-open { margin-right: -5px; }
 .bot-close { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; color: var(--text-secondary); margin: -8px -6px 0 auto; }
-.bot-about-row { display: flex; align-items: center; gap: 9px; padding: 7px 0; font-size: 12px; }
-.bot-about-row > svg { color: var(--text-secondary); flex-shrink: 0; }
-.bot-about-row span { flex: 1; min-width: 0; }
 .bot-about-next { display: block; font-size: 11px; color: var(--text-secondary); }
 .bot-about-clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
-.bot-about-row button { font-size: 11px; color: var(--text-secondary); }
-.bot-about-row button:hover { color: var(--text-primary); }
 .bot-about-empty { font-size: 11px; color: var(--text-secondary); margin: 0; line-height: 1.5; }
 /* About's prompt: the owner's words as a profile section, in the app's own type on the Settings group surface
    (.settings-scope gives its fill and edge per theme). Edit opens the words in the same card; selection is a fill. */
 .bot-prompt-head { display: flex; align-items: center; gap: 6px; min-height: 24px; margin: 18px 0 8px; }
-.bot-about .bot-prompt-head h3 { margin: 0; }
 .bot-prompt-mark { font-size: 11px; color: var(--text-secondary); }
 .bot-prompt-mark::before { content: '·'; margin-right: 6px; }
 .bot-prompt-edit { display: inline-flex; align-items: center; gap: 5px; margin: 0 -6px 0 auto; padding: 4px 8px; border-radius: 7px; font-size: 11.5px; font-weight: 500; color: var(--text-secondary); }
@@ -1017,9 +1039,6 @@ html[data-theme] .bot-sysinstr-dialog textarea.bot-sysinstr-field:focus { backgr
 .bot-model-rows .settings-model-picker { display: flex; width: 100%; }
 .bot-model-rows .settings-model-btn { flex: 1; max-width: none; }
 .bot-model-rows .settings-model-btn-label { flex: 1; text-align: left; }
-/* About is a narrow panel: a tighter label column, so a model, its level and the entry's icon fit. */
-.bot-about .bot-model-picker { --bot-row-label: 78px; }
-.bot-about .bot-model-rows { column-gap: 8px; }
 /* New bot's Runs on: Computer's label and control in the same columns as the rows. */
 .bot-new-runs-on .bot-new-row { display: grid; grid-template-columns: var(--bot-row-label) minmax(0, 1fr); column-gap: 12px; }
 .bot-new-runs-on .bot-new-row > .ui-select { width: 100%; }

@@ -453,24 +453,40 @@ export class AutomationRuns {
     return true
   }
 
-  /** Resolve: every open item of the run. One Undo takes back this one Resolve. Opening a run never calls this. */
+  /** Resolve: every open item of the run, or clear an ended Worth a look / No report run into FYI. One Undo takes it back. Opening a run never calls this. */
   resolve(runId: string): number {
     const count = this.db.transaction(() => {
       const open = this.rows('SELECT id FROM items WHERE run_id = ? AND resolved_at IS NULL', runId)
-      if (!open.length) return 0
+      if (open.length) {
+        const batch = Number(this.row('SELECT COALESCE(MAX(resolve_batch), 0) + 1 AS next FROM items')?.next ?? 1)
+        this.run(`UPDATE items SET resolved_at = ?, resolved_by = 'person', resolve_batch = ? WHERE run_id = ? AND resolved_at IS NULL`, this.now(), batch, runId)
+        return open.length
+      }
+      const run = this.row('SELECT state, level FROM runs WHERE id = ?', runId)
+      if (!run || run.state !== 'done') return 0
+      const level = str(run.level)
+      if (level && level !== 'look') return 0
+      const existing = this.row('SELECT id FROM items WHERE run_id = ? LIMIT 1', runId)
+      if (existing) return 0
       const batch = Number(this.row('SELECT COALESCE(MAX(resolve_batch), 0) + 1 AS next FROM items')?.next ?? 1)
-      this.run(`UPDATE items SET resolved_at = ?, resolved_by = 'person', resolve_batch = ? WHERE run_id = ? AND resolved_at IS NULL`, this.now(), batch, runId)
-      return open.length
+      const now = this.now()
+      this.run(
+        `INSERT INTO items(id, run_id, kind, ref, assignee, created_at, resolved_at, resolved_by, resolve_batch)
+         VALUES(?, ?, 'look', '', 'person', ?, ?, 'person', ?)`,
+        `item_${randomUUID()}`, runId, now, now, batch
+      )
+      return 1
     })
     if (count) this.changed()
     return count
   }
 
   /**
-   * Undo: the person's last Resolve is taken back; its items are open again. Returns the run, or undefined. `only`
-   * (another computer's Undo) decides on that last Resolve's run, in the same transaction: a run it may not see is left
-   * resolved, and nothing older is undone in its place. `runId` is the Resolve the page offered: when a newer one came
-   * since, nothing is undone (the page then offers that one).
+   * Undo: the person's last Resolve is taken back; its items are open again (a cleared Worth a look / No report item is
+   * removed so it returns to Worth a look). Returns the run, or undefined. `only` (another computer's Undo) decides on
+   * that last Resolve's run, in the same transaction: a run it may not see is left resolved, and nothing older is undone
+   * in its place. `runId` is the Resolve the page offered: when a newer one came since, nothing is undone (the page then
+   * offers that one).
    */
   undo(options: { only?: (runId: string) => boolean; runId?: string } = {}): string | undefined {
     const runId = this.db.transaction(() => {
@@ -478,7 +494,9 @@ export class AutomationRuns {
       if (!last) return undefined
       if (options.runId && String(last.run_id) !== options.runId) return undefined
       if (options.only && !options.only(String(last.run_id))) return undefined
-      this.run('UPDATE items SET resolved_at = NULL, resolved_by = NULL, resolve_batch = NULL WHERE resolve_batch = ?', Number(last.resolve_batch))
+      const batch = Number(last.resolve_batch)
+      this.run(`DELETE FROM items WHERE resolve_batch = ? AND kind = 'look'`, batch)
+      this.run('UPDATE items SET resolved_at = NULL, resolved_by = NULL, resolve_batch = NULL WHERE resolve_batch = ?', batch)
       return String(last.run_id)
     })
     if (runId) this.changed()
