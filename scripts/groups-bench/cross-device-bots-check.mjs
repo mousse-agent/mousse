@@ -390,6 +390,9 @@ try {
       return found || undefined
     })
     await desktopB.openChannel('Harbour Bakery', 'general')
+    const bList = await desktopB.request('groups.list', {}).catch(() => ({ groups: [] }))
+    const bGroup = (bList.groups ?? []).find((g) => g.name === 'Harbour Bakery')
+    note(`computer B groups.list after openChannel: discovered=${bGroup?.discovered}`)
   })
 
   await check('A creates a local bot and B creates Travel planner', async () => {
@@ -417,9 +420,16 @@ try {
       note(`computers.list diag accountSet=${!!listRes.account} plusLinked=${!!status.plus?.linkedAccount} accountState=${status.account?.state} count=${(listRes.computers ?? []).length} entries=${JSON.stringify((listRes.computers ?? []).map((c) => ({ name: c.name, offline: c.offline, probing: c.probing })))}`)
       throw error
     })
+    // Probe once before refreshing groups.list on B, or after? We already refreshed once above and logged discovered.
+    await desktopB.request('groups.list', {}).catch(() => undefined)
+    let lastListLog = ''
     await until('groups.computers.bots.list on A returns Travel planner from B', 45_000, async () => {
       const res = await desktopA.request('groups.computers.bots.list', { groupId, node: bNode })
-      note(`groups.computers.bots.list state=${res.state} bots=${(res.bots ?? []).map((b) => b.name).join(',')}`)
+      const line = `groups.computers.bots.list state=${res.state} joining=${res.joining ?? ''} bots=${(res.bots ?? []).map((b) => b.name).join(',')}`
+      if (line !== lastListLog) {
+        note(line)
+        lastListLog = line
+      }
       return res.state === 'ok' && (res.bots ?? []).some((b) => b.name === 'Travel planner' && !b.joined) ? res : undefined
     })
   })
