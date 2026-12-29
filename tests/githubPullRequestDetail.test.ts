@@ -240,6 +240,18 @@ describe('image proxies', () => {
   })
 })
 
+describe('PULL_REQUEST_VIEW_JQ', () => {
+  const hasJq = spawnSync('jq', ['--version'], { stdio: 'ignore' }).status === 0
+  // 20 texts of 20,000 bytes are the most that is kept whole; one byte more cuts the long ones.
+  it.skipIf(!hasJq).each([['', false], ['x', true]])('keeps long comments and reviews whole until together they are too much for one read (one more: %j)', (more, cut) => {
+    const long = Array.from({ length: 10 }, () => ({ body: 'é'.repeat(10_000) }))
+    const view = { body: '', comments: [...long, { body: more }], reviews: long }
+    const value = JSON.parse(execFileSync('jq', ['-c', PULL_REQUEST_VIEW_JQ], { input: JSON.stringify(view), encoding: 'utf8' }))
+    for (const item of [value.comments[0], value.reviews[9]]) expect([item.body.length, item.bodyTruncated]).toEqual(cut ? [4_000, true] : [10_000, false])
+    expect(value.comments[10]).toEqual({ body: more, bodyTruncated: false })
+  })
+})
+
 describe('GitHubCodeHost.getPullRequestDetail', () => {
   it('reads the view with capped bodies and the line comments newest first, passing the host on every api call', async () => {
     const run = runner({ identity: () => identityJson('https://ghe.example.com/acme/app'), page: async () => ok('[]') })

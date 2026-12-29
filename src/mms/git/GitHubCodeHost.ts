@@ -244,7 +244,12 @@ const PULL_REQUEST_DETAIL_FIELDS = [
   'statusCheckRollup', 'updatedAt', 'mergedAt', 'closedAt', 'mergeable', 'mergeStateStatus'
 ].join(',')
 
-/** Longest conversation comment or review body kept; the full text stays on the host. */
+/**
+ * Conversation comments and reviews are kept whole while their texts together are at most this many bytes. That is far
+ * below the runner's 1 MiB because gh prints each `<`, `>` and `&` as six bytes, and bots write a lot of HTML.
+ */
+const VIEW_BODIES_BYTES = 400_000
+/** The length each of them is cut at when they don't; the full text stays on the host. */
 const VIEW_BODY_CHARS = 4_000
 /** Longest pull request description kept. */
 const PULL_REQUEST_BODY_CHARS = 20_000
@@ -254,14 +259,21 @@ const LINE_COMMENT_PAGE_SIZE = 100
 /** Pages of line comments read, newest first: at most this many times a page of 100. */
 const LINE_COMMENT_MAX_PAGES = 5
 
+/** The jq that cuts the bodies in `lists` when they are too much together. */
+function cutBodiesJq(lists: readonly string[]): string {
+  return [
+    `(([${lists.map((list) => `.${list}[]`).join(', ')} | .body | utf8bytelength] | add // 0) > ${VIEW_BODIES_BYTES}) as $cut`,
+    ...lists.map((list) => `.${list} |= map(.bodyTruncated = ($cut and (.body | length) > ${VIEW_BODY_CHARS}) | if .bodyTruncated then .body |= .[:${VIEW_BODY_CHARS}] else . end)`)
+  ].join(' | ')
+}
+
 /**
  * Caps the bodies of `gh pr view` with gh's own `--jq`, so a busy pull request cannot outgrow the runner's
  * output limit whatever its authors wrote. A cut body is flagged `bodyTruncated`.
  */
 export const PULL_REQUEST_VIEW_JQ = [
   `.bodyTruncated = ((.body | length) > ${PULL_REQUEST_BODY_CHARS}) | .body |= .[:${PULL_REQUEST_BODY_CHARS}]`,
-  `.comments |= map(.bodyTruncated = ((.body | length) > ${VIEW_BODY_CHARS}) | .body |= .[:${VIEW_BODY_CHARS}])`,
-  `.reviews |= map(.bodyTruncated = ((.body | length) > ${VIEW_BODY_CHARS}) | .body |= .[:${VIEW_BODY_CHARS}])`
+  cutBodiesJq(['comments', 'reviews'])
 ].join(' | ')
 
 /**
