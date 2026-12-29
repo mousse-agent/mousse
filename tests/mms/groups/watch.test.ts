@@ -408,6 +408,31 @@ describe('groups.watch', () => {
     await groups.close()
   })
 
+  it('answers the same renewal asked again while the first still waits, each in order, also after one failed', async () => {
+    const { child, groups } = await started()
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const calls: string[] = []
+    groups.setPassBroker(async ([event]) => {
+      calls.push(event!.devicePublicKey)
+      if (calls.length === 1) await held
+      // The second answer fails: the ones after it are still answered.
+      if (calls.length === 2) throw new Error('renewal failed')
+    })
+    await watched(child, groups, [])
+    const key = '04' + '33'.repeat(64)
+    const other = '04' + '34'.repeat(64)
+    // The same renewal three times, one other between them, while the first is still being answered.
+    for (const devicePublicKey of [key, key, other, key]) child.receive({ ev: 'pass.needed', purpose: 'open', groupId, spaceId: groupId, devicePublicKey })
+    await tick()
+    expect(calls).toEqual([key])
+    release()
+    for (let i = 0; i < 20; i++) await tick()
+    expect(calls).toEqual([key, key, other, key])
+    expect(child.kill).not.toHaveBeenCalled()
+    await groups.close()
+  })
+
   it('swallows a broker failure on an idle pass.needed without killing the client', async () => {
     const { child, groups } = await started()
     const broker = vi.fn(async () => {
