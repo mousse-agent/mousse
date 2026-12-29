@@ -1117,6 +1117,29 @@ it.each(['cannot_check', 'busy'])('takes a confirmed save for saved when its own
   expect(saves()).toHaveLength(1)
 })
 
+it.each(['access_denied', 'forbidden'])('shows nobody as given when access is lost right after a confirmed save (%s)', async (code) => {
+  await start('sam', 'scout')
+  const { request } = service
+  let lost = false
+  await act(async () => linkPermissions((async (method: string, input: unknown) => {
+    if (method === 'groups.rights.read' && lost) throw Object.assign(new Error(), { code })
+    const answer = await request(method, input)
+    if (method === 'groups.rights.save') {
+      permissionsChanged({ groupId: 'atlas', what: 'rights' })
+      lost = true
+    }
+    return answer
+  }) as never, service.offered))
+  await until(() => expect(ability('Create events')).toBeTruthy())
+  await press('Everyone', ability('Create events'))
+  await press('Save')
+  const pending = () => useGroupPermissions.getState().pendingRights.get(JSON.stringify(['atlas', 'scout']))
+  await until(() => expect(pending()?.status).toBe('refused'))
+  // Only the notice is left: neither what was chosen nor what was read before.
+  expect(pending()?.optimistic).toBeUndefined()
+  expect([...useGroupPermissions.getState().entries.values()].filter((e) => e.method === 'groups.rights.read' && e.value)).toEqual([])
+})
+
 it('keeps pending choice when stale_revision re-read fails and recovers on retry', async () => {
   await start('sam', 'scout')
   const { request } = service
