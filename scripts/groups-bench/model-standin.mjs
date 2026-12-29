@@ -81,7 +81,7 @@ function findTool(tools, wanted) {
   if (!Array.isArray(tools) || !wanted) return undefined
   for (const tool of tools) {
     const name = tool?.function?.name ?? tool?.name
-    if (typeof name === 'string' && (name === wanted || name.endsWith(`__${wanted}`))) return name
+    if (typeof name === 'string' && (name === wanted || name.endsWith(`__${wanted}`) || name.includes(`__${wanted}__`))) return name
   }
   return undefined
 }
