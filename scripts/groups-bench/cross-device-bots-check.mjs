@@ -522,6 +522,24 @@ try {
     }
   }
 
+  await check('after B first opened the listed Group, a message from A shows on B without a reload, and again after one', async () => {
+    // B opened it from the listed row (groups.info enrolls, then the window opens the enrolled handle). Its live watch
+    // must carry what A writes next, with no reload; then a reload must show the same.
+    await desktopB.openChannel(groupName, 'general')
+    const text = 'Live from the desk ' + id().slice(0, 6)
+    const aGeneral = (await desktopA.request('groups.info', { groupId: aGroupId })).channels.find((c) => c.isGeneral || c.name === 'general')
+    await desktopA.request('groups.send', { groupId: aGroupId, channelId: aGeneral.channelId, clientMessageId: id(), text, mentions: [] })
+    const shown = () => desktopB.js(`document.body.innerText.includes(${JSON.stringify(text)})`)
+    await until('B shows it without a reload', 20_000, async () => (await shown()) || undefined)
+    await picture('5-b-live').catch(() => {})
+    await desktopB.send('Page.reload', {})
+    await until('B reloads', 30_000, async () => (await desktopB.js(`!!document.querySelector('#root')?.children.length`)) || undefined)
+    await desktopB.click('Chats')
+    await desktopB.openChannel(groupName, 'general')
+    await until('B shows it after the reload', 20_000, async () => (await shown()) || undefined)
+    return 'live and after reload'
+  })
+
   await check('A creates a local bot and B creates Travel planner', async () => {
     await desktopA.request('bots.create', {
       look: { colour: 'coral', accessory: 'none' },
