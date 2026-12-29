@@ -332,19 +332,74 @@ try {
     await Promise.all([desktopA.giveName('Mina'), desktopB.giveName('Mina')])
   })
 
-  let spaceId, aGroupId, bGroupId
-  await check('computer A signs in and creates Harbour Bakery', async () => {
-    await desktopA.makeHostedGroup('Harbour Bakery', (code) => proxy.approve(code))
-    const space = await plus.group()
-    spaceId = space.id.toString('hex')
-    await until('computer A lists Harbour Bakery with spaceId', 30_000, async () => {
-      const res = await desktopA.request('groups.list', {}).catch(() => ({ groups: [] }))
-      const found = (res.groups ?? []).find((g) => g.spaceId === spaceId)
-      if (!found) return undefined
-      aGroupId = found.groupId
-      return found
+  let groupName = 'Harbour Bakery', spaceId, aGroupId, bGroupId, hit4393 = false
+  await check('computer A signs in, waits for Plus helper link, and creates a Group with full offer', async () => {
+    await turnOnNetworking(desktopA)
+    const linkA = await until('computer A starts Mousse ID sign-in', 30_000, async () => {
+      try {
+        return await desktopA.request('netEngine.plus.signIn', {})
+      } catch (error) {
+        if (error?.code === 'peer_offline') return undefined
+        throw error
+      }
     })
-    note(`computer A group handle resolved (distinctFromSpaceId=${aGroupId !== spaceId})`)
+    const codeA = linkA.browserUrl || linkA.userCode
+    if (!codeA) throw new Failed('computer A got no sign-in code')
+    await proxy.approve(codeA)
+    note('computer A sign-in approved')
+    await until('computer A Plus helper link is attached and connected', 60_000, async () => {
+      const status = await desktopA.request('netEngine.status', {})
+      return status.on && status.plus?.state === 'connected' && status.plus?.linkedAccount ? status : undefined
+    })
+    await sleep(1000)
+
+    const hasFullOffer = (feat) => {
+      const methods = Array.isArray(feat?.methods) ? feat.methods : []
+      return (
+        feat?.private === true &&
+        methods.includes('groups.private.list') &&
+        methods.includes('groups.personal.list') &&
+        methods.includes('groups.personal.add')
+      )
+    }
+    const createAndCheck = async (name, knownSpaces) => {
+      await desktopA.makeHostedGroup(name)
+      const space = await plus.group(knownSpaces)
+      const sid = space.id.toString('hex')
+      let gid
+      await until(`computer A lists ${name} with spaceId`, 30_000, async () => {
+        const res = await desktopA.request('groups.list', {}).catch(() => ({ groups: [] }))
+        const found = (res.groups ?? []).find((g) => g.spaceId === sid)
+        if (!found) return undefined
+        gid = found.groupId
+        return found
+      })
+      await desktopA.openChannel(name, 'general')
+      const feat = await until(`computer A reads groups.features for ${name}`, 10_000, async () => {
+        const f = await desktopA.request('groups.features', { groupId: gid }).catch(() => undefined)
+        return f && hasFullOffer(f) ? f : undefined
+      }).catch(() => desktopA.request('groups.features', { groupId: gid }).catch((e) => ({ err: String(e?.code ?? e) })))
+      const ok = hasFullOffer(feat)
+      const keep = (arr) => (arr ?? []).filter((m) => /personal|private|rights|roles|features|audience/.test(m)).join(',')
+      note(`computer A created ${name} (distinctFromSpaceId=${gid !== sid} fullOffer=${ok} features.private=${feat?.private} feat=[${feat?.err ?? keep(feat?.methods)}])`)
+      return { name, spaceId: sid, groupId: gid, ok }
+    }
+
+    const first = await createAndCheck('Harbour Bakery', [])
+    let chosen = first
+    if (!first.ok) {
+      hit4393 = true
+      note('hit #4393 (stale_generation during creation), creating again')
+      const second = await createAndCheck('Harbour Bakery 2', [first.spaceId])
+      if (!second.ok) {
+        throw new Failed('hit #4393 (stale_generation during creation) on both Harbour Bakery and Harbour Bakery 2')
+      }
+      chosen = second
+    }
+    groupName = chosen.name
+    spaceId = chosen.spaceId
+    aGroupId = chosen.groupId
+    return `group=${groupName}; hit4393=${hit4393}`
   })
 
   let bNode
@@ -389,18 +444,18 @@ try {
     note(`computer A sees peer: name=${bRow?.name ?? '?'} automaticComputer=${bRow?.automaticComputer} state=${bRow?.state}`)
   })
 
-  await check('computer B joins Harbour Bakery as the same member', async () => {
+  await check('computer B joins the Group as the same member', async () => {
     await desktopB.request('groups.hosted.sync', {}).catch(() => undefined)
-    await until('computer B sees Harbour Bakery', 60_000, async () => {
+    await until(`computer B sees ${groupName}`, 60_000, async () => {
       const res = await desktopB.request('groups.list', {}).catch(() => ({ groups: [] }))
-      const found = (res.groups ?? []).find((g) => g.spaceId === spaceId || g.name === 'Harbour Bakery')
+      const found = (res.groups ?? []).find((g) => g.spaceId === spaceId || g.name === groupName)
       if (!found) await desktopB.request('groups.hosted.sync', {}).catch(() => undefined)
       return found || undefined
     })
-    await desktopB.openChannel('Harbour Bakery', 'general')
+    await desktopB.openChannel(groupName, 'general')
     const bList = await desktopB.request('groups.list', {}).catch(() => ({ groups: [] }))
-    const bGroup = (bList.groups ?? []).find((g) => g.spaceId === spaceId || g.name === 'Harbour Bakery')
-    if (!bGroup?.groupId) throw new Failed('computer B did not list Harbour Bakery after openChannel')
+    const bGroup = (bList.groups ?? []).find((g) => g.spaceId === spaceId || g.name === groupName)
+    if (!bGroup?.groupId) throw new Failed(`computer B did not list ${groupName} after openChannel`)
     bGroupId = bGroup.groupId
     const bFeat = await desktopB.request('groups.features', { groupId: bGroupId }).catch((e) => ({ err: String(e?.code ?? e) }))
     const bPersonal = await desktopB.request('groups.personal.list', { groupId: bGroupId }).catch((e) => ({ err: String(e?.code ?? e) }))
@@ -420,7 +475,7 @@ try {
         return 'unknown'
       }
     })()
-    const HOME = 'Harbour Bakery'
+    const HOME = groupName
     const badge = () =>
       desktopA.js(
         `document.querySelector('.groups-tree section[aria-label="${HOME}"] button[aria-label="Open #general"] small[aria-label$=" unread"]')?.textContent ?? ''`
@@ -513,7 +568,7 @@ try {
   })
 
   await check('A opens Add my own bot and opens the Your bot picker showing both computers', async () => {
-    await desktopA.openChannel('Harbour Bakery', 'general')
+    await desktopA.openChannel(groupName, 'general')
     const dumpA = async (tag) => {
       const [caps, feat, personal] = await Promise.all([
         desktopA.request('groups.capabilities', {}).catch((e) => ({ err: String(e?.code ?? e) })),
@@ -536,7 +591,7 @@ try {
       await desktopA.send('Page.reload', {})
       await until('the desktop window reloads', 30_000, async () => (await desktopA.js(`!!document.querySelector('#root')?.children.length`)) || undefined)
       await desktopA.click('Chats')
-      await desktopA.openChannel('Harbour Bakery', 'general')
+      await desktopA.openChannel(groupName, 'general')
       if (!(await desktopA.has('Add my own bot'))) await desktopA.click('Channel info')
       await dumpA('after-reload')
     }
