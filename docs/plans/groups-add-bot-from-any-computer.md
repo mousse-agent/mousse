@@ -41,7 +41,7 @@ B offers and answers the calls only while all of these hold, checked on every ca
 - **Same account, verified.** A is in B's `account.devices` with an account grant, proven by the `mousse.hello` computer proof. A supplied member, computer or account ID is never taken as evidence. A computer of another Mousse ID, even if paired, is not offered the calls, and its rows say "Signed in with a different Mousse ID".
 - **No explicit restriction.** Full bot access and the bot's own Devices list are not required: a new device starts at Use and each bot at its own computer only, so requiring them would hide every bot by default. What the owner set on purpose still holds: a device whose bot access on B is Off is refused, and a private bot is neither listed nor added. The caller acts for itself: no agent, bot or intermediate device (`startedFrom` empty), and not a phone (phones keep [their own flow](groups-phone-admission.md)).
 - **Minimal disclosure.** The list gives bot ID, name and public look only, plus the permission template. Admission gives A nothing more: it does not open the bot's chat, files or memory to A, which still follow the bot's Devices and A's bot access level.
-- **Group rights on B.** B's own Group session is current for the same Group, member and stay as A's, and B's own rights allow the add (only the owner admits a personal bot, [D7](groups-access-decisions.md)). If B isn't in the Group yet, the row says "AGIbook isn't in this Group yet" (see below).
+- **Group rights on B.** B's own Group session is current for the same Group, member and stay as A's, and B's own rights allow the add (only the owner admits a personal bot, [D7](groups-access-decisions.md)). B is normally in the Group already through account-wide membership (below); if it hasn't joined yet, it answers `not_in_group`.
 - **Binding.** Each request is bound to A's device and pairing, A's account grant, B's profile and owner login, the Group, the membership period and B's signing device. Losing any of them (revoked pairing, A taken off the Mousse ID, bot access set to Off, the bot made private, sign-out on either side, a changed login, leaving the Group) aborts what is open and discards late replies. A new grant does not inherit an old request.
 
 ## Consent
@@ -65,46 +65,23 @@ The first fill comes from the Bots list, whose copy is on disk per profile (`Rem
 - B reuses the phone admission owner journal: the ID and the intent digest are reserved with the caller binding before admission. An identical retry returns the current state, and a changed intent under the same ID conflicts. It shares that journal's rules: one pending add per bot from each asking device, each reserved for ten minutes and checked again at confirm and commit. Its old cap of three pending adds in all is being removed in the bundled Groups client (mousse-spaces `groups-no-limits-client`); the desktop picks that up with the next `SPACES_COMMIT`.
 - If B goes offline mid-add, A shows `unknown` and keeps the ID. When `PeerDirectory` reports B back, A sends the same request once. A never moves the add to another computer.
 
-## When the bot's computer is not in the Group
+## The bot's computer is in the Group already
 
-**Not supported today; needs a Groups server change.** In the Groups server (mousse-spaces, read at origin/main 3089b15):
+Group membership belongs to the Mousse ID. In hosted (Plus) Groups, joining on one computer includes every computer signed in to that Mousse ID, as the same member with the same roles and channel access, with no extra join or approval. That is built and merged in all three repositories, as read at mousse origin/master 9337398, mousse-spaces origin/main 3089b15 and mousse-plus main 367d8c5:
 
-- A personal bot's runner must be one of the owner's member devices: `bots.runner` is a foreign key to `devices(id, member_id)` (`crates/spaces-store/src/schema.sql`), and `bot.approve` makes the approving device the runner (`crates/spaces-store/src/apply.rs`). A bot key alone is never a runner.
-- A runner device is an ordinary member device: it reads everything the owner reads, and private conversation keys are sealed to member devices only ("a bot reads on its owner's devices", `crates/spaces-store/src/private.rs`). Bot replies are stored under the runner device's key (`crates/spaces-store/src/bots.rs`).
-- Devices have no reduced scope. A same-Mousse ID computer joins only by auto-bind as a full member device (`source='account'`), and auto-bind is off by default on the server (`MOUSSE_SPACES_AUTO_BIND_DEVICES`).
+- **Plus** signs every device of the account with the same person, and `admit_space_endpoint` lets a new device of that person in while the account's Group sync is on. Sync is on by default; turning it off on the dashboard is the owner's explicit opt-out and is kept. Plus forces node auto-bind on for managed nodes.
+- **The desktop** hears of the account's Groups from Plus's events (`ManagedHosted` `heardFromPlus` → `catchUp`, also on reconnect and link change), reads `/v1/spaces/list`, and joins each listed Group by itself (`joinListed` → `groups.info`). The bundled client creates this computer's own key and the node binds it to the one active member with that person (`open_or_bind_tx`), adding no member.
+- **This computer's bots** start once it is bound: the Group list change wakes the responders (`MmsProfileServices.ts`, `groupResponders.wake`).
+- **Sign-out, unlinking, leave and removal** keep their meaning. Sign-out clears this computer's Group data (`groups.hosted.clear`). Unlinking revokes only that device, within one pass lifetime (≤300 s). Leaving or being removed acts on the person and all their devices and bots.
 
-So the calls above work only when B is already one of the owner's devices in that Group. When it is not, the row says "AGIbook isn't in this Group yet" and nothing is enrolled: B never becomes a member device as a side effect of adding a bot.
+So B is normally a member device before anyone opens the sheet, and the calls above run there. B answers `not_in_group` only while it hasn't joined yet: still syncing (a Group joined on A reaches B after the host's next roster report), Group sync turned off for the account, or a self-hosted Group (no Mousse ID there; devices are paired by hand). The row says so: "AGIbook is still joining this Group", or "AGIbook isn't in this Group". Adding a bot never joins or enrolls B by itself.
 
-**Proposed server change (separate approval, Rust, mousse-spaces and the bundled client):** a delegated runner.
+A bot-only runner and relaying through A were considered for a computer outside the Group, and are not planned: with account-wide membership there is no such computer, except by the owner's opt-out or on a self-hosted server.
 
-1. A new owner-signed record `bot.runner` {group, owner, bot ID, bot public key, runner endpoint}, signed by one of the owner's member devices (A), behind a new feature flag next to `FEATURE_PERSONAL`. It reuses the signed binding format in `crates/spaces-core/src/wire/bot_keys.rs`.
-2. `bots.runner` may be empty for a delegated bot, with a `bot_runners` row instead. Such a bot is active only while its owner is an active member with at least one unrevoked device. `bot.approve` never overwrites a delegated runner.
-3. B holds only the bot key and logs in with purpose `bot`, which already reaches only the bot's channels and private conversations (`view.rs`, `private.rs`). The hosted login should also require the bot pass's endpoint to match the recorded runner.
-4. Replies are stored under the bot's own key, not a runner device's.
-5. Private conversations seal to a bot seal key, never to B, so B reads only what the bot is in.
-6. Revocation: `bot.remove` as today; unlinking B from the Mousse ID disables bots whose runner endpoint is B (`revoke_endpoint_in`); the owner leaving disables them; a new owner action ends the delegation.
-7. On the desktop: `groups.personal.add` gains an optional runner target. A's native helper signs the record with B's bot public key, which B sends in the list answer, instead of generating a key. B needs a bot-only runtime that holds the key.
-
-**Plus side, checked (mousse-plus main 367d8c5): no change needed.** Plus tracks membership per person, so every linked device of the account resolves to the same person. It already signs a `bot` pass (300 s, `device_key_hash` = the bot key's hash) for any linked device of that account, without letting that device in as the person (`admit_space_endpoint` marks it `admitted = false`). The pass needs the bot key to be in the roster report as one of the owner's bots, and the node checks that the caller holds the key. Unlinking the device revokes it. So the only blocker is on the node: `bot.register` ties a bot key to one of the owner's member devices.
-
-- Optional: to pin a bot to one computer, the bot check in Plus's migration 0036 (lines 170-173) would need an endpoint column on `space_bots`. Without it, any linked device of the account that holds the bot key gets the pass.
-- Gaps: no end-to-end HTTP test of a bot pass resolve, and `issuer/pass.rs:22` still calls `bot` "reserved".
-- Still unknown: whether the personal activation hold must land first.
-
-**Alternative: relay through the asking computer (no server change).** A, a member device, admits the bot as its own runner and holds the bot's Group key. B keeps the bot itself (model, instructions, memory, tools). A passes each mention to B over the existing bridge (`callBot`) and posts B's answer under the bot.
-
-| | Bot-only runner (server change) | Relay through A |
-|---|---|---|
-| Server change | Yes: new record, schema, login and seal key in mousse-spaces (Rust); Plus already signs the bot pass | None |
-| Where the Group key lives | B | A |
-| Who must be online for the bot to answer | B | A and B |
-| What B can read in the Group | Only what the bot is in | Nothing; A already reads it all |
-| Private conversations | Sealed to a new bot seal key | Read on A, as today; the text the bot needs goes to B over the bridge |
-| Revocation | New: unlink B or end the delegation | Today's: unlinking A disables the bot (`disable_orphans`); taking B off the Mousse ID also ends the bridge |
-| Enrolls a device implicitly | No | No |
-| Duplicate answers | One runner | One runner (A); B answers only what A relays |
-
-**Recommendation:** ship the in-Group case now (B already one of the owner's devices). For a computer outside the Group, the relay works with no server change, but the bot depends on A staying online, and its Group key sits on A rather than with the bot. The bot-only runner keeps everything on B and needs only the mousse-spaces change, since Plus already supports it. Both need the owner's approval before any work starts; neither is built here.
+**Gaps found, tracked separately (not in this work):**
+- mousse-spaces: an invite redeemed on a computer whose person is already a member leaves a pending request that can never be approved. It should answer "already a member" so the client opens the Group instead.
+- mousse-spaces: after a leave on A, B's joined row lingers in B's list (access is refused) until a login denial or a clear.
+- Plus: a join reaches the account's other devices only after the next roster report; touching the account's Groups event on join would make it seconds.
 
 ## Load
 
