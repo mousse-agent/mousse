@@ -403,7 +403,6 @@ export class ListsSource implements LiveSource {
       sentFrom: thread.sentFrom,
       createdByThreadId: thread.createdByThreadId,
       native: thread.native,
-      automationManager: thread.automationManager,
       runsOn: thread.runsOn,
       firstSendPending: thread.firstSendPending || undefined,
       goal: thread.goal,

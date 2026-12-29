@@ -146,8 +146,8 @@ const BOT_COMPACT: Record<string, CompactEntry> = {
     keep: { path: '' }
   },
   run_report: {
-    description: () => 'Report once, when done, how much this run needs the person, with a one-line summary.',
-    keep: { level: '', summary: '', leftOff: 'Bot schedules: what you checked up to.' }
+    description: () => 'Show this run\'s steps (the whole list, each time one changes), then, when done, its level and its result in a few words.',
+    keep: { steps: '', level: '', summary: '', options: 'With needs_you: up to 3 short answers.', leftOff: 'Bot schedules: what you checked up to.' }
   },
   command_run: {
     description: () => 'Run a shell command in your sandbox, from your files folder. For something long use watch_start.',

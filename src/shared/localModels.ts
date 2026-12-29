@@ -17,9 +17,10 @@ export interface LocalModelFile {
   /**
    * The repository holds this file packed: `packed.path` is downloaded, checked against its own
    * size and hash, and stored restored as `path` (whose `size` and `sha256` describe the restored
-   * bytes). `byte-shuffle-gzip` is gzip over 1 MiB blocks whose four byte planes were split apart.
+   * bytes). `gzip` is plain gzip; `byte-shuffle-gzip` is gzip over 1 MiB blocks whose four byte
+   * planes were split apart.
    */
-  packed?: { path: string; size: number; sha256: string; encoding: 'byte-shuffle-gzip' }
+  packed?: { path: string; size: number; sha256: string; encoding: 'gzip' | 'byte-shuffle-gzip' }
 }
 
 export interface LocalModelManifest {

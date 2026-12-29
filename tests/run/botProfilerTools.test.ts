@@ -61,15 +61,14 @@ describe('a bot\'s profiler tools', () => {
       counters: { charge: () => ({ ok: true, count: 1 }) }, time: { deadline: () => 0, signal: new AbortController().signal }, spend: null
     })
     const homeRun = await fx.runningRun('home')
-    // The owner's threads: ordinary ones, a private one, another bot's chat and the bot's own, a subagent, the Automation manager's.
+    // The owner's threads: ordinary ones, a private one, another bot's chat and the bot's own, a subagent.
     const threads = new Map<string, Thread>([
       ['home', thread('home', { botOwned: true } as Partial<Thread>)],
       ['other-bot', thread('other-bot', { botOwned: true } as Partial<Thread>)],
       ['mine', thread('mine', { name: 'Fix the login page' })],
       ['elsewhere', thread('elsewhere', { projectId: 'p2' })],
       ['private', thread('private', { localOnly: true })],
-      ['subagent', thread('subagent', { lineage: { parentThreadId: 'mine', rootThreadId: 'mine', relationship: 'subagent' } } as Partial<Thread>)],
-      ['manager', thread('manager', { name: 'Automation manager', automationManager: true } as Partial<Thread>)]
+      ['subagent', thread('subagent', { lineage: { parentThreadId: 'mine', rootThreadId: 'mine', relationship: 'subagent' } } as Partial<Thread>)]
     ])
     const monitor = new MemoryMonitor({
       homeDir: base,
@@ -126,7 +125,7 @@ describe('a bot\'s profiler tools', () => {
   // Which threads the breakdown names for a bot: what thread_list would list it, and nothing without "use your threads".
   const named: Array<[string, string[], string[]]> = [
     ['without "use your threads", none: every thread counts only in the total', [], []],
-    ['with it, only the owner\'s ordinary threads; never private, bot, subagent or Automation manager threads', [BOT_THREADS_PERMISSION], ['elsewhere', 'mine']]
+    ['with it, only the owner\'s ordinary threads; never private, bot or subagent threads', [BOT_THREADS_PERMISSION], ['elsewhere', 'mine']]
   ]
   it.each(named)('profiler_service_breakdown for a bot %s', async (_name, grant, ids) => {
     const { call } = await world({ grant, botTools: { threads: 'read' } })
@@ -134,7 +133,7 @@ describe('a bot\'s profiler tools', () => {
     expect(outcome.error).toBe(false)
     const value = JSON.parse(outcome.text) as { threads: Array<{ threadId: string }>; hiddenThreads: { threads: number } }
     expect(value.threads.map((row) => row.threadId).sort()).toEqual(ids)
-    expect(value.hiddenThreads.threads).toBe(7 - ids.length)
-    for (const hidden of ['home', 'other-bot', 'private', 'subagent', 'manager']) expect(outcome.text).not.toContain(`"${hidden}"`)
+    expect(value.hiddenThreads.threads).toBe(6 - ids.length)
+    for (const hidden of ['home', 'other-bot', 'private', 'subagent']) expect(outcome.text).not.toContain(`"${hidden}"`)
   })
 })

@@ -145,7 +145,9 @@ function botRows(message: ChatMessage, ref: BotThreadRef, maskArguments = false,
     let input = message.toolCall?.input ?? (activity && 'input' in activity ? activity.input : undefined)
     // The progress journal owns this text. A captured JSON copy would outlive Forget.
     if (/(?:^|__)run_report$/.test(tool) && input && typeof input === 'object') {
-      const { leftOff: _leftOff, ...report } = input as Record<string, unknown>
+      const { leftOff: _leftOff, steps: _steps, ...report } = input as Record<string, unknown>
+      // A call with only the steps so far is for the Automations page: the report that ends the run is what is kept.
+      if (report.level === undefined) return []
       input = report
     }
     // Claims belong only to their redactable journal entries, including when the call was refused.

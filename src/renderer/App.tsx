@@ -14,8 +14,6 @@ import { KeepMounted } from './components/KeepMounted'
 
 import { ThreadsSidebar } from './components/ThreadsSidebar'
 import { SlidingThreadsPane } from './components/SlidingThreadsPane'
-import { RunStrip } from './components/automations/inbox/RunStrip'
-import { useInboxShowsThread } from './components/automations/inbox/inboxStore'
 import { NavigationRail } from './components/NavigationRail'
 import { connectExtensionsStore } from './stores/extensionsStore'
 import { useThreadsPeek } from './hooks/useThreadsPeek'
@@ -138,9 +136,6 @@ export default function App() {
   // Installed extensions and open panels follow MMS for the bound profile (the rail's update dot reads them too).
   useEffect(() => profileReady ? connectExtensionsStore() : undefined, [profileReady, profileId])
   const automationsOpen = useAppStore((s) => s.scheduledOpen)
-  // The Automations page shows a run's thread: the workspace's conversation (and its panel) beside the Runs list,
-  // which takes the threads sidebar's place.
-  const inboxThread = useInboxShowsThread() && automationsOpen
   const workspaceReady = useAppStore((s) => s.workspaceReady)
   // What this window's profile showed last time, on screen until the workspace is ready (showWarmView).
   const warmShown = useAppStore((s) => s.warmView !== null)
@@ -160,9 +155,7 @@ export default function App() {
   // alone never swap it): the new one shows at once and settles in (sidebar-view-motion.css).
   const sidebarAnimations = useAppStore((s) => s.sidebarAnimations)
   const shimmerAnimations = useAppStore((s) => s.shimmerAnimations)
-  const { shown: workspaceMode, phase: workspaceSwap } = useViewSwap(sidebarMode, sidebarAnimations)
-  // A run's thread from the Automations page always shows as a conversation, whatever Chats was showing.
-  const layoutMode = inboxThread ? 'projects' : workspaceMode
+  const { shown: layoutMode, phase: workspaceSwap } = useViewSwap(sidebarMode, sidebarAnimations)
   // A bot's thread opened in its chat pane: Chats stays on screen, and the conversation pane shows the thread there,
   // under the bot's header, in the chat pane's place.
   const shownBotThread = useShownBotThread()
@@ -743,7 +736,7 @@ export default function App() {
         {profileReady && extensionsOpen && <div className="extensions-rail-page">
           <Suspense fallback={null}><ExtensionsPage key={profileId} /></Suspense>
         </div>}
-        <div className="app-workspace" data-workspace-swap={workspaceSwap ?? undefined} data-inbox-thread={inboxThread || undefined} style={{ display: railPageOpen && !inboxThread ? 'none' : 'flex', flex: 1, minWidth: 0, minHeight: 0 }}>
+        <div className="app-workspace" data-workspace-swap={workspaceSwap ?? undefined} style={{ display: railPageOpen ? 'none' : 'flex', flex: 1, minWidth: 0, minHeight: 0 }}>
         {!workspaceShown && <WorkspaceLoading
           error={openingError}
           onRetry={retryBootstrap}
@@ -756,7 +749,7 @@ export default function App() {
             the sidebar (inert) and the conversation as they were, and asks the service nothing. */}
         {workspaceShown && <>
           <SlidingThreadsPane
-            open={threadsSidebarOpen && !inboxThread}
+            open={threadsSidebarOpen}
             width={threadsSidebarWidth}
             paneRef={threadsPaneRef}
             resizing={resizing === 'threads'}
@@ -777,7 +770,7 @@ export default function App() {
             <ThreadsSidebar />
           </SlidingThreadsPane>
 
-        {!threadsSidebarOpen && !inboxThread && (
+        {!threadsSidebarOpen && (
           <>
             <div
               className="threads-sidebar-edge-trigger"
@@ -803,7 +796,6 @@ export default function App() {
           className={`sidebar${!panelShown ? ' sidebar-full' : ''}`}
           style={layoutMode === 'chats' && !botThread ? { display: 'none' } : undefined}
         >
-          {inboxThread && <RunStrip />}
           {botThread && profileReady && <Suspense fallback={null}><BotThreadHeader botId={botThread.botId} threadId={botThread.threadId} /></Suspense>}
           <KeepMounted active={!usageOpen} className="keep-mounted-pane">
           {workspaceReady ? <OrchestratorChat key={profileId} />
@@ -845,8 +837,8 @@ export default function App() {
 
         {/* Keep terminal PTYs mounted when the pane is collapsed. */}
         <KeepMounted as="main" data-mousse="panel" active={panelShown} preserveLayout className={`main-area${panelClosing ? ' is-closing' : ''}${botFullScreen ? ' is-fullscreen' : ''}`}
-          // Beside it: the threads sidebar and its divider when open (the Runs list sits outside the workspace), and the 1px divider before it.
-          style={mainAreaStyle(mainAreaWidth, (threadsSidebarOpen && !inboxThread ? threadsSidebarWidth + 1 : 0) + 1)}>
+          // Beside it: the threads sidebar and its divider when open, and the 1px divider before it.
+          style={mainAreaStyle(mainAreaWidth, (threadsSidebarOpen ? threadsSidebarWidth + 1 : 0) + 1)}>
           {/* Before the binding the panel area only keeps its width, so the conversation does not move when it fills. */}
           {profileReady && <MainViewTabs botTarget={botTarget?.botId ?? null} />}
           {profileReady && <MainViewPanel open={panelShown} closing={panelClosing} botTarget={botTarget?.botId ?? null} />}
@@ -871,7 +863,7 @@ export default function App() {
         <NativeBrowserPip
           panelOpen={panelOpen}
           panelClosing={panelClosing}
-          blocked={overlayOpen || usageOpen || extensionsOpen || (automationsOpen && !inboxThread)}
+          blocked={overlayOpen || usageOpen || extensionsOpen || automationsOpen}
           threadAvailable={layoutMode === 'projects' || botThread !== null}
           botTarget={botTarget}
         />

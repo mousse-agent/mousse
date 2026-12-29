@@ -100,6 +100,8 @@ export interface BotStreamsBotsPort {
     list(): { bots: BotSummary[] }
     summary(botId: string): BotSummary
     chatList(botId: string, page?: { beforeSeq?: number; limit?: number }): ReturnType<import('../../bots/chat/BotChatService').BotChatService['chatList']>
+    /** The same page with the pictures its messages show described (`BotChatService.chatListShown`). */
+    chatListShown?(botId: string, page?: { beforeSeq?: number; limit?: number }, files?: PictureFiles): ReturnType<import('../../bots/chat/BotChatService').BotChatService['chatListShown']>
     /** A sender of live messages that describes their pictures first, in order (`BotChatService.describedMessages`). */
     describedMessages?(files?: (botId: string) => PictureFiles): <T extends { botId: string; message: BotChatMessage }>(event: T, send: (event: T) => void) => void
     /** The bot's files folder, the only files another device is told of (`BotChatService.filesFolderOf`). */
@@ -296,15 +298,34 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
   const writing = new Map<string, BotReplyEvent>()
   /** The row the last change carried. A whole state may say something newer, so the row after one always goes. */
   let last = ''
+  /** The pictures of the messages last read ahead (`prepare`) or sent live, by message: `full` can't wait for their files. */
+  const pictures = new Map<string, NonNullable<BotChatMessage['pictures']>>()
+  const keepPictures = (message: BotChatMessage): void => {
+    if (message.pictures) pictures.set(message.id, message.pictures)
+    else pictures.delete(message.id)
+  }
+  const withKeptPictures = (message: BotChatMessage): BotChatMessage => {
+    const kept = pictures.get(message.id)
+    return kept ? { ...message, pictures: kept } : message
+  }
   return {
+    prepare: async () => {
+      try {
+        reached()
+        const { service } = port()
+        const shown = await service.chatListShown?.(botId, {}, deviceFiles(service, botId))
+        for (const message of [...(shown?.messages ?? []), ...(shown?.open ?? [])]) keepPictures(message)
+      } catch {
+        // A bot gone or not this reader's: `full` says so.
+      }
+    },
     full: (): BotStreamSnapshot => {
       reached()
       last = ''
+      const { messages, open, ...page } = port().service.chatList(botId)
       return {
         bot: row(),
-        // No picture described: this can't wait for the checked reads that would say (`devicePictureFiles`); its
-        // pictures keep their fixed boxes, and the list read next describes them.
-        page: fittedBotPage(port().service.chatList(botId), botId, reader),
+        page: fittedBotPage({ ...page, messages: messages.map(withKeptPictures), ...(open ? { open: open.map(withKeptPictures) } : {}) }, botId, reader),
         replies: [...writing.values()]
       }
     },
@@ -348,6 +369,7 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
         const go = (shown: { botId: string; message: BotChatMessage }): void => {
           // A message whose pictures were still being described when the chat was cleared is deleted.
           if (stopped || before !== clears) return
+          keepPictures(shown.message)
           if (shown.message.author === 'bot') writing.clear()
           sink.change(
             `message\n${shown.message.id}`,
@@ -367,6 +389,7 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
         if (event?.botId !== botId) return
         clears += 1
         writing.clear()
+        pictures.clear()
         sink.restart()
       }
       const activity = (event: { botId?: unknown; activationId?: string; chip?: BotChip | null; status?: string }): void => {

@@ -177,6 +177,12 @@ Adapted from `kokoro-js` 1.2.1 (Apache-2.0; hexgrad and Xenova), `dist/kokoro.js
 
 The full Apache License 2.0 text is in `node_modules/kokoro-js/LICENSE`.
 
+## tinyasr (dictation's speech recognition)
+
+Shipped unchanged from `tinyasr` (Apache-2.0; Dmytro Karaush), revision `c2e03f26442ab2e4b9e14c3919a85eede2f86d84` of https://github.com/dkaraush/tinyasr: `src/renderer/dictation/tinyasr/tinyasr.wasm`, built from `native/tinyasr-wasm` (Mousse's own wrapper, in Rust), which links the crate pinned in `native/tinyasr-wasm/Cargo.lock` and the Rust standard library (MIT or Apache-2.0, used under MIT; The Rust Project Developers).
+
+The full Apache License 2.0 text is in `src/renderer/dictation/tinyasr/LICENSE`.
+
 ## Misaki (read aloud's English phonemes for Kokoro)
 
 Adapted from `misaki` 0.9.4 (Apache-2.0; hexgrad), `misaki/en.py` and `misaki/espeak.py`:

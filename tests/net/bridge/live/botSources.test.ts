@@ -1,12 +1,14 @@
 /** The bots and one bot's chat as another device follows them: what it shows is what they are once they settle. */
 import { EventEmitter } from 'node:events'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { botsFeedSource, botStreamSource, type BotStreamsServices } from '../../../../src/mms/bridge/live/bots'
 import { LiveView, type LiveSource } from '../../../../src/mms/bridge/live/LiveView'
 import type { BotSummary } from '../../../../src/shared/bots/personal/chat'
 import type { LivePosition } from '../../../../src/shared/bridge/live'
 import type { NodeId } from '../../../../src/shared/net'
-import { botFixture, chatOf, createBot, type BotFixture } from '../../../bots/botFixture'
+import { botFixture, chatOf, createBot, runDispatch, type BotFixture } from '../../../bots/botFixture'
 
 const BOT = 'bot-0123456789ab'
 const READER = 'nod_reader' as NodeId
@@ -158,6 +160,27 @@ it.each([
     expect(now.length).toBeGreaterThan(0)
     const { batch } = await view.batch(READER, before.at)
     expect((batch.full as { page: { messages: Array<{ id: string }> } } | undefined)?.page.messages.map((message) => message.id)).toEqual(now)
+  } finally {
+    view.close()
+    f.close()
+  }
+})
+
+it("a device that opens a bot's chat is told the size of each picture its messages show", async () => {
+  vi.useRealTimers()
+  const f = botFixture()
+  const { botId } = await createBot(f, { reply: 'Hello.' })
+  const folder = f.bots.service.filesFolderOf(botId)
+  mkdirSync(folder, { recursive: true })
+  // A GIF of 40 by 30: its size is in its first bytes.
+  writeFileSync(join(folder, 'chart.gif'), Buffer.from('474946383961' + '28001e00' + '000000', 'hex'))
+  await f.bots.service.chatSend({ botId, text: 'Show me the chart', clientRequestId: 'chart' })
+  await runDispatch(f, f.store.laneActivations(botId, 'chat', ['running'])[0]!.id, 1, { text: `Here it is: ![chart](${join(folder, 'chart.gif')})` })
+  const view = new LiveView(botStreamSource({ personalBots: f.bots, orchestrator: new EventEmitter() } as unknown as BotStreamsServices, READER, botId))
+  try {
+    const { batch } = await view.batch(READER, undefined)
+    const { messages } = (batch.full as { page: { messages: Array<{ pictures?: unknown }> } }).page
+    expect(messages.at(-1)!.pictures).toMatchObject({ 'chart.gif': { width: 40, height: 30 } })
   } finally {
     view.close()
     f.close()

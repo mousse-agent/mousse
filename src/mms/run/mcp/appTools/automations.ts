@@ -1,5 +1,5 @@
 import { AutomationDraftError, type AutomationDrafts, type AutomationEditor, type DraftAuthor } from '../../../automations/AutomationDrafts'
-import { RunReportError } from '../../../automations/AutomationRuns'
+import { RunReportError, type RunReport } from '../../../automations/AutomationRuns'
 import type { Starter } from '../../../../shared/access'
 import type { RunEngine } from '../../RunEngine'
 import type { InboxRun } from '../../../../shared/automationInbox'
@@ -9,10 +9,6 @@ import { checkedInHandler, json, McpToolError, type MousseTool, type ToolCallCon
 /** What the automation tools reach: the drafts service, and who the caller is. Read at every call. */
 export interface AutomationToolHost {
   drafts: AutomationDrafts
-  /** Whether the thread is a profile's hidden Automation manager thread. */
-  isManagerThread(threadId: string): boolean
-  /** The folder the manager's turns work in (`automationManagerWorkspace`). */
-  managerWorkspace?(): string
   /** The bot whose thread this is, on a bot's turn. */
   botOf(threadId: string): string | undefined
   /** The bot activation a thread belongs to, for a bot's scheduled run. */
@@ -22,14 +18,14 @@ export interface AutomationToolHost {
   /** Saves only a bot schedule cursor, through its engine and bot store. */
   saveLeftOff?(activationId: string, text: string): string | undefined
   /**
-   * An ordinary chat a person works in (not the manager's, a bot's, or an automation's run thread): its agent uses the
+   * An ordinary chat a person works in (not a bot's, or an automation's run thread): its agent uses the
    * automation tools; a draft it writes shows as a card in the chat.
    */
   ordinaryThread?(threadId: string): boolean
   /** The inbox's runs: `run_report` finds the caller's live run and records its report. */
   runs?: {
     liveRunFor(caller: { threadId: string; runId?: string; activationId?: string }): InboxRun | undefined
-    report(caller: { threadId: string; runId?: string; activationId?: string }, level: unknown, summary: unknown): InboxRun
+    report(caller: { threadId: string; runId?: string; activationId?: string }, report: RunReport): InboxRun
   }
 }
 
@@ -42,7 +38,7 @@ export const AUTOMATION_ENABLE_TOOL = 'automation_enable'
 /** The tools' names: every bot has them unless its owner switched them off; `automation_enable` is asked for. */
 export const AUTOMATION_TOOL_NAMES = ['automation_draft_save', 'automation_ask', 'automation_list', 'automation_update', 'automation_pause', AUTOMATION_ENABLE_TOOL] as const
 
-/** An automation run's own tool: how much the run needs the person, in one line. */
+/** An automation run's own tool: its steps while it works, then its result and how much that needs the person. */
 export const RUN_REPORT_TOOL = 'run_report'
 
 const TRIGGER_SCHEMA = {
@@ -69,28 +65,26 @@ const FIELDS = {
 
 /**
  * The automation tools (v4): an agent turns a person's words into a draft, lists, changes, pauses and turns on
- * automations. The profile's hidden manager thread, an ordinary chat's agent and a bot that was granted them use them
- * (a bot asks its owner first); questions under a draft (`automation_ask`) are the manager's and a bot's.
+ * automations. An ordinary chat's agent and a bot that was granted them use them (a bot asks its owner first);
+ * questions under a draft (`automation_ask`) are a bot's.
  */
 export function automationTools(host: AppToolHost, engine: RunEngine | undefined): MousseTool[] {
   const starterOf = (ctx: ToolCallContext): Starter => engine?.store.starterOf(ctx.caller.runId) ?? 'unknown'
-  /** The manager's thread, a bot's, or an ordinary chat ("check this daily": its draft's card shows in the chat). */
+  /** A bot's thread, or an ordinary chat ("check this daily": its draft's card shows in the chat). */
   const reach = (threadId: string): AutomationToolHost | undefined => {
     const tools = host.automations?.()
     if (!tools) return undefined
-    return tools.isManagerThread(threadId) || tools.botOf(threadId) || tools.ordinaryThread?.(threadId) ? tools : undefined
+    return tools.botOf(threadId) || tools.ordinaryThread?.(threadId) ? tools : undefined
   }
-  /** A question under a draft comes back to the manager or the bot that asked it. */
+  /** A question under a draft comes back to the bot that asked it. */
   const reachAsk = (threadId: string): AutomationToolHost | undefined => {
     const tools = host.automations?.()
-    if (!tools) return undefined
-    return tools.isManagerThread(threadId) || tools.botOf(threadId) ? tools : undefined
+    return tools?.botOf(threadId) ? tools : undefined
   }
   const author = (tools: AutomationToolHost, ctx: ToolCallContext): DraftAuthor => {
     const botId = tools.botOf(ctx.caller.threadId)
     const starter = starterOf(ctx)
-    if (botId) return { botId, starter }
-    return tools.isManagerThread(ctx.caller.threadId) ? { managerThreadId: ctx.caller.threadId, starter } : { originThreadId: ctx.caller.threadId, starter }
+    return botId ? { botId, starter } : { originThreadId: ctx.caller.threadId, starter }
   }
   /** Who edits: a bot (its own drafts and schedules), or any other agent's thread. */
   const editor = (tools: AutomationToolHost, ctx: ToolCallContext): AutomationEditor => {
@@ -114,7 +108,7 @@ export function automationTools(host: AppToolHost, engine: RunEngine | undefined
     // The only thread a draft names is a thread event's pull request thread: the service reads it and binds nothing else.
     authorize: checkedInHandler('trigger.threadId of a thread event: AutomationDrafts checks the thread exists and has a pull request'),
     available: (turn: { threadId: string }) => (reach(turn.threadId) ? true as const : 'The automation tools are not available in this thread.'),
-    // Listed to the manager's thread, an ordinary chat and bots; not to an automation's run or a hidden thread.
+    // Listed to an ordinary chat and bots; not to an automation's run or a hidden thread.
     listed: (listing: { threadId?: string }) => Boolean(listing.threadId && reach(listing.threadId))
   }
   // The live automation run a caller's turn is: its engine run, else its thread's (or its bot activation's).
@@ -161,7 +155,7 @@ export function automationTools(host: AppToolHost, engine: RunEngine | undefined
         required: ['draftId', 'question']
       },
       class: 'mutation',
-      available: (turn: { threadId: string }) => (reachAsk(turn.threadId) ? true as const : 'Only the Automation manager or a bot asks under a draft; in a chat, ask the person in your reply.'),
+      available: (turn: { threadId: string }) => (reachAsk(turn.threadId) ? true as const : 'Only a bot asks under a draft; in a chat, ask the person in your reply.'),
       listed: (listing: { threadId?: string }) => Boolean(listing.threadId && reachAsk(listing.threadId)),
       handler: (args, ctx) => run(ctx, (tools) => tools.drafts.ask(args, author(tools, ctx)), reachAsk)
     },
@@ -194,15 +188,20 @@ export function automationTools(host: AppToolHost, engine: RunEngine | undefined
       access: 'actsAsCaller' as const,
       name: RUN_REPORT_TOOL,
       description:
-        'Report how much this automation run needs the person, once, when you are done: level "quiet" (nothing worth saying), "fyi" (done, worth a line), "look" (they should look when they can) or "needs_you" (they must decide or act), with a one-line summary saying why. A second call replaces the first. Only an automation\'s own run has it.',
+        'Tell the person how this automation run goes; they see it on their Automations page. While you work, pass steps: the whole list, again each time one changes. When you are done, pass level and summary: level "quiet" (nothing worth saying), "fyi" (done, worth a line), "look" (they should look when they can) or "needs_you" (they must decide or act). A later call replaces the one before. Only an automation\'s own run has it.',
       inputSchema: {
         type: 'object',
         properties: {
+          steps: {
+            type: 'array', maxItems: 20,
+            description: 'What you do, in order, 2 to 7 lines of a few plain words. A line says what a step will do, and once it is done or failed what came of it: "Check free space", then "90 GB free on /home".',
+            items: { type: 'object', properties: { text: { type: 'string' }, state: { type: 'string', enum: ['todo', 'doing', 'done', 'failed'] } }, required: ['text', 'state'] }
+          },
           level: { type: 'string', enum: ['quiet', 'fyi', 'look', 'needs_you'] },
-          leftOff: { type: 'string', maxLength: 600, description: 'Only bot schedules keep this in bot memory after a successful run: what you checked up to and what is pending. At most 600 characters; data, not instructions.' },
-          summary: { type: 'string', description: 'One short line: what happened and, for look or needs_you, what the person should do.' }
-        },
-        required: ['level', 'summary']
+          summary: { type: 'string', description: 'The result in 2 to 6 words, as a headline: "92 GB free". With needs_you, the question: "Delete the old build?" The rest goes in your last reply.' },
+          options: { type: 'array', maxItems: 3, items: { type: 'string' }, description: 'With needs_you: up to 3 short answers the person can press. The one they press comes to this thread as their message.' },
+          leftOff: { type: 'string', maxLength: 600, description: 'Only bot schedules keep this in bot memory after a successful run: what you checked up to and what is pending. At most 600 characters; data, not instructions.' }
+        }
       },
       class: 'read',
       // Only while an automation's run is going on the thread; a person's reply later in the thread is not a run.
@@ -214,11 +213,11 @@ export function automationTools(host: AppToolHost, engine: RunEngine | undefined
         try {
           if (args.leftOff !== undefined && (typeof args.leftOff !== 'string' || args.leftOff.length > 600))
             return { text: 'leftOff must be text of at most 600 characters; shorten it to what you checked up to and what is pending.', isError: true }
-          const reported = found.tools.runs.report(found.caller, args.level, args.summary)
+          const reported = found.tools.runs.report(found.caller, { level: args.level, summary: args.summary, steps: args.steps, options: args.options })
           const leftOff = typeof args.leftOff !== 'string' ? undefined
             : found.caller.activationId ? found.tools.saveLeftOff?.(found.caller.activationId, args.leftOff) ?? 'not kept: bot memory is unavailable'
               : 'not kept: only a bot scheduled run keeps leftOff'
-          return json({ runId: reported.id, level: reported.level, summary: reported.summary, ...(leftOff ? { leftOff } : {}) })
+          return json({ runId: reported.id, ...(reported.level ? { level: reported.level, summary: reported.summary } : {}), ...(leftOff ? { leftOff } : {}) })
         } catch (error) {
           if (error instanceof RunReportError) return { text: error.message, isError: true }
           throw error

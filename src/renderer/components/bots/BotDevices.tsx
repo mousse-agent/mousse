@@ -96,7 +96,6 @@ export function BotDeviceRows({ name, state }: { name: string; state: BotDevices
       <div className="settings-item bot-about-item" data-testid="bot-about-devices-later">
         <div className="settings-item-text">
           <span className="settings-item-title">Devices you add later</span>
-          <span className="settings-item-desc">Once you give them Full access.</span>
         </div>
         <div className="settings-item-control"><Switch label={`Devices added later can use ${name}`} checked={later} disabled={busy} onChange={state.setLater} /></div>
       </div>

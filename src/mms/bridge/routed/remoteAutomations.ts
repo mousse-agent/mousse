@@ -71,7 +71,7 @@ export function qualifyAutomationIndex(node: string, self: string | undefined, r
 
 /**
  * One computer's answer to `automations.inbox.list`, named the way this computer names that computer's things: every
- * run, item, note and automation id qualified with its node (so Resolve, Undo and the notes' Remove are routed there),
+ * run, item, note and automation id qualified with its node (so Mark as answered and the notes' Remove are routed there),
  * its threads and projects too, and each run labelled with the computer that ran it.
  */
 export function qualifyInbox(computer: { node: string; name: string }, self: string | undefined, raw: AutomationInbox): AutomationInbox {
@@ -90,8 +90,7 @@ export function qualifyInbox(computer: { node: string; name: string }, self: str
     })),
     tuning: (named.tuning ?? []).map((note) => ({ ...note, id: q(note.id), jobId: q(note.jobId), ...(note.runId ? { runId: q(note.runId) } : {}) })),
     meta: (named.meta ?? []).map((entry) => ({ ...entry, jobId: q(entry.jobId) })),
-    month: { ...named.month, byJob },
-    ...(named.undo ? { undo: { ...named.undo, runId: q(named.undo.runId) } } : {})
+    month: { ...named.month, byJob }
   }
 }
 

@@ -13,7 +13,9 @@ import { act } from './testAct'
 
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 const { GroupWorkspace } = await import('../../src/renderer/components/groups/GroupWorkspace')
+const { openBotSheet } = await import('../../src/renderer/components/groups/GroupBotSheet')
 const { useGroupsStore } = await import('../../src/renderer/stores/groupsStore')
+const { linkPermissions } = await import('../../src/renderer/stores/groupPermissions')
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 let host: HTMLElement, root: Root, api: ReturnType<typeof atlas>, service: ReturnType<typeof responders>
@@ -27,6 +29,11 @@ const click = async (label: string) => {
   if (!target) throw new Error('Missing control ' + label)
   await act(async () => target.click())
   await settle()
+}
+/** From the plus beside the Bots heading. */
+const addBot = async () => {
+  await click('Add a bot')
+  await click('Create group bot')
 }
 const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
 const field = (label: string) =>
@@ -72,7 +79,11 @@ beforeEach(() => {
   root = createRoot(host)
 })
 afterEach(() => {
-  act(() => root.unmount())
+  act(() => {
+    openBotSheet(undefined)
+    root.unmount()
+  })
+  linkPermissions(undefined)
   host.remove()
   useGroupsStore.getState().activate(null)
   ;(window as { mousse?: unknown }).mousse = before
@@ -80,7 +91,7 @@ afterEach(() => {
 
 it('adds a bot to the channel that nobody can ask yet, and says who can change that', async () => {
   await open()
-  await click('Add bot')
+  await addBot()
   expect(dialog()!.textContent).toMatch(/Nobody can ask it at first\. Who can is chosen by the Group owner or an admin/)
   expect(find('Add people')).toBeUndefined()
   const revision = api.group.revision
@@ -108,7 +119,7 @@ it('adds a bot to the channel that nobody can ask yet, and says who can change t
 
 it('finishes a save whose answer was lost with the same request, also after the dialog was closed', async () => {
   await open()
-  await click('Add bot')
+  await addBot()
   await type('Bot name', 'Helper')
   await pick('Claude Sonnet')
   service.state.loseAnswer = true
@@ -116,7 +127,7 @@ it('finishes a save whose answer was lost with the same request, also after the 
   await settle()
   expect(dialog()!.textContent).toContain('Can’t confirm yet')
   await click('Close')
-  await click('Add bot')
+  await addBot()
   expect(field('Bot name')!.value).toBe('Helper')
   expect(field('Bot name')!.disabled).toBe(true)
   await click('Try again')
@@ -125,13 +136,13 @@ it('finishes a save whose answer was lost with the same request, also after the 
   expect(service.state.saves[1]).toEqual(service.state.saves[0])
   expect(service.state.bots.get('general')).toHaveLength(1)
   // That one is finished: the next is a new bot.
-  await click('Add bot')
+  await addBot()
   expect(field('Bot name')!.value).toBe('')
 })
 
 it('keeps what was written when the Group changed, and saves it for the new revision', async () => {
   await open()
-  await click('Add bot')
+  await addBot()
   await type('Bot name', 'Helper')
   await pick('Claude Sonnet')
   api.group.revision = String(BigInt(api.group.revision) + 1n)
@@ -149,7 +160,7 @@ it('keeps what was written when the Group changed, and saves it for the new revi
 
 it('drops what was written once somebody else is signed in', async () => {
   await open()
-  await click('Add bot')
+  await addBot()
   await type('Bot name', 'Helper')
   await pick('Claude Sonnet')
   service.state.account = 'account-jo'
@@ -158,13 +169,13 @@ it('drops what was written once somebody else is signed in', async () => {
   expect(dialog()).toBeNull()
   expect(service.state.bots.size).toBe(0)
   expect(info()).toContain('someone else now, so nothing was saved')
-  await click('Add bot')
+  await addBot()
   expect(field('Bot name')!.value).toBe('')
 })
 
 it('closes at once when somebody else signed in while a save went unanswered', async () => {
   await open()
-  await click('Add bot')
+  await addBot()
   await type('Bot name', 'Helper')
   await pick('Claude Sonnet')
   const { request } = service
@@ -176,14 +187,14 @@ it('closes at once when somebody else signed in while a save went unanswered', a
   await act(async () => [...dialog()!.querySelectorAll('button')].find((b) => b.textContent === 'Add bot')!.click())
   await settle()
   expect(dialog()).toBeNull()
-  await click('Add bot')
+  await addBot()
   expect(field('Bot name')!.value).toBe('')
   expect(field('Bot name')!.disabled).toBe(false)
 })
 
 it.each(['not_found', 'unsupported', 'limit', 'access_denied'])('lets a save that was refused (%s) be changed', async (code) => {
   await open()
-  await click('Add bot')
+  await addBot()
   await type('Bot name', 'Helper')
   await pick('Claude Sonnet')
   const { request } = service
@@ -200,7 +211,7 @@ it.each(['not_found', 'unsupported', 'limit', 'access_denied'])('lets a save tha
 
 it.each(['unprotected', 'storage_unavailable'])('explains a secure storage failure (%s) and retries the same setup', async (code) => {
   await open()
-  await click('Add bot')
+  await addBot()
   await type('Bot name', 'Helper')
   await pick('Claude Sonnet')
   const { request } = service
@@ -267,8 +278,30 @@ it.each<[string, string, boolean, (() => void | Promise<unknown>)?]>([
 ])('offers Add bot by who may: %s', async (_who, channelId, offered, prepare) => {
   await prepare?.()
   await open(channelId)
-  expect(!!find('Add bot')).toBe(offered)
+  expect(!!find('Add a bot')).toBe(offered)
   expect(info()).not.toContain('Couldn’t check')
+})
+
+it('starts nothing from an open menu once the connection is gone, and takes the menu away with the right to add', async () => {
+  await open()
+  const personal = ['groups.features', 'groups.personal.add', 'groups.personal.list']
+  await act(async () => linkPermissions((async (method: string) => (method === 'groups.features' ? { methods: personal } : { bots: [] })) as never, personal))
+  await settle()
+  await click('Add a bot')
+  await act(async () => useGroupsStore.setState({ online: false }))
+  await click('Create group bot')
+  await click('Add my bot')
+  expect(dialog()).toBeNull()
+  await act(async () => useGroupsStore.setState({ online: true }))
+  await settle()
+  await click('Add my bot')
+  expect(dialog()!.textContent).toContain('Add your bot to #general')
+  await click('Close')
+  await click('Add a bot')
+  const view = useGroupsStore.getState().view!
+  await act(async () => useGroupsStore.setState({ view: { ...view, channel: { ...view.channel, adminsOnly: true } } }))
+  expect(find('Create group bot')).toBeUndefined()
+  expect(find('Add a bot')).toBeUndefined()
 })
 
 it('offers no follow-up, and keeps the one a bot had when something else is changed', async () => {

@@ -145,8 +145,7 @@ import { ModeRegistry } from './modes/ModeRegistry'
 import { createProfileSecretAdapter, deleteProfileSecret, listProfileKeyNames, writeProfileSecret } from './profiles/secrets'
 import { AutomationDrafts } from './automations/AutomationDrafts'
 import { AutomationRuns } from './automations/AutomationRuns'
-import { inboxCountsOf, type AutomationInbox, type InboxCounts } from '../shared/automationInbox'
-import { AUTOMATION_MANAGER_NAME, AUTOMATION_MANAGER_THREAD_KEY, automationManagerWorkspace } from './automations/automationManager'
+import { inboxCountsOf, type AutomationInbox, type InboxCounts, type RunAnswer } from '../shared/automationInbox'
 import { computerNameIfKnown } from './computerName'
 import { mousseVersion } from './appVersion'
 import { allowedAccounts, ExtensionStateStore, withAccountChoice, withoutAccount } from './extensions/ExtensionStateStore'
@@ -243,12 +242,13 @@ import { threadSessionRefs } from './run/threadSessionRefs'
 import { PullRequestWatchService, type PullRequestWatchRead, type PullRequestWatchUpdate } from './git/PullRequestWatchService'
 import { ThreadEventTriggers } from './automations/threadEventTriggers'
 import { buildAutomationIndex, mergeRemoteAutomations } from './automations/AutomationIndex'
+import { runAnswer } from './automations/runAnswer'
 import { jobSharedWithComputers, noteSharedWithComputers, privateThreadOf, runSharedWithComputers } from './automations/sharedAutomations'
 import { mergeRemoteCounts, mergeRemoteInboxes } from './automations/remoteInbox'
 import type { RemoteAutomationsPart, RemoteAutomationsPort, RemoteInboxPart } from './protocol/remoteAutomationsPort'
 import { usedWallpapers, WallpaperStore } from './appearance/WallpaperStore'
 import { ThemeRestoreStore } from './appearance/ThemeRestoreStore'
-import type { AutomationIndex, ManagerTurn } from '../shared/automations'
+import type { AutomationIndex } from '../shared/automations'
 import { resolveThreadProjectPath } from './data/resolveActiveProjectPath'
 import { SpeechRelay } from './speech/SpeechRelay'
 import { BrowserHostTransport } from './browser/BrowserHostTransport'
@@ -1694,9 +1694,15 @@ export class MmsProfileServices {
         pending.unref?.()
       }
       runs.onChange(() => sendList(200))
-      // A deleted automation's Tuning notes and meta go; its runs and their threads stay in the inbox.
-      this.scheduled.on('jobRemoved', (jobId: string) => {
-        try { runs.forgetAutomation(jobId) } catch { /* the notes stay; nothing reads them */ }
+      // The scheduler's own change is sent at once (`wireServiceEvents`), and the page reads the runs with it.
+      this.scheduled.on('updated', () => {
+        if (pending) clearTimeout(pending)
+        pending = null
+      })
+      // A deleted automation's Tuning notes and meta go; its runs and their threads stay in the inbox. One that ran as
+      // often as it was made to goes by itself: what it asked still waits.
+      this.scheduled.on('jobRemoved', (jobId: string, job: ScheduledJob) => {
+        try { runs.forgetAutomation(jobId, { spent: Boolean(job.repeat?.times && job.repeat.completed >= job.repeat.times) }) } catch { /* the notes stay; nothing reads them */ }
       })
     }
     this.scheduled.on('jobRemoved', (jobId: string) => botMemory?.removeProgressForJob(jobId))
@@ -1725,7 +1731,10 @@ export class MmsProfileServices {
       })
       this.orchestrator.setAutomationRunHooks({
         notice: (jobId, jobName) => runs.notice(jobId, jobName),
-        usage: ({ threadId, runId, ...usage }) => { runs.addUsage({ threadId, ...(runId ? { runId } : {}) }, usage) }
+        usage: ({ threadId, runId, ...usage }) => { runs.addUsage({ threadId, ...(runId ? { runId } : {}) }, usage) },
+        files: (caller, count) => { runs.addFiles(caller, count) },
+        answered: (threadId, turnId) => { runs.answered(threadId, turnId) },
+        turnEnded: (turnId, error) => { runs.turnEnded(turnId, error) }
       })
     }
     // Agents' schedule tools: the same checks and store the protocol uses.
@@ -1778,7 +1787,7 @@ export class MmsProfileServices {
       trigger: (id, starter) => this.scheduled.triggerJob(id, starter),
       wake: () => this.scheduled.wake()
     })
-    // Automation drafts (v4): the Automation manager's and granted bots' `automation_*` tools, and the page's Turn on.
+    // Automation drafts (v4): the `automation_*` tools of chats and bots, and the page's Turn on.
     this.automationDrafts = new AutomationDrafts({
       get: (id) => this.scheduled.getJob(id),
       list: () => this.scheduled.listJobs(),
@@ -1805,22 +1814,20 @@ export class MmsProfileServices {
     })
     this.orchestrator.setAutomationTools({
       drafts: this.automationDrafts,
-      isManagerThread: (threadId) => this.threads.getThread(threadId)?.automationManager === true,
-      managerWorkspace: () => automationManagerWorkspace(this.homeDir, this.automationManagerProjectId ? this.projects.getProject(this.automationManagerProjectId)?.path : undefined),
       botOf: (threadId) => this.personalBots?.tools.activationOf(threadId)?.botId,
       activationOf: (threadId) => this.personalBots?.tools.activationOf(threadId)?.activationId,
       ownerBegan: (threadId) => this.personalBots?.tools.activationOf(threadId)?.outside !== true,
       saveLeftOff: (activationId, text) => this.personalBots?.saveLeftOff(activationId, text),
-      // "Check this daily" in an ordinary chat: a person's thread, not a run's, a bot's or the manager's.
+      // "Check this daily" in an ordinary chat: a person's thread, not a run's or a bot's.
       ordinaryThread: (threadId) => {
         const thread = this.threads.getThread(threadId)
-        if (!thread || thread.automationManager || thread.botOwned || thread.scheduledJobId || thread.archivedAt) return false
+        if (!thread || thread.botOwned || thread.scheduledJobId || thread.archivedAt) return false
         // An incognito chat is deleted when the person leaves it: it makes no automation that would outlive it.
         if (this.orchestrator.isIncognito(threadId)) return false
         if (this.personalBots?.tools.activationOf(threadId)) return false
         return !runs?.liveRunFor({ threadId })
       },
-      ...(runs ? { runs: { liveRunFor: (caller) => runs.liveRunFor(caller), report: (caller, level, summary) => runs.report(caller, level, summary) } } : {})
+      ...(runs ? { runs: { liveRunFor: (caller) => runs.liveRunFor(caller), report: (caller, report) => runs.report(caller, report) } } : {})
     })
     // Job webhooks: secrets live in this profile's secret file, never in the process environment. The listener
     // looks them up in a small in-memory table that is rebuilt on any scheduler change, so a request costs no file work.
@@ -2294,7 +2301,7 @@ export class MmsProfileServices {
         return !record || record.state === 'active'
       },
       runStore: () => this.runEngine.store,
-      notify: (threadId, text, messageId) => this.orchestrator.noteThreadUpdate(threadId, text, { messageId }),
+      notify: (threadId, text, messageId, noticeLine) => this.orchestrator.noteThreadUpdate(threadId, text, { messageId, noticeLine }),
       wake: (threadId, payload, key) => { postNote(this.runEngine, key, payload, threadId, this.runEngine.store.starterOf(payload.setByRun)) },
       projectFolders: () => this.projects.listProjects().map((project) => project.path),
       onChanged: (threadId) => this.orchestrator.backgroundWorkChanged(threadId),
@@ -3023,36 +3030,6 @@ export class MmsProfileServices {
   readonly threadWakes: ThreadWakes
   automationDrafts!: AutomationDrafts
 
-  /** The project the composer picked for the manager's next turns (see `automationManagerWorkspace`). */
-  private automationManagerProjectId: string | undefined
-
-  /** The profile's Automation manager thread: hidden, reusable, made the first time the composer sends. */
-  automationManagerThread(projectId?: string): { id: string } {
-    this.automationManagerProjectId = projectId
-    return this.threads.ensureExecutionThread(AUTOMATION_MANAGER_THREAD_KEY, AUTOMATION_MANAGER_NAME, undefined, undefined, { automationManager: true })
-  }
-
-  /**
-   * How a turn of the manager's thread stands, from its run: the composer's send answers once the run is committed, and
-   * the page reads the outcome here when no turn event told it (a turn that failed before it started, or a reload).
-   */
-  automationManagerTurn(runId: string): ManagerTurn {
-    const run = this.runEngine.getRun(runId)
-    if (!run || this.threads.getThread(run.threadId)?.automationManager !== true) return { status: 'unknown' }
-    const error = run.outcome?.error
-    switch (run.status) {
-      case 'completed': return { status: 'completed' }
-      case 'failed':
-      case 'uncertain': return { status: 'failed', ...(error ? { error } : {}) }
-      case 'interrupted':
-      case 'cancelled': return { status: 'stopped' }
-      case 'paused': return { status: 'paused' }
-      case 'queued': return { status: 'queued' }
-      default: return { status: 'working' }
-    }
-  }
-
-
   /** The Automations inbox (`automations/automations.db`); absent when it could not be opened. */
   automationRuns: AutomationRuns | undefined
 
@@ -3097,6 +3074,20 @@ export class MmsProfileServices {
     }
   }
 
+  /**
+   * `automations.inbox.answer`: what a run said and made, read from its thread: the loaded session, or else its database
+   * without loading it.
+   */
+  async automationRunAnswer(runId: string): Promise<RunAnswer> {
+    const ended = this.automationRuns?.get(runId)
+    const threadId = ended?.threadId
+    if (!ended || !threadId || !this.threads.getThread(threadId)) return {}
+    const loaded = this.orchestrator.hasSession(threadId) ? this.orchestrator.getMessages(threadId) : undefined
+    return runAnswer(ended, this.automationRuns!.turnsOf(runId), async (before) => loaded
+      ? { messages: loaded }
+      : this.threads.readMessagePage(threadId, { ...(before ? { before } : {}), limit: 50, maxBytes: 1024 * 1024 }))
+  }
+
   /** `automations.inbox.counts`: the project dots. */
   automationInboxCounts(): InboxCounts {
     const runs = this.automationRuns
@@ -3126,15 +3117,12 @@ export class MmsProfileServices {
       const { originThreadId: _private, context: _privateContext, ...rest } = entry
       return rest
     })
-    const { undo, ...rest } = inbox
     return {
-      ...rest,
+      ...inbox,
       runs,
       tuning,
       meta,
-      month: { ...inbox.month, byJob },
-      // The Resolve offered here, whether or not its run is among the newest listed.
-      ...(undo && this.inboxRunShared(undo.runId) ? { undo } : {})
+      month: { ...inbox.month, byJob }
     }
   }
 

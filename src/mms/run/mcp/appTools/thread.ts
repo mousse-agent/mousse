@@ -321,8 +321,8 @@ function botChip(call: BotThreadCall, tool: string, threadId: string, title: str
  * Whether a personal bot ("use your threads") may reach `threadId`, and how: the one rule that list, search, read, wait,
  * start, send and stop all go through (the registry's scope check and each handler), so a thread the list and search
  * hide is never reachable by its id. A bot reaches its owner's ordinary threads in every project. Never its own chat, a
- * bot's thread, the Automation manager's, a private thread or a subagent; a thread that does not exist is refused like
- * one out of reach, in the same words.
+ * bot's thread, a private thread or a subagent; a thread that does not exist is refused like one out of
+ * reach, in the same words.
  */
 export function botThreadReach(host: AppToolHost, engine: RunEngine, callerThreadId: string, threadId: string, options: { read?: boolean } = {}): { scope: 'manage' } | { refused: string } {
   const unreachable = { refused: `Thread ${threadId} is not available to you.` }
@@ -351,9 +351,9 @@ function isSubagentThread(engine: RunEngine, thread: Thread): boolean {
   return thread.lineage?.relationship === 'subagent' || engine.delegations.getLineage(thread.id)?.relationship === 'subagent'
 }
 
-/** What hides a subagent from a bot's reading whatever its chain: a bot's or the Automation manager's, or private. */
+/** What hides a subagent from a bot's reading whatever its chain: a bot's, or private. */
 function botSubagentHidden(host: AppToolHost, thread: Thread, inventory: () => readonly Thread[]): boolean {
-  if (thread.automationManager === true || isBotThread(host, thread.id, thread)) return true
+  if (isBotThread(host, thread.id, thread)) return true
   return isLocalOnlyThread(thread, thread.lineage?.rootThreadId ? inventory() : undefined)
 }
 
@@ -370,10 +370,9 @@ function subagentRootOf(host: AppToolHost, engine: RunEngine, thread: Thread): T
 
 /**
  * The kinds of thread a bot never lists, finds or reaches, whatever its projects: a bot's thread (its own chat
- * included), the Automation manager's, a private thread (or one below a private thread), and a subagent.
+ * included), a private thread (or one below a private thread), and a subagent.
  */
 function botThreadHidden(host: AppToolHost, engine: RunEngine, thread: Thread, inventory: () => readonly Thread[]): boolean {
-  if (thread.automationManager === true) return true
   if (isBotThread(host, thread.id, thread)) return true
   if (thread.lineage?.relationship === 'subagent' || engine.delegations.getLineage(thread.id)?.relationship === 'subagent') return true
   return isLocalOnlyThread(thread, thread.lineage?.rootThreadId ? inventory() : undefined)
@@ -3229,13 +3228,13 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         const callerPrivate = host.threadMeta?.(ctx.caller.threadId)?.localOnly === true
         const inventory = host.listThreads?.() ?? []
         // Subagents are searched too, each under the thread at the top of its chain: hidden when that thread is
-        // (private, a bot's, the Automation manager's), as `thread_read` and `thread_list` treat them.
+        // (private, a bot's), as `thread_read` and `thread_list` treat them.
         const agentMayFind = (found: Thread): boolean => {
-          if (found.automationManager === true || isBotThread(host, found.id, found)) return false
+          if (isBotThread(host, found.id, found)) return false
           if (!callerPrivate && isLocalOnlyThread(found, inventory)) return false
           if (!isSubagentThread(engine, found)) return true
           const root = subagentRootOf(host, engine, found)
-          return root !== undefined && root.automationManager !== true && !isBotThread(host, root.id, root) && (callerPrivate || root.localOnly !== true)
+          return root !== undefined && !isBotThread(host, root.id, root) && (callerPrivate || root.localOnly !== true)
         }
         const parentOf = (threadId: string): string | undefined => {
           const meta = host.threadMeta?.(threadId)
@@ -3384,8 +3383,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         if (mirror) return json(runtimeOwnedResult(mirror, ctx.caller.threadId))
         if (!host.sendToThread) return notAvailable('thread_send')
         if (notify && !ctx.turn.bot && !host.watchSettle) return notAvailable('thread_send with notify')
-        // A personal bot reaches only what it may (`botThreadReach`: never a subagent, a bot's, a private thread or the
-        // Automation manager's).
+        // A personal bot reaches only what it may (`botThreadReach`: never a subagent, a bot's or a private thread).
         if (ctx.turn.bot) requireBotReach(host, engine, ctx.caller.threadId, threadId)
         // A subagent takes work from its own tree: from its parent it is a tracked follow-up, as continue_subagent starts;
         // from anyone else in the tree an ordinary message. Outside the tree it is reached through its parent.
@@ -3866,7 +3864,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         const archived = args.archived !== false
         if (!host.setThreadArchived) return notAvailable('thread_archive')
         // The one rule of what a bot reaches (`botThreadReach`): never its own chat or another bot's thread, a private
-        // thread, a subagent or the Automation manager's; its owner's threads in its projects, and the ones it started.
+        // thread or a subagent; its owner's threads in its projects, and the ones it started.
         requireBotReach(host, engine, ctx.caller.threadId, threadId)
         assertNotBotThread(host, threadId, 'thread_archive')
         const actor = actorOf(ctx)

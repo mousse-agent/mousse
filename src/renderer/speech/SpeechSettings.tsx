@@ -13,7 +13,7 @@ import { sizeText } from '../speechModels/modelColumns'
 import { FILTER_AFTER, ModelSelect } from '../speechModels/ModelSelect'
 import { speechComputers, switchLanguage, useSpeechCatalogue, useVoiceChoice, type CurrentModel } from '../speechModels/speechCatalogue'
 import { useAppStore } from '../stores/appStore'
-import { SPEECH_SPEEDS, supportsDictationLanguage, useSpeechPreferences } from './speechPreferences'
+import { dictationLanguageChoice, SPEECH_SPEEDS, supportsDictationLanguage, useSpeechPreferences } from './speechPreferences'
 import { TheirSpeechSettings } from './TheirSpeechSettings'
 import { VocabularySetting } from './VocabularySetting'
 import '../styles/speech.css'
@@ -90,11 +90,15 @@ function Listening() {
   const selection = useDictationStore((state) => state.selection)
   const { dictationNode, dictationLanguage } = useSpeechPreferences((state) => state.preferences)
   const setLanguage = useSpeechPreferences((state) => state.setDictationLanguage)
+  const languages = dictationLanguageChoice(selection, dictationLanguage)
+  const languageOptions = languages.codes
+    ? DICTATION_LANGUAGE_OPTIONS.filter((option) => languages.codes!.includes(option.value))
+    : DICTATION_LANGUAGE_OPTIONS
   return (
     <>
       <SettingsRow title="Listening" anchor="speech-dictation" leading={<Mic size={15} strokeWidth={1.8} />} htmlFor={modelId} description={reasonOf(catalogue.current)} control={<ModelSelect kind="dictation" id={modelId} catalogue={catalogue} />} />
       {!dictationNode && supportsDictationLanguage(selection) && (
-        <SettingsRow title="Language" anchor="speech-dictation-language" leading={<span />} htmlFor={languageId} control={<Select id={languageId} className="sp-voice" align="end" filterAfter={FILTER_AFTER} value={dictationLanguage} onChange={setLanguage} options={DICTATION_LANGUAGE_OPTIONS} />} />
+        <SettingsRow title="Language" anchor="speech-dictation-language" leading={<span />} htmlFor={languageId} control={<Select id={languageId} className="sp-voice" align="end" filterAfter={FILTER_AFTER} value={languages.value} onChange={setLanguage} options={languageOptions} />} />
       )}
     </>
   )

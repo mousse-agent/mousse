@@ -49,7 +49,6 @@ describe('a run whose tree a webhook started', () => {
     const fake = fakeAppToolHost({ appearance: () => host, permissionModeFor: () => 'full' })
     fake.host.automations = () => ({
       drafts: {} as never,
-      isManagerThread: () => false,
       botOf: () => undefined,
       ordinaryThread: () => true
     })

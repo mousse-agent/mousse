@@ -29,7 +29,7 @@ const NOW = '2026-11-13T10:00:00.000Z'
 const thread = (id: string, patch: Partial<Thread> = {}): Thread => ({ id, name: `Thread ${id}`, createdAt: NOW, updatedAt: NOW, startedAt: NOW, projectId: 'p1', ...patch }) as Thread
 const SWITCHED_OFF_TEXT = 'Your owner has switched that off for now. Carry on without it and say what you skipped.'
 
-describe('a message a person sent (what answers a plan review, and what the Automation manager takes as the request)', () => {
+describe('a message a person sent (what answers a plan review)', () => {
   const user = (patch: Partial<ChatMessage>): ChatMessage => ({ id: 'm', role: 'user', content: 'Change step 1.', timestamp: NOW, ...patch }) as ChatMessage
   const rows: Array<[string, ChatMessage, boolean]> = [
     ['typed by the person', user({}), true],
@@ -81,8 +81,8 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     // The engine's re-check after a wait (`BotEngine.authorityFor`), as the test says it answers.
     const authority: BotAuthority = options.stillHolds ? { ...created, stillHolds: options.stillHolds } : created
     const homeRun = await fx.runningRun('home', undefined, 'bot')
-    // The owner's threads: one in each of two projects, one with no project, one private, an archived one, a subagent, the
-    // Automation manager's, and two bot threads (its own chat and another bot's).
+    // The owner's threads: one in each of two projects, one with no project, one private, an archived one, a subagent,
+    // and two bot threads (its own chat and another bot's).
     const threads = new Map<string, Thread>([
       ['home', thread('home', { botOwned: true } as Partial<Thread>)],
       ['other-bot', thread('other-bot', { botOwned: true } as Partial<Thread>)],
@@ -91,8 +91,7 @@ describe('a bot\'s thread tools ("use your threads")', () => {
       ['no-project', thread('no-project', { projectId: undefined })],
       ['private', thread('private', { localOnly: true })],
       ['archived', thread('archived', { archivedAt: NOW })],
-      ['subagent', thread('subagent', { lineage: { parentThreadId: 'mine', rootThreadId: 'mine', relationship: 'subagent' } } as Partial<Thread>)],
-      ['manager', thread('manager', { name: 'Automation manager', automationManager: true } as Partial<Thread>)]
+      ['subagent', thread('subagent', { lineage: { parentThreadId: 'mine', rootThreadId: 'mine', relationship: 'subagent' } } as Partial<Thread>)]
     ])
     const onAppResult = vi.fn()
     const deps = { host: { activationOf: () => ({ botId: 'b1', activationId: 'act-1', lane: 'chat' }), webhookRun: () => options.webhook === true, ...(options.wakes ? { wakes: options.wakes } : {}), ...(options.jobs ? { jobs: options.jobs } : {}), ...(options.resultRead ? { resultRead: options.resultRead } : {}) }, activity: { onAppResult, onAllowed: vi.fn(), drain: () => [] } } as unknown as BotAppToolDeps
@@ -178,7 +177,6 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     ['another bot\'s thread', 'other-bot', { read: false, send: false, wait: false, stop: false, archive: false }],
     ['a private thread', 'private', { read: false, send: false, wait: false, stop: false, archive: false }],
     ['a subagent below a thread it reaches', 'subagent', { read: true, send: false, wait: true, stop: false, archive: false }],
-    ['the Automation manager\'s thread', 'manager', { read: false, send: false, wait: false, stop: false, archive: false }],
     ['a thread that does not exist', 'missing', { read: false, send: false, wait: false, stop: false, archive: false }]
   ]
   // Thrown from the wait's timer, the error would reach no caller and stop the whole service.

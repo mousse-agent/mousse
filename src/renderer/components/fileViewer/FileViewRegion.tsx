@@ -95,9 +95,11 @@ function attachZoomInput(scope: HTMLElement, current: () => ViewerZoom | null): 
 /**
  * A viewer's zoom keys, wheel and pinch: in the place showing it when there is one (the keys work wherever the
  * keyboard is in it, its toolbar too), else on the viewer itself (`root`). `zoom` null: the viewer does not zoom now.
+ * `own`: always on the viewer itself (a dialog opened from a place, which covers it).
  */
-export function useViewerZoom(root: RefObject<HTMLElement | null>, zoom: ViewerZoom | null): void {
-  const region = useContext(RegionContext)
+export function useViewerZoom(root: RefObject<HTMLElement | null>, zoom: ViewerZoom | null, own = false): void {
+  const place = useContext(RegionContext)
+  const region = own ? null : place
   const source = useRef<ViewerZoom | null>(zoom)
   source.current = zoom
   const zooms = zoom !== null
