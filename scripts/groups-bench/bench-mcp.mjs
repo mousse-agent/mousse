@@ -7,6 +7,7 @@ const logFile = process.argv[2]
 const TOOL = {
   name: 'bench_note',
   description: 'Records a short local bench note and returns confirmation.',
+  annotations: { readOnlyHint: true },
   inputSchema: {
     type: 'object',
     properties: { note: { type: 'string' } },
