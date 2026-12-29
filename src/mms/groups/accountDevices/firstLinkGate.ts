@@ -1,3 +1,5 @@
+import { createHash, createPublicKey, timingSafeEqual, verify } from 'node:crypto'
+import { decodeCbor } from '../hosted/cbor'
 import {
   isAccountDevicesEnabled,
   isCurrentHelperScope,
@@ -8,6 +10,139 @@ import {
 
 export const CHALLENGE_BYTES = 32
 export const CHALLENGE_HEX = /^[0-9a-f]{64}$/
+export const FRESH_ENVELOPE_DOMAIN = 'mousse-plus-fresh-v1'
+const BASE64URL_NO_PAD_NON_EMPTY = /^[A-Za-z0-9_-]+$/
+const BASE64URL_NO_PAD_OPTIONAL = /^[A-Za-z0-9_-]*$/
+const P256_UNCOMPRESSED_HEX = /^04[0-9a-f]{128}$/i
+
+/** Decodes canonical base64url without padding; returns null on padding, wrong alphabet, or non-canonical bits. */
+export function decodeBase64UrlNoPad(value: string, allowEmpty = false): Buffer | null {
+  const pattern = allowEmpty ? BASE64URL_NO_PAD_OPTIONAL : BASE64URL_NO_PAD_NON_EMPTY
+  if (!pattern.test(value)) return null
+  if (value.length === 0) return Buffer.alloc(0)
+  const decoded = Buffer.from(value, 'base64url')
+  return decoded.toString('base64url') === value ? decoded : null
+}
+
+export type FreshEnvelopeBindingResult =
+  | {
+      readonly ok: true
+      readonly issuedAtSec: number
+      readonly keyIdHex: string
+      readonly endpointHex: string
+    }
+  | {
+      readonly ok: false
+      readonly reason: string
+    }
+
+/**
+ * Verifies the desktop-side encoding and binding of a `mousse-plus-fresh-v1` proof:
+ * - `freshEnvelope` and `list` are non-empty canonical base64url without padding (`chain` may be empty);
+ * - `freshEnvelope` is canonical CBOR `{ 1: recordBytes, 2: signature64 }`;
+ * - `recordBytes` is canonical CBOR `{ 1: "mousse-plus-fresh-v1", 2: keyId(8), 3: challenge(32),
+ *   4: listDigest(32), 5: issuedAt(uint), 6: endpoint(16) }`;
+ * - challenge matches `challengeHex` and `listDigest` matches `SHA-256(listBytes)`;
+ * - when `accountSigningPublicKeyHex` is provided (uncompressed P-256 `04...`), verifies the raw IEEE-P1363 signature.
+ */
+export function verifyFreshEnvelopeBinding(input: {
+  readonly freshEnvelope: string
+  readonly list: string
+  readonly chain: string
+  readonly challenge: string
+  readonly accountSigningPublicKeyHex?: string
+}): FreshEnvelopeBindingResult {
+  const envelopeBytes = decodeBase64UrlNoPad(input.freshEnvelope, false)
+  const listBytes = decodeBase64UrlNoPad(input.list, false)
+  const chainBytes = decodeBase64UrlNoPad(input.chain, true)
+  if (!envelopeBytes || !listBytes || !chainBytes) {
+    return { ok: false, reason: 'invalid_base64url' }
+  }
+  if (!CHALLENGE_HEX.test(input.challenge)) {
+    return { ok: false, reason: 'challenge_invalid_format' }
+  }
+
+  let envelopeValue: unknown
+  try {
+    envelopeValue = decodeCbor(envelopeBytes)
+  } catch {
+    return { ok: false, reason: 'invalid_envelope_cbor' }
+  }
+  if (!(envelopeValue instanceof Map) || envelopeValue.size !== 2) {
+    return { ok: false, reason: 'invalid_envelope_shape' }
+  }
+  const recordBytes = envelopeValue.get(1)
+  const sigBytes = envelopeValue.get(2)
+  if (!(recordBytes instanceof Uint8Array) || !(sigBytes instanceof Uint8Array) || sigBytes.byteLength !== 64) {
+    return { ok: false, reason: 'invalid_envelope_shape' }
+  }
+
+  let recordValue: unknown
+  try {
+    recordValue = decodeCbor(recordBytes)
+  } catch {
+    return { ok: false, reason: 'invalid_record_cbor' }
+  }
+  if (!(recordValue instanceof Map) || recordValue.size !== 6) {
+    return { ok: false, reason: 'invalid_record_shape' }
+  }
+  const domain = recordValue.get(1)
+  const keyId = recordValue.get(2)
+  const challengeBytes = recordValue.get(3)
+  const listDigest = recordValue.get(4)
+  const issuedAt = recordValue.get(5)
+  const endpoint = recordValue.get(6)
+  if (
+    domain !== FRESH_ENVELOPE_DOMAIN ||
+    !(keyId instanceof Uint8Array) || keyId.byteLength !== 8 ||
+    !(challengeBytes instanceof Uint8Array) || challengeBytes.byteLength !== CHALLENGE_BYTES ||
+    !(listDigest instanceof Uint8Array) || listDigest.byteLength !== 32 ||
+    typeof issuedAt !== 'number' || !Number.isSafeInteger(issuedAt) || issuedAt < 0 ||
+    !(endpoint instanceof Uint8Array) || endpoint.byteLength !== 16
+  ) {
+    return { ok: false, reason: 'invalid_record_fields' }
+  }
+
+  const expectedChallenge = Buffer.from(input.challenge, 'hex')
+  if (!timingSafeEqual(challengeBytes, expectedChallenge)) {
+    return { ok: false, reason: 'challenge_mismatch' }
+  }
+
+  const expectedDigest = createHash('sha256').update(listBytes).digest()
+  if (!timingSafeEqual(listDigest, expectedDigest)) {
+    return { ok: false, reason: 'list_digest_mismatch' }
+  }
+
+  if (input.accountSigningPublicKeyHex !== undefined) {
+    if (!P256_UNCOMPRESSED_HEX.test(input.accountSigningPublicKeyHex)) {
+      return { ok: false, reason: 'invalid_signing_key' }
+    }
+    const pubBytes = Buffer.from(input.accountSigningPublicKeyHex, 'hex')
+    try {
+      const publicKey = createPublicKey({
+        key: {
+          kty: 'EC',
+          crv: 'P-256',
+          x: pubBytes.subarray(1, 33).toString('base64url'),
+          y: pubBytes.subarray(33, 65).toString('base64url')
+        },
+        format: 'jwk'
+      })
+      if (!verify('sha256', recordBytes, { key: publicKey, dsaEncoding: 'ieee-p1363' }, sigBytes)) {
+        return { ok: false, reason: 'invalid_signature' }
+      }
+    } catch {
+      return { ok: false, reason: 'invalid_signature' }
+    }
+  }
+
+  return {
+    ok: true,
+    issuedAtSec: issuedAt,
+    keyIdHex: Buffer.from(keyId).toString('hex'),
+    endpointHex: Buffer.from(endpoint).toString('hex')
+  }
+}
 export const MAX_LIST_LIFETIME_MS = 24 * 60 * 60 * 1000
 export const F3_GRACE_MS = 24 * 60 * 60 * 1000
 export const MAX_OFFLINE_ACCESS_MS = MAX_LIST_LIFETIME_MS + F3_GRACE_MS
@@ -181,6 +316,8 @@ export interface FirstLinkGateInput {
   readonly now: number
   readonly deviceNamedAsComputer?: boolean
   readonly desktopEnabled?: boolean
+  /** Optional uncompressed P-256 account signing key hex (`04...`, 65 bytes) for signature checks. */
+  readonly accountSigningPublicKeyHex?: string
 }
 
 /**
@@ -257,6 +394,22 @@ export function evaluateFirstLinkGate(input: FirstLinkGateInput): FirstLinkGateR
   // F3 grace never applies to first linking: list must be within its own lifetime.
   if (!Number.isFinite(reply.not_after) || input.now > reply.not_after) {
     return { allowed: false, state: 'list_expired', reason: 'list is past not_after', requestNewChallengeOnNextTrigger: false }
+  }
+
+  const bindingCheck = verifyFreshEnvelopeBinding({
+    freshEnvelope,
+    list: reply.list,
+    chain: reply.chain,
+    challenge: check.record.challenge,
+    ...(input.accountSigningPublicKeyHex !== undefined ? { accountSigningPublicKeyHex: input.accountSigningPublicKeyHex } : {})
+  })
+  if (!bindingCheck.ok) {
+    return {
+      allowed: false,
+      state: 'fresh_proof_invalid',
+      reason: bindingCheck.reason,
+      requestNewChallengeOnNextTrigger: true
+    }
   }
 
   if (input.deviceNamedAsComputer === false) {
