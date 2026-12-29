@@ -75,18 +75,6 @@
       "expiresAt": "2026-12-29T21:30:03.561Z"
     },
     {
-      "task": "mousse/fix-folding-issue-images",
-      "session": "pc-0db3bc-1d4d31",
-      "machine": "pc-0db3bc",
-      "branch": "mousse/fix-folding-issue-images",
-      "paths": [
-        "src/renderer/chat/components/agent-elements/message-list.tsx",
-        "src/renderer/chat/components/agent-elements/utils/assistant-blocks.ts"
-      ],
-      "claimedAt": "2026-12-29T19:30:58.391Z",
-      "expiresAt": "2026-12-30T19:57:54.594Z"
-    },
-    {
       "task": "mousse/image-preview-zoom-controls",
       "session": "pc-0db3bc-612f58",
       "machine": "pc-0db3bc",
