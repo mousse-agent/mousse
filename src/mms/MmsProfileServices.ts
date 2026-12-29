@@ -145,7 +145,7 @@ import { ModeRegistry } from './modes/ModeRegistry'
 import { createProfileSecretAdapter, deleteProfileSecret, listProfileKeyNames, writeProfileSecret } from './profiles/secrets'
 import { AutomationDrafts } from './automations/AutomationDrafts'
 import { AutomationRuns } from './automations/AutomationRuns'
-import { inboxCountsOf, type AutomationInbox, type InboxCounts } from '../shared/automationInbox'
+import { inboxCountsOf, type AutomationInbox, type InboxCounts, type RunAnswer } from '../shared/automationInbox'
 import { AUTOMATION_MANAGER_NAME, AUTOMATION_MANAGER_THREAD_KEY, automationManagerWorkspace } from './automations/automationManager'
 import { computerNameIfKnown } from './computerName'
 import { mousseVersion } from './appVersion'
@@ -243,6 +243,7 @@ import { threadSessionRefs } from './run/threadSessionRefs'
 import { PullRequestWatchService, type PullRequestWatchRead, type PullRequestWatchUpdate } from './git/PullRequestWatchService'
 import { ThreadEventTriggers } from './automations/threadEventTriggers'
 import { buildAutomationIndex, mergeRemoteAutomations } from './automations/AutomationIndex'
+import { runAnswer } from './automations/runAnswer'
 import { jobSharedWithComputers, noteSharedWithComputers, privateThreadOf, runSharedWithComputers } from './automations/sharedAutomations'
 import { mergeRemoteCounts, mergeRemoteInboxes } from './automations/remoteInbox'
 import type { RemoteAutomationsPart, RemoteAutomationsPort, RemoteInboxPart } from './protocol/remoteAutomationsPort'
@@ -1722,7 +1723,9 @@ export class MmsProfileServices {
       })
       this.orchestrator.setAutomationRunHooks({
         notice: (jobId, jobName) => runs.notice(jobId, jobName),
-        usage: ({ threadId, runId, ...usage }) => { runs.addUsage({ threadId, ...(runId ? { runId } : {}) }, usage) }
+        usage: ({ threadId, runId, ...usage }) => { runs.addUsage({ threadId, ...(runId ? { runId } : {}) }, usage) },
+        files: (caller, count) => { runs.addFiles(caller, count) },
+        answered: (threadId) => { runs.answered(threadId) }
       })
     }
     // Agents' schedule tools: the same checks and store the protocol uses.
@@ -1817,7 +1820,7 @@ export class MmsProfileServices {
         if (this.personalBots?.tools.activationOf(threadId)) return false
         return !runs?.liveRunFor({ threadId })
       },
-      ...(runs ? { runs: { liveRunFor: (caller) => runs.liveRunFor(caller), report: (caller, level, summary) => runs.report(caller, level, summary) } } : {})
+      ...(runs ? { runs: { liveRunFor: (caller) => runs.liveRunFor(caller), report: (caller, report) => runs.report(caller, report) } } : {})
     })
     // Job webhooks: secrets live in this profile's secret file, never in the process environment. The listener
     // looks them up in a small in-memory table that is rebuilt on any scheduler change, so a request costs no file work.
@@ -3092,6 +3095,21 @@ export class MmsProfileServices {
         return link ? { ...run, pr: { number: link.number, url: link.url } } : run
       })
     }
+  }
+
+  /**
+   * `automations.inbox.answer`: what a run said and made, read from its thread: the loaded session, or else its database
+   * without loading it.
+   */
+  async automationRunAnswer(runId: string): Promise<RunAnswer> {
+    const run = this.automationRuns?.get(runId)
+    const threadId = run?.threadId
+    if (!run || !threadId || !this.threads.getThread(threadId)) return {}
+    if (this.orchestrator.hasSession(threadId)) {
+      const messages = this.orchestrator.getMessages(threadId)
+      return runAnswer(run, async (before) => (before ? undefined : messages))
+    }
+    return runAnswer(run, async (before) => (await this.threads.readMessagePage(threadId, { ...(before ? { before } : {}), limit: 50, maxBytes: 1024 * 1024 }))?.messages)
   }
 
   /** `automations.inbox.counts`: the project dots. */

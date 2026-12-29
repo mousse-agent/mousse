@@ -1190,11 +1190,14 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'automations.keep': write('computer', ['jobId'], { ...JOB_BY_JOB_ID, result: { jobs: ['job.id'] } }, { via: 'domain', required: ['jobId'] }),
   'automations.request.resend': chat('computer', ['jobId', 'occurrenceId'], JOB_BY_JOB_ID, { via: 'domain', required: ['jobId', 'occurrenceId'] }),
   // The inbox stays with the computer that ran the runs: another computer reads its runs, Needs you and Tuning notes
-  // (only those of automations it may see, `automationInboxForComputer`) and resolves, calibrates and undoes there, by
+  // (only those of automations it may see, `automationInboxForComputer`), a run's own answer, and opens, resolves,
+  // calibrates and undoes there, by
   // the run's or note's qualified id. Undo names the run whose Resolve the window offered: the owner takes back its last
   // Resolve only when it is that run's, and one the caller may see.
   'automations.inbox.list': read('computer', [], { keys: 'routed', result: AUTOMATION_INBOX }, { via: 'domain' }),
   'automations.inbox.counts': read('computer', [], KEYS, { via: 'domain' }),
+  'automations.inbox.answer': read('computer', ['runId'], KEYS, { via: 'domain', required: ['runId'] }),
+  'automations.inbox.seen': write('computer', ['runId'], KEYS, { via: 'domain', required: ['runId'] }),
   'automations.inbox.resolve': write('computer', ['runId'], KEYS, { via: 'domain', required: ['runId'] }),
   'automations.inbox.undo': write('computer', ['runId'], KEYS, { via: 'domain' }),
   'automations.inbox.calibrate': write('computer', ['runId', 'kind'], { keys: 'routed', result: { jobs: ['note.jobId'] } }, { via: 'domain', required: ['runId', 'kind'] }),
@@ -1226,6 +1229,8 @@ export const ROUTED_JOB_METHODS: readonly string[] = Object.keys(ROUTED_JOB_ID_K
  * each only for a run (or a note) of an automation it lets another computer see (`OwnerRoutes.assertInboxEntry`).
  */
 export const ROUTED_INBOX_ID_KEYS: Readonly<Record<string, 'runId' | 'noteId'>> = {
+  'automations.inbox.answer': 'runId',
+  'automations.inbox.seen': 'runId',
   'automations.inbox.resolve': 'runId',
   'automations.inbox.calibrate': 'runId',
   'automations.tuning.remove': 'noteId'

@@ -7,6 +7,7 @@
 import { existsSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { AutomationRuns } from '../src/mms/automations/AutomationRuns'
 import { MousseConfigStore } from '../src/mms/config/MousseConfigStore'
 import { releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../src/mms/queue/ThreadExecutionLease'
 import type { HarnessDriver } from '../src/mms/harness/driver'
@@ -16,6 +17,7 @@ import { ScheduledJobService } from '../src/mms/scheduled/ScheduledJobService'
 import { ScheduledJobStore } from '../src/mms/scheduled/ScheduledJobStore'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
 import { WorkspaceResolver } from '../src/mms/workspace/WorkspaceResolver'
+import { openForPerson } from '../src/shared/automationInbox'
 import type { PermissionMode } from '../src/shared/permissionMode'
 import type { ScheduledJob, ScheduledJobRunRecord } from '../src/shared/types'
 import { gitFoundationFixture } from './fixtures/gitFoundation'
@@ -823,6 +825,42 @@ describe('scheduled jobs run as turns', () => {
       expect(record).toMatchObject({ status: 'ok', output: 'answered' })
       expect((w.orch as any).questions.listAllPending()).toHaveLength(0)
       expect(pi.turns).toHaveLength(1)
+    })
+  })
+
+  describe('what a run asks the person', () => {
+    it('is answered by their message on its thread, not by an agent\'s or the next run\'s', async () => {
+      const w = boot([piAdapter(() => 'Pin lodash or patch the calls?')])
+      const runs = new AutomationRuns({ profileHome: fx.home })
+      try {
+        w.orch.setAutomationRunHooks({ notice: () => 'notice', usage: () => undefined, files: () => undefined, answered: (threadId) => runs.answered(threadId) })
+        const project = projectOf(w)
+        const thread = w.store.createThread('Dependencies', project.id, project.path)
+        const job = addJob(w, { threadId: thread.id })
+        // Each run asks as it ends, as its agent's run_report would.
+        w.service.setRunLedger({
+          begin: (input) => runs.begin(input),
+          update: (...change) => runs.update(...change),
+          finish: (input) => {
+            runs.report({ threadId: thread.id }, { level: 'needs_you', summary: 'Pin or patch?' })
+            return runs.finish(input)
+          }
+        })
+        const asks = () => runs.list().runs.map((run) => openForPerson(run))
+        const ran = async (times: number) => {
+          await runNow(w, job)
+          await waitFor(() => runs.list().runs.filter((run) => run.endedAt).length === times, 'the run to end')
+        }
+        await ran(1)
+        await ran(2)
+        await w.orch.send('An agent asks', false, { threadId: thread.id, clientRequestId: 'agent-1', agent: { threadId: 'other', title: 'Other' } } as never)
+        expect(w.orch.getMessages(thread.id).find((message) => message.content === 'An agent asks')?.origin).toBeDefined()
+        expect(asks()).toEqual([true, true])
+        await w.orch.send('Pin lodash 4', false, { threadId: thread.id, clientRequestId: 'person-1' })
+        expect(asks()).toEqual([false, false])
+      } finally {
+        runs.close()
+      }
     })
   })
 

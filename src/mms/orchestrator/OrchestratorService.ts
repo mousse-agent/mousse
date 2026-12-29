@@ -1892,8 +1892,20 @@ export class OrchestratorService extends EventEmitter {
   private automationRunHooks?: {
     notice(jobId: string, jobName?: string): string
     usage(input: { threadId: string; runId?: string; provider?: string; model: string; input: number; output: number; cacheRead: number; cacheWrite: number; costUsd?: number }): void
+    /** A turn's reply hands over `count` more files. */
+    files(turn: { threadId: string; runId?: string }, count: number): void
+    /** The person wrote in the thread. */
+    answered(threadId: string): void
   }
   setAutomationRunHooks(hooks: OrchestratorService['automationRunHooks']): void { this.automationRunHooks = hooks }
+  /** Tells the Automations inbox something; what it can't record never stops a turn. */
+  private toldAutomations(tell: (hooks: NonNullable<OrchestratorService['automationRunHooks']>) => void): void {
+    try {
+      if (this.automationRunHooks) tell(this.automationRunHooks)
+    } catch (error) {
+      logDebug('OrchestratorService', 'the automations inbox could not be told', error)
+    }
+  }
   /** A scheduled run's hidden first message; the plain [SILENT] notice when the inbox cannot say more. */
   private scheduledNotice(scheduled: ScheduledTurnRef): string {
     try {
@@ -16410,6 +16422,8 @@ export class OrchestratorService extends EventEmitter {
 
     if (!addedMessage.hidden) this.emitMessageAdded(addedMessage)
     for (const message of after) this.emitMessageAdded(message)
+    if (displayUserMessage && !scheduled && !agent && !subagentNotice?.length && !backgroundNotice?.length && !settleNotice?.length)
+      this.toldAutomations((hooks) => hooks.answered(session.threadId))
     return { claimAccepted: true }
   }
 
@@ -19206,6 +19220,7 @@ export class OrchestratorService extends EventEmitter {
         const checked = attaching.then(async () => {
           const { files, answer } = await checkHandedFiles(args, { ...(session.projectCwd ? { folder: session.projectCwd } : {}), threadDir: this.resolveThreadDir(session.threadId) ?? undefined, held: stagedFiles })
           stagedFiles.push(...files)
+          if (files.length) this.toldAutomations((hooks) => hooks.files({ threadId: session.threadId, runId: engineRunId }, files.length))
           return answer
         })
         attaching = checked.catch(() => undefined)

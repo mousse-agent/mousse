@@ -2624,7 +2624,7 @@ it.each(['declined', 'failed', 'quiet'] as const)(
     await f.bots.actions.answer({ actionId: retry.id, digest: retry.args_digest, answer: outcome === 'failed' ? 'send' : 'not_now' }); await flush()
     expect(f.bots.actions.get(retry.id)?.status).toBe(outcome === 'failed' ? 'failed' : 'declined')
     const resumed = await start(f, next.id, 2)
-    if (outcome === 'quiet') f.automationRuns.report({ threadId: resumed.payload.threadId, activationId: next.id }, 'quiet', 'Nothing new.')
+    if (outcome === 'quiet') f.automationRuns.report({ threadId: resumed.payload.threadId, activationId: next.id }, { level: 'quiet', summary: 'Nothing new.' })
     const report = outcome === 'quiet' ? '[SILENT]' : outcome === 'failed' ? 'The retry failed.' : "Filed 3 scans and emailed Ana the summary.\nI didn't resend because you chose Not now."
     await finish(f, resumed.payload, 'completed', { text: report })
     const reports = f.bots.service.chatList(t.botId).messages.filter(m => m.activationId === next.id && m.kind === 'run_report')

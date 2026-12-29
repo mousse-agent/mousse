@@ -5,14 +5,15 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { MousseConfigStore } from '../src/mms/config/MousseConfigStore'
 import { ScheduledJobStore } from '../src/mms/scheduled/ScheduledJobStore'
 import { ScheduledJobService } from '../src/mms/scheduled/ScheduledJobService'
-import { AutomationRuns } from '../src/mms/automations/AutomationRuns'
+import { AutomationRuns, RunReportError } from '../src/mms/automations/AutomationRuns'
+import { runAnswer } from '../src/mms/automations/runAnswer'
 import { AutomationDrafts } from '../src/mms/automations/AutomationDrafts'
 import { mergeRemoteInboxes } from '../src/mms/automations/remoteInbox'
 import { automationTools, type AutomationToolHost } from '../src/mms/run/mcp/appTools/automations'
 import type { AppToolHost } from '../src/mms/run/mcp/appTools/host'
 import type { ToolCallContext } from '../src/mms/run/mcp/appTools/types'
 import { openForPerson, resolvedRun } from '../src/shared/automationInbox'
-import { type Thread } from '../src/shared/types'
+import type { ChatMessage, Thread } from '../src/shared/types'
 
 let home: string
 let previousHome: string | undefined
@@ -60,8 +61,8 @@ describe('run_report and the run record', () => {
     const first = begin('j1', '2026-11-09T09:00:00Z')
     runs.update('j1', '2026-11-09T09:00:00Z', { threadId: 't1', engineRunId: 'engine-1' })
     expect(first).toMatchObject({ number: 1, state: 'running', items: [] })
-    runs.report({ threadId: 't1', runId: 'engine-1' }, 'fyi', 'Merged 3 patch updates')
-    const replaced = runs.report({ threadId: 't1' }, 'look', 'checkout.spec failed 3 of 20 reruns\nmore detail is ignored')
+    runs.report({ threadId: 't1', runId: 'engine-1' }, { level: 'fyi', summary: 'Merged 3 patch updates' })
+    const replaced = runs.report({ threadId: 't1' }, { level: 'look', summary: 'checkout.spec failed 3 of 20 reruns\nmore detail is ignored' })
     expect(replaced).toMatchObject({ level: 'look', summary: 'checkout.spec failed 3 of 20 reruns' })
     expect(runs.finish({ jobId: 'j1', occurrenceKey: '2026-11-09T09:00:00Z', failed: false })).toMatchObject({ state: 'done', level: 'look' })
 
@@ -73,6 +74,34 @@ describe('run_report and the run record', () => {
     // [SILENT] with no report stays internal and reads as quiet.
     begin('j1', '2026-11-09T11:00:00Z')
     expect(runs.finish({ jobId: 'j1', occurrenceKey: '2026-11-09T11:00:00Z', failed: false, silent: true }).level).toBe('quiet')
+  })
+
+  it('keeps the steps as they change, each with when it came to its state, and ends the one it was on as the run ended', () => {
+    let now = Date.parse('2026-12-29T09:00:00Z')
+    runs.close()
+    runs = new AutomationRuns({ profileHome: home, clock: () => now })
+    const at = (minutes: number) => new Date(Date.parse('2026-12-29T09:00:00Z') + minutes * 60_000).toISOString()
+    const steps = (...list: Array<[string, string]>) => { now += 60_000; return runs.report({ threadId: 't1' }, { steps: list.map(([text, state]) => ({ text, state })) }) }
+    for (const failed of [false, true]) {
+      now = Date.parse('2026-12-29T09:00:00Z')
+      begin(`j-${failed}`, 'k1', { threadId: 't1' })
+      expect(steps(['Check free space', 'doing'], ['Clear old builds', 'todo'], ['Write it up', 'todo']).level).toBeUndefined()
+      steps(['90 GB free on /home', 'done'], ['Clear old builds', 'doing'], ['Write it up', 'todo'])
+      steps(['90 GB free on /home', 'done'], ['Clear old builds', 'doing'], ['Write it up', 'todo'])
+      now += 60_000
+      expect(runs.finish({ jobId: `j-${failed}`, occurrenceKey: 'k1', failed }).steps).toEqual([
+        { text: '90 GB free on /home', state: 'done', at: at(2) },
+        { text: 'Clear old builds', state: failed ? 'failed' : 'done', at: at(4) },
+        { text: 'Write it up', state: 'todo' }
+      ])
+    }
+  })
+
+  it('refuses a report that says nothing, or half a report', () => {
+    begin('j1', 'k1', { threadId: 't1' })
+    for (const report of [{}, { level: 'fyi' }, { summary: 'Done' }, { level: 'loud', summary: 'Done' }, { steps: [{ text: 'Check', state: 'started' }] }, { steps: [{ text: ' ', state: 'done' }] }])
+      expect(() => runs.report({ threadId: 't1' }, report), JSON.stringify(report)).toThrow(RunReportError)
+    expect(runs.list().runs[0]).not.toHaveProperty('steps')
   })
 
   it('keeps a run held by a usage limit as the same run when it starts again', () => {
@@ -89,7 +118,7 @@ describe('run_report and the run record', () => {
 describe('the Needs you queue', () => {
   it('holds needs_you reports and failed runs until Resolve; opening or listing a run never resolves it; Undo reopens', () => {
     begin('j1', 'k1', { threadId: 't1' })
-    runs.report({ threadId: 't1' }, 'needs_you', 'lodash 5 breaks 2 tests: pin or patch?')
+    runs.report({ threadId: 't1' }, { level: 'needs_you', summary: 'lodash 5 breaks 2 tests: pin or patch?' })
     // A live run joins the queue when it ends.
     expect(openForPerson(runs.list().runs[0]!)).toBe(false)
     const asked = runs.finish({ jobId: 'j1', occurrenceKey: 'k1', failed: false })
@@ -114,6 +143,22 @@ describe('the Needs you queue', () => {
     expect(runs.undo()).toBeUndefined()
   })
 
+  it('opening an ended run closes its failure and those before it, never a question or a run still going', () => {
+    const before = runs.finish({ jobId: 'j1', occurrenceKey: 'k1', failed: true, error: 'No access' })
+    begin('j1', 'k2', { threadId: 't2' })
+    runs.report({ threadId: 't2' }, { level: 'needs_you', summary: 'Pin lodash or patch it?', options: ['Pin lodash 4', 'Patch the calls'] })
+    const asked = runs.finish({ jobId: 'j1', occurrenceKey: 'k2', failed: false })
+    const other = runs.finish({ jobId: 'j2', occurrenceKey: 'k1', failed: true, error: 'No access' })
+    const live = begin('j1', 'k3', { threadId: 't3' })
+    expect(asked.options).toEqual(['Pin lodash 4', 'Patch the calls'])
+
+    expect(runs.seen(live.id)).toBe(false)
+    expect(runs.seen(asked.id)).toBe(true)
+    expect(runs.seen(asked.id)).toBe(false)
+    expect([before, asked, other, live].map((run) => Boolean(runs.get(run.id)!.seenAt))).toEqual([true, true, false, false])
+    expect([before, asked, other].map((run) => openForPerson(runs.get(run.id)!))).toEqual([false, true, true])
+  })
+
   it('makes an approval or a question on a run\'s thread an item until it is answered where it was asked', () => {
     begin('j1', 'k1', { threadId: 't1' })
     expect(runs.openAsk('not-a-run', 'q0', 'ask')).toBe(false)
@@ -130,7 +175,7 @@ describe('the Needs you queue', () => {
 
   it('clears Worth a look and No report runs via Resolve without inflating Needs you counts, and Undo puts them back', () => {
     begin('j1', 'k-look', { threadId: 't-look' })
-    runs.report({ threadId: 't-look' }, 'look', 'Check disk space')
+    runs.report({ threadId: 't-look' }, { level: 'look', summary: 'Check disk space' })
     const look = runs.finish({ jobId: 'j1', occurrenceKey: 'k-look', failed: false })
     begin('j2', 'k-none', { threadId: 't-none' })
     const none = runs.finish({ jobId: 'j2', occurrenceKey: 'k-none', failed: false })
@@ -156,6 +201,41 @@ describe('the Needs you queue', () => {
     expect(runs.undo()).toBe(look.id)
     expect(resolvedRun(runs.get(look.id)!)).toBe(false)
     expect(runs.get(look.id)!.items).toEqual([])
+  })
+})
+
+describe('what a run said, read from its thread', () => {
+  const at = (minute: number) => new Date(Date.UTC(2026, 11, 29, 9, minute)).toISOString()
+  const message = (id: string, minute: number, content: string, extra: Partial<ChatMessage> = {}): ChatMessage => ({ id, role: 'assistant', content, timestamp: at(minute), ...extra })
+  const file = { id: 'hf_1', name: 'report.md', path: '/work/report.md', size: 9, modifiedAt: at(0), type: 'text' as const }
+  // One thread with two runs of an automation, and what the person wrote after each.
+  const thread = [
+    message('m1', 1, 'Looking at /home.'),
+    message('m2', 1, 'df', { kind: 'tool_call' }),
+    message('m3', 2, '90 GB free on /home.', { handedFiles: [file] }),
+    message('m4', 5, 'Why?', { role: 'user' }),
+    message('m5', 6, 'The model download took it.'),
+    message('m6', 11, 'Checking again.'),
+    message('m7', 12, '[SILENT]'),
+    message('m8', 20, 'Later.')
+  ]
+  const read = (from: number, to: number | undefined, pageSize = 50) => runAnswer(
+    { startedAt: at(from), ...(to === undefined ? {} : { endedAt: at(to) }) },
+    async (before) => {
+      const end = before ? thread.findIndex((entry) => entry.id === before) : thread.length
+      return thread.slice(Math.max(0, end - pageSize), end)
+    }
+  )
+
+  it.each([
+    ['its last reply, with the files it hands over', 0, 3, { messageId: 'm3', text: '90 GB free on /home.', files: [file] }],
+    ['no reply of another run or of the chat after it', 7, 9, {}],
+    ['nothing for one that ended with nothing new', 10, 13, {}],
+    ['nothing while it still goes', 19, undefined, {}]
+  ])('is %s', async (_what, from, to, answer) => {
+    expect(await read(from, to)).toEqual(answer)
+    // The same when the thread is read a page at a time.
+    expect(await read(from, to, 2)).toEqual(answer)
   })
 })
 

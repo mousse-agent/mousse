@@ -4,7 +4,7 @@ import { AUTOMATIONS_CAPABILITY, type AutomationIndex, type ManagerTurn } from '
 import { isId } from '../../shared/net'
 import { isKeyName, MAX_KEY_VALUE_BYTES } from '../../shared/automationKeys'
 import type { ScheduledJob } from '../../shared/types'
-import type { AutomationInbox, InboxCounts, TuningNote } from '../../shared/automationInbox'
+import type { AutomationInbox, InboxCounts, RunAnswer, TuningNote } from '../../shared/automationInbox'
 import type { DraftWho } from './AutomationDrafts'
 import { DomainRpcError, domainObject, type DomainHandlerRegistry } from '../protocol/domainRegistry'
 import { KEYS, jobPaths, type MethodRefs } from '../../shared/bridge/refDeclarations'
@@ -49,7 +49,11 @@ export interface AutomationsDomain {
   inbox: {
     list(viewer: 'window' | 'computer' | 'local', signal?: AbortSignal): AutomationInbox | Promise<AutomationInbox>
     counts(viewer: 'window' | 'computer' | 'local', signal?: AbortSignal): InboxCounts | Promise<InboxCounts>
-    /** Resolve: every open item of the run. Opening a run never does this. */
+    /** What an ended run said and made, read from its thread. */
+    answer(runId: string): Promise<RunAnswer>
+    /** The person opened an ended run: it is no longer new, and a failure no longer waits. */
+    seen(runId: string): boolean
+    /** Resolve: every open item of the run, a question too. */
     resolve(runId: string): number
     /**
      * Undo the person's last Resolve; the run it reopened. `runId`: only when the last Resolve is that run's (the one the
@@ -323,6 +327,25 @@ export function registerAutomationMethods(
     validate: (params) => domainObject(params ?? {}, ['profileId']),
     async handle(context, _params, binding) {
       return (await bound(binding)).inbox.counts(viewerOf(context.connection), context.connection?.lifetime)
+    }
+  })
+  domains.register({
+    method: 'automations.inbox.answer', refs: routedRefsOr('automations.inbox.answer', KEYS),
+    scope: 'profile',
+    capability: AUTOMATIONS_CAPABILITY,
+    validate: (params) => runIdOf(params),
+    async handle(_context, params, binding) {
+      return (await bound(binding)).inbox.answer(params.runId as string)
+    }
+  })
+  domains.register({
+    method: 'automations.inbox.seen', refs: routedRefsOr('automations.inbox.seen', KEYS),
+    scope: 'profile',
+    capability: AUTOMATIONS_CAPABILITY,
+    validate: (params) => runIdOf(params),
+    async handle(context, params, binding) {
+      notBridge(context.connection)
+      return { seen: (await bound(binding)).inbox.seen(params.runId as string) }
     }
   })
   domains.register({
