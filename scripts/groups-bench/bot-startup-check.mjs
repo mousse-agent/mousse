@@ -70,6 +70,7 @@ async function check(name, act, { stops = false } = {}) {
 const server = new Server({ binary: resolve(option.server), folder: place('server'), log: log('server') })
 const keyring = new GnomeKeyring({ home: place('keyring'), log: log('keyring') })
 const SPLIT_TRIGGER = 'BENCH_SPLIT_REPLY'
+const TWO_MESSAGES = 'BENCH_TWO_MESSAGES'
 const model = new ModelStandin(option['split-reply'] ? {
   toolName: 'bench_note',
   toolArgs: { note: 'solo-group-note' },
@@ -77,7 +78,7 @@ const model = new ModelStandin(option['split-reply'] ? {
   engineReply: 'one\n[NEXT MESSAGE]\ntwo',
   oneShotReply: (text) => `Bench reply: ${text.replace(/\s+/g, ' ').trim().slice(0, 80)}`
 } : {
-  oneShotReply: (text) => `Bench reply: ${text.replace(/\s+/g, ' ').trim().slice(0, 80)}`
+  oneShotReply: (text) => text.includes(TWO_MESSAGES) ? 'First half.\n[NEXT MESSAGE]\nSecond half.' : `Bench reply: ${text.replace(/\s+/g, ' ').trim().slice(0, 80)}`
 })
 
 let desktop, groupId, botId, botChannel
@@ -266,6 +267,31 @@ async function runDefaultScenario() {
     const afterReplies = (await as(GROUP, 'jo', ({ ask }) => ask('groups.open', { channelId: designId, includeMeta: true }))).messages.filter((m) => m.botId === botId).length
     must(afterReplies === beforeReplies, `Sam triggered ${afterReplies - beforeReplies} bot reply`)
     must(model.stats.total === beforeModel, `Sam triggered ${model.stats.total - beforeModel} model request(s)`)
+  })
+
+  // A bot's messages are its own, also for its owner, whose own messages count nowhere. Read from the sidebar alone, as
+  // reading the channel in the owner's app would mark it read.
+  await check("the bot's replies count as unread for its owner, who looks at another channel", async () => {
+    const badge = () => desktop.js(`document.querySelector('.groups-tree section[aria-label="${GROUP}"] button[aria-label="Open #design"] small[aria-label$=" unread"]')?.textContent ?? ''`)
+    const asks = async (question, replies) => {
+      await desktop.openChannel(GROUP, 'design')
+      await desktop.openChannel(GROUP, 'general')
+      await until('nothing is unread in #design', 15_000, async () => (await badge()) === '' || undefined)
+      const said = () => as(GROUP, 'jo', async ({ ask }) => (await ask('groups.open', { channelId: designId, includeMeta: true })).messages.filter((m) => m.botId === botId).length)
+      const before = await said()
+      await as(GROUP, 'jo', ({ ask }) => ask('groups.send', { channelId: designId, clientMessageId: id(), text: `@${BOT} ${question}`, mentions: [botId] }))
+      await until(`${replies} replies to Jo`, 40_000, async () => (await said()) >= before + replies || undefined)
+      await sleep(3000)
+      must((await said()) === before + replies, `expected ${replies} replies, saw ${(await said()) - before}`)
+      return badge()
+    }
+    const one = await asks('Which oven is free?', 1)
+    await picture('unread-one-reply')
+    const two = await asks(`Tell me in two messages ${TWO_MESSAGES}`, 2)
+    await picture('unread-two-replies')
+    const seen = `badge after one reply "${one}", after two "${two}"`
+    must(one === '2' && two === '3', `${seen}, expected "2" and "3"`)
+    return seen
   })
 
   await check('forced failed start without keyring stops replies without adding a second bot', async () => {
