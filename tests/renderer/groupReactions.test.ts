@@ -158,6 +158,16 @@ it('reads every message on screen again after live updates were away, at most 64
   expect(calls.map((c) => c.input.messageIds.length)).toEqual([64, 6, 64, 6])
 })
 
+it('reads only the older messages that were added, and forgets those no longer kept', async () => {
+  const { reactions, calls, read, shown } = await opened(row('m3', '1', ['👍', 'sam']))
+  reactions.show(place, ['m1', 'm2', 'm3'])
+  expect(calls.slice(1).map((c) => c.input.messageIds)).toEqual([['m1', 'm2']])
+  await calls[1].answer(read(row('m1', '1'), row('m2', '1')))
+  reactions.keep('k', ['m2', 'm3'])
+  expect([shown('m1'), shown('m2'), shown('m3')]).toEqual([undefined, [], [['👍', 'sam']]])
+  expect(calls).toHaveLength(2)
+})
+
 let host: HTMLElement
 let root: Root
 let push: ((event: GroupWatchEvent) => void) | undefined
