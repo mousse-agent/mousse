@@ -20,8 +20,6 @@ import { REMARK_HTML, breakLines, mayHoldEmojiCodes, rehypePlainFormatting, rehy
 import { useKept } from './pullRequestPanelMemory'
 import { openExternalUrl, remarkLink, type RemarkLink, type RemarkPage } from './pullRequestPanelLogic'
 
-export { openExternalUrl }
-
 /** The page the remarks shown are on, and what a click on one of their links does; without it links go to the person's browser. */
 export interface RemarkLinks extends RemarkPage {
   onOpen: (link: RemarkLink) => void

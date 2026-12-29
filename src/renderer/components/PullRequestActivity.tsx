@@ -6,7 +6,7 @@ import {
 } from '../lib/icons'
 import { profilePreferenceKey } from '../lib/profilePreferences'
 import { useAppStore } from '../stores/appStore'
-import { openExternalUrl } from './PullRequestMarkdown'
+import { openExternalUrl } from './pullRequestPanelLogic'
 import { labelStyle } from './PullRequestPickers'
 import { LimitedList, Section } from './PullRequestPanelParts'
 import { Age, RemarkView, ThreadView, useGoToRemark, useOpenFor, useRemarkTools } from './PullRequestRemarks'

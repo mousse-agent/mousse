@@ -4,7 +4,7 @@ import {
   ArrowUpRight, Bell, BookOpen, Calendar, ChartHistogram, Check, ChevronLeft, Clock, Code2, Download, Edit, FileText, Folder, Globe, Image, Lock, Mail, MailSearch,
   MessageSquare, Monitor, Quill, Search, Send, SidebarRight, Tag, Users, type IconComponent
 } from '../../lib/icons'
-import { openExternalUrl } from '../PullRequestMarkdown'
+import { openExternalUrl } from '../pullRequestPanelLogic'
 import { ExtensionScreenshotGallery } from './ExtensionScreenshots'
 import { ExtensionSettings } from './ExtensionSettings'
 import { AuthorityText, describeAuthority, ExtensionLogo, ExtensionMenu, extensionProblem, ExtensionSwitch, ExtensionUpdateButton, Maker, missingSettingsOf, updateOf, type ExtensionActions } from './extensionUi'

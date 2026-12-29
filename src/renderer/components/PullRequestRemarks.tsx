@@ -10,7 +10,6 @@ import { addDraftText, draftKey, forgetFailure, sendDraft, setDraftEdit, setDraf
 import { useGitPullRequestStore } from '../stores/pullRequestStore'
 import { RowMenu, type RowMenuItem } from './integrations/RowMenu'
 import { AskMenu } from './PullRequestAsk'
-import { openExternalUrl } from './PullRequestMarkdown'
 import { PersonMark, readPeople, type PageActions } from './PullRequestPickers'
 import { Body, LimitedList } from './PullRequestPanelParts'
 import { applySuggestion, pathInCheckout, type SuggestionCheckout } from './applySuggestion'
@@ -19,7 +18,7 @@ import {
   authorRole, botTest, firstWords, fullDate, quoted, remarkParts, shownCode, shownName, threadHolds, threadPlace, type ActivityThread, type CodeLine, type HostDetail, type SuggestedLines
 } from './pullRequestActivityLogic'
 import { JumpContext, useKept } from './pullRequestPanelMemory'
-import { PANEL_LIMITS, commentFileTarget, relativeTime } from './pullRequestPanelLogic'
+import { PANEL_LIMITS, commentFileTarget, openExternalUrl, relativeTime } from './pullRequestPanelLogic'
 import { CardPopover } from './sideCard/CardPopover'
 import { showToast } from './ui/Toast'
 
