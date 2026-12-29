@@ -57,17 +57,6 @@
       "expiresAt": "2026-12-29T19:04:09.573Z"
     },
     {
-      "task": "pr-tab-media",
-      "session": "pc-0db3bc-282d82",
-      "machine": "pc-0db3bc",
-      "branch": "pr-tab-media",
-      "paths": [
-        "src/renderer/components/PullRequestMarkdown.tsx"
-      ],
-      "claimedAt": "2026-12-29T13:07:10.825Z",
-      "expiresAt": "2026-12-29T15:07:10.825Z"
-    },
-    {
       "task": "remote-device-requests",
       "session": "pc-0db3bc-6d3761",
       "machine": "pc-0db3bc",
