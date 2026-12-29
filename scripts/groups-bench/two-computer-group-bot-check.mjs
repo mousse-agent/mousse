@@ -572,6 +572,25 @@ try {
     await desktopB.enterAgain()
   })
 
+  await check('a pause on B holds until A turns the bot on knowingly', async () => {
+    const { place: at } = await generalOf(desktopB, bGroupId)
+    const onB = async () => (await desktopB.request('groups.responders.list', at)).bots.find((b) => b.botId === botId)
+    const { account } = await desktopB.request('groups.responders.list', at)
+    await desktopB.request('groups.responders.pause', { ...at, botId, account })
+    const { info, place: onA } = await generalOf(desktopA, aGroupId)
+    const there = await until('A reaches B again', 60_000, async () => (await coded(desktopA, 'groups.responders.choices', { ...onA, node: bNode })).value)
+    const edit = (more) => coded(desktopA, 'groups.responders.save', {
+      ...onA, node: bNode, account: there.account, allowed: [onA.memberId], botId, name: BOT, instructions: 'Answer briefly.',
+      instanceId: there.providers[0].instanceId, model: MODEL, opId: id(), expectedRevision: info.revision, ...more
+    })
+    const unaware = await edit({})
+    must(unaware.code === 'stale_revision' && (await onB()).state === 'paused', 'an edit from A ended the pause: ' + JSON.stringify([unaware, (await onB()).state]))
+    const { value } = await edit({ resume: true })
+    must(value?.botId === botId, 'A could not turn it on again')
+    await until('the bot listens again on B', 60_000, async () => (await onB()).state === 'ready' || undefined)
+    must((await onB()).instructions === 'Answer briefly.', 'the change did not arrive')
+  })
+
   await check('the same request sent twice makes one bot, and none is made once Full is gone', async () => {
     const { info, place: at } = await generalOf(desktopA, aGroupId)
     const { value: there } = await until('A reaches B again', 60_000, async () => {
