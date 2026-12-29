@@ -46,6 +46,8 @@ export function createGroupReactions(call: Call, offered: () => boolean) {
     refused: boolean
     /** Messages with a pick on its way: a newer one waits for it, so they arrive in order. */
     sending: Set<string>
+    /** How often each message was in doubt: what was asked before the last time says nothing about it. */
+    doubts: Map<string, number>
   }
   // One that was forgotten is not in here any more: what was asked for it before is dropped.
   const kept = new Map<string, Kept>()
@@ -69,13 +71,16 @@ export function createGroupReactions(call: Call, offered: () => boolean) {
     if (!messageIds.length) return place.due.clear()
     // One that changes while it is being read is due again.
     for (const id of messageIds) place.due.delete(id)
+    const asked = new Map(messageIds.map((id) => [id, place.doubts.get(id)]))
+    // One in doubt since is due again, and only that answer counts.
+    const counts = (id: string) => asked.get(id) === place.doubts.get(id)
     place.reading = true
     try {
       const { messages } = await call('groups.reactions', { groupId: place.groupId, channelId: place.channelId, messageIds })
       if (!holds(place)) return
       const named = new Set(messages.map((m) => m.messageId))
-      for (const id of messageIds) if (!named.has(id)) place.entries.delete(id)
-      for (const message of messages) take(place, message)
+      for (const id of messageIds) if (!named.has(id) && counts(id)) place.entries.delete(id)
+      for (const message of messages) if (counts(message.messageId)) take(place, message)
       retry.stop()
       publish()
     } catch (error) {
@@ -107,6 +112,7 @@ export function createGroupReactions(call: Call, offered: () => boolean) {
    */
   function doubt(place: Kept, messageIds: Iterable<string>) {
     for (const id of messageIds) {
+      place.doubts.set(id, (place.doubts.get(id) ?? 0) + 1)
       const entry = place.entries.get(id)
       if (entry) place.entries.set(id, { ...entry, version: '0' })
     }
@@ -121,7 +127,7 @@ export function createGroupReactions(call: Call, offered: () => boolean) {
     show(at: ReactionPlace, shown: readonly string[]) {
       if (!offered()) return
       const place: Kept = kept.get(at.id) ?? {
-        ...at, entries: new Map(), shown, asked: new Set(), due: new Set(), reading: false, refused: false, sending: new Set()
+        ...at, entries: new Map(), shown, asked: new Set(), due: new Set(), reading: false, refused: false, sending: new Set(), doubts: new Map()
       }
       // Opened again: what is kept shows at once, and nobody told what changed since.
       if (place !== open) {
@@ -176,11 +182,14 @@ export function createGroupReactions(call: Call, offered: () => boolean) {
         for (;;) {
           const asked = place.entries.get(messageId)?.wanted
           if (!asked) return
+          const doubts = place.doubts.get(messageId)
           const reply = await call('groups.react', {
             groupId: place.groupId, channelId: place.channelId, messageId, emoji: asked.emoji
           })
           if (!holds(place)) return
-          take(place, reply)
+          if (doubts === place.doubts.get(messageId)) take(place, reply)
+          // It can be of before the server was restored, and what was read since of before this pick.
+          else again(place, [messageId])
           // Another pick came meanwhile: that one goes out now.
           if (place.entries.get(messageId)?.wanted !== asked) continue
           want(undefined)

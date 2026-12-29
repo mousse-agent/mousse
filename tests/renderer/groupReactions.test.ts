@@ -122,6 +122,26 @@ it.each([
   expect(shown('m1')).toEqual([['😢', 'lee']])
 })
 
+it('keeps an answer from before a restore out, whether a read or a pick brings it, and follows live changes after it', async () => {
+  const { reactions, calls, read, shown } = await opened(row('m1', '9', ['👍', 'sam']))
+  const changed = (version: string) => reactions.changed({ groupId: 'g', channelId: 'c', reason: 'reaction', messageId: 'm1', version })
+  changed('10')
+  void reactions.react('k', 'm1', '🎉')
+  // The server is restored while both are on their way.
+  reactions.refresh('k')
+  await calls[1].answer(read(row('m1', '10', ['😂', 'sam'])))
+  await calls[2].answer({ ...place, ...row('m1', '11', ['🎉', 'me']) })
+  expect(shown('m1')).toEqual([['👍', 'sam']])
+  await calls[3].answer(read(row('m1', '3', ['😢', 'lee'])))
+  expect(shown('m1')).toEqual([['😢', 'lee']])
+  // The pick was answered since that read began: it is read once more.
+  await calls[4].answer(read(row('m1', '3', ['😢', 'lee'])))
+  changed('4')
+  await calls[5].answer(read(row('m1', '4', ['😢', 'lee', 'sam'])))
+  expect(shown('m1')).toEqual([['😢', 'lee', 'sam']])
+  expect(calls).toHaveLength(6)
+})
+
 it('drops every answer that comes after access was lost', async () => {
   const { reactions, calls, read } = await opened(row('m1', '1'))
   reactions.refresh('k')
