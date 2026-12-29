@@ -265,8 +265,11 @@ try {
     await until('both choices are there', 20_000, async () => (await items()) === 'Create group bot,Add my bot' || undefined)
     await picture('6b-bots-menu')
     await desktop.click('Create group bot')
-    await until('the Group bot dialog is there', 20_000, async () => /^Add a bot to #/.test(await dialog()) || undefined)
+    await until('the Group bot dialog is there', 20_000, async () => /^New group bot/.test(await dialog()) || undefined)
     await picture('6c-create-group-bot')
+    await desktop.click('Next')
+    await until('its second step is there', 20_000, async () => /What should it do/.test(await dialog()) || undefined)
+    await picture('6d-create-group-bot-about')
     await desktop.click('Close')
   })
 
