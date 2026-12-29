@@ -213,7 +213,9 @@ actions you can use. For settings specific to one channel, open **Channel info**
    is ordinary text. If two bots have the same name, check the owner before choosing.
 4. To change its model, instructions or look, or to pause replies, open **Channel info** on the same computer,
    profile and account, then **Agent settings** beside the bot. A change to a paused bot turns it on again, and the
-   button says so. **Group settings > Bots** also lists bots for other channels. Open the bot’s own channel to edit it.
+   button says so. This also works from another of your computers with Full access to the one that runs the bot, while
+   that one is online. The page says which computer it is and offers that computer's models. **Group settings > Bots**
+   also lists bots for other channels. Open the bot’s own channel to edit it.
 
 Everyone in the channel can read the answer. The selected model runs on the bot owner’s account. It receives
 the bot’s instructions and the single message that addressed it, without tools, personal memory, files, private

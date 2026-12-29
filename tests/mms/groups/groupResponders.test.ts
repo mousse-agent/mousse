@@ -233,7 +233,7 @@ const open = (rights: GroupRespondersDeps['rights'] | null = checked, personal?:
   }
   return responders
 }
-const saveOnly = (responders: GroupResponders, input: ResponderChange) => GroupResponders.prototype.save.call(responders, input)
+const saveOnly = (responders: GroupResponders, ...sent: Parameters<GroupResponders['save']>) => GroupResponders.prototype.save.apply(responders, sent)
 const place = { groupId: GROUP, channelId: HELP, memberId: ME }
 const change = (more: Partial<ResponderChange> = {}): ResponderChange => ({
   ...place, name: 'Helper', instructions: 'Be kind to beginners', instanceId: 'claude', model: 'small', allowed: [ME, ANN],
@@ -1266,6 +1266,27 @@ it('does not resume a paused bot for a request from before the pause, nor take i
   const { botId: other } = await responders.save(change({ opId: 'op-4' }))
   expect(other).not.toBe(botId)
   expect(await stateOf(responders, botId)).toBe('paused')
+})
+
+it('turns a paused bot on again for another computer only when that one knows of the pause', async () => {
+  const responders = open()
+  const { botId } = await responders.save(change())
+  const late = change({ botId, opId: 'op-2', instructions: 'Newer words' })
+  const may = () => true
+  const pause = () => responders.pause({ ...place, botId, account: 'acc1' })
+  // Paused before the change came, and while it is on its way.
+  await pause()
+  await expect(saveOnly(responders, late, may, false)).rejects.toMatchObject({ code: 'stale_revision' })
+  await saveOnly(responders, change({ botId, opId: 'op-3' }), may, true)
+  expect(await stateOf(responders, botId)).toBe('ready')
+  let paused: Promise<unknown> | undefined
+  group.before = (op) => {
+    if (op === 'groups.info') paused ??= pause()
+  }
+  await expect(saveOnly(responders, change({ botId, opId: 'op-4' }), may, false)).rejects.toMatchObject({ code: 'stale_revision' })
+  await paused
+  expect(await stateOf(responders, botId)).toBe('paused')
+  expect((await responders.list(place)).bots[0]).toMatchObject({ instructions: 'Be kind to beginners' })
 })
 
 it('tells once for each change of a bot in which Group it is, and nothing when all stays as it was', async () => {

@@ -592,6 +592,83 @@ it('keeps a change that was saved when another follows before the bots are read 
   expect(talk().value).toBe('openai/mini')
 })
 
+/** Notes runs on Studio, which has a model that this computer doesn't. */
+const onStudio = (state: 'ready' | 'paused' = 'ready') => {
+  service.state.computers = [{ node: 'studio', name: 'Studio' }]
+  service.state.providers.set('studio', [{ id: 'pi', instanceId: 'pi', label: 'Pi', models: [{ id: 'small', label: 'Small' }, { id: 'big', label: 'Big' }] }])
+  service.state.elsewhere.set('notes', {
+    botId: 'notes', name: 'Notes', instanceId: 'pi', model: 'small', instructions: 'Old', allowed: ['mina'], state, computer: { id: 'studio', name: 'Studio' }
+  })
+}
+const openNotes = async () => {
+  await open()
+  await act(async () => openBotSheet({ groupId: 'atlas', botId: 'notes' }))
+  await settle()
+}
+
+it('shows and changes a bot of another computer with that computer’s models, and only there', async () => {
+  onStudio()
+  await openNotes()
+  expect(agent()!.textContent).toContain('Studio')
+  expect([...talk().options].map((o) => o.value).filter(Boolean)).toEqual(['pi/small', 'pi/big'])
+  await pickTalk('pi/big')
+  await editInstructions('New')
+  await click('Save')
+  await click('Back')
+  await click('Pause')
+  expect(agent()!.textContent).toContain('Paused')
+  await click('Resume')
+  expect(talk().value).toBe('pi/big')
+  expect(service.state.saves).toHaveLength(3)
+  for (const save of service.state.saves) {
+    expect(save).toMatchObject({ botId: 'notes', node: 'studio', instanceId: 'pi', model: 'big' })
+    expect(save).not.toHaveProperty('computer')
+  }
+  expect(service.state.saves.at(-1)).toMatchObject({ instructions: 'New' })
+  expect(service.state.saves.map((save) => save.resume)).toEqual([undefined, undefined, true])
+  expect(service.state.bots.size).toBe(0)
+})
+
+it('leaves a bot paused that was paused on its own computer meanwhile, and then says so', async () => {
+  onStudio()
+  await openNotes()
+  service.state.elsewhere.get('notes')!.state = 'paused'
+  await pickTalk('pi/big')
+  expect(service.state.saves).toHaveLength(1)
+  expect(service.state.elsewhere.get('notes')).toMatchObject({ state: 'paused', model: 'small' })
+  expect(agent()!.textContent).toContain('Paused')
+  expect(talk().value).toBe('pi/small')
+})
+
+it('keeps a bot in sight and locked while its computer is offline, and shows nothing of it once access ended', async () => {
+  onStudio()
+  await openNotes()
+  service.state.computers = [{ node: 'studio', name: 'Studio', offline: true, unavailable: 'Studio is offline.' }]
+  await changed()
+  expect([talk().value, talk().disabled, find('Pause')!.disabled]).toEqual(['pi/small', true, true])
+  expect(agent()!.textContent).toContain('offline')
+  service.state.computers = [{ node: 'studio', name: 'Studio', unavailable: 'Needs Full on Studio.' }]
+  await changed()
+  expect(agent()!.querySelector('select')).toBeNull()
+  expect(agent()!.textContent).toContain('Needs Full on Studio.')
+  service.state.computers = [{ node: 'studio', name: 'Studio' }]
+  await click('Try again')
+  expect([talk().value, talk().disabled]).toEqual(['pi/small', false])
+})
+
+it('finishes a lost change on the computer it was sent to', async () => {
+  onStudio()
+  await openNotes()
+  service.state.loseAnswer = true
+  await pickTalk('pi/big')
+  expect(talk().disabled).toBe(true)
+  await click('Try again')
+  expect(service.state.saves).toHaveLength(2)
+  expect(service.state.saves[1]).toEqual(service.state.saves[0])
+  expect(service.state.saves[1]).toMatchObject({ node: 'studio' })
+  expect([talk().value, talk().disabled]).toEqual(['pi/big', false])
+})
+
 it('turns a paused bot on only when told that a change does', async () => {
   notes('paused')
   await open()

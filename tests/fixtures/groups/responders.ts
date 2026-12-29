@@ -19,6 +19,8 @@ export function responders(api: ReturnType<typeof atlas>) {
       { id: 'openai', instanceId: 'openai', label: 'OpenAI', models: [{ id: 'mini', label: 'GPT mini' }] }
     ]]]),
     computers: [] as ResponderComputer[],
+    /** Bots that another computer runs, by bot. */
+    elsewhere: new Map<string, Responder>(),
     /** By channel: a bot answers where it was set up. */
     bots: new Map<string, Responder[]>(),
     saves: [] as ResponderComputerCalls['groups.responders.save'][0][],
@@ -42,9 +44,19 @@ export function responders(api: ReturnType<typeof atlas>) {
         ...(first ? { suggested: { instanceId: first.instanceId!, model: first.models[0].id } } : {})
       })
     }
+    if (method === 'groups.responders.find') {
+      const bot = state.elsewhere.get((input as ResponderComputerCalls['groups.responders.find'][0]).botId)
+      const home = bot && state.computers.find((one) => one.node === bot.computer!.id)
+      if (bot && home && !home.unavailable) return structuredClone({ bot, providers: state.providers.get(home.node) ?? [] })
+      return structuredClone({ unchecked: state.computers.filter((one) => one.unavailable) })
+    }
     if (method === 'groups.responders.pause') {
-      const { channelId, botId, account } = input as ResponderCalls['groups.responders.pause'][0]
+      const { channelId, botId, account, node } = input as ResponderComputerCalls['groups.responders.pause'][0]
       if (account !== state.account) throw coded('stale_revision')
+      if (node) {
+        state.elsewhere.get(botId)!.state = 'paused'
+        return {}
+      }
       here(channelId).find((bot) => bot.botId === botId)!.state = 'paused'
       return {}
     }
@@ -55,11 +67,14 @@ export function responders(api: ReturnType<typeof atlas>) {
     let botId = done.get(change.opId)
     if (!botId) {
       if (change.expectedRevision !== api.group.revision) throw coded('stale_revision')
+      if (change.node && !change.resume && state.elsewhere.get(change.botId ?? '')?.state === 'paused') throw coded('stale_revision')
       const { name, instanceId, model, instructions, allowed, everyone, followUp, look } = change
       botId = change.botId ?? 'made-' + (done.size + 1)
       done.set(change.opId, botId)
+      const away = change.node ? state.elsewhere.get(botId) : undefined
       const bot: Responder = { botId, name, instanceId, model, instructions, allowed, ...(everyone ? { everyone } : {}), ...(followUp ? { followUp } : {}), ...(look ? { look } : {}), state: 'connecting' }
-      state.bots.set(change.channelId, [...here(change.channelId).filter((b) => b.botId !== botId), bot])
+      if (away) state.elsewhere.set(botId, { ...bot, state: 'ready', computer: away.computer })
+      else state.bots.set(change.channelId, [...here(change.channelId).filter((b) => b.botId !== botId), bot])
       if (!change.botId) {
         await api['groups.channels.info']({ groupId: change.groupId, channelId: change.channelId })
         api.group.bots.push({ botId, name, ownerMemberId: change.memberId, online: true, ...(look ? { look } : {}) })
