@@ -170,7 +170,7 @@ export class DeviceAccessHost {
           const named = (rule.mode === 'all' ? rule.except : rule.nodes) ?? []
           const listed = devices.map(({ device }) => device.device).filter((node) => named.includes(this.keyOf(node)))
           const choice: BotDeviceSharing = rule.mode === 'chosen' ? { mode: 'chosen', nodes: listed } : listed.length ? { mode: 'all', except: listed } : { mode: 'all' }
-          return { botId: bot.id, name: bot.name, look: bot.look, every: rule.mode === 'all' && !listed.length, choice }
+          return { botId: bot.id, name: bot.name, look: bot.look, choice }
         })
       : undefined
     return {

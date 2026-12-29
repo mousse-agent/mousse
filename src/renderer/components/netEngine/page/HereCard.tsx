@@ -37,7 +37,7 @@ export function HereCard({ view, row }: { view: DeviceView; row?: AccessRow }) {
   const [sub, setSub] = useState<{ node: string; page: 'bots' }>()
   const here = engine?.access.here
   const why = here && cannot(place)[here.change]
-  const level = here?.level ?? row?.level
+  const level = row?.level ?? here?.level
   const bots = access?.bots
   const about = useAbout()
   const showBots = level === 'full' && !!bots?.length && !!row
@@ -122,10 +122,9 @@ function BotsPage({ row, bots, givenIds, onBack }: { row: AccessRow; bots: reado
           return (
             <div key={bot.botId} className={`dp-line dp-bot${checked ? '' : ' off'}`}>
               <Face look={bot.look} size={24} />
-              <span className="dp-bot-name">
-                <b title={bot.name}>{bot.name}</b>
-                {bot.every && <small>On all Full devices</small>}
-              </span>
+              <b className="dp-bot-name" title={bot.name}>
+                {bot.name}
+              </b>
               <Switch
                 checked={checked}
                 label={`${row.name} can use ${bot.name}`}

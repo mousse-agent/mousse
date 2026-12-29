@@ -52,6 +52,15 @@ async function watched(child: Child, groups: GroupService, events: GroupWatchEve
 }
 
 describe('Groups hello from the pinned client', () => {
+  it('takes a client that offers far more than 128 operations, and forwards what windows use', async () => {
+    const more = Array.from({ length: 200 }, (_, i) => `groups.later.op${i}`)
+    const { caps, child, groups } = await started([...pinned, ...more])
+    expect(caps).toEqual(expect.arrayContaining([...GROUP_CHAT_METHODS]))
+    expect(caps).not.toContain('groups.later.op0')
+    expect(child.kill).not.toHaveBeenCalled()
+    await groups.close()
+  })
+
   it('forwards the message metadata flag only when advertised', async () => {
     const { caps, groups } = await started([...pinned, 'groups.messages.meta', 'groups.messages.unknown'])
     expect(caps).toContain('groups.messages.meta')
