@@ -641,8 +641,8 @@ describe('work an agent sends a thread that is writing a reply', () => {
       w.adapter.slow.add('first')
       await w.working()
       await queued(w, 'person queued')
-      // What the person's own words answer: a question an automation's run left on the thread.
-      const answered: Array<string | undefined> = []
+      // What the person's own words answer, and their bot's do not: a question an automation's run left on the thread.
+      const answered: string[] = []
       w.d.orch.setAutomationRunHooks({ notice: () => '', usage: () => undefined, files: () => undefined, turnEnded: () => undefined, answered: (threadId, turnId) => { if (threadId === w.worker) answered.push(turnId) } })
       const reply = w.d.engine.getActiveRun(w.worker)!.runId
       // The provider has the first Steer; the others wait until it has read that one.
@@ -655,11 +655,15 @@ describe('work an agent sends a thread that is writing a reply', () => {
       expect((await shown(w)).filter((name) => name !== 'person queued')).toEqual(order.slice(1))
       expect(named(w.d.orch.listQueue(w.worker).map((item) => item.content)).filter((name) => name !== 'person queued')).toEqual(order)
       expect(w.adapter.read).toEqual([])
+      // The reply was started without saying from which computer, so nothing else could tell the bot's comes from the same.
+      const sharesRun = vi.spyOn(w.d.engine.store, 'sharesRun').mockReturnValue(true)
+      expect(await w.d.orch.steerRun(reply, 'From a bot', 'bot', w.worker, { threadId: 'home', runId: 'turn', bot: { id: 'bot', name: 'Loki' }, asOwner: true }, { starter: 'local' })).toMatchObject({ status: 'accepted' })
       w.adapter.readNow('first')
       const read = (): string[] => w.adapter.read.map((entry) => entry.text).join('\n').match(new RegExp(NAMES, 'g')) ?? []
-      await waitFor(() => read().length === order.length, 'every message in the reply')
+      await waitFor(() => read().length === order.length && w.adapter.read.some((entry) => entry.text.includes('From a bot')), 'every message in the reply')
       expect(read()).toEqual(order)
       expect(answered).toEqual([reply, reply, reply])
+      sharesRun.mockRestore()
       await ranInOrder(w, ['person queued'])
     })
 

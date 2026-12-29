@@ -97,6 +97,12 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
       await vi.waitFor(() => expect(told).toBe(1))
       runs.report({ threadId: 't1' }, { steps: [{ text: 'Check free space', state: 'doing' }] })
       await vi.waitFor(() => expect(told).toBe(2))
+      // The scheduler tells of a run's end itself: once, not again for the run.
+      const { scheduled } = mms as unknown as { scheduled: { emitUpdated(): void } }
+      runs.finish({ jobId: 'job', occurrenceKey: 'o1', failed: false })
+      scheduled.emitUpdated()
+      await new Promise((resolve) => setTimeout(resolve, 400))
+      expect(told).toBe(3)
     } finally {
       await client.close()
     }

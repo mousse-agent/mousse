@@ -92,14 +92,16 @@ const MIGRATIONS: readonly Migration[] = [
     `
   },
   {
-    // A run's checklist, suggested answers, its reply's files, and when the person opened it. What ended before this was
-    // on the page all along, so none of it is new.
+    // A run's checklist, suggested answers, its reply's files, when the person opened it, and the turns their answers
+    // started. What ended before this was on the page all along, so none of it is new.
     version: 2,
     sql: `
       ALTER TABLE runs ADD COLUMN steps TEXT;
       ALTER TABLE runs ADD COLUMN options TEXT;
       ALTER TABLE runs ADD COLUMN files INTEGER;
       ALTER TABLE runs ADD COLUMN seen_at TEXT;
+      ALTER TABLE runs ADD COLUMN turns TEXT;
+      CREATE INDEX runs_ended ON runs(ended_at);
       UPDATE runs SET seen_at = ended_at WHERE ended_at IS NOT NULL;
     `
   }
@@ -108,7 +110,7 @@ const MIGRATIONS: readonly Migration[] = [
 /** How long an ended run is kept (`prune`, at profile open). */
 const KEEP_RUNS_DAYS = 180
 
-/** How many runs the inbox lists, newest first; runs with an open item are always listed. */
+/** How many ended runs the inbox lists, the last to end first; a run still going or with an open item is always listed. */
 const LIST_LIMIT = 400
 const MAX_SUMMARY = 300
 const MAX_STEPS = 20
@@ -581,13 +583,13 @@ export class AutomationRuns {
    * The person wrote in this thread: what its ended runs asked them is answered, and the newest that asked goes on with
    * the turn that reads their message, unless that turn is a run of its own.
    */
-  answered(threadId: string, turnId?: string): void {
+  answered(threadId: string, turnId: string): void {
     const asked = this.rows(`SELECT items.id AS id, runs.id AS run_id FROM items JOIN runs ON runs.id = items.run_id WHERE items.resolved_at IS NULL AND items.kind = 'needs_you'
       AND items.assignee = 'person' AND runs.thread_id = ? AND runs.ended_at IS NOT NULL ORDER BY runs.started_at DESC, runs.number DESC`, threadId)
     if (!asked.length) return
     const now = this.now()
     this.db.transaction(() => { for (const item of asked) this.run(`UPDATE items SET resolved_at = ?, resolved_by = 'answered' WHERE id = ?`, now, String(item.id)) })
-    if (turnId && !this.row('SELECT id FROM runs WHERE engine_run_id = ? AND ended_at IS NULL', turnId)) this.goingOn.set(turnId, { runId: String(asked[0]!.run_id), threadId, files: 0 })
+    if (!this.row('SELECT id FROM runs WHERE engine_run_id = ? AND ended_at IS NULL', turnId)) this.goingOn.set(turnId, { runId: String(asked[0]!.run_id), threadId, files: 0 })
     this.changed()
   }
 
@@ -605,11 +607,11 @@ export class AutomationRuns {
     if (!run) return
     this.goingOn.delete(turnId)
     this.db.transaction(() => {
-      const row = this.row('SELECT steps, level FROM runs WHERE id = ?', run.runId)
+      const row = this.row('SELECT steps, level, turns FROM runs WHERE id = ?', run.runId)
       if (!row) return
       const now = this.now()
       const steps = endedSteps(row.steps, now, error !== undefined)
-      this.run('UPDATE runs SET state = ?, error = ?, ended_at = ?, seen_at = NULL, steps = ?, files = ?, engine_run_id = ? WHERE id = ?', error === undefined ? 'done' : 'failed', error ?? null, now, steps, run.files || null, turnId, run.runId)
+      this.run('UPDATE runs SET state = ?, error = ?, ended_at = ?, seen_at = NULL, steps = ?, files = ?, turns = ? WHERE id = ?', error === undefined ? 'done' : 'failed', error ?? null, now, steps, run.files || null, JSON.stringify([...listOf<string>(row.turns), turnId]), run.runId)
       if (error !== undefined) this.openItem(run.runId, 'failed')
       if (run.reported && row.level === 'needs_you') this.openItem(run.runId, 'needs_you')
     })
@@ -771,9 +773,10 @@ export class AutomationRuns {
 
   // ── Reads ───────────────────────────────────────────────────────────────────────────────────────
 
-  /** The turn (engine run) a run is or went on with last; undefined for one that never got to a turn, and a bot's. */
-  turnOf(runId: string): string | undefined {
-    return str(this.row('SELECT engine_run_id FROM runs WHERE id = ?', runId)?.engine_run_id)
+  /** The turns (engine runs) of a run: its own, then those its answers started. None for one no turn did, and a bot's. */
+  turnsOf(runId: string): string[] {
+    const row = this.row('SELECT engine_run_id, turns FROM runs WHERE id = ?', runId)
+    return [...(str(row?.engine_run_id) ? [String(row!.engine_run_id)] : []), ...listOf<string>(row?.turns)]
   }
 
   get(runId: string): InboxRun | undefined {
@@ -841,17 +844,14 @@ export class AutomationRuns {
     return { key, since: start.toISOString(), label: `API keys · ${now.toLocaleDateString('en-GB', { month: 'short' })}` }
   }
 
-  /** The inbox: the newest runs (and every run with an open item), the Tuning notes, meta and this month's usage. */
+  /** The inbox: the runs that ended last, every run still going or with an open item, the Tuning notes, meta and this month's usage. */
   list(options: { limit?: number } = {}): AutomationInbox {
     const limit = Math.max(1, Math.min(options.limit ?? LIST_LIMIT, 2_000))
-    const newest = this.rows('SELECT * FROM runs ORDER BY started_at DESC LIMIT ?', limit)
+    const newest = this.rows('SELECT * FROM runs WHERE ended_at IS NOT NULL ORDER BY ended_at DESC LIMIT ?', limit)
     const seen = new Set(newest.map((row) => String(row.id)))
-    const waiting = this.rows('SELECT runs.* FROM runs JOIN items ON items.run_id = runs.id WHERE items.resolved_at IS NULL').filter((row) => {
-      if (seen.has(String(row.id))) return false
-      seen.add(String(row.id))
-      return true
-    })
-    const rows = [...newest, ...waiting]
+    const goingOn = JSON.stringify([...this.goingOn.values()].map((run) => run.runId))
+    const open = this.rows(`SELECT * FROM runs WHERE ended_at IS NULL OR id IN (SELECT run_id FROM items WHERE resolved_at IS NULL) OR id IN (SELECT value FROM json_each(?))`, goingOn)
+    const rows = [...newest, ...open.filter((row) => !seen.has(String(row.id)))]
     const items = this.itemsOf(rows.map((row) => String(row.id)))
     const runs = rows.map((row) => this.runOf(row, items.get(String(row.id)) ?? [])).sort((a, b) => b.startedAt.localeCompare(a.startedAt))
     const month = this.month()

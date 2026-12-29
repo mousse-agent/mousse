@@ -1692,6 +1692,11 @@ export class MmsProfileServices {
         pending.unref?.()
       }
       runs.onChange(() => sendList(200))
+      // The scheduler's own change is sent at once (`wireServiceEvents`), and the page reads the runs with it.
+      this.scheduled.on('updated', () => {
+        if (pending) clearTimeout(pending)
+        pending = null
+      })
       // A deleted automation's Tuning notes and meta go; its runs and their threads stay in the inbox. One that ran as
       // often as it was made to goes by itself: what it asked still waits.
       this.scheduled.on('jobRemoved', (jobId: string, job: ScheduledJob) => {
@@ -3107,12 +3112,10 @@ export class MmsProfileServices {
     const ended = this.automationRuns?.get(runId)
     const threadId = ended?.threadId
     if (!ended || !threadId || !this.threads.getThread(threadId)) return {}
-    const run = { ...ended, turnId: this.automationRuns?.turnOf(runId) }
-    if (this.orchestrator.hasSession(threadId)) {
-      const messages = this.orchestrator.getMessages(threadId)
-      return runAnswer(run, async (before) => (before ? undefined : messages))
-    }
-    return runAnswer(run, async (before) => (await this.threads.readMessagePage(threadId, { ...(before ? { before } : {}), limit: 50, maxBytes: 1024 * 1024 }))?.messages)
+    const loaded = this.orchestrator.hasSession(threadId) ? this.orchestrator.getMessages(threadId) : undefined
+    return runAnswer(ended, this.automationRuns!.turnsOf(runId), async (before) => loaded
+      ? { messages: loaded }
+      : this.threads.readMessagePage(threadId, { ...(before ? { before } : {}), limit: 50, maxBytes: 1024 * 1024 }))
   }
 
   /** `automations.inbox.counts`: the project dots. */

@@ -161,7 +161,8 @@ describe('the Needs you queue', () => {
 
   it('goes on with the run whose question is answered: the same steps move on, and it ends as new, asks again or fails', () => {
     begin('j1', 'k1', { threadId: 't1' })
-    runs.report({ threadId: 't1' }, { level: 'needs_you', summary: 'Delete the build?', options: ['Delete', 'Keep'], steps: [{ text: 'Found a build', state: 'done' }, { text: 'Delete it', state: 'todo' }] })
+    runs.update('j1', 'k1', { engineRunId: 'turn-1' })
+    runs.report({ threadId: 't1', runId: 'turn-1' }, { level: 'needs_you', summary: 'Delete the build?', options: ['Delete', 'Keep'], steps: [{ text: 'Found a build', state: 'done' }, { text: 'Delete it', state: 'todo' }] })
     const { id } = runs.finish({ jobId: 'j1', occurrenceKey: 'k1', failed: false })
     const now = () => runs.get(id)!
     const open = () => now().items.filter((item) => !item.resolvedAt).map((item) => item.kind)
@@ -184,13 +185,13 @@ describe('the Needs you queue', () => {
     expect(now()).toMatchObject({ state: 'done', summary: 'Empty the bin too?', files: 1, steps: [{ state: 'done' }, { state: 'done' }] })
     expect(now().seenAt).toBeUndefined()
     expect(open()).toEqual(['needs_you'])
-    // Its answer is the reply of the turn it went on with.
-    expect(runs.turnOf(id)).toBe('turn-2')
 
     runs.answered('t1', 'turn-3')
     runs.turnEnded('turn-3', 'The usage limit was reached')
     expect(now()).toMatchObject({ state: 'failed', error: 'The usage limit was reached' })
     expect(open()).toEqual(['failed'])
+    // Its answer is the last reply of these.
+    expect(runs.turnsOf(id)).toEqual(['turn-1', 'turn-2', 'turn-3'])
 
     // Nothing is asked now: a message on the thread starts nothing of the run's.
     runs.answered('t1', 'turn-4')
@@ -206,6 +207,22 @@ describe('the Needs you queue', () => {
     runs.answered('t1', 'turn-2')
     expect(runs.get(asked.id)).toMatchObject({ state: 'done', items: [{ resolvedBy: 'answered' }] })
     expect(runs.liveRunFor({ threadId: 't1', runId: 'turn-2' })?.id).toBe(next.id)
+  })
+
+  it('stays listed while it goes on and once it ended again, however many runs came since', () => {
+    let now = Date.now()
+    runs.close()
+    runs = new AutomationRuns({ profileHome: home, clock: () => (now += 1_000) })
+    begin('j1', 'k0', { threadId: 't1' })
+    runs.report({ threadId: 't1' }, { level: 'needs_you', summary: 'Delete the build?' })
+    const { id } = runs.finish({ jobId: 'j1', occurrenceKey: 'k0', failed: false })
+    for (let index = 1; index <= 5; index += 1) { begin('j2', `k${index}`, { threadId: `other-${index}` }); runs.finish({ jobId: 'j2', occurrenceKey: `k${index}`, failed: false }) }
+    const listed = () => runs.list({ limit: 3 }).runs.find((run) => run.id === id)?.state
+    expect(listed()).toBe('done')
+    runs.answered('t1', 'turn-2')
+    expect(listed()).toBe('running')
+    runs.turnEnded('turn-2')
+    expect(listed()).toBe('done')
   })
 
   it('leaves new, for another computer, the earlier runs that one may not see', () => {
@@ -270,48 +287,56 @@ describe('the Needs you queue', () => {
 
 describe('what a run said, read from its thread', () => {
   const at = (minute: number) => new Date(Date.UTC(2026, 11, 29, 9, minute)).toISOString()
-  const message = (id: string, minute: number, content: string, extra: Partial<ChatMessage> = {}): ChatMessage => ({ id, role: 'assistant', content, timestamp: at(minute), turnId: minute < 5 ? 'turn-1' : minute < 10 ? 'person' : minute < 20 ? 'turn-2' : 'turn-3', ...extra })
+  const message = (id: string, minute: number, content: string, extra: Partial<ChatMessage> = {}): ChatMessage => ({ id, role: 'assistant', content, timestamp: at(minute), ...extra })
+  /** The message that opens a turn; the replies after it need not name the turn. */
+  const opens = (turnId: string, minute: number, extra: Partial<ChatMessage> = {}) => message(`${turnId}:user`, minute, 'Go.', { role: 'user', turnId, ...extra })
   const file = { id: 'hf_1', name: 'report.md', path: '/work/report.md', size: 9, modifiedAt: at(0), type: 'text' as const }
-  // One thread with two runs of an automation, and what the person wrote after each.
+  // One thread with runs of an automation, and what the person wrote after the first.
   const thread = [
+    opens('turn-1', 0),
     message('m1', 1, 'Looking at /home.'),
     message('m2', 1, 'df', { kind: 'tool_call' }),
     message('m3', 2, '90 GB free on /home.', { handedFiles: [file] }),
-    message('m4', 5, 'Why?', { role: 'user' }),
+    message('steer', 3, 'And /tmp?', { role: 'user', steered: true }),
+    opens('person', 5),
     message('m5', 6, 'The model download took it.'),
+    opens('turn-2', 10),
     message('m6', 11, 'Checking again.'),
     message('m7', 12, '[SILENT]'),
-    message('m8', 20, 'Later.')
+    opens('turn-3', 20),
+    message('m8', 21, 'Half of it is', { incomplete: true, handedFiles: [file] }),
+    opens('answered', 25),
+    opens('workflow', 30, { turnId: undefined }),
+    message('m9', 31, 'Shipped.')
   ]
-  const read = (from: number, to: number | undefined, run: { turnId?: string; botId?: string }, pageSize = 50) => runAnswer(
-    { startedAt: at(from), ...(to === undefined ? {} : { endedAt: at(to) }), ...run },
-    async (before) => {
-      const end = before ? thread.findIndex((entry) => entry.id === before) : thread.length
-      return thread.slice(Math.max(0, end - pageSize), end)
-    }
-  )
+  /** The thread a page at a time, each naming the one before it by where it starts, as the store does. */
+  const pages = (all: ChatMessage[], size: number) => async (before?: string) => {
+    const end = before ? Number(before) : all.length
+    const start = Math.max(0, end - size)
+    return { messages: all.slice(start, end), ...(start ? { earlier: { before: String(start) } } : {}) }
+  }
+  const first = { messageId: 'm3', text: '90 GB free on /home.', files: [file] }
 
-  it.each([
-    ['its last reply, with the files it hands over', 0, 3, { turnId: 'turn-1' }, { messageId: 'm3', text: '90 GB free on /home.', files: [file] }],
-    ['no reply of the turn it waited behind, when its own said nothing', 0, 9, { turnId: 'turn-of-its-own' }, {}],
-    ['nothing for one that failed before it had a turn', 0, 9, {}, {}],
-    ['nothing for one that ended with nothing new', 10, 13, { turnId: 'turn-2' }, {}],
-    ['nothing while it still goes', 19, undefined, { turnId: 'turn-3' }, {}],
-    ['for a bot\'s, the last reply while it went', 0, 3, { botId: 'bot_1' }, { messageId: 'm3', text: '90 GB free on /home.', files: [file] }]
-  ])('is %s', async (_what, from, to, run, answer) => {
-    expect(await read(from, to, run)).toEqual(answer)
+  it.each<[string, number, number | undefined, string[], object, object]>([
+    ['its last reply, with the files it hands over', 0, 4, ['turn-1'], {}, first],
+    ['no reply of the turn it waited behind, when its own said nothing', 0, 26, ['answered'], {}, {}],
+    ['nothing for one that failed before it had a turn', 0, 9, [], { state: 'failed' }, {}],
+    ['nothing for one that ended with nothing new', 10, 13, ['turn-2'], {}, {}],
+    ['nothing while it still goes', 19, undefined, ['turn-3'], {}, {}],
+    ['what a stopped one had written', 19, 22, ['turn-3'], { state: 'failed' }, { messageId: 'm8', text: 'Half of it is', files: [file] }],
+    ['what it said before an answer whose turn said nothing', 19, 26, ['turn-3', 'answered'], { state: 'failed' }, { messageId: 'm8', text: 'Half of it is', files: [file] }],
+    ['the reply of a saved agent\'s or a workflow\'s, which have no turn', 29, 32, [], {}, { messageId: 'm9', text: 'Shipped.' }],
+    ['nothing for such a one that said nothing', 0, 25, [], {}, {}],
+    ['for a bot\'s, the last reply while it went', 0, 5, [], { botId: 'bot_1' }, first]
+  ])('is %s', async (_what, from, to, turns, extra, answer) => {
+    const run = { state: 'done' as const, startedAt: at(from), ...(to === undefined ? {} : { endedAt: at(to) }), ...extra }
     // The same when the thread is read a page at a time.
-    expect(await read(from, to, run, 2)).toEqual(answer)
+    for (const size of [50, 2]) expect(await runAnswer(run, turns, pages(thread, size))).toEqual(answer)
   })
 
   it('is found however much was written in the thread since', async () => {
-    const later = Array.from({ length: 5_000 }, (_, index) => message(`x${index}`, 30, 'More.'))
-    const all = [...thread, ...later]
-    const answer = await runAnswer({ startedAt: at(0), endedAt: at(3), turnId: 'turn-1' }, async (before) => {
-      const end = before ? all.findIndex((entry) => entry.id === before) : all.length
-      return all.slice(Math.max(0, end - 50), end)
-    })
-    expect(answer.messageId).toBe('m3')
+    const later = Array.from({ length: 5_000 }, () => message('again', 40, 'More.'))
+    expect(await runAnswer({ state: 'done', startedAt: at(0), endedAt: at(4) }, ['turn-1'], pages([...thread, ...later], 50))).toEqual(first)
   })
 })
 

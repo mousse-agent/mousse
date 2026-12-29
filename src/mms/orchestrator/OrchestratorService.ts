@@ -1895,7 +1895,7 @@ export class OrchestratorService extends EventEmitter {
     /** A turn's reply hands over `count` more files. */
     files(turn: { threadId: string; runId?: string }, count: number): void
     /** The person wrote in the thread; `turnId` is the turn (engine run) their message starts or joins. */
-    answered(threadId: string, turnId?: string): void
+    answered(threadId: string, turnId: string): void
     /** A turn ended, with `error` when it failed. */
     turnEnded(turnId: string, error?: string): void
   }
@@ -3582,7 +3582,7 @@ export class OrchestratorService extends EventEmitter {
       }
       this.persist(true)
       queue.finishConsumed(item.id, token)
-      if (steersAsPerson(item)) this.toldAutomations((hooks) => hooks.answered(threadId, runId))
+      if (!item.origin && !item.inboxIds?.length) this.toldAutomations((hooks) => hooks.answered(threadId, runId))
     }
     if (!read) return
     // A spoken steer makes the rest of the turn a spoken one, on the device it was said on.
@@ -16425,7 +16425,8 @@ export class OrchestratorService extends EventEmitter {
 
     if (!addedMessage.hidden) this.emitMessageAdded(addedMessage)
     for (const message of after) this.emitMessageAdded(message)
-    if (displayUserMessage && !scheduled && !agent && !subagentNotice?.length && !backgroundNotice?.length && !settleNotice?.length)
+    // A workflow an automation starts has no run of its own here, and no person wrote it.
+    if (runId && displayUserMessage && !scheduled && !agent && !subagentNotice?.length && !backgroundNotice?.length && !settleNotice?.length)
       this.toldAutomations((hooks) => hooks.answered(session.threadId, runId))
     return { claimAccepted: true }
   }

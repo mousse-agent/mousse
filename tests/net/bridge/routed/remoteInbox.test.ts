@@ -61,7 +61,10 @@ describe('the inbox of another computer', () => {
     const ledger = t.owner.automationRuns!
     ledger.begin({ jobId: job.id, jobName: 'Disk', occurrenceKey: 'said', threadId: thread.id })
     ledger.update(job.id, 'said', { engineRunId: 'turn-1' })
-    t.owner.threads.mutateThreadData(thread.id, () => ({ messages: [{ id: 'm1', role: 'assistant', content: '90 GB free on /home.', timestamp: new Date().toISOString(), turnId: 'turn-1' }] }))
+    const at = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString()
+    // Written since: more than a page, and two messages can carry the same id.
+    const later = Array.from({ length: 120 }, () => ({ id: 'again', role: 'assistant' as const, content: 'More.', timestamp: at(5) }))
+    t.owner.threads.mutateThreadData(thread.id, () => ({ messages: [{ id: 'u1', role: 'user', content: 'Check the disk.', timestamp: at(0), turnId: 'turn-1' }, { id: 'm1', role: 'assistant', content: '90 GB free on /home.', timestamp: at(0) }, ...later] }))
     const run = ledger.finish({ jobId: job.id, occurrenceKey: 'said', failed: true, error: 'Stopped' })
     expect(await t.dispatch('automations.inbox.answer', { runId: t.qualified(run.id) })).toEqual({ messageId: 'm1', text: '90 GB free on /home.' })
     expect(await t.dispatch('automations.inbox.seen', { runId: t.qualified(run.id) })).toEqual({ seen: true })
