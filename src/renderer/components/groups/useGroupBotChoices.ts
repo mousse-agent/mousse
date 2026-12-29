@@ -40,11 +40,15 @@ export function useGroupBotChoices({ groupId, channelId, memberId }: ResponderPl
   return { answer: here?.answer, ready: reachable && !!here?.fresh, failed: here?.failed, reload: load }
 }
 
+/** Changes when Mousse is told that one of the person's other computers came, went or changed its access. */
+export const useComputersTold = () =>
+  useBotsStore((s) => JSON.stringify(s.remoteComputers.map(({ node, name, offline }) => [node, name, !!offline])))
+
 /** The person's other computers. Read on opening, and again when Mousse is told that one came, went or changed its access. */
 export function useGroupBotComputers({ groupId, channelId, memberId }: ResponderPlace) {
   const [computers, setComputers] = useState<ResponderComputer[]>([])
   const [failed, setFailed] = useState(false)
-  const told = useBotsStore((s) => JSON.stringify(s.remoteComputers.map(({ node, name, offline }) => [node, name, !!offline])))
+  const told = useComputersTold()
   const asks = useRef(0)
   const load = useCallback(async () => {
     const ask = ++asks.current
