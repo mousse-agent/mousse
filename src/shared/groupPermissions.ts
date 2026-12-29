@@ -205,7 +205,17 @@ export type BotRightsChange = Group & {
   privateAnswers?: RightHolder[]
 }
 /** One of this person's own bots, and whether it can join. */
-export type JoinableBot = { mousseBotId: string; name: string; /** As in `groups.info`. */ look?: string; about: string; joined: boolean }
+export type JoinableBot = {
+  mousseBotId: string
+  name: string
+  /** As in `groups.info`. */
+  look?: string
+  about: string
+  joined: boolean
+  /** Present only when this bot's current model cannot answer in Groups (advisory; excluded from the consent snapshot). */
+  answers?: false
+  answersReason?: 'local_only' | 'unavailable'
+}
 /**
  * What became of adding one of this person's own bots from their phone (docs/plans/groups-phone-admission.md). `refused`:
  * nothing was added and nothing will be, which is kept for good. `unknown`: that can't be said now.
