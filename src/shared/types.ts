@@ -1042,6 +1042,11 @@ export interface ChatMessage {
    */
   secretShare?: { shareId: string; names: string[] }
   /**
+   * What the chat shows for a line of Mousse's own whose `content` is written for the agent, such as what changed on a
+   * watched pull request. Without it such a line is not shown.
+   */
+  noticeLine?: string
+  /**
    * Set on the row Mousse writes when a bot relayed its owner's answer to a question of this thread
    * (docs/plans/owner-answer-relay.md): the owner's words live here, never in `content`, so Forget blanks them and
    * handoffs and search never carry them.
@@ -1206,6 +1211,8 @@ export interface OrchestratorResponse {
   steerUnanswered?: boolean
   /** On a bot's turn that ended well: the id of the thread's message holding `message`, its final row. */
   messageId?: string
+  /** On a bot's turn that ended well: the reply row before its final one (what it wrote before its last steps). */
+  earlier?: { text: string; messageId: string }
   actions: OrchestratorAction[]
   /**
    * When true, the send was accepted onto the thread queue instead of starting a turn.
@@ -1363,6 +1370,11 @@ export interface QueuedMessage {
    * Undo, Redo, `/clear`), so a turn that starts does not end the hold. It runs only when the person sends it (Send now).
    */
   heldForChangedHistory?: true
+  /**
+   * A person's Stop left it to go on by itself, as work of its own (`BotThreads.waitsForItself`): the turn it starts does
+   * not end the hold that Stop put on the rest.
+   */
+  keepsStopHold?: true
   /** Sent with Send now: it starts also while a message kept for Retry holds the queue. A Stop ends it. */
   sentNow?: true
   /**

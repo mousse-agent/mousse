@@ -16,6 +16,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { newId, type NodeId } from '../../src/shared/net'
 import type { RpcContext, RpcMethod } from '../../src/mms/net/contracts'
 import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
+import { evidenceFor } from '../../src/mms/bots/memory/itemEvidence'
+import { decideReview, pendingReviews, relatedItems } from '../../src/mms/bots/memory/itemReviews'
+import { botItem, saveBotItem } from '../../src/mms/bots/memory/items'
 import { BotPrivacyStore } from '../../src/mms/bots/definitions/BotSwitchStore'
 import { BotMarksStore } from '../../src/mms/bots/marks/BotMarksStore'
 import { OwnerAsks } from '../../src/mms/bots/ownerAsks'
@@ -442,6 +445,181 @@ describe('personal bot transfer engine', () => {
     expect(src.fixture.bots.service.list().bots.some((b) => b.id === botId)).toBe(true)
     expect(readFileSync(join(src.fixture.bots.filesFolder(botId), 'notes', 'reading-list.md'), 'utf8')).toContain('Attention Is All You Need')
     expect(() => notices(src.fixture)).not.toThrow()
+  })
+
+  /**
+   * Row numbers change with the move, and here every old number names some other row where the bot lands: the destination
+   * has rows already, and another bot's rows sit between the bot's own. Inputs: a ref whose row moved, is redacted or is
+   * gone, on a claim (source, itemSource, supersedes), a review (open, given, settled) and the chat's own records.
+   */
+  describe('row numbers that change with the move', () => {
+    async function scenario() {
+      const [src, dst] = [makeProfile(), makeProfile()]
+      const { botId } = await createBot(src.fixture, { name: 'Example', reply: 'Hello.' })
+      let count = 0
+      const add = (text: string) => src.memory.append({ botId, kind: 'tool_result', who: 'tool', external: true, sourceKey: `r${++count}`, text })!
+      const other = (memory: BotMemoryStore) => memory.append({ botId: 'other', kind: 'tool_result', who: 'tool', sourceKey: `o${++count}`, text: 'Row of another bot' })!
+      for (let index = 0; index < 4; index++) other(dst.memory)
+      for (let index = 0; index < 6; index++) add(`Filler ${index}`)
+      const ask = (text: string) => {
+        const id = `m${++count}`
+        src.memory.append({ botId, kind: 'owner_msg', lane: 'chat', who: 'owner', sourceKey: `bm:${id}`, text: `${text}, please` })
+        return new OwnerAsks(src.fixture.store).save(botId, id, `chat-${id}`, [text], src.memory)[0]!
+      }
+      const claim = (on: { ask: string; item: string }, op: 'found' | 'reliesOn', text: string, source: number, supersedes?: number) => {
+        other(src.memory)
+        const saved = saveBotItem(src.memory, botId, { lane: 'run', activationId: 'work', id: on.item, evidence: { ask: on.ask, outside: false, [op]: { claim: text, source: `j${source}`, ...(supersedes ? { supersedes: `j${supersedes}` } : {}) } } })
+        if ('error' in saved) throw new Error(saved.reason)
+        return Number(saved.evidence![op]!.slice(1))
+      }
+      const version = (memory: BotMemoryStore, id: string) => `${id}@${botItem(memory, botId, id)!.rev}`
+      const rowOf = (memory: BotMemoryStore, text: string) => {
+        const rows = memory.journal(botId).filter((row) => row.text === text)
+        expect(rows).toHaveLength(1)
+        return rows[0]!
+      }
+      const reviews = (memory: BotMemoryStore) => memory.db.statement("SELECT key, value FROM bot_memory_state WHERE bot_id = ? AND key GLOB 'review:*' ORDER BY key").all(botId)
+        .map((row) => [String(row.key), JSON.parse(String(row.value))] as const)
+      return { src, dst, botId, add, ask, claim, version, rowOf, reviews }
+    }
+
+    it('claims and their reviews name the same rows there, and can be settled, forgotten and moved back', async () => {
+      const { src, dst, botId, add, ask, claim, version, rowOf, reviews } = await scenario()
+      const [research, pricing, copy] = [ask('Research rivals'), ask('Decide prices'), ask('Write the signup page')]
+      const settled = claim(research, 'found', 'One rival has a free plan.', add('Page about the free plan'))
+      const target = version(src.memory, pricing.item)
+      decideReview(src.memory, botId, research.item, research.ask, { finding: `j${settled}`, items: [target] })
+      const wrong = claim(copy, 'found', 'Signup takes two steps.', add('First signup test'))
+      claim(copy, 'found', 'Signup takes three steps.', add('Second signup test'), wrong)
+      claim(pricing, 'reliesOn', 'A free plan is normal here.', settled)
+
+      const check = (memory: BotMemoryStore) => {
+        const at = (text: string) => rowOf(memory, text)
+        const [first, open, old, reliance] = ['One rival has a free plan.', 'Signup takes three steps.', 'Signup takes two steps.', 'A free plan is normal here.'].map(at)
+        expect(first!.json).toMatchObject({ v: 1, source: at('Page about the free plan').seq, itemSource: at('Research rivals, please').seq, item: research.item, ask: research.ask })
+        expect(old!.json).toMatchObject({ source: at('First signup test').seq })
+        expect(open!.json).toMatchObject({ source: at('Second signup test').seq, supersedes: old!.seq, itemSource: at('Write the signup page, please').seq })
+        expect(reliance!.json).toMatchObject({ source: first!.seq })
+        expect(new Map(reviews(memory))).toEqual(new Map<string, unknown>([
+          [`review:${first!.seq}:${research.item}`, { v: 1, rev: first!.json!.rev, status: 'consumed', targets: [target] }],
+          [`review:${first!.seq}:${pricing.item}`, { v: 1, rev: Number(target.split('@')[1]), status: 'pending' }],
+          [`review:${open!.seq}:${copy.item}`, { v: 1, rev: open!.json!.rev, status: 'pending' }]
+        ]))
+        expect(relatedItems(memory, botId, pricing.item).items.find((entry) => entry.item.startsWith(`${research.item}@`))!.why).toEqual([`your j${reliance!.seq} cites its j${first!.seq}`])
+        return { first: first!, open: open! }
+      }
+      const before = check(src.memory)
+      await transferDirect(src.fixture, dst.fixture, botId, 'trf_evidencethere1')
+      const after = check(dst.memory)
+      // The old numbers do name other rows of this bot here, so a ref kept as it was would have been wrong unseen.
+      for (const seq of [before.first.seq, before.open.seq, Number(before.first.json!.source), Number(before.open.json!.supersedes)]) expect(dst.memory.journalRow(botId, seq)).toBeDefined()
+      expect(after.first.seq).not.toBe(before.first.seq)
+
+      await transferDirect(dst.fixture, src.fixture, botId, 'trf_evidenceback02')
+      const back = check(src.memory)
+      expect(decideReview(src.memory, botId, copy.item, copy.ask, { finding: `j${back.open.seq}`, items: [] })).not.toHaveProperty('error')
+      // Forgetting the page takes the finding, what relied on it and its reviews, and nothing else.
+      const kept = src.memory.journal(botId).filter((row) => !row.redactedAt).map((row) => row.text)
+      src.memory.forget(botId, { refs: [`j${rowOf(src.memory, 'Page about the free plan').seq}`], by: 'chat' })
+      const left = src.memory.journal(botId).filter((row) => !row.redactedAt && row.kind !== 'redaction').map((row) => row.text)
+      expect(kept.filter((text) => !left.includes(text)).sort()).toEqual(['A free plan is normal here.', 'One rival has a free plan.', 'Page about the free plan'])
+      expect(reviews(src.memory).map(([key]) => key)).toEqual([`review:${back.open.seq}:${copy.item}`])
+    })
+
+    it('a ref whose row is gone names no row there, and Forget there never reaches another one through it', async () => {
+      const { src, dst, botId, add, ask, claim, rowOf, reviews } = await scenario()
+      const [research, pricing, slides] = [ask('Research rivals'), ask('Decide prices'), ask('Prepare slides')]
+      const [lost, alsoLost] = [add('Reply that was dropped'), add('Another that was dropped')]
+      claim(research, 'found', 'One rival has a free plan.', lost)
+      claim(pricing, 'found', 'Prices end in nine.', alsoLost)
+      claim(slides, 'reliesOn', 'The deck has ten pages.', alsoLost)
+      const replaced = claim(research, 'reliesOn', 'Plans are monthly.', add('Page about plans'))
+      claim(research, 'reliesOn', 'Plans are yearly.', add('Newer page about plans'), replaced)
+      const removed = add('Row that was removed')
+      src.memory.forget(botId, { refs: [`j${removed}`], by: 'chat' })
+      const neighbour = add('Neighbouring row')
+      const gone = [lost, alsoLost, replaced, Number(rowOf(src.memory, 'Decide prices, please').seq)]
+      for (const seq of gone) src.memory.db.statement('DELETE FROM bot_journal WHERE seq = ?').run(seq)
+      const missing = add('Last row, dropped')
+      src.memory.db.statement('DELETE FROM bot_journal WHERE seq = ?').run(missing)
+      // Reviews of a finding that is gone, that was removed, or that is no finding.
+      for (const seq of [missing, removed, neighbour]) src.memory.setState(botId, `review:${seq}:${pricing.item}`, { v: 1, rev: 1, status: 'pending' })
+      src.memory.setState(botId, 'progress:nightly', { text: 'Read up to page 9', seq: missing })
+      src.memory.setState(botId, 'chat_summary', { v: 1, throughSeq: missing, lines: ['kept', 'lost'], sources: [neighbour, missing],
+        text: `Digest of 7 Nov (j${neighbour}–j${neighbour}; not read whole: j${neighbour})`, digests: [{ id: 'd1', fromSeq: neighbour, throughSeq: missing, seq: missing, unread: `j${missing}, j${neighbour}, j${neighbour}–j${missing}`, fingerprint: 'x', headline: 'Rivals', text: `Digest (j${neighbour}, j${missing})`, firstAt: '2026-11-07T09:00:00.000Z', lastAt: '2026-11-07T09:00:00.000Z' }] })
+      await transferDirect(src.fixture, dst.fixture, botId, 'trf_missingrefs001')
+
+      const [first, second, newer] = ['One rival has a free plan.', 'Prices end in nine.', 'Plans are yearly.'].map((text) => rowOf(dst.memory, text))
+      for (const row of [first!, second!]) expect(dst.memory.journalRow(botId, Number(row.json!.source))).toBeUndefined()
+      expect(newer!.json).toMatchObject({ v: 1, source: rowOf(dst.memory, 'Newer page about plans').seq })
+      expect(newer!.json).not.toHaveProperty('supersedes')
+      expect(second!.json).not.toHaveProperty('itemSource')
+      expect(botItem(dst.memory, botId, pricing.item)!.source).toBeUndefined()
+      const refs = evidenceFor(dst.memory, botId, botItem(dst.memory, botId, pricing.item)!)
+      expect(refs).toMatchObject([{ ref: `j${second!.seq}`, unverified: true }])
+      expect(refs[0]).not.toHaveProperty('source')
+      // A finding without its source still lets the ask finish; an assumption without one is looked at again first.
+      const finished = (item: string) => saveBotItem(dst.memory, botId, { id: item, state: 'done', lane: 'chat' })
+      expect(finished(slides.item)).toMatchObject({ error: 'refused' })
+      expect(finished(pricing.item)).toMatchObject({ item: { state: 'done' } })
+      // Two lost sources are not one shared source.
+      expect(relatedItems(dst.memory, botId, research.item).items.map((entry) => entry.why)).toEqual([['recent, no recorded link'], ['recent, no recorded link']])
+      // The findings themselves are here, still to settle.
+      expect(reviews(dst.memory).map(([key]) => key).sort()).toEqual([`review:${first!.seq}:${research.item}`, `review:${second!.seq}:${pricing.item}`].sort())
+      expect(pendingReviews(dst.memory, botId, { id: pricing.item, state: 'todo' })).toEqual({ match: [`j${second!.seq}`], recheck: [] })
+      const last = rowOf(dst.memory, 'Neighbouring row')
+      expect(dst.memory.getState(botId, 'progress:nightly')).toEqual({ text: 'Read up to page 9' })
+      const summary = dst.memory.getState<{ throughSeq: number; sources: number[]; digests: Array<Record<string, unknown>> }>(botId, 'chat_summary')!
+      expect(summary).toMatchObject({ throughSeq: last.seq, sources: [last.seq, 0], text: `Digest of 7 Nov (j${last.seq}–j${last.seq}; not read whole: j${last.seq})` })
+      expect(summary.digests[0]).toMatchObject({ fromSeq: last.seq, throughSeq: last.seq, unread: `j${last.seq}, j${last.seq}–j${last.seq}`, text: `Digest (j${last.seq}, j0)` })
+      expect(summary.digests[0]).not.toHaveProperty('seq')
+      dst.memory.forget(botId, { refs: [`j${first!.seq}`], by: 'chat' })
+      expect(rowOf(dst.memory, 'Neighbouring row').redactedAt).toBeFalsy()
+      expect(rowOf(dst.memory, 'Prices end in nine.').redactedAt).toBeFalsy()
+      expect(reviews(dst.memory).map(([key]) => key)).toEqual([`review:${second!.seq}:${pricing.item}`])
+    })
+  })
+
+  it('its digests cite the same messages there, so a Forget there reaches the rules they carried on', async () => {
+    const [source, target] = [makeProfile(), makeProfile()]
+    // Rows of another bot there: the numbers of this one's change.
+    const other = await createBot(target.fixture, { name: 'Other' })
+    for (let n = 0; n < 5; n++) target.memory.append({ botId: other.botId, kind: 'notice', who: 'bot', sourceKey: `other${n}`, text: `Other ${n}` })
+    const { botId } = await createBot(source.fixture)
+    const add = (sourceKey: string, text: string, json?: Record<string, unknown>) => source.memory.append({ botId, kind: 'notice', lane: 'chat', who: 'bot', sourceKey, text, ...(json ? { json } : {}) })!
+    const [rule, kept] = [add('m1', 'Please phone me after twelve only'), add('m2', 'Please sign as Ada')]
+    const chatted = add('m3', 'The locker is green')
+    const text = `Standing constraints:\n- Ring in the afternoon (j${rule}).\n- Sign as Ada (j${kept}).\nDecisions:\n- none\nOpen threads:\n- none\nFinished work:\n- none\nKey facts:\n- The locker is green, see j${chatted}.pdf (j${kept}, i4 and j${chatted}).`
+    add('digest:d2:x', `My digest of the chat, j${chatted}–j${chatted}.\nHeadline: Lockers\n${text}`, { op: 'digest', id: 'd2', fromSeq: chatted, throughSeq: chatted })
+    await transferDirect(source.fixture, target.fixture, botId, 'trf_digestrefs0001')
+    const row = (words: string) => target.memory.journal(botId).find((entry) => entry.text.includes(words))!
+    const [there, digest] = [row('Please phone me'), row('My digest')]
+    expect(there.seq).not.toBe(rule)
+    const locker = row('The locker is green').seq
+    expect(digest.text).toContain(`Ring in the afternoon (j${there.seq}).`)
+    expect(digest.text).toContain(`My digest of the chat, j${locker}–j${locker}.`)
+    expect(digest.text).toContain(`see j${chatted}.pdf (j${row('sign as Ada').seq}, i4 and j${locker}).`)
+    expect(digest.json).toMatchObject({ fromSeq: locker, throughSeq: locker })
+    target.memory.forget(botId, { refs: [`j${there.seq}`], by: 'chat' })
+    expect(target.memory.search(botId, { query: 'afternoon' })).toEqual([])
+    expect(target.memory.search(botId, { query: 'sign Ada' }).map((hit) => hit.kind)).toContain('chat digest')
+  })
+
+  it("its conversations stay behind: none is bound where it goes, and one it left can't be gone on in when it comes back", async () => {
+    const [source, target] = [makeProfile(), makeProfile()]
+    const { botId } = await createBot(source.fixture)
+    const { id } = await source.fixture.bots.activate({ botId, input: 'Compare the ferries', clientRequestId: 'job' })
+    const turn = await start(source.fixture, id)
+    await finish(source.fixture, turn.payload, 'completed', { text: 'The noon one.' })
+    const { threadId } = turn.payload
+    const before = source.fixture.store.sessionStamp(botId)
+    expect(source.fixture.store.workerSession(botId, threadId)).toBeDefined()
+    await transferDirect(source.fixture, target.fixture, botId, 'trf_sessionsthere01')
+    expect(target.fixture.store.all("SELECT key FROM bot_memory_state WHERE bot_id = ? AND key LIKE 'worker_session:%'", botId)).toEqual([])
+    expect(target.fixture.store.sessionEnded(botId, before, 'history')).toBe(true)
+    await transferDirect(target.fixture, source.fixture, botId, 'trf_sessionsback002')
+    expect(source.fixture.store.workerSession(botId, threadId)).toBeUndefined()
+    expect(source.fixture.store.runSessionEnded(botId, turn.payload.runId)).toBe(true)
   })
 
   it('a private bot is private on the computer it moves to, before anybody lists it there; any other isn\'t', async () => {

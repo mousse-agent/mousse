@@ -293,6 +293,27 @@ describe('the owner\'s fresh starts: /clear, /forget history, /reset', () => {
 })
 
 describe('a chat turn that only hands the owner\'s request to work', () => {
+  it('shows the report once when work finishes before a quiet handoff', async () => {
+    const { bot } = await w.engine.service.create({ look: { colour: 'teal', accessory: 'cap' }, description: 'Plan my dinners.', clientRequestId: 'fast-work' })
+    const botId = bot.id
+    await dispatch(chatActivation(botId).id, () => {}, 'Hello.')
+    w.clock.now += 60_000
+    await w.engine.service.chatSend({ botId, text: 'Find a soup recipe.', clientRequestId: 'soup' })
+    const turn = chatActivation(botId)
+    let note = ''
+    await dispatch(turn.id, async ({ call }) => {
+      const [{ ask }] = JSON.parse((await call('asks_save', { asks: ['Find a soup recipe.'] })).text).asks
+      const work = JSON.parse((await call('work_start', { ask, title: 'Soup', brief: 'Find a soup recipe.' })).text)
+      note = work.note
+      await dispatch(work.runId, () => {}, 'Simmer carrots in stock and blend.\n[ASK_COMPLETE]')
+    }, '[SILENT]')
+    const replies = () => chat(botId).filter(row => row.author === 'bot' && row.text).map(row => row.text)
+    expect(replies()).toEqual(['Hello.', 'Simmer carrots in stock and blend.'])
+    await w.engine.reconcileOnStartup()
+    expect(replies()).toEqual(['Hello.', 'Simmer carrots in stock and blend.'])
+    expect(note).toContain('report goes directly to the chat')
+  })
+
   // L13 (18 Dec): a handoff reply of more than one line, or over 200 characters, was cut to nothing, so the owner saw an
   // empty bubble, and the work's answer was handed that text back as an unsent draft.
   it('posts what it wrote in full, and the work\'s own report is the one answer after it', async () => {

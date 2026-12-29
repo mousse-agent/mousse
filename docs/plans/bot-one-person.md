@@ -40,7 +40,7 @@ The chat shows at most one live bubble: the newest job's line, with "+N more" wh
 
 ### One voice
 
-- A turn posts one message. A turn that asks keeps its text, files and cards in that message and attaches the question to it; there is no second question bubble.
+- A turn posts one message. The exception: when the owner writes again after a reply that hands over a file, that reply is posted at once and the next one follows it. A turn that asks keeps its text, files and cards in that message and attaches the question to it; there is no second question bubble.
 - A reply interrupted by the owner's next message is not posted. The continuation is told its draft was not sent and answers both messages in one reply. The prompts that now say "your reply so far was already sent" change with it.
 - The report-rewrite turn (`prepareWorkReplies`, `workReply`, `managesReport` in `BotEngine.ts`) goes. A job's own report is the reply. A managed owner-ask item closes when that report lands, which the rewrite turn used to do.
 - Wake-ups, thread messages and other bots' news keep their own lane, so the owner never waits behind them. Their messages wait until the owner's running turn has posted, so replies never interleave.

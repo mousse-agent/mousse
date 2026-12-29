@@ -160,7 +160,7 @@ describe('a bot\'s permission switches', () => {
     if ('refused' in consult) throw new Error(consult.refused)
     expect(consult.authority.check(command('ls'))).toMatchObject({ ok: false })
     expect(consult.authority.escalate!({ permission: { tool: 'shell' }, reason: 'To run it.' })).toMatch(SWITCHED_OFF)
-    expect(consult.instructions).not.toContain('You can ask for "run commands"')
+    expect(consult.instructions).not.toContain('"run commands" (tool shell)')
     void asked.catch(() => undefined)
   })
 

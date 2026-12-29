@@ -2096,15 +2096,17 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     if (!threadId || !target) return
     const refuse = (message: string) =>
       updateComposerReviewTarget(threadId, (current) => ({ ...current, refusal: { code: 'not_sent', message, remedy: null } }))
-    if (attachedFiles.length || voiceMessages.length || references.length) {
+    // Quotes from GitHub are text; anything else can't go to a review.
+    if (attachedFiles.length || voiceMessages.length || references.some(({ kind }) => kind !== 'github')) {
       refuse('A review takes text only. Remove the attachments, or remove the review to send them here.')
       return
     }
     const draft = storedDraft(threadId)
     // The review chip names who reviews; it is not part of what they are asked.
-    const prompt = buildComposerMessageContent(stripReviewChips(draft), [], [])
+    const prompt = buildComposerMessageContent(stripReviewChips(draft), [], [], references)
     setComposerReviewTarget(threadId, null)
     clearComposerDraft(threadId)
+    for (const { id } of references) pane.getState().removeComposerReference(threadId, id)
     // An answer that got lost (a timeout, a dropped connection) may be of a review that did start: asked once more with
     // the same request id, which finds that review and never starts a second one.
     const fork = (request: SubagentForkRequest) => window.mousse.subagents.fork(request).catch(() => window.mousse.subagents.fork(request))
@@ -2113,6 +2115,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     // Back ahead of what was typed since. A draft names one model: the refused one, over any tagged meanwhile.
     const typed = stripReviewChips(storedDraft(threadId))
     setComposerDraft(threadId, [draft, typed].filter(Boolean).join('\n\n'))
+    for (const reference of references) pane.getState().addComposerReference(threadId, reference)
     setComposerReviewTarget(threadId, outcome.target)
   }
   const handleReviewSendRef = useRef(handleReviewSend)
