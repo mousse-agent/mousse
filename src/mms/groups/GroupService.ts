@@ -1583,6 +1583,8 @@ export class GroupService {
   }
 
   private ended(session: Session) {
+    // A client that starts again knows no upload by its ID. They are begun again, from what the server still has.
+    if (this.session === session) this.uploads.clear()
     if (this.session === session) this.stopDrafts()
     if (this.session === session) this.delegationWakes.invalidate()
     if (this.session === session) this.readers.clear()
