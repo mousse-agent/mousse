@@ -62,15 +62,17 @@ describe('evaluateFirstLinkGate', () => {
 
   it('refuses disabled, cached/earlier-run lists, offline/error states, stale scope, and expired lists', () => {
     const challenges = setup()
-    const cases: Array<{ name: string; reply: HelperFreshListReply | HelperRefreshListReply | null; enabled?: boolean; now?: number; named?: boolean; expected: string }> = [
+    const cases: Array<{ name: string; reply: HelperFreshListReply | HelperRefreshListReply | null; enabled?: boolean; now?: number; named?: boolean; expected: string; newChallenge?: boolean }> = [
       { name: 'disabled', reply: freshOk(), enabled: false, expected: 'disabled' },
       { name: 'missing reply', reply: null, expected: 'no_verified_list' },
       { name: 'stale account', reply: freshOk({ account: ACCOUNT_B }), expected: 'stale_scope' },
       { name: 'stale link', reply: freshOk({ link: 0 }), expected: 'stale_scope' },
-      { name: 'Plus unreachable', reply: { state: 'unavailable', account: ACCOUNT_A, link: 1 }, expected: 'plus_unreachable' },
-      { name: 'no list this run', reply: { state: 'none', account: ACCOUNT_A, link: 1 }, expected: 'no_verified_list' },
-      { name: 'key changed', reply: { state: 'key_changed', account: ACCOUNT_A, link: 1 }, expected: 'key_changed' },
-      { name: 'invalid challenge', reply: { state: 'invalid_challenge', account: ACCOUNT_A, link: 1 }, expected: 'fresh_proof_invalid' },
+      { name: 'Plus unreachable', reply: { state: 'unavailable', account: ACCOUNT_A, link: 1 }, expected: 'plus_unreachable', newChallenge: true },
+      { name: 'no list this run', reply: { state: 'none', account: ACCOUNT_A, link: 1 }, expected: 'no_verified_list', newChallenge: false },
+      { name: 'expired list state', reply: { state: 'expired', account: ACCOUNT_A, link: 1 }, expected: 'list_expired', newChallenge: false },
+      { name: 'key changed', reply: { state: 'key_changed', account: ACCOUNT_A, link: 1 }, expected: 'key_changed', newChallenge: false },
+      { name: 'invalid challenge (client bug)', reply: { state: 'invalid_challenge', account: ACCOUNT_A, link: 1 }, expected: 'invalid_challenge', newChallenge: false },
+      { name: 'bad request (client bug)', reply: { state: 'bad_request', account: ACCOUNT_A, link: 1 }, expected: 'bad_request', newChallenge: false },
       { name: 'list seen earlier without fresh proof', reply: refreshOk(), expected: 'cached_list_refused' },
       { name: 'missing fresh_envelope', reply: freshOk({ fresh_envelope: '' }), expected: 'cached_list_refused' },
       { name: 'missing verified_online_at', reply: freshOk({ verified_online_at: 0 }), expected: 'cached_list_refused' },
@@ -91,7 +93,12 @@ describe('evaluateFirstLinkGate', () => {
         desktopEnabled: row.enabled ?? true
       })
       expect(result.allowed, row.name).toBe(false)
-      if (!result.allowed) expect(result.state, row.name).toBe(row.expected)
+      if (!result.allowed) {
+        expect(result.state, row.name).toBe(row.expected)
+        if (row.newChallenge !== undefined) {
+          expect(result.requestNewChallengeOnNextTrigger, row.name).toBe(row.newChallenge)
+        }
+      }
     }
   })
 
@@ -145,20 +152,21 @@ describe('error mapping and F3 refresh freshness', () => {
       ['current_list_needed', 'current_list_needed', true, false],
       ['ticket_unknown', 'ticket_unknown', true, false],
       ['handoff_needed', 'handoff_needed', true, false],
+      ['access_denied', 'access_denied', false, false],
       ['suspended', 'suspended', false, false],
       ['revoked', 'revoked', false, false],
-      ['denied', 'denied', false, false],
-      ['key_changed', 'key_changed', false, false]
+      ['denied', 'denied', false, false]
     ]
     for (const [code, state, keepPending, newChallenge] of table) {
       expect(mapServerAccountDeviceError(code)).toMatchObject({
         state,
         keepPending,
         requestNewChallengeOnNextTrigger: newChallenge,
-        clearOutbox: code === 'key_changed'
+        clearOutbox: false
       })
     }
-    expect(mapServerAccountDeviceError('something_else')).toMatchObject({ state: 'unknown_error', retryable: false })
+    expect(mapServerAccountDeviceError('key_changed')).toMatchObject({ state: 'unknown_error', retryable: false, clearOutbox: false })
+    expect(mapServerAccountDeviceError('something_else')).toMatchObject({ state: 'unknown_error', retryable: false, clearOutbox: false })
   })
 
   it('bounds access strictly by server freshUntil and rechecks rights on every refresh', () => {
@@ -222,8 +230,8 @@ describe('AccountDeviceJoinCoordinator', () => {
       {},
       {
         requestTicketChallenge: async () => ({ challenge: ++call === 1 ? CHALLENGE_1 : CHALLENGE_2, expiresAt: NOW + 600_000 }),
-        redeemDeviceTicket: async ({ freshEnvelope }) => {
-          void freshEnvelope
+        redeemDeviceTicket: async ({ envelope }) => {
+          void envelope
           return call === 1
             ? { ok: false as const, error: 'fresh_proof_invalid' as const }
             : { ok: true as const, mode: 'session' as const, deviceId: 'dev-1', freshUntil: NOW + F3_GRACE_MS }

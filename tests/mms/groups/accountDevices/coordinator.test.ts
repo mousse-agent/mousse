@@ -40,25 +40,29 @@ describe('AccountDeviceJoinCoordinator (failure, recovery, stale scope, key_chan
         { requestTicketChallenge, redeemDeviceTicket }
       )
 
-      // 1. Plus fresh proof unavailable (Plus #262 not shipped).
+      // 1. Plus fresh proof unavailable (Plus #262 not shipped): retryable, new challenge on next trigger.
       const first = await coordinator.attemptFirstLink(GROUP, MEMBER)
       expect(first).toMatchObject({
         outcome: 'gate_refused',
         state: 'plus_unreachable',
-        requestNewChallengeOnNextTrigger: false
+        requestNewChallengeOnNextTrigger: true
       })
       expect(redeemDeviceTicket).not.toHaveBeenCalled()
       expect(challenges.verify({ memberId: MEMBER, ticketId: TICKET, challenge: CHALLENGE_1, scope: HELPER_SCOPE, now: NOW }).ok).toBe(true)
       expect(outbox.lastClearReason()).toBeNull()
       expect(outbox.listPending()).toMatchObject([
-        { groupId: GROUP, memberId: MEMBER, ticketId: TICKET, status: 'pending', lastError: 'plus_unreachable', attempts: 0 }
+        { groupId: GROUP, memberId: MEMBER, ticketId: TICKET, status: 'needs_new_challenge', lastError: 'plus_unreachable', attempts: 0 }
       ])
       expect(outbox.readForRedeem(GROUP, MEMBER)).not.toBeNull()
 
-      // No timer and no automatic retry.
+      // No timer and no automatic retry before the next trigger.
       expect(vi.getTimerCount()).toBe(0)
       expect(listFresh).toHaveBeenCalledTimes(1)
       expect(requestTicketChallenge).toHaveBeenCalledTimes(1)
+      expect(await coordinator.attemptFirstLink(GROUP, MEMBER)).toMatchObject({
+        outcome: 'gate_refused',
+        reason: 'awaiting_next_trigger'
+      })
 
       // 2. Recovery on the next trigger without clearing or re-adding the ticket.
       expect(outbox.dispatchTrigger('groups.slots.changed')).toHaveLength(1)
@@ -71,6 +75,7 @@ describe('AccountDeviceJoinCoordinator (failure, recovery, stale scope, key_chan
       })
       expect(listFresh).toHaveBeenNthCalledWith(2, { fresh: CHALLENGE_2 })
       expect(redeemDeviceTicket).toHaveBeenCalledTimes(1)
+      expect(redeemDeviceTicket).toHaveBeenCalledWith(expect.objectContaining({ envelope: 'mousse-plus-fresh-v1-b64url' }))
       expect(challenges.verify({ memberId: MEMBER, ticketId: TICKET, challenge: CHALLENGE_2, scope: HELPER_SCOPE, now: NOW })).toMatchObject({
         ok: false,
         reason: 'challenge_reused'
@@ -114,7 +119,7 @@ describe('AccountDeviceJoinCoordinator (failure, recovery, stale scope, key_chan
     })
   })
 
-  it('clears the outbox and challenges on key_changed from the helper or server', async () => {
+  it('clears the outbox and challenges only on helper key_changed, never on a Groups server answer', async () => {
     const redeemOnHelperKeyChanged = vi.fn(async () => ({
       ok: true as const,
       mode: 'session' as const,
@@ -146,11 +151,123 @@ describe('AccountDeviceJoinCoordinator (failure, recovery, stale scope, key_chan
       outcome: 'server_error',
       error: 'key_changed'
     })
-    expect(serverCase.outbox.listPending()).toHaveLength(0)
-    expect(serverCase.outbox.lastClearReason()).toBe('key_changed')
-    expect(serverCase.challenges.verify({ memberId: MEMBER, ticketId: TICKET, challenge: CHALLENGE_1, scope: HELPER_SCOPE, now: NOW })).toMatchObject({
+    expect(serverCase.outbox.lastClearReason()).toBeNull()
+    expect(serverCase.outbox.listPending()).toHaveLength(1)
+  })
+
+  it('keeps the ticket waiting on helper none without redeeming or unlinking', async () => {
+    const redeemDeviceTicket = vi.fn(async () => ({
+      ok: true as const,
+      mode: 'session' as const,
+      deviceId: 'dev-1',
+      freshUntil: NOW + F3_GRACE_MS
+    }))
+    const { coordinator, outbox, challenges } = setupCoordinator(
+      { listFresh: async () => ({ state: 'none', account: ACCOUNT_A, link: 1 }) },
+      { redeemDeviceTicket }
+    )
+
+    expect(await coordinator.attemptFirstLink(GROUP, MEMBER)).toMatchObject({
+      outcome: 'gate_refused',
+      state: 'no_verified_list',
+      requestNewChallengeOnNextTrigger: false
+    })
+    expect(redeemDeviceTicket).not.toHaveBeenCalled()
+    expect(outbox.lastClearReason()).toBeNull()
+    expect(outbox.listPending()).toMatchObject([
+      { groupId: GROUP, memberId: MEMBER, ticketId: TICKET, status: 'pending', lastError: 'no_verified_list' }
+    ])
+    expect(challenges.verify({ memberId: MEMBER, ticketId: TICKET, challenge: CHALLENGE_1, scope: HELPER_SCOPE, now: NOW }).ok).toBe(true)
+  })
+
+  it.each(['invalid_challenge', 'bad_request'] as const)(
+    'treats helper %s as terminal for this attempt with no automatic retry and no unlink',
+    async (helperState) => {
+      const redeemDeviceTicket = vi.fn(async () => ({
+        ok: true as const,
+        mode: 'session' as const,
+        deviceId: 'dev-1',
+        freshUntil: NOW + F3_GRACE_MS
+      }))
+      const { coordinator, outbox } = setupCoordinator(
+        { listFresh: async () => ({ state: helperState, account: ACCOUNT_A, link: 1 }) },
+        { redeemDeviceTicket }
+      )
+
+      expect(await coordinator.attemptFirstLink(GROUP, MEMBER)).toMatchObject({
+        outcome: 'gate_refused',
+        state: helperState,
+        requestNewChallengeOnNextTrigger: false
+      })
+      expect(redeemDeviceTicket).not.toHaveBeenCalled()
+      expect(outbox.lastClearReason()).toBeNull()
+      expect(outbox.listPending()).toMatchObject([
+        { groupId: GROUP, memberId: MEMBER, ticketId: TICKET, status: 'denied', lastError: helperState }
+      ])
+      expect(outbox.readForRedeem(GROUP, MEMBER)).toBeNull()
+      expect(outbox.dispatchTrigger('groups.slots.changed')).toHaveLength(0)
+    }
+  )
+
+  it('drops the offer on server access_denied without unlinking', async () => {
+    const { coordinator, outbox } = setupCoordinator(
+      {},
+      { redeemDeviceTicket: async () => ({ ok: false as const, error: 'access_denied' as const }) }
+    )
+
+    expect(await coordinator.attemptFirstLink(GROUP, MEMBER)).toMatchObject({
+      outcome: 'server_error',
+      error: 'access_denied',
+      disposition: { state: 'access_denied', retryable: false, keepPending: false, clearOutbox: false }
+    })
+    expect(outbox.lastClearReason()).toBeNull()
+    expect(outbox.listPending()).toMatchObject([
+      { groupId: GROUP, memberId: MEMBER, ticketId: TICKET, status: 'denied', lastError: 'access_denied' }
+    ])
+    expect(outbox.readForRedeem(GROUP, MEMBER)).toBeNull()
+    expect(outbox.dispatchTrigger('groups.slots.changed')).toHaveLength(0)
+  })
+
+  it('requests a new challenge on the next trigger after server fresh_proof_invalid on redeem', async () => {
+    let call = 0
+    const listFresh = vi.fn(async () => freshOk())
+    const requestTicketChallenge = vi.fn(async () => ({
+      challenge: ++call === 1 ? CHALLENGE_1 : CHALLENGE_2,
+      expiresAt: NOW + 600_000
+    }))
+    const redeemDeviceTicket = vi.fn(async () =>
+      call === 1
+        ? { ok: false as const, error: 'fresh_proof_invalid' as const }
+        : { ok: true as const, mode: 'session' as const, deviceId: 'dev-1', freshUntil: null }
+    )
+    const { coordinator, outbox, challenges } = setupCoordinator(
+      { listFresh },
+      { requestTicketChallenge, redeemDeviceTicket }
+    )
+
+    expect(await coordinator.attemptFirstLink(GROUP, MEMBER)).toMatchObject({
+      outcome: 'server_error',
+      error: 'fresh_proof_invalid',
+      disposition: { state: 'fresh_proof_invalid', requestNewChallengeOnNextTrigger: true, clearOutbox: false }
+    })
+    expect(outbox.lastClearReason()).toBeNull()
+    expect(challenges.verify({ memberId: MEMBER, ticketId: TICKET, challenge: CHALLENGE_1, scope: HELPER_SCOPE, now: NOW }).ok).toBe(true)
+    expect(await coordinator.attemptFirstLink(GROUP, MEMBER)).toMatchObject({
+      outcome: 'gate_refused',
+      reason: 'awaiting_next_trigger'
+    })
+
+    expect(outbox.dispatchTrigger('groups.slots.changed')).toHaveLength(1)
+    expect(await coordinator.attemptFirstLink(GROUP, MEMBER)).toEqual({
+      outcome: 'redeemed',
+      deviceId: 'dev-1',
+      mode: 'session',
+      freshUntil: null
+    })
+    expect(listFresh).toHaveBeenNthCalledWith(2, { fresh: CHALLENGE_2 })
+    expect(challenges.verify({ memberId: MEMBER, ticketId: TICKET, challenge: CHALLENGE_2, scope: HELPER_SCOPE, now: NOW })).toMatchObject({
       ok: false,
-      reason: 'challenge_missing'
+      reason: 'challenge_reused'
     })
   })
 })
