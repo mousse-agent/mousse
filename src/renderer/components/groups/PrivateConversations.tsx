@@ -3,6 +3,7 @@ import { useStore } from 'zustand'
 import { joinGroupHistory, type GroupHistory } from '../../../shared/groupHistory'
 import type { ApprovalCard, GroupAudience, GroupReplier, GroupRequest, PrivateConversation, PrivateWith } from '../../../shared/groupPermissions'
 import { isGroupMessageText } from '../../../shared/groups'
+import { expandComposerQuotes } from '../../lib/composerQuotes'
 import { ArrowLeft, Lock, UserPlus, X } from '../../lib/icons'
 import { changePermissions, isRefusal, permissionCall, permissionsChanged, useApprovals, useGroupRead, useOffered, usePrivateHere, usePrivateList } from '../../stores/groupPermissions'
 import type { GroupView } from '../../stores/groupsStore'
@@ -86,7 +87,7 @@ export function useNewPrivate(chat: ProfileChat, view: GroupView, under?: string
   if (!offered && !to) return undefined
 
   async function send() {
-    if (!offered || !to || !chosen || !someone || !audience || audience.unconfirmed || sending || !isGroupMessageText(text)) return
+    if (!offered || !to || !chosen || !someone || !audience || audience.unconfirmed || sending || !isGroupMessageText(expandComposerQuotes(text))) return
     setSending(true)
     setProblem('')
     forgetChanged(id)

@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { createStore } from 'zustand/vanilla'
 import type { GroupReceipt } from '../../shared/groups'
 import type { GroupAudience, GroupPermissionCalls, PrivateConversation, PrivateWith } from '../../shared/groupPermissions'
+import { expandComposerQuotes } from '../lib/composerQuotes'
 import { afterSave, draftText, joinDrafts, selectedIds, channelBots, type GroupDraft, type GroupEdit } from '../components/groups/groupMentions'
 import type { Outgoing } from './groupOutbox'
 import { isRefusal, onPermissionsForgotten, permissionCall, permissionsChanged } from './groupPermissions'
@@ -136,15 +137,16 @@ export function privateChat(chat: ProfileChat, conversationId: string) {
       if (draftText(draft) !== text) return
       const { groupId } = view.group
       const mentions = picked(view, draft)
-      const same = JSON.stringify([text, mentions])
+      const words = expandComposerQuotes(text)
+      const same = JSON.stringify([words, mentions])
       const before = tried.get(id)
       // With the readers it was first written for: the service knows a message by all of it.
       const message =
         before?.same === same && !list(id).some((m) => m.input.clientMessageId === before.message.clientMessageId)
           ? before.message
-          : { groupId, conversationId, clientMessageId: messageId(), text, mentions, audienceVersion: audience.version }
+          : { groupId, conversationId, clientMessageId: messageId(), text: words, mentions, audienceVersion: audience.version }
       tried.set(id, { same, message })
-      const input = { groupId, channelId: view.channel.channelId, clientMessageId: message.clientMessageId, text, mentions }
+      const input = { groupId, channelId: view.channel.channelId, clientMessageId: message.clientMessageId, text: words, mentions }
       chat.setDraft(id, '')
       usePrivate.setState((s) => ({ changed: new Map([...s.changed].filter(([k]) => k !== id)) }))
       put(id, [
@@ -208,7 +210,7 @@ export async function startPrivate(
   if (!draft) return { refused: 'invalid_request' }
   const { groupId } = view.group
   const { channelId } = view.channel
-  const what = { groupId, channelId, ...to, text: draftText(draft), mentions: picked(view, draft), ...(under ? { under } : {}) }
+  const what = { groupId, channelId, ...to, text: expandComposerQuotes(draftText(draft)), mentions: picked(view, draft), ...(under ? { under } : {}) }
   const same = JSON.stringify(what)
   const before = starting.get(id)
   const input = before?.same === same ? before.input : { ...what, clientMessageId: messageId(), audienceVersion: audience.version }

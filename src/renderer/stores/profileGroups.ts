@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { createStore } from 'zustand/vanilla'
 import { joinGroupHistory, type GroupHistory } from '../../shared/groupHistory'
+import { expandComposerQuotes } from '../lib/composerQuotes'
 import { GROUP_CACHED, GROUP_CHAT_METHODS, GROUP_SENT_IDS, GROUP_TRANSFER_METHODS, GROUP_TRUST_METHODS, isGroupMessageText } from '../../shared/groups'
 import type {
   GroupCachedInput,
@@ -696,7 +697,9 @@ function conversation(
      */
     async send(view: GroupView, text: string, anyway = false) {
       const { group, channel } = view
-      if (!current(view) || (channel.adminsOnly && group.role === 'member') || !isGroupMessageText(text)) return
+      // The box holds a short pill for each quote; the message carries the quoted words.
+      const words = expandComposerQuotes(text)
+      if (!current(view) || (channel.adminsOnly && group.role === 'member') || !isGroupMessageText(words)) return
       const id = key(view)
       // Pressed twice, or while the last one is still being saved.
       if (saving.has(id)) return
@@ -706,11 +709,11 @@ function conversation(
       const mentions = typeof draft === 'string' ? [] : [...selectedIds(draft, channelBots(view))].sort()
       if (mentions.length > MAX_MENTIONS) return
       const before = tried.get(id)?.input
-      const input: GroupSend = before?.text === text && before.mentions.join() === mentions.join() ? before : {
+      const input: GroupSend = before?.text === words && before.mentions.join() === mentions.join() ? before : {
         groupId: group.groupId,
         channelId: channel.channelId,
         clientMessageId: messageId(),
-        text,
+        text: words,
         mentions,
         ...(recovers() ? { createdAt: Date.now() } : {})
       }
