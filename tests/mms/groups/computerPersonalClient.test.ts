@@ -530,4 +530,129 @@ describe('ComputerPersonalClient (asking side A)', () => {
     await expect(domains.dispatch(localCtx, 'groups.computers.list', {})).resolves.toMatchObject({ account: ACCOUNT_1 })
     t.client.close()
   })
+
+  it('ignores a late negative answer from a pre-disconnect probe after reconnect probe succeeds', async () => {
+    const t = makeRig()
+    const oldProbe = Promise.withResolvers<number | undefined>()
+    const newProbe = Promise.withResolvers<number | undefined>()
+    let bProbes = 0
+    t.listVersion.mockImplementation((node) => {
+      if (node !== t.nodeB) return Promise.resolve(undefined)
+      bProbes++
+      return bProbes === 1 ? oldProbe.promise : newProbe.promise
+    })
+    t.client.start()
+    await t.client.listComputers()
+    expect(bProbes).toBe(1)
+
+    // Disconnect and reconnect while the first probe is still in flight.
+    t.onlineMap.set(t.nodeB, false)
+    t.notifyStatus(t.nodeB)
+    t.onlineMap.set(t.nodeB, true)
+    t.notifyStatus(t.nodeB)
+    await t.client.listComputers()
+    expect(bProbes).toBe(2)
+
+    // New probe succeeds first, then old probe fails late: B must stay offered.
+    newProbe.resolve(1)
+    await vi.waitFor(async () => {
+      const listed = await t.client.listComputers()
+      const b = listed.computers.find((c) => c.node === t.nodeB)
+      expect(b).toMatchObject({ offline: false })
+      expect(b?.probing).toBeUndefined()
+    })
+    t.emitChanged.mockClear()
+    oldProbe.resolve(undefined)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const finalListed = await t.client.listComputers()
+    expect(finalListed.computers.find((c) => c.node === t.nodeB)).toMatchObject({ offline: false })
+    expect(finalListed.computers.find((c) => c.node === t.nodeB)?.probing).toBeUndefined()
+    expect(t.emitChanged).not.toHaveBeenCalled()
+    t.client.close()
+  })
+
+  it('clears a recovered recent outcome when the computer is unlinked with no pending add or cache left', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mousse-comp-outcome-unlink-'))
+    tempDirs.push(dir)
+    const filePath = join(dir, 'pending-computer-adds.json')
+    const nodeB = newId('node') as NodeId
+    filePendingComputerAddStore(filePath).save([{
+      v: 1,
+      profileId: 'prof-1',
+      account: ACCOUNT_1,
+      node: nodeB,
+      device: 'comp-b',
+      pairing: 'pair-b1',
+      request: baseRequest('op-recover-unlink'),
+      createdAt: 1,
+      state: 'unknown'
+    }])
+
+    const t = makeRig({ filePath })
+    t.peers.set(nodeB, { device: 'comp-b', pairing: 'pair-b1' })
+    t.onlineMap.set(nodeB, true)
+    t.computers.push({ node: nodeB, name: 'AGIbook' })
+    t.call.mockResolvedValueOnce({ ok: true, result: { state: 'added', botId } })
+    t.client.start()
+    await vi.waitFor(() => {
+      expect(t.fileStore.load()).toEqual([])
+      expect(t.client.listPending(groupId).outcomes.map((o) => o.opId)).toEqual(['op-recover-unlink'])
+    })
+
+    // Only the recent outcome remains (no list/offer cache, no pending add). Unlinking B must drop it.
+    t.emitChanged.mockClear()
+    t.peers.delete(nodeB)
+    t.notifyAccount()
+    expect(t.client.listPending(groupId).outcomes).toEqual([])
+    expect(t.emitChanged).toHaveBeenCalled()
+    t.client.close()
+  })
+
+  it.each(['sign-out', 'account-switch', 'unlink'] as const)(
+    'clears outcomes-only state and emits change on %s',
+    async (event) => {
+      const dir = mkdtempSync(join(tmpdir(), `mousse-comp-outcome-${event}-`))
+      tempDirs.push(dir)
+      const filePath = join(dir, 'pending-computer-adds.json')
+      const nodeB = newId('node') as NodeId
+      filePendingComputerAddStore(filePath).save([{
+        v: 1,
+        profileId: 'prof-1',
+        account: ACCOUNT_1,
+        node: nodeB,
+        device: 'comp-b',
+        pairing: 'pair-b1',
+        request: baseRequest(`op-${event}`),
+        createdAt: 1,
+        state: 'unknown'
+      }])
+
+      const t = makeRig({ filePath })
+      t.peers.set(nodeB, { device: 'comp-b', pairing: 'pair-b1' })
+      t.onlineMap.set(nodeB, true)
+      t.computers.push({ node: nodeB, name: 'AGIbook' })
+      t.call.mockResolvedValueOnce({ ok: true, result: { state: 'added', botId } })
+      t.client.start()
+      await vi.waitFor(() => {
+        expect(t.fileStore.load()).toEqual([])
+        expect(t.client.listPending(groupId).outcomes).toHaveLength(1)
+      })
+
+      t.emitChanged.mockClear()
+      if (event === 'sign-out') {
+        t.setAccount(undefined, true)
+        expect(t.emitChanged).toHaveBeenCalled()
+        t.setAccount(ACCOUNT_1, true)
+      } else if (event === 'account-switch') {
+        t.setAccount(ACCOUNT_2, true)
+        expect(t.emitChanged).toHaveBeenCalled()
+      } else {
+        t.peers.delete(nodeB)
+        t.notifyAccount()
+        expect(t.emitChanged).toHaveBeenCalled()
+      }
+      expect(t.client.listPending(groupId).outcomes).toEqual([])
+      t.client.close()
+    }
+  )
 })
