@@ -673,6 +673,11 @@
     flex-basis: 190px;
   }
 
+  /* Two buttons go under it together. */
+  .pr-head-strip-text:has(+ * + *) {
+    flex-basis: calc(100% - 26px);
+  }
+
   .pr-head-strip-text + * {
     margin-left: auto;
   }
