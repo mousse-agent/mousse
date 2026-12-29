@@ -347,6 +347,8 @@ try {
   await check('her own message in a channel she left at once counts nowhere', async () => {
     await desktop.openChannel(HOME, 'general')
     await desktop.write('general', 'The oven is here.')
+    // This computer has no keyring to keep the message until it is sent, so the app asks first.
+    await desktop.click('Send anyway')
     await desktop.openChannel(HOME, 'design')
     await counted('The oven is here.', '', 'her own message')
     await desktop.click('Collapse ' + HOME)
