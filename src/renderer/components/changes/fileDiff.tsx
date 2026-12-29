@@ -42,12 +42,12 @@ const UNIFIED_GUTTER = `
 }
 `
 
-/** How a diff is drawn: hunks with "more lines" between them, a changed word marked in its line. */
-export function diffDrawing({ themeType, split, wrap = false }: { themeType: 'light' | 'dark'; split: boolean; wrap?: boolean }) {
+/** How a diff is drawn: hunks with "more lines" between them, a changed word marked in its line. `background` is as in `diffSurfaceStyle`. */
+export function diffDrawing({ themeType, split, wrap = false, background }: { themeType: 'light' | 'dark'; split: boolean; wrap?: boolean; background?: string }) {
   return {
     theme: { dark: 'github-dark', light: 'github-light' } as const,
     themeType,
-    unsafeCSS: diffUnsafeCSS(themeType) + NO_LIGATURES + (split ? '' : UNIFIED_GUTTER),
+    unsafeCSS: diffUnsafeCSS(themeType, background) + NO_LIGATURES + (split ? '' : UNIFIED_GUTTER),
     diffStyle: split ? ('split' as const) : ('unified' as const),
     disableFileHeader: true,
     hunkSeparators: 'line-info' as const,

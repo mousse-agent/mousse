@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import type { RemarkSend, ReviewLineComment, ReviewVerdict } from '../../shared/pullRequestRemarks'
 import { pullRequestIdentityKey, type PullRequestIdentity } from '../../shared/pullRequests'
 import type { LineAnchor } from '../components/pullRequestFiles/lineComments'
+import { ipcErrorLine } from '../lib/errorText'
 import { useAppStore } from './appStore'
 
 /**
@@ -186,18 +187,19 @@ export const forgetFailure = (key: string, place: string): void => {
 }
 
 /**
- * Sends what was written at `place`, one sending at a time. `send` resolves with why it was refused. The words are only
+ * Sends what was written at `place`, one sending at a time. `send` names it with `begin` once it asks the host: what
+ * failed before that was never tried. It resolves with why it was refused. The words are only
  * taken away (`sent`) once the host has them; until then they stay, whatever happens. Resolves with whether it was sent.
  */
-export async function sendDraft(key: string, place: string, words: string, send: (send: RemarkSend) => Promise<string | null>, sent: (draft: PageDraft) => Partial<PageDraft>, after: readonly string[] = []): Promise<boolean> {
+export async function sendDraft(key: string, place: string, words: string, send: (begin: () => RemarkSend) => Promise<string | null>, sent: (draft: PageDraft) => Partial<PageDraft>, after: readonly string[] = []): Promise<boolean> {
   const state = usePullRequestDrafts.getState().sending[placeKey(key, place)]
   if (state && state.failed === null) return false
   setSending(key, place, { failed: null })
   let failed: string | null
   try {
-    failed = await send(beginSend(key, place, words, after))
+    failed = await send(() => beginSend(key, place, words, after))
   } catch (error) {
-    failed = error instanceof Error ? error.message : String(error)
+    failed = ipcErrorLine(error)
   }
   setSending(key, place, failed === null ? null : { failed: failed || 'It was not sent.' })
   if (failed !== null) return false

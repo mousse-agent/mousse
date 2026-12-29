@@ -93,6 +93,8 @@ const LINE_BUTTON = `
 }
 `
 
+/** What the diff stands on: the panel itself. */
+const GROUND = 'var(--pane-surface, var(--bg-primary))'
 /** Room above a line that was gone to. */
 const ABOVE = 96
 const NO_SIDES = { original: null, modified: null }
@@ -155,6 +157,7 @@ export function PullRequestFileDiff({
   const [chosen, setChosen] = useState<{ from: LinePlace; to: LinePlace } | null>(null)
   /** The comment whose form was opened here last. */
   const [opened, setOpened] = useState<string | null>(null)
+  const forgetOpened = useCallback((id: string) => setOpened((now) => (now === id ? null : now)), [])
   const hovered = useRef<LinePlace | null>(null)
   const range = useMemo(() => (chosen && metadata ? commentRange(file, metadata, chosen.from, chosen.to) : null), [chosen, metadata, file])
   const write = (at: LineRange): boolean => {
@@ -170,10 +173,11 @@ export function PullRequestFileDiff({
 
   // The options stay the same objects, since other ones draw the whole diff again.
   const act = useRef({ pick: (_picked: SelectedLineRange | null, _write?: boolean): void => undefined, enter: (_line: OnDiffLineEnterLeaveProps): void => undefined })
+  const drawing = useMemo(() => diffDrawing({ themeType, split, wrap, background: GROUND }), [themeType, split, wrap])
   const options = useMemo(() => ({
-    ...diffDrawing({ themeType, split, wrap }),
+    ...drawing,
     ...(commenting ? {
-      unsafeCSS: diffDrawing({ themeType, split, wrap }).unsafeCSS + LINE_BUTTON,
+      unsafeCSS: drawing.unsafeCSS + LINE_BUTTON,
       enableGutterUtility: true,
       enableLineSelection: true,
       onGutterUtilityClick: (picked: SelectedLineRange) => act.current.pick(picked, true),
@@ -189,7 +193,7 @@ export function PullRequestFileDiff({
       drawn.current = { node, diff }
       setReady(true)
     }
-  }), [themeType, split, wrap, commenting])
+  }), [drawing, commenting])
 
   const root = () => scroller?.getRoot() as HTMLElement | undefined
   /** Scrolls so that a line is `below` pixels under the top; false when the diff has no such line. */
@@ -264,7 +268,7 @@ export function PullRequestFileDiff({
   }, [scroller, metadata, settled])
 
   // Not seen at its top on the way to where it was left.
-  const style = useMemo<CSSProperties>(() => ({ ...diffSurfaceStyle(themeType, 'var(--pane-surface, var(--bg-primary))'), visibility: settled ? undefined : 'hidden' }), [themeType, settled])
+  const style = useMemo<CSSProperties>(() => ({ ...diffSurfaceStyle(themeType, GROUND), visibility: settled ? undefined : 'hidden' }), [themeType, settled])
   const form = opened === null ? undefined : pending.find((line) => line.id === opened && line.open && !line.lostIn)
   const focused = focusedHunk === null ? undefined : hunks[focusedHunk]
   const lit: LineRange | null = range ?? (form ? { side: sideOf(form), start: form.startLine ?? form.line, end: form.line }
@@ -338,11 +342,17 @@ export function PullRequestFileDiff({
     <div className="pr-file-remark">
       {annotation.kind === 'thread' ? <ThreadView thread={annotation.thread} now={now} inDiff={inDiff} />
         : annotation.kind === 'taken' ? <TakenLine id={annotation.id} />
-          : <LineComment id={annotation.id} inDiff={inDiff} fresh={annotation.id === opened} />}
+          : <LineComment id={annotation.id} inDiff={inDiff} fresh={annotation.id === opened} onMoved={forgetOpened} />}
     </div>
   )
   return (
     <>
+      {sides && content.error && (
+        <div className="changes-card-note pr-file-stale" role="alert">
+          <span title={content.error}>Couldn't load the newest changes</span>
+          <button type="button" className="changes-link" onClick={content.retry}>Retry</button>
+        </div>
+      )}
       {instead || !metadata || !canDraw ? instead : (
         <FileDiff
           key={themeType}

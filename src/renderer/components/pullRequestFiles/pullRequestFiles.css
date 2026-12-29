@@ -396,6 +396,17 @@
   padding: 14px 16px;
 }
 
+/* What is shown is older than the pull request: said wherever the file is scrolled to. */
+.pr-file-stale.changes-card-note {
+  position: sticky;
+  z-index: 3;
+  top: 0;
+  left: 0;
+  padding-block: 8px;
+  border-bottom: 1px solid var(--ui-line);
+  background: var(--pane-surface, var(--bg-primary));
+}
+
 /* ---------- comments on lines ---------- */
 
 .pr-file-remark {
@@ -434,6 +445,10 @@
   margin: 0 4px 8px;
 }
 
+.pr-line-form > .pr-line-lost {
+  padding: 6px 4px 10px;
+}
+
 .pr-write.pr-line-write {
   flex-direction: column;
   align-items: stretch;
@@ -445,10 +460,6 @@
 .pr-line-write > :is(.pr-write-text, .pr-write-preview) {
   flex: none;
   width: 100%;
-.pr-line-form > .pr-line-lost {
-  padding: 6px 4px 10px;
-}
-
   min-height: 68px;
   padding: 8px 10px;
   border-radius: var(--ui-row-radius);
@@ -483,30 +494,17 @@
   margin-left: auto;
 }
 
-.pr-line-lost {
-  margin: 0;
-  padding: 8px 12px 0;
-  color: var(--text-secondary);
-  font-size: 12px;
-}
-
-.pr-file-rest {
-  padding: 14px 4px 24px;
-}
-
 .pr-file-remark > .pr-thread > .pr-code:first-child {
   padding-top: 8px;
 }
 
-.pr-file-rest-title {
+.pr-line-lost {
   display: flex;
   gap: 7px;
-  margin: 0 12px 4px;
-  font-size: 12.5px;
-  font-weight: 600;
-}
-
-/* ---------- pictures ---------- */
+  margin: 0;
+  padding: 8px 12px 0;
+  color: var(--text-secondary);
+  font-size: 12px;
   line-height: 18px;
 }
 
@@ -522,6 +520,19 @@
   gap: 5px;
   color: var(--text-secondary);
   font-size: 12px;
+}
+
+.pr-file-rest {
+  padding: 14px 4px 24px;
+}
+
+.pr-file-rest-title {
+  margin: 0 12px 4px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+/* ---------- pictures ---------- */
 
 .pr-pictures {
   display: grid;

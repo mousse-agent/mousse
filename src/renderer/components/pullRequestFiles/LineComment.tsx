@@ -30,9 +30,11 @@ function Lost({ line }: { line: PendingLineComment }) {
 }
 
 /** The form of a comment on lines: Write or Preview, dictation, and what to do with it. */
-function LineForm({ line, focus, note, busy, actions, onSend, onLeave }: {
+function LineForm({ line, focus, onMoved, note, busy, actions, onSend, onLeave }: {
   line: PendingLineComment
   focus: boolean
+  /** It goes, perhaps to stand elsewhere, while the person is not in it. */
+  onMoved: () => void
   note: ReactNode
   busy: boolean
   actions: ReactNode
@@ -46,7 +48,10 @@ function LineForm({ line, focus, note, busy, actions, onSend, onLeave }: {
   // The keys go on in the file once the form is gone.
   useLayoutEffect(() => {
     const box = form.current
-    return () => { if (box?.contains(document.activeElement)) box.closest<HTMLElement>('.pr-file')?.focus({ preventScroll: true }) }
+    return () => {
+      if (box?.contains(document.activeElement)) box.closest<HTMLElement>('.pr-file')?.focus({ preventScroll: true })
+      else onMoved()
+    }
   }, [])
   const change = (body: string) => {
     forgetFailure(draft, linePlace(line.id))
@@ -93,11 +98,12 @@ function LineForm({ line, focus, note, busy, actions, onSend, onLeave }: {
 }
 
 /** A comment on lines that is not sent: its form while it is written, then as it will read. */
-export const LineComment = memo(function LineComment({ id, inDiff, fresh }: {
+export const LineComment = memo(function LineComment({ id, inDiff, fresh, onMoved }: {
   id: string
   inDiff: 'line' | 'file'
   /** Its form was opened just now, and takes the keys. */
   fresh: boolean
+  onMoved: (id: string) => void
 }) {
   const { draft, actions, viewer } = useRemarkTools()
   const line = usePageDraft(draft, ({ lines }) => lines.find((candidate) => candidate.id === id))
@@ -116,7 +122,7 @@ export const LineComment = memo(function LineComment({ id, inDiff, fresh }: {
     // On the commit it was written on, whose lines these are.
     const sent = await sendDraft(
       draft, linePlace(id), body,
-      (send) => actions.change({ type: 'review', verdict: 'comment', body: '', head, comments: [{ path, line: last, ...(startLine ? { startLine } : {}), side, body }], send }, undefined, () => true),
+      (begin) => actions.change({ type: 'review', verdict: 'comment', body: '', head, comments: [{ path, line: last, ...(startLine ? { startLine } : {}), side, body }], send: begin() }, undefined, () => true),
       ({ lines }) => ({ lines: lines.filter((other) => other.id !== id) })
     )
     if (sent) linesTaken(draft, [line])
@@ -136,6 +142,7 @@ export const LineComment = memo(function LineComment({ id, inDiff, fresh }: {
       <LineForm
         line={line}
         focus={editing || fresh}
+        onMoved={() => onMoved(id)}
         busy={busy}
         note={<>{place}{lost}{failed && <p className="pr-panel-error" role="alert">Your comment is still here. {failed}</p>}</>}
         onSend={line.open ? add : keep}

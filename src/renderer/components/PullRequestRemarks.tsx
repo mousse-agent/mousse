@@ -489,7 +489,7 @@ function ThreadReply({ thread, onResolve }: { thread: ActivityThread; onResolve:
   const to = thread.root.inReplyTo ?? thread.root.id
   const send = () => {
     if (!actions || !text.trim()) return
-    void sendDraft(draft, place, text, (sending) => actions.change({ type: 'reply', to, body: text, send: sending }, undefined, () => true),
+    void sendDraft(draft, place, text, (begin) => actions.change({ type: 'reply', to, body: text, send: begin() }, undefined, () => true),
       ({ replies }) => { const { [thread.key]: held, ...others } = replies; return held === text ? { replies: others } : {} })
   }
   return (

@@ -49,7 +49,7 @@ export function CommentDock({ of }: { of: { kind: 'pull'; page: PullRequestDetai
   }
   const send = async (): Promise<boolean> => {
     if (busy || !written) return false
-    const sent = await sendDraft(draft, 'comment', text, (sending) => actions.change({ type: 'comment', body: text, send: sending }, undefined, () => true), (held) => (held.text === text ? { text: '' } : {}))
+    const sent = await sendDraft(draft, 'comment', text, (begin) => actions.change({ type: 'comment', body: text, send: begin() }, undefined, () => true), (held) => (held.text === text ? { text: '' } : {}))
     if (sent) setPreview(false)
     return sent
   }
@@ -157,7 +157,7 @@ function ReviewMenu({ page, label }: { page: PullRequestDetail; label?: string }
     let went = ready
     const sent = await sendDraft(
       draft, 'review', JSON.stringify([chosen, text, ready.map(({ id, body }) => [id, body])]),
-      async (sending) => {
+      async (begin) => {
         let head = page.headSha
         if (ready.length > 0) {
           // After a push the lines are looked for first. A comment that can't go is said before anything is sent.
@@ -166,7 +166,7 @@ function ReviewMenu({ page, label }: { page: PullRequestDetail; label?: string }
           if (went.length < ready.length) return `The code under ${counted(ready.length - went.length, 'comment')} changed in a later push. Send it again to leave ${ready.length - went.length === 1 ? 'that one' : 'those'} out.`
         }
         const comments = went.map(({ path, line, startLine, side, body }) => ({ path, line, ...(startLine ? { startLine } : {}), side, body }))
-        return actions.change({ type: 'review', verdict: chosen, body: text, head, comments, send: sending }, undefined, () => true)
+        return actions.change({ type: 'review', verdict: chosen, body: text, head, comments, send: begin() }, undefined, () => true)
       },
       (held) => ({ ...(held.text === text ? { text: '' } : {}), verdict: 'comment', lines: held.lines.filter((line) => !went.some(({ id, body }) => id === line.id && body === line.body)) }),
       ready.map(({ id }) => linePlace(id))
