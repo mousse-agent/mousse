@@ -200,7 +200,9 @@ function Window({ id }: { id: string }) {
 }
 const badges = () => [...host.querySelectorAll('[data-message-id="m1"] .group-reaction')].map((b) => [b.getAttribute('aria-label'), b.getAttribute('aria-pressed')])
 const until = (check: () => void) => act(() => vi.waitFor(check))
-const press = (name: string) => act(async () => host.querySelector<HTMLElement>(`[data-message-id="m1"] [aria-label="${name}"]`)!.click())
+// Read, not selected: jsdom does not find an emoji in a selector.
+const press = (name: string) =>
+  act(async () => [...host.querySelectorAll<HTMLElement>('[data-message-id="m1"] button')].find((b) => b.getAttribute('aria-label') === name)!.click())
 
 it('follows the reactions of others in the open channel, sets one from the picker, and takes a failed one back', async () => {
   const sample = atlasChat(atlas(), { messages: [{ messageId: 'm1', sequence: '1', memberId: 'sam', text: 'Posters are up' }] })

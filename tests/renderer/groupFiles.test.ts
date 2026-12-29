@@ -37,7 +37,8 @@ function setup() {
       return { fileId }
     }
     if (method === 'groups.files.write') {
-      staged.get(input.fileId)!.bytes.push(...Buffer.from(input.data, 'base64'))
+      const { bytes } = staged.get(input.fileId)!
+      for (const byte of Buffer.from(input.data, 'base64')) bytes.push(byte)
       return { offset: '0', complete: false }
     }
     if (method === 'groups.files.unstage') return gone.push(input.fileId), {}
