@@ -394,8 +394,8 @@ const editOutputs = {
   'groups.join.cancel': (v) => joinResult(v) || exact({ ...joinOp, state: (s) => s === 'retry' })(v)
 } satisfies Record<keyof GroupEditCalls, Rule>
 
-/** What Spaces takes as a reaction: at most 32 bytes, without ASCII, spaces or control characters. */
-const emoji: Rule = (v) => typeof v === 'string' && v.length > 0 && Buffer.byteLength(v) <= 32 && !/[\x00-\x7f\s\p{Cc}\p{Cs}]/u.test(v)
+/** What Spaces takes as a reaction: at most 32 bytes, without ASCII letters or digits, spaces or control characters. */
+const emoji: Rule = (v) => typeof v === 'string' && v.length > 0 && Buffer.byteLength(v) <= 32 && !/[A-Za-z0-9\s\p{Cc}\p{Cs}]/u.test(v)
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 // Only for what is sent: a server that knows newer emoji than this app must not make a whole answer unreadable.
 const oneEmoji: Rule = (v) => emoji(v) && [...graphemes.segment(v as string)].length === 1
@@ -595,12 +595,13 @@ const fileInputs: Record<GroupFileMethod, Rule> = {
 export const validFileInput = <M extends GroupFileMethod>(method: M, value: unknown): value is GroupFileCalls[M][0] =>
   Object.hasOwn(fileInputs, method) && fileInputs[method](value)
 
-const uploadStart = exact({ uploadId, offset: isGroupFileSize })
+const uploadStart = exact({ uploadId, offset: isGroupFileSize }, { complete: flag })
 const uploadPart = exact({ uploadId, offset: isGroupFileSize, complete: flag })
 const fileBytes = exact({ offset: isGroupFileSize, size: isGroupFileSize, sha256, data: base64, more: flag })
 /** Where an upload stands. The client may have more of it than was sent now, never more than there is. */
 export const validUploadStart = (v: unknown, size: string): v is { uploadId: string; offset: string } =>
-  uploadStart(v) && Number((v as { offset: string }).offset) <= Number(size)
+  uploadStart(v) && Number((v as { offset: string }).offset) <= Number(size) &&
+  ((v as { complete?: boolean }).complete ?? (v as { offset: string }).offset === size) === ((v as { offset: string }).offset === size)
 /** The answer to a piece that ended at `end`. */
 export const validUploadPart = (v: unknown, upload: string, end: number, size: string): boolean =>
   uploadPart(v) && (v as { uploadId: string }).uploadId === upload && Number((v as { offset: string }).offset) === end &&

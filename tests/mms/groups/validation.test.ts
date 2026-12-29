@@ -209,12 +209,30 @@ describe('Sends found on a page', () => {
   })
 })
 
+it('reads messages with any file the server takes, and none whose list is not whole or in order', () => {
+  const file = { index: 0, name: 'plan (1).pdf', type: 'application/pdf', size: '12', sha256: 'a'.repeat(64) }
+  const read = (files: unknown, more = {}) =>
+    validReply('groups.open', channel, { ...channel, head: '1', messages: [{ ...message, sequence: '1', files, ...more }] })
+  expect(read([file, { ...file, index: 1, name: 'é…🏗️', type: 'x-odd/("quoted")' }])).toBe(true)
+  expect(read([file], { fallback: true })).toBe(true)
+  for (const wrong of [{ index: 1 }, { name: '../a' }, { name: 'a\\b' }, { name: '' }, { type: 'pdf' }, { type: 'a/b/c' }, { type: 'text/plain;charset=x' }, { size: '-1' }, { size: 12 }, { sha256: 'a' }, { path: 'C:/plans' }])
+    expect(read([{ ...file, ...wrong }]), JSON.stringify(wrong)).toBe(false)
+  expect(read([])).toBe(false)
+  expect(read([file], { fallback: false })).toBe(false)
+})
+
 it('takes only reactions of the messages asked about, one per person, and only emoji', () => {
   const { messageId } = message
   const mine = { messageId, version: '3', reactions: [{ emoji: '👍🏽', memberIds: [memberId] }] }
   const read = (messages: unknown[]) => validReply('groups.reactions', { ...channel, messageIds: [messageId] }, { ...channel, messages })
   expect(read([mine])).toBe(true)
   expect(read([])).toBe(true)
+  // Another client's odd choice, which the server took, must not hide everybody's reactions.
+  for (const emoji of ['!', '*️⃣', 'é']) expect(read([{ ...mine, reactions: [{ emoji, memberIds: [memberId] }] }])).toBe(true)
+  const other = { messageId: botA, version: '1', reactions: [{ emoji: '*️⃣', memberIds: [memberId] }, { emoji: '❤️', memberIds: [botA] }] }
+  const both = (messages: unknown[]) => validReply('groups.reactions', { ...channel, messageIds: [messageId, botA] }, { ...channel, messages })
+  expect(both([mine, other])).toBe(true)
+  expect(both([mine, { ...other, reactions: [{ emoji: 'ok', memberIds: [memberId] }] }])).toBe(false)
   for (const wrong of [
     { messageId: botA },
     { version: 3 },

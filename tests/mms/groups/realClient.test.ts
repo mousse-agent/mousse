@@ -7,7 +7,8 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
 import { GroupService } from '../../../src/mms/groups/GroupService'
 import { privateNativeMethods } from '../../../src/mms/groups/runtime/private'
 import { groupClientInstalled, provisionHostedProfile } from '../../../src/mms/groups/pipe'
-import { GROUP_BOT_METHODS, GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS, GROUP_TRUST_METHODS } from '../../../src/shared/groups'
+import { GROUP_FILE_OPS } from '../../../src/shared/groupFiles'
+import { GROUP_BOT_METHODS, GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, GROUP_REACTION_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS, GROUP_TRUST_METHODS } from '../../../src/shared/groups'
 
 // Source-only runs may omit the native build. The live job must exercise the
 // same staged executable the desktop app will resolve, even under Vitest.
@@ -67,6 +68,9 @@ describe.skipIf(!installed)('the staged mousse-spaces-client', () => {
   const rolesOnly = '19eab8b332b115c8a59b0f87399c49644e29b43ecf4a7be3c394675e87f3fc9b'
   const localOnly = '4eeefc63b4be9b4b0a221bf229c575149687c7e18eda29d62f90978eff766783'
   const beforeDrafts = '8c65b19c73de713b6e7163f4175d1894c3ae39beaf4ab0e2646e183534fb0d68'
+  // Files and reactions together, on a branch for checks only until they are approved.
+  const filesAndReactions = '46707a67faa97cda27b3dc6cb155fe366c2ef2ec7b04cd973e3ab1e01e88b8ab'
+  const countOf = (commit: string) => (commit === beforeDrafts ? 117 : commit === filesAndReactions ? 125 : 120)
   const workers = (commit: string) => [
     ...(commit === beforeDrafts ? [] : ['groups.approvals.draft.context', 'groups.approvals.draft.supply', 'groups.approvals.draft.fail']),
     'groups.owner.publication.lookup', 'groups.owner.publication.commit',
@@ -92,7 +96,7 @@ describe.skipIf(!installed)('the staged mousse-spaces-client', () => {
         const listed = await groups.listed()
         // The v2 hello is complete even before first trust. Group-specific
         // offers still govern worker access, not the helper's operation list.
-        const v2Count = staged() === beforeDrafts ? 117 : 120
+        const v2Count = countOf(staged())
         expect(listed).toHaveLength(v2Count)
         expect(new Set(listed).size).toBe(v2Count)
         for (const op of workers(staged())) {
@@ -114,7 +118,7 @@ describe.skipIf(!installed)('the staged mousse-spaces-client', () => {
       const capabilities = await groups.capabilities()
       const commit = staged()
       const worker = workers(commit)
-      const v2Count = commit === beforeDrafts ? 117 : 120
+      const v2Count = countOf(commit)
       const current = ![rolesOnly, localOnly].includes(commit)
       // `groups.watch`, the bot ops and the private-server ops too: this smoke profile has a private server.
       expect([...capabilities].sort()).toEqual(
@@ -127,6 +131,7 @@ describe.skipIf(!installed)('the staged mousse-spaces-client', () => {
           ...GROUP_SERVER_METHODS,
           ...(current ? GROUP_TRUST_METHODS : []),
           ...GROUP_TRANSFER_METHODS,
+          ...(commit === filesAndReactions ? GROUP_REACTION_METHODS : []),
           'groups.watch',
           'groups.messages.meta',
           'groups.messages.sent',
@@ -163,6 +168,7 @@ describe.skipIf(!installed)('the staged mousse-spaces-client', () => {
           ...privateOps,
           ...ownerOps,
           ...internal,
+          ...(commit === filesAndReactions ? GROUP_FILE_OPS : []),
           'groups.roles',
           'groups.roles.list',
           'groups.roles.save',

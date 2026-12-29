@@ -96,7 +96,7 @@ export type NotKept = 'unprotected' | 'unsaved' | 'full' | 'later'
 const NOT_KEPT: Record<string, NotKept> = { unprotected: 'unprotected', storage_unavailable: 'unsaved', unavailable: 'unsaved', limit: 'full' }
 
 function conversation(
-  call: <M extends GroupMethod | keyof GroupUnsentCalls | typeof GROUP_CACHED>(method: M, input: Calls[M][0]) => Promise<Calls[M][1]>,
+  call: <M extends GroupMethod | keyof GroupUnsentCalls | keyof GroupFileCalls | typeof GROUP_CACHED>(method: M, input: Calls[M][0]) => Promise<Calls[M][1]>,
   includeMeta: () => boolean = () => false,
   online: () => boolean = () => true,
   readsOlder: () => boolean = () => false,

@@ -87,6 +87,35 @@ describe('Groups hello negotiation', () => {
     await groups.close()
   })
 
+  it('sets privateVerified on permissionSession using the same proof rule as PrivateSessions.open', async () => {
+    const privateOps = [
+      'groups.private.channels', 'groups.private.status', 'groups.private.preview', 'groups.private.list',
+      'groups.private.open', 'groups.private.history', 'groups.private.start', 'groups.private.send', 'groups.private.people'
+    ]
+    const cases: { name: string; hello: string[]; reply: Record<string, unknown>; expected: boolean }[] = [
+      { name: 'complete proof', hello: privateOps, reply: { private: true, methods: privateOps }, expected: true },
+      { name: 'missing private flag', hello: privateOps, reply: { methods: privateOps }, expected: false },
+      { name: 'private false', hello: privateOps, reply: { private: false, methods: privateOps }, expected: false },
+      { name: 'incomplete group methods', hello: privateOps, reply: { private: true, methods: privateOps.slice(1) }, expected: false },
+      { name: 'duplicate group method', hello: privateOps, reply: { private: true, methods: [...privateOps, privateOps[0]!] }, expected: false },
+      { name: 'incomplete hello capabilities', hello: privateOps.slice(1), reply: { private: true, methods: privateOps }, expected: false }
+    ]
+    for (const c of cases) {
+      const child = new Child()
+      const groups = new GroupService('p', 'home', vi.fn(), () => child)
+      const session = groups.permissionSession(groupId)
+      await tick()
+      expect(child.requests[0]!.op).toBe('hello')
+      child.receive({ re: 1, result: { version: 2, capabilities: [...all, 'groups.features', ...c.hello] } })
+      await tick()
+      const req = child.requests.at(-1)!
+      expect(req.op).toBe('groups.features')
+      child.receive({ re: req.id, result: c.reply })
+      expect((await session)?.privateVerified, c.name).toBe(c.expected)
+      await groups.close()
+    }
+  })
+
   it('checks the Group offer again before delivering a native role list', async () => {
     const child = new Child()
     const groups = new GroupService('p', 'home', vi.fn(), () => child)

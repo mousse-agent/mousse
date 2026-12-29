@@ -53,7 +53,11 @@ function service() {
     uploads: new Map<string, { sha256: string; size: number; bytes: Buffer }>(),
     sent: [] as { clientMessageId: string; text: string; files: Buffer[] }[],
     parts: 0,
-    reads: true
+    reads: true,
+    /** The uploads this run of the client began: it knows no other by its ID. */
+    begun: new Set<string>(),
+    /** Ends the client by itself. Mousse goes on. */
+    stopClient: () => {}
   }
   const answer = (op: string, input: any): object => {
     switch (op) {
@@ -64,10 +68,12 @@ function service() {
       case 'groups.features':
         return { result: { methods: server.offers ? [...GROUP_FILE_OPS] : [] } }
       case 'groups.files.begin': {
-        const uploadId = createHash('sha256').update(input.sha256 + input.size).digest('hex').slice(0, 32)
+        const uploadId = createHash('sha256').update([input.channelId, input.sha256, input.size, input.name, input.type].join('\0')).digest('hex').slice(0, 32)
         const upload = server.uploads.get(uploadId) ?? { sha256: input.sha256, size: Number(input.size), bytes: Buffer.alloc(0) }
         server.uploads.set(uploadId, upload)
-        return { result: { uploadId, offset: String(upload.bytes.length) } }
+        server.begun.add(uploadId)
+        // As mousse-spaces answers: another name or type is another upload, and the same file again is the same one.
+        return { result: { uploadId, offset: String(upload.bytes.length), complete: upload.bytes.length === upload.size } }
       }
       case 'groups.files.part': {
         const upload = server.uploads.get(input.uploadId)
@@ -80,7 +86,7 @@ function service() {
       case 'groups.send': {
         let at = server.sent.findIndex((one) => one.clientMessageId === input.clientMessageId)
         if (at < 0) {
-          const uploads = ((input.files ?? []) as string[]).map((id) => server.uploads.get(id))
+          const uploads = ((input.files ?? []) as string[]).map((id) => (server.begun.has(id) ? server.uploads.get(id) : undefined))
           if (uploads.some((one) => !one || createHash('sha256').update(one.bytes).digest('hex') !== one.sha256)) return { error: 'invalid_request' }
           at = server.sent.push({ clientMessageId: input.clientMessageId, text: input.text, files: uploads.map((one) => one!.bytes) }) - 1
           for (const id of input.files ?? []) server.uploads.delete(id)
@@ -98,6 +104,8 @@ function service() {
   }
   const spawn = () => {
     const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stdin: undefined as never as Writable, kill: vi.fn(() => queueMicrotask(() => child.emit('close'))) })
+    server.begun = new Set()
+    server.stopClient = () => void child.stdout.emit('end')
     child.stdin = new Writable({
       write(bytes: Buffer, _encoding, done) {
         const { id, op, input } = JSON.parse(bytes.subarray(5).toString())
@@ -161,6 +169,22 @@ it.each([['empty', 0], ['one byte', 1], ['exactly one piece', GROUP_FILE_CHUNK],
   await run.stop()
 })
 
+it('sends the same file twice, and the same bytes under another name, each in its place and uploaded no more than needed', async () => {
+  const { server, start } = service()
+  const run = start()
+  const window = run.window('w')
+  await window.list()
+  const twice = [await window.add(large), await window.add(large), await window.add(large, 'copy.pdf')]
+  await window.save(1, twice)
+  server.fail.set('groups.send', { code: 'unavailable', lost: true })
+  await expect(window.send(1)).rejects.toEqual(refused('unavailable'))
+  await window.send(1)
+  expect(server.sent.map((one) => one.files.map((file) => file.equals(large)))).toEqual([[true, true, true]])
+  expect(server.parts).toBe(6)
+  expect(kept()).toEqual([])
+  await run.stop()
+})
+
 it('keeps a file only encrypted, without its name', async () => {
   const run = service().start()
   const secret = Buffer.from('The harbour plans. '.repeat(20))
@@ -208,6 +232,24 @@ it('sends once when the answer to the send is lost, and keeps the files until it
   await window.send(1)
   expect(server.sent).toHaveLength(1)
   expect(kept()).toEqual([])
+  await run.stop()
+})
+
+it('sends a message whose client ended between its upload and its send, without anyone asking for it again', async () => {
+  const { server, start } = service()
+  const run = start()
+  const window = run.window('w')
+  await window.list()
+  await window.save(1, [await window.add(large)])
+  expect((await window.upload(1)).done).toBe(true)
+  server.stopClient()
+  await expect(window.ask('groups.unsent.send', { clientMessageId: hex(1) })).rejects.toEqual(refused('unavailable'))
+  expect((await window.ask('groups.unsent.list', { owner: MINA })).messages[0]).toMatchObject({ state: 'queued', maybe: false })
+  server.parts = 0
+  await window.send(1)
+  expect(server.sent[0]!.files[0]!.equals(large)).toBe(true)
+  // The server had all of it.
+  expect(server.parts).toBe(0)
   await run.stop()
 })
 
