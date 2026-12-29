@@ -246,6 +246,7 @@ jobs:
           sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
       - name: Run cross-device bots screenshot check
         run: |
+          set -o pipefail
           mkdir -p "$RUNNER_TEMP/cross-device-bots"
           fleet="$(cat "$RUNNER_TEMP/fleet-bin.txt")"
           server="$RUNNER_TEMP/spaces-target/x86_64-unknown-linux-gnu/release/mousse-spaces"

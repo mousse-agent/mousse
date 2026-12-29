@@ -12,7 +12,7 @@
 // and accounts are made up. Never logs IPs or network IDs.
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -38,6 +38,7 @@ for (const key of ['server', 'client', 'helper', 'fleet', 'out']) {
   if (!option[key]) throw new Error(`--${key} is needed`)
 }
 
+const root = resolve(import.meta.dirname, '../..')
 const out = resolve(option.out)
 mkdirSync(out, { recursive: true })
 const folder = mkdtempSync(join(tmpdir(), 'groups-cross-device-'))
@@ -320,6 +321,8 @@ try {
   await check('both simulated desktop apps prepare profiles and start', async () => {
     for (const d of [desktopA, desktopB]) {
       d.usePlus(proxy.url)
+      // Work around Desktop.usePlus omitting consent.mjs alongside desktop-main.mjs.
+      copyFileSync(join(root, 'scripts/groups-bench/consent.mjs'), join(d.root, 'scripts/groups-bench/consent.mjs'))
       const groupsDir = await d.makeProfile()
       server.provision(groupsDir, { profileId: id(), issuer: plus.issuer.public })
     }
@@ -349,6 +352,19 @@ try {
       if (!row) return undefined
       bNode = row.node
       return row.state === 'connected' ? row : undefined
+    }).catch(async (error) => {
+      const [aStatus, bStatus] = await Promise.all([
+        desktopA.request('netEngine.status', {}).catch(() => ({})),
+        desktopB.request('netEngine.status', {}).catch(() => ({}))
+      ])
+      const brief = (s) => JSON.stringify({
+        on: s.on,
+        plus: s.plus?.state,
+        account: s.account?.state,
+        devices: (s.devices ?? []).map((d) => ({ name: d.name, state: d.state, auto: d.automaticComputer }))
+      })
+      note(`pair diag A=${brief(aStatus)} B=${brief(bStatus)}`)
+      throw error
     })
 
     const aStatus = await desktopA.request('netEngine.status', {})
