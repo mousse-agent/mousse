@@ -126,14 +126,14 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
           watch: session.watch, ownerKey: owner.ownerKey, still: session.still,
           async renew(abort) {
             const next = await groups.permissionSession(groupId, abort)
-            if (!next?.watch || next.watch !== session.watch) return
+            // A revocation this answer shows ends it, even if the session has ended meanwhile too.
+            if (!next?.watch || next.watch !== session.watch || !next.rights ||
+                session.personal.some(key => !next.personal.includes(key)) ||
+                session.methods.some(key => !next.methods.includes(key))) return
             if (!next.still()) {
               if (abort.aborted) return
               throw new DomainRpcError('withdrawn', 'Group permissions changed')
             }
-            if (!next.rights ||
-                session.personal.some(key => !next.personal.includes(key)) ||
-                session.methods.some(key => !next.methods.includes(key))) return
             const reader = await groups.privateSession(groupId, abort)
             if (!next.still()) {
               if (abort.aborted) return
@@ -153,11 +153,13 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
                 throw new DomainRpcError('withdrawn', 'Group permissions changed')
               throw error
             }
+            // Another owner ends it, also when the session or reader ended meanwhile.
+            if (renewed && renewed.ownerKey !== owner.ownerKey) return
             if (!next.still() || reader.lifetime.aborted) {
               if (abort.aborted) return
               throw new DomainRpcError('withdrawn', 'Group permissions changed')
             }
-            if (!renewed || renewed.ownerKey !== owner.ownerKey) return
+            if (!renewed) return
             return { watch: next.watch, ownerKey: renewed.ownerKey, port: renewed.port, still: next.still }
           }
         } : undefined)
