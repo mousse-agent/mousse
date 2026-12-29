@@ -1,9 +1,9 @@
 import { createContext, memo, useContext, useState, type ReactNode } from 'react'
-import type { Image, Parent, Root, RootContent, Text } from 'mdast'
+import type { Image, InlineCode, Parent, Root, RootContent, Text } from 'mdast'
 import { parseFragment, type DefaultTreeAdapterMap } from 'parse5'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { inlineImageUrl, safeWebUrl } from './pullRequestPanelLogic'
+import { inlineImageUrl, remarkLink, safeWebUrl, type RemarkLink, type RemarkPage } from './pullRequestPanelLogic'
 
 /** Opens a web address in the user's own browser, never inside the app. */
 export function openExternalUrl(url: string): void {
@@ -11,23 +11,42 @@ export function openExternalUrl(url: string): void {
   if (safe) window.open(safe, '_blank', 'noopener,noreferrer')
 }
 
+/** The page the remarks shown are on, and what a click on one of their links does; without it links go to the person's browser. */
+export interface RemarkLinks extends RemarkPage {
+  onOpen: (link: RemarkLink) => void
+}
+
+export const RemarkLinksContext = createContext<RemarkLinks | null>(null)
+
 function ExternalLink({ href, children }: { href?: string; children?: ReactNode }) {
-  const url = safeWebUrl(href)
-  // Anything but a web address (a script, a relative path, a mail link) is only text.
-  if (!url) return <span>{children}</span>
+  const links = useContext(RemarkLinksContext)
+  const link = remarkLink(href, links)
+  // Anything that leads to no page and no file (a script, a mail link) is only text.
+  if (!link) return <span>{children}</span>
   return (
     <a
-      href={url}
+      href={link.url}
       target="_blank"
       rel="noopener noreferrer"
       onClick={(event) => {
         event.preventDefault()
-        openExternalUrl(url)
+        if (links && !event.ctrlKey && !event.metaKey) links.onOpen(link)
+        else openExternalUrl(link.url)
       }}
     >
       {children}
     </a>
   )
+}
+
+/** The size of each image shown so far, so a panel that comes back leaves room for it before it has loaded and keeps its place. */
+const imageSizes = new Map<string, { width: number; height: number }>()
+const MAX_IMAGE_SIZES = 500
+
+function rememberImageSize(url: string, image: HTMLImageElement): void {
+  if (!image.naturalWidth || imageSizes.has(url)) return
+  if (imageSizes.size >= MAX_IMAGE_SIZES) imageSizes.delete(imageSizes.keys().next().value!)
+  imageSizes.set(url, { width: image.naturalWidth, height: image.naturalHeight })
 }
 
 /**
@@ -54,7 +73,16 @@ function CommentImage({ src, alt }: { src?: string | Blob; alt?: string }) {
         openExternalUrl(url)
       }}
     >
-      <img src={inline} alt={alt ?? ''} loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={() => setFailed(true)} />
+      <img
+        src={inline}
+        alt={alt ?? ''}
+        {...imageSizes.get(inline)}
+        loading="lazy"
+        decoding="async"
+        referrerPolicy="no-referrer"
+        onLoad={(event) => rememberImageSize(inline, event.currentTarget)}
+        onError={() => setFailed(true)}
+      />
     </a>
   )
 }
@@ -110,7 +138,39 @@ function replaceHtmlImages(parent: Parent): void {
   })
 }
 
-const remarkPlugins = [remarkGfm, () => (tree: Root) => replaceHtmlImages(tree)]
+/** A line break in the source is one on the page, as the host shows comments (Markdown itself would join the lines). */
+function breakLines(parent: Parent): void {
+  parent.children = parent.children.flatMap((child): RootContent[] => {
+    if (child.type === 'html' && /^<br\s*\/?>$/i.test(child.value)) return [{ type: 'break' }]
+    if (child.type === 'text' && child.value.includes('\n')) {
+      return child.value.split('\n').flatMap((line, index): RootContent[] => {
+        const text: RootContent[] = line ? [{ type: 'text', value: line }] : []
+        return index > 0 ? [{ type: 'break' }, ...text] : text
+      })
+    }
+    if (child.type === 'inlineCode') keepWordsWhole(child)
+    else if ('children' in child) breakLines(child)
+    return [child]
+  })
+}
+
+/** Longest word of inline code that moves to the next line as one; a longer one (a path, a hash) may be cut to fit. */
+const WHOLE_WORD_CHARS = 32
+
+/** Inline code wraps between its words only: a browser would also cut `--ozone-platform` at its hyphens. */
+function keepWordsWhole(code: InlineCode): void {
+  code.data = {
+    ...code.data,
+    hChildren: code.value.split(/(\s+)/).filter(Boolean).map((word) => /\s/.test(word) || word.length > WHOLE_WORD_CHARS
+      ? { type: 'text' as const, value: word }
+      : { type: 'element' as const, tagName: 'span', properties: { className: ['pr-panel-word'] }, children: [{ type: 'text' as const, value: word }] })
+  }
+}
+
+const remarkPlugins = [remarkGfm, () => (tree: Root) => {
+  breakLines(tree)
+  replaceHtmlImages(tree)
+}]
 
 export const PullRequestMarkdown = memo(function PullRequestMarkdown({ text }: { text: string }) {
   return (

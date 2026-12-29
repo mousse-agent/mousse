@@ -1283,10 +1283,15 @@ async function readPullRequestDetail(ctx: HandlerContext, root: string, number: 
   try {
     return await ctx.mms.gitService.codeHost.getPullRequestDetail(root, number, { force })
   } catch (error) {
-    const kind = error instanceof PullRequestReadError ? error.kind : 'error'
-    const code = kind === 'not-found' || kind === 'rate-limited' ? PULL_REQUEST_READ_CODES[kind] : 'pull_request_unavailable'
-    throw new DomainRpcError(code, error instanceof Error ? error.message : String(error), { number, reason: kind })
+    throw pullRequestReadFailure(error, number)
   }
+}
+
+function pullRequestReadFailure(error: unknown, number: number): DomainRpcError {
+  const read = error instanceof PullRequestReadError ? error : null
+  const kind = read?.kind ?? 'error'
+  const code = kind === 'not-found' || kind === 'rate-limited' ? PULL_REQUEST_READ_CODES[kind] : 'pull_request_unavailable'
+  return new DomainRpcError(code, error instanceof Error ? error.message : String(error), { number, reason: kind, ...(read?.resetAt ? { resetAt: read.resetAt } : {}) })
 }
 
 async function readPullRequestDetailByIdentity(
@@ -1301,9 +1306,7 @@ async function readPullRequestDetailByIdentity(
   try {
     return await codeHost.getPullRequestDetailByIdentity(identity, { force })
   } catch (error) {
-    const kind = error instanceof PullRequestReadError ? error.kind : 'error'
-    const code = kind === 'not-found' || kind === 'rate-limited' ? PULL_REQUEST_READ_CODES[kind] : 'pull_request_unavailable'
-    throw new DomainRpcError(code, error instanceof Error ? error.message : String(error), { number: identity.number, reason: kind })
+    throw pullRequestReadFailure(error, identity.number)
   }
 }
 

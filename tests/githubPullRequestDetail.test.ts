@@ -49,6 +49,8 @@ interface Setup {
   association?: () => Promise<{ stdout: string; stderr: string }>
   /** The REST issue-comments page requested for edited conversation comment timestamps (1-based). */
   conversationEdits?: (page: number, args: readonly string[]) => Promise<{ stdout: string; stderr: string }>
+  /** What `gh api rate_limit` prints with the projection that keeps only the reset. */
+  rateLimit?: () => Promise<{ stdout: string; stderr: string }>
   imagePage?: (endpoint: string, args: readonly string[]) => Promise<{ stdout: string; stderr: string }>
 }
 
@@ -69,6 +71,7 @@ const runner = (setup: Setup = {}) =>
       return typeof view === 'string' ? ok(view) : view()
     }
     if (args[0] === 'api' && args.includes('user')) return (setup.viewer ?? (async () => ok('octocat\n')))()
+    if (args.includes('rate_limit')) return (setup.rateLimit ?? (async () => ok()))()
     if (isImageRead(args)) {
       if (!setup.imagePage) throw failure('HTTP 415: Unsupported Media Type')
       return setup.imagePage(args[3] ?? '', args)
@@ -318,13 +321,34 @@ describe('GitHubCodeHost.getPullRequestDetail', () => {
 })
 
 describe('GitHubCodeHost.getPullRequestDetail failures', () => {
-  it('passes a rate limit and other failures on in the host\'s words, and a failed comment page too', async () => {
-    const limited = runner({ view: async () => { throw failure('GraphQL: API rate limit exceeded for user ID 1.') } })
+  // `gh api rate_limit` with the projection prints the reset in seconds, and nothing while no limit is used up (a secondary limit).
+  it.each([['1792922400\n', '2026-10-25T10:00:00.000Z'], ['', undefined]])('passes a rate limit on in the host\'s words, with when it ends when the host says so (%j)', async (reset, resetAt) => {
+    const limited = runner({
+      view: async () => { throw failure('GraphQL: API rate limit exceeded for user ID 1.') },
+      rateLimit: async () => ok(reset)
+    })
     const rateLimited = await new GitHubCodeHost(limited).getPullRequestDetail('/repo', 7).catch((caught: unknown) => caught as PullRequestReadError)
     expect(rateLimited).toMatchObject({ kind: 'rate-limited', message: 'GraphQL: API rate limit exceeded for user ID 1.' })
+    expect(rateLimited).toHaveProperty('resetAt', resetAt)
+  })
 
-    const broken = runner({ page: async () => { throw failure('HTTP 502: Bad Gateway') } })
-    const bad = await new GitHubCodeHost(broken).getPullRequestDetail('/repo', 7).catch((caught: unknown) => caught as PullRequestReadError)
-    expect(bad).toMatchObject({ kind: 'error', message: 'HTTP 502: Bad Gateway' })
+  it('still gives the pull request when a page of line comments fails, says why, and reads them again when asked again', async () => {
+    let broken = true
+    const run = runner({
+      page: async (page) => {
+        if (page === 1) return ok(JSON.stringify(newestFirst(101, 100)))
+        if (broken) throw failure('HTTP 502: Bad Gateway')
+        return ok(JSON.stringify(newestFirst(1, 100)))
+      }
+    })
+    const host = new GitHubCodeHost(run)
+    const partial = await host.getPullRequestDetail('/repo', 7)
+    expect(partial).toMatchObject({ number: 7, lineCommentsError: 'HTTP 502: Bad Gateway' })
+    const lines = (detail: typeof partial) => detail.comments.filter((comment) => comment.path !== null).length
+    expect(lines(partial)).toBe(100)
+    broken = false
+    const whole = await host.getPullRequestDetail('/repo', 7)
+    expect(whole.lineCommentsError).toBeUndefined()
+    expect(lines(whole)).toBeGreaterThan(100)
   })
 })

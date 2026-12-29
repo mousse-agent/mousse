@@ -259,7 +259,7 @@ const LINE_COMMENT_MAX_PAGES = 5
  * output limit whatever its authors wrote. A cut body is flagged `bodyTruncated`.
  */
 export const PULL_REQUEST_VIEW_JQ = [
-  `.body |= .[:${PULL_REQUEST_BODY_CHARS}]`,
+  `.bodyTruncated = ((.body | length) > ${PULL_REQUEST_BODY_CHARS}) | .body |= .[:${PULL_REQUEST_BODY_CHARS}]`,
   `.comments |= map(.bodyTruncated = ((.body | length) > ${VIEW_BODY_CHARS}) | .body |= .[:${VIEW_BODY_CHARS}])`,
   `.reviews |= map(.bodyTruncated = ((.body | length) > ${VIEW_BODY_CHARS}) | .body |= .[:${VIEW_BODY_CHARS}])`
 ].join(' | ')
@@ -291,11 +291,19 @@ function addImageProxies(proxies: Map<string, string>, tags: unknown): void {
 
 /** Why a pull request read failed; `message` is the host's own, with the folder, host and account added where they explain it. */
 export class PullRequestReadError extends Error {
-  constructor(message: string, readonly kind: Exclude<GhFailureKind, 'none'> | 'gh-missing') {
+  constructor(
+    message: string,
+    readonly kind: Exclude<GhFailureKind, 'none'> | 'gh-missing',
+    /** When a rate limit ends (ISO), when the host says so. */
+    readonly resetAt?: string
+  ) {
     super(message)
     this.name = 'PullRequestReadError'
   }
 }
+
+/** When the limits that are used up are all free again, in seconds since 1970; nothing when none is (a secondary limit). */
+const RATE_LIMIT_RESET_JQ = '[.resources.core, .resources.graphql | select(.remaining == 0) | .reset] | max // empty'
 
 /** A timestamp as the host writes them (`2026-10-27T09:00:00Z`, with optional fraction), the only shape a `since` filter takes. */
 function requireTimestamp(value: string): string {
@@ -517,6 +525,7 @@ export function parsePullRequestDetail(
     baseRefName: info.baseRefName ?? '',
     identity,
     body: text(value.body),
+    ...(value.bodyTruncated === true ? { bodyTruncated: true } : {}),
     author: login(value.author),
     authorAssociation: meta.authorAssociation || text(value.authorAssociation) || 'NONE',
     headSha: text(value.headRefOid),
@@ -716,6 +725,10 @@ function isLastingFailure(message: string): boolean {
   return kind === 'not-github' || kind === 'unauthenticated' || kind === 'rate-limited'
 }
 
+function isLastingReadError(error: unknown): boolean {
+  return error instanceof PullRequestReadError && (error.kind === 'unauthenticated' || error.kind === 'not-github' || error.kind === 'rate-limited')
+}
+
 /**
  * Reads shared between callers. A fresh value answers without a command; concurrent callers
  * join one read, `force` included, which only skips a fresh value. Failures are never kept.
@@ -896,7 +909,7 @@ export class GitHubCodeHost implements CodeHost {
     }
     return this.lookups.read(
       `${repositoryPrefix(identity)}${branch}`,
-      () => this.readLookup(cwd, branch),
+      () => this.readLookup(cwd, branch, identity.host),
       {
         force: options.force,
         // An unavailable lookup is kept only when asking again would fail the same way.
@@ -908,7 +921,7 @@ export class GitHubCodeHost implements CodeHost {
     )
   }
 
-  private async readLookup(cwd: string, branch: string): Promise<GitPullRequestLookup> {
+  private async readLookup(cwd: string, branch: string, host: string): Promise<GitPullRequestLookup> {
     try {
       // `pr list --head` matches branch names only; `pr view <branch>` reads an all-digit branch as a PR number.
       // One read of every state lists the branch's pull requests; an open one wins over a newer closed one, as `pr view` would choose.
@@ -927,12 +940,16 @@ export class GitHubCodeHost implements CodeHost {
       const others = all.filter((other) => other.number !== pullRequest.number).sort((a, b) => b.number - a.number)
       return others.length > 0 ? { state: 'found', pullRequest, others } : { state: 'found', pullRequest }
     } catch (error) {
-      return this.lookupFailure(cwd, branch, error)
+      return this.lookupFailure(cwd, branch, error, host)
     }
   }
 
-  private async lookupFailure(cwd: string, branch: string, error: unknown): Promise<GitPullRequestLookup> {
+  private async lookupFailure(cwd: string, branch: string, error: unknown, host?: string): Promise<GitPullRequestLookup> {
     const message = processMessage(error)
+    if (classifyGhFailure(message) === 'rate-limited') {
+      const resetAt = await this.rateLimitReset(host, cwd)
+      return { state: 'unavailable', reason: 'rate-limited', message, ...(resetAt ? { resetAt } : {}) }
+    }
     const kind = classifyPullRequestFailure(message)
     if (kind === 'none') return { state: 'none', isDefaultBranch: await this.isDefaultBranch(cwd, branch) }
     if (kind === 'not-github') return { state: 'unavailable', reason: 'not-github', message }
@@ -940,10 +957,24 @@ export class GitHubCodeHost implements CodeHost {
     return { state: 'unavailable', reason: 'error', message }
   }
 
+  /** When the host answers again after a rate limit (ISO). GitHub answers this question for free; undefined when it does not say. */
+  private async rateLimitReset(host: string | undefined, cwd: string | undefined): Promise<string | undefined> {
+    if (!host) return undefined
+    try {
+      const { stdout } = await this.runExecutable('gh', ['api', '--hostname', host, 'rate_limit', '--jq', RATE_LIMIT_RESET_JQ], { ...(cwd ? { cwd } : {}), timeoutMs: 5_000 })
+      const seconds = stdout.trim()
+      return /^\d{9,11}$/.test(seconds) ? new Date(Number(seconds) * 1000).toISOString() : undefined
+    } catch (error) {
+      rethrowGitPolicyError(error)
+      return undefined
+    }
+  }
+
   /**
    * One pull request with its reviews, comments and checks. The line comments are read newest first, at most
    * five pages of 100, so a busy pull request shows its latest ones; every read of them is projected and capped
-   * by gh itself. Shared by every folder of the repository for 30 seconds; `force` only skips a value younger than that.
+   * by gh itself. When a page of them fails the rest is still returned, with why (`lineCommentsError`), and is not
+   * kept, so asking again reads them. Shared by every folder of the repository for 30 seconds; `force` only skips a value younger than that.
    * `notBefore`: only a read started at or after that time answers (a wake's last read at its deadline).
    */
   async getPullRequestDetail(cwd: string, number: number, options: { force?: boolean; lineComments?: boolean; notBefore?: number } = {}): Promise<PullRequestDetail> {
@@ -966,7 +997,7 @@ export class GitHubCodeHost implements CodeHost {
         throw error instanceof PullRequestReadError ? error : await this.detailFailure(cwd, identity, number, error)
       }),
       // A failure that asking again would only repeat is kept briefly, so a signed-out or limited host is not hammered.
-      { force: options.force, notBefore: options.notBefore, cacheError: (error) => error instanceof PullRequestReadError && (error.kind === 'unauthenticated' || error.kind === 'not-github' || error.kind === 'rate-limited') }
+      { force: options.force, notBefore: options.notBefore, cacheable: (detail) => !detail.lineCommentsError, cacheError: isLastingReadError }
     )
   }
 
@@ -994,7 +1025,7 @@ export class GitHubCodeHost implements CodeHost {
       () => this.readDetail(undefined, pullRequest, withLines, true).catch(async (error: unknown) => {
         throw error instanceof PullRequestReadError ? error : await this.detailFailure(undefined, pullRequest, pullRequest.number, error)
       }),
-      { force: options.force, cacheError: (error) => error instanceof PullRequestReadError && (error.kind === 'unauthenticated' || error.kind === 'not-github' || error.kind === 'rate-limited') }
+      { force: options.force, cacheable: (detail) => !detail.lineCommentsError, cacheError: isLastingReadError }
     )
   }
 
@@ -1019,11 +1050,22 @@ export class GitHubCodeHost implements CodeHost {
     const pages: string[] = []
     const lineImageEndpoints: string[] = []
     let lastCount = 0
+    let lineCommentsError: string | undefined
     for (let page = 1; withLines && page <= LINE_COMMENT_MAX_PAGES; page++) {
       const endpoint = `${pull}/comments?sort=created&direction=desc&per_page=${LINE_COMMENT_PAGE_SIZE}&page=${page}`
-      const { stdout } = await this.runExecutable('gh', ['api', '--hostname', pullRequest.host, endpoint, '--jq', LINE_COMMENT_JQ], execOptions)
+      let stdout: string
+      try {
+        ({ stdout } = await this.runExecutable('gh', ['api', '--hostname', pullRequest.host, endpoint, '--jq', LINE_COMMENT_JQ], execOptions))
+      } catch (error) {
+        rethrowGitPolicyError(error)
+        lineCommentsError = ghFailureText(error)
+        break
+      }
       const parsed = parseLineCommentPage(stdout)
-      if (!parsed) throw new PullRequestReadError('GitHub CLI returned an unexpected comments response.', 'error')
+      if (!parsed) {
+        lineCommentsError = 'GitHub CLI returned an unexpected comments response.'
+        break
+      }
       pages.push(stdout)
       lastCount = parsed.length
       if (lastCount > 0) lineImageEndpoints.push(endpoint)
@@ -1032,6 +1074,7 @@ export class GitHubCodeHost implements CodeHost {
     const truncated = pages.length === LINE_COMMENT_MAX_PAGES && lastCount === LINE_COMMENT_PAGE_SIZE
     const detail = parsePullRequestDetail(pullRequest, view, pages, truncated, { authorAssociation, commentEdits })
     if (!detail) throw new PullRequestReadError('GitHub CLI returned an unexpected pull request response.', 'error')
+    if (lineCommentsError) detail.lineCommentsError = lineCommentsError
     // Fetch previews after the detail reads so they cannot exhaust the quota first.
     if (withLines) {
       detail.imageProxies = await this.readImageProxies(cwd, pullRequest.host, [
@@ -1138,6 +1181,7 @@ export class GitHubCodeHost implements CodeHost {
       return new PullRequestReadError(`${first} — not signed in${where}${scope}.`, 'unauthenticated')
     }
     if (kind === 'not-github') return new PullRequestReadError(`${first} — ${cwd ?? identity?.nameWithOwner ?? 'this repository'} is not a GitHub repository.`, 'not-github')
+    if (kind === 'rate-limited') return new PullRequestReadError(message, kind, await this.rateLimitReset(identity?.host, cwd))
     return new PullRequestReadError(message, kind === 'none' ? 'error' : kind)
   }
 

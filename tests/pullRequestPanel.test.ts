@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PullRequestMarkdown, openExternalUrl } from '../src/renderer/components/PullRequestMarkdown'
 import { PullRequestPanelView } from '../src/renderer/components/PullRequestPanel'
-import { commentFileLink, commentFileTarget, inlineImageUrl, safeWebUrl, type PullRequestPanelState } from '../src/renderer/components/pullRequestPanelLogic'
+import { commentFileLink, commentFileTarget, inlineImageUrl, remarkLink, safeWebUrl, type PullRequestPanelState } from '../src/renderer/components/pullRequestPanelLogic'
 import type { PullRequestComment, PullRequestDetail } from '../src/shared/pullRequests'
 
 const comment = (id: string, patch: Partial<PullRequestComment> = {}): PullRequestComment => ({
@@ -55,9 +55,8 @@ const detail = (patch: Partial<PullRequestDetail> = {}): PullRequestDetail => ({
 })
 
 const NOW = Date.parse('2026-10-26T10:00:00Z')
-// Comments drawn, as after Load comments; the tests that are about Load comments pass false.
 const render = (state: PullRequestPanelState, props: Record<string, unknown> = {}) =>
-  renderToStaticMarkup(createElement(PullRequestPanelView, { state, now: NOW, initiallyShowComments: true, ...props }))
+  renderToStaticMarkup(createElement(PullRequestPanelView, { state, now: NOW, ...props }))
 const ready = (value: PullRequestDetail, staleError: string | null = null): PullRequestPanelState => ({ kind: 'ready', detail: value, staleError })
 const count = (html: string, needle: string) => html.split(needle).length - 1
 
@@ -78,6 +77,38 @@ describe('opening a file at a line from a comment', () => {
     }
     expect(commentFileTarget(conversation('c1'))).toBeNull()
     expect(commentFileLink(comment('x', { path: '../x' }))).toBeNull()
+  })
+})
+
+describe('where a link in a description or comment leads', () => {
+  const page = { url: 'https://github.com/acme/app/pull/7', repository: 'acme/app', ref: 'abc123' }
+  const file = (path: string, line?: number) => ({
+    url: `https://github.com/acme/app/blob/abc123/${path.replace(/ /g, '%20')}${line ? `#L${line}` : ''}`,
+    file: line ? { path, line } : { path }
+  })
+  it.each([
+    ['docs/guide.md', file('docs/guide.md')],
+    ['./docs/guide.md#setup', file('docs/guide.md')],
+    ['/docs/my%20guide.md', file('docs/my guide.md')],
+    ['src/a.ts#L12-L20', file('src/a.ts', 12)],
+    ['src/a.ts:12:3', file('src/a.ts', 12)],
+    // Out of the pull request's own page, as a browser reads them.
+    ['../issues/3', { url: 'https://github.com/acme/app/issues/3' }],
+    ['../blob/main/docs/guide.md', { url: 'https://github.com/acme/app/blob/main/docs/guide.md' }],
+    ['/Acme/App/wiki', { url: 'https://github.com/Acme/App/wiki' }],
+    ['/other/lib/issues/3', { url: 'https://github.com/other/lib/issues/3' }],
+    ['https://example.test/a', { url: 'https://example.test/a' }],
+    // Only text: nothing to open, or something a comment must never open.
+    ['#heading', null],
+    ['javascript:alert(1)', null],
+    ['mailto:a@b.test', null],
+    ['file:///etc/passwd', null],
+    ['C:\\Windows\\win.ini', null],
+    ['docs/../../secrets.txt', null],
+    ['docs/%2e%2e/%2e%2e/secrets.txt', null],
+    ['', null]
+  ])('%s', (href, expected) => {
+    expect(remarkLink(href, page)).toEqual(expected)
   })
 })
 

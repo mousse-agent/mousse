@@ -142,6 +142,7 @@ export function buildPullRequestSeed(detail: PullRequestDetail, options: { headS
     ...section('Conversation', chosen.conversation.map((comment) => `- @${flatten(comment.author, 80)}: ${flatten(comment.body, SEED_SNIPPET_CHARS)}`))
   ]
   if (detail.commentsTruncated) lines.push('', 'Older review comments exist that are not listed here.')
+  if (detail.lineCommentsError) lines.push('', 'Some review comments could not be read and are not listed here.')
   const text = lines.join('\n')
   if (new TextEncoder().encode(text).length <= SEED_MAX_BYTES) return text
   const room = SEED_MAX_BYTES - new TextEncoder().encode(`\n${TRUNCATION_NOTE}`).length

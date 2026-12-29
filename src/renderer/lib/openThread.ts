@@ -15,6 +15,22 @@ export async function openThread(threadId: string): Promise<void> {
 }
 
 /**
+ * Opens a thread and waits until it is on screen, for what must show in its own panel; false when it did not open or
+ * another one was opened meanwhile.
+ */
+export async function openThreadOnScreen(threadId: string): Promise<boolean> {
+  if (useAppStore.getState().activeThreadId !== threadId) {
+    await openThread(threadId)
+    await new Promise<void>((resolve) => {
+      const check = () => { if (useAppStore.getState().openingThreadId !== threadId) { stop(); resolve() } }
+      const stop = useAppStore.subscribe(check)
+      check()
+    })
+  }
+  return useAppStore.getState().activeThreadId === threadId
+}
+
+/**
  * Whether `threadId` is the thread this window shows, or is opening: a started thread with nothing cached is held in
  * `openingThreadId` until its view arrives, so right after `openThread` it is not yet `activeThreadId`. A page that
  * gives way to an opened thread (Settings) checks this, so it still steps aside when the thread is being opened.

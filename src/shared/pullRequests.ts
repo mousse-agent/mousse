@@ -29,8 +29,10 @@ export type GitPullRequestLookup =
   | { state: 'none'; isDefaultBranch: boolean | null }
   | {
       state: 'unavailable'
-      reason: 'gh-missing' | 'unauthenticated' | 'not-github' | 'no-branch' | 'error'
+      reason: 'gh-missing' | 'unauthenticated' | 'not-github' | 'no-branch' | 'rate-limited' | 'error'
       message: string
+      /** When the host answers again (ISO), with `rate-limited` and when the host says so. */
+      resetAt?: string
     }
 
 export interface PullRequestCheck {
@@ -165,6 +167,8 @@ export interface PullRequestComment {
 export interface PullRequestDetail extends GitPullRequestInfo {
   identity: PullRequestIdentity
   body: string
+  /** The description was cut; the full text is on the host. */
+  bodyTruncated?: boolean
   author: string
   /** How the author relates to the repository, as the host says it: `OWNER`, `MEMBER`, `COLLABORATOR`, `NONE`, ... */
   authorAssociation: string
@@ -181,6 +185,8 @@ export interface PullRequestDetail extends GitPullRequestInfo {
   comments: PullRequestComment[]
   /** More line comments exist than the newest ones held in `comments`. */
   commentsTruncated: boolean
+  /** Why line comments are missing from `comments`, in the host's words: reading them failed, and the rest was read. */
+  lineCommentsError?: string
   /** Every check with its own state and link. */
   checkRuns: PullRequestCheck[]
   updatedAt: string

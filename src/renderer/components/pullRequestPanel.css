@@ -1,6 +1,7 @@
 /*
  * The pull request panel. A selected thread and a hovered row are marked with a background only,
- * never a bar on a side or an edge; replies are set apart by indentation and a tint.
+ * never a bar on a side or an edge; replies are set apart by indentation and a tint. Rows are 12px and tight;
+ * what people wrote (descriptions, reviews, comments) is 14px and airy, on a column no wider than reads well.
  */
 
 .pr-panel {
@@ -8,7 +9,8 @@
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px 16px 24px;
+  padding: 12px max(16px, calc((100% - 760px) / 2)) 24px;
+  container-type: inline-size;
   font-size: 12px;
   color: var(--text-primary);
 }
@@ -86,6 +88,17 @@
   white-space: nowrap;
 }
 
+/* How old what is shown is; in a narrow panel only Refresh's tooltip says it. */
+.pr-panel-checked {
+  flex: none;
+}
+
+@container (max-width: 440px) {
+  .pr-panel-checked {
+    display: none;
+  }
+}
+
 .pr-panel-meta {
   display: flex;
   flex-wrap: wrap;
@@ -108,8 +121,7 @@
 .pr-panel-line,
 .pr-panel-file-head,
 .pr-panel-check-open,
-.pr-panel-section-toggle,
-.pr-panel-load {
+.pr-panel-section-toggle {
   border: 0;
   background: transparent;
   color: inherit;
@@ -145,8 +157,7 @@
 .pr-panel-line:focus-visible,
 .pr-panel-file-head:focus-visible,
 .pr-panel-check-open:focus-visible,
-.pr-panel-section-toggle:focus-visible,
-.pr-panel-load:focus-visible {
+.pr-panel-section-toggle:focus-visible {
   outline: none;
   background-image: var(--ui-focus-layer);
 }
@@ -250,7 +261,8 @@
 .pr-panel-reviews,
 .pr-panel-conversation,
 .pr-panel-files,
-.pr-panel-threads {
+.pr-panel-threads,
+.pr-panel-reply-list {
   margin: 0;
   padding: 0;
   list-style: none;
@@ -332,23 +344,6 @@ button.pr-panel-check-open:hover {
 
 .pr-panel-check[data-tone='failing'] .pr-panel-check-state {
   color: var(--danger);
-}
-
-/* Reviews and comments are drawn once asked for: one quiet row in the flow, not a box. */
-.pr-panel-load {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 26px;
-  margin-top: 16px;
-  padding: 0 8px;
-  border-radius: var(--ui-row-radius);
-  background: var(--ui-hover);
-  color: var(--text-primary);
-}
-
-.pr-panel-load:hover {
-  background: var(--ui-pressed);
 }
 
 .pr-panel-reviewer {
@@ -477,10 +472,18 @@ button.pr-panel-line:hover {
   background: var(--ui-pressed);
 }
 
+/* A long remark, cut with a fade (`CLIP_HEIGHT` in PullRequestPanelParts). */
+.pr-panel-clip[data-clipped='true'] {
+  max-height: 240px;
+  overflow: clip;
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 56px), transparent);
+}
+
 .pr-panel-rest {
+  margin-top: 4px;
   padding: 0;
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .pr-panel-rest:hover {
@@ -491,6 +494,17 @@ button.pr-panel-line:hover {
 .pr-panel-empty {
   margin: 4px 0 8px;
   color: var(--text-secondary);
+}
+
+.pr-panel-body > .pr-panel-empty {
+  margin-top: 16px;
+}
+
+.pr-panel-retry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
 }
 
 .pr-panel-error {
@@ -543,8 +557,16 @@ button.pr-panel-line:hover {
   line-height: 1.45;
 }
 
-.pr-panel-empty-state > .pr-panel-action {
+.pr-panel-empty-state > .pr-panel-action,
+.pr-panel-retry-row {
   margin-top: 8px;
+}
+
+.pr-panel-retry-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
 }
 
 .pr-panel-empty-state > .pr-panel-details {
@@ -613,7 +635,8 @@ button.pr-panel-line:hover {
 /* Markdown of a remark. Quotes are tinted rather than barred. */
 .pr-panel-markdown {
   margin-top: 4px;
-  line-height: 1.5;
+  font-size: 14px;
+  line-height: 1.6;
   overflow-wrap: anywhere;
 }
 
@@ -631,12 +654,17 @@ button.pr-panel-line:hover {
 .pr-panel-markdown pre,
 .pr-panel-markdown blockquote,
 .pr-panel-markdown table {
-  margin: 0 0 8px;
+  margin: 0 0 10px;
 }
 
 .pr-panel-markdown ul,
 .pr-panel-markdown ol {
-  padding-left: 20px;
+  padding-left: 22px;
+}
+
+.pr-panel-markdown li > ul,
+.pr-panel-markdown li > ol {
+  margin: 4px 0 0;
 }
 
 .pr-panel-markdown ul {
@@ -648,25 +676,41 @@ button.pr-panel-line:hover {
 }
 
 .pr-panel-markdown li + li {
-  margin-top: 2px;
+  margin-top: 4px;
 }
 
-/* Headings in a remark: one step above the text, never page-sized. */
+/* A task's box stands where the bullet would. */
+.pr-panel-markdown .task-list-item {
+  list-style: none;
+}
+
+.pr-panel-markdown .task-list-item input {
+  margin: 0 6px 0 -20px;
+  vertical-align: -2px;
+}
+
 .pr-panel-markdown h1,
 .pr-panel-markdown h2,
 .pr-panel-markdown h3,
 .pr-panel-markdown h4,
 .pr-panel-markdown h5,
 .pr-panel-markdown h6 {
-  margin: 12px 0 4px;
-  font-size: 12.5px;
+  margin: 20px 0 8px;
+  font-size: 14px;
   font-weight: 600;
-  line-height: 1.4;
+  line-height: 1.35;
 }
 
-.pr-panel-markdown h1,
+.pr-panel-markdown h1 {
+  font-size: 20px;
+}
+
 .pr-panel-markdown h2 {
-  font-size: 13.5px;
+  font-size: 18px;
+}
+
+.pr-panel-markdown h3 {
+  font-size: 16px;
 }
 
 .pr-panel-markdown a {
@@ -679,18 +723,28 @@ button.pr-panel-line:hover {
 }
 
 .pr-panel-markdown code {
-  padding: 1px 4px;
+  padding: 0.15em 0.4em;
   border-radius: 4px;
   background: var(--ui-pressed);
   font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 11px;
+  font-size: 0.85em;
+  /* The mono font joins `--` into one dash drawn past the chip's edge. */
+  font-variant-ligatures: none;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+/* A word of inline code: it moves to the next line whole. */
+.pr-panel-word {
+  white-space: nowrap;
 }
 
 .pr-panel-markdown pre {
-  padding: 8px;
+  padding: 10px 12px;
   overflow-x: auto;
   border-radius: var(--ui-row-radius);
   background: var(--ui-pressed);
+  line-height: 1.5;
 }
 
 .pr-panel-markdown pre code {
@@ -699,10 +753,14 @@ button.pr-panel-line:hover {
 }
 
 .pr-panel-markdown blockquote {
-  padding: 4px 8px;
+  padding: 6px 10px;
   border-radius: var(--ui-row-radius);
   background: var(--ui-hover);
   color: var(--text-secondary);
+}
+
+.pr-panel-markdown blockquote > :last-child {
+  margin-bottom: 0;
 }
 
 .pr-panel-markdown table {
@@ -713,9 +771,10 @@ button.pr-panel-line:hover {
 
 .pr-panel-markdown th,
 .pr-panel-markdown td {
-  padding: 3px 8px;
+  padding: 5px 8px;
   border-bottom: 1px solid var(--border);
   text-align: left;
+  vertical-align: top;
 }
 
 /* An image from GitHub, scaled to the column; it opens full size in the browser. */

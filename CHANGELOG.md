@@ -6,6 +6,11 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- The Pull request tab is easier to read. The text is bigger with more space, comments show at once, and long ones are cut with a button to show the rest.
+- The Pull request tab keeps your place when you look at another tab. It also refreshes by itself while checks run, and says when it last did.
+- A pull request now opens even when some of its comments can't be loaded. When it can't be opened at all, the tab offers Open on GitHub.
+- Links to files in pull request descriptions and comments now open the file.
+- Clicking a pull request in a thread's pop-up now opens it in Mousse. Hold Ctrl or Cmd to open it in your browser.
 - Automations now group repeated runs per automation, collapse the run prompt behind a single row, let you clear Worth a look and No report runs with Undo, and put tuning and schedule controls in a labeled menu.
 - With Pi and local models, the chat now shows a tool as soon as the model starts writing it, such as "Publishing an applet", with about how many tokens it has written so far. Before, nothing showed until it was written.
 - You can now skip a Mousse update. The next version is offered as usual, and Settings still has the one you skipped.

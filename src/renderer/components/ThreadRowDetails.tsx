@@ -120,7 +120,7 @@ export function ThreadBranchLine({ thread, threadId, pullRequests, end, wordy = 
   const afterComputer = faces && <><FacesSep />{faces}</>
   const tail = (
     <>
-      <ThreadPullRequestCount pullRequests={pullRequests} />
+      <ThreadPullRequestCount threadId={threadId} pullRequests={pullRequests} />
       {end}
       {model && <ThreadModelIcon thread={thread} />}
     </>

@@ -16,24 +16,28 @@ export { relativeTime } from './sideCard/gitSectionLogic'
 
 /** How much the panel draws before "Show more": a pull request can carry thousands of remarks. */
 export const PANEL_LIMITS = {
-  /** Reviews, conversation comments, checks and file groups listed before "Show more". */
+  /** Reviews, conversation comments, checks and file groups listed at first. */
   listed: 25,
   /** File groups that start open; the rest start closed and draw nothing until opened. */
   openFiles: 3,
   /** Line threads of one file listed before "Show more". */
   threadsPerFile: 15,
-  /** Replies of one thread listed before "Show more". */
+  /** Replies of one thread listed at first: the newest ones. */
   repliesPerThread: 5,
   /** How many more a "Show more" adds. */
-  step: 50,
-  /** Characters of one remark that are drawn; the rest is on the host. */
-  bodyChars: 4000
+  step: 50
 } as const
 
 /** The first `shown` items and how many are left out. */
 export function showFirst<T>(items: readonly T[], shown: number): { items: readonly T[]; hidden: number } {
   const count = Math.max(0, Math.min(items.length, Math.floor(shown)))
   return { items: count === items.length ? items : items.slice(0, count), hidden: items.length - count }
+}
+
+/** The last `shown` items, in their order, and how many before them are left out. */
+export function showLast<T>(items: readonly T[], shown: number): { items: readonly T[]; hidden: number } {
+  const count = Math.max(0, Math.min(items.length, Math.floor(shown)))
+  return { items: count === items.length ? items : items.slice(items.length - count), hidden: items.length - count }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -64,14 +68,62 @@ function githubImageUrl(safe: string): string | null {
   return host.endsWith('.githubusercontent.com') ? safe : null
 }
 
-export function prepareCommentBody(body: string, limit: number = PANEL_LIMITS.bodyChars): { text: string; clipped: boolean } {
-  const text = stripHtmlComments(body).trim()
-  if (text.length <= limit) return { text, clipped: false }
-  // Do not cut a surrogate pair in half.
-  let end = limit
-  const code = text.charCodeAt(end - 1)
-  if (code >= 0xd800 && code <= 0xdbff) end -= 1
-  return { text: text.slice(0, end).trimEnd(), clipped: true }
+/** A remark as it is drawn: without its HTML comments. */
+export function commentText(body: string): string {
+  return stripHtmlComments(body).trim()
+}
+
+/** The page a remark is on: where its links start from, and which files "in the repository" are. */
+export interface RemarkPage {
+  /** The pull request's own address on the host. */
+  url: string
+  /** `owner/repo`. */
+  repository: string
+  /** The commit or branch whose files a relative link means on the host. */
+  ref: string
+}
+
+/** Where a link in a remark leads: a web address, and for a file of the repository also its path there. */
+export interface RemarkLink {
+  url: string
+  file?: CommentFileTarget
+}
+
+/** What follows `/owner/repo/` in an address of the host, so `/other/app/issues/3` is a page and `/docs/guide/a.md` a file. */
+const HOST_PAGES = /^\/[^/]+\/[^/]+\/(?:issues|pull|pulls|blob|tree|raw|commit|commits|compare|discussions|releases|wiki|actions|security|labels|milestone)(?:[/?#]|$)/
+
+/**
+ * Where a link in a remark leads; null for one that is only text (a script, a mail link, an anchor). A path is a file of
+ * the repository, at its line when it names one (`docs/a.md#L12`, `src/a.ts:12`); one that climbs out (`../issues/3`)
+ * or starts at the host (`/owner/repo/…`) is read against the page, as a browser would.
+ */
+export function remarkLink(href: string | null | undefined, page: RemarkPage | null): RemarkLink | null {
+  const value = href?.trim() ?? ''
+  const web = safeWebUrl(value)
+  if (web) return { url: web }
+  if (!page || !value || value.startsWith('#') || /^[a-z][a-z0-9+-]*:/i.test(value)) return null
+  if (value.startsWith('//') || value.startsWith('../') || value.toLowerCase().startsWith(`/${page.repository.toLowerCase()}/`) || HOST_PAGES.test(value)) {
+    try {
+      const url = safeWebUrl(new URL(value, page.url).toString())
+      return url ? { url } : null
+    } catch {
+      return null
+    }
+  }
+  const match = /^(.+?)(?:#L(\d+)[^#]*|:(\d+)(?::\d+|-\d+)?|[?#].*)?$/i.exec(value.replace(/^(?:\.?\/)+/, ''))
+  if (!match) return null
+  let path: string
+  try {
+    path = decodeURIComponent(match[1])
+  } catch {
+    return null
+  }
+  const line = Number(match[2] ?? match[3]) || null
+  const file = commentFileTarget({ path, line, side: 'RIGHT' })
+  if (!file) return null
+  const at = `${page.ref}/${file.path}`.split('/').map(encodeURIComponent).join('/')
+  const url = `${new URL(page.url).origin}/${page.repository}/blob/${at}${file.line ? `#L${file.line}` : ''}`
+  return file.path.endsWith('/') ? { url } : { url, file }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -380,14 +432,42 @@ export type PullRequestPanelState =
   | { kind: 'not-github' }
   /** GitHub CLI is not installed. */
   | { kind: 'gh-missing' }
+  /** The host refuses more requests for now, until `resetAt` (ISO) when it said; `message` is its own. */
+  | { kind: 'rate-limited'; message: string; resetAt: string | null }
   /** The host could not be asked for another reason; `message` is the host's. */
   | { kind: 'unavailable'; message: string }
   /** GitHub CLI is not signed in, so nothing could be read; `message` is the CLI's own, kept for Details. */
   | { kind: 'signed-out'; message: string }
   /** The pull request exists but could not be read, and nothing was read before; `message` is the host's. */
   | { kind: 'error'; message: string; number: number }
-  /** `staleError` is the host's message when a refresh failed and the earlier read stays on screen. */
+  /** `staleError` says why when a refresh failed and the earlier read stays on screen. */
   | { kind: 'ready'; detail: PullRequestDetail; staleError: string | null }
+
+/** One read of the panel's: what it got, or why not (`PullRequestDetailEntry`). */
+interface PanelRead {
+  detail: PullRequestDetail | null
+  error: string | null
+  errorReason?: string | null
+  resetAt?: string | null
+}
+
+/** "Try again after 14:20." for a rate limit that ends then; "Try again later." when the host did not say or it has ended. */
+export function retryAfterLine(resetAt: string | null | undefined, now = Date.now()): string {
+  const at = resetAt ? new Date(resetAt) : null
+  if (!at || Number.isNaN(at.getTime()) || at.getTime() <= now) return 'Try again later.'
+  return `Try again after ${at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`
+}
+
+function staleError(entry: PanelRead): string | null {
+  return entry.error !== null && entry.errorReason === 'rate-limited' ? `GitHub’s request limit is used up. ${retryAfterLine(entry.resetAt)}` : entry.error
+}
+
+function failedState(entry: PanelRead & { error: string }, number: number): PullRequestPanelState {
+  if (isGitHubSignedOut({ reason: entry.errorReason, message: entry.error })) return { kind: 'signed-out', message: entry.error }
+  if (entry.errorReason === 'gh-missing') return { kind: 'gh-missing' }
+  if (entry.errorReason === 'rate-limited') return { kind: 'rate-limited', message: entry.error, resetAt: entry.resetAt ?? null }
+  return { kind: 'error', message: entry.error, number }
+}
 
 /** The state the panel shows, from the branch lookup and the read of the pull request it found. */
 export function pullRequestPanelState(input: {
@@ -395,11 +475,11 @@ export function pullRequestPanelState(input: {
   branch: string | null
   lookup: GitPullRequestLookup | null
   /** The read of the pull request the lookup found. */
-  entry: { detail: PullRequestDetail | null; error: string | null; errorReason?: string | null } | null
+  entry: PanelRead | null
 }): PullRequestPanelState {
   if (!input.hasBranch) return { kind: 'no-branch' }
   const { lookup, entry } = input
-  if (entry?.detail) return { kind: 'ready', detail: entry.detail, staleError: entry.error }
+  if (entry?.detail) return { kind: 'ready', detail: entry.detail, staleError: staleError(entry) }
   if (!lookup) return { kind: 'loading' }
   if (lookup.state === 'unavailable') {
     if (isGitHubSignedOut({ reason: lookup.reason, message: lookup.message })) return { kind: 'signed-out', message: lookup.message }
@@ -407,28 +487,18 @@ export function pullRequestPanelState(input: {
     // GitHub CLI's words for a repository with no remote at all ("no git remotes found").
     if (/no git remotes? found/i.test(lookup.message)) return { kind: 'no-remote' }
     if (lookup.reason === 'not-github') return { kind: 'not-github' }
+    if (lookup.reason === 'rate-limited') return { kind: 'rate-limited', message: lookup.message, resetAt: lookup.resetAt ?? null }
     return { kind: 'unavailable', message: lookup.message }
   }
   if (lookup.state === 'none') return { kind: 'none', branch: input.branch }
-  if (entry?.error) {
-    return isGitHubSignedOut({ reason: entry.errorReason, message: entry.error })
-      ? { kind: 'signed-out', message: entry.error }
-      : { kind: 'error', message: entry.error, number: lookup.pullRequest.number }
-  }
+  if (entry?.error) return failedState({ ...entry, error: entry.error }, lookup.pullRequest.number)
   return { kind: 'loading' }
 }
 
 /** Panel state for a pull request opened explicitly from a chat link (by repository identity, independent of any branch). */
-export function viewedPullRequestPanelState(
-  number: number,
-  entry: { detail: PullRequestDetail | null; error: string | null; errorReason?: string | null } | null
-): PullRequestPanelState {
-  if (entry?.detail) return { kind: 'ready', detail: entry.detail, staleError: entry.error }
-  if (entry?.error) {
-    if (isGitHubSignedOut({ reason: entry.errorReason, message: entry.error })) return { kind: 'signed-out', message: entry.error }
-    if (entry.errorReason === 'gh-missing') return { kind: 'gh-missing' }
-    return { kind: 'error', message: entry.error, number }
-  }
+export function viewedPullRequestPanelState(number: number, entry: PanelRead | null): PullRequestPanelState {
+  if (entry?.detail) return { kind: 'ready', detail: entry.detail, staleError: staleError(entry) }
+  if (entry?.error) return failedState({ ...entry, error: entry.error }, number)
   return { kind: 'loading' }
 }
 
