@@ -71,6 +71,8 @@ type Run = {
   /** The last answer could not be made or was refused. */
   failed: boolean
   trouble?: 'connecting' | 'unavailable'
+  /** The last trouble that was logged. */
+  why?: string
   asking?: { pending: Pending; stop: AbortController }
   /** The follow-up this bot writes now, beside its own answers, and those after it. Never kept on disk. */
   turn?: Promise<void>
@@ -710,7 +712,7 @@ export class GroupResponders {
       run.again = false
       try {
         await this.turn(run)
-        run.trouble = undefined
+        run.trouble = run.why = undefined
         if (run.covered) run.wait = RETRY_MS
         else this.later(run)
       } catch (error) {
@@ -734,6 +736,10 @@ export class GroupResponders {
   private stumbled(run: Run, error: unknown): void {
     if (!this.current(run)) return
     if (error instanceof Gone) return this.forget(run)
+    // What it was doing and the code, never a word of the Group. Said once for each new trouble.
+    const why = `${run.kept.pending?.reply !== undefined ? 'post' : 'read'} ${String(codeOf(error) ?? (error as Error)?.name)}`
+    if (run.why !== why) console.warn('[groups] a bot waits to go on', { why })
+    run.why = why
     run.trouble = error instanceof Lost || error instanceof NoModel || UNREADABLE.has(codeOf(error)) ? 'unavailable' : 'connecting'
     // Nothing tells when a lost place is given back.
     this.later(run, error instanceof Lost ? LONGEST_RETRY_MS : run.wait)
