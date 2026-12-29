@@ -9,7 +9,11 @@ const CONTROLS =
 /** The pointer went further than this between the press and the release: words are being selected. */
 const DRAG_PX = 4
 
+/** A third click within this time selects the paragraph, as anywhere else, and begins no reply. */
+export const REPLY_AFTER_MS = 300
+
 let press: { x: number; y: number } | undefined
+let pending: ReturnType<typeof setTimeout> | undefined
 
 /** The message a double-click is on, or the one beside it when it is in the empty space at the transcript's sides. */
 function messageAt(transcript: HTMLElement, target: Element, y: number): Element | undefined {
@@ -28,6 +32,7 @@ function messageAt(transcript: HTMLElement, target: Element, y: number): Element
 export const replyOnDoubleClick = {
   onMouseDown(event: MouseEvent<HTMLElement>) {
     press = { x: event.clientX, y: event.clientY }
+    if (event.detail > 2) clearTimeout(pending)
   },
   onDoubleClick(event: MouseEvent<HTMLElement>) {
     const transcript = event.currentTarget
@@ -41,6 +46,10 @@ export const replyOnDoubleClick = {
     const reply = messageAt(transcript, target, event.clientY)?.querySelector<HTMLButtonElement>(REPLY)
     if (!reply || reply.disabled) return
     window.getSelection()?.removeAllRanges()
-    reply.click()
+    clearTimeout(pending)
+    pending = setTimeout(() => {
+      // The message went, or can't be replied to any more, while a third click was waited for.
+      if (reply.isConnected && !reply.disabled) reply.click()
+    }, REPLY_AFTER_MS)
   }
 }
