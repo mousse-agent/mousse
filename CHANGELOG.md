@@ -829,6 +829,14 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - With Thread details open, the conversation no longer jumps to the right as the side panel opens. It stays put until the panel reaches it.
 - A picture among a reply's words now stands on its own line, whole and with no words beside it. Badges and icons stay in their line.
 - A picture an agent shows in a thread now has its own shape as soon as you open the thread, with no grey bars around it.
+- Double-click a message, or the empty space beside it, to reply to it. This works in bot chats and Groups.
+- Select part of a message in a Group to have it read aloud or to reply to just that part, as in bot chats.
+- In a Group you can now tag a thread with #, press Up to bring back your last message, click a quote to see where it came from, and reply in private conversations.
+- In a Group you can add pictures and files with paste, drop or the attach button, see pictures in the chat and download the rest. Your Group's server needs an update first.
+- In a Group you can react to a message with an emoji, as in bot chats. Your Group's server needs an update first.
+- A Group now warns you when your message looks like it holds a key, and can take it out for you.
+- Replying in a Group now shows the message you reply to above the text box, and quotes show as neat pills once sent.
+- Scroll up in a Group channel to read all its older messages. Before, only the newest 240 could show.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

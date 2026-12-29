@@ -4,9 +4,11 @@ import { isGroupMessageText, type ChannelInfo, type GroupInfo, type GroupWatchEv
 import { createSecretCodec, type SecretCodec } from '../../providers/secretCodec'
 import type { GroupQuestion } from '../../bots/activation/BotEngine'
 import type { GroupSendGuard, GroupService } from '../GroupService'
+import { filesDigest, questionWithFiles } from '../files/questionFiles'
 import type { GroupRights } from '../permissions/rights'
 import { askable, askNote, written } from './botAsks'
 import { fitted, messagesOf } from './replyMessages'
+import { validFileBytes } from '../validation'
 import type { ResponderModels } from './responderModel'
 import { ResponderStore } from './responderStore'
 import { mentionsPage, posted, refusal, registered, runHere, settledReply, validChange, validPause, validPlace, type Kept, type Mention, type Mentions, type SavedAs } from './responderWire'
@@ -34,6 +36,8 @@ export interface GroupRespondersDeps {
     Promise<{ pin: string; instructions: string } | undefined>
   /** A turn of the personal bot with its tools (`BotEngine.answerInGroup`). Only for what its owner asked. */
   turn?: (question: GroupQuestion, signal: AbortSignal) => Promise<string>
+  /** Whether the model of such a turn takes these pictures with the question. */
+  turnPictures?: ResponderModels['pictures']
   recoverPersonal?: (groupId: string, botId: string, signal: AbortSignal) => Promise<NonNullable<Kept['personal']> | undefined>
   codec?: () => SecretCodec
   /** Whether the client passes on what one bot asks another. Throws while that can't be told. */
@@ -1006,7 +1010,7 @@ export class GroupResponders {
   }
 
   /** A saved or interrupted answer must still have the exact grant it started with. */
-  private async permitted(run: Run, question: Pick<Mention, 'memberId' | 'messageId' | 'cursor' | 'botId' | 'askerId'>, textDigest?: string) {
+  private async permitted(run: Run, question: Pick<Mention, 'memberId' | 'messageId' | 'cursor' | 'botId' | 'askerId'>, textDigest?: string, files = filesDigest((question as Mention).files)) {
     const { memberId, messageId, botId: from, askerId = memberId } = question
     for (let attempt = 0; attempt < TRIES; attempt++) {
       const { seen } = run
@@ -1024,6 +1028,10 @@ export class GroupResponders {
       if (old && (!old.proof || old.cursor !== question.cursor || old.memberId !== memberId || old.botId !== from || old.askerId !== question.askerId || (textDigest && textDigest !== old.proof.textDigest))) return this.passed('another question')
       const hash = textDigest ?? old?.proof?.textDigest
       if (!hash) return this.passed('no question')
+      // Asked again for a kept answer, the question is known by what was kept of it.
+      const attached = textDigest ? files : old?.proof?.filesDigest
+      if (old && textDigest && old.proof?.filesDigest !== attached) return this.passed('other files')
+      const proofOf = (grant: string) => ({ grant, textDigest: hash, ...(attached ? { filesDigest: attached } : {}) })
       if (checked(authority)) {
         // A notification (or a saved answer) is no proof. Re-read the signed question
         // between the roster and rights reads, both at the same Group revision.
@@ -1032,7 +1040,7 @@ export class GroupResponders {
         const row = page.mentions.find(m => m.cursor === question.cursor)
         if (!row || row.channelId !== channelId || row.messageId !== messageId || row.memberId !== memberId ||
             row.botId !== from || row.askerId !== question.askerId ||
-            row.truncated || createHash('sha256').update(row.text).digest('hex') !== hash) return this.passed(row ? 'the question changed' : 'the question is not listed')
+            row.truncated || createHash('sha256').update(row.text).digest('hex') !== hash || filesDigest(row.files) !== attached) return this.passed(row ? 'the question changed' : 'the question is not listed')
         if (row.allowed !== true) return this.passed(row.allowed === false ? 'not allowed' : 'allowed is not known')
         const { personal } = run.kept
         const asks = await this.asks()
@@ -1066,7 +1074,7 @@ export class GroupResponders {
           run.facts = facts
           run.kept = { ...run.kept, instanceId, model }
           return {
-            still: () => still() && route(), proof: { grant, textDigest: hash }, instructions: proof.instructions, note, publish,
+            still: () => still() && route(), proof: proofOf(grant), instructions: proof.instructions, note, publish,
             alone: onlyReader(access, hostId)
           }
         }
@@ -1081,7 +1089,7 @@ export class GroupResponders {
         if (old && old.proof?.grant !== grant) return this.passed(this.changedSince(run, facts))
         run.facts = facts
         return {
-          still, proof: { grant, textDigest: hash }, note, publish
+          still, proof: proofOf(grant), note, publish
         }
       }
       // That log says nothing of what one bot asks another.
@@ -1090,7 +1098,7 @@ export class GroupResponders {
       this.mustLive(run)
       if (!still()) continue
       if (!permit || (old && old.proof?.grant !== permit.grant)) return this.passed('no permit')
-      return { still, proof: { grant: permit.grant, textDigest: hash }, note: '', publish: permit.publish }
+      return { still, proof: proofOf(permit.grant), note: '', publish: permit.publish }
     }
     throw refusal('unavailable')
   }
@@ -1147,7 +1155,7 @@ export class GroupResponders {
   /** False when the mention is passed over: nothing is saved then. */
   private async answer(run: Run, mention: Mention): Promise<boolean> {
     this.mustLive(run)
-    const { cursor, messageId, memberId, botId, askerId, text } = mention
+    const { cursor, messageId, memberId, botId, askerId, text, files } = mention
     const { pending, channelId } = run.kept
     const asks = pending?.messageId === messageId ? pending.asks : 0
     if (run.kept.personal && mention.allowed !== true) return false
@@ -1168,14 +1176,17 @@ export class GroupResponders {
     run.asking = { pending: current, stop }
     let reply = ''
     try {
-      const instructions = [permit.instructions ?? run.kept.instructions, permit.note].filter(Boolean).join('\n')
-      reply = await untilStopped((async () => turn
-        ? turn({
-            botId: personal!.mousseBotId, groupId, groupBotId: run.kept.botId, memberId, messageId, text, name, instructions,
-            // A try that was cut off may have acted: the second one can only read the web.
-            alone: permit.alone === true && !asks, ...(asks ? { again: true as const } : {})
-          }, signal)
-        : this.deps.models.reply({ ...settingsOf(run.kept), instructions }, text, signal))(), signal)
+      const settings = { ...settingsOf(run.kept), instructions: [permit.instructions ?? run.kept.instructions, permit.note].filter(Boolean).join('\n') }
+      reply = await untilStopped((async () => {
+        const given = files && await this.withFiles(run, mention, files, permit.still, signal, (images) => (turn ? this.deps.turnPictures : this.deps.models.pictures)?.(settings, images) === true)
+        if (!turn) return this.deps.models.reply(settings, given?.text ?? text, signal, given?.images)
+        return turn({
+          botId: personal!.mousseBotId, groupId, groupBotId: run.kept.botId, memberId, messageId, text, name, instructions: settings.instructions,
+          ...(given ? { given } : {}),
+          // A try that was cut off may have acted: the second one can only read the web.
+          alone: permit.alone === true && !asks, ...(asks ? { again: true as const } : {})
+        }, signal)
+      })(), signal)
     } catch (error) {
       this.mustLive(run)
       if (!stop.signal.aborted) console.warn('[groups] a bot could not answer', { code: codeOf(error) ?? (error as Error)?.name })
@@ -1191,6 +1202,23 @@ export class GroupResponders {
     this.commit(run, { pending: { ...current, reply } })
     await this.post(run)
     return true
+  }
+
+  /** The question with its files. They are read only while the answer is allowed, and nothing is given once it is not. */
+  private async withFiles(run: Run, mention: Mention, files: NonNullable<Mention['files']>, allowed: () => boolean, signal: AbortSignal, pictures: Parameters<typeof questionWithFiles>[3]) {
+    const { groupId, botId, channelId } = run.kept
+    const { messageId } = mention
+    // The server checks for each piece that the bot, not only its owner, reads the channel.
+    const guard: GroupSendGuard = { still: () => !signal.aborted && allowed() }
+    // Without a checked session nothing reads the question again before the answer goes out, so no file is bound to it.
+    const read = !checked(run.authority) ? undefined : async (index: number, offset: string) => {
+      const piece: unknown = await this.deps.groups.managed('groups.files.read', { groupId, botId, channelId, messageId, index, offset }, guard)
+      if (!validFileBytes(piece, offset)) throw refusal('unavailable')
+      return piece
+    }
+    const question = await questionWithFiles(mention.fallback ? '' : mention.text, files, read, pictures, signal)
+    if (!guard.still()) throw refusal('withdrawn')
+    return question
   }
 
   /**

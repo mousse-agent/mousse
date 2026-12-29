@@ -193,6 +193,7 @@ import { ChannelSchedules } from './groups/schedules/ChannelSchedules'
 import { GroupsMark } from './groups/groupsMark'
 import { GroupMessageCache } from './groups/messageCache'
 import { MessageVault } from './groups/messageVault'
+import { StagedFiles } from './groups/files/stagedFiles'
 import { UnsentMessages } from './groups/unsentMessages'
 import { HostedGroups } from './groups/hosted/HostedGroups'
 import { engineSpacesTransport } from './groups/hosted/engineTransport'
@@ -2057,7 +2058,11 @@ export class MmsProfileServices {
     })
     const groupMessages = new GroupMessageCache(new MessageVault(join(this.homeDir, 'groups', 'message-cache')))
     this.groups.setMessageCache(groupMessages)
-    this.groups.unsent = new UnsentMessages(join(this.homeDir, 'groups', 'unsent'), this.profileId, () => this.managedHosted?.groupsOwner())
+    const unsentGroupMessages = new UnsentMessages(join(this.homeDir, 'groups', 'unsent'), this.profileId, () => this.managedHosted?.groupsOwner())
+    const stagedGroupFiles = new StagedFiles(join(this.homeDir, 'groups', 'unsent-files'), this.profileId, () => this.managedHosted?.groupsOwner(), () => unsentGroupMessages.files())
+    unsentGroupMessages.onFilesDone = (fileIds) => stagedGroupFiles.remove(fileIds)
+    this.groups.unsent = unsentGroupMessages
+    this.groups.files = stagedGroupFiles
     // What an earlier version wrote must not stay readable.
     this.groupBotReplies = fileBridgeStore(join(this.homeDir, 'groups', 'bot-bridge'))
     try {
@@ -2123,6 +2128,7 @@ export class MmsProfileServices {
       groups: this.groups,
       models: responderModels(harness),
       turn: this.personalBots ? (question, signal) => this.personalBots!.answerInGroup(question, signal) : undefined,
+      turnPictures: ({ instanceId, model }, images) => images.every((image) => harness.catalog.promptImages(instanceId, model, image.mimeType)),
       asks: async () => {
         const listed = await this.groups.listed()
         // Nothing listed means the client did not start. Reading on as if it passed nothing on would skip what bots asked.
