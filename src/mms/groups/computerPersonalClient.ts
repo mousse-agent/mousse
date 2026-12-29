@@ -167,6 +167,7 @@ export class ComputerPersonalClient {
   private readonly listCache = new Map<string, GroupComputerBotsResult>()
   private readonly offerCache = new Map<string, { pairing: string; state: 'yes' | 'no' }>()
   private readonly inFlightProbes = new Set<string>()
+  private readonly probeGenerations = new Map<string, number>()
   private readonly recentOutcomes = new Map<string, RecentComputerAddOutcome>()
   private readonly nodeEpochs = new Map<string, number>()
   private readonly inFlightAdds = new Map<string, { request: GroupComputerAddRequest; work: Promise<GroupComputerAddResult> }>()
@@ -203,6 +204,7 @@ export class ComputerPersonalClient {
     this.listCache.clear()
     this.offerCache.clear()
     this.inFlightProbes.clear()
+    this.probeGenerations.clear()
     this.recentOutcomes.clear()
     this.inFlightAdds.clear()
     this.resentOnline.clear()
@@ -261,6 +263,9 @@ export class ComputerPersonalClient {
     for (const key of [...this.inFlightProbes]) {
       if (key.endsWith(`\n${node}`)) this.inFlightProbes.delete(key)
     }
+    for (const key of [...this.probeGenerations.keys()]) {
+      if (key.endsWith(`\n${node}`)) this.probeGenerations.delete(key)
+    }
     for (const [key, outcome] of [...this.recentOutcomes.entries()]) {
       if (outcome.node === node) this.recentOutcomes.delete(key)
     }
@@ -278,6 +283,7 @@ export class ComputerPersonalClient {
     this.listCache.clear()
     this.offerCache.clear()
     this.inFlightProbes.clear()
+    this.probeGenerations.clear()
     this.recentOutcomes.clear()
     this.inFlightAdds.clear()
     this.resentOnline.clear()
@@ -370,8 +376,10 @@ export class ComputerPersonalClient {
         const prev = this.peerOnline.get(ref.node)
         this.peerOnline.set(ref.node, isOnline)
         if (prev === false && isOnline) {
-          this.offerCache.delete(`${currentAccount}\n${ref.node}`)
-          this.inFlightProbes.delete(`${currentAccount}\n${ref.node}`)
+          const offerKey = `${currentAccount}\n${ref.node}`
+          this.offerCache.delete(offerKey)
+          this.inFlightProbes.delete(offerKey)
+          this.probeGenerations.set(offerKey, (this.probeGenerations.get(offerKey) ?? 0) + 1)
         }
       }
     }
@@ -475,27 +483,32 @@ export class ComputerPersonalClient {
   ): void {
     const offerKey = `${account}\n${node}`
     if (this.inFlightProbes.has(offerKey)) return
+    const gen = (this.probeGenerations.get(offerKey) ?? 0) + 1
+    this.probeGenerations.set(offerKey, gen)
     this.inFlightProbes.add(offerKey)
     const nodeEpoch = this.nodeEpochs.get(node) ?? 0
     const timeoutMs = this.deps.offerTimeoutMs ?? DEFAULT_OFFER_TIMEOUT_MS
+    const isCurrent = () =>
+      this.probeGenerations.get(offerKey) === gen &&
+      this.sameBinding(account, accountEpoch, node, peer, nodeEpoch)
     void this.deps
       .listVersion(node, AbortSignal.timeout(timeoutMs))
       .then(
         (version) => {
-          if (!this.sameBinding(account, accountEpoch, node, peer, nodeEpoch)) return
+          if (!isCurrent()) return
           const offers = typeof version === 'number' && version >= 1
           this.offerCache.set(offerKey, { pairing: peer.pairing, state: offers ? 'yes' : 'no' })
           this.deps.emitChanged()
         },
         (error) => {
-          if (!this.sameBinding(account, accountEpoch, node, peer, nodeEpoch)) return
+          if (!isCurrent()) return
           const code = error instanceof DomainRpcError ? error.code : ''
           // Leave offerCache unset on transient/offline failures so the next reconnect or refresh probes again.
           if (OFFLINE_CODES.has(code)) this.deps.emitChanged()
         }
       )
       .finally(() => {
-        this.inFlightProbes.delete(offerKey)
+        if (this.probeGenerations.get(offerKey) === gen) this.inFlightProbes.delete(offerKey)
       })
   }
 
