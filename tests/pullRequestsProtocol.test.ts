@@ -8,6 +8,9 @@ import { WorkspaceResolver } from '../src/mms/workspace/WorkspaceResolver'
 import type { GitPullRequestInfo, GitPullRequestLookup, Thread } from '../src/shared/types'
 import { parsePullRequestDetail } from '../src/mms/git/GitHubCodeHost'
 import { type PullRequestDetail } from '../src/shared/pullRequests'
+import type { PullRequestGuide } from '../src/shared/pullRequestGuide'
+import type { HarnessGateway } from '../src/mms/harness/gateway'
+import type { OneShotRequest } from '../src/mms/harness/driver'
 import { git, gitFoundationFixture } from './fixtures/gitFoundation'
 
 const info = (patch: Partial<GitPullRequestInfo> = {}): GitPullRequestInfo => ({
@@ -156,6 +159,74 @@ describe('pull request methods through the daemon protocol', () => {
     })
   })
 
+  describe('writing a guide to a pull request', () => {
+    const HEAD = 'a'.repeat(40)
+    const asked = { host: 'github.com', nameWithOwner: 'acme/app', number: 7, headSha: HEAD, id: 'one' }
+    const setUp = (answer: (request: OneShotRequest) => Promise<{ text: string }>) => {
+      vi.spyOn(mms.gitService.codeHost, 'getPullRequestDetailByIdentity').mockResolvedValue(detailOf({ title: 'Add a thing' }))
+      const read = vi.spyOn(mms.gitService.codeHost, 'readPullRequestDiff')
+        .mockResolvedValue([{ path: 'a.ts', status: 'modified', additions: 1, deletions: 1, version: 'v1', patch: '@@ -1 +1 @@\n-a\n+b' }])
+      const model = vi.spyOn((mms.orchestrator as unknown as { harness: Pick<HarnessGateway, 'oneShot'> }).harness, 'oneShot').mockImplementation((request) => answer(request))
+      return { read, model }
+    }
+    const choose = () => mms.settings.set({ title: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-big' } })
+    const guide = (params: object = {}) => client.request<{ guide: PullRequestGuide }>('pullRequests.guide', { ...asked, ...params })
+
+    it('sends the diff to the chosen title model once, and gives back what holds against it', async () => {
+      const { read, model } = setUp(async () => ({ text: JSON.stringify({ steps: [{ title: 'The change', text: 'It does.', files: ['a.ts', 'made-up.ts'], lines: [{ file: 'a.ts', from: 1, to: 1 }] }] }) }))
+      choose()
+      await expect(guide()).resolves.toEqual({ guide: { headSha: HEAD, steps: [{ title: 'The change', text: 'It does.', look: null, files: ['a.ts'], code: [{ path: 'a.ts', oldStart: 1, newStart: 1, lines: ['+b'] }] }], others: [], notRead: [] } })
+      expect(read.mock.calls).toEqual([[expect.objectContaining({ nameWithOwner: 'acme/app', number: 7 }), HEAD, expect.any(Number)]])
+      expect(model).toHaveBeenCalledTimes(1)
+      expect(JSON.stringify(model.mock.calls[0][0])).toContain('Add a thing')
+    })
+
+    // The diff goes only to a model the person chose: the title model, else the one their thread runs.
+    it.each<[string, { title?: true; thread?: true; single?: boolean }, string | null]>([
+      ['a title model', { title: true }, 'gpt-big'],
+      ['a title model, in a thread on another model', { title: true, thread: true, single: true }, 'gpt-big'],
+      ['only the thread’s model', { thread: true, single: true }, 'gpt-of-the-thread'],
+      ['only a thread whose model can’t take a single request', { thread: true, single: false }, null],
+      ['neither', { single: true }, null]
+    ])('is written with %s', async (_name, { title, thread, single = false }, expected) => {
+      const { read, model } = setUp(async () => ({ text: JSON.stringify({ steps: [{ title: 'The change', files: ['a.ts'] }] }) }))
+      const harness = (mms.orchestrator as unknown as { harness: Required<Pick<HarnessGateway, 'admitsOneShot'>> }).harness
+      vi.spyOn(harness, 'admitsOneShot').mockImplementation((_instance, id) => single && id === 'gpt-of-the-thread')
+      if (title) choose()
+      const { id: threadId } = mms.threads.createThread('Task A')
+      await client.request('threads.setModel', { threadId, model: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-of-the-thread' } })
+      const asking = guide(thread ? { threadId } : {})
+      if (expected) await expect(asking).resolves.toMatchObject({ guide: { steps: [{ title: 'The change' }] } })
+      else await expect(asking).rejects.toMatchObject({ code: 'pull_request_guide_no_model' })
+      expect(model.mock.calls.map(([request]) => request.selection.model)).toEqual(expected ? [expected] : [])
+      expect(read).toHaveBeenCalledTimes(expected ? 1 : 0)
+    })
+
+    it.each<[string, () => Promise<{ text: string }>, string]>([
+      ['a model that fails', async () => { throw new Error('spawn ENOENT /secret/path') }, 'pull_request_guide_failed'],
+      ['an answer that is no guide', async () => ({ text: 'Sorry, no.' }), 'pull_request_guide_unusable']
+    ])('says what went wrong with %s, in its own words', async (_name, answer, code) => {
+      setUp(answer)
+      choose()
+      const failure = await guide().then(() => null, (error: Error & { code: string }) => error)
+      expect(failure).toMatchObject({ code })
+      expect(failure!.message).not.toMatch(/ENOENT|Sorry/)
+    })
+
+    it('stops the model when it is cancelled, by the id of that one guide', async () => {
+      let stopped = false
+      const { model } = setUp((request) => new Promise((_resolve, reject) => request.signal!.addEventListener('abort', () => { stopped = true; reject(new Error('stopped')) })))
+      choose()
+      const writing = guide().then(() => 'written', () => 'stopped')
+      await vi.waitFor(() => expect(model).toHaveBeenCalled())
+      await expect(client.request('pullRequests.cancelGuide', { id: 'another' })).resolves.toEqual({ cancelled: false })
+      expect(stopped).toBe(false)
+      await expect(client.request('pullRequests.cancelGuide', { id: 'one' })).resolves.toEqual({ cancelled: true })
+      await expect(writing).resolves.toBe('stopped')
+      expect(stopped).toBe(true)
+    })
+  })
+
   const detailSpy = (detail: PullRequestDetail = detailOf()) =>
     vi.spyOn(mms.gitService.codeHost, 'getPullRequestDetail').mockResolvedValue(detail)
 
@@ -174,7 +245,7 @@ describe('pull request methods through the daemon protocol', () => {
       ['a link in a person\'s message', { role: 'user', text: 'Look at https://github.com/acme/private/pull/7' }, true],
       ['another number that starts the same', 'https://github.com/acme/private/pull/70', false],
       ['another repository', 'https://github.com/acme/private-fork/pull/7', false],
-      ['its issue', 'https://github.com/acme/private/issues/7', false],
+      ['the issue address of its number, which the host sends on to it', 'https://github.com/acme/private/issues/7', true],
       ['only the number', 'PR #7 in acme/private', false]
     ] as const)('with a thread, a message with %s lets it be read: %s', async (_name, said, reads) => {
       const view = vi.spyOn(mms.gitService.codeHost, 'getPullRequestDetailByIdentity')
@@ -194,6 +265,21 @@ describe('pull request methods through the daemon protocol', () => {
       }
     })
 
+    it('reads an issue for a thread only when its messages link it, and answers with the pull request when the number is one', async () => {
+      const readIssue = vi.spyOn(mms.gitService.codeHost, 'getIssueByIdentity')
+        .mockImplementation(async (identity) => (identity.number === 7 ? null : { number: identity.number } as never))
+      vi.spyOn(mms.gitService.codeHost, 'getPullRequestDetailByIdentity').mockResolvedValue(detailOf({ number: 7 }))
+      const thread = mms.threads.createThread('Task A')
+      mms.orchestrator.replaceConversationState(thread.id, [
+        { id: 'm1', role: 'assistant', content: 'See https://github.com/acme/private/issues/7 and https://github.com/acme/private/issues/8#issuecomment-1.', timestamp: '2026-12-05T00:00:00.000Z' }
+      ], { version: 2, fidelity: 'native', activeStartIndex: 0, messages: [] })
+      const ask = (number: number) => client.request('issues.view', { threadId: thread.id, host: 'github.com', nameWithOwner: 'acme/private', number })
+      await expect(ask(8)).resolves.toEqual({ issue: { number: 8 } })
+      await expect(ask(7)).resolves.toMatchObject({ pullRequest: { number: 7 } })
+      await expect(ask(9)).rejects.toMatchObject({ code: 'pull_request_not_linked' })
+      expect(readIssue.mock.calls.map(([identity]) => identity.number)).toEqual([8, 7])
+    })
+
     it.each([
       ['the one it is linked to', { host: 'GitHub.com', nameWithOwner: 'Acme/Private', number: 7 }, true],
       ['another number of that repository', { host: 'github.com', nameWithOwner: 'acme/private', number: 8 }, false],
@@ -211,6 +297,87 @@ describe('pull request methods through the daemon protocol', () => {
       else await expect(ask).rejects.toMatchObject({ code: 'pull_request_not_linked' })
       expect(view).toHaveBeenCalledTimes(reads ? 1 : 0)
     })
+  })
+
+  // Every change below would be written with this computer's GitHub login, and its files and commits read with it.
+  describe('changing the page of a pull request or issue, and reading what it changes', () => {
+    const change = { type: 'labels', add: ['ready'], remove: [] }
+    const headSha = 'a'.repeat(40)
+    const where = (number: number, nameWithOwner = 'acme/private') => ({ host: 'github.com', nameWithOwner, number })
+
+    it.each([
+      ['one its messages link', where(7), true],
+      ['the issue they link', { ...where(8), kind: 'issue' }, true],
+      ['one of its folder\'s own repository', where(99, 'Acme/App'), true],
+      ['another number of a linked repository', where(9), false],
+      ['the same number of another repository', where(7, 'acme/other'), false],
+      ['the same one on another host', { ...where(7), host: 'git.example.net' }, false]
+    ] as const)('for a thread, %s: %s', async (_name, target, may) => {
+      const codeHost = mms.gitService.codeHost
+      const written = vi.spyOn(codeHost, 'changeByIdentity').mockResolvedValue({ labels: [] })
+      const read = vi.spyOn(codeHost, 'listChoices').mockResolvedValue({ labels: [], people: [], truncated: false, canChange: true })
+      const files = [
+        vi.spyOn(codeHost, 'listPullRequestFiles').mockResolvedValue({ headSha, files: [], truncated: false }),
+        vi.spyOn(codeHost, 'readPullRequestFile').mockResolvedValue({ original: null, modified: null }),
+        vi.spyOn(codeHost, 'listPullRequestCommits').mockResolvedValue({ commits: [], total: 0, before: null })
+      ]
+      vi.spyOn(codeHost, 'repositoryIdentity').mockResolvedValue({ host: 'github.com', nameWithOwner: 'acme/app' })
+      const thread = mms.threads.createThread('Task A', mms.projects.openProject(f.repo).id)
+      mms.orchestrator.replaceConversationState(thread.id, [
+        { id: 'm1', role: 'assistant', content: 'https://github.com/acme/private/pull/7 closes https://github.com/acme/private/issues/8', timestamp: '2026-12-05T00:00:00.000Z' }
+      ], { version: 2, fidelity: 'native', activeStartIndex: 0, messages: [] })
+      const log = vi.spyOn(codeHost, 'checkLog').mockResolvedValue({ step: null, lines: ['x'], truncated: false, none: null })
+      vi.spyOn(codeHost, 'getPullRequestDetailByIdentity').mockResolvedValue(detailOf({}))
+      vi.spyOn(codeHost, 'ranForCommit').mockResolvedValue(true)
+      const page = { threadId: thread.id, ...where(target.number, target.nameWithOwner), host: target.host }
+      const asks = [
+        client.request('pullRequests.change', { threadId: thread.id, ...target, change }),
+        client.request('pullRequests.choices', { ...page, what: 'labels' }),
+        client.request('pullRequests.checkLog', { ...page, job: '42' }),
+        client.request('pullRequests.files', page),
+        client.request('pullRequests.file', { ...page, headSha, file: 'a.ts' }),
+        client.request('pullRequests.commits', page)
+      ]
+      for (const ask of asks) {
+        if (may) await expect(ask).resolves.toBeTruthy()
+        else await expect(ask).rejects.toMatchObject({ code: 'pull_request_not_linked' })
+      }
+      for (const spy of [read, log, ...files]) expect(spy).toHaveBeenCalledTimes(may ? 1 : 0)
+      expect(written.mock.calls).toEqual(may
+        ? [[expect.objectContaining({ number: target.number }), 'kind' in target ? 'issue' : 'pull', change, { via: 'button', label: 'Change labels' }]]
+        : [])
+    })
+  })
+
+  // The host finds a job or a run by its repository alone, so an id could name any workflow of it.
+  it('reads and runs, for a thread, only the checks of the pull request it links', async () => {
+    const codeHost = mms.gitService.codeHost
+    const log = vi.spyOn(codeHost, 'checkLog').mockResolvedValue({ step: null, lines: ['x'], truncated: false, none: null })
+    const written = vi.spyOn(codeHost, 'changeByIdentity').mockResolvedValue({})
+    // Any tool may put a link of its choice on a commit: the page then lists job 43, which ran for something else.
+    vi.spyOn(codeHost, 'getPullRequestDetailByIdentity').mockImplementation(async (_identity, { force } = {}) => detailOf({
+      headSha: force ? 'b'.repeat(40) : 'a'.repeat(40),
+      checkRuns: [{ name: 'Test', state: 'failing', url: null, job: '43', run: '8' }]
+    }))
+    const ran: Record<string, string> = { 'job 42': 'b', 'run 9': 'a', 'run 10': 'b', 'job 43': 'c', 'run 8': 'c' }
+    vi.spyOn(codeHost, 'ranForCommit').mockImplementation(async (_identity, commit, of, ids) => ids.every((id) => ran[`${of} ${id}`]?.repeat(40) === commit))
+    const thread = mms.threads.createThread('Task A')
+    mms.threads.updateThreadMeta(thread.id, { pullRequest: {
+      number: 7, url: 'https://github.com/acme/private/pull/7', host: 'github.com', nameWithOwner: 'acme/private', headRefName: 'a', baseRefName: 'main',
+      headRepository: 'acme/private', isCrossRepository: false, linkedAt: '2026-12-05T00:00:00.000Z'
+    } })
+    const page = { threadId: thread.id, host: 'github.com', nameWithOwner: 'acme/private', number: 7 }
+    const change = (asked: object) => client.request('pullRequests.change', { ...page, change: asked })
+    const asks = (job: string, run: string, waits: string) => [
+      () => client.request('pullRequests.checkLog', { ...page, job }),
+      () => change({ type: 'rerun', what: 'job', ids: [job] }),
+      () => change({ type: 'rerun', what: 'failed-jobs', ids: [run] }),
+      () => change({ type: 'approve-runs', ids: [waits] })
+    ]
+    for (const ask of asks('43', '8', '11')) await expect(ask()).rejects.toMatchObject({ code: 'pull_request_not_linked' })
+    expect([log.mock.calls.length, written.mock.calls.length]).toEqual([0, 0])
+    for (const ask of asks('42', '9', '10')) await expect(ask()).resolves.toBeTruthy()
+    expect([log.mock.calls.length, written.mock.calls.length]).toEqual([1, 3])
   })
 
   describe('starting a thread from a pull request, and pushing to its branch', () => {

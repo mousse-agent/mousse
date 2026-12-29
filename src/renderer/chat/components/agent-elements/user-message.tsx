@@ -13,6 +13,7 @@ import { TranscriptThread } from "./thread-images";
 import { useImageGallery } from "./image-gallery";
 import { userMessageImages, userMessageImageTiles } from "./image-sources";
 import { imageDragItem, startDragOut } from "../../../lib/fileDragOut";
+import { GitHubCard } from "../../../components/GitHubQuotes";
 import { ChatReferencePill, REFERENCE_ICONS, openChatReference, referenceTitle } from "../../../components/ReferencePill";
 import { sentChipName, type SentChip } from "../../../../shared/inlineAttachments";
 import { parseChatReference, type ChatReference } from "../../../../shared/chatReferences";
@@ -252,6 +253,8 @@ export const UserMessage = memo(function UserMessage({
     else openFileInPanel({ path, threadId: threadId ?? undefined });
   };
   const openFile = (path: string) => void openUnlessRemoved(path);
+  const quoted = references.filter(({ kind }) => kind === "github");
+  const pills = references.filter(({ kind }) => kind !== "github");
   const chipResolver = sentChipResolver(images, files, references, openImage, openFile);
   // In a thread's transcript a quote pill shows the message its words came from, the nearest before this one.
   const showQuoteOf = transcriptThreadId
@@ -362,9 +365,9 @@ export const UserMessage = memo(function UserMessage({
           onClose={() => setAttachedPath(null)}
         />
       )}
-      {references.length > 0 && (
+      {pills.length > 0 && (
         <div className="flex flex-wrap justify-end gap-2">
-          {references.map((reference) => <ChatReferencePill key={reference.id} reference={reference} />)}
+          {pills.map((reference) => <ChatReferencePill key={reference.id} reference={reference} />)}
         </div>
       )}
       {text && (
@@ -379,6 +382,8 @@ export const UserMessage = memo(function UserMessage({
           <WithSentQuotes text={text} render={(part) => <PromptText text={part} chips={chipResolver} />} onShowQuote={showQuoteOf} />
         </div>
       )}
+      {/* The words name what is below them, as they do for the agent. */}
+      {quoted.map((reference) => <GitHubCard key={reference.id} reference={reference} />)}
     </>
   );
 
