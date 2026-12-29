@@ -184,19 +184,21 @@ export function registerPermissions(
         const handlers = source && (available.length || method === 'groups.features') ? await source.resolve(profile, groupId, c.lifetime) : {}
         check()
         if (method === 'groups.features') {
-          const checkLive = async (resolved: ResolvedPermissions, canRetry: boolean): Promise<ResolvedPermissions | undefined> => {
-            const ended = resolved.still ? !resolved.still() : !!resolved.readRenewal?.ended('groups.features')
-            if (!ended) return undefined
-            if (!canRetry || !resolved.readRenewal)
+          let renewed = false
+          const renewOnce = async (resolved: ResolvedPermissions): Promise<ResolvedPermissions> => {
+            if (renewed || !resolved.readRenewal)
               throw new DomainRpcError('cannot_check', 'Group permissions could not be confirmed.')
-            const renewed = await resolved.readRenewal.renew('groups.features', c.lifetime)
+            renewed = true
+            const next = await resolved.readRenewal.renew('groups.features', c.lifetime)
             check()
-            if (!renewed) throw new DomainRpcError('cannot_check', 'Group permissions could not be confirmed.')
-            return renewed
+            if (!next) throw new DomainRpcError('cannot_check', 'Group permissions could not be confirmed.')
+            return next
           }
-          const buildFeatures = async (resolved: ResolvedPermissions, canRetry: boolean): Promise<GroupPermissionCalls['groups.features'][1]> => {
-            const early = await checkLive(resolved, canRetry)
-            if (early) return buildFeatures(early, false)
+          const isEnded = (resolved: ResolvedPermissions) =>
+            resolved.still ? !resolved.still() : !!resolved.readRenewal?.ended('groups.features')
+          const buildFeatures = async (resolved: ResolvedPermissions): Promise<GroupPermissionCalls['groups.features'][1]> => {
+            if (isEnded(resolved)) return buildFeatures(await renewOnce(resolved))
+            let needsRenew = false
             try {
               // Resolving the verified owner can create the first calendar binding.
               // Recheck its profile offer before returning it on this first request.
@@ -206,29 +208,28 @@ export function registerPermissions(
               const methods = offered.filter((key) => key !== 'groups.audience' && typeof resolved[key] === 'function')
               const caps = await groups.capabilities(c.lifetime)
               check()
-              const afterCaps = await checkLive(resolved, canRetry)
-              if (afterCaps) return buildFeatures(afterCaps, false)
-              if (caps.includes('groups.audience')) {
-                const info = await groups.call('groups.info', params as Input<'groups.features'>, c.lifetime, true)
-                check()
-                if (info.groupId === groupId) methods.push('groups.audience')
+              if (isEnded(resolved)) needsRenew = true
+              else {
+                if (caps.includes('groups.audience')) {
+                  const info = await groups.call('groups.info', params as Input<'groups.features'>, c.lifetime, true)
+                  check()
+                  if (info.groupId === groupId) methods.push('groups.audience')
+                }
+                if (isEnded(resolved)) needsRenew = true
+                else {
+                  const enabled = methods.includes('groups.private.list') || resolved.privateEnabled
+                  return { methods, ...(typeof enabled === 'boolean' && { private: enabled }) }
+                }
               }
-              const afterInfo = await checkLive(resolved, canRetry)
-              if (afterInfo) return buildFeatures(afterInfo, false)
-              const enabled = methods.includes('groups.private.list') || resolved.privateEnabled
-              return { methods, ...(typeof enabled === 'boolean' && { private: enabled }) }
             } catch (error) {
               check()
-              if (canRetry && isEndedError(error) && resolved.readRenewal?.ended('groups.features')) {
-                const renewed = await resolved.readRenewal.renew('groups.features', c.lifetime)
-                check()
-                if (!renewed) throw new DomainRpcError('cannot_check', 'Group permissions could not be confirmed.')
-                return buildFeatures(renewed, false)
-              }
-              throw error
+              if (!renewed && isEndedError(error) && resolved.readRenewal?.ended('groups.features')) needsRenew = true
+              else throw error
             }
+            if (needsRenew) return buildFeatures(await renewOnce(resolved))
+            throw new DomainRpcError('cannot_check', 'Group permissions could not be confirmed.')
           }
-          return buildFeatures(handlers, !!handlers.readRenewal)
+          return buildFeatures(handlers)
         }
         const key = method as Method
         const readRenewal = RENEWABLE_READS.has(method) ? handlers.readRenewal : undefined

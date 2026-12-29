@@ -130,11 +130,13 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
       throw error
     }
     if (!session?.still()) {
-      return !signal?.aborted && allowRenew && session?.watch
+      if (!allowRenew) throw new DomainRpcError('cannot_check', 'Group permissions could not be confirmed.')
+      return !signal?.aborted && session?.watch
         ? { readRenewal: makeReadRenewal(session.watch, () => true) }
         : {}
     }
-    if (opts.watch && session.watch !== opts.watch) return {}
+    if (opts.watch && session.watch !== opts.watch)
+      throw new DomainRpcError('cannot_check', 'Group permissions could not be confirmed.')
     // The profile offer alone never authorizes a private call. Bind each
     // resolution to this Group's live proof, including reads after a wake.
     const [sealed, requests] = await Promise.all([
@@ -142,7 +144,8 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
       groups.requestSession(groupId, signal).catch(() => undefined)
     ])
     if (signal?.aborted || !session.still()) {
-      return !signal?.aborted && allowRenew && session.watch
+      if (!allowRenew) throw new DomainRpcError('cannot_check', 'Group permissions could not be confirmed.')
+      return !signal?.aborted && session.watch
         ? { readRenewal: makeReadRenewal(session.watch, () => true) }
         : {}
     }
@@ -176,7 +179,8 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
     const registered = session.rights && sealed && !sealed.lifetime.aborted ? groups.personalOwner(groupId) : undefined
     const owner = !registered && session.rights && sealed && !sealed.lifetime.aborted && session.personal.length
       ? await groups.liveOwner?.(groupId, session, sealed.lifetime) : undefined
-    if (opts.ownerKey !== undefined && (!owner || owner.ownerKey !== opts.ownerKey)) return {}
+    if (opts.ownerKey !== undefined && (!owner || owner.ownerKey !== opts.ownerKey))
+      throw new DomainRpcError('cannot_check', 'Group permissions could not be confirmed.')
     const personal = registered ?? owner?.port
     const watch = session.watch
     if (personal) {

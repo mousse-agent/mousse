@@ -740,3 +740,87 @@ it('R4: preserves original codes without retrying live-session errors and fails 
     }
   }
 })
+
+it('R3: retries groups.features at most once on a failed renewal and fails closed with cannot_check', async () => {
+  // Failed renewal triggered after capabilities() runs renew() exactly once.
+  let renewCalls = 0
+  let ended = false
+  const capsGate = deferred<string[]>()
+  const svc = new GroupService('p', 'home', vi.fn())
+  vi.spyOn(svc, 'listed').mockResolvedValue(allCaps)
+  vi.spyOn(svc, 'capabilities').mockImplementationOnce(() => capsGate.promise as never)
+  const src: GroupPermissionSource = {
+    methods: ['groups.roles.list'],
+    available: async () => ['groups.roles.list'],
+    subscribe: () => () => {},
+    resolve: async () => ({
+      'groups.roles.list': async () => ({ groupId, version: 1, roles: [], canEdit: true }),
+      still: () => !ended,
+      readRenewal: {
+        ended: () => ended,
+        renew: async () => {
+          renewCalls++
+          return undefined
+        }
+      }
+    })
+  }
+  const domains = new DomainHandlerRegistry()
+  registerPermissions(domains, async () => svc, new LargeReplies(), src)
+  const oncePending = domains.dispatch({
+    get mms(): never { throw new Error('must not touch live profile') },
+    globalSequence: () => 1,
+    connection: { id: 'window', clientType: 'gui', binding: { profileId: 'p', epoch: 1 }, lifetime: new AbortController().signal, capabilities: new Set([CHAT_CAPABILITY]) }
+  }, 'groups.features', { groupId })
+  await vi.waitFor(() => expect(svc.capabilities).toHaveBeenCalledTimes(1))
+  ended = true
+  capsGate.resolve(allCaps)
+  await expect(oncePending).rejects.toMatchObject({ code: 'cannot_check' })
+  expect(renewCalls).toBe(1)
+  await svc.close()
+
+  // Renewed session expiring during resolveWith -> cannot_check, never an empty offer.
+  const expired = harness()
+  const expGate = deferred<string[]>()
+  vi.spyOn(expired.service, 'capabilities').mockImplementationOnce(() => expGate.promise as never)
+  expired.permissionSession
+    .mockResolvedValueOnce(expired.s0())
+    .mockResolvedValueOnce(expired.s1())
+  expired.privateSession
+    .mockResolvedValueOnce(expired.makePrivate(expired.s0Life.signal, 1))
+    .mockImplementationOnce(async () => {
+      expired.setS1Still(false)
+      return expired.makePrivate(expired.s1Life.signal, 2)
+    })
+  expired.liveOwner.mockResolvedValueOnce(expired.makeOwner(expired.first.port))
+  const expPending = expired.dispatch('groups.features', { groupId })
+  await vi.waitFor(() => expect(expired.service.capabilities).toHaveBeenCalledTimes(1))
+  expired.endFirst()
+  expGate.resolve(allCaps)
+  await expect(expPending).rejects.toMatchObject({ code: 'cannot_check' })
+  expect(expired.watchReady).toHaveBeenCalledTimes(1)
+  expect(expired.permissionSession).toHaveBeenCalledTimes(2)
+  await expired.service.close()
+
+  // Owner change during renewal -> cannot_check, never an empty offer.
+  const ownerChanged = harness()
+  const ownGate = deferred<string[]>()
+  vi.spyOn(ownerChanged.service, 'capabilities').mockImplementationOnce(() => ownGate.promise as never)
+  ownerChanged.permissionSession
+    .mockResolvedValueOnce(ownerChanged.s0())
+    .mockResolvedValueOnce(ownerChanged.s1())
+  ownerChanged.privateSession
+    .mockResolvedValueOnce(ownerChanged.makePrivate(ownerChanged.s0Life.signal, 1))
+    .mockResolvedValueOnce(ownerChanged.makePrivate(ownerChanged.s1Life.signal, 2))
+  ownerChanged.liveOwner
+    .mockResolvedValueOnce(ownerChanged.makeOwner(ownerChanged.first.port))
+    .mockResolvedValueOnce(ownerChanged.makeOwner(ownerChanged.fresh.port, 'other-login'))
+  const ownPending = ownerChanged.dispatch('groups.features', { groupId })
+  await vi.waitFor(() => expect(ownerChanged.service.capabilities).toHaveBeenCalledTimes(1))
+  ownerChanged.endFirst()
+  ownGate.resolve(allCaps)
+  await expect(ownPending).rejects.toMatchObject({ code: 'cannot_check' })
+  expect(ownerChanged.watchReady).toHaveBeenCalledTimes(1)
+  expect(ownerChanged.permissionSession).toHaveBeenCalledTimes(2)
+  await ownerChanged.service.close()
+})
