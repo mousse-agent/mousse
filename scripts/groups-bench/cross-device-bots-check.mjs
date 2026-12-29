@@ -332,7 +332,7 @@ try {
     await Promise.all([desktopA.giveName('Mina'), desktopB.giveName('Mina')])
   })
 
-  let groupName = 'Harbour Bakery', spaceId, aGroupId, bGroupId, hit4393 = false
+  let groupName = 'Harbour Bakery', spaceId, aGroupId, bGroupId
   await check('computer A signs in, waits for Plus helper link, and creates a Group with full offer', async () => {
     await turnOnNetworking(desktopA)
     const linkA = await until('computer A starts Mousse ID sign-in', 30_000, async () => {
@@ -385,21 +385,13 @@ try {
       return { name, spaceId: sid, groupId: gid, ok }
     }
 
-    const first = await createAndCheck('Harbour Bakery', [])
-    let chosen = first
-    if (!first.ok) {
-      hit4393 = true
-      note('hit #4393 (stale_generation during creation), creating again')
-      const second = await createAndCheck('Harbour Bakery 2', [first.spaceId])
-      if (!second.ok) {
-        throw new Failed('hit #4393 (stale_generation during creation) on both Harbour Bakery and Harbour Bakery 2')
-      }
-      chosen = second
-    }
+    // The first Group must offer private conversations at once (#4393): no second Group, no reload.
+    const chosen = await createAndCheck('Harbour Bakery', [])
+    if (!chosen.ok) throw new Failed('#4393: the first Group offers no private conversations')
     groupName = chosen.name
     spaceId = chosen.spaceId
     aGroupId = chosen.groupId
-    return `group=${groupName}; hit4393=${hit4393}`
+    return `group=${groupName}`
   })
 
   let bNode
@@ -463,10 +455,10 @@ try {
     note(`computer B group handle resolved (distinctFromA=${bGroupId !== aGroupId} distinctFromSpaceId=${bGroupId !== spaceId} matchedSpaceId=${bGroup.spaceId === spaceId} discovered=${bGroup.discovered} features.private=${bFeat?.private} feat=[${bFeat.err ?? keep(bFeat.methods)}] personal=${bPersonal.err ?? (bPersonal.bots ?? []).map((b) => b.name).join(',')})`)
   })
 
-  // Non-blocking i437 check (own messages from another computer counted as unread). Ready for the next planned run;
-  // expected to show "1" at step 2 until mousse-spaces client and server are at 1aa2bd515a or later.
+  // i437: a message written on B, the same person on the same verified Mousse ID, counts as read on A (fixed from
+  // mousse-spaces 1aa2bd515a). A failure here fails the run.
   {
-    const stepName = 'i437 (non-blocking): own message from B in #general raises no unread badge on A'
+    const stepName = 'own message from B (same verified Mousse ID, Plus account-wide, not device approval) raises no unread badge on A'
     const start = Date.now()
     const spacesCommit = (() => {
       try {
@@ -586,15 +578,7 @@ try {
     if (!(await desktopA.has('Add my own bot'))) await desktopA.click('Channel info')
     await dumpA('after-open-info')
     const appeared = await until('Add my own bot appears', 10_000, async () => (await desktopA.has('Add my own bot')) || undefined).catch(() => false)
-    if (!appeared) {
-      note('Add my own bot missing after 10s; reloading A window to test stale capabilities/features after makeHostedGroup')
-      await desktopA.send('Page.reload', {})
-      await until('the desktop window reloads', 30_000, async () => (await desktopA.js(`!!document.querySelector('#root')?.children.length`)) || undefined)
-      await desktopA.click('Chats')
-      await desktopA.openChannel(groupName, 'general')
-      if (!(await desktopA.has('Add my own bot'))) await desktopA.click('Channel info')
-      await dumpA('after-reload')
-    }
+    if (!appeared) throw new Failed('Add my own bot is missing in the first Group, with no reload')
     await desktopA.click('Add my own bot', 20_000)
     await until('Add your bot sheet opens', 20_000, async () => /Add your bot/.test(await dialog()) || undefined)
     await desktopA.click('Your bot')
@@ -638,7 +622,27 @@ try {
     const addedA = (aInfo.bots ?? []).filter((b) => b.name === 'Travel planner').length
     const addedB = (bInfo.bots ?? []).filter((b) => b.name === 'Travel planner').length
     note(`after-add outcome=${outcome} addedA=${addedA} addedB=${addedB} consentConfirmed=${consent.confirmed} consentCancelled=${consent.cancelled}`)
+    if (outcome !== 'closed' || addedA !== 1 || addedB !== 1 || consent.confirmed !== 1)
+      throw new Failed(`the add did not land once: ${outcome}; addedA=${addedA}; addedB=${addedB}; confirmed=${consent.confirmed}`)
     return `${outcome}; addedA=${addedA}; addedB=${addedB}`
+  })
+
+  await check('after a reload, A still shows Travel planner once and the picker still asks AGIbook', async () => {
+    await desktopA.send('Page.reload', {})
+    await until('the desktop window reloads', 30_000, async () => (await desktopA.js(`!!document.querySelector('#root')?.children.length`)) || undefined)
+    await desktopA.click('Chats')
+    await desktopA.openChannel(groupName, 'general')
+    const info = await until('A lists the Group again', 30_000, () => desktopA.request('groups.info', { groupId: aGroupId }))
+    const times = (info.bots ?? []).filter((b) => b.name === 'Travel planner').length
+    if (times !== 1) throw new Failed(`after the reload A lists Travel planner ${times} times`)
+    if (!(await desktopA.has('Add my own bot'))) await desktopA.click('Channel info')
+    await desktopA.click('Add my own bot', 20_000)
+    await until('Add your bot sheet opens', 20_000, async () => /Add your bot/.test(await dialog()) || undefined)
+    await desktopA.click('Your bot')
+    await until('the picker still lists what AGIbook has', 25_000, async () => (await desktopA.js(`document.querySelector('[role=listbox]')?.innerText ?? ''`)).includes('On AGIbook') || undefined)
+    await sleep(300)
+    await picture('4-after-reload')
+    return `travelPlanner=${times}`
   })
 } catch (error) {
   note(`stopped: ${error instanceof Error ? error.message : JSON.stringify(error)}`)
