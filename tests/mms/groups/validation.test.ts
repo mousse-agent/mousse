@@ -215,6 +215,8 @@ it('takes only reactions of the messages asked about, one per person, and only e
   const read = (messages: unknown[]) => validReply('groups.reactions', { ...channel, messageIds: [messageId] }, { ...channel, messages })
   expect(read([mine])).toBe(true)
   expect(read([])).toBe(true)
+  // Another client's odd choice, which the server took, must not hide everybody's reactions.
+  for (const emoji of ['!', '*️⃣', 'é']) expect(read([{ ...mine, reactions: [{ emoji, memberIds: [memberId] }] }])).toBe(true)
   for (const wrong of [
     { messageId: botA },
     { version: 3 },

@@ -394,8 +394,8 @@ const editOutputs = {
   'groups.join.cancel': (v) => joinResult(v) || exact({ ...joinOp, state: (s) => s === 'retry' })(v)
 } satisfies Record<keyof GroupEditCalls, Rule>
 
-/** What Spaces takes as a reaction: at most 32 bytes, without ASCII, spaces or control characters. */
-const emoji: Rule = (v) => typeof v === 'string' && v.length > 0 && Buffer.byteLength(v) <= 32 && !/[\x00-\x7f\s\p{Cc}\p{Cs}]/u.test(v)
+/** What Spaces takes as a reaction: at most 32 bytes, without ASCII letters or digits, spaces or control characters. */
+const emoji: Rule = (v) => typeof v === 'string' && v.length > 0 && Buffer.byteLength(v) <= 32 && !/[A-Za-z0-9\s\p{Cc}\p{Cs}]/u.test(v)
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 // Only for what is sent: a server that knows newer emoji than this app must not make a whole answer unreadable.
 const oneEmoji: Rule = (v) => emoji(v) && [...graphemes.segment(v as string)].length === 1
