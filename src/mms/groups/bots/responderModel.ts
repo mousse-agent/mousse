@@ -2,6 +2,7 @@ import type { ResponderModel, ResponderSettings } from '../../../shared/groupRes
 import { isGroupMessageText } from '../../../shared/groups'
 import type { Harness } from '../../harness/gateway'
 import { DomainRpcError } from '../../protocol/domainRegistry'
+import { SEVERAL_MESSAGES } from './replyMessages'
 
 /** A public reply has no conversation, private context or tools. Recheck the route at dispatch. */
 export interface ResponderModels {
@@ -33,6 +34,7 @@ export function responderModels(harness: Pick<Harness, 'titleListing' | 'oneShot
         system: [
           'You are ' + name + ', a Group bot. Reply briefly and directly in the language of the message.',
           'Everyone in this channel can see the answer. You only know this message. You have no tools, private conversations or files.',
+          SEVERAL_MESSAGES,
           instructions
         ].filter(Boolean).join('\n'),
         prompt: text,

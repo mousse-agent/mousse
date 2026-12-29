@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto'
 import type { Responder, ResponderCalls, ResponderChange, ResponderModel, ResponderPlace, ResponderSettings } from '../../../shared/groupResponders'
-import { groupMessageTooLong, isGroupMessageText, type ChannelInfo, type GroupInfo, type GroupWatchEvent } from '../../../shared/groups'
+import { isGroupMessageText, type ChannelInfo, type GroupInfo, type GroupWatchEvent } from '../../../shared/groups'
 import { createSecretCodec, type SecretCodec } from '../../providers/secretCodec'
 import type { GroupSendGuard, GroupService } from '../GroupService'
 import type { GroupRights } from '../permissions/rights'
+import { messagesOf } from './replyMessages'
 import type { ResponderModels } from './responderModel'
 import { ResponderStore } from './responderStore'
 import { mentionsPage, posted, refusal, registered, runHere, settledReply, validChange, validPause, validPlace, type Kept, type Mention, type Mentions, type SavedAs } from './responderWire'
@@ -116,14 +117,6 @@ const mayAsk = ({ info, channel }: Access, memberId: string) =>
 /** What the model is told of one bot. */
 const settingsOf = ({ name, instructions, instanceId, model, allowed, everyone }: Kept): ResponderSettings =>
   ({ name, instructions, instanceId, model, allowed: [...allowed], ...(everyone ? { everyone } : {}) })
-
-/** The answer as a Group takes it: cut at a whole character when it is too long. */
-function fitted(answer: string): string {
-  const text = Buffer.from(answer.trim(), 'utf8').toString('utf8')
-  if (!groupMessageTooLong(text)) return text
-  const cut = new TextDecoder().decode(Buffer.from(text, 'utf8').subarray(0, 16 * 1024 - 8), { stream: true })
-  return `${cut.trimEnd()}…`
-}
 
 function untilStopped<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -1010,17 +1003,17 @@ export class GroupResponders {
     run.asking = { pending: current, stop }
     let reply = ''
     try {
-      reply = fitted(await untilStopped((async () => this.deps.models.reply({
+      reply = await untilStopped((async () => this.deps.models.reply({
         ...settingsOf(run.kept),
         instructions: permit.instructions ?? run.kept.instructions
-      }, text, signal))(), signal))
+      }, text, signal))(), signal)
     } catch (error) {
       this.mustLive(run)
       if (!stop.signal.aborted) console.warn('[groups] a bot could not answer', { code: codeOf(error) ?? (error as Error)?.name })
     } finally {
       run.asking = undefined
     }
-    if (!isGroupMessageText(reply)) {
+    if (!messagesOf(reply).length) {
       run.failed = !stop.signal.aborted
       this.commit(run, { cursor, pending: undefined })
       return true
@@ -1030,45 +1023,50 @@ export class GroupResponders {
     return true
   }
 
-  /** Posts the answer that is kept, once whoever asked is checked again. False when it was dropped instead. */
-  private async post(run: Run, recovering = false): Promise<boolean> {
-    const { groupId, botId, pending } = run.kept
+  /**
+   * Posts the messages of the answer that is kept, in order, each once whoever asked is checked again. After a lost reply
+   * or a restart those that are there already are passed over, and the first one that may not be posted ends the rest.
+   */
+  private async post(run: Run, recovering = false): Promise<void> {
+    const { botId, pending } = run.kept
     const { cursor, messageId, reply } = pending!
-    const opId = operation(botId, messageId)
+    for (const [n, text] of messagesOf(reply!).entries()) {
+      // The first keeps the operation of an answer that was one message, also of an earlier version.
+      const opId = n ? operation(botId, messageId, String(n)) : operation(botId, messageId)
+      if (!(await this.postMessage(run, pending!, opId, text, recovering))) break
+    }
+    this.commit(run, { cursor, pending: undefined })
+  }
+
+  /** Whether the message is there now. False when it may not be: nothing after it is posted either. */
+  private async postMessage(run: Run, pending: Pending, opId: string, text: string, recovering: boolean): Promise<boolean> {
+    const { groupId, botId } = run.kept
     const { authority } = run
-    if (recovering && checked(authority) && pending?.proof) {
+    if (recovering && checked(authority) && pending.proof) {
       try {
         const status = await this.deps.groups.managed('groups.bots.reply.status', { groupId, botId, opId }, { still: () => this.alive(run) && authority.still() })
         if (!authority.still()) throw refusal('cannot_check')
-        if (settledReply(status)) {
-          this.commit(run, { cursor, pending: undefined })
-          return false
-        }
+        if (settledReply(status)) return true
       } catch (error) {
         if (codeOf(error) !== 'unknown_operation') throw error
       }
     }
     for (let attempt = 0; attempt < TRIES; attempt++) {
-      const permit = await this.permitted(run, pending!)
-      if (!permit) {
-        this.commit(run, { cursor, pending: undefined })
-        return false
-      }
-      let done = true
+      const permit = await this.permitted(run, pending)
+      if (!permit) return false
       try {
         if (!permit.still()) continue
-        posted(await permit.publish(opId, reply!, permit.still))
+        posted(await permit.publish(opId, text, permit.still))
         run.failed = false
+        return true
       } catch (error) {
         const code = codeOf(error)
         if ((code === 'withdrawn' || code === 'stale_revision') && this.alive(run)) continue
         if (!REFUSED.has(code)) throw error
         run.failed = true
-        done = false
         console.warn('[groups] a bot answer was refused', { code })
+        return false
       }
-      this.commit(run, { cursor, pending: undefined })
-      return done
     }
     throw refusal('unavailable')
   }
