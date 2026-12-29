@@ -436,10 +436,10 @@ function conversation(
       this.setDraft(id, text || draftTo(before) || draftReply(before) ? editDraft(view, before ?? '', text, edit) : '')
       say(id)
     },
-    /** Makes what is in the channel's box a reply to this message, or no reply. */
-    reply(view: GroupView, to: GroupReply | undefined) {
-      if (!current(view) || (view.channel.adminsOnly && view.group.role === 'member')) return
-      const id = key(view)
+    /** Makes what is in the box a reply to this message, or no reply. `place`: of a private conversation. */
+    reply(view: GroupView, to: GroupReply | undefined, place?: string) {
+      if (!current(view) || (place === undefined && view.channel.adminsOnly && view.group.role === 'member')) return
+      const id = place === undefined ? key(view) : privateKey(view, place)
       this.setDraft(id, replyDraft(store.getState().drafts.get(id) ?? '', to))
       say(id)
     },

@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { PrivateDraft, PrivateDraftBody, PrivateDraftEdit } from '../../shared/groupPrivateDrafts'
 import { groupMessageTooLong } from '../../shared/groups'
+import { pastedSecretShape } from '../../shared/secretShapes'
 import { channelBots, draftMentions, draftReply, draftText, draftTo, sentText, type GroupDraft, type GroupMention } from '../components/groups/groupMentions'
 import { isRefusal, onPermissionsForgotten, permissionCall, permissionsChanged, showPermission } from './groupPermissions'
 import type { GroupView } from './groupsStore'
@@ -102,6 +103,8 @@ async function save(key: string): Promise<void> {
       if (!op) {
         if (step.latest === undefined) return
         const body = bodyOf(key, step.latest)
+        // A key leaves this window only when the person sends it. It stays unsaved here, so nothing else takes its box.
+        if (body && pastedSecretShape(body.text)) return
         if (body ? sameOf(body) === step.kept?.same : !step.kept) {
           steps.set(key, { kept: step.kept })
           return

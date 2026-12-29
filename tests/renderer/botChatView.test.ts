@@ -82,6 +82,7 @@ const { useChatsStore, OPEN_BOT_HOLD_MS } = await import('../../src/renderer/sto
 const { ChatsSidebar } = await import('../../src/renderer/components/chats/ChatsSidebar')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useThreadFilterStore } = await import('../../src/renderer/stores/threadFilterStore')
+const { REPLY_AFTER_MS } = await import('../../src/renderer/components/bots/replyGesture')
 const { setBotsClient, useBotsStore } = await import('../../src/renderer/stores/botsStore')
 const { botMessageScroller, DOING_HOLD_MS, BOT_HANDOFF_MS } = await import('../../src/renderer/components/bots/BotChatView')
 const { SETTLE_MS, clearBotLiveReplies } = await import('../../src/renderer/stores/botLiveReplies')
@@ -882,9 +883,13 @@ describe('reply quotes', () => {
 it('a double-click on a message replies to it, and never while the bot’s computer is away', async () => {
   fake.chats.inbox = [message(1, { text: 'First' })]
   await open()
-  const twice = () => act(async () => {
-    for (const type of ['mousedown', 'dblclick']) transcript().querySelector('[data-find-text]')!.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }))
-  })
+  // The reply waits for a third click, which would select the paragraph instead.
+  const twice = async () => {
+    await act(async () => {
+      for (const type of ['mousedown', 'dblclick']) transcript().querySelector('[data-find-text]')!.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }))
+    })
+    await act(() => new Promise((resolve) => setTimeout(resolve, REPLY_AFTER_MS + 20)))
+  }
   await twice()
   expect(useBotsStore.getState().replyingTo.inbox).toMatchObject({ id: 'm1', author: 'bot' })
   await act(async () => useBotsStore.getState().setReplyingTo('inbox', null))

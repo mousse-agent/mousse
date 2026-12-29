@@ -15,10 +15,10 @@ import { DelayedLoader } from '../ui/DelayedLoader'
 import { AudienceLine, PrivateReaders, ReaderRows, useServerAway } from './GroupAudience'
 import { readerWords } from './readerWords'
 import { GroupApprovalCard } from './GroupApprovalCard'
-import { formatReplyQuote, GroupChatComposer, GroupTranscript, type ComposerPrivacy, type GroupDisplayMessage, type UnderMessage } from './GroupConversation'
+import { formatReplyQuote, GroupChatComposer, GroupTranscript, lastOwnWords, type ComposerPrivacy, type GroupDisplayMessage, type UnderMessage } from './GroupConversation'
 import { GroupRequestLine } from './GroupRequestLine'
 import { parseWireBotLook } from './groupBotLooks'
-import { canSendText, draftReply, draftText, draftTo, selectedIds, channelBots } from './groupMentions'
+import { canSendText, draftReply, draftText, draftTo, selectedIds, channelBots, type GroupReply } from './groupMentions'
 import { CANT_CONFIRM, NOT_AVAILABLE, refusedWords } from './groupNotices'
 import { onPanelEscape } from './groupPanel'
 import { PrivatePeople } from './PrivatePeople'
@@ -571,6 +571,11 @@ function Conversation({ chat, view, conversation, current, seen, about }: { chat
     chat.edit(view, formatReplyQuote(bringing!.sender, bringing!.text) + now)
     setBringing(undefined)
   }
+  const reply = useCallback((to: GroupReply | undefined) => {
+    own.reply(view, to)
+    requestAnimationFrame(() => area.current?.querySelector('textarea')?.focus())
+  }, [own, view])
+  const lastPrompt = () => lastOwnWords(history?.messages, own.outbox.store.getState().channels.get(id), myMemberId)
   const changed = usePrivate((s) => s.changed.get(id))
   const { under, replies, rest } = useUnderMessages(view, conversationId, history?.messages)
   const send = () => {
@@ -606,6 +611,7 @@ function Conversation({ chat, view, conversation, current, seen, about }: { chat
         busy={!page && !failed}
         under={under}
         replies={replies}
+        onReply={reply}
         bring={bring}
         lead={from && <p className="chat-start-hint">{from.reason === 'new_owner' ? 'You read this from when the Group became yours.' : 'You read this from when you were added.'}</p>}
       />
@@ -616,6 +622,8 @@ function Conversation({ chat, view, conversation, current, seen, about }: { chat
         composerArea={area}
         disabled={false}
         label="Reply privately"
+        onReply={reply}
+        lastPrompt={lastPrompt}
         privacy={{
           closed: true,
           ready: !!audience,
