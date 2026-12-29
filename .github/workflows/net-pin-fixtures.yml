@@ -136,6 +136,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
+            ${{ runner.temp }}/mousse-net/target
           key: mousse-net-cargo-rust-1.96.0-${{ steps.commit.outputs.sha }}
           restore-keys: |
             mousse-net-cargo-rust-1.96.0-
@@ -239,7 +240,76 @@ jobs:
             exit 1
           fi
 
-          # Enroll two disposable test links, mask them immediately, and never echo them.
+          # Record safe runner and relay metadata without printing links, keys, or IP addresses.
+          rm -rf "$out/meta"
+          mkdir -p "$out/meta"
+
+          # Verify relay protocol version and UDP observation via status --json without echoing raw JSON.
+          relay_status_json="$(docker exec "$relay_name" mousse-relay --state /data/relay status --json 2>/dev/null || true)"
+          if [ -z "$relay_status_json" ]; then
+            echo "::error::mousse-relay status --json returned no output."
+            exit 1
+          fi
+          RELAY_STATUS_JSON="$relay_status_json" node --input-type=module -e '
+            import { writeFileSync } from "node:fs";
+            const raw = JSON.parse(process.env.RELAY_STATUS_JSON || "{}");
+            const keys = Object.keys(raw).sort().join(",");
+            const proto = raw.protocol_version ?? raw.protocolVersion ?? raw.relay_version ?? raw.version ?? raw.udp?.version ?? "unknown";
+            const udpField = raw.udp ?? raw.udp_observation ?? raw.udp_port ?? raw.udpObservation;
+            const udpEnabled = udpField === undefined
+              ? "unknown"
+              : (udpField === false || udpField === 0 || udpField?.enabled === false || udpField?.port === 0 ? "no" : "yes");
+            console.log(`relay status keys: ${keys}`);
+            console.log(`relay protocol_version=${proto} udp_enabled=${udpEnabled}`);
+            writeFileSync(process.argv[1], `relay_protocol_version=${proto}\nrelay_udp_enabled=${udpEnabled}\n`);
+            if (udpEnabled === "no") throw new Error("relay UDP observation is disabled (dropped to v1)");
+          ' "$out/meta/relay.env"
+          unset relay_status_json
+
+          # Verify TCP and UDP reachability to relay:7443 from the isolated test network namespace, and record
+          # IPv6 availability (yes/no only, never any address).
+          docker run --rm \
+            --network "$net_name" \
+            --user "$(id -u):$(id -g)" \
+            -e "PATH=/opt/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+            -v "$node_root:/opt/node:ro" \
+            net-pin-fixtures-runtime:local \
+            node --input-type=module -e '
+              import { readFileSync } from "node:fs";
+              import { connect } from "node:net";
+              import { createSocket } from "node:dgram";
+              await new Promise((resolve, reject) => {
+                const sock = connect({ host: "relay", port: 7443 });
+                const timer = setTimeout(() => { sock.destroy(); reject(new Error("TCP connect to relay:7443 timed out")); }, 5000);
+                sock.once("connect", () => { clearTimeout(timer); sock.destroy(); resolve(); });
+                sock.once("error", (err) => { clearTimeout(timer); reject(new Error(`TCP connect to relay:7443 failed: ${err.code || err.message}`)); });
+              });
+              await new Promise((resolve, reject) => {
+                const udp = createSocket("udp4");
+                udp.once("error", (err) => { udp.close(); reject(new Error(`UDP send to relay:7443 failed: ${err.code || err.message}`)); });
+                udp.send(Buffer.from([0]), 7443, "relay", (err) => {
+                  udp.close();
+                  if (err) reject(new Error(`UDP send to relay:7443 failed: ${err.code || err.message}`));
+                  else resolve();
+                });
+              });
+              let ipv6 = "no";
+              try {
+                const lines = readFileSync("/proc/net/if_inet6", "utf8").trim().split("\n").filter(Boolean);
+                // Any non-loopback interface entry (scope != host/0x10) indicates IPv6 is present on the container.
+                if (lines.some((line) => { const parts = line.trim().split(/\s+/); return parts[3] !== "10"; })) ipv6 = "yes";
+              } catch {}
+              console.log(`preflight tcp_udp_same_port=yes ipv6_available=${ipv6}`);
+            ' > "$out/meta/preflight.txt"
+          cat "$out/meta/preflight.txt"
+          ipv6_available="$(sed -n 's/.*ipv6_available=\(yes\|no\).*/\1/p' "$out/meta/preflight.txt" | tail -n 1)"
+          if [ "$ipv6_available" != "yes" ] && [ "$ipv6_available" != "no" ]; then
+            echo "::error::Failed to record IPv6 availability from preflight."
+            exit 1
+          fi
+          printf 'relay_tcp_udp_same_port=yes\nipv6_available=%s\n' "$ipv6_available" >> "$out/meta/relay.env"
+
+          # Enroll two fresh disposable test links right before the test, mask them immediately, and never echo them.
           link1="$(docker exec "$relay_name" mousse-relay --state /data/relay enroll | tail -n 1 | tr -d '\r')"
           link2="$(docker exec "$relay_name" mousse-relay --state /data/relay enroll | tail -n 1 | tr -d '\r')"
           if ! [[ "$link1" =~ ^mousse-relay://[^[:space:],]+/#[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ ]] ||
@@ -283,14 +353,19 @@ jobs:
             exit 1
           fi
           cp tests/netEngine/fixtures/direct-roles.json "$out/direct-roles.json"
-          node -e '
-            const fs = require("node:fs");
-            const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-            if (data.engineCommit !== process.argv[2]) {
-              throw new Error(`direct-roles.json engineCommit ${data.engineCommit} !== ${process.argv[2]}`);
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            const [fixturePath, expected] = process.argv.slice(1);
+            const rolesSrc = readFileSync("src/mms/netEngine/roles.ts", "utf8");
+            const grantMatch = /export const GRANT_ROLE\s*=\s*[\x27"]([a-z_]+)[\x27"]/.exec(rolesSrc);
+            if (!grantMatch) throw new Error("Could not read GRANT_ROLE from src/mms/netEngine/roles.ts");
+            const grantRole = grantMatch[1];
+            const data = JSON.parse(readFileSync(fixturePath, "utf8"));
+            if (data.engineCommit !== expected) {
+              throw new Error(`direct-roles.json engineCommit ${data.engineCommit} !== ${expected}`);
             }
-            if (!Array.isArray(data.direct) || data.direct.length === 0) {
-              throw new Error("direct-roles.json has no direct roles");
+            if (!Array.isArray(data.direct) || data.direct.length !== 1 || data.direct[0] !== grantRole) {
+              throw new Error(`direct-roles.json direct=${JSON.stringify(data.direct)} !== [${JSON.stringify(grantRole)}]`);
             }
             console.log(`direct-roles.json: direct=${JSON.stringify(data.direct)} for ${data.engineCommit}`);
           ' "$out/direct-roles.json" "$ENGINE_COMMIT"
@@ -308,6 +383,9 @@ jobs:
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/net-pin-fixtures"
+          runner_image="${ImageOS:-unknown}-${ImageVersion:-unknown}"
+          relay_meta="$(cat "$out/meta/relay.env")"
+          rm -rf "$out/meta"
           addr_sha="$(sha256sum "$out/direct-address.json" | awk '{print $1}')"
           roles_sha="$(sha256sum "$out/direct-roles.json" | awk '{print $1}')"
           cat > "$out/provenance.txt" <<EOF
@@ -316,10 +394,14 @@ jobs:
           run_url=$RUN_URL
           workflow_ref=$GITHUB_REF
           workflow_sha=$GITHUB_SHA
+          runner_image=$runner_image
+          container_image=ubuntu:24.04
+          network_topology=relay:net-pin-fixtures-wan,test:net-pin-fixtures-wan
+          $relay_meta
           direct_address_sha256=$addr_sha
           direct_roles_sha256=$roles_sha
           EOF
-          # Refuse to upload unexpected files or any leaked relay enrollment link.
+          # Refuse to upload unexpected files, leaked relay links, or IP literals in provenance/direct-roles.
           listed="$(ls -A "$out" | sort | tr '\n' ' ')"
           if [ "$listed" != "direct-address.json direct-roles.json provenance.txt " ]; then
             echo "::error::Unexpected files in artifact directory: $listed"
@@ -329,11 +411,17 @@ jobs:
             echo "::error::Refusing to upload artifact containing a relay enrollment link."
             exit 1
           fi
+          if grep -Eq '([0-9]{1,3}\.){3}[0-9]{1,3}' "$out/provenance.txt" "$out/direct-roles.json"; then
+            echo "::error::Refusing to upload IPv4 literal in provenance.txt or direct-roles.json."
+            exit 1
+          fi
           {
             echo "### Net pin fixtures"
             echo ""
             echo "- engineCommit: \`$ENGINE_COMMIT\`"
             echo "- run id: \`$GITHUB_RUN_ID\`"
+            echo "- runner image: \`$runner_image\`"
+            echo "- network topology: \`relay:net-pin-fixtures-wan,test:net-pin-fixtures-wan\`"
             echo "- direct-address.json sha256: \`$addr_sha\`"
             echo "- direct-roles.json sha256: \`$roles_sha\`"
           } >> "$GITHUB_STEP_SUMMARY"
