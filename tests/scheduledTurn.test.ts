@@ -7,6 +7,8 @@
 import { existsSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { AutomationRuns } from '../src/mms/automations/AutomationRuns'
+import { runAnswer } from '../src/mms/automations/runAnswer'
 import { MousseConfigStore } from '../src/mms/config/MousseConfigStore'
 import { releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../src/mms/queue/ThreadExecutionLease'
 import type { HarnessDriver } from '../src/mms/harness/driver'
@@ -16,6 +18,7 @@ import { ScheduledJobService } from '../src/mms/scheduled/ScheduledJobService'
 import { ScheduledJobStore } from '../src/mms/scheduled/ScheduledJobStore'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
 import { WorkspaceResolver } from '../src/mms/workspace/WorkspaceResolver'
+import { openForPerson } from '../src/shared/automationInbox'
 import type { PermissionMode } from '../src/shared/permissionMode'
 import type { ScheduledJob, ScheduledJobRunRecord } from '../src/shared/types'
 import { gitFoundationFixture } from './fixtures/gitFoundation'
@@ -826,6 +829,52 @@ describe('scheduled jobs run as turns', () => {
     })
   })
 
+  describe('what a run asks the person', () => {
+    it('is answered by their message on its thread, not by an agent\'s or the next run\'s', async () => {
+      const w = boot([piAdapter(() => 'Pin lodash or patch the calls?')])
+      const runs = new AutomationRuns({ profileHome: fx.home })
+      try {
+        const states: string[] = []
+        w.orch.setAutomationRunHooks({
+          notice: () => 'notice', usage: () => undefined, files: () => undefined,
+          answered: (threadId, turnId) => { runs.answered(threadId, turnId); states.push(runs.list().runs[0]!.state) },
+          turnEnded: (turnId, error) => runs.turnEnded(turnId, error)
+        })
+        const project = projectOf(w)
+        const thread = w.store.createThread('Dependencies', project.id, project.path)
+        const job = addJob(w, { threadId: thread.id })
+        // Each run asks as it ends, as its agent's run_report would.
+        w.service.setRunLedger({
+          begin: (input) => runs.begin(input),
+          update: (...change) => runs.update(...change),
+          finish: (input) => {
+            runs.report({ threadId: thread.id }, { level: 'needs_you', summary: 'Pin or patch?' })
+            return runs.finish(input)
+          }
+        })
+        const asks = () => runs.list().runs.map((run) => openForPerson(run))
+        const ran = async (times: number) => {
+          await runNow(w, job)
+          await waitFor(() => runs.list().runs.filter((run) => run.endedAt).length === times, 'the run to end')
+        }
+        await ran(1)
+        await ran(2)
+        await w.orch.send('An agent asks', false, { threadId: thread.id, clientRequestId: 'agent-1', agent: { threadId: 'other', title: 'Other' } } as never)
+        expect(w.orch.getMessages(thread.id).find((message) => message.content === 'An agent asks')?.origin).toBeDefined()
+        expect(asks()).toEqual([true, true])
+        const [asked] = runs.list().runs
+        await w.orch.send('Pin lodash 4', false, { threadId: thread.id, clientRequestId: 'person-1' })
+        expect(asks()).toEqual([false, false])
+        // The newest run that asked went on with the turn the answer started, and ended with it.
+        expect(states.at(-1)).toBe('running')
+        await waitFor(() => runs.get(asked!.id)?.state === 'done', 'the answered run to end')
+        expect(runs.get(asked!.id)!.endedAt! > asked!.endedAt!).toBe(true)
+      } finally {
+        runs.close()
+      }
+    })
+  })
+
   describe('jobs made before these fields existed', () => {
     it('runs a job with only the old fields as a turn on its thread, on the thread\'s model, and writes the reply once', async () => {
       const pi = piAdapter((input) => `pi: ${input.prompt}`)
@@ -853,6 +902,24 @@ describe('scheduled jobs run as turns', () => {
   })
 
   describe('a job whose Who is a saved agent', () => {
+    it('keeps which messages are the run\'s, so what it said is found, also when it failed after', async () => {
+      const w = boot([claudeAdapter(() => 'unused')])
+      const runs = new AutomationRuns({ profileHome: fx.home })
+      try {
+        w.service.setRunLedger(runs)
+        w.orch.setScheduledAgentRunner(async () => ({ status: 'failed', text: 'Half of it is done.', error: 'No access', agent: { definitionId: 'agent-1', name: 'Reporter', revision: 1 } }) as never)
+        const job = addJob(w, { projectId: projectOf(w).id, workspace: { kind: 'project' }, agent: { definitionId: 'agent-1' } })
+        await runNow(w, job)
+        await waitFor(() => Boolean(runs.list().runs[0]?.endedAt), 'the run to end')
+        const run = runs.list().runs[0]!
+        expect(run).toMatchObject({ state: 'failed', error: 'No access' })
+        const messages = w.orch.getMessages(run.threadId!)
+        expect(await runAnswer(run, runs.turnsOf(run.id), async () => ({ messages }))).toMatchObject({ text: 'Half of it is done.' })
+      } finally {
+        runs.close()
+      }
+    })
+
     it('fails a saved agent\'s run whose project folder is gone with what to do, before the agent starts (#2847)', async () => {
       const w = boot([claudeAdapter(() => 'unused')])
       const project = projectOf(w)

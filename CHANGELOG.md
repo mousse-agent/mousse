@@ -7,11 +7,13 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Groups no longer stall on "server is busy" when you open many channels at once, and Add your bot no longer spins.
+- In a Group's Channel info, a plus beside Bots now opens a short menu: Create group bot or Add my bot.
 - The thread you used last now has a faint shade in the thread list, so you can find it again.
 - You can now pick which of your devices see each bot, in Settings, Devices or in the bot's settings. The device needs Full access first.
 - A bot's settings have a new, simpler look: everything on one short list, each opening its own page.
 
-- Automations now group repeated runs per automation, collapse the run prompt behind a single row, let you clear Worth a look and No report runs with Undo, and put tuning and schedule controls in a labeled menu.
+- Automations now read like a mailbox: what is running, new and earlier on the left, and one run beside it with its steps, what it said and the files it made. Steps move on as they happen, you can answer a question right there, and short files show without opening them.
+- Repeat this… and the + in Automations now start a normal thread where you say what to automate. Its draft stays in view there until you turn it on.
 - With Pi and local models, the chat now shows a tool as soon as the model starts writing it, such as "Publishing an applet", with about how many tokens it has written so far. Before, nothing showed until it was written.
 - You can now skip a Mousse update. The next version is offered as usual, and Settings still has the one you skipped.
 - An agent asked to archive its thread when done now does so when a helper it used has finished. Before, it was refused because background work was "still running".

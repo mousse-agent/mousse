@@ -54,20 +54,15 @@ function delegationChain(host: AppToolHost, threadId: string): string[] {
 
 /**
  * The caller's profile's threads held to what `thread_list` shows the calling agent: a thread that is private (unless
- * the caller's is), a bot's or below a bot's, or the Automation manager's (unless related to the caller) counts only in
- * a total, as does a cache entry no thread of the profile owns, which cannot be checked. A personal bot's caller sees
- * by id only what `thread_list` lists that bot (`botMayNameThread`): none without "use your threads".
+ * the caller's is), a bot's or below a bot's counts only in a total, as does a cache entry no thread of
+ * the profile owns, which cannot be checked. A personal bot's caller sees by id only what `thread_list`
+ * lists that bot (`botMayNameThread`): none without "use your threads".
  */
 function visibleThreadMemory(threads: ThreadMemory, host: AppToolHost, ctx: Pick<ToolCallContext, 'caller' | 'turn'>, engine?: RunEngine): ThreadMemory {
   const callerThreadId = ctx.caller.threadId
   const view = agentThreadView(host, callerThreadId)
   const byId = new Map(view.all.map((thread) => [thread.id, thread]))
   const bot = ctx.turn.bot
-  const chain = new Set(delegationChain(host, callerThreadId))
-  const related = (thread: Thread) =>
-    chain.has(thread.id) || thread.lineage?.parentThreadId === callerThreadId || thread.createdByThreadId === callerThreadId
-  // `thread_list` never lists the Automation manager's thread; it is opened from Automations.
-  const named = (thread: Thread) => related(thread) || !thread.automationManager
   // A bot thread's subagent inherits its private flag but not `botOwned`, so its lineage root is checked too.
   const belowBot = (thread: Thread) => {
     const rootId = thread.lineage?.rootThreadId
@@ -76,7 +71,7 @@ function visibleThreadMemory(threads: ThreadMemory, host: AppToolHost, ctx: Pick
   const hidden = { threads: 0, cachedBytes: 0 }
   const own = threads.own.filter((entry) => {
     const thread = entry.threadId ? byId.get(entry.threadId) : undefined
-    if (thread && (bot ? botMayNameThread(host, engine, bot, callerThreadId, thread, view.all) : named(thread) && threadVisibleToAgent(host, thread, view) && !belowBot(thread))) return true
+    if (thread && (bot ? botMayNameThread(host, engine, bot, callerThreadId, thread, view.all) : threadVisibleToAgent(host, thread, view) && !belowBot(thread))) return true
     hidden.threads += 1
     hidden.cachedBytes += entry.cachedBytes ?? 0
     return false

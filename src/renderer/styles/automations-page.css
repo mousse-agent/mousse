@@ -441,6 +441,7 @@ html[data-theme='high-contrast'] .automations-page {
 /* Edit details: label-and-control rows with hairlines, like the Manage table. The label column is fixed so every
    control, the More toggle, Save and the Why? panel start on the same line. */
 .automation-detail { --automation-label-w: 112px; }
+.automation-detail:focus { outline: none; }
 
 .automation-form { display: flex; flex-direction: column; }
 

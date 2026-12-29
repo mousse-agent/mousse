@@ -15,7 +15,7 @@ import type { NodeCapability } from '../net/capabilities'
 import type { BotLook } from '../bots/personal/look'
 import { ROUTED_FILES_KEY, ROUTED_FILES_SINCE, ROUTED_SENT_FILES_KEY, ROUTED_SENT_FILES_SINCE, ROUTED_VIDEO_FILES_SINCE } from './threadFiles'
 import { REPLY_IMAGE_MARKUP_SINCE } from '../replyImages'
-import { JOB_BY_ID, ROUTED_JOB_BY_ID_WITH_JOBS, JOB_BY_JOB_ID, KEYS, ROUTED_WITH_JOBS, THREAD_AND_PROJECT, THREAD_ROWS, TRANSCRIPT, AUTOMATION_INBOX, AUTOMATION_INDEX, routedTargetRef, type MethodRefs } from './refDeclarations'
+import { JOB_BY_ID, JOB_BY_ID_WITH_JOBS, JOB_BY_JOB_ID, KEYS, ROUTED_WITH_JOBS, THREAD_AND_PROJECT, THREAD_ROWS, TRANSCRIPT, AUTOMATION_INBOX, AUTOMATION_INDEX, routedTargetRef, type MethodRefs } from './refDeclarations'
 
 /** What a row acts on. */
 export type RoutedTarget =
@@ -1180,23 +1180,23 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // Version 3 of those, and 2 of the list: `agent` as `orchestrator.send` version 15.
   'scheduled.list': read('computer', [ROUTED_AGENT_KEY], ROUTED_WITH_JOBS, { required: [ROUTED_AGENT_KEY], ...takingMark(ROUTED_AGENT_SCHEDULE_METHODS['scheduled.list']) }),
   'scheduled.create': chat('computer', ['input', ROUTED_AGENT_KEY], ROUTED_WITH_JOBS, { required: ['input'], ...takingMark(ROUTED_AGENT_SCHEDULE_METHODS['scheduled.create']) }),
-  'scheduled.update': chat('computer', ['id', 'patch', ROUTED_AGENT_KEY], ROUTED_JOB_BY_ID_WITH_JOBS, { required: ['id', 'patch'], ...takingMark(ROUTED_AGENT_SCHEDULE_METHODS['scheduled.update']) }),
-  'scheduled.run': chat('computer', ['id', ROUTED_AGENT_KEY], ROUTED_JOB_BY_ID_WITH_JOBS, { required: ['id'], ...takingMark(ROUTED_AGENT_SCHEDULE_METHODS['scheduled.run']) }),
-  'scheduled.pause': write('computer', ['id', 'reason', 'until', ROUTED_AGENT_KEY], ROUTED_JOB_BY_ID_WITH_JOBS, { required: ['id'], ...takingMark(ROUTED_AGENT_SCHEDULE_METHODS['scheduled.pause']) }),
-  'scheduled.resume': write('computer', ['id'], ROUTED_JOB_BY_ID_WITH_JOBS, { required: ['id'] }),
-  'scheduled.delete': write('computer', ['id', ROUTED_AGENT_KEY], ROUTED_JOB_BY_ID_WITH_JOBS, { required: ['id'], ...takingMark(ROUTED_AGENT_SCHEDULE_METHODS['scheduled.delete']) }),
+  'scheduled.update': chat('computer', ['id', 'patch', ROUTED_AGENT_KEY], JOB_BY_ID_WITH_JOBS, { required: ['id', 'patch'], ...takingMark(ROUTED_AGENT_SCHEDULE_METHODS['scheduled.update']) }),
+  'scheduled.run': chat('computer', ['id', ROUTED_AGENT_KEY], JOB_BY_ID_WITH_JOBS, { required: ['id'], ...takingMark(ROUTED_AGENT_SCHEDULE_METHODS['scheduled.run']) }),
+  'scheduled.pause': write('computer', ['id', 'reason', 'until', ROUTED_AGENT_KEY], JOB_BY_ID_WITH_JOBS, { required: ['id'], ...takingMark(ROUTED_AGENT_SCHEDULE_METHODS['scheduled.pause']) }),
+  'scheduled.resume': write('computer', ['id'], JOB_BY_ID_WITH_JOBS, { required: ['id'] }),
+  'scheduled.delete': write('computer', ['id', ROUTED_AGENT_KEY], JOB_BY_ID_WITH_JOBS, { required: ['id'], ...takingMark(ROUTED_AGENT_SCHEDULE_METHODS['scheduled.delete']) }),
   // Keep and Resend are answered by the owner: Keep removes the end there, and Resend replays a request whose stored
   // body never leaves it (the caller names the delivery only). Resend starts a run, so it is chat, like Run now.
   'automations.keep': write('computer', ['jobId'], { ...JOB_BY_JOB_ID, result: { jobs: ['job.id'] } }, { via: 'domain', required: ['jobId'] }),
   'automations.request.resend': chat('computer', ['jobId', 'occurrenceId'], JOB_BY_JOB_ID, { via: 'domain', required: ['jobId', 'occurrenceId'] }),
   // The inbox stays with the computer that ran the runs: another computer reads its runs, Needs you and Tuning notes
-  // (only those of automations it may see, `automationInboxForComputer`) and resolves, calibrates and undoes there, by
-  // the run's or note's qualified id. Undo names the run whose Resolve the window offered: the owner takes back its last
-  // Resolve only when it is that run's, and one the caller may see.
+  // (only those of automations it may see, `automationInboxForComputer`), a run's own answer, and opens, resolves and
+  // calibrates there, by the run's or note's qualified id.
   'automations.inbox.list': read('computer', [], { keys: 'routed', result: AUTOMATION_INBOX }, { via: 'domain' }),
   'automations.inbox.counts': read('computer', [], KEYS, { via: 'domain' }),
+  'automations.inbox.answer': read('computer', ['runId'], KEYS, { via: 'domain', required: ['runId'] }),
+  'automations.inbox.seen': write('computer', ['runId'], KEYS, { via: 'domain', required: ['runId'] }),
   'automations.inbox.resolve': write('computer', ['runId'], KEYS, { via: 'domain', required: ['runId'] }),
-  'automations.inbox.undo': write('computer', ['runId'], KEYS, { via: 'domain' }),
   'automations.inbox.calibrate': write('computer', ['runId', 'kind'], { keys: 'routed', result: { jobs: ['note.jobId'] } }, { via: 'domain', required: ['runId', 'kind'] }),
   'automations.tuning.remove': write('computer', ['noteId'], KEYS, { via: 'domain', required: ['noteId'] })
 } as Record<string, RoutedRow>)
@@ -1226,6 +1226,8 @@ export const ROUTED_JOB_METHODS: readonly string[] = Object.keys(ROUTED_JOB_ID_K
  * each only for a run (or a note) of an automation it lets another computer see (`OwnerRoutes.assertInboxEntry`).
  */
 export const ROUTED_INBOX_ID_KEYS: Readonly<Record<string, 'runId' | 'noteId'>> = {
+  'automations.inbox.answer': 'runId',
+  'automations.inbox.seen': 'runId',
   'automations.inbox.resolve': 'runId',
   'automations.inbox.calibrate': 'runId',
   'automations.tuning.remove': 'noteId'
@@ -1654,8 +1656,8 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'The saved keys stay on the computer that runs the automation, and are typed into a window there.'
   },
   {
-    methods: ['automations.drafts.turnOn', 'automations.drafts.discard', 'automations.drafts.create', 'automations.drafts.answered', 'automations.drafts.setWho', 'automations.drafts.nextWho', 'automations.manager.thread', 'automations.manager.turn'],
-    reason: 'Drafts and the Automation manager’s thread belong to the computer whose manager wrote them; Turn on happens there.'
+    methods: ['automations.drafts.turnOn', 'automations.drafts.discard', 'automations.drafts.answered', 'automations.drafts.setWho'],
+    reason: 'Drafts belong to the computer whose agent or bot wrote them; Turn on happens there.'
   },
   {
     methods: ['providers.instances.vendorSettings', 'providers.instances.setVendorSetting', 'providers.instances.move'],

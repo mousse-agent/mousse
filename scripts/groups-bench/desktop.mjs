@@ -178,7 +178,7 @@ export class Desktop {
     const spot = `(() => {
       const named = [...document.querySelectorAll(${JSON.stringify(inside)})].flatMap((place) => [...place.querySelectorAll('button,a,textarea,[role="tab"],[role="button"]')]).filter((x) => (x.getAttribute('aria-label') ?? x.textContent.trim()) === ${JSON.stringify(label)} && x.checkVisibility())
       const it = named.at(-1)
-      if (!it || it.disabled) return null
+      if (!it || it.disabled || it.ariaDisabled === 'true') return null
       const r = it.getBoundingClientRect(), x = Math.round(r.x + r.width / 2), y = Math.round(r.y + r.height / 2)
       const top = document.elementFromPoint(x, y)
       return top && (it.contains(top) || top.contains(it)) ? { x, y } : null

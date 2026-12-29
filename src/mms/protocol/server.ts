@@ -1008,7 +1008,8 @@ export class MmsProtocolServer {
     onEmitter(services.lineEditStats, 'updated', (snapshot: unknown) => {
       emitToSubscribers(this.ring.push('stats.lineEdits.updated', { snapshot }, undefined))
     })
-    onEmitter(services.scheduled, 'updated', (jobs: unknown) => {
+    // The scheduler's own changes, and those of a run: its steps, its result, whether it was opened.
+    onEmitter(services.events, 'scheduled:updated', (jobs: unknown) => {
       emitToSubscribers(this.ring.push('scheduled.updated', { jobs }, undefined))
     })
     onEmitter(services.scheduled, 'status', (status: unknown) => {
