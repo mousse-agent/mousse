@@ -124,8 +124,8 @@ it('keeps a bot chat where its scroll controller puts it: a tall reply at its fi
     expect(Math.max(...steps), all).toBeLessThan(1)
     const moved = evidence.glided[0] - evidence.glided.at(-1)!
     expect(moved, all).toBeGreaterThan(40)
-    // No frame takes most of the way: two frames' worth of the glide is 42% of it.
-    expect(Math.min(...steps), all).toBeGreaterThan(-moved * 0.5)
+    // It starts softly: no frame, a late one included, takes more than an eighth of the way.
+    expect(Math.min(...steps), all).toBeGreaterThan(-moved * 0.2)
     expect(evidence.glidedView.fromEnd, all).toBeLessThan(2)
 
     // Posted as its bubble grows: at no frame fainter, or the chat lower, than on the one before.
@@ -144,7 +144,7 @@ it('keeps a bot chat where its scroll controller puts it: a tall reply at its fi
       expect(way, all).toBeGreaterThan(40)
       for (const [index, top] of tops.slice(1).entries()) {
         expect(top, all).toBeLessThanOrEqual(tops[index] + 0.5)
-        expect(tops[index] - top, all).toBeLessThan(way * 0.5)
+        expect(tops[index] - top, all).toBeLessThan(way * 0.2)
       }
     }
   } finally {

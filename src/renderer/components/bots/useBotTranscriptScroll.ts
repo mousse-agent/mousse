@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { motionOff } from '../../lib/motion'
 import { cancelBotNavigation } from './botMessageNavigation'
+import { type Spring, stepSpring } from './spring'
 
 /**
  * The one place a bot chat's transcript is scrolled from. Everything that moves it (new messages and the live reply,
@@ -22,10 +23,10 @@ import { cancelBotNavigation } from './botMessageNavigation'
 export const LANDING_MARGIN = 16
 /** Within this of its end, the transcript counts as at its end. */
 const END_SLACK = 40
-/** How fast the chat glides to its end: it is nearly there after three times this, in ms. */
-const GLIDE_TAU_MS = 60
+/** How fast the chat glides to its end (`stepSpring`): it starts softly, and is nearly there after five times this, in ms. */
+const GLIDE_TAU_MS = 50
 /** A growing bubble moves the end by less than this, in px, each frame. */
-const GLIDE_FROM = 32
+const GLIDE_FROM = 12
 /** Keys that scroll the transcript when it, or something in it that is not a field, has the focus. */
 const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '])
 
@@ -179,26 +180,22 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
     /**
      * The end follows, but never past the start of the reply it follows: a reply taller than the transcript stops with
      * its first line near the top, as a messenger does, and the chat is anchored there. Never moves up to that start:
-     * a reader who scrolled past it on their own keeps the end. True when it stopped at the start.
+     * a reader who scrolled past it on their own keeps the end. `ease`: how much of what is left to go stays so on this
+     * frame (`glide`); 0 once it is there.
      */
-    const followTo = (element: HTMLElement, part = 1): boolean => {
+    const followTo = (element: HTMLElement, ease?: (left: number) => number): void => {
       const article = s.followed?.isConnected ? s.followed : null
       const end = element.scrollHeight - element.clientHeight
       const start = article ? element.scrollTop + article.getBoundingClientRect().top - element.getBoundingClientRect().top - LANDING_MARGIN : Infinity
       const to = Math.max(0, article && start < end - 0.5 && start >= element.scrollTop - 1 ? start : end)
-      if (part < 1 && Math.abs(to - element.scrollTop) > 1) {
-        write(element, element.scrollTop + Math.sign(to - element.scrollTop) * Math.max(1, Math.abs(to - element.scrollTop) * part))
-        return false
-      }
+      const left = ease?.(to - element.scrollTop)
+      if (left) return write(element, to - left)
       if (article && to === Math.max(0, start) && start < end - 0.5) {
         write(element, to)
         anchorOn(article, LANDING_MARGIN)
-        return true
-      }
-      if (end - element.scrollTop >= 0.5) write(element, element.scrollHeight)
-      return false
+      } else if (end - element.scrollTop >= 0.5) write(element, element.scrollHeight)
     }
-    /** On its way to the end, a part of what is left each frame; everything else that follows the end waits for it. */
+    /** On its way to the end; everything else that follows the end waits for it. */
     let gliding = 0
     /** The first row that shows, and its top below the transcript's, as the chat was last left. */
     let first: { row: Element; top: number } | undefined
@@ -217,7 +214,9 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
     }
     const glide = () => {
       if (gliding || motionOff()) return
-      let last = performance.now()
+      const way: Spring = { x: 0, v: 0, last: performance.now() }
+      // The browser scrolls by whole pixels: what it left out of the last frame's.
+      let rest = 0
       const step = (now: number) => {
         gliding = 0
         const element = lane()
@@ -227,12 +226,17 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
           sync()
           return
         }
-        // A frame drawn late counts as two at most, so it does not catch up in a jump.
-        const part = 1 - Math.exp(-Math.min(Math.max(now - last, 1), 33) / GLIDE_TAU_MS)
-        last = now
         hold(element)
-        const before = element.scrollTop
-        if (!followTo(element, part) && element.scrollTop !== before) gliding = requestAnimationFrame(step)
+        let to = 0
+        let going = false
+        followTo(element, (left) => {
+          to = element.scrollTop + left
+          way.x = left - rest
+          going = !stepSpring(way, 0, now, GLIDE_TAU_MS) && Math.abs(way.x) >= 0.5
+          return going ? way.x : 0
+        })
+        rest = to - way.x - element.scrollTop
+        if (going) gliding = requestAnimationFrame(step)
         else sync()
         mark(element)
       }

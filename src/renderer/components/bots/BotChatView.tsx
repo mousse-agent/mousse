@@ -98,6 +98,7 @@ import { BotImageFiles, botFileImageUrl, botWebPictureId, useFailedFileImages } 
 import { botChatImages } from './imageSources'
 import type { RevealNavigation } from '../../chat/components/agent-elements/find/reveal'
 import { useBotChatFind } from './useBotChatFind'
+import { type Spring, stepSpring } from './spring'
 import { LANDING_MARGIN, botTranscriptScroll, botTranscriptScrollOf, useBotTranscriptScroll } from './useBotTranscriptScroll'
 import { liveFileLinks } from '../../../shared/bots/personal/fileLinks'
 import { type BotReplyPlace, useBotCutReplies, useBotLiveReply, useBotReplyPlace } from '../../stores/botLiveReplies'
@@ -743,25 +744,6 @@ export const BOT_GROW_TAU_MS = 80
 
 /** The same for the chat's turn growing into place (about 55 px with the space above it): under 2 px a frame. */
 export const BOT_GROW_IN_TAU_MS = 180
-
-/** A height moving toward its target, in px and px/ms, as of `last` (a frame's time). */
-interface Spring { x: number; v: number; last: number }
-
-/**
- * Moves `spring` toward `target` up to `now`, in steps of at most 4 ms so it stays stable. A frame drawn late counts as
- * one frame, not more: the bubble moves on as far as one frame would take it instead of catching up in a jump. True once
- * it rests.
- */
-function stepSpring(spring: Spring, target: number, now: number, tau: number): boolean {
-  const w = 1 / tau
-  for (let left = Math.min(now - spring.last, 17); left > 0; left -= 4) {
-    const h = Math.min(4, left)
-    spring.v += (w * w * (target - spring.x) - 2 * w * spring.v) * h
-    spring.x += spring.v * h
-  }
-  spring.last = now
-  return Math.abs(target - spring.x) < 0.1 && Math.abs(spring.v) < 0.002
-}
 
 /** The height `bubble` takes from its contents: the lowest of its children in the flow, and its own padding. */
 function naturalHeight(bubble: HTMLElement): number {
