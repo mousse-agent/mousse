@@ -2,7 +2,7 @@
 // session bus of its own. The app finds this one alone, never the person's session or keyring.
 import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { Missing, own, plainEnv, run, until } from './lib.mjs'
+import { Missing, own, plainEnv, run, sleep, until } from './lib.mjs'
 
 const NEEDS = { '/usr/bin/dbus-daemon': 'D-Bus', '/usr/bin/dbus-send': 'D-Bus', '/usr/bin/python3': 'Python 3', '/usr/bin/ksecretd': 'the kwallet6 package' }
 /** Before anything starts: a run without a keyring says nothing of what the app keeps on people's computers. */
