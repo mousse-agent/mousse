@@ -253,16 +253,25 @@ jobs:
           RELAY_STATUS_JSON="$relay_status_json" node --input-type=module -e '
             import { writeFileSync } from "node:fs";
             const raw = JSON.parse(process.env.RELAY_STATUS_JSON || "{}");
-            const keys = Object.keys(raw).sort().join(",");
-            const proto = raw.protocol_version ?? raw.protocolVersion ?? raw.relay_version ?? raw.version ?? raw.udp?.version ?? "unknown";
-            const udpField = raw.udp ?? raw.udp_observation ?? raw.udp_port ?? raw.udpObservation;
-            const udpEnabled = udpField === undefined
-              ? "unknown"
-              : (udpField === false || udpField === 0 || udpField?.enabled === false || udpField?.port === 0 ? "no" : "yes");
-            console.log(`relay status keys: ${keys}`);
-            console.log(`relay protocol_version=${proto} udp_enabled=${udpEnabled}`);
-            writeFileSync(process.argv[1], `relay_protocol_version=${proto}\nrelay_udp_enabled=${udpEnabled}\n`);
-            if (udpEnabled === "no") throw new Error("relay UDP observation is disabled (dropped to v1)");
+            const observe = typeof raw.observe === "string" ? raw.observe.trim() : "";
+            const onMatch = /^on (\d{1,5})$/.exec(observe);
+            let proto = "unknown";
+            let udpEnabled = "unknown";
+            if (onMatch) {
+              proto = "2";
+              udpEnabled = "yes";
+            } else if (observe === "off" || observe.startsWith("failed:")) {
+              proto = "1";
+              udpEnabled = "no";
+            }
+            console.log(`relay observe=${observe || "missing"} protocol_version=${proto} udp_enabled=${udpEnabled}`);
+            writeFileSync(
+              process.argv[1],
+              `relay_protocol_version=${proto}\nrelay_udp_enabled=${udpEnabled}\nrelay_observe=${observe || "missing"}\n`
+            );
+            if (proto !== "2" || udpEnabled !== "yes") {
+              throw new Error(`relay protocol v2 with UDP observation required (got observe=${observe || "missing"})`);
+            }
           ' "$out/meta/relay.env"
           unset relay_status_json
 
