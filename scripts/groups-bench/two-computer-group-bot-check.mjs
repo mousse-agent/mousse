@@ -540,6 +540,8 @@ try {
     const rights = await desktopA.request('groups.rights.read', { groupId: aGroupId, botId })
     const { rolesVersion } = await desktopA.request('groups.roles.list', { groupId: aGroupId }).then((r) => ({ rolesVersion: r.version })).catch(() => ({}))
     await desktopA.armConsent()
+    // The window comes to the front a moment later, and only one that is there is asked.
+    await sleep(1_000)
     const saved = await coded(desktopA, 'groups.rights.save', {
       groupId: aGroupId, botId, opId: id(), expectedVersion: rights.version, about: rights.about ?? '', skills: [],
       abilities: [{ abilityId: 'answer', version: 1, to: [{ kind: 'everyone' }] }], ...(rights.personal && rolesVersion ? { rolesVersion } : {})

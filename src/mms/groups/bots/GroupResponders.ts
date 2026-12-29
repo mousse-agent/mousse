@@ -810,6 +810,7 @@ export class GroupResponders {
 
   private stumbled(run: Run, error: unknown): void {
     if (!this.current(run)) return
+    console.warn('[groups] diag: a bot waits, ' + String(codeOf(error) ?? (error as Error)?.name))
     if (error instanceof Gone) return this.forget(run)
     run.trouble = error instanceof Lost || error instanceof NoModel || UNREADABLE.has(codeOf(error)) ? 'unavailable' : 'connecting'
     // Nothing tells when a lost place is given back.
@@ -978,20 +979,21 @@ export class GroupResponders {
   /** A saved or interrupted answer must still have the exact grant it started with. */
   private async permitted(run: Run, question: Pick<Mention, 'memberId' | 'messageId' | 'cursor'>, textDigest?: string) {
     const { memberId, messageId } = question
+    const gone = (why: string) => console.warn('[groups] diag: not permitted, ' + why + (run.kept.pending?.reply !== undefined ? ' (an answer is dropped)' : ''))
     for (let attempt = 0; attempt < TRIES; attempt++) {
       const { seen } = run
       const access = await this.access(run)
       if (run.seen !== seen) continue
-      if (!mayAsk(access, memberId)) return
+      if (!mayAsk(access, memberId)) return gone('mayAsk')
       const authority = await this.authority(run)
       const { groupId, channelId, botId, memberId: hostId, pending } = run.kept
       const old = pending?.messageId === messageId ? pending : undefined
       const still = () => this.alive(run) && run.seen === seen && run.authority === authority && (!checked(authority) || authority.still())
       if (!still()) continue
       if (!run.watching) throw refusal('cannot_check')
-      if (old && (!old.proof || old.cursor !== question.cursor || old.memberId !== memberId || (textDigest && textDigest !== old.proof.textDigest))) return
+      if (old && (!old.proof || old.cursor !== question.cursor || old.memberId !== memberId || (textDigest && textDigest !== old.proof.textDigest))) return gone('saved')
       const hash = textDigest ?? old?.proof?.textDigest
-      if (!hash) return
+      if (!hash) return gone('hash')
       if (checked(authority)) {
         // A notification (or a saved answer) is no proof. Re-read the signed question
         // between the roster and rights reads, both at the same Group revision.
@@ -999,8 +1001,8 @@ export class GroupResponders {
         if (!still()) continue
         const row = page.mentions.find(m => m.cursor === question.cursor)
         if (!row || row.channelId !== channelId || row.messageId !== messageId || row.memberId !== memberId ||
-            row.truncated || createHash('sha256').update(row.text).digest('hex') !== hash) return
-        if (row.allowed !== true) return
+            row.truncated || createHash('sha256').update(row.text).digest('hex') !== hash) return gone('row')
+        if (row.allowed !== true) return gone('allowed')
         const { personal } = run.kept
         if (personal) {
           const selected = this.deps.route?.(personal.mousseBotId)
@@ -1012,10 +1014,10 @@ export class GroupResponders {
           }
           const proof = await this.deps.personal?.(personal, memberId, run.over.signal)
           if (!still()) continue
-          if (!proof) return
+          if (!proof) return gone('personal')
           if (!route()) throw new NoModel()
           const grant = operation('personal', groupId, channelId, botId, messageId, memberId, access.info.revision, proof.pin, instanceId, model)
-          if (old && old.proof?.grant !== grant) return
+          if (old && old.proof?.grant !== grant) return gone('grant at ' + access.info.revision)
           run.kept = { ...run.kept, instanceId, model }
           return {
             still: () => still() && route(), proof: { grant, textDigest: hash }, instructions: proof.instructions,
@@ -1028,9 +1030,10 @@ export class GroupResponders {
         if (rights.groupId !== groupId || rights.botId !== botId || rights.personal !== false ||
             typeof rights.set !== 'boolean' || !Number.isSafeInteger(rights.version) ||
             String(rights.version) !== access.info.revision) throw refusal('cannot_check')
-        if (!rights.set) return
+        if (!rights.set) return gone('rights')
+        console.warn('[groups] diag: permitted at revision ' + access.info.revision)
         const grant = operation('checked', groupId, channelId, botId, messageId, memberId, access.info.revision, String(rights.set))
-        if (old && old.proof?.grant !== grant) return
+        if (old && old.proof?.grant !== grant) return gone('grant at ' + access.info.revision)
         return {
           still, proof: { grant, textDigest: hash },
           publish: (opId: string, text: string, current: () => boolean) =>
