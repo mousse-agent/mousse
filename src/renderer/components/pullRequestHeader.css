@@ -409,6 +409,15 @@
   margin-left: auto;
 }
 
+/* Over a scrolled page it lies on the text, so nothing shows through. */
+.pr-head-bar > .pr-ask-consent {
+  margin: 0;
+  padding: 6px 20px;
+  border-bottom: 1px solid var(--ui-line);
+  border-radius: 0;
+  background: var(--pane-surface, var(--bg-primary));
+}
+
 .pr-watch[data-on] {
   color: var(--accent);
 }
@@ -653,6 +662,19 @@
 
   .pr-head-bar-row {
     padding-inline: 14px;
+  }
+
+  /* What waits stays on one or two lines; the buttons go under it where they don't fit beside it. */
+  .pr-head-strip {
+    flex-wrap: wrap;
+  }
+
+  .pr-head-strip-text {
+    flex-basis: 190px;
+  }
+
+  .pr-head-strip-text + * {
+    margin-left: auto;
   }
 
   .pr-head-strip-why {

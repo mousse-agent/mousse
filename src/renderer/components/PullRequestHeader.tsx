@@ -195,7 +195,7 @@ function Facts({ of, tools }: { of: HostPage; tools: HeaderTools }) {
       )}
       {kind === 'issue' && page.pullRequests.length > 0 && page.stateReason !== 'not_planned' && (
         <span className="pr-head-links">
-          <span className="pr-head-caption">{page.state === 'open' ? 'Closed by' : 'by'}</span>
+          <span className="pr-head-caption">{page.state === 'open' ? 'Closes with' : 'by'}</span>
           {page.pullRequests.map((pullRequest) => <ReferenceLink key={pullRequest.url} to={pullRequest} repository={repository} icon={GitPullRequest} onOpenLink={onOpenLink} />)}
         </span>
       )}
