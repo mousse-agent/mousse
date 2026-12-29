@@ -183,6 +183,7 @@ import { profileDrafts } from './groups/runtime/approvalDraftWorker'
 import { approvalDraftModel } from './groups/runtime/approvalDraftModel'
 import { bindCalendarWorker } from './groups/runtime/calendarWorker'
 import { digest as groupChoiceDigest } from './groups/abilities/inputs'
+import { ComputerResponders, ServedResponders } from './groups/bots/computerResponders'
 import { GroupResponders } from './groups/bots/GroupResponders'
 import { responderModels } from './groups/bots/responderModel'
 import { GroupsMark } from './groups/groupsMark'
@@ -476,6 +477,10 @@ export class MmsProfileServices {
   readonly groups: GroupService
   readonly computerGroups: ComputerPersonalClient
   readonly groupResponders: GroupResponders
+  /** The window's side of Group bots: this computer's, and a new one on another of the person's computers. */
+  readonly computerResponders: ComputerResponders
+  /** What another of the person's computers may ask for here. */
+  readonly servedResponders: ServedResponders
   /** What an earlier version kept of its Group bots' replies (`savedReplies.ts`). */
   private readonly groupBotReplies: ReturnType<typeof fileBridgeStore>
   /** Groups this profile created on Mousse Plus (issue #3287). */
@@ -2081,6 +2086,12 @@ export class MmsProfileServices {
     const managedHosted = this.managedHosted
     // A remembered owner is enough to hold an unsent draft, but starting a public reply also
     // requires the live sign-in to agree. Nothing from the retired personal bridge is loaded.
+    const responderOwner = () => {
+      if (this.requests.stopping) return undefined
+      const owner = managedHosted.groupsOwner()
+      const current = spacesTransport.linked() ? spacesTransport.account() : 'local'
+      return current === owner ? owner : undefined
+    }
     this.groupResponders = new GroupResponders({
       rights: groupId => this.groups.responderRights(groupId),
       root: join(this.homeDir, 'groups', 'responders'),
@@ -2107,11 +2118,23 @@ export class MmsProfileServices {
         if (session.still()) return proof
         return undefined
       },
-      owner: () => {
-        if (this.requests.stopping) return undefined
-        const owner = managedHosted.groupsOwner()
-        const current = spacesTransport.linked() ? spacesTransport.account() : 'local'
-        return current === owner ? owner : undefined
+      owner: responderOwner
+    })
+    this.servedResponders = new ServedResponders({
+      responders: this.groupResponders,
+      joined: (spaceId) => this.groups.joinedHere(spaceId),
+      // Only of a signed-in person: another computer is theirs by their Mousse ID.
+      account: () => (spacesTransport.linked() ? responderOwner() : undefined)
+    })
+    this.computerResponders = new ComputerResponders({
+      local: this.groupResponders,
+      account: () => (spacesTransport.linked() ? responderOwner() : undefined),
+      computers: () => this.botRouter?.otherComputers?.() ?? [],
+      paired: (node) => this.netEngine.accountComputerPairing(node as NodeId),
+      spaceOf: (groupId) => managedHosted.spaceOf(groupId),
+      call: (node, method, params, options) => {
+        if (!this.bridgeService) throw new DomainRpcError('peer_offline', 'Networking is unavailable.')
+        return this.bridgeService.callComputerGroup(node as NodeId, method, params, options)
       }
     })
     const offPermissions = this.groups.subscribePrivate(({ groupId, what }) => {

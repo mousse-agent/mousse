@@ -328,7 +328,7 @@ export class MousseMainService extends MmsProfileServices {
       permissions
     )
     registerGroupWatch(this.domains, async (profileId) => (await profile(profileId)).groups)
-    registerResponders(this.domains, async (profileId) => (await profile(profileId)).groupResponders, largeGroupReplies)
+    registerResponders(this.domains, async (profileId) => (await profile(profileId)).computerResponders, largeGroupReplies)
     registerGroupBotNotes(this.domains, async (profileId) => {
       const services = await profile(profileId)
       return { localBot: (id) => services.isLocalBot(id), notes: () => services.keptGroupNotes() }
