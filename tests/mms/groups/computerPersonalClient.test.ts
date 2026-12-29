@@ -571,6 +571,41 @@ describe('ComputerPersonalClient (asking side A)', () => {
     t.client.close()
   })
 
+  it('probes again after a pairing is replaced mid-probe, and the old probe never blocks or overwrites it', async () => {
+    const t = makeRig()
+    const oldProbe = Promise.withResolvers<number | undefined>()
+    const newProbe = Promise.withResolvers<number | undefined>()
+    let bProbes = 0
+    t.listVersion.mockImplementation((node) => {
+      if (node !== t.nodeB) return Promise.resolve(undefined)
+      bProbes++
+      return bProbes === 1 ? oldProbe.promise : newProbe.promise
+    })
+    t.client.start()
+    await t.client.listComputers()
+    expect(bProbes).toBe(1)
+
+    // B stays online, with no pending add or cached offer, and its pairing is replaced.
+    t.peers.set(t.nodeB, { device: 'comp-b', pairing: 'pair-b2' })
+    t.notifyPeers()
+    await t.client.listComputers()
+    expect(bProbes).toBe(2)
+
+    // The old probe ends first, while the new one is still on its way: nothing it says counts, and no third probe starts.
+    oldProbe.resolve(undefined)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await t.client.listComputers()
+    expect(bProbes).toBe(2)
+    newProbe.resolve(1)
+    await vi.waitFor(async () => {
+      const b = (await t.client.listComputers()).computers.find((c) => c.node === t.nodeB)
+      expect(b).toMatchObject({ offline: false })
+      expect(b?.probing).toBeUndefined()
+    })
+    expect(bProbes).toBe(2)
+    t.client.close()
+  })
+
   it('clears a recovered recent outcome when the computer is unlinked with no pending add or cache left', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'mousse-comp-outcome-unlink-'))
     tempDirs.push(dir)

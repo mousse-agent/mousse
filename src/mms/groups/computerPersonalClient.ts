@@ -166,8 +166,11 @@ export class ComputerPersonalClient {
   private readonly disposers: Array<() => void> = []
   private readonly listCache = new Map<string, GroupComputerBotsResult>()
   private readonly offerCache = new Map<string, { pairing: string; state: 'yes' | 'no' }>()
-  private readonly inFlightProbes = new Set<string>()
+  /** A probe on its way, by account and node, with the pairing it was started under. */
+  private readonly inFlightProbes = new Map<string, string>()
   private readonly probeGenerations = new Map<string, number>()
+  /** Never reused, so a probe's generation can't come back after its node was cleared. */
+  private probeSeq = 0
   private readonly recentOutcomes = new Map<string, RecentComputerAddOutcome>()
   private readonly nodeEpochs = new Map<string, number>()
   private readonly inFlightAdds = new Map<string, { request: GroupComputerAddRequest; work: Promise<GroupComputerAddResult> }>()
@@ -260,7 +263,7 @@ export class ComputerPersonalClient {
         changed = true
       }
     }
-    for (const key of [...this.inFlightProbes]) {
+    for (const key of [...this.inFlightProbes.keys()]) {
       if (key.endsWith(`\n${node}`)) this.inFlightProbes.delete(key)
     }
     for (const key of [...this.probeGenerations.keys()]) {
@@ -371,6 +374,12 @@ export class ComputerPersonalClient {
       for (const outcome of this.recentOutcomes.values()) {
         if (!this.deps.computerPeer(outcome.node as NodeId)) droppedNodes.add(outcome.node)
       }
+      // A probe started under a pairing that was since replaced answers for that old pairing only.
+      for (const [key, pairing] of [...this.inFlightProbes.entries()]) {
+        const node = key.slice(key.lastIndexOf('\n') + 1)
+        const peer = this.deps.computerPeer(node as NodeId)
+        if (!peer || peer.pairing !== pairing) droppedNodes.add(node)
+      }
       for (const node of droppedNodes) changed = this.clearNodeData(node) || changed
     }
 
@@ -385,7 +394,7 @@ export class ComputerPersonalClient {
           const offerKey = `${currentAccount}\n${ref.node}`
           this.offerCache.delete(offerKey)
           this.inFlightProbes.delete(offerKey)
-          this.probeGenerations.set(offerKey, (this.probeGenerations.get(offerKey) ?? 0) + 1)
+          this.probeGenerations.set(offerKey, ++this.probeSeq)
         }
       }
     }
@@ -489,9 +498,9 @@ export class ComputerPersonalClient {
   ): void {
     const offerKey = `${account}\n${node}`
     if (this.inFlightProbes.has(offerKey)) return
-    const gen = (this.probeGenerations.get(offerKey) ?? 0) + 1
+    const gen = ++this.probeSeq
     this.probeGenerations.set(offerKey, gen)
-    this.inFlightProbes.add(offerKey)
+    this.inFlightProbes.set(offerKey, peer.pairing)
     const nodeEpoch = this.nodeEpochs.get(node) ?? 0
     const timeoutMs = this.deps.offerTimeoutMs ?? DEFAULT_OFFER_TIMEOUT_MS
     const isCurrent = () =>
