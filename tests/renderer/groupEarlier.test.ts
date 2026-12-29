@@ -488,7 +488,10 @@ it('ends at the retention that moved while live updates were away from an open w
   s.revision = REVISION
   await open(s)
   await readBack(6)
+  // Those before the retention moved: they read back to 117, which was still there.
+  expect(s.asked).toEqual([189, 177, 165, 153, 141, 129])
   await reconnect(async () => {
+    s.asked.length = 0
     s.heads.design = 330
     s.floor = 150
     // MMS says so to every window as soon as one of them has read it.
@@ -497,7 +500,8 @@ it('ends at the retention that moved while live updates were away from an open w
   await startedOver(330, 200)
   await readBack()
   expect(shown()).toEqual(range(151, 330))
-  expect(Math.min(...s.asked)).toBeGreaterThan(151)
+  // The window knew it by then. Nothing here is below it, and the last page asked for begins at it.
+  expect(Math.min(...s.asked)).toBe(163)
 }, 60_000)
 
 it('goes on without a gap when an older page fails after the channel started over', async () => {
