@@ -254,7 +254,7 @@ export class LocalModelManager<M extends LocalModelManifest> {
     const reader = response.body.getReader()
     const hash = createHash('sha256')
     const output = await open(partPath, 'w', 0o600)
-    const restorer: PackedFileRestorer | null = file.packed ? restorePackedFile(output, file.size) : null
+    const restorer: PackedFileRestorer | null = file.packed ? restorePackedFile(output, file.size, file.packed.encoding) : null
     const unpackFailure = (error: unknown): never => {
       throw new DownloadVerificationError(`${source.path} could not be unpacked (${error instanceof Error ? error.message : String(error)})`)
     }
