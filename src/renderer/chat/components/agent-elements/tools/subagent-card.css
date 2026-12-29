@@ -581,8 +581,39 @@ button.subagent-notice-row:focus-visible,
   min-width: 0;
 }
 
+/* As high with its second line as without, so folding moves only what is under it. */
 .subagent-card-review-row > .subagent-card {
   flex: 1 1 auto;
+  min-height: 37px;
+}
+
+/* Why it failed is said nowhere else: it takes the lines it needs. */
+.subagent-card-review .subagent-card[data-state="failed"] .subagent-card-line {
+  display: block;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.subagent-card-state {
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: var(--ui-faint);
+}
+
+.subagent-card-state + .subagent-card-elapsed {
+  margin-left: -2px;
+}
+
+.subagent-card-state[data-tone="attention"] {
+  color: var(--warning);
+}
+
+.subagent-card-state[data-tone="done"] {
+  color: var(--success);
+}
+
+.subagent-card-state[data-tone="failed"] {
+  color: var(--danger);
 }
 
 .subagent-card-review .subagent-card-chevron {

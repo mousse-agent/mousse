@@ -1,6 +1,6 @@
 /**
- * Which models Voice Learning may ask: one on a local server, which serves no other request but its own threads', and only
- * those whose route promises one request with no tools.
+ * Which models Voice Learning may ask: one on a local server, which otherwise serves only its own threads and a guide
+ * asked for beside one, and only those whose route promises one request with no tools.
  */
 import { expect, it } from 'vitest'
 import { admit, isPlan, type AdmissionEntry } from '../../src/mms/harness/oneShot/admission'
@@ -13,7 +13,7 @@ const entry = {
   identity: () => ({ instanceId: 'local', runtime: 'r' })
 } as unknown as AdmissionEntry
 
-it.each([['voice_learning', true], ['thread_title', false], ['bot_digest', false]] as const)('a local model may serve %s: %s', (op, may) => {
+it.each([['voice_learning', true], ['pr_guide', true], ['thread_title', false], ['bot_digest', false]] as const)('a local model may serve %s: %s', (op, may) => {
   expect(isPlan(admit(op, { kind: 'model', instanceId: 'local', model: 'small' }, { entry: () => entry }))).toBe(may)
 })
 

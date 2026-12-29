@@ -72,6 +72,8 @@ interface PullRequestConfirmProps {
   onDone: () => void
   /** Cancel or Escape, while nothing runs. */
   onDismiss: () => void
+  /** Given while the surface shows an older head than the newest: shows the newest and asks anew. */
+  onShowNewest?: () => void
 }
 
 /**
@@ -80,7 +82,7 @@ interface PullRequestConfirmProps {
  * It acts only on what it was opened on: that pull request, its head and its folder. If the head moves while it is open,
  * it says so and asks for a fresh look before anything runs.
  */
-export function PullRequestConfirm({ row, action, running, onChange, readMergeMethod, onDone, onDismiss }: PullRequestConfirmProps) {
+export function PullRequestConfirm({ row, action, running, onChange, readMergeMethod, onDone, onDismiss, onShowNewest }: PullRequestConfirmProps) {
   // What the question is about, taken together when it opens (or is looked at again): the pull request with its head,
   // and the merge, close and method read bound to its folder.
   const [asked, setAsked] = useState(() => ({ row, onChange, readMergeMethod }))
@@ -90,7 +92,7 @@ export function PullRequestConfirm({ row, action, running, onChange, readMergeMe
   const cancelRef = useRef<HTMLButtonElement>(null)
   const working = running === action
   // While its own action runs, a refresh that shows the result is not a change to ask about.
-  const changed = !working && pullRequestChangedSince(asked.row, row)
+  const changed = !working && (onShowNewest !== undefined || pullRequestChangedSince(asked.row, row))
   useEffect(() => {
     cancelRef.current?.focus()
   }, [])
@@ -148,7 +150,7 @@ export function PullRequestConfirm({ row, action, running, onChange, readMergeMe
         {changed ? (
           // A pull request that is no longer open has nothing left to merge or close.
           row.merge && (
-            <button type="button" className="side-card-git-submit" disabled={running !== null} onClick={reviewAgain}>
+            <button type="button" className="side-card-git-submit" disabled={running !== null} onClick={onShowNewest ?? reviewAgain}>
               Review again
             </button>
           )

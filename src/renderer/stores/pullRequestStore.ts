@@ -1,6 +1,8 @@
-import { useEffect } from 'react'
+import { useEffect, useMemo } from 'react'
 import { create } from 'zustand'
+import { useShallow } from 'zustand/react/shallow'
 import {
+  parseRepositoryPage,
   pullRequestIdentityKey,
   sameLinkedPullRequest,
   type CreatePullRequestResult,
@@ -17,11 +19,16 @@ import {
   type ThreadPullRequestLink,
   type ViewedPullRequest
 } from '../../shared/pullRequests'
+import type { IssueDetail, IssueLabel } from '../../shared/issues'
+import type { PullRequestChange, PullRequestChanged, PullRequestTarget } from '../../shared/pullRequestChanges'
+import { isQualifiedId } from '../../shared/threadRef'
 import type { GitPullRequestLookup } from '../../shared/types'
 import { errorText, ipcErrorLine } from '../lib/errorText'
-import { failureReason } from '../lib/githubSignIn'
+import { failureReason, failureResetAt } from '../lib/githubSignIn'
+import { openPullRequestTabs, viewedPullRequestKey, withPullRequestOpen, withPullRequestTab, type OpenPullRequest } from '../lib/openPullRequests'
 import { errorCodeOf } from '../lib/threadSetup'
 import { anyTurnEnded } from '../lib/turnEnded'
+import { joinNameChanges, withPullRequestAnswer, withPullRequestChange } from '../components/pullRequestHeaderLogic'
 import { useAppStore } from './appStore'
 
 /**
@@ -41,14 +48,23 @@ export interface PullRequestEntry {
   fetchedAt: number
 }
 
-/** What the host last said about one pull request; `error` is the host's message when the last read failed (the previous detail stays). */
-export interface PullRequestDetailEntry {
-  detail: PullRequestDetail | null
+/** What the host last said about one pull request or issue; `error` is the host's message when the last read failed (the previous detail stays). */
+export interface ReadEntry<T> {
+  detail: T | null
   error: string | null
   /** Why the last read failed, when the daemon said (`unauthenticated`, `not-found`, …). */
   errorReason?: string | null
+  /** When the host answers again (ISO) after a `rate-limited` failure, when it said. */
+  resetAt?: string | null
+  /** Read on this computer, though a thread of another one links it: that one could not. A change goes the same way. */
+  readHere?: boolean
+  /** When `detail` was last read; a failed read leaves it. */
+  checkedAt?: number | null
+  /** When the last read ended, failed or not. */
   fetchedAt: number
 }
+
+export type PullRequestDetailEntry = ReadEntry<PullRequestDetail>
 
 interface PullRequestState {
   entries: Record<string, PullRequestEntry>
@@ -56,10 +72,22 @@ interface PullRequestState {
   details: Record<string, PullRequestDetailEntry>
   /** Details read by explicit repository identity (`pullRequestIdentityKey`), e.g. from clicking a PR link in chat. */
   viewedDetails: Record<string, PullRequestDetailEntry>
+  /** Issues read by their repository and number, under the same key with the kind (`viewedPullRequestKey`). */
+  viewedIssues: Record<string, ReadEntry<IssueDetail>>
+  /** Changes sent to the host and not answered yet, by the page's identity (`pullRequestIdentityKey`), oldest first. */
+  pendingChanges: Record<string, readonly PendingChange[]>
+  /** When something was last changed on the host from here: the lists read before may not show it. */
+  hostChangedAt: number
   /** The scope the create form is open for; the form shows in the section of that folder and branch. */
   createForm: PullRequestScope | null
   /** The surface whose button opened the form; only that surface shows it, so it never opens twice. */
   createFormHost: PullRequestFormHost
+}
+
+/** `labels`: the ones the change may add, for their colours while it is on its way. */
+interface PendingChange {
+  change: PullRequestChange
+  labels: readonly IssueLabel[]
 }
 
 /** The surfaces that can show the Create PR form: the side card's Git section, the Git panel's diff toolbar and the pull request panel. */
@@ -69,6 +97,9 @@ export const useGitPullRequestStore = create<PullRequestState>(() => ({
   entries: {},
   details: {},
   viewedDetails: {},
+  viewedIssues: {},
+  pendingChanges: {},
+  hostChangedAt: 0,
   createForm: null,
   createFormHost: 'changes'
 }))
@@ -100,6 +131,36 @@ interface Flight {
 }
 
 const flights = new Map<string, Flight>()
+
+/**
+ * Reads into one entry, one read at a time: an ordinary request joins the read in flight and is answered by an entry
+ * younger than `PULL_REQUEST_MAX_AGE_MS`; a forced one always reads, once more after a read already in flight.
+ */
+function readShared(running: Map<string, Flight>, key: string, fetchedAt: number | undefined, forced: boolean, read: (force: boolean) => Promise<void>): Promise<void> {
+  const flight = running.get(key)
+  if (flight) {
+    if (forced) flight.rerun = true
+    return flight.promise
+  }
+  if (!forced && fetchedAt !== undefined && Date.now() - fetchedAt < PULL_REQUEST_MAX_AGE_MS) return Promise.resolve()
+
+  const next: Flight = { promise: Promise.resolve(), rerun: false }
+  running.set(key, next)
+  next.promise = (async () => {
+    try {
+      let force = forced
+      do {
+        next.rerun = false
+        await read(force)
+        // A rerun exists because something changed meanwhile, so it must not be answered from the daemon's cache.
+        force = true
+      } while (next.rerun)
+    } finally {
+      running.delete(key)
+    }
+  })()
+  return next.promise
+}
 
 function setEntry(key: string, entry: PullRequestEntry) {
   useGitPullRequestStore.setState((state) => {
@@ -151,33 +212,8 @@ async function fetchInto(
 /** Look up the pull request for a branch. Never rejects. */
 export function refreshPullRequest(path: string, branch: string, options: PullRequestRefreshOptions = {}): Promise<void> {
   const key = pullRequestKey(path, branch)
-  const flight = flights.get(key)
-  if (flight) {
-    if (options.force) flight.rerun = true
-    return flight.promise
-  }
-
-  const entry = useGitPullRequestStore.getState().entries[key]
-  if (!options.force && entry && Date.now() - entry.fetchedAt < PULL_REQUEST_MAX_AGE_MS) {
-    return Promise.resolve()
-  }
-
-  const next: Flight = { promise: Promise.resolve(), rerun: false }
-  flights.set(key, next)
-  next.promise = (async () => {
-    try {
-      let force = options.force === true
-      do {
-        next.rerun = false
-        await fetchInto(path, branch, options.projectId, options.threadId, force)
-        // A rerun exists because something changed meanwhile, so it must not be answered from the daemon's cache.
-        force = true
-      } while (next.rerun)
-    } finally {
-      flights.delete(key)
-    }
-  })()
-  return next.promise
+  const fetchedAt = useGitPullRequestStore.getState().entries[key]?.fetchedAt
+  return readShared(flights, key, fetchedAt, options.force === true, (force) => fetchInto(path, branch, options.projectId, options.threadId, force))
 }
 
 const detailFlights = new Map<string, Flight>()
@@ -191,21 +227,49 @@ function detailRefFor(key: string, projectId: string | undefined, threadId: stri
   return project ? { projectId: project } : {}
 }
 
+/** `details` with one read added; the least recently read ones that nothing retains go first when there are too many. */
+function withDetail<T>(details: Record<string, ReadEntry<T>>, key: string, next: ReadEntry<T>, kept: { has(key: string): boolean }): Record<string, ReadEntry<T>> {
+  const previous = details[key]
+  // Unchanged data keeps its reference, so what shows it does not render again and a panel keeps its place.
+  const detail = previous?.detail && next.detail && JSON.stringify(previous.detail) === JSON.stringify(next.detail) ? previous.detail : next.detail
+  const all = { ...details, [key]: { ...next, detail } }
+  const keys = Object.keys(all)
+  if (keys.length > MAX_PULL_REQUEST_DETAILS) {
+    const stale = keys.filter((other) => other !== key && !kept.has(other)).sort((a, b) => all[a].fetchedAt - all[b].fetchedAt)
+    for (const other of stale.slice(0, keys.length - MAX_PULL_REQUEST_DETAILS)) delete all[other]
+  }
+  return all
+}
+
+function readEntry<T>(detail: T): ReadEntry<T> {
+  const now = Date.now()
+  return { detail, error: null, checkedAt: now, fetchedAt: now }
+}
+
+/** A pull request that was read. When its line comments failed, the ones read before stay in it. */
+function pullRequestEntry(detail: PullRequestDetail, previous: PullRequestDetailEntry | undefined): PullRequestDetailEntry {
+  if (!detail.lineCommentsError || !previous?.detail) return readEntry(detail)
+  const ids = new Set(detail.comments.map((comment) => comment.id))
+  const earlier = previous.detail.comments.filter((comment) => comment.path !== null && !ids.has(comment.id))
+  return readEntry({ ...detail, comments: [...detail.comments, ...earlier], commentsTruncated: previous.detail.commentsTruncated })
+}
+
+/** A failed read: the host's own message, with what was read before it. Its age advances, so it is not retried at once. */
+function failedEntry<T>(error: unknown, previous: ReadEntry<T> | undefined): ReadEntry<T> {
+  const message = ipcErrorLine(error).replace(/^[A-Za-z]*Error:\s*/, '')
+  return {
+    detail: previous?.detail ?? null,
+    error: message || 'GitHub could not be read.',
+    errorReason: failureReason(error),
+    resetAt: failureResetAt(error),
+    ...(previous?.readHere ? { readHere: true } : {}),
+    checkedAt: previous?.checkedAt ?? null,
+    fetchedAt: Date.now()
+  }
+}
+
 function setDetailEntry(key: string, next: PullRequestDetailEntry) {
-  useGitPullRequestStore.setState((state) => {
-    const previous = state.details[key]
-    // Unchanged data keeps its reference, so what shows it does not render again and a panel keeps its place.
-    const detail = previous?.detail && next.detail && JSON.stringify(previous.detail) === JSON.stringify(next.detail) ? previous.detail : next.detail
-    const details = { ...state.details, [key]: { ...next, detail } }
-    const keys = Object.keys(details)
-    if (keys.length > MAX_PULL_REQUEST_DETAILS) {
-      const stale = keys
-        .filter((other) => other !== key && !retainedDetails.has(other))
-        .sort((a, b) => details[a].fetchedAt - details[b].fetchedAt)
-      for (const other of stale.slice(0, keys.length - MAX_PULL_REQUEST_DETAILS)) delete details[other]
-    }
-    return { details }
-  })
+  useGitPullRequestStore.setState((state) => ({ details: withDetail(state.details, key, next, retainedDetails) }))
 }
 
 async function fetchDetailInto(
@@ -217,175 +281,153 @@ async function fetchDetailInto(
 ): Promise<void> {
   const key = pullRequestDetailKey(path, number)
   const ref = detailRefFor(key, projectId, threadId)
+  const previous = () => useGitPullRequestStore.getState().details[key]
   try {
     const detail = await (force
       ? window.mousse.pullRequests.detail(ref, number, true)
       : window.mousse.pullRequests.detail(ref, number))
-    setDetailEntry(key, { detail, error: null, fetchedAt: Date.now() })
+    setDetailEntry(key, pullRequestEntry(detail, previous()))
   } catch (error) {
-    // The host's own message is shown; what is on screen stays, and the age advances so a broken read is not retried at once.
-    const previous = useGitPullRequestStore.getState().details[key]?.detail ?? null
-    const message = ipcErrorLine(error).replace(/^[A-Za-z]*Error:\s*/, '')
-    setDetailEntry(key, { detail: previous, error: message || 'Could not read the pull request.', errorReason: failureReason(error), fetchedAt: Date.now() })
+    setDetailEntry(key, failedEntry(error, previous()))
   }
 }
 
 /** Read the detail of one pull request. Never rejects. Shares flights and the age rule with `refreshPullRequest`. */
 export function refreshPullRequestDetail(path: string, number: number, options: PullRequestRefreshOptions = {}): Promise<void> {
   const key = pullRequestDetailKey(path, number)
-  const flight = detailFlights.get(key)
-  if (flight) {
-    if (options.force) flight.rerun = true
-    return flight.promise
-  }
-
-  const entry = useGitPullRequestStore.getState().details[key]
-  if (!options.force && entry && Date.now() - entry.fetchedAt < PULL_REQUEST_MAX_AGE_MS) {
-    return Promise.resolve()
-  }
-
-  const next: Flight = { promise: Promise.resolve(), rerun: false }
-  detailFlights.set(key, next)
-  next.promise = (async () => {
-    try {
-      let force = options.force === true
-      do {
-        next.rerun = false
-        await fetchDetailInto(path, number, options.projectId, options.threadId, force)
-        force = true
-      } while (next.rerun)
-    } finally {
-      detailFlights.delete(key)
-    }
-  })()
-  return next.promise
+  const fetchedAt = useGitPullRequestStore.getState().details[key]?.fetchedAt
+  return readShared(detailFlights, key, fetchedAt, options.force === true, (force) => fetchDetailInto(path, number, options.projectId, options.threadId, force))
 }
 
 const viewedFlights = new Map<string, Flight>()
 
 function setViewedDetailEntry(key: string, next: PullRequestDetailEntry) {
-  useGitPullRequestStore.setState((state) => {
-    const previous = state.viewedDetails[key]
-    const detail = previous?.detail && next.detail && JSON.stringify(previous.detail) === JSON.stringify(next.detail) ? previous.detail : next.detail
-    const viewedDetails = { ...state.viewedDetails, [key]: { ...next, detail } }
-    const keys = Object.keys(viewedDetails)
-    if (keys.length > MAX_PULL_REQUEST_DETAILS) {
-      const stale = keys
-        .filter((other) => other !== key)
-        .sort((a, b) => viewedDetails[a].fetchedAt - viewedDetails[b].fetchedAt)
-      for (const other of stale.slice(0, keys.length - MAX_PULL_REQUEST_DETAILS)) delete viewedDetails[other]
-    }
-    return { viewedDetails }
+  useGitPullRequestStore.setState((state) => ({ viewedDetails: withDetail(state.viewedDetails, key, next, retainedViewed) }))
+}
+
+/** Puts `next` in the tab of an open one: its title as it is now, or the pull request that an issue's number was. */
+export function changePullRequestTab(viewed: ViewedPullRequest, next: OpenPullRequest): void {
+  useAppStore.setState((state) => {
+    const changed = withPullRequestTab(state, viewed, next)
+    return changed.openPullRequests ? changed : state
   })
 }
 
 /**
- * The key of a viewed pull request's entry: its identity, and for one linked in a thread of another computer that thread
- * too, since that one is read with the other computer's GitHub login and may answer differently.
+ * Reads a viewed pull request or issue. One linked in a thread of another computer is read there first, with that
+ * computer's GitHub login (a private repository only it can read); when that fails (it cannot read it, is offline or too
+ * old), here, so a public one opens either way. When both fail, the other computer's failure is the one shown.
  */
-export function viewedPullRequestKey(viewed: ViewedPullRequest): string {
-  const key = pullRequestIdentityKey(viewed)
-  return viewed.threadId ? `${key}\u0000${viewed.threadId}` : key
-}
-
-/**
- * Reads a viewed pull request. One linked in a thread of another computer is read there first, with that computer's
- * GitHub login (a private pull request only it can read); when that fails (it cannot read it, is offline or too old),
- * here, so a public one opens either way. When both fail, the other computer's failure is the one shown.
- */
-async function readViewed(viewed: ViewedPullRequest, force: boolean): Promise<PullRequestDetail> {
+async function readViewed<T>(viewed: ViewedPullRequest, force: boolean, view: (identity: PullRequestIdentity, force?: boolean, threadId?: string) => Promise<T>): Promise<{ read: T; readHere?: true }> {
   const identity: PullRequestIdentity = { host: viewed.host, nameWithOwner: viewed.nameWithOwner, number: viewed.number }
-  const here = () => force ? window.mousse.pullRequests.view(identity, true) : window.mousse.pullRequests.view(identity)
-  if (!viewed.threadId) return here()
+  const here = () => force ? view(identity, true) : view(identity)
+  if (!viewed.threadId) return { read: await here() }
   try {
-    return await window.mousse.pullRequests.view(identity, force, viewed.threadId)
+    return { read: await view(identity, force, viewed.threadId) }
   } catch (ownerError) {
     try {
-      return await here()
+      return { read: await here(), readHere: true }
     } catch {
       throw ownerError
     }
   }
 }
 
-/** What the thread's computer answers when it will not read the pull request for that thread at all. */
-const OWNER_REFUSALS = new Set(['pull_request_not_linked', 'thread_not_found'])
+/**
+ * Whether the thread's computer refused outright to read it for that thread (no message of it links it any more, or the
+ * thread is gone): what an earlier read there showed goes too. Any other failure keeps it on screen with the error.
+ */
+function ownerRefused(viewed: ViewedPullRequest, error: unknown): boolean {
+  return Boolean(viewed.threadId) && ['pull_request_not_linked', 'thread_not_found'].includes(errorCodeOf(error) ?? '')
+}
 
 async function fetchViewedInto(viewed: ViewedPullRequest, force: boolean): Promise<void> {
   const key = viewedPullRequestKey(viewed)
+  const previous = () => useGitPullRequestStore.getState().viewedDetails[key]
   try {
-    const detail = await readViewed(viewed, force)
-    setViewedDetailEntry(key, { detail, error: null, fetchedAt: Date.now() })
+    const { read, ...where } = await readViewed(viewed, force, window.mousse.pullRequests.view)
+    setViewedDetailEntry(key, { ...pullRequestEntry(read, previous()), ...where })
   } catch (error) {
-    // The thread's computer refusing it outright (no message of the thread links it any more, or the thread is gone)
-    // takes back what an earlier read there showed; any other failure keeps it on screen with the error.
-    const refused = Boolean(viewed.threadId) && OWNER_REFUSALS.has(errorCodeOf(error) ?? '')
-    const previous = refused ? null : useGitPullRequestStore.getState().viewedDetails[key]?.detail ?? null
-    const message = ipcErrorLine(error).replace(/^[A-Za-z]*Error:\s*/, '')
-    setViewedDetailEntry(key, { detail: previous, error: message || 'Could not read the pull request.', errorReason: failureReason(error), fetchedAt: Date.now() })
+    setViewedDetailEntry(key, failedEntry(error, ownerRefused(viewed, error) ? undefined : previous()))
+  }
+}
+
+async function fetchIssueInto(viewed: ViewedPullRequest, force: boolean): Promise<void> {
+  const key = viewedPullRequestKey(viewed)
+  const set = (next: ReadEntry<IssueDetail>) =>
+    useGitPullRequestStore.setState((state) => ({ viewedIssues: withDetail(state.viewedIssues, key, next, retainedViewed) }))
+  try {
+    const { read, ...where } = await readViewed(viewed, force, window.mousse.issues.view)
+    if ('issue' in read) return set({ ...readEntry(read.issue), ...where })
+    // The number is a pull request's: it is shown as one, from here on too.
+    const { kind: _issue, ...pullRequest } = viewed
+    setViewedDetailEntry(viewedPullRequestKey(pullRequest), { ...pullRequestEntry(read.pullRequest, undefined), ...where })
+    changePullRequestTab(viewed, { ...pullRequest, title: read.pullRequest.title })
+  } catch (error) {
+    set(failedEntry(error, ownerRefused(viewed, error) ? undefined : useGitPullRequestStore.getState().viewedIssues[key]))
   }
 }
 
 /**
- * Read a pull request by explicit repository identity (`host`, `owner/repo`, `number`), on the computer of the thread
+ * Read a pull request or issue by explicit repository identity (`host`, `owner/repo`, `number`), on the computer of the thread
  * that links it when that is another one (`threadId`). Never rejects.
  */
 export function refreshViewedPullRequest(identity: ViewedPullRequest, options: { force?: boolean } = {}): Promise<void> {
   const key = viewedPullRequestKey(identity)
-  const flight = viewedFlights.get(key)
-  if (flight) {
-    if (options.force) flight.rerun = true
-    return flight.promise
-  }
-  const entry = useGitPullRequestStore.getState().viewedDetails[key]
-  if (!options.force && entry && Date.now() - entry.fetchedAt < PULL_REQUEST_MAX_AGE_MS) {
-    return Promise.resolve()
-  }
-  const next: Flight = { promise: Promise.resolve(), rerun: false }
-  viewedFlights.set(key, next)
-  next.promise = (async () => {
-    try {
-      let force = options.force === true
-      do {
-        next.rerun = false
-        await fetchViewedInto(identity, force)
-        force = true
-      } while (next.rerun)
-    } finally {
-      viewedFlights.delete(key)
-    }
-  })()
-  return next.promise
+  const state = useGitPullRequestStore.getState()
+  const issue = identity.kind === 'issue'
+  const fetchedAt = (issue ? state.viewedIssues : state.viewedDetails)[key]?.fetchedAt
+  return readShared(viewedFlights, key, fetchedAt, options.force === true, (force) => (issue ? fetchIssueInto : fetchViewedInto)(identity, force))
 }
 
 /**
- * Shows a linked GitHub pull request in the visible thread's panel and begins reading it; `threadId` names the thread of
- * another computer whose message links it.
+ * Shows a GitHub pull request or issue in the visible thread's panel, in the tab it has there or in a new one, and begins
+ * reading it; `threadId` names the thread of another computer whose message links it.
  */
-export function openViewedPullRequest(identity: ViewedPullRequest): void {
-  useAppStore.setState({ viewedPullRequest: identity })
+export function openViewedPullRequest(page: OpenPullRequest): void {
+  showPage(page)
+  void refreshViewedPullRequest(page)
+}
+
+function showPage(page: OpenPullRequest): void {
+  useAppStore.setState((state) => withPullRequestOpen(state, page))
   useAppStore.getState().openSurfaceKind('pullRequest')
-  void refreshViewedPullRequest(identity)
 }
 
-/** Returns the pull request side panel to the active thread's own pull request. */
-export function clearViewedPullRequest(): void {
-  useAppStore.setState({ viewedPullRequest: null })
-}
+/** The pull requests and issues open in the visible thread's panel. */
+export const useOpenPullRequests = (): OpenPullRequest[] => useAppStore(useShallow(openPullRequestTabs))
 
 /**
- * The detail of a pull request read by its repository; null when there is none to read. With `following` it is read
- * again on focus and run ends, as a thread's own pull request is; one opened from a chat link is not.
+ * Opens a pull request of the visible thread by its address; one of another computer's thread is read there. The page
+ * reads it: the thread's own is read in the thread's folder, mostly already.
  */
-export function useViewedPullRequestDetail(identity: ViewedPullRequest | null, following = false): PullRequestDetailEntry | null {
+export function openThreadPullRequest(url: string): void {
+  const page = parseRepositoryPage(url)
+  if (!page) return
+  const { kind: _kind, ...identity } = page
+  const { activeThreadId } = useAppStore.getState()
+  showPage(activeThreadId && isQualifiedId(activeThreadId) ? { ...identity, threadId: activeThreadId } : identity)
+}
+
+/** The detail of a pull request read by its repository; null when there is none to read. It is read again on focus and run ends, as a thread's own is. */
+export function useViewedPullRequestDetail(identity: ViewedPullRequest | null): PullRequestDetailEntry | null {
+  return useViewedEntry(identity?.kind ? null : identity, (state) => state.viewedDetails)
+}
+
+/** The same for an issue; null for a pull request. */
+export function useViewedIssue(identity: ViewedPullRequest | null): ReadEntry<IssueDetail> | null {
+  return useViewedEntry(identity?.kind === 'issue' ? identity : null, (state) => state.viewedIssues)
+}
+
+function useViewedEntry<T>(identity: ViewedPullRequest | null, entries: (state: PullRequestState) => Record<string, ReadEntry<T>>): ReadEntry<T> | null {
   const key = identity ? viewedPullRequestKey(identity) : null
-  const entry = useGitPullRequestStore((state) => (key ? state.viewedDetails[key] ?? null : null))
+  const entry = useGitPullRequestStore((state) => (key ? entries(state)[key] ?? null : null))
   useEffect(() => {
     if (!identity) return
-    const release = following ? retainViewedPullRequest(identity) : undefined
+    const release = retainViewedPullRequest(identity)
     void refreshViewedPullRequest(identity)
     return release
-  }, [key, following])
+  }, [key])
   return entry
 }
 
@@ -554,6 +596,7 @@ export function loadPullRequestBaseBranches(scope: PullRequestScope): Promise<Pu
  */
 export async function submitCreatePullRequest(scope: PullRequestScope, input: PullRequestFormInput): Promise<CreatePullRequestResult> {
   const result = await window.mousse.pullRequests.create(scope, input)
+  noteHostChange()
   setEntry(pullRequestKey(scope.path, scope.branch), { lookup: { state: 'found', pullRequest: result.pullRequest }, fetchedAt: Date.now() })
   void refreshPullRequest(scope.path, scope.branch, { force: true, projectId: scope.projectId, threadId: scope.threadId })
   return result
@@ -624,6 +667,8 @@ export interface ThreadPullRequestView {
    * and kept apart from `lookup`, so nothing that merges or closes by number in the folder can mean it.
    */
   elsewhere: LinkedElsewhere | null
+  /** The thread's link when it could not be read, neither in the folder's repository nor by the one it names. */
+  unread: ViewedPullRequest | null
 }
 
 export interface LinkedElsewhere {
@@ -659,7 +704,7 @@ export function useThreadPullRequest(input: {
   const viewed: ViewedPullRequest | null = link && ownEntry && (otherRepository || (!ownEntry.detail && ownEntry.error !== null))
     ? { host: link.host, nameWithOwner: link.nameWithOwner, number: link.number, ...(input.remoteThreadId ? { threadId: input.remoteThreadId } : {}) }
     : null
-  const viewedEntry = useViewedPullRequestDetail(viewed, true)
+  const viewedEntry = useViewedPullRequestDetail(viewed)
   const byBranch = link === null || viewed !== null
   const lookup = usePullRequest(path, byBranch ? branch : null, projectId, threadId, tracked)
   const foundEntry = usePullRequestDetail(path, byBranch ? openFoundNumber(lookup) : null, projectId, threadId)
@@ -670,7 +715,8 @@ export function useThreadPullRequest(input: {
       detail,
       detailError: ownEntry?.error ?? null,
       linked: true,
-      elsewhere: null
+      elsewhere: null,
+      unread: null
     }
   }
   return {
@@ -679,7 +725,8 @@ export function useThreadPullRequest(input: {
     // A link that could not be read says why, until the branch's own pull request has been read.
     detailError: foundEntry ? foundEntry.error : viewedEntry?.error ?? null,
     linked: false,
-    elsewhere: viewed && viewedEntry?.detail ? { viewed, detail: viewedEntry.detail } : null
+    elsewhere: viewed && viewedEntry?.detail ? { viewed, detail: viewedEntry.detail } : null,
+    unread: viewedEntry && !viewedEntry.detail && viewedEntry.error !== null ? viewed : null
   }
 }
 
@@ -708,6 +755,7 @@ function withPullRequest(lookup: GitPullRequestLookup | null, next: GitPullReque
 
 /** Shows the changed pull request at once, then reads the branch's lookup and the pull request's detail again. */
 function afterChange(target: PullRequestActionTarget, result: PullRequestActionResult): void {
+  noteHostChange()
   const { path, branch, number, projectId, threadId } = target
   if (branch) {
     const key = pullRequestKey(path, branch)
@@ -743,4 +791,144 @@ export async function closePullRequest(target: PullRequestActionTarget): Promise
   const result = await window.mousse.pullRequests.close(actionRef(target), target.number)
   afterChange(target, result)
   return result
+}
+
+// ---------------------------------------------------------------------------------------------
+// Changes to the page of a pull request or issue
+// ---------------------------------------------------------------------------------------------
+
+interface WaitingChange extends PendingChange {
+  /** Which computer sends it, with its GitHub login: the same page can be open from two. */
+  target: PullRequestTarget
+  settle: (error?: unknown) => void
+}
+
+/** Changes of one page that are not sent yet; while it is there, one is on its way. */
+const changeQueues = new Map<string, WaitingChange[]>()
+
+/** Every entry that holds the page, with the read of it that is running. */
+function entriesOf(target: PullRequestTarget): Array<{ in: 'details' | 'viewedDetails' | 'viewedIssues'; key: string; flight?: Promise<void> }> {
+  const state = useGitPullRequestStore.getState()
+  const identity = pullRequestIdentityKey(target)
+  const holds = (entries: Record<string, ReadEntry<PullRequestDetail | IssueDetail>>) =>
+    Object.keys(entries).filter((key) => { const detail = entries[key].detail; return detail !== null && pullRequestIdentityKey(detail.identity) === identity })
+  if (target.kind === 'issue') return holds(state.viewedIssues).map((key) => ({ in: 'viewedIssues', key, flight: viewedFlights.get(key)?.promise }))
+  return [
+    ...holds(state.details).map((key) => ({ in: 'details' as const, key, flight: detailFlights.get(key)?.promise })),
+    ...holds(state.viewedDetails).map((key) => ({ in: 'viewedDetails' as const, key, flight: viewedFlights.get(key)?.promise }))
+  ]
+}
+
+function writeChanged(target: PullRequestTarget, change: PullRequestChange, changed: PullRequestChanged): void {
+  for (const entry of entriesOf(target)) {
+    useGitPullRequestStore.setState((state) => {
+      const entries = state[entry.in] as Record<string, ReadEntry<PullRequestDetail | IssueDetail>>
+      const held = entries[entry.key]
+      return held?.detail ? { [entry.in]: { ...entries, [entry.key]: { ...held, detail: withPullRequestAnswer(held.detail, change, changed) } } } : {}
+    })
+  }
+}
+
+/** GitHub works out whether a pull request can merge after a change; it is asked again once it had the time. */
+const MERGE_STATE_WAIT_MS = 6_000
+
+const noteHostChange = () => useGitPullRequestStore.setState({ hostChangedAt: Date.now() })
+
+async function readChanged(target: PullRequestTarget): Promise<void> {
+  const force = true
+  const shown = new Set(entriesOf(target).map(({ key }) => key))
+  const { entries } = useGitPullRequestStore.getState()
+  const url = `/${target.nameWithOwner}/pull/${target.number}`.toLowerCase()
+  const lookups = [...retained].filter(([key]) => { const lookup = entries[key]?.lookup; return lookup?.state === 'found' && lookup.pullRequest.url.toLowerCase().endsWith(url) })
+  await Promise.all([
+    ...lookups.map(([, { path, branch, projectId, threadId }]) => refreshPullRequest(path, branch, { force, projectId, threadId })),
+    ...[...retainedDetails].filter(([key]) => shown.has(key)).map(([, { path, number, projectId, threadId }]) => refreshPullRequestDetail(path, number, { force, projectId, threadId })),
+    ...[...retainedViewed].filter(([key]) => shown.has(key)).map(([, { viewed }]) => refreshViewedPullRequest(viewed, { force }))
+  ])
+}
+
+function mergeStateUnknown(target: PullRequestTarget): boolean {
+  const state = useGitPullRequestStore.getState()
+  return entriesOf(target).some((entry) => {
+    const detail = entry.in === 'viewedIssues' ? null : state[entry.in][entry.key]?.detail
+    return detail?.state === 'open' && detail.mergeState === 'unknown'
+  })
+}
+
+function setPending(key: string, next: (pending: readonly PendingChange[]) => readonly PendingChange[]): void {
+  useGitPullRequestStore.setState(({ pendingChanges: { [key]: pending = [], ...others } }) => {
+    const left = next(pending)
+    return { pendingChanges: left.length > 0 ? { ...others, [key]: left } : others }
+  })
+}
+
+/** The first change that waits, and with it the ones of the same list right after: a row of ticks is one request, additions first. */
+function nextChange(queue: WaitingChange[]): { batch: WaitingChange[]; change: PullRequestChange; target: PullRequestTarget } {
+  const { change: first, target } = queue[0]
+  if (!('add' in first)) return { batch: queue.splice(0, 1), change: first, target }
+  const end = queue.findIndex(({ change, target: to }) => change.type !== first.type || to.threadId !== target.threadId || to.projectId !== target.projectId)
+  const batch = queue.splice(0, end < 0 ? queue.length : end)
+  const joined = joinNameChanges(batch.flatMap(({ change }) => ('add' in change ? [change] : [])))
+  return { batch, change: { type: first.type, ...joined }, target }
+}
+
+const READ_AFTER: ReadonlySet<PullRequestChange['type']> = new Set(['state', 'draft', 'update-branch', 'review'])
+
+/** Checks that were started: asked at once, the host still says they failed. */
+const RUNS_AFTER: ReadonlySet<PullRequestChange['type']> = new Set(['rerun', 'approve-runs'])
+const RUNS_WAIT_MS = 5_000
+
+async function sendChanges(key: string, queue: WaitingChange[]): Promise<void> {
+  while (queue.length > 0) {
+    const { batch, change, target } = nextChange(queue)
+    let failure: { error: unknown } | null = null
+    try {
+      const changed = await window.mousse.pullRequests.change(target, change)
+      // A read that began before the change may still end with how it was; the change stays on top until it has.
+      const reads = entriesOf(target).flatMap(({ flight }) => flight ?? [])
+      writeChanged(target, change, changed)
+      if (reads.length > 0) {
+        await Promise.all(reads)
+        writeChanged(target, change, changed)
+      }
+    } catch (error) {
+      failure = { error }
+    }
+    noteHostChange()
+    setPending(key, (pending) => pending.filter((item) => !batch.some((sent) => sent.change === item.change)))
+    for (const { settle } of batch) settle(failure?.error)
+    // The host answers most changes with what is there now. The rest, and what a refusal left, is read.
+    if (!failure && RUNS_AFTER.has(change.type)) setTimeout(() => void readChanged(target), RUNS_WAIT_MS)
+    else if (failure || READ_AFTER.has(change.type)) {
+      void readChanged(target).then(() => {
+        if (!failure && mergeStateUnknown(target)) setTimeout(() => void readChanged(target), MERGE_STATE_WAIT_MS)
+      })
+    }
+  }
+  changeQueues.delete(key)
+}
+
+/**
+ * Changes a pull request or issue on the host. What is shown changes at once (`useWithPendingChanges`); a refusal puts it
+ * back and rejects with the host's reason. One request at a time per page.
+ */
+export function changePullRequest(target: PullRequestTarget, change: PullRequestChange, labels: readonly IssueLabel[] = []): Promise<void> {
+  const key = pullRequestIdentityKey(target)
+  return new Promise((resolve, reject) => {
+    setPending(key, (pending) => [...pending, { change, labels }])
+    const waiting: WaitingChange = { change, labels, target, settle: (error) => (error === undefined ? resolve() : reject(error)) }
+    const queue = changeQueues.get(key)
+    if (queue) return void queue.push(waiting)
+    const started = [waiting]
+    changeQueues.set(key, started)
+    void sendChanges(key, started)
+  })
+}
+
+const NONE_PENDING: readonly PendingChange[] = []
+
+/** The page with the changes that are on their way to the host. */
+export function useWithPendingChanges<T extends PullRequestDetail | IssueDetail>(page: T | null): T | null {
+  const pending = useGitPullRequestStore((state) => (page ? state.pendingChanges[pullRequestIdentityKey(page.identity)] : undefined) ?? NONE_PENDING)
+  return useMemo(() => page && pending.reduce((shown, { change, labels }) => withPullRequestChange(shown, change, labels), page), [page, pending])
 }

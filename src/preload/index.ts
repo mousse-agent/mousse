@@ -158,6 +158,7 @@ import type {
   CreatePullRequestResult,
   PullRequestActionResult,
   PullRequestBaseBranches,
+  PullRequestCheckLog,
   PullRequestDetail,
   PullRequestDraft,
   PullRequestFormInput,
@@ -173,6 +174,11 @@ import type {
   StartPullRequestThreadInput,
   StartPullRequestThreadResult
 } from '../shared/pullRequests'
+import type { IssueRead } from '../shared/issues'
+import type { PullRequestCommits, PullRequestFileContent, PullRequestFiles } from '../shared/pullRequestFiles'
+import type { PullRequestGuide } from '../shared/pullRequestGuide'
+import type { RepositoryListRead, RepositoryListRequest } from '../shared/repositoryLists'
+import type { PullRequestChange, PullRequestChanged, PullRequestChoiceKind, PullRequestChoices, PullRequestTarget } from '../shared/pullRequestChanges'
 import type { ProfileCreateInput, ProfilePublicDto, ProfileUpdateInput } from '../shared/profiles/types'
 import type { WarmStartView } from '../shared/warmStart'
 import type { MousseSettings, MousseSettingsUpdate, SettingsOptions, ThreadNotificationEvent, TitleOptions } from '../shared/settings'
@@ -845,6 +851,14 @@ const api = {
     /** Saves an opened file; `opened` is what the read (or the save before) answered. */
     saveFile: (filePath: string, content: string, opened: { folder: string; revision: string }, threadId?: string | null, root?: string): Promise<{ revision: string }> =>
       invoke('fs:saveFile', filePath, content, opened, threadId, root),
+    /**
+     * `readFile` and `saveFile` for a path that came with something else (a pull request): refused when it leads out of
+     * the thread's folder, through a link too, or to a file Git or Mousse takes its settings from.
+     */
+    readContained: (filePath: string, threadId: string): Promise<FileText> =>
+      invoke('fs:readFile', filePath, undefined, threadId, undefined, undefined, undefined, true),
+    saveContained: (filePath: string, content: string, opened: { folder: string; revision: string }, threadId: string): Promise<{ revision: string }> =>
+      invoke('fs:saveFile', filePath, content, opened, threadId, undefined, true),
     /** This computer's drives (or root and volumes) and home folder, for the Files panel's path menu. */
     listDrives: (): Promise<{ home: string; drives: Array<{ path: string; label: string; volume?: string }> }> => invoke('fs:listDrives'),
     search: (
@@ -956,6 +970,11 @@ const api = {
     checkUpstream: (scope: GitScope): Promise<GitUpstreamCheck> =>
       invoke('git:checkUpstream', scope)
   },
+  issues: {
+    /** One issue read by its repository and number, as `pullRequests.view` reads a pull request; the pull request when the number is one. */
+    view: (identity: PullRequestIdentity, force?: boolean, threadId?: string): Promise<IssueRead> =>
+      invoke('issues:view', identity, force, threadId)
+  },
   pullRequests: {
     get: (ref: PullRequestRef, branch: string, force?: boolean): Promise<GitPullRequestLookup> =>
       invoke('pullRequests:get', ref, branch, force),
@@ -967,6 +986,29 @@ const api = {
      */
     view: (identity: PullRequestIdentity, force?: boolean, threadId?: string): Promise<PullRequestDetail> =>
       invoke('pullRequests:view', identity, force, threadId),
+    /** The files a pull request changes, or with `commit` one of its commits. */
+    files: (target: PullRequestTarget, options?: { commit?: string; force?: boolean }): Promise<PullRequestFiles> =>
+      invoke('pullRequests:files', target, options),
+    /** Both sides of one file of that list, as they are at the list's `headSha`. */
+    file: (target: PullRequestTarget, file: { path: string; headSha: string; commit?: string }): Promise<PullRequestFileContent> =>
+      invoke('pullRequests:file', target, file),
+    /** A page of the pull request's commits, newest first; `before` is the page's before it. */
+    commits: (target: PullRequestTarget, options?: { before?: string; force?: boolean }): Promise<PullRequestCommits> =>
+      invoke('pullRequests:commits', target, options),
+    /** Has the title model, else the model of `threadId`, write a guide to the pull request as it is at `headSha`. `id` names the work, for Cancel. */
+    guide: (identity: PullRequestIdentity, work: { id: string; headSha: string; projectId?: string; threadId?: string }): Promise<PullRequestGuide> =>
+      storageInvoke('pullRequests:guide', identity, work),
+    cancelGuide: (id: string): Promise<void> =>
+      invoke('pullRequests:cancelGuide', id),
+    /** The labels or people the pickers of a pull request's or issue's page offer. */
+    choices: (target: PullRequestTarget, what: PullRequestChoiceKind): Promise<PullRequestChoices> =>
+      invoke('pullRequests:choices', target, what),
+    /** The end of a failed check's log; `job` is its `PullRequestCheck.job`. */
+    checkLog: (target: PullRequestTarget, job: string): Promise<PullRequestCheckLog> =>
+      invoke('pullRequests:checkLog', target, job),
+    /** Changes the labels, people, text, draft or state of a pull request or issue; resolves with what is different now. */
+    change: (target: PullRequestTarget, change: PullRequestChange): Promise<PullRequestChanged> =>
+      invoke('pullRequests:change', target, change),
     draft: (scope: PullRequestScope, base?: string): Promise<PullRequestDraft> =>
       invoke('pullRequests:draft', scope, base),
     create: (scope: PullRequestScope, input: PullRequestFormInput): Promise<CreatePullRequestResult> =>
@@ -997,6 +1039,12 @@ const api = {
     /** Where Push goes for a thread linked to a pull request. */
     pushTarget: (threadId: string): Promise<PullRequestPushTarget> =>
       invoke('pullRequests:pushTarget', threadId),
+    /** Links a pull request of the folder's own repository to its thread, in place of the one it had. */
+    link: (threadId: string, number: number): Promise<void> =>
+      invoke('pullRequests:link', threadId, number),
+    /** Takes the thread's link away, and with it the watch. */
+    unlink: (threadId: string): Promise<void> =>
+      invoke('pullRequests:unlink', threadId),
     /** Turns a thread's watch of its pull request off, to notify, or to wake the agent. `number` links that pull request first. */
     watch: (threadId: string, watch: PullRequestWatchMode, number?: number): Promise<PullRequestWatchStatus> =>
       invoke('pullRequests:watch', threadId, watch, number),
@@ -1008,6 +1056,11 @@ const api = {
       ipcRenderer.on('pullRequests:updated', handler)
       return () => ipcRenderer.removeListener('pullRequests:updated', handler)
     }
+  },
+  repository: {
+    /** The pull requests or issues of the folder's repository, in the parts the GitHub tab shows. */
+    list: (ref: PullRequestRef, request: RepositoryListRequest & { force?: boolean }): Promise<RepositoryListRead> =>
+      invoke('repository:list', ref, request)
   },
   editors: {
     list: (options?: { refresh?: boolean }): Promise<EditorInfo[]> =>

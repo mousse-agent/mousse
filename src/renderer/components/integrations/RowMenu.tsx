@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { MoreHorizontal, type IconComponent } from '../../lib/icons'
 import { FloatingPortal, useFloatingPosition, type FloatingPlacement } from '../../lib/floatingLayer'
 import './rowMenu.css'
@@ -18,6 +18,11 @@ export interface RowMenuItem {
   testId?: string
   /** A second, quieter line under the label: what the item does, or what it needs first. */
   detail?: string
+  icon?: IconComponent
+  /** A line above it sets it apart from the items before. */
+  separated?: boolean
+  /** The one chosen last time: marked, and the one Enter takes as the menu opens. */
+  chosen?: boolean
 }
 
 /**
@@ -41,9 +46,16 @@ export function RowMenu({ label, items, disabled, buttonClassName = 'settings-ic
   const panelRef = useRef<HTMLDivElement>(null)
   const style = useFloatingPosition({ open, anchorRef: buttonRef, contentRef: panelRef, placement, gap: 4 })
 
+  // Hidden until it has its place, it can't take focus before.
+  const placed = open && style.visibility === 'visible'
+  useEffect(() => {
+    if (!placed) return
+    const first = (selector: string) => panelRef.current?.querySelector<HTMLButtonElement>(selector)
+    ;(first('button[data-chosen]:not(:disabled)') ?? first('button:not(:disabled)'))?.focus()
+  }, [placed])
+
   useEffect(() => {
     if (!open) return
-    panelRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus()
     const pointer = (event: MouseEvent) => {
       const target = event.target as Node
       if (!buttonRef.current?.contains(target) && !panelRef.current?.contains(target)) setOpen(false)
@@ -87,20 +99,20 @@ export function RowMenu({ label, items, disabled, buttonClassName = 'settings-ic
     </button>
     {open && <FloatingPortal>
       <div ref={panelRef} className="row-menu" role="menu" aria-label={label} style={style}>
-        {items.map((item) => <button
-          key={item.label}
+        {items.map((item) => <Fragment key={item.label}>{item.separated && <div className="row-menu-line" role="separator" />}<button
           type="button"
           role="menuitem"
-          className={`row-menu-item${item.danger ? ' danger' : ''}${item.detail ? ' has-detail' : ''}`}
+          className={`row-menu-item${item.danger ? ' danger' : ''}${item.detail ? ' has-detail' : ''}${item.icon ? ' has-icon' : ''}`}
           // An item with a detail line stays focusable while unavailable, so its need is read out.
           disabled={item.disabled && !item.detail}
           aria-disabled={item.disabled && item.detail ? true : undefined}
           title={item.title}
           data-action={item.action}
           data-testid={item.testId}
+          data-chosen={item.chosen || undefined}
           aria-label={item.ariaLabel}
           onClick={() => { if (item.disabled) return; setOpen(false); buttonRef.current?.focus(); item.onSelect() }}
-        >{item.detail ? <><span className="row-menu-item-label">{item.label}</span><span className="row-menu-item-detail">{item.detail}</span></> : item.label}</button>)}
+        >{item.detail ? <>{item.icon && <item.icon size={14} aria-hidden="true" />}<span className="row-menu-item-label">{item.label}</span><span className="row-menu-item-detail">{item.detail}</span></> : item.icon ? <><item.icon size={14} aria-hidden="true" />{item.label}</> : item.label}</button></Fragment>)}
       </div>
     </FloatingPortal>}
   </>

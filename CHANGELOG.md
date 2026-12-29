@@ -6,13 +6,15 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- Double-click a message, or the empty space beside it, to reply to it. This works in bot chats and Groups.
-- Select part of a message in a Group to have it read aloud or to reply to just that part, as in bot chats.
-- In a Group you can now tag a thread with #, press Up to bring back your last message, click a quote to see where it came from, and reply in private conversations.
-- In a Group you can add pictures and files with paste, drop or the attach button, see pictures in the chat and download the rest. Your Group's server needs an update first.
-- In a Group you can react to a message with an emoji, as in bot chats. Your Group's server needs an update first.
-- A Group now warns you when your message looks like it holds a key, and can take it out for you.
-- Replying in a Group now shows the message you reply to above the text box, and quotes show as neat pills once sent.
+- The Pull request tab is now called GitHub. It lists your project's pull requests, with the ones that wait on you first, and its issues. You can search or paste a link, and each one you open gets its own tab.
+- You can now comment, reply, react and send a review from Mousse, and change labels, reviewers, assignees, the title and the description of a pull request or issue.
+- The GitHub tab now shows every changed file and commit. Press the button beside a line to comment on it, and mark files as viewed.
+- A failed check now opens to the end of its log. Press Fix to give a failed check, a comment or a merge conflict to an agent.
+- You can now have an agent write a guide to a pull request: the files in steps, in the order that is easiest to read.
+- The bell on a pull request now watches it for you. It can tell you about changes or wake the agent.
+- Descriptions and comments now look as they do on GitHub, with larger text, videos, pictures and diagrams, and comments load by themselves.
+- A suggested change on your thread's own pull request can now be applied to the thread's folder.
+- GitHub issue links now open in Mousse, like pull requests. Hold Ctrl or Cmd to open one in your browser.
 - New local dictation model: TinyASR for English, Spanish, Italian and Portuguese, a 34 MB download with punctuation.
 - On your phone, pictures in a bot's chat keep their shape when you open the chat again. Before, they could turn into boxes of one size with grey bars.
 - In a Group's Channel info, a plus beside Bots now opens a short menu: Create group bot or Add my bot.
@@ -793,6 +795,13 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - With Thread details open, the conversation no longer jumps to the right as the side panel opens. It stays put until the panel reaches it.
 - A picture among a reply's words now stands on its own line, whole and with no words beside it. Badges and icons stay in their line.
 - A picture an agent shows in a thread now has its own shape as soon as you open the thread, with no grey bars around it.
+- Double-click a message, or the empty space beside it, to reply to it. This works in bot chats and Groups.
+- Select part of a message in a Group to have it read aloud or to reply to just that part, as in bot chats.
+- In a Group you can now tag a thread with #, press Up to bring back your last message, click a quote to see where it came from, and reply in private conversations.
+- In a Group you can add pictures and files with paste, drop or the attach button, see pictures in the chat and download the rest. Your Group's server needs an update first.
+- In a Group you can react to a message with an emoji, as in bot chats. Your Group's server needs an update first.
+- A Group now warns you when your message looks like it holds a key, and can take it out for you.
+- Replying in a Group now shows the message you reply to above the text box, and quotes show as neat pills once sent.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

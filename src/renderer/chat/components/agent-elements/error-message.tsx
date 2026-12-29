@@ -3,7 +3,7 @@ import { CircleX } from "../../../lib/icons";
 import { cn } from "./utils/cn";
 import { ReportButton } from "../../../components/bugReports/ReportButton";
 import { splitErrorReference } from "../../../lib/errorText";
-import { openExternalUrl } from "../../../components/PullRequestMarkdown";
+import { openExternalUrl } from "../../../components/pullRequestPanelLogic";
 import type { ErrorAction } from "../../adapters/mousseToUI";
 import type { RollbackAction } from "./turn-actions";
 

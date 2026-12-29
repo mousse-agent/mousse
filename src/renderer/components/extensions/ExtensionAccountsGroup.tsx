@@ -4,7 +4,7 @@ import type { ExtensionAccountRow, ExtensionAccountsSpec, ExtensionSettingContri
 import { ArrowUpRight, ChevronLeft, ExternalLink, Loader2, Plus } from '../../lib/icons'
 import { accountsKey, extensionErrorText, useExtensionsStore } from '../../stores/extensionsStore'
 import { RowMenu } from '../integrations/RowMenu'
-import { openExternalUrl } from '../PullRequestMarkdown'
+import { openExternalUrl } from '../pullRequestPanelLogic'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
 
