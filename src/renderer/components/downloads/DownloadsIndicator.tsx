@@ -15,7 +15,7 @@ import {
   type DownloadKind,
   type DownloadsSummary
 } from '../../stores/downloadsStore'
-import { updateActions, useUpdateStore } from '../../stores/updateStore'
+import { offeredVersion, updateActions, useSkippedUpdate, useUpdateStore } from '../../stores/updateStore'
 import { offersEverywhere, SELF_NODE, type RolloutRow } from '../../../shared/updateRollout'
 import { canRetryRow, readRollout, rolloutActions, rowName, rowReason, rowStatus, rowTone, useRolloutStore } from '../../lib/updateRollout'
 import type { ComputerUpdateRow } from '../../lib/updateEverywhere'
@@ -71,7 +71,8 @@ export function DownloadsIndicator({ variant }: { variant: DownloadsIndicatorVar
   const entries = useDownloadsStore((s) => s.entries)
   const version = useUpdateStore((s) => s.availableVersion)
   // The version Update everywhere brings every computer to: the one offered here, or this computer's own.
-  const target = useUpdateStore((s) => s.availableVersion ?? s.currentVersion)
+  const skipped = useSkippedUpdate((s) => s.version)
+  const target = useUpdateStore((s) => offeredVersion(s, skipped) ?? s.currentVersion)
   const [open, setOpen] = useState(false)
   const [confirming, setConfirming] = useState(false)
   const [everywhere, setEverywhere] = useState<string | null>(null)
@@ -230,7 +231,7 @@ export function DownloadsList({ entries, target, plan, computers, notesOpen, onT
   /** Opens the Settings section an entry belongs to (`speech` for a model). */
   onOpen: (section: 'speech') => void
   onEverywhere?: () => void
-  /** Closes the list after its computers were hidden until a newer version. */
+  /** Closes the list after its update was skipped, or its computers were hidden until a newer version. */
   onHide?: () => void
 }) {
   const rolloutItem = entries.find((entry) => entry.kind === 'rollout')
@@ -246,7 +247,10 @@ export function DownloadsList({ entries, target, plan, computers, notesOpen, onT
   const behind = entries.find((entry) => entry.kind === 'computers')
   const releaseAction = section && !notApplied && (
     own?.phase === 'available'
-      ? <IconAction label="Download update" accent onClick={() => void updateActions.download()}><Download size={14} /></IconAction>
+      ? <>
+          <SkipUpdate onSkipped={onHide} />
+          <IconAction label="Download update" accent onClick={() => void updateActions.download()}><Download size={14} /></IconAction>
+        </>
       : own?.phase === 'ready' && !own.error
         ? <button type="button" className="downloads-btn" onClick={onInstall}>Restart to update</button>
         : undefined
@@ -261,7 +265,7 @@ export function DownloadsList({ entries, target, plan, computers, notesOpen, onT
             notesOpen={notesOpen}
             onToggleNotes={onToggleNotes}
             action={releaseAction}
-            close={behind && <ModalClose label="Hide until a newer version" onClose={() => {
+            close={behind && own?.phase !== 'available' && <ModalClose label="Hide until a newer version" onClose={() => {
               downloadsActions.dismiss(behind.id)
               onHide?.()
             }} />}
@@ -278,7 +282,7 @@ export function DownloadsList({ entries, target, plan, computers, notesOpen, onT
         <ul className="downloads-list">
           {rest.map((entry) => entry.kind === 'rollout'
             ? <RolloutRows key={entry.id} entry={entry} />
-            : <DownloadRow key={entry.id} entry={entry} releaseAbove={section} notesOpen={notesOpen} onToggleNotes={onToggleNotes} onInstall={onInstall} onOpen={onOpen} />
+            : <DownloadRow key={entry.id} entry={entry} releaseAbove={section} notesOpen={notesOpen} onToggleNotes={onToggleNotes} onInstall={onInstall} onOpen={onOpen} onHide={onHide} />
           )}
         </ul>
       )}
@@ -359,6 +363,17 @@ function IconAction({ label, onClick, accent, children }: { label: string; onCli
   )
 }
 
+/** Leaves this version out of the list until a newer one; Settings still offers it. */
+function SkipUpdate({ onSkipped }: { onSkipped?: () => void }) {
+  return (
+    <button type="button" className="downloads-btn" title="Skip this version. You can still install it from Settings."
+      onClick={() => {
+        downloadsActions.skipUpdate()
+        onSkipped?.()
+      }}>Skip</button>
+  )
+}
+
 /** A command to run by hand, with a copy button. */
 function CommandLine({ command }: { command: string }) {
   const [copied, setCopied] = useState(false)
@@ -382,7 +397,7 @@ function CommandLine({ command }: { command: string }) {
  * rest on request. Only an update offered here has notes. `close` sits in the header's top-right corner, as a dialog's.
  */
 function UpdateRelease({ target, notesOpen, onToggleNotes, action, close }: { target?: string; notesOpen: boolean; onToggleNotes: () => void; action?: ReactNode; close?: ReactNode }) {
-  const offered = useUpdateStore((s) => Boolean(s.availableVersion))
+  const offered = useUpdateStore((s) => Boolean(target && s.availableVersion === target))
   const notes = useUpdateStore((s) => s.releaseNotes)
   const omitted = useUpdateStore((s) => s.omittedReleaseCount)
   const version = formatVersion(target)
@@ -403,13 +418,14 @@ function UpdateRelease({ target, notesOpen, onToggleNotes, action, close }: { ta
 /** How many changes the list shows before "Show N more". */
 const RELEASE_CLIP = 4
 
-function DownloadRow({ entry, releaseAbove, notesOpen, onToggleNotes, onInstall, onOpen }: {
+function DownloadRow({ entry, releaseAbove, notesOpen, onToggleNotes, onInstall, onOpen, onHide }: {
   entry: DownloadEntry
   releaseAbove: boolean
   notesOpen: boolean
   onToggleNotes: () => void
   onInstall: () => void
   onOpen: (section: 'speech') => void
+  onHide?: () => void
 }) {
   const update = entry.kind === 'update'
   const notApplied = useUpdateStore((s) => Boolean(update && s.notAppliedVersion && s.notAppliedVersion === s.availableVersion))
@@ -457,6 +473,7 @@ function DownloadRow({ entry, releaseAbove, notesOpen, onToggleNotes, onInstall,
       )
     }
     if (entry.phase === 'available') {
+      actions.push(<SkipUpdate key="skip" onSkipped={onHide} />)
       actions.push(<IconAction key="download" label="Download update" accent onClick={() => void updateActions.download()}><Download size={14} /></IconAction>)
     } else if (entry.phase === 'failed') {
       actions.push(<IconAction key="retry" label="Try again" onClick={() => downloadsActions.retry(entry)}><RotateCcw size={14} /></IconAction>)

@@ -11,7 +11,7 @@ import { computersBehind, computersToUpdate, type Device } from '../lib/netDevic
 import { useAppStore } from './appStore'
 import { profileBound } from '../lib/readAfterBinding'
 import { ipcErrorLine, errorText } from '../lib/errorText'
-import { subscribeToUpdates, updateActions, useUpdateStore } from './updateStore'
+import { offeredVersion, skipUpdate, subscribeToUpdates, updateActions, useUpdateStore } from './updateStore'
 import type { Rollout, RolloutRow } from '../../shared/updateRollout'
 import { compareVersions } from '../../shared/net/version'
 import { followRollout, readRollout, rolloutActions, rolloutSummary, useRolloutStore } from '../lib/updateRollout'
@@ -674,7 +674,8 @@ async function readDriver(): Promise<void> {
 }
 
 export function receiveUpdateState(state: UpdateState): void {
-  setEntries((entries) => applyUpdateState(entries, state))
+  const skipped = state.phase === 'available' && !offeredVersion(state)
+  setEntries((entries) => (skipped ? without(entries, 'update') : applyUpdateState(entries, state)))
 }
 
 const dismissalKey = (): string => `mousse-profile-${useAppStore.getState().profileId}-computers-behind`
@@ -720,8 +721,8 @@ function readPlanFor(release: string, devices: readonly Device[], known: readonl
 
 /** Recomputes the computers row from the computers list, this computer's release and the last dismissal. */
 export function receiveComputers(): void {
-  const { currentVersion, availableVersion } = useUpdateStore.getState()
-  const release = availableVersion ?? currentVersion
+  const update = useUpdateStore.getState()
+  const release = offeredVersion(update) ?? update.currentVersion
   const rollout = useRolloutStore.getState().rollout
   const devices = useComputersStore.getState().devices
   // A peer updated by hand, or a newer release arrived: ask the service once to re-check or drop a done rollout.
@@ -876,9 +877,18 @@ export const downloadsActions = {
   },
   /** The app update starts downloading (its restart stays the user's), and every agent CLI updates in turn. */
   updateAll(): Promise<void> {
-    if (useUpdateStore.getState().phase === 'available') void updateActions.download()
+    const update = useUpdateStore.getState()
+    if (update.phase === 'available' && offeredVersion(update)) void updateActions.download()
     const agents = updatableAgents(useDownloadsStore.getState().entries)
     return agents.length ? queueAgentUpdates(agents.map(agentInstanceId)) : Promise.resolve()
+  },
+  /** Stops offering this version here; a newer one shows again, and Settings still offers this one. */
+  skipUpdate(): void {
+    const update = useUpdateStore.getState()
+    if (update.phase !== 'available' || !update.availableVersion) return
+    skipUpdate(update.availableVersion)
+    receiveUpdateState(update)
+    receiveComputers()
   },
   dismiss(id: string): void {
     if (id === 'update') return

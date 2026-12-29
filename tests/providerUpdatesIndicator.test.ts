@@ -2,8 +2,9 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DownloadsList, shortUpdateError } from '../src/renderer/components/downloads/DownloadsIndicator'
-import { applyProviderOffers, applyProviderOperation, downloadsActions, providerUpdateOffers, receiveProviderOffers, receiveProviderOperation, resetDownloadsStore, useDownloadsStore, type DownloadEntry } from '../src/renderer/stores/downloadsStore'
-import { useUpdateStore } from '../src/renderer/stores/updateStore'
+import { applyProviderOffers, applyProviderOperation, downloadsActions, providerUpdateOffers, receiveProviderOffers, receiveProviderOperation, receiveUpdateState, resetDownloadsStore, useDownloadsStore, type DownloadEntry } from '../src/renderer/stores/downloadsStore'
+import { useSkippedUpdate, useUpdateStore } from '../src/renderer/stores/updateStore'
+import type { ComputerUpdateRow } from '../src/renderer/lib/updateEverywhere'
 import type { InstanceSnapshot, UpdateAffordance } from '../src/shared/harness/status'
 import type { ProviderOperationEvent } from '../src/shared/harness/types'
 import type { UpdateState } from '../src/shared/updates'
@@ -44,6 +45,7 @@ afterEach(() => {
   seed([])
   resetDownloadsStore()
   useUpdateStore.setState(appState({}), true)
+  useSkippedUpdate.setState({ version: undefined })
   vi.unstubAllGlobals()
 })
 
@@ -100,5 +102,55 @@ describe('Update all', () => {
     await running
     expect(calls).toEqual(['start claude', 'end claude', 'start codex', 'end codex'])
     expect(useDownloadsStore.getState().entries.map((entry) => entry.phase)).toEqual(['done', 'done'])
+  })
+})
+
+describe('Skip', () => {
+  const offer = (patch: Partial<UpdateState>) => {
+    const state = appState({ phase: 'available', availableVersion: '1.1.0', ...patch })
+    useUpdateStore.setState(state, true)
+    receiveUpdateState(state)
+  }
+  const rows = () => useDownloadsStore.getState().entries.map((entry) => `${entry.id}:${entry.phase}:${entry.toVersion}`)
+
+  it('is beside the version when other computers are listed, in place of the close button', () => {
+    offer({})
+    const computer = (node: string, name: string) => ({ node, name, state: 'available', how: 'Updates' }) as ComputerUpdateRow
+    const behind: DownloadEntry = { id: 'computers', kind: 'computers', sourceId: '1.1.0', label: '1 computer behind', phase: 'available', computers: [{ node: 'b', name: 'Laptop' }] }
+    const shown = (entries: DownloadEntry[], target: string) => renderToStaticMarkup(createElement(DownloadsList, {
+      entries, target, computers: [computer('self', 'This'), computer('b', 'Laptop')], notesOpen: false, onToggleNotes: () => undefined, onInstall: () => undefined, onOpen: () => undefined
+    }))
+    const html = shown([...useDownloadsStore.getState().entries, behind], '1.1.0')
+    expect(html.match(/>Skip<\/button>/g)).toHaveLength(1)
+    expect(html).not.toContain('Hide until a newer version')
+    downloadsActions.skipUpdate()
+    const after = shown([behind], '1.0.0')
+    expect(after).not.toContain('>Skip</button>')
+    expect(after).toContain('Hide until a newer version')
+  })
+
+  it('leaves the skipped version out until a newer one, or until it is downloaded from Settings', async () => {
+    const saved = new Map<string, string>()
+    const download = vi.fn()
+    vi.stubGlobal('window', { mousse: { updates: { download } }, localStorage: { getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => saved.set(key, value) } })
+    offer({})
+    expect(rows()).toEqual(['update:available:1.1.0'])
+    expect(list(useDownloadsStore.getState().entries)).toContain('>Skip</button>')
+    downloadsActions.skipUpdate()
+    expect(rows()).toEqual([])
+    // The next check finds the same version, and Update all leaves it alone.
+    offer({ lastCheckedAt: 2 })
+    expect(rows()).toEqual([])
+    await downloadsActions.updateAll()
+    expect(download).not.toHaveBeenCalled()
+    // Settings reads the updater's own state, which still offers it; its download shows here.
+    expect(useUpdateStore.getState()).toMatchObject({ phase: 'available', availableVersion: '1.1.0' })
+    offer({ phase: 'downloading', downloadPercent: 5 })
+    expect(rows()).toEqual(['update:downloading:1.1.0'])
+    offer({ availableVersion: '1.2.0' })
+    expect(rows()).toEqual(['update:available:1.2.0'])
+    // A window opened later still knows it.
+    vi.resetModules()
+    expect((await import('../src/renderer/stores/updateStore')).useSkippedUpdate.getState().version).toBe('1.1.0')
   })
 })

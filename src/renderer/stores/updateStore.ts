@@ -13,6 +13,34 @@ const INITIAL: UpdateState = {
 /** The main-process updater's state (src/main/updates). Components select only what they show. */
 export const useUpdateStore = create<UpdateState>(() => INITIAL)
 
+const SKIPPED_KEY = 'mousse-skipped-update'
+
+function readSkipped(): string | undefined {
+  try {
+    return window.localStorage.getItem(SKIPPED_KEY) ?? undefined
+  } catch {
+    // A window without storage offers the update each time.
+    return undefined
+  }
+}
+
+/** The version the person skipped: the downloads list offers the next one, and Settings still offers this one. */
+export const useSkippedUpdate = create<{ version?: string }>(() => ({ version: readSkipped() }))
+
+export function skipUpdate(version: string): void {
+  useSkippedUpdate.setState({ version })
+  try {
+    window.localStorage.setItem(SKIPPED_KEY, version)
+  } catch {
+    // Offered again next time.
+  }
+}
+
+/** The version the downloads list offers: none while it is the skipped one, until it is downloaded from Settings. */
+export function offeredVersion(state: UpdateState, skipped = useSkippedUpdate.getState().version): string | undefined {
+  return state.phase === 'available' && state.availableVersion === skipped ? undefined : state.availableVersion
+}
+
 let subscribed = false
 
 const isState = (value: unknown): value is UpdateState =>
