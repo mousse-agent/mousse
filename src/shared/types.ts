@@ -49,6 +49,8 @@ export interface JobSchedule {
   runAt?: string
   minutes?: number
   expr?: string
+  /** The clock a cron expression is read on (an IANA name). Absent: this computer's. Set by the daemon only. */
+  timeZone?: string
 }
 
 export interface ScheduledJobRepeat {
