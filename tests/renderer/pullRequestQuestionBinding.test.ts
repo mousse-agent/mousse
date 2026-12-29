@@ -108,6 +108,7 @@ beforeEach(() => {
   details['/repo-a'] = detail(12, 'acme/a', 'aaa1111')
   details['/repo-b'] = detail(40, 'acme/b', 'bbb2222')
   mergeMethod.mockImplementation(async (target) => (target.path === '/repo-a' ? 'squash' : 'rebase'))
+  ;(window as unknown as { mousse: unknown }).mousse = { pullRequests: { onUpdated: () => () => undefined, watchStatus: async () => null } }
   useAppStore.setState({ activeThreadId: 'a' })
 })
 afterEach(async () => {

@@ -249,12 +249,15 @@ describe('pull request methods through the daemon protocol', () => {
       mms.orchestrator.replaceConversationState(thread.id, [
         { id: 'm1', role: 'assistant', content: 'https://github.com/acme/private/pull/7 closes https://github.com/acme/private/issues/8', timestamp: '2026-12-05T00:00:00.000Z' }
       ], { version: 2, fidelity: 'native', activeStartIndex: 0, messages: [] })
-      const asks = [client.request('pullRequests.change', { threadId: thread.id, ...target, change }), client.request('pullRequests.choices', { threadId: thread.id, ...where(target.number, target.nameWithOwner), host: target.host, what: 'labels' })]
+      const log = vi.spyOn(codeHost, 'checkLog').mockResolvedValue({ step: null, lines: ['x'], truncated: false, none: null })
+      const { kind: _kind, ...page } = { kind: undefined, ...target }
+      const asks = [client.request('pullRequests.change', { threadId: thread.id, ...target, change }), client.request('pullRequests.checkLog', { threadId: thread.id, ...page, job: '42' }), client.request('pullRequests.choices', { threadId: thread.id, ...where(target.number, target.nameWithOwner), host: target.host, what: 'labels' })]
       for (const ask of asks) {
         if (may) await expect(ask).resolves.toBeTruthy()
         else await expect(ask).rejects.toMatchObject({ code: 'pull_request_not_linked' })
       }
       expect(read).toHaveBeenCalledTimes(may ? 1 : 0)
+      expect(log).toHaveBeenCalledTimes(may ? 1 : 0)
       expect(written.mock.calls).toEqual(may
         ? [[expect.objectContaining({ number: target.number }), 'kind' in target ? 'issue' : 'pull', change, { via: 'button', label: 'Change labels' }]]
         : [])

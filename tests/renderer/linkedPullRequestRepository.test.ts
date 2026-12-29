@@ -99,7 +99,8 @@ beforeEach(() => {
     pullRequests: {
       get: async () => ({ state: 'none', isDefaultBranch: false }),
       detail: async () => { if (!inFolder) throw new Error("Couldn't find pull request #303"); return inFolder },
-      view, merge, close, mergeMethod: async () => 'squash'
+      view, merge, close, mergeMethod: async () => 'squash',
+      onUpdated: () => () => undefined, watchStatus: async () => null
     }
   }
   host = document.createElement('div')

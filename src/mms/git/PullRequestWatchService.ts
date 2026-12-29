@@ -826,7 +826,7 @@ export class PullRequestWatchService extends EventEmitter {
     // A sign-out waits longer each time, up to half an hour; any other failure doubles the interval up to the cap.
     const intervalMs = signedOut ? Math.min(Math.max(entry.intervalMs * 2, RATE_LIMIT_PAUSE_MS), SIGNED_OUT_PAUSE_MAX_MS) : Math.min(entry.intervalMs * 2, this.maxInterval)
     const until = new Date(now + intervalMs).toISOString()
-    this.save(threadId, { ...entry, state, intervalMs, nextAt: until, pausedUntil: signedOut ? until : null, pausedFor: 'signed-out' })
+    this.save(threadId, { ...entry, state, intervalMs, nextAt: until, ...(signedOut ? { pausedUntil: until, pausedFor: 'signed-out' } : { pausedUntil: null }) })
   }
 
   /**
