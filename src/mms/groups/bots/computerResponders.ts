@@ -104,6 +104,8 @@ type Output<M extends keyof ResponderComputerCalls> = ResponderComputerCalls[M][
 
 /** The other computer could not be reached. Once a save was sent, that is `outcome_uncertain` instead. */
 const AWAY = new Set<unknown>(['computer_offline', 'computer_connecting', 'computer_slow', 'peer_offline', 'route_unreachable', 'deadline_exceeded'])
+/** The other computer takes no such request from this one. Also only before a change was sent. */
+const NOT_LET_IN = new Set<unknown>(['computer_forbidden', 'unknown_computer', 'computer_outdated'])
 /** These say that this try did nothing, not what became of an earlier one. */
 const NOT_ASKED = new Set<unknown>(['peer_offline', 'not_available', 'not_in_group'])
 /** The other computer said no, and made nothing. Any other answer leaves it open. */
@@ -272,7 +274,8 @@ export class ComputerResponders {
     try {
       reply = await this.deps.call(node, method, params, { deadlineMs })
     } catch (error) {
-      throw AWAY.has(codeOf(error)) ? refusal('peer_offline') : error
+      const code = codeOf(error)
+      throw AWAY.has(code) ? refusal('peer_offline') : NOT_LET_IN.has(code) ? refusal('not_available') : error
     }
     if (reply.ok) return reply.result
     throw new DomainRpcError(reply.error.code, reply.error.message, reply.error.details)

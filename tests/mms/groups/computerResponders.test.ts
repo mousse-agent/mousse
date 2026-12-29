@@ -205,6 +205,16 @@ it('keeps a save whose answer was lost with its computer until that one says wha
   expect(send.mock.calls.every(([node, , sent]) => node === 'studio' && JSON.stringify(sent) === JSON.stringify(send.mock.calls[0][2]))).toBe(true)
 })
 
+it.each(['computer_forbidden', 'unknown_computer', 'computer_outdated'])('says that nothing was made when %s came before the request went out, but not of a repeat', async (code) => {
+  const { service, send } = asking(async () => ok(MADE))
+  send.mockRejectedValueOnce(no(code))
+  await expect(service.save({ ...change, node: 'studio' })).rejects.toMatchObject({ code: 'not_available' })
+  expect(await service.save({ ...change, node: 'office' })).toEqual(MADE)
+  const again = { ...change, opId: id('7'), node: 'studio' }
+  send.mockRejectedValueOnce(no('outcome_uncertain')).mockRejectedValueOnce(no(code))
+  for (let i = 0; i < 2; i++) await expect(service.save(again)).rejects.toMatchObject({ code: 'outcome_uncertain' })
+})
+
 it.each(['unsupported', 'stale_revision', 'access_denied', 'not_in_group', 'not_available'])('lets another computer be picked after %s', async (code) => {
   const { service, send } = asking(async () => ok(MADE))
   send.mockResolvedValueOnce(refused(code))

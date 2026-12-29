@@ -67,7 +67,7 @@ jobs:
           tests/renderer/groupResponders.test.ts tests/renderer/botAboutPanel.test.ts
           tests/renderer/serverTrust.test.ts tests/renderer/hostedGroupCreation.test.ts tests/renderer/groupsWorkspace.test.ts
           tests/renderer/groupDevices.test.ts tests/net/bridge/routed/phoneGroups.test.ts
-          tests/net/bridge/routed/computerGroups.test.ts
+          tests/net/bridge/routed/computerGroups.test.ts tests/net/bridge/routed/computerResponderCalls.test.ts
   live:
     if: github.event_name != 'pull_request'
     name: App, server and clients

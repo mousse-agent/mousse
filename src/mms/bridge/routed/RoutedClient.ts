@@ -434,6 +434,8 @@ export class RoutedClient {
       if (isUnresponsive(error)) throw adds ? mayHaveHappened(computer, method) : stoppedAnswering(computer)
       if (isLinkLoss(error) || session.state() !== 'open')
         throw adds ? mayHaveHappened(computer, method) : this.away(node, computer)
+      // Access that ends while a bot is set up there replaces the answer with a refusal: it may be done all the same.
+      if (adds && (COMPUTER_RESPONDER_METHODS as readonly string[]).includes(method)) throw mayHaveHappened(computer, method)
       throw translateNetError(error, computer, method) ?? error
     }
   }
