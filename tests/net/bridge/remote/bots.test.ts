@@ -21,7 +21,7 @@ import { isShownFileRef, isSvgName, parseShownFileRef, shownFileRef } from '../.
 import type { BotChatMessage, BotLaunchedThread, BotSummary } from '../../../../src/shared/bots/personal/chat'
 import { qualifyId } from '../../../../src/shared/threadRef'
 import { botGate } from '../../../access/botGate'
-import { botFixture, chatOf, createBot, finish, start, type BotFixture } from '../../../bots/botFixture'
+import { botFixture, chatOf, createBot, finish, runDispatch, start, type BotFixture } from '../../../bots/botFixture'
 import type { Level } from '../../../../src/shared/access'
 
 const at = '2026-11-07T09:00:00.000Z'
@@ -186,6 +186,17 @@ describe('bot methods on a real bot', () => {
     await expect(send.recover!(params, context)).resolves.toEqual(sent)
     f.store.deleteMessages(botId)
     await expect(send.recover!(params, context)).rejects.toMatchObject({ reason: 'message_deleted' })
+  })
+
+  it('a reaction answers with the message as a page has it, its pictures with their sizes', async () => {
+    const folder = f.bots.service.filesFolderOf(botId)
+    mkdirSync(folder, { recursive: true })
+    // A GIF of 40 by 30: its size is in its first bytes.
+    writeFileSync(join(folder, 'chart.gif'), Buffer.from('474946383961' + '28001e00' + '000000', 'hex'))
+    await f.bots.service.chatSend({ botId, text: 'Show me the chart', clientRequestId: 'chart' })
+    await runDispatch(f, f.store.laneActivations(botId, 'chat', ['running'])[0]!.id, 1, { text: `![chart](${join(folder, 'chart.gif')})` })
+    const { message } = (await call(methods, 'bots.chat.react', { botId, messageId: chatOf(f, botId).at(-1)!.id, emoji: '👍' })) as { message: BotChatMessage }
+    expect(message).toMatchObject({ reaction: '👍', pictures: { 'chart.gif': { width: 40, height: 30 } } })
   })
 
   it('a device\'s change of the system instructions or the sandbox made from an old view is refused plainly as stale', async () => {

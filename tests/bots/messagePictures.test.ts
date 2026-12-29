@@ -3,9 +3,15 @@
  * read once per version of the file (a picture written again at the same path is described anew), sent with the
  * message, and live messages kept in their order while their pictures are read.
  */
-import { describe, expect, it } from 'vitest'
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdir } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { BotChatMessage } from '../../src/shared/bots/personal/chat'
-import { describedInOrder, shownInOwnWords, shownPictures } from '../../src/mms/bots/chat/messagePictures'
+import { describedInOrder, shownInOwnWords, shownPictures, withMessagePictures } from '../../src/mms/bots/chat/messagePictures'
+import { devicePictureFiles } from '../../src/mms/bridge/remote/botFiles'
+import { PictureInfos } from '../../src/mms/pictures/PictureInfos'
 
 const at = '2026-12-01T00:00:00.000Z'
 const message = (id: string, fields: Partial<BotChatMessage>): BotChatMessage => ({ seq: 1, id, at, author: 'bot', kind: 'text', text: '', chips: [], ...fields })
@@ -44,5 +50,28 @@ describe('live messages with pictures', () => {
     // Nothing waiting: a message without pictures goes at once.
     send({ botId: 'b', message: message('now', { text: 'Now.' }) }, (event) => sent.push(event.message.id))
     expect(sent.at(-1)).toBe('now')
+  })
+})
+
+describe('pictures for another device', () => {
+  afterEach(() => void vi.useRealTimers())
+
+  it('have their size when their hash is not read in time', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-message-pictures-')))
+    try {
+      const botId = 'bot-0123456789ab'
+      const folder = join(root, 'bots', 'files', botId)
+      await mkdir(folder, { recursive: true })
+      const path = join(folder, 'chart.gif')
+      // A GIF of 40 by 30: its size is in its first bytes.
+      writeFileSync(path, Buffer.from('474946383961' + '28001e00' + '000000', 'hex'))
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      // The whole file is still being read when the wait ends.
+      const infos = new PictureInfos({ colour: () => { vi.runAllTimers(); return new Promise(() => undefined) } })
+      const [shown] = await withMessagePictures([message('m', { text: `![chart](${path})` })], { files: devicePictureFiles(folder, botId, infos) })
+      expect(shown!.pictures).toEqual({ [path]: { width: 40, height: 30 } })
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 })
