@@ -13,8 +13,8 @@ import { parseArgs } from 'node:util'
 import { crc32, deflateSync } from 'node:zlib'
 import { Desktop } from './desktop.mjs'
 import { NativeDevice } from './device.mjs'
-import { Keyring } from './keyring.mjs'
-import { Failed, own, plainEnv, run, sleep, until } from './lib.mjs'
+import { GnomeKeyring } from './keyring.mjs'
+import { Failed, sleep, until } from './lib.mjs'
 import { Server } from './server.mjs'
 
 const { values: option } = parseArgs({ options: { server: { type: 'string' }, out: { type: 'string' } } })
@@ -30,24 +30,6 @@ let said = ''
 const log = (who) => (text) => (said += String(text).replace(/^(?=.)/gm, `[${who}] `))
 const NEEDED = ['groups.reactions', 'groups.react', 'groups.files.begin', 'groups.files.part', 'groups.files.read']
 const GROUP = 'Harbour Bakery'
-
-/** GNOME's keyring on the run's own bus: the one of `keyring.mjs` is not packaged for the hosted runner. */
-class GnomeKeyring extends Keyring {
-  async start() {
-    const { home, address, log } = this
-    writeFileSync(join(home, 'bus.conf'), `<busconfig><type>session</type><listen>${address}</listen><auth>EXTERNAL</auth>
-      <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>`)
-    this.bus = own('/usr/bin/dbus-daemon', [`--config-file=${join(home, 'bus.conf')}`, '--nofork'], { env: plainEnv(), log })
-    const env = { ...plainEnv(), HOME: home, XDG_RUNTIME_DIR: home, DBUS_SESSION_BUS_ADDRESS: address }
-    await sleep(1000)
-    this.service = own('/usr/bin/gnome-keyring-daemon', ['--foreground', '--unlock', '--components=secrets'], { env, log, stdio: ['pipe', 'pipe', 'pipe'] })
-    this.service.child.stdin.end('made-up-password')
-    await until('the keyring of the run opens', 20_000, async () => {
-      const answer = await run('/usr/bin/dbus-send', ['--session', '--print-reply', '--dest=org.freedesktop.secrets', '/org/freedesktop/secrets', 'org.freedesktop.Secret.Service.ReadAlias', 'string:default'], { env, timeout: 5000 }).catch(() => '')
-      return answer.includes('/org/freedesktop/secrets/collection/') || undefined
-    })
-  }
-}
 
 /** A poster in two colours, so that it can be told in a picture of the app. */
 function poster(width = 320, height = 200) {
@@ -285,6 +267,32 @@ try {
       must((await desktop.js(`document.querySelector('.group-input-area textarea').value`)).trim() === 'use', 'the key is still there')
       await desktop.js(`document.querySelector('.group-input-area textarea').select()`)
       await desktop.press('Backspace', 8)
+    })
+
+    await check('in a bot chat too, a double-click on a message, and beside it, replies to it', async () => {
+      // No AI is connected, so the bot answers nothing and nobody outside is asked. Jo's own message is enough.
+      const { bot } = await desktop.request('bots.create', { look: { colour: 'teal', accessory: 'glasses' }, name: 'Oven helper', description: 'Knows the oven', clientRequestId: id() })
+      const open = `[...document.querySelectorAll('.bot-row')].find((x) => x.innerText.includes('Oven helper') && x.checkVisibility())`
+      await until('the bot is listed', 20_000, async () => (await desktop.js(`!!${open}`)) || undefined)
+      await desktop.js(`${open}.click()`)
+      await until('its chat is open', 20_000, async () => (await desktop.js(`!!document.querySelector('.bot-input-area textarea')`)) || undefined)
+      await desktop.js(`document.querySelector('.bot-input-area textarea').focus()`)
+      await desktop.send('Input.insertText', { text: 'When does the new oven arrive?' })
+      await desktop.press('Enter', 13)
+      const mine = `.bot-conversation article.bot-you:not(.is-pending)`
+      await until('the message is there and can be replied to', 20_000, async () => (await desktop.js(`!!document.querySelector('${mine} [data-reply-action]')`)) || undefined)
+      const pill = () => desktop.js(`document.querySelector('.bot-input-area .bot-replying')?.innerText ?? ''`)
+      for (const [where, selector, x] of [['on it', mine + ' .bot-find-text', 0.5], ['beside it', mine, 0.05]]) {
+        await sleep(400)
+        await doubleClick(await spotOf(selector, x))
+        await until(`the reply shows after a double-click ${where}`, 5000, async () => (await pill()).includes('When does the new oven') || undefined)
+        must(!(await desktop.has('Reply to the selected text')), 'the bar for selected text opened too')
+        await picture(where === 'on it' ? 'content-12-bot-double-click' : 'content-13-bot-double-click-beside')
+        await desktop.click('Don\'t reply to this message')
+        await until('the reply is taken back', 5000, async () => !(await pill()) || undefined)
+      }
+      must(bot?.id, 'the bot was not made')
+      await desktop.openChannel(GROUP, 'design')
     })
 
     await check('who is not in the channel reads neither its reactions nor its files', async () => {
