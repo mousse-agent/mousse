@@ -85,7 +85,9 @@ async function openAddSheet(
   })
   await until(() => expect(useGroupsStore.getState().view).toBeTruthy())
   const baseView = useGroupsStore.getState().view!
-  const view = { ...baseView, group: { ...baseView.group, ...(spaceId ? { spaceId } : {}) } }
+  // The open Group keeps the Space the list gave it: a self-hosted case must not have one at all.
+  const { spaceId: _listed, ...group } = baseView.group
+  const view = { ...baseView, group: spaceId ? { ...group, spaceId } : group }
   await act(async () => {
     linkPermissions(service.request as never, service.offered)
     linkGroupComputerBots(remoteRequest)
