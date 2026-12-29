@@ -296,14 +296,21 @@ export const ISSUE_VIEW_JQ = [
   cutBodiesJq(['comments'])
 ].join(' | ')
 
-/** A page of line comments larger than this leaves out their code, to stay below the runner's 1 MiB output limit. */
+/** A page of line comments larger than this has its long bodies cut, and if that is not enough no code. */
 const LINE_COMMENT_PAGE_BYTES = 700_000
+/** Room for such a page as gh prints it: `<`, `>` and `&` as six bytes each. */
+const LINE_COMMENT_OUTPUT = 6 * LINE_COMMENT_PAGE_BYTES
 
 /**
- * Projects a page of line comments to what Mousse shows, with gh's own `--jq`: the end of the diff each thread is on, and
- * bodies cut at 2,000 characters.
+ * Projects a page of line comments to what Mousse shows, with gh's own `--jq`: whole bodies, and the end of the diff each
+ * thread is on. Bodies are cut at 2,000 characters only on a page that would be too large with them.
  */
-export const LINE_COMMENT_JQ = `[.[] | {id, node_id, path, line, start_line, side, created_at, updated_at, in_reply_to_id, html_url, author_association, user: {login: .user.login}, body: .body[:${LINE_COMMENT_BODY_CHARS}], body_truncated: (.body | length > ${LINE_COMMENT_BODY_CHARS}), code: (${REMARK_CODE_JQ})}] | if (tojson | utf8bytelength) > ${LINE_COMMENT_PAGE_BYTES} then map(del(.code)) else . end`
+export const LINE_COMMENT_JQ = [
+  `def fits: (tojson | utf8bytelength) <= ${LINE_COMMENT_PAGE_BYTES}`,
+  `[.[] | {id, node_id, path, line, start_line, side, created_at, updated_at, in_reply_to_id, html_url, author_association, user: {login: .user.login}, body, made: {commit: .original_commit_id, line: .original_line, start: .original_start_line}, code: (${REMARK_CODE_JQ})}]`
+    + ` | if fits then . else map(.body_truncated = ((.body | length) > ${LINE_COMMENT_BODY_CHARS}) | .body |= .[:${LINE_COMMENT_BODY_CHARS}]) end`
+    + ' | if fits then . else map(del(.code)) end'
+].join('; ')
 
 /** Reads `fields` and `newer`, and again without `newer` when this gh is too old to know it. */
 async function withoutUnknownField<T>(read: (fields: string) => Promise<T>, fields: string, newer: string): Promise<T> {
@@ -512,6 +519,7 @@ export function parseLineCommentPage(stdout: string, pullRequestUrl = ''): PullR
     const edited = Boolean(created && updated && Date.parse(updated) > Date.parse(created))
     const parent = typeof item.in_reply_to_id === 'number' || typeof item.in_reply_to_id === 'string' ? String(item.in_reply_to_id) : null
     const code = remarkCode(item.code)
+    const made = (item.made && typeof item.made === 'object' ? item.made : {}) as Record<string, unknown>
     comments.push({
       id: rawId,
       author: login(item.user),
@@ -528,7 +536,10 @@ export function parseLineCommentPage(stdout: string, pullRequestUrl = ''): PullR
       side: item.side === 'LEFT' || item.side === 'RIGHT' ? item.side : null,
       inReplyTo: parent,
       ...(text(item.node_id) ? { nodeId: text(item.node_id) } : {}),
-      ...(code ? { code } : {})
+      ...(code ? { code } : {}),
+      ...(COMMIT_SHA.test(text(made.commit)) && numberOrNull(made.line) !== null
+        ? { made: { commit: text(made.commit), line: numberOrNull(made.line)!, startLine: numberOrNull(made.start) } }
+        : {})
     })
   }
   return comments
@@ -1250,7 +1261,7 @@ export class GitHubCodeHost implements CodeHost {
     try {
       return await this.remarkSends.once(change, () => applyGitHubChange(this.runExecutable, page, kind, change, userRequested, {
         viewer: () => this.viewerLoginForHost(page.host),
-        lineComment: { jq: LINE_COMMENT_JQ, parse: parseLineCommentPage }
+        lineComment: { jq: LINE_COMMENT_JQ, maxOutput: LINE_COMMENT_OUTPUT, parse: parseLineCommentPage }
       }))
     } catch (error) {
       if (error instanceof PullRequestChangeError && error.kind === 'access') {
@@ -1322,7 +1333,7 @@ export class GitHubCodeHost implements CodeHost {
       const endpoint = `${pull}/comments?sort=created&direction=desc&per_page=${LINE_COMMENT_PAGE_SIZE}&page=${page}`
       let stdout: string
       try {
-        ({ stdout } = await this.runExecutable('gh', ['api', '--hostname', pullRequest.host, endpoint, '--jq', LINE_COMMENT_JQ], execOptions))
+        ({ stdout } = await this.runExecutable('gh', ['api', '--hostname', pullRequest.host, endpoint, '--jq', LINE_COMMENT_JQ], { ...execOptions, maxOutput: LINE_COMMENT_OUTPUT }))
       } catch (error) {
         rethrowGitPolicyError(error)
         lineCommentsError = ghFailureText(error)
@@ -1619,7 +1630,7 @@ export class GitHubCodeHost implements CodeHost {
         ;({ stdout } = await this.runExecutable(
           'gh',
           ['api', '--hostname', pullRequest.host, `${endpoint}?${query}&per_page=${LINE_COMMENT_PAGE_SIZE}&page=${page}`, '--jq', LINE_COMMENT_JQ],
-          { cwd }
+          { cwd, maxOutput: LINE_COMMENT_OUTPUT }
         ))
       } catch (error) {
         throw await this.detailFailure(cwd, pullRequest, pullRequest.number, error)

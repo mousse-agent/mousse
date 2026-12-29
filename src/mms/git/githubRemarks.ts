@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { PullRequestChange, PullRequestChanged } from '../../shared/pullRequestChanges'
 import {
-  REACTIONS, type PageActivity, type PageEvent, type Reaction, type ReactionCount, type RemarkChange, type RemarkCode, type RemarkThread, type ReviewVerdict
+  REACTIONS, type PageActivity, type PageEvent, type Reaction, type ReactionCount, type RemarkChange, type RemarkCode, type RemarkSend, type RemarkThread, type ReviewVerdict
 } from '../../shared/pullRequestRemarks'
 import type { PullRequestComment, PullRequestIdentity } from '../../shared/pullRequests'
 import { ghFailureText, removeTempFolder, type ExecutableRunner } from './ghRunner'
@@ -205,6 +205,9 @@ const CLOCK_SLACK_MS = 5 * 60_000
 
 const sameWords = (a: string, b: unknown): boolean => a.replace(/\r\n?/g, '\n').trim() === text(b).replace(/\r\n?/g, '\n').trim()
 
+/** Words that must not land twice. */
+type Sent = Extract<RemarkChange, { send: RemarkSend }>
+
 export interface RemarkWriter {
   run: ExecutableRunner
   page: PullRequestIdentity
@@ -212,7 +215,7 @@ export interface RemarkWriter {
   /** The login GitHub answers to; null when it can't be read. */
   viewer: () => Promise<string | null>
   /** Reads a comment on the diff as the page does, from the REST API's answer and with its projection. */
-  lineComment: { jq: string; parse: (stdout: string) => PullRequestComment[] | null }
+  lineComment: { jq: string; maxOutput: number; parse: (stdout: string) => PullRequestComment[] | null }
 }
 
 export async function applyRemarkChange(writer: RemarkWriter, change: RemarkChange): Promise<PullRequestChanged> {
@@ -249,35 +252,41 @@ export async function applyRemarkChange(writer: RemarkWriter, change: RemarkChan
 
   const since = (tried: string) => new Date(Date.parse(tried) - CLOCK_SLACK_MS).toISOString()
 
-  /** The words of an earlier try that GitHub has, though its answer never came; null when they are not there. */
-  const arrived = async (sent: Extract<RemarkChange, { send: unknown }>, tried: string): Promise<PullRequestChanged | null> => {
+  /**
+   * What is left to send of an earlier try whose answer never came: null when GitHub has none of it. A review can have
+   * changed since that try, so each of its line comments is looked for.
+   */
+  const arrived = async (sent: Sent, tried: string): Promise<{ answer: PullRequestChanged; rest?: Sent } | null> => {
     const from = since(tried)
     const viewer = (await writer.viewer())?.toLowerCase()
     if (!viewer) throw new Error('GitHub did not say which account is signed in.')
     if (sent.type === 'review') {
       const reviews = list(await ask(
-        'query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviews(last:30){nodes{author{login} body state submittedAt comments(first:100){nodes{body}}}}}}}',
+        'query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviews(last:30){nodes{author{login} body state submittedAt comments(first:100){nodes{path body originalLine originalCommit{oid}}}}}}}}',
         ['-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${page.number}`], '.data.repository.pullRequest.reviews.nodes'
-      ))
-      // A reply also makes a review without words, so the comments on lines count too.
-      const sameLines = (review: Fields) => {
-        const bodies = list(object(review.comments).nodes).map(({ body }) => body)
-        return bodies.length === sent.comments.length && sent.comments.every((comment) => bodies.some((body) => sameWords(comment.body, body)))
-      }
-      return reviews.some((review) => text(object(review.author).login).toLowerCase() === viewer && review.state === REVIEW_STATES[sent.verdict]
-        && text(review.submittedAt) >= from.replace(/\.\d+Z$/, 'Z') && sameWords(sent.body, review.body) && sameLines(review)) ? {} : null
+      )).filter((review) => text(object(review.author).login).toLowerCase() === viewer && text(review.submittedAt) >= from.replace(/\.\d+Z$/, 'Z'))
+      const held = reviews.flatMap((review) => list(object(review.comments).nodes))
+      // Lines have other numbers in another commit; in the same one, the same words on another line are another comment.
+      const comments = sent.comments.filter((comment) => !held.some((other) => other.path === comment.path && sameWords(comment.body, other.body)
+        && (other.originalLine === comment.line || object(other.originalCommit).oid !== sent.head)))
+      // A reply also makes a review without words: one that only comments says nothing by being there.
+      const speaks = sent.verdict !== 'comment' || sent.body.trim() !== ''
+      const spoke = speaks && reviews.some((review) => review.state === REVIEW_STATES[sent.verdict] && sameWords(sent.body, review.body))
+      if (!spoke && comments.length === sent.comments.length) return null
+      if (comments.length === 0 && (spoke || !speaks)) return { answer: {} }
+      return { answer: {}, rest: { ...sent, comments, ...(spoke ? { verdict: 'comment', body: '' } : {}) } }
     }
     const address = sent.type === 'comment'
       ? `${repository}/issues/${page.number}/comments?since=${encodeURIComponent(from)}&per_page=100`
       : `${repository}/pulls/${page.number}/comments?since=${encodeURIComponent(from)}&sort=created&direction=desc&per_page=100`
-    const { stdout } = await run('gh', ['api', '--hostname', page.host, address, '--jq', sent.type === 'comment' ? `[.[] | ${COMMENT_JQ}]` : writer.lineComment.jq])
+    const { stdout } = await run('gh', ['api', '--hostname', page.host, address, '--jq', sent.type === 'comment' ? `[.[] | ${COMMENT_JQ}]` : writer.lineComment.jq], { maxOutput: writer.lineComment.maxOutput })
     const comments = sent.type === 'comment' ? list(JSON.parse(stdout)).map(conversationComment) : writer.lineComment.parse(stdout) ?? []
     const comment = comments.find((other) => other.author.toLowerCase() === viewer && other.createdAt >= from.replace(/\.\d+Z$/, 'Z') && (sent.type === 'comment' || other.inReplyTo === sent.to)
       && (sameWords(sent.body, other.body) || (other.bodyTruncated && sent.body.trimStart().startsWith(other.body.trimStart()))))
-    return comment ? { added: comment } : null
+    return comment ? { answer: { added: comment } } : null
   }
 
-  const deliver = async (sent: Extract<RemarkChange, { send: unknown }>): Promise<PullRequestChanged> => {
+  const deliver = async (sent: Sent): Promise<PullRequestChanged> => {
     if (sent.type === 'comment') return { added: conversationComment(object(JSON.parse(await post(`${repository}/issues/${page.number}/comments`, { body: sent.body }, COMMENT_JQ)))) }
     if (sent.type === 'reply') {
       const comment = writer.lineComment.parse(await post(`${repository}/pulls/${page.number}/comments/${sent.to}/replies`, { body: sent.body }, `[.] | ${writer.lineComment.jq}`))?.[0]
@@ -292,10 +301,12 @@ export async function applyRemarkChange(writer: RemarkWriter, change: RemarkChan
     return {}
   }
 
-  const sendOnce = async (sent: Extract<RemarkChange, { send: unknown }>): Promise<PullRequestChanged> => {
+  const sendOnce = async (asked: Sent): Promise<PullRequestChanged> => {
+    let sent = asked
     if (sent.send.tried) {
       const before = await arrived(sent, sent.send.tried)
-      if (before) return before
+      if (before && !before.rest) return before.answer
+      sent = before?.rest ?? sent
     }
     const started = new Date().toISOString()
     try {
@@ -305,7 +316,7 @@ export async function applyRemarkChange(writer: RemarkWriter, change: RemarkChan
       // GitHub answered with a refusal, or gh never ran: nothing was written.
       if (/\(HTTP 4\d\d\)/.test(ghFailureText(error)) || (error as { code?: unknown }).code === 'ENOENT') throw error
       const after = await arrived(sent, started).catch(() => null)
-      if (after) return after
+      if (after && !after.rest) return after.answer
       throw new RemarkRefusal(`GitHub didn’t answer (${ghFailureText(error).slice(0, 200)}). Send it again: Mousse looks first whether it arrived, so it is never posted twice.`, 'unanswered')
     }
   }

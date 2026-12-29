@@ -5,6 +5,7 @@ import {
   PULL_REQUEST_MAX_FILE_BYTES,
   isPicturePath,
   type CommitChecks,
+  type DiffPart,
   type PullRequestCommit,
   type PullRequestCommits,
   type PullRequestFile,
@@ -41,8 +42,8 @@ const MAX_OUTPUT = PULL_REQUEST_MAX_FILE_BYTES + 1_048_576
 const RAW = 'Accept: application/vnd.github.raw+json'
 const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
-/** The patch is left out: whole files are read instead, and it would make the list a hundred times larger. */
-const FILE_JQ = '{path: .filename, from: .previous_filename, status, additions, deletions, sha, patched: (.patch != null), submodule: (if ((.patch // "") | test("^@@[^\\n]*@@\\n[-+]Subproject commit ")) then .patch else null end)}'
+/** The patch is left out but for where its parts are: whole files are read instead, and it would make the list a hundred times larger. */
+export const FILE_JQ = '{path: .filename, from: .previous_filename, status, additions, deletions, sha, patched: (.patch != null), parts: (if .patch == null then null else [.patch | scan("(?:^|\\n)@@ -([0-9]+)(?:,([0-9]+))? [+]([0-9]+)(?:,([0-9]+))? @@") | map(if . == null then 1 else tonumber end)] end), submodule: (if ((.patch // "") | test("^@@[^\\n]*@@\\n[-+]Subproject commit ")) then .patch else null end)}'
 
 const STATUS: Record<string, ReviewFileStatus> = { added: 'added', copied: 'added', removed: 'deleted', renamed: 'renamed', changed: 'typechange' }
 
@@ -73,6 +74,7 @@ function listedFiles(entries: readonly unknown[], headSha: string, truncated: bo
     const status = STATUS[text(entry.status)] ?? 'modified'
     const additions = count(entry.additions)
     const deletions = count(entry.deletions)
+    const parts = list(entry.parts).filter((part): part is DiffPart => Array.isArray(part) && part.length === 4 && part.every(Number.isSafeInteger))
     return [{
       path,
       ...(status === 'renamed' && text(entry.from) ? { oldPath: text(entry.from) } : {}),
@@ -82,7 +84,8 @@ function listedFiles(entries: readonly unknown[], headSha: string, truncated: bo
       // GitHub does not say; a changed file it gives no lines for is one, or is empty.
       binary: entry.patched === false && additions + deletions === 0 && status !== 'renamed',
       countsExact: true,
-      version: text(entry.sha)
+      version: text(entry.sha),
+      ...(parts.length > 0 ? { parts } : {})
     }]
   })
   return { list: { headSha, files, truncated }, base, byPath: new Map(files.map((file) => [file.path, file])), submodules }

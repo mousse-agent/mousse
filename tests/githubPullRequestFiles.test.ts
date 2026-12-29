@@ -3,12 +3,15 @@
  * file comes from, and that nothing outside the pull request is read through it. The answers are hand-authored in the
  * shapes gh 2.106.1 printed for these questions, so this proves Mousse's side only.
  */
+import { execFileSync, spawnSync } from 'node:child_process'
 import { parseDiffFromFile } from '@pierre/diffs'
 import { describe, expect, it } from 'vitest'
 import { GitHubCodeHost } from '../src/mms/git/GitHubCodeHost'
+import { FILE_JQ } from '../src/mms/git/githubPullRequestFiles'
 import type { ExecutableRunner } from '../src/mms/git/ghRunner'
 import { gapAround, isDrawn } from '../src/renderer/components/pullRequestFiles/filesModel'
-import { PULL_REQUEST_MAX_FILE_BYTES } from '../src/shared/pullRequestFiles'
+import { anchorAt, canComment, commentRange, findAnchor } from '../src/renderer/components/pullRequestFiles/lineComments'
+import { PULL_REQUEST_MAX_FILE_BYTES, type DiffPart } from '../src/shared/pullRequestFiles'
 
 const identity = { host: 'github.com', nameWithOwner: 'acme/app', number: 7 }
 const sha = (letter: string) => letter.repeat(40)
@@ -131,4 +134,48 @@ it('finds every line of a file in the diff: drawn, or in one hidden stretch that
     expect([...hidden.values()].reduce((sum, count) => sum + count, drawn)).toBe(total)
     expect(gapAround(metadata, { side, line: total + 1 })).toBeNull()
   }
+})
+
+it.skipIf(spawnSync('jq', ['--version'], { stdio: 'ignore' }).status !== 0)('knows which lines the host\'s own diff shows', () => {
+  const read = (patch?: string) => JSON.parse(execFileSync('jq', ['-c', FILE_JQ], { input: JSON.stringify({ filename: 'a.ts', status: 'modified', additions: 1, deletions: 1, sha: '1', ...(patch ? { patch } : {}) }), encoding: 'utf8' })).parts
+  // A line of the file can read as the head of a part.
+  expect(read('@@ -1,4 +1,5 @@ function a() {\n one\n+@@ -9 +9 @@\n two\n@@ -20 +21,2 @@\n-x\n+y\n+z')).toEqual([[1, 4, 1, 5], [20, 1, 21, 2]])
+  expect(read()).toBeNull()
+})
+
+describe('lines a comment is written on', () => {
+  const file = (change: Record<number, string>) => Array.from({ length: 40 }, (_, index) => change[index + 1] ?? `line ${index + 1}`)
+  // Old 10 became 10 and 11; everything after it is one line further down.
+  const now = file({ 10: 'new 10\nnew 11' }).join('\n').split('\n')
+  const metadata = parseDiffFromFile({ name: 'a.ts', contents: file({}).join('\n') }, { name: 'a.ts', contents: now.join('\n') }, { context: 3 })
+  const parts: DiffPart[] = [[7, 7, 7, 8]]
+  const at = (side: 'additions' | 'deletions', line: number) => ({ side, line })
+
+  it.each([
+    ['one line', at('additions', 11), at('additions', 11), { side: 'additions', start: 11, end: 11 }],
+    ['a removed line', at('deletions', 10), at('deletions', 10), { side: 'deletions', start: 10, end: 10 }],
+    ['several, chosen upward', at('additions', 12), at('additions', 9), { side: 'additions', start: 9, end: 12 }],
+    ['a removed line down to one that stayed, which are both on the old side', at('deletions', 10), at('additions', 12), { side: 'deletions', start: 10, end: 11 }],
+    ['a removed line and an added one, which no side has both of', at('deletions', 10), at('additions', 11), { side: 'additions', start: 10, end: 11 }],
+    ['more than the part has', at('additions', 1), at('additions', 8), { side: 'additions', start: 7, end: 8 }],
+    ['a line the diff does not show', at('additions', 30), at('additions', 30), null]
+  ])('are %s', (_name, from, to, range) => {
+    expect(commentRange({ parts }, metadata, from, to)).toEqual(range)
+  })
+
+  it('are only ones the host takes', () => {
+    expect([canComment({ parts }, metadata, at('additions', 14)), canComment({ parts: [[7, 6, 7, 7]] }, metadata, at('additions', 14)), canComment({}, metadata, at('additions', 14))]).toEqual([true, false, true])
+    expect(commentRange({ parts: [[9, 2, 9, 3]] }, metadata, at('additions', 7), at('additions', 11))).toEqual({ side: 'additions', start: 9, end: 11 })
+  })
+
+  const brackets = ['a() {', '  x()', '}', 'b() {', '  y()', '}']
+  it.each<[string, string[], { start: number; end: number }, string[], number | null]>([
+    ['go along when lines are put before them', now, { start: 10, end: 11 }, ['first', ...now], 11],
+    ['stay when only the lines around them change', now, { start: 20, end: 20 }, now.map((line, index) => (index === 18 || index === 20 ? 'other' : line)), 20],
+    ['are lost when one of them changes', now, { start: 10, end: 11 }, now.map((line, index) => (index === 10 ? 'other' : line)), null],
+    ['are told from others that read the same', brackets, { start: 6, end: 6 }, ['// top', ...brackets], 7],
+    ['are lost when nothing tells them from others', brackets, { start: 6, end: 6 }, ['a() {', '  x()', '}', 'c() {', '  z()', '}'], null]
+  ])('%s after a push', (_name, before, range, after, found) => {
+    expect(findAnchor(anchorAt(before, range), after)).toBe(found)
+  })
 })

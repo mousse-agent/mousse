@@ -171,6 +171,8 @@ export interface PullRequestComment {
   nodeId?: string
   /** The code the first comment of a thread is about. */
   code?: RemarkCode
+  /** Where a line comment was made: the newest commit then, and its lines in that one. */
+  made?: { commit: string; line: number; startLine: number | null }
 }
 
 /** A pull request with everything the side card and the pull request panel show. */

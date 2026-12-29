@@ -1,9 +1,14 @@
 import type { ReviewFileEntry, ReviewFileSide } from './review'
 
+/** A part of a file's diff: its first line and how many it has, on the old side and on the new one. */
+export type DiffPart = readonly [oldStart: number, oldLines: number, newStart: number, newLines: number]
+
 /** One changed file, as the Changes tab lists them, with what tells its contents apart from an earlier push's. */
 export interface PullRequestFile extends ReviewFileEntry {
   /** The host's hash of the file as changed (of the one removed, for a deleted file): a viewed mark holds only for this one. */
   version: string
+  /** The parts the host's own diff shows, and takes comments on; absent where it gives none, as for a very large change. */
+  parts?: DiffPart[]
 }
 
 /** What a pull request, or one of its commits, changes. */

@@ -118,7 +118,7 @@ const review = (tried?: string): PullRequestChange => ({ type: 'review', verdict
 
 /** A GitHub that keeps what is posted. `next` is what goes wrong with the next post: before or after it is kept. */
 function keeper() {
-  const github = { comments: [] as Array<{ body: string; inReplyTo?: number }>, reviews: [] as Array<{ body: string; lines: string[] }>, next: [] as Array<'before' | 'after' | 'refused' | null>, posts: 0, commandLines: [] as string[] }
+  const github = { comments: [] as Array<{ body: string; inReplyTo?: number }>, reviews: [] as Array<{ body: string; approves?: boolean; lines: Array<{ path: string; line: number; body: string; head: string }> }>, next: [] as Array<'before' | 'after' | 'refused' | null>, posts: 0, commandLines: [] as string[] }
   const at = () => new Date().toISOString().replace(/\.\d+Z$/, 'Z')
   const shown = ({ body, inReplyTo }: { body: string; inReplyTo?: number }, id: number) => inReplyTo
     ? { id, node_id: `C${id}`, path: 'src/a.ts', line: 3, start_line: null, side: 'RIGHT', created_at: at(), updated_at: at(), in_reply_to_id: inReplyTo, html_url: `https://github.com/acme/app/pull/7#r${id}`, author_association: 'MEMBER', user: { login: 'octocat' }, body, body_truncated: false }
@@ -130,7 +130,7 @@ function keeper() {
     if (args.includes('user')) return { stdout: 'octocat\n', stderr: '' }
     const input = args.indexOf('--input')
     if (input < 0) {
-      const found = line.includes('reviews(last:') ? github.reviews.map(({ body, lines }) => ({ author: { login: 'octocat' }, body, state: 'COMMENTED', submittedAt: at(), comments: { nodes: lines.map((text) => ({ body: text })) } }))
+      const found = line.includes('reviews(last:') ? github.reviews.map(({ body, approves, lines }) => ({ author: { login: 'octocat' }, body, state: approves ? 'APPROVED' : 'COMMENTED', submittedAt: at(), comments: { nodes: lines.map(({ path, line, body, head }) => ({ path, body, originalLine: line, originalCommit: { oid: head } })) } }))
         : github.comments.flatMap((held, index) => (Boolean(held.inReplyTo) === line.includes('/pulls/') ? [shown(held, index + 1)] : []))
       return { stdout: JSON.stringify(found), stderr: '' }
     }
@@ -138,9 +138,9 @@ function keeper() {
     const wrong = github.next.shift()
     if (wrong === 'before') throw failure('gh: Bad gateway (HTTP 502)')
     if (wrong === 'refused') throw failure('gh: Validation Failed (HTTP 422)')
-    const sent = JSON.parse(readFileSync(args[input + 1], 'utf8')) as { body?: string; comments?: Array<{ body: string }> }
+    const sent = JSON.parse(readFileSync(args[input + 1], 'utf8')) as { body?: string; event?: string; commit_id: string; comments?: Array<{ path: string; line: number; body: string }> }
     let answer: unknown = { id: 1 }
-    if (line.includes('/reviews')) github.reviews.push({ body: sent.body ?? '', lines: sent.comments!.map(({ body }) => body) })
+    if (line.includes('/reviews')) github.reviews.push({ body: sent.body ?? '', approves: sent.event === 'APPROVE', lines: sent.comments!.map(({ path, line, body }) => ({ path, line, body, head: sent.commit_id })) })
     else {
       const inReplyTo = Number(/comments\/(\d+)\/replies/.exec(line)?.[1]) || undefined
       github.comments.push({ body: sent.body!, inReplyTo })
@@ -150,7 +150,7 @@ function keeper() {
     if (wrong === 'after') throw failure('error connecting to api.github.com')
     return { stdout: JSON.stringify(answer), stderr: '' }
   }
-  return { github, codeHost: new GitHubCodeHost(run), kept: () => [...github.comments.map(({ body }) => body), ...github.reviews.flatMap(({ lines }) => lines)] }
+  return { github, codeHost: new GitHubCodeHost(run), kept: () => [...github.comments.map(({ body }) => body), ...github.reviews.flatMap(({ lines }) => lines.map(({ body }) => body))] }
 }
 
 describe('words that are sent once', () => {
@@ -198,9 +198,21 @@ describe('words that are sent once', () => {
 
   it('does not take the wordless review a reply made for a review that failed', async () => {
     const { github, codeHost } = keeper()
-    github.reviews.push({ body: '', lines: ['Fixed'] })
+    github.reviews.push({ body: '', lines: [{ ...line, body: 'Fixed', head: 'a'.repeat(40) }] })
     github.next = ['before']
     await expect(codeHost.changeByIdentity(pull, 'pull', review(), button)).rejects.toMatchObject({ kind: 'unanswered' })
+  })
+
+  it('sends only what GitHub does not have of a review that was changed after its answer was lost', async () => {
+    const { github, codeHost, kept } = keeper()
+    const other = { ...line, line: 9 }
+    const sent = (body: string, comments: object[], tried?: string) => codeHost.changeByIdentity(pull, 'pull', { ...review(tried), verdict: 'approve', body, comments } as PullRequestChange, button)
+    await sent('Good', [line])
+    // The same words on another line are another comment, and a later push gives a line another number.
+    await sent('Good', [line, other], new Date().toISOString())
+    expect(github.reviews.map(({ body, lines }) => [body, lines.map((held) => held.line)])).toEqual([['Good', [3]], ['', [9]]])
+    await codeHost.changeByIdentity(pull, 'pull', { ...review(new Date().toISOString()), head: 'b'.repeat(40), comments: [{ ...line, line: 12 }] } as PullRequestChange, button)
+    expect(kept()).toEqual(['Rename it', 'Rename it'])
   })
 
   it('never puts the words on a command line', async () => {
