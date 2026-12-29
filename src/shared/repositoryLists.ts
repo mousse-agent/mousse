@@ -43,6 +43,8 @@ interface ListedPage {
   title: string
   url: string
   author: string
+  /** Where the host serves the author's photo. */
+  photo: string | null
   labels: IssueLabel[]
 }
 

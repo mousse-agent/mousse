@@ -28,7 +28,8 @@ const idText = (value: unknown): string => (typeof value === 'number' || typeof 
 // Reading
 // ---------------------------------------------------------------------------------------------
 
-const REMARK_FIELDS = 'id author{__typename login} reactionGroups{content viewerHasReacted reactors{totalCount}}'
+const PERSON = 'login avatarUrl(size:48)'
+const REMARK_FIELDS = `id author{__typename ${PERSON}} reactionGroups{content viewerHasReacted reactors{totalCount}}`
 const EVENT_ACTOR = 'id createdAt actor{__typename login}'
 const SHARED_EVENTS = [
   `...on LabeledEvent{${EVENT_ACTOR} label{name color}}`,
@@ -52,15 +53,17 @@ function activityQuery(kind: 'pull' | 'issue'): string {
     : ''
   const runs = kind === 'pull' ? ' commits(last:1){nodes{commit{checkSuites(first:50){nodes{conclusion workflowRun{databaseId workflow{name}}}}}}}' : ''
   const behind = kind === 'pull' ? ' baseRef{compare(headRef:$head){behindBy}}' : ''
-  return `query($owner:String!,$name:String!,$number:Int!${behind && ',$head:String!'}){viewer{login} repository(owner:$owner,name:$name){viewerPermission page:${kind === 'pull' ? 'pullRequest' : 'issue'}(number:$number){timelineItems(last:100,itemTypes:[${types.join(',')}]){pageInfo{hasPreviousPage} nodes{__typename ${events}}} comments(last:100){nodes{${REMARK_FIELDS}}}${reviews}${runs}${behind}}}}`
+  const people = ` author{${PERSON}} assignees(first:20){nodes{${PERSON}}}${kind === 'pull' ? ` reviewRequests(first:20){nodes{requestedReviewer{...on User{${PERSON}} ...on Bot{${PERSON}}}}}` : ''}`
+  return `query($owner:String!,$name:String!,$number:Int!${behind && ',$head:String!'}){viewer{${PERSON}} repository(owner:$owner,name:$name){viewerPermission page:${kind === 'pull' ? 'pullRequest' : 'issue'}(number:$number){timelineItems(last:100,itemTypes:[${types.join(',')}]){pageInfo{hasPreviousPage} nodes{__typename ${events}}} comments(last:100){nodes{${REMARK_FIELDS}}}${reviews}${runs}${behind}${people}}}}`
 }
 
 /** Leaves out the reactions nobody gave, which are most of the answer. */
 export const PAGE_ACTIVITY_JQ = [
   'def reactions: [.reactionGroups[]? | select(.reactors.totalCount > 0) | {content, count: .reactors.totalCount, mine: .viewerHasReacted}]',
   'def remark($id): {id: $id, reactions: reactions}',
-  '.data.viewer.login as $viewer | .data.repository.viewerPermission as $permission | .data.repository.page | {viewer: $viewer, permission: $permission, behind: .baseRef.compare.behindBy'
+  '.data.viewer as $viewer | .data.repository.viewerPermission as $permission | .data.repository.page | {viewer: $viewer.login, permission: $permission, behind: .baseRef.compare.behindBy'
     + ', runs: [.commits.nodes[]?.commit.checkSuites.nodes[]? | select(.conclusion == "ACTION_REQUIRED" and .workflowRun != null) | {id: .workflowRun.databaseId, name: .workflowRun.workflow.name}]'
+    + ', photos: ([$viewer, (.. | objects)] | map(select(.avatarUrl? != null) | {(.login): .avatarUrl}) | add)'
     + ', bots: ([.. | objects | select(.__typename? == "Bot") | .login] | unique), events: .timelineItems.nodes, truncated: .timelineItems.pageInfo.hasPreviousPage'
     + ', remarks: [(.comments.nodes[], .reviews.nodes[]?) | remark(.id) | select(.reactions != [])]'
     + ', threads: [.reviewThreads.nodes[]? | {id, isResolved, isOutdated, viewerCanResolve, viewerCanUnresolve, viewerCanReply, resolvedBy: .resolvedBy.login, reviewId: .comments.nodes[0].pullRequestReview.id, comments: [.comments.nodes[] | remark(.fullDatabaseId)]}]}'
@@ -96,6 +99,8 @@ function pageEvent(node: Fields): PageEvent | null {
   const reason = text(node.stateReason).toLowerCase()
   return { ...event, type: 'state', to, ...(to === 'closed' && (reason === 'not_planned' || reason === 'duplicate') ? { reason } : {}) }
 }
+
+const photosOf = (value: Fields): Record<string, string> => Object.fromEntries(Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
 
 /** Parses what `PAGE_ACTIVITY_JQ` printed; undefined when it is not that. */
 export function parsePageActivity(stdout: string): PageActivity | undefined {
@@ -137,6 +142,7 @@ export function parsePageActivity(stdout: string): PageActivity | undefined {
     canWrite: ['WRITE', 'MAINTAIN', 'ADMIN'].includes(text(value.permission)),
     behind: typeof value.behind === 'number' ? value.behind : null,
     waitingRuns: list(value.runs).flatMap((run) => (idText(run.id) ? [{ id: idText(run.id), name: text(run.name) }] : [])),
+    photos: photosOf(object(value.photos)),
     bots: (Array.isArray(value.bots) ? value.bots : []).map(text).filter(Boolean),
     // GitHub closes what it merges; one line says it.
     events: events.filter((event) => !(merged && event.type === 'state' && event.to === 'closed' && Math.abs(Date.parse(event.at) - Date.parse(merged.at)) <= 5_000)),

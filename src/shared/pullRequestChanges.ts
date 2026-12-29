@@ -47,6 +47,8 @@ export interface PullRequestChoices {
   labels: IssueLabel[]
   /** Logins. */
   people: string[]
+  /** By login, where the host serves their photo. */
+  photos: Record<string, string>
   /** There are more than were read. */
   truncated: boolean
   /** Whether the account may change them; null when the host did not say. */

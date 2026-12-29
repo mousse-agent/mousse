@@ -63,7 +63,7 @@ async function api(run: ExecutableRunner, identity: PullRequestIdentity, args: r
 
 export async function readGitHubChoices(run: ExecutableRunner, identity: PullRequestIdentity, what: PullRequestChoiceKind): Promise<PullRequestChoices> {
   const repository = repositoryPath(identity)
-  const [endpoint, projection] = what === 'labels' ? ['labels', LABELS_JQ] : ['assignees', '[.[].login]']
+  const [endpoint, projection] = what === 'labels' ? ['labels', LABELS_JQ] : ['assignees', '[.[] | {login, photo: .avatar_url}]']
   const pages = async (): Promise<{ entries: unknown[]; truncated: boolean }> => {
     const entries: unknown[] = []
     for (let page = 1; page <= MAX_PAGES; page++) {
@@ -78,9 +78,11 @@ export async function readGitHubChoices(run: ExecutableRunner, identity: PullReq
     return null
   })
   const [{ entries, truncated }, canChange] = await Promise.all([pages(), permission])
+  const people = what === 'people' ? (entries as Array<{ login?: unknown; photo?: unknown }>).map(({ login, photo }) => [text(login), text(photo)] as const).filter(([login]) => login) : []
   return {
     labels: what === 'labels' ? gitHubLabels(entries) : [],
-    people: what === 'people' ? entries.map(text).filter(Boolean) : [],
+    people: people.map(([login]) => login),
+    photos: Object.fromEntries(people.filter(([, photo]) => photo)),
     truncated,
     canChange: typeof canChange === 'boolean' ? canChange : null
   }

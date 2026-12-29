@@ -49,7 +49,7 @@ export const ListRow = memo(function ListRow({ row, wait, now, reachable, onOpen
           </span>
         </span>
         {said && <Wait wait={said} />}
-        <span className="repo-row-author" title={row.author}><PersonMark name={row.author} /></span>
+        <span className="repo-row-author" title={row.author}><PersonMark name={row.author} photo={row.photo} /></span>
       </button>
     </li>
   )

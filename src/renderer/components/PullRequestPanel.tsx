@@ -51,6 +51,7 @@ import type { SuggestionCheckout } from './applySuggestion'
 import { JumpContext, PanelMemoryContext, panelMemory, useKept, useKeptRef } from './pullRequestPanelMemory'
 import { remarkHash, takePanelMerge, tookPanelRemark, useAskedRemark } from './pullRequestPanelRequests'
 import { PageSegments, type PageSegment } from './pullRequestFiles/PageSegments'
+import { PeopleHostContext, rememberPhotos } from './peoplePhotos'
 import { PullRequestCommitsView } from './pullRequestFiles/PullRequestCommitsView'
 import { usePlacedLines } from './pullRequestFiles/placeLines'
 import './pullRequestFiles/pullRequestFiles.css'
@@ -330,6 +331,7 @@ export function PullRequestPanelView({
 }: PullRequestPanelViewProps) {
   const shown = state.kind === 'ready' ? state.detail : state.kind === 'issue' ? state.issue : null
   const shownUrl = shown?.url ?? null
+  useMemo(() => { if (shown) rememberPhotos(shown.identity.host, shown.activity?.photos) }, [shown?.activity?.photos])
   const memory = useMemo(() => (shownUrl ? panelMemory(shownUrl) : null), [shownUrl])
   const scroller = useRef<HTMLDivElement>(null)
   // Coming back to a pull request finds it where it was left; another one starts where that one was.
@@ -385,6 +387,7 @@ export function PullRequestPanelView({
   if (state.kind === 'ready' || state.kind === 'issue') {
     const of: HostPage = state.kind === 'ready' ? { kind: 'pull', page: state.detail } : { kind: 'issue', page: state.issue }
     return (
+      <PeopleHostContext.Provider value={of.page.identity.host}>
       <AskContext.Provider value={ask}>
       <RemarkToolsContext.Provider value={pageTools}>
         <PanelMemoryContext.Provider value={memory}>
@@ -409,6 +412,7 @@ export function PullRequestPanelView({
         </PanelMemoryContext.Provider>
       </RemarkToolsContext.Provider>
       </AskContext.Provider>
+      </PeopleHostContext.Provider>
     )
   }
   return frame(state.kind === 'loading'
