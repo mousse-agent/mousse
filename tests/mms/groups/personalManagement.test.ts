@@ -358,6 +358,47 @@ it('looks an added bot up again when one more event ends that session too', asyn
   expect([...first.writes, ...transient.writes, ...fresh.writes]).toEqual(['add'])
 })
 
+it('retries confirmation when the renewed reader lifetime aborts while the watch session stays live', async () => {
+  const { first, fresh, next, renewal, write } = addingAcrossEvent()
+  const transient = fixture()
+  transient.port.stream.admit = async () => {
+    transient.lifetime.abort()
+    throw new DomainRpcError('cannot_check', 'reader invalidated')
+  }
+  let attempts = 0
+  renewal.renew = async () => ++attempts === 1 ? { ...next, port: transient.port, still: () => true } : next
+  await expect(write()).resolves.toEqual({ botId, placed: true })
+  expect(attempts).toBe(2)
+  expect([...first.writes, ...transient.writes, ...fresh.writes]).toEqual(['add'])
+})
+
+it('retries confirmation when the renewed reader lifetime is already aborted before lookup', async () => {
+  const { first, fresh, next, renewal, write } = addingAcrossEvent()
+  const transient = fixture()
+  transient.lifetime.abort()
+  let attempts = 0
+  renewal.renew = async () => ++attempts === 1 ? { ...next, port: transient.port, still: () => true } : next
+  await expect(write()).resolves.toEqual({ botId, placed: true })
+  expect(attempts).toBe(2)
+  expect([...first.writes, ...transient.writes, ...fresh.writes]).toEqual(['add'])
+})
+
+it.each(['access_denied', 'id_conflict'] as const)(
+  'stops confirmation on %s even if the renewed reader lifetime aborts too',
+  async code => {
+    const { first, fresh, next, renewal, write } = addingAcrossEvent()
+    const transient = fixture()
+    transient.port.stream.admit = async () => {
+      transient.lifetime.abort()
+      throw new DomainRpcError(code, 'refused')
+    }
+    const renew = vi.spyOn(renewal, 'renew').mockResolvedValueOnce({ ...next, port: transient.port, still: () => true })
+    await expect(write()).rejects.toMatchObject({ code })
+    expect(renew).toHaveBeenCalledTimes(1)
+    expect([...first.writes, ...transient.writes, ...fresh.writes]).toEqual(['add'])
+  }
+)
+
 it('reacquires a reader interrupted during the feature check without repeating the admission', async () => {
   const { first, fresh, renewal, write } = addingAcrossEvent()
   const renew = vi.spyOn(renewal, 'renew').mockRejectedValueOnce(new DomainRpcError('unavailable', 'revision changed'))
