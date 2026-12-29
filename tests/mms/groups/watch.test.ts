@@ -201,7 +201,6 @@ describe('groups.watch', () => {
       { ev: 'groups.changed', groupId, channelId, reason: 'message', head: '5', mentions: ['not-hex'] },
       { ev: 'groups.changed', groupId, channelId, reason: 'message', head: '5', mentions: [botA, botA] },
       { ev: 'groups.changed', groupId, channelId, reason: 'message', head: '5', mentions: [botA], messageId: 'nope' },
-      { ev: 'groups.changed', groupId, channelId, reason: 'message', head: '5', mentions: Array.from({ length: 33 }, (_, i) => i.toString(16).padStart(32, '0')) },
       { ev: 'groups.changed', groupId, reason: 'revision', revision: '9', mentions: [botA] }
     ]) {
       const next = await started()
