@@ -262,7 +262,7 @@ function GroupMessageRow({
     />
   )
   const badges = !!reacted?.length && (
-    <GroupReactionBadges reactions={reacted} mine={mine} nameOf={memberName} onReact={react} />
+    <GroupReactionBadges reactions={reacted} mine={mine} nameOf={(memberId) => senderName({ memberId }, group)} onReact={react} />
   )
   const unquiet = quiet ? () => setQuiet(false) : undefined
 
