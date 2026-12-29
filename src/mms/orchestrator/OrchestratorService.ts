@@ -343,6 +343,8 @@ import {
   parsePullRequestDraft,
   type PullRequestDraftInputs
 } from '../git/pullRequestDraft'
+import { buildGuidePrompt, chooseGuideFiles, GUIDE_SYSTEM, guideErrors, readGuideAnswer, type GuideInput } from '../git/pullRequestGuide'
+import { GUIDE_NO_MODEL_CODE, type PullRequestGuide } from '../../shared/pullRequestGuide'
 import {
   COMMIT_SUGGESTION_SYSTEM,
   buildCommitSuggestionPrompt,
@@ -1198,6 +1200,8 @@ interface TitleRequestOptions {
   scope: ProviderScope | undefined
   /** The thread named or quoted: one on a local server is served only by its own warm model (`localTitleModel`). */
   threadId?: string
+  /** Asked in place of the title model (`writePullRequestGuide`). */
+  selection?: ModelOverride
   sessionKey: string
   maxChars: number
   /** Bounded inline images attached to the request, forwarded only when the target model supports vision. */
@@ -2495,8 +2499,8 @@ export class OrchestratorService extends EventEmitter {
       ? [{
           id: prWatch.id,
           kind: 'wake' as const,
-          description: `Watching ${prWatch.pr.nameWithOwner}#${prWatch.pr.number}`,
-          waitsFor: `when ${prWatch.pr.nameWithOwner}#${prWatch.pr.number} updates`,
+          description: `Watching #${prWatch.pr.number}`,
+          waitsFor: 'when it changes',
           startedAt: prWatch.startedAt,
           until: ''
         }]
@@ -4643,14 +4647,14 @@ export class OrchestratorService extends EventEmitter {
     return (notice) => this.noteThreadUpdate(threadId, notice.text, { messageId: notice.id, kind: 'warning' })
   }
 
-  async noteThreadUpdate(threadId: string, text: string, opts: { messageId: string; kind?: 'warning' }): Promise<'delivered' | 'already'> {
+  async noteThreadUpdate(threadId: string, text: string, opts: { messageId: string; kind?: 'warning'; noticeLine?: string }): Promise<'delivered' | 'already'> {
     if (this.lifecycle.stopping) throw new Error('The daemon is stopping')
     if (this.threadStore?.lifecycleStore?.get(threadId)) this.threadStore.assertThreadAdmission(threadId)
     const session = this.getOrCreateSession(threadId)
     return this.sessionAls.run(session, async () => {
       const held = session.messages.some((message) => message.id === opts.messageId)
       if (!held) {
-        const message: ChatMessage = { id: opts.messageId, role: 'system', ...(opts.kind ? { kind: opts.kind } : {}), content: text, timestamp: new Date().toISOString() }
+        const message: ChatMessage = { id: opts.messageId, role: 'system', ...(opts.kind ? { kind: opts.kind } : {}), ...(opts.noticeLine ? { noticeLine: opts.noticeLine } : {}), content: text, timestamp: new Date().toISOString() }
         session.messages.push(message)
         this.emitMessageAdded(message)
       }
@@ -15286,7 +15290,8 @@ export class OrchestratorService extends EventEmitter {
    */
   private async titleModelText(system: string, prompt: string, options: TitleRequestOptions): Promise<string> {
     // The title prompt is the title's own instruction (`generateTitleText`) and the mode its Automatic switch: neither is part of the selection.
-    const { prompt: _titlePrompt, mode: _mode, ...selection } = this.settingsStore.get().title
+    const { prompt: _titlePrompt, mode: _mode, ...titleSelection } = this.settingsStore.get().title
+    const selection = options.selection ?? titleSelection
     // A local thread's text stays on its own server, whatever title model is chosen.
     const local = options.threadId ? this.localTitleModel(options.threadId) : undefined
     if (local) return this.localTitleText(local, system, prompt, options)
@@ -15440,6 +15445,17 @@ export class OrchestratorService extends EventEmitter {
     throw lastError ?? new Error('No connected model can name threads now.')
   }
 
+  /** The model a thread's next turn runs: its own choice, else the default (a cleared override included). */
+  private ownModel(threadId: string): ModelOverride | undefined {
+    try {
+      const session = this.boundSession?.threadId === threadId ? this.boundSession : this.sessions?.get(threadId)
+      const explicit = this.namingBindings().get(threadId) ?? session?.modelOverride ?? this.threadStore?.getThread(threadId)?.modelOverride
+      return this.harness.instanceMap.normalize(explicit ?? resolveModelForMode(this.settingsStore.get(), 'agent')) ?? undefined
+    } catch {
+      return undefined
+    }
+  }
+
   /**
    * The local server model a thread runs on, when it does (`pi:local-<slug>`): its entry, server and exact model id.
    * Such a thread's text never goes to a cloud model by Automatic naming.
@@ -15447,15 +15463,7 @@ export class OrchestratorService extends EventEmitter {
   private localTitleModel(threadId: string): { instanceId: string; providerId: string; model: string } | undefined {
     const local = this.providerAuth?.local
     if (!local) return undefined
-    let selection: ModelOverride | undefined
-    try {
-      // The model the thread's next turn runs: its own choice, else the default (a cleared override included).
-      const session = this.boundSession?.threadId === threadId ? this.boundSession : this.sessions?.get(threadId)
-      const explicit = this.namingBindings().get(threadId) ?? session?.modelOverride ?? this.threadStore?.getThread(threadId)?.modelOverride
-      selection = this.harness.instanceMap.normalize(explicit ?? resolveModelForMode(this.settingsStore.get(), 'agent')) ?? undefined
-    } catch {
-      return undefined
-    }
+    const selection = this.ownModel(threadId)
     const instanceId = selection?.instanceId
     const providerId = instanceId ? piProviderIdOf(instanceId) : undefined
     if (!selection || !instanceId || !providerId) return undefined
@@ -15604,6 +15612,53 @@ export class OrchestratorService extends EventEmitter {
     } catch (error) {
       throw commitSuggestionErrors.create('git_suggest_failed', error)
     }
+  }
+
+  /**
+   * The thread's own model for a guide, or null when there is none or it can't take a single request. It is asked at its
+   * default reasoning level: the thread's may think for longer than one request may take.
+   */
+  private singleRequestModel(threadId: string | null): ModelOverride | null {
+    if (!threadId || !this.threadStore?.getThread(threadId)) return null
+    const own = this.ownModel(threadId)
+    if (!own?.instanceId) return null
+    const { effort: _effort, ...selection } = own
+    return this.harness.admitsOneShot?.(own.instanceId, own.model, 'pr_guide') ? selection : null
+  }
+
+  /**
+   * Has a model write the order a pull request is best read in. Only a model the person chose is used: the title model,
+   * else the one the thread beside the page runs, when it can take a single request. Without either this refuses with
+   * `pull_request_guide_no_model` before `read` asks the host for the diff.
+   */
+  async writePullRequestGuide(params: {
+    read: () => Promise<GuideInput>
+    /** The project on screen; the title model is resolved in its scope. */
+    projectId: string | null
+    /** The thread on screen, whose model writes it when no title model is chosen. */
+    threadId: string | null
+    /** Names the provider's cache session. */
+    sessionKey: string
+    signal: AbortSignal
+  }): Promise<PullRequestGuide> {
+    const selection = this.hasExplicitTitleModel() ? undefined : this.singleRequestModel(params.threadId)
+    if (selection === null) throw guideErrors.create(GUIDE_NO_MODEL_CODE)
+    const input = await params.read()
+    params.signal.throwIfAborted()
+    const chosen = chooseGuideFiles(input.files)
+    if (chosen.read.length === 0) throw guideErrors.create('pull_request_guide_no_diff')
+    const answer = await this.titleModelText(GUIDE_SYSTEM, buildGuidePrompt(input, chosen), {
+      task: 'pull_request_guide',
+      ...(selection ? { selection } : {}),
+      scope: selection ? this.threadScope(params.threadId!) : params.projectId ? { kind: 'project', projectId: params.projectId } : { kind: 'device' },
+      sessionKey: params.sessionKey,
+      maxChars: 60_000,
+      signal: params.signal
+    }).catch((error: unknown) => {
+      // The provider's own reason is shown where it has one for a person (signed out, a limit, no answer in time).
+      throw error instanceof AppError || params.signal.aborted ? error : guideErrors.create('pull_request_guide_failed', error)
+    })
+    return readGuideAnswer(answer, input, chosen)
   }
 
   /**

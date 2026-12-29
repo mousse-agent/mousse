@@ -278,8 +278,9 @@ describe('a review card', () => {
   it('says a state worth reading instead of the running text, and why a failed review failed', async () => {
     await show(MESSAGES, [review('c2', { state: 'needs_input', activity: 'needs_input' })])
     expect(rowOf('c2').textContent).not.toContain(REVIEW_RUNNING_TEXT)
-    await show(MESSAGES, [review('c2', { state: 'failed', tasks: [{ delegationId: 'd-c2', childRunId: 'x', outcome: 'failed', unread: false, continued: false, createdAt: AT, completedAt: AT, error: 'Usage limit reached' }] })])
+    await show(MESSAGES, [review('c2', { state: 'failed', tasks: [{ delegationId: 'd-c2', childRunId: 'x', outcome: 'failed', unread: false, continued: false, createdAt: AT, completedAt: AT, error: '[provider_usage_limit] Usage limit reached' }] })])
     expect(rowOf('c2').textContent).toContain('Usage limit reached')
+    expect(rowOf('c2').textContent).not.toContain('provider_usage_limit')
     expect(rowOf('c2').hasAttribute('aria-expanded')).toBe(false)
   })
 

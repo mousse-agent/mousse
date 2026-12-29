@@ -1,0 +1,24 @@
+[package]
+name = "mousse-tinyasr-wasm"
+version = "1.0.0"
+edition = "2024"
+# This wrapper is Mousse's own code (MIT). The tinyasr crate it links is Apache-2.0 (see THIRD_PARTY_NOTICES.md).
+license = "MIT"
+publish = false
+description = "The WebAssembly build of tinyasr (speech recognition) that Mousse's dictation worker loads."
+
+# Built by scripts/build-tinyasr-wasm.mjs into src/renderer/dictation/tinyasr/tinyasr.wasm.
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+# Apache-2.0, https://github.com/dkaraush/tinyasr. Its C API (include/tinyasr.h, include/tinylid.h) is what the
+# module exports.
+tinyasr = { git = "https://github.com/dkaraush/tinyasr", rev = "c2e03f26442ab2e4b9e14c3919a85eede2f86d84", features = ["c-api"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"

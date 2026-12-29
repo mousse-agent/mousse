@@ -237,6 +237,7 @@ import type {
   CreatePullRequestResult,
   PullRequestActionResult,
   PullRequestBaseBranches,
+  PullRequestCheckLog,
   PullRequestDetail,
   PullRequestDraft,
   PullRequestFormInput,
@@ -252,6 +253,11 @@ import type {
   StartPullRequestThreadInput,
   StartPullRequestThreadResult
 } from '../../shared/pullRequests'
+import type { IssueRead } from '../../shared/issues'
+import type { PullRequestCommits, PullRequestFileContent, PullRequestFiles } from '../../shared/pullRequestFiles'
+import type { PullRequestGuide } from '../../shared/pullRequestGuide'
+import type { RepositoryListRead, RepositoryListRequest } from '../../shared/repositoryLists'
+import type { PullRequestChange, PullRequestChanged, PullRequestChoiceKind, PullRequestChoices, PullRequestTarget } from '../../shared/pullRequestChanges'
 import type {
   GitHubCreateRepositoryInput
 } from '../../shared/github'
@@ -4256,12 +4262,16 @@ export function registerGuiIpc(
   const canonicalFileParams = (include: boolean, threadId?: string | null) =>
     include && !(threadId && isQualifiedId(threadId)) ? { includeCanonicalPath: true } : {}
 
+  // Another computer holds every path to its folder already.
+  const containedParams = (contained: boolean, threadId?: string | null) =>
+    contained && !(threadId && isQualifiedId(threadId)) ? { contained: true } : {}
+
   // A read answers the folder and revision of the file. An open file is read again with both: `folder` must still be
   // the one it was read in, and the text is left out while the file still holds `revision`.
   registerHandler(
     'fs:readFile',
-    (_e, filePath: string, projectId?: string, threadId?: string | null, root?: string, folder?: string, revision?: string) =>
-      guiMms.request<FileText>('files.read', { ...filesScope(projectId, threadId), ...browsedRoot(root), path: filePath, maxBytes: FILE_TEXT_MAX_BYTES, ...(folder ? { folder } : {}), ...(revision ? { revision } : {}) })
+    (_e, filePath: string, projectId?: string, threadId?: string | null, root?: string, folder?: string, revision?: string, contained = false) =>
+      guiMms.request<FileText>('files.read', { ...filesScope(projectId, threadId), ...browsedRoot(root), ...containedParams(contained, threadId), path: filePath, maxBytes: FILE_TEXT_MAX_BYTES, ...(folder ? { folder } : {}), ...(revision ? { revision } : {}) })
   )
   registerHandler(
     'fs:readAsset',
@@ -4520,11 +4530,11 @@ export function registerGuiIpc(
     } : undefined))
   registerHandler(
     'fs:saveFile',
-    async (_e, filePath: string, content: string, opened: { folder: string; revision: string }, threadId?: string | null, root?: string) => {
+    async (_e, filePath: string, content: string, opened: { folder: string; revision: string }, threadId?: string | null, root?: string, contained = false) => {
       // A request to the daemon is one frame of at most 4 MiB; say so before sending rather than fail inside the transport.
       if (saveExceedsRequest(content)) throw new Error(SAVE_TOO_LARGE_MESSAGE)
       const save = () => guiMms.request<{ revision: string }>('files.save', {
-        ...filesScope(undefined, threadId), ...browsedRoot(root), path: filePath, content, folder: opened.folder, revision: opened.revision
+        ...filesScope(undefined, threadId), ...browsedRoot(root), ...containedParams(contained, threadId), path: filePath, content, folder: opened.folder, revision: opened.revision
       })
       const node = threadId ? parseQualifiedId(threadId)?.node : undefined
       return node ? afterEarlierSaves(node, save) : save()
@@ -4676,16 +4686,51 @@ export function registerGuiIpc(
     })
     return response.detail
   })
+  const viewedParams = (identity: PullRequestIdentity | undefined, force?: boolean, threadId?: string) => ({
+    ...(typeof threadId === 'string' && threadId ? { threadId } : {}),
+    host: identity?.host,
+    nameWithOwner: identity?.nameWithOwner,
+    number: identity?.number,
+    ...(force === true ? { force } : {})
+  })
   registerHandler('pullRequests:view', async (_e, identity: PullRequestIdentity | undefined, force?: boolean, threadId?: string) => {
-    const response = await guiMms.request<{ detail: PullRequestDetail }>('pullRequests.view', {
-      ...(typeof threadId === 'string' && threadId ? { threadId } : {}),
-      host: identity?.host,
-      nameWithOwner: identity?.nameWithOwner,
-      number: identity?.number,
-      ...(force === true ? { force } : {})
-    })
+    const response = await guiMms.request<{ detail: PullRequestDetail }>('pullRequests.view', viewedParams(identity, force, threadId))
     return response.detail
   })
+  registerHandler('issues:view', (_e, identity: PullRequestIdentity | undefined, force?: boolean, threadId?: string) =>
+    guiMms.request<IssueRead>('issues.view', viewedParams(identity, force, threadId)))
+  const targetParams = (target: PullRequestTarget | undefined) => ({
+    ...viewedParams(target, false, target?.threadId),
+    ...(typeof target?.projectId === 'string' && !target.threadId ? { projectId: target.projectId } : {})
+  })
+  registerHandler('pullRequests:files', async (_e, target: PullRequestTarget | undefined, options?: { commit?: string; force?: boolean }) =>
+    (await guiMms.request<{ files: PullRequestFiles }>('pullRequests.files', {
+      ...targetParams(target),
+      ...(typeof options?.commit === 'string' ? { commit: options.commit } : {}),
+      ...(options?.force === true ? { force: true } : {})
+    })).files)
+  registerHandler('pullRequests:file', async (_e, target: PullRequestTarget | undefined, file: { path: string; headSha: string; commit?: string }) =>
+    (await guiMms.request<{ content: PullRequestFileContent }>('pullRequests.file', {
+      ...targetParams(target),
+      headSha: file?.headSha,
+      file: file?.path,
+      ...(typeof file?.commit === 'string' ? { commit: file.commit } : {})
+    })).content)
+  registerHandler('pullRequests:commits', async (_e, target: PullRequestTarget | undefined, options?: { before?: string; force?: boolean }) =>
+    (await guiMms.request<{ commits: PullRequestCommits }>('pullRequests.commits', {
+      ...targetParams(target),
+      ...(typeof options?.before === 'string' ? { before: options.before } : {}),
+      ...(options?.force === true ? { force: true } : {})
+    })).commits)
+  registerStorageHandler('pullRequests:guide', async (_e, identity: PullRequestIdentity | undefined, work: { id: string; headSha: string; projectId?: string; threadId?: string }) =>
+    (await guiMms.request<{ guide: PullRequestGuide }>('pullRequests.guide', withProjectId({ ...viewedParams(identity), id: work?.id, headSha: work?.headSha, ...(typeof work?.threadId === 'string' ? { threadId: work.threadId } : {}) }, work?.projectId))).guide)
+  registerHandler('pullRequests:cancelGuide', async (_e, id: string) => { await guiMms.request('pullRequests.cancelGuide', { id }) })
+  registerHandler('pullRequests:choices', async (_e, target: PullRequestTarget | undefined, what: PullRequestChoiceKind) =>
+    (await guiMms.request<{ choices: PullRequestChoices }>('pullRequests.choices', { ...targetParams(target), what })).choices)
+  registerHandler('pullRequests:checkLog', async (_e, target: PullRequestTarget | undefined, job: string) =>
+    (await guiMms.request<{ log: PullRequestCheckLog }>('pullRequests.checkLog', { ...targetParams(target), job })).log)
+  registerHandler('pullRequests:change', async (_e, target: PullRequestTarget | undefined, change: PullRequestChange) =>
+    (await guiMms.request<{ changed: PullRequestChanged }>('pullRequests.change', { ...targetParams(target), ...(target?.kind ? { kind: target.kind } : {}), change })).changed)
   registerHandler('pullRequests:draft', async (_e, scope: PullRequestScope, base?: string) => {
     const response = await guiMms.request<{ title: string; body: string; base: string; source: 'model' | 'heuristic' }>(
       'pullRequests.draft',
@@ -4743,6 +4788,12 @@ export function registerGuiIpc(
     })
     return response.pullRequests
   })
+  registerHandler('repository:list', async (_e, ref: PullRequestRef | undefined, request: RepositoryListRequest & { force?: boolean }) =>
+    (await guiMms.request<{ list: RepositoryListRead }>('repository.list', {
+      ...(typeof ref?.threadId === 'string' ? { threadId: ref.threadId } : {}),
+      ...(typeof ref?.projectId === 'string' ? { projectId: ref.projectId } : {}),
+      ...request
+    })).list)
   // The daemon's refusals (wrong repository, closed, already has a thread) carry codes the dialog words itself.
   registerStorageHandler('pullRequests:resolve', async (_e, projectId: string, reference: string) =>
     guiMms.request<ResolvedPullRequestSummary>('pullRequests.resolve', { projectId, reference })
@@ -4762,7 +4813,13 @@ export function registerGuiIpc(
     const response = await guiMms.request<{ target: PullRequestPushTarget }>('pullRequests.pushTarget', { threadId })
     return response.target
   })
-  // A thread's watch of its pull request: `off` or `notify` (a line in the thread).
+  registerHandler('pullRequests:link', async (_e, threadId: string, number: number) => {
+    await guiMms.request('pullRequests.link', { threadId, number })
+  })
+  registerHandler('pullRequests:unlink', async (_e, threadId: string) => {
+    await guiMms.request('pullRequests.unlink', { threadId })
+  })
+  // A thread's watch of its pull request: `off`, `notify` (a line in the thread) or `wake` (its agent acts on what changed).
   registerHandler('pullRequests:watch', async (_e, threadId: string, watch: PullRequestWatchMode, number?: number) => {
     const response = await guiMms.request<{ status: PullRequestWatchStatus }>('pullRequests.watch', {
       threadId,

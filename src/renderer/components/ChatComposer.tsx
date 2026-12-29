@@ -1268,7 +1268,7 @@ export function ChatComposer({
   const referenceEntry = (reference: ChatReference): AttachmentChipEntry => ({
     key: referenceChipKey(reference.id),
     name: reference.title,
-    kind: reference.kind === 'review-comment' ? 'file' : reference.kind
+    kind: reference.kind === 'review-comment' || reference.kind === 'github' ? 'file' : reference.kind
   })
 
   // Puts chips for `entries` over `start`..`end`, as typing would, when the text has words of its own besides: in an
@@ -2828,7 +2828,7 @@ export function buildComposerMessageContent(
 function sentChipText(entry: AttachmentChipEntry, attachedFiles: readonly AttachedFile[], references: readonly ChatReference[]): string {
   if (entry.key.startsWith('ref:')) {
     const reference = references.find((item) => referenceChipKey(item.id) === entry.key)
-    if (reference?.kind === 'review-comment') return reference.title
+    if (reference?.kind === 'review-comment' || reference?.kind === 'github') return reference.title
     if (reference) return formatSentChip({ kind: reference.kind, name: reference.title })
     return formatSentChip({ kind: entry.kind, name: entry.name })
   }

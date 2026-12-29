@@ -46,7 +46,7 @@ export function AutomationIcon({ item, name, size = 16 }: { item: AutomationItem
 export type PrChecks = 'pass' | 'fail' | 'pending' | 'merged' | 'closed' | 'unknown'
 
 export const PR_CHECKS: Record<PrChecks, string> = {
-  pass: 'checks pass', fail: 'checks fail', pending: 'checks running', merged: 'merged', closed: 'closed', unknown: ''
+  pass: 'checks passed', fail: 'checks failed', pending: 'checks running', merged: 'merged', closed: 'closed', unknown: ''
 }
 
 /** What a pull request's checks and state are, read once per window session and kept a short while. */

@@ -3,7 +3,7 @@ import { SOURCE_CONTROL_PROVIDERS, type SourceControlProviderId, type SourceCont
 import { ExternalLink, GitBranch, GitHub, Plus, RefreshCw, X } from '../../lib/icons'
 import { noteGitHub, refreshGitHubRepositories, sourceControlClient, useComputerSourceControl } from '../../lib/sourceControl'
 import { readableError } from '../../lib/errorText'
-import { openExternalUrl } from '../PullRequestMarkdown'
+import { openExternalUrl } from '../pullRequestPanelLogic'
 import { GitHubCode } from '../GitHubCode'
 import { ErrorLine } from '../ui/ErrorLine'
 import { Select } from '../ui/Select'

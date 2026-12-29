@@ -81,6 +81,8 @@ export function requestTimeoutFor(method: string): number {
     || method === 'pullRequests.startThread'
     || method === 'github.cloneRepository'
   ) return MMS_PROTOCOL_GIT_OPERATION_TIMEOUT_MS
+  // Reads the diff and then waits for a model, whose own limits end it (`ONE_SHOT_DEADLINE_MS`).
+  if (method === 'pullRequests.guide') return MMS_PROTOCOL_LOGIN_TIMEOUT_MS
   // A heap snapshot of a large service takes a while to write.
   if (method === 'diagnostics.memory.heapSnapshot') return MMS_PROTOCOL_GIT_OPERATION_TIMEOUT_MS
   // Downloads and installs Cua Driver: the installer may take minutes.
