@@ -7,6 +7,7 @@ import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { atlas } from '../fixtures/groups/atlas'
+import { responders } from '../fixtures/groups/responders'
 import { schedules } from '../fixtures/groups/schedules'
 import { act } from './testAct'
 
@@ -111,4 +112,26 @@ it('closes what one person wrote when another one is signed in', async () => {
   await act(async () => changed!())
   await settle()
   expect(dialog()).toBeNull()
+})
+
+it('makes one scheduled summary after a lost answer, apart from the questions', async () => {
+  const bots = responders(api)
+  bots.state.models.splice(1)
+  const { request } = service
+  service.request = async (method, input) => (method.startsWith('groups.responders.') ? bots.request(method, input) : request(method, input))
+  ;(window as unknown as { mousse: { platformRequest: object } }).mousse.platformRequest = { request: service.request }
+  await open()
+  await click('Post rollups on a schedule')
+  service.state.loseAnswer = true
+  await submit('Add schedule')
+  expect(dialog()).not.toBeNull()
+  await submit('Try again')
+  expect(dialog()).toBeNull()
+  expect(service.state.rollupSaves).toHaveLength(2)
+  expect(service.state.rollupSaves[1]).toEqual(service.state.rollupSaves[0])
+  expect(service.state.rollups.get('general')).toHaveLength(1)
+  expect(service.state.byChannel.get('general') ?? []).toEqual([])
+  await click('Delete schedule: Scheduled summary')
+  await click('Delete')
+  expect(service.state.rollups.get('general')).toEqual([])
 })

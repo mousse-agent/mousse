@@ -21,20 +21,16 @@ const ownBots = ({ group, channel }: GroupView) =>
 export function GroupSchedules({ view }: { view: GroupView }) {
   const state = useChannelSchedules(view)
   const [open, setOpen] = useState<{ schedule?: ChannelSchedule } | null>(null)
-  const [removing, setRemoving] = useState<string | null>(null)
   const { listed, busy, online, alert } = state
   const { groupId } = view.group
   const { channelId } = view.channel
   const account = listed?.account
-  // A dialog or a question about one channel, or one person's words, never stays for another.
+  // A dialog about one channel, or one person's words, never stays for another.
   useEffect(() => {
     setOpen(null)
-    setRemoving(null)
   }, [groupId, channelId, account])
   const bots = ownBots(view)
   if (!listed || (!bots.length && !listed.schedules.length)) return null
-  const now = new Date()
-  const zone = viewerTimeZone()
   return (
     <>
       <SettingsGroup
@@ -58,75 +54,16 @@ export function GroupSchedules({ view }: { view: GroupView }) {
         {listed.schedules.map((one) => {
           const bot = view.group.bots.find((b) => b.botId === one.botId)
           const title = one.text.trim().split(/\r?\n/)[0]
-          const problem = one.pausedReason ?? (one.paused ? undefined : one.skipped && `Didn’t post ${whenText(one.skipped.at, now, zone)}: ${one.skipped.reason}`)
           return (
-            <SettingsRow
+            <ScheduleRow
               key={one.id}
-              title={<span className="group-schedule-title" title={one.text}>{title}</span>}
-              description={
-                <>
-                  {scheduleTimeText(one.when)}
-                  {bot && ` · ${bot.name}`}
-                  {one.paused ? ' · Paused' : one.nextAt && ` · Next: ${whenText(one.nextAt, now, zone)}`}
-                  {problem && <span className="group-schedule-problem settings-status-warn">{problem}</span>}
-                </>
-              }
-              control={
-                <span className="group-responder-actions">
-                  {removing === one.id ? (
-                    <>
-                      <button type="button" className="settings-btn" disabled={busy} onClick={() => setRemoving(null)}>
-                        Keep
-                      </button>
-                      <button
-                        type="button"
-                        className="settings-btn danger"
-                        disabled={busy}
-                        onClick={() => {
-                          setRemoving(null)
-                          void state.remove(one.id)
-                        }}
-                      >
-                        Delete
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        className="settings-icon-btn"
-                        title="Edit"
-                        aria-label={'Edit schedule: ' + title}
-                        disabled={!online || busy || !bots.length}
-                        onClick={() => setOpen({ schedule: one })}
-                      >
-                        <Pencil size={14} />
-                      </button>
-                      <button
-                        type="button"
-                        className="settings-icon-btn"
-                        title={one.paused ? 'Resume' : 'Pause'}
-                        aria-label={(one.paused ? 'Resume schedule: ' : 'Pause schedule: ') + title}
-                        // Pausing is on this computer alone, so it works offline too.
-                        disabled={busy || (one.paused && !online)}
-                        onClick={() => void state.pause(one.id, !one.paused)}
-                      >
-                        {one.paused ? <Play size={14} /> : <Pause size={14} />}
-                      </button>
-                      <button
-                        type="button"
-                        className="settings-icon-btn"
-                        title="Delete"
-                        aria-label={'Delete schedule: ' + title}
-                        disabled={busy}
-                        onClick={() => setRemoving(one.id)}
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    </>
-                  )}
-                </span>
-              }
+              one={one}
+              title={title}
+              tooltip={one.text}
+              about={bot?.name}
+              state={state}
+              canEdit={bots.length > 0}
+              onEdit={() => setOpen({ schedule: one })}
             />
           )
         })}
@@ -134,6 +71,99 @@ export function GroupSchedules({ view }: { view: GroupView }) {
       </SettingsGroup>
       {open && <GroupScheduleDialog view={view} state={state} account={listed.account} schedule={open.schedule} onClose={() => setOpen(null)} />}
     </>
+  )
+}
+
+/** One schedule: when it runs, what became of it, and what its owner can do with it. */
+export function ScheduleRow({
+  one,
+  title,
+  tooltip = title,
+  about,
+  state: { busy, online, pause, remove },
+  canEdit,
+  onEdit
+}: {
+  one: Omit<ChannelSchedule, 'botId' | 'text'>
+  title: string
+  tooltip?: string
+  about?: string
+  state: Pick<ChannelSchedulesState, 'busy' | 'online' | 'pause' | 'remove'>
+  canEdit: boolean
+  onEdit: () => void
+}) {
+  const [removing, setRemoving] = useState(false)
+  const now = new Date()
+  const zone = viewerTimeZone()
+  const problem = one.pausedReason ?? (one.paused ? undefined : one.skipped && `Didn’t post ${whenText(one.skipped.at, now, zone)}: ${one.skipped.reason}`)
+  return (
+    <SettingsRow
+      title={<span className="group-schedule-title" title={tooltip}>{title}</span>}
+      description={
+        <>
+          {scheduleTimeText(one.when)}
+          {about && ` · ${about}`}
+          {one.paused ? ' · Paused' : one.nextAt && ` · Next: ${whenText(one.nextAt, now, zone)}`}
+          {problem && <span className="group-schedule-problem settings-status-warn">{problem}</span>}
+        </>
+      }
+      control={
+        <span className="group-responder-actions">
+          {removing ? (
+            <>
+              <button type="button" className="settings-btn" disabled={busy} onClick={() => setRemoving(false)}>
+                Keep
+              </button>
+              <button
+                type="button"
+                className="settings-btn danger"
+                disabled={busy}
+                onClick={() => {
+                  setRemoving(false)
+                  void remove(one.id)
+                }}
+              >
+                Delete
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="settings-icon-btn"
+                title="Edit"
+                aria-label={'Edit schedule: ' + title}
+                disabled={!online || busy || !canEdit}
+                onClick={onEdit}
+              >
+                <Pencil size={14} />
+              </button>
+              <button
+                type="button"
+                className="settings-icon-btn"
+                title={one.paused ? 'Resume' : 'Pause'}
+                aria-label={(one.paused ? 'Resume schedule: ' : 'Pause schedule: ') + title}
+                // Pausing is on this computer alone, so it works offline too.
+                disabled={busy || (one.paused && !online)}
+                onClick={() => void pause(one.id, !one.paused)}
+              >
+                {one.paused ? <Play size={14} /> : <Pause size={14} />}
+              </button>
+              <button
+                type="button"
+                className="settings-icon-btn"
+                title="Delete"
+                aria-label={'Delete schedule: ' + title}
+                disabled={busy}
+                onClick={() => setRemoving(true)}
+              >
+                <Trash2 size={14} />
+              </button>
+            </>
+          )}
+        </span>
+      }
+    />
   )
 }
 

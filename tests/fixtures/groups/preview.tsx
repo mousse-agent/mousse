@@ -103,6 +103,10 @@ if (mode.startsWith('bot')) {
     { ...base, id: 's-3', text: 'Any new bug reports?', when: { days: [0, 1, 2, 3, 4, 5, 6], time: '18:30', timeZone: 'Europe/Berlin' }, nextAt: at(20), skipped: { at: at(-4), reason: 'The Group could not be reached.' } }
   ])
 }
+if (mode.startsWith('bot'))
+  sampleSchedules.state.rollups.set('general', [
+    { id: 'r-1', revision: '1', instanceId: 'openai', model: 'mini', when: { days: [1, 2, 3, 4, 5], time: '17:00', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }, paused: false, nextAt: new Date(now + 23 * 36e5).toISOString() }
+  ])
 useGroupSection.setState({ section: (params.get('part') ?? 'general') as GroupSection })
 // `settings` with part=people, bots, permissions or advanced opens that part, with every control offered.
 if (mode === 'settings') {
@@ -137,7 +141,7 @@ Object.assign(window, {
         if (asked && method === 'groups.hosted.state') return { available: false, linked: false, groupsOwner: 'sample', recoveryScope: '', displayName: '' }
         if (asked && method === 'groups.capabilities') return { capabilities: ['groups.list', ...asked.offered] }
         if (asked?.offered.includes(method as never)) return asked.request(method, input)
-        if (method.startsWith('groups.schedules.')) return sampleSchedules.request(method, input)
+        if (method.startsWith('groups.schedules.') || method.startsWith('groups.rollups.schedule')) return sampleSchedules.request(method, input)
         if (method === 'groups.responders.list' && asked) return sampleBots.request(method, input)
         if (chat && method.startsWith('groups.')) return chat.request(method, input)
         if (method === 'groups.bots.notes') return { bots: [] }
