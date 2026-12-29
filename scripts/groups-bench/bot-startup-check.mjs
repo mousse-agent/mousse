@@ -9,7 +9,7 @@
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { Desktop } from './desktop.mjs'
 import { NativeDevice } from './device.mjs'
@@ -123,14 +123,25 @@ async function as(groupName, who, act) {
   }
 }
 
+/**
+ * Before the app starts: the stand-in as a model of an API provider. A local model names only its own threads, so Mousse
+ * never answers in a Group with one.
+ */
+function offerModel() {
+  writeFileSync(join(desktop.data, 'pi-catalog-cache.json'), JSON.stringify({ version: 1, piVersion: '9.9.9', checkedAt: Date.now(), providers: { moonshotai: [{
+    id: model.model, name: 'Bench model', api: 'openai-completions', provider: 'moonshotai', baseUrl: model.url + '/v1', reasoning: false, input: ['text'],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 32_000, maxTokens: 1024
+  }] } }))
+}
+
 async function connectModel() {
-  const connected = await desktop.request('providers.local.connect', { address: model.url })
-  must(connected?.ok, `providers.local.connect failed: ${JSON.stringify(connected)}`)
+  const instanceId = await desktop.js(`window.mousse.providers.instances.add({ driver: 'pi', config: { provider: 'moonshotai' } }).then((added) => window.mousse.providers.instances.setSecret(added.instanceId, 'made-up-key').then(() => added.instanceId))`)
+  must(instanceId, 'the app added no provider for the model stand-in')
   const choices = await until('the loopback model is pickable for bots', 15_000, async () => {
     const res = await desktop.request('bots.model.choices', {})
-    const entry = res?.providers?.find((p) => p.instanceId === `pi:${connected.providerId}` || p.id === connected.providerId)
-    const chosen = entry?.models?.find((m) => m.id === model.model)
-    return entry && chosen ? { instanceId: entry.instanceId, model: chosen.id } : undefined
+    const entry = res?.providers?.find((p) => (p.instanceId ?? p.id) === instanceId)
+    const chosen = entry?.models.find((m) => m.id === model.model)
+    return chosen ? { instanceId, model: chosen.id } : undefined
   })
   return choices
 }
@@ -161,6 +172,7 @@ async function runDefaultScenario() {
     await server.prepare()
     desktop = new Desktop({ home: place('mina'), log: log('app'), keyring })
     minaGroups = await desktop.makeProfile()
+    offerModel()
     const keys = { mina: await server.keygen('mina.key'), jo: await server.keygen('jo.key'), sam: await server.keygen('sam.key') }
     const { group } = await server.makeGroup({ name: GROUP, owner: 'Mina', ownerKey: 'mina.key', member: 'Jo', memberPublicKey: keys.jo })
     await server.cli(server.data, 'mina.key', group, 'apply', await server.cli('op'), '2', 'member', 'Sam', keys.sam)
@@ -172,7 +184,8 @@ async function runDefaultScenario() {
     try {
       const info = await mina.group(GROUP)
       groupId = info.groupId
-      const member = (name) => info.members.find((m) => m.name === name).memberId
+      const { members } = await mina.request('groups.info', { groupId })
+      const member = (name) => members.find((m) => m.name === name).memberId
       ;({ channelId: designId } = await mina.request('groups.channels.create', { groupId, opId: id(), expectedRevision: info.revision, name: 'design', memberIds: [member('Mina'), member('Jo'), member('Sam')], botIds: [] }))
     } finally {
       await mina.stop()
@@ -305,19 +318,7 @@ async function runSplitReplyScenario() {
     await server.prepare()
     desktop = new Desktop({ home: place('mina'), log: log('app'), keyring })
     minaGroups = await desktop.makeProfile()
-    const profileRoot = dirname(minaGroups)
-    mkdirSync(join(profileRoot, 'integrations'), { recursive: true })
-    writeFileSync(join(profileRoot, 'integrations', 'mcp.json'), JSON.stringify({
-      servers: {
-        'bench-note': {
-          id: 'bench-note',
-          name: 'bench-note',
-          command: process.execPath,
-          args: [join(root, 'scripts/groups-bench/bench-mcp.mjs'), toolLog],
-          enabled: true
-        }
-      }
-    }, null, 2))
+    offerModel()
     await server.keygen('mina.key')
     const [group] = (await server.cli(server.data, 'mina.key', 'create', await server.cli('op'), GROUP, 'Mina')).split(' ')
     must(/^[0-9a-f]{32}$/.test(group), `server CLI gave no Group id: ${group}`)
@@ -336,8 +337,16 @@ async function runSplitReplyScenario() {
     await desktop.openChannel(GROUP, 'general')
     await until('the app accepts the keyring and writes message-cache/key', 15_000, () => existsSync(join(minaGroups, 'message-cache', 'key')) || undefined)
     assertKeyringAccepted()
-    await desktop.request('mcp.listServers', {})
-    await desktop.request('mcp.listTools', { serverId: 'bench-note' })
+    const added = await desktop.request('mcp.create', {
+      name: 'bench-note',
+      scope: 'global',
+      transport: 'stdio',
+      command: process.execPath,
+      args: [join(root, 'scripts/groups-bench/bench-mcp.mjs'), toolLog],
+      enable: true
+    })
+    const tools = await desktop.js(`window.mousse.mcp.listTools(${JSON.stringify(added.server.id)})`)
+    must(tools.some((tool) => JSON.stringify(tool).includes('bench_note')), `the local MCP server offers no bench_note: ${JSON.stringify(tools).slice(0, 300)}`)
   }, { stops: true })
 
   await check('owner asks in solo Group: one tool call, two split replies, nothing in private chat', async () => {
