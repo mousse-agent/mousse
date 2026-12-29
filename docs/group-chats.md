@@ -262,12 +262,16 @@ choose on this computer. The messages go to that model's provider on your accoun
 posted or kept, and it is gone when you close Channel info. Making one marks nothing as read.
 
 The **+** beside **Rollup** posts one at set times instead, as a [channel schedule](#channel-schedules): in the channel,
-as your message, for everyone who can read it. It starts with "Scheduled summary", how many messages it covers and which
-model wrote it, and mentions nobody: a quoted "@name" loses its "@". Each one goes on after the messages the last one
+as your message, for everyone who can read it. It starts with "Scheduled summary", the time it was due, how many messages it
+covers and which model wrote it, and mentions nobody: a quoted "@name" loses its "@". Each one goes on after the messages the last one
 covered. Nothing is posted when nobody wrote since.
 Summaries leave out every scheduled summary, whichever schedule or member posted it, so they never summarize each other.
-They know one by its first line (`summaryLine.ts`): a message somebody starts with exactly that line is left out too.
-One that only quotes it further down is not. Your right to read and post is checked when it
+They know one by its whole format (`summaryFormat.ts`): the heading with its time, the text, and a last line that ends the
+summary for the same time. A message with only that heading, or one that quotes a summary, is read like any other. One that
+copies the complete format is left out. This only prevents loops: it proves nothing about who wrote a message, and gives
+or takes no right.
+
+Your right to read and post is checked when it
 starts and again when the summary is written. The words are saved, closed by the OS vault, before they are sent
 (`src/mms/groups/rollups/ScheduledRollups.ts`), so another try sends the same ones and never posts twice.
 

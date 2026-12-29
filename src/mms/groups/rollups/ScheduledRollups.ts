@@ -8,7 +8,7 @@ import { ensurePrivateDirectory } from '../../data/privateAcl'
 import type { SecretCodec } from '../../providers/secretCodec'
 import { refusal } from '../bots/responderWire'
 import type { ChannelRollups } from './ChannelRollups'
-import { summaryLine } from './summaryLine'
+import { scheduledSummary } from './summaryFormat'
 
 export interface ScheduledRollupsDeps {
   rollups: Pick<ChannelRollups, 'create'>
@@ -54,7 +54,7 @@ export class ScheduledRollups {
     const rollup = await this.deps.rollups.create(request, this.over.signal, { after: progress.through, still })
     if ('nothing' in rollup) return { nothing: true }
     const { messages, partial, through } = rollup
-    const text = `${summaryLine({ ...names, messages, partial, model: label })}\n\n${rollup.text}`
+    const text = scheduledSummary({ ...names, messages, partial, model: label, at: new Date(at) }, rollup.text)
     this.save(jobId, { ...progress, pending: { at, text, through } })
     return { text }
   }
