@@ -4,6 +4,7 @@ import { validDraftInput } from './private/drafts'
 import { GROUP_HISTORY_LIMIT } from '../../shared/groupHistory'
 import {
   isGroupMessageText as text,
+  isReadGroupMessageText as readText,
   GROUP_CHAT_METHODS,
   GROUP_SENT_IDS,
   type GroupBotCalls,
@@ -82,7 +83,7 @@ const summary = {
   role,
   membersCanAddChannels: flag,
   membersCanInvite: flag,
-  channels: list(exact(channelSummary, channelSummaryOpt), 'channelId')
+  channels: list(exact(channelSummary, channelSummaryOpt), 'channelId', ANY)
 }
 const discoveredSummary = exact({
   ...group,
@@ -144,8 +145,9 @@ const bot = exact(
   { botId: id, name, ownerMemberId: id, online: flag },
   { look, inactive: (v) => v === true }
 )
-const messageFields = { messageId: id, sequence, memberId: id, text }
-const messageDetails = { botId: id, mentions: list(id, undefined, 32) }
+// What is read back is taken at any size: a newer writer may send more than this one does (`sendFields` keeps its limits).
+const messageFields = { messageId: id, sequence, memberId: id, text: readText }
+const messageDetails = { botId: id, mentions: list(id, undefined, ANY) }
 const message = exact(messageFields, messageDetails)
 const askSent = { clientMessageIds: list(id, undefined, GROUP_SENT_IDS) }
 // Client operation tokens: 1-128 ASCII letters, digits or `-_:.` (the child's journal key).
@@ -352,7 +354,7 @@ const editInputs = {
 const editOutputs = {
   'groups.invite': (v: unknown) => memberInvite(v) || revision(v),
   'groups.pending.list': exact(
-    { ...group, requests: list(exact({ requestId: id, displayName: name, comparison: hex, expires: millis }), 'requestId', 16) },
+    { ...group, requests: list(exact({ requestId: id, displayName: name, comparison: hex, expires: millis }), 'requestId', ANY) },
     { next: id }
   ),
   'groups.pending.decide': revision,
@@ -442,8 +444,8 @@ const serverOutputs = {
         ...group,
         group: id,
         memberId: id,
-        devices: list(exact({ deviceId: id, current: flag, revoked: flag }, { addedAt: millis }), 'deviceId', 64),
-        requests: list(exact({ requestId: id, comparison: hex, expires: millis }), 'requestId', 64)
+        devices: list(exact({ deviceId: id, current: flag, revoked: flag }, { addedAt: millis }), 'deviceId', ANY),
+        requests: list(exact({ requestId: id, comparison: hex, expires: millis }), 'requestId', ANY)
       },
       { next: id, server: fingerprint }
     )(v) ||
@@ -498,7 +500,7 @@ const transferInputs = {
 } satisfies Record<keyof GroupTransferCalls, Rule>
 const transferOutputs = {
   'groups.transfer.offer': transferOfferResult,
-  'groups.transfer.pending': exact({ ...group, offers: list(pendingTransferOffer, 'transferId', 64) }),
+  'groups.transfer.pending': exact({ ...group, offers: list(pendingTransferOffer, 'transferId', ANY) }),
   'groups.transfer.accept': exact({
     ...op,
     ...group,
@@ -552,7 +554,7 @@ export const methods = Object.keys(inputs) as GroupMethod[]
 const outputs: Record<GroupMethod, Rule> = {
   'groups.server.review': exact({ candidateId: hex, host, fingerprint, network: n => n === 'public' || n === 'private', expires: millis }),
   'groups.server.trust': exact({ state: s => s === 'trusted' }),
-  'groups.list': exact({ groups: list((v) => exact(summary)(v) || discoveredSummary(v) || unreachableSummary(v), 'groupId') }, { next: cursor }),
+  'groups.list': exact({ groups: list((v) => exact(summary)(v) || discoveredSummary(v) || unreachableSummary(v), 'groupId', ANY) }, { next: cursor }),
   'groups.info': exact({
     ...summary,
     retentionDays: size,
@@ -711,15 +713,15 @@ function validTransfer(method: keyof GroupTransferCalls, input: unknown, value: 
 }
 
 /** A watch covers every channel of its Group that the member may read. */
-export const validWatchInput = exact({ ...group, channelIds: (v) => list(id)(v) && (v as unknown[]).length > 0 }, { shown: (v) => v === true }) as (
+export const validWatchInput = exact({ ...group, channelIds: (v) => list(id, undefined, ANY)(v) && (v as unknown[]).length > 0 }, { shown: (v) => v === true }) as (
   value: unknown
 ) => value is GroupWatchInput
 // Newer clients (mousse-spaces #58) tag each watch: a decimal string unique within the process.
 const watchTag = { watchId: (v: unknown) => typeof v === 'string' && /^[1-9]\d{0,19}$/.test(v) }
 const watchAck = exact(
-  { ...group, channels: list(exact({ channelId: id, head: count }, { maxRead: count, floor: count }), 'channelId') },
+  { ...group, channels: list(exact({ channelId: id, head: count }, { maxRead: count, floor: count }), 'channelId', ANY) },
   // `private`: this Group has private conversations on this watch. Whether one may be read is asked of each call anyway.
-  { ...watchTag, revision: count, private: (v) => v === true, notLive: exact({ channelIds: (v) => list(id)(v) && (v as unknown[]).length > 0, reason: (v) => v === 'server_update' }) }
+  { ...watchTag, revision: count, private: (v) => v === true, notLive: exact({ channelIds: (v) => list(id, undefined, ANY)(v) && (v as unknown[]).length > 0, reason: (v) => v === 'server_update' }) }
 )
 /** The client's `groups.watch` reply: the same Group, and every channel asked for, covered or named as not live. */
 export function validWatchAck(input: GroupWatchInput, value: unknown): value is { groupId: string; channels: { channelId: string; head: string; maxRead?: string; floor?: string }[]; watchId?: string; revision?: string; notLive?: GroupNotLive } {
@@ -759,10 +761,10 @@ export const validUnwatchReply = (groupId: string, value: unknown): value is { g
 const changes: Rule[] = [
   exact(
     { ev: (v) => v === 'groups.changed', ...channel, reason: (v) => v === 'message', head: count },
-    { ...watchTag, mentions: list(id, undefined, 32), messageId: id }
+    { ...watchTag, mentions: list(id, undefined, ANY), messageId: id }
   ),
   exact({ ev: (v) => v === 'groups.changed', ...channel, reason: (v) => v === 'read', maxRead: count }, watchTag),
-  exact({ ev: (v) => v === 'groups.changed', ...group, reason: (v) => v === 'revision', revision: count }, { ...watchTag, channelsAdded: list(id), channelsRemoved: list(id) }),
+  exact({ ev: (v) => v === 'groups.changed', ...group, reason: (v) => v === 'revision', revision: count }, { ...watchTag, channelsAdded: list(id, undefined, ANY), channelsRemoved: list(id, undefined, ANY) }),
   // Retention removed messages up to `floor` before they were pushed.
   exact({ ev: (v) => v === 'groups.changed', ...channel, reason: (v) => v === 'reset', cause: (v) => v === 'floor', floor: count }, watchTag),
   exact({ ev: (v) => v === 'groups.changed', ...group, reason: (v) => v === 'ended', error: (v) => typeof v === 'string' && endCodes.has(v) }, watchTag)

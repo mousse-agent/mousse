@@ -320,3 +320,24 @@ describe('Multi-device & read-sync validation', () => {
     }
   })
 })
+
+describe('what is read back, at any size', () => {
+  const ids = (n: number, digit: string) => Array.from({ length: n }, (_, i) => digit.repeat(24) + i.toString(16).padStart(8, '0'))
+
+  it('takes a message longer than 16K with more than 32 mentions, though a send keeps both limits', () => {
+    const long = { ...message, text: 'x'.repeat(40_000), botId: botA, mentions: ids(40, 'f') }
+    expect(validReply('groups.open', channel, { ...channel, head: message.sequence, messages: [long] })).toBe(true)
+    expect(watchEvent({ ev: 'groups.changed', ...channel, reason: 'message', head: '9', mentions: ids(40, 'f') })).not.toBeNull()
+    // What this computer writes stays within what every reader takes until all of them read more.
+    expect(validInput('groups.send', { ...send, text: long.text })).toBe(false)
+    expect(validInput('groups.send', { ...send, mentions: ids(33, 'f') })).toBe(false)
+  })
+
+  it('takes a Group with more than 256 channels, and a watch of all of them', () => {
+    const channels = ids(300, 'c').map((channelId, i) => ({ ...general, channelId, name: `c${i}`, isGeneral: i === 0 }))
+    expect(validReply('groups.list', {}, { groups: [{ ...summary, channels }] })).toBe(true)
+    const channelIds = channels.map((c) => c.channelId)
+    const watch = { groupId, channels: channelIds.map((channelId) => ({ channelId, head: '1' })) }
+    expect(validWatchAck({ groupId, channelIds }, watch)).toBe(true)
+  })
+})
