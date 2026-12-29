@@ -26,6 +26,8 @@ import { canSendText, draftMentions, draftReply, draftText, MAX_MENTIONS, mentio
 import { parseWireBotLook } from './groupBotLooks'
 import { removeUnsent } from './UnsentGroupMessages'
 import { useAskPrivately, useKeptDrafts, useNewPrivate, useUnderMessages } from './PrivateConversations'
+import { GroupReactionBadges, useGroupReactions, type RowReactions } from './GroupReactions'
+import { BotReactionBar } from '../bots/BotReactions'
 import { GroupQuestionCard, groupQuestionsOf, type GroupQuestions } from './GroupQuestionCard'
 import '../../styles/bots.css'
 import '../../styles/botTag.css'
@@ -143,7 +145,8 @@ function GroupMessageRow({
   chat,
   chatKey,
   under,
-  branches
+  branches,
+  reactions
 }: {
   groupId: string
   channelId: string
@@ -166,6 +169,8 @@ function GroupMessageRow({
   under?: ReactNode
   /** The conversations that branch off here, from the bubble's own edge. */
   branches?: ReactNode
+  /** Absent where nobody can react: in a private conversation, or without a client and server that keep reactions. */
+  reactions?: RowReactions
 }) {
   const [stepsOpen, setStepsOpen] = useState(false)
   const bubble = useRef<HTMLDivElement>(null)
@@ -201,29 +206,54 @@ function GroupMessageRow({
     </button>
   )
 
+  // Until this message's reactions were read it is not known whether its server keeps any.
+  const reacted = outgoing ? undefined : reactions?.of(message.messageId)
+  const mine = reacted?.find((r) => r.memberIds.includes(group.myMemberId))?.emoji
+  const react = (emoji: string | null) => reactions?.react(message.messageId, emoji)
+  // After a pick the bar goes, and stays gone while the pointer stays on the message; the focus goes to the bubble.
+  const [quiet, setQuiet] = useState(false)
+  const reactionBar = reacted && (
+    <BotReactionBar
+      current={mine}
+      onReact={react}
+      onPicked={() => {
+        setQuiet(true)
+        bubble.current?.focus({ preventScroll: true })
+      }}
+      onFocus={() => setQuiet(false)}
+    />
+  )
+  const badges = !!reacted?.length && (
+    <GroupReactionBadges reactions={reacted} mine={mine} nameOf={memberName} onReact={react} />
+  )
+  const unquiet = quiet ? () => setQuiet(false) : undefined
+
   if (isOwn) {
     const sending = outgoing?.state === 'queued'
     return (
       <article
-        className={`chat-participant-message from-person bot-you${starts ? ' is-group-start' : ''}`}
+        className={`chat-participant-message from-person bot-you${starts ? ' is-group-start' : ''}${quiet ? ' is-react-quiet' : ''}`}
         data-message-id={message.messageId}
         data-row={rowKey}
+        onMouseLeave={unquiet}
       >
         <div className="bot-you-line">
           <span className="bot-you-actions">
+            {reactionBar}
             <CopyButton text={text} />
             {canReply && !outgoing && <ReplyButton onReply={reply} />}
             {askPrivately}
             {bringIt}
           </span>
           <div className="bot-you-content">
-            <div ref={bubble} data-mousse="user-message" className="bot-you-bubble">
+            <div ref={bubble} tabIndex={reactionBar ? -1 : undefined} data-mousse="user-message" className="bot-you-bubble">
               <div className="group-message-text" dir="auto">
                 <WithSentQuotes text={text} render={plainWords} />
               </div>
               {!!mentions?.length && <MentionChips mentions={mentions} group={group} />}
               {at ? <BubbleTime at={at} pending={sending} /> : sending && <SendingIcon />}
             </div>
+            {badges}
             {branches && <div className="group-branches-off">{branches}</div>}
           </div>
         </div>
@@ -245,12 +275,13 @@ function GroupMessageRow({
 
   return (
     <article
-      className={`chat-participant-message from-agent bot-message${senderLook ? ' is-from-bot' : ''}${starts ? ' is-group-start' : ''}`}
+      className={`chat-participant-message from-agent bot-message${senderLook ? ' is-from-bot' : ''}${starts ? ' is-group-start' : ''}${quiet ? ' is-react-quiet' : ''}`}
       data-message-id={message.messageId}
       data-row={rowKey}
       style={fromStyle}
       onMouseEnter={clampTools}
       onFocus={clampTools}
+      onMouseLeave={unquiet}
     >
       <div className="bot-from-row">
         {ends ? (
@@ -295,8 +326,8 @@ function GroupMessageRow({
               </div>
             )}
           </div>
-          {/* Reactions are omitted because the Spaces engine has no reaction operation yet. */}
           <span ref={tools} className="bot-message-tools">
+            {reactionBar}
             <span className="bot-message-actions">
               <ReadAloudButton
                 speechKey={`group:${groupId}:${channelId}:${message.messageId}`}
@@ -310,6 +341,7 @@ function GroupMessageRow({
           </span>
         </div>
       </div>
+      {badges}
       {branches && <div className="group-branches-off">{branches}</div>}
       {under}
     </article>
@@ -596,6 +628,7 @@ export function GroupTranscript({
   bring,
   under,
   replies,
+  reactions,
   lead,
   label = '#' + channel.name + ' messages'
 }: {
@@ -612,6 +645,7 @@ export function GroupTranscript({
   under?: UnderMessage
   /** Conversations about a message, which branch off right under it. */
   replies?: UnderMessage
+  reactions?: RowReactions
   /** Before the first message. */
   lead?: ReactNode
   label?: string
@@ -715,6 +749,7 @@ export function GroupTranscript({
                 bring={bring}
                 under={under?.(message)}
                 branches={replies?.(message)}
+                reactions={reactions}
               />
             </Fragment>
           )
@@ -934,6 +969,7 @@ export function GroupConversation({
       stop()
     }
   }, [chat, view, id])
+  const reactions = useGroupReactions(chat, view, history?.messages)
   const ask = useAskPrivately(chat, view)
   const own = useUnderMessages(view, undefined, history?.messages, ask, chat)
   const privacy = useNewPrivate(chat, view)
@@ -962,6 +998,7 @@ export function GroupConversation({
         onAskPrivately={askPrivately}
         under={under}
         replies={own.replies}
+        reactions={reactions}
       />
       {own.rest}
       {(status !== 'ready' || live === 'reconnecting' || live === 'full' || notLive) && (

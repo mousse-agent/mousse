@@ -842,12 +842,59 @@
 .group-replies-faces > small {
   margin-left: 4px;
 }
-/* The message's own buttons stay beside the bubble, not beside what branches off it. */
+/* Reactions: a row of counts under the bubble, over its lower edge by as much as leaves its time free. */
+.group-reactions {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-width: 100%;
+  margin-top: -8px;
+  padding: 0 10px;
+}
+.bot-message > .group-reactions {
+  margin: -4px 0 0 50px;
+}
+.group-reaction {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 10px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  background: var(--surface-elevated, #2e2f38);
+  box-shadow: 0 0 0 2px var(--bg-primary, #000);
+}
+.group-reaction[aria-pressed='true'] {
+  color: var(--text-primary);
+  background: color-mix(in srgb, rgb(var(--accent-rgb)) 26%, var(--surface-elevated, #2e2f38));
+}
+.group-reaction:hover,
+.group-reaction:focus-visible {
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--text-secondary) 22%, var(--surface-elevated, #2e2f38));
+}
+.bot-you-bubble:focus {
+  outline: none;
+}
+/* The message's own buttons stay beside the bubble, not beside what is under it. */
+.bot-you-line:has(.group-reactions) > .bot-you-actions {
+  margin-bottom: 16px;
+}
 .bot-you-line:has(.group-branches-off) > .bot-you-actions {
   margin-bottom: 30px;
 }
 .bot-you-line:has(.group-replies + .group-replies) > .bot-you-actions {
   margin-bottom: 56px;
+}
+.bot-you-line:has(.group-reactions):has(.group-branches-off) > .bot-you-actions {
+  margin-bottom: 50px;
+}
+.bot-you-line:has(.group-reactions):has(.group-replies + .group-replies) > .bot-you-actions {
+  margin-bottom: 76px;
 }
 .group-exact-step {
   display: block;
