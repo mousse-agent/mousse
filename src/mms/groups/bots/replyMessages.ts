@@ -9,7 +9,7 @@ export const SEVERAL_MESSAGES = `To send more than one message, put a line with 
 const MOST = 10
 
 /** One message as a Group takes it: cut at a whole character when it is too long. */
-function fitted(message: string): string {
+export function fitted(message: string): string {
   const text = Buffer.from(message.trim(), 'utf8').toString('utf8')
   if (!groupMessageTooLong(text)) return text
   const cut = new TextDecoder().decode(Buffer.from(text, 'utf8').subarray(0, 16 * 1024 - 8), { stream: true })

@@ -2086,6 +2086,12 @@ export class MmsProfileServices {
       groups: this.groups,
       models: responderModels(harness),
       turn: this.personalBots ? (question, signal) => this.personalBots!.answerInGroup(question, signal) : undefined,
+      asks: async () => {
+        const listed = await this.groups.listed()
+        // Nothing listed means the client did not start. Reading on as if it passed nothing on would skip what bots asked.
+        if (!listed.length) throw new DomainRpcError('unavailable', 'Group request could not be completed')
+        return listed.includes('groups.bots.asks')
+      },
       recoverPersonal: this.personalBots ? async (groupId, botId, signal) => {
         const session = await this.groups.permissionSession(groupId, signal)
         if (!session?.still() || !session.rights) return

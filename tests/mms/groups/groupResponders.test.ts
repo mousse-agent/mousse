@@ -24,7 +24,7 @@ const settled = async () => {
   for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve))
 }
 
-type Row = { cursor: string; channelId: string; messageId: string; memberId: string; sequence: string; text: string }
+type Row = { cursor: string; channelId: string; messageId: string; memberId: string; sequence: string; text: string; from?: string; askerId?: string }
 
 /** A Group's server and the client in front of it, with the rules of mousse-spaces 62fa867f that a bot meets. */
 class FakeGroup {
@@ -52,6 +52,9 @@ class FakeGroup {
   bots = new Map<string, string>()
   journal = new Map<string, { botId: string; request: string }>()
   feed: (Row & { botId: string })[] = []
+  /** The client passes on what one bot asks another. */
+  asks = false
+  asksKnown = true
   started = new Set<string>()
   posted = new Map<string, { channelId: string; text: string }>()
   asked: { op: string; input: Record<string, unknown> }[] = []
@@ -66,9 +69,9 @@ class FakeGroup {
   changed() {
     this.tell({ groupId: GROUP, reason: 'revision', revision: String(++this.revision) })
   }
-  mention(botId: string, memberId: string, text: string, channelId = HELP) {
+  mention(botId: string, memberId: string, text: string, channelId = HELP, by: { from?: string; askerId?: string } = {}) {
     const n = this.feed.length + 1
-    this.feed.push({ botId, cursor: String(n), channelId, messageId: hex(1000 + n), memberId, sequence: String(n), text })
+    this.feed.push({ botId, cursor: String(n), channelId, messageId: hex(1000 + n), memberId, sequence: String(n), text, ...by })
     this.tell({ groupId: GROUP, channelId, reason: 'message', head: String(n), mentions: [botId], messageId: hex(1000 + n) })
   }
   removeBot(botId: string) {
@@ -131,9 +134,12 @@ class FakeGroup {
         const page = { groupId: GROUP, botId: input.botId, start: '0', head, mentions: [] as Row[] }
         if (!this.started.has(input.botId)) return this.started.add(input.botId), page
         page.mentions = this.feed
-          .filter((row) => row.botId === input.botId && BigInt(row.cursor) > BigInt(input.after ?? '0'))
+          .filter((row) => (input.bots || !row.from) && row.botId === input.botId && BigInt(row.cursor) > BigInt(input.after ?? '0'))
           .slice(0, 12)
-          .map(({ botId: _, ...row }) => this.allowed === undefined ? row : { ...row, allowed: this.permits(row.memberId) })
+          .map(({ botId: _, from, ...rest }) => {
+            const row = { ...rest, ...(from ? { botId: from } : {}) }
+            return this.allowed === undefined ? row : { ...row, allowed: this.permits(row.memberId) && this.permits(row.askerId ?? row.memberId) }
+          })
         return page
       }
       case 'groups.bots.reply.status':
@@ -146,10 +152,27 @@ class FakeGroup {
         if (before && before.text !== input.text) throw no('id_conflict')
         if (!before && this.help.adminsOnly) throw no('access_denied')
         this.posted.set(input.opId, { channelId: input.channelId, text: input.text })
+        if (!before) this.pass(input)
         return { messageId: hex(9000), sequence: '1' }
       }
     }
     throw no('unsupported')
+  }
+
+  /** Which bots each person's message reached, by that message: the server starts none of them twice for it. */
+  private reached = new Map<string, Set<string>>()
+  private roots = new Map<string, string>()
+  private pass({ botId, channelId, replyTo, text, mentions = [] }: Record<string, any>) {
+    const asked = this.feed.find((row) => row.messageId === replyTo)!
+    const root = this.roots.get(replyTo) ?? replyTo
+    const reached = this.reached.get(root) ?? new Set<string>([botId])
+    this.reached.set(root, reached)
+    for (const to of mentions as string[]) {
+      if (reached.has(to)) continue
+      reached.add(to)
+      this.roots.set(hex(1001 + this.feed.length), root)
+      this.mention(to, ME, text, channelId, { from: botId, askerId: asked.askerId ?? asked.memberId })
+    }
   }
 
   readonly service = {
@@ -194,7 +217,11 @@ const open = (rights: GroupRespondersDeps['rights'] | null = checked, personal?:
       list: () => offers,
       reply: (settings, text, signal) => (requests.push({ settings, text, signal }), think(text, signal))
     },
-    codec: () => vault
+    codec: () => vault,
+    asks: async () => {
+      if (!group.asksKnown) throw no('unavailable')
+      return group.asks
+    }
   })
   running.push(responders)
   responders.start()
@@ -561,6 +588,20 @@ it('gives a personal bot its tools only when its owner asks, and posts each of i
   }])
   expect(requests).toHaveLength(1)
   expect(group.texts()).toEqual(['answer to from Ann', 'looked up mine', 'done'])
+})
+
+it.each([['me', ME], ['someone else', ANN]])("gives no tools to another bot of mine, asked by %s", async (_, askerId) => {
+  const { botId, asked } = await withTools(async () => 'with tools')
+  const other = hex(405)
+  group.asks = true
+  group.bots.set(other, 'Beta')
+  group.help.botIds.push(other)
+  group.changed()
+  await settled()
+  group.mention(botId, ME, 'q', HELP, { from: other, askerId })
+  await settled()
+  expect(asked).toEqual([])
+  expect(group.texts()).toEqual(['answer to q'])
 })
 
 it('says that the owner reads alone only while nobody else is in the Group, and stops when someone joins', async () => {
@@ -1621,4 +1662,126 @@ it('fails closed when sealed files exist and the vault is unavailable', async ()
   vault.osProtected = () => false
   expect((await responders.list(place)).bots.find((b) => b.botId === botId)).toBeUndefined()
   await expect(responders.save(change({ botId, name: 'Orphan', opId: 'adopt-locked' }))).rejects.toMatchObject({ code: 'storage_unavailable' })
+})
+
+// One bot asks another by its tag.
+const three = async (responders: GroupResponders) => {
+  group.asks = true
+  const made: string[] = []
+  for (const name of ['Alpha', 'Beta', 'Gamma']) made.push((await responders.save(change({ opId: name, name }))).botId)
+  return made as [string, string, string]
+}
+const replies = () => group.asked.filter(({ op }) => op === 'groups.bots.reply').map(({ input }) => input)
+
+it('passes a question from bot to bot, and ends when it comes back to one that had its turn', async () => {
+  const responders = open()
+  const [a, b, c] = await three(responders)
+  const next: Record<string, string> = { Alpha: b, Beta: c, Gamma: a }
+  think = async () => `over to <@${next[requests.at(-1)!.settings.name]}>`
+  group.mention(a, ANN, 'q')
+  await settled()
+  await settled()
+  expect(askedBots()).toEqual(['Alpha', 'Beta', 'Gamma'])
+  expect(requests.map(({ text }) => text)).toEqual(['q', 'over to @Beta', 'over to @Gamma'])
+  expect(replies().map(({ text, mentions }) => [text, mentions])).toEqual([['over to @Beta', [b]], ['over to @Gamma', [c]], ['over to @Alpha', [a]]])
+  expect(group.feed.map(({ from, askerId }) => [from, askerId])).toEqual([[undefined, undefined], [a, ANN], [b, ANN]])
+  // Told again, as after a reconnect, and after a restart.
+  group.tell({ groupId: GROUP, channelId: HELP, reason: 'message', head: '3' })
+  await settled()
+  responders.stop()
+  open()
+  await settled()
+  expect(requests).toHaveLength(3)
+  expect(group.texts()).toHaveLength(3)
+})
+
+it('asks no bot by a plain name, its own tag, an unknown tag or one outside the channel', async () => {
+  const responders = open()
+  const [a, b, c] = await three(responders)
+  group.help.botIds = [a, b]
+  group.changed()
+  await settled()
+  think = async () => `@Beta <@${a}> <@${hex(999)}> <@${c}>`
+  group.mention(a, ANN, 'q')
+  await settled()
+  expect(replies()).toHaveLength(1)
+  expect(replies()[0]).toMatchObject({ text: '@Beta @Alpha @bot @Gamma' })
+  expect(replies()[0]).not.toHaveProperty('mentions')
+  expect(requests[0].settings.instructions).toContain(`<@${b}> "Beta"`)
+  expect(requests[0].settings.instructions).not.toContain(c)
+})
+
+it('names no bot to a client that does not pass questions on', async () => {
+  const responders = open()
+  const [a, b] = await three(responders)
+  group.asks = false
+  think = async () => `ask <@${b}>`
+  group.mention(a, ANN, 'q')
+  group.mention(b, ME, 'q', HELP, { from: a, askerId: ANN })
+  await settled()
+  expect(askedBots()).toEqual(['Alpha'])
+  expect(requests[0].settings.instructions).toBe('Be kind to beginners')
+  expect(replies().map(({ text, mentions }) => [text, mentions])).toEqual([['ask @Beta', undefined]])
+})
+
+it('waits when it can not tell whether questions are passed on, and then answers once', async () => {
+  const responders = open()
+  const [a, b] = await three(responders)
+  group.asksKnown = false
+  group.mention(b, ME, 'from Alpha', HELP, { from: a, askerId: ANN })
+  await settled()
+  expect(requests).toEqual([])
+  group.asksKnown = true
+  responders.wake()
+  await settled()
+  expect(requests.map(({ text }) => text)).toEqual(['from Alpha'])
+})
+
+it.each<[string, (bots: string[]) => void, string]>([
+  ['the person it began with has no yes', () => undefined, OTHER_ANN],
+  ['the owner of the bot that asks has no yes', () => void group.granted.delete(ME), ANN],
+  ['the person it began with left', () => void group.members.delete(ANN), ANN],
+  ['the bot that asks was removed', ([a]) => void group.bots.delete(a), ANN],
+  ['the bot that asks is no longer in the channel', ([a, b]) => void (group.help.botIds = [b]), ANN]
+])('does not answer another bot when %s', async (_, happens, askerId) => {
+  const responders = open()
+  const bots = await three(responders)
+  happens(bots)
+  group.changed()
+  group.mention(bots[1], ME, 'q', HELP, { from: bots[0], askerId })
+  await settled()
+  expect(requests).toEqual([])
+  expect(group.texts()).toEqual([])
+})
+
+it('drops an answer to another bot when the person it began with loses the yes before it is posted', async () => {
+  const responders = open()
+  const [a, b] = await three(responders)
+  think = async () => {
+    group.granted.delete(ANN)
+    responders.permissionsChanged(GROUP)
+    return 'answer'
+  }
+  group.mention(b, ME, 'q', HELP, { from: a, askerId: ANN })
+  await settled()
+  expect(requests).toHaveLength(1)
+  expect(group.texts()).toEqual([])
+})
+
+it.each(['before', 'after'] as const)('asks the other bot once when the answer is lost %s it was posted', async (lost) => {
+  const responders = open()
+  const [a, b] = await three(responders)
+  think = async () => (requests.at(-1)!.settings.name === 'Alpha' ? `ask <@${b}>` : 'done')
+  group[lost] = (op) => {
+    if (op === 'groups.bots.reply') throw no('unavailable')
+  }
+  group.mention(a, ANN, 'q')
+  await settled()
+  group[lost] = () => undefined
+  responders.stop()
+  open()
+  await settled()
+  await settled()
+  expect(askedBots()).toEqual(['Alpha', 'Beta'])
+  expect(group.texts()).toEqual(['ask @Beta', 'done'])
 })

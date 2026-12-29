@@ -215,7 +215,14 @@ files, private conversations or channel history. Only a personal bot that its ow
 ([below](#tools-of-a-personal-bot)). The picker lists channel bots. Who can ask it is part of the Group, and the
 Group's server checks it before an answer is posted. A bot can appear in #general even when set up for a
 different channel. It answers only in its own channel and only for the people it was given to. **Everyone** never
-reaches into another channel, and is only for people: a bot that writes `@` and a name asks nobody.
+reaches into another channel.
+
+A bot can ask another bot in its channel. It is told which bots are there, each with a tag (`<@bot ID>`), and writing
+that tag in its answer asks that bot (`botAsks.ts`); people see `@` and the name. A name alone asks nobody. The other
+bot gets only that answer, and answers only if both the person whose message began it and the owner of the bot that
+asks may ask it, checked again before it posts. The Group's server starts each bot at most once for one person's
+message, so bots can pass a question on (A to B to C) but never in a circle. This needs a Groups client that offers
+`groups.bots.asks` and a server that has it too; without them a bot's mention asks nobody, as before.
 
 The desktop checks access before asking the model and before posting. A bot needs secure storage on its
 computer. The OS vault protects its settings and any reply waiting to be posted in `groups/responders`.

@@ -5,7 +5,8 @@ import { createSecretCodec, type SecretCodec } from '../../providers/secretCodec
 import type { GroupQuestion } from '../../bots/activation/BotEngine'
 import type { GroupSendGuard, GroupService } from '../GroupService'
 import type { GroupRights } from '../permissions/rights'
-import { messagesOf } from './replyMessages'
+import { askable, askNote, written } from './botAsks'
+import { fitted, messagesOf } from './replyMessages'
 import type { ResponderModels } from './responderModel'
 import { ResponderStore } from './responderStore'
 import { mentionsPage, posted, refusal, registered, runHere, settledReply, validChange, validPause, validPlace, type Kept, type Mention, type Mentions, type SavedAs } from './responderWire'
@@ -33,6 +34,8 @@ export interface GroupRespondersDeps {
   turn?: (question: GroupQuestion, signal: AbortSignal) => Promise<string>
   recoverPersonal?: (groupId: string, botId: string, signal: AbortSignal) => Promise<NonNullable<Kept['personal']> | undefined>
   codec?: () => SecretCodec
+  /** Whether the client passes on what one bot asks another. Throws while that can't be told. */
+  asks?: () => Promise<boolean>
   /** A missing proof holds work. Runner preferences never establish authority. */
   rights?: (groupId: string) => Authority | undefined | Promise<Authority | undefined>
 }
@@ -147,6 +150,9 @@ function untilStopped<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
  *   What came while this computer was away is.
  * - An answer is kept before it is posted, and posted under one operation. After a lost reply or a restart the client
  *   finds it by that and does not post it twice.
+ * - A bot can ask another one by naming it in its answer (`botAsks`). The server passes that on once for each person's
+ *   message, so bots never go round in circles. The other bot answers only while both the person it all began with and
+ *   the owner of the bot that asks may ask it.
  * - A saved follow-up preference never authorizes disclosure to another bot.
  */
 export class GroupResponders {
@@ -892,20 +898,22 @@ export class GroupResponders {
   }
 
   /** A saved or interrupted answer must still have the exact grant it started with. */
-  private async permitted(run: Run, question: Pick<Mention, 'memberId' | 'messageId' | 'cursor'>, textDigest?: string) {
-    const { memberId, messageId } = question
+  private async permitted(run: Run, question: Pick<Mention, 'memberId' | 'messageId' | 'cursor' | 'botId' | 'askerId'>, textDigest?: string) {
+    const { memberId, messageId, botId: from, askerId = memberId } = question
     for (let attempt = 0; attempt < TRIES; attempt++) {
       const { seen } = run
       const access = await this.access(run)
       if (run.seen !== seen) continue
-      if (!mayAsk(access, memberId)) return
+      if (!mayAsk(access, memberId) || !mayAsk(access, askerId)) return
+      // A bot that was removed, or taken out of the channel, asks nothing any more.
+      if (from && !askable(access, run.kept.botId).some((bot) => bot.botId === from && bot.ownerMemberId === memberId)) return
       const authority = await this.authority(run)
       const { groupId, channelId, botId, memberId: hostId, pending } = run.kept
       const old = pending?.messageId === messageId ? pending : undefined
       const still = () => this.alive(run) && run.seen === seen && run.authority === authority && (!checked(authority) || authority.still())
       if (!still()) continue
       if (!run.watching) throw refusal('cannot_check')
-      if (old && (!old.proof || old.cursor !== question.cursor || old.memberId !== memberId || (textDigest && textDigest !== old.proof.textDigest))) return
+      if (old && (!old.proof || old.cursor !== question.cursor || old.memberId !== memberId || old.botId !== from || old.askerId !== question.askerId || (textDigest && textDigest !== old.proof.textDigest))) return
       const hash = textDigest ?? old?.proof?.textDigest
       if (!hash) return
       if (checked(authority)) {
@@ -915,9 +923,19 @@ export class GroupResponders {
         if (!still()) continue
         const row = page.mentions.find(m => m.cursor === question.cursor)
         if (!row || row.channelId !== channelId || row.messageId !== messageId || row.memberId !== memberId ||
+            row.botId !== from || row.askerId !== question.askerId ||
             row.truncated || createHash('sha256').update(row.text).digest('hex') !== hash) return
         if (row.allowed !== true) return
         const { personal } = run.kept
+        const asks = await this.asks()
+        if (!still()) continue
+        const publish = (opId: string, reply: string, current: () => boolean) => {
+          const { text, mentions } = written(reply, access, botId, asks)
+          return this.deps.groups.managed('groups.bots.reply', {
+            groupId, botId, opId, channelId, text: fitted(text), replyTo: messageId, ...(mentions.length ? { mentions } : {})
+          }, { still: current })
+        }
+        const note = asks ? askNote(access, botId, from) : ''
         if (personal) {
           const selected = this.deps.route?.(personal.mousseBotId)
           if (!selected || !this.offered(selected)) throw new NoModel()
@@ -926,18 +944,20 @@ export class GroupResponders {
             const current = this.deps.route?.(personal.mousseBotId)
             return current?.instanceId === instanceId && current.model === model && this.offered(selected)
           }
-          const proof = await this.deps.personal?.(personal, memberId, run.over.signal)
+          const proof = await this.deps.personal?.(personal, askerId, run.over.signal)
           if (!still()) continue
           if (!proof) return
+          // The owner of the bot that asks needs the same yes as the person it asks for.
+          const caller = from ? await this.deps.personal?.(personal, memberId, run.over.signal) : undefined
+          if (!still()) continue
+          if (from && !caller) return
           if (!route()) throw new NoModel()
-          const grant = operation('personal', groupId, channelId, botId, messageId, memberId, access.info.revision, proof.pin, instanceId, model)
+          const grant = operation('personal', groupId, channelId, botId, messageId, memberId, access.info.revision, proof.pin, instanceId, model, ...(from ? [from, askerId, caller!.pin] : []))
           if (old && old.proof?.grant !== grant) return
           run.kept = { ...run.kept, instanceId, model }
           return {
-            still: () => still() && route(), proof: { grant, textDigest: hash }, instructions: proof.instructions,
-            alone: onlyReader(access, hostId),
-            publish: (opId: string, text: string, current: () => boolean) =>
-              this.deps.groups.managed('groups.bots.reply', { groupId, botId, opId, channelId, text, replyTo: messageId }, { still: current })
+            still: () => still() && route(), proof: { grant, textDigest: hash }, instructions: proof.instructions, note, publish,
+            alone: onlyReader(access, hostId)
           }
         }
         const rights = await authority.call('groups.rights.read', { groupId, botId }, run.over.signal)
@@ -946,38 +966,44 @@ export class GroupResponders {
             typeof rights.set !== 'boolean' || !Number.isSafeInteger(rights.version) ||
             String(rights.version) !== access.info.revision) throw refusal('cannot_check')
         if (!rights.set) return
-        const grant = operation('checked', groupId, channelId, botId, messageId, memberId, access.info.revision, String(rights.set))
+        const grant = operation('checked', groupId, channelId, botId, messageId, memberId, access.info.revision, String(rights.set), ...(from ? [from, askerId] : []))
         if (old && old.proof?.grant !== grant) return
         return {
-          still, proof: { grant, textDigest: hash },
-          publish: (opId: string, text: string, current: () => boolean) =>
-            this.deps.groups.managed('groups.bots.reply', { groupId, botId, opId, channelId, text, replyTo: messageId }, { still: current })
+          still, proof: { grant, textDigest: hash }, note, publish
         }
       }
-      if (run.kept.personal) return
+      // That log says nothing of what one bot asks another.
+      if (run.kept.personal || from) return
       const permit = await authority.permit({ groupId, channelId, botId, hostId, memberId, messageId, textDigest: hash }, run.over.signal)
       this.mustLive(run)
       if (!still()) continue
       if (!permit || (old && old.proof?.grant !== permit.grant)) return
-      return { still, proof: { grant: permit.grant, textDigest: hash }, publish: permit.publish }
+      return { still, proof: { grant: permit.grant, textDigest: hash }, note: '', publish: permit.publish }
     }
     throw refusal('unavailable')
+  }
+
+  /** Asked each time: the client can be replaced by another version while Mousse runs. */
+  private async asks(): Promise<boolean> {
+    return (await this.deps.asks?.()) ?? false
   }
 
   private async mentions(run: Run, after?: string): Promise<Mentions> {
     const { groupId, botId } = run.kept
     const { authority } = run
     const guard: GroupSendGuard = { still: () => this.alive(run) && (!checked(authority) || authority.still()) }
+    const bots = await this.asks()
+    this.mustLive(run)
     let reply: unknown
     try {
-      reply = await this.deps.groups.managed('groups.bots.mentions', { groupId, botId, ...(after === undefined ? {} : { after }) }, guard)
+      reply = await this.deps.groups.managed('groups.bots.mentions', { groupId, botId, ...(after === undefined ? {} : { after }), ...(bots ? { bots } : {}) }, guard)
     } catch (error) {
       // Mousse Plus may not know a new bot yet, which passes. A key that is not here does not.
       if (codeOf(error) === 'access_denied' && !runHere(await this.deps.groups.managed('groups.bots.list', { groupId }, guard), groupId).includes(botId)) throw new Lost()
       throw error
     }
     this.mustLive(run)
-    const page = mentionsPage(reply, groupId, botId, after)
+    const page = mentionsPage(reply, groupId, botId, after, bots)
     if (!guard.still()) throw refusal('cannot_check')
     // A personal row without a decision cannot become a fresh question if
     // a grant is added later. Other rows in this page can still be answered.
@@ -997,7 +1023,7 @@ export class GroupResponders {
   /** False when the mention is passed over: nothing is saved then. */
   private async answer(run: Run, mention: Mention): Promise<boolean> {
     this.mustLive(run)
-    const { cursor, messageId, memberId, text } = mention
+    const { cursor, messageId, memberId, botId, askerId, text } = mention
     const { pending, channelId } = run.kept
     const asks = pending?.messageId === messageId ? pending.asks : 0
     if (run.kept.personal && mention.allowed !== true) return false
@@ -1006,18 +1032,19 @@ export class GroupResponders {
     if (!permit) return false
     if (!permit.still()) throw refusal('withdrawn')
     if (!this.offered(run.kept)) throw new NoModel()
-    const current = { cursor, messageId, memberId, asks: asks + 1, proof: permit.proof }
+    const current = { cursor, messageId, memberId, ...(botId ? { botId, askerId } : {}), asks: asks + 1, proof: permit.proof }
     this.commit(run, { pending: current })
 
     const { personal, groupId, name } = run.kept
-    // The bot's own tools are its owner's: nobody else's question ever reaches them, whoever may ask it.
-    const turn = personal && memberId === run.kept.memberId ? this.deps.turn : undefined
+    // The bot's own tools are its owner's: nobody else's question ever reaches them, whoever may ask it. Nor does another
+    // bot's, whose `memberId` is only its owner's: that person asked nothing.
+    const turn = personal && !botId && memberId === run.kept.memberId ? this.deps.turn : undefined
     const stop = new AbortController()
     const signal = AbortSignal.any([run.over.signal, stop.signal, AbortSignal.timeout(turn ? TURN_MS : ANSWER_MS)])
     run.asking = { pending: current, stop }
     let reply = ''
     try {
-      const instructions = permit.instructions ?? run.kept.instructions
+      const instructions = [permit.instructions ?? run.kept.instructions, permit.note].filter(Boolean).join('\n')
       reply = await untilStopped((async () => turn
         ? turn({
             botId: personal!.mousseBotId, groupId, groupBotId: run.kept.botId, memberId, messageId, text, name, instructions,
