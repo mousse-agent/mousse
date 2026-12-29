@@ -360,7 +360,7 @@ describe('LocalModelManager packed files', () => {
     expect(Buffer.from(await manager.readFile('kokoro-82m', 'onnx/model.onnx.data')).equals(Buffer.from(RESTORED))).toBe(true)
     expect(events[0]!.state).toEqual({ status: 'downloading', receivedBytes: 0, totalBytes: CONFIG.byteLength + PACKED.byteLength })
     const dir = join(rootDir, 'kokoro-82m', 'abc123')
-    expect(listFiles(dir).map((path) => path.slice(dir.length + 1)).sort()).toEqual(['.complete', 'config.json', 'onnx/model.onnx.data'])
+    expect(listFiles(dir).map((path) => path.slice(dir.length + 1).replaceAll('\\', '/')).sort()).toEqual(['.complete', 'config.json', 'onnx/model.onnx.data'])
 
     // A later download keeps the restored file without fetching it again.
     requested.length = 0
