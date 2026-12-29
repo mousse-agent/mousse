@@ -15,19 +15,6 @@
       "expiresAt": "2026-12-28T14:48:00.209Z"
     },
     {
-      "task": "issue-4358-remove-unused-inbox-service",
-      "session": "pc-0db3bc-1eaecb",
-      "machine": "pc-0db3bc",
-      "branch": "issue-4358-remove-unused-inbox-service",
-      "paths": [
-        "src/mms/automations",
-        "src/shared/automations.ts",
-        "src/shared/automationInbox.ts"
-      ],
-      "claimedAt": "2026-12-29T14:07:28.172Z",
-      "expiresAt": "2026-12-29T16:07:28.172Z"
-    },
-    {
       "task": "issue-4358-run-steps-and-answer",
       "session": "pc-0db3bc-1eaecb",
       "machine": "pc-0db3bc",
