@@ -1271,6 +1271,29 @@ describe('a request that failed', () => {
     await t.groups.close()
   })
 
+  it('writes none of the waiting requests of a window that closes just as the one before is answered', async () => {
+    const t = setup({})
+    const first = t.groups.call('groups.info', { groupId }).catch((e: { code?: string }) => e.code)
+    const closing = new AbortController()
+    const b = t.groups.call('groups.info', { groupId: other }, closing.signal).catch((e: { code?: string }) => e.code)
+    const c = t.groups.call('groups.info', { groupId: other }, closing.signal).catch((e: { code?: string }) => e.code)
+    const after = t.groups.call('groups.info', { groupId }).catch((e: { code?: string }) => e.code)
+    await t.run()
+    // The answer to the first and the window closing come together, before the queue moves on.
+    t.children[0].receive({ re: t.children[0].requests.at(-1)!.id, error: 'not_found' })
+    closing.abort()
+    expect(await first).toBe('not_found')
+    expect(await b).toBe('unavailable')
+    expect(await c).toBe('unavailable')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.children[0].kill).not.toHaveBeenCalled()
+    const infos = t.children[0].requests.filter((r) => r.op === 'groups.info')
+    expect(infos.map((r) => (r.input as { groupId: string }).groupId)).toEqual([groupId, groupId])
+    t.children[0].receive({ re: infos[1].id, error: 'not_found' })
+    expect(await after).toBe('not_found')
+    await t.groups.close()
+  })
+
   it('still ends the client when a request it already has is taken back', async () => {
     const t = setup({})
     const closing = new AbortController()

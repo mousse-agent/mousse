@@ -465,9 +465,11 @@ class Session {
           done()
           reject(error)
         },
-        hold
+        // Asked right before it is written: one taken back meanwhile is never written, even before its listener ran.
+        hold: () => (signal?.aborted ? failure() : hold?.())
       })
-      if (pending) signal?.addEventListener('abort', abort, { once: true })
+      // Refused at once (too large, or the client stopped): nothing is left to take back.
+      if (pending && this.queue.includes(pending)) signal?.addEventListener('abort', abort, { once: true })
     })
   }
 
