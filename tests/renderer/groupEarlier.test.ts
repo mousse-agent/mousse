@@ -8,7 +8,8 @@
  * retention that moved past what is shown); how many messages were missed meanwhile; a message of files alone, and a
  * picture that takes its room late. After more was missed than is joined to what is shown, the channel starts over at the
  * latest messages: from an open window or from kept messages, with a retention that moved, a page that was on its way, or
- * one that fails.
+ * one that fails. A message whose time was over never shows again: after a start-over, in a channel opened again, from a
+ * server that still has it or went back to a backup.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -50,6 +51,8 @@ function server(count: number) {
     heads: { design: count, general: 2 } as Record<string, number>,
     floor: 0,
     denied: false,
+    /** An older page has no messages. */
+    nothing: false,
     /** What this computer kept of #design. */
     kept: undefined as GroupCachedPage | undefined,
     /** What a watch says of the Group's revision; an older client says nothing. */
@@ -112,6 +115,8 @@ async function open(s: ReturnType<typeof server>, latest = PAGE) {
         if (method === 'groups.open') {
           if (s.silent) return new Promise(() => {})
           if (s.denied) throw coded('access_denied')
+          // As after a restored backup.
+          if (Number(after ?? 0) > s.heads[channelId]) throw coded('invalid_request')
           if (after !== undefined && s.heads[channelId] - Number(after) > PAGE) throw coded('limit')
           return s.page(channelId, Number(after ?? 0), Infinity)
         }
@@ -120,7 +125,7 @@ async function open(s: ReturnType<typeof server>, latest = PAGE) {
           const page = s.page(channelId, 0, Number(before))
           await s.older?.()
           if (s.denied) throw coded('access_denied')
-          return page
+          return s.nothing ? { ...page, messages: [] } : page
         }
         if (method === 'groups.files.read') return { offset: '0', size: '3', sha256: 'x', data: 'AAAA', more: false }
         return sample.request(method, input)
@@ -534,13 +539,78 @@ it('drops an older page of what was shown before the channel started over', asyn
   expect(shown()).toEqual(range(1, 330))
 }, 60_000)
 
-it('goes by its server alone after starting over, not by what was over for this computer before', async () => {
+it.each<[string, () => unknown]>([
+  ['the channel started over', () => undefined],
+  ['another channel was open meanwhile', async () => {
+    await act(() => useGroupsStore.getState().open('atlas', 'general'))
+    await until(() => expect(shown()).toEqual([1, 2]))
+    await act(() => useGroupsStore.getState().open('atlas', 'design'))
+  }]
+])('never shows a message again whose time was over, also when the server still has it and %s', async (_name, meanwhile) => {
   const s = server(200)
   s.revision = REVISION
   await open(s)
   await forget({ groupId: 'atlas', channelId: 'design', before: '195' })
   expect(shown()).toEqual(range(195, 200))
   expect(control('Earlier messages')).toBeUndefined()
+  await meanwhile()
+  await reconnect(() => (s.heads.design = 330))
+  await startedOver(330, 200)
+  await readBack()
+  expect(shown()).toEqual(range(195, 330))
+  expect(host.textContent).toContain('Older messages were removed.')
+  expect(Math.min(...s.asked)).toBeGreaterThan(195)
+}, 60_000)
+
+it('leaves out what a page brings of messages whose time was over, and shows what comes after them', async () => {
+  const s = server(20)
+  await open(s)
+  await forget({ groupId: 'atlas', channelId: 'design', before: '21' })
+  await until(() => expect(host.textContent).toContain('Older messages were removed.'))
+  expect(shown()).toEqual([])
+  s.heads.design = 21
+  await act(async () => push!({ groupId: 'atlas', channelId: 'design', reason: 'message', head: '21' }))
+  await until(() => expect(shown()).toEqual([21]))
+  expect(s.asked).toEqual([])
+})
+
+it('never shows again what was over or removed, when the server went back to a backup that has it', async () => {
+  const s = server(40)
+  await open(s)
+  await forget({ groupId: 'atlas', channelId: 'design', before: '35' })
+  s.heads.design = 37
+  await act(async () => useGroupsStore.getState().chat!.invalidate())
+  await until(() => expect(shown()).toEqual([35, 36, 37]))
+  s.floor = 35
+  await act(async () => useGroupsStore.getState().chat!.invalidate())
+  await until(() => expect(shown()).toEqual([36, 37]))
+  s.floor = 0
+  s.heads.design = 36
+  await act(async () => useGroupsStore.getState().chat!.invalidate())
+  await until(() => expect(shown()).toEqual([36]))
+  expect(control('Earlier messages')).toBeUndefined()
+})
+
+it('reads the channel again from its server when only the kept copy had no room for it', async () => {
+  const s = server(40)
+  await open(s)
+  await readBack()
+  // Without `before`: nothing is said about their time.
+  await forget({ groupId: 'atlas', channelId: 'design' })
+  await until(() => expect(shown()).toEqual(range(29, 40)))
+  await readBack()
+  expect(shown()).toEqual(range(1, 40))
+})
+
+it('asks again after starting over, where the server once had nothing', async () => {
+  const s = server(200)
+  s.revision = REVISION
+  await open(s)
+  s.nothing = true
+  await scrollTo(50)
+  await until(() => expect(control('Earlier messages')).toBeUndefined())
+  expect(shown()).toEqual(range(189, 200))
+  s.nothing = false
   await reconnect(() => (s.heads.design = 330))
   await startedOver(330, 200)
   await readBack()
