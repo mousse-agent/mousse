@@ -265,6 +265,8 @@ const DECLARED = {
   'devices.updateStatus': AS_ROUTED,
   'deviceAccess.ends': AS_ROUTED,
   'deviceAccess.set': AS_ROUTED,
+  'deviceAccess.setBots': AS_ROUTED,
+  'deviceAccess.setBot': AS_ROUTED,
   'deviceAccess.remove': AS_ROUTED,
   'deviceAccess.activity': AS_ROUTED,
   'deviceAccess.clearRules': AS_ROUTED,

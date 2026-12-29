@@ -27,11 +27,15 @@ export function BotOffersRow({ botId, name, offers }: { botId: string; name: str
       setError(errorText(cause))
     }
   }
-  return <>
-    <div className="bot-about-row bot-offers-pick" data-testid="bot-about-offers">
-      <span title={OFFERS_TIP}>Messages from other computers' bots</span>
-      <Switch label={`${name} takes messages your bots on other computers offer`} checked={open} onChange={(on) => void save(on)} />
+  return <div className="bot-about-rows">
+    <div className="settings-item bot-about-item" data-testid="bot-about-offers">
+      <div className="settings-item-text">
+        <span className="settings-item-title" title={OFFERS_TIP}>Messages from other computers’ bots</span>
+      </div>
+      <div className="settings-item-control">
+        <Switch label={`${name} takes messages your bots on other computers offer`} checked={open} onChange={(on) => void save(on)} />
+      </div>
     </div>
     {error ? <p className="bot-about-empty" role="alert">{error}</p> : null}
-  </>
+  </div>
 }

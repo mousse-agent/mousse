@@ -603,6 +603,17 @@
   color: var(--text-primary);
 }
 
+/* The thread used last (lastUsedThread.ts): a faint, still fill, weaker than hover and the open thread. It sits on the
+   row's container, under the row, so the fade of an unfocused row leaves it as it is and hover still shows over it. */
+.threads-sidebar-thread-container.last-used {
+  border-radius: var(--ui-row-radius);
+  background: var(--last-used-row-fill);
+}
+
+.threads-sidebar-thread-container.last-used:has(> .threads-sidebar-card) {
+  border-radius: 10px;
+}
+
 .threads-sidebar-thread.threads-sidebar-card {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

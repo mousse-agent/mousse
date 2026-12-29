@@ -321,12 +321,12 @@ describe('the chat of a bot of another computer', () => {
   it('while its computer is offline, its setup is greyed saying so, and an open About turns read only', async () => {
     await open(remote())
     await act(async () => useBotsStore.setState({ aboutOpen: true }))
-    expect(host.querySelector('.bot-about-foot')).not.toBeNull()
+    expect(host.querySelector('.bot-about-actions')).not.toBeNull()
     fake.bots = [local, away({ lives: { ...LAPTOP, offline: true } })]
     await act(async () => fake.emit.remote())
     await settle()
     expect(useBotsStore.getState().aboutOpen).toBe(true)
-    expect(host.querySelector('.bot-about-foot')).toBeNull()
+    expect(host.querySelector('.bot-about-actions')).toBeNull()
     expect(host.querySelector('aside.bot-about')?.textContent).toContain('Laptop is offline')
     await click(button('Bot menu'))
     const items = [...host.querySelectorAll<HTMLElement>('.bot-menu [role="menuitem"]')]
@@ -1747,7 +1747,7 @@ describe('a picture a bot of another computer names in its words by its full pat
     expect(vi.mocked(fake.client.remoteWebPicture).mock.calls).toEqual([[BOT, 'm1', address, hash, 320]])
     expect(fake.calls.filter(([name]) => name === 'webPicture')).toEqual([])
     const shown = host.querySelector<HTMLElement>('img[alt="Ferry"]')!.parentElement!
-    expect([shown.style.width, shown.style.height]).toEqual(['320px', '240px'])
+    expect([shown.style.width, shown.style.aspectRatio]).toEqual(['320px', '320 / 240'])
     // Its copy here, read as a file of this computer is.
     expect(readAsset.mock.calls.some((call) => String(call[0]).endsWith(`web-${hash.slice(0, 16)}.png`))).toBe(true)
     // Opened, the picture itself, by the same hash.
@@ -1762,23 +1762,50 @@ describe('a picture a bot of another computer names in its words by its full pat
     expect(fake.calls.filter(([name]) => name === 'webPicture')).toEqual([])
   })
 
+  it('keeps a likely badge from the web in its line while it is read, once it shows and when it can\'t be', async () => {
+    const [badge, gone] = ['https://example.com/badge.png', 'https://example.com/gone.svg']
+    let answer = () => {}
+    vi.mocked(fake.client.remoteWebPicture).mockImplementation(async (_botId, _messageId, address) => {
+      await new Promise<void>((resolve) => { answer = resolve })
+      if (address === gone) throw Object.assign(new Error('slow'), { code: 'web_picture_failed', details: { reason: 'web_too_slow' } })
+      return { path: '/home/me/.mousse/bots/remote-files/badge.png', name: 'badge.png', size: 4, kept: true as const }
+    })
+    const box = () => host.querySelector<HTMLElement>('.bot-image.is-inline')!
+    for (const [id, address] of [[1, badge], [2, gone]] as const) {
+      if (id === 1) await open(maker(), [message(id, { text: `Checks ![Build](${address}) pass` })])
+      else await act(async () => fake.emit.message(BOT, message(id, { text: `Checks ![Cover](${address}) pass` })))
+      await settle()
+      const drawn = [...host.querySelectorAll<HTMLElement>('.bot-image.is-inline')].at(-1)!
+      expect([drawn.classList.contains('is-in-line'), drawn.classList.contains('is-empty')]).toEqual([true, true])
+      answer()
+      await settle()
+    }
+    const image = box().querySelector('img')!
+    Object.defineProperties(image, { naturalWidth: { value: 104 }, naturalHeight: { value: 20 } })
+    await act(async () => { image.dispatchEvent(new Event('load')) })
+    expect([box().classList.contains('is-in-line'), box().style.width]).toEqual([true, '104px'])
+    const failed = host.querySelector('a.an-md-image-web')!.parentElement!
+    expect([failed.classList.contains('is-in-line'), failed.classList.contains('is-failed')]).toEqual([true, true])
+  })
+
   it('says why a picture from the web can\'t be shown beside its link, in the box it had while it was read', async () => {
     const address = 'https://example.com/ferry.jpg'
     vi.mocked(fake.client.remoteWebPicture).mockRejectedValue(Object.assign(new Error('slow'), { code: 'web_picture_failed', details: { reason: 'web_too_slow' } }))
-    await open(maker(), [message(1, { text: `![Ferry](${address})`, pictures: { [address]: { width: 1600, height: 1200, hash: 'd'.repeat(64) } } })])
+    await open(maker(), [message(1, { text: `![Ferry](${address}) ![Ferry](${address})`, pictures: { [address]: { width: 1600, height: 1200, hash: 'd'.repeat(64) } } })])
     await settle()
     const link = host.querySelector<HTMLAnchorElement>('a.an-md-image-web')!
     expect(link.getAttribute('href')).toBe(address)
     const box = link.parentElement!
     expect(box.classList.contains('bot-image')).toBe(true)
-    expect([box.style.width, box.style.height]).toEqual(['320px', '240px'])
+    expect([box.style.width, box.style.aspectRatio]).toEqual(['320px', '320 / 240'])
+    expect(box.parentElement!.className).toBe('an-md-pictures')
   })
 
   it('asks for a small picture at the smallest width that computer draws, never one it refuses', async () => {
     const hash = 'e'.repeat(64)
     await open(maker(), [message(1, { text: `An icon:\n\n![Icon](${FOLDER}\\mocks\\icon.png)`, pictures: { 'mocks/icon.png': { width: 16, height: 16, hash } } })])
     await settle()
-    // Its box is 32 CSS pixels at the least; that computer draws 64 at the least.
+    // It is drawn 16 CSS pixels wide in its line; that computer draws 64 at the least.
     expect(vi.mocked(fake.client.remoteFile).mock.calls).toEqual([[BOT, 'mocks/icon.png', hash, 64, undefined]])
   })
 

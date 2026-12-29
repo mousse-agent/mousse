@@ -91,6 +91,62 @@ describe('an image file a reply shows', () => {
     await act(async () => root.render(createElement(MessageList, { messages: reply(`![page](${PATH})`), status: 'ready', threadId: 'thread-1' })))
     expect(host.querySelector('.an-md-picture')!.textContent).toBe('pageRemoved to free space')
   })
+
+  it('ends its own line: the line breaks beside it are not drawn as empty lines, and other breaks stay', async () => {
+    const P = '![page](/home/me/page.png)'
+    const text = `One\ntwo:\n${P}\nthree\nfour ${P}  \nfive\n\n- six\n  ${P}\n  seven`
+    await act(async () => root.render(createElement(MessageList, { messages: reply(text), status: 'ready', threadId: 'thread-1' })))
+    const [paragraph, item] = [host.querySelector('.an-md-p')!, host.querySelector('.an-md-li')!]
+    expect(paragraph.textContent).toBe('One\ntwo:  three\nfour  five')
+    expect(paragraph.querySelector('br')).toBeNull()
+    expect(item.textContent!.trim()).toBe('six  seven')
+  })
+
+  it('shares its line with the pictures beside it, and never with words', async () => {
+    const [A, B, C] = ['a', 'b', 'c'].map((name) => `![${name}](/home/me/${name}.png)`)
+    await act(async () => root.render(createElement(MessageList, { messages: reply(`One ${A} two ${B} ${C}${A}\n${B} three\n\n- ${A} ${C}`), status: 'ready', threadId: 'thread-1' })))
+    const names = (element: Element) => [...element.querySelectorAll('img')].map((image) => image.alt).join('')
+    expect([...host.querySelectorAll('.an-md-pictures')].map((row) => [names(row), row.textContent!.trim()])).toEqual([['bcab', ''], ['ac', '']])
+    expect(host.querySelector('.an-md-p')!.textContent!.replace(/\s+/g, ' ')).toBe('One two three')
+  })
+
+  it('is words, not a row, beside a badge or a link, until the badge turns out to be a picture', async () => {
+    const rows = () => host.querySelectorAll('.an-md-pictures').length
+    const text = '![a](/home/me/a.png) ![link](http://example.com/a.png)\n\n![b](/home/me/b.png) ![map](https://example.com/icons/chart.png)'
+    await act(async () => root.render(createElement(MessageList, { messages: reply(text), status: 'ready', threadId: 'thread-1' })))
+    expect(rows()).toBe(0)
+    await act(async () => {
+      const image = host.querySelector<HTMLImageElement>('img[alt="map"]')!
+      Object.defineProperties(image, { naturalWidth: { value: 960 }, naturalHeight: { value: 480 } })
+      image.dispatchEvent(new Event('load'))
+    })
+    expect(rows()).toBe(1)
+  })
+
+  it('waits in a box of its own, and one from the web that turns out tiny, or is named like a badge, stays in its line', async () => {
+    const draws = (label: string, width: number, height: number) => act(async () => {
+      const image = host.querySelector<HTMLImageElement>(`img[alt="${label}"]`)!
+      Object.defineProperties(image, { naturalWidth: { value: width }, naturalHeight: { value: height } })
+      image.dispatchEvent(new Event('load'))
+    })
+    const box = (label: string) => { const { classList, style } = host.querySelector(`img[alt="${label}"]`)!.closest<HTMLElement>('.an-md-picture')!; return [classList.contains('is-in-line'), style.width, style.aspectRatio] }
+    const text = 'a ![plan](https://example.com/plan.png) b ![tick](https://example.com/tick.png) c ![build](https://example.com/build/badge.png) d ![map](https://example.com/icons/map.png)'
+    const messages = reply(text)
+    const draw = () => act(async () => root.render(createElement(MessageList, { messages, status: 'ready', threadId: 'thread-1' })))
+    await draw()
+    expect(['plan', 'tick', 'build', 'map'].map(box)).toEqual([[false, '', ''], [false, '', ''], [true, '', ''], [true, '', '']])
+    await draws('plan', 960, 480)
+    await draws('tick', 24, 24)
+    await draws('build', 104, 20)
+    await draws('map', 960, 480)
+    // The large one keeps the box it waited in, so the words around it stay where they are.
+    expect(['plan', 'tick', 'build', 'map'].map(box)).toEqual([[false, '', ''], [true, '24px', '24 / 24'], [true, '104px', '104 / 20'], [false, '480px', '480 / 240']])
+    // Drawn again, it has its own shape from the start.
+    act(() => root.unmount())
+    root = createRoot(host)
+    await draw()
+    expect(box('plan')).toEqual([false, '480px', '480 / 240'])
+  })
 })
 
 describe("an image file a reply of another computer's thread shows, when it comes back into view", () => {

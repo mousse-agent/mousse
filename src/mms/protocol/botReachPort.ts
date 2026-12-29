@@ -4,7 +4,7 @@
  * asks it.
  */
 export interface BotReachPort {
-  /** Whether `node` sees `botId`: it has Full here, and the bot isn't private. */
+  /** Whether `node` sees `botId`: it has Full here, and the bot is shared with it. */
   canReach(botId: string, node: string): boolean
   /**
    * The same of work `node` gave the bot before, asked as it goes on: the device is still on the account too, where the

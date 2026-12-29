@@ -639,7 +639,7 @@ export interface BotEngineHost {
   /** The person's other computers (About lists them; those online that give this one Full can receive a transferred bot). */
   otherComputers?(): Array<{ node: string; name: string; online: boolean; fullBotAccess?: boolean }>
   /** Which bots are private (`BotPrivacyStore`). Absent: none is, and none can be made so. */
-  privacy?: Pick<BotPrivacyStore, 'private' | 'set' | 'dropBots'>
+  privacy?: Pick<BotPrivacyStore, 'private' | 'every' | 'set' | 'dropBots'>
   /** Which bots take offered messages from bots of the owner's other computers (`offers.json`). Absent: none does. */
   offerAccess?: Pick<BotSwitchStore, 'open' | 'set'>
   /** Keeps what was not heard of a thread's replies read aloud, for its agent's next turn (`HeardReplies`). */

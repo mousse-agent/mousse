@@ -261,6 +261,8 @@ export const GIT_ACCESS = {
   'devices.updateStatus': 'none',
   'deviceAccess.ends': 'none',
   'deviceAccess.set': 'none',
+  'deviceAccess.setBots': 'none',
+  'deviceAccess.setBot': 'none',
   'deviceAccess.remove': 'none',
   'deviceAccess.activity': 'none',
   'deviceAccess.clearRules': 'none',
