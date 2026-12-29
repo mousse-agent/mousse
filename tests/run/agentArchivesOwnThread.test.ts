@@ -17,6 +17,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { AdapterHost, ProviderAdapter, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
 import { ThreadMonitors } from '../../src/mms/monitors/ThreadMonitors'
+import type { ProviderBackgroundTask } from '../../src/shared/backgroundWork'
 import { ThreadWakes } from '../../src/mms/wakes/ThreadWakes'
 import { dispatchMethod } from '../../src/mms/protocol/handlers'
 import { appTurn } from './appToolsFixture'
@@ -310,6 +311,43 @@ describe('a thread\'s agent archives its own thread when its turn ends', () => {
     await w.send('archive yourself when done')
     await w.idle()
     await afterTurnEnd()
+    expect(w.archived()).toBe(false)
+    expect(w.kept()?.blockers).toEqual([{ kind: 'provider', label: 'Background work' }])
+  })
+
+  // Claude keeps a finished helper listed (`ended`) until the turn that read its result has ended, which clears it.
+  const helper = { id: 'agent-1', kind: 'agent' as const, description: 'Review the change' }
+  const listed = (w: ReturnType<typeof world>, tasks: ProviderBackgroundTask[]) => {
+    w.d.orch.setProviderBackgroundTasks(w.thread.id, tasks)
+    w.d.orch.setProviderBackgroundWork(w.thread.id, tasks.length > 0)
+  }
+
+  it('a helper that finished in the turn that asks does not refuse the call, and the thread is archived after it', async () => {
+    const w = world()
+    w.adapter.beforeArchive = () => listed(w, [{ ...helper, ended: true }])
+    w.adapter.onArchived = () => listed(w, [])
+    await w.send('archive yourself when done')
+    await waitFor(() => w.archived(), 'archived after the turn')
+    expect(w.adapter.answers[0]!.isError).toBeFalsy()
+  })
+
+  it('a helper still running beside a finished one refuses the call', async () => {
+    const w = world()
+    w.adapter.beforeArchive = () => listed(w, [{ ...helper, ended: true }, { ...helper, id: 'agent-2' }])
+    await w.send('archive yourself when done')
+    await w.idle()
+    await afterTurnEnd()
+    expect(w.adapter.answers[0]!.isError).toBe(true)
+    expect(w.archived()).toBe(false)
+  })
+
+  it('a finished helper still owed when the turn ends keeps the thread open', async () => {
+    const w = world()
+    w.adapter.beforeArchive = () => listed(w, [{ ...helper, ended: true }])
+    await w.send('archive yourself when done')
+    await w.idle()
+    await afterTurnEnd()
+    expect(w.adapter.answers[0]!.isError).toBeFalsy()
     expect(w.archived()).toBe(false)
     expect(w.kept()?.blockers).toEqual([{ kind: 'provider', label: 'Background work' }])
   })
