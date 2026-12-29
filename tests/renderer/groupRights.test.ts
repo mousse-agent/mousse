@@ -288,6 +288,28 @@ it('adds one of the person’s own bots once, with only what was given, also whe
   })
 })
 
+it('finishes an add whose answer was lost though the list of bots can’t be read just then, and adds it once', async () => {
+  await start('sam')
+  await act(async () => (openBotSheet({ groupId: 'atlas', add: true }), root.render(createElement(GroupBotSheet, { view: useGroupsStore.getState().view! }))))
+  await until(() => expect(document.body.querySelector('[aria-label="Your bot"]')).toBeTruthy())
+  await act(async () => document.body.querySelector<HTMLElement>('[aria-label="Your bot"]')!.click())
+  await act(async () => [...document.body.querySelectorAll<HTMLElement>('[role="option"]')][0]!.click())
+  await until(() => expect(find('Add Travel planner')!.disabled).toBe(false))
+  service.fail.set('groups.personal.add', { code: 'timeout', lost: true })
+  await press('Add Travel planner')
+  await until(() => expect(dialog()!.textContent).toContain('Can’t confirm yet.'))
+  // Its rights changed meanwhile, and reading the list again fails: what was sent is still there to finish.
+  service.fail.set('groups.personal.list', { code: 'timeout' })
+  await act(async () => permissionsChanged({ groupId: 'atlas', what: 'rights' }))
+  await until(() => expect(dialog()!.textContent).toContain('Can’t show your bots right now.'))
+  expect(find('Try again')!.disabled).toBe(false)
+  await press('Try again')
+  await until(() => expect(dialog()).toBeNull())
+  const added = service.calls.filter((c) => c.method === 'groups.personal.add').map((c) => c.input)
+  expect(added).toHaveLength(2)
+  expect(added[1]).toEqual(added[0])
+})
+
 it('gives nothing to somebody who left before it was saved, and keeps what the service itself names', async () => {
   await start('sam', 'scout')
   await until(() => expect(ability('Create events')).toBeTruthy())

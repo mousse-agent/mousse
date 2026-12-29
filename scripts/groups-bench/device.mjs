@@ -8,9 +8,9 @@ const FRAME_JSON = 1
 export class NativeDevice {
   /**
    * `folder`: a provisioned client folder (`Server.provision`). `passFor`: gets the pass that a hosted Group needs, as
-   * the app around the client would from Plus.
+   * the app around the client would from Plus. `onEvent`: hears what the client tells of its watches.
    */
-  constructor({ binary, folder, passFor }) {
+  constructor({ binary, folder, passFor, onEvent }) {
     this.passFor = passFor
     this.needs = []
     this.process = own(binary, ['stdio'], { cwd: folder, env: {}, stdio: ['pipe', 'pipe', 'ignore'] })
@@ -24,6 +24,7 @@ export class NativeDevice {
         const reply = JSON.parse(held.subarray(5, end).toString())
         held = held.subarray(end)
         if (reply.ev === 'pass.needed') this.needs.push(reply)
+        else if (reply.ev) onEvent?.(reply)
         this.waiting.get(reply.re)?.(reply)
       }
     })

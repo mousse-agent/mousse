@@ -117,3 +117,25 @@ it('rejects missing freshness, stale tools, other resources and unsupported choi
   await expect(service.add(choice)).rejects.toThrow()
   expect(admitted).toEqual([])
 })
+
+it('names the owner bots in the Group that live on another computer, apart from the local choices', async () => {
+  const { snapshot } = fixture()
+  const bots = [{ id: 'mine', name: 'Scout', look: undefined as never }]
+  const store = personalBotStore({ list: () => ({ bots }) }, {
+    async list() { return { ...snapshot, joined: ['mine', 'theirs'] } },
+    async admit() { throw new Error('not used') }
+  })
+  const listed = await new GroupPersonalBots(store).list({ groupId: 'team' })
+  expect(listed.bots.map((b) => [b.mousseBotId, b.joined])).toEqual([['mine', true]])
+  expect(listed.joinedElsewhere).toEqual(['theirs'])
+  const none = personalBotStore({ list: () => ({ bots }) }, {
+    async list() { return { ...snapshot, joined: [] } },
+    async admit() { throw new Error('not used') }
+  })
+  expect(await new GroupPersonalBots(none).list({ groupId: 'team' })).not.toHaveProperty('joinedElsewhere')
+})
+
+it('never gives a phone the bots of other computers in the Group', () => {
+  const { snapshot } = fixture()
+  expect(GroupPersonalBots.choices({ ...snapshot, joinedElsewhere: ['theirs'] }, 'team')).not.toHaveProperty('joinedElsewhere')
+})

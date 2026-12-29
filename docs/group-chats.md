@@ -55,8 +55,12 @@ loopback address still cannot issue a link.
 - A channel opened for the first time shows the latest page of up to 12 messages.
   Opened again, also after a restart, it shows the messages this computer kept at
   once and reads only what came after them. The composer opens once the server
-  answered. A channel keeps up to 240 messages. Older history cannot be requested
-  through this interface.
+  answered.
+- Scrolling up near the first message shown reads the page of up to 12 messages before it
+  (`groups.history`, `groupEarlier.ts`), and so on up to the first message, or to what
+  retention removed. There is no limit to how many a window shows. Only the reader asks:
+  one page at a time, and a page that failed waits for Retry. A channel that is not on
+  screen keeps its newest 240 messages in the window.
 - A channel keeps itself up to date; there is nothing to press. Live updates (`groups.watch`) bring new messages in
   every channel of the Group, however many there are, and nothing is read on a timer. When they stop, only the
   connection is tried again, with growing pauses of up to 30 seconds. Once it is back, what came meanwhile is read
@@ -307,7 +311,7 @@ The longest a message stays, on disk and on screen:
 
 | When | Limit |
 |---|---|
-| Mousse runs, the Group has a retention | That retention, counted from when this computer first read the message, and up to 10 minutes more |
+| Mousse runs, the Group has a retention | On disk: that retention, counted from when this computer first read the message, and up to 10 minutes more. On screen: also up to an hour more, see below |
 | Mousse runs, the Group keeps messages forever | 30 days after the channel was last read, and up to 10 minutes more. A channel read more often keeps its newest messages |
 | The message was already old when first read | Longer than the server keeps it, by at most its age at that time and 10 minutes. A later read removes it sooner when the server says it is gone |
 | Mousse is closed | An expired message stays on disk until 10 minutes after Mousse next starts. It is not shown |
@@ -315,8 +319,17 @@ The longest a message stays, on disk and on screen:
 | There is no OS vault, or a file cannot be written | Never on disk. In memory and on screen under the limits above, and gone when the service stops |
 
 The server sends no message times, so only the next read says exactly what its
-retention removed. Messages read within an hour of each other count from the first of
-them. A channel's 30 days are written once a day, so they can end up to a day early.
+retention removed. Messages read within an hour of each other share one time. In a
+channel read in more than 256 separate hours, neighbouring times are joined, so one can
+stand for longer: about a 128th of the retention (6 hours of 30 days). The copy on this
+computer goes with the first message of such a time, a window shows them until the last
+one is over. A read that says what retention removed takes them off the screen sooner.
+
+A message whose time is over, or that the server removed, does not show again in a window
+that knew it, and is not kept again. That holds also when the server still has it, or has
+it back from a backup. A server restored to before such a message can give its number to a
+new one, and nothing tells the two apart: that new message does not show either until the
+window is loaded again. A channel's 30 days are written once a day, so they can end up to a day early.
 When something in the cache itself fails, all of it is deleted and nothing more is kept
 until Mousse restarts.
 

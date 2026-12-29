@@ -830,6 +830,22 @@ describe('groups.watch dispatch', () => {
     await newer.groups.close()
   })
 
+  it('asks for reaction changes only of a client that keeps them, and drops them otherwise and for other channels', async () => {
+    const reaction = { groupId, channelId, reason: 'reaction', messageId: 'd'.repeat(32), version: '2' }
+    for (const [capabilities, asks] of [[pinned, false], [[...pinned, 'groups.reactions', 'groups.react'], true]] as const) {
+      const { child, groups } = await started([...capabilities])
+      const events: GroupWatchEvent[] = []
+      await watched(child, groups, events)
+      expect('reactions' in (child.requests.at(-1)!.input as object)).toBe(asks)
+      child.receive({ ev: 'groups.changed', ...reaction })
+      child.receive({ ev: 'groups.changed', ...reaction, channelId: other })
+      await tick()
+      expect(events).toEqual(asks ? [reaction] : [])
+      expect(child.kill).not.toHaveBeenCalled()
+      await groups.close()
+    }
+  })
+
   it('accepts an enrolled handle from groups.info when opening a discovered-only Group', async () => {
     const enrolledId = 'f'.repeat(32)
     const memberId = 'b'.repeat(32)
@@ -939,6 +955,22 @@ describe('a client whose watches resume', () => {
       { groupId, channelId: ids[1], reason: 'message', head: '10' },
       { groupId, reason: 'revision', revision: '9' }
     ])
+    await groups.close()
+  })
+
+  it('says that reactions may have changed while a watch was renewed', async () => {
+    const { child, groups } = await started([...resuming, 'groups.reactions', 'groups.react'])
+    groups.setPassBroker(async () => {})
+    const events: GroupWatchEvent[] = []
+    const reply = groups.watch({ groupId, channelIds: [ids[0]] }, 'w1', (e) => events.push(e))
+    await tick()
+    await answer(child, '1', { channels: [{ channelId: ids[0], head: '4' }] })
+    await reply
+    expect(events).toEqual([])
+    says(child, '1', { reason: 'ended', error: 'pass_expired' })
+    await settle()
+    await answer(child, '2', { channels: [{ channelId: ids[0], head: '4' }] })
+    expect(events).toEqual([{ groupId, channelId: ids[0], reason: 'reaction' }])
     await groups.close()
   })
 
