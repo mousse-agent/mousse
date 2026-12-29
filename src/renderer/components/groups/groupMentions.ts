@@ -1,5 +1,10 @@
 import { DEFAULT_BOT_LOOK } from '../../../shared/bots/personal/look'
 import type { PrivateWith } from '../../../shared/groupPermissions'
+import { expandComposerAttachmentChips } from '../../lib/composerAttachmentChips'
+import { expandComposerQuotes } from '../../lib/composerQuotes'
+import { withReplyQuote } from '../../lib/composerReply'
+import { expandComposerThreadChips } from '../../lib/composerThreadChips'
+import { isGroupMessageBody } from '../../../shared/groups'
 import type { GroupView } from '../../stores/groupsStore'
 import { parseWireBotLook } from './groupBotLooks'
 
@@ -7,8 +12,13 @@ export const MAX_MENTIONS = 32
 
 /** Offsets in the draft's plain text. Only a pick creates one, never a name or a pasted link. */
 export type GroupMention = { start: number; end: number; botId: string }
-/** `to`: written with the lock closed, for these people and bots. It is part of the draft, so the words never lose it. */
-export type GroupDraft = string | { text: string; mentions: GroupMention[]; to?: PrivateWith }
+/** The message a draft replies to: who wrote it and its opening (`replyOpening`). */
+export type GroupReply = { messageId: string; sender: string; text: string }
+/**
+ * `to`: written with the lock closed, for these people and bots. It is part of the draft, so the words never lose it.
+ * `reply` is part of it for the same reason: it is held, given back and forgotten with the words.
+ */
+export type GroupDraft = string | { text: string; mentions: GroupMention[]; to?: PrivateWith; reply?: GroupReply }
 export type GroupEdit = { start: number; end: number; botId?: string }
 
 export function channelBots({ group, channel }: GroupView) {
@@ -40,10 +50,20 @@ export const draftText = (draft: GroupDraft) => typeof draft === 'string' ? draf
 export const draftMentions = (draft: GroupDraft) => typeof draft === 'string' ? [] : draft.mentions
 /** Whom it is for, when it is private. */
 export const draftTo = (draft: GroupDraft | undefined) => (draft === undefined || typeof draft === 'string' ? undefined : draft.to)
-const withMentions = (text: string, mentions: GroupMention[], to?: PrivateWith): GroupDraft =>
-  mentions.length || to ? { text, mentions, ...(to ? { to } : {}) } : text
+export const draftReply = (draft: GroupDraft | undefined) => (draft === undefined || typeof draft === 'string' ? undefined : draft.reply)
+const withMentions = (text: string, mentions: GroupMention[], to?: PrivateWith, reply?: GroupReply): GroupDraft =>
+  mentions.length || to || reply ? { text, mentions, ...(to ? { to } : {}), ...(reply ? { reply } : {}) } : text
 /** Closes the lock on a draft, or opens it. */
-export const lockDraft = (draft: GroupDraft, to: PrivateWith | undefined): GroupDraft => withMentions(draftText(draft), draftMentions(draft), to)
+export const lockDraft = (draft: GroupDraft, to: PrivateWith | undefined): GroupDraft => withMentions(draftText(draft), draftMentions(draft), to, draftReply(draft))
+/** Makes the draft a reply to a message, in place of any other, or no reply. */
+export const replyDraft = (draft: GroupDraft, reply: GroupReply | undefined): GroupDraft => withMentions(draftText(draft), draftMentions(draft), draftTo(draft), reply)
+
+/** `text`, typed in the box of a draft that replies to `reply`, as its readers get it: the reply and each pill written out. */
+export const sentText = (text: string, reply?: GroupReply) =>
+  withReplyQuote(expandComposerAttachmentChips(expandComposerThreadChips(expandComposerQuotes(text)), (file) => file.name), reply && { messageId: reply.messageId, text: `${reply.sender}: ${reply.text}` })
+/** Whether it can be sent: a reply needs words or files of its own, and the limit counts what is written out. */
+export const canSendText = (text: string, reply?: GroupReply, files?: readonly unknown[]) =>
+  isGroupMessageBody(text, files) && isGroupMessageBody(sentText(text, reply), files)
 
 /** Private if either was: joining never opens the lock. For two, only those who were to read both. */
 const bothFor = (a: PrivateWith | undefined, b: PrivateWith | undefined): PrivateWith | undefined =>
@@ -55,7 +75,7 @@ export function joinDrafts(first: GroupDraft | undefined, then: GroupDraft): Gro
   return withMentions(prefix + draftText(then), [
     ...draftMentions(first),
     ...draftMentions(then).map((m) => shiftMention(m, prefix.length))
-  ], bothFor(draftTo(first), draftTo(then)))
+  ], bothFor(draftTo(first), draftTo(then)), draftReply(then) ?? draftReply(first))
 }
 
 function shiftMention(mention: GroupMention, by: number): GroupMention {
@@ -90,7 +110,7 @@ export function editDraft(view: GroupView, draft: GroupDraft, text: string, edit
     if (bot && text.startsWith('@' + bot.name, edit.start))
       kept.push({ botId: bot.botId, start: edit.start, end: edit.start + bot.name.length + 1 })
   }
-  return withMentions(text, kept.sort((a, b) => a.start - b.start), to)
+  return withMentions(text, kept.sort((a, b) => a.start - b.start), to, draftReply(draft))
 }
 
 export function selectedIds(draft: GroupDraft, bots: ReadonlyMap<string, { name: string }>): Set<string> {
@@ -113,5 +133,7 @@ export function afterSave(now: GroupDraft, sent: GroupDraft): GroupDraft {
   const before = mentions.filter((m) => m.start < prefix.length)
   const original = draftMentions(sent)
   if (before.length !== original.length || before.some((m, i) => m.botId !== original[i]?.botId || m.start !== original[i]?.start)) return now
-  return withMentions(text.slice(prefix.length), mentions.filter((m) => m.start >= prefix.length).map((m) => shiftMention(m, -prefix.length)))
+  // A reply picked since, even to the same message, is for what is written next.
+  const reply = draftReply(now) === draftReply(sent) ? undefined : draftReply(now)
+  return withMentions(text.slice(prefix.length), mentions.filter((m) => m.start >= prefix.length).map((m) => shiftMention(m, -prefix.length)), undefined, reply)
 }

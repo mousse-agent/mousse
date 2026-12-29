@@ -256,7 +256,6 @@ function jobItem(job: ScheduledJob, sources: AutomationIndexSources, computer: A
     ...(job.keys?.length ? { keys: job.keys.map((name) => ({ name, stored: safely(() => sources.keyStored?.(name)) ?? false })) } : {}),
     ...(wakesOn ? { threadEvent: threadEventPart(job, wakesOn, sources) } : {}),
     ...(draft ? { draft } : {}),
-    result: { thread: job.draft?.reuseThread || (job.threadId && !wakesOn) ? 'reuse' : 'new' },
     ...(job.cliName ? { cliName: job.cliName } : {}),
     ...(attention ? { attention } : {}),
     link: { kind: 'job', jobId: job.id },

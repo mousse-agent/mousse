@@ -584,19 +584,23 @@ export class EffectOutbox {
 
 /**
  * A `turn.start` for a person's new or queued message (SQL over the claim's row `c`, `:since` bound): its run was requested since
- * the worker started (a send recovered at boot gets a new effect for its old run, so it is not new) and not a turn Mousse or an agent started
- * on its own: no payload `kind` (a bot, wake, continuation or integration turn), no sending agent, no schedule, an
- * interactive origin and none of the sources of a delegated, scheduled, resumed, definition, settle-notice or goal turn.
- * Such a turn is never held by the worker's turn limit, so anything Mousse starts by itself must stay out of it.
+ * the worker started. A recovered bot chat may get a whole new run, so its owner's message must be new too.
+ * Bot work, continuations and automatic turns stay under the startup limit.
  */
 export const INTERACTIVE_TURN_SQL = `(c.kind = 'turn.start'
   AND EXISTS (SELECT 1 FROM runs r WHERE r.run_id = c.run_id AND r.requested_at >= :since) AND json_valid(c.payload)
-  AND json_extract(c.payload, '$.kind') IS NULL AND json_extract(c.payload, '$.agent') IS NULL
+  AND json_extract(c.payload, '$.agent') IS NULL
   AND json_extract(c.payload, '$.schedule') IS NULL
-  AND COALESCE(json_extract(c.payload, '$.origin'), 'interactive') = 'interactive'
-  AND COALESCE(json_extract(c.payload, '$.source'), '') NOT IN
-    ('delegation', 'schedule', 'resume', 'definition', 'provider-continuation', 'wake', 'bot', 'integration',
-     'thread-notice', 'goal'))`
+  AND (
+    (json_extract(c.payload, '$.kind') = 'bot'
+      AND json_extract(c.payload, '$.dispatchN') = 1
+      AND json_extract(c.payload, '$.ownerChatAt') BETWEEN :since AND :now)
+    OR (json_extract(c.payload, '$.kind') IS NULL
+      AND COALESCE(json_extract(c.payload, '$.origin'), 'interactive') = 'interactive'
+      AND COALESCE(json_extract(c.payload, '$.source'), '') NOT IN
+        ('delegation', 'schedule', 'resume', 'definition', 'provider-continuation', 'wake', 'bot', 'integration',
+         'thread-notice', 'goal'))
+  ))`
 
 /**
  * The fields of an effect's payload a forgotten one keeps (`EffectOutbox.forgetThread`): ids that say which run, task,

@@ -12,10 +12,10 @@ export function DayLine({ day }: { day: string }) {
   )
 }
 
-/** Reply, beside a bubble on hover. */
-export function ReplyButton({ onReply }: { onReply(): void }) {
+/** Reply, beside a bubble on hover. A double-click on the message presses it (`replyOnDoubleClick`). */
+export function ReplyButton({ onReply, disabled }: { onReply(): void; disabled?: boolean }) {
   return (
-    <button type="button" className="bot-reply-button" aria-label="Reply" title="Reply" onClick={onReply}>
+    <button type="button" className="bot-reply-button" aria-label="Reply" title="Reply" onClick={onReply} disabled={disabled} data-reply-action>
       <Reply size={14} aria-hidden />
     </button>
   )

@@ -165,6 +165,8 @@ export function antigravityDriver(options: {
         },
         // Turn admission reads the recorded sign-in only: it never starts the agent.
         identity: async () => (service.signedIn() ? subject : undefined),
+        // The first entry signs in from this computer's keyring, which `agy` outside Mousse can change unseen.
+        subjectUnsure: () => !own,
         // The plan limits, read by `agy` itself when the usage page asks; never in the background.
         // A reading names its account, so another device can group it by email as it does Claude's and Codex's.
         usage: async (signal) => {

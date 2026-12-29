@@ -111,7 +111,10 @@ describe.skipIf(process.platform === 'win32')('Pi bot turns (Pi RPC engine, real
     const b = await bed()
     b.recorder.respond(script([{ text: 'hello' }]))
     const first = harness(b.root, { cwd: b.scratch }, { bot: bot(b.root, b.scratch) })
-    expect((await b.engine.startTurn(first.input, first.sink, first.ctl, first.host)).text).toBe('hello')
+    const running = b.engine.startTurn(first.input, first.sink, first.ctl, first.host)
+    expect(b.engine.threadQuiet('t1')).toBe(false)
+    expect((await running).text).toBe('hello')
+    expect(b.engine.threadQuiet('t1')).toBe(true)
     expect(b.spawned).toHaveLength(1)
     expect(b.reports).toEqual([{ pid: b.spawned[0], threadId: 't1' }])
     // Never kept warm: the process is gone as the turn returns.

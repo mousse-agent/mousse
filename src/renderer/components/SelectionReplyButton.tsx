@@ -36,11 +36,15 @@ function elementOf(node: Node): Element | null {
   return node instanceof Element ? node : node.parentElement
 }
 
-/** The shown composer nearest to `source`: the one of the same conversation. */
+/**
+ * The shown composer nearest to `source`: the one of the same conversation. It never looks past a chat's own section:
+ * a private conversation sits beside its Group channel, and words of one must not land in the box of the other.
+ */
 function composerFor(source: Element): HTMLTextAreaElement | null {
   for (let node: Element | null = source.parentElement; node; node = node.parentElement) {
     const found = [...node.querySelectorAll<HTMLTextAreaElement>('textarea.composer-input')].find((input) => !input.disabled && !input.closest('[inert]'))
     if (found) return found
+    if (node.matches('.chat-conversation')) return null
   }
   return null
 }
@@ -139,6 +143,9 @@ export function SelectionReplyButton() {
   const target = spot.target
   const reply = target
     ? () => {
+        // The composer went or closed since (the channel now lets only admins post): the bar shows what is left.
+        const now = readSpot()
+        if (now?.target !== target) return setSpot(now)
         const detail: ComposerQuoteDetail = { target, text: spot.text }
         window.dispatchEvent(new CustomEvent(COMPOSER_QUOTE_EVENT, { detail }))
         window.getSelection()?.removeAllRanges()

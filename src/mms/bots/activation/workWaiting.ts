@@ -184,6 +184,11 @@ export function workReadiness(row: BotActivationRow, facts: WorkWaitFacts): { re
 
 /** Preserve the old projection even on a queued or paused row with a retained end reason. */
 export function workWaitLine(row: BotActivationRow, facts: WorkWaitLookups): WorkWaitLine {
+  // A permission wall can be answered before the interrupted dispatch lets go.
+  if (row.status === 'waiting_grant') {
+    const open = facts.store().get("SELECT 1 FROM bot_escalations WHERE activation_id = ? AND mode = 'wall' AND status = 'open' AND message_id IS NOT NULL", row.id)
+    return open ? { status: 'paused', waitsFor: 'answer' } : { status: 'queued' }
+  }
   const line = workWaitRule(row)?.line(row, facts)
   if (row.status === 'queued' || line?.status === 'queued') return { status: 'queued' }
   if (row.status === 'paused' || row.status === 'blocked') return line ?? { status: 'paused' }

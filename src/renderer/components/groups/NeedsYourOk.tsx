@@ -35,7 +35,7 @@ export function NeedsYourOk({ groups }: { groups: readonly GroupSummary[] }) {
           key={a.agreementId}
           type="button"
           className="group-link"
-          onClick={() => void Promise.resolve(open(a.groupId)).then(() => openBotSheet({ groupId: a.groupId, botId: a.botId }))}
+          onClick={() => void Promise.resolve(open(a.groupId)).then(() => openBotSheet({ groupId: a.groupId, botId: a.botId, page: 'use' }))}
         >
           <ShieldCheck size={14} />
           <span>{a.kind === 'joined_role' ? 'Somebody joined a role' : 'A new Group owner'}</span>

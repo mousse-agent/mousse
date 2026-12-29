@@ -31,7 +31,7 @@ import type { NormalisedCall } from '../../src/shared/bots/personal/authority'
 import type { BotChatMessage } from '../../src/shared/bots/personal/chat'
 import { QUESTION_ANSWER_FORGOTTEN_TEXT, QUESTION_WORK_ASKED_TEXT } from '../../src/shared/bots/personal/questions'
 import { capturedRows } from '../../src/mms/bots/memory/capture'
-import { keepToolFiles, keepToolImages, resetToolImages } from '../../src/mms/bots/chat/toolImages'
+import { keepToolFiles, keepToolImages } from '../../src/mms/bots/chat/toolImages'
 import { remoteBotMessage, remoteBotMethods } from '../../src/mms/bridge/remote/RemoteBots'
 import type { NodeId } from '../../src/shared/net/ids'
 import type { ChatMessage } from '../../src/shared/types'
@@ -52,7 +52,6 @@ beforeEach(async () => {
 })
 afterEach(() => {
   f.close()
-  resetToolImages()
 })
 
 const call = <T = unknown>(method: string, params: Record<string, unknown>): Promise<T> => domains.dispatch(context, method, params) as Promise<T>
@@ -416,7 +415,7 @@ describe("the bot's browser", () => {
     const said = keepToolImages({ activationId: workId, filesFolder: work.prepared.authority.workspace!.files!, source: 'browser-screenshot', images: [{ data: PNG }], share: false })
     const saved = /Saved in your files folder: (.+?)\. Your owner sees it only when you show it/.exec(said ?? '')?.[1]
     expect(saved, said).toBeDefined()
-    expect(keepToolFiles(workId, [{ name: saved!.split(/[\\/]/).at(-1)!, path: saved! }])).toHaveLength(1)
+    expect(keepToolFiles(work.prepared.authority.waitingFiles!, [{ name: saved!.split(/[\\/]/).at(-1)!, path: saved! }])).toHaveLength(1)
     await tool('question_ask', work.prepared, work.payload.threadId, FLATS)
     const bubble = chatOf(f, botId).find((message) => message.question && message.activationId === workId)!
     expect(bubble.attachments).toEqual([expect.objectContaining({ name: expect.stringMatching(/^browser-screenshot-.+\.png$/) })])

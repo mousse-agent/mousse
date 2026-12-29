@@ -141,6 +141,8 @@ describe('Groups local dispatch', () => {
       'groups.pending.list',
       'groups.permissions',
       'groups.protect',
+      'groups.react',
+      'groups.reactions',
       'groups.reply.part',
       'groups.retention',
       'groups.send',
@@ -216,7 +218,8 @@ describe('Local Group bot setup', () => {
     const service = {
       list: async () => choices,
       save: vi.fn(async () => ({ botId: pause.botId })),
-      pause: async () => ({})
+      pause: async () => ({}),
+      choices: async () => ({ account: 'local', providers: [] })
     }
     const resolve = vi.fn(async () => service)
     registerResponders(domains, resolve)
@@ -225,7 +228,7 @@ describe('Local Group bot setup', () => {
       context({ bridgeCaller: { node: 'other', user: 'one' } }),
       { ...context(), routedAgent: true }
     ]) {
-      for (const [method, p] of Object.entries({ list: place, save, pause }))
+      for (const [method, p] of Object.entries({ list: place, save, pause, choices: place, computers: place }))
         await expect(domains.dispatch(source as HandlerContext, 'groups.responders.' + method, p)).rejects.toMatchObject({ code: 'access_denied' })
     }
     // Explicit IDs only. An old window cannot grant tools or send a private bot's identity.
@@ -233,7 +236,8 @@ describe('Local Group bot setup', () => {
       { tools: ['files'] }, { mousseBotId: 'private' }, { allowed: ['everyone'] }, { allowed: [] },
       { allowed: [pause.botId] }, { allowed: [owner, owner] }, { everyone: false }, { everyone: undefined },
       { everyone: true, allowed: [owner, pause.botId] },
-      { followUp: 'Notes' }, { followUp: [pause.botId] }, { followUp: undefined }, { botId: pause.botId, followUp: pause.botId }, { instructions: 'x'.repeat(2001) }
+      { followUp: 'Notes' }, { followUp: [pause.botId] }, { followUp: undefined }, { botId: pause.botId, followUp: pause.botId }, { instructions: 'x'.repeat(2001) },
+      { look: 'orange' }, { look: 'v1|orange|beret|mouse|oval' }, { look: undefined }
     ]) await expect(domains.dispatch(context(), 'groups.responders.save', { ...save, ...bad })).rejects.toMatchObject({ code: 'invalid_params' })
     expect(resolve).not.toHaveBeenCalled()
     const closed = new AbortController()
@@ -246,6 +250,10 @@ describe('Local Group bot setup', () => {
     await domains.dispatch(context(), 'groups.responders.save', { ...save, everyone: true, followUp: pause.botId })
     expect(service.save).toHaveBeenLastCalledWith({ ...save, everyone: true, followUp: pause.botId })
     await expect(domains.dispatch(context(), 'groups.responders.pause', pause)).resolves.toEqual({})
+    await expect(domains.dispatch(context(), 'groups.responders.choices', place)).resolves.toEqual({ account: 'local', providers: [] })
+    await expect(domains.dispatch(context(), 'groups.responders.choices', { ...place, node: '' })).rejects.toMatchObject({ code: 'invalid_params' })
+    // No other computer can run one yet.
+    await expect(domains.dispatch(context(), 'groups.responders.computers', place)).resolves.toEqual({ computers: [] })
   })
 
   it('offers only isolated requests and stops when the provider changes after setup', async () => {
@@ -259,6 +267,8 @@ describe('Local Group bot setup', () => {
       oneShot: async (request) => { sent.push(request); return { text: 'Hello there' } }
     })
     expect(models.list().map((m) => m.model)).toEqual(['chat'])
+    // The picker offers what may be saved, and nothing else.
+    expect(models.providers!()).toEqual([{ id: 'pi', instanceId: 'pi', label: 'Assistant', models: [{ id: 'chat', label: 'Chat' }] }])
     const { signal } = new AbortController()
     expect(await models.reply(choice, 'Hello', signal)).toBe('Hello there')
     held = false

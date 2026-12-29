@@ -280,8 +280,6 @@ export interface AutomationItem {
     problems: string[]
     ask?: { question: string; options: string[] }
   }
-  /** The Result: a new thread each run, or one thread for every run. */
-  result?: { thread: 'new' | 'reuse' }
   /** `mousse-cli automation run <cliName>` starts it. */
   cliName?: string
   /** Present exactly when the item is in Needs you. */

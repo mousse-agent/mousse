@@ -55,8 +55,12 @@ loopback address still cannot issue a link.
 - A channel opened for the first time shows the latest page of up to 12 messages.
   Opened again, also after a restart, it shows the messages this computer kept at
   once and reads only what came after them. The composer opens once the server
-  answered. A channel keeps up to 240 messages. Older history cannot be requested
-  through this interface.
+  answered.
+- Scrolling up near the first message shown reads the page of up to 12 messages before it
+  (`groups.history`, `groupEarlier.ts`), and so on up to the first message, or to what
+  retention removed. There is no limit to how many a window shows. Only the reader asks:
+  one page at a time, and a page that failed waits for Retry. A channel that is not on
+  screen keeps its newest 240 messages in the window.
 - A channel keeps itself up to date; there is nothing to press. Live updates (`groups.watch`) bring new messages in
   every channel of the Group, however many there are, and nothing is read on a timer. When they stop, only the
   connection is tried again, with growing pauses of up to 30 seconds. Once it is back, what came meanwhile is read
@@ -196,18 +200,20 @@ actions you can use. For settings specific to one channel, open **Channel info**
 1. Open the channel on the desktop that will run the bot. Choose **Channel info**, then **+** beside
    **Bots** and **Create group bot**.
    In a private channel you need permission to manage it. Bots cannot post where only admins can post.
-2. Give it a name, choose a model and optionally add instructions. Leave out anything private.
-   Save and wait for **Ready**.
+2. Pick how it looks, then **Next**. Give it a name, optionally say what it should do and choose a model. Leave out
+   anything private. **Lives on** shows when another of your computers can run it: it then uses that computer's models.
+   Everyone in the Group sees its look. **Create bot**, then wait for **Ready**.
 
-   Nobody can ask it at first. The Group owner or an admin opens **Group settings > Bots**, then **What it can
-   do** beside the bot, and chooses who can use **Answer questions**: everyone, or roles and people. Their
+   Nobody can ask it at first. The Group owner or an admin opens **Group settings > Bots**, then **Agent
+   settings** beside the bot, then **Can use**, and chooses who can use **Answer questions**: everyone, or roles and people. Their
    questions use your model and account. This is the same for every bot and every Group, also for bots that
    were added before. A Group on your own server needs that server updated first: until then the choice is not
    there, and its bots answer nobody. A computer that runs a bot needs the update too.
 3. Type `@` and pick the bot from the list. Type the question and send it. A typed or pasted name alone
    is ordinary text. If two bots have the same name, check the owner before choosing.
-4. To change its model or to pause replies, open **Channel info** on the same computer, profile and
-   account. **Group settings > Bots** also lists bots for other channels. Open the bot’s own channel to edit it.
+4. To change its model, instructions or look, or to pause replies, open **Channel info** on the same computer,
+   profile and account, then **Agent settings** beside the bot. A change to a paused bot turns it on again, and the
+   button says so. **Group settings > Bots** also lists bots for other channels. Open the bot’s own channel to edit it.
 
 Everyone in the channel can read the answer. The selected model runs on the bot owner’s account. It receives
 the bot’s instructions and the single message that addressed it, without tools, personal memory, files, private
@@ -305,7 +311,7 @@ The longest a message stays, on disk and on screen:
 
 | When | Limit |
 |---|---|
-| Mousse runs, the Group has a retention | That retention, counted from when this computer first read the message, and up to 10 minutes more |
+| Mousse runs, the Group has a retention | On disk: that retention, counted from when this computer first read the message, and up to 10 minutes more. On screen: also up to an hour more, see below |
 | Mousse runs, the Group keeps messages forever | 30 days after the channel was last read, and up to 10 minutes more. A channel read more often keeps its newest messages |
 | The message was already old when first read | Longer than the server keeps it, by at most its age at that time and 10 minutes. A later read removes it sooner when the server says it is gone |
 | Mousse is closed | An expired message stays on disk until 10 minutes after Mousse next starts. It is not shown |
@@ -313,8 +319,17 @@ The longest a message stays, on disk and on screen:
 | There is no OS vault, or a file cannot be written | Never on disk. In memory and on screen under the limits above, and gone when the service stops |
 
 The server sends no message times, so only the next read says exactly what its
-retention removed. Messages read within an hour of each other count from the first of
-them. A channel's 30 days are written once a day, so they can end up to a day early.
+retention removed. Messages read within an hour of each other share one time. In a
+channel read in more than 256 separate hours, neighbouring times are joined, so one can
+stand for longer: about a 128th of the retention (6 hours of 30 days). The copy on this
+computer goes with the first message of such a time, a window shows them until the last
+one is over. A read that says what retention removed takes them off the screen sooner.
+
+A message whose time is over, or that the server removed, does not show again in a window
+that knew it, and is not kept again. That holds also when the server still has it, or has
+it back from a backup. A server restored to before such a message can give its number to a
+new one, and nothing tells the two apart: that new message does not show either until the
+window is loaded again. A channel's 30 days are written once a day, so they can end up to a day early.
 When something in the cache itself fails, all of it is deleted and nothing more is kept
 until Mousse restarts.
 

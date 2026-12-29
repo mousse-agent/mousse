@@ -188,6 +188,7 @@ import { responderAnswerState, responderModels } from './groups/bots/responderMo
 import { GroupsMark } from './groups/groupsMark'
 import { GroupMessageCache } from './groups/messageCache'
 import { MessageVault } from './groups/messageVault'
+import { StagedFiles } from './groups/files/stagedFiles'
 import { UnsentMessages } from './groups/unsentMessages'
 import { ComputerPersonalClient, filePendingComputerAddStore } from './groups/computerPersonalClient'
 import { HostedGroups } from './groups/hosted/HostedGroups'
@@ -201,7 +202,7 @@ import { ThreadExpiryService } from './lifecycle/ThreadExpiryService'
 import { ThreadHideService } from './lifecycle/ThreadHideService'
 import { IncognitoThreadReaper, type IncognitoRootState } from './lifecycle/IncognitoThreadReaper'
 import { threadAncestors } from './secrets/threadAncestors'
-import { threadFolderGoesForGood, threadFolderIncognito, threadFolderIncognitoRoot, threadFolderRoot } from './data/expiredThreads'
+import { threadFolderGoesForGood, threadFolderIncognito, threadFolderIncognitoRoot, threadFolderMeta, threadFolderRoot } from './data/expiredThreads'
 import { DomainHandlerRegistry, DomainRpcError } from './protocol/domainRegistry'
 import type { ThreadRouterPort } from './protocol/threadRouterPort'
 import type { BotRouterPort } from './protocol/botRouterPort'
@@ -1120,7 +1121,7 @@ export class MmsProfileServices {
       ownerRelayQuestion: (botId, requestId) => this.orchestrator.ownerRelayQuestion(botId, requestId),
       forgetOwnerRelays: (rows) => this.orchestrator.forgetOwnerRelays(rows),
       // A thread a bot handed a job to, for its ledger: how it stands and its last answer.
-      jobThread: (threadId) => jobThreadIn({
+      jobThread: (threadId, runId) => jobThreadIn({
         threads: this.threads,
         engine: this.runEngine,
         asks: (id) => this.questions.waitsForPerson(id),
@@ -1133,10 +1134,12 @@ export class MmsProfileServices {
         messages: (id) => this.orchestrator.visibleMessagesWithoutLoading(id),
         // What it waits on, for the bot that may answer it (`approval_respond`).
         pending: (id) => this.questions.listPendingForThread(id)
-      }, threadId),
+      }, threadId, runId),
       harness,
       notifyEffects: () => this.orchestrator.notifyEffects(),
       stopThread: (threadId, starter, opts) => this.orchestrator.stopThread(threadId, 'user', { starter, clientRequestId: `bot-stop:${threadId}:${Date.now()}`, ...(opts?.onlyLaunched ? { onlyLaunched: opts.onlyLaunched } : {}), ...(opts?.launchedSince ? { launchedSince: opts.launchedSince } : {}) }),
+      workerIdle: (input) => this.orchestrator.workerIdle(input),
+      workerCompatible: (input) => this.orchestrator.workerCompatible(input),
       // A resumed bot's due schedules are claimed at once; before the scheduler started this does nothing.
       settings: this.settings,
       settingsChanged: (settings) => this.events.emit({ channel: 'protocol:event', data: { type: 'settings.changed', data: { settings } } }),
@@ -1335,19 +1338,20 @@ export class MmsProfileServices {
       })
       botMemory = memory
       // A scheduled run of a bot's automation learns the report levels, its context and Tuning, as any automation run does.
+      const withAutomation = (input: { botId: string; scheduleId?: string }, text: string): string => {
+        const jobId = input.scheduleId ? this.botSchedules?.get(input.botId, input.scheduleId)?.jobId : undefined
+        if (!jobId || !this.automationRuns) return text
+        try {
+          const notice = this.automationRuns.notice(jobId, this.scheduled.getJob(jobId)?.name)
+          return text ? `${text}\n\n${notice}` : notice
+        } catch {
+          return text
+        }
+      }
       const context: typeof pack = {
         ...pack,
-        runPreamble: async (input) => {
-          const text = await pack.runPreamble(input)
-          const jobId = input.scheduleId ? this.botSchedules?.get(input.botId, input.scheduleId)?.jobId : undefined
-          if (!jobId || !this.automationRuns) return text
-          try {
-            const notice = this.automationRuns.notice(jobId, this.scheduled.getJob(jobId)?.name)
-            return text ? `${text}\n\n${notice}` : notice
-          } catch {
-            return text
-          }
-        }
+        runPreamble: async (input) => withAutomation(input, await pack.runPreamble(input)),
+        runPackNow: (input) => withAutomation(input, pack.runPackNow(input))
       }
       const plainAdmin = createBotMemoryAdmin({
         store: memory,
@@ -1808,7 +1812,6 @@ export class MmsProfileServices {
       },
       threadMode: (threadId) => this.orchestrator.threadPermissionMode(threadId),
       jobRefusal: (mode, job) => this.orchestrator.jobRefusal(mode, job),
-      reuseThread: (job, name) => this.threads.ensureExecutionThread(`automation-thread:${job.id}`, name.slice(0, 120), job.projectId, undefined, { permissionMode: job.permissionMode }),
       ...(runs ? { meta: { get: (jobId: string) => runs.meta(jobId), set: (jobId: string, meta: { originThreadId?: string; context?: string }) => runs.setMeta(jobId, meta), move: (from: string, to: string) => runs.moveMeta(from, to) } } : {})
     })
     this.orchestrator.setAutomationTools({
@@ -2048,7 +2051,11 @@ export class MmsProfileServices {
     })
     const groupMessages = new GroupMessageCache(new MessageVault(join(this.homeDir, 'groups', 'message-cache')))
     this.groups.setMessageCache(groupMessages)
-    this.groups.unsent = new UnsentMessages(join(this.homeDir, 'groups', 'unsent'), this.profileId, () => this.managedHosted?.groupsOwner())
+    const unsentGroupMessages = new UnsentMessages(join(this.homeDir, 'groups', 'unsent'), this.profileId, () => this.managedHosted?.groupsOwner())
+    const stagedGroupFiles = new StagedFiles(join(this.homeDir, 'groups', 'unsent-files'), this.profileId, () => this.managedHosted?.groupsOwner(), () => unsentGroupMessages.files())
+    unsentGroupMessages.onFilesDone = (fileIds) => stagedGroupFiles.remove(fileIds)
+    this.groups.unsent = unsentGroupMessages
+    this.groups.files = stagedGroupFiles
     // What an earlier version wrote must not stay readable.
     this.groupBotReplies = fileBridgeStore(join(this.homeDir, 'groups', 'bot-bridge'))
     try {
@@ -2088,6 +2095,11 @@ export class MmsProfileServices {
       profileId: this.profileId,
       groups: this.groups,
       models: responderModels(harness),
+      suggested: () => botModels.suggested(),
+      changed: (groupId) => this.events.emit({
+        channel: 'protocol:event',
+        data: { type: 'ui.notify', data: { kind: 'groups.bots', groupId, profileId: this.profileId } }
+      }),
       recoverPersonal: this.personalBots ? async (groupId, botId, signal) => {
         const session = await this.groups.permissionSession(groupId, signal)
         if (!session?.still() || !session.rights) return
@@ -2114,6 +2126,7 @@ export class MmsProfileServices {
         return current === owner ? owner : undefined
       }
     })
+    const offModels = harness.instances.subscribe(({ type }) => { if (type === 'snapshots') this.groupResponders.modelsChanged() })
     const offPermissions = this.groups.subscribePrivate(({ groupId, what }) => {
       if (what === 'roles' || what === 'rights') this.groupResponders.permissionsChanged(groupId)
     })
@@ -2127,6 +2140,7 @@ export class MmsProfileServices {
     })
     const offGroups = this.netEngine.plus.onGroups((heard) => managedHosted.heardFromPlus(heard))
     this.platform.onDispose(() => {
+      offModels()
       offPermissions()
       offLinkChange()
       offGroups()
@@ -2332,7 +2346,7 @@ export class MmsProfileServices {
         return !record || record.state === 'active'
       },
       runStore: () => this.runEngine.store,
-      notify: (threadId, text, messageId) => this.orchestrator.noteThreadUpdate(threadId, text, { messageId }),
+      notify: (threadId, text, messageId, noticeLine) => this.orchestrator.noteThreadUpdate(threadId, text, { messageId, noticeLine }),
       wake: (threadId, payload, key) => { postNote(this.runEngine, key, payload, threadId, this.runEngine.store.starterOf(payload.setByRun)) },
       projectFolders: () => this.projects.listProjects().map((project) => project.path),
       onChanged: (threadId) => this.orchestrator.backgroundWorkChanged(threadId),
@@ -2373,8 +2387,12 @@ export class MmsProfileServices {
     // Retry clears why a thread's worktree could not be set up: a bot's job still open on its failed run (a restart lost
     // the run's end) reads it first and ends with why, and the retried run's work opens a follow-up job.
     this.orchestrator.on('setup-retry', (payload: { threadId: string }) => this.personalBots?.checkJobs(payload.threadId))
-    // Any Stop that reaches a thread, and every subagent below it, ends its watch at once.
-    this.orchestrator.on('threads-stopped', (payload: { threadIds: string[] }) => this.pullRequestWatch.onStopped(payload.threadIds))
+    // Any Stop that reaches a thread, and every subagent below it, ends its watch at once. An archive is one too. An
+    // automation that wakes on the thread's pull request goes on: it gets a watch of its own again.
+    this.orchestrator.on('threads-stopped', (payload: { threadIds: string[] }) => {
+      this.pullRequestWatch.onStopped(payload.threadIds)
+      for (const threadId of payload.threadIds) this.syncThreadEventWatch(threadId)
+    })
     // An archived thread's watch ends as archived, not as stopped (`OrchestratorService.archiveThread`).
     this.orchestrator.on('thread-archived', (payload: { threadId: string }) => this.pullRequestWatch.onEnded(payload.threadId, 'archived'))
     // Thread-event automations wake on their pull request's activity, never on what their own run caused.
@@ -2678,8 +2696,9 @@ export class MmsProfileServices {
    * What a deleted thread keeps outside its folder, removed before the folder (`ThreadDeleteDeps.removeOwnData`): an Undo
    * release it prepared is let go, its copies go (`releaseDeletedThreadCopies`), its browser's tabs close and its site
    * data goes, an incognito chat's or an expired thread's snapshots go with it (a person's delete keeps them, as it keeps
-   * the work), and its scheduled jobs, workflow records and scratch folders go (`removeThreadOwnData`). Each part is
-   * tried whatever the others did; what is left keeps the thread in the trash for the next try.
+   * the work), and its workflow records, scratch folders and the scheduled jobs that end with it go
+   * (`removeThreadOwnData`). Each part is tried whatever the others did; what is left keeps the thread in the trash for
+   * the next try.
    */
   private async removeDeletedThreadData(taskId: string, location: string): Promise<void> {
     // A release left prepared would keep its receipt reserved in the repository for good; one that can't be reached
@@ -2696,7 +2715,7 @@ export class MmsProfileServices {
     if (threadFolderGoesForGood(location)) {
       await remove('snapshots', () => releaseThreadSnapshots(location, undefined, { discardAuthorized: true, ...(threadFolderIncognito(location) ? { removeNow: true } : {}) }))
     }
-    await remove('scheduled jobs and workflow records', () => removeThreadOwnData({ profileId: this.profileId, profileHome: this.homeDir, lifecycleRoot: this.threads.lifecycleStore.root, jobs: this.scheduled }, taskId))
+    await remove('scheduled jobs and workflow records', () => removeThreadOwnData({ profileId: this.profileId, profileHome: this.homeDir, lifecycleRoot: this.threads.lifecycleStore.root, thread: threadFolderMeta(location), jobs: this.scheduled }, taskId))
     if (left.length) throw leftBehindError(left)
   }
 

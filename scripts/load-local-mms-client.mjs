@@ -3,8 +3,8 @@ import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
-/** Load the production client from the checkout being exercised, independently of its built CLI. */
-export async function loadLocalMmsClient(projectRoot = root) {
+/** Load the production client from the checkout being exercised, independently of its built CLI. `also`: more exports of that checkout. */
+export async function loadLocalMmsClient(projectRoot = root, also = '') {
   const { build } = await import('esbuild')
   const { outputFiles: [module] } = await build({
     stdin: {
@@ -15,6 +15,7 @@ export async function loadLocalMmsClient(projectRoot = root) {
         export { BOTS_PERSONAL_V2_CAPABILITY } from './src/shared/bots/personal/methods'
         export { WORKFLOW_DEFINITIONS_CAPABILITY } from './src/shared/workflowPlatform'
         export { WORKFLOW_RUN_CAPABILITY } from './src/shared/workflowRunPlatform'
+        ${also}
       `,
       resolveDir: projectRoot
     },

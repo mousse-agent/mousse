@@ -9,12 +9,12 @@ import { createBotContextProvider, type BotContextPackOptions } from './contextP
 export function createProfileBotMemory(options: {
   memory: Omit<BotMemoryStoreOptions, 'timeZone'>
   journal: Omit<BotJournalCaptureOptions, 'store'>
-  context?: Omit<BotContextPackOptions, 'store' | 'journal' | 'timeZone' | 'answeredElsewhere' | 'rowsHanded'>
+  context?: Omit<BotContextPackOptions, 'store' | 'journal' | 'timeZone' | 'answeredElsewhere' | 'rowsHanded' | 'isIntroduction' | 'workGiven'>
   /**
    * The bot activations: a chat turn's pack leaves out what another chat turn still answers (`chatRowAnsweredElsewhere`),
    * as the owner's turns and notice turns run side by side.
    */
-  activations?: Parameters<typeof chatRowAnsweredElsewhere>[0] & Pick<BotStore, 'dispatchByRun' | 'markReadOutside'> & Partial<Pick<BotStore, 'cutGroupWords'>>
+  activations?: Parameters<typeof chatRowAnsweredElsewhere>[0] & Pick<BotStore, 'dispatchByRun' | 'markReadOutside'> & Partial<Pick<BotStore, 'cutGroupWords' | 'runSessionEnded' | 'workerRuns' | 'workGiven'>>
 }) {
   // Named, not left unset: a bot's tool results are written in its zone only when one is known (`localizeIsoTimes`).
   const memory = new BotMemoryStore({ ...options.memory, ...(options.activations?.cutGroupWords ? { cutGroupWords: (botId: string, cut: (text: string) => string) => options.activations!.cutGroupWords!(botId, cut) } : {}), timeZone: () => Intl.DateTimeFormat().resolvedOptions().timeZone })
@@ -23,7 +23,9 @@ export function createProfileBotMemory(options: {
   const journal = createBotJournal({
     ...options.journal,
     store: memory,
-    ...(activations ? { groupTurn: ({ runId, activationId }) => inGroup((runId && activations.dispatchByRun(runId)?.activationId) || activationId) } : {})
+    ...(activations ? { groupTurn: ({ runId, activationId }) => inGroup((runId && activations.dispatchByRun(runId)?.activationId) || activationId) } : {}),
+    ...(activations?.runSessionEnded ? { endedSession: (botId: string, runId: string | undefined) => activations.runSessionEnded!(botId, runId) } : {}),
+    ...(activations?.workerRuns ? { workerRuns: (botId: string, threadId: string) => activations.workerRuns!(botId, threadId) } : {})
   })
   const answeredElsewhere = activations ? { answeredElsewhere: (botId: string, readerId: string, row: { activationId?: string | null; sourceKey: string }) => chatRowAnsweredElsewhere(activations, botId, readerId, row) } : {}
   const rowsHanded = activations ? { rowsHanded: (readerId: string, rows: readonly BotJournalRow[]) => { if (rows.some((row) => chatRowFromOutside(activations, row))) activations.markReadOutside(readerId) } } : {}
@@ -31,6 +33,8 @@ export function createProfileBotMemory(options: {
   const scoped = activations
     ? { scopedTurn: (_botId: string, activationId: string) => inGroup(activationId) }
     : {}
-  const pack = createBotContextProvider({ ...options.context, ...answeredElsewhere, ...rowsHanded, ...scoped, store: memory, journal })
+  const isIntroduction = (activationId: string) => activations?.activation(activationId)?.provenance === 'first_message'
+  const workGiven = (botId: string, activationId: string) => activations?.workGiven?.(botId, activationId) ?? []
+  const pack = createBotContextProvider({ ...options.context, ...answeredElsewhere, ...rowsHanded, ...scoped, isIntroduction, workGiven, store: memory, journal })
   return { memory, journal, pack }
 }

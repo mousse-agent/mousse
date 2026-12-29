@@ -125,27 +125,18 @@ it('leaves what the person sent as it is, beside agents\' messages', async () =>
 })
 
 describe('automation run prompt', () => {
-  it('collapses the triggering prompt on an automation thread and leaves follow-up user messages expanded', async () => {
-    useAppStore.setState({ activeThreadId: 'run-t1', threads: [{ id: 'run-t1', name: 'Nightly cleanup', scheduledJobId: 'job-1' } as Thread] })
-    try {
-      const ui = mousseToUIMessages([
-        { id: 'auto-1', role: 'user', timestamp: '2026-12-23T23:00:00Z', content: LONG } as ChatMessage,
-        { id: 'auto-reply', role: 'assistant', timestamp: '2026-12-23T23:01:00Z', content: 'Groups work again.' } as ChatMessage,
-        { id: 'human-2', role: 'user', timestamp: '2026-12-23T23:05:00Z', content: 'Thanks, also check staging.' } as ChatMessage
-      ])
-      const firstPrompt = ui.find((m) => m.id === 'auto-1')!
-      const followUp = ui.find((m) => m.id === 'human-2')!
-      await act(async () => root.render(createElement('div', null, createElement(UserMessage, { message: firstPrompt }), createElement(UserMessage, { message: followUp }))))
+  it('collapses each run\'s prompt and leaves what the person wrote expanded, first or not', async () => {
+    const said = (id: string, content: string, scheduled?: ChatMessage['scheduled']) =>
+      ({ id, role: 'user', timestamp: '2026-12-23T23:00:00Z', content, ...(scheduled ? { scheduled } : {}) }) as ChatMessage
+    const job = { jobId: 'job-1', jobName: 'Nightly cleanup' }
+    const ui = mousseToUIMessages([said('human-1', 'Do this every night.'), said('auto-1', LONG, job), said('human-2', 'Thanks, also check staging.'), said('auto-2', LONG, job)])
+    await act(async () => root.render(createElement('div', null, ...ui.map((shown) => createElement(UserMessage, { key: shown.id, message: shown })))))
 
-      const collapsed = host.querySelector('[data-testid="automation-prompt-row"]')
-      expect(collapsed).not.toBeNull()
-      expect(seen('auto-1')).toBe(false)
-      expect(seen('human-2')).toBe(true)
+    const collapsed = host.querySelectorAll('[data-testid="automation-prompt-row"]')
+    expect(collapsed).toHaveLength(2)
+    expect(['human-1', 'auto-1', 'human-2', 'auto-2'].map(seen)).toEqual([true, false, true, false])
 
-      await act(async () => collapsed!.querySelector<HTMLButtonElement>('button[aria-expanded]')!.click())
-      expect(seen('auto-1')).toBe(true)
-    } finally {
-      useAppStore.setState({ activeThreadId: null, threads: [] })
-    }
+    await act(async () => collapsed[1]!.querySelector<HTMLButtonElement>('button[aria-expanded]')!.click())
+    expect(['auto-1', 'auto-2'].map(seen)).toEqual([false, true])
   })
 })

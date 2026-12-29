@@ -10,6 +10,8 @@ export interface WebToolResult { text: string; isError?: boolean }
 const MAX_RESPONSE_BYTES = 5 * 1024 * 1024
 const EXA_MCP_URL = 'https://mcp.exa.ai/mcp'
 const PARALLEL_MCP_URL = 'https://search.parallel.ai/mcp'
+/** Characters of search results when the caller names no limit. */
+const DEFAULT_SEARCH_CHARS = 10_000
 
 function credentialKey(value: unknown): string | undefined {
   if (!value || typeof value !== 'object') return undefined
@@ -78,6 +80,32 @@ function mcpResult(body: string): WebToolResult | undefined {
   return undefined
 }
 
+/** Parallel's JSON answer as one text per result: title, date, address, then its excerpts. Any other shape stays as it is. */
+function parallelResults(answer: string, count: number): string[] {
+  let results: unknown
+  try { results = (JSON.parse(answer) as { results?: unknown }).results } catch { /* not the shape it documents */ }
+  if (!Array.isArray(results)) return [answer]
+  return (results as Array<{ url?: unknown; title?: unknown; publish_date?: unknown; excerpts?: unknown }>)
+    .filter((entry) => typeof entry?.url === 'string').slice(0, count)
+    .map((entry) => [
+      typeof entry.title === 'string' && entry.title ? `${entry.title.slice(0, 200)}${typeof entry.publish_date === 'string' ? ` (${entry.publish_date})` : ''}` : '',
+      entry.url as string,
+      Array.isArray(entry.excerpts) ? entry.excerpts.filter((part) => typeof part === 'string').join('\n…\n').trim() : ''
+    ].filter(Boolean).join('\n'))
+}
+
+/** `results` in at most `maxChars`: each may use an even share of the room left, so what a short one leaves goes to the next. */
+function withinChars(results: readonly string[], maxChars: number): string {
+  const gap = '\n\n---\n\n'
+  let left = maxChars
+  return results.map((result, index) => {
+    const room = Math.max(1, Math.floor(left / (results.length - index)) - gap.length)
+    const text = result.length > room ? `${result.slice(0, room - 1)}…` : result
+    left -= text.length + gap.length
+    return text
+  }).join(gap).slice(0, maxChars)
+}
+
 function isUnsafeHostname(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
   if (host === 'localhost' || host.endsWith('.localhost')) return true
@@ -110,7 +138,7 @@ export class WebTools {
           numResults: Type.Optional(Type.Number({ minimum: 1, maximum: 20, description: 'Default 8.' })),
           type: Type.Optional(Type.Union([Type.Literal('auto'), Type.Literal('fast'), Type.Literal('deep')])),
           livecrawl: Type.Optional(Type.Union([Type.Literal('fallback'), Type.Literal('preferred')])),
-          contextMaxCharacters: Type.Optional(Type.Number({ minimum: 1000, maximum: 50000 }))
+          contextMaxCharacters: Type.Optional(Type.Number({ minimum: 1000, maximum: 50000, description: `Most characters of results in all. Default ${DEFAULT_SEARCH_CHARS}.` }))
         })
       },
       {
@@ -154,15 +182,24 @@ export class WebTools {
   private async webSearch(args: Record<string, unknown>, abort?: AbortSignal): Promise<WebToolResult> {
     const query = String(args.query ?? '').trim()
     if (!query) return { text: 'query is required', isError: true }
-    const { provider, key } = await this.resolveProvider(args.provider)
+    const first = await this.resolveProvider(args.provider)
+    const found = await this.searchWith(first, query, args, abort)
+    // Exa without a key soon answers that its free limit is used up. A caller that named no provider gets the other's results.
+    if (!found.isError || first.provider !== 'exa' || args.provider === 'exa') return found
+    const other = await this.searchWith({ provider: 'parallel', key: await this.key('parallel') }, query, args, abort).catch(() => undefined)
+    return other && !other.isError ? other : found
+  }
+
+  private async searchWith({ provider, key }: { provider: WebProvider; key?: string }, query: string, args: Record<string, unknown>, abort?: AbortSignal): Promise<WebToolResult> {
     const numResults = Math.max(1, Math.min(20, Number(args.numResults) || 8))
+    const maxChars = Math.max(1000, Math.min(50_000, Number(args.contextMaxCharacters) || DEFAULT_SEARCH_CHARS))
     const endpoint = provider === 'exa' ? EXA_MCP_URL : PARALLEL_MCP_URL
     const headers: Record<string, string> = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }
     if (provider === 'exa' && key) headers['x-api-key'] = key
     if (provider === 'parallel' && key) headers.authorization = `Bearer ${key}`
     const tool = provider === 'exa' ? 'web_search_exa' : 'web_search'
     const parameters = provider === 'exa'
-      ? { query, type: args.type ?? 'auto', numResults, livecrawl: args.livecrawl ?? 'fallback', contextMaxCharacters: args.contextMaxCharacters }
+      ? { query, type: args.type ?? 'auto', numResults, livecrawl: args.livecrawl ?? 'fallback', contextMaxCharacters: maxChars }
       : { objective: query, search_queries: [query] }
     const response = await this.fetchImpl(endpoint, {
       method: 'POST', headers,
@@ -171,7 +208,11 @@ export class WebTools {
     })
     const body = await this.readBounded(response)
     if (!response.ok) return { text: `${provider} search failed (${response.status}): ${body}`, isError: true }
-    return mcpResult(body) ?? { text: 'No search results found. Please try a different query.' }
+    const result = mcpResult(body)
+    if (result?.isError) return result
+    // Exa treats the size it is asked for as a hint and Parallel takes none, so both are cut here.
+    const results = !result ? [] : provider === 'exa' ? result.text.split(/\n+---\n+(?=Title: [^\n]*\nURL: )/) : parallelResults(result.text, numResults)
+    return { text: withinChars(results, maxChars) || 'No search results found. Please try a different query.' }
   }
 
   private async webFetch(args: Record<string, unknown>, abort?: AbortSignal): Promise<WebToolResult> {

@@ -1,4 +1,5 @@
-import type { Responder, ResponderCalls } from '../../../src/shared/groupResponders'
+import type { Responder, ResponderCalls, ResponderComputer, ResponderComputerCalls } from '../../../src/shared/groupResponders'
+import type { LlmProviderOption } from '../../../src/shared/settings'
 import type { atlas } from './atlas'
 
 const coded = (code: string) => Object.assign(new Error(code), { code })
@@ -12,9 +13,15 @@ export function responders(api: ReturnType<typeof atlas>) {
       { instanceId: 'claude', model: 'sonnet', label: 'Claude Sonnet' },
       { instanceId: 'openai', model: 'mini', label: 'GPT mini' }
     ],
+    /** What each computer offers ('' is this one), and the others there are. */
+    providers: new Map<string, LlmProviderOption[]>([['', [
+      { id: 'claude', instanceId: 'claude', label: 'Claude Code', models: [{ id: 'sonnet', label: 'Claude Sonnet' }] },
+      { id: 'openai', instanceId: 'openai', label: 'OpenAI', models: [{ id: 'mini', label: 'GPT mini' }] }
+    ]]]),
+    computers: [] as ResponderComputer[],
     /** By channel: a bot answers where it was set up. */
     bots: new Map<string, Responder[]>(),
-    saves: [] as ResponderCalls['groups.responders.save'][0][],
+    saves: [] as ResponderComputerCalls['groups.responders.save'][0][],
     /** The next save is kept and its answer lost. */
     loseAnswer: false
   }
@@ -24,6 +31,17 @@ export function responders(api: ReturnType<typeof atlas>) {
       const { channelId } = input as ResponderCalls['groups.responders.list'][0]
       return structuredClone({ account: state.account, models: state.models, bots: here(channelId) })
     }
+    if (method === 'groups.responders.computers') return structuredClone({ computers: state.computers })
+    if (method === 'groups.responders.choices') {
+      const { node } = input as ResponderComputerCalls['groups.responders.choices'][0]
+      const providers = state.providers.get(node ?? '')
+      if (!providers) throw coded('not_available')
+      const first = providers[0]
+      return structuredClone({
+        ...(node ? { node } : {}), account: state.account, providers,
+        ...(first ? { suggested: { instanceId: first.instanceId!, model: first.models[0].id } } : {})
+      })
+    }
     if (method === 'groups.responders.pause') {
       const { channelId, botId, account } = input as ResponderCalls['groups.responders.pause'][0]
       if (account !== state.account) throw coded('stale_revision')
@@ -31,20 +49,20 @@ export function responders(api: ReturnType<typeof atlas>) {
       return {}
     }
     if (method !== 'groups.responders.save') throw coded('method_not_available')
-    const change = structuredClone(input as ResponderCalls['groups.responders.save'][0])
+    const change = structuredClone(input as ResponderComputerCalls['groups.responders.save'][0])
     state.saves.push(change)
     if (change.account !== state.account) throw coded('stale_revision')
     let botId = done.get(change.opId)
     if (!botId) {
       if (change.expectedRevision !== api.group.revision) throw coded('stale_revision')
-      const { name, instanceId, model, instructions, allowed, everyone, followUp } = change
+      const { name, instanceId, model, instructions, allowed, everyone, followUp, look } = change
       botId = change.botId ?? 'made-' + (done.size + 1)
       done.set(change.opId, botId)
-      const bot: Responder = { botId, name, instanceId, model, instructions, allowed, ...(everyone ? { everyone } : {}), ...(followUp ? { followUp } : {}), state: 'connecting' }
+      const bot: Responder = { botId, name, instanceId, model, instructions, allowed, ...(everyone ? { everyone } : {}), ...(followUp ? { followUp } : {}), ...(look ? { look } : {}), state: 'connecting' }
       state.bots.set(change.channelId, [...here(change.channelId).filter((b) => b.botId !== botId), bot])
       if (!change.botId) {
         await api['groups.channels.info']({ groupId: change.groupId, channelId: change.channelId })
-        api.group.bots.push({ botId, name, ownerMemberId: change.memberId, online: true })
+        api.group.bots.push({ botId, name, ownerMemberId: change.memberId, online: true, ...(look ? { look } : {}) })
         api.group.revision = String(BigInt(api.group.revision) + 1n)
       }
     }

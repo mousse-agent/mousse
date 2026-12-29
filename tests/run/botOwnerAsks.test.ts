@@ -23,7 +23,10 @@ describe('personal bot owner asks', () => {
     try {
       const after = new OwnerAsks(reopened)
       const reopenedMemory = new BotMemoryStore({ db: reopened.db })
-      expect(after.save(botId, 'message', 'chat-replay', ['Reworded', 'Third ask'], reopenedMemory)).toEqual(asks)
+      expect(after.save(botId, 'message', 'chat-replay', ['Review change', 'Review change'], reopenedMemory)).toEqual(asks)
+      // Other words may be these asks or new ones: nothing is added or dropped unsaid, and the refusal names the asks.
+      expect(() => after.save(botId, 'message', 'chat-replay', ['Reworded', 'Third ask'], reopenedMemory)).toThrow(asks[1]!.ask)
+      expect(after.save(botId, 'message', 'chat-replay', [], reopenedMemory)).toEqual(asks)
       // The same frozen launch, now a replay: only the call that reserved it is `fresh`.
       const { fresh, ...frozen } = intent
       expect(fresh).toBe(true)

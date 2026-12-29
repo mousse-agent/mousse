@@ -13,6 +13,7 @@ import { TranscriptThread } from "./thread-images";
 import { useImageGallery } from "./image-gallery";
 import { userMessageImages, userMessageImageTiles } from "./image-sources";
 import { imageDragItem, startDragOut } from "../../../lib/fileDragOut";
+import { GitHubCard } from "../../../components/GitHubQuotes";
 import { ChatReferencePill, REFERENCE_ICONS, openChatReference, referenceTitle } from "../../../components/ReferencePill";
 import { sentChipName, type SentChip } from "../../../../shared/inlineAttachments";
 import { parseChatReference, type ChatReference } from "../../../../shared/chatReferences";
@@ -202,11 +203,9 @@ export const UserMessage = memo(function UserMessage({
   const textParts = message.parts?.filter(isTextPart) ?? [];
   const text = textParts.map((p) => p.text).join("");
   const agent = agentOriginOfMessage(message);
-  const firstUser = Boolean((message.metadata as { firstUser?: boolean } | undefined)?.firstUser);
-  const isScheduledThread = useAppStore((state) => Boolean(threadId && state.threads.find((t) => t.id === threadId)?.scheduledJobId));
-  const collapseAutomationPrompt = firstUser && !agent && isScheduledThread;
+  const byAutomation = Boolean((message.metadata as { automation?: boolean } | undefined)?.automation);
   // An agent's message or collapsed automation prompt opens in place (`OpenableRow`), so it has no fold of its own.
-  const foldable = useTallEnoughToFold(textRef, text, PROMPT_FOLD_HEIGHT, undefined, agent !== undefined || collapseAutomationPrompt);
+  const foldable = useTallEnoughToFold(textRef, text, PROMPT_FOLD_HEIGHT, undefined, agent !== undefined || byAutomation);
   const folded = foldable && !expanded;
   const foldLayout = useFoldLayout();
   // Find landing on a match in the folded part opens the prompt, so the match is not hidden under the fold.
@@ -252,6 +251,8 @@ export const UserMessage = memo(function UserMessage({
     else openFileInPanel({ path, threadId: threadId ?? undefined });
   };
   const openFile = (path: string) => void openUnlessRemoved(path);
+  const quoted = references.filter(({ kind }) => kind === "github");
+  const pills = references.filter(({ kind }) => kind !== "github");
   const chipResolver = sentChipResolver(images, files, references, openImage, openFile);
   // In a thread's transcript a quote pill shows the message its words came from, the nearest before this one.
   const showQuoteOf = transcriptThreadId
@@ -362,9 +363,9 @@ export const UserMessage = memo(function UserMessage({
           onClose={() => setAttachedPath(null)}
         />
       )}
-      {references.length > 0 && (
+      {pills.length > 0 && (
         <div className="flex flex-wrap justify-end gap-2">
-          {references.map((reference) => <ChatReferencePill key={reference.id} reference={reference} />)}
+          {pills.map((reference) => <ChatReferencePill key={reference.id} reference={reference} />)}
         </div>
       )}
       {text && (
@@ -379,6 +380,8 @@ export const UserMessage = memo(function UserMessage({
           <WithSentQuotes text={text} render={(part) => <PromptText text={part} chips={chipResolver} />} onShowQuote={showQuoteOf} />
         </div>
       )}
+      {/* The words name what is below them, as they do for the agent. */}
+      {quoted.map((reference) => <GitHubCard key={reference.id} reference={reference} />)}
     </>
   );
 
@@ -387,7 +390,7 @@ export const UserMessage = memo(function UserMessage({
     return <AgentMessageRow messageId={message.id} origin={agent} preview={what} className={className}>{content}</AgentMessageRow>;
   }
 
-  if (collapseAutomationPrompt) {
+  if (byAutomation) {
     const what = markdownPreviewText(sentMessageWords(text)) || attachmentsPreview(images.length, [...videos.values(), ...otherFiles].map(({ filename }) => filename), references);
     return <AutomationPromptRow messageId={message.id} preview={what} className={className}>{content}</AutomationPromptRow>;
   }
