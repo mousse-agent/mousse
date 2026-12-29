@@ -22,6 +22,7 @@ const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
 const { useProfileGroups } = await import('../../src/renderer/stores/profileGroups')
 const { permissionsChanged } = await import('../../src/renderer/stores/groupPermissions')
 const { useOtherDrafts } = await import('../../src/renderer/stores/privateDrafts')
+const { registerQuote } = await import('../../src/renderer/lib/composerQuotes')
 const { setBotsClient } = await import('../../src/renderer/stores/botsStore')
 const { draftText, draftTo, joinDrafts } = await import('../../src/renderer/components/groups/groupMentions')
 
@@ -108,6 +109,13 @@ it('keeps a locked draft with whom it is for, and never an open one', async () =
   await write('My budget is 5000, for everyone')
   await later()
   expect(JSON.stringify(saves())).not.toContain('for everyone')
+})
+
+it('keeps the words of a quote in a locked draft, not the pill only this device knows', async () => {
+  await start()
+  await lock(['scout'])
+  await write(registerQuote('The budget is far above what we agreed in March') + ' Is that right?')
+  await until(() => expect(kept()).toEqual([['> The budget is far above what we agreed in March\n\nIs that right?', ['scout']]]))
 })
 
 it('shows what was written on another device, still locked, and only where nothing is in the way', async () => {

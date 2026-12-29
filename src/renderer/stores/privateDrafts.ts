@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { PrivateDraft, PrivateDraftBody, PrivateDraftEdit } from '../../shared/groupPrivateDrafts'
 import { groupMessageTooLong } from '../../shared/groups'
+import { expandComposerQuotes } from '../lib/composerQuotes'
 import { channelBots, draftMentions, draftText, draftTo, type GroupDraft, type GroupMention } from '../components/groups/groupMentions'
 import { isRefusal, onPermissionsForgotten, permissionCall, permissionsChanged, showPermission } from './groupPermissions'
 import type { GroupView } from './groupsStore'
@@ -59,7 +60,8 @@ function bodyOf(key: string, draft: GroupDraft | undefined): PrivateDraftBody | 
   const { place } = whereOf(key)
   if (draft === undefined) return null
   const to = draftTo(draft)
-  const text = draftText(draft)
+  // Another device does not know this one's pills: it gets the quoted words.
+  const text = expandComposerQuotes(draftText(draft))
   if ((place === undefined && !to) || !text.trim() || groupMessageTooLong(text)) return null
   return {
     locked: true,
