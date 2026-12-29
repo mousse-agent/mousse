@@ -185,6 +185,8 @@ import { bindCalendarWorker } from './groups/runtime/calendarWorker'
 import { digest as groupChoiceDigest } from './groups/abilities/inputs'
 import { GroupResponders } from './groups/bots/GroupResponders'
 import { responderModels } from './groups/bots/responderModel'
+import { ChannelRollups } from './groups/rollups/ChannelRollups'
+import { rollupReply } from './groups/rollups/rollupModel'
 import { GroupsMark } from './groups/groupsMark'
 import { GroupMessageCache } from './groups/messageCache'
 import { MessageVault } from './groups/messageVault'
@@ -474,6 +476,7 @@ export class MmsProfileServices {
   private updateRolloutsInstance?: UpdateRollouts
   readonly groups: GroupService
   readonly groupResponders: GroupResponders
+  readonly channelRollups: ChannelRollups
   /** What an earlier version kept of its Group bots' replies (`savedReplies.ts`). */
   private readonly groupBotReplies: ReturnType<typeof fileBridgeStore>
   /** Groups this profile created on Mousse Plus (issue #3287). */
@@ -2077,6 +2080,18 @@ export class MmsProfileServices {
       () => this.groupsMark.moved()
     )
     const managedHosted = this.managedHosted
+    const rollupModels = responderModels(harness)
+    const groupsOwnerNow = () => {
+      if (this.requests.stopping) return undefined
+      const owner = managedHosted.groupsOwner()
+      const current = spacesTransport.linked() ? spacesTransport.account() : 'local'
+      return current === owner ? owner : undefined
+    }
+    this.channelRollups = new ChannelRollups({
+      groups: this.groups,
+      owner: groupsOwnerNow,
+      models: { list: () => rollupModels.list(), summarize: (route, lines, signal) => rollupReply(harness, route, lines, signal) }
+    })
     // A remembered owner is enough to hold an unsent draft, but starting a public reply also
     // requires the live sign-in to agree. Nothing from the retired personal bridge is loaded.
     this.groupResponders = new GroupResponders({
@@ -2111,12 +2126,7 @@ export class MmsProfileServices {
         if (session.still()) return proof
         return undefined
       },
-      owner: () => {
-        if (this.requests.stopping) return undefined
-        const owner = managedHosted.groupsOwner()
-        const current = spacesTransport.linked() ? spacesTransport.account() : 'local'
-        return current === owner ? owner : undefined
-      }
+      owner: groupsOwnerNow
     })
     const offPermissions = this.groups.subscribePrivate(({ groupId, what }) => {
       if (what === 'roles' || what === 'rights') this.groupResponders.permissionsChanged(groupId)

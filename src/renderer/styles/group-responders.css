@@ -54,3 +54,35 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* A channel's rollup: the model and the button on one line, the summary under them. */
+.group-rollup-ask {
+  display: flex;
+  gap: 8px;
+  padding-block: 8px;
+}
+.group-rollup-ask .ui-select {
+  flex: 1;
+  min-width: 0;
+}
+.group-rollup p {
+  margin: 0;
+  padding-bottom: 8px;
+  font-size: 12.5px;
+}
+.group-rollup-text {
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.group-rollup-result footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-block: 4px 8px;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+}

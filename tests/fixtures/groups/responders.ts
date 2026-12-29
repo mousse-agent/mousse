@@ -1,4 +1,5 @@
 import type { Responder, ResponderCalls } from '../../../src/shared/groupResponders'
+import { ROLLUP_CREATE, type Rollup, type RollupRequest } from '../../../src/shared/groupRollups'
 import type { atlas } from './atlas'
 
 const coded = (code: string) => Object.assign(new Error(code), { code })
@@ -15,6 +16,7 @@ export function responders(api: ReturnType<typeof atlas>) {
     /** By channel: a bot answers where it was set up. */
     bots: new Map<string, Responder[]>(),
     saves: [] as ResponderCalls['groups.responders.save'][0][],
+    rollup: async (_request: RollupRequest): Promise<Rollup> => ({ text: '- Jo ships the poster on Friday.\n- Decided: the blue version.\n- Open: who prints it?', through: '42', messages: 42 }),
     /** The next save is kept and its answer lost. */
     loseAnswer: false
   }
@@ -30,6 +32,7 @@ export function responders(api: ReturnType<typeof atlas>) {
       here(channelId).find((bot) => bot.botId === botId)!.state = 'paused'
       return {}
     }
+    if (method === ROLLUP_CREATE) return structuredClone(await state.rollup(input as RollupRequest))
     if (method !== 'groups.responders.save') throw coded('method_not_available')
     const change = structuredClone(input as ResponderCalls['groups.responders.save'][0])
     state.saves.push(change)
