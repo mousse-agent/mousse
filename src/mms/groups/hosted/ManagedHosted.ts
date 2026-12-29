@@ -170,8 +170,8 @@ const PLUS_CREATE_CODES: Record<string, string> = {
 export const UNREAD_GROUP_NAME = 'Group from another device'
 /** Without a word from Plus, a Group that could not be joined is tried again when a window asks, this long after. */
 const JOIN_AGAIN_MS = 60_000
+/** Groups asked for in one page of discovery. Pages go on until Plus gives no cursor, or one it gave before. */
 const DISCOVERY_PAGE_LIMIT = 64
-const DISCOVERY_MAX_PAGES = 32
 /**
  * The fixed answers to a list that the same request gets again, of Plus (docs/spaces-api.md in mousse-plus) and of the
  * helper (`plus.spaces`, which renews a refused sign-in once by itself). Only a word from Plus, a window or another
@@ -1003,7 +1003,7 @@ export class ManagedHosted {
     let cursor: string | undefined
     let complete = false
 
-    for (let page = 0; page < DISCOVERY_MAX_PAGES; page++) {
+    for (let page = 0; ; page++) {
       const request = new Map<number, CborValue>()
       if (cursor) {
         seenCursors.add(cursor)

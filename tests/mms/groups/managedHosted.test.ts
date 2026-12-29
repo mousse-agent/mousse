@@ -1392,6 +1392,8 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     const groups = new GroupService('p', dir, vi.fn(), () => child as never, () => true, () => true)
     let pageCalls = 0
     let cycle = false
+    /** Pages of one Group each, far above the old cap of 32 pages. */
+    let many = 0
     let hold = false
     let heldResolve: ((reply: { status: number; body: Uint8Array }) => void) | undefined
     const transport = {
@@ -1408,6 +1410,20 @@ describe('hosted Groups through the chat Group client (D3)', () => {
           return new Promise<{ status: number; body: Uint8Array }>((resolve) => {
             heldResolve = resolve
           })
+        }
+        if (many) {
+          const at = decoded.has(1) ? Buffer.from(decoded.get(1) as Uint8Array).readUInt32BE(12) : 0
+          const space = (n: number) => { const id = Buffer.alloc(16); id.writeUInt32BE(n + 1, 12); return id }
+          return {
+            status: 200,
+            body: encodeCbor(
+              new Map<number, CborValue>([
+                [1, [new Map<number, CborValue>([[1, space(at)], [2, 'active'], [3, 'member']])]],
+                ...(at + 1 < many ? [[2, space(at)] as [number, CborValue]] : []),
+                [3, 1]
+              ])
+            )
+          }
         }
         if (cycle) {
           // Always return cursor = spaceA to trigger cycle detection.
@@ -1471,8 +1487,15 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       await managed.sync()
       expect(syncedInputs[1]).toMatchObject({ complete: false })
 
-      // 3. Stale linkGeneration discards result without calling groups.hosted.sync.
+      // Every page is read, however many there are, and the scan is complete.
       cycle = false
+      many = 50
+      expect(await managed.sync()).toMatchObject({ synced: true, active: 50 })
+      expect(syncedInputs.at(-1)).toMatchObject({ complete: true })
+      expect((syncedInputs.at(-1)!.spaces as unknown[]).length).toBe(50)
+      many = 0
+
+      // 3. Stale linkGeneration discards result without calling groups.hosted.sync.
       const syncsBefore = syncedInputs.length
       hold = true
       heldResolve = undefined
