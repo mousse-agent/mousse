@@ -26,6 +26,10 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - On Windows, saving a secret works again after Mousse restarts. Before, it could fail with "Nothing was stored" and earlier secrets seemed to be gone; they come back by themselves.
 - Agents and bots now link every pull request they mention, so you can open it from the reply.
 - Your bot tells you what it is about to do right away when you give it a longer job, and that line stays in the chat.
+- When your bot says it will do something, it does it right away. Before, it could say "I'll make that now" and then do nothing.
+- Your bot takes a short request, such as "Applet", from what you were just talking about, instead of asking what you mean.
+- Ask your bot to check something tomorrow and it sets that up. Before, it could say it can't.
+- A Submit button in an applet your bot makes now puts your answers in your message, ready to send. Before, some did nothing.
 - Your bot stays quick in a long chat: once the chat gets long, it goes on from a summary and the newest messages.
 - In voice chat, your bot answers first and then does its saving, logging and file edits. Before, you waited in silence for those.
 - Your bot says so when it disagrees, and changes its mind for a good reason, not because you press.

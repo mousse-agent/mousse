@@ -33,3 +33,14 @@ it('threads, their subagents and bots are all told to link the pull requests the
   }
   for (const [who, text] of Object.entries(texts)) expect(text.split(PULL_REQUEST_LINK_RULE), who).toHaveLength(2)
 })
+
+// A small model that saw only "applets … under your message" asked what an applet was, or promised one and ended its turn;
+// one told only "remind for a one-time reminder" said it can't check something tomorrow.
+it.each(['full', 'compact'] as const)('a bot on the %s profile knows a turn is the only time it acts, which tool makes an applet, and that remind can do work', (profile) => {
+  for (const lane of ['chat', 'run'] as const) {
+    const text = botInstructions({ name: 'Pip', description: 'Helps.', lane, profile })
+    expect(text).toContain("when you say you'll do something, make the call in the same turn")
+    expect(text).toMatch(/^- showing: .*applets.*publish_applet.*a list to tick off/m)
+    if (lane === 'chat') expect(text).toContain('remind with work does something at a set time and reports')
+  }
+})

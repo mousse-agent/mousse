@@ -232,7 +232,7 @@ export const BOT_CATALOGUE: readonly BotCatalogueGroup[] = [
   { id: 'files', line: 'read, list and write files by full path', tools: ['files_read', 'files_list', 'files_write'], guidance: FILES_GUIDANCE },
   { id: 'you', line: 'your profile (get_profile), your model, your name, description and look', tools: ['get_profile', 'use_model', 'set_profile'], guidance: YOU_GUIDANCE },
   { id: 'memory', line: 'list or forget memory', tools: ['memory_list', 'memory_forget'], guidance: MEMORY_GUIDANCE },
-  { id: 'showing', line: 'applets, pictures and files under your message', tools: ['publish_applet', 'read_applet', 'preview_applet', 'make_image', 'files_attach'], guidance: SHOWING_GUIDANCE },
+  { id: 'showing', line: 'applets you build with publish_applet (small interactive pages under your message: a list to tick off, a chart, a calculator), pictures (make_image) and files (files_attach)', tools: ['publish_applet', 'read_applet', 'preview_applet', 'make_image', 'files_attach'], guidance: SHOWING_GUIDANCE },
   // A message to one is thread_send to `bot:<name>` (S7d4b2), a core tool: the group holds the list.
   { id: 'bots', line: "your owner's other bots", tools: [BOT_LIST_TOOL, BOT_OFFER_TOOL], guidance: BOTS_GUIDANCE },
   {
@@ -300,7 +300,7 @@ const COMPACT_GROUP_ADDS: Record<string, { tools?: readonly string[]; line?: str
   you: { tools: ['save_owner_name'], line: 'what to call your owner (save_owner_name), your profile (get_profile), your model, your name, description and look' },
   showing: {
     tools: ['show_card'],
-    line: 'cards, applets, pictures and files under your message',
+    line: 'cards, applets you build with publish_applet (small interactive pages: a list to tick off, a chart), pictures and files under your message',
     guidance: 'When a small card reads better than prose (steps as a checklist, specs or details as facts, how far a job got, a few pictures, or a layout of your own in HTML), show_card puts one under your message. Use it rather than asking first. Simple answers stay words.'
   },
   mcp: {
@@ -327,7 +327,7 @@ const COMPACT_INDEX_LINES: Readonly<Record<string, string>> = {
   files: 'read, list and write files by full path',
   you: 'save_owner_name, your profile, model and look',
   memory: 'list or forget memory',
-  showing: 'show_card, applets, pictures, attach files',
+  showing: 'show_card, applets (publish_applet: a small page, such as a list to tick off), pictures, attach files',
   bots: "your owner's other bots",
   schedules: "scheduled jobs in your owner's threads",
   profiler: 'why Mousse is slow or heavy',
