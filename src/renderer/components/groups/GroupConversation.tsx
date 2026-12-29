@@ -685,7 +685,7 @@ function useEarlierMessages(chat: ProfileChat, view: GroupView): EarlierMessages
   // One that failed before the channel was opened again says nothing now.
   const state = reading && (reading.state === 'loading' || reading.view === view) ? reading.state : 'idle'
   const more = chat.earlier.more(view)
-  return useMemo(() => (more ? { state, load: (again) => void chat.earlier.load(view, again) } : undefined), [chat, view, more, state])
+  return useMemo(() => (more ? { state, load: (again?: boolean) => void chat.earlier.load(view, again) } : undefined), [chat, view, more, state])
 }
 function EarlierLine({ earlier: { state, load } }: { earlier: EarlierMessages }) {
   if (state === 'failed')
