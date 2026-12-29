@@ -354,6 +354,11 @@
   overflow-wrap: anywhere;
 }
 
+.pr-head-strip-note {
+  margin-left: 10px;
+  color: var(--text-secondary);
+}
+
 .pr-head-strip .pr-panel-action {
   font-size: 12.5px;
 }

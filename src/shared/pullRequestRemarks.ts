@@ -42,6 +42,8 @@ export interface PageActivity {
   viewer: string
   /** The account may push to the repository, so it may run checks again and approve runs. */
   canWrite: boolean
+  /** How many commits its base branch has that a pull request does not; null where that is not known. */
+  behind: number | null
   /** Workflow runs of the newest commit that wait for someone to let them start. */
   waitingRuns: Array<{ id: string; name: string }>
   /** Logins of the authors that are apps. */

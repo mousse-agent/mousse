@@ -30,6 +30,19 @@ describe('whether a pull request can merge, and why not', () => {
     expect(strip.action).toBe(action)
   })
 
+  it.each<[string, Partial<PullRequestDetail>, number | null, string, string | undefined]>([
+    ['that has to be updated', { mergeState: 'behind' }, 12, '12 commits behind main', undefined],
+    ['that has to be updated and has a failed check', { mergeState: 'behind', checkCounts: checks({ failed: 1 }) }, 1, '1 commit behind main, and 1 check failed', undefined],
+    ['with conflicts', { mergeState: 'conflicting' }, 1254, 'Conflicts with main, 1,254 commits behind', undefined],
+    ['that can merge as it is', {}, 15, 'Ready to merge', '15 commits behind main'],
+    ['with everything of its base', {}, 0, 'Ready to merge', undefined],
+    ['whose count GitHub did not give', { mergeState: 'behind' }, null, 'Behind main', undefined],
+    ['that was just updated', { mergeState: 'unknown' }, 12, 'GitHub is working out whether it can merge', undefined]
+  ])('says how far a branch is behind: one %s', (_name, patch, behind, text, note) => {
+    const strip = mergeStrip(open({ ...patch, activity: { behind } as PullRequestDetail['activity'] }))!
+    expect([strip.text, strip.note]).toEqual([text, note])
+  })
+
   it('says nothing of one that is not open', () => {
     expect(mergeStrip(open({ state: 'merged' }))).toBeNull()
   })

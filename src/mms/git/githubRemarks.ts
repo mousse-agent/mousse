@@ -51,14 +51,15 @@ function activityQuery(kind: 'pull' | 'issue'): string {
     ? ` reviews(last:100){nodes{${REMARK_FIELDS}}} reviewThreads(last:100){nodes{id isResolved isOutdated viewerCanResolve viewerCanUnresolve viewerCanReply resolvedBy{login} comments(first:50){nodes{fullDatabaseId pullRequestReview{id} ${REMARK_FIELDS}}}}}`
     : ''
   const runs = kind === 'pull' ? ' commits(last:1){nodes{commit{checkSuites(first:50){nodes{conclusion workflowRun{databaseId workflow{name}}}}}}}' : ''
-  return `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){viewerPermission page:${kind === 'pull' ? 'pullRequest' : 'issue'}(number:$number){timelineItems(last:100,itemTypes:[${types.join(',')}]){pageInfo{hasPreviousPage} nodes{__typename ${events}}} comments(last:100){nodes{${REMARK_FIELDS}}}${reviews}${runs}}}}`
+  const behind = kind === 'pull' ? ' baseRef{compare(headRef:$head){behindBy}}' : ''
+  return `query($owner:String!,$name:String!,$number:Int!${behind && ',$head:String!'}){viewer{login} repository(owner:$owner,name:$name){viewerPermission page:${kind === 'pull' ? 'pullRequest' : 'issue'}(number:$number){timelineItems(last:100,itemTypes:[${types.join(',')}]){pageInfo{hasPreviousPage} nodes{__typename ${events}}} comments(last:100){nodes{${REMARK_FIELDS}}}${reviews}${runs}${behind}}}}`
 }
 
 /** Leaves out the reactions nobody gave, which are most of the answer. */
 export const PAGE_ACTIVITY_JQ = [
   'def reactions: [.reactionGroups[]? | select(.reactors.totalCount > 0) | {content, count: .reactors.totalCount, mine: .viewerHasReacted}]',
   'def remark($id): {id: $id, reactions: reactions}',
-  '.data.viewer.login as $viewer | .data.repository.viewerPermission as $permission | .data.repository.page | {viewer: $viewer, permission: $permission'
+  '.data.viewer.login as $viewer | .data.repository.viewerPermission as $permission | .data.repository.page | {viewer: $viewer, permission: $permission, behind: .baseRef.compare.behindBy'
     + ', runs: [.commits.nodes[]?.commit.checkSuites.nodes[]? | select(.conclusion == "ACTION_REQUIRED" and .workflowRun != null) | {id: .workflowRun.databaseId, name: .workflowRun.workflow.name}]'
     + ', bots: ([.. | objects | select(.__typename? == "Bot") | .login] | unique), events: .timelineItems.nodes, truncated: .timelineItems.pageInfo.hasPreviousPage'
     + ', remarks: [(.comments.nodes[], .reviews.nodes[]?) | remark(.id) | select(.reactions != [])]'
@@ -134,6 +135,7 @@ export function parsePageActivity(stdout: string): PageActivity | undefined {
   return {
     viewer,
     canWrite: ['WRITE', 'MAINTAIN', 'ADMIN'].includes(text(value.permission)),
+    behind: typeof value.behind === 'number' ? value.behind : null,
     waitingRuns: list(value.runs).flatMap((run) => (idText(run.id) ? [{ id: idText(run.id), name: text(run.name) }] : [])),
     bots: (Array.isArray(value.bots) ? value.bots : []).map(text).filter(Boolean),
     // GitHub closes what it merges; one line says it.
@@ -152,7 +154,9 @@ export async function readPageActivity(run: ExecutableRunner, page: PullRequestI
   const [owner, name] = page.nameWithOwner.split('/')
   try {
     const { stdout } = await run('gh', [
-      'api', 'graphql', '--hostname', page.host, '-f', `query=${activityQuery(kind)}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${page.number}`, '--jq', PAGE_ACTIVITY_JQ
+      'api', 'graphql', '--hostname', page.host, '-f', `query=${activityQuery(kind)}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${page.number}`,
+      // Its own ref on the host, also for a branch of a fork.
+      ...(kind === 'pull' ? ['-f', `head=refs/pull/${page.number}/head`] : []), '--jq', PAGE_ACTIVITY_JQ
     ], { ...(cwd ? { cwd } : {}), timeoutMs: ACTIVITY_TIMEOUT_MS })
     return parsePageActivity(stdout)
   } catch (error) {

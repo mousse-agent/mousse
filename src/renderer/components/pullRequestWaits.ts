@@ -1,6 +1,6 @@
 import type { PullRequestDetail } from '../../shared/pullRequests'
 import type { ListedPullRequest, RepositoryListPart } from '../../shared/repositoryLists'
-import { reviewersOf } from './pullRequestHeaderLogic'
+import { countText, reviewersOf } from './pullRequestHeaderLogic'
 import type { PullRequestCheckRowTone } from './sideCard/gitSectionLogic'
 
 /** What an open pull request waits for: the one rule of its page and of the lists. No React or store imports, so tests can load it. */
@@ -29,10 +29,12 @@ export interface MergeStrip {
   /** Before `text`, where there is room. */
   lead?: string
   text: string
+  /** After `text`, where there is room: how far the branch is behind, when nothing waits for that. */
+  note?: string
   action: 'ready' | 'update-branch' | null
 }
 
-const plural = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`
+const plural = (count: number, one: string, many: string): string => `${countText(count)} ${count === 1 ? one : many}`
 
 function sentence(parts: readonly string[]): string {
   return parts.length < 2 ? parts.join('') : `${parts.slice(0, -1).join(', ')}, and ${parts[parts.length - 1]}`
@@ -43,8 +45,18 @@ export function mergeStrip(detail: PullRequestDetail): MergeStrip | null {
   const base = detail.baseRefName || 'the base branch'
   const waits = pullRequestWaits(detail)
   const conflicting = waits[0] === 'conflicts'
-  if (detail.isDraft) return { tone: conflicting ? 'conflict' : 'draft', text: conflicting ? `Draft, conflicts with ${base}` : 'Draft', action: 'ready' }
-  if (conflicting) return { tone: 'conflict', text: `Conflicts with ${base}`, action: null }
+  const commits = detail.activity?.behind ? `${plural(detail.activity.behind, 'commit', 'commits')} behind` : null
+  if (conflicting) {
+    const conflicts = `${detail.isDraft ? 'Draft, conflicts' : 'Conflicts'} with ${base}${commits ? `, ${commits}` : ''}`
+    return { tone: 'conflict', text: conflicts, action: detail.isDraft ? 'ready' : null }
+  }
+  const strip = openStrip(detail, waits, base, commits)
+  // While GitHub works it out, after an update too, the last count may be the one from before.
+  return commits && strip.tone !== 'behind' && detail.mergeState !== 'unknown' ? { ...strip, note: `${commits} ${base}` } : strip
+}
+
+function openStrip(detail: PullRequestDetail, waits: readonly PullRequestWait[], base: string, commits: string | null): MergeStrip {
+  if (detail.isDraft) return { tone: 'draft', text: 'Draft', action: 'ready' }
   const reviewers = reviewersOf(detail)
   const against = reviewers.filter(({ mark }) => mark === 'changes').map(({ name }) => name)
   const { failed, pending, waiting } = detail.checkCounts
@@ -57,7 +69,8 @@ export function mergeStrip(detail: PullRequestDetail): MergeStrip | null {
     }
   })
   if (waits.includes('behind')) {
-    return { tone: 'behind', text: reasons.length > 0 ? `Behind ${base}, and ${sentence(reasons)}` : `Behind ${base}`, action: 'update-branch' }
+    const behind = commits ? `${commits} ${base}` : `Behind ${base}`
+    return { tone: 'behind', text: reasons.length > 0 ? `${behind}, and ${sentence(reasons)}` : behind, action: 'update-branch' }
   }
   if (reasons.length > 0) return { tone: 'blocked', lead: 'Can’t merge yet:', text: sentence(reasons), action: null }
   switch (waits[0]) {
