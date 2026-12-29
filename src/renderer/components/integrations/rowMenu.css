@@ -37,6 +37,8 @@
 .row-menu-item:hover:not(:disabled),
 .row-menu-item:focus-visible,
 .row-menu-item[data-chosen]:focus { background: var(--ui-hover); outline: none; }
+/* Reduced motion gives every element a very short transition, visibility included: an item still fading in takes no focus. */
+:is(.row-menu, .row-menu *) { transition-property: none; }
 .row-menu-item.danger { color: var(--danger, #e07a8a); }
 .row-menu-item:disabled { opacity: 0.45; cursor: default; }
 

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { PullRequestCheckLog, PullRequestDetail } from '../../shared/pullRequests'
 import { ipcErrorLine } from '../lib/errorText'
-import { ChevronDown, ChevronRight, ExternalLink, RefreshCw } from '../lib/icons'
+import { ChevronDown, ChevronRight, CircleCheck, CircleMinus, CircleX, Clock, ExternalLink, RefreshCw } from '../lib/icons'
 import { checkLog } from '../lib/pullRequestAsks'
 import { AskMenu } from './PullRequestAsk'
 import { openExternalUrl } from './PullRequestMarkdown'
@@ -9,9 +9,18 @@ import { LimitedList, Section } from './PullRequestPanelParts'
 import type { PageActions } from './PullRequestPickers'
 import { useKept } from './pullRequestPanelMemory'
 import { checkNeedsAttention, checkStateText, checkSummary, logPieces } from './pullRequestPanelLogic'
-import { pullRequestCheckRows, type PullRequestCheckRow } from './sideCard/gitSectionLogic'
+import { pullRequestCheckRows, type PullRequestCheckRow, type PullRequestCheckRowTone } from './sideCard/gitSectionLogic'
+import { Spinner } from './ui/Spinner'
 
 /** The checks of a pull request: the end of a failed one's log in place, and what can be done about it. */
+
+const CHECK_ICONS = { failing: CircleX, waiting: Clock, passing: CircleCheck, skipped: CircleMinus }
+
+function CheckIcon({ tone }: { tone: PullRequestCheckRowTone }) {
+  if (tone === 'pending') return <Spinner size={14} className="pr-check-icon" />
+  const Icon = CHECK_ICONS[tone]
+  return <Icon size={14} strokeWidth={1.8} aria-hidden="true" className="pr-check-icon" data-tone={tone} />
+}
 
 /** The last lines of the log, read when they are first shown. */
 function CheckLog({ row, actions }: { row: PullRequestCheckRow; actions: PageActions }) {
@@ -62,7 +71,7 @@ function CheckRow({ row, actions, canRerun }: { row: PullRequestCheckRow; action
   const readable = tone === 'failing' && check.job !== undefined && actions !== null
   const inner = (
     <>
-      <span className="pr-panel-check-dot" aria-hidden="true" />
+      <CheckIcon tone={tone} />
       <span className="pr-panel-check-name">{name}</span>
       <span className="pr-panel-check-state">{checkStateText(check, row.label)}</span>
     </>
@@ -105,7 +114,7 @@ function WaitingRuns({ runs, actions }: { runs: ReadonlyArray<{ id: string; name
     <li className="pr-panel-check" data-tone="waiting" data-mousse-decision={actions ? '' : undefined}>
       <div className="pr-check-line">
         <span className="pr-panel-check-open" data-static="true" title={names}>
-          <span className="pr-panel-check-dot" aria-hidden="true" />
+          <CheckIcon tone="waiting" />
           <span className="pr-panel-check-name">{names || (runs.length === 1 ? 'A workflow' : `${runs.length} workflows`)}</span>
           <span className="pr-panel-check-state">{runs.length === 1 ? 'waits' : 'wait'} for approval to run</span>
         </span>
@@ -155,7 +164,7 @@ export function ChecksSection({ detail, actions }: { detail: PullRequestDetail; 
       {attention.length > 0 && list('checks', attention)}
       {quiet.length > 0 && (
         <button type="button" className="pr-panel-check-open pr-panel-check-rest" aria-expanded={quietShown} onClick={() => setQuietShown(!quietShown)}>
-          <span className="pr-panel-check-dot" data-tone={quiet.some((row) => row.tone === 'passing') ? 'passing' : undefined} aria-hidden="true" />
+          <CheckIcon tone={quiet.some((row) => row.tone === 'passing') ? 'passing' : 'skipped'} />
           <span className="pr-panel-check-name">{checkSummary(quiet).map((part) => part.text).join(', ')}</span>
           <Chevron size={14} strokeWidth={2} aria-hidden="true" />
         </button>

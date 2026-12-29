@@ -182,7 +182,6 @@
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 5px;
   max-width: 220px;
   height: 20px;
   padding: 0 8px;
@@ -198,12 +197,9 @@
   white-space: nowrap;
 }
 
-.pr-label-dot {
+.pr-label-tag {
   flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--label, var(--text-secondary)) 85%, var(--text-primary));
+  color: color-mix(in srgb, var(--label, var(--text-secondary)) 85%, var(--text-primary));
 }
 
 /* A person: the initial in a quiet colour of their own, and at its corner where their review stands. */

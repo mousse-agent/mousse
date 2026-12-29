@@ -3,7 +3,7 @@ import type { IssueDetail, IssueLabel } from '../../shared/issues'
 import type { PullRequestChange, PullRequestChoiceKind, PullRequestChoices, PullRequestTarget } from '../../shared/pullRequestChanges'
 import type { PullRequestDetail } from '../../shared/pullRequests'
 import { ipcErrorLine } from '../lib/errorText'
-import { Check, Clock, Plus, Search, X } from '../lib/icons'
+import { Check, Clock, Plus, Search, Tag, X } from '../lib/icons'
 import { reviewersOf, sameName, type Reviewer } from './pullRequestHeaderLogic'
 import { CardPopover } from './sideCard/CardPopover'
 import { branchSearchAria } from './sideCard/gitSectionLogic'
@@ -236,7 +236,7 @@ function LabelList({ page, actions, close, anchorRef }: { page: Page; actions: P
       return {
         name: label.name,
         selected,
-        lead: <span className="pr-label-dot" style={labelStyle(label)} aria-hidden="true" />,
+        lead: <Tag className="pr-label-tag" size={14} strokeWidth={1.8} style={labelStyle(label)} aria-hidden="true" />,
         title: label.description || undefined,
         choose: () => send({ type: 'labels', add: selected ? [] : [label.name], remove: selected ? [label.name] : [] }, [label])
       }

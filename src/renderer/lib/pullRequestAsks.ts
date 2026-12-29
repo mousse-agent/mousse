@@ -55,14 +55,34 @@ export async function askHere(ask: Ask): Promise<void> {
 export async function askInNewThread(input: StartPullRequestThreadInput, ask: Ask): Promise<void> {
   const threadId = await openThreadFromPullRequest({ ...input, allowDuplicate: true, allowClosed: true }, false)
   // The person went elsewhere while it was made: it waits there.
-  if (useAppStore.getState().activeThreadId !== threadId) putInComposer(threadId, ask)
-  else await askHere(ask)
+  if (await comesOnScreen(threadId)) await askHere(ask)
+  else putInComposer(threadId, ask)
+}
+
+/** How long a thread that is being opened may take to show. */
+const OPENING_MS = 10_000
+
+/** Resolves once the thread that is being opened shows; false when another one was opened instead, or it takes too long. */
+function comesOnScreen(threadId: string): Promise<boolean> {
+  const shows = (): boolean | null => {
+    const { activeThreadId, openingThreadId, transcriptPending } = useAppStore.getState()
+    if (openingThreadId === threadId) return null
+    return activeThreadId !== threadId ? false : transcriptPending ? null : true
+  }
+  return new Promise((resolve) => {
+    const settle = (shown: boolean) => { unsubscribe(); clearTimeout(timer); resolve(shown) }
+    const look = () => { const shown = shows(); if (shown !== null) settle(shown) }
+    const timer = setTimeout(() => settle(false), OPENING_MS)
+    const unsubscribe = useAppStore.subscribe(look)
+    look()
+  })
 }
 
 /** Opens a new thread of the project with the ask in its message box. */
 export async function askInProjectThread(projectId: string, ask: Ask): Promise<void> {
   await createAndSelectProjectThread(projectId)
-  putInComposer(useAppStore.getState().activeThreadId, ask)
+  const { openingThreadId, activeThreadId } = useAppStore.getState()
+  putInComposer(openingThreadId ?? activeThreadId, ask)
 }
 
 /**

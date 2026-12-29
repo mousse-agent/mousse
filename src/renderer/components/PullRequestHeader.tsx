@@ -161,7 +161,6 @@ function Facts({ of, tools }: { of: HostPage; tools: HeaderTools }) {
           {page.labels.length === 0 && <span className="pr-head-caption">Labels</span>}
           {labels.map((label) => (
             <span key={label.name} className="pr-panel-label" title={label.description || undefined} style={labelStyle(label)}>
-              <span className="pr-label-dot" aria-hidden="true" />
               <span className="pr-label-name">{label.name}</span>
             </span>
           ))}

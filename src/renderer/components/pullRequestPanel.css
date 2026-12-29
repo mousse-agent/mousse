@@ -241,7 +241,7 @@ html[data-acrylic='true'] :is(.pr-panel-section-title, .pr-head-bar-row) {
 .pr-panel-check-open {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   width: calc(100% + 12px);
   height: 28px;
   margin-inline: -6px;
@@ -263,25 +263,21 @@ button.pr-panel-check-open:hover {
   cursor: default;
 }
 
-.pr-panel-check-dot {
+.pr-check-icon {
   flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--ui-faint);
+  color: var(--text-secondary);
 }
 
-.pr-panel-check[data-tone='passing'] .pr-panel-check-dot,
-.pr-panel-check-dot[data-tone='passing'] {
-  background: var(--success);
+.pr-check-icon[data-tone='passing'] {
+  color: var(--success);
 }
 
-.pr-panel-check[data-tone='failing'] .pr-panel-check-dot {
-  background: var(--danger);
+.pr-check-icon[data-tone='failing'] {
+  color: var(--danger);
 }
 
-.pr-panel-check[data-tone='waiting'] .pr-panel-check-dot {
-  background: var(--warning);
+.pr-check-icon[data-tone='waiting'] {
+  color: var(--warning);
 }
 
 .pr-panel-check-name {

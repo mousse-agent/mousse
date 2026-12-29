@@ -191,7 +191,7 @@ function ActivityRowView({ row, now, repository, kind }: { row: ActivityRow; now
     }
     case 'labels': {
       const chips = (added: boolean) => row.events.filter((event) => event.added === added).map((event) => (
-        <span key={event.id} className="pr-panel-label" style={labelStyle({ name: event.name, color: event.color, description: '' })}><span className="pr-label-dot" aria-hidden="true" /><span className="pr-label-name">{event.name}</span></span>
+        <span key={event.id} className="pr-panel-label" style={labelStyle({ name: event.name, color: event.color, description: '' })}><span className="pr-label-name">{event.name}</span></span>
       ))
       const added = chips(true)
       const removed = chips(false)
