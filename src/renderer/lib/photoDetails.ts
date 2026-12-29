@@ -125,15 +125,21 @@ function cleanWebp(bytes: Uint8Array): Cleaned {
   return [head, ...parts] as BlobPart[]
 }
 
-const CLEAN: Record<string, (bytes: Uint8Array) => Cleaned> = { 'image/jpeg': cleanJpeg, 'image/png': cleanPng, 'image/webp': cleanWebp }
-/** Photos whose details stay in. Windows often names no type for these, so their names count too. */
-const OTHER_PHOTO = /^image\/(?:hei[cf]|avif|tiff|jxl|x-adobe-dng)/i
-const OTHER_PHOTO_NAME = /\.(?:hei[cf]|avif|tiff?|jxl|dng)$/i
+/** By how the file begins: its type is only a guess from its name, and can be missing or wrong. */
+function cleanerFor(start: Uint8Array): ((bytes: Uint8Array) => Cleaned) | undefined {
+  const text = String.fromCharCode(...start)
+  if (text.startsWith('\xff\xd8\xff')) return cleanJpeg
+  if (text.startsWith(String.fromCharCode(...PNG))) return cleanPng
+  return text.startsWith('RIFF') && text.slice(8) === 'WEBP' ? cleanWebp : undefined
+}
+/** Photos whose details stay in, also one that says it is of a kind above and is not. */
+const PHOTO = /^image\/(?:jpe?g|png|webp|hei[cf]|avif|tiff|jxl|x-adobe-dng)/i
+const PHOTO_NAME = /\.(?:jpe?g|png|webp|hei[cf]|avif|tiff?|jxl|dng)$/i
 
 /** The photo without those details, and whether they may still be in it. Any other file is as it was. */
 export async function withoutPhotoDetails(file: File): Promise<{ file: File; left: boolean }> {
-  const clean = CLEAN[file.type]
-  if (!clean) return { file, left: OTHER_PHOTO.test(file.type) || OTHER_PHOTO_NAME.test(file.name) }
+  const clean = cleanerFor(new Uint8Array(await file.slice(0, 12).arrayBuffer()))
+  if (!clean) return { file, left: PHOTO.test(file.type) || PHOTO_NAME.test(file.name) }
   const parts = clean(new Uint8Array(await file.arrayBuffer()))
   if (parts === undefined) return { file, left: true }
   return { file: parts === 'same' ? file : new File(parts, file.name, { type: file.type }), left: false }
