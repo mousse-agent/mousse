@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react'
 import {
-  Activity, Automations, Bell, BookOpen, BrainMemory, BrowserTab, ChevronRight, CircleGauge, Clock, Coins, Cpu, ExternalLink, FileText, Folder,
-  FolderSearch, GitPullRequest, Globe, Lock, MessagesSquare, Monitor, Palette, Pause, Pencil, Play, Plug, Search, ShieldCheck, Sparkles, Terminal, Trash2, X, Zap
+  Activity, Automations, Bell, BookOpen, BrainMemory, BrowserTab, ChevronLeft, ChevronRight, CircleGauge, Clock, Coins, Cpu, ExternalLink, FileText, Folder,
+  FolderSearch, GitPullRequest, Globe, Laptop, Lock, MessagesSquare, Monitor, Palette, Pause, Pencil, Play, Plug, Search, ShieldCheck, Sparkles, Terminal, Trash2, X, Zap
 } from '../../lib/icons'
 import type { BotContextSummary, BotDetail, BotPermissionItem, BotReminderItem, BotRunItem, BotSummary, BotTurnUsageSummary } from '../../../shared/bots/personal/chat'
 import { summaryPresence } from '../../../shared/bots/personal/presence'
@@ -17,22 +17,20 @@ import { useAppStore } from '../../stores/appStore'
 import { errorText } from '../../services/personalBotsClient'
 import { BotComputerSelect, BotModelRows } from './BotRunsOn'
 import { BotFace } from './face/BotFace'
+import { BotDeviceRows, useBotDevices } from './BotDevices'
 import { BotOffersRow } from './BotOffers'
 import { memorySplitText } from './BotMemoryDialog'
 import { BotSystemInstructions } from './BotSystemInstructions'
 import { BotSandboxRow, FULL_COMMANDS_ROW } from './BotSandboxSettings'
 import { BotPrompt } from './BotPrompt'
 import { promptCacheState, shortDuration, useMinuteClock } from '../../lib/promptCache'
-import { profilePreferenceKey } from '../../lib/profilePreferences'
 import { centerWithin } from '../../lib/shellScroll'
-import { motionOff } from '../../lib/motion'
-import { Collapse } from '../ui/Collapse'
 import { useOwnerModels } from './botOwnerModels'
-import { canonicalModelName, modelNameFromId, shortModelName } from '../../../shared/modelNames'
 import type { ExtensionManifest, ExtensionSummary } from '../../../shared/extensions/types'
 import { extensionErrorText, useExtensionsStore } from '../../stores/extensionsStore'
 import { Puzzle } from '../extensions/extensionIcons'
 import { statusLabel } from '../extensions/extensionUi'
+import '../../styles/settings.css'
 import '../extensions/extensionPanels.css'
 
 type Icon = ComponentType<{ size?: number; strokeWidth?: number; className?: string; 'aria-hidden'?: boolean }>
@@ -124,13 +122,12 @@ export function permissionIcon(item: Pick<BotPermissionItem, 'title'>): Icon {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Folds, kept per profile. The panel's width is the side panel's (BotSidePanel).
+// Pages: what the panel's list opens, in the panel's place, with a way back.
 
-const OPEN_KEY = 'mousse:bot-about-open'
-
-type FoldId = 'context' | 'prompt' | 'permissions' | 'automations' | 'reminders' | 'setup'
-/** What opens by default: what the bot is spending; everything else waits for a click. */
-const DEFAULT_OPEN: FoldId[] = ['context']
+type PageId = 'context' | 'prompt' | 'permissions' | 'devices' | 'automations' | 'reminders'
+const PAGE_TITLES: Record<PageId, string> = {
+  context: 'Context and cache', prompt: 'Instructions', permissions: 'Can use', devices: 'Devices', automations: 'Automations', reminders: 'Reminders'
+}
 
 // ---------------------------------------------------------------------------------------------------------------
 // Can use → Extensions: each installed extension is one row whose switch connects it to this bot (`BotManifest.extensions`).
@@ -198,59 +195,37 @@ function BotExtensions({ botId }: { botId: string }) {
   if (installed.length === 0) return null
   return <>
     <p className="bot-about-subhead">Extensions</p>
-    <div className="settings-group-rows bot-about-surface bot-about-extensions">
+    <div className="bot-about-rows">
       {installed.map((summary) => <BotExtensionRow key={summary.record.extensionId} botId={botId} summary={summary} />)}
     </div>
   </>
 }
 
-function readJson<T>(key: string, fallback: T): T {
-  try {
-    const raw = window.localStorage.getItem(key)
-    return raw ? JSON.parse(raw) as T : fallback
-  } catch {
-    return fallback
-  }
+/** One line of the panel's list, as Settings lists its pages: a tile in its own hue, its name, and what is in it now. */
+function NavRow({ icon: Glyph, hue, title, summary, testId, page, onOpen }: { icon: Icon; hue: number; title: string; summary?: ReactNode; testId?: string; page?: PageId; onOpen: () => void }) {
+  return <button type="button" className="bot-about-nav-row" data-testid={testId} data-about-page={page} {...(page ? {} : { 'aria-haspopup': 'dialog' as const })} onClick={onOpen}>
+    <span className="settings-nav-item-icon" data-hue={hue}><Glyph size={13} strokeWidth={1.8} aria-hidden /></span>
+    <span className="bot-about-nav-title">{title}</span>
+    {summary ? <span className="bot-about-nav-summary">{summary}</span> : null}
+    <ChevronRight size={14} aria-hidden className="bot-about-nav-chevron" />
+  </button>
 }
 
-function useFolds(profileId: string) {
-  const key = profileId ? profilePreferenceKey(profileId, OPEN_KEY) : OPEN_KEY
-  const [open, setOpen] = useState<FoldId[]>(() => readJson(key, DEFAULT_OPEN))
-  const set = (id: FoldId, shown: boolean) => setOpen((current) => {
-    if (current.includes(id) === shown) return current
-    const next = shown ? [...current, id] : current.filter((item) => item !== id)
-    window.localStorage.setItem(key, JSON.stringify(next))
-    return next
-  })
-  return [open, (id: FoldId) => set(id, !open.includes(id)), (id: FoldId) => set(id, true)] as const
-}
-
-/**
- * One section of About, as Settings folds its sections (`.settings-fold`): a bare 15px glyph, the title, and while it is
- * closed one quiet line of what is inside, so a closed panel still reads at a glance. Its content opens and closes with
- * the shared `Collapse` (height and fade) as the chevron turns; with motion off, at once.
- */
-function Fold({ id, icon: Glyph, title, summary, open, onToggle, children }: {
-  id: FoldId
-  icon: Icon
-  title: string
-  summary?: ReactNode
-  open: boolean
-  onToggle: (id: FoldId) => void
-  children: ReactNode
-}) {
-  return <section className={`bot-about-fold${open ? ' is-open' : ''}`} aria-labelledby={`bot-about-${id}`}>
-    <button type="button" id={`bot-about-${id}`} className="bot-about-fold-head" aria-expanded={open} onClick={() => onToggle(id)}>
-      <Glyph size={15} strokeWidth={1.8} aria-hidden className="bot-about-fold-icon" />
-      <span className="bot-about-fold-title">{title}</span>
-      {summary ? <span className="bot-about-fold-summary">{summary}</span> : null}
-      <ChevronRight size={14} aria-hidden className="bot-about-fold-chevron" />
-    </button>
-    <Collapse open={open} className="bot-about-fold-body" animate={!motionOff()}>{children}</Collapse>
+/** A page of the panel: Back beside its title, and at most one action for the whole page. */
+function AboutPage({ id, action, onBack, children }: { id: PageId; action?: ReactNode; onBack: () => void; children: ReactNode }) {
+  const back = useRef<HTMLButtonElement>(null)
+  useEffect(() => { back.current?.focus({ preventScroll: true }) }, [])
+  return <section className="bot-about-page from-right" aria-labelledby={`bot-about-${id}`}>
+    <header className="bot-about-page-head">
+      <button ref={back} type="button" className="settings-icon-btn" aria-label="Back" title="Back" onClick={onBack}><ChevronLeft size={15} aria-hidden /></button>
+      <h2 id={`bot-about-${id}`}>{PAGE_TITLES[id]}</h2>
+      {action}
+    </header>
+    <div className="bot-about-scroll">{children}</div>
   </section>
 }
 
-/** A row on a section's surface, in Settings' row anatomy: an identifying glyph, title and line, then its controls. */
+/** A row of a page, in Settings' row anatomy: an identifying glyph, title and line, then its controls. */
 function Row({ icon: Glyph, title, desc, status, children, className, titleTip, testId }: {
   icon?: Icon
   title: ReactNode
@@ -275,7 +250,7 @@ function Row({ icon: Glyph, title, desc, status, children, className, titleTip, 
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Runs on: read once for the header's model and the Runs on section.
+// Model: read once for the panel, and again when the bot's last message or error changes.
 
 function useRunsOn(botId: string, refresh: string) {
   const [choices, setChoices] = useState<BotsPersonalV2Result<'bots.model.get'> | null>(null)
@@ -332,16 +307,6 @@ function useRunsOn(botId: string, refresh: string) {
 
 type RunsOnState = ReturnType<typeof useRunsOn>
 
-/** "Opus 5.5, high" for the Talk row's pick, from the entry that offers it; null when nothing is picked. */
-function talkModelText(choices: RunsOnState['choices']): string | null {
-  const pick = choices?.slots.talk
-  if (!choices || !pick) return null
-  const listing = choices.providers.find((provider) => provider.instanceId === pick.instanceId)
-  const model = listing?.models.find((option) => option.id === pick.model)
-  if (!model) return shortModelName(modelNameFromId(pick.model))
-  return `${shortModelName(canonicalModelName(model.label, model.id))}${pick.effort ? `, ${pick.effort}` : ''}`
-}
-
 function RunsOn({ bot, state }: { bot: BotSummary; state: RunsOnState }) {
   const { choices, error } = state
   const allComputers = useBotsStore((s) => s.allComputers)
@@ -374,6 +339,7 @@ function RunsOn({ bot, state }: { bot: BotSummary; state: RunsOnState }) {
   return <>
       <div id={RUNS_ON_ID} className="bot-about-models">
         <BotModelRows
+          quiet
           name={name}
           providers={choices.providers}
           unavailableProviders={choices.unavailableProviders}
@@ -395,6 +361,7 @@ function RunsOn({ bot, state }: { bot: BotSummary; state: RunsOnState }) {
       <div className="bot-about-line" data-testid="bot-about-computer">
         <span>Computer</span>
         <BotComputerSelect
+          quiet
           ariaLabel={`${name}'s computer`}
           title={blocked ?? `Move ${name} to another computer`}
           choices={computerChoices}
@@ -443,9 +410,9 @@ function cacheWords(context: BotContextSummary | undefined, now: number): CacheW
   return { text: `Idle ${shortDuration(state.idleMs)}`, tone: 'quiet', line: 'The provider gives no cache lifetime.' }
 }
 
-function ContextSection({ view, usage, cache }: { view: BotContextView | null; usage: BotTurnUsageSummary | undefined; cache: CacheWords | null }) {
-  return <div className="settings-group-rows bot-about-surface">
-    {view ? <div className="settings-item bot-about-context" data-testid="bot-about-context">
+function ContextPage({ view, usage, cache }: { view: BotContextView | null; usage: BotTurnUsageSummary | undefined; cache: CacheWords | null }) {
+  return <div className="bot-about-rows">
+    {view ? <div className="bot-about-context" data-testid="bot-about-context">
       <div className="bot-about-context-top">
         <span className="bot-about-context-share">{view.percent}%</span>
         <span className="bot-about-context-of">{tokensText(view.used)} of {tokensText(view.window)} tokens</span>
@@ -461,7 +428,7 @@ function ContextSection({ view, usage, cache }: { view: BotContextView | null; u
           <span className="context-usage-item-value">{Math.round(part.share * 100)}%</span>
         </li>)}
       </ul> : null}
-    </div> : <Row title="Context" desc="Measured after its next message." />}
+    </div> : null}
     {cache ? <Row title="Prompt cache" desc={cache.line}><span className={`bot-about-value is-${cache.tone}`}>{cache.text}</span></Row> : null}
     {usage ? <Row testId="bot-about-usage" title="Last 7 days" desc={`${usage.turns} turns · ${tokensText(usage.inputPerTurn)} in, ${tokensText(usage.outputPerTurn)} out a turn`} titleTip={usageLine(usage).title}>
       <span className="bot-about-value">{Math.round(usage.cachedShare * 100)}% cached</span>
@@ -480,12 +447,8 @@ function Memory({ botId, detail }: { botId: string; detail: unknown }) {
   const entries = useBotsStore((s) => s.memory[botId])
   const error = useBotsStore((s) => s.memoryError[botId])
   useEffect(() => { void useBotsStore.getState().loadMemory(botId) }, [botId, detail])
-  return <button type="button" className="bot-about-memory" data-testid="bot-about-memory" onClick={() => useBotsStore.getState().openMemory(botId)}>
-    <BrainMemory size={15} strokeWidth={1.8} aria-hidden className="bot-about-fold-icon" />
-    <span className="bot-about-fold-title">Memory</span>
-    <span className="bot-about-fold-summary">{entries ? memorySplitText(entries) : error ?? 'Loading…'}</span>
-    <ChevronRight size={14} aria-hidden className="bot-about-fold-chevron" />
-  </button>
+  return <NavRow icon={BrainMemory} hue={6} title="Memory" testId="bot-about-memory" summary={entries ? memorySplitText(entries) : error ?? undefined}
+    onOpen={() => useBotsStore.getState().openMemory(botId)} />
 }
 
 /** What the bot does now, in words: its presence line ("+2 more" when more runs), or free since its last message. */
@@ -516,11 +479,11 @@ function automationsSummary(runs: BotRunItem[]): string {
 }
 
 /**
- * About this bot (bot-ui §4.8), in the app's own language: the mouse beside a short header of what it does now, its model
- * and its context; then folds in Settings' pattern, of which only Context opens by default: context and cache,
- * instructions, what it can use (each with its own glyph, a switch and Remove), its automations by name and schedule,
- * reminders, memory, and what it runs on. In the side panel (`inPanel`, its Agent settings view) the panel's strip
- * closes it and the panel sets its width; on its own it has a Close.
+ * About this bot (bot-ui §4.8), in Settings' language: a list that fits the panel, of what the bot does now (with Pause
+ * and Delete), how full its context is, the model it runs on, and one line for each page with what is in it; then the
+ * pages, each in the list's place with a way back: context and cache, instructions, what it can use, which devices see
+ * it, its automations and its reminders. Memory opens its dialog. In the side panel (`inPanel`, its Agent settings view)
+ * the panel's strip closes it and the panel sets its width; on its own it has a Close.
  */
 export function BotAboutPanel({ bot, inPanel = false }: { bot: BotSummary; inPanel?: boolean }) {
   // A bot of another computer this one can't set up (Use there, or that computer away) is read, not changed.
@@ -540,14 +503,14 @@ function BotAboutRead({ bot, why }: { bot: BotSummary; why: string }) {
   return <aside className="bot-about settings-scope is-in-panel" aria-label={`About ${bot.name}`}>
     <div className="bot-about-scroll">
       <header className="bot-about-head">
-        <BotFace look={bot.look} state={botFaceState(bot, happy)} away={Boolean(bot.lives?.offline)} size={76} view="full" />
+        <BotFace look={bot.look} state={botFaceState(bot, happy)} away={Boolean(bot.lives?.offline)} size={52} view="full" />
         <div className="bot-about-id">
-          <div className="bot-about-name"><h2>{bot.name}</h2></div>
+          <h2 title={bot.name}>{bot.name}</h2>
           <p className="bot-about-doing" title={doingText(bot, now)}>{doingText(bot, now)}</p>
         </div>
       </header>
       {bot.description.trim() ? <section className="bot-about-read" aria-label="Instructions">
-        <h3 className="bot-about-fold-title">Instructions</h3>
+        <h3>Instructions</h3>
         <p className="bot-about-description">{bot.description.trim()}</p>
       </section> : null}
       <p className="bot-about-empty bot-about-why">{why}</p>
@@ -558,150 +521,160 @@ function BotAboutRead({ bot, why }: { bot: BotSummary; why: string }) {
 function BotAboutFull({ bot, inPanel }: { bot: BotSummary; inPanel: boolean }) {
   const detail = useBotsStore((s) => s.details[bot.id])
   const happy = useBotsStore((s) => s.happy[bot.id])
-  const profileId = useAppStore((s) => s.profileId)
   useEffect(() => { void useBotsStore.getState().loadDetail(bot.id) }, [bot.id])
   const store = useBotsStore.getState
   const paused = bot.state === 'paused'
-  const [open, toggle, unfold] = useFolds(profileId)
-  // Pick a model opens Runs on, then brings the rows to the middle of the panel; only the panel scrolls
+  // The open page, of this bot alone: another bot's panel opens on its list.
+  const [at, setAt] = useState<{ bot: string; page: PageId | null; from?: PageId }>({ bot: bot.id, page: null })
+  const { page, from } = at.bot === bot.id ? at : { page: null, from: undefined }
+  const open = (next: PageId) => setAt({ bot: bot.id, page: next })
+  const back = () => setAt((now) => ({ bot: bot.id, page: null, ...(now.page ? { from: now.page } : {}) }))
+  const scroller = useRef<HTMLDivElement>(null)
+  // Back from a page, the keyboard is where it left the list.
+  useEffect(() => { if (from) scroller.current?.querySelector<HTMLElement>(`[data-about-page="${from}"]`)?.focus({ preventScroll: true }) }, [from])
+  // Pick a model shows the list, then brings the model rows to the middle of it; only the panel scrolls
   // (scrollIntoView also moved every box around it, the app's own included).
   const focus = useBotsStore((s) => s.aboutFocus)
-  const scroller = useRef<HTMLDivElement>(null)
-  const setupOpen = open.includes('setup')
   useEffect(() => {
     if (focus !== 'runs-on') return
-    if (!setupOpen) { unfold('setup'); return }
+    if (page) { setAt({ bot: bot.id, page: null }); return }
     const frame = window.requestAnimationFrame(() => {
-      const target = document.getElementById(RUNS_ON_ID) ?? document.getElementById('bot-about-setup')
+      const target = document.getElementById(RUNS_ON_ID)
       if (target && scroller.current?.contains(target)) centerWithin(scroller.current, target)
       useBotsStore.setState({ aboutFocus: null })
     })
     return () => window.cancelAnimationFrame(frame)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focus, setupOpen])
+  }, [focus, page, bot.id])
   const runsOn = useRunsOn(bot.id, `${bot.last?.at ?? ''}|${bot.error?.text ?? ''}`)
+  const devices = useBotDevices(bot)
   const context = detail?.context
   const now = useMinuteClock(true, context?.lastRequestAt)
   const cache = cacheWords(context, now)
   const view = botContextView(context)
-  const model = talkModelText(runsOn.choices) ?? (context?.model ? shortModelName(modelNameFromId(context.model)) : null)
   const runs = detail?.runs ?? []
   const reminders = detail?.reminders ?? []
-  const permissionsOpen = open.includes('permissions')
-  // The Sandbox row, under Run commands (at the end without one); its dialog holds Approvals, Full commands' switch.
-  const sandbox = (surface = false) => surface
-    ? <div className="settings-group-rows bot-about-surface"><BotSandboxRow bot={bot} open={permissionsOpen} refresh={detail} detail={detail} /></div>
-    : <BotSandboxRow bot={bot} open={permissionsOpen} refresh={detail} detail={detail} />
-  const permissions = (detail?.permissions ?? []).filter((item) => !FULL_COMMANDS_ROW.test(item.title))
-  const commandsAt = permissions.reduce((at, item, index) => (COMMANDS_ROW.test(item.title) ? index : at), -1)
 
-  // What the bot may use is changed here: while the panel is open a theme's CSS is off
-  // (its colors stay), so it cannot relabel them.
-  return <aside className={`bot-about settings-scope${inPanel ? ' is-in-panel' : ''}`} data-mousse-guarded="" aria-label={`About ${bot.name}`}>
-    <div className="bot-about-scroll" ref={scroller}>
-      <header className="bot-about-head">
-        <BotFace look={bot.look} state={botFaceState(bot, happy)} size={76} view="full" />
-        <div className="bot-about-id">
-          <div className="bot-about-name">
-            <h2>{bot.name}</h2>
-            {inPanel ? null : <button type="button" className="settings-icon-btn bot-about-close" aria-label="Close About" title="Close" onClick={() => useBotsStore.setState({ aboutOpen: false })}><X size={14} /></button>}
-          </div>
-          <p className="bot-about-doing" title={doingText(bot, now)}>{doingText(bot, now)}</p>
-          <dl className="bot-about-facts">
-            {bot.builtIn ? <><dt>Type</dt><dd>Built in</dd></> : null}
-            {model ? <><dt>Model</dt><dd>{model}</dd></> : null}
-            {view ? <><dt>Context</dt><dd>{view.percent}% of {tokensText(view.window)} used</dd></> : null}
-            {cache ? <><dt>Cache</dt><dd className={`is-${cache.tone}`}>{cache.text}</dd></> : null}
-          </dl>
-        </div>
-      </header>
+  const shell = (children: ReactNode) =>
+    // What the bot may use is changed here: while the panel is open a theme's CSS is off
+    // (its colors stay), so it cannot relabel them.
+    <aside className={`bot-about settings-scope${inPanel ? ' is-in-panel' : ''}`} data-mousse-guarded="" aria-label={`About ${bot.name}`}>{children}</aside>
 
-      <Fold id="context" icon={CircleGauge} title="Context and cache" open={open.includes('context')} onToggle={toggle}
-        summary={view ? `${view.percent}%${cache ? ` · ${cache.tone === 'ok' ? 'warm' : cache.tone === 'warn' ? 'expired' : 'idle'}` : ''}` : undefined}>
-        <ContextSection view={view} usage={detail?.usage} cache={cache} />
-      </Fold>
+  // A page whose last item went away (the only reminder, cancelled) gives way to the list.
+  const shown = page === 'reminders' && !reminders.length ? null : page === 'devices' && !devices ? null : page
+  if (shown) return shell(<AboutPage key={shown} id={shown} onBack={back}
+    action={shown === 'devices' && devices && devices.rows.some((row) => row.level === 'full')
+      ? <button type="button" className="bot-about-page-action" disabled={devices.busy} onClick={() => devices.setAll(!devices.allOn)}>{devices.allOn ? 'All off' : 'All on'}</button>
+      : undefined}>
+    {shown === 'context' ? <ContextPage view={view} usage={detail?.usage} cache={cache} /> : null}
+    {shown === 'prompt' ? <><BotPrompt bot={bot} /><BotSystemInstructions bot={bot} /></> : null}
+    {shown === 'permissions' ? <PermissionsPage bot={bot} detail={detail} /> : null}
+    {shown === 'devices' && devices ? <>
+      <BotDeviceRows name={bot.name} state={devices} />
+      {!bot.lives && <BotOffersRow botId={bot.id} name={bot.name} offers={detail?.offers} />}
+    </> : null}
+    {shown === 'automations' ? <AutomationsPage bot={bot} runs={detail ? runs : undefined} now={now} /> : null}
+    {shown === 'reminders' ? <div className="bot-about-rows">
+      {reminders.map((reminder) => <Row key={reminder.id} icon={reminder.wake !== undefined ? Clock : Bell} title={<span className="bot-about-clamp">{reminder.text}</span>} titleTip={reminder.text}
+        desc={<span title={reminder.wake ? `Gives up: ${reminderWhenText(reminder.dueAt)}` : undefined}>{reminderWhenLine(reminder)}</span>}>
+        <RemoveButton label={`Cancel reminder: ${reminder.text}`} onRemove={() => void store().cancelReminder(bot.id, reminder.id)} />
+      </Row>)}
+    </div> : null}
+  </AboutPage>)
 
-      <Fold id="prompt" icon={BookOpen} title="Instructions" open={open.includes('prompt')} onToggle={toggle} summary={bot.promptEdited || bot.systemEdited ? 'Edited' : undefined}>
-        <BotPrompt bot={bot} />
-        <BotSystemInstructions bot={bot} />
-      </Fold>
+  return shell(<div className={`bot-about-scroll${from ? ' from-left' : ''}`} ref={scroller}>
+    <header className="bot-about-head">
+      <BotFace look={bot.look} state={botFaceState(bot, happy)} size={52} view="full" />
+      <div className="bot-about-id">
+        <h2 title={bot.name}>{bot.name}</h2>
+        <p className="bot-about-doing" title={doingText(bot, now)}>{doingText(bot, now)}</p>
+      </div>
+      <div className="bot-about-actions">
+        <button type="button" className="settings-icon-btn" aria-label={paused ? 'Resume' : 'Pause'} title={paused ? 'Resume' : 'Pause'} onClick={() => void (paused ? store().resume(bot.id) : store().pause(bot.id))}>
+          {paused ? <Play size={15} aria-hidden /> : <Pause size={15} aria-hidden />}
+        </button>
+        {/* A built-in bot (Mousse) cannot be deleted: the daemon refuses it. */}
+        {bot.builtIn ? null : <button type="button" className="settings-icon-btn danger" aria-label="Delete bot" title="Delete bot" onClick={() => useBotsStore.setState({ dialog: { kind: 'delete', botId: bot.id }, error: null })}>
+          <Trash2 size={15} aria-hidden />
+        </button>}
+        {inPanel ? null : <button type="button" className="settings-icon-btn" aria-label="Close About" title="Close" onClick={() => useBotsStore.setState({ aboutOpen: false })}><X size={15} aria-hidden /></button>}
+      </div>
+    </header>
 
-      <Fold id="permissions" icon={ShieldCheck} title="Can use" open={permissionsOpen} onToggle={toggle} summary={detail?.fullTrust ? 'Everything' : permissionsSummary(detail)}>
-        {/* A bot of another computer uses that computer's extensions, which this one does not list. */}
-        {bot.lives ? null : <BotExtensions botId={bot.id} />}
-        {detail?.permissions.length || detail?.fullTrust !== undefined
-          ? <div className="settings-group-rows bot-about-surface">
-            {/* Allow everything: on asks first in a dialog, as any grant is approved; off narrows at once. */}
-            {detail.fullTrust !== undefined && <Row icon={ShieldCheck} title="Allow everything" titleTip={FULL_TRUST_TIP} testId="bot-full-trust">
-              <span title={FULL_TRUST_TIP}><Switch label="Allow everything" checked={detail.fullTrust} onChange={(on) => {
-                if (on) useBotsStore.setState({ dialog: { kind: 'fullTrust', botId: bot.id }, error: null })
-                else void store().setPermission(bot.id, BOT_FULL_TRUST_PERMISSION, false)
-              }} /></span>
-            </Row>}
-            {permissions.map((item, index) => {
-              const off = item.mark ?? (item.gone ? 'Gone from Mousse' : undefined)
-              return <Fragment key={item.id}><Row icon={permissionIcon(item)} className={`bot-about-permission${item.enabled === false ? ' is-off' : ''}${item.under ? ' indent' : ''}`}
-                title={capital(item.title)} titleTip={item.note || undefined}
-                {...(item.note ? { desc: item.note } : {})}
-                {...(off ? { status: { text: off, tone: 'warn' as const } } : {})}>
-                {item.enabled !== undefined && <span title={item.note}><Switch label={item.title} checked={item.enabled} onChange={(enabled) => void store().setPermission(bot.id, item.id, enabled)} /></span>}
-                {item.builtIn || item.fromFullTrust ? null : <RemoveButton label={`Remove ${item.title}`} onRemove={() => void store().revokePermission(bot.id, item.id)} />}
-              </Row>{index === commandsAt ? sandbox() : null}</Fragment>
-            })}
-            {commandsAt < 0 ? sandbox() : null}
-          </div>
-          : <><p className="bot-about-empty">{detail ? 'Nothing yet. It asks in the chat the first time it needs something.' : 'Loading…'}</p>{sandbox(true)}</>}
-      </Fold>
+    {view || cache ? <button type="button" className="bot-about-meter" data-about-page="context" title="Context and cache" onClick={() => open('context')}>
+      <span className="bot-about-meter-line">
+        <span>{view ? <><b>{view.percent}%</b> of {tokensText(view.window)} context</> : 'Context and cache'}</span>
+        {cache ? <span className="bot-about-meter-cache">Cache <span className={`is-${cache.tone}`}>{cache.text.toLowerCase()}</span></span> : null}
+      </span>
+      {view ? <span className="bot-about-meter-bar" role="img" aria-label={`Context ${view.percent}% full`}><span style={{ width: `${view.percent}%` }} /></span> : null}
+    </button> : null}
 
-      <Fold id="automations" icon={Automations} title="Automations" open={open.includes('automations')} onToggle={toggle} summary={detail ? automationsSummary(runs) : undefined}>
-        {runs.length
-          ? <div className="settings-group-rows bot-about-surface">
-            {runs.map((run) => <Row key={run.id} icon={Clock} className="bot-about-automation"
-              title={run.name ?? scheduleText(run.label)}
-              {...(run.paused ? { status: { text: 'Paused', tone: 'warn' as const } } : {})}
-              desc={<>
-                <span className="bot-about-when">{scheduleText(run.label)}{run.nextAt && !run.paused ? ` · next ${nextRunText(run.nextAt)}` : ''}</span>
-                {run.does ? <span className="bot-about-does">{run.does}</span> : null}
-                {run.lastAt ? <span className="bot-about-when">Last ran {agoText(run.lastAt, now)}{run.lastOutcome === 'failed' ? ', failed' : run.lastOutcome === 'stopped' ? ', stopped' : ''}</span> : null}
-              </>}>
-              {/* A bot of another computer runs its automations there: this computer's Automations doesn't list them. */}
-              {!bot.lives && <button type="button" className="settings-icon-btn" aria-label={`Open ${run.name ?? run.label} in Automations`} title="Open in Automations" onClick={() => useAppStore.getState().setScheduledOpen(true)}><ExternalLink size={14} /></button>}
-              <RemoveButton label={`Remove ${run.name ?? run.label}`} onRemove={() => void store().removeSchedule(bot.id, run.id)} />
-            </Row>)}
-          </div>
-          : <p className="bot-about-empty">{detail ? 'Only when you message it. Ask it to run on a schedule.' : 'Loading…'}</p>}
-      </Fold>
+    <section className="bot-about-group" aria-labelledby="bot-about-model">
+      <h3 id="bot-about-model">Model</h3>
+      <RunsOn bot={bot} state={runsOn} />
+    </section>
 
-      {reminders.length
-        ? <Fold id="reminders" icon={Bell} title="Reminders" open={open.includes('reminders')} onToggle={toggle} summary={`${reminders.length} · next ${reminderWhenText(reminders[0]!.dueAt)}`}>
-          <div className="settings-group-rows bot-about-surface">
-            {reminders.map((reminder) => <Row key={reminder.id} icon={reminder.wake !== undefined ? Clock : Bell} title={<span className="bot-about-clamp">{reminder.text}</span>} titleTip={reminder.text}
-              desc={<span title={reminder.wake ? `Gives up: ${reminderWhenText(reminder.dueAt)}` : undefined}>{reminderWhenLine(reminder)}</span>}>
-              <RemoveButton label={`Cancel reminder: ${reminder.text}`} onRemove={() => void store().cancelReminder(bot.id, reminder.id)} />
-            </Row>)}
-          </div>
-        </Fold>
-        : null}
-
+    <nav className="bot-about-group bot-about-nav" aria-label={`${bot.name}'s settings`}>
+      <NavRow icon={BookOpen} hue={5} title={PAGE_TITLES.prompt} page="prompt" onOpen={() => open('prompt')} summary={bot.promptEdited || bot.systemEdited ? 'Edited' : undefined} />
+      <NavRow icon={ShieldCheck} hue={3} title={PAGE_TITLES.permissions} page="permissions" onOpen={() => open('permissions')} summary={detail?.fullTrust ? 'Everything' : permissionsSummary(detail)} />
+      {devices ? <NavRow icon={Laptop} hue={2} title={PAGE_TITLES.devices} page="devices" onOpen={() => open('devices')} summary={devices.summary} /> : null}
+      <NavRow icon={Automations} hue={1} title={PAGE_TITLES.automations} page="automations" onOpen={() => open('automations')} summary={detail ? automationsSummary(runs) : undefined} />
+      {reminders.length ? <NavRow icon={Bell} hue={4} title={PAGE_TITLES.reminders} page="reminders" onOpen={() => open('reminders')} summary={`${reminders.length} · next ${reminderWhenText(reminders[0]!.dueAt)}`} /> : null}
       <Memory botId={bot.id} detail={detail} />
+    </nav>
+  </div>)
+}
 
-      <Fold id="setup" icon={Cpu} title="Runs on" open={open.includes('setup')} onToggle={toggle} summary={model ?? undefined}>
-        <div className="settings-group-rows bot-about-surface bot-about-setup">
-          <div className="settings-item bot-about-setup-body">
-            <RunsOn bot={bot} state={runsOn} />
-            {!bot.lives && <BotOffersRow botId={bot.id} name={bot.name} offers={detail?.offers} />}
-          </div>
-        </div>
-      </Fold>
+/** What the bot may use: Allow everything, each permission with its switch, the sandbox under Run commands, then its extensions. */
+function PermissionsPage({ bot, detail }: { bot: BotSummary; detail: BotDetail | undefined }) {
+  const store = useBotsStore.getState
+  if (!detail) return null
+  const permissions = detail.permissions.filter((item) => !FULL_COMMANDS_ROW.test(item.title))
+  // The Sandbox row, under Run commands (at the end without one); its dialog holds Approvals, Full commands' switch.
+  const commandsAt = permissions.reduce((at, item, index) => (COMMANDS_ROW.test(item.title) ? index : at), -1)
+  const sandbox = <BotSandboxRow bot={bot} open refresh={detail} detail={detail} />
+  return <>
+    {detail.permissions.length || detail.fullTrust !== undefined ? null : <p className="bot-about-empty">Nothing yet. It asks in the chat the first time it needs something.</p>}
+    <div className="bot-about-rows">
+      {/* Allow everything: on asks first in a dialog, as any grant is approved; off narrows at once. */}
+      {detail.fullTrust !== undefined && <Row icon={ShieldCheck} title="Allow everything" titleTip={FULL_TRUST_TIP} testId="bot-full-trust">
+        <span title={FULL_TRUST_TIP}><Switch label="Allow everything" checked={detail.fullTrust} onChange={(on) => {
+          if (on) useBotsStore.setState({ dialog: { kind: 'fullTrust', botId: bot.id }, error: null })
+          else void store().setPermission(bot.id, BOT_FULL_TRUST_PERMISSION, false)
+        }} /></span>
+      </Row>}
+      {permissions.map((item, index) => {
+        const off = item.mark ?? (item.gone ? 'Gone from Mousse' : undefined)
+        return <Fragment key={item.id}><Row icon={permissionIcon(item)} className={`bot-about-permission${item.enabled === false ? ' is-off' : ''}${item.under ? ' indent' : ''}`}
+          title={capital(item.title)} titleTip={item.note || undefined}
+          {...(item.note ? { desc: item.note } : {})}
+          {...(off ? { status: { text: off, tone: 'warn' as const } } : {})}>
+          {item.builtIn || item.fromFullTrust ? null : <RemoveButton label={`Remove ${item.title}`} onRemove={() => void store().revokePermission(bot.id, item.id)} />}
+          {item.enabled !== undefined && <span title={item.note}><Switch label={item.title} checked={item.enabled} onChange={(enabled) => void store().setPermission(bot.id, item.id, enabled)} /></span>}
+        </Row>{index === commandsAt ? sandbox : null}</Fragment>
+      })}
+      {commandsAt < 0 ? sandbox : null}
     </div>
-    <div className="bot-about-foot">
-      <button type="button" className="settings-btn" onClick={() => void (paused ? store().resume(bot.id) : store().pause(bot.id))}>
-        {paused ? <Play size={14} aria-hidden /> : <Pause size={14} aria-hidden />}{paused ? 'Resume' : 'Pause'}
-      </button>
-      {/* A built-in bot (Mousse) cannot be deleted: the daemon refuses it. */}
-      {bot.builtIn ? null : <button type="button" className="settings-btn danger" onClick={() => useBotsStore.setState({ dialog: { kind: 'delete', botId: bot.id }, error: null })}>
-        <Trash2 size={14} aria-hidden />Delete bot
-      </button>}
-    </div>
-  </aside>
+    {/* A bot of another computer uses that computer's extensions, which this one does not list. */}
+    {bot.lives ? null : <BotExtensions botId={bot.id} />}
+  </>
+}
+
+/** The bot's schedules by name: when each runs, what it does, and how it last went. `runs` undefined: not read yet. */
+function AutomationsPage({ bot, runs, now }: { bot: BotSummary; runs: BotRunItem[] | undefined; now: number }) {
+  if (!runs) return null
+  if (!runs.length) return <p className="bot-about-empty">Only when you message it. Ask it to run on a schedule.</p>
+  return <div className="bot-about-rows">
+    {runs.map((run) => <Row key={run.id} className="bot-about-automation"
+      title={run.name ?? scheduleText(run.label)}
+      {...(run.paused ? { status: { text: 'Paused', tone: 'warn' as const } } : {})}
+      desc={<>
+        <span>{scheduleText(run.label)}{run.nextAt && !run.paused ? ` · next ${nextRunText(run.nextAt)}` : ''}</span>
+        {run.does ? <span className="bot-about-does">{run.does}</span> : null}
+        {run.lastAt ? <span>Last ran {agoText(run.lastAt, now)}{run.lastOutcome === 'failed' ? ', failed' : run.lastOutcome === 'stopped' ? ', stopped' : ''}</span> : null}
+      </>}>
+      <RemoveButton label={`Remove ${run.name ?? run.label}`} onRemove={() => void useBotsStore.getState().removeSchedule(bot.id, run.id)} />
+      {/* A bot of another computer runs its automations there: this computer's Automations doesn't list them. */}
+      {!bot.lives && <button type="button" className="settings-icon-btn" aria-label={`Open ${run.name ?? run.label} in Automations`} title="Open in Automations" onClick={() => useAppStore.getState().setScheduledOpen(true)}><ExternalLink size={14} /></button>}
+    </Row>)}
+  </div>
 }

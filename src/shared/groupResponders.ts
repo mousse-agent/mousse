@@ -13,7 +13,7 @@ export type ResponderSettings = ResponderModel & {
 }
 export type Responder = ResponderSettings & {
   botId: string
-  state: 'ready' | 'connecting' | 'paused' | 'unavailable'
+  state: 'ready' | 'connecting' | 'paused' | 'unavailable' | 'not_set_up'
 }
 export type ResponderChange = ResponderPlace & ResponderSettings & {
   /** Omitted only for a new Group bot. */

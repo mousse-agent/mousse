@@ -2250,7 +2250,7 @@ export class OrchestratorService extends EventEmitter {
         thinking: () => {},
         tool: (event) => {
           // From the first tool on, the turn has effects: no retry and no fallback.
-          if (event.phase === 'start' && event.kind !== 'skill_loaded') turn.onDispatched()
+          if (event.phase === 'start' && !event.writing && event.kind !== 'skill_loaded') turn.onDispatched()
           record.tool(event)
         },
         compaction: () => {},
@@ -8675,7 +8675,7 @@ export class OrchestratorService extends EventEmitter {
     if (!thread || botThread) throw new McpToolError('mousse_scope_denied', 'thread_archive is not available in this thread.')
     if (thread.archivedAt) return { status: 'accepted', changed: false }
     if (engine.getActiveRun(threadId)?.runId !== runId) return { status: 'rejected', reason: 'not_running' }
-    const blockers = this.archiveBlockers(threadId, { exceptRunId: runId })
+    const blockers = this.archiveBlockers(threadId, { exceptRunId: runId, exceptFinishedHelpers: true })
     if (blockers.length) return { status: 'rejected', reason: 'busy', blockers }
     this.archiveAfterTurn.set(threadId, { runId, actor: options.actor })
     return { status: 'scheduled' }
@@ -8734,11 +8734,13 @@ export class OrchestratorService extends EventEmitter {
    * by its title), a queued message, a background command, monitor or `keep_working` hold, a wake-up (`wake`), the
    * provider's own background work, a question or approval waiting for the person. Threads it handed work to are not its
    * work: an Archive leaves them running. `exceptRunId` is the turn asking (an agent's `thread_archive`): it is not
-   * counted, nor is the thread's live turn while it is that run's. Empty when nothing would stop. Synchronous, so an
+   * counted, nor is the thread's live turn while it is that run's. `exceptFinishedHelpers`: that turn still runs, and the
+   * provider keeps a helper of the thread that finished until the turn that read its result ends, so one is not counted
+   * yet; the check at the turn's end counts any still owed. Empty when nothing would stop. Synchronous, so an
    * archive can follow it with nothing starting in between. The person's Archive, an agent's `thread_archive` and the
    * archive its agent asked for at the end of a turn all read this one check.
    */
-  archiveBlockers(threadId: string, options: { exceptRunId?: string } = {}): ArchiveBlocker[] {
+  archiveBlockers(threadId: string, options: { exceptRunId?: string; exceptFinishedHelpers?: boolean } = {}): ArchiveBlocker[] {
     const store = this.threadStore
     if (!store?.getThread(threadId)) return []
     const engine = this.runEngine
@@ -8781,7 +8783,9 @@ export class OrchestratorService extends EventEmitter {
       if (prWatch) {
         add({ kind: 'wake', label: `Watching ${prWatch.pr.nameWithOwner}#${prWatch.pr.number}`, itemId: prWatch.id })
       }
-      if (this.providerBackground.has(id) && !found.has('provider')) add({ kind: 'provider', label: 'Background work' })
+      const tasks = this.providerBackgroundTasks.get(id)
+      const onlyFinished = options.exceptFinishedHelpers && id === threadId && tasks?.length && tasks.every((task) => task.ended)
+      if (this.providerBackground.has(id) && !onlyFinished && !found.has('provider')) add({ kind: 'provider', label: 'Background work' })
       // Its saved approval requests are among them, told apart by `approval`.
       for (const request of this.questions.listPendingForThread(id)) {
         if (request.approval) approval = true
@@ -19068,7 +19072,7 @@ export class OrchestratorService extends EventEmitter {
           if (modelCall) heardFromProvider()
           turnBoundaryOutput(session.threadId, false)
           if (modelCall) confirmBotOutput()
-          if (event.kind !== 'skill_loaded') conversationToolsUsed = true
+          if (event.kind !== 'skill_loaded' && !event.writing) conversationToolsUsed = true
           this.handleStreamingToolEvent(event)
           // A native helper's call is written to its mirror's log too; the hosting thread's log is unchanged.
           mirroredRun?.tool(event)

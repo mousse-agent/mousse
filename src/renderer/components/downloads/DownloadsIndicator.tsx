@@ -15,7 +15,7 @@ import {
   type DownloadKind,
   type DownloadsSummary
 } from '../../stores/downloadsStore'
-import { updateActions, useUpdateStore } from '../../stores/updateStore'
+import { isSkipped, updateActions, useSkippedUpdate, useUpdateStore } from '../../stores/updateStore'
 import { offersEverywhere, SELF_NODE, type RolloutRow } from '../../../shared/updateRollout'
 import { canRetryRow, readRollout, rolloutActions, rowName, rowReason, rowStatus, rowTone, useRolloutStore } from '../../lib/updateRollout'
 import type { ComputerUpdateRow } from '../../lib/updateEverywhere'
@@ -164,7 +164,11 @@ function DownloadsPopover({ anchorRef, placement, entries, target, onClose, onIn
   const contentRef = useRef<HTMLDivElement>(null)
   const [notesOpen, setNotesOpen] = useState(false)
   const plan = useRolloutStore((s) => (s.planFor === target ? s.plan : undefined))
-  const computers = useComputerUpdateRows(target)
+  const skippedVersion = useSkippedUpdate((s) => s.version)
+  const skipped = useUpdateStore((s) => isSkipped(s, skippedVersion))
+  const rows = useComputerUpdateRows(target)
+  // A skipped version is not offered to the other computers either.
+  const computers = skipped ? [] : rows
   const style = useFloatingPosition({ open: true, anchorRef, contentRef, placement, deps: [entries.length, notesOpen, plan?.length, computers.length] })
   // Which computers Update everywhere would reach, asked when the list opens with other computers paired.
   const others = computers.length > 1 || entries.some((entry) => entry.kind === 'computers' || entry.kind === 'rollout')
@@ -230,7 +234,7 @@ export function DownloadsList({ entries, target, plan, computers, notesOpen, onT
   /** Opens the Settings section an entry belongs to (`speech` for a model). */
   onOpen: (section: 'speech') => void
   onEverywhere?: () => void
-  /** Closes the list after its computers were hidden until a newer version. */
+  /** Closes the list after its update was skipped, or its computers were hidden until a newer version. */
   onHide?: () => void
 }) {
   const rolloutItem = entries.find((entry) => entry.kind === 'rollout')
@@ -261,7 +265,8 @@ export function DownloadsList({ entries, target, plan, computers, notesOpen, onT
             notesOpen={notesOpen}
             onToggleNotes={onToggleNotes}
             action={releaseAction}
-            close={behind && <ModalClose label="Hide until a newer version" onClose={() => {
+            skip={own?.phase === 'available' && <SkipUpdate onSkipped={onHide} />}
+            close={behind && own?.phase !== 'available' && <ModalClose label="Hide until a newer version" onClose={() => {
               downloadsActions.dismiss(behind.id)
               onHide?.()
             }} />}
@@ -278,7 +283,7 @@ export function DownloadsList({ entries, target, plan, computers, notesOpen, onT
         <ul className="downloads-list">
           {rest.map((entry) => entry.kind === 'rollout'
             ? <RolloutRows key={entry.id} entry={entry} />
-            : <DownloadRow key={entry.id} entry={entry} releaseAbove={section} notesOpen={notesOpen} onToggleNotes={onToggleNotes} onInstall={onInstall} onOpen={onOpen} />
+            : <DownloadRow key={entry.id} entry={entry} releaseAbove={section} notesOpen={notesOpen} onToggleNotes={onToggleNotes} onInstall={onInstall} onOpen={onOpen} onHide={onHide} />
           )}
         </ul>
       )}
@@ -359,6 +364,16 @@ function IconAction({ label, onClick, accent, children }: { label: string; onCli
   )
 }
 
+/** Leaves this version out of the list until a newer one; Settings still offers it. */
+function SkipUpdate({ onSkipped }: { onSkipped?: () => void }) {
+  return (
+    <button type="button" className="update-notes-toggle downloads-skip" title="You can still install it from Settings" onClick={() => {
+      downloadsActions.skipUpdate()
+      onSkipped?.()
+    }}>Skip this version</button>
+  )
+}
+
 /** A command to run by hand, with a copy button. */
 function CommandLine({ command }: { command: string }) {
   const [copied, setCopied] = useState(false)
@@ -381,7 +396,7 @@ function CommandLine({ command }: { command: string }) {
  * The version the computers update to, once, above them, with what it brings: the newest release's first items, the
  * rest on request. Only an update offered here has notes. `close` sits in the header's top-right corner, as a dialog's.
  */
-function UpdateRelease({ target, notesOpen, onToggleNotes, action, close }: { target?: string; notesOpen: boolean; onToggleNotes: () => void; action?: ReactNode; close?: ReactNode }) {
+function UpdateRelease({ target, notesOpen, onToggleNotes, action, skip, close }: { target?: string; notesOpen: boolean; onToggleNotes: () => void; action?: ReactNode; skip?: ReactNode; close?: ReactNode }) {
   const offered = useUpdateStore((s) => Boolean(s.availableVersion))
   const notes = useUpdateStore((s) => s.releaseNotes)
   const omitted = useUpdateStore((s) => s.omittedReleaseCount)
@@ -396,6 +411,7 @@ function UpdateRelease({ target, notesOpen, onToggleNotes, action, close }: { ta
         </header>
       )}
       {offered && <ReleaseNotes state={{ releaseNotes: notes, omittedReleaseCount: omitted }} clip={RELEASE_CLIP} expanded={notesOpen} onToggle={onToggleNotes} />}
+      {skip}
     </section>
   )
 }
@@ -403,13 +419,14 @@ function UpdateRelease({ target, notesOpen, onToggleNotes, action, close }: { ta
 /** How many changes the list shows before "Show N more". */
 const RELEASE_CLIP = 4
 
-function DownloadRow({ entry, releaseAbove, notesOpen, onToggleNotes, onInstall, onOpen }: {
+function DownloadRow({ entry, releaseAbove, notesOpen, onToggleNotes, onInstall, onOpen, onHide }: {
   entry: DownloadEntry
   releaseAbove: boolean
   notesOpen: boolean
   onToggleNotes: () => void
   onInstall: () => void
   onOpen: (section: 'speech') => void
+  onHide?: () => void
 }) {
   const update = entry.kind === 'update'
   const notApplied = useUpdateStore((s) => Boolean(update && s.notAppliedVersion && s.notAppliedVersion === s.availableVersion))
@@ -448,7 +465,8 @@ function DownloadRow({ entry, releaseAbove, notesOpen, onToggleNotes, onInstall,
   const actions: ReactNode[] = []
   if (update) {
     const hasNotes = Boolean(notes?.some((group) => group.items.length > 0))
-    if (hasNotes && !releaseAbove && entry.phase !== 'installing') {
+    // Skip is under the notes, so an update without notes opens too.
+    if ((hasNotes || entry.phase === 'available') && !releaseAbove && entry.phase !== 'installing') {
       actions.push(
         <button key="notes" type="button" className={`downloads-icon-btn${notesOpen ? ' pressed' : ''}`}
           title="What's changed" aria-label="What's changed" aria-expanded={notesOpen} onClick={onToggleNotes}>
@@ -497,6 +515,7 @@ function DownloadRow({ entry, releaseAbove, notesOpen, onToggleNotes, onInstall,
       </div>
       {offer?.manual && offer.command && entry.phase === 'available' && <CommandLine command={offer.command} />}
       {update && !releaseAbove && notesOpen && notes && <ReleaseNotes state={{ releaseNotes: notes, omittedReleaseCount: omitted }} />}
+      {update && !releaseAbove && notesOpen && entry.phase === 'available' && <SkipUpdate onSkipped={onHide} />}
     </li>
   )
 }

@@ -297,6 +297,13 @@ describe('the transcript', () => {
     })
   })
 
+  it('says how long the bot worked for a reply, not how long after the message it answers it came', async () => {
+    const reply = (seq: number, more: Partial<BotChatMessage>) => message(seq, { at: '2026-11-12T17:30:35.000Z', kind: 'run_report', chips: [{ icon: 'read', text: 'read the log' }], replyTo: { id: 'o1', author: 'owner', text: 'No' }, ...more })
+    fake.chats.inbox = [message(1, { id: 'o1', author: 'owner', at: '2026-11-12T10:00:00.000Z', text: 'No' }), reply(2, { workedMs: 36_000 }), reply(3, { workedMs: 3_725_000 }), reply(4, {})]
+    await open()
+    expect([...transcript().querySelectorAll('.bot-worked')].map((line) => line.textContent)).toEqual(['Worked for 36s', 'Worked for 1h 2m', 'Steps'])
+  })
+
   it('a message on its way joins its group, and shows its time with a small clock beside it, never "Sending…"', async () => {
     fake.chats.inbox = [message(1, { id: 'o1', author: 'owner', at: new Date().toISOString(), text: 'First' })]
     await open()

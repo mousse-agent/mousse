@@ -17,8 +17,15 @@ import { canonicalToolName, isBotVariant } from "../../../../../shared/toolAlias
 const MOUSSE_TOOL_PREFIX = "tool-mcp__mousse__";
 const CUSTOM_TOOL_PREFIX = "tool-mcp__custom__";
 
-/** The Mousse tool a part's type names (`tool-mcp__mousse__thread_create` is `thread_create`), else null. */
+/**
+ * The Mousse tool a part's type names (`tool-mcp__mousse__thread_create` is `thread_create`), else null. Pi names it
+ * bare, with no server (`tool-mcp__custom__publish_applet`): that is a Mousse tool when `TOOLS` lists it.
+ */
 export function mousseToolOf(partType: string | undefined): string | null {
+  if (partType?.startsWith(CUSTOM_TOOL_PREFIX)) {
+    const bare = partType.slice(CUSTOM_TOOL_PREFIX.length);
+    return Object.hasOwn(TOOLS, bare) ? bare : null;
+  }
   if (!partType?.startsWith(MOUSSE_TOOL_PREFIX)) return null;
   const name = partType.slice(MOUSSE_TOOL_PREFIX.length);
   return name ? name : null;

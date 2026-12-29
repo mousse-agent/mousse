@@ -204,6 +204,16 @@
     "digest": "8a2f4b220839e6ca",
     "security": "6f4539c345ae2836"
   },
+  "deviceAccess.setBot": {
+    "version": 1,
+    "digest": "16c1cf97d8589e57",
+    "security": "6f4539c345ae2836"
+  },
+  "deviceAccess.setBots": {
+    "version": 1,
+    "digest": "4440fcd49b400652",
+    "security": "6f4539c345ae2836"
+  },
   "devices.answer": {
     "version": 1,
     "digest": "cd43a5916df65892",

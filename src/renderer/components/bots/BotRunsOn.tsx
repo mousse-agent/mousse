@@ -36,18 +36,22 @@ export function BotComputerSelect({
   title,
   choices,
   onChange,
-  disabled
+  disabled,
+  quiet = false
 }: {
   ariaLabel: string
   title: string
   choices: Pick<BotRunsOnChoices, 'computer' | 'computers'>
   onChange?: (computerId: string) => void
   disabled?: boolean
+  /** The value alone at the right of its row (Agent settings). */
+  quiet?: boolean
 }) {
   return (
     <Select
       ariaLabel={ariaLabel}
       size="small"
+      {...(quiet ? { variant: 'quiet' as const, align: 'end' as const } : {})}
       value={choices.computer}
       options={botComputerOptions(choices.computers)}
       title={title}
@@ -128,7 +132,7 @@ export const NEW_BOT_WORK_ROW: readonly BotRow[] = [{ key: 'work', label: 'Work'
  * Talk's model until the owner picks another; each the app's model picker fed the bot's choices (each ready entry's
  * models that can hold a bot). Controlled: `onPick` gets the row and its pick, or null for Work on Talk's model.
  */
-export function BotModelRows({ name, rows = ROWS, providers, unavailableProviders, slots, named, image, onPick, disabled, offeredBy }: {
+export function BotModelRows({ name, rows = ROWS, providers, unavailableProviders, slots, named, image, onPick, disabled, offeredBy, quiet = false }: {
   /** The bot's name for the controls' labels ("Pip's Talk model"); New bot passes "New bot". */
   name: string
   /** The rows shown: Talk and Work, or New bot's. */
@@ -147,10 +151,12 @@ export function BotModelRows({ name, rows = ROWS, providers, unavailableProvider
    * lists it, untouched by this computer's entries, hidden models and favorites (`SettingsModelPicker`'s `offeredBy`).
    */
   offeredBy?: string
+  /** Each row a label and its value alone, the whole row pressed (Agent settings), instead of boxed pickers. */
+  quiet?: boolean
 }) {
   // With two or more entries offering models, each row names its entry too, or two entries of one provider look alike.
   const entries = severalEntries(providers)
-  return <div className="bot-model-picker" data-testid="bot-model-rows"><div className="bot-model-rows">
+  return <div className="bot-model-picker" data-testid="bot-model-rows"><div className={`bot-model-rows${quiet ? ' is-values' : ''}`}>
     {rows.map((row) => {
       const pick = slots[row.key]
       const listing = offeredListing(providers, pick)
@@ -166,7 +172,9 @@ export function BotModelRows({ name, rows = ROWS, providers, unavailableProvider
           modelId={shown?.model ?? ''}
           effort={shown?.effort}
           placeholder={isPinned(pick) && !listing ? `${shortModelName(pick.model)} · not available` : row.empty}
-          title={botRowTitle(providers, pick, named?.[row.key])}
+          quiet={quiet}
+          // The whole row is the control: its tooltip says what the row is for too.
+          title={quiet ? [row.hint, botRowTitle(providers, pick, named?.[row.key])].filter(Boolean).join('. ') : botRowTitle(providers, pick, named?.[row.key])}
           entry={entries && listing ? listing.label : undefined}
           disabled={disabled}
           {...(offeredBy ? { offeredBy } : {})}
@@ -178,7 +186,7 @@ export function BotModelRows({ name, rows = ROWS, providers, unavailableProvider
         />
       </div>
     })}
-    {image ? <ImageRow name={name} image={image} disabled={disabled} offeredBy={offeredBy} /> : null}
+    {image ? <ImageRow name={name} image={image} disabled={disabled} offeredBy={offeredBy} quiet={quiet} /> : null}
   </div></div>
 }
 
@@ -186,7 +194,7 @@ export function BotModelRows({ name, rows = ROWS, providers, unavailableProvider
  * The Images row (#1088): the same label and model picker as the other rows, fed the entries' image models, with
  * Automatic in the menu's footer. While no entry can make pictures, the control says so and its tooltip says what to add.
  */
-function ImageRow({ name, image, disabled, offeredBy }: { name: string; image: BotImageRow; disabled?: boolean; offeredBy?: string }) {
+function ImageRow({ name, image, disabled, offeredBy, quiet }: { name: string; image: BotImageRow; disabled?: boolean; offeredBy?: string; quiet: boolean }) {
   const listing = offeredListing(image.providers, image.pick)
   const shown = listing && image.pick ? image.pick : null
   const none = image.providers.length === 0
@@ -201,6 +209,7 @@ function ImageRow({ name, image, disabled, offeredBy }: { name: string; image: B
       instanceId={shown?.instanceId}
       modelId={shown?.model ?? ''}
       placeholder={isPinned(image.pick) && !listing ? `${shortModelName(image.pick.model)} · not available` : none ? NO_IMAGE_MODELS : AUTOMATIC_IMAGES}
+      quiet={quiet}
       title={imageRowTitle(image.providers, image.pick, image.missing)}
       entry={severalEntries(image.providers) && listing ? listing.label : undefined}
       disabled={disabled}

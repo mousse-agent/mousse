@@ -17,7 +17,7 @@ vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 const { GroupBotSheet, openBotSheet } = await import('../../src/renderer/components/groups/GroupBotSheet')
 const { GroupRoles } = await import('../../src/renderer/components/groups/GroupRoles')
 const { useGroupsStore } = await import('../../src/renderer/stores/groupsStore')
-const { linkPermissions, permissionsChanged, resetPermissions, useGroupPermissions } = await import('../../src/renderer/stores/groupPermissions')
+const { goesFirst, linkPermissions, permissionsChanged, resetPermissions, useGroupPermissions } = await import('../../src/renderer/stores/groupPermissions')
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 let host: HTMLElement, root: Root, service: ReturnType<typeof permissions>
@@ -66,6 +66,13 @@ afterEach(async () => {
   host.remove()
 })
 
+const reopen = async (botId: string) => {
+  await act(async () => {
+    openBotSheet({ groupId: 'atlas', botId })
+    root.render(createElement(GroupBotSheet, { view: useGroupsStore.getState().view! }))
+  })
+}
+
 it('saves the one ability that was changed and leaves the others as they are', async () => {
   await start('sam', 'scout')
   await until(() => expect(ability('Create events')).toBeTruthy())
@@ -75,7 +82,7 @@ it('saves the one ability that was changed and leaves the others as they are', a
   await press('Leo')
   await press('Save')
   await until(() => expect(dialog()).toBeNull())
-  expect(given('create_event')).toEqual([{ kind: 'person', memberId: 'leo' }])
+  await until(() => expect(given('create_event')).toEqual([{ kind: 'person', memberId: 'leo' }]))
   expect([given('answer'), given('free_busy')]).toEqual([[{ kind: 'everyone' }], [{ kind: 'role', roleId: 'design' }]])
 })
 
@@ -87,9 +94,9 @@ it('allows an explicit private grant to the owner without changing the ordinary 
   await press('Sam (you)')
   await press('Save')
   await until(() => expect(dialog()).toBeNull())
-  expect(service.rights.get('scout')!.privateAnswers).toEqual([
+  await until(() => expect(service.rights.get('scout')!.privateAnswers).toEqual([
     { kind: 'person', memberId: 'priya' }, { kind: 'person', memberId: 'sam' }
-  ])
+  ]))
   expect(given('answer')).toEqual([{ kind: 'everyone' }])
 })
 
@@ -114,7 +121,12 @@ it('never writes over what somebody else changed while the sheet was open', asyn
   const now = service.rights.get('scout')!
   service.rights.set('scout', { ...now, version: now.version + 1, abilities: now.abilities.map((a) => (a.abilityId === 'free_busy' ? { ...a, to: [] } : a)) })
   await press('Save')
+  await until(() => expect(dialog()).toBeNull())
+  await until(() => expect(useGroupPermissions.getState().pendingRights.get(JSON.stringify(['atlas', 'scout']))?.status).toBe('conflict'))
+  await reopen('scout')
   await until(() => expect(dialog()!.textContent).toContain('Someone else changed this. Nothing was saved.'))
+  // Pending choice stays visible until the person decides.
+  expect(find('Everyone', ability('See when I’m free'))!.getAttribute('aria-checked')).toBe('true')
   expect(given('free_busy')).toEqual([])
   expect(find('Save')!.disabled).toBe(true)
   await press('See the new version')
@@ -127,13 +139,16 @@ it('finishes a change whose answer was lost as the same change', async () => {
   await press('Everyone', ability('Create events'))
   service.fail.set('groups.rights.save', { code: 'timeout', lost: true })
   await press('Save')
+  await until(() => expect(dialog()).toBeNull())
+  await until(() => expect(useGroupPermissions.getState().pendingRights.get(JSON.stringify(['atlas', 'scout']))?.status).toBe('unknown'))
+  await reopen('scout')
   await until(() => expect(dialog()!.textContent).toContain('Can’t confirm yet.'))
   // It went through, and the window hears of the newer version before it is told so.
   await act(async () => permissionsChanged({ groupId: 'atlas', what: 'rights' }))
   await press('Try again')
   await until(() => expect(dialog()).toBeNull())
+  await until(() => expect(service.rights.get('scout')!.version).toBe(8))
   expect(new Set(saves().map((s) => s.opId)).size).toBe(1)
-  expect(service.rights.get('scout')!.version).toBe(8)
 })
 
 it('asks the owner about somebody who joined a role, and changes nothing else with the answer', async () => {
@@ -168,20 +183,17 @@ it('does not save a role over a newer one, and offers no change to a member', as
   await until(() => expect([find('Add role'), find('Edit Design'), find('Delete Design')]).toEqual([undefined, undefined, undefined]))
 })
 
-it('goes on with what is being changed when something else in the Group changed', async () => {
+it('auto-reconciles and saves when only an unrelated Group revision changed', async () => {
   await start('sam', 'scout')
   await until(() => expect(ability('Create events')).toBeTruthy())
   await press('Everyone', ability('Create events'))
   // Somebody joined: every version is newer, and this sheet says the same.
   service.rights.set('scout', { ...service.rights.get('scout')!, version: 20 })
   await press('Save')
-  await until(() => expect(dialog()!.textContent).toContain('The Group just changed. Nothing was saved yet.'))
-  expect(find('See the new version')).toBeUndefined()
-  await press('Save')
   await until(() => expect(dialog()).toBeNull())
+  await until(() => expect(given('create_event')).toEqual([{ kind: 'everyone' }]))
   expect(saves().map((s) => s.expectedVersion)).toEqual([7, 20])
   expect(new Set(saves().map((s) => s.opId)).size).toBe(2)
-  expect(given('create_event')).toEqual([{ kind: 'everyone' }])
 })
 
 it('shows a Group bot without any grant as one that nobody can use, and grants only what is chosen', async () => {
@@ -196,7 +208,7 @@ it('shows a Group bot without any grant as one that nobody can use, and grants o
   await press('Everyone', ability('Answer questions'))
   await press('Save')
   await until(() => expect(dialog()).toBeNull())
-  expect(saves()).toMatchObject([{ about: ' Prices. ', skills: [], abilities: [{ abilityId: 'answer', to: [{ kind: 'everyone' }] }] }])
+  await until(() => expect(saves()).toMatchObject([{ about: ' Prices. ', skills: [], abilities: [{ abilityId: 'answer', to: [{ kind: 'everyone' }] }] }]))
 })
 
 it('gives somebody who may not change it nothing to use before it was granted', async () => {
@@ -287,8 +299,8 @@ it('gives nothing to somebody who left before it was saved, and keeps what the s
   await until(() => expect(service.calls.filter((c) => c.method === 'groups.roles.list').length).toBeGreaterThan(1))
   await press('Save')
   await until(() => expect(dialog()).toBeNull())
-  expect(saves()).toHaveLength(1)
-  expect([given('create_event'), given('free_busy')]).toEqual([[], [{ kind: 'role', roleId: 'design' }]])
+  await until(() => expect(saves()).toHaveLength(1))
+  await until(() => expect([given('create_event'), given('free_busy')]).toEqual([[], [{ kind: 'role', roleId: 'design' }]]))
 })
 
 it('makes a role without somebody who left while it was written', async () => {
@@ -402,15 +414,17 @@ it('says who is in a role that is given something of a personal bot, and asks ag
   await press('Go on')
   service.fail.set('groups.rights.save', { code: 'timeout', lost: true })
   await press('Save')
-  await until(() => expect(find('Try again')).toBeTruthy())
+  await until(() => expect(dialog()).toBeNull())
+  await until(() => expect(useGroupPermissions.getState().pendingRights.get(JSON.stringify(['atlas', 'scout']))?.status).toBe('unknown'))
   // Once more meanwhile: the retry is the same change, for the roles that were seen.
   service.roles.version++
   await act(async () => (resetPermissions(), permissionsChanged({ groupId: 'atlas', what: 'roles' })))
+  await reopen('scout')
   await until(() => expect(find('Try again')?.disabled).toBe(false))
   await press('Try again')
   await until(() => expect(dialog()).toBeNull())
+  await until(() => expect(saves()).toHaveLength(2))
   const sent = saves() as unknown as { opId: string; rolesVersion?: number }[]
-  expect(sent).toHaveLength(2)
   expect(sent[1]).toEqual(sent[0])
   expect(sent[0]!.rolesVersion).toBe(before + 1)
 })
@@ -421,6 +435,7 @@ it('sends no version of the roles for a bot of the Group', async () => {
   await press('Nobody', ability('Answer questions'))
   await press('Save')
   await until(() => expect(dialog()).toBeNull())
+  await until(() => expect(saves()).toHaveLength(1))
   expect(saves()[0]).not.toHaveProperty('rolesVersion')
 })
 
@@ -441,6 +456,8 @@ it('shows nobody who can use a bot to somebody who is no admin any more, also wh
   }) as never, service.offered)
   await until(() => expect(find('Save')?.disabled).toBe(false))
   await press('Save')
+  await until(() => expect(dialog()).toBeNull())
+  await until(() => expect(saves()).toHaveLength(1))
   // Another owner now, and an ordinary member here.
   service.rights.set('ledger', { ...service.rights.get('ledger')!, canEdit: false })
   const { view } = useGroupsStore.getState()
@@ -449,10 +466,12 @@ it('shows nobody who can use a bot to somebody who is no admin any more, also wh
   const asked = reads()
   await act(async () => {
     useGroupsStore.setState({ view: { ...view!, group } })
+    openBotSheet({ groupId: 'atlas', botId: 'ledger' })
     root.render(createElement(GroupBotSheet, { view: { ...view!, group } }))
   })
   await until(() => expect(reads()).toBeGreaterThan(asked))
   expect(find('Remove Kim')).toBeUndefined()
+  expect(useGroupPermissions.getState().pendingRights.size).toBe(0)
   await act(async () => answer!())
   const kept = JSON.stringify([...useGroupPermissions.getState().entries.values()].filter((e) => e.method === 'groups.rights.read'))
   expect(kept).not.toContain('kim')
@@ -565,6 +584,7 @@ it('names the tool behind each calendar, sends one digest for each that is ticke
   await tick('Family')
   await press('Save')
   await until(() => expect(dialog()).toBeNull())
+  await until(() => expect(tools()).toHaveLength(1))
   const [answer, free, event] = tools()[0]!
   expect(free).toMatchObject({ scope: ['cal-work', 'cal-family'], tools: [{ id: 'cal-work', digest: 'work-1' }, { id: 'cal-family', digest: 'family-1' }] })
   // Only what works through a calendar names one.
@@ -582,6 +602,7 @@ it('allows a changed tool again only when asked to, and keeps it off when someth
   await press('Everyone', ability('Create events'))
   await press('Save')
   await until(() => expect(dialog()).toBeNull())
+  await until(() => expect(tools()).toHaveLength(1))
   // Still chosen, and no yes was sent for it.
   expect(tools()[0]![1]).toMatchObject({ scope: ['cal-work'], tools: [] })
   await sheet()
@@ -590,6 +611,7 @@ it('allows a changed tool again only when asked to, and keeps it off when someth
   expect(dialog()!.textContent).not.toContain('changed since you allowed it')
   await press('Save')
   await until(() => expect(dialog()).toBeNull())
+  await until(() => expect(tools()).toHaveLength(2))
   expect(tools()[1]![1]).toMatchObject({ scope: ['cal-work'], tools: [{ id: 'cal-work', digest: 'work-2' }] })
 })
 
@@ -603,6 +625,7 @@ it('takes rights away while a chosen calendar can’t be used, and neither allow
   await press('Only me', ability('See when I’m free'))
   await press('Save')
   await until(() => expect(dialog()).toBeNull())
+  await until(() => expect(tools()).toHaveLength(1))
   expect([given('answer'), given('free_busy')]).toEqual([[], []])
   expect(tools()[0]![1]).toMatchObject({ to: [], scope: ['cal-work'], tools: [] })
   expect(service.rights.get('scout')!.abilities[1]!.scope![0]).toMatchObject({ id: 'cal-work', on: true })
@@ -622,6 +645,7 @@ it('takes a calendar off that can’t be used, though others still have the abil
   await tick('Family')
   await press('Save')
   await until(() => expect(dialog()).toBeNull())
+  await until(() => expect(tools()).toHaveLength(1))
   expect(tools()[0]![1]).toMatchObject({ scope: ['cal-family'], tools: [{ id: 'cal-family', digest: 'family-1' }] })
 })
 
@@ -631,13 +655,16 @@ it('saves nothing when the tool changed after it was shown', async () => {
   await press('Everyone', ability('Create events'))
   calendar('cal-work', { tool: { name: 'Calendar', account: 'sam@bakery.example', digest: 'work-2', changed: true } })
   await press('Save')
+  await until(() => expect(dialog()).toBeNull())
+  await until(() => expect(useGroupPermissions.getState().pendingRights.get(JSON.stringify(['atlas', 'scout']))?.status).toBe('conflict'))
+  await reopen('scout')
   await until(() => expect(dialog()!.textContent).toContain('changed since you allowed it'))
   expect(dialog()!.textContent).toContain('The Group just changed. Nothing was saved yet. Save again.')
   expect(given('create_event')).toEqual([])
   // What was being changed is kept, and saving it is no yes to the new tool.
   await press('Save')
   await until(() => expect(dialog()).toBeNull())
-  expect(given('create_event')).toEqual([{ kind: 'everyone' }])
+  await until(() => expect(given('create_event')).toEqual([{ kind: 'everyone' }]))
   expect(tools()[1]![1]).toMatchObject({ scope: ['cal-work'], tools: [] })
 })
 
@@ -660,6 +687,7 @@ it('shows the calendars there are after signing in, ticks none, and keeps what w
   expect(saves()).toEqual([])
   await press('Save')
   await until(() => expect(dialog()).toBeNull())
+  await until(() => expect(tools()).toHaveLength(1))
   expect(tools()[0]![1]).toMatchObject({ scope: ['cal-work'], tools: [{ id: 'cal-work', digest: 'work-1' }] })
 })
 
@@ -724,4 +752,363 @@ it.each<[string, () => void]>([
   await act(async () => (openBotSheet({ groupId: 'atlas', botId: 'scout' }), root.render(createElement(GroupBotSheet, { view: useGroupsStore.getState().view! }))))
   await until(() => expect(covers().length).toBeGreaterThan(0))
   expect(dialog()!.textContent).not.toContain('Calendars for Group work')
+})
+
+it('closes at once, shows pending holders on reopen, and settles to confirmed server state', async () => {
+  await start('sam', 'scout')
+  const { request } = service
+  let finish!: () => void
+  const held = new Promise<void>((resolve) => { finish = resolve })
+  await act(async () => linkPermissions((async (method: string, input: unknown) => {
+    if (method === 'groups.rights.save') await held
+    return request(method, input)
+  }) as never, service.offered))
+  await until(() => expect(ability('Create events')).toBeTruthy())
+  await press('Everyone', ability('Create events'))
+  await press('Save')
+  // Closed immediately, before the server answered.
+  expect(dialog()).toBeNull()
+  expect(given('create_event')).toEqual([])
+  await reopen('scout')
+  await until(() => expect(dialog()!.textContent).toContain('Saving…'))
+  expect(dialog()!.textContent).not.toContain('Can’t confirm yet.')
+  expect(find('Everyone', ability('Create events'))!.getAttribute('aria-checked')).toBe('true')
+  await act(async () => finish())
+  await until(() => expect(given('create_event')).toEqual([{ kind: 'everyone' }]))
+  await until(() => expect(useGroupPermissions.getState().pendingRights.size).toBe(0))
+  await until(() => expect(dialog()!.textContent).not.toContain('Saving…'))
+  expect(find('Everyone', ability('Create events'))!.getAttribute('aria-checked')).toBe('true')
+})
+
+it('keeps the pending choice after a background failure and recovers on retry', async () => {
+  await start('sam', 'scout')
+  await until(() => expect(ability('Create events')).toBeTruthy())
+  await press('Everyone', ability('Create events'))
+  service.fail.set('groups.rights.save', { code: 'invalid_params' })
+  await press('Save')
+  await until(() => expect(dialog()).toBeNull())
+  await until(() => expect(useGroupPermissions.getState().pendingRights.get(JSON.stringify(['atlas', 'scout']))?.status).toBe('failed'))
+  await reopen('scout')
+  await until(() => expect(find('Try again')).toBeTruthy())
+  expect(find('Everyone', ability('Create events'))!.getAttribute('aria-checked')).toBe('true')
+  await press('Try again')
+  await until(() => expect(dialog()).toBeNull())
+  await until(() => expect(given('create_event')).toEqual([{ kind: 'everyone' }]))
+  expect(useGroupPermissions.getState().pendingRights.size).toBe(0)
+})
+
+it('auto-reconciles on revision_conflict when only an unrelated Group revision changed', async () => {
+  await start('sam', 'scout')
+  const { request } = service
+  const sentVersions: number[] = []
+  let first = true
+  await act(async () => linkPermissions((async (method: string, input: unknown) => {
+    if (method === 'groups.rights.save') {
+      sentVersions.push((input as { expectedVersion: number }).expectedVersion)
+      if (first) {
+        first = false
+        const now = service.rights.get('scout')!
+        service.rights.set('scout', { ...now, version: now.version + 3 })
+        throw Object.assign(new Error(), { code: 'revision_conflict' })
+      }
+    }
+    return request(method, input)
+  }) as never, service.offered))
+  await until(() => expect(ability('Create events')).toBeTruthy())
+  await press('Everyone', ability('Create events'))
+  await press('Save')
+  await until(() => expect(dialog()).toBeNull())
+  await until(() => expect(given('create_event')).toEqual([{ kind: 'everyone' }]))
+  expect(sentVersions).toEqual([7, 10])
+  expect(saves().map((s) => s.expectedVersion)).toEqual([10])
+})
+
+it('supersedes an older pending edit during rapid edits and ignores its late answer', async () => {
+  await start('sam', 'scout')
+  const { request } = service
+  const releases: (() => void)[] = []
+  await act(async () => linkPermissions((async (method: string, input: unknown) => {
+    if (method === 'groups.rights.save') {
+      await new Promise<void>((resolve) => releases.push(resolve))
+    }
+    return request(method, input)
+  }) as never, service.offered))
+  await until(() => expect(ability('Create events')).toBeTruthy())
+  await press('Everyone', ability('Create events'))
+  await press('Save')
+  expect(dialog()).toBeNull()
+  await until(() => expect(releases).toHaveLength(1))
+  await reopen('scout')
+  await until(() => expect(ability('Create events')).toBeTruthy())
+  await press('Only me', ability('Create events'))
+  await press('Save')
+  expect(dialog()).toBeNull()
+  // Second edit is sent immediately and shown while first is still in flight.
+  await until(() => expect(releases).toHaveLength(2))
+  await reopen('scout')
+  await until(() => expect(find('Only me', ability('Create events'))!.getAttribute('aria-checked')).toBe('true'))
+  // Release first save (Everyone). It must not overwrite the newer pending choice (Only me).
+  await act(async () => releases.shift()!())
+  expect(find('Only me', ability('Create events'))!.getAttribute('aria-checked')).toBe('true')
+  // Release second save (Only me), which reconciles against our own superseded revision 8 and settles to Only me.
+  await act(async () => releases.shift()!())
+  await until(() => expect(releases).toHaveLength(1))
+  await act(async () => releases.shift()!())
+  await until(() => expect(useGroupPermissions.getState().pendingRights.size).toBe(0))
+  expect(given('create_event')).toEqual([])
+  expect(saves().map((s) => s.expectedVersion)).toEqual([7, 7, 8])
+})
+
+it('sends a new edit even when the previous save never resolves, and ignores the stuck answer', async () => {
+  await start('sam', 'scout')
+  const { request } = service
+  let releaseStuck!: () => void
+  let callIndex = 0
+  await act(async () => linkPermissions((async (method: string, input: unknown) => {
+    if (method === 'groups.rights.save') {
+      callIndex++
+      if (callIndex === 1) {
+        // First save hangs without committing until long after the second edit settles.
+        await new Promise<void>((resolve) => { releaseStuck = resolve })
+        return { ...service.rights.get('scout')!, version: 99, abilities: service.rights.get('scout')!.abilities.map((a) => (a.abilityId === 'create_event' ? { ...a, to: [{ kind: 'person', memberId: 'leo' }] } : a)) }
+      }
+    }
+    return request(method, input)
+  }) as never, service.offered))
+  await until(() => expect(ability('Create events')).toBeTruthy())
+  await press('Everyone', ability('Create events'))
+  await press('Save')
+  expect(dialog()).toBeNull()
+  await until(() => expect(typeof releaseStuck).toBe('function'))
+  // Make a new edit while the first save is stuck.
+  await reopen('scout')
+  await until(() => expect(ability('Create events')).toBeTruthy())
+  await press('Only me', ability('Create events'))
+  await press('Save')
+  expect(dialog()).toBeNull()
+  await until(() => expect(useGroupPermissions.getState().pendingRights.size).toBe(0))
+  expect(callIndex).toBe(2)
+  expect(saves()).toHaveLength(1)
+  expect(given('create_event')).toEqual([])
+  // Eventually releasing the stuck save must not overwrite pendingRights or cached server state.
+  await act(async () => releaseStuck())
+  expect(useGroupPermissions.getState().pendingRights.size).toBe(0)
+  const cached = [...useGroupPermissions.getState().entries.values()].find((e) => e.method === 'groups.rights.read')?.value as { version: number } | undefined
+  expect(cached?.version).not.toBe(99)
+})
+
+it('discards an in-flight save on account reset so nothing leaks into the new session', async () => {
+  await start('sam', 'scout')
+  const { request } = service
+  let releaseOld!: () => void
+  const oldCalls: string[] = []
+  await act(async () => linkPermissions((async (method: string, input: unknown) => {
+    if (method === 'groups.rights.save') {
+      oldCalls.push(method)
+      await new Promise<void>((resolve) => { releaseOld = resolve })
+      return { ...service.rights.get('scout')!, version: 77, canEdit: true }
+    }
+    return request(method, input)
+  }) as never, service.offered))
+  await until(() => expect(ability('Create events')).toBeTruthy())
+  await press('Everyone', ability('Create events'))
+  await press('Save')
+  expect(dialog()).toBeNull()
+  await until(() => expect(typeof releaseOld).toBe('function'))
+  // Switch to a fresh account session while the old save is still in flight.
+  await act(async () => openBotSheet(undefined))
+  const nextService = permissions(atlas(), 'sam')
+  await act(async () => {
+    linkPermissions(undefined)
+    linkPermissions(nextService.request as never, nextService.offered)
+  })
+  expect(useGroupPermissions.getState().pendingRights.size).toBe(0)
+  expect([...useGroupPermissions.getState().entries.values()].filter((e) => e.method === 'groups.rights.read')).toEqual([])
+  // Resolving the old save must not touch the new session's pendingRights, entries or server calls.
+  await act(async () => releaseOld())
+  expect(useGroupPermissions.getState().pendingRights.size).toBe(0)
+  expect([...useGroupPermissions.getState().entries.values()].filter((e) => e.method === 'groups.rights.read')).toEqual([])
+  expect(nextService.calls.filter((c) => c.method === 'groups.rights.save')).toEqual([])
+  // A save in the new session works normally.
+  service = nextService
+  await reopen('scout')
+  await until(() => expect(ability('Create events')).toBeTruthy())
+  expect(find('Only me', ability('Create events'))!.getAttribute('aria-checked')).toBe('true')
+  await press('Everyone', ability('Create events'))
+  await press('Save')
+  await until(() => expect(dialog()).toBeNull())
+  await until(() => expect(nextService.rights.get('scout')!.abilities.find((a) => a.abilityId === 'create_event')!.to).toEqual([{ kind: 'everyone' }]))
+  expect(oldCalls).toHaveLength(1)
+})
+
+it.each(['access_denied', 'forbidden'] as const)('rolls back pending choice and shows server state on %s', async (code) => {
+  await start('sam', 'scout')
+  await until(() => expect(ability('Create events')).toBeTruthy())
+  await press('Everyone', ability('Create events'))
+  service.fail.set('groups.rights.save', { code })
+  await press('Save')
+  await until(() => expect(dialog()).toBeNull())
+  await until(() => expect(useGroupPermissions.getState().pendingRights.get(JSON.stringify(['atlas', 'scout']))?.status).toBe('refused'))
+  await reopen('scout')
+  await until(() => expect(dialog()!.textContent).toContain('You can’t change this any more.'))
+  // Server state (Only me) is restored; pending optimistic choice (Everyone) was dropped.
+  expect(find('Only me', ability('Create events'))!.getAttribute('aria-checked')).toBe('true')
+  expect(given('create_event')).toEqual([])
+})
+
+it('treats already-matching server state after stale_revision as success without resending', async () => {
+  await start('sam', 'scout')
+  const { request } = service
+  let attempts = 0
+  await act(async () => linkPermissions((async (method: string, input: unknown) => {
+    if (method === 'groups.rights.save') {
+      attempts++
+      if (attempts === 1) {
+        const now = service.rights.get('scout')!
+        service.rights.set('scout', {
+          ...now,
+          version: now.version + 1,
+          abilities: now.abilities.map((a) => (a.abilityId === 'create_event' ? { ...a, to: [{ kind: 'everyone' }] } : a))
+        })
+        throw Object.assign(new Error(), { code: 'stale_revision' })
+      }
+    }
+    return request(method, input)
+  }) as never, service.offered))
+  await until(() => expect(ability('Create events')).toBeTruthy())
+  await press('Everyone', ability('Create events'))
+  await press('Save')
+  await until(() => expect(dialog()).toBeNull())
+  await until(() => expect(useGroupPermissions.getState().pendingRights.size).toBe(0))
+  expect(attempts).toBe(1)
+  expect(saves()).toHaveLength(0)
+  expect(given('create_event')).toEqual([{ kind: 'everyone' }])
+})
+
+it('does not offer a stale rev after a queued change event, then reconciles to the saved state on reopen', async () => {
+  await start('sam', 'scout')
+  const { request } = service
+  let releaseSave!: () => void
+  let queueGate!: () => void
+  let holdQueue: Promise<void> | undefined
+  await act(async () => linkPermissions((async (method: string, input: unknown) => {
+    if (method === 'groups.rights.save') {
+      await new Promise<void>((resolve) => { releaseSave = resolve })
+    }
+    return request(method, input)
+  }) as never, service.offered))
+  await until(() => expect(ability('Create events')).toBeTruthy())
+  await press('Everyone', ability('Create events'))
+  await press('Save')
+  expect(dialog()).toBeNull()
+  await until(() => expect(typeof releaseSave).toBe('function'))
+  // Reopen briefly so the rights event marks the cached rev behind while another read holds the queue.
+  await reopen('scout')
+  holdQueue = new Promise<void>((resolve) => { queueGate = resolve })
+  void goesFirst(holdQueue)
+  await act(async () => permissionsChanged({ groupId: 'atlas', what: 'rights' }))
+  const entry = [...useGroupPermissions.getState().entries.values()].find((e) => e.method === 'groups.rights.read')
+  expect(entry === undefined || entry.behind === true).toBe(true)
+  expect(find('Save')?.disabled ?? true).toBe(true)
+  await act(async () => openBotSheet(undefined))
+  await act(async () => queueGate())
+  await act(async () => releaseSave())
+  await until(() => expect(given('create_event')).toEqual([{ kind: 'everyone' }]))
+  await until(() => expect(useGroupPermissions.getState().pendingRights.size).toBe(0))
+  await reopen('scout')
+  await until(() => expect(find('Everyone', ability('Create events'))!.getAttribute('aria-checked')).toBe('true'))
+})
+
+it('reconciles when Save is clicked while a reopen re-read is still pending', async () => {
+  await start('sam')
+  const { request } = service
+  let releaseRead!: () => void
+  let holdNextRead = false
+  await act(async () => linkPermissions((async (method: string, input: unknown) => {
+    if (method === 'groups.rights.read' && holdNextRead) {
+      holdNextRead = false
+      await new Promise<void>((resolve) => { releaseRead = resolve })
+    }
+    return request(method, input)
+  }) as never, service.offered))
+  await reopen('scout')
+  await until(() => expect(ability('Create events')).toBeTruthy())
+  // Close, move the Group revision on the server, and hold the reopen re-read.
+  await act(async () => openBotSheet(undefined))
+  const now = service.rights.get('scout')!
+  service.rights.set('scout', { ...now, version: now.version + 2 })
+  holdNextRead = true
+  await reopen('scout')
+  await press('Everyone', ability('Create events'))
+  await press('Save')
+  expect(dialog()).toBeNull()
+  await act(async () => releaseRead())
+  await until(() => expect(given('create_event')).toEqual([{ kind: 'everyone' }]))
+  await until(() => expect(useGroupPermissions.getState().pendingRights.size).toBe(0))
+})
+
+it('reconciles from the save answer and fresh read on reopen even when no change event arrives', async () => {
+  await start('sam', 'scout')
+  await until(() => expect(ability('Create events')).toBeTruthy())
+  await press('Everyone', ability('Create events'))
+  await press('Save')
+  await until(() => expect(dialog()).toBeNull())
+  await until(() => expect(given('create_event')).toEqual([{ kind: 'everyone' }]))
+  await reopen('scout')
+  await until(() => expect(find('Everyone', ability('Create events'))!.getAttribute('aria-checked')).toBe('true'))
+})
+
+it('keeps pending choice when stale_revision re-read fails and recovers on retry', async () => {
+  await start('sam', 'scout')
+  const { request } = service
+  let failRead = true
+  await act(async () => linkPermissions((async (method: string, input: unknown) => {
+    if (method === 'groups.rights.read' && failRead && saves().length > 0) {
+      failRead = false
+      throw Object.assign(new Error(), { code: 'timeout' })
+    }
+    return request(method, input)
+  }) as never, service.offered))
+  await until(() => expect(ability('Create events')).toBeTruthy())
+  const now = service.rights.get('scout')!
+  service.rights.set('scout', { ...now, version: now.version + 1 })
+  await press('Everyone', ability('Create events'))
+  await press('Save')
+  await until(() => expect(dialog()).toBeNull())
+  await until(() => expect(useGroupPermissions.getState().pendingRights.get(JSON.stringify(['atlas', 'scout']))?.status).toBe('failed'))
+  await reopen('scout')
+  await until(() => expect(find('Try again')).toBeTruthy())
+  expect(find('Everyone', ability('Create events'))!.getAttribute('aria-checked')).toBe('true')
+  await press('Try again')
+  await until(() => expect(dialog()).toBeNull())
+  await until(() => expect(given('create_event')).toEqual([{ kind: 'everyone' }]))
+})
+
+it('never brings back old holders on reopen after access is lost between save and reopen', async () => {
+  await start('sam', 'scout')
+  const { request } = service
+  let releaseSave!: () => void
+  let revoked = false
+  await act(async () => linkPermissions((async (method: string, input: unknown) => {
+    if (method === 'groups.rights.save') {
+      await new Promise<void>((resolve) => { releaseSave = resolve })
+      if (revoked) throw Object.assign(new Error(), { code: 'access_denied' })
+    }
+    return request(method, input)
+  }) as never, service.offered))
+  await until(() => expect(ability('See when I’m free')).toBeTruthy())
+  await press('Everyone', ability('See when I’m free'))
+  await press('Save')
+  expect(dialog()).toBeNull()
+  await until(() => expect(typeof releaseSave).toBe('function'))
+  // Access revoked before the save finishes.
+  revoked = true
+  const now = service.rights.get('scout')!
+  service.rights.set('scout', { ...now, canEdit: false, abilities: now.abilities.map((a) => ({ ...a, to: [] })) })
+  await act(async () => permissionsChanged({ groupId: 'atlas', what: 'rights' }))
+  await act(async () => releaseSave())
+  await reopen('scout')
+  await until(() => expect(dialog()!.textContent).toContain('Nothing yet.'))
+  expect(dialog()!.textContent).not.toContain('Design')
+  expect(dialog()!.querySelector('[role="radiogroup"]')).toBeNull()
 })
