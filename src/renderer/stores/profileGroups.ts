@@ -340,6 +340,7 @@ function conversation(
     refused(view) {
       // As for any refusal: nothing of it stays, and the channel's own read says what became of the access.
       reactions.forget(view.group.groupId, view.channel.channelId)
+      files.forget(view.group.groupId, view.channel.channelId)
       forgetHistory(key(view))
       invalidate()
     },
