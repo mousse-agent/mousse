@@ -321,12 +321,12 @@ describe('the chat of a bot of another computer', () => {
   it('while its computer is offline, its setup is greyed saying so, and an open About turns read only', async () => {
     await open(remote())
     await act(async () => useBotsStore.setState({ aboutOpen: true }))
-    expect(host.querySelector('.bot-about-foot')).not.toBeNull()
+    expect(host.querySelector('.bot-about-actions')).not.toBeNull()
     fake.bots = [local, away({ lives: { ...LAPTOP, offline: true } })]
     await act(async () => fake.emit.remote())
     await settle()
     expect(useBotsStore.getState().aboutOpen).toBe(true)
-    expect(host.querySelector('.bot-about-foot')).toBeNull()
+    expect(host.querySelector('.bot-about-actions')).toBeNull()
     expect(host.querySelector('aside.bot-about')?.textContent).toContain('Laptop is offline')
     await click(button('Bot menu'))
     const items = [...host.querySelectorAll<HTMLElement>('.bot-menu [role="menuitem"]')]

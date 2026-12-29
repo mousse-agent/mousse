@@ -9,7 +9,7 @@ import {
   type KeyboardEvent,
   type ReactNode
 } from 'react'
-import { Check, ChevronDown, Search } from '../../lib/icons'
+import { Check, ChevronDown, ChevronsUpDown, Search } from '../../lib/icons'
 import { FloatingPortal, useFloatingPosition } from '../../lib/floatingLayer'
 import '../../styles/select.css'
 import '../../styles/composer-workspace.css'
@@ -42,8 +42,9 @@ export interface SelectProps<T extends string = string> {
   /**
    * `field` (default): the bordered settings control. `menu`: the app's main dropdown, as under the new-thread
    * composer: a borderless chip that opens the shared workspace menu, the chosen row checked on the right.
+   * `quiet`: the value alone at the right of its row, with an up-down arrow.
    */
-  variant?: 'field' | 'menu'
+  variant?: 'field' | 'menu' | 'quiet'
   className?: string
   /** Custom trigger content for the selected option. */
   renderValue?: (option: SelectOption<T> | undefined) => ReactNode
@@ -308,6 +309,7 @@ export function Select<T extends string = string>({
 
   const menu = variant === 'menu'
   const classes = menu ? ['new-thread-chip', 'ui-select-chip'] : ['ui-select']
+  if (variant === 'quiet') classes.push('quiet')
   if (size === 'small') classes.push('small')
   if (open) classes.push('open')
   if (className) classes.push(className)
@@ -338,7 +340,9 @@ export function Select<T extends string = string>({
         onKeyDown={onKeyDown}
       >
         <span className={`ui-select-value${selected || renderValue ? '' : ' placeholder'}`}>{triggerContent}</span>
-        <ChevronDown size={14} strokeWidth={2} className="ui-select-chevron" aria-hidden="true" />
+        {variant === 'quiet'
+          ? <ChevronsUpDown size={13} className="ui-select-chevron" aria-hidden="true" />
+          : <ChevronDown size={14} strokeWidth={2} className="ui-select-chevron" aria-hidden="true" />}
       </button>
       {open && (
         <FloatingPortal>
