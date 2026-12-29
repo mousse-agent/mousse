@@ -30,6 +30,7 @@ import { GITHUB_CAMO_ORIGIN, GITHUB_SIGNED_ORIGIN, attachmentAddress, htmlImageA
 import { COMMIT_SHA, type PullRequestCommits, type PullRequestFileContent, type PullRequestFiles } from '../../shared/pullRequestFiles'
 import type { CodeHost, LinkSubject, LinkSubjectQuery } from './CodeHost'
 import { applyGitHubChange, gitHubLabels, gitHubReviewRequests, PullRequestChangeError, readGitHubChoices } from './githubChanges'
+import { readPageActivity, REMARK_CODE_JQ, remarkCode, RemarkSends } from './githubRemarks'
 import {
   listGitHubCommitFiles,
   listGitHubPullRequestCommits,
@@ -295,11 +296,14 @@ export const ISSUE_VIEW_JQ = [
   cutBodiesJq(['comments'])
 ].join(' | ')
 
+/** A page of line comments larger than this leaves out their code, to stay below the runner's 1 MiB output limit. */
+const LINE_COMMENT_PAGE_BYTES = 700_000
+
 /**
- * Projects a page of line comments to what Mousse shows, with gh's own `--jq`: no diff hunks and bodies cut at
- * 2,000 characters, so a page of 100 stays far below the runner's 1 MiB output limit.
+ * Projects a page of line comments to what Mousse shows, with gh's own `--jq`: the end of the diff each thread is on, and
+ * bodies cut at 2,000 characters.
  */
-export const LINE_COMMENT_JQ = `[.[] | {id, path, line, start_line, side, created_at, updated_at, in_reply_to_id, html_url, author_association, user: {login: .user.login}, body: .body[:${LINE_COMMENT_BODY_CHARS}], body_truncated: (.body | length > ${LINE_COMMENT_BODY_CHARS})}]`
+export const LINE_COMMENT_JQ = `[.[] | {id, node_id, path, line, start_line, side, created_at, updated_at, in_reply_to_id, html_url, author_association, user: {login: .user.login}, body: .body[:${LINE_COMMENT_BODY_CHARS}], body_truncated: (.body | length > ${LINE_COMMENT_BODY_CHARS}), code: (${REMARK_CODE_JQ})}] | if (tojson | utf8bytelength) > ${LINE_COMMENT_PAGE_BYTES} then map(del(.code)) else . end`
 
 /** Reads `fields` and `newer`, and again without `newer` when this gh is too old to know it. */
 async function withoutUnknownField<T>(read: (fields: string) => Promise<T>, fields: string, newer: string): Promise<T> {
@@ -507,6 +511,7 @@ export function parseLineCommentPage(stdout: string, pullRequestUrl = ''): PullR
     const updated = text(item.updated_at)
     const edited = Boolean(created && updated && Date.parse(updated) > Date.parse(created))
     const parent = typeof item.in_reply_to_id === 'number' || typeof item.in_reply_to_id === 'string' ? String(item.in_reply_to_id) : null
+    const code = remarkCode(item.code)
     comments.push({
       id: rawId,
       author: login(item.user),
@@ -521,7 +526,9 @@ export function parseLineCommentPage(stdout: string, pullRequestUrl = ''): PullR
       line: numberOrNull(item.line),
       startLine: numberOrNull(item.start_line),
       side: item.side === 'LEFT' || item.side === 'RIGHT' ? item.side : null,
-      inReplyTo: parent
+      inReplyTo: parent,
+      ...(text(item.node_id) ? { nodeId: text(item.node_id) } : {}),
+      ...(code ? { code } : {})
     })
   }
   return comments
@@ -927,6 +934,7 @@ export class GitHubCodeHost implements CodeHost {
   private readonly identities: ReadCache<RepositoryIdentity>
   private readonly lookups: ReadCache<GitPullRequestLookup>
   private readonly details: ReadCache<PullRequestDetail>
+  private readonly remarkSends = new RemarkSends()
   private readonly issues: ReadCache<IssueDetail | null>
   private readonly choices: ReadCache<PullRequestChoices>
   private readonly fileLists: ReadCache<ListedFiles>
@@ -1240,7 +1248,10 @@ export class GitHubCodeHost implements CodeHost {
   async changeByIdentity(identity: PullRequestIdentity, kind: 'pull' | 'issue', change: PullRequestChange, userRequested: UserAction): Promise<PullRequestChanged> {
     const page = await this.readableIdentity(identity)
     try {
-      return await applyGitHubChange(this.runExecutable, page, kind, change, userRequested)
+      return await this.remarkSends.once(change, () => applyGitHubChange(this.runExecutable, page, kind, change, userRequested, {
+        viewer: () => this.viewerLoginForHost(page.host),
+        lineComment: { jq: LINE_COMMENT_JQ, parse: parseLineCommentPage }
+      }))
     } catch (error) {
       if (error instanceof PullRequestChangeError && error.kind === 'access') {
         const viewer = await this.viewerLoginForHost(page.host)
@@ -1259,13 +1270,17 @@ export class GitHubCodeHost implements CodeHost {
   }
 
   private async readIssue(issue: PullRequestIdentity): Promise<IssueDetail | null> {
-    const { stdout } = await withoutUnknownField((fields) => this.runExecutable(
-      'gh',
-      ['issue', 'view', String(issue.number), '--repo', `${issue.host}/${issue.nameWithOwner}`, '--json', fields, '--jq', ISSUE_VIEW_JQ]
-    ), ISSUE_FIELDS, ISSUE_PULL_REQUESTS_FIELD)
+    const [{ stdout }, activity] = await Promise.all([
+      withoutUnknownField((fields) => this.runExecutable(
+        'gh',
+        ['issue', 'view', String(issue.number), '--repo', `${issue.host}/${issue.nameWithOwner}`, '--json', fields, '--jq', ISSUE_VIEW_JQ]
+      ), ISSUE_FIELDS, ISSUE_PULL_REQUESTS_FIELD),
+      readPageActivity(this.runExecutable, issue, 'issue')
+    ])
     const detail = parseIssueDetail(issue, stdout)
     if (!detail) throw new PullRequestReadError('GitHub CLI returned an unexpected issue response.', 'error')
     if (detail === 'pull-request') return null
+    if (activity) detail.activity = activity
     const [owner, repository] = issue.nameWithOwner.split('/')
     const endpoint = `repos/${encodeURIComponent(owner)}/${encodeURIComponent(repository)}/issues/${issue.number}`
     // The panel starts at the newest comments, so of a long conversation the last page's images are read as well.
@@ -1287,6 +1302,10 @@ export class GitHubCodeHost implements CodeHost {
       ...(explicitRepo ? ['--repo', `${pullRequest.host}/${pullRequest.nameWithOwner}`] : []),
       '--json', fields, '--jq', PULL_REQUEST_VIEW_JQ
     ], execOptions)
+    // Read beside the rest, and awaited last, so the page takes no longer for it.
+    const around = withLines ? readPageActivity(this.runExecutable, pullRequest, 'pull', cwd) : Promise.resolve(undefined)
+    // A page that can't be read fails on its own; this one is then nobody's.
+    around.catch(() => undefined)
     const [{ stdout: view }, facts] = await Promise.all([
       withoutUnknownField(readView, PULL_REQUEST_DETAIL_FIELDS, CLOSING_ISSUES_FIELD),
       this.readPullRequestFacts(cwd, pullRequest, pull)
@@ -1323,6 +1342,8 @@ export class GitHubCodeHost implements CodeHost {
     const detail = parsePullRequestDetail(pullRequest, view, pages, truncated, { ...facts, commentEdits })
     if (!detail) throw new PullRequestReadError('GitHub CLI returned an unexpected pull request response.', 'error')
     if (lineCommentsError) detail.lineCommentsError = lineCommentsError
+    const activity = await around
+    if (activity) detail.activity = activity
     // Fetch previews after the detail reads so they cannot exhaust the quota first.
     if (withLines) {
       detail.imageProxies = await this.readImageProxies(cwd, pullRequest.host, [

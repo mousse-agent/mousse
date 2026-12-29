@@ -7,6 +7,11 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - The Pull request tab now has Files and Commits. Read every changed file with its comments under their lines, see changed pictures before and after, look at one commit at a time, and mark files as viewed. A link to a file or line opens it there.
+- The Pull request tab now shows everything that happened in one list, in order: comments, reviews with their code, commits and label changes. You can hide what you don't need, and comments by bots start hidden.
+- You can now comment, reply, react, resolve threads and send a review from the Pull request tab, and edit or delete your own comments. What you write is kept until it is sent, also after a restart.
+- GitHub issues in Mousse now have the same list and comment box, and can be closed with a comment.
+- The Pull request tab now tells you when new commits came in while you had it open, and shows them when you ask.
+- A link to one comment on GitHub now opens Mousse at that comment.
 - You can now change a GitHub pull request or issue from its tab: labels, reviewers, assignees, title, description, draft, close and reopen.
 - The Pull request tab now says why a pull request can't merge yet, and has Update branch when it is behind.
 - The Pull request tab now plays videos and shows images from private repositories. Click an image to see it large and step through the others. GIFs have a pause button.

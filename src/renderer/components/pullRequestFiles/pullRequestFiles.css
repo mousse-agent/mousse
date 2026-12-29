@@ -399,26 +399,15 @@
   white-space: normal;
 }
 
-.pr-file-remark > .pr-panel-thread {
+.pr-file-remark > :is(.pr-thread, .pr-thread-resolved) {
   box-sizing: border-box;
+  width: auto;
   max-width: 760px;
   margin: 6px 12px 10px;
-  padding: 8px 12px 10px;
-  border-radius: 9px;
-  background: var(--ui-hover);
 }
 
-/* The line above says which line; "outdated" is on the thread already. */
-.pr-file-remark[data-in-place] .pr-panel-line,
-.pr-file-remark > .pr-panel-thread[data-outdated] .pr-panel-line,
-.pr-file-remark[data-in-place] .pr-panel-thread-head:not(:has(> :not(.pr-panel-line))) {
-  display: none;
-}
-
-/* Its replies stand in the thread's own box. */
-.pr-file-remark .pr-panel-replies {
-  padding: 0;
-  background: none;
+.pr-file-remark > .pr-thread-resolved {
+  width: calc(100% - 24px);
 }
 
 .pr-file-rest {

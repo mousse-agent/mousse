@@ -1,5 +1,6 @@
 import type { IssueDetail, IssueLabel } from '../../shared/issues'
-import type { PullRequestChange } from '../../shared/pullRequestChanges'
+import type { PullRequestChange, PullRequestChanged } from '../../shared/pullRequestChanges'
+import { remarkNodeId, type PageActivity, type Reaction, type ReactionCount } from '../../shared/pullRequestRemarks'
 import type { PullRequestDetail } from '../../shared/pullRequests'
 import { summarizeReviewers } from './pullRequestPanelLogic'
 
@@ -111,9 +112,43 @@ export function withPullRequestChange<T extends PullRequestDetail | IssueDetail>
       return { ...page, state: change.open ? 'open' : 'closed', ...('stateReason' in page ? { stateReason: change.open ? 'reopened' : change.reason ?? 'completed' } : {}) }
     case 'update-branch':
       return { ...page, mergeState: 'unknown' }
+    case 'edit': {
+      const edited = <R extends { id: string; nodeId?: string; body: string }>(remarks: readonly R[]) =>
+        remarks.map((remark) => (remarkNodeId(remark) === change.remark ? { ...remark, body: change.to, bodyTruncated: false, edited: true } : remark))
+      return { ...page, comments: edited(page.comments), ...('reviews' in page ? { reviews: edited(page.reviews) } : {}) }
+    }
+    case 'delete':
+      return { ...page, comments: page.comments.filter((comment) => remarkNodeId(comment) !== change.remark) }
+    case 'react': {
+      const remark = [...page.comments, ...('reviews' in page ? page.reviews : [])].find((other) => remarkNodeId(other) === change.remark)
+      return remark ? withActivity(page, (activity) => ({ reactions: { ...activity.reactions, [remark.id]: withReaction(activity.reactions[remark.id] ?? [], change.content, change.on) } })) : page
+    }
+    case 'resolve':
+      return withActivity(page, ({ threads, viewer }) => ({
+        threads: Object.fromEntries(Object.entries(threads).map(([first, thread]) =>
+          [first, thread.id === change.thread ? { ...thread, resolved: change.resolved, resolvedBy: change.resolved ? viewer : null } : thread]))
+      }))
     default:
+      // Words on their way to the host show once it has them.
       return page
   }
+}
+
+function withActivity<T extends PullRequestDetail | IssueDetail>(page: T, change: (activity: PageActivity) => Partial<PageActivity>): T {
+  return page.activity ? { ...page, activity: { ...page.activity, ...change(page.activity) } } : page
+}
+
+function withReaction(counts: readonly ReactionCount[], content: Reaction, on: boolean): ReactionCount[] {
+  const held = counts.find((other) => other.content === content)
+  if (on === (held?.mine ?? false)) return [...counts]
+  if (!held) return [...counts, { content, count: 1, mine: true }]
+  return counts.flatMap((other) => (other !== held ? other : on || held.count > 1 ? { content, count: held.count + (on ? 1 : -1), mine: on } : []))
+}
+
+/** The page once the host took the change and answered with `changed`. */
+export function withPullRequestAnswer<T extends PullRequestDetail | IssueDetail>(page: T, change: PullRequestChange, { added, ...changed }: PullRequestChanged): T {
+  const next = { ...withPullRequestChange(page, change), ...changed }
+  return !added || next.comments.some(({ id }) => id === added.id) ? next : { ...next, comments: [...next.comments, added] }
 }
 
 /** Changes waiting to be sent, as one: what was asked last about a name counts. */

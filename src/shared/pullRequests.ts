@@ -1,4 +1,5 @@
 import type { HostReference, IssueLabel } from './issues'
+import type { PageActivity, RemarkCode } from './pullRequestRemarks'
 
 /**
  * Pull request types shared by the daemon, the desktop app and other clients. They name
@@ -166,6 +167,10 @@ export interface PullRequestComment {
   startLine: number | null
   side: 'LEFT' | 'RIGHT' | null
   inReplyTo: string | null
+  /** The id a line comment is changed by on the host, where `id` is another; see `remarkNodeId`. */
+  nodeId?: string
+  /** The code the first comment of a thread is about. */
+  code?: RemarkCode
 }
 
 /** A pull request with everything the side card and the pull request panel show. */
@@ -212,6 +217,8 @@ export interface PullRequestDetail extends GitPullRequestInfo {
   closedAt: string | null
   /** Whether the host would merge it now; absent from older daemons, which reads as unknown. */
   mergeState?: PullRequestMergeState
+  /** What is around the comments and reviews; absent when it could not be read. */
+  activity?: PageActivity
   /**
    * Address in a remark -> where GitHub serves it: its proxy copy of an outside image (`camo.githubusercontent.com`), and
    * the signed address of an attached image or video (`attachmentAddress`), which ends after minutes and is never stored

@@ -1,3 +1,4 @@
+import type { PageActivity } from './pullRequestRemarks'
 import type { PullRequestComment, PullRequestDetail, PullRequestIdentity } from './pullRequests'
 
 /** Why an issue was closed, or `reopened` for an open one that was closed before. */
@@ -41,6 +42,8 @@ export interface IssueDetail {
   createdAt: string
   updatedAt: string
   closedAt: string | null
+  /** What is around the comments; absent when it could not be read. */
+  activity?: PageActivity
   /** Address in a remark -> where GitHub serves it, as in `PullRequestDetail`. */
   imageProxies?: Record<string, string>
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Virtualizer } from '@pierre/diffs/react'
 import type { PullRequestTarget } from '../../../shared/pullRequestChanges'
 import { PULL_REQUEST_MAX_FILES, isPicturePath, type PullRequestFile } from '../../../shared/pullRequestFiles'
@@ -12,9 +12,10 @@ import { FileJump } from '../changes/FileJump'
 import { KeyHelp } from '../changes/KeyHelp'
 import { MenuButton } from '../changes/MenuButton'
 import { changesKeyAction, isTextInput, KEY_HELP, nextUnviewed, SPLIT_MIN_WIDTH, statusWord, stepHunk, viewedState, type HunkRange } from '../changes/changesModel'
+import { threadHolds, type ActivityFile, type ActivityThread } from '../pullRequestActivityLogic'
 import { countText } from '../pullRequestHeaderLogic'
-import { relativeTime, type PullRequestFileGroup, type PullRequestLineThread } from '../pullRequestPanelLogic'
-import { useKept, useKeptRef } from '../pullRequestPanelMemory'
+import { relativeTime } from '../pullRequestPanelLogic'
+import { JumpContext, useKept, useKeptRef } from '../pullRequestPanelMemory'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { Select } from '../ui/Select'
 import { FilesTree, LineCounts } from './FilesTree'
@@ -25,7 +26,7 @@ import { fileOfHash, type PullRequestPlace } from './pullRequestPlace'
 const ALL = 'all'
 const EARLIER = 'earlier'
 const NO_FILES: readonly PullRequestFile[] = []
-const NO_THREADS: readonly PullRequestLineThread[] = []
+const NO_THREADS: readonly ActivityThread[] = []
 /** The Changes tab's keys that mean something here. */
 const KEYS = KEY_HELP.filter(([key]) => ['N', 'P', 'J / K', 'F'].includes(key))
 /** How long a file is looked at before the next one is read too. */
@@ -36,12 +37,13 @@ interface PullRequestFilesViewProps {
   /** The pull request's newest commit, as its page was read. */
   headSha: string
   /** Its line comments by file. */
-  remarks: readonly PullRequestFileGroup[]
-  renderThread: (thread: PullRequestLineThread) => ReactNode
+  remarks: readonly ActivityFile[]
   now: number
   /** Where a link leads in it. */
   place: Extract<PullRequestPlace, { view: 'files' }> | null
   onPlaceTaken: () => void
+  /** A comment a link leads to is on none of the files. */
+  onNotHere: (comment: string) => void
   onShowCommits: () => void
 }
 
@@ -49,7 +51,7 @@ interface PullRequestFilesViewProps {
  * What a pull request changes, one file at a time beside the tree of its files, as a whole or one commit at a time. Marks
  * of viewed files stay in Mousse. A narrow panel has a menu of the files in the tree's place.
  */
-export function PullRequestFilesView({ target, headSha, remarks, renderThread, now, place, onPlaceTaken, onShowCommits }: PullRequestFilesViewProps) {
+export function PullRequestFilesView({ target, headSha, remarks, now, place, onPlaceTaken, onNotHere, onShowCommits }: PullRequestFilesViewProps) {
   const [commit, setCommit] = useKept<string | null>('files:commit', null)
   const [opened, setOpened] = useKept<Readonly<Record<string, string>>>('files:open', {})
   const [query, setQuery] = useKept('files:query', '')
@@ -66,6 +68,8 @@ export function PullRequestFilesView({ target, headSha, remarks, renderThread, n
   const commits = usePullRequestCommits(target, headSha, list !== null)?.value ?? null
 
   const [goTo, setGoTo] = useState<{ path: string; line: LinePlace } | null>(null)
+  /** The comment a link led to, while its file is open. */
+  const [jump, setJump] = useState<{ id: string } | null>(null)
   const [hunks, setHunks] = useState<HunkRange[]>([])
   const [focusedHunk, setFocusedHunk] = useState<number | null>(null)
   const [jumpOpen, setJumpOpen] = useState(false)
@@ -97,6 +101,7 @@ export function PullRequestFilesView({ target, headSha, remarks, renderThread, n
     setFocusedHunk(null)
     setOpened({ ...opened, [scope]: path })
     setGoTo(line && { path, line })
+    setJump(null)
     if (line) unfold(path)
   }
   const unfold = (path: string) => { if (!unfolded.includes(keyOf(path))) setUnfolded([...unfolded, keyOf(path)]) }
@@ -123,11 +128,16 @@ export function PullRequestFilesView({ target, headSha, remarks, renderThread, n
     if (!list) return
     let gone = false
     void (async () => {
-      const thread = place.comment ? [...remarksOf.values()].flatMap((group) => group.threads).find((candidate) => [candidate.root, ...candidate.replies].some((comment) => comment.id === place.comment)) : undefined
+      const thread = place.comment ? [...remarksOf.values()].flatMap((group) => group.threads).find((candidate) => threadHolds(candidate, place.comment!)) : undefined
       const file = thread ? byPath.get(thread.path) : place.file ? await fileOfHash(list.files, place.file.hash) : null
       if (gone) return
       if (file) open(file.path, thread ? threadPlace(thread) : place.file?.line ?? null)
+      if (file && thread) {
+        unfold(file.path)
+        setJump({ id: place.comment! })
+      }
       onPlaceTaken()
+      if (!file && place.comment) onNotHere(place.comment)
     })()
     return () => { gone = true }
   }, [place, commit, list])
@@ -275,7 +285,7 @@ export function PullRequestFilesView({ target, headSha, remarks, renderThread, n
             <button type="button" className="changes-link" onClick={() => unfold(current.path)}>Show</button>
           </p>
         ) : (
-          <Virtualizer key={`${scope}\0${current.path}`} className="pr-file-scroll">
+          <JumpContext.Provider value={jump}><Virtualizer key={`${scope}\0${current.path}`} className="pr-file-scroll">
             <PullRequestFileDiff
               file={current}
               read={() => readPullRequestFile(target, { path: current.path, headSha: list.headSha, commit })}
@@ -285,7 +295,7 @@ export function PullRequestFilesView({ target, headSha, remarks, renderThread, n
               wrap={wrap}
               ignoreWhitespace={ignoreWhitespace}
               threads={threads}
-              renderThread={renderThread}
+              now={now}
               focusedHunk={focusedHunk}
               onHunks={setHunks}
               goTo={goTo?.path === current.path ? goTo.line : null}
@@ -293,7 +303,7 @@ export function PullRequestFilesView({ target, headSha, remarks, renderThread, n
               position={positions.current.get(keyOf(current.path)) ?? null}
               onPosition={(position) => positions.current.set(keyOf(current.path), position)}
             />
-          </Virtualizer>
+          </Virtualizer></JumpContext.Provider>
         )}</DiffWorkers>
       </div>
       <FileJump

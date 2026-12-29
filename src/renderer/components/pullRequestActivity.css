@@ -1,0 +1,728 @@
+/*
+ * Comments, reviews with their threads, and what else happened on a pull request or issue, in one list; the comment box
+ * under the page and the review menu. A remark is a face, a line of who and when, and its words. A thread on lines of
+ * the diff is one tinted card; nothing in it has a border.
+ */
+
+.pr-activity,
+.pr-activity-threads,
+.pr-activity-run,
+.pr-activity-commits,
+.pr-thread-replies,
+.pr-review-lines {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pr-activity-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+
+/* The tick keeps its row when it goes, so the words stay in line. */
+.pr-filter {
+  width: 230px;
+}
+
+.pr-filter .pr-picker-note {
+  margin-left: auto;
+}
+
+/* ---------- small buttons ---------- */
+
+.pr-remark-tool,
+.pr-remark-do,
+.pr-activity-order,
+.pr-remark-reaction {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: var(--ui-row-radius);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.pr-remark-tool {
+  width: 26px;
+  padding: 0;
+}
+
+.pr-activity-order {
+  font-weight: 500;
+}
+
+.pr-remark-reaction {
+  gap: 5px;
+  height: 24px;
+  border-radius: 999px;
+  background: var(--ui-hover);
+  font-variant-numeric: tabular-nums;
+}
+
+.pr-remark-reaction[aria-pressed='true'] {
+  background: var(--ui-selected);
+  color: var(--text-primary);
+}
+
+span.pr-remark-reaction {
+  cursor: default;
+}
+
+:is(.pr-remark-tool, .pr-remark-do, .pr-activity-order):is(:hover, [aria-expanded='true'], [aria-pressed='true']):not(:disabled) {
+  background: var(--ui-hover);
+  color: var(--text-primary);
+}
+
+button.pr-remark-reaction:hover {
+  background: var(--ui-pressed);
+}
+
+.pr-remark-tool:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+:is(.pr-remark-tool, .pr-remark-do, .pr-activity-order, .pr-remark-reaction, .pr-row-fold, .pr-row-sha, .pr-face, .pr-code):focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
+}
+
+/* ---------- one line of what happened ---------- */
+
+.pr-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  box-sizing: border-box;
+  width: calc(100% + 12px);
+  min-height: 32px;
+  margin-inline: -6px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: var(--ui-row-radius);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+}
+
+.pr-row > svg:first-child {
+  flex: none;
+  width: 24px;
+}
+
+.pr-row > svg:last-child:not(:first-child) {
+  flex: none;
+  color: var(--ui-faint);
+}
+
+.pr-row-fold {
+  cursor: pointer;
+}
+
+.pr-row-fold:hover {
+  background: var(--ui-hover);
+}
+
+.pr-row-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pr-row-text .pr-panel-time {
+  margin-left: 6px;
+  white-space: nowrap;
+}
+
+.pr-row-text .pr-panel-label {
+  margin: 0 2px;
+  vertical-align: middle;
+}
+
+.pr-row-text > code,
+.pr-row-sha {
+  padding: 1px 5px;
+  border: 0;
+  border-radius: 5px;
+  background: var(--ui-hover);
+  color: inherit;
+  font-size: 11.5px;
+}
+
+.pr-row code {
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+
+.pr-row-sha {
+  flex: none;
+  cursor: pointer;
+}
+
+.pr-row-sha:hover {
+  background: var(--ui-pressed);
+  color: var(--text-primary);
+}
+
+.pr-activity-run {
+  padding-left: 36px;
+}
+
+.pr-activity-commits {
+  padding: 0 0 6px 36px;
+}
+
+.pr-activity-commits > li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+  font-size: 13px;
+}
+
+.pr-activity-commit {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pr-activity-commits .pr-panel-time {
+  flex: none;
+}
+
+/* ---------- a comment or review ---------- */
+
+.pr-remark {
+  display: flex;
+  gap: 12px;
+  border-radius: var(--ui-row-radius);
+}
+
+.pr-activity > li > .pr-remark,
+.pr-activity-run > li > .pr-remark {
+  padding: 8px 0 6px;
+}
+
+.pr-remark > .pr-person {
+  width: 24px;
+  height: 24px;
+  margin-top: 1px;
+  font-size: 11px;
+}
+
+.pr-remark-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.pr-remark-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-height: 26px;
+  font-size: 13px;
+}
+
+.pr-remark-who {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+  min-width: 0;
+  padding-top: 4px;
+  line-height: 18px;
+}
+
+.pr-remark-role {
+  color: var(--ui-faint);
+  font-size: 12px;
+}
+
+.pr-remark-verdict {
+  color: var(--text-secondary);
+}
+
+.pr-remark-verdict[data-tone='passing'] {
+  color: var(--success);
+}
+
+.pr-remark-verdict[data-tone='failing'] {
+  color: var(--danger);
+}
+
+.pr-remark-tools,
+.pr-remark-quick {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+
+.pr-remark-quick {
+  opacity: 0;
+}
+
+.pr-remark:is(:hover, :focus-within) .pr-remark-quick,
+.pr-remark-quick:has([aria-expanded='true']) {
+  opacity: 1;
+}
+
+.pr-remark .pr-panel-markdown {
+  margin-top: 0;
+}
+
+.pr-remark-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  margin: 4px 0 0 -6px;
+}
+
+.pr-remark-reaction + .pr-remark-reaction {
+  margin-left: 2px;
+}
+
+/* What a link led to. */
+.pr-remark[data-found] {
+  animation: pr-found 2.4s ease-out;
+  box-shadow: 0 0 0 6px transparent;
+}
+
+@keyframes pr-found {
+  0%,
+  45% {
+    background: var(--ui-selected);
+    box-shadow: 0 0 0 6px var(--ui-selected);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pr-remark[data-found] {
+    background: var(--ui-selected);
+    animation: none;
+  }
+}
+
+.pr-remark-delete {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 13px;
+}
+
+.pr-remark-delete-now {
+  color: var(--danger);
+}
+
+.pr-faces {
+  display: flex;
+  gap: 2px;
+  padding: 4px;
+}
+
+.pr-face {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--ui-row-radius);
+  background: transparent;
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.pr-face:hover {
+  background: var(--ui-hover);
+}
+
+.pr-face[aria-pressed='true'] {
+  background: var(--ui-selected);
+}
+
+/* ---------- code ---------- */
+
+.pr-code {
+  overflow-x: auto;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  font-variant-ligatures: none;
+  line-height: 20px;
+}
+
+.pr-code-lines {
+  width: max-content;
+  min-width: 100%;
+}
+
+.pr-code-line {
+  display: flex;
+  padding-right: 12px;
+}
+
+.pr-code-line[data-kind='added'] {
+  background: color-mix(in srgb, var(--success) 13%, transparent);
+}
+
+.pr-code-line[data-kind='removed'] {
+  background: color-mix(in srgb, var(--danger) 13%, transparent);
+}
+
+.pr-code-number {
+  flex: none;
+  box-sizing: border-box;
+  width: 36px;
+  padding-right: 8px;
+  color: var(--ui-faint);
+  text-align: right;
+  user-select: none;
+}
+
+.pr-code-mark {
+  flex: none;
+  width: 16px;
+  white-space: pre;
+}
+
+.pr-code-line[data-kind='added'] .pr-code-mark {
+  color: var(--success);
+}
+
+.pr-code-line[data-kind='removed'] .pr-code-mark {
+  color: var(--danger);
+}
+
+.pr-code-line code {
+  font: inherit;
+  tab-size: 4;
+  white-space: pre;
+}
+
+.pr-suggestion {
+  margin: 6px 0;
+  overflow: hidden;
+  border-radius: var(--ui-row-radius);
+  background: var(--ui-hover);
+}
+
+.pr-suggestion-head {
+  padding: 5px 12px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+/* ---------- a thread on lines of the diff ---------- */
+
+.pr-activity-threads {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 0 8px 36px;
+}
+
+/* One that came without a review of its own says who and when itself. */
+.pr-activity-thread:has(> .pr-thread) {
+  padding: 4px 0 8px;
+}
+
+.pr-thread {
+  overflow: hidden;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--text-primary) 3.5%, transparent);
+}
+
+.pr-thread[data-selected] {
+  background: var(--ui-selected);
+}
+
+.pr-thread-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 0 6px 0 12px;
+  color: var(--text-secondary);
+}
+
+.pr-thread-head > svg {
+  flex: none;
+}
+
+/* A long path is cut at its start: the file and the line are what is looked for. */
+.pr-thread-place {
+  min-width: 0;
+  overflow: hidden;
+  direction: rtl;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pr-thread-tools {
+  display: inline-flex;
+  flex: none;
+  margin-left: auto;
+}
+
+.pr-thread-remarks {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px 12px;
+}
+
+.pr-thread-replies {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pr-thread-remarks > .pr-panel-more {
+  align-self: flex-start;
+}
+
+.pr-thread-foot {
+  padding-left: 36px;
+}
+
+.pr-thread-foot .pr-write {
+  background: transparent;
+  padding: 0;
+}
+
+.pr-thread-foot .pr-write-text,
+.pr-thread-foot .pr-write-preview {
+  border-radius: var(--ui-row-radius);
+  background: var(--ui-hover);
+}
+
+.pr-thread-resolve svg {
+  flex: none;
+}
+
+/* ---------- writing ---------- */
+
+.pr-write {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 9px;
+  background: var(--ui-hover);
+}
+
+.pr-write-text,
+.pr-write-preview {
+  box-sizing: border-box;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-height: 40vh;
+  min-height: 28px;
+  margin: 0;
+  padding: 4px 9px;
+  overflow-y: auto;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13.5px;
+  line-height: 20px;
+}
+
+.pr-write-text {
+  display: block;
+  field-sizing: content;
+  outline: none;
+  resize: none;
+}
+
+.pr-write-text::placeholder {
+  color: var(--ui-faint);
+}
+
+.pr-write-text:read-only {
+  opacity: 0.6;
+}
+
+.pr-write-tools {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+}
+
+.pr-write .pr-panel-action {
+  height: 28px;
+  padding: 0 11px;
+  font-size: 12.5px;
+}
+
+.pr-send {
+  background: var(--ui-pressed);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.pr-send[aria-disabled='true'] {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.pr-remark-edit .pr-write-text {
+  min-height: 84px;
+}
+
+.pr-suggest {
+  width: min(320px, calc(100vw - 16px));
+}
+
+.pr-suggest .row-menu-item[data-active] {
+  background: var(--ui-hover);
+}
+
+.pr-suggest-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---------- the comment box under the page ---------- */
+
+.pr-dock {
+  flex: none;
+  container-type: inline-size;
+  padding: 10px 20px 12px;
+  border-top: 1px solid var(--ui-line);
+  font-size: 12.5px;
+}
+
+.pr-dock > .pr-panel-error {
+  margin: 0 0 8px;
+}
+
+.pr-review {
+  width: min(320px, calc(100vw - 16px));
+  font-size: 12.5px;
+}
+
+.pr-review .pr-write {
+  margin-bottom: 4px;
+}
+
+.pr-review .pr-write-text {
+  min-height: 72px;
+  max-height: 200px;
+}
+
+.pr-review-lines {
+  max-height: 120px;
+  overflow-y: auto;
+}
+
+.pr-review-lines > li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+  padding-left: var(--ui-menu-row-x);
+}
+
+.pr-review-lines code {
+  flex: none;
+  color: var(--text-secondary);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+}
+
+.pr-review-lines span {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pr-review-choice.row-menu-item {
+  display: grid;
+  grid-template-columns: 14px 1fr;
+  column-gap: 10px;
+  height: auto;
+  padding-block: 5px;
+}
+
+.pr-review-choice .row-menu-item-detail {
+  grid-column: 2;
+}
+
+.pr-review .pr-edit-actions {
+  margin-top: 6px;
+}
+
+/* ---------- new commits, and a narrow panel ---------- */
+
+.pr-head-strip[data-tone='new'] {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.pr-head-strip[data-tone='new'] > svg {
+  color: var(--accent);
+}
+
+@container (max-width: 480px) {
+  .pr-activity-threads {
+    padding-left: 0;
+  }
+
+  .pr-activity-run,
+  .pr-activity-commits {
+    padding-left: 12px;
+  }
+
+  .pr-remark {
+    gap: 9px;
+  }
+
+  .pr-row {
+    gap: 9px;
+  }
+
+  .pr-thread-foot {
+    padding-left: 0;
+  }
+
+  .pr-code-number {
+    width: 30px;
+    padding-right: 6px;
+  }
+
+  /* The box gets the width, and its buttons a row of their own once it has words. */
+  .pr-write:has(.pr-send) {
+    flex-wrap: wrap;
+  }
+
+  .pr-write:has(.pr-send) > :is(.pr-write-text, .pr-write-preview) {
+    flex-basis: 100%;
+  }
+
+  .pr-write:has(.pr-send) .pr-write-tools {
+    margin-left: auto;
+  }
+}

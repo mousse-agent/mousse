@@ -257,7 +257,8 @@ describe('image proxies', () => {
       page: async () => ok(JSON.stringify([projected(10, '2026-10-26T09:50:00Z')]))
     })
     const limited: ExecutableRunner = async (executable, args, options) => {
-      if (args[0] === 'api' && quota-- <= 0) throw failure('API rate limit exceeded for user ID 1.')
+      // GitHub counts GraphQL requests apart.
+      if (args[0] === 'api' && args[1] !== 'graphql' && quota-- <= 0) throw failure('API rate limit exceeded for user ID 1.')
       return read(executable, args, options)
     }
     const detail = await new GitHubCodeHost(limited).getPullRequestDetail('/repo', 7)

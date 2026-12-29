@@ -1,7 +1,7 @@
 /*
- * The pull request panel; its head is in pullRequestHeader.css. A selected thread and a hovered row are marked with a background only,
- * never a bar on a side or an edge; replies are set apart by indentation and a tint. Rows are 12px and tight;
- * what people wrote (descriptions, reviews, comments) is 14px and airy, on a column no wider than reads well.
+ * The pull request panel; its head is in pullRequestHeader.css, and comments, reviews and the comment box in
+ * pullRequestActivity.css. Rows are 13px and tight; what people wrote (descriptions, reviews, comments) is 14px and airy,
+ * on a column no wider than reads well.
  */
 
 .pr-panel {
@@ -83,11 +83,8 @@ button.pr-panel-fact:hover {
 }
 
 .pr-panel-action,
-.pr-panel-link,
 .pr-panel-more,
 .pr-panel-rest,
-.pr-panel-line,
-.pr-panel-file-head,
 .pr-panel-check-open,
 .pr-panel-section-toggle {
   border: 0;
@@ -119,32 +116,13 @@ button.pr-panel-fact:hover {
 }
 
 .pr-panel-action:focus-visible,
-.pr-panel-link:focus-visible,
 .pr-panel-more:focus-visible,
 .pr-panel-rest:focus-visible,
-.pr-panel-line:focus-visible,
-.pr-panel-file-head:focus-visible,
 .pr-panel-check-open:focus-visible,
 .pr-panel-section-toggle:focus-visible,
 button.pr-panel-fact:focus-visible {
   outline: none;
   background-image: var(--ui-focus-layer);
-}
-
-.pr-panel-link {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  margin-left: auto;
-  border-radius: var(--ui-row-radius);
-  color: var(--ui-faint);
-}
-
-.pr-panel-link:hover {
-  background: var(--ui-hover);
-  color: var(--text-primary);
 }
 
 .pr-panel-badge {
@@ -170,19 +148,28 @@ button.pr-panel-fact:focus-visible {
 }
 
 .pr-panel-section {
-  margin-top: 16px;
+  margin-top: 10px;
+  scroll-margin-top: 42px;
 }
 
-/* Headings as the side card writes them: sentence case, small and quiet, never uppercase or spaced out. */
+/* A part's title stays on top while the part is read, under the one row the head leaves (`.pr-head-bar`). */
 .pr-panel-section-title {
+  position: sticky;
+  z-index: 2;
+  top: 42px;
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 22px;
-  margin: 0 0 4px;
-  color: var(--ui-faint);
-  font-size: 11.5px;
+  min-height: 34px;
+  margin: 0;
+  background: var(--pane-surface, var(--bg-primary));
+  font-size: 13px;
   font-weight: 600;
+}
+
+/* In a see-through window the pane has no colour of its own to cover what goes under. */
+html[data-acrylic='true'] :is(.pr-panel-section-title, .pr-head-bar-row) {
+  backdrop-filter: blur(24px);
 }
 
 .pr-panel-section-toggle {
@@ -190,9 +177,9 @@ button.pr-panel-fact:focus-visible {
   align-items: center;
   gap: 8px;
   min-width: 0;
-  height: 22px;
-  margin: 0 -4px;
-  padding: 0 4px;
+  height: 26px;
+  margin: 0 -6px;
+  padding: 0 6px;
   border-radius: var(--ui-row-radius);
   font-weight: 600;
 }
@@ -203,6 +190,7 @@ button.pr-panel-fact:focus-visible {
 
 .pr-panel-toggle-chevron {
   flex: none;
+  color: var(--text-secondary);
   transition: transform 120ms ease;
 }
 
@@ -220,18 +208,12 @@ button.pr-panel-fact:focus-visible {
 .pr-panel-time,
 .pr-panel-more-count {
   color: var(--ui-faint);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 400;
   font-variant-numeric: tabular-nums;
 }
 
-.pr-panel-checks,
-.pr-panel-reviewers,
-.pr-panel-reviews,
-.pr-panel-conversation,
-.pr-panel-files,
-.pr-panel-threads,
-.pr-panel-reply-list {
+.pr-panel-checks {
   margin: 0;
   padding: 0;
   list-style: none;
@@ -240,9 +222,7 @@ button.pr-panel-fact:focus-visible {
 .pr-panel-check-summary {
   display: inline-flex;
   flex-wrap: wrap;
-  gap: 8px;
-  font-size: 11px;
-  font-weight: 400;
+  gap: 0 8px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -261,12 +241,18 @@ button.pr-panel-fact:focus-visible {
 .pr-panel-check-open {
   display: flex;
   align-items: center;
-  gap: 8px;
-  width: 100%;
-  height: 22px;
+  gap: 10px;
+  width: calc(100% + 12px);
+  height: 28px;
+  margin-inline: -6px;
   padding: 0 6px;
   border-radius: var(--ui-row-radius);
+  font-size: 13px;
   text-align: left;
+}
+
+.pr-panel-check-rest {
+  color: var(--text-secondary);
 }
 
 button.pr-panel-check-open:hover {
@@ -285,7 +271,8 @@ button.pr-panel-check-open:hover {
   background: var(--ui-faint);
 }
 
-.pr-panel-check[data-tone='passing'] .pr-panel-check-dot {
+.pr-panel-check[data-tone='passing'] .pr-panel-check-dot,
+.pr-panel-check-dot[data-tone='passing'] {
   background: var(--success);
 }
 
@@ -308,122 +295,15 @@ button.pr-panel-check-open:hover {
 .pr-panel-check-state {
   flex: none;
   color: var(--ui-faint);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .pr-panel-check[data-tone='failing'] .pr-panel-check-state {
   color: var(--danger);
 }
 
-.pr-panel-reviewer {
-  padding: 6px 0;
-}
-
-.pr-panel-reviewer-head,
-.pr-panel-comment-head,
-.pr-panel-thread-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
 .pr-panel-author {
   font-weight: 600;
-}
-
-.pr-panel-reviews {
-  margin: 4px 0 0 12px;
-}
-
-.pr-panel-review {
-  padding: 4px 6px;
-  border-radius: var(--ui-row-radius);
-}
-
-.pr-panel-review:hover {
-  background: var(--ui-hover);
-}
-
-.pr-panel-comment {
-  padding: 6px;
-  border-radius: var(--ui-row-radius);
-}
-
-.pr-panel-comment:hover {
-  background: var(--ui-hover);
-}
-
-.pr-panel-conversation > li {
-  margin-bottom: 4px;
-}
-
-.pr-panel-file {
-  margin-bottom: 4px;
-}
-
-.pr-panel-file-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-height: 26px;
-  padding: 0 6px;
-  border-radius: var(--ui-row-radius);
-  text-align: left;
-}
-
-.pr-panel-file-head:hover {
-  background: var(--ui-hover);
-}
-
-.pr-panel-file-path {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.pr-panel-threads {
-  margin: 2px 0 6px 18px;
-}
-
-.pr-panel-thread {
-  margin-bottom: 6px;
-  padding: 4px;
-  border-radius: var(--ui-row-radius);
-}
-
-.pr-panel-thread[data-selected='true'] {
-  background: var(--ui-selected);
-}
-
-.pr-panel-thread[data-outdated='true'] {
-  opacity: 0.8;
-}
-
-.pr-panel-line {
-  padding: 2px 6px;
-  border-radius: var(--ui-row-radius);
-  background: var(--ui-hover);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-}
-
-button.pr-panel-line:hover {
-  background: var(--ui-pressed);
-}
-
-.pr-panel-line[data-static='true'] {
-  cursor: default;
-}
-
-.pr-panel-replies {
-  margin: 2px 0 0 16px;
-  padding: 2px;
-  border-radius: var(--ui-row-radius);
-  background: var(--ui-hover);
 }
 
 .pr-panel-more {

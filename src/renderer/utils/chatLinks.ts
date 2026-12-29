@@ -4,6 +4,7 @@ import { useAppStore } from '../stores/appStore'
 import { openViewedPullRequest } from '../stores/pullRequestStore'
 import { setPullRequestPlace } from '../stores/pullRequestFilesStore'
 import { pullRequestPlace } from '../components/pullRequestFiles/pullRequestPlace'
+import { requestPanelRemark } from '../components/pullRequestPanelRequests'
 import { visibleThreads } from '../../shared/threadLineage'
 import { parseThreadLink } from '../../shared/threadLink'
 import { parseBotLink } from '../../shared/botLink'
@@ -171,8 +172,9 @@ export function routeLink(href: string, context: { threadId?: string; projectId?
       if (page && typeof window !== 'undefined' && typeof window.mousse?.pullRequests?.view === 'function') {
         // A link in a thread of another computer is read there first, with that computer's GitHub login.
         const place = page.kind ? null : pullRequestPlace(route.url)
-        if (place) setPullRequestPlace(page, place)
         openViewedPullRequest(node && linkThreadId ? { ...page, threadId: linkThreadId } : page)
+        if (place) setPullRequestPlace(page, place)
+        else requestPanelRemark(page, route.url)
         return true
       }
     }

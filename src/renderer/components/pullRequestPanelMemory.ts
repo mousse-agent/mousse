@@ -22,6 +22,9 @@ export function panelMemory(url: string): PanelMemory {
   return memory
 }
 
+/** The remark a link leads to; each click is a new object, so the same one is shown again. */
+export const JumpContext = createContext<{ id: string } | null>(null)
+
 export const PanelMemoryContext = createContext<PanelMemory | null>(null)
 
 /** `useState` whose value is still there when the panel shows this pull request again. `name` is unique in the panel. */

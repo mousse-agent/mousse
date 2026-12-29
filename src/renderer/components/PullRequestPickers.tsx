@@ -56,8 +56,16 @@ interface PickerGroup {
 /** What the last read of a repository's labels or people gave, so a picker opens with them and then reads them again. */
 const remembered = new Map<string, PullRequestChoices>()
 
+const choicesKey = (target: PullRequestTarget, what: PullRequestChoiceKind): string =>
+  `${target.threadId ?? target.projectId ?? ''}\u0000${target.host}/${target.nameWithOwner}\u0000${what}`.toLowerCase()
+
+/** The people a picker of the page read before; none until one was open. */
+export function readPeople(target: PullRequestTarget): readonly string[] {
+  return remembered.get(choicesKey(target, 'people'))?.people ?? []
+}
+
 function useChoices(target: PullRequestTarget, what: PullRequestChoiceKind): { choices: PullRequestChoices | null; error: string | null } {
-  const key = `${target.threadId ?? target.projectId ?? ''}\u0000${target.host}/${target.nameWithOwner}\u0000${what}`.toLowerCase()
+  const key = choicesKey(target, what)
   const [read, setRead] = useState<{ choices: PullRequestChoices | null; error: string | null }>(() => ({ choices: remembered.get(key) ?? null, error: null }))
   useEffect(() => {
     let shown = true

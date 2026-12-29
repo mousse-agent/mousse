@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { FileDiff, useVirtualizer } from '@pierre/diffs/react'
 import { VirtualizedFileDiff, type DiffLineAnnotation, type FileDiff as FileDiffInstance } from '@pierre/diffs'
 import type { PullRequestFile, PullRequestFileContent } from '../../../shared/pullRequestFiles'
@@ -6,7 +6,9 @@ import { diffSurfaceStyle, useDiffThemeType } from '../../lib/diffTheme'
 import { useDiffWorkersReady } from '../../lib/diffWorkers'
 import { diffDrawing, diffInstead, useFileComparison, useFileSides } from '../changes/fileDiff'
 import type { HunkRange } from '../changes/changesModel'
-import type { PullRequestLineThread } from '../pullRequestPanelLogic'
+import type { ActivityThread } from '../pullRequestActivityLogic'
+import { JumpContext } from '../pullRequestPanelMemory'
+import { ThreadView, useGoToRemark } from '../PullRequestRemarks'
 import { gapAround, isDrawn, threadPlace, type LinePlace } from './filesModel'
 import { PictureSides } from './PictureSides'
 
@@ -25,8 +27,8 @@ interface PullRequestFileDiffProps {
   split: boolean
   wrap: boolean
   ignoreWhitespace: boolean
-  threads: readonly PullRequestLineThread[]
-  renderThread: (thread: PullRequestLineThread) => ReactNode
+  threads: readonly ActivityThread[]
+  now: number
   /** The change J and K are at. */
   focusedHunk: number | null
   onHunks: (hunks: HunkRange[]) => void
@@ -37,7 +39,7 @@ interface PullRequestFileDiffProps {
   onPosition: (position: FilePosition) => void
 }
 
-type Annotation = { thread: PullRequestLineThread }
+type Annotation = { thread: ActivityThread }
 
 /** Room above a line that was gone to. */
 const ABOVE = 96
@@ -47,7 +49,7 @@ const ABOVE = 96
  * lines it does not show. Only what is on screen is drawn, however long the file is; the scroller around it does that.
  */
 export function PullRequestFileDiff({
-  file, read, version, onRetry, split, wrap, ignoreWhitespace, threads, renderThread, focusedHunk, onHunks, goTo, onWent, position, onPosition
+  file, read, version, onRetry, split, wrap, ignoreWhitespace, threads, now, focusedHunk, onHunks, goTo, onWent, position, onPosition
 }: PullRequestFileDiffProps) {
   const { path, oldPath } = file
   const content = useFileSides<PullRequestFileContent>(path, version, read)
@@ -68,7 +70,7 @@ export function PullRequestFileDiff({
 
   const [inPlace, elsewhere] = useMemo(() => {
     const placed: DiffLineAnnotation<Annotation>[] = []
-    const rest: PullRequestLineThread[] = []
+    const rest: ActivityThread[] = []
     for (const thread of threads) {
       const place = threadPlace(thread)
       if (place && metadata && isDrawn(metadata, place)) placed.push({ side: place.side, lineNumber: place.line, metadata: { thread } })
@@ -170,14 +172,14 @@ export function PullRequestFileDiff({
           options={options}
           style={style}
           lineAnnotations={inPlace}
-          renderAnnotation={({ metadata: { thread } }) => <ul className="pr-file-remark" data-in-place>{renderThread(thread)}</ul>}
+          renderAnnotation={({ metadata: { thread } }) => <div className="pr-file-remark"><ThreadView thread={thread} now={now} inDiff="line" /></div>}
           selectedLines={selected}
         />
       )}
       {sides && elsewhere.length > 0 && (
         <section className="pr-file-rest" aria-label="Comments on lines that are not shown">
           <h3 className="pr-file-rest-title">Other comments</h3>
-          <ul className="pr-file-remark">{elsewhere.map(renderThread)}</ul>
+          {elsewhere.map((thread) => <div key={thread.key} className="pr-file-remark"><ThreadView thread={thread} now={now} inDiff="file" /></div>)}
         </section>
       )}
     </>

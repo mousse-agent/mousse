@@ -1,6 +1,5 @@
-import { takePanelMerge } from './pullRequestPanelRequests'
-import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { pullRequestIdentityKey, sameLinkedPullRequest, type PullRequestComment, type PullRequestDetail, type PullRequestReview } from '../../shared/pullRequests'
+import { Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { pullRequestIdentityKey, sameLinkedPullRequest, type PullRequestComment, type PullRequestDetail } from '../../shared/pullRequests'
 import type { IssueDetail } from '../../shared/issues'
 import type { PullRequestTarget } from '../../shared/pullRequestChanges'
 import { isQualifiedId } from '../../shared/threadRef'
@@ -9,7 +8,7 @@ import { useProjectComputerName } from '../hooks/useProjectComputerName'
 import { useTransientError } from '../hooks/useTransientError'
 import { gitScopeFor } from '../lib/activeProject'
 import { GITHUB_SIGN_IN_COMMAND } from '../lib/githubSignIn'
-import { Check, ChevronDown, ChevronRight, CircleAlert, Clock, Cloud, Copy, ExternalLink, GitBranch, GitMerge, GitPullRequest, RefreshCw, Terminal } from '../lib/icons'
+import { Check, ChevronDown, ChevronRight, CircleAlert, Clock, Cloud, Copy, ExternalLink, GitBranch, GitCommitHorizontal, GitMerge, GitPullRequest, RefreshCw, Terminal } from '../lib/icons'
 import { lazyNamed } from '../lib/lazyComponent'
 import { shownServiceThread } from '../lib/newChats'
 import { useAppStore } from '../stores/appStore'
@@ -38,36 +37,31 @@ import { IssueBody } from './IssuePanel'
 import { DescriptionEditor, TitleInput, useTextEditing, type TextDraft } from './PullRequestEdit'
 import { MergeStateStrip, PageBar, PageHeader, type HeaderTools, type HostPage } from './PullRequestHeader'
 import type { PageActions } from './PullRequestPickers'
-import { Body, CommentView, Conversation, Description, ExternalButton, LimitedList, Section } from './PullRequestPanelParts'
-import { PanelMemoryContext, panelMemory, useKept, useKeptRef } from './pullRequestPanelMemory'
+import { ActivitySection } from './PullRequestActivity'
+import { CommentDock } from './PullRequestDock'
+import { Description, LimitedList, Section } from './PullRequestPanelParts'
+import { RemarkToolsContext, SelectedThreadContext, usePageTools } from './PullRequestRemarks'
+import { JumpContext, PanelMemoryContext, panelMemory, useKept, useKeptRef } from './pullRequestPanelMemory'
+import { remarkHash, takePanelMerge, tookPanelRemark, useAskedRemark } from './pullRequestPanelRequests'
 import { PageSegments, type PageSegment } from './pullRequestFiles/PageSegments'
 import { PullRequestCommitsView } from './pullRequestFiles/PullRequestCommitsView'
 import './pullRequestFiles/pullRequestFiles.css'
+import { useShownHead } from './useShownHead'
 import { PullRequestCreateForm } from './sideCard/PullRequestCreateForm'
 import { PullRequestConfirm, pullRequestActions } from './sideCard/PullRequestConfirm'
+import { pageThreads, remarkAt, sameAddress, threadHolds } from './pullRequestActivityLogic'
 import {
-  PANEL_LIMITS,
   checkNeedsAttention,
   checkSummary,
-  commentCountLabel,
   commentFileLink,
-  commentFileTarget,
-  groupPullRequestComments,
   pullRequestPanelState,
   pullRequestQuestionIdentity,
   relativeTime,
   retryAfterLine,
-  reviewLabel,
-  reviewTone,
-  summarizeReviewers,
-  threadLineLabel,
   viewedIssuePanelState,
   viewedPullRequestPanelState,
-  type PullRequestFileGroup,
-  type PullRequestLineThread,
   type PullRequestPanelState,
-  type RemarkLink,
-  type ReviewerSummary
+  type RemarkLink
 } from './pullRequestPanelLogic'
 import {
   GIT_BUSY_REASON,
@@ -81,132 +75,12 @@ import {
   type PullRequestCheckRow,
   type PullRequestFoundRow
 } from './sideCard/gitSectionLogic'
-import { Collapse } from './ui/Collapse'
 import './pullRequestPanel.css'
+import './pullRequestActivity.css'
 import { DelayedLoader } from './ui/DelayedLoader'
 
 /** Its own chunk, with the diff viewer in it: a pull request opens without waiting for either. */
 const PullRequestFilesView = lazyNamed(() => import('./pullRequestFiles/PullRequestFilesView'), 'PullRequestFilesView')
-
-interface PanelActions {
-  now: number
-  /** Opens a line comment's file at its line; the thread it belongs to is marked. */
-  onOpenFile: (comment: PullRequestComment, threadKey: string) => void
-  selectedKey: string | null
-}
-
-function ThreadView({ thread, actions }: { thread: PullRequestLineThread; actions: PanelActions }) {
-  const canOpen = commentFileTarget(thread.root) !== null
-  const label = threadLineLabel(thread)
-  const selected = actions.selectedKey === thread.key
-  const where = thread.outdated || thread.line === null ? thread.path : `${thread.path} at line ${thread.line}`
-  return (
-    <li
-      className="pr-panel-thread"
-      data-thread-key={thread.key}
-      data-outdated={thread.outdated ? 'true' : undefined}
-      data-selected={selected ? 'true' : undefined}
-      aria-current={selected ? 'true' : undefined}
-    >
-      <div className="pr-panel-thread-head">
-        {canOpen ? (
-          <button
-            type="button"
-            className="pr-panel-line"
-            title={`Open ${where}`}
-            onClick={() => actions.onOpenFile(thread.root, thread.key)}
-          >
-            {label}
-          </button>
-        ) : (
-          <span className="pr-panel-line" data-static="true">{label}</span>
-        )}
-        {thread.outdated && <span className="pr-panel-badge" data-tone="neutral" title="The code this comment was made on has changed">outdated</span>}
-      </div>
-      <CommentView comment={thread.root} now={actions.now} />
-      {thread.replies.length > 0 && (
-        <div className="pr-panel-replies">
-          <LimitedList
-            name={`replies:${thread.key}`}
-            items={thread.replies}
-            initial={PANEL_LIMITS.repliesPerThread}
-            newest
-            noun={{ one: 'reply', many: 'replies' }}
-            className="pr-panel-reply-list"
-            render={(reply) => <li key={reply.id}><CommentView comment={reply} now={actions.now} /></li>}
-          />
-        </div>
-      )}
-    </li>
-  )
-}
-
-function FileGroupView({ group, initiallyOpen, actions }: { group: PullRequestFileGroup; initiallyOpen: boolean; actions: PanelActions }) {
-  const [open, setOpen] = useKept(`file:${group.path}`, initiallyOpen)
-  return (
-    <li className="pr-panel-file" data-file-path={group.path}>
-      <button type="button" className="pr-panel-file-head" aria-expanded={open} onClick={() => setOpen(!open)}>
-        {open ? <ChevronDown size={13} strokeWidth={2} aria-hidden="true" /> : <ChevronRight size={13} strokeWidth={2} aria-hidden="true" />}
-        <span className="pr-panel-file-path" title={group.path}>{group.path}</span>
-        {group.outdatedCount > 0 && <span className="pr-panel-badge" data-tone="neutral">{group.outdatedCount} outdated</span>}
-        <span className="pr-panel-count">{commentCountLabel(group.commentCount)}</span>
-      </button>
-      <Collapse open={open} itemCount={group.threads.length}>
-        <LimitedList
-          name={`threads:${group.path}`}
-          items={group.threads}
-          initial={PANEL_LIMITS.threadsPerFile}
-          noun={{ one: 'thread', many: 'threads' }}
-          className="pr-panel-threads ui-collapse-items"
-          label={`Comments on ${group.path}`}
-          render={(thread) => <ThreadView key={thread.key} thread={thread} actions={actions} />}
-        />
-      </Collapse>
-    </li>
-  )
-}
-
-function ReviewEntry({ review, now }: { review: PullRequestReview; now: number }) {
-  const age = review.submittedAt ? relativeTime(review.submittedAt, now) : ''
-  return (
-    <li className="pr-panel-review" data-review-id={review.id}>
-      <div className="pr-panel-comment-head">
-        <span className="pr-panel-badge" data-tone={reviewTone(review.state)}>{reviewLabel(review.state)}</span>
-        {age && <span className="pr-panel-time" title={review.submittedAt ?? undefined}>{age}</span>}
-        {review.edited && <span className="pr-panel-time">edited</span>}
-        {review.url && <ExternalButton url={review.url} label="Open this review" />}
-      </div>
-      <Body text={review.body} truncated={review.bodyTruncated} url={review.url} clip={review.id} />
-    </li>
-  )
-}
-
-function ReviewerView({ summary, now }: { summary: ReviewerSummary; now: number }) {
-  const facts = [
-    summary.reviewCount === 1 ? '1 review' : `${summary.reviewCount} reviews`,
-    summary.lineComments > 0 ? `${summary.lineComments} line ${summary.lineComments === 1 ? 'comment' : 'comments'}` : null
-  ].filter(Boolean)
-  return (
-    <li className="pr-panel-reviewer" data-reviewer={summary.author}>
-      <div className="pr-panel-reviewer-head">
-        <span className="pr-panel-author">{summary.author}</span>
-        <span className="pr-panel-badge" data-tone={summary.tone}>{summary.label}</span>
-        <span className="pr-panel-time">{facts.join(' · ')}</span>
-      </div>
-      {summary.reviews.length > 0 && (
-        <LimitedList
-          name={`reviews:${summary.author}`}
-          items={summary.reviews}
-          initial={PANEL_LIMITS.repliesPerThread}
-          noun={{ one: 'review', many: 'reviews' }}
-          className="pr-panel-reviews"
-          label={`Reviews by ${summary.author}`}
-          render={(review) => <ReviewEntry key={review.id} review={review} now={now} />}
-        />
-      )}
-    </li>
-  )
-}
 
 function CheckRow({ check }: { check: PullRequestCheckRow }) {
   const title = check.workflow ? `${check.workflow} / ${check.name}` : check.name
@@ -230,41 +104,36 @@ function CheckRow({ check }: { check: PullRequestCheckRow }) {
   )
 }
 
-/**
- * Checks in one line: how many failed, wait, run and passed. The ones that need a look are listed under it; the passed
- * and skipped ones open from the line.
- */
+/** Checks: how many failed, wait, run and passed in the title; under it the ones that need a look, then one line for the rest. */
 function ChecksSection({ detail }: { detail: PullRequestDetail }) {
   const rows = useMemo(() => pullRequestCheckRows(detail.checkRuns), [detail.checkRuns])
-  const [open, setOpen] = useKept('checks', false)
-  if (rows.length === 0) return <Section title="No checks" />
+  const [quietShown, setQuietShown] = useKept('checks', false)
+  if (rows.length === 0) return <section className="pr-panel-section" aria-label="Checks"><h3 className="pr-panel-section-title">No checks</h3></section>
   const attention = rows.filter((row) => checkNeedsAttention(row.tone))
-  const quiet = rows.length - attention.length
-  const shown = open ? rows : attention
+  const quiet = rows.filter((row) => !checkNeedsAttention(row.tone))
+  const list = (name: string, items: typeof rows) => (
+    <LimitedList
+      name={name}
+      items={items}
+      noun={{ one: 'check', many: 'checks' }}
+      className="pr-panel-checks"
+      label="Checks"
+      render={(check) => <CheckRow key={`${check.workflow ?? ''}\u0000${check.name}`} check={check} />}
+    />
+  )
+  const Chevron = quietShown ? ChevronDown : ChevronRight
   return (
-    <section className="pr-panel-section pr-panel-checks-section" aria-label="Checks">
-      <h3 className="pr-panel-section-title">
-        {quiet > 0 ? (
-          <button type="button" className="pr-panel-section-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
-            Checks
-            <CheckSummary rows={rows} />
-            <ChevronDown size={12} strokeWidth={2} aria-hidden="true" className="pr-panel-toggle-chevron" />
-          </button>
-        ) : (
-          <>Checks<CheckSummary rows={rows} /></>
-        )}
-      </h3>
-      {shown.length > 0 && (
-        <LimitedList
-          name="checks"
-          items={shown}
-          noun={{ one: 'check', many: 'checks' }}
-          className="pr-panel-checks"
-          label="Checks"
-          render={(check) => <CheckRow key={`${check.workflow ?? ''}\u0000${check.name}`} check={check} />}
-        />
+    <Section title="Checks" fold="checks" count={<CheckSummary rows={rows} />}>
+      {attention.length > 0 && list('checks', attention)}
+      {quiet.length > 0 && (
+        <button type="button" className="pr-panel-check-open pr-panel-check-rest" aria-expanded={quietShown} onClick={() => setQuietShown(!quietShown)}>
+          <span className="pr-panel-check-dot" data-tone={quiet.some((row) => row.tone === 'passing') ? 'passing' : undefined} aria-hidden="true" />
+          <span className="pr-panel-check-name">{checkSummary(quiet).map((part) => part.text).join(', ')}</span>
+          <Chevron size={14} strokeWidth={2} aria-hidden="true" />
+        </button>
       )}
-    </section>
+      {quietShown && quiet.length > 0 && list('checks:quiet', quiet)}
+    </Section>
   )
 }
 
@@ -278,71 +147,43 @@ function CheckSummary({ rows }: { rows: readonly PullRequestCheckRow[] }) {
   )
 }
 
-/** The panel's contents once a pull request has been read. */
-function PullRequestPanelDetail({ detail, now, description, strip, onOpenFile, refreshing, onRefresh }: {
+/** The overview of a pull request that was read. */
+function PullRequestPanelDetail({ detail, now, description, strip, refreshing, onRefresh }: {
   detail: PullRequestDetail
   description: ReactNode
   strip: ReactNode
   now: number
-  onOpenFile: (comment: PullRequestComment) => void
   refreshing: boolean
   onRefresh: () => void
 }) {
-  const [selectedKey, setSelectedKey] = useKept<string | null>('selected', null)
-  const actions: PanelActions = {
-    now,
-    selectedKey,
-    onOpenFile: (comment, key) => {
-      setSelectedKey(key)
-      onOpenFile(comment)
-    }
-  }
-  const groups = useMemo(() => groupPullRequestComments(detail), [detail])
-  const reviewers = useMemo(() => summarizeReviewers(detail.reviews, detail.comments), [detail.reviews, detail.comments])
-  const empty = reviewers.length === 0 && groups.conversation.length === 0 && groups.files.length === 0 && !detail.lineCommentsError
   return (
     <RemarkMediaProvider copies={detail.imageProxies} refreshing={refreshing} onRefresh={onRefresh}>
       {strip}
       {description}
       <ChecksSection detail={detail} />
-      {empty && <p className="pr-panel-empty">No reviews or comments yet.</p>}
-      {reviewers.length > 0 && (
-        <Section title="Reviews" count={reviewers.length}>
-          <LimitedList
-            name="reviewers"
-            items={reviewers}
-            noun={{ one: 'reviewer', many: 'reviewers' }}
-            className="pr-panel-reviewers"
-            label="Reviews by reviewer"
-            render={(summary) => <ReviewerView key={summary.author} summary={summary} now={now} />}
-          />
-        </Section>
-      )}
-      {groups.conversation.length > 0 && <Conversation comments={groups.conversation} now={now} />}
-      {detail.lineCommentsError && (
-        <p className="pr-panel-note pr-panel-retry" role="status" title={detail.lineCommentsError}>
-          Couldn’t load the line comments.
-          <button type="button" className="pr-panel-action" onClick={onRefresh} disabled={refreshing}>Retry</button>
-        </p>
-      )}
-      {groups.files.length > 0 && (
-        <Section title="Files" count={`${groups.files.length} · ${commentCountLabel(groups.lineCommentCount, detail.commentsTruncated)}`}>
-          {detail.commentsTruncated && (
-            <p className="pr-panel-note">Only the newest line comments are shown. Open the pull request on GitHub for the rest.</p>
-          )}
-          <LimitedList
-            name="files"
-            items={groups.files}
-            noun={{ one: 'file', many: 'files' }}
-            className="pr-panel-files"
-            label="Files with comments"
-            render={(group, index) => (
-              <FileGroupView key={group.path} group={group} initiallyOpen={index < PANEL_LIMITS.openFiles} actions={actions} />
-            )}
-          />
-        </Section>
-      )}
+      <ActivitySection
+        page={detail}
+        kind="pull"
+        now={now}
+        note={detail.lineCommentsError && (
+          <p className="pr-panel-note pr-panel-retry" role="status" title={detail.lineCommentsError}>
+            Couldn’t load the line comments.
+            <button type="button" className="pr-panel-action" onClick={onRefresh} disabled={refreshing}>Retry</button>
+          </p>
+        )}
+      />
     </RemarkMediaProvider>
+  )
+}
+
+/** More was pushed while the page was open: what is shown stays until this is pressed. */
+function NewCommits({ line, onShow }: { line: string; onShow: () => void }) {
+  return (
+    <div className="pr-head-strip" data-tone="new" role="status">
+      <GitCommitHorizontal size={15} strokeWidth={1.8} aria-hidden="true" />
+      <span className="pr-head-strip-text">{line}</span>
+      <button type="button" className="pr-panel-action" onClick={onShow}>{line.startsWith('1 ') ? 'Show it' : 'Show them'}</button>
+    </div>
   )
 }
 
@@ -470,13 +311,15 @@ export interface PullRequestPanelViewProps {
   checkedAt?: number | null
   /** What a click on a link in a description or comment does. */
   onOpenLink?: (link: RemarkLink) => void
+  /** Commits came in since the page was opened, and it still shows the ones from then. */
+  newCommits?: { line: string; onShow: () => void } | null
 }
 
 /**
  * A pull request or issue that was read: its head, the question or notice under it, and its text and conversation, or a
- * pull request's files or commits.
+ * pull request's files or commits. `frame` is the panel's scroller; the comment box stands under it.
  */
-function PanelPage({ of, tools: given, now, compact, below, staleError, onOpenFile, scroller }: {
+function PanelPage({ of, tools: given, now, compact, below, staleError, newCommits, frame, scroller, onJump }: {
   of: HostPage
   tools: Omit<HeaderTools, 'onEdit' | 'segments'>
   now: number
@@ -484,8 +327,11 @@ function PanelPage({ of, tools: given, now, compact, below, staleError, onOpenFi
   compact: boolean
   below: ReactNode
   staleError: string | null
-  onOpenFile: (comment: PullRequestComment) => void
+  newCommits: { line: string; onShow: () => void } | null
+  frame: (content: ReactNode) => ReactNode
   scroller: RefObject<HTMLDivElement | null>
+  /** Goes to a remark of the page, or, with null, is done with the one that was gone to. */
+  onJump: (remark: string | null) => void
 }) {
   const { page } = of
   const { actions } = given
@@ -507,6 +353,8 @@ function PanelPage({ of, tools: given, now, compact, below, staleError, onOpenFi
     shown.current = segment
     if (scroller.current) scroller.current.scrollTop = scrolls.current.get(segment) ?? 0
   }, [segment])
+  const [selectedThread, selectThread] = useKept<string | null>('selected', null)
+  const selected = useMemo(() => ({ key: selectedThread, select: selectThread }), [selectedThread])
   const edit = (focus: TextDraft['focus']) => {
     show('overview')
     if (draft) return
@@ -516,54 +364,80 @@ function PanelPage({ of, tools: given, now, compact, below, staleError, onOpenFi
   // Where a clicked link leads in this pull request.
   const place = usePullRequestFilesStore((state) => (of.kind === 'pull' ? state.places[pullRequestIdentityKey(page.identity)] ?? null : null))
   const [linked, setLinked] = useState<PullRequestPlace | null>(null)
+  const go = (to: PullRequestPlace) => {
+    setLinked(to)
+    show(to.view)
+  }
   useEffect(() => {
     if (!place) return
     clearPullRequestPlace(page.identity)
-    setLinked(place)
-    show(place.view)
+    go(place)
   }, [place])
+  const files = useMemo(() => (of.kind === 'pull' ? pageThreads(of.page) : []), [page])
+  // A link to a comment stays in Files when that shows it; the Overview has every one.
+  const jump = useContext(JumpContext)
+  useEffect(() => {
+    if (!jump || segment === 'overview') return
+    if (segment === 'files' && files.some((file) => file.threads.some((thread) => threadHolds(thread, jump.id)))) go({ view: 'files', commit: null, comment: jump.id })
+    else show('overview')
+  }, [jump])
   const segments = of.kind === 'pull' && actions
-    ? <PageSegments value={segment} files={of.page.changedFiles} commits={of.page.commitCount} onSelect={show} />
+    ? (
+      <PageSegments
+        value={segment}
+        files={of.page.changedFiles}
+        commits={of.page.commitCount}
+        onSelect={(next) => { onJump(null); show(next) }}
+      />
+    )
     : undefined
   const tools: HeaderTools = { ...given, segments, onEdit: () => edit('title') }
-  const remarks = useMemo(() => (of.kind === 'pull' ? groupPullRequestComments(of.page).files : []), [page])
-  const stale = staleError && (
-    <p className="pr-panel-error" role="alert" title={staleError}>
-      Could not refresh: {staleError}
-    </p>
+  const notices = (
+    <>
+      {staleError && (
+        <p className="pr-panel-error" role="alert" title={staleError}>
+          Could not refresh: {staleError}
+        </p>
+      )}
+      {newCommits && <NewCommits {...newCommits} />}
+    </>
   )
-  if (of.kind === 'pull' && actions && segment === 'files') {
-    return (
-      <RemarkMediaProvider copies={of.page.imageProxies} refreshing={given.refreshing} onRefresh={given.onRefresh}>
-        <PageBar fixed of={of} tools={tools} below={<>{below}{stale}</>} />
-        <Suspense fallback={null}><PullRequestFilesView
-          target={actions.target}
-          headSha={of.page.headSha}
-          remarks={remarks}
-          renderThread={(thread) => <ThreadView key={thread.key} thread={thread} actions={{ now, selectedKey: null, onOpenFile }} />}
-          now={now}
-          place={linked?.view === 'files' ? linked : null}
-          onPlaceTaken={() => setLinked(null)}
-          onShowCommits={() => show('commits')}
-        /></Suspense>
-      </RemarkMediaProvider>
-    )
-  }
   const description = editing ? <DescriptionEditor editing={editing} /> : <Description of={page} onEdit={actions && (() => edit('body'))} />
   return (
-    <>
-      {compact && <PageBar of={of} tools={tools} below={below} />}
-      <PageHeader of={of} tools={tools} now={now} title={editing ? <TitleInput editing={editing} /> : undefined} />
-      <div className="pr-panel-column">
-        {!compact && below}
-        {stale}
-        {of.kind === 'pull'
-          ? actions && segment === 'commits'
-            ? <PullRequestCommitsView target={actions.target} headSha={of.page.headSha} now={now} onOpen={(commit) => { setLinked({ view: 'files', commit }); show('files') }} />
-            : <PullRequestPanelDetail detail={of.page} now={now} description={description} strip={<MergeStateStrip detail={of.page} actions={actions} />} onOpenFile={onOpenFile} refreshing={given.refreshing} onRefresh={given.onRefresh} />
-          : <IssueBody issue={of.page} now={now} description={description} refreshing={given.refreshing} onRefresh={given.onRefresh} />}
-      </div>
-    </>
+    <SelectedThreadContext.Provider value={selected}>
+      {frame(of.kind === 'pull' && actions && segment === 'files' ? (
+        <RemarkMediaProvider copies={of.page.imageProxies} refreshing={given.refreshing} onRefresh={given.onRefresh}>
+          <PageBar fixed of={of} tools={tools} below={<>{below}{notices}</>} />
+          <Suspense fallback={null}>
+            <PullRequestFilesView
+              target={actions.target}
+              headSha={of.page.headSha}
+              remarks={files}
+              now={now}
+              place={linked?.view === 'files' ? linked : null}
+              onPlaceTaken={() => setLinked(null)}
+              onNotHere={onJump}
+              onShowCommits={() => show('commits')}
+            />
+          </Suspense>
+        </RemarkMediaProvider>
+      ) : (
+        <>
+          {compact && <PageBar of={of} tools={tools} below={below} />}
+          <PageHeader of={of} tools={tools} now={now} title={editing ? <TitleInput editing={editing} /> : undefined} />
+          <div className="pr-panel-column">
+            {!compact && below}
+            {notices}
+            {of.kind === 'pull'
+              ? actions && segment === 'commits'
+                ? <PullRequestCommitsView target={actions.target} headSha={of.page.headSha} now={now} onOpen={(commit) => go({ view: 'files', commit })} />
+                : <PullRequestPanelDetail detail={of.page} now={now} description={description} strip={<MergeStateStrip detail={of.page} actions={actions} />} refreshing={given.refreshing} onRefresh={given.onRefresh} />
+              : <IssueBody issue={of.page} now={now} description={description} refreshing={given.refreshing} onRefresh={given.onRefresh} />}
+          </div>
+        </>
+      ))}
+      {segment === 'overview' && <CommentDock of={of} />}
+    </SelectedThreadContext.Provider>
   )
 }
 
@@ -586,7 +460,8 @@ export function PullRequestPanelView({
   issue = false,
   url = null,
   checkedAt = null,
-  onOpenLink = openLinkOutside
+  onOpenLink = openLinkOutside,
+  newCommits = null
 }: PullRequestPanelViewProps) {
   const shown = state.kind === 'ready' ? state.detail : state.kind === 'issue' ? state.issue : null
   const shownUrl = shown?.url ?? null
@@ -596,8 +471,23 @@ export function PullRequestPanelView({
   useLayoutEffect(() => {
     if (memory && scroller.current) scroller.current.scrollTop = memory.scrollTop
   }, [memory])
+  const pageTools = usePageTools(shown, actions, onOpenFile)
+  // A link to a comment or review, from this page or from anywhere else, goes to it.
+  const [jump, setJump] = useState<{ url: string | null; id: string } | null>(null)
+  const asked = useAskedRemark(shown?.identity ?? null)
+  useEffect(() => {
+    const id = asked && shown ? remarkAt(shown, asked.hash) : null
+    if (!asked || !id) return
+    setJump({ url: shownUrl, id })
+    tookPanelRemark(asked)
+  }, [asked, shown])
   const openLink = useRef(onOpenLink)
-  openLink.current = onOpenLink
+  openLink.current = (link) => {
+    const hash = remarkHash(link.url)
+    const id = hash && shown && sameAddress(link.url, shown.url) ? remarkAt(shown, hash) : null
+    if (id) setJump({ url: shownUrl, id })
+    else onOpenLink(link)
+  }
   const repository = shown?.identity.nameWithOwner ?? ''
   const ref = (state.kind === 'ready' && state.detail.headSha) || 'HEAD'
   const links = useMemo((): RemarkLinks | null => (
@@ -622,30 +512,38 @@ export function PullRequestPanelView({
     onOpenLink
   }
   const things = issue ? 'Issues' : 'Pull requests'
-  return (
-    <div
-      ref={scroller}
-      className="pr-panel"
-      data-state={state.kind}
-      onScroll={(event) => scrolled(event.currentTarget)}
-    >
-      {state.kind === 'ready' || state.kind === 'issue' ? (
+  const frame = (content: ReactNode) => (
+    <div ref={scroller} className="pr-panel" data-state={state.kind} onScroll={(event) => scrolled(event.currentTarget)}>{content}</div>
+  )
+  if (state.kind === 'ready' || state.kind === 'issue') {
+    const of: HostPage = state.kind === 'ready' ? { kind: 'pull', page: state.detail } : { kind: 'issue', page: state.issue }
+    return (
+      <RemarkToolsContext.Provider value={pageTools}>
         <PanelMemoryContext.Provider value={memory}>
           <RemarkLinksContext.Provider value={links}>
-            <PanelPage
-              key={shownUrl}
-              of={state.kind === 'ready' ? { kind: 'pull', page: state.detail } : { kind: 'issue', page: state.issue }}
-              tools={tools}
-              now={now}
-              compact={compact}
-              below={headerBelow}
-              staleError={state.staleError}
-              onOpenFile={onOpenFile}
-              scroller={scroller}
-            />
+            <JumpContext.Provider value={jump && jump.url === shownUrl ? jump : null}>
+              <PanelPage
+                key={shownUrl}
+                of={of}
+                tools={tools}
+                now={now}
+                compact={compact}
+                below={headerBelow}
+                staleError={state.staleError}
+                newCommits={newCommits}
+                frame={frame}
+                scroller={scroller}
+                onJump={(id) => setJump(id === null ? null : { url: shownUrl, id })}
+              />
+            </JumpContext.Provider>
           </RemarkLinksContext.Provider>
         </PanelMemoryContext.Provider>
-      ) : state.kind === 'loading' ? (
+      </RemarkToolsContext.Provider>
+    )
+  }
+  return frame(
+    <>
+      {state.kind === 'loading' ? (
         <div className="pr-panel-notice"><DelayedLoader label={issue ? 'Loading the issue' : 'Loading the pull request'} /></div>
       ) : state.kind === 'no-branch' ? (
         <EmptyState icon={GitBranch} title="No branch">Open a project on a Git branch to see its pull request.</EmptyState>
@@ -674,7 +572,7 @@ export function PullRequestPanelView({
           It may be a network or GitHub problem.
         </EmptyState>
       )}
-    </div>
+    </>
   )
 }
 
@@ -787,7 +685,8 @@ export function PullRequestPanel() {
   const read = viewedIdentity
     ? issue ? viewedIssuePanelState(viewedIdentity.number, issueEntry) : viewedPullRequestPanelState(viewedIdentity.number, viewedEntry)
     : pullRequestPanelState({ hasBranch: path !== null && branch !== null, branch, lookup, entry })
-  const page = useWithPendingChanges<PullRequestDetail | IssueDetail>(read.kind === 'ready' ? read.detail : read.kind === 'issue' ? read.issue : null)
+  const latest = useWithPendingChanges<PullRequestDetail | IssueDetail>(read.kind === 'ready' ? read.detail : read.kind === 'issue' ? read.issue : null)
+  const { page, line: newCommits, showLatest, expectCommits } = useShownHead(latest)
   const state = page && (read.kind === 'ready' || read.kind === 'issue') ? { ...read, [read.kind === 'ready' ? 'detail' : 'issue']: page } as PullRequestPanelState : read
   const shownEntry = viewedIdentity ? (issue ? issueEntry : viewedEntry) : entry
   const computerName = useProjectComputerName(projectId)
@@ -805,7 +704,10 @@ export function PullRequestPanel() {
   const refresh = () => {
     if (refreshing) return
     setRefreshing(true)
-    void readAgain(true).finally(() => setRefreshing(false))
+    void readAgain(true).finally(() => {
+      setRefreshing(false)
+      showLatest()
+    })
   }
   // While checks run each tick asks again; a read younger than a minute answers it without asking the host.
   const checksRun = state.kind === 'ready' && state.detail.state === 'open' && state.detail.checkRuns.some((check) => check.state === 'pending')
@@ -852,10 +754,12 @@ export function PullRequestPanel() {
     target,
     change: async (change, labels, onRefused) => {
       setRefused(null)
+      if (change.type === 'update-branch') expectCommits(true)
       try {
         await changePullRequest(target, change, labels)
         return null
       } catch (error) {
+        if (change.type === 'update-branch') expectCommits(false)
         const reason = gitErrorMessage(error)
         // The form that holds the text says it itself.
         if (change.type !== 'text' && !onRefused?.(reason)) setRefused({ key: targetKey, reason })
@@ -893,6 +797,8 @@ export function PullRequestPanel() {
     if (asked && !askedStillShown) setAsked(null)
   }, [asked, askedStillShown])
   const ask = (action: 'merge' | 'close') => setAsked({ action, identity })
+  // Each look at newer commits asks anew, about what is then shown.
+  const [looks, setLooks] = useState(0)
   // Merge asked from the Automations inbox's run strip: the same question as the header's Merge…, once the row is ready.
   const mergeReady = Boolean(row?.merge?.enabled) && confirm === null
   useEffect(() => {
@@ -949,6 +855,7 @@ export function PullRequestPanel() {
         url={knownUrl}
         checkedAt={shownEntry?.checkedAt ?? null}
         onOpenLink={openLink}
+        newCommits={newCommits ? { line: newCommits, onShow: showLatest } : null}
         refreshing={refreshing}
         onRefresh={() => { setRefused(null); refresh() }}
         onOpenFile={openFile}
@@ -962,7 +869,7 @@ export function PullRequestPanel() {
             {row && confirm && (
               <div className="pr-panel-confirm">
                 <PullRequestConfirm
-                  key={`${confirm}\u0000${identity}`}
+                  key={`${confirm}\u0000${identity}\u0000${looks}`}
                   row={row}
                   action={confirm}
                   running={running}
@@ -970,6 +877,7 @@ export function PullRequestPanel() {
                   readMergeMethod={changes?.readMergeMethod}
                   onDone={() => setAsked(null)}
                   onDismiss={() => dismiss(confirm)}
+                  onShowNewest={newCommits ? () => { showLatest(); setLooks(looks + 1) } : undefined}
                 />
               </div>
             )}

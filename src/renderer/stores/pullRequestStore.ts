@@ -24,7 +24,7 @@ import { errorText, ipcErrorLine } from '../lib/errorText'
 import { failureReason, failureResetAt } from '../lib/githubSignIn'
 import { errorCodeOf } from '../lib/threadSetup'
 import { anyTurnEnded } from '../lib/turnEnded'
-import { joinNameChanges, withPullRequestChange } from '../components/pullRequestHeaderLogic'
+import { joinNameChanges, withPullRequestAnswer, withPullRequestChange } from '../components/pullRequestHeaderLogic'
 import { useAppStore } from './appStore'
 
 /**
@@ -792,12 +792,12 @@ function entriesOf(target: PullRequestTarget): Array<{ in: 'details' | 'viewedDe
   ]
 }
 
-function writeChanged(target: PullRequestTarget, changed: PullRequestChanged): void {
+function writeChanged(target: PullRequestTarget, change: PullRequestChange, changed: PullRequestChanged): void {
   for (const entry of entriesOf(target)) {
     useGitPullRequestStore.setState((state) => {
       const entries = state[entry.in] as Record<string, ReadEntry<PullRequestDetail | IssueDetail>>
       const held = entries[entry.key]
-      return held?.detail ? { [entry.in]: { ...entries, [entry.key]: { ...held, detail: { ...held.detail, ...changed } } } } : {}
+      return held?.detail ? { [entry.in]: { ...entries, [entry.key]: { ...held, detail: withPullRequestAnswer(held.detail, change, changed) } } } : {}
     })
   }
 }
@@ -843,6 +843,8 @@ function nextChange(queue: WaitingChange[]): { batch: WaitingChange[]; change: P
   return { batch, change: { type: first.type, ...joined } }
 }
 
+const READ_AFTER: ReadonlySet<PullRequestChange['type']> = new Set(['state', 'draft', 'update-branch', 'review'])
+
 async function sendChanges(target: PullRequestTarget, key: string, queue: WaitingChange[]): Promise<void> {
   while (queue.length > 0) {
     const { batch, change } = nextChange(queue)
@@ -851,18 +853,18 @@ async function sendChanges(target: PullRequestTarget, key: string, queue: Waitin
       const changed = await window.mousse.pullRequests.change(target, change)
       // A read that began before the change may still end with how it was; the change stays on top until it has.
       const reads = entriesOf(target).flatMap(({ flight }) => flight ?? [])
-      writeChanged(target, changed)
+      writeChanged(target, change, changed)
       if (reads.length > 0) {
         await Promise.all(reads)
-        writeChanged(target, changed)
+        writeChanged(target, change, changed)
       }
     } catch (error) {
       failure = { error }
     }
     setPending(key, (pending) => pending.filter((item) => !batch.some((sent) => sent.change === item.change)))
     for (const { settle } of batch) settle(failure?.error)
-    // The host answers a change of labels, people or text with what is there now. The rest, and what a refusal left, is read.
-    if (failure || change.type === 'state' || change.type === 'draft' || change.type === 'update-branch') {
+    // The host answers most changes with what is there now. The rest, and what a refusal left, is read.
+    if (failure || READ_AFTER.has(change.type)) {
       void readChanged(target).then(() => {
         if (!failure && mergeStateUnknown(target)) setTimeout(() => void readChanged(target), MERGE_STATE_WAIT_MS)
       })

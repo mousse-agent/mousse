@@ -175,7 +175,11 @@ import SlidersHorizontalIcon from '@hugeicons/core-free-icons/SlidersHorizontalI
 import SmartPhone01Icon from '@hugeicons/core-free-icons/SmartPhone01Icon'
 import SourceCodeIcon from '@hugeicons/core-free-icons/SourceCodeIcon'
 import SparklesIcon from '@hugeicons/core-free-icons/SparklesIcon'
+import QuoteDownIcon from '@hugeicons/core-free-icons/QuoteDownIcon'
 import SmileIcon from '@hugeicons/core-free-icons/SmileIcon'
+import SmilePlusIcon from '@hugeicons/core-free-icons/SmilePlusIcon'
+import SortByDown02Icon from '@hugeicons/core-free-icons/SortByDown02Icon'
+import SortByUp02Icon from '@hugeicons/core-free-icons/SortByUp02Icon'
 import Moon02Icon from '@hugeicons/core-free-icons/Moon02Icon'
 import FlaskConicalIcon from '@hugeicons/core-free-icons/FlaskConicalIcon'
 import SquareIcon from '@hugeicons/core-free-icons/SquareIcon'
@@ -420,6 +424,9 @@ export const BrainMemory = /* @__PURE__ */ createIcon('BrainMemory', Brain03Icon
 export const SidebarRight = /* @__PURE__ */ createIcon('SidebarRight', SidebarRight01Icon)
 export const Sparkles = /* @__PURE__ */ createIcon('Sparkles', SparklesIcon)
 export const Smile = /* @__PURE__ */ createIcon('Smile', SmileIcon)
+export const SmilePlus = /* @__PURE__ */ createIcon('SmilePlus', SmilePlusIcon)
+export const SortNewest = /* @__PURE__ */ createIcon('SortNewest', SortByDown02Icon)
+export const SortOldest = /* @__PURE__ */ createIcon('SortOldest', SortByUp02Icon)
 export const Moon = /* @__PURE__ */ createIcon('Moon', Moon02Icon)
 export const FlaskConical = /* @__PURE__ */ createIcon('FlaskConical', FlaskConicalIcon)
 export const Square = /* @__PURE__ */ createIcon('Square', SquareIcon)
@@ -433,6 +440,7 @@ export const Terminal = /* @__PURE__ */ createIcon('Terminal', TerminalIcon)
 export const TerminalSquare = /* @__PURE__ */ createIcon('TerminalSquare', ComputerTerminal01Icon)
 export const Trash2 = /* @__PURE__ */ createIcon('Trash2', Delete02Icon)
 export const Undo2 = /* @__PURE__ */ createIcon('Undo2', Undo02Icon)
+export const Quote = /* @__PURE__ */ createIcon('Quote', QuoteDownIcon)
 export const Reply = /* @__PURE__ */ createIcon('Reply', ArrowTurnBackwardIcon)
 export const Upload = /* @__PURE__ */ createIcon('Upload', Upload04Icon)
 export const User = /* @__PURE__ */ createIcon('User', UserIcon)
