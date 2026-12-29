@@ -85,13 +85,17 @@ So the calls above work only when B is already one of the owner's devices in tha
 6. Revocation: `bot.remove` as today; unlinking B from the Mousse ID disables bots whose runner endpoint is B (`revoke_endpoint_in`); the owner leaving disables them; a new owner action ends the delegation.
 7. On the desktop: `groups.personal.add` gains an optional runner target. A's native helper signs the record with B's bot public key, which B sends in the list answer, instead of generating a key. B needs a bot-only runtime that holds the key.
 
-Unknown until checked in mousse-net: how the hosted pass issuer decides who gets a `bot` pass, and whether the personal activation hold must land first.
+**Plus side, checked (mousse-plus main 367d8c5): no change needed.** Plus tracks membership per person, so every linked device of the account resolves to the same person. It already signs a `bot` pass (300 s, `device_key_hash` = the bot key's hash) for any linked device of that account, without letting that device in as the person (`admit_space_endpoint` marks it `admitted = false`). The pass needs the bot key to be in the roster report as one of the owner's bots, and the node checks that the caller holds the key. Unlinking the device revokes it. So the only blocker is on the node: `bot.register` ties a bot key to one of the owner's member devices.
+
+- Optional: to pin a bot to one computer, the bot check in Plus's migration 0036 (lines 170-173) would need an endpoint column on `space_bots`. Without it, any linked device of the account that holds the bot key gets the pass.
+- Gaps: no end-to-end HTTP test of a bot pass resolve, and `issuer/pass.rs:22` still calls `bot` "reserved".
+- Still unknown: whether the personal activation hold must land first.
 
 **Alternative: relay through the asking computer (no server change).** A, a member device, admits the bot as its own runner and holds the bot's Group key. B keeps the bot itself (model, instructions, memory, tools). A passes each mention to B over the existing bridge (`callBot`) and posts B's answer under the bot.
 
 | | Bot-only runner (server change) | Relay through A |
 |---|---|---|
-| Server change | Yes: new record, schema, login and seal key (Rust, mousse-spaces and mousse-net) | None |
+| Server change | Yes: new record, schema, login and seal key in mousse-spaces (Rust); Plus already signs the bot pass | None |
 | Where the Group key lives | B | A |
 | Who must be online for the bot to answer | B | A and B |
 | What B can read in the Group | Only what the bot is in | Nothing; A already reads it all |
@@ -100,7 +104,7 @@ Unknown until checked in mousse-net: how the hosted pass issuer decides who gets
 | Enrolls a device implicitly | No | No |
 | Duplicate answers | One runner | One runner (A); B answers only what A relays |
 
-**Recommendation:** ship the in-Group case now (B already one of the owner's devices). For a computer outside the Group, the relay works with no server change, but the bot depends on A staying online, and its Group key sits on A rather than with the bot. The bot-only runner keeps everything on B, but needs the Rust change and a mousse-net check. Both need the owner's approval before any work starts; neither is built here.
+**Recommendation:** ship the in-Group case now (B already one of the owner's devices). For a computer outside the Group, the relay works with no server change, but the bot depends on A staying online, and its Group key sits on A rather than with the bot. The bot-only runner keeps everything on B and needs only the mousse-spaces change, since Plus already supports it. Both need the owner's approval before any work starts; neither is built here.
 
 ## Load
 
