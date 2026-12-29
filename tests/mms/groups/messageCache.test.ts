@@ -641,6 +641,32 @@ describe('kept Group messages', () => {
     expect(app.texts()).toEqual(['m4'])
   })
 
+  it('leave a window to read the latest ones when their copy went before the time of each was over', async () => {
+    const s = server()
+    s.retentionDays = 1
+    s.floor = 1
+    s.messages.set(`${G}/${GENERAL}`, s.texts(2))
+    let now = Date.now()
+    const app = await readAll(s, { now: () => now })
+    now += DAY / 48
+    s.messages.get(`${G}/${GENERAL}`)!.push('m3')
+    await app.read(GENERAL, G, '2')
+    expect(app.texts()).toEqual(['m2', 'm3'])
+    // The time of 2 is over, and 3 has half an hour left. The two share one mark, so neither is kept.
+    now += (DAY * 47) / 48
+    s.floor = 2
+    // An empty page up to 3 would have the window ask only for what comes after it.
+    expect(app.groups.cached({ groupId: G, channelId: GENERAL }).page).toBeNull()
+    expect(app.told.filter((what) => what.channelId === GENERAL)).toEqual([])
+    expect((await app.read()).messages.map((m) => m.text)).toEqual(['m3'])
+    now += DAY / 48
+    app.cache.sweep()
+    expect(app.told).toContainEqual({ groupId: G, channelId: GENERAL, before: '4' })
+    // Also when the server still has it.
+    await app.read()
+    expect(app.texts()).toBeNull()
+  })
+
   it('are not mixed between reads with and without message details', async () => {
     const app = await readAll(server())
     expect(app.groups.cached({ groupId: G, channelId: GENERAL, includeMeta: true }).page).toBeNull()

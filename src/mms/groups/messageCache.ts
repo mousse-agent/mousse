@@ -91,8 +91,9 @@ export class GroupMessageCache {
       return null
     }
     const left = this.expire(entry)
-    // The copy here can go before it is certain that every message is past its time.
-    if (!left || (!left.messages.length && !left.floor)) return null
+    // The copy here can go before it is certain that every message is past its time. Then a window has to ask for the
+    // latest ones, and not only for what comes after them: none are left only when the server removed them all.
+    if (!left || (!left.messages.length && left.floor !== left.head)) return null
     const { v: _v, meta: _meta, days: _days, keptUntil: _keptUntil, seen: _seen, ...page } = left
     return structuredClone({ ...page, ...people(access.info ?? left, left.messages) })
   }
