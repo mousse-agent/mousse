@@ -871,6 +871,10 @@ export function GroupTranscript({
   const onScroll = () => {
     const view = log.current!
     const top = view.getBoundingClientRect().top
+    const before = place.current
+    const was = before && view.querySelector<HTMLElement>(`[data-row="${CSS.escape(before.messageId)}"]`)
+    // Something above it changed its size and the browser kept it where it was: the reader did not scroll.
+    const still = !!was && Math.abs(wordsOf(was).getBoundingClientRect().top - top - before.offset) < 1
     const row =
       view.scrollHeight - view.scrollTop - view.clientHeight <= AT_END_PX
         ? undefined
@@ -878,7 +882,7 @@ export function GroupTranscript({
     place.current = row && { messageId: row.dataset.row!, offset: wordsOf(row).getBoundingClientRect().top - top }
     chat.keepPlace(place.current)
     // Up, and within a screen of the first message. A page that comes in moves the view down, so it asks for no other.
-    const up = view.scrollTop < lastTop.current
+    const up = !still && view.scrollTop < lastTop.current
     lastTop.current = view.scrollTop
     if (up && view.scrollTop < view.clientHeight && !jumping.has(view)) earlier?.load()
   }
