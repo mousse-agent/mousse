@@ -305,7 +305,7 @@ export function PullRequestFilesView({ target, headSha, remarks, now, place, onP
             <PullRequestFileDiff
               file={current}
               ofCommit={commit !== null}
-              read={async () => ({ ...await readPullRequestFile(target, { path: current.path, headSha: list.headSha, commit }), head: list.headSha })}
+              read={async () => ({ ...await readPullRequestFile(target, { path: current.path, headSha: list.headSha, commit }), parts: current.parts, head: list.headSha })}
               version={`${list.headSha} ${current.version}`}
               onRetry={retryList}
               split={split && canSplit}

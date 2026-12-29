@@ -30,8 +30,8 @@ export interface LineKeys {
   clear: () => boolean
 }
 
-/** Both sides, and the commit they were read for. */
-export type FileContent = PullRequestFileContent & { head: string }
+/** Both sides, and the commit they were read for, with the parts of them the host takes comments on in that commit. */
+export type FileContent = PullRequestFileContent & Pick<PullRequestFile, 'parts'> & { head: string }
 
 interface PullRequestFileDiffProps {
   file: PullRequestFile
@@ -95,20 +95,46 @@ const LINE_BUTTON = `
 
 /** What the diff stands on: the panel itself. */
 const GROUND = 'var(--pane-surface, var(--bg-primary))'
+/** A pointer that goes less far than this while it is pressed was only pressed. */
+const DRAG_PX = 4
 /** Room above a line that was gone to. */
 const ABOVE = 96
 const NO_SIDES = { original: null, modified: null }
+
+/**
+ * The button is gone with the rows when those are drawn again, as when their colours arrive, and the diff only brings it
+ * back once the mouse moves. A press before that chose the line instead, so the diff is told where the mouse is.
+ */
+function keepButton({ shadowRoot }: HTMLElement, pointer: PointerEvent | null): void {
+  if (!pointer || !shadowRoot || shadowRoot.querySelector('[data-utility-button]')) return
+  const { clientX, clientY, pointerType } = pointer
+  shadowRoot.elementFromPoint(clientX, clientY)?.dispatchEvent(new PointerEvent('pointermove', { clientX, clientY, pointerType, bubbles: true }))
+}
+
+/** What the lines are drawn from. What comes while someone aims at one of them or presses it waits, since it would move them. */
+function useStill<T extends readonly unknown[]>(newest: [...T], held: boolean): [...T] {
+  const drawn = useRef(newest)
+  if (!held) drawn.current = newest
+  return drawn.current
+}
 
 /**
  * One file of a pull request, read-only: its diff with the comments under their lines, and after it the ones whose
  * lines it does not show. Only what is on screen is drawn, however long the file is; the scroller around it does that.
  */
 export function PullRequestFileDiff({
-  file, ofCommit, read, version, onRetry, split, wrap, ignoreWhitespace, threads, now, focusedHunk, onHunks, goTo, onWent, position, onPosition, keys
+  file, ofCommit, read, version, onRetry, split, wrap, ignoreWhitespace, threads: newestThreads, now, focusedHunk, onHunks, goTo, onWent, position, onPosition, keys
 }: PullRequestFileDiffProps) {
   const { path, oldPath } = file
   const { draft, actions } = useRemarkTools()
-  const content = useFileSides<FileContent>(path, version, read)
+  const [aimed, setAimed] = useState(false)
+  const [pressed, setPressed] = useState(false)
+  const [content, threads, held, sent] = useStill([
+    useFileSides<FileContent>(path, version, read),
+    newestThreads,
+    usePageDraft(draft, ({ lines }) => standings(lines, path)),
+    usePullRequestDrafts(({ taken }) => standings(taken[draft], path))
+  ], aimed || pressed)
   const comparison = useFileComparison(content.sides, { path, oldPath, ignoreWhitespace })
   const { metadata, hunks } = comparison
   const themeType = useDiffThemeType()
@@ -124,8 +150,6 @@ export function PullRequestFileDiff({
   tellHunks.current = onHunks
   useEffect(() => tellHunks.current(hunks), [hunks])
 
-  const held = usePageDraft(draft, ({ lines }) => standings(lines, path))
-  const sent = usePullRequestDrafts(({ taken }) => standings(taken[draft], path))
   const pending = useMemo(() => JSON.parse(held) as Standing[], [held])
   const sides = content.sides
   const [inPlace, elsewhere] = useMemo(() => {
@@ -155,21 +179,43 @@ export function PullRequestFileDiff({
   const commenting = actions !== null && !ofCommit && metadata !== null
   /** The lines chosen by dragging or with the keys, as they were chosen. */
   const [chosen, setChosen] = useState<{ from: LinePlace; to: LinePlace } | null>(null)
-  /** The comment whose form was opened here last. */
-  const [opened, setOpened] = useState<string | null>(null)
-  const forgetOpened = useCallback((id: string) => setOpened((now) => (now === id ? null : now)), [])
+  /** The comment whose form was opened here last, and how many were before it. */
+  const [opened, setOpened] = useState<{ id: string; times: number } | null>(null)
+  const forgetOpened = useCallback((id: string) => setOpened((now) => (now?.id === id ? null : now)), [])
   const hovered = useRef<LinePlace | null>(null)
-  const range = useMemo(() => (chosen && metadata ? commentRange(file, metadata, chosen.from, chosen.to) : null), [chosen, metadata, file])
+  /** Where the mouse is, while it is over the file. */
+  const pointer = useRef<PointerEvent | null>(null)
+  const range = useMemo(() => (chosen && metadata && sides ? commentRange(sides, metadata, chosen.from, chosen.to) : null), [chosen, metadata, sides])
   const write = (at: LineRange): boolean => {
     if (!commenting || !sides) return false
     const known = pending.find((line) => line.open && line.head === sides.head && isRange({ side: sideOf(line), start: line.startLine ?? line.line, end: line.line }, at))
-    setOpened(known?.id ?? addLineComment(draft, {
+    const id = known?.id ?? addLineComment(draft, {
       path, side: at.side === 'deletions' ? 'LEFT' : 'RIGHT', line: at.end, ...(at.start < at.end ? { startLine: at.start } : {}), body: '',
       head: sides.head, anchor: anchorAt(sideLines(sides, at.side), at), open: true
-    }))
+    })
+    setOpened((now) => ({ id, times: (now?.times ?? 0) + 1 }))
     setChosen(null)
+    setAimed(false)
     return true
   }
+
+  /** The lines a press began with, and how far the pointer went since. */
+  const start = useRef<SelectedLineRange | null>(null)
+  const dragged = useRef(0)
+  // The diff listens at the document: it hears of a release before this does, and of a move after it.
+  useEffect(() => {
+    if (!pressed) return
+    const release = () => setPressed(false)
+    const move = ({ movementX, movementY }: PointerEvent) => { dragged.current += Math.hypot(movementX, movementY) }
+    window.addEventListener('pointerup', release)
+    window.addEventListener('pointercancel', release)
+    window.addEventListener('pointermove', move, true)
+    return () => {
+      window.removeEventListener('pointerup', release)
+      window.removeEventListener('pointercancel', release)
+      window.removeEventListener('pointermove', move, true)
+    }
+  }, [pressed])
 
   // The options stay the same objects, since other ones draw the whole diff again.
   const act = useRef({ pick: (_picked: SelectedLineRange | null, _write?: boolean): void => undefined, enter: (_line: OnDiffLineEnterLeaveProps): void => undefined })
@@ -180,8 +226,14 @@ export function PullRequestFileDiff({
       unsafeCSS: drawing.unsafeCSS + LINE_BUTTON,
       enableGutterUtility: true,
       enableLineSelection: true,
-      onGutterUtilityClick: (picked: SelectedLineRange) => act.current.pick(picked, true),
-      onLineSelectionStart: (picked: SelectedLineRange | null) => act.current.pick(picked),
+      // The diff tells what is under the pointer by now, which can be another line when something came in above the file.
+      onGutterUtilityClick: (picked: SelectedLineRange) => act.current.pick(dragged.current < DRAG_PX && start.current ? start.current : picked, true),
+      onLineSelectionStart: (picked: SelectedLineRange | null) => {
+        start.current = picked
+        dragged.current = 0
+        setPressed(true)
+        act.current.pick(picked)
+      },
       onLineSelectionChange: (picked: SelectedLineRange | null) => act.current.pick(picked),
       // It ends with the lines that are chosen already, or with none when the one that was is pressed again.
       onLineSelectionEnd: (picked: SelectedLineRange | null) => { if (!picked) act.current.pick(null) },
@@ -192,10 +244,29 @@ export function PullRequestFileDiff({
       if (!(diff instanceof VirtualizedFileDiff)) return
       drawn.current = { node, diff }
       setReady(true)
+      if (commenting) keepButton(node, pointer.current)
     }
   }), [drawing, commenting])
 
   const root = () => scroller?.getRoot() as HTMLElement | undefined
+  useEffect(() => {
+    const view = root()
+    if (!view) return
+    const over = (event: PointerEvent) => {
+      pointer.current = event.pointerType === 'mouse' ? event : null
+      setAimed(event.composedPath().some((node) => node instanceof Element && node.hasAttribute('data-utility-button')))
+    }
+    const left = () => {
+      pointer.current = null
+      setAimed(false)
+    }
+    view.addEventListener('pointermove', over)
+    view.addEventListener('pointerleave', left)
+    return () => {
+      view.removeEventListener('pointermove', over)
+      view.removeEventListener('pointerleave', left)
+    }
+  }, [scroller])
   /** Scrolls so that a line is `below` pixels under the top; false when the diff has no such line. */
   const scrollTo = useCallback((place: LinePlace, below: number): boolean => {
     const at = drawn.current
@@ -269,7 +340,7 @@ export function PullRequestFileDiff({
 
   // Not seen at its top on the way to where it was left.
   const style = useMemo<CSSProperties>(() => ({ ...diffSurfaceStyle(themeType, GROUND), visibility: settled ? undefined : 'hidden' }), [themeType, settled])
-  const form = opened === null ? undefined : pending.find((line) => line.id === opened && line.open && !line.lostIn)
+  const form = opened === null ? undefined : pending.find((line) => line.id === opened.id && line.open && !line.lostIn && line.head === sides?.head)
   const focused = focusedHunk === null ? undefined : hunks[focusedHunk]
   const lit: LineRange | null = range ?? (form ? { side: sideOf(form), start: form.startLine ?? form.line, end: form.line }
     : focused
@@ -284,16 +355,16 @@ export function PullRequestFileDiff({
   const offer = () => {
     const place = selected ? { side: selected.side, line: selected.end } : hovered.current
     // Lines whose form is open have what the button would open.
-    if (place && metadata) drawn.current?.node.toggleAttribute('data-no-comment', (form !== undefined && selected !== null && !range) || !canComment(file, metadata, place))
+    if (place && metadata && sides) drawn.current?.node.toggleAttribute('data-no-comment', (form !== undefined && selected !== null && !range) || !canComment(sides, metadata, place))
   }
   useEffect(offer)
 
   act.current = {
     pick: (picked, now = false) => {
-      if (!picked || !metadata) return setChosen(null)
+      if (!picked || !metadata || !sides) return setChosen(null)
       const side = picked.side ?? 'additions'
       const next = { from: { side, line: picked.start }, to: { side: picked.endSide ?? side, line: picked.end } }
-      const at = now ? commentRange(file, metadata, next.from, next.to) : null
+      const at = now ? commentRange(sides, metadata, next.from, next.to) : null
       if (at) write(at)
       else setChosen(next)
     },
@@ -309,7 +380,7 @@ export function PullRequestFileDiff({
   useImperativeHandle(keys, () => ({
     comment: () => {
       const target = commentTarget({ selection: range, hovered: hovered.current, hunk: selected && !form ? focused ?? null : null, hunks })
-      const at = target && metadata && commentRange(file, metadata, { side: target.side, line: target.start }, { side: target.side, line: target.end })
+      const at = target && metadata && sides && commentRange(sides, metadata, { side: target.side, line: target.start }, { side: target.side, line: target.end })
       return at ? write(at) : false
     },
     step: (by, more) => {
@@ -342,7 +413,7 @@ export function PullRequestFileDiff({
     <div className="pr-file-remark">
       {annotation.kind === 'thread' ? <ThreadView thread={annotation.thread} now={now} inDiff={inDiff} />
         : annotation.kind === 'taken' ? <TakenLine id={annotation.id} />
-          : <LineComment id={annotation.id} inDiff={inDiff} fresh={annotation.id === opened} onMoved={forgetOpened} />}
+          : <LineComment id={annotation.id} inDiff={inDiff} fresh={annotation.id === opened?.id ? opened.times : 0} onMoved={forgetOpened} />}
     </div>
   )
   return (
