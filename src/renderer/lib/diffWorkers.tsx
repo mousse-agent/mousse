@@ -1,7 +1,6 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { WorkerPoolContext, useWorkerPool } from '@pierre/diffs/react'
 import { WorkerPoolManager } from '@pierre/diffs/worker'
-import DiffWorker from '@pierre/diffs/worker/worker.js?worker'
 
 /** One for the file on screen, one so a long file that was left does not hold it up: a started file can't be stopped. */
 const WORKERS = 2
@@ -16,7 +15,7 @@ let ending: ReturnType<typeof setTimeout> | undefined
 
 function sharedPool(): WorkerPoolManager {
   return pool ??= new WorkerPoolManager(
-    { workerFactory: () => new DiffWorker(), poolSize: WORKERS, totalASTLRUCacheSize: KEPT },
+    { workerFactory: () => new Worker(new URL('@pierre/diffs/worker/worker.js', import.meta.url), { type: 'module' }), poolSize: WORKERS, totalASTLRUCacheSize: KEPT },
     // The WebAssembly engine takes a third of the JavaScript one's time.
     { theme: { dark: 'github-dark', light: 'github-light' }, preferredHighlighter: 'shiki-wasm' }
   )
