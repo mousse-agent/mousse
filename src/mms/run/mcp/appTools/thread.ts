@@ -4033,7 +4033,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           effort: { type: 'string', description: 'The reasoning level of the model, one of its efforts in model_list; needs model.' },
           slot: { type: 'string', description: 'For a personal bot, a custom Work slot your owner set up.' },
           message: { type: 'string', description: 'Sent to the new thread as your message, so it starts working.' },
-          ask: { type: 'string', description: 'For a personal bot: the ask asks_save returned for this work; left out, Mousse saves one.' },
+          ask: { type: 'string', description: 'For a personal bot: the id (ask_…) asks_save returned for this work. For a new request, leave it out: Mousse saves one.' },
           retryFrom: { type: 'string', description: 'Bot only. Previous attempt ID for an owner-requested retry.' },
           hidden: { type: 'boolean', description: 'A personal bot\'s only. Defaults to true: the thread is out of your owner\'s sidebar (with computer, that computer\'s), where it would crowd their own threads. Your chat lists it, your owner opens or shows it from there, and it shows in the sidebar once they write in it; it still notifies them when it needs them. Set hidden: false only if your owner explicitly asks to see, follow or chat in that thread. thread_update hidden changes it later. An agent\'s thread always shows: leave hidden out, and start a subagent (kind "subagent") for work of your own out of the person\'s sight.' },
           notify: { ...NOTIFY_SCHEMA, description: `${NOTIFY_SCHEMA.description} Needs a message.` },
