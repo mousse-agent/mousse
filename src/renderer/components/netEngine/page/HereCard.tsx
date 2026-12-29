@@ -57,7 +57,7 @@ export function HereCard({ view, row }: { view: DeviceView; row?: AccessRow }) {
     <Side id="here" label={place.start}>
       <SideName name={place.start} sub={about} />
       <div key={node} className="dp-uses">
-        {row && <DeviceMode row={row} now={row.fresh && !why ? {} : { level, projects: row.projects }} fixed={!!why || !can('deviceAccess.set')} />}
+        {row && <DeviceMode row={row} now={row.fresh && !why ? {} : { level, projects: row.level === 'read' ? row.projects : row.ticked }} fixed={!!why || !can('deviceAccess.set')} />}
         {showBots && (
           <Line label="Bots">
             <button

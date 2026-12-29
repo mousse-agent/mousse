@@ -1,9 +1,9 @@
-import { Fragment, type KeyboardEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
+import { Fragment, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { GroupInfo } from '../../../shared/groups'
 import type { Responder, ResponderModel } from '../../../shared/groupResponders'
-import { Bot, Eye, Lock, Monitor, Pause, Pencil, Play, Plus, RefreshCw, Trash2, UserPlus, Users } from '../../lib/icons'
-import { normalizeName, useGroupsStore, validName, type GroupView } from '../../stores/groupsStore'
+import { Bot, Eye, Lock, Monitor, Pause, Play, Plus, RefreshCw, Settings, Trash2, UserPlus } from '../../lib/icons'
+import { useGroupsStore, type GroupView } from '../../stores/groupsStore'
 import { useGroupPermissions, useOffered, type PendingRightsStatus } from '../../stores/groupPermissions'
 import { MenuButton, type MenuItem } from '../changes/MenuButton'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
@@ -13,6 +13,7 @@ import { parseWireBotLook } from './groupBotLooks'
 import { openBotSheet } from './GroupBotSheet'
 import { useChannelAudience } from './GroupAudience'
 import { readerWords } from './readerWords'
+import { GroupBotWizard } from './GroupBotWizard'
 import { RosterAvatar } from './GroupEditors'
 import { GroupFact, GroupPane } from './GroupPane'
 import { sameNames } from './sameNames'
@@ -21,7 +22,7 @@ import '../../styles/group-responders.css'
 
 const modelKey = ({ instanceId, model }: ResponderModel) => JSON.stringify([instanceId, model])
 
-const STATES: Record<Responder['state'], { text: string; tone?: string }> = {
+export const STATES: Record<Responder['state'], { text: string; tone?: string }> = {
   ready: { text: 'Ready', tone: 'settings-status-ok' },
   connecting: { text: 'Connecting…' },
   paused: { text: 'Paused' },
@@ -29,7 +30,7 @@ const STATES: Record<Responder['state'], { text: string; tone?: string }> = {
   not_set_up: { text: 'Not set up on this computer', tone: 'settings-status-warn' }
 }
 
-const RIGHTS_STATUS: Record<PendingRightsStatus, { text: string; tone?: string }> = {
+export const RIGHTS_STATUS: Record<PendingRightsStatus, { text: string; tone?: string }> = {
   saving: { text: 'Saving…' },
   failed: { text: 'Not saved yet', tone: 'settings-status-warn' },
   conflict: { text: 'Needs review', tone: 'settings-status-warn' },
@@ -67,7 +68,7 @@ export function GroupBots({
   const { listed, failed, busy, alert, online } = responders
   const offers = useOffered(group.groupId)
   const pendingRights = useGroupPermissions((s) => s.pendingRights)
-  // Everyone can see what a bot can do for them. The sheet itself says whether anything can be changed.
+  // Everyone can see what a bot can do for them. Its settings say themselves whether anything can be changed.
   const canOpen = (b: GroupInfo['bots'][number]) => offers('groups.rights.read') && !b.inactive
   const marks = sameNames(bots.map((b) => ({ id: b.botId, name: b.name })))
   return (
@@ -120,15 +121,15 @@ export function GroupBots({
                 'Inactive'
               ) : mine || canRemove?.(b) || canOpen(b) ? (
                 <span className="group-responder-actions">
-                  {canOpen(b) && (
+                  {(mine || canOpen(b)) && (
                     <button
                       type="button"
                       className="settings-icon-btn"
-                      title="What it can do"
-                      aria-label={'What ' + called + ' can do'}
+                      title="Agent settings"
+                      aria-label={'Agent settings of ' + called}
                       onClick={() => openBotSheet({ groupId: group.groupId, botId: b.botId })}
                     >
-                      <Users size={14} />
+                      <Settings size={14} />
                     </button>
                   )}
                   {mine && unrun && (
@@ -142,17 +143,7 @@ export function GroupBots({
                       Set up
                     </button>
                   )}
-                  {mine && !unrun && (<>
-                  <button
-                    type="button"
-                    className="settings-icon-btn"
-                    title="Edit"
-                    aria-label={'Edit ' + called}
-                    disabled={!online || !!busy}
-                    onClick={() => onEdit(mine)}
-                  >
-                    <Pencil size={14} />
-                  </button>
+                  {mine && !unrun && (
                   <button
                     type="button"
                     className="settings-icon-btn"
@@ -164,7 +155,7 @@ export function GroupBots({
                   >
                     {mine.state === 'paused' ? <Play size={14} /> : <Pause size={14} />}
                   </button>
-                  </>)}
+                  )}
                   {canRemove?.(b) && (
                     <button
                       type="button"
@@ -202,7 +193,7 @@ export function GroupBots({
   )
 }
 
-/** Adds a bot to the channel shown, or changes one: its model and what it is told. Its name stays. Who can ask it is on its own sheet. */
+/** Changes a bot of the channel shown, or sets it up here: its model and what it is told. Its name stays. Who can ask it is on its own sheet. */
 export function GroupResponderDialog({
   view,
   bot,
@@ -210,25 +201,21 @@ export function GroupResponderDialog({
   onClose
 }: {
   view: GroupView
-  bot?: Responder
+  bot: Responder
   responders: GroupResponders
   onClose: () => void
 }) {
   const { group, channel } = view
-  const me = group.myMemberId
   const audience = useChannelAudience(view)
   // What was sent and never answered is finished first, exactly as it was sent.
-  const [sent, setSent] = useState(() => responders.waiting(bot?.botId))
+  const [sent, setSent] = useState(() => responders.waiting(bot.botId))
   const start = sent ?? bot
-  const [name, setName] = useState(start?.name ?? '')
-  const [model, setModel] = useState(start ? modelKey(start) : '')
-  const [instructions, setInstructions] = useState(start?.instructions ?? '')
+  const [model, setModel] = useState(modelKey(start))
+  const [instructions, setInstructions] = useState(start.instructions)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState(sent ? 'Can’t confirm yet. Try again to finish.' : '')
-  const nameField = useRef<HTMLInputElement>(null)
   const models = responders.listed?.models ?? []
   const picked = models.find((m) => modelKey(m) === model)
-  const named = validName(name, false)
   const locked = saving || !!sent
   const account = responders.listed?.account
   const opened = useRef(account)
@@ -244,38 +231,33 @@ export function GroupResponderDialog({
   }, [error])
   if (other) return null
 
-  const unrun = bot?.state === 'not_set_up'
-  const ready = !saving && responders.online && (!!sent || (named && !!picked))
+  const unrun = bot.state === 'not_set_up'
+  const ready = !saving && responders.online && (!!sent || !!picked)
   async function submit() {
-    if (!ready) return named ? undefined : nameField.current?.focus()
+    if (!ready) return
     const settings = sent ?? {
-      name: bot?.name ?? normalizeName(name),
+      name: bot.name,
       instanceId: picked!.instanceId,
       model: picked!.model,
       instructions: instructions.trim(),
       // Its record is kept as it was. Neither these people nor a follow-up is granted anything by it.
-      allowed: bot?.allowed.filter((id) => channel.memberIds.includes(id)) ?? [me],
-      ...(bot?.everyone ? { everyone: true as const } : {}),
-      ...(bot?.followUp && responders.listed?.bots.some((b) => b.botId === bot.followUp) ? { followUp: bot.followUp } : {})
+      allowed: bot.allowed.filter((id) => channel.memberIds.includes(id)),
+      ...(bot.everyone ? { everyone: true as const } : {}),
+      ...(bot.followUp && responders.listed?.bots.some((b) => b.botId === bot.followUp) ? { followUp: bot.followUp } : {})
     }
     setSaving(true)
     setError('')
-    const done = await responders.save(settings, bot?.botId)
+    const done = await responders.save(settings, bot.botId)
     setSaving(false)
     if (typeof done === 'string') return onClose()
     setError(done.error)
-    setSent(done.unanswered ? responders.waiting(bot?.botId) : undefined)
-  }
-  function onEnter(event: KeyboardEvent<HTMLInputElement>) {
-    if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
-    event.preventDefault()
-    void submit()
+    setSent(done.unanswered ? responders.waiting(bot.botId) : undefined)
   }
   const left = INSTRUCTIONS_MAX - instructions.length
   return createPortal(
     <Modal
       open
-      title={bot ? (unrun ? 'Set up ' + bot.name : 'Edit ' + bot.name) : 'Add a bot to #' + channel.name}
+      title={(unrun ? 'Set up ' : 'Edit ') + bot.name}
       className="group-dialog group-entry group-responder settings-scope"
       closeDisabled={saving}
       onClose={() => {
@@ -290,7 +272,7 @@ export function GroupResponderDialog({
                 'Can’t check who can read its answers right now.'
               ) : (
                 <>
-                  <strong>{audience.everyone ? 'Everyone in the Group' : readerWords(audience, me).replace(/^you/, 'You')}</strong> can read its answers in #
+                  <strong>{audience.everyone ? 'Everyone in the Group' : readerWords(audience, group.myMemberId).replace(/^you/, 'You')}</strong> can read its answers in #
                   {channel.name}, and so can people {channel.isGeneral ? 'who join' : 'added'} later.
                 </>
               )}
@@ -312,26 +294,10 @@ export function GroupResponderDialog({
             disabled={!ready}
             onClick={() => void submit()}
           >
-            {sent ? 'Try again' : !bot ? 'Add bot' : unrun ? 'Set up bot' : bot.state === 'paused' ? 'Save and resume' : 'Save changes'}
+            {sent ? 'Try again' : unrun ? 'Set up bot' : bot.state === 'paused' ? 'Save and resume' : 'Save changes'}
           </button>
         }
       >
-        {!bot && (
-          <label>
-            Name
-            <input
-              ref={nameField}
-              aria-label="Bot name"
-              aria-invalid={!!name && !named}
-              placeholder="e.g. Release helper"
-              value={name}
-              disabled={locked}
-              onChange={(e) => setName(e.target.value)}
-              onKeyDown={onEnter}
-            />
-          </label>
-        )}
-        {!!name && !named && <p role="alert">Choose a name of up to 120 characters.</p>}
         <div className="group-responder-field">
           <span>Model</span>
           <Select
@@ -346,7 +312,7 @@ export function GroupResponderDialog({
         {!models.length ? (
           <p>None of the models on this computer can answer in a Group.</p>
         ) : (
-          bot && !unrun && !picked && <p>The model it used can’t answer here now. Choose another one.</p>
+          !unrun && !picked && <p>The model it used can’t answer here now. Choose another one.</p>
         )}
         <label>
           Instructions (optional)
@@ -365,8 +331,7 @@ export function GroupResponderDialog({
           {left <= 200 && ` ${left} characters left.`}
         </p>
         <p>
-          {bot ? 'Who can ask it is' : 'Nobody can ask it at first. Who can is'} chosen by the Group owner or an admin, under “What it can do” in the
-          list of bots.
+          Who can ask it is chosen by the Group owner or an admin, under “Can use” in its Agent settings.
         </p>
         {error && <p ref={problem} role="alert">{error}</p>}
         <div role="status" className="group-create-status">
@@ -393,7 +358,7 @@ export function useBotSetup(view: GroupView, label = 'Add bot') {
   const items: MenuItem[] = []
   if (canAddBot(view)) {
     if (responders.failed !== 'absent')
-      items.push({ label: 'Create group bot', icon: Bot, locked: locked || !responders.listed, onSelect: () => setSetup({}) })
+      items.push({ label: 'Create group bot', icon: Bot, locked, onSelect: () => setSetup({}) })
     if (own) items.push({ label: 'Add my bot', icon: UserPlus, locked, onSelect: () => openBotSheet({ groupId, add: true }) })
   }
   return {
@@ -408,7 +373,7 @@ export function useBotSetup(view: GroupView, label = 'Add bot') {
     add: canAddBot(view) && (
       <>
         {responders.failed !== 'absent' && (
-          <button className="settings-btn" disabled={busy || !online || !responders.listed} onClick={() => setSetup({})}>
+          <button className="settings-btn" disabled={busy || !online} onClick={() => setSetup({})}>
             {label}
           </button>
         )}
@@ -419,8 +384,9 @@ export function useBotSetup(view: GroupView, label = 'Add bot') {
         )}
       </>
     ),
-    dialog: setup && (
-      <GroupResponderDialog view={view} bot={setup.bot} responders={responders} onClose={end} />
+    dialog: setup && (setup.bot
+      ? <GroupResponderDialog view={view} bot={setup.bot} responders={responders} onClose={end} />
+      : <GroupBotWizard view={view} responders={responders} onClose={end} />
     )
   }
 }

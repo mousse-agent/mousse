@@ -58,8 +58,13 @@ import { PROVIDER_TTS_MAX_CHARS } from '../../shared/voiceModels'
 import type { ExternalEffect, ThreadAction } from '../../shared/threadActions'
 import type { ThreadWorkspaceMetadata } from '../../shared/workspace'
 import type { SpareWorktrees, StorageWorktreeList } from '../../shared/storage'
-import { parsePullRequestReference, sameLinkedPullRequest, type GitPullRequestInfo, type PullRequestDetail, type PullRequestIdentity, type PullRequestMergeMethod, type PullRequestPushTarget, type RepositoryIdentity, type ThreadPullRequestLink } from '../../shared/pullRequests'
+import { COMMIT_SHA } from '../../shared/pullRequestFiles'
+import { parseRepositoryPage, pullRequestIdentityKey, sameLinkedPullRequest, type GitPullRequestInfo, type PullRequestDetail, type PullRequestIdentity, type PullRequestMergeMethod, type PullRequestPushTarget, type RepositoryIdentity, type ThreadPullRequestLink } from '../../shared/pullRequests'
+import type { IssueDetail } from '../../shared/issues'
+import { parsePullRequestChange, type PullRequestChange } from '../../shared/pullRequestChanges'
 import { PULL_REQUEST_EXISTS, PullRequestReadError } from '../git/GitHubCodeHost'
+import { GUIDE_LIMITS } from '../git/pullRequestGuide'
+import { PullRequestChangeError } from '../git/githubChanges'
 import { PullRequestThreadError, PullRequestThreadService } from '../git/PullRequestThreadService'
 import { PullRequestWatchError } from '../git/PullRequestWatchService'
 import type { ChatMessage, FileGrepResponse, FileSearchResponse, FollowedFolder, GitChangesResult, GitCommitSelection, GitHeadsResult, GitIncludeRequest, GitRestoreRevertedResult, GitOperationKind, GitOperationOptions, GitPullStrategy, GitStatusSnapshot, NewThreadChoice, OrchestratorSendInput, OrchestratorSendRequest, ScheduledJob, ScheduledSettings, ScheduledThreadEventTrigger, Thread, ThreadEventKind, ThreadSearchResult } from '../../shared/types'
@@ -132,6 +137,7 @@ import {
   asBoundedInt,
   isObject
 } from './validators'
+import { repositoryListRequest } from './repositoryListParams'
 import { FIRST_SEND_BINDING_CAPABILITY, PROTOCOL_CAPABILITIES, PROTOCOL_METHODS, MMS_PROTOCOL_VERSION } from './types'
 import type { ProtocolEventType } from './types'
 import { imageAt, messagesAfter, messagesBefore, newestPage, withNewestImages, withoutImageBytes, withImageBudget } from './transcriptPaging'
@@ -994,19 +1000,20 @@ const MESSAGE_URL = /https?:\/\/[^\s<>"'`]+/gi
 const URL_TAIL = /[.,;:!?)\]}*_>]+$/
 
 /**
- * Whether a message of the thread links the pull request, in its text or a text part: an address there that parses
- * (`parsePullRequestReference`, as the window parses the link it opens) to the same host, `owner/repo` (any case) and
- * number. A page or comment of it counts; an address whose normalized path names another pull request does not. A routed
- * `pullRequests.view` reads only such a pull request with this computer's GitHub login, so another computer reads
- * nothing through it that the thread does not already point at.
+ * Whether a message of the thread links the pull request or issue, in its text or a text part: an address there that
+ * parses (`parseRepositoryPage`, as the window parses the link it opens) to the same host, `owner/repo` (any case) and
+ * number. A page or comment of it counts; an address whose normalized path names another number does not. The host
+ * numbers both together and sends an issue's address on to the pull request of that number, so either address names it. A
+ * routed `pullRequests.view` or `issues.view` reads only such a one with this computer's GitHub login, so another
+ * computer reads nothing through it that the thread does not already point at.
  */
-async function threadLinksPullRequest(ctx: HandlerContext, threadId: string, identity: PullRequestIdentity): Promise<boolean> {
+async function threadLinksNumber(ctx: HandlerContext, threadId: string, identity: PullRequestIdentity): Promise<boolean> {
   await ctx.mms.threads.warmThread?.(threadId).catch(() => undefined)
   const host = identity.host.toLowerCase()
   const nameWithOwner = identity.nameWithOwner.toLowerCase()
   const names = (text: string) => [...text.matchAll(MESSAGE_URL)].some(([candidate]) => {
-    const parsed = parsePullRequestReference(candidate.replace(URL_TAIL, ''))
-    return parsed?.host === host && parsed.nameWithOwner?.toLowerCase() === nameWithOwner && parsed.number === identity.number
+    const parsed = parseRepositoryPage(candidate.replace(URL_TAIL, ''))
+    return parsed?.host === host && parsed.nameWithOwner.toLowerCase() === nameWithOwner && parsed.number === identity.number
   })
   return ctx.mms.orchestrator.getMessages(threadId).some((message) => replyTexts(message).some(names))
 }
@@ -1121,7 +1128,7 @@ async function openedFile(ctx: HandlerContext, params: Record<string, unknown>, 
       : 'This thread now works in another folder than the one this file was opened from.')
   }
   // Held inside the folder as the window spells it (a tab names its file by that path); used at its real path.
-  return { root, folder, path: requiredContainedPath(ctx, root, params.path) }
+  return { root, folder, path: requiredContainedPath(ctx, root, params.path, 'read', params.contained === true) }
 }
 
 /**
@@ -1283,10 +1290,117 @@ async function readPullRequestDetail(ctx: HandlerContext, root: string, number: 
   try {
     return await ctx.mms.gitService.codeHost.getPullRequestDetail(root, number, { force })
   } catch (error) {
-    const kind = error instanceof PullRequestReadError ? error.kind : 'error'
-    const code = kind === 'not-found' || kind === 'rate-limited' ? PULL_REQUEST_READ_CODES[kind] : 'pull_request_unavailable'
-    throw new DomainRpcError(code, error instanceof Error ? error.message : String(error), { number, reason: kind })
+    throw pullRequestReadFailure(error, number)
   }
+}
+
+function pullRequestReadFailure(error: unknown, number: number): DomainRpcError {
+  const read = error instanceof PullRequestReadError ? error : null
+  const kind = read?.kind ?? 'error'
+  const code = kind === 'not-found' || kind === 'rate-limited' ? PULL_REQUEST_READ_CODES[kind] : 'pull_request_unavailable'
+  return new DomainRpcError(code, error instanceof Error ? error.message : String(error), { number, reason: kind, ...(read?.resetAt ? { resetAt: read.resetAt } : {}) })
+}
+
+/**
+ * The pull request or issue a `pullRequests.view` or `issues.view` names. With a thread (a link in a thread a window of
+ * another computer shows, routed here): only one that thread is linked to or its messages link.
+ */
+async function viewedIdentity(ctx: HandlerContext, params: unknown, what: 'pull request' | 'issue'): Promise<{ identity: PullRequestIdentity; force: boolean }> {
+  const p = isObject(params) ? params : {}
+  rejectUnknownKeys(p, ['threadId', 'host', 'nameWithOwner', 'number', 'force'])
+  const identity = repositoryNumber(p)
+  const threadId = asOptionalString(p.threadId, 256)
+  if (threadId !== undefined && !await threadNames(ctx, threadId, identity))
+    throw new DomainRpcError('pull_request_not_linked', `That thread is not linked to this ${what}, and none of its messages link it.`, { threadId })
+  return { identity, force: asOptionalBoolean(p.force, 'force') === true }
+}
+
+/** Whether the thread is linked to the pull request, or a message of it links the pull request or issue. */
+async function threadNames(ctx: HandlerContext, threadId: string, identity: PullRequestIdentity): Promise<boolean> {
+  const thread = ctx.mms.threads.getThread(threadId)
+  if (!thread) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+  return sameLinkedPullRequest(thread.pullRequest, identity) || threadLinksNumber(ctx, threadId, identity)
+}
+
+/** The pull request or issue a call names by `host`, `nameWithOwner` and `number`. */
+function repositoryNumber(p: Record<string, unknown>): PullRequestIdentity {
+  const host = asString(p.host, 'host', 256).trim().toLowerCase()
+  const nameWithOwner = asString(p.nameWithOwner, 'nameWithOwner', 256).trim()
+  const number = asBoundedInt(p.number, 'number', { min: 1, max: Number.MAX_SAFE_INTEGER })
+  const segments = nameWithOwner.split('/')
+  if (
+    !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?$/i.test(host)
+    || segments.length !== 2
+    || segments.some((segment) => !segment || segment.startsWith('-') || !/^[A-Za-z0-9._-]+$/.test(segment))
+  ) {
+    throw new DomainRpcError('invalid_params', 'host and nameWithOwner must name a valid repository')
+  }
+  return { host, nameWithOwner, number }
+}
+
+/**
+ * The pull request or issue whose page is changed. A window here names it alone. A call for a thread or project (routed
+ * here from another computer) reaches one the thread names, or one of the folder's own repository, as `pullRequests.merge`
+ * and `pullRequests.close` do; nothing else can be changed through this computer's GitHub login.
+ */
+async function changeableIdentity(ctx: HandlerContext, p: Record<string, unknown>): Promise<PullRequestIdentity> {
+  const identity = repositoryNumber(p)
+  const threadId = asOptionalString(p.threadId, 256)
+  const projectId = asOptionalString(p.projectId, 256)
+  if (threadId === undefined && projectId === undefined) return identity
+  if (threadId !== undefined && await threadNames(ctx, threadId, identity)) return identity
+  const repository = await ctx.mms.gitService.codeHost.repositoryIdentity(pullRequestFolder(ctx, p)).catch(() => null)
+  if (repository && sameLinkedPullRequest({ ...repository, number: identity.number }, identity)) return identity
+  throw new DomainRpcError('pull_request_not_linked', 'That is not of this folder’s repository, and the thread does not link it.', { ...(threadId ? { threadId } : { projectId }) })
+}
+
+/**
+ * For a call of another computer: the jobs or runs it names ran for that pull request's newest commit. The host finds them
+ * by the repository alone, so an id could name any workflow of it.
+ */
+async function requireOwnChecks(ctx: HandlerContext, p: Record<string, unknown>, identity: PullRequestIdentity, of: 'job' | 'run', ids: readonly string[]): Promise<void> {
+  if (p.threadId === undefined && p.projectId === undefined) return
+  let asked: string | undefined
+  for (const force of [false, true]) {
+    const { headSha } = await readPullRequestDetailByIdentity(ctx, identity, force)
+    if (headSha === asked) break
+    asked = headSha
+    try {
+      if (await ctx.mms.gitService.codeHost.ranForCommit(identity, headSha, of, ids)) return
+    } catch (error) {
+      throw pullRequestReadFailure(error, identity.number)
+    }
+  }
+  throw new DomainRpcError('pull_request_not_linked', `That check is not of #${identity.number}. Refresh it to see its checks.`, { number: identity.number })
+}
+
+/** Guides being written, by the id the window that asked gave them: Cancel ends one. */
+const guidesWritten = new Map<string, AbortController>()
+
+const PULL_REQUEST_CHANGE_LABELS: Record<PullRequestChange['type'], string> = {
+  labels: 'Change labels',
+  assignees: 'Change assignees',
+  reviewers: 'Change reviewers',
+  text: 'Edit title and description',
+  state: 'Close or reopen',
+  draft: 'Change draft state',
+  'update-branch': 'Update branch',
+  rerun: 'Run checks again',
+  'approve-runs': 'Approve workflow runs',
+  comment: 'Comment',
+  reply: 'Reply',
+  review: 'Send review',
+  edit: 'Edit comment',
+  delete: 'Delete comment',
+  react: 'React',
+  resolve: 'Resolve thread'
+}
+
+const PULL_REQUEST_CHANGE_CODES: Record<PullRequestChangeError['kind'], string> = {
+  access: 'pull_request_no_access',
+  'text-changed': 'pull_request_text_changed',
+  unanswered: 'pull_request_unanswered',
+  failed: 'pull_request_change_failed'
 }
 
 async function readPullRequestDetailByIdentity(
@@ -1301,9 +1415,7 @@ async function readPullRequestDetailByIdentity(
   try {
     return await codeHost.getPullRequestDetailByIdentity(identity, { force })
   } catch (error) {
-    const kind = error instanceof PullRequestReadError ? error.kind : 'error'
-    const code = kind === 'not-found' || kind === 'rate-limited' ? PULL_REQUEST_READ_CODES[kind] : 'pull_request_unavailable'
-    throw new DomainRpcError(code, error instanceof Error ? error.message : String(error), { number: identity.number, reason: kind })
+    throw pullRequestReadFailure(error, identity.number)
   }
 }
 
@@ -1509,7 +1621,7 @@ async function asDomainError<T>(run: () => Promise<T>): Promise<T> {
     if (error instanceof PullRequestThreadError) throw new DomainRpcError(error.code, error.message, error.details)
     if (error instanceof PullRequestReadError) {
       const code = error.kind === 'not-found' || error.kind === 'rate-limited' ? PULL_REQUEST_READ_CODES[error.kind] : 'pull_request_unavailable'
-      throw new DomainRpcError(code, error.message, { reason: error.kind })
+      throw new DomainRpcError(code, error.message, { reason: error.kind, ...(error.resetAt ? { resetAt: error.resetAt } : {}) })
     }
     throw error
   }
@@ -1976,10 +2088,11 @@ async function gitStatusResult(ctx: HandlerContext, root: string, extra: Record<
 /**
  * Which paths a caller may name inside a folder. A call from another of the user's computers holds to what is
  * on disk (links, junctions and short names are resolved, `.git` and hook folders cannot be changed); a window of
- * this computer, and the other callers of this computer, keep to how the path is spelled.
+ * this computer, and the other callers of this computer, keep to how the path is spelled. `contained` holds one of them
+ * to what is on disk too, for a path the person did not choose (`readContained` in the preload).
  */
-function guardFor(ctx: HandlerContext): PathGuard {
-  return ctx.connection?.bridgeCaller ? routedGuard : lexicalGuard
+function guardFor(ctx: HandlerContext, contained = false): PathGuard {
+  return contained || ctx.connection?.bridgeCaller ? routedGuard : lexicalGuard
 }
 
 /** A refusal of the guard is a result with its own code; any other error is left as it is. */
@@ -1987,17 +2100,17 @@ function refusedPath(error: unknown): unknown {
   return error instanceof PathContainmentError ? new DomainRpcError(error.code, error.message) : error
 }
 
-function containedPath(ctx: HandlerContext, root: string, value: unknown, intent: PathIntent = 'read'): string {
+function containedPath(ctx: HandlerContext, root: string, value: unknown, intent: PathIntent = 'read', contained = false): string {
   const path = asOptionalString(value, 4096) ?? ''
   try {
-    return guardFor(ctx).resolve(root, path, intent).relative
+    return guardFor(ctx, contained).resolve(root, path, intent).relative
   } catch (error) {
     throw refusedPath(error)
   }
 }
 
-function requiredContainedPath(ctx: HandlerContext, root: string, value: unknown, intent: PathIntent = 'read'): string {
-  return containedPath(ctx, root, asString(value, 'path', 4096), intent)
+function requiredContainedPath(ctx: HandlerContext, root: string, value: unknown, intent: PathIntent = 'read', contained = false): string {
+  return containedPath(ctx, root, asString(value, 'path', 4096), intent, contained)
 }
 
 function asReviewScope(value: unknown): ReviewScope {
@@ -2303,16 +2416,16 @@ function scheduledJobOptionsDeps(ctx: HandlerContext): ScheduledJobOptionsDeps {
 const FOLDER_METHOD_PREFIXES = ['git.', 'files.', 'workspace.', 'review.', 'actions.', 'pullRequests.', 'publish.', 'skills.']
 const FOLDER_METHODS = new Set([
   'projects.open', 'projects.identity', 'projects.trustGitSettings', 'projects.icon', 'projects.setIcon', 'projects.setPath', 'orchestrator.trustSetupFolder',
-  'thread.mergeBack', 'threads.delete', 'tasks.create',
+  'thread.mergeBack', 'threads.delete', 'tasks.create', 'repository.list',
   'pty.create', 'editor.folder', 'github.cloneRepository', 'github.createRepository', 'mcp.getConfigSources',
   'mcp.listServers', 'mcp.writeCursorConfig', 'storage.worktrees', 'storage.cleanup.run'
 ])
 /**
- * Methods that skip the generic folder wait. The sidebar batch sets its own volume deadlines. `pullRequests.view` reads a
- * pull request by its identity alone; the thread it may name only says which messages must link it, so its project's
- * folder is never waited for.
+ * Methods that skip the generic folder wait. The sidebar batch sets its own volume deadlines. `pullRequests.view` and
+ * `issues.view` read by an identity alone; the thread it may name only says which messages must link it, so its project's
+ * folder is never waited for. Nor is it for a guide, which reads no folder either.
  */
-const FOLDER_FREE_METHODS = new Set(['git.cancelOperation', 'git.heads', 'pullRequests.watchStatus', 'pullRequests.view'])
+const FOLDER_FREE_METHODS = new Set(['git.cancelOperation', 'git.heads', 'pullRequests.watchStatus', 'pullRequests.view', 'issues.view', 'pullRequests.guide', 'pullRequests.cancelGuide'])
 
 function readsFolder(method: string): boolean {
   if (FOLDER_FREE_METHODS.has(method)) return false
@@ -4950,7 +5063,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const parsed = asCreateScheduledJobInput(p.input)
       // A thread-event job runs on the pull request's thread unless another one is chosen.
       const threadEvent = parsed.threadEvent ? threadEventTrigger(ctx, parsed.threadEvent, parsed.schedule) : undefined
-      const input = { ...parsed, threadEvent, ...(threadEvent && !parsed.threadId && !parsed.createThread ? { threadId: threadEvent.threadId } : {}) }
+      const input = { ...parsed, threadEvent, ...(threadEvent && !parsed.threadId && !parsed.newThreadEachRun ? { threadId: threadEvent.threadId } : {}) }
       // The selection is stored as the profile resolves it; a `worktree` workspace names the thread that owns it.
       const checked = checkJobOptions(ctx, input)
       if (input.permissionMode && !opensThreads({ ...input, bot: undefined, threadId: checked.threadId ?? input.threadId })) throw jobRefused(THREAD_JOB_MODE)
@@ -5008,7 +5121,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         ...(patch.prompt !== undefined ? { prompt: patch.prompt } : {}),
         ...(patch.schedule !== undefined ? { schedule: patch.schedule } : {}),
         ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
-        ...(patch.createThread !== undefined ? { createThread: patch.createThread } : {}),
+        ...(patch.newThreadEachRun !== undefined ? { newThreadEachRun: patch.newThreadEachRun } : {}),
         ...(patch.threadId !== undefined || checked.threadId ? { threadId: checked.threadId ?? (patch.threadId === null ? undefined : patch.threadId) } : {}),
         ...(patch.projectId !== undefined ? { projectId: patch.projectId === null ? undefined : patch.projectId } : {}),
         ...(patch.selection !== undefined ? { selection: patch.selection === null ? undefined : checked.selection ?? patch.selection } : {}),
@@ -6273,7 +6386,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         const known = asOptionalString(p.revision, 128)
         const opened = await openedFile(ctx, p, browsedRoot)
         const includeCanonicalPath = isLocalWindow(ctx) && !ctx.connection?.bridgeCaller
-        return { path: opened.path, folder: opened.folder, ...await ctx.mms.fileService.readFileDetails(opened.folder, opened.path, guardFor(ctx), { includeCanonicalPath, maxBytes, known }) }
+        return { path: opened.path, folder: opened.folder, ...await ctx.mms.fileService.readFileDetails(opened.folder, opened.path, guardFor(ctx, p.contained === true), { includeCanonicalPath, maxBytes, known }) }
       })
     }
     case 'files.readAsset': {
@@ -6310,7 +6423,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           const refusal = browsedSaveRefusal(resolve(root, path), dataFolders) ?? browsedSaveRefusal(resolve(folder, path), dataFolders)
           if (refusal) throw new DomainRpcError('path_protected', refusal)
         }
-        const guard = guardFor(ctx)
+        const guard = guardFor(ctx, p.contained === true)
         // For another computer the name as it was asked for, not where it leads: the guard checks both, and a protected
         // name can be a link. A window's name may be a full path through a link, so it is taken inside its folder.
         const name = guard.contained ? asString(p.path, 'path', 4096) : path
@@ -6740,31 +6853,128 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       return { detail }
     }
     case 'pullRequests.view': {
-      const p = isObject(params) ? params : {}
-      rejectUnknownKeys(p, ['threadId', 'host', 'nameWithOwner', 'number', 'force'])
-      const host = asString(p.host, 'host', 256).trim().toLowerCase()
-      const nameWithOwner = asString(p.nameWithOwner, 'nameWithOwner', 256).trim()
-      const number = asBoundedInt(p.number, 'number', { min: 1, max: Number.MAX_SAFE_INTEGER })
-      const segments = nameWithOwner.split('/')
-      if (
-        !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?$/i.test(host)
-        || segments.length !== 2
-        || segments.some((segment) => !segment || segment.startsWith('-') || !/^[A-Za-z0-9._-]+$/.test(segment))
-      ) {
-        throw new DomainRpcError('invalid_params', 'host and nameWithOwner must name a valid repository')
-      }
-      // With a thread (a link in a thread a window of another computer shows, routed here): only a pull request that
-      // thread is linked to or its messages link.
-      const threadId = asOptionalString(p.threadId, 256)
-      if (threadId !== undefined) {
-        const thread = ctx.mms.threads.getThread(threadId)
-        if (!thread) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-        if (!sameLinkedPullRequest(thread.pullRequest, { host, nameWithOwner, number }) && !await threadLinksPullRequest(ctx, threadId, { host, nameWithOwner, number }))
-          throw new DomainRpcError('pull_request_not_linked', 'That thread is not linked to this pull request, and none of its messages link it.', { threadId })
-      }
-      const detail = await readPullRequestDetailByIdentity(ctx, { host, nameWithOwner, number }, asOptionalBoolean(p.force, 'force') === true)
+      const { identity, force } = await viewedIdentity(ctx, params, 'pull request')
+      const detail = await readPullRequestDetailByIdentity(ctx, identity, force)
       notePullRequestStates(ctx, [detail])
       return { detail }
+    }
+    case 'issues.view': {
+      const { identity, force } = await viewedIdentity(ctx, params, 'issue')
+      let issue: IssueDetail | null
+      try {
+        issue = await ctx.mms.gitService.codeHost.getIssueByIdentity(identity, { force })
+      } catch (error) {
+        throw pullRequestReadFailure(error, identity.number)
+      }
+      if (issue) return { issue }
+      const pullRequest = await readPullRequestDetailByIdentity(ctx, identity, force)
+      notePullRequestStates(ctx, [pullRequest])
+      return { pullRequest }
+    }
+    case 'pullRequests.choices': {
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'projectId', 'host', 'nameWithOwner', 'number', 'what'])
+      if (p.what !== 'labels' && p.what !== 'people') throw new DomainRpcError('invalid_params', 'what must be labels or people')
+      const identity = await changeableIdentity(ctx, p)
+      try {
+        return { choices: await ctx.mms.gitService.codeHost.listChoices(identity, p.what) }
+      } catch (error) {
+        throw pullRequestReadFailure(error, identity.number)
+      }
+    }
+    case 'pullRequests.checkLog': {
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'projectId', 'host', 'nameWithOwner', 'number', 'job'])
+      const job = asString(p.job, 'job', 20)
+      if (!/^\d+$/.test(job)) throw new DomainRpcError('invalid_params', 'job is not a job of the host')
+      const identity = await changeableIdentity(ctx, p)
+      await requireOwnChecks(ctx, p, identity, 'job', [job])
+      try {
+        return { log: await ctx.mms.gitService.codeHost.checkLog(identity, job) }
+      } catch (error) {
+        throw pullRequestReadFailure(error, identity.number)
+      }
+    }
+    case 'pullRequests.files':
+    case 'pullRequests.file':
+    case 'pullRequests.commits': {
+      const p = isObject(params) ? params : {}
+      const own = { 'pullRequests.files': ['commit', 'force'], 'pullRequests.file': ['commit', 'headSha', 'file'], 'pullRequests.commits': ['before', 'force'] }[method]
+      rejectUnknownKeys(p, ['threadId', 'projectId', 'host', 'nameWithOwner', 'number', ...own])
+      const sha = (value: unknown, name: string) => {
+        if (typeof value !== 'string' || !COMMIT_SHA.test(value)) throw new DomainRpcError('invalid_params', `${name} must be a full commit hash`)
+        return value
+      }
+      const commit = p.commit === undefined ? {} : { commit: sha(p.commit, 'commit') }
+      const force = asOptionalBoolean(p.force, 'force') === true
+      const file = method === 'pullRequests.file' ? { ...commit, headSha: sha(p.headSha, 'headSha'), path: asString(p.file, 'file', 4096) } : null
+      const before = asOptionalString(p.before, 512)
+      const identity = await changeableIdentity(ctx, p)
+      const { codeHost } = ctx.mms.gitService
+      try {
+        if (file) return { content: await codeHost.readPullRequestFile(identity, file) }
+        if (method === 'pullRequests.files') return { files: await codeHost.listPullRequestFiles(identity, { ...commit, force }) }
+        return { commits: await codeHost.listPullRequestCommits(identity, { ...(before ? { before } : {}), force }) }
+      } catch (error) {
+        throw pullRequestReadFailure(error, identity.number)
+      }
+    }
+    case 'pullRequests.guide': {
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'projectId', 'host', 'nameWithOwner', 'number', 'headSha', 'id'])
+      const identity = repositoryNumber(p)
+      const id = asString(p.id, 'id', 64)
+      const headSha = asString(p.headSha, 'headSha', 64)
+      if (!COMMIT_SHA.test(headSha)) throw new DomainRpcError('invalid_params', 'headSha must be a full commit hash')
+      const { codeHost } = ctx.mms.gitService
+      const stop = new AbortController()
+      guidesWritten.set(id, stop)
+      try {
+        const guide = await ctx.mms.orchestrator.writePullRequestGuide({
+          read: async () => {
+            try {
+              const [{ title, body }, files] = await Promise.all([readPullRequestDetailByIdentity(ctx, identity, false), codeHost.readPullRequestDiff(identity, headSha, GUIDE_LIMITS.file)])
+              return { headSha, title, body, files }
+            } catch (error) {
+              throw error instanceof DomainRpcError ? error : pullRequestReadFailure(error, identity.number)
+            }
+          },
+          projectId: asOptionalString(p.projectId, 256) ?? null,
+          threadId: asOptionalString(p.threadId, 256) ?? null,
+          sessionKey: `pull-request-guide:${pullRequestIdentityKey(identity)}`,
+          signal: AbortSignal.any([stop.signal, ctx.mms.requestShutdownSignal, ...(ctx.connection?.lifetime ? [ctx.connection.lifetime] : [])])
+        })
+        return { guide }
+      } finally {
+        guidesWritten.delete(id)
+      }
+    }
+    case 'pullRequests.cancelGuide': {
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['id'])
+      const writing = guidesWritten.get(asString(p.id, 'id', 64))
+      writing?.abort()
+      return { cancelled: writing !== undefined }
+    }
+    case 'pullRequests.change': {
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'projectId', 'host', 'nameWithOwner', 'number', 'kind', 'change'])
+      if (p.kind !== undefined && p.kind !== 'issue') throw new DomainRpcError('invalid_params', 'kind must be issue')
+      const kind = p.kind === 'issue' ? 'issue' : 'pull'
+      let change: PullRequestChange
+      try {
+        change = parsePullRequestChange(p.change, kind)
+      } catch (error) {
+        throw new DomainRpcError('invalid_params', error instanceof Error ? error.message : String(error))
+      }
+      const identity = await changeableIdentity(ctx, p)
+      if (change.type === 'rerun' || change.type === 'approve-runs') await requireOwnChecks(ctx, p, identity, change.type === 'rerun' && change.what === 'job' ? 'job' : 'run', change.ids)
+      try {
+        return { changed: await ctx.mms.gitService.codeHost.changeByIdentity(identity, kind, change, gitUserAction(ctx, PULL_REQUEST_CHANGE_LABELS[change.type])) }
+      } catch (error) {
+        const code = PULL_REQUEST_CHANGE_CODES[error instanceof PullRequestChangeError ? error.kind : 'failed']
+        throw new DomainRpcError(code, error instanceof Error ? error.message : String(error), { number: identity.number })
+      }
     }
     case 'pullRequests.draft': {
       const p = isObject(params) ? params : {}
@@ -6909,6 +7119,15 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const pullRequests = await asDomainError(() => ctx.mms.gitService.codeHost.listPullRequests(root, { ...(limit !== undefined ? { limit } : {}), force: asOptionalBoolean(p.force, 'force') === true }))
       return { pullRequests }
     }
+    case 'repository.list': {
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'projectId', 'kind', 'filter', 'rows', 'more', 'force'])
+      const request = repositoryListRequest(p)
+      const root = pullRequestFolder(ctx, p)
+      const list = await asDomainError(() => ctx.mms.gitService.codeHost.readRepositoryList(root, request, { force: asOptionalBoolean(p.force, 'force') === true }))
+      notePullRequestStates(ctx, Object.values(list.parts).flatMap(({ rows }) => rows.filter((row) => row.kind === 'pull')))
+      return { list }
+    }
     case 'pullRequests.resolve': {
       // What a pasted number, URL or `gh pr checkout` command names, read in full, before a thread is started from it.
       const p = isObject(params) ? params : {}
@@ -6972,12 +7191,12 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       return { thread, threads: listedThreadsFor(ctx, threads), version }
     }
     case 'pullRequests.watch': {
-      // Turns a thread's watch of its pull request off, or on to notify (a line in the thread). A watch never wakes the agent.
+      // Turns a thread's watch of its pull request off, or on to notify (a line in the thread) or to wake its agent.
       const p = isObject(params) ? params : {}
       rejectUnknownKeys(p, ['threadId', 'watch', 'number'])
       const threadId = asString(p.threadId, 'threadId', 256)
       const mode = asString(p.watch, 'watch', 16)
-      if (mode !== 'off' && mode !== 'notify') throw new DomainRpcError('invalid_params', 'watch must be off or notify')
+      if (mode !== 'off' && mode !== 'notify' && mode !== 'wake') throw new DomainRpcError('invalid_params', 'watch must be off, notify or wake')
       const number = asOptionalBoundedInt(p.number, 'number', { min: 1, max: Number.MAX_SAFE_INTEGER })
       if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
       ctx.mms.threads.assertThreadAdmission(threadId)

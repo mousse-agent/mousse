@@ -91,6 +91,7 @@ export const ROUTED_KEY_RULE = Object.freeze({
     'forkThreadId',
     'forkedFromThreadId',
     'ownerThreadId',
+    'ownThreadId',
     'workspaceThreadId',
     'createdByThreadId',
     'liveThreadId',

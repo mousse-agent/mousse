@@ -645,7 +645,7 @@ export class ToolRegistry {
   /**
    * A tool as a bot's thread lists it (`asBotTool`). A thread tool with variants that are the bot's own (its work, its
    * work's subagents: S7d4a) says what each does and how a call is that variant, after its own text when the turn holds
-   * the tool itself; one entry per variant, the one the turn is offered (`variantOf`).
+   * the tool itself; one entry per variant, the one the turn is offered (`variantOf`). It is loaded in full when one of them is.
    */
   asBotListed(tool: MousseTool, listing: ToolListing, turn?: AppToolTurn): MousseTool {
     const parts = new Map<string, { variant: MousseTool; fixes: Record<string, unknown> }>()
@@ -659,7 +659,9 @@ export class ToolRegistry {
     if (!parts.size) return own
     const holdsOwn = listsTool(tool, listing)
     const description = [...(holdsOwn ? [own.description] : []), ...[...parts].map(([says, { variant }]) => `With ${says}: ${variant.description}`)].join('\n\n')
-    return { ...own, description, inputSchema: botVariantsSchema(holdsOwn ? own.inputSchema : undefined, [...parts.values()]) }
+    const inputSchema = botVariantsSchema(holdsOwn ? own.inputSchema : undefined, [...parts.values()])
+    if (tool.name === 'thread_create' && !turn?.bot?.workerChoice) delete (inputSchema.properties as JsonSchema).worker
+    return { ...own, description, inputSchema, ...([...parts.values()].some(({ variant }) => variant.alwaysLoad) ? { alwaysLoad: true as const } : {}) }
   }
 
   /**

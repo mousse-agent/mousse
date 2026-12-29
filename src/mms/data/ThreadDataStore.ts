@@ -130,6 +130,8 @@ interface ThreadMeta {
   accessCeiling?: AgentAccessLevel
   workspaceBinding?: SubagentWorkspaceBinding
   scheduledJobId?: string
+  /** See `Thread.archiveAfterRun`. */
+  archiveAfterRun?: true
   /** Opt-in isolated git worktree. OFF by default; undefined treated as false. */
   worktreeEnabled?: boolean
   /** See `Thread.worktreeStartSha`. */
@@ -1134,7 +1136,7 @@ export class ThreadDataStore extends EventEmitter {
 
   /**
    * `lineage`, `modelOverride`, `workspaceBinding` and `scheduledJobId` are written with the first
-   * `meta.json`, so a subagent or a scheduled per-run thread never exists without them. `ownerThreadId` makes the new thread owned by that thread in
+   * `meta.json`, so a subagent or an automation's thread never exists without them. `ownerThreadId` makes the new thread owned by that thread in
    * the lifecycle store: trashing, restoring or purging the owner takes this thread along.
    */
   createThread(
@@ -1171,7 +1173,10 @@ export class ThreadDataStore extends EventEmitter {
       answeredAs?: Thread['answeredAs']
       /** See `Thread.hidden`. */
       hidden?: boolean
+      /** See `Thread.scheduledJobId`. */
       scheduledJobId?: string
+      /** A thread an automation makes for one run: it goes to Archived after it (`Thread.archiveAfterRun`). */
+      archiveAfterRun?: boolean
       /** See `Thread.runsOn`: a remote subagent's stand-in. */
       runsOn?: ThreadRunsOn
       /** See `Thread.native`: a native helper's watch-only mirror. */
@@ -1214,6 +1219,7 @@ export class ThreadDataStore extends EventEmitter {
     meta.settingsRevision = 0
     if (opts?.workspaceBinding) meta.workspaceBinding = structuredClone(opts.workspaceBinding)
     if (opts?.scheduledJobId) meta.scheduledJobId = opts.scheduledJobId
+    if (opts?.archiveAfterRun === true) meta.archiveAfterRun = true
     if (opts?.runsOn) meta.runsOn = structuredClone(opts.runsOn)
     if (opts?.native) meta.native = structuredClone(opts.native)
     if (opts?.localOnly === true || opts?.incognito === true) meta.localOnly = true
@@ -1926,6 +1932,7 @@ export class ThreadDataStore extends EventEmitter {
     const now = new Date().toISOString()
     const updated = this.writeThreadMeta(thread, (base) => {
       const next: Thread = { ...base, updatedAt: now }
+      delete next.archiveAfterRun
       if (archived) {
         next.archivedAt = now
         delete next.pinnedAt
@@ -1941,6 +1948,28 @@ export class ThreadDataStore extends EventEmitter {
     return updated
   }
 
+  /**
+   * Whether the thread goes to Archived after an automation's run on it (`Thread.archiveAfterRun`). On wakes an archived
+   * thread for the run, in the same write, so a crash never leaves it open without saying where it came from.
+   */
+  setArchiveAfterRun(id: string, on: boolean): void {
+    const thread = this.getThread(id)
+    if (!thread || (on ? !thread.archivedAt : !thread.archiveAfterRun)) return
+    const updated = this.writeThreadMeta(thread, (base) => {
+      const next: Thread = { ...base }
+      if (on) {
+        delete next.archivedAt
+        next.archiveAfterRun = true
+      } else {
+        delete next.archiveAfterRun
+      }
+      return next
+    })
+    if (!updated.projectId) this.updateStandaloneIndexEntry(updated)
+    this.patchListCache(updated)
+    this.emit('list-changed', { id })
+  }
+
   setThreadPinned(id: string, pinned: boolean): Thread {
     const thread = this.getThread(id)
     if (!thread) {
@@ -1952,6 +1981,7 @@ export class ThreadDataStore extends EventEmitter {
       const next: Thread = { ...base, updatedAt: now }
       if (pinned) next.pinnedAt = now
       else delete next.pinnedAt
+      if (pinned) delete next.archiveAfterRun
       return next
     })
 
@@ -2185,7 +2215,8 @@ export class ThreadDataStore extends EventEmitter {
    */
   transcriptStamp(id: string): string | undefined {
     const threadDir = this.getThreadDir(id)
-    return threadDbStampOf(threadDir)
+    // The first read after a clean shutdown can create an empty WAL without changing the transcript.
+    return threadDbStampOf(threadDir, { ignoreEmptyWal: true })
   }
 
   /**

@@ -1125,9 +1125,15 @@ describe('CodexAdapter', () => {
       const codex = serviceOn(replay, server.pid!)
       const adapter = recordingEnds(new CodexAdapter(() => codex), codex)
       await expect(adapter.startTurn(input({ signal: controller.signal }), recordingSink(), control(), host())).rejects.toThrow('stopped by the user')
+      // Its turn is over, but its command runs on: no other work may start on the thread. Another thread has nothing here.
+      expect(adapter.threadQuiet('thread-1')).toBe(false)
+      expect(adapter.threadQuiet('thread-2')).toBe(true)
       const stoppedAt = Date.now()
-      expect(await adapter.stopThread('thread-1')).toBe('stopped')
+      const stopping = adapter.stopThread('thread-1')
+      expect(adapter.threadQuiet('thread-1')).toBe(false)
+      expect(await stopping).toBe('stopped')
       expect(Date.now() - stoppedAt).toBeLessThan(STOP_GRACE_MS + 2_000)
+      await vi.waitFor(() => expect(adapter.threadQuiet('thread-1')).toBe(true))
       expect(alive(shell)).toBe(false)
       expect(alive(server.pid!)).toBe(true)
       await replay.idle()
@@ -1160,6 +1166,16 @@ describe('CodexAdapter', () => {
       await expect(adapter.startTurn(input({ signal: controller.signal }), recordingSink(), control(), host())).rejects.toThrow('stopped by the user')
       await expect(adapter.stopThread('thread-1')).rejects.toThrow(`Codex's command ${COMMAND} (process 4242) could not be stopped`)
       expect(stopCommands).toHaveBeenCalledWith([server.pid], [COMMAND], { list: expect.any(Function) })
+      // Nothing more is known to run, but the command was never seen to end: the thread is not quiet again.
+      await replay.idle()
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(adapter.threadQuiet('thread-1')).toBe(false)
+      expect(adapter.threadQuiet('thread-2')).toBe(true)
+      // While a replaced app-server is still closing, it can't tell for the others.
+      ;(codex as unknown as { processes: Set<unknown> }).processes.add({ conn: {} })
+      expect(adapter.threadQuiet('thread-1')).toBe(false)
+      expect(adapter.threadQuiet('thread-2')).toBeUndefined()
+      ;(codex as unknown as { processes: Set<unknown> }).processes.clear()
     })
 
     it('waits for a command Codex ends itself and kills nothing', async () => {

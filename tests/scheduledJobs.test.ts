@@ -398,55 +398,6 @@ describe('ScheduledJobService stop + startup reconcile', () => {
     void runs
   })
 
-  it('a result delivered before a crash that left the occurrence unrecorded is delivered once', async () => {
-    const config = MousseConfigStore.loadProfile(tempHome)
-    const store = new ScheduledJobStore(config)
-    const projects = new ProjectManager()
-    const threads = new ThreadDataStore(projects)
-    const target = threads.createThread('Digest target')
-    const job = store.createJob({ name: 'Digest', prompt: '/digest', schedule: { kind: 'interval', minutes: 10 }, threadId: target.id })
-    const newThread = store.createJob({ name: 'Report', prompt: '/report', schedule: { kind: 'interval', minutes: 10 }, createThread: true })
-    for (const id of [job.id, newThread.id]) store.updateJob(id, { nextRunAt: '2000-01-01T00:00:00.000Z', state: 'scheduled' })
-    // A workflow's result: Mousse writes it, the run did not.
-    const service = new ScheduledJobService({ runIsolated: async () => ({ text: 'Numbers are up.', silent: false, threadId: 'workflow-thread' }) }, store, threads, projects)
-    const execute = (claimed: ScheduledJob) => (service as unknown as { executeJob: (j: ScheduledJob) => Promise<void> }).executeJob(claimed)
-    const reports = () => threads.listAllThreads().filter((thread) => thread.name === 'Scheduled: Report')
-
-    // The process dies after the result is written and before the occurrence is recorded.
-    const claims = store.claimDueJobs(new Date('2026-01-01T00:00:00.000Z'))
-    const markJobRun = vi.spyOn(store, 'markJobRun').mockImplementation(() => { throw new Error('process died') })
-    for (const claimed of claims) await execute(claimed).catch(() => undefined)
-    markJobRun.mockRestore()
-    expect(threads.loadThreadData(target.id).messages).toHaveLength(1)
-    expect(reports()).toHaveLength(1)
-
-    // The same occurrence is delivered again on recovery: nothing is written twice.
-    for (const claimed of claims) await execute(claimed)
-    const delivered = threads.loadThreadData(target.id).messages
-    expect(delivered.map((message) => message.content)).toEqual(['[Scheduled: Digest]\n\nNumbers are up.'])
-    // It links to the thread the workflow ran on.
-    expect(delivered[0]).toMatchObject({ scheduledRun: { jobId: job.id, threadId: 'workflow-thread' } })
-    expect(reports()).toHaveLength(1)
-    expect(threads.loadThreadData(reports()[0]!.id).messages.map((message) => message.content)).toEqual(['Numbers are up.'])
-    expect(store.getJob(job.id)?.runHistory).toHaveLength(1)
-  })
-
-  it('a workflow result for a job whose project was removed is kept on a thread outside any project', async () => {
-    const config = MousseConfigStore.loadProfile(tempHome)
-    const store = new ScheduledJobStore(config)
-    const projects = new ProjectManager()
-    const threads = new ThreadDataStore(projects)
-    const job = store.createJob({ name: 'Orphan', prompt: '/report', schedule: { kind: 'interval', minutes: 10 }, createThread: true, projectId: 'removed-project' })
-    store.updateJob(job.id, { nextRunAt: '2000-01-01T00:00:00.000Z', state: 'scheduled' })
-    const service = new ScheduledJobService({ runIsolated: async () => ({ text: 'Report text.', silent: false }) }, store, threads, projects)
-    const [claimed] = store.claimDueJobs(new Date('2026-01-01T00:00:00.000Z'))
-    await (service as unknown as { executeJob: (j: ScheduledJob) => Promise<void> }).executeJob(claimed!)
-    const result = threads.listAllThreads().find((thread) => thread.name === 'Scheduled: Orphan')
-    expect(result?.projectId).toBeUndefined()
-    expect(threads.loadThreadData(result!.id).messages.map((message) => message.content)).toEqual(['Report text.'])
-    expect(store.getJob(job.id)?.runHistory?.at(-1)).toMatchObject({ status: 'ok' })
-  })
-
   it('stale finisher produces no thread append and no job-state overwrite', async () => {
     const config = MousseConfigStore.loadProfile(tempHome)
     const store = new ScheduledJobStore(config)
@@ -912,38 +863,18 @@ describe('ScheduledJobService concurrency and occurrences', () => {
     })
   })
 
-  describe('a job whose thread is gone', () => {
-    const withThreads = (runIsolated: ScheduledJobRunner['runIsolated']) => {
-      const threads = new ThreadDataStore(new ProjectManager())
-      const service = new ScheduledJobService({ runIsolated }, store, threads)
-      services.push(service)
-      return { service, threads }
-    }
-
-    it('pauses a job bound to an archived thread, and a job whose creator thread was deleted', async () => {
-      const runner = vi.fn(async () => ({ text: 'ran', silent: false, transcriptWritten: true }))
-      const { service, threads } = withThreads(runner)
-      const archivedThread = threads.createThread('Archived')
-      threads.setThreadArchived(archivedThread.id, true)
-      const live = threads.createThread('Alive')
-      const archived = due('Archived target', { threadId: archivedThread.id })
-      const orphan = due('Orphaned', { createdBy: { threadId: 'deleted-thread' } })
-      const fine = due('Fine', { createdBy: { threadId: live.id } })
-      // An agent on another computer made it from a thread there, which this computer does not keep (#2202).
-      const remote = due('Made from another computer', { createdBy: { threadId: 'nod_11111111111111111111111111:far-thread', node: 'nod_11111111111111111111111111' } })
-      service.start()
-      await vi.waitFor(() => expect(store.getJob(fine.id)?.lastStatus, store.getJob(fine.id)?.lastError).toBe('ok'))
-      await vi.waitFor(() => expect(store.getJob(remote.id)?.lastStatus, store.getJob(remote.id)?.lastError).toBe('ok'))
-      await vi.waitFor(() => {
-        expect(store.getJob(archived.id)?.state).toBe('paused')
-        expect(store.getJob(orphan.id)?.state).toBe('paused')
-      })
-      expect(store.getJob(archived.id)?.pausedReason).toBe('Its thread was archived')
-      expect(store.getJob(orphan.id)?.pausedReason).toBe('The thread that created it was deleted')
-      // The live creator's job and the one made from another computer ran; the others did not.
-      expect(runner).toHaveBeenCalledTimes(2)
-      expect(store.getJob(remote.id)?.state).not.toBe('paused')
-    })
+  // An agent on another computer made it from a thread there, which this computer does not keep (#2202).
+  it('runs a job whose creator thread was deleted, or is on another computer', async () => {
+    const runner = vi.fn(async () => ({ text: 'ran', silent: false, transcriptWritten: true }))
+    const service = new ScheduledJobService({ runIsolated: runner }, store, new ThreadDataStore(new ProjectManager()))
+    services.push(service)
+    const made = [
+      due('Orphaned', { createdBy: { threadId: 'deleted-thread' } }),
+      due('Made from another computer', { createdBy: { threadId: 'nod_11111111111111111111111111:far-thread', node: 'nod_11111111111111111111111111' } })
+    ]
+    service.start()
+    await vi.waitFor(() => expect(made.map((job) => store.getJob(job.id)?.lastStatus)).toEqual(['ok', 'ok']))
+    expect(made.map((job) => store.getJob(job.id)?.state)).not.toContain('paused')
   })
 
   it('hands the mode of the threads a job opens, and its name, to the run', async () => {

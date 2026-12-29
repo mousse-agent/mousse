@@ -9,7 +9,7 @@ import { entriesOf, modelsNamedBy, namedOn, ownerNamesModel, pickReasonText, pla
 import type { BotModelOption, BotWorkChoices } from '../../../../shared/bots/personal/methods'
 import { BOT_CARD_TOOL, BOT_IMAGE_TOOL, BOT_MCP_LIST_TOOL, BOT_OWNER_NAME_TOOL, BOT_PROFILE_TOOL, BOT_QUESTION_ANSWER_TOOL, BOT_QUESTION_TOOL, BOT_QUESTION_WITHDRAW_TOOL } from '../../../../shared/bots/personal/manifest'
 import type { BotSubagentView } from '../../../../shared/bots/personal/authority'
-import { DEFAULT_ANSWER_AFTER_MINUTES, MAX_CHOICE_DETAIL_CHARS, MAX_CHOICE_LABEL_CHARS, MAX_FOLLOW_UP_MINUTES, MAX_QUESTION_CHARS, MAX_QUESTION_CHOICES, MAX_RESTART_CHOICE_JOBS, MIN_FOLLOW_UP_MINUTES, MIN_QUESTION_CHOICES, QUESTION_NOT_OFFERED_TEXT, questionAsksOf } from '../../../../shared/bots/personal/questions'
+import { BOT_QUESTION_GUIDANCE, DEFAULT_ANSWER_AFTER_MINUTES, MAX_CHOICE_DETAIL_CHARS, MAX_CHOICE_LABEL_CHARS, MAX_FOLLOW_UP_MINUTES, MAX_QUESTION_CHARS, MAX_QUESTION_CHOICES, MAX_RESTART_CHOICE_JOBS, MIN_FOLLOW_UP_MINUTES, MIN_QUESTION_CHOICES, QUESTION_NOT_OFFERED_TEXT, questionAsksOf } from '../../../../shared/bots/personal/questions'
 import { cardOf, MAX_CARD_TITLE_CHARS, MAX_CHECKLIST_ITEMS, MAX_CHECKLIST_TEXT_CHARS, MAX_FACT_LABEL_CHARS, MAX_FACT_ROWS, MAX_FACT_VALUE_CHARS, MAX_GALLERY_CAPTION_CHARS, MAX_GALLERY_FILES, MAX_PROGRESS_LABEL_CHARS, MAX_PROGRESS_NOTE_CHARS } from '../../../../shared/bots/personal/cards'
 import { shortModelName } from '../../../../shared/modelNames'
 import { botScheduleLabel } from '../../../../shared/scheduleLabel'
@@ -145,7 +145,7 @@ const questionFields = {
 export const BOT_TOOLS: Tool[] = [
   {
     name: 'permission_ask',
-    description: 'Ask your owner for a permission you do not have, in one plain sentence. Ask as soon as you need it; never ask the owner whether to ask. In the chat, the owner answers after your message and you continue then. In a run, carry on without it and say in your report what you skipped.',
+    description: 'Request one missing permission with a brief reason. In the chat, the owner answers after your message and you continue then. In a run, carry on without it and say in your report what you skipped.',
     parameters: Type.Object({
       permission: PERMISSION,
       reason: Type.String({ description: 'Why you need it, in one or two sentences for the owner.' })
@@ -228,10 +228,11 @@ export const BOT_TOOLS: Tool[] = [
   },
   {
     name: 'work_start',
-    description: "Your own work beside the chat, not a thread your owner opens: start the remaining work, with the whole task in brief. Pass what is already known, the owner's constraints, what still needs doing, and what the final answer needs. Work sees your memory but not this chat. Separate asks can run at once. Check an uncertain start with its existing ask. The owner can see work in activity.",
+    description: "Your own work beside the chat, not a thread your owner opens: start the remaining work. It reads your memory, the recent chat and your owner's message itself. Separate asks can run at once. Check an uncertain start with its existing ask. Your owner sees progress in activity and the report in chat.",
     parameters: Type.Object({
       title: Type.String({ description: 'A few words the owner will recognise, like "Vacuum comparison".' }),
-      brief: Type.String({ description: 'The whole task, standing on its own.' }),
+      brief: Type.Optional(Type.String({ description: 'Leave out unless there is something it can\'t see in the chat, such as what you just looked up; never requirements of your own. In work, a schedule or a turn your owner didn\'t start: the whole request.' })),
+      worker: Type.Optional(Type.String({ description: 'A related prior workId to reuse if idle, or "fresh" for separate work.' })),
       ask: Type.Optional(Type.String({ description: 'The saved ask this work is for; left out, Mousse saves one.' })),
       retryFrom: Type.Optional(Type.String({ description: 'The previous attempt ID when the owner asks to retry after it ended.' })),
       model: Type.Optional(Type.Object({
@@ -292,7 +293,7 @@ export const BOT_TOOLS: Tool[] = [
   },
   {
     name: 'work_note',
-    description: 'When the owner adds to or changes something you are working on (running or waiting; its id is in thread_list with scope "bot_work"), give it to that work as a note (intent "note", runId): you take it into account there and your report leads with what changed. If their words could fit more than one piece of work, ask them which first. If they changed the task entirely, stop the work and start new work instead. Its answer says what is now true, in words you can tell the owner as your own.',
+    description: 'Pass an addition or correction from the owner to the matching running or waiting work. Use its runId from thread_list with scope "bot_work". The result says what changed.',
     parameters: Type.Object({
       runId: Type.String({ description: 'The work\'s id.' }),
       content: Type.String({ description: 'What the owner added, standing on its own, as you will follow it ("Use the browser tab that is already open").' })
@@ -375,7 +376,7 @@ export const BOT_TOOLS: Tool[] = [
   },
   {
     name: BOT_QUESTION_TOOL,
-    description: `Ask your owner a question they answer with a tap: ${MIN_QUESTION_CHOICES} to ${MAX_QUESTION_CHOICES} short choices (or yesNo), and "Other…" so they can write their own answer. To ask several things at once, give questions, each with its own choices; they show together, numbered, in one message. Ask only when the answer changes something costly or hard to undo, never to confirm what your owner just said. Settle a minor choice yourself and say what you picked. For a permission use permission_ask. Ask as yourself, in the first person. It returns the question's id (questionIds for several): question_withdraw takes one back when you no longer need it. An open question stays open, with its buttons, whatever else your owner writes or answers: don't ask it again. In the chat it ends your reply, in the same message: don't repeat the question in your reply, and end your turn; their answer comes as their next message. In work it reaches them at once. By default your work waits for the answers: end your turn, and you carry on in this thread once every question is answered. Wait when nothing useful can happen without them. When you can carry on with other parts of the job meanwhile, set wait to false: keep working, and each answer reaches you as a note naming its question (or carries your work on in this thread if your turn ended first); don't do the part that needs it until then. Your owner may skip it: then you carry on without their answer (or with your default). Only for a minor choice that is easy to undo, you may name a default, one of your choices: if they skip it, or haven't answered within after minutes, you go with it and say so. Never default on anything that spends money, can't be undone, or speaks for your owner.`,
+    description: `${BOT_QUESTION_GUIDANCE} Give ${MIN_QUESTION_CHOICES} to ${MAX_QUESTION_CHOICES} choices or yesNo. Group related questions with questions. In chat the question ends your reply, so end your turn without repeating it. In work use wait: false to continue independent steps. Use question_withdraw with the returned id (questionIds for several) if a question becomes unnecessary. Never repeat an open question. If skipped, continue without the answer. Only default to a reversible minor choice that costs nothing and doesn't speak for your owner. Say when you used it.`,
     parameters: Type.Object({
       question: Type.Optional(Type.String({ description: `The question, at most ${MAX_QUESTION_CHARS} characters. It must read on its own: the owner may see it in a notification. Leave it out when you give questions.` })),
       ...questionFields,
@@ -659,9 +660,9 @@ function workTitleOf(call: BotCall, workId: string): string | undefined {
 /**
  * `work_note`'s answer to the chat: what is now true and when, said to the bot as its own doing, so what it tells the
  * owner is in the first person ("I'll use that tab from here on") rather than about a job that "knows" something. A
- * note that came too late, or to work that stopped part-way, says so, and offers to do the job again.
+ * late note never restarts the job.
  */
-export function workNoteAnswer(outcome: 'now' | 'after_compaction' | 'step_end' | 'start' | Exclude<BotWorkNoteOutcome, 'noted' | 'not_found'>, note: string, title?: string, options?: { fromOwner?: boolean }): string {
+export function workNoteAnswer(outcome: 'now' | 'after_compaction' | 'step_end' | 'start' | Exclude<BotWorkNoteOutcome, 'noted' | 'not_found'>, note: string, title?: string, options?: { fromOwner?: boolean; worker?: string }): string {
   const job = title ? `"${title}"` : 'that job'
   // A turn the owner did not start (a job notice, a wake): the update is the bot's own, and the owner is not waiting on a
   // promise about it. Their report comes from the work itself.
@@ -690,7 +691,9 @@ export function workNoteAnswer(outcome: 'now' | 'after_compaction' | 'step_end' 
     case 'after_compaction': return `In a few minutes, once you've caught up on ${job}, you also do this there: ${said} ${speak}, and that it's in a few minutes ("In a few minutes I'll …").`
     case 'step_end': return `As soon as the step you're on in ${job} ends, you also do this there: ${said} ${speak}, and that it's once this step is done ("As soon as I've finished this step, I'll …").`
     case 'start': return `When you start on ${job} (or carry on with it), you also do this: ${said} ${speak} ("I'll … when I get to it").`
-    case 'ended': return `You had already finished ${job} before the owner said this, so it was not used. Tell them so as yourself, and offer to do it again with this ("I'd already finished it; want me to do it again with that?").`
+    case 'ended': return `${job} already ended. The note had no effect.` + (options?.worker
+      ? ` If the owner requested related work, thread_create (kind "subagent") with worker="${options.worker}" can reuse the worker if available.`
+      : '')
     case 'waiting': return `${job} carries on by itself when its time or event comes; stop it if it is no longer needed.`
     case 'other_starter': return `Mousse can't tell which device ${job} came from, so this was not added. Start a new piece of work for it.`
     case 'held': return `You stopped part-way on ${job} and it can't go on as it is, so this can't be used there. Tell them so as yourself, and offer to stop it and start again with this.`
@@ -700,7 +703,7 @@ export function workNoteAnswer(outcome: 'now' | 'after_compaction' | 'step_end' 
 }
 
 /** A tool's common shape: listed and offered on bot activation threads only. */
-function ownTool(tool: Tool, deps: (() => BotAppToolDeps | undefined) | undefined, part: Pick<MousseTool, 'class' | 'describe' | 'handler'>): MousseTool {
+function ownTool(tool: Tool, deps: (() => BotAppToolDeps | undefined) | undefined, part: Pick<MousseTool, 'class' | 'describe' | 'handler' | 'alwaysLoad'>): MousseTool {
   return {
     name: tool.name,
     description: tool.description,
@@ -995,13 +998,15 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
     }),
     ownTool(byName.get('work_start')!, deps, {
       class: 'mutation',
+      // A lookup before each hand-off costs a model call, while writing the file in the chat costs none.
+      alwaysLoad: true,
       describe: () => 'Start work',
       handler: async (args, ctx) => {
         const call = botCall(deps, ctx)
         if (isOutcome(call)) return call
         const brief = typeof args.brief === 'string' ? args.brief.trim().slice(0, MAX_WORK_BRIEF_CHARS) : ''
-        if (!brief) return error('Work needs a brief that stands on its own.')
         const title = typeof args.title === 'string' ? args.title : ''
+        if (!title.trim() && !brief) return error('Work needs a title.')
         // A model for this work alone, one of the choices now: in a chat turn the owner's own message started, or a turn
         // that carries on their request (a wake, a notice, work, a schedule: `mayPickWorkModel`). Outside input (another
         // bot's message, a webhook request) never moves work to another model.
@@ -1020,16 +1025,19 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         // A custom slot needs no words of the owner's: the owner set it up for jobs like this. The engine checks it is one.
         if (args.slot !== undefined && args.slot !== null && typeof args.slot !== 'string') return error('slot is the name of one of the owner\'s custom slots.')
         const slot = typeof args.slot === 'string' ? args.slot : undefined
+        const worker = typeof args.worker === 'string' ? args.worker.trim() : undefined
+        if (args.worker != null && (!ctx.turn.bot?.workerChoice || !worker || (worker !== 'fresh' && !/^act_[a-zA-Z0-9_-]{1,80}$/.test(worker))))
+          return error('Choose a prior workId or "fresh" only when worker is available in the owner chat.')
         // MCP assigns fresh call ids, and a restarted chat gets a new dispatch. Request identity belongs to the
         // whole chat activation instead; include every choice that can change which work the owner asked for.
         const requestKey = createHash('sha256').update(JSON.stringify([
           title, brief,
           model ? [model.pick.instanceId, model.pick.model, model.pick.effort ?? null] : null,
-          slot ?? null
+          slot ?? null, ...(worker ? [worker] : [])
         ])).digest('hex')
         try {
           const host = call.deps.host
-          const request = { title, brief, ...(model ? { model } : {}), ...(slot !== undefined ? { slot } : {}) }
+          const request = { title, brief, ...(worker ? { worker } : {}), ...(model ? { model } : {}), ...(slot !== undefined ? { slot } : {}) }
           const launch = host.ownerAsks?.reserve(call.botId, call.activationId, ctx.caller.threadId, {
             kind: 'work', destination: 'bot', payload: request,
             ask: typeof args.ask === 'string' ? args.ask : undefined,
@@ -1043,14 +1051,15 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
             ...(launch?.payload ?? request), key: launch?.key ?? `${call.activationId}:${requestKey}`
           })
           if (launch && !replay) host.ownerAsks?.settle(call.botId, call.activationId, launch, { workId: started.workId })
-          const where = model ? ` It runs on ${model.name.name} on ${model.name.entry}${model.name.effort ? `, ${model.name.effort} reasoning` : ''}, for this work only.` : ''
+          const chosen = started.model ?? (launch?.payload ?? request).model?.name
+          const where = chosen ? ` It runs on ${chosen.name} on ${chosen.entry}${chosen.effort ? `, ${chosen.effort} reasoning` : ''}, for this work only.` : ''
           const note = started.status === 'ended'
             ? 'This work already ended; nothing new was started. thread_list with scope "bot_work" has its result.'
             : started.status === 'queued'
               ? `${started.replayed ? 'This work is already queued; nothing new was started. ' : ''}You start on it when there is room, after: ${started.ahead.join('; ')}. It appears in the activity view.`
               : started.replayed
                 ? 'This work is already in progress; nothing new was started. It appears in the activity view.'
-                : 'Work started beside the chat and its result will come back when ready. If you have no separate answer or question for the owner, end this turn with exactly [SILENT]. The activity view already shows the work.'
+                : 'Work started. Its report goes directly to the chat.'
           const result = { ...withRunId(started), ...(launch ? { ask: launch.ask, attempt: launch.key } : {}), note: note + where }
           call.deps.activity?.onAppResult(call.activity, 'work_start', started)
           return json(result)
@@ -1120,7 +1129,9 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         if (result === 'not_found') return error(`You have no work with that id. See ${WORK_LIST}.`)
         // Who is behind the note decides what the bot is told to say, refused or not: a turn the owner did not start (a
         // wake, a job notice) passes on its own update, so the owner is never told they said it, nor offered a rerun.
-        const provenance = call.deps.host.work.fromOwner?.(call.botId, call.activationId) === false ? { fromOwner: false } : undefined
+        const provenance = call.deps.host.work.fromOwner?.(call.botId, call.activationId) === false
+          ? { fromOwner: false }
+          : ctx.turn.bot?.workerChoice ? { worker: args.runId } : undefined
         if (result !== 'noted') return json({ result, note: workNoteAnswer(result, args.content, title, provenance) })
         // When the work takes it in, truly: the bot tells the owner that, as its own, when the owner's message asked for it.
         const reaches = call.deps.host.work.reach?.(call.botId, args.runId) ?? 'step_end'
@@ -1652,6 +1663,7 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
       handler: async (args, ctx) => {
         const subagents = ctx.turn.bot?.subagents
         if (!subagents) return error(SUBAGENTS_WORK_ONLY)
+        if (args.worker != null) return error('A child cannot take over a private worker.')
         if (typeof args.title !== 'string' || typeof args.brief !== 'string') return error('A subagent needs a title and a brief.')
         // A model of model_list' choices, matched as work_start matches one; nothing else is ever chosen in its place.
         let model: Parameters<typeof subagents.start>[0]['model']

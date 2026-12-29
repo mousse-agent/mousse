@@ -25,6 +25,7 @@ on:
       - 'src/mms/bridge/routed/RoutedClient.ts'
       - 'tests/renderer/groupRemoteBotAdd.test.ts'
       - 'tests/renderer/groupBotsElsewhere.test.ts'
+      - 'tests/renderer/groupResponders.test.ts'
       - 'scripts/groups-bench/**'
       - 'scripts/groups-bench.mjs'
       - 'tests/groupsBench*.test.ts'
@@ -65,10 +66,12 @@ jobs:
       - run: >-
           npx vitest run --maxWorkers=2
           tests/mms/groups/ tests/guiWindowRoles.test.ts tests/groupConsent.test.ts
+          tests/renderer/groupAudience.test.ts tests/renderer/newBotDialog.test.ts
           tests/groupsBench.test.ts tests/groupsBenchJoint.test.ts tests/groupsBenchJointFresh.test.ts
           tests/extensions/trustAndInstaller.test.ts tests/extensions/manifestAndSafety.test.ts
           tests/renderer/groupPrivate.test.ts tests/renderer/groupServiceFit.test.ts
           tests/renderer/groupPrivateReads.test.ts tests/renderer/groupRights.test.ts
+          tests/renderer/groupResponders.test.ts tests/renderer/botAboutPanel.test.ts
           tests/renderer/serverTrust.test.ts tests/renderer/hostedGroupCreation.test.ts tests/renderer/groupsWorkspace.test.ts
           tests/renderer/groupDevices.test.ts tests/net/bridge/routed/phoneGroups.test.ts
           tests/net/bridge/routed/computerGroups.test.ts tests/net/bridge/routed/computerGroupVersion.test.ts

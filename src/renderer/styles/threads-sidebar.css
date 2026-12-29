@@ -2146,18 +2146,6 @@ html .threads-context-menu-item[aria-disabled='true']:hover:not(:focus-visible) 
   color: var(--warning);
 }
 
-.threads-sidebar-pr-popover-open {
-  flex: none;
-  margin-top: 2px;
-  color: var(--text-secondary);
-  opacity: 0;
-}
-
-.threads-sidebar-pr-popover-line:hover .threads-sidebar-pr-popover-open,
-.threads-sidebar-pr-popover-line:focus-visible .threads-sidebar-pr-popover-open {
-  opacity: 1;
-}
-
 /* Bot chats matched while searching in the Threads sidebar. */
 .threads-sidebar-bot-hits {
   display: flex;

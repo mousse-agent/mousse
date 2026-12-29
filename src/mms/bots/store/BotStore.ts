@@ -7,7 +7,7 @@ import { ProfileDatabase, type Migration, type ProfileDatabaseFault } from '../.
 import type { BotActivationStatus, BotActivationTrigger, BotLane, BotManifest, BotModelOverride, BotModelPick, BotOwnerTurn } from '../../../shared/bots/personal/definition'
 import { botExtensionSwitch, canonicalManifest } from '../../../shared/bots/personal/manifest'
 import type { ActivationLimits } from './scopes'
-import type { BotThreadRole } from '../../../shared/bots/personal/authority'
+import type { BotThreadRole, BotWaitingFile } from '../../../shared/bots/personal/authority'
 import type { BotAskMode, BotAskRequest, BotEscalationStatus, BotPermissionRequest, BotWallKind } from '../../../shared/bots/personal/escalation'
 import type { BotChatApplet, BotChip, BotError, BotMessageKind } from '../../../shared/bots/personal/chat'
 import type { ProviderSelection } from '../../../shared/harness/types'
@@ -19,6 +19,7 @@ import { WAKE_LINE_PREFIX, type BotWakeEvent, type BotWakeFired } from '../../..
 import { BOT_JOB_ENDED, THREAD_MESSAGE_KEY_PREFIX, type BotJob, type BotJobAsker, type BotJobState } from '../../../shared/bots/personal/jobs'
 import { BOT_MEMORY_SCHEMA_SQL, BOT_MEMORY_SECRET_SQL } from '../memory/schema'
 import { cutJson } from '../memory/BotMemoryStore'
+import { bindWorkerSessionInTx, endSessionsInTx, readSessionStamp, WAITING_FILES_KEY, sessionEnded, sessionsFenced, sessionStampInTx, workerSession, type BotSessionStamp, type BotWorkerSession } from '../memory/sessionGeneration'
 import { runProvenance } from '../activation/turnKinds'
 import { MAX_BOT_SANDBOX_ALLOWANCES, isBotSandboxAllowance, isBotSandboxNetwork, type BotSandboxAllowance, type BotSandboxNetwork, type BotSandboxSetting } from '../../../shared/bots/personal/sandbox'
 import type { BotSandboxServers } from '../../../shared/bots/personal/localServers'
@@ -1100,6 +1101,13 @@ export interface BotDispatchRow {
   runId: string | null
   threadId: string
   prompt: {
+    /** Work whose idle private conversation this first dispatch took over. */
+    continuedFrom?: string
+    continuedRun?: string
+    /** Access, instructions and model at the start of this private turn. Absent on older turns. */
+    workerScope?: string
+    /** Revision of the updated request shown to this worker at turn start. */
+    askWordingRev?: number
     text: string
     /** Stored updates are told only after model output or a completed dispatch. */
     workTold?: 'pending' | 'output' | 'completed'
@@ -1115,6 +1123,8 @@ export interface BotDispatchRow {
      */
     merged?: string[]
   }
+  /** The bot's session generation when the dispatch was written (`sessionGeneration.ts`); absent on an older build's. */
+  session?: BotSessionStamp
   /** The prompt is a chat Group's and can't be read now: it is never sent. */
   wordsUnreadable?: true
   policyDigest: string
@@ -1326,6 +1336,9 @@ function jobOf(row: Row): BotJob {
 }
 type Param = string | number | null
 
+/** The `bot_memory_state` rows that tie an open job to its requests and runs (`BotStore.bindJob`): `job-binding:<job>:<key or run>`. */
+export const JOB_BINDING_KEY = 'job-binding:'
+
 /** The `bot_memory_state` rows that hold what a Group's turns were asked and said (`GroupWords`), by where it belongs. */
 export const GROUP_WORDS_PREFIX = 'group-words:'
 const inputPlace = (activationId: string) => `${GROUP_WORDS_PREFIX}${activationId}:input`
@@ -1419,6 +1432,8 @@ export interface BotSubagentSpec {
    * either name, `subagent_stop` or `thread_stop`) answers the same and never stops a later turn.
    */
   stops?: Array<{ call: string; state: string }>
+  /** The bot's session generation when this turn was started (`BotDispatchRow.session`). */
+  session?: BotSessionStamp
 }
 
 /** A work subagent's turn (`bot_subagent_runs`): its lifecycle and result are the run database's delegation. */
@@ -1477,6 +1492,15 @@ export const NOTICES_THREAD_KEY = '@notices'
  */
 export const GROUPS_THREAD_KEY = '@groups'
 
+/** One dispatch of a work's own thread (`BotStore.workerRuns`). */
+export interface BotWorkerRun {
+  activationId: string
+  n: number
+  runId: string | null
+  started: boolean
+  ended: boolean
+}
+
 /**
  * A bot's thread as the engine reads it: the home thread runs the owner's chat turns, the notices thread the notices'
  * chat turns, and the rest are a run's, a context's or a subagent's (`BotThreadRole`).
@@ -1493,6 +1517,8 @@ function roleOfRow(row: Row): BotThreadKind {
 function dispatchOf(row: Row): BotDispatchRow | undefined {
   // Only a dispatch written by the consult path can attach to a live main turn.
   if (row.kind === 'consult' && row.client_request_id !== `${row.activation_id}:c${row.n}`) return undefined
+  const { session: stamp, ...prompt } = JSON.parse(row.prompt_json as string) as BotDispatchRow['prompt'] & { session?: unknown }
+  const session = readSessionStamp(stamp)
   return {
     activationId: row.activation_id as string,
     n: num(row.n)!,
@@ -1501,7 +1527,8 @@ function dispatchOf(row: Row): BotDispatchRow | undefined {
     clientRequestId: row.client_request_id as string,
     runId: str(row.run_id),
     threadId: row.thread_id as string,
-    prompt: JSON.parse(row.prompt_json as string) as BotDispatchRow['prompt'],
+    prompt,
+    ...(session ? { session } : {}),
     policyDigest: row.policy_digest as string,
     deadlineMs: num(row.deadline_ms),
     prepaidMs: num(row.prepaid_ms),
@@ -1814,6 +1841,33 @@ export class BotStore {
     this.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key LIKE 'sandbox-needs:%' AND substr(key, 15) NOT IN (SELECT id FROM bot_activations WHERE bot_id = ? AND status = 'blocked' AND end_reason = 'sandbox')", botId, botId)
   }
 
+  /** What waits for the next message of activation `activationId` now (`toolImages`), in place of what was kept before. */
+  keepWaitingFiles(botId: string, activationId: string, files: readonly BotWaitingFile[]): void {
+    const key = `${WAITING_FILES_KEY}${activationId}`
+    if (files.length) this.run('INSERT OR REPLACE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, key, this.stateToWrite(activationId, key, files))
+    else this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, key)
+  }
+
+  /** Read only this activation's files. The message transaction consumes them or leaves them for a retry. */
+  waitingFiles(botId: string, activationId: string): BotWaitingFile[] {
+    const key = WAITING_FILES_KEY + activationId
+    const row = this.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, key)
+    return row ? this.openState<BotWaitingFile[]>(key, String(row.value)) ?? [] : []
+  }
+
+  /** The chat turns that ended while files still waited for their message. */
+  endedChatsWithFiles(): BotActivationRow[] {
+    return this.all(`SELECT a.id FROM bot_memory_state s JOIN bot_activations a ON a.id = substr(s.key, ?) AND a.bot_id = s.bot_id
+      WHERE substr(s.key, 1, ?) = ? AND a.lane = 'chat' AND a.status IN ('done', 'failed', 'cancelled')`, WAITING_FILES_KEY.length + 1, WAITING_FILES_KEY.length, WAITING_FILES_KEY)
+      .flatMap(({ id }) => this.activation(String(id)) ?? [])
+  }
+
+  /** Drops what waited for a message no activation will write now. */
+  dropWaitingFiles(): void {
+    this.run(`DELETE FROM bot_memory_state WHERE substr(key, 1, ?) = ? AND substr(key, ?) NOT IN
+      (SELECT id FROM bot_activations WHERE status NOT IN ('done', 'failed', 'cancelled'))`, WAITING_FILES_KEY.length, WAITING_FILES_KEY, WAITING_FILES_KEY.length + 1)
+  }
+
   // -- Grants ----------------------------------------------------------------------------------
 
   /** The bot's active grant: the latest approval not revoked since. */
@@ -1943,6 +1997,43 @@ export class BotStore {
   threadRole(threadId: string): BotThreadKind | undefined {
     const row = this.get('SELECT role, key FROM bot_threads WHERE thread_id = ?', threadId)
     return row ? roleOfRow(row) : undefined
+  }
+
+  /** A work thread and the one activation that holds it (or held it last); undefined for any other thread. */
+  workThread(threadId: string): { botId: string; activationId: string | null } | undefined {
+    const row = this.get("SELECT bot_id, activation_id FROM bot_threads WHERE thread_id = ? AND role = 'activation'", threadId)
+    return row ? { botId: row.bot_id as string, activationId: str(row.activation_id) } : undefined
+  }
+
+  /** The bot's activations recorded on a work thread that have not ended: at most its holder. */
+  unfinishedWorkOn(botId: string, threadId: string): string[] {
+    return this.all("SELECT id FROM bot_activations WHERE bot_id = ? AND status NOT IN ('done', 'failed', 'cancelled') AND thread_id = ?", botId, threadId).map((row) => String(row.id))
+  }
+
+  /** Only reuse a worker once its side effects and continuations are settled. */
+  workerSettled(id: string): boolean {
+    return !this.unknownCalls(id).length && !this.unreadWorkNotes(id).length && !this.unreadWorkWaits(id).length &&
+      !this.get(`SELECT 1 FROM bot_activations a WHERE a.id = ? AND (
+        EXISTS (SELECT 1 FROM bot_dispatches WHERE activation_id = a.id AND
+          (kind = 'consult' OR ended_at IS NULL OR settled_by IS NULL OR run_id IS NULL OR (child_group IS NOT NULL AND exit_at IS NULL)))
+        OR EXISTS (SELECT 1 FROM bot_spend_reservations WHERE activation_id = a.id AND settled_at IS NULL)
+        OR EXISTS (SELECT 1 FROM bot_overlays WHERE activation_id = a.id)
+        OR EXISTS (SELECT 1 FROM bot_actions WHERE activation_id = a.id AND status IN ('open','approved','running','uncertain'))
+        OR EXISTS (SELECT 1 FROM bot_escalations WHERE activation_id = a.id AND status IN ('open','allowed_once'))
+        OR EXISTS (SELECT 1 FROM bot_questions WHERE activation_id = a.id AND (status = 'open' OR (status IN ('answered','defaulted') AND read_at IS NULL)))
+        OR EXISTS (SELECT 1 FROM bot_reminders WHERE work_id = a.id AND status = 'waiting')
+        OR EXISTS (SELECT 1 FROM bot_subagent_runs WHERE activation_id = a.id)
+        OR EXISTS (SELECT 1 FROM bot_jobs WHERE activation_id = a.id AND ended_at IS NULL)
+        OR EXISTS (SELECT 1 FROM bot_owner_ask_launches WHERE (activation_id = a.id OR work_id = a.id) AND state IN ('reserved','uncertain'))
+        OR EXISTS (SELECT 1 FROM bot_activations child WHERE child.bot_id = a.bot_id AND child.lane = 'run'
+          AND child.status NOT IN ('done','failed','cancelled') AND json_extract(child.trigger_json, '$.from') = a.id)
+      )`, id)
+  }
+
+  /** In the transaction that records the successor and its first dispatch. Never rewrite a dispatch's run binding. */
+  claimWorker(botId: string, threadId: string, previous: string, next: string): boolean {
+    return this.run(`UPDATE bot_threads SET activation_id = ? WHERE thread_id = ? AND bot_id = ?
+      AND role = 'activation' AND activation_id = ?`, next, threadId, botId, previous) === 1
   }
 
   /** The bot's notices thread (`NOTICES_THREAD_KEY`), once its first notice turn made it. */
@@ -2328,11 +2419,61 @@ export class BotStore {
     const prompt = hasWorkUpdates(row.prompt) ? { ...row.prompt, workTold: row.prompt.workTold ?? 'pending' } : row.prompt
     const group = this.ofGroup(row.activationId)
     if (group) this.keepWords(group, promptPlace(row.activationId, row.n), prompt.text)
+    // Stamped here, whoever writes it: a resend of an earlier prompt runs under the generation of now.
+    const botId = str(this.get('SELECT bot_id FROM bot_activations WHERE id = ?', row.activationId)?.bot_id)
+    const session = botId ? { session: sessionStampInTx(this.db, botId) } : {}
     this.run(
       'INSERT INTO bot_dispatches(activation_id, n, kind, main_n, client_request_id, thread_id, prompt_json, policy_digest, send_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      row.activationId, row.n, row.kind, row.mainN ?? null, row.clientRequestId, row.threadId, JSON.stringify(group ? { ...prompt, text: KEPT_ELSEWHERE, ...APART } : prompt), row.policyDigest, row.send && Object.keys(row.send).length ? JSON.stringify(row.send) : null
+      row.activationId, row.n, row.kind, row.mainN ?? null, row.clientRequestId, row.threadId, JSON.stringify({ ...(group ? { ...prompt, text: KEPT_ELSEWHERE, ...APART } : prompt), ...session }), row.policyDigest, row.send && Object.keys(row.send).length ? JSON.stringify(row.send) : null
     )
     this.markWithNotices(row.activationId, row.prompt.merged)
+  }
+
+  // -- Private conversations (`memory/sessionGeneration.ts`) --------------------------------------
+
+  /** The stamp of what starts now. */
+  sessionStamp(botId: string): BotSessionStamp {
+    return this.db.transaction(() => sessionStampInTx(this.db, botId))
+  }
+
+  /** Whether a source of the bot's (or, for `history`, its whole history) went since `stamp` was given. */
+  sessionEnded(botId: string, stamp: BotSessionStamp | undefined, scope: 'source' | 'history' = 'source'): boolean {
+    return sessionEnded(this.db, botId, stamp, scope)
+  }
+
+  /** The same for the run a thread's message belongs to: a dispatch, or a subagent's turn. One nothing names has no stamp. */
+  runSessionEnded(botId: string, runId: string | undefined): boolean {
+    return this.sessionEnded(botId, runId === undefined ? undefined : this.dispatchByRun(runId)?.session ?? readSessionStamp(this.subagentRunByRun(runId)?.spec.session))
+  }
+
+  /**
+   * The dispatches that ran, or are to run, in a work's own thread, oldest first: whose turn each row of it is, also once
+   * another work goes on there. Undefined for any other thread (the chat's, a consult's, a subagent's).
+   */
+  workerRuns(botId: string, threadId: string): BotWorkerRun[] | undefined {
+    if (!this.get("SELECT 1 FROM bot_threads WHERE thread_id = ? AND bot_id = ? AND role = 'activation'", threadId, botId)) return undefined
+    return this.all('SELECT activation_id, n, run_id, started_at, ended_at FROM bot_dispatches WHERE thread_id = ? ORDER BY rowid', threadId)
+      .map((row) => ({ activationId: row.activation_id as string, n: num(row.n)!, runId: str(row.run_id), started: row.started_at !== null, ended: row.ended_at !== null }))
+  }
+
+  /** The thread's conversation when it may be gone on in; undefined when it must start anew (`workerSession`). */
+  workerSession(botId: string, threadId: string): BotWorkerSession | undefined {
+    return workerSession(this.db, botId, threadId)
+  }
+
+  /** In the transaction that starts a dispatch: the thread's conversation is that dispatch's, under its stamp. */
+  bindWorkerSession(botId: string, stamp: BotSessionStamp, session: BotWorkerSession): void {
+    bindWorkerSessionInTx(this.db, botId, stamp, session)
+  }
+
+  /** Whether an unbound thread may still hold a conversation: something ran there, or records of what did are gone. */
+  mayHoldSession(botId: string, threadId: string): boolean {
+    return sessionsFenced(this.db, botId) || Boolean(this.get('SELECT 1 FROM bot_dispatches WHERE thread_id = ? AND started_at IS NOT NULL LIMIT 1', threadId))
+  }
+
+  /** Every private conversation of the bot ends, in the caller's transaction (`resetBot`). */
+  endSessions(botId: string): void {
+    endSessionsInTx(this.db, botId, 'history')
   }
 
   /** The next dispatch number of an activation (main and consult dispatches share one sequence). */
@@ -2453,17 +2594,19 @@ export class BotStore {
    * part of it: that row is kept (and touched), and no second one opens, unless both rows are for different saved asks
    * of the owner: each ask then has its own job on the thread. A follow-up the bot did not hand off (no
    * turn: `activationId` empty, opened when the thread worked again) becomes this hand-off: its turn, request and asker
-   * are this one's. Returns the job's row.
+   * are this one's. `runId`: the run its message started or joined, when known. Returns the job's row.
    */
-  openJob(row: Pick<BotJob, 'id' | 'botId' | 'activationId' | 'threadId' | 'title' | 'request' | 'askedBy' | 'ownerAsk'> & { project?: string }): BotJob {
+  openJob(row: Pick<BotJob, 'id' | 'botId' | 'activationId' | 'threadId' | 'title' | 'request' | 'askedBy' | 'ownerAsk'> & { project?: string; runId?: string }): BotJob {
     return this.db.transaction(() => {
       const newest = this.openJobOn(row.botId, row.threadId)
-      // Another of the owner's asks sent to a thread whose job works for an ask still gets a job of its own there, beside
-      // that one: each ask keeps one job and its own report (`bot_jobs_open_by_owner_ask`).
-      const mine = row.ownerAsk && newest?.ownerAsk && newest.ownerAsk !== row.ownerAsk
-        ? this.get('SELECT * FROM bot_jobs WHERE bot_id = ? AND thread_id = ? AND owner_ask_id = ? AND ended_at IS NULL', row.botId, row.threadId, row.ownerAsk)
+      // Another of the owner's asks sent to a thread that works on something else gets a job of its own there, beside
+      // that one: each ask keeps one job and its own report (`bot_jobs_open_by_owner_ask`). A job with no ask becomes the
+      // ask's only when it follows the run the ask's message started, or is from before runs were recorded.
+      const apart = row.ownerAsk && newest && (newest.ownerAsk ? newest.ownerAsk !== row.ownerAsk : !this.jobFollows(newest, row.runId))
+      const mine = apart
+        ? this.get('SELECT * FROM bot_jobs WHERE bot_id = ? AND thread_id = ? AND owner_ask_id = ? AND ended_at IS NULL', row.botId, row.threadId, row.ownerAsk!)
         : undefined
-      const open = mine ? jobOf(mine) : row.ownerAsk && newest?.ownerAsk && newest.ownerAsk !== row.ownerAsk ? undefined : newest
+      const open = mine ? jobOf(mine) : apart ? undefined : newest
       const now = this.now()
       // A job keeps the owner's ask it was opened for.
       const ask = open?.ownerAsk ?? row.ownerAsk ?? null
@@ -2482,6 +2625,37 @@ export class BotStore {
       )
       return this.job(row.id)!
     })
+  }
+
+  /**
+   * Ties job `job` to a request it made: `key`, its launch or message, and `runId`, the run that took it. Without a run
+   * the row is a marker until the run's own request key, or a later receipt, names it. Kept in the transaction that
+   * attaches the job, and dropped when the job ends (`moveJob`); an ask's launches stay in its ledger.
+   */
+  bindJob(job: Pick<BotJob, 'id' | 'botId'>, bound: { key?: string; runId?: string }): void {
+    const attempt = bound.key ?? bound.runId
+    if (!attempt) return
+    this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?) ON CONFLICT(bot_id, key) DO UPDATE SET value = excluded.value',
+      job.botId, `${JOB_BINDING_KEY}${job.id}:${attempt}`, JSON.stringify({ v: 1, ...(bound.key ? { key: bound.key } : {}), ...(bound.runId ? { run: bound.runId } : { pending: true }) }))
+  }
+
+  /** What `bindJob` kept for the job. A row of an unknown version ties it to nothing. */
+  jobBindings(job: Pick<BotJob, 'id' | 'botId'>): Array<{ key?: string; runId?: string }> {
+    // Every key after `<job>:` sorts before `<job>;`.
+    return this.all('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key >= ? AND key < ?', job.botId, `${JOB_BINDING_KEY}${job.id}:`, `${JOB_BINDING_KEY}${job.id};`).flatMap((row) => {
+      const bound = JSON.parse(String(row.value)) as { v?: unknown; key?: string; run?: string }
+      return bound.v === 1 ? [{ ...(bound.key ? { key: bound.key } : {}), ...(bound.run ? { runId: bound.run } : {}) }] : []
+    })
+  }
+
+  /** Whether an open job follows run `runId`: it is tied to it, or to no run at all (an older build's). */
+  jobFollows(job: Pick<BotJob, 'id' | 'botId'>, runId: string | undefined): boolean {
+    const bound = this.jobBindings(job)
+    return !bound.length || (runId !== undefined && bound.some((entry) => entry.runId === runId))
+  }
+
+  private unbindJob(job: Pick<BotJob, 'id' | 'botId'>): void {
+    this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key >= ? AND key < ?', job.botId, `${JOB_BINDING_KEY}${job.id}:`, `${JOB_BINDING_KEY}${job.id};`)
   }
 
   /**
@@ -2515,7 +2689,10 @@ export class BotStore {
    * out to be work of an owner's ask, whose own job takes it over. False when the row is anything else.
    */
   dropObservedFollowUp(id: string): boolean {
-    return this.run("DELETE FROM bot_jobs WHERE id = ? AND activation_id = '' AND owner_ask_id IS NULL AND notices = 0", id) > 0
+    const job = this.job(id)
+    const dropped = this.run("DELETE FROM bot_jobs WHERE id = ? AND activation_id = '' AND owner_ask_id IS NULL AND notices = 0", id) > 0
+    if (dropped && job) this.unbindJob(job)
+    return dropped
   }
 
   /** The bot's jobs of the owner's ask `ownerAsk`, newest first, ended or not. */
@@ -2566,6 +2743,14 @@ export class BotStore {
     return this.all('SELECT * FROM bot_jobs WHERE ended_at IS NULL ORDER BY created_at LIMIT ?', limit).map(jobOf)
   }
 
+  /** What chat turn `activationId` gave its own work: the title and brief of each it started, and the notes it passed on. */
+  workGiven(botId: string, activationId: string): string[] {
+    return this.all(`SELECT json_extract(trigger_json, '$.title') || ' ' || json_extract(trigger_json, '$.input') AS text FROM bot_activations
+        WHERE bot_id = ? AND lane = 'run' AND json_extract(trigger_json, '$.kind') = 'work' AND json_extract(trigger_json, '$.from') = ?
+      UNION ALL SELECT note.text FROM bot_work_notes note JOIN bot_messages said ON said.id = note.from_message
+        WHERE note.bot_id = ? AND said.activation_id = ?`, botId, activationId, botId, activationId).map((row) => String(row.text))
+  }
+
   /** The bot's newest jobs, by when they last changed; `since`: only those changed after it. */
   recentJobs(botId: string, limit: number, since?: string): BotJob[] {
     return (since
@@ -2579,10 +2764,13 @@ export class BotStore {
    */
   moveJob(id: string, from: BotJobState, state: BotJobState, change: { line?: string; notice?: boolean } = {}): boolean {
     const now = this.now()
-    return this.run(
+    const ended = BOT_JOB_ENDED.has(state)
+    const moved = this.run(
       `UPDATE bot_jobs SET state = ?, line = COALESCE(?, line), updated_at = ?, ended_at = ?, notices = notices + ? WHERE id = ? AND state = ? AND ended_at IS NULL`,
-      state, change.line ?? null, now, BOT_JOB_ENDED.has(state) ? now : null, change.notice ? 1 : 0, id, from
+      state, change.line ?? null, now, ended ? now : null, change.notice ? 1 : 0, id, from
     ) > 0
+    if (moved && ended) this.unbindJob(this.job(id)!)
+    return moved
   }
 
   /** The runtime compacted the turn's context. */
@@ -2758,7 +2946,7 @@ export class BotStore {
     return this.run("UPDATE bot_escalations SET status = 'withdrawn', answered_at = ? WHERE activation_id = ? AND status = 'open'", this.now(), activationId)
   }
 
-  /** Withdraws every open ask of a bot (it was deleted). */
+  /** Withdraws every open ask when a bot is deleted or its grant is revoked. */
   withdrawAsks(botId: string): number {
     return this.run("UPDATE bot_escalations SET status = 'withdrawn', answered_at = ? WHERE bot_id = ? AND status = 'open'", this.now(), botId)
   }
@@ -2887,7 +3075,7 @@ export class BotStore {
   }
 
   /**
-   * Moves a bot's unfinished activations from one grant to its wider successor ("Allow for this bot"); with `only`, just
+   * Moves a bot's unfinished activations from one grant to its successor; with `only`, just
    * that activation, and the others on the old grant stay where they are.
    */
   regrant(botId: string, fromDigest: string, toDigest: string, revision: string, only?: string): void {
@@ -3000,7 +3188,7 @@ export class BotStore {
   }
 
   private cutGroupWordsInTx(botId: string, cut: (text: string) => string): void {
-    for (const { key, value } of this.all("SELECT key, value FROM bot_memory_state WHERE bot_id = ? AND (key GLOB 'group-words:*' OR key GLOB 'group-question:*' OR key GLOB 'draft:*')", botId)) {
+    for (const { key, value } of this.all(`SELECT key, value FROM bot_memory_state WHERE bot_id = ? AND (key GLOB 'group-words:*' OR key GLOB 'group-question:*' OR key GLOB 'draft:*' OR key GLOB '${WAITING_FILES_KEY}*')`, botId)) {
       const place = String(key)
       const kept = (JSON.parse(String(value)) as { words?: unknown }).words
       if (!isProtectedWords(kept)) continue

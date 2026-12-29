@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { Desktop } from './desktop.mjs'
-import { NativeDevice } from './device.mjs'
+import { addDevice, NativeDevice } from './device.mjs'
 import { Failed, sleep, until } from './lib.mjs'
 import { Server } from './server.mjs'
 
@@ -54,14 +54,14 @@ const must = (ok, why) => {
 const server = new Server({ binary: resolve(option.server), folder: place('server'), log: log('server') })
 const desktop = new Desktop({ home: place('mina'), log: log('app') })
 const picture = (name) => desktop.picture(join(out, name + '.png'))
-const dialog = () => desktop.js(`document.querySelector('[role=dialog]')?.innerText.replace(/\\n+/g, ' / ') ?? ''`)
+const dialog = () => desktop.js(`document.querySelector('[role=dialog], .bot-about-page')?.innerText.replace(/\\n+/g, ' / ') ?? ''`)
 const screen = () => desktop.js(`(() => {
   const cut = (s) => (s.length > 600 ? s.slice(0, 600) + '…' : s)
   const clean = (s) => (s ?? '').replace(/\\s+/g, ' ').trim()
   const dlg = document.querySelector('[role=dialog]')
   if (dlg) return 'dialog: ' + cut(clean(dlg.innerText))
   const head = clean(document.querySelector('.group-conversation .chat-conversation-header')?.innerText)
-  const side = [...document.querySelectorAll('.group-details, .group-settings')].map((el) => (el.getAttribute('aria-label') ?? '') + ': ' + clean(el.innerText)).join(' | ')
+  const side = [...document.querySelectorAll('.group-details, .group-settings, .group-agent')].map((el) => (el.getAttribute('aria-label') ?? '') + ': ' + clean(el.innerText)).join(' | ')
   const alert = [...document.querySelectorAll('[role=alert]')].filter((el) => el.checkVisibility()).map((el) => clean(el.innerText)).join(' | ')
   return cut([head && 'header: ' + head, side, alert && 'alert: ' + alert].filter(Boolean).join(' || ') || clean(document.body?.innerText))
 })()`)
@@ -81,6 +81,15 @@ async function press(role, name, inside = 'body') {
   await desktop.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
   for (const type of ['mousePressed', 'mouseReleased']) await desktop.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 })
   await sleep(300)
+}
+/** A bot's Agent settings, on the page of who can use it. */
+async function openAccess(name) {
+  await desktop.click('Agent settings of ' + name)
+  await until('its settings are there', 20_000, async () => (await desktop.js(`(() => {
+    const row = document.querySelector('.group-agent [data-about-page="use"]')
+    row?.click()
+    return !!row
+  })()`)) || undefined)
 }
 /** A change that the system confirms (simulated), pressed once. It has to be over with that one press. */
 async function confirmed(button, { allowUnplaced = false } = {}) {
@@ -123,11 +132,11 @@ async function as(who, act) {
 const refusal = (promise) => promise.then(() => 'answered', (error) => error.code ?? error.message)
 
 const SECRET = 'Can we keep the new price between us?', REPLY = 'Yes. Only the two of us know.'
-let ledger, conversationId
+let ledger, conversationId, minaFolder
 try {
   await check('the server, the Group and three people are there', async () => {
     await server.prepare()
-    const minaFolder = await desktop.makeProfile()
+    minaFolder = await desktop.makeProfile()
     const keys = { mina: await server.keygen('mina.key'), jo: await server.keygen('jo.key'), sam: await server.keygen('sam.key') }
     const { group } = await server.makeGroup({ name: 'Harbour Bakery', owner: 'Mina', ownerKey: 'mina.key', member: 'Jo', memberPublicKey: keys.jo })
     await server.cli(server.data, 'mina.key', group, 'apply', await server.cli('op'), '2', 'member', 'Sam', keys.sam)
@@ -159,12 +168,14 @@ try {
 
   await check('a bot that nobody was given says Nobody, and a member is told nothing', async () => {
     await desktop.click('Channel info')
-    await desktop.click('What Ledger can do')
+    await openAccess('Ledger')
     await until('the sheet is there', 20_000, async () => /Answer questions/.test(await dialog()) || undefined)
     const chosen = await desktop.js(`document.querySelector('[role=radiogroup][aria-label="Answer questions"] [aria-checked=true]')?.textContent`)
     must(chosen === 'Nobody', 'the sheet says ' + chosen)
     await picture('2-nobody')
-    await desktop.click('Close')
+    await desktop.click('Back')
+    await picture('2b-agent-settings')
+    await desktop.click('Close Agent settings')
     const told = await as('jo', ({ ask }) => ask('groups.rights.read', { botId: ledger }))
     must(told.set === false && !told.abilities.length && !told.canEdit, 'Jo is told ' + JSON.stringify(told))
   })
@@ -181,13 +192,19 @@ try {
 
   await check('a bot is given to that role with one press, and only its people may ask', async () => {
     await desktop.openChannel('Harbour Bakery', 'design')
-    if (!(await desktop.has('What Ledger can do'))) await desktop.click('Channel info')
-    await desktop.click('What Ledger can do')
+    if (!(await desktop.has('Agent settings of Ledger'))) await desktop.click('Channel info')
+    await openAccess('Ledger')
     await until('the sheet is there', 20_000, async () => /Answer questions/.test(await dialog()) || undefined)
     await press('radio', 'Choose', '[role=radiogroup][aria-label="Answer questions"]')
     await desktop.click('Add a role or a person: Answer questions')
     await press('checkbox', 'Finance')
     await confirmed('Save')
+    // The page closes at once and the save goes on behind it: the server has it only when the app stops saying so.
+    await until('the app has saved who can use Ledger', 25_000, async () => {
+      const said = await desktop.js(`document.querySelector('.group-agent [data-about-page="use"]')?.innerText ?? ''`)
+      if (/Not saved|Needs review|Not confirmed|Couldn’t save/.test(said)) throw new Failed('the app says: ' + said)
+      return (said && !/Saving/.test(said)) || undefined
+    })
     const [jo, sam] = await Promise.all(['jo', 'sam'].map((who) => as(who, ({ ask }) => ask('groups.rights.read', { botId: ledger }))))
     must(jo.abilities.length === 1 && !jo.abilities[0].to.length, 'Jo is told ' + JSON.stringify(jo.abilities))
     must(!sam.abilities.length, 'Sam is told ' + JSON.stringify(sam.abilities))
@@ -264,16 +281,44 @@ try {
     await desktop.click('Add a bot')
     await until('both choices are there', 20_000, async () => (await items()) === 'Create group bot,Add my bot' || undefined)
     await picture('6b-bots-menu')
+    // From the press to the first frame that shows the dialog, by the window's own clock.
+    await desktop.js(`void (window.groupBotOpened = new Promise((done) => addEventListener('pointerdown', () => {
+      const from = performance.now()
+      const look = () => requestAnimationFrame(() => (document.querySelector('[role=dialog]') ? done(Math.round(performance.now() - from)) : look()))
+      look()
+    }, { capture: true, once: true })))`)
     await desktop.click('Create group bot')
-    await until('the Group bot dialog is there', 20_000, async () => /^Add a bot to #/.test(await dialog()) || undefined)
+    await until('the Group bot dialog is there', 20_000, async () => /^New group bot/.test(await dialog()) || undefined)
+    const opened = await desktop.js('window.groupBotOpened')
     await picture('6c-create-group-bot')
+    await desktop.click('Next')
+    await until('its second step is there', 20_000, async () => /What should it do/.test(await dialog()) || undefined)
+    await picture('6d-create-group-bot-about')
     await desktop.click('Close')
+    must(opened < 1000, `the dialog took ${opened} ms`)
+    return `dialog ${opened} ms after the press`
+  })
+
+  await check('what a new Group bot can run on is there without a question to the Group server', async () => {
+    const { groups } = await desktop.request('groups.list', {})
+    const { groupId, myMemberId: memberId } = groups.find((g) => g.name === 'Harbour Bakery')
+    const { channels } = await desktop.request('groups.info', { groupId })
+    const at = { groupId, channelId: channels.find((c) => c.name === 'general').channelId, memberId }
+    const timed = (method) => desktop.js(`(async () => {
+      const from = performance.now()
+      await window.mousse.platformRequest.request(${JSON.stringify(method)}, ${JSON.stringify(at)})
+      return Math.round(performance.now() - from)
+    })()`)
+    const choices = await timed('groups.responders.choices')
+    const list = await timed('groups.responders.list')
+    must(choices < 1000, `the choices took ${choices} ms`)
+    return `choices ${choices} ms, list ${list} ms`
   })
 
   await check('one of her own bots joins once, with only what she gave', async () => {
     await desktop.request('bots.create', { look: { colour: 'teal', accessory: 'glasses' }, name: 'Travel planner', description: 'Finds trips', clientRequestId: id() })
     await desktop.openChannel('Harbour Bakery', 'design')
-    if (!(await desktop.has('What Ledger can do'))) await desktop.click('Channel info')
+    if (!(await desktop.has('Agent settings of Ledger'))) await desktop.click('Channel info')
     await desktop.click('Add a bot')
     await desktop.click('Add my bot')
     await desktop.click('Your bot')
@@ -300,7 +345,12 @@ try {
     const info = await desktop.request('groups.info', { groupId })
     const added = info.bots.filter((b) => b.name === 'Travel planner')
     must(added.length === 1, `Mina sees it ${added.length} times`)
-    const own = await desktop.request('groups.rights.read', { groupId, botId: added[0].botId })
+    // The Group just changed, so the app renews what it knows of its permissions: a read in that moment is asked again.
+    const own = await until("the app can read the bot's rights", 20_000, async () => {
+      const read = await desktop.js(`window.mousse.platformRequest.request('groups.rights.read', ${JSON.stringify({ groupId, botId: added[0].botId })}).then((rights) => ({ rights }), (error) => ({ code: String(error?.code) }))`)
+      must(read.rights || read.code === 'cannot_check', 'the rights can not be read: ' + read.code)
+      return read.rights
+    })
     must(own.privateAnswers?.length === 1 && own.privateAnswers[0].kind === 'person' &&
       own.privateAnswers[0].memberId === info.myMemberId, 'the private grant did not name Mina alone')
     await as('jo', async ({ ask }) => {
@@ -325,6 +375,68 @@ try {
   })
   const { confirmed: yes, cancelled } = await desktop.consentAnswers()
   console.log(`SIMULATED system confirmations: ${yes} confirmed, ${cancelled} cancelled`)
+
+  // The badge of #general in the sidebar, while Mina looks at #design. Private conversations have a badge of their own.
+  const HOME = 'Harbour Bakery'
+  const badge = () => desktop.js(`document.querySelector('.groups-tree section[aria-label="${HOME}"] button[aria-label="Open #general"] small[aria-label$=" unread"]')?.textContent ?? ''`)
+  const arrived = (text) => as('sam', ({ ask, channel }) => until(`"${text}" is in the channel`, 20_000, async () => (await ask('groups.open', { channelId: channel('general') })).messages.some((m) => m.text === text) || undefined))
+  /** The message is there, the app had time to count it, and the badge says this. */
+  const counted = async (text, wanted, why) => {
+    await arrived(text)
+    await sleep(3000)
+    const now = await badge()
+    must(now === wanted, `${why}: the badge says "${now}", not "${wanted}"`)
+  }
+  const joWrites = (text) => as('jo', ({ ask, channel }) => ask('groups.send', { channelId: channel('general'), clientMessageId: id(), text, mentions: [] }))
+
+  await check('her own message in a channel she left at once counts nowhere', async () => {
+    await desktop.openChannel(HOME, 'general')
+    await desktop.write('general', 'The oven is here.')
+    // This computer has no keyring to keep the message until it is sent, so the app asks first.
+    await desktop.click('Send anyway')
+    await desktop.openChannel(HOME, 'design')
+    await counted('The oven is here.', '', 'her own message')
+    await desktop.click('Collapse ' + HOME)
+    const folded = await desktop.js(`document.querySelector('.groups-tree section[aria-label="${HOME}"] small[aria-label$=" unread"]')?.textContent ?? ''`)
+    await picture('9-own-message-not-unread')
+    await desktop.click('Expand ' + HOME)
+    must(folded === '', `the folded Group says "${folded}"`)
+  })
+  await check("another person's message counts once, and her own after it adds nothing", async () => {
+    await joWrites('Great, I will bring the trays.')
+    await counted('Great, I will bring the trays.', '1', "Jo's message")
+    const { groupId, channels } = (await desktop.request('groups.list', {})).groups.find((g) => g.name === HOME)
+    await desktop.request('groups.send', { groupId, channelId: channels.find((c) => c.name === 'general').channelId, clientMessageId: id(), text: 'Thank you, Jo.', mentions: [] })
+    await counted('Thank you, Jo.', '1', 'her own message after it')
+    await picture('10-one-unread')
+  })
+  const tablet = new NativeDevice({ binary: client, folder: (server.provision(place('tablet'), { profileId: id(), groups: [] }), place('tablet')) })
+  try {
+    await check('the same after the app starts again, with a message from her second computer meanwhile', async () => {
+      await desktop.stop()
+      const first = new NativeDevice({ binary: client, folder: minaFolder })
+      try {
+        await addDevice({ approver: first, added: tablet, group: HOME })
+      } finally {
+        await first.stop()
+      }
+      await tablet.write('Written on the other computer.', { group: HOME })
+      await desktop.start()
+      await desktop.enterAgain()
+      await desktop.openChannel(HOME, 'design')
+      await counted('Written on the other computer.', '1', 'after the start')
+      await picture('11-after-start')
+    })
+    await check('a message from her second computer raises no badge in the open app, and the next one of Jo does', async () => {
+      await tablet.write('And one more from there.', { group: HOME })
+      await counted('And one more from there.', '1', 'the message of the second computer')
+      await joWrites('The trays are here.')
+      await counted('The trays are here.', '2', "Jo's second message")
+      await picture('12-two-unread')
+    })
+  } finally {
+    await tablet.stop().catch((error) => console.log('the second computer did not end:', error.message))
+  }
 } catch (error) {
   console.log('stopped:', error.message)
 } finally {

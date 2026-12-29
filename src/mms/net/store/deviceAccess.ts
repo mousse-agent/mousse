@@ -10,15 +10,13 @@ export interface AccessMoved {
   nodes: readonly NodeId[]
 }
 
-function toAccess(row: Record<string, unknown>): Access {
+function toScope(projects: unknown): Access['projects'] {
+  if (projects === null) return null
   // A list this build can't read shows nothing, never everything.
-  let projects: Access['projects'] = null
-  if (row.projects !== null) {
-    const list: unknown = JSON.parse(String(row.projects))
-    projects = isProjectScope(list) ? list : []
-  }
-  return { level: isLevel(row.level) ? row.level : 'off', projects }
+  const list: unknown = JSON.parse(String(projects))
+  return isProjectScope(list) ? list : []
 }
+const toAccess = (row: Record<string, unknown>): Access => ({ level: isLevel(row.level) ? row.level : 'off', projects: toScope(row.projects) })
 
 export const sameAccess = (a: Access, b: Access): boolean => a.level === b.level && JSON.stringify(a.projects) === JSON.stringify(b.projects)
 
@@ -47,6 +45,11 @@ export class SqliteDeviceAccess {
   /** Whether anybody has picked a mode for `node`. */
   has(node: NodeId): boolean {
     return this.byNode.has(node)
+  }
+  /** The projects ticked for `node` when it was last Read-only; undefined when it had all of them, or never was. */
+  ticked(node: NodeId): Access['projects'] | undefined {
+    const row = this.db.database.prepare('SELECT projects FROM net_device_ticks WHERE node=?').get(node)
+    return row && toScope(row.projects)
   }
   nodes(): NodeId[] {
     return [...this.byNode.keys()] as NodeId[]
@@ -115,6 +118,14 @@ export function accessIn(db: NetDatabase, node: NodeId): Access | undefined {
   return row && toAccess(row)
 }
 export function give(db: NetDatabase, node: NodeId, { level, projects }: Access): void {
+  if (level !== 'read') {
+    // What was ticked outlives the mode it belongs to, so going back to Read-only never shows more than before.
+    const was = accessIn(db, node)
+    if (was?.level === 'read') {
+      if (was.projects) keepTicks(db, node, JSON.stringify(was.projects))
+      else dropTicks(db, node)
+    }
+  }
   db.database
     .prepare(`INSERT INTO net_device_access(node,level,projects,full_period)
       VALUES(?,?,?,CASE WHEN ?='full' THEN lower(hex(randomblob(16))) END)
@@ -123,6 +134,17 @@ export function give(db: NetDatabase, node: NodeId, { level, projects }: Access)
           THEN coalesce(net_device_access.full_period,excluded.full_period) ELSE excluded.full_period END`)
     .run(node, level, level === 'read' && projects ? JSON.stringify(projects) : null, level)
 }
+/** `to` may do what `from` may, and remembers what was ticked for it. */
+export function giveSame(db: NetDatabase, from: NodeId, to: NodeId, access: Access): void {
+  give(db, to, access)
+  const ticks = db.database.prepare('SELECT projects FROM net_device_ticks WHERE node=?').get(from)
+  if (ticks) keepTicks(db, to, String(ticks.projects))
+  else dropTicks(db, to)
+}
+const keepTicks = (db: NetDatabase, node: NodeId, projects: string): void =>
+  void db.database.prepare('INSERT INTO net_device_ticks(node,projects) VALUES(?,?) ON CONFLICT(node) DO UPDATE SET projects=excluded.projects').run(node, projects)
+const dropTicks = (db: NetDatabase, node: NodeId): void => void db.database.prepare('DELETE FROM net_device_ticks WHERE node=?').run(node)
 export function forgetAccess(db: NetDatabase, node: NodeId): boolean {
+  dropTicks(db, node)
   return Number(db.database.prepare('DELETE FROM net_device_access WHERE node=?').run(node).changes) === 1
 }

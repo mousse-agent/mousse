@@ -22,6 +22,13 @@ export function failureReason(error: unknown): string | null {
   return typeof reason === 'string' && reason ? reason : null
 }
 
+/** When the host answers again (ISO), when a daemon refusal for a rate limit says so. */
+export function failureResetAt(error: unknown): string | null {
+  const details = error && typeof error === 'object' ? (error as { details?: unknown }).details : undefined
+  const resetAt = details && typeof details === 'object' ? (details as { resetAt?: unknown }).resetAt : undefined
+  return typeof resetAt === 'string' && !Number.isNaN(Date.parse(resetAt)) ? resetAt : null
+}
+
 /** `isGitHubSignedOut` for a thrown failure that crossed the preload bridge. */
 export function isGitHubSignedOutError(error: unknown): boolean {
   return isGitHubSignedOut({ reason: failureReason(error), message: errorText(error) })

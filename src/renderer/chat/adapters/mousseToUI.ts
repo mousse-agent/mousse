@@ -446,7 +446,6 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
   // Last emitted assistant text + whether its source was still streaming.
   // Reset by any non-text push so folds only ever span consecutive rows.
   let lastAssistantText: { text: string; streaming: boolean } | null = null
-  let seenUserPrompt = false
   for (const msg of messages) {
     if (msg.hidden) continue
 
@@ -566,6 +565,16 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
     if (msg.role === 'system' && msg.secretShare) {
       base.metadata = { ...base.metadata as object, notice: true, secretShare: msg.secretShare }
       base.parts = [{ type: 'text', text: msg.content } as unknown as UIMessage['parts'][number]]
+      base.role = 'assistant'
+      out.push(base)
+      lastAssistantText = null
+      continue
+    }
+
+    // A line of Mousse's own whose text is for the agent (what changed on a watched pull request): its short words.
+    if (msg.role === 'system' && msg.noticeLine) {
+      base.metadata = { ...base.metadata as object, notice: true }
+      base.parts = [{ type: 'text', text: msg.noticeLine } as unknown as UIMessage['parts'][number]]
       base.role = 'assistant'
       out.push(base)
       lastAssistantText = null
@@ -709,10 +718,8 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
     if (!displayText.trim() && !msg.images?.length && extraFiles.length === 0 && references.length === 0 && !subagentNotice && !backgroundNotice && !settleNotice && !handed.length) {
       continue
     }
-    if (msg.role === 'user' && !seenUserPrompt && !subagentNotice && !backgroundNotice && !settleNotice) {
-      seenUserPrompt = true
-      base.metadata = { ...(base.metadata as object | undefined), firstUser: true }
-    }
+    // An automation's prompt, which nobody typed.
+    if (msg.role === 'user' && msg.scheduled) base.metadata = { ...(base.metadata as object | undefined), automation: true }
     // Fold exact-duplicate consecutive assistant text (provider double-adds,
     // persisted twins). Both sides must be settled: a streaming partial can
     // legitimately equal its predecessor transiently.

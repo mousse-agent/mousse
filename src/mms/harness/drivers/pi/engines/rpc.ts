@@ -161,6 +161,8 @@ export function createRpcRuntime(context: DriverContext, providerId: string, lab
     spendModel: (model) => engine.spendModel(model),
     setLiveHost: (host) => { liveHost = host },
     ...(options.identity ? { identity: () => credential.read() } : {}),
+    // A cloud profile or the default credential chain is known by name only: whose keys it holds can change.
+    subjectUnsure: (subject) => subject.startsWith('ambient:'),
     // A sign-in that succeeded, a sign-out or another surface's change, compared by the credential's
     // subject: an OAuth sign-in, sign-out or account change retires every process with what it held
     // (handle, auth.json); a key or ambient change lets running turns finish.

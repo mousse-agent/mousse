@@ -503,6 +503,29 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'pullRequests.view': read('thread', ['threadId', 'host', 'nameWithOwner', 'number', 'force'], KEYS, {
     required: ['host', 'nameWithOwner', 'number']
   }),
+  // The same for an issue the thread's messages link; one that turns out to be a pull request is answered as one.
+  'issues.view': read('thread', ['threadId', 'host', 'nameWithOwner', 'number', 'force'], KEYS, {
+    required: ['host', 'nameWithOwner', 'number']
+  }),
+  // The labels or people a pull request or issue there can get, for the pickers of its page.
+  'pullRequests.choices': read('folder', [...FOLDER, 'host', 'nameWithOwner', 'number', 'what'], KEYS, {
+    required: ['host', 'nameWithOwner', 'number', 'what']
+  }),
+  // The end of a failed check's log, for one job of that repository.
+  'pullRequests.checkLog': read('folder', [...FOLDER, 'host', 'nameWithOwner', 'number', 'job'], KEYS, {
+    required: ['host', 'nameWithOwner', 'number', 'job']
+  }),
+  // What a pull request there changes: its files or one commit's (`commit`), both sides of one file of that list, and its
+  // commits. Only a pull request the thread names or the folder's repository has, and only files and commits of it.
+  'pullRequests.files': read('folder', [...FOLDER, 'host', 'nameWithOwner', 'number', 'commit', 'force'], KEYS, {
+    required: ['host', 'nameWithOwner', 'number']
+  }),
+  'pullRequests.file': read('folder', [...FOLDER, 'host', 'nameWithOwner', 'number', 'commit', 'headSha', 'file'], KEYS, {
+    required: ['host', 'nameWithOwner', 'number', 'headSha', 'file']
+  }),
+  'pullRequests.commits': read('folder', [...FOLDER, 'host', 'nameWithOwner', 'number', 'before', 'force'], KEYS, {
+    required: ['host', 'nameWithOwner', 'number']
+  }),
   'pullRequests.baseBranches': read('folder', [...FOLDER], KEYS),
   'pullRequests.mergeMethod': read('folder', [...FOLDER], KEYS),
   'pullRequests.watchStatus': read('thread', ['threadId'], KEYS),
@@ -920,6 +943,11 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // `method` is the one the person confirmed; an owner from before version 2 picks its own.
   'pullRequests.merge': write('folder', [...FOLDER, 'number', 'headSha', 'method'], KEYS, { required: ['number'], version: 2, since: { method: 2 } }),
   'pullRequests.close': write('folder', [...FOLDER, 'number'], KEYS, { required: ['number'] }),
+  // Labels, people, text, draft and state of one pull request or issue: of the folder's own repository, as a merge or close
+  // is, or one the thread links (`handlers.ts`).
+  'pullRequests.change': write('folder', [...FOLDER, 'host', 'nameWithOwner', 'number', 'kind', 'change'], KEYS, {
+    required: ['host', 'nameWithOwner', 'number', 'change']
+  }),
   'pullRequests.link': write('thread', ['threadId', 'number'], KEYS, { required: ['number'] }),
   'pullRequests.unlink': write('thread', ['threadId'], KEYS),
   'pullRequests.pushTarget': write('thread', ['threadId'], KEYS),
@@ -1602,6 +1630,14 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'Diagnostics that no window calls for a thread.'
   },
   {
+    methods: ['pullRequests.guide', 'pullRequests.cancelGuide'],
+    reason: 'A guide is written with the model of the computer whose window asked, and kept in that window.'
+  },
+  {
+    methods: ['repository.list'],
+    reason: 'A window of another computer shows the pull requests its threads link, and says which computer has the whole lists (#4376).'
+  },
+  {
     methods: ['github.createRepository', 'github.cloneRepository'],
     reason:
       'They use the computer’s own GitHub sign-in or take a raw folder path; they are not thread features.'
@@ -1742,6 +1778,8 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
       'groups.responders.list',
       'groups.responders.save',
       'groups.responders.pause',
+      'groups.responders.computers',
+      'groups.responders.choices',
       'groups.bots.remove',
       'groups.bots.pending'
     ],

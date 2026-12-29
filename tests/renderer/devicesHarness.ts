@@ -98,7 +98,8 @@ export function daemon(initial: Partial<NetEngineStatus> = {}, answers: Record<s
       case 'deviceAccess.set': {
         const { device, level, projects = null } = params as { device: string; level: Level; projects?: AccessRow['projects'] }
         const { fresh: _, ...held } = modes[device] ?? {}
-        modes[device] = { ...held, level, projects }
+        const ticked = held.level === 'read' ? held.projects : held.ticked
+        modes[device] = { ...held, level, projects, ticked: level === 'read' ? undefined : ticked }
         return access()
       }
       case 'deviceAccess.list':

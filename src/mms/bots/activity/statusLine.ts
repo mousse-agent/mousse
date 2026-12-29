@@ -22,9 +22,10 @@ export function isStepMessage(message: Pick<ChatMessage, 'kind'>): boolean {
 
 /**
  * The status line of a turn whose last message is a step: the bot's latest words in that turn, one line (whitespace
- * folded). Undefined when the last message is no step, or the bot said nothing in this turn before it.
+ * folded). Undefined when the last message is no step, or the bot said nothing in this turn before it, or its latest words
+ * are in the chat as a message already (`posted`).
  */
-export function statusLineOf(messages: readonly ChatMessage[]): string | undefined {
+export function statusLineOf(messages: readonly ChatMessage[], posted: (messageId: string) => boolean): string | undefined {
   const last = messages.at(-1)
   if (!last || !isStepMessage(last)) return undefined
   for (let index = messages.length - 2; index >= 0; index--) {
@@ -34,6 +35,7 @@ export function statusLineOf(messages: readonly ChatMessage[]): string | undefin
     if (message.role !== 'assistant' || (message.kind !== undefined && message.kind !== 'message')) continue
     const text = message.content.replace(/\s+/g, ' ').trim()
     if (!text) continue
+    if (posted(message.id)) return undefined
     if (text.length <= BOT_STATUS_MAX_CHARS) return text
     // Never cut through a character: half of an emoji makes the whole lists snapshot unsendable.
     let cut = BOT_STATUS_MAX_CHARS - 1
