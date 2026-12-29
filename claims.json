@@ -15,6 +15,17 @@
       "expiresAt": "2026-12-29T17:29:12.485Z"
     },
     {
+      "task": "groups-bot-to-bot-mentions",
+      "session": "pc-edd4ed-0e5329",
+      "machine": "pc-edd4ed",
+      "branch": "groups-bot-to-bot-mentions",
+      "paths": [
+        "src/mms/groups/bots"
+      ],
+      "claimedAt": "2026-12-29T18:25:49.043Z",
+      "expiresAt": "2026-12-29T20:25:49.043Z"
+    },
+    {
       "task": "groups-channel-rollups",
       "session": "pc-edd4ed-255b6f",
       "machine": "pc-edd4ed",
