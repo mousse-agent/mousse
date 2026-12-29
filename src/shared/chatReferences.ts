@@ -1,8 +1,20 @@
+import { QUOTE_MARK, QUOTE_NOTE, quotable, quoteLines } from './pullRequestSeed'
 import { threadLink } from './threadLink'
 
 export const MOUSSE_REFERENCE_MIME = 'application/x-mousse-reference'
 
-export type ChatReferenceKind = 'file' | 'folder' | 'project' | 'thread' | 'terminal' | 'browser' | 'agent' | 'review-comment'
+export type ChatReferenceKind = 'file' | 'folder' | 'project' | 'thread' | 'terminal' | 'browser' | 'agent' | 'review-comment' | 'github'
+
+/** What a quote of a `github` reference is. */
+export const GITHUB_QUOTES = ['check', 'thread', 'comment', 'review', 'description', 'branches'] as const
+
+/** One thing from a pull request or issue, with the words exactly as the agent gets them. Other people wrote them. */
+export interface GitHubQuote {
+  what: (typeof GITHUB_QUOTES)[number]
+  /** The check, the place in the code or the author, for a person. */
+  title: string
+  text: string
+}
 
 export interface ChatReference {
   id: string
@@ -31,14 +43,21 @@ export interface ChatReference {
   agentId?: string
   metadataPath?: string
   cwd?: string
+  /** What a `github` reference hands over from the pull request or issue at `url`. */
+  quotes?: GitHubQuote[]
+  /** How many more things like these were left out to keep the message short. */
+  leftOut?: number
 }
 
-const KINDS = new Set<ChatReferenceKind>(['file', 'folder', 'project', 'thread', 'terminal', 'browser', 'agent', 'review-comment'])
+const KINDS = new Set<ChatReferenceKind>(['file', 'folder', 'project', 'thread', 'terminal', 'browser', 'agent', 'review-comment', 'github'])
 const MAX_FIELD = 16_384
 export const REVIEW_COMMENT_MAX_CHARS = 4_096
 const REVIEW_EXCERPT_MAX_INPUT = 8_192
 export const REVIEW_EXCERPT_MAX_LINES = 40
 export const REVIEW_EXCERPT_MAX_CHARS = 4_096
+/** The most quotes of a `github` reference, and the longest one. */
+export const GITHUB_MAX_QUOTES = 20
+export const GITHUB_QUOTE_MAX_CHARS = 8_192
 const EXCERPT_MARKER = '…'
 /** Turn ids are Run Engine run ids (`run:thread:<encoded>:ordinal:<n>`), so they contain colons and percent escapes. */
 const REVIEW_SCOPE_RE = /^(turn:[^\s\]]{1,256}|thread|worktree:(staged|unstaged))$/
@@ -96,6 +115,16 @@ export function capReviewExcerpt(excerpt: string): string {
   return cut ? `${text}\n${EXCERPT_MARKER}` : text
 }
 
+function parseQuotes(value: unknown): GitHubQuote[] {
+  return (Array.isArray(value) ? value : []).slice(0, GITHUB_MAX_QUOTES).flatMap((entry) => {
+    const raw = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>
+    const what = GITHUB_QUOTES.find((kind) => kind === raw.what)
+    const title = cleanString(raw.title, 512)
+    if (!what || !title || typeof raw.text !== 'string') return []
+    return [{ what, title, text: quotable(quotable(raw.text).slice(0, GITHUB_QUOTE_MAX_CHARS)) }]
+  })
+}
+
 function positiveInteger(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined
 }
@@ -136,6 +165,13 @@ export function parseChatReference(value: unknown): ChatReference | null {
     if (raw.side === 'old') reference.side = 'old'
     if (!reference.path || !reference.line || !reference.comment || !reference.reviewScope) return null
   }
+  if (kind === 'github') {
+    const quotes = parseQuotes(raw.quotes)
+    if (!reference.url || !/^https:\/\/[^\s"]+$/.test(reference.url) || quotes.length === 0) return null
+    reference.quotes = quotes
+    const leftOut = positiveInteger(raw.leftOut)
+    if (leftOut) reference.leftOut = leftOut
+  }
   if (kind === 'file' && !reference.path) return null
   if (kind === 'folder' && !reference.path) return null
   if (kind === 'project' && !reference.projectId) return null
@@ -166,7 +202,32 @@ export function setReferenceDragData(dataTransfer: Pick<DataTransfer, 'setData' 
 /** The line under referenced threads: each is a pointer to read with the thread tools, not its content. */
 export const THREAD_REFERENCE_NOTE = 'Use the Thread ID above with thread_read and choose the view that answers this request.'
 
-const BLOCK_RE = /\n?\[Mousse references data="([^"]+)"\]\n[\s\S]*?\n\[\/Mousse references\]\s*/g
+const BLOCK_RE = /\n?\[Mousse references data="([^"]+)"\]\n([\s\S]*?)\n\[\/Mousse references\]\s*/g
+
+const QUOTE_NAMES: Record<GitHubQuote['what'], string> = {
+  check: 'Failing check', thread: 'Review thread', comment: 'Comment', review: 'Review', description: 'Description', branches: 'Branches'
+}
+
+/** All a `github` reference tells the agent. Names from GitHub are inside the quotes too, so nothing there reads as Mousse's words. */
+function githubLines({ url, quotes = [], leftOut }: ChatReference): string[] {
+  return [
+    `- github: ${url}`,
+    QUOTE_NOTE,
+    ...quotes.flatMap(({ what, text }) => ['', QUOTE_NAMES[what], QUOTE_MARK, quoteLines(text)]),
+    ...(leftOut ? ['', `${leftOut} more ${leftOut === 1 ? 'is' : 'are'} open there and not listed here, to keep this message short.`] : [])
+  ]
+}
+
+const QUOTES_RE = new RegExp(`^${QUOTE_MARK}\\n((?:>.*(?:\\n|$))+)`, 'gm')
+
+/** The references of a block with the words of each quote, which only the block's text has. */
+function withQuotes(references: unknown[], body: string): unknown[] {
+  const texts = [...body.matchAll(QUOTES_RE)].map(([, lines]) => lines.trimEnd().split('\n').map((line) => line.replace(/^> ?/, '')).join('\n'))
+  return references.map((reference) => {
+    const { kind, quotes } = (reference ?? {}) as Partial<Record<keyof ChatReference, unknown>>
+    return kind === 'github' && Array.isArray(quotes) ? { ...(reference as object), quotes: quotes.map((quote: object) => ({ ...quote, text: texts.shift() ?? '' })) } : reference
+  })
+}
 
 function contextPath(reference: ChatReference): string | undefined {
   return reference.metadataPath ?? reference.path ?? reference.cwd
@@ -200,14 +261,16 @@ function reviewCommentLines(reference: ChatReference): string[] {
  * Durable model-facing context. The encoded header lets the UI reconstruct rich pills.
  * It carries every field of every reference, so a review comment's text and excerpt appear twice
  * in the message: once readable in the body, once encoded in the header. The header copy is what
- * rebuilds the pill, so do not drop fields from it to save space.
+ * rebuilds the pill, so do not drop fields from it to save space. The quotes of a `github` reference are the
+ * exception: they can be long, so the body has them alone and `extractChatReferences` reads them from there.
  */
 export function formatChatReferences(references: ChatReference[]): string {
   const valid = references.map(parseChatReference).filter((item): item is ChatReference => Boolean(item))
   if (!valid.length) return ''
-  const data = encodeURIComponent(JSON.stringify(valid))
+  const data = encodeURIComponent(JSON.stringify(valid.map((reference) => (reference.quotes ? { ...reference, quotes: reference.quotes.map(({ what, title }) => ({ what, title })) } : reference))))
   const lines = valid.flatMap((reference) => {
     if (reference.kind === 'review-comment') return reviewCommentLines(reference)
+    if (reference.kind === 'github') return githubLines(reference)
     // A thread is named, never pointed at by a file: the agent reads it with its thread tools, as far as it may.
     const thread = reference.kind === 'thread' ? reference.threadId : undefined
     const details = [
@@ -229,11 +292,11 @@ export function formatChatReferences(references: ChatReference[]): string {
 
 export function extractChatReferences(content: string): { text: string; references: ChatReference[] } {
   const references: ChatReference[] = []
-  const text = content.replace(BLOCK_RE, (_block, encoded: string) => {
+  const text = content.replace(BLOCK_RE, (_block, encoded: string, body: string) => {
     try {
       const values = JSON.parse(decodeURIComponent(encoded))
       if (Array.isArray(values)) {
-        for (const value of values.slice(0, 100)) {
+        for (const value of withQuotes(values.slice(0, 100), body)) {
           const parsed = parseChatReference(value)
           if (parsed) references.push(parsed)
         }

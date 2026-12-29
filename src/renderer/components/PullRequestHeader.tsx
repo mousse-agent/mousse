@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useContext, type ReactNode } from 'react'
 import type { HostReference, IssueDetail } from '../../shared/issues'
 import type { PullRequestDetail } from '../../shared/pullRequests'
 import {
@@ -6,6 +6,8 @@ import {
   GitPullRequestClosed, GitPullRequestDraft, Milestone, Pencil, RefreshCw, type IconComponent
 } from '../lib/icons'
 import { RowMenu, type RowMenuItem } from './integrations/RowMenu'
+import { AskContext, AskMenu, StartThreadMenu, type AskTools } from './PullRequestAsk'
+import { openItems } from './pullRequestAsk'
 import { openExternalUrl } from './PullRequestMarkdown'
 import { LabelPicker, PeoplePicker, PersonMark, labelStyle, type PageActions } from './PullRequestPickers'
 import { countText, mergeStrip, reviewersOf, type MergeStrip } from './pullRequestHeaderLogic'
@@ -28,6 +30,10 @@ export interface HeaderTools {
   repo: string | null
   /** Merge…, for the thread's own open pull request. */
   merge?: ReactNode
+  /** The bell, for a pull request the thread can watch. */
+  watch?: ReactNode
+  /** Links the pull request to the thread, or takes the link away. */
+  link?: RowMenuItem | null
   actions: PageActions | null
   /** Opens the title and description for editing. */
   onEdit: () => void
@@ -64,7 +70,7 @@ function copy(text: string, what: string): void {
   )
 }
 
-function menuItems(of: HostPage, { actions, onEdit, onClose }: HeaderTools): RowMenuItem[] {
+function menuItems(of: HostPage, { actions, onEdit, onClose, link }: HeaderTools, ask: AskTools | null): RowMenuItem[] {
   const { kind, page } = of
   const state = (open: boolean, reason?: 'completed' | 'not_planned') => () => void actions?.change({ type: 'state', open, ...(reason ? { reason } : {}) })
   const items: RowMenuItem[] = []
@@ -76,6 +82,10 @@ function menuItems(of: HostPage, { actions, onEdit, onClose }: HeaderTools): Row
         : { label: 'Convert to draft', icon: GitPullRequestDraft, action: 'draft', onSelect: () => void actions.change({ type: 'draft', draft: true }) })
     }
   }
+  // An open issue has these under Start a thread.
+  const asks = ask?.items({ type: 'page' }) ?? []
+  const agent = [...(ask?.starts ?? []), ...(link ? [link] : []), ...(asks.some(({ action }) => action?.startsWith('fix')) ? [] : asks)]
+  items.push(...agent.map((item, index) => ({ ...item, separated: index === 0 && items.length > 0 })))
   items.push({ label: 'Copy link', icon: Copy, separated: items.length > 0, action: 'copy-link', onSelect: () => copy(page.url, 'Link') })
   if (kind === 'pull') items.push({ label: 'Copy checkout command', icon: Copy, action: 'copy-checkout', onSelect: () => copy(`gh pr checkout ${page.number}`, 'Command') })
   items.push({ label: 'Copy number', icon: Copy, action: 'copy-number', onSelect: () => copy(`#${page.number}`, 'Number') })
@@ -93,7 +103,8 @@ function menuItems(of: HostPage, { actions, onEdit, onClose }: HeaderTools): Row
 }
 
 function MoreMenu({ of, tools }: { of: HostPage; tools: HeaderTools }) {
-  return <RowMenu label={`More actions for #${of.page.number}`} buttonClassName="pr-panel-icon-btn pr-panel-menu" iconSize={15} items={menuItems(of, tools)} />
+  const ask = useContext(AskContext)
+  return <RowMenu label={`More actions for #${of.page.number}`} buttonClassName="pr-panel-icon-btn pr-panel-menu" iconSize={15} items={menuItems(of, tools, ask)} />
 }
 
 /** An issue or pull request this page belongs with, by its number; Ctrl or ⌘ opens it in the browser. */
@@ -226,11 +237,12 @@ export function PageHeader({ of, tools, now, title }: { of: HostPage; tools: Hea
           >
             <RefreshCw size={15} strokeWidth={1.8} aria-hidden="true" {...(refreshing ? { className: 'pr-panel-spin' } : {})} />
           </button>
+          {tools.watch}
           <button type="button" className="pr-panel-icon-btn" onClick={() => openExternalUrl(page.url)} title="Open on GitHub" aria-label="Open on GitHub">
             <ExternalLink size={15} strokeWidth={1.8} aria-hidden="true" />
           </button>
           <MoreMenu of={of} tools={tools} />
-          {tools.merge}
+          {of.kind === 'issue' ? <StartThreadMenu /> : tools.merge}
         </span>
       </div>
       <div className="pr-head-meta">
@@ -257,7 +269,7 @@ export function PageBar({ of, tools, below }: { of: HostPage; tools: HeaderTools
         <span className="pr-panel-number">#{of.page.number}</span>
         <span className="pr-head-tools">
           <MoreMenu of={of} tools={tools} />
-          {tools.merge}
+          {of.kind === 'issue' ? <StartThreadMenu /> : tools.merge}
         </span>
       </div>
       {below}
@@ -272,6 +284,7 @@ export function MergeStateStrip({ detail, actions }: { detail: PullRequestDetail
   const strip = mergeStrip(detail)
   if (!strip) return null
   const Icon = STRIP_ICONS[strip.tone]
+  const open = openItems(detail)
   const update = (method: 'merge' | 'rebase') => () => void actions?.change({ type: 'update-branch', method })
   return (
     <div className="pr-head-strip" data-tone={strip.tone} role="status">
@@ -291,6 +304,8 @@ export function MergeStateStrip({ detail, actions }: { detail: PullRequestDetail
           ]}
         />
       )}
+      {detail.mergeState === 'conflicting' && <AskMenu subject={{ type: 'conflicts' }} label="Resolve" />}
+      {open.checks.length + open.reviews.length + open.threads.length > 0 && <AskMenu subject={{ type: 'open' }} label="Fix all" />}
     </div>
   )
 }

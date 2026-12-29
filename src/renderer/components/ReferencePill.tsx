@@ -1,4 +1,4 @@
-import { Bot, File, Folder, FolderOpen, Globe, MessageSquare, TerminalSquare, X } from '../lib/icons'
+import { Bot, File, Folder, FolderOpen, GitPullRequest, Globe, MessageSquare, TerminalSquare, X } from '../lib/icons'
 import type { ChatReference } from '../../shared/chatReferences'
 import { formatMousseFileLink, parseChatReference } from '../../shared/chatReferences'
 import { parseRef } from '../../shared/ref'
@@ -7,6 +7,7 @@ import { useAppStore } from '../stores/appStore'
 import { openAndSelect, selectOrSettle } from '../lib/threadActions'
 import { useChangesStore } from '../stores/changesStore'
 import { openSurface } from '../lib/surfaces'
+import { GitHubPill } from './GitHubQuotes'
 import { scopeFromKey } from './review/reviewComments'
 
 /** The icon each kind of reference shows with, on its pill and on its chip in the text. */
@@ -18,7 +19,8 @@ export const REFERENCE_ICONS = {
   terminal: TerminalSquare,
   browser: Globe,
   agent: Bot,
-  'review-comment': MessageSquare
+  'review-comment': MessageSquare,
+  github: GitPullRequest
 }
 
 /** Pill tooltip: a review comment shows its scope and text, other kinds show where they point. */
@@ -32,7 +34,7 @@ export function referenceTitle(reference: ChatReference): string {
 /** Opens what a reference points at: file, project, thread, terminal, browser tab, or the thread an old agent reference belongs to. */
 export function openChatReference(reference: ChatReference): void {
   const store = useAppStore.getState()
-  if (reference.kind === 'browser' && reference.url) {
+  if ((reference.kind === 'browser' || reference.kind === 'github') && reference.url) {
     routeLink(reference.url, reference)
     return
   }
@@ -94,6 +96,7 @@ export function openChatReference(reference: ChatReference): void {
 export function ChatReferencePill({ reference: candidate, onRemove, tile = false }: { reference: ChatReference; onRemove?: () => void; tile?: boolean }) {
   const reference = parseChatReference(candidate)
   if (!reference) return null
+  if (reference.kind === 'github') return <GitHubPill reference={reference} onRemove={onRemove} />
   const Icon = REFERENCE_ICONS[reference.kind]
   const open = () => openChatReference(reference)
   return (

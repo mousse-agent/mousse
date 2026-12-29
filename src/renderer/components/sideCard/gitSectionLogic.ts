@@ -395,6 +395,7 @@ export interface PullRequestCheckRow {
   label: string
   /** Where the host shows this check; only web links. */
   url: string | null
+  check: PullRequestCheck
 }
 
 const CHECK_ROW_ORDER: PullRequestCheckRowTone[] = ['failing', 'waiting', 'pending', 'passing', 'skipped']
@@ -418,7 +419,7 @@ export function pullRequestCheckRows(checks: readonly PullRequestCheck[]): PullR
       return {
         order: CHECK_ROW_ORDER.indexOf(tone),
         index,
-        row: { name: check.name, workflow: check.workflowName ?? null, tone, label: CHECK_ROW_LABELS[tone], url: webUrl(check.url) }
+        row: { name: check.name, workflow: check.workflowName ?? null, tone, label: CHECK_ROW_LABELS[tone], url: webUrl(check.url), check }
       }
     })
     .sort((a, b) => a.order - b.order || a.index - b.index)
@@ -453,7 +454,7 @@ export interface PullRequestFoundRow {
   title: string
   /** Icon for the check state; null when there are no checks or the PR is finished. */
   checks: PullRequestChecksTone | null
-  /** "Checks passed", "2 failing", "Checks running" or "Waiting for approval". */
+  /** "Checks passed", "2 failed", "Checks running" or "Waiting for approval". */
   checksLabel: string | null
   /** What colours and shapes the pull request icon. */
   state: 'open' | 'draft' | 'merged' | 'closed'
@@ -482,7 +483,7 @@ function checksText(tone: PullRequestChecksTone, counts: GitPullRequestInfo['che
   if (tone === 'passing') return { label: 'Checks passed', spoken: 'checks passed' }
   if (tone === 'failing') {
     const count = Math.max(1, counts.failed)
-    return { label: `${count} failing`, spoken: `${count} ${count === 1 ? 'check' : 'checks'} failing` }
+    return { label: `${count} failed`, spoken: `${count} ${count === 1 ? 'check' : 'checks'} failed` }
   }
   // Runs held for a maintainer's approval have not started; when they are all that is left, say so.
   if (counts.waiting > 0 && counts.waiting >= counts.pending) return { label: 'Waiting for approval', spoken: 'waiting for approval' }
@@ -572,7 +573,7 @@ export function mergeAction(pullRequest: GitPullRequestInfo, detail: PullRequest
   if (pullRequest.isDraft || detail?.mergeState === 'draft') return dimmed('A draft can’t be merged until it is ready for review')
   if (pullRequest.checks === 'failing') {
     const count = Math.max(1, pullRequest.checkCounts.failed)
-    return dimmed(`${count} ${count === 1 ? 'check is' : 'checks are'} failing`)
+    return dimmed(`${count} ${count === 1 ? 'check' : 'checks'} failed`)
   }
   if (pullRequest.checks === 'pending') {
     const counts = pullRequest.checkCounts
@@ -586,7 +587,7 @@ export function mergeAction(pullRequest: GitPullRequestInfo, detail: PullRequest
     case 'behind':
       return dimmed(`Behind ${base}; update the branch first`)
     case 'unstable':
-      return dimmed('Some checks are not passing')
+      return dimmed('Some checks did not pass')
     case 'blocked':
       if (detail.reviewDecision === 'changes_requested') return dimmed('Changes were requested')
       if (detail.reviewDecision === 'review_required') return dimmed('Needs an approving review')

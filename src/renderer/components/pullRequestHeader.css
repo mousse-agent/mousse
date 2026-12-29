@@ -362,6 +362,88 @@
   font-size: 12.5px;
 }
 
+/* ---------- the agent, and the watch ---------- */
+
+.pr-ask svg:last-child,
+.pr-start svg:last-child {
+  color: var(--text-secondary);
+}
+
+.pr-panel-action:is(.pr-ask, .pr-start)[aria-expanded='true'] {
+  background: var(--ui-pressed);
+}
+
+.pr-start {
+  height: 28px;
+  margin-left: 4px;
+  font-size: 12.5px;
+}
+
+.pr-ask-consent {
+  flex-wrap: wrap;
+}
+
+.pr-watch[data-on] {
+  color: var(--accent);
+}
+
+.pr-watch-card {
+  width: min(272px, calc(100vw - 16px));
+  font-size: 13px;
+}
+
+.pr-watch-mode {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--ui-row-radius);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pr-watch-mode:hover {
+  background: var(--ui-hover);
+}
+
+.pr-watch-mode:focus-visible {
+  outline: none;
+  background: var(--ui-hover);
+}
+
+.pr-watch-mark {
+  display: inline-grid;
+  place-items: center;
+  height: 18px;
+}
+
+.pr-watch-detail {
+  display: block;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.pr-watch-line {
+  margin: 4px 0 0;
+  padding: 7px 8px 4px 30px;
+  border-top: 1px solid var(--ui-line);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pr-watch-card .pr-panel-error {
+  margin: 4px 8px;
+}
+
 /* ---------- pickers ---------- */
 
 .pr-picker {

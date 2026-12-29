@@ -1,7 +1,7 @@
 import type { IssueDetail, IssueLabel } from '../../shared/issues'
 import type { PullRequestChange, PullRequestChanged } from '../../shared/pullRequestChanges'
 import { remarkNodeId, type PageActivity, type Reaction, type ReactionCount } from '../../shared/pullRequestRemarks'
-import type { PullRequestDetail } from '../../shared/pullRequests'
+import type { PullRequestCheck, PullRequestDetail } from '../../shared/pullRequests'
 import { summarizeReviewers } from './pullRequestPanelLogic'
 
 /** Pure helpers for the head of a pull request's or issue's page. No React or store imports, so tests can load it. */
@@ -112,6 +112,20 @@ export function withPullRequestChange<T extends PullRequestDetail | IssueDetail>
       return { ...page, state: change.open ? 'open' : 'closed', ...('stateReason' in page ? { stateReason: change.open ? 'reopened' : change.reason ?? 'completed' } : {}) }
     case 'update-branch':
       return { ...page, mergeState: 'unknown' }
+    case 'rerun': {
+      if (!('checkRuns' in page)) return page
+      const again = (check: PullRequestCheck) => check.state === 'failing' && change.ids.includes((change.what === 'job' ? check.job : check.run) ?? '')
+      const begun = page.checkRuns.filter(again).length
+      const failed = page.checkCounts.failed - begun
+      return begun === 0 ? page : {
+        ...page,
+        checkRuns: page.checkRuns.map((check) => (again(check) ? { ...check, state: 'pending' } : check)),
+        checkCounts: { ...page.checkCounts, failed, pending: page.checkCounts.pending + begun },
+        checks: failed > 0 ? 'failing' : 'pending'
+      }
+    }
+    case 'approve-runs':
+      return withActivity(page, ({ waitingRuns }) => ({ waitingRuns: waitingRuns.filter(({ id }) => !change.ids.includes(id)) }))
     case 'edit': {
       const edited = <R extends { id: string; nodeId?: string; body: string }>(remarks: readonly R[]) =>
         remarks.map((remark) => (remarkNodeId(remark) === change.remark ? { ...remark, body: change.to, bodyTruncated: false, edited: true } : remark))

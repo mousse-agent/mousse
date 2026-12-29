@@ -1,5 +1,6 @@
 import type {
   GitPullRequestLookup,
+  PullRequestCheck,
   PullRequestComment,
   PullRequestDetail,
   PullRequestReview,
@@ -9,6 +10,7 @@ import type { IssueDetail } from '../../shared/issues'
 import { formatMousseFileLink } from '../../shared/chatReferences'
 import { GITHUB_CAMO_ORIGIN, GITHUB_SIGNED_ORIGIN, attachmentAddress, safeWebUrl, stripHtmlComments } from '../../shared/pullRequestText'
 import { isGitHubSignedOut } from '../lib/githubSignIn'
+import { formatDurationShort } from '../utils/responseTimeline'
 import type { PullRequestCheckRowTone } from './sideCard/gitSectionLogic'
 
 /** Pure helpers for the pull request panel. No React or store imports, so tests can load it. */
@@ -570,6 +572,19 @@ const CHECK_SUMMARY_WORDS: Record<PullRequestCheckRowTone, string> = {
   pending: 'running',
   passing: 'passed',
   skipped: 'skipped'
+}
+
+/** Where a check stands, at the end of its row: "failed after 2m 14s" when the host says how long it took. */
+export function checkStateText({ state, startedAt, completedAt }: Pick<PullRequestCheck, 'state' | 'startedAt' | 'completedAt'>, label: string): string {
+  const took = state === 'failing' && startedAt && completedAt ? Date.parse(completedAt) - Date.parse(startedAt) : 0
+  return took >= 1_000 ? `failed after ${formatDurationShort(took)}` : label.toLowerCase()
+}
+
+const FAILURE_WORDS = /((?<!\b(?:0|no) )\b(?:error|errors|err!|failed|failing|failure|failures|fail|fatal|panicked|exception)\b|[✗✖✕×❌])/i
+
+/** A line of a log in pieces, the words that say it failed apart from the rest. */
+export function logPieces(line: string): { text: string; bad: boolean }[] {
+  return line.split(new RegExp(FAILURE_WORDS, 'gi')).flatMap((text, index) => (text ? [{ text, bad: index % 2 === 1 }] : []))
 }
 
 /** A check that needs a look: failed, waiting or still running. Passed and skipped ones wait behind the summary. */

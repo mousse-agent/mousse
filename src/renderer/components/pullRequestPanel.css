@@ -302,6 +302,92 @@ button.pr-panel-check-open:hover {
   color: var(--danger);
 }
 
+.pr-check-line {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: -6px;
+}
+
+.pr-check-line > .pr-panel-check-open {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  margin-right: 0;
+}
+
+.pr-check-tools {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+
+.pr-check-tools .pr-panel-action {
+  font-size: 12.5px;
+}
+
+.pr-checks-rerun {
+  margin-left: auto;
+}
+
+/* The end of a failed check's log, under its row. */
+.pr-check-log {
+  margin: 2px 0 8px;
+  overflow: hidden;
+  border-radius: 9px;
+  background: var(--ui-hover);
+}
+
+.pr-check-log-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 2px 4px 2px 12px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.pr-check-log-step {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pr-check-log-none {
+  margin: 0;
+  padding: 0 12px 10px;
+  font-size: 12.5px;
+}
+
+.pr-check-log pre {
+  max-height: 280px;
+  margin: 0;
+  padding: 2px 12px 10px;
+  overflow: auto;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.pr-check-log pre:focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
+}
+
+.pr-check-log-cut {
+  color: var(--ui-faint);
+}
+
+.pr-check-log-bad {
+  color: var(--danger);
+}
+
 .pr-panel-author {
   font-weight: 600;
 }

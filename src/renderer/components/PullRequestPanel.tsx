@@ -9,7 +9,7 @@ import { useTransientError } from '../hooks/useTransientError'
 import { gitScopeFor } from '../lib/activeProject'
 import { useComputersStore } from '../lib/computers'
 import { GITHUB_SIGN_IN_COMMAND } from '../lib/githubSignIn'
-import { Check, ChevronDown, ChevronRight, CircleAlert, Clock, Cloud, Copy, ExternalLink, GitBranch, GitCommitHorizontal, GitMerge, GitPullRequest, RefreshCw, Terminal } from '../lib/icons'
+import { Check, CircleAlert, Clock, Cloud, Copy, ExternalLink, GitBranch, GitCommitHorizontal, GitMerge, GitPullRequest, Link2, RefreshCw, Terminal, Unlink } from '../lib/icons'
 import { levelThere } from '../lib/levelThere'
 import { shownServiceThread } from '../lib/newChats'
 import { useAppStore } from '../stores/appStore'
@@ -30,6 +30,8 @@ import {
 import { formatMousseFileLink } from '../../shared/chatReferences'
 import { parseGitHubPage, routeLink } from '../utils/chatLinks'
 import { useGitActionRunner } from './git/useGitActionRunner'
+import type { RowMenuItem } from './integrations/RowMenu'
+import { isWatchOnlyThread } from './NativeHelperNotice'
 import { RemarkLinksContext, openExternalUrl, type RemarkLinks } from './PullRequestMarkdown'
 import { RemarkMediaProvider } from './PullRequestMedia'
 import { IssueBody } from './IssuePanel'
@@ -37,8 +39,11 @@ import { DescriptionEditor, TitleInput, useTextEditing, type TextDraft } from '.
 import { MergeStateStrip, PageBar, PageHeader, type HeaderTools, type HostPage } from './PullRequestHeader'
 import type { PageActions } from './PullRequestPickers'
 import { ActivitySection } from './PullRequestActivity'
+import { AskContext, usePageAsk, type AskTools } from './PullRequestAsk'
 import { CommentDock } from './PullRequestDock'
-import { Description, LimitedList, Section } from './PullRequestPanelParts'
+import { ChecksSection } from './PullRequestChecks'
+import { Description } from './PullRequestPanelParts'
+import { WatchButton } from './PullRequestWatch'
 import { RemarkToolsContext, SelectedThreadContext, usePageTools } from './PullRequestRemarks'
 import type { SuggestionCheckout } from './applySuggestion'
 import { JumpContext, PanelMemoryContext, panelMemory, useKept } from './pullRequestPanelMemory'
@@ -48,8 +53,6 @@ import { PullRequestCreateForm } from './sideCard/PullRequestCreateForm'
 import { PullRequestConfirm, pullRequestActions } from './sideCard/PullRequestConfirm'
 import { remarkAt, sameAddress } from './pullRequestActivityLogic'
 import {
-  checkNeedsAttention,
-  checkSummary,
   commentFileLink,
   pullRequestPanelState,
   pullRequestQuestionIdentity,
@@ -66,84 +69,18 @@ import {
   gitActionRowModel,
   elsewherePullRequestRow,
   gitErrorMessage,
-  pullRequestCheckRows,
   pullRequestRows,
   type GitAction,
-  type PullRequestCheckRow,
   type PullRequestFoundRow
 } from './sideCard/gitSectionLogic'
 import './pullRequestPanel.css'
 import './pullRequestActivity.css'
 import { DelayedLoader } from './ui/DelayedLoader'
 
-function CheckRow({ check }: { check: PullRequestCheckRow }) {
-  const title = check.workflow ? `${check.workflow} / ${check.name}` : check.name
-  const inner = (
-    <>
-      <span className="pr-panel-check-dot" aria-hidden="true" />
-      <span className="pr-panel-check-name">{check.name}</span>
-      <span className="pr-panel-check-state">{check.label}</span>
-    </>
-  )
-  return (
-    <li className="pr-panel-check" data-tone={check.tone}>
-      {check.url ? (
-        <button type="button" className="pr-panel-check-open" title={`Open ${title}`} onClick={() => openExternalUrl(check.url!)}>
-          {inner}
-        </button>
-      ) : (
-        <span className="pr-panel-check-open" data-static="true" title={title}>{inner}</span>
-      )}
-    </li>
-  )
-}
-
-/** Checks: how many failed, wait, run and passed in the title; under it the ones that need a look, then one line for the rest. */
-function ChecksSection({ detail }: { detail: PullRequestDetail }) {
-  const rows = useMemo(() => pullRequestCheckRows(detail.checkRuns), [detail.checkRuns])
-  const [quietShown, setQuietShown] = useKept('checks', false)
-  if (rows.length === 0) return <section className="pr-panel-section" aria-label="Checks"><h3 className="pr-panel-section-title">No checks</h3></section>
-  const attention = rows.filter((row) => checkNeedsAttention(row.tone))
-  const quiet = rows.filter((row) => !checkNeedsAttention(row.tone))
-  const list = (name: string, items: typeof rows) => (
-    <LimitedList
-      name={name}
-      items={items}
-      noun={{ one: 'check', many: 'checks' }}
-      className="pr-panel-checks"
-      label="Checks"
-      render={(check) => <CheckRow key={`${check.workflow ?? ''}\u0000${check.name}`} check={check} />}
-    />
-  )
-  const Chevron = quietShown ? ChevronDown : ChevronRight
-  return (
-    <Section title="Checks" fold="checks" count={<CheckSummary rows={rows} />}>
-      {attention.length > 0 && list('checks', attention)}
-      {quiet.length > 0 && (
-        <button type="button" className="pr-panel-check-open pr-panel-check-rest" aria-expanded={quietShown} onClick={() => setQuietShown(!quietShown)}>
-          <span className="pr-panel-check-dot" data-tone={quiet.some((row) => row.tone === 'passing') ? 'passing' : undefined} aria-hidden="true" />
-          <span className="pr-panel-check-name">{checkSummary(quiet).map((part) => part.text).join(', ')}</span>
-          <Chevron size={14} strokeWidth={2} aria-hidden="true" />
-        </button>
-      )}
-      {quietShown && quiet.length > 0 && list('checks:quiet', quiet)}
-    </Section>
-  )
-}
-
-function CheckSummary({ rows }: { rows: readonly PullRequestCheckRow[] }) {
-  return (
-    <span className="pr-panel-check-summary">
-      {checkSummary(rows).map((part) => (
-        <span key={part.tone} className="pr-panel-check-count" data-tone={part.tone}>{part.text}</span>
-      ))}
-    </span>
-  )
-}
-
 /** The overview of a pull request that was read. */
-function PullRequestPanelDetail({ detail, now, description, strip, refreshing, onRefresh }: {
+function PullRequestPanelDetail({ detail, actions, now, description, strip, refreshing, onRefresh }: {
   detail: PullRequestDetail
+  actions: PageActions | null
   description: ReactNode
   strip: ReactNode
   now: number
@@ -154,7 +91,7 @@ function PullRequestPanelDetail({ detail, now, description, strip, refreshing, o
     <RemarkMediaProvider copies={detail.imageProxies} refreshing={refreshing} onRefresh={onRefresh}>
       {strip}
       {description}
-      <ChecksSection detail={detail} />
+      <ChecksSection detail={detail} actions={actions} />
       <ActivitySection
         page={detail}
         kind="pull"
@@ -285,6 +222,12 @@ export interface PullRequestPanelViewProps {
   onOpenFile?: (comment: PullRequestComment) => void
   /** Merge… for the thread's own open pull request, in the header. */
   merge?: ReactNode
+  /** The bell, for a pull request the thread can watch. */
+  watch?: ReactNode
+  /** Links the pull request to the thread, or takes the link away. */
+  link?: RowMenuItem | null
+  /** What an agent can be asked from the page. */
+  ask?: AskTools | null
   /** Changes the pull request or issue; without it the page is only read. */
   actions?: PageActions | null
   /** Asks before the pull request is closed. */
@@ -350,7 +293,7 @@ function PanelPage({ of, tools: given, now, compact, below, staleError, newCommi
         )}
         {newCommits && <NewCommits {...newCommits} />}
         {of.kind === 'pull'
-          ? <PullRequestPanelDetail detail={of.page} now={now} description={description} strip={<MergeStateStrip detail={of.page} actions={actions} />} refreshing={given.refreshing} onRefresh={given.onRefresh} />
+          ? <PullRequestPanelDetail detail={of.page} actions={actions} now={now} description={description} strip={<MergeStateStrip detail={of.page} actions={actions} />} refreshing={given.refreshing} onRefresh={given.onRefresh} />
           : <IssueBody issue={of.page} now={now} description={description} refreshing={given.refreshing} onRefresh={given.onRefresh} />}
       </div>
     </SelectedThreadContext.Provider>
@@ -367,6 +310,9 @@ export function PullRequestPanelView({
   onRefresh = () => undefined,
   onOpenFile = () => undefined,
   merge,
+  watch,
+  link = null,
+  ask = null,
   actions = null,
   onClose = () => undefined,
   headerBelow,
@@ -424,6 +370,8 @@ export function PullRequestPanelView({
     onBack: linked?.onBack ?? null,
     repo: linked?.repo ?? null,
     merge,
+    watch,
+    link,
     actions,
     onClose,
     onOpenLink
@@ -431,6 +379,7 @@ export function PullRequestPanelView({
   const things = issue ? 'Issues' : 'Pull requests'
   const of: HostPage | null = state.kind === 'ready' ? { kind: 'pull', page: state.detail } : state.kind === 'issue' ? { kind: 'issue', page: state.issue } : null
   return (
+    <AskContext.Provider value={ask}>
     <RemarkToolsContext.Provider value={pageTools}>
     <div
       ref={scroller}
@@ -488,6 +437,7 @@ export function PullRequestPanelView({
     </div>
     {of && <CommentDock key={shownUrl} of={of} />}
     </RemarkToolsContext.Provider>
+    </AskContext.Provider>
   )
 }
 
@@ -697,6 +647,26 @@ export function PullRequestPanel() {
     ? { threadId: ownThreadId, folder: status.folder }
     : null
 
+  // What this thread's agent can be asked about the page, and the thread's link to it and watch of it.
+  const thread = useAppStore((app) => app.threads.find(({ id }) => id === threadId))
+  const pageAsk = usePageAsk({ page, target, here: checkout !== null, projectId, composer: mayWrite && !(thread && isWatchOnlyThread(thread)) })
+  const pull = state.kind === 'ready' ? state.detail : null
+  const isLinked = pull !== null && sameLinkedPullRequest(pull.identity, source.link ?? undefined)
+  const mayLink = pull !== null && ownThreadId !== null && mayWrite && (isLinked || !viewedIdentity || pageAsk.ofProject)
+  const relink = (change: Promise<void>) => {
+    setRefused(null)
+    change.catch((error: unknown) => setRefused({ key: targetKey, reason: gitErrorMessage(error) }))
+  }
+  const link: RowMenuItem | null = !mayLink ? null : isLinked
+    ? { label: 'Unlink from this thread', icon: Unlink, action: 'unlink', onSelect: () => relink(window.mousse.pullRequests.unlink(ownThreadId)) }
+    : { label: 'Link to this thread', icon: Link2, action: 'link', onSelect: () => relink(window.mousse.pullRequests.link(ownThreadId, pull.number)) }
+  // The thread's watch saw a change: the open page has it too.
+  const reread = useRef(readAgain)
+  reread.current = readAgain
+  useEffect(() => ownThreadId === null ? undefined : window.mousse.pullRequests.onUpdated((event) => {
+    if (event.threadId === ownThreadId && event.changes.length > 0) void reread.current(true)
+  }), [ownThreadId])
+
   // The same row, merge rules and expected head the side card uses, for the pull request the panel shows.
   // Merge belongs to the active thread's own pull request, never an external linked PR.
   const inWorktree = source.location.workspaceThreadId !== null
@@ -792,6 +762,9 @@ export function PullRequestPanel() {
         computerName={viewedIdentity ? null : computerName}
         linked={linked}
         merge={row?.merge && confirm === null ? <MergeButton row={row} running={running} onAsk={() => ask('merge')} /> : undefined}
+        watch={mayLink && pull.state === 'open' ? <WatchButton key={ownThreadId} threadId={ownThreadId} number={isLinked ? null : pull.number} /> : undefined}
+        link={link}
+        ask={pageAsk.tools}
         actions={actions}
         onClose={() => { if (row) ask('close') }}
         headerBelow={
@@ -811,6 +784,7 @@ export function PullRequestPanel() {
                 />
               </div>
             )}
+            {pageAsk.below}
             {notice && <p className="pr-panel-note" role="status">{notice}</p>}
             {refused && refused.key === targetKey && <p className="pr-panel-error" role="alert">{refused.reason}</p>}
           </>

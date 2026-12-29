@@ -162,6 +162,17 @@ function moveWords(threadId: string | null, content: string, sentAt?: number): v
   setComposerDraft(threadId, sentAt === undefined ? rest : withWordsBack(threadId, sentAt, content, rest))
 }
 
+/** How words that were not sent come back to a chat's box (`back`), and leave it when they are sent again (`take`). */
+export interface SentWords {
+  take: (threadId: string | null) => void
+  back: (threadId: string | null, sentAt: number) => void
+}
+
+const plainWords = (content: string): SentWords => ({
+  take: (threadId) => moveWords(threadId, content),
+  back: (threadId, sentAt) => moveWords(threadId, content, sentAt)
+})
+
 /** The chat each action last made (`send-new-chat`), by the action's id. */
 const lastMade = new Map<string, string>()
 
@@ -171,7 +182,7 @@ const lastMade = new Map<string, string>()
  * box. It runs on what was picked for the chat, else its project's remembered choices, else the last picks, else the
  * default mode, as the composer shows them. `own`: a chat of its own by that action's name, beside the one on screen.
  */
-async function sendInNewChat(content: string, profileId: string, workspace: ComposerWorkspace, own?: QuickAction): Promise<void> {
+async function sendInNewChat(content: string, profileId: string, workspace: ComposerWorkspace, own?: QuickAction, words = plainWords(content)): Promise<void> {
   const name = own?.label.slice(0, 60)
   const target = own ? await newChatIds(workspace.node) : await newChatTarget(workspace)
   const store = requireActiveProfile(profileId)
@@ -184,13 +195,13 @@ async function sendInNewChat(content: string, profileId: string, workspace: Comp
   if (own) lastMade.set(own.id, id)
   const sentAt = performance.now()
   const firstPrompt = { id: `optimistic:${crypto.randomUUID()}`, at: chat.sending!.startedAt!, taken: false }
-  moveWords(own ? id : store.activeThreadId, content)
+  words.take(own ? id : store.activeThreadId)
   openNewChat(chat, { id: firstPrompt.id, role: 'user', content, timestamp: firstPrompt.at }, Boolean(own))
   const finishPrompt = store.beginPromptSend(profileId, id)
   const line = lineUp(profileId, id, content, [], () => {
     if (useAppStore.getState().profileId !== profileId) return
     useAppStore.getState().dropMessage(id, firstPrompt.id)
-    moveWords(id, content, sentAt)
+    words.back(id, sentAt)
     firstMessageOver(id, false)
   })
   try {
@@ -221,13 +232,13 @@ async function sendInNewChat(content: string, profileId: string, workspace: Comp
 }
 
 /** Type 1: send the payload in the current chat (queues when a turn is active). */
-async function executeSendInCurrentChat(content: string, profileId: string): Promise<void> {
+export async function sendInCurrentChat(content: string, profileId: string, words = plainWords(content)): Promise<void> {
   const store = requireActiveProfile(profileId)
   requireFreeChat(store)
   const id = store.activeThreadId
   const thread = store.threads.find((entry) => entry.id === id)
   if (isNewEmptyThread(id, thread, store.messages.length))
-    return sendInNewChat(content, profileId, composerWorkspaceFor(store.composerWorkspaceDrafts[id ?? '__blank__'], thread, store.projects))
+    return sendInNewChat(content, profileId, composerWorkspaceFor(store.composerWorkspaceDrafts[id ?? '__blank__'], thread, store.projects), undefined, words)
   if (!id) return
   // A thread made for its first message and still without one is bound like a new chat's first send
   // (`Thread.firstSendPending`), whichever route reaches it; with a turn under way it is not the first, and queues.
@@ -235,8 +246,8 @@ async function executeSendInCurrentChat(content: string, profileId: string): Pro
     ? await firstExpectation(thread).finally(store.beginPromptSend(profileId, id)) : undefined
   requireActiveProfile(profileId)
   const sentAt = performance.now()
-  moveWords(id, content)
-  await sendMessage(id, content, store.chatMode, { expect, onUnsent: () => inProfile(profileId, () => moveWords(id, content, sentAt)) })
+  words.take(id)
+  await sendMessage(id, content, store.chatMode, { expect, onUnsent: () => inProfile(profileId, () => words.back(id, sentAt)) })
 }
 
 /** Type 2: create a new chat, select it, then send the payload there: on the computer the chat shown runs on. */
@@ -330,5 +341,5 @@ export async function executeQuickAction(action: QuickAction, profileId: string)
   }
   if (action.kind === 'bash') return executeBashInNewTerminal(action, profileId)
   if (action.kind === 'send-new-chat') return executeSend(action, profileId, (content) => executeSendInNewChat(action, content, profileId), 'Failed to create chat / send message.')
-  return executeSend(action, profileId, (content) => executeSendInCurrentChat(content, profileId), 'Failed to send message.')
+  return executeSend(action, profileId, (content) => sendInCurrentChat(content, profileId), 'Failed to send message.')
 }

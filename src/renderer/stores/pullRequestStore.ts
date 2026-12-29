@@ -849,6 +849,10 @@ function nextChange(queue: WaitingChange[]): { batch: WaitingChange[]; change: P
 
 const READ_AFTER: ReadonlySet<PullRequestChange['type']> = new Set(['state', 'draft', 'update-branch', 'review'])
 
+/** Checks that were started: asked at once, the host still says they failed. */
+const RUNS_AFTER: ReadonlySet<PullRequestChange['type']> = new Set(['rerun', 'approve-runs'])
+const RUNS_WAIT_MS = 5_000
+
 async function sendChanges(target: PullRequestTarget, key: string, queue: WaitingChange[]): Promise<void> {
   while (queue.length > 0) {
     const { batch, change } = nextChange(queue)
@@ -868,7 +872,8 @@ async function sendChanges(target: PullRequestTarget, key: string, queue: Waitin
     setPending(key, (pending) => pending.filter((item) => !batch.some((sent) => sent.change === item.change)))
     for (const { settle } of batch) settle(failure?.error)
     // The host answers most changes with what is there now. The rest, and what a refusal left, is read.
-    if (failure || READ_AFTER.has(change.type)) {
+    if (!failure && RUNS_AFTER.has(change.type)) setTimeout(() => void readChanged(target), RUNS_WAIT_MS)
+    else if (failure || READ_AFTER.has(change.type)) {
       void readChanged(target).then(() => {
         if (!failure && mergeStateUnknown(target)) setTimeout(() => void readChanged(target), MERGE_STATE_WAIT_MS)
       })

@@ -525,6 +525,10 @@ button.pr-remark-reaction:hover {
   padding-left: 36px;
 }
 
+.pr-thread-foot:empty {
+  display: none;
+}
+
 .pr-thread-foot .pr-write {
   background: transparent;
   padding: 0;
