@@ -75,6 +75,7 @@ export interface ScheduledJobDefinition {
   selection?: ScheduledJob['selection']
   agent?: ScheduledJob['agent']
   bot?: ScheduledJob['bot']
+  channel?: ScheduledJob['channel']
   workspace?: ScheduledJob['workspace']
   permissionMode?: ScheduledJob['permissionMode']
   /** Absent on a job saved before it was recorded. */

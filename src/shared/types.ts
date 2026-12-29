@@ -135,6 +135,17 @@ export interface ScheduledJobBot {
   pick?: { instanceId: string; model: string; effort?: string; credential?: 'subscription' | 'api_key' | 'ambient'; account?: string }
 }
 
+/**
+ * A schedule of one Group channel (`ChannelSchedules`): each run posts its owner's own message there, which asks a bot.
+ * What it says, and the channel, bot and member it is for, are in `sealed`, which only the OS vault opens.
+ */
+export interface ScheduledJobChannel {
+  groupId: string
+  /** Whose Groups it belongs to. Another account's sign-in never runs it. */
+  account: string
+  sealed: string
+}
+
 /** The saved agent a job's runs use (`ScheduledJob.agent`): its latest published revision at each run. */
 export interface ScheduledJobAgent {
   definitionId: string
@@ -309,7 +320,9 @@ export interface ScheduledJob {
   agent?: ScheduledJobAgent
   /** A bot does the work, in its own run lane and under its own grant; set by the daemon only. */
   bot?: ScheduledJobBot
-  /** A bot's occurrence that did not start, and why (the bot was paused, or its last run still waited). Cleared when one starts. */
+  /** It posts in a Group's channel; set by the daemon only. Such a job is never listed with the others (`ScheduledJobService.channels`). */
+  channel?: ScheduledJobChannel
+  /** A bot's or a channel's occurrence that did not start, and why (the bot was paused, or its last run still waited). Cleared when one starts. */
   botSkip?: { at: string; reason: string }
   workspace?: ScheduledJobWorkspace
   /** The mode of the threads it opens, one for each run. Absent on a job that runs in a thread (its mode is the thread's) or is a bot's (`opensThreads`). */
@@ -424,6 +437,8 @@ export interface CreateScheduledJobInput {
   expiresAt?: string
   /** Daemon-only: a bot's schedule (`bots.schedules.add`, `bot_schedule_add`). The protocol refuses it. */
   bot?: ScheduledJobBot
+  /** Daemon-only: a Group channel's schedule (`groups.schedules.save`). The protocol refuses it. */
+  channel?: ScheduledJobChannel
   repeat?: { times?: number }
   /** It wakes on this pull request's activity; the protocol sends the thread and events, the daemon adds the number. */
   threadEvent?: ScheduledThreadEventTrigger
