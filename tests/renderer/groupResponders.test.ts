@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 /**
- * Setting up a Group bot from Channel info, as a person does it. Inputs: who may add one (role, channel, posting rule,
+ * Setting up a Group bot from Channel info, and changing it in its Agent settings, as a person does it. Inputs: who may add one (role, channel, posting rule,
  * an older service), an answer that was lost, a Group that changed, another account signing in,
- * a bot that is connecting, ready or paused, and bots that are not this computer's to change.
+ * a bot that is connecting, ready or paused, and bots that are not this computer's to change. For a change to one: refused,
+ * never answered, one that would turn a paused bot on, and rights or an account that go while it is open.
  */
 import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -12,6 +13,24 @@ import { responders } from '../fixtures/groups/responders'
 import { act } from './testAct'
 
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
+// The app's model menu has tests of its own. Here it is a plain list of what it was given.
+vi.mock('../../src/renderer/components/settings/SettingsModelPicker', async () => {
+  const { createElement } = await import('react')
+  type Entry = { id: string; instanceId: string; models: { id: string; label: string }[] }
+  return {
+    SettingsModelPicker: ({ ariaLabel, providers, instanceId, modelId, disabled, onSelect }: {
+      ariaLabel: string; providers: Entry[]; instanceId?: string; modelId: string; disabled?: boolean
+      onSelect(provider: string, pick: { model: string }, instanceId: string): void
+    }) => createElement('select', {
+      'aria-label': ariaLabel, disabled, value: instanceId ? instanceId + '/' + modelId : '',
+      onChange: (event: { target: { value: string } }) => {
+        const [entry, model] = event.target.value.split('/') as [string, string]
+        onSelect(entry, { model }, entry)
+      }
+    }, createElement('option', { value: '' }), ...providers.flatMap((p) => p.models.map((m) =>
+      createElement('option', { key: p.instanceId + m.id, value: p.instanceId + '/' + m.id }, m.label))))
+  }
+})
 const { GroupWorkspace } = await import('../../src/renderer/components/groups/GroupWorkspace')
 const { openBotSheet } = await import('../../src/renderer/components/groups/GroupBotSheet')
 const { useGroupsStore } = await import('../../src/renderer/stores/groupsStore')
@@ -55,6 +74,35 @@ const dialog = () => document.body.querySelector('[role="dialog"]')
 const submit = async (label = 'Add bot') => {
   await act(async () => [...dialog()!.querySelectorAll('button')].find((b) => b.textContent === label)!.click())
   await settle()
+}
+/** The bot's Agent settings, where its model is a list and Instructions a page. */
+const agent = () => document.body.querySelector<HTMLElement>('.group-agent')
+const talk = () => agent()!.querySelector<HTMLSelectElement>('select')!
+const pickTalk = async (value: string) => {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(talk(), value)
+    talk().dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await settle()
+}
+const editInstructions = async (value: string) => {
+  await act(async () => agent()!.querySelector<HTMLElement>('[data-about-page="prompt"]')!.click())
+  await click("Edit Notes's prompt")
+  await type("Notes's prompt", value)
+}
+const changed = async () => {
+  api.group.revision = String(BigInt(api.group.revision) + 1n)
+  await act(async () => useGroupsStore.getState().reread())
+  await settle()
+}
+const notes = (state: 'ready' | 'paused' = 'ready') => service.state.bots.set('general', [
+  { botId: 'notes', name: 'Notes', instanceId: 'claude', model: 'sonnet', instructions: 'Old', allowed: ['mina', 'jo'], state }
+])
+/** What a save answers instead of the service. */
+const answerSave = (answer: () => Promise<unknown>) => {
+  const { request } = service
+  ;(window as { mousse?: unknown }).mousse = { platformRequest: { request: async (method: string, input: never) =>
+    method === 'groups.responders.save' ? answer() : request(method, input) } }
 }
 const info = () => document.body.querySelector('aside')!.textContent ?? ''
 async function open(channelId = 'general') {
@@ -233,31 +281,108 @@ it.each(['unprotected', 'storage_unavailable'])('explains a secure storage failu
 })
 
 it('changes, pauses and resumes its own bot, never its name', async () => {
-  service.state.bots.set('general', [
-    { botId: 'notes', name: 'Notes', instanceId: 'claude', model: 'sonnet', instructions: 'Old', allowed: ['mina', 'jo'], state: 'ready' }
-  ])
+  notes()
   await open()
   // Build is Jo's, and stays without controls.
-  expect(find('Edit Build')).toBeUndefined()
-  await click('Edit Notes')
-  expect(field('Bot name')).toBeNull()
+  expect(find('Agent settings of Build')).toBeUndefined()
+  await click('Agent settings of Notes')
   // Whom it once let in grants nothing now. It is neither shown nor lost.
-  expect(dialog()!.textContent).toContain('Who can ask it is chosen by the Group owner or an admin')
-  expect(dialog()!.textContent).not.toContain('Jo')
-  await type('Instructions', 'New')
-  await click('Save changes')
+  expect(agent()!.textContent).not.toContain('Jo')
+  await editInstructions('New')
+  await click('Save')
   expect(service.state.saves[0]).toMatchObject({ botId: 'notes', name: 'Notes', instructions: 'New', allowed: ['mina', 'jo'] })
-  await click('Pause Notes')
-  expect(info()).toContain('Paused')
-  await click('Resume Notes')
+  await click('Back')
+  await click('Pause')
+  expect(agent()!.textContent).toContain('Paused')
+  await click('Resume')
   expect(service.state.saves[1]).toMatchObject({ botId: 'notes', instructions: 'New', allowed: ['mina', 'jo'] })
-  expect(info()).not.toContain('Paused')
+  expect(agent()!.textContent).not.toContain('Paused')
+})
+
+it('finishes a change of the model whose answer was lost as it was sent, and changes nothing else before that', async () => {
+  notes()
+  await open()
+  await click('Agent settings of Notes')
+  service.state.loseAnswer = true
+  await pickTalk('openai/mini')
+  expect(agent()!.querySelector('[role="alert"]')!.textContent).toContain('Can’t confirm yet')
+  expect([talk().value, talk().disabled]).toEqual(['openai/mini', true])
+  await click('Try again')
+  expect(service.state.saves).toHaveLength(2)
+  expect(service.state.saves[1]).toEqual(service.state.saves[0])
+  expect(agent()!.querySelector('[role="alert"]')).toBeNull()
+  expect([talk().value, talk().disabled]).toEqual(['openai/mini', false])
+})
+
+it.each(['stale_revision', 'unsupported', 'access_denied'])('goes back to the model the bot has when a change was refused (%s)', async (code) => {
+  notes()
+  await open()
+  await click('Agent settings of Notes')
+  answerSave(async () => { throw Object.assign(new Error(), { code }) })
+  await pickTalk('openai/mini')
+  expect(agent()!.querySelector('[role="alert"]')!.textContent).toBeTruthy()
+  expect([talk().value, talk().disabled]).toEqual(['claude/sonnet', false])
+})
+
+it('turns a paused bot on only when told that a change does', async () => {
+  notes('paused')
+  await open()
+  await click('Agent settings of Notes')
+  await pickTalk('openai/mini')
+  expect(service.state.saves).toEqual([])
+  await click('Cancel')
+  expect(talk().value).toBe('claude/sonnet')
+  await pickTalk('openai/mini')
+  await click('Save and resume')
+  expect(service.state.saves).toMatchObject([{ botId: 'notes', instanceId: 'openai', model: 'mini', instructions: 'Old' }])
+})
+
+it('saves a new look for the Group with all else as it was', async () => {
+  notes()
+  await open()
+  await click('Agent settings of Notes')
+  await act(async () => [...agent()!.querySelectorAll<HTMLElement>('.bot-about-nav-row')].find((row) => row.textContent!.startsWith('Appearance'))!.click())
+  await act(async () => dialog()!.querySelector<HTMLElement>('[aria-label="Purple"]')!.click())
+  await submit('Save')
+  expect(dialog()).toBeNull()
+  expect(service.state.saves).toMatchObject([{ botId: 'notes', model: 'sonnet', instructions: 'Old', look: expect.stringMatching(/^v1\|purple\|/) }])
+})
+
+it('takes no late answer of a change into the settings of another account', async () => {
+  notes()
+  await open()
+  await click('Agent settings of Notes')
+  let refuse!: () => void
+  answerSave(() => new Promise((_resolve, reject) => { refuse = () => reject(Object.assign(new Error(), { code: 'stale_revision' })) }))
+  await pickTalk('openai/mini')
+  expect(agent()!.textContent).toContain('Saving…')
+  service.state.account = 'account-jo'
+  await changed()
+  expect(agent()).toBeNull()
+  await act(async () => refuse())
+  await settle()
+  expect(agent()).toBeNull()
+})
+
+it('shows of somebody else’s bot only what this person may do with it, and closes when the bot is gone', async () => {
+  await open()
+  await act(async () => openBotSheet({ groupId: 'atlas', botId: 'build' }))
+  await settle()
+  expect(agent()!.textContent).toContain('Jo’s bot')
+  expect([agent()!.querySelector('select'), find('Pause'), agent()!.querySelector('[data-about-page="prompt"]')]).toEqual([null, undefined, null])
+  expect(find('Remove from Group')).toBeTruthy()
+  asMember()
+  await changed()
+  expect(find('Remove from Group')).toBeUndefined()
+  api.group.bots = api.group.bots.filter((bot) => bot.botId !== 'build')
+  await changed()
+  expect(agent()).toBeNull()
 })
 
 it('gives no controls for an own bot that the service does not run here', async () => {
   await open()
   expect(info()).toContain('Notes')
-  expect(find('Edit Notes')).toBeUndefined()
+  expect(find('Agent settings of Notes')).toBeUndefined()
   expect(find('Pause Notes')).toBeUndefined()
 })
 
@@ -312,10 +437,10 @@ it('offers no follow-up, and keeps the one a bot had when something else is chan
     { ...bot, botId: 'helper', name: 'Helper' }
   ])
   await open()
-  await click('Edit Notes')
-  expect(dialog()!.textContent).not.toMatch(/follow/i)
-  await type('Instructions', 'New')
-  await submit('Save changes')
+  await click('Agent settings of Notes')
+  expect(agent()!.textContent).not.toMatch(/follow/i)
+  await editInstructions('New')
+  await click('Save')
   expect(service.state.saves[0]).toMatchObject({ instructions: 'New', followUp: 'helper' })
 })
 
@@ -325,7 +450,6 @@ it('shows Set up for a bot not set up on this computer and saves with its existi
   ])
   await open()
   expect(info()).toContain('Not set up on this computer')
-  expect(find('Edit Notes')).toBeUndefined()
   expect(find('Pause Notes')).toBeUndefined()
   await click('Set up Notes')
   expect(dialog()!.textContent).toContain('Set up Notes')
