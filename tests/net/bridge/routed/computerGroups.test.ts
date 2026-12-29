@@ -777,6 +777,37 @@ describe('computer personal bot authority and journal execution', () => {
     }
   })
 
+  it('invalidates joinedGroupFor on leave even when the journal fails to load, and on remote prune', async () => {
+    const otherGroupId = '6'.repeat(32)
+    const otherSpaceId = '4'.repeat(32)
+    const t = serviceOnB([], [
+      { groupId, spaceId },
+      { groupId: otherGroupId, spaceId: otherSpaceId }
+    ], { told: [spaceId, otherSpaceId] })
+    try {
+      const internal = t.hosted as unknown as {
+        load: () => unknown
+        tell: (active: string[], pruned: number, complete: boolean) => void
+        relist?: () => void
+      }
+      // 1. Journal load fails during leave: mapping is still dropped and no longer resolves or claims joining.
+      const origLoad = internal.load.bind(t.hosted)
+      internal.load = () => { throw new Error('unreadable journal') }
+      t.hosted.left(groupId)
+      internal.load = origLoad
+      expect(t.hosted.joinedGroupFor(spaceId, new Set())).toEqual({ joining: false })
+      await expect(t.service.computerRequest(LIST, { spaceId }, t.peer)).rejects.toMatchObject({ code: 'not_in_group' })
+
+      // 2. Remote prune removes the remaining Space from active list: mapping is dropped.
+      ;(t.service as unknown as { relist: () => void }).relist = vi.fn()
+      internal.tell([], 1, true)
+      expect(t.hosted.joinedGroupFor(otherSpaceId, new Set())).toEqual({ joining: false })
+      await expect(t.service.computerRequest(LIST, { spaceId: otherSpaceId }, t.peer)).rejects.toMatchObject({ code: 'not_in_group' })
+    } finally {
+      t.cleanup()
+    }
+  })
+
   it('forwards joining detail on not_in_group without leaking when caller authority drops', async () => {
     const t = await setup()
     t.groups.computerRequest.mockRejectedValueOnce(new DomainRpcError('not_in_group', 'joining', { joining: true }))
