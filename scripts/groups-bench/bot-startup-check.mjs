@@ -81,7 +81,8 @@ const model = new ModelStandin(option['split-reply'] ? {
 })
 
 let desktop, groupId, botId, botChannel
-const botSaid = async () => (await desktop.request('groups.open', { groupId, channelId: botChannel })).messages.filter((m) => m.botId === botId).map((m) => m.text)
+// Only with `includeMeta` does the client say which messages a bot wrote.
+const botSaid = async () => (await desktop.request('groups.open', { groupId, channelId: botChannel, includeMeta: true })).messages.filter((m) => m.botId === botId).map((m) => m.text)
 const picture = (name) => desktop?.picture(join(out, name + '.png'))
 const dialog = () => desktop.js(`document.querySelector('[role=dialog]')?.innerText.replace(/\\n+/g, ' / ') ?? ''`)
 
@@ -243,12 +244,12 @@ async function runDefaultScenario() {
   }, { stops: true })
 
   await check('allowed member mention receives exactly one reply from the bot', async () => {
-    const before = await as(GROUP, 'jo', ({ ask }) => ask('groups.open', { channelId: designId }))
+    const before = await as(GROUP, 'jo', ({ ask }) => ask('groups.open', { channelId: designId, includeMeta: true }))
     const priorReplies = before.messages.filter((m) => m.botId === botId).length
     model.resetStats()
     await as(GROUP, 'jo', ({ ask }) => ask('groups.send', { channelId: designId, clientMessageId: id(), text: `@${BOT} ${JO_Q1}`, mentions: [botId] }))
     const page = await until('the bot replies to Jo', 40_000, async () => {
-      const now = await as(GROUP, 'jo', ({ ask }) => ask('groups.open', { channelId: designId }))
+      const now = await as(GROUP, 'jo', ({ ask }) => ask('groups.open', { channelId: designId, includeMeta: true }))
       return now.messages.filter((m) => m.botId === botId).length > priorReplies ? now : undefined
     })
     const replies = page.messages.filter((m) => m.botId === botId)
@@ -258,11 +259,11 @@ async function runDefaultScenario() {
   }, { stops: true })
 
   await check('non-allowed member mention gets no reply', async () => {
-    const beforeReplies = (await as(GROUP, 'jo', ({ ask }) => ask('groups.open', { channelId: designId }))).messages.filter((m) => m.botId === botId).length
+    const beforeReplies = (await as(GROUP, 'jo', ({ ask }) => ask('groups.open', { channelId: designId, includeMeta: true }))).messages.filter((m) => m.botId === botId).length
     const beforeModel = model.stats.total
     await as(GROUP, 'sam', ({ ask }) => ask('groups.send', { channelId: designId, clientMessageId: id(), text: `@${BOT} ${SAM_Q}`, mentions: [botId] }))
     await sleep(5000)
-    const afterReplies = (await as(GROUP, 'jo', ({ ask }) => ask('groups.open', { channelId: designId }))).messages.filter((m) => m.botId === botId).length
+    const afterReplies = (await as(GROUP, 'jo', ({ ask }) => ask('groups.open', { channelId: designId, includeMeta: true }))).messages.filter((m) => m.botId === botId).length
     must(afterReplies === beforeReplies, `Sam triggered ${afterReplies - beforeReplies} bot reply`)
     must(model.stats.total === beforeModel, `Sam triggered ${model.stats.total - beforeModel} model request(s)`)
   })
@@ -274,10 +275,10 @@ async function runDefaultScenario() {
     await desktop.start()
     await desktop.enterAgain()
     await desktop.openChannel(GROUP, 'design')
-    const beforeReplies = (await as(GROUP, 'jo', ({ ask }) => ask('groups.open', { channelId: designId }))).messages.filter((m) => m.botId === botId).length
+    const beforeReplies = (await as(GROUP, 'jo', ({ ask }) => ask('groups.open', { channelId: designId, includeMeta: true }))).messages.filter((m) => m.botId === botId).length
     await as(GROUP, 'jo', ({ ask }) => ask('groups.send', { channelId: designId, clientMessageId: id(), text: `@${BOT} ${JO_Q_DOWN}`, mentions: [botId] }))
     await sleep(5000)
-    const afterReplies = (await as(GROUP, 'jo', ({ ask }) => ask('groups.open', { channelId: designId }))).messages.filter((m) => m.botId === botId).length
+    const afterReplies = (await as(GROUP, 'jo', ({ ask }) => ask('groups.open', { channelId: designId, includeMeta: true }))).messages.filter((m) => m.botId === botId).length
     must(afterReplies === beforeReplies, `bot replied ${afterReplies - beforeReplies} time(s) while keyring was unavailable`)
     const info = await desktop.request('groups.info', { groupId })
     const bots = info.bots.filter((b) => b.name === BOT)
@@ -291,10 +292,10 @@ async function runDefaultScenario() {
     await desktop.start()
     await desktop.enterAgain()
     await desktop.openChannel(GROUP, 'design')
-    const beforeReplies = (await as(GROUP, 'jo', ({ ask }) => ask('groups.open', { channelId: designId }))).messages.filter((m) => m.botId === botId).length
+    const beforeReplies = (await as(GROUP, 'jo', ({ ask }) => ask('groups.open', { channelId: designId, includeMeta: true }))).messages.filter((m) => m.botId === botId).length
     await as(GROUP, 'jo', ({ ask }) => ask('groups.send', { channelId: designId, clientMessageId: id(), text: `@${BOT} ${JO_Q_BACK}`, mentions: [botId] }))
     const page = await until('the recovered bot replies to Jo', 45_000, async () => {
-      const now = await as(GROUP, 'jo', ({ ask }) => ask('groups.open', { channelId: designId }))
+      const now = await as(GROUP, 'jo', ({ ask }) => ask('groups.open', { channelId: designId, includeMeta: true }))
       return now.messages.filter((m) => m.botId === botId).length > beforeReplies ? now : undefined
     })
     const replies = page.messages.filter((m) => m.botId === botId)
@@ -305,7 +306,7 @@ async function runDefaultScenario() {
     const beforeSam = replies.length
     await as(GROUP, 'sam', ({ ask }) => ask('groups.send', { channelId: designId, clientMessageId: id(), text: `@${BOT} ${SAM_Q}`, mentions: [botId] }))
     await sleep(5000)
-    const afterSam = (await as(GROUP, 'jo', ({ ask }) => ask('groups.open', { channelId: designId }))).messages.filter((m) => m.botId === botId).length
+    const afterSam = (await as(GROUP, 'jo', ({ ask }) => ask('groups.open', { channelId: designId, includeMeta: true }))).messages.filter((m) => m.botId === botId).length
     must(afterSam === beforeSam, `Sam triggered ${afterSam - beforeSam} reply after recovery`)
     await picture('startup-recovered')
   }, { stops: true })
@@ -404,7 +405,7 @@ async function runSplitReplyScenario() {
       mentions: [botId]
     })
     const page = await until('two split replies appear in #general', 60_000, async () => {
-      const now = await desktop.request('groups.open', { groupId, channelId: generalId })
+      const now = await desktop.request('groups.open', { groupId, channelId: generalId, includeMeta: true })
       return now.messages.filter((m) => m.botId === botId).length >= 2 ? now : undefined
     })
     const botMessages = page.messages.filter((m) => m.botId === botId)
