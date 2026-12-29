@@ -535,6 +535,13 @@ try {
       description: 'Finds trips',
       clientRequestId: id()
     })
+    // A second bot on B, so the picker after the add still has something of B's to offer.
+    await desktopB.request('bots.create', {
+      look: { colour: 'teal', accessory: 'none' },
+      name: 'Recipe helper',
+      description: 'Plans meals',
+      clientRequestId: id()
+    })
     await until('computer A lists B via groups.computers.list', 30_000, async () => {
       const res = await desktopA.request('groups.computers.list', {})
       const found = (res.computers ?? []).find((c) => c.node === bNode && !c.offline && !c.probing)
@@ -641,7 +648,12 @@ try {
     await desktopA.click('Add my bot', 20_000)
     await until('Add your bot sheet opens', 20_000, async () => /Add your bot/.test(await dialog()) || undefined)
     await desktopA.click('Your bot')
-    await until('the picker still lists what AGIbook has', 25_000, async () => (await desktopA.js(`document.querySelector('[role=listbox]')?.innerText ?? ''`)).includes('On AGIbook') || undefined)
+    // Travel planner is in the Group now, so only B's other bot is offered.
+    const listed = await until('the picker still lists what AGIbook has', 25_000, async () => {
+      const text = await desktopA.js(`document.querySelector('[role=listbox]')?.innerText ?? ''`)
+      return text.includes('On AGIbook') && text.includes('Recipe helper') ? text : undefined
+    })
+    if (listed.includes('Travel planner')) throw new Failed('after the reload the picker still offers Travel planner, which is in the Group')
     await sleep(300)
     await picture('4-after-reload')
     return `travelPlanner=${times}`
