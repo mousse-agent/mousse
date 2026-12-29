@@ -288,7 +288,7 @@ describe('setting up a Group bot that this computer runs', () => {
     expect(t.responders.request).not.toHaveBeenCalled()
   })
 
-  it('stops what is on its way once Full ends, and says that a change may have happened', async () => {
+  it('stops what is on its way once Full or the pairing ends, and says that a change may have happened', async () => {
     const t = await start()
     for (const [method, said] of [
       [CHOICES, 'not_available'], [READ, 'not_available'], [SAVE, 'outcome_uncertain'], [CHANGE, 'outcome_uncertain'], [PAUSE, 'outcome_uncertain']
@@ -300,7 +300,16 @@ describe('setting up a Group bot that this computer runs', () => {
         expect(peer.evidence()).toBeUndefined()
         return { botId: 'a'.repeat(32) }
       })
+      // The connection itself refuses the answer then. The asking computer reads that as uncertain for a change.
+      await expect(t.call(method)).rejects.toMatchObject({ code: 'forbidden' })
+      allow(t.f.devices, t.f.callerNode, 'full')
+      t.responders.request.mockImplementationOnce(async () => {
+        t.peersMap.delete(t.f.callerNode)
+        t.pairingsChanged()
+        return { botId: 'a'.repeat(32) }
+      })
       expect(await t.call(method)).toMatchObject({ ok: false, error: { code: said } })
+      t.peersMap.set(t.f.callerNode, { device: 'comp-a', pairing: 'pairing-1' })
     }
   })
 
