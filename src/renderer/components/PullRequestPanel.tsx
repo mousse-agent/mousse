@@ -586,14 +586,16 @@ export function PullRequestPanel() {
   )
   // A thread linked to another repository's pull request shows that one while its own branch has none.
   const elsewhere = (lookup ? lookup.state !== 'found' : branch === null) ? source.elsewhere : null
-  const viewedIdentity = matchesThreadPr ? null : viewedCandidate ?? elsewhere?.viewed ?? null
+  // On no branch the link is all there is to show, also when it can't be read: then the panel says why.
+  const linkShown = elsewhere?.viewed ?? (branch === null ? source.unread : null)
+  const viewedIdentity = matchesThreadPr ? null : viewedCandidate ?? linkShown
   const viewedEntry = useViewedPullRequestDetail(viewedIdentity)
   const issueEntry = useViewedIssue(viewedIdentity)
   const issue = viewedIdentity?.kind === 'issue'
   const [refreshing, setRefreshing] = useState(false)
   const read = viewedIdentity
     ? issue ? viewedIssuePanelState(viewedIdentity.number, issueEntry) : viewedPullRequestPanelState(viewedIdentity.number, viewedEntry)
-    : pullRequestPanelState({ hasBranch: path !== null && branch !== null, branch, lookup, entry })
+    : pullRequestPanelState({ hasBranch: path !== null && (branch !== null || source.link !== null), branch, lookup, entry })
   const latest = useWithPendingChanges<PullRequestDetail | IssueDetail>(read.kind === 'ready' ? read.detail : read.kind === 'issue' ? read.issue : null)
   const { page, line: newCommits, showLatest, expectCommits } = useShownHead(latest)
   const state = page && (read.kind === 'ready' || read.kind === 'issue') ? { ...read, [read.kind === 'ready' ? 'detail' : 'issue']: page } as PullRequestPanelState : read
@@ -604,9 +606,9 @@ export function PullRequestPanel() {
 
   const readAgain = (force: boolean): Promise<unknown> => {
     if (viewedIdentity) return refreshViewedPullRequest(viewedIdentity, { force })
-    if (!path || !branch) return Promise.resolve()
+    if (!path) return Promise.resolve()
     const options = { force, projectId: projectId ?? undefined, threadId: folderThreadId ?? undefined }
-    const reads = [refreshPullRequest(path, branch, options)]
+    const reads = branch ? [refreshPullRequest(path, branch, options)] : []
     if (number !== null) reads.push(refreshPullRequestDetail(path, number, options))
     return Promise.all(reads)
   }
@@ -745,7 +747,7 @@ export function PullRequestPanel() {
   const createLock = gitActionLock(running, 'pullRequest')
 
   // Nothing to go back to when what is viewed is what the panel shows for the thread anyway.
-  const ownShown = !viewedCandidate || sameLinkedPullRequest(viewedCandidate, elsewhere?.viewed)
+  const ownShown = !viewedCandidate || sameLinkedPullRequest(viewedCandidate, linkShown ?? undefined)
   const linked = viewedIdentity
     ? { repo: viewedIdentity.nameWithOwner, onBack: ownShown ? null : clearViewedPullRequest }
     : null

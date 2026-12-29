@@ -647,6 +647,8 @@ export interface ThreadPullRequestView {
    * and kept apart from `lookup`, so nothing that merges or closes by number in the folder can mean it.
    */
   elsewhere: LinkedElsewhere | null
+  /** The thread's link when it could not be read, neither in the folder's repository nor by the one it names. */
+  unread: ViewedPullRequest | null
 }
 
 export interface LinkedElsewhere {
@@ -693,7 +695,8 @@ export function useThreadPullRequest(input: {
       detail,
       detailError: ownEntry?.error ?? null,
       linked: true,
-      elsewhere: null
+      elsewhere: null,
+      unread: null
     }
   }
   return {
@@ -702,7 +705,8 @@ export function useThreadPullRequest(input: {
     // A link that could not be read says why, until the branch's own pull request has been read.
     detailError: foundEntry ? foundEntry.error : viewedEntry?.error ?? null,
     linked: false,
-    elsewhere: viewed && viewedEntry?.detail ? { viewed, detail: viewedEntry.detail } : null
+    elsewhere: viewed && viewedEntry?.detail ? { viewed, detail: viewedEntry.detail } : null,
+    unread: viewedEntry && !viewedEntry.detail && viewedEntry.error !== null ? viewed : null
   }
 }
 

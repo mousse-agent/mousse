@@ -44,23 +44,24 @@ const linkTo = (nameWithOwner: string, host = 'github.com'): ThreadPullRequestLi
 /** The pull request the folder's repository has under the number; null for none. */
 let inFolder: PullRequestDetail | null
 let branch: string | null
-const view = vi.fn(async (identity: PullRequestIdentity, _force?: boolean, _threadId?: string) => {
+const phoneChange = async (identity: PullRequestIdentity, _force?: boolean, _threadId?: string) => {
   if (identity.nameWithOwner.toLowerCase() !== OTHER_REPO) throw new Error('not found')
   return pull(OTHER_REPO, 'Phone change')
-})
+}
+const view = vi.fn(phoneChange)
 const merge = vi.fn()
 const close = vi.fn()
 
 let host: HTMLDivElement
 let root: Root
 const settle = async () => { for (let i = 0; i < 20; i++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) }) }
-const show = async (link: ThreadPullRequestLink, id = 't1') => {
+const show = async (link: ThreadPullRequestLink, id = 't1', seen = () => expect(host.querySelector('#card')?.textContent).toMatch(/change/)) => {
   const thread = { id, name: id, projectId: 'p1', worktreeEnabled: false, ...(id === REMOTE ? { node: NODE } : {}), pullRequest: link } as unknown as Thread
   useAppStore.setState({ activeThreadId: id, openingThreadId: null, viewedPullRequest: null, profileId: 'prf', projects: [{ id: 'p1', name: 'app', path: '/work/app', createdAt: '', order: 0 }], threads: [thread], messages: [], turnStates: {}, sideCardCollapsed: {} })
   await act(async () => root.render(createElement('div', null,
     createElement('div', { id: 'card' }, createElement(GitSection, { threadId: id, projectId: 'p1' })),
     createElement('div', { id: 'panel' }, createElement(PullRequestPanel)))))
-  await vi.waitFor(async () => { await settle(); expect(host.querySelector('#card')?.textContent).toMatch(/change/) })
+  await vi.waitFor(async () => { await settle(); seen() })
 }
 const card = () => host.querySelector('#card')!
 const panel = () => host.querySelector('#panel')!
@@ -69,6 +70,7 @@ const mergeHere = () => [...host.querySelectorAll('.side-card-git-pr-merge, .sid
 beforeEach(() => {
   inFolder = null
   branch = null
+  view.mockImplementation(phoneChange)
   forgetThreadLocations()
   useGitStatusStore.setState({ entries: {} })
   useGitPullRequestStore.setState({ entries: {}, details: {}, viewedDetails: {} })
@@ -133,7 +135,20 @@ it.each([
   expect(card().textContent).not.toContain(FOLDER_REPO)
   expect(card().querySelector('.side-card-git-pr-merge')?.hasAttribute('data-ready')).toBe(true)
   expect(card().querySelector('.side-card-git-pr-close')).not.toBeNull()
+  // On no branch the panel shows it all the same.
+  expect(panel().textContent).toContain('App change')
+  expect(panel().querySelector('.pr-panel-merge')).not.toBeNull()
   expect(view).not.toHaveBeenCalled()
+})
+
+it('a link that can\'t be read says so in the panel on no branch, and Try again reads it', async () => {
+  await show(linkTo(FOLDER_REPO), 't1', () => expect(panel().textContent).toContain('not found'))
+  expect(panel().textContent).not.toContain('No branch')
+  inFolder = pull(FOLDER_REPO, 'App change')
+  view.mockImplementation(async () => inFolder!)
+  await act(async () => [...panel().querySelectorAll('button')].find((button) => /try again/i.test(button.textContent ?? ''))!.click())
+  await settle()
+  expect(panel().textContent).toContain('App change')
 })
 
 it.each([
