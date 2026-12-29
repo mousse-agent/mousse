@@ -77,6 +77,8 @@ Group membership belongs to the Mousse ID. In hosted (Plus) Groups, joining on o
 
 So B is normally a member device before anyone opens the sheet, and the calls above run there. B answers `not_in_group` only while it hasn't joined yet: still syncing (a Group joined on A reaches B after the host's next roster report), Group sync turned off for the account, or a self-hosted Group (no Mousse ID there; devices are paired by hand). The row says so: "AGIbook is still joining this Group", or "AGIbook isn't in this Group". Adding a bot never joins or enrolls B by itself.
 
+**Self-hosted Groups without a verified Mousse ID link** (owner decision with mousse-spaces #156): each device is a separate user there. Nothing is shared across computers: no membership, roles, permissions or bots, even when display names match. Only an explicit, verified Mousse ID link enables account-wide behaviour. In this work that holds by construction: such Groups have no `spaceId`, so A offers no other computers' rows for them (neither from the calls nor from the Bots list), and B resolves a `spaceId` only through its hosted Group map, so it can never match one. When Plus or the network is down, nothing falls back to a looser check: B still needs a live permission session for that Group.
+
 A bot-only runner and relaying through A were considered for a computer outside the Group, and are not planned: with account-wide membership there is no such computer, except by the owner's opt-out or on a self-hosted server.
 
 **Gaps found, tracked separately (not in this work):**
