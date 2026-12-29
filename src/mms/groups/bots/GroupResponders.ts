@@ -932,8 +932,12 @@ export class GroupResponders {
     const { asking } = run
     if (!asking) return
     try {
-      if ((await this.permitted(run, asking.pending)) === undefined) asking.stop.abort()
+      if ((await this.permitted(run, asking.pending)) === undefined) {
+        console.warn('[groups] diag: the model is stopped, not permitted')
+        asking.stop.abort()
+      }
     } catch (error) {
+      console.warn('[groups] diag: a recheck failed while the model answers, ' + String(codeOf(error) ?? (error as Error)?.name))
       if (run.kept.enrolled || error instanceof Lost || error instanceof Gone) asking.stop.abort()
     }
   }
