@@ -621,6 +621,7 @@ export const PROTOCOL_METHODS = [
   'pullRequests.view',
   'issues.view',
   'pullRequests.choices',
+  'pullRequests.checkLog',
   'pullRequests.change',
   'pullRequests.draft',
   'pullRequests.create',

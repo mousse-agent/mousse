@@ -11,6 +11,7 @@ import {
   type LineCommentRead,
   type PullRequestBaseBranches,
   type PullRequestCheck,
+  type PullRequestCheckLog,
   type PullRequestCheckState,
   type PullRequestComment,
   type PullRequestDetail,
@@ -29,6 +30,7 @@ import { UNCHECKED_ASSOCIATION } from '../../shared/pullRequestSeed'
 import { GITHUB_CAMO_ORIGIN, GITHUB_SIGNED_ORIGIN, attachmentAddress, htmlImageAttribute, safeWebUrl } from '../../shared/pullRequestText'
 import type { CodeHost, LinkSubject, LinkSubjectQuery } from './CodeHost'
 import { applyGitHubChange, gitHubLabels, gitHubReviewRequests, PullRequestChangeError, readGitHubChoices } from './githubChanges'
+import { actionsJob, readGitHubCheckLog } from './githubChecks'
 import { readPageActivity, REMARK_CODE_JQ, remarkCode, RemarkSends } from './githubRemarks'
 import {
   classifyGhFailure,
@@ -392,8 +394,8 @@ function checkItemState(item: Record<string, unknown>): PullRequestCheck['state'
   return 'passing'
 }
 
-/** Each check of gh's statusCheckRollup (check runs and status contexts) with its state and link. */
-export function parseCheckRuns(rollup: unknown): PullRequestCheck[] {
+/** Each check of gh's statusCheckRollup (check runs and status contexts) with its state and link, and its ids when it is a job of `repository`. */
+export function parseCheckRuns(rollup: unknown, repository: string): PullRequestCheck[] {
   const checks: PullRequestCheck[] = []
   for (const entry of Array.isArray(rollup) ? rollup : []) {
     if (!entry || typeof entry !== 'object') continue
@@ -401,8 +403,19 @@ export function parseCheckRuns(rollup: unknown): PullRequestCheck[] {
     const name = text(item.name) || text(item.context) || 'Check'
     const url = text(item.detailsUrl) || text(item.targetUrl)
     const workflowName = text(item.workflowName)
-    const completedAt = text(item.completedAt)
-    checks.push({ name, state: checkItemState(item), url: url || null, ...(workflowName ? { workflowName } : {}), ...(completedAt && !completedAt.startsWith('0001-') ? { completedAt } : {}) })
+    // gh writes the year 1 for a time that has not come.
+    const time = (value: unknown) => (text(value).startsWith('0001-') ? '' : text(value))
+    const startedAt = time(item.startedAt)
+    const completedAt = time(item.completedAt)
+    checks.push({
+      name,
+      state: checkItemState(item),
+      url: url || null,
+      ...(workflowName ? { workflowName } : {}),
+      ...(startedAt ? { startedAt } : {}),
+      ...(completedAt ? { completedAt } : {}),
+      ...actionsJob(url, repository)
+    })
   }
   return checks
 }
@@ -588,7 +601,7 @@ export function parsePullRequestDetail(
     closingIssues: hostReferences(value[CLOSING_ISSUES_FIELD]),
     comments,
     commentsTruncated,
-    checkRuns: parseCheckRuns(value.statusCheckRollup),
+    checkRuns: parseCheckRuns(value.statusCheckRollup, identity.nameWithOwner),
     createdAt: text(value.createdAt),
     updatedAt: text(value.updatedAt),
     mergedAt: text(value.mergedAt) || null,
@@ -1161,6 +1174,10 @@ export class GitHubCodeHost implements CodeHost {
       rethrowGitPolicyError(error)
       throw await this.detailFailure(undefined, page, page.number, error)
     }), { cacheError: isLastingReadError })
+  }
+
+  async checkLog(identity: PullRequestIdentity, job: string): Promise<PullRequestCheckLog> {
+    return readGitHubCheckLog(this.runExecutable, await this.readableIdentity(identity), job)
   }
 
   async changeByIdentity(identity: PullRequestIdentity, kind: 'pull' | 'issue', change: PullRequestChange, userRequested: UserAction): Promise<PullRequestChanged> {

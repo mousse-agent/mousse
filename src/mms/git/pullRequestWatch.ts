@@ -515,7 +515,7 @@ export function formatPullRequestWakeGaveUpNotice(reason: PullRequestWatchEnd, p
 
 /** The line a thread gets when its watch ends, with how to turn it on again. */
 export function watchEndedLine(reason: PullRequestWatchEnd, number: number): string {
-  const again = 'Turn the watch on again from the side card to keep watching.'
+  const again = 'Turn the watch on again with the bell in the Pull request tab to keep watching.'
   const advice = reason === 'merged' || reason === 'closed' || reason === 'unlinked' || reason === 'archived' || reason === 'trashed' ? '' : ` ${again}`
   return `Watch ended: ${endReasons(number)[reason]}${advice}`
 }

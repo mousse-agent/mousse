@@ -235,6 +235,7 @@ import type {
   CreatePullRequestResult,
   PullRequestActionResult,
   PullRequestBaseBranches,
+  PullRequestCheckLog,
   PullRequestDetail,
   PullRequestDraft,
   PullRequestFormInput,
@@ -4697,6 +4698,8 @@ export function registerGuiIpc(
   })
   registerHandler('pullRequests:choices', async (_e, target: PullRequestTarget | undefined, what: PullRequestChoiceKind) =>
     (await guiMms.request<{ choices: PullRequestChoices }>('pullRequests.choices', { ...targetParams(target), what })).choices)
+  registerHandler('pullRequests:checkLog', async (_e, target: PullRequestTarget | undefined, job: string) =>
+    (await guiMms.request<{ log: PullRequestCheckLog }>('pullRequests.checkLog', { ...targetParams(target), job })).log)
   registerHandler('pullRequests:change', async (_e, target: PullRequestTarget | undefined, change: PullRequestChange) =>
     (await guiMms.request<{ changed: PullRequestChanged }>('pullRequests.change', { ...targetParams(target), ...(target?.kind ? { kind: target.kind } : {}), change })).changed)
   registerHandler('pullRequests:draft', async (_e, scope: PullRequestScope, base?: string) => {
@@ -4775,7 +4778,13 @@ export function registerGuiIpc(
     const response = await guiMms.request<{ target: PullRequestPushTarget }>('pullRequests.pushTarget', { threadId })
     return response.target
   })
-  // A thread's watch of its pull request: `off` or `notify` (a line in the thread).
+  registerHandler('pullRequests:link', async (_e, threadId: string, number: number) => {
+    await guiMms.request('pullRequests.link', { threadId, number })
+  })
+  registerHandler('pullRequests:unlink', async (_e, threadId: string) => {
+    await guiMms.request('pullRequests.unlink', { threadId })
+  })
+  // A thread's watch of its pull request: `off`, `notify` (a line in the thread) or `wake` (its agent acts on what changed).
   registerHandler('pullRequests:watch', async (_e, threadId: string, watch: PullRequestWatchMode, number?: number) => {
     const response = await guiMms.request<{ status: PullRequestWatchStatus }>('pullRequests.watch', {
       threadId,

@@ -370,6 +370,7 @@ const DECLARED = {
   'pullRequests.view': AS_ROUTED,
   'issues.view': AS_ROUTED,
   'pullRequests.choices': AS_ROUTED,
+  'pullRequests.checkLog': AS_ROUTED,
   'pullRequests.change': AS_ROUTED,
   'pullRequests.draft': AS_ROUTED,
   'pullRequests.create': AS_ROUTED,

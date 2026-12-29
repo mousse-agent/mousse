@@ -511,6 +511,10 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'pullRequests.choices': read('folder', [...FOLDER, 'host', 'nameWithOwner', 'number', 'what'], KEYS, {
     required: ['host', 'nameWithOwner', 'number', 'what']
   }),
+  // The end of a failed check's log, for one job of that repository.
+  'pullRequests.checkLog': read('folder', [...FOLDER, 'host', 'nameWithOwner', 'number', 'job'], KEYS, {
+    required: ['host', 'nameWithOwner', 'number', 'job']
+  }),
   'pullRequests.baseBranches': read('folder', [...FOLDER], KEYS),
   'pullRequests.mergeMethod': read('folder', [...FOLDER], KEYS),
   'pullRequests.watchStatus': read('thread', ['threadId'], KEYS),

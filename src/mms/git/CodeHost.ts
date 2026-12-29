@@ -7,6 +7,7 @@ import type {
   GitPullRequestLookup,
   LineCommentRead,
   PullRequestBaseBranches,
+  PullRequestCheckLog,
   PullRequestDetail,
   PullRequestIdentity,
   PullRequestListItem,
@@ -65,6 +66,8 @@ export interface CodeHost {
   getIssueByIdentity(identity: PullRequestIdentity, options?: { force?: boolean }): Promise<IssueDetail | null>
   /** What a labels or people picker offers for the repository of a pull request or issue. Cached for 30 seconds; fails as a detail read does. */
   listChoices(identity: PullRequestIdentity, what: PullRequestChoiceKind): Promise<PullRequestChoices>
+  /** The end of the log of one job of the repository's checks (`PullRequestCheck.job`). A log that can't be read says why in its answer. */
+  checkLog(identity: PullRequestIdentity, job: string): Promise<PullRequestCheckLog>
   /**
    * Changes one pull request or issue, named by its repository and number, and returns what the host says is different
    * now. A refusal throws a `PullRequestChangeError` with the reason for a person.

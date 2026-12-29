@@ -22,6 +22,10 @@ export type PullRequestChange =
   | { type: 'draft'; draft: boolean }
   /** Brings the base branch into the pull request's, with a merge commit or by rebasing its commits. */
   | { type: 'update-branch'; method: 'merge' | 'rebase' }
+  /** Runs one job again, or every failed job of the runs. `ids` are the host's (`PullRequestCheck.job` and `run`). */
+  | { type: 'rerun'; what: 'job' | 'failed-jobs'; ids: string[] }
+  /** Lets the runs start that wait because the change comes from someone new to the repository. */
+  | { type: 'approve-runs'; ids: string[] }
   /** Comments and reviews. */
   | RemarkChange
 
@@ -93,6 +97,14 @@ function oneOf<const T extends string>(value: unknown, allowed: readonly T[], wh
 function flag(value: unknown, what: string): boolean {
   if (typeof value !== 'boolean') throw new Error(`${what} must be true or false`)
   return value
+}
+
+/** Runs or jobs one change names. */
+const MAX_RUNS = 50
+
+function hostIds(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_RUNS) throw new Error(`change.ids must be a list of 1 to ${MAX_RUNS} ids`)
+  return [...new Set(value.map((id) => matching(id, /^\d{1,20}$/, 'change.ids')))]
 }
 
 const SEND_KEY = /^[A-Za-z0-9-]{8,64}$/
@@ -171,7 +183,7 @@ function remarkChange(value: unknown, type: unknown): RemarkChange | null {
 /** Checks a change a client sent, for a pull request or an issue; throws with what is wrong. */
 export function parsePullRequestChange(value: unknown, kind: 'pull' | 'issue'): PullRequestChange {
   const type = value && typeof value === 'object' ? (value as { type?: unknown }).type : undefined
-  if (kind === 'issue' && ['reviewers', 'draft', 'update-branch', 'reply', 'review', 'resolve'].includes(type as string)) throw new Error(`An issue has no ${type}`)
+  if (kind === 'issue' && ['reviewers', 'draft', 'update-branch', 'rerun', 'approve-runs', 'reply', 'review', 'resolve'].includes(type as string)) throw new Error(`An issue has no ${type}`)
   const remark = remarkChange(value, type)
   if (remark) return remark
   switch (type) {
@@ -203,6 +215,12 @@ export function parsePullRequestChange(value: unknown, kind: 'pull' | 'issue'): 
       return { type, draft: flag(fields(value, ['type', 'draft'], 'change').draft, 'change.draft') }
     case 'update-branch':
       return { type, method: oneOf(fields(value, ['type', 'method'], 'change').method, ['merge', 'rebase'], 'change.method') }
+    case 'rerun': {
+      const p = fields(value, ['type', 'what', 'ids'], 'change')
+      return { type, what: oneOf(p.what, ['job', 'failed-jobs'], 'change.what'), ids: hostIds(p.ids) }
+    }
+    case 'approve-runs':
+      return { type, ids: hostIds(fields(value, ['type', 'ids'], 'change').ids) }
     default:
       throw new Error('change.type is not known')
   }

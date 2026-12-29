@@ -43,8 +43,24 @@ export interface PullRequestCheck {
   state: PullRequestCheckState | 'skipped' | 'waiting'
   url: string | null
   workflowName?: string
+  startedAt?: string
   /** When a check run finished, by the host's clock; absent for a status and for one still running. */
   completedAt?: string
+  /** The host's ids of the job and the run it is part of: its log can be read and it can run again. Absent for a check of another service. */
+  job?: string
+  run?: string
+}
+
+/** The end of a check's log: what its failed step printed last. */
+export interface PullRequestCheckLog {
+  /** The step that failed; null when the host names none. */
+  step: string | null
+  /** Oldest first, without times and colours. */
+  lines: string[]
+  /** The step printed more before these. */
+  truncated: boolean
+  /** Why there are no lines, in words for a person. */
+  none: string | null
 }
 
 /** The branches a pull request can target, the repository's default branch first. */
@@ -397,8 +413,8 @@ export interface PullRequestPushTarget {
  * What a watch does when its pull request changes:
  * - `notify`: the thread gets a passive notice line (never wakes the agent).
  * - `event`: an automation wakes on the changes and the thread gets no notice (`notify` and `wake` serve it too).
- * - `wake`: started by the thread's agent (`watch_pull_request`); wakes the thread via its inbox (`thread_wake`) on
- *   checks, new or edited reviews/comments, merge conflicts, and merge/close.
+ * - `wake`: started by a person or by the thread's agent (`watch_pull_request`); wakes the thread via its inbox
+ *   (`thread_wake`) on checks, new or edited reviews/comments, merge conflicts, and merge/close.
  */
 export type PullRequestWatchMode = 'off' | 'notify' | 'event' | 'wake'
 
@@ -421,12 +437,16 @@ export const PULL_REQUEST_WATCH_ENDS = [
 
 export type PullRequestWatchEnd = (typeof PULL_REQUEST_WATCH_ENDS)[number]
 
-/** What a thread's watch is doing now, for the side card. */
+export type PullRequestWatchPause = 'rate-limited' | 'signed-out'
+
+/** What a thread's watch is doing now, for the Pull request tab. */
 export interface PullRequestWatchStatus {
   threadId: string
   mode: PullRequestWatchMode
   /** `watching`: polling; `paused`: waiting out a rate limit or a sign-out; `ended`: stopped on its own, see `ended`; `off`. */
   state: 'watching' | 'paused' | 'ended' | 'off'
+  /** What a paused watch waits out; null when it is not paused. */
+  paused: PullRequestWatchPause | null
   /** When the next read is due; null when nothing is scheduled. */
   nextCheckAt: string | null
   ended: { reason: PullRequestWatchEnd; at: string } | null

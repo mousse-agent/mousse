@@ -50,14 +50,17 @@ function activityQuery(kind: 'pull' | 'issue'): string {
   const reviews = kind === 'pull'
     ? ` reviews(last:100){nodes{${REMARK_FIELDS}}} reviewThreads(last:100){nodes{id isResolved isOutdated viewerCanResolve viewerCanUnresolve viewerCanReply resolvedBy{login} comments(first:50){nodes{fullDatabaseId pullRequestReview{id} ${REMARK_FIELDS}}}}}`
     : ''
-  return `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){page:${kind === 'pull' ? 'pullRequest' : 'issue'}(number:$number){timelineItems(last:100,itemTypes:[${types.join(',')}]){pageInfo{hasPreviousPage} nodes{__typename ${events}}} comments(last:100){nodes{${REMARK_FIELDS}}}${reviews}}}}`
+  const runs = kind === 'pull' ? ' commits(last:1){nodes{commit{checkSuites(first:50){nodes{conclusion workflowRun{databaseId workflow{name}}}}}}}' : ''
+  return `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){viewerPermission page:${kind === 'pull' ? 'pullRequest' : 'issue'}(number:$number){timelineItems(last:100,itemTypes:[${types.join(',')}]){pageInfo{hasPreviousPage} nodes{__typename ${events}}} comments(last:100){nodes{${REMARK_FIELDS}}}${reviews}${runs}}}}`
 }
 
 /** Leaves out the reactions nobody gave, which are most of the answer. */
 export const PAGE_ACTIVITY_JQ = [
   'def reactions: [.reactionGroups[]? | select(.reactors.totalCount > 0) | {content, count: .reactors.totalCount, mine: .viewerHasReacted}]',
   'def remark($id): {id: $id, reactions: reactions}',
-  '.data.viewer.login as $viewer | .data.repository.page | {viewer: $viewer, bots: ([.. | objects | select(.__typename? == "Bot") | .login] | unique), events: .timelineItems.nodes, truncated: .timelineItems.pageInfo.hasPreviousPage'
+  '.data.viewer.login as $viewer | .data.repository.viewerPermission as $permission | .data.repository.page | {viewer: $viewer, permission: $permission'
+    + ', runs: [.commits.nodes[]?.commit.checkSuites.nodes[]? | select(.conclusion == "ACTION_REQUIRED" and .workflowRun != null) | {id: .workflowRun.databaseId, name: .workflowRun.workflow.name}]'
+    + ', bots: ([.. | objects | select(.__typename? == "Bot") | .login] | unique), events: .timelineItems.nodes, truncated: .timelineItems.pageInfo.hasPreviousPage'
     + ', remarks: [(.comments.nodes[], .reviews.nodes[]?) | remark(.id) | select(.reactions != [])]'
     + ', threads: [.reviewThreads.nodes[]? | {id, isResolved, isOutdated, viewerCanResolve, viewerCanUnresolve, viewerCanReply, resolvedBy: .resolvedBy.login, reviewId: .comments.nodes[0].pullRequestReview.id, comments: [.comments.nodes[] | remark(.fullDatabaseId)]}]}'
 ].join('; ')
@@ -130,6 +133,8 @@ export function parsePageActivity(stdout: string): PageActivity | undefined {
   const merged = events.find((event) => event.type === 'state' && event.to === 'merged')
   return {
     viewer,
+    canWrite: ['WRITE', 'MAINTAIN', 'ADMIN'].includes(text(value.permission)),
+    waitingRuns: list(value.runs).flatMap((run) => (idText(run.id) ? [{ id: idText(run.id), name: text(run.name) }] : [])),
     bots: (Array.isArray(value.bots) ? value.bots : []).map(text).filter(Boolean),
     // GitHub closes what it merges; one line says it.
     events: events.filter((event) => !(merged && event.type === 'state' && event.to === 'closed' && Math.abs(Date.parse(event.at) - Date.parse(merged.at)) <= 5_000)),

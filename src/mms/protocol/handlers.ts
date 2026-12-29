@@ -1359,6 +1359,8 @@ const PULL_REQUEST_CHANGE_LABELS: Record<PullRequestChange['type'], string> = {
   state: 'Close or reopen',
   draft: 'Change draft state',
   'update-branch': 'Update branch',
+  rerun: 'Run checks again',
+  'approve-runs': 'Approve workflow runs',
   comment: 'Comment',
   reply: 'Reply',
   review: 'Send review',
@@ -6854,6 +6856,18 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         throw pullRequestReadFailure(error, identity.number)
       }
     }
+    case 'pullRequests.checkLog': {
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'projectId', 'host', 'nameWithOwner', 'number', 'job'])
+      const job = asString(p.job, 'job', 20)
+      if (!/^\d+$/.test(job)) throw new DomainRpcError('invalid_params', 'job is not a job of the host')
+      const identity = await changeableIdentity(ctx, p)
+      try {
+        return { log: await ctx.mms.gitService.codeHost.checkLog(identity, job) }
+      } catch (error) {
+        throw pullRequestReadFailure(error, identity.number)
+      }
+    }
     case 'pullRequests.change': {
       const p = isObject(params) ? params : {}
       rejectUnknownKeys(p, ['threadId', 'projectId', 'host', 'nameWithOwner', 'number', 'kind', 'change'])
@@ -7079,12 +7093,12 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       return { thread, threads: listedThreadsFor(ctx, threads), version }
     }
     case 'pullRequests.watch': {
-      // Turns a thread's watch of its pull request off, or on to notify (a line in the thread). A watch never wakes the agent.
+      // Turns a thread's watch of its pull request off, or on to notify (a line in the thread) or to wake its agent.
       const p = isObject(params) ? params : {}
       rejectUnknownKeys(p, ['threadId', 'watch', 'number'])
       const threadId = asString(p.threadId, 'threadId', 256)
       const mode = asString(p.watch, 'watch', 16)
-      if (mode !== 'off' && mode !== 'notify') throw new DomainRpcError('invalid_params', 'watch must be off or notify')
+      if (mode !== 'off' && mode !== 'notify' && mode !== 'wake') throw new DomainRpcError('invalid_params', 'watch must be off, notify or wake')
       const number = asOptionalBoundedInt(p.number, 'number', { min: 1, max: Number.MAX_SAFE_INTEGER })
       if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
       ctx.mms.threads.assertThreadAdmission(threadId)

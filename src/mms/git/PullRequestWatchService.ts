@@ -13,6 +13,7 @@ import {
   type PullRequestIdentity,
   type PullRequestWatchEnd,
   type PullRequestWatchMode,
+  type PullRequestWatchPause,
   type PullRequestWatchStatus,
   type ThreadPullRequestLink
 } from '../../shared/pullRequests'
@@ -132,6 +133,7 @@ interface Sidecar {
   intervalMs: number
   /** A rate limit or a sign-out is being waited out until then. */
   pausedUntil: string | null
+  pausedFor?: PullRequestWatchPause
   /** When the pull request was last asked about: a run's end cannot bring the next read closer than the interval floor. */
   lastReadAt?: string | null
   ended: { reason: PullRequestWatchEnd; at: string } | null
@@ -482,17 +484,17 @@ export class PullRequestWatchService extends EventEmitter {
     if (this.status(threadId).mode === 'event') this.setMode(threadId, 'off')
   }
 
-  /** What a thread's watch is doing, for the side card. */
+  /** What a thread's watch is doing, for the Pull request tab. */
   status(threadId: string): PullRequestWatchStatus {
     const thread = this.deps.threads.getThread(threadId)
     const link = thread?.pullRequest
     const entry = this.linkedEntry(threadId, link)
-    const base = { threadId, viewer: null as string | null, host: link?.host ?? null }
+    const base = { threadId, viewer: null as string | null, host: link?.host ?? null, paused: null }
     if (!entry) return { ...base, mode: 'off', state: 'off', nextCheckAt: null, ended: null }
     if (entry.ended) return { ...base, mode: 'off', state: 'ended', nextCheckAt: null, ended: entry.ended }
     if (entry.mode === 'off') return { ...base, mode: 'off', state: 'off', nextCheckAt: null, ended: null }
     const paused = entry.pausedUntil !== null && Date.parse(entry.pausedUntil) > this.clock()
-    return { ...base, mode: entry.mode, state: paused ? 'paused' : 'watching', nextCheckAt: entry.pausedUntil && paused ? entry.pausedUntil : entry.nextAt, ended: null }
+    return { ...base, mode: entry.mode, state: paused ? 'paused' : 'watching', paused: paused ? entry.pausedFor ?? null : null, nextCheckAt: entry.pausedUntil && paused ? entry.pausedUntil : entry.nextAt, ended: null }
   }
 
   /** A Stop reached these threads (the one stopped and every subagent below it): their watches end at once. */
@@ -803,7 +805,7 @@ export class PullRequestWatchService extends EventEmitter {
       this.hostPaused.set(entry.pr.host.toLowerCase(), until)
       for (const [id, other] of this.entries) {
         if (other && other.mode !== 'off' && !other.ended && other.pr.host.toLowerCase() === entry.pr.host.toLowerCase()) {
-          this.save(id, { ...other, pausedUntil: new Date(until).toISOString(), nextAt: new Date(until).toISOString() })
+          this.save(id, { ...other, pausedUntil: new Date(until).toISOString(), pausedFor: 'rate-limited', nextAt: new Date(until).toISOString() })
         }
       }
       return
@@ -824,7 +826,7 @@ export class PullRequestWatchService extends EventEmitter {
     // A sign-out waits longer each time, up to half an hour; any other failure doubles the interval up to the cap.
     const intervalMs = signedOut ? Math.min(Math.max(entry.intervalMs * 2, RATE_LIMIT_PAUSE_MS), SIGNED_OUT_PAUSE_MAX_MS) : Math.min(entry.intervalMs * 2, this.maxInterval)
     const until = new Date(now + intervalMs).toISOString()
-    this.save(threadId, { ...entry, state, intervalMs, nextAt: until, pausedUntil: signedOut ? until : null })
+    this.save(threadId, { ...entry, state, intervalMs, nextAt: until, pausedUntil: signedOut ? until : null, pausedFor: 'signed-out' })
   }
 
   /**
