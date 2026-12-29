@@ -1246,6 +1246,43 @@ it('does not resume a paused bot for a request from before the pause, nor take i
   expect(await stateOf(responders, botId)).toBe('paused')
 })
 
+it('tells once for each change of a bot in which Group it is, and nothing when all stays as it was', async () => {
+  const responders = open()
+  const { deps } = responders as unknown as { deps: GroupRespondersDeps }
+  const told: string[] = []
+  deps.changed = (groupId) => void told.push(groupId)
+  const since = async (act: () => unknown) => {
+    told.length = 0
+    await act()
+    await settled()
+    expect(told.every((one) => one === GROUP)).toBe(true)
+    return told.length
+  }
+  let botId = ''
+  // Connecting, then ready.
+  expect(await since(async () => ({ botId } = await saveOnly(responders, change())))).toBeGreaterThanOrEqual(1)
+  expect(await stateOf(responders, botId)).toBe('ready')
+  // Reading them, a message for nobody and an answer change nothing that is shown.
+  expect(await since(() => responders.list(place))).toBe(0)
+  expect(await since(() => group.mention(botId, ANN, 'q'))).toBe(0)
+  expect(await since(() => responders.modelsChanged())).toBe(0)
+  const [offer] = offers
+  offers = []
+  expect(await since(() => responders.modelsChanged())).toBe(1)
+  offers = [offer]
+  expect(await since(() => responders.modelsChanged())).toBe(1)
+  expect(await since(() => group.tell({ groupId: GROUP, reason: 'coverage', channelIds: [] }))).toBeGreaterThanOrEqual(1)
+  expect(await stateOf(responders, botId)).toBe('connecting')
+  await since(() => group.tell({ groupId: GROUP, reason: 'coverage', channelIds: [HELP] }))
+  expect(await stateOf(responders, botId)).toBe('ready')
+  // Other words for it, also when it is ready before and after.
+  expect(await since(() => responders.save(change({ botId, opId: 'op-2', instructions: 'New' })))).toBeGreaterThanOrEqual(1)
+  expect(await since(() => responders.pause({ ...place, botId, account: 'acc1' }))).toBe(1)
+  expect(await since(() => group.removeBot(botId))).toBe(0)
+  expect(await since(() => responders.list(place))).toBe(1)
+  expect(await since(() => responders.stop())).toBe(0)
+})
+
 it('takes up no unfinished bot that was paused, removed, of another account or asked for with an old revision', async () => {
   const unfinished = async (opId: string) => {
     group.before = (op) => {
