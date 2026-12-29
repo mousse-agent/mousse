@@ -35,6 +35,8 @@ afterEach(() => {
 })
 
 const groupId = 'a'.repeat(32)
+const spaceId = '7'.repeat(32)
+const otherSpaceId = '8'.repeat(32)
 const channelId = 'b'.repeat(32)
 const botId = 'c'.repeat(32)
 const snapshotId = 'd'.repeat(64)
@@ -186,12 +188,15 @@ describe('ComputerPersonalClient (asking side A)', () => {
 
     // Offline computer returns immediately without calling the peer; online computer still answers.
     const [offRes, onRes] = await Promise.all([
-      t.client.listBots(groupId, t.nodeOffline),
-      t.client.listBots(groupId, t.nodeB)
+      t.client.listBots(groupId, t.nodeOffline, spaceId),
+      t.client.listBots(groupId, t.nodeB, spaceId)
     ])
     expect(offRes.state).toBe('offline')
     expect(onRes.state).toBe('ok')
     expect(onRes.bots?.map((b) => b.mousseBotId)).toEqual(['pip'])
+    // Wire list request carries spaceId only (never A's local groupId), and B's template.groupId is stripped.
+    expect(t.call).toHaveBeenCalledWith(t.nodeB, 'groups.computer.personal.list', { spaceId }, expect.anything())
+    expect(onRes.template).not.toHaveProperty('groupId')
     expect(t.call).toHaveBeenCalledTimes(1)
     t.client.close()
   })
@@ -214,7 +219,7 @@ describe('ComputerPersonalClient (asking side A)', () => {
       expect(afterFast.computers.find((c) => c.node === t.nodeB)?.probing).toBeUndefined()
       expect(afterFast.computers.find((c) => c.node === t.nodeNoV1)?.probing).toBe(true)
     })
-    const rows = await t.client.listBots(groupId, t.nodeB)
+    const rows = await t.client.listBots(groupId, t.nodeB, spaceId)
     expect(rows.state).toBe('ok')
     expect(rows.bots?.map((b) => b.mousseBotId)).toEqual(['pip'])
     slowProbe.resolve(undefined)
@@ -234,11 +239,11 @@ describe('ComputerPersonalClient (asking side A)', () => {
     })
     // Transient refusal in group 1 must not hide B across Groups.
     t.call.mockResolvedValueOnce({ ok: false, error: { code: 'not_available', message: 'busy' } })
-    expect((await t.client.listBots(groupId, t.nodeB)).state).toBe('not_available')
+    expect((await t.client.listBots(groupId, t.nodeB, spaceId)).state).toBe('not_available')
     expect((await t.client.listComputers()).computers.some((c) => c.node === t.nodeB)).toBe(true)
     const otherGroup = 'f'.repeat(32)
     t.call.mockResolvedValueOnce(listReply('scout', 'Scout'))
-    const second = await t.client.listBots(otherGroup, t.nodeB)
+    const second = await t.client.listBots(otherGroup, t.nodeB, otherSpaceId)
     expect(second.state).toBe('ok')
     expect(second.bots?.map((b) => b.mousseBotId)).toEqual(['scout'])
 
@@ -280,7 +285,7 @@ describe('ComputerPersonalClient (asking side A)', () => {
       emitChanged: () => undefined
     })
 
-    await expect(client.addBot(nodeB, baseRequest('op-unreadable'))).rejects.toMatchObject({ code: 'storage_unavailable' })
+    await expect(client.addBot(nodeB, baseRequest('op-unreadable'), spaceId)).rejects.toMatchObject({ code: 'storage_unavailable' })
     expect(call).not.toHaveBeenCalled()
     expect(save).not.toHaveBeenCalled()
     client.close()
@@ -296,8 +301,8 @@ describe('ComputerPersonalClient (asking side A)', () => {
     const first = makeRig({ filePath })
     first.onlineMap.set(first.nodeB, false)
     first.client.start()
-    expect((await first.client.addBot(first.nodeB, req1)).state).toBe('offline')
-    expect((await first.client.addBot(first.nodeB, req2)).state).toBe('offline')
+    expect((await first.client.addBot(first.nodeB, req1, spaceId)).state).toBe('offline')
+    expect((await first.client.addBot(first.nodeB, req2, spaceId)).state).toBe('offline')
     expect(first.fileStore.load()).toHaveLength(2)
     // Reconnect on the same run: BOTH saved adds retry once.
     first.call.mockImplementation(async (_node, _method, params) => {
@@ -316,11 +321,11 @@ describe('ComputerPersonalClient (asking side A)', () => {
     first.onlineMap.set(first.nodeB, false)
     first.notifyStatus(first.nodeB)
     const req3: GroupComputerAddRequest = { ...baseRequest('op-third'), mousseBotId: 'clerk' }
-    expect((await first.client.addBot(first.nodeB, req3)).state).toBe('offline')
+    expect((await first.client.addBot(first.nodeB, req3, spaceId)).state).toBe('offline')
     expect(first.fileStore.load()).toHaveLength(2)
     first.client.close()
 
-    // Restart: BOTH saved adds (op-pip and op-third) retry once and record terminal outcomes.
+    // Restart: BOTH saved adds (op-pip and op-third) retry once with spaceId and record terminal outcomes.
     const second = makeRig({ filePath })
     second.peers.set(first.nodeB, { device: 'comp-b', pairing: 'pair-b1' })
     second.onlineMap.set(first.nodeB, true)
@@ -328,6 +333,10 @@ describe('ComputerPersonalClient (asking side A)', () => {
     second.call.mockResolvedValue({ ok: true, result: { state: 'added', botId } })
     second.client.start()
     await vi.waitFor(() => expect(second.call).toHaveBeenCalledTimes(2))
+    for (const c of second.call.mock.calls) {
+      expect(c[2]).toMatchObject({ spaceId })
+      expect(c[2]).not.toHaveProperty('groupId')
+    }
     expect(second.call.mock.calls.map((c) => (c[2] as { opId: string }).opId).sort()).toEqual(['op-pip', 'op-third'])
     await vi.waitFor(() => expect(second.fileStore.load()).toEqual([]))
     expect(second.client.listPending(groupId).outcomes.map((o) => o.opId).sort()).toEqual(['op-pip', 'op-third'])
@@ -338,11 +347,11 @@ describe('ComputerPersonalClient (asking side A)', () => {
     const t = makeRig()
     t.client.start()
     t.call.mockResolvedValueOnce({ ok: false, error: { code: 'not_in_group', message: 'joining', details: { joining: true } } })
-    expect(await t.client.listBots(groupId, t.nodeB)).toMatchObject({ state: 'not_in_group', joining: true })
+    expect(await t.client.listBots(groupId, t.nodeB, spaceId)).toMatchObject({ state: 'not_in_group', joining: true })
     t.call.mockResolvedValueOnce({ ok: false, error: { code: 'not_in_group', message: 'not in group', details: { joining: false } } })
-    expect(await t.client.listBots(groupId, t.nodeB)).toMatchObject({ state: 'not_in_group', joining: false })
+    expect(await t.client.listBots(groupId, t.nodeB, spaceId)).toMatchObject({ state: 'not_in_group', joining: false })
     t.call.mockResolvedValueOnce({ ok: false, error: { code: 'not_in_group', message: 'not in group', details: { joining: false } } })
-    expect(await t.client.addBot(t.nodeB, baseRequest('op-not-in'))).toMatchObject({ state: 'not_in_group', joining: false })
+    expect(await t.client.addBot(t.nodeB, baseRequest('op-not-in'), spaceId)).toMatchObject({ state: 'not_in_group', joining: false })
     t.client.close()
   })
 
@@ -373,7 +382,7 @@ describe('ComputerPersonalClient (asking side A)', () => {
       emitChanged: () => undefined
     })
 
-    await expect(client.addBot(nodeB, baseRequest('op-fail'))).rejects.toThrow('disk full')
+    await expect(client.addBot(nodeB, baseRequest('op-fail'), spaceId)).rejects.toThrow('disk full')
     expect(call).not.toHaveBeenCalled()
     client.close()
   })
@@ -387,13 +396,14 @@ describe('ComputerPersonalClient (asking side A)', () => {
     const first = makeRig({ filePath })
     first.call.mockResolvedValueOnce({ ok: true, result: { state: 'unknown' } })
     first.client.start()
-    const firstRes = await first.client.addBot(first.nodeB, baseRequest('op-restart'))
+    const firstRes = await first.client.addBot(first.nodeB, baseRequest('op-restart'), spaceId)
     expect(firstRes.state).toBe('unknown')
     expect(first.fileStore.load()).toHaveLength(1)
     expect(first.fileStore.load()[0]!.request.opId).toBe('op-restart')
+    expect(first.fileStore.load()[0]!.spaceId).toBe(spaceId)
     first.client.close()
 
-    // Second run (restart): reloads from disk and resends the exact same request once on start.
+    // Second run (restart): reloads from disk and resends the exact same request once on start with spaceId (no groupId).
     const second = makeRig({ filePath })
     second.peers.set(first.nodeB, { device: 'comp-b', pairing: 'pair-b1' })
     second.onlineMap.set(first.nodeB, true)
@@ -404,9 +414,10 @@ describe('ComputerPersonalClient (asking side A)', () => {
     expect(second.call).toHaveBeenCalledWith(
       first.nodeB,
       'groups.computer.personal.add',
-      expect.objectContaining({ opId: 'op-restart', snapshotId, mousseBotId: 'pip' }),
+      expect.objectContaining({ opId: 'op-restart', spaceId, snapshotId, mousseBotId: 'pip' }),
       expect.anything()
     )
+    expect(second.call.mock.calls[0]![2]).not.toHaveProperty('groupId')
     await vi.waitFor(() => expect(second.fileStore.load()).toEqual([]))
     // Explicit status change while still online must not send a duplicate.
     second.notifyStatus(first.nodeB)
@@ -418,7 +429,7 @@ describe('ComputerPersonalClient (asking side A)', () => {
     const t = makeRig()
     t.onlineMap.set(t.nodeB, false)
     t.client.start()
-    const offlineRes = await t.client.addBot(t.nodeB, baseRequest('op-reconnect'))
+    const offlineRes = await t.client.addBot(t.nodeB, baseRequest('op-reconnect'), spaceId)
     expect(offlineRes.state).toBe('offline')
     expect(t.fileStore.load()).toHaveLength(1)
     expect(t.call).not.toHaveBeenCalled()
@@ -437,9 +448,9 @@ describe('ComputerPersonalClient (asking side A)', () => {
     const t = makeRig()
     t.client.start()
     // Populate cached list row and a saved unknown add.
-    await t.client.listBots(groupId, t.nodeB)
+    await t.client.listBots(groupId, t.nodeB, spaceId)
     t.call.mockResolvedValueOnce({ ok: true, result: { state: 'unknown' } })
-    await t.client.addBot(t.nodeB, baseRequest('op-unlink'))
+    await t.client.addBot(t.nodeB, baseRequest('op-unlink'), spaceId)
     expect(t.fileStore.load()).toHaveLength(1)
 
     // Unlink B -> clears saved request for B and drops cached rows.
@@ -447,12 +458,12 @@ describe('ComputerPersonalClient (asking side A)', () => {
     t.notifyAccount()
     expect(t.fileStore.load()).toEqual([])
     expect(t.client.listPending(groupId).pending).toEqual([])
-    expect((await t.client.listBots(groupId, t.nodeB)).state).toBe('not_available')
+    expect((await t.client.listBots(groupId, t.nodeB, spaceId)).state).toBe('not_available')
 
     // Re-add B, save another pending request, then sign out -> clears everything.
     t.peers.set(t.nodeB, { device: 'comp-b', pairing: 'pair-b2' })
     t.call.mockResolvedValueOnce({ ok: true, result: { state: 'unknown' } })
-    await t.client.addBot(t.nodeB, baseRequest('op-signout'))
+    await t.client.addBot(t.nodeB, baseRequest('op-signout'), spaceId)
     expect(t.fileStore.load()).toHaveLength(1)
     t.setAccount(undefined, true)
     expect(t.fileStore.load()).toEqual([])
@@ -466,7 +477,7 @@ describe('ComputerPersonalClient (asking side A)', () => {
     t.client.start()
     const deferred = Promise.withResolvers<RoutedReply>()
     t.call.mockImplementationOnce(() => deferred.promise)
-    const pendingList = t.client.listBots(groupId, t.nodeB)
+    const pendingList = t.client.listBots(groupId, t.nodeB, spaceId)
     await vi.waitFor(() => expect(t.call).toHaveBeenCalledTimes(1))
 
     // Account switches before the old reply returns.
@@ -490,6 +501,7 @@ describe('ComputerPersonalClient (asking side A)', () => {
       node: newId('node'),
       device: 'comp-x',
       pairing: 'pair-x',
+      spaceId,
       request: baseRequest('op-other-acct'),
       createdAt: 1,
       state: 'unknown'
@@ -522,8 +534,8 @@ describe('ComputerPersonalClient (asking side A)', () => {
       connection: baseConn,
       routedAgent: true
     } as HandlerContext
-    await expect(domains.dispatch(agentCtx, 'groups.computers.bots.list', { groupId, node: t.nodeB })).rejects.toMatchObject({ code: 'access_denied' })
-    await expect(domains.dispatch(agentCtx, 'groups.computers.bots.add', { node: t.nodeB, request: baseRequest() })).rejects.toMatchObject({ code: 'access_denied' })
+    await expect(domains.dispatch(agentCtx, 'groups.computers.bots.list', { groupId, spaceId, node: t.nodeB })).rejects.toMatchObject({ code: 'access_denied' })
+    await expect(domains.dispatch(agentCtx, 'groups.computers.bots.add', { node: t.nodeB, spaceId, request: baseRequest() })).rejects.toMatchObject({ code: 'access_denied' })
     await expect(domains.dispatch(agentCtx, 'groups.computers.pending.list', { groupId })).rejects.toMatchObject({ code: 'access_denied' })
 
     const localCtx: HandlerContext = { connection: baseConn } as HandlerContext
@@ -618,6 +630,7 @@ describe('ComputerPersonalClient (asking side A)', () => {
       node: nodeB,
       device: 'comp-b',
       pairing: 'pair-b1',
+      spaceId,
       request: baseRequest('op-recover-unlink'),
       createdAt: 1,
       state: 'unknown'
@@ -657,6 +670,7 @@ describe('ComputerPersonalClient (asking side A)', () => {
         node: nodeB,
         device: 'comp-b',
         pairing: 'pair-b1',
+        spaceId,
         request: baseRequest(`op-${event}`),
         createdAt: 1,
         state: 'unknown'

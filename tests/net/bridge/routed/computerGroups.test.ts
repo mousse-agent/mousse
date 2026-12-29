@@ -333,11 +333,13 @@ describe('same-account computer proof check', () => {
 
 describe('computer personal bot authority and journal execution', () => {
   const groupId = 'a'.repeat(32)
+  const spaceId = '5'.repeat(32)
   const memberId = 'b'.repeat(32)
   const botId = 'c'.repeat(32)
   const channelId = 'e'.repeat(32)
   const nativeSnapshot = 'd'.repeat(64)
-  const baseInput = { groupId, channelId, mousseBotId: 'pip', about: 'Hello', opId: 'op-1', skills: ['plan'], abilities: [] }
+  const baseInput = { spaceId, channelId, mousseBotId: 'pip', about: 'Hello', opId: 'op-1', skills: ['plan'], abilities: [] }
+  const localInput = { groupId, channelId, mousseBotId: 'pip', about: 'Hello', opId: 'op-1', skills: ['plan'], abilities: [] }
 
   async function personalFixture(opts: {
     guest?: boolean
@@ -427,24 +429,29 @@ describe('computer personal bot authority and journal execution', () => {
         })
       }
     )
-    const list = () => live.computer(peer, LIST, { groupId }, inFlight)
-    const add = (input: Record<string, unknown>) => live.computer(peer, ADD, input, inFlight)
+    const list = () => live.computer(peer, spaceId, LIST, { spaceId }, inFlight)
+    const add = (input: Record<string, unknown>) => live.computer(peer, spaceId, ADD, input, inFlight)
     return { live, peer, period, privateBots, identity, send, admitted, inFlight, list, add, roster }
   }
 
-  it('validates shapes strictly and keeps desktop groups.personal.* input rules unchanged', () => {
-    expect(validComputerProposal(LIST, { groupId })).toBe(true)
-    expect(validComputerProposal(LIST, { groupId, memberId })).toBe(false)
+  it('validates shapes strictly with spaceId on the wire and keeps desktop groups.personal.* input rules unchanged', () => {
+    expect(validComputerProposal(LIST, { spaceId })).toBe(true)
+    expect(validComputerProposal(LIST, { groupId })).toBe(false)
+    expect(validComputerProposal(LIST, { spaceId, groupId })).toBe(false)
+    expect(validComputerProposal(LIST, { spaceId, memberId })).toBe(false)
     expect(validComputerProposal(ADD, { ...baseInput, snapshotId: '0'.repeat(64) })).toBe(true)
+    expect(validComputerProposal(ADD, { ...localInput, snapshotId: '0'.repeat(64) })).toBe(false)
+    expect(validComputerProposal(ADD, { ...baseInput, groupId, snapshotId: '0'.repeat(64) })).toBe(false)
     expect(validComputerProposal(ADD, { ...baseInput, snapshotId: '0'.repeat(64), memberId })).toBe(false)
     expect(validPermissionInput('groups.personal.list', { groupId })).toBe(true)
-    expect(validPermissionInput('groups.personal.add', { ...baseInput, snapshotId: '0'.repeat(64) })).toBe(true)
+    expect(validPermissionInput('groups.personal.add', { ...localInput, snapshotId: '0'.repeat(64) })).toBe(true)
   })
 
-  it('lists public choices without private skill text or calendar account labels', async () => {
+  it('lists public choices without B local template.groupId, private skill text or calendar account labels', async () => {
     const t = await personalFixture()
-    const reply = await t.list()
+    const reply = (await t.list()) as { template: Record<string, unknown> }
     expect(reply).toMatchObject({ rolesVersion: 4, bots: [{ mousseBotId: 'pip', name: 'Pip', joined: false }] })
+    expect(reply.template).not.toHaveProperty('groupId')
     expect(reply).not.toHaveProperty('joinedElsewhere')
     expect(JSON.stringify(reply)).not.toContain('secret')
     expect(JSON.stringify(reply)).not.toContain('Secret')
@@ -585,13 +592,22 @@ describe('computer personal bot authority and journal execution', () => {
     expect(t.send.mock.calls.filter(([op]) => op === 'groups.personal.phone.end')).toHaveLength(1)
   })
 
-  function serviceOnB(discovered: string[]) {
+  function serviceOnB(
+    discovered: string[],
+    groups: Array<{ groupId: string; spaceId?: string; discovered?: true; unreachable?: string; joinedId?: string }> = [
+      { groupId, spaceId }
+    ],
+    spaceMap: Record<string, string> = {}
+  ) {
     const permissionSession = vi.fn()
     const privateSession = vi.fn()
     const liveOwner = vi.fn()
+    const readGroupsListPage = vi.fn(async () => ({ groups }))
     const service = Object.create(GroupService.prototype) as {
       watches: Map<string, unknown>
       discoveredIds: Set<string>
+      spaceLookup?: (id: string) => string | undefined
+      readGroupsListPage: typeof readGroupsListPage
       permissionSession: typeof permissionSession
       privateSession: typeof privateSession
       liveOwner: typeof liveOwner
@@ -600,6 +616,8 @@ describe('computer personal bot authority and journal execution', () => {
     // No window on B has the Group open.
     service.watches = new Map()
     service.discoveredIds = new Set(discovered)
+    service.spaceLookup = (id) => spaceMap[id]
+    service.readGroupsListPage = readGroupsListPage
     service.permissionSession = permissionSession
     service.privateSession = privateSession
     service.liveOwner = liveOwner
@@ -612,18 +630,43 @@ describe('computer personal bot authority and journal execution', () => {
       evidence: () => ({ device: 'comp-a', pairing: 'pair-1', computer: 'comp-b' }),
       isBotPrivate: () => false
     }
-    return { service, peer, permissionSession, privateSession, liveOwner }
+    return { service, peer, readGroupsListPage, permissionSession, privateSession, liveOwner }
   }
 
   it('returns not_in_group with joining: true without opening, joining, or binding a Group B only discovered', async () => {
-    const t = serviceOnB([groupId])
-    await expect(t.service.computerRequest(LIST, { groupId }, t.peer)).rejects.toMatchObject({
+    const t = serviceOnB([groupId], [{ groupId, spaceId, discovered: true }])
+    await expect(t.service.computerRequest(LIST, { spaceId }, t.peer)).rejects.toMatchObject({
       code: 'not_in_group',
       details: { joining: true }
     })
     expect(t.permissionSession).not.toHaveBeenCalled()
     expect(t.privateSession).not.toHaveBeenCalled()
     expect(t.liveOwner).not.toHaveBeenCalled()
+  })
+
+  it('returns not_in_group with joining: false when no joined or discovered Group matches spaceId', async () => {
+    const t = serviceOnB([], [{ groupId: '9'.repeat(32), spaceId: '8'.repeat(32) }])
+    await expect(t.service.computerRequest(LIST, { spaceId }, t.peer)).rejects.toMatchObject({
+      code: 'not_in_group'
+    })
+    expect(t.permissionSession).not.toHaveBeenCalled()
+  })
+
+  it('resolves cross-device spaceId to B own local groupId (different from A) and serves without an open window', async () => {
+    const bGroupId = '7'.repeat(32)
+    // Summary omits spaceId; spaceLookup resolves B's joined handle to the shared spaceId.
+    const t = serviceOnB([], [{ groupId: bGroupId }], { [bGroupId]: spaceId })
+    const computer = vi.fn(async () => ({ bots: [] }))
+    t.permissionSession.mockResolvedValue({ still: () => true, rights: true })
+    t.privateSession.mockResolvedValue({ lifetime: new AbortController().signal })
+    t.liveOwner.mockResolvedValue({ computer })
+    await expect(t.service.computerRequest(LIST, { spaceId }, t.peer)).resolves.toEqual({ bots: [] })
+    const addWire = { ...baseInput, snapshotId: '0'.repeat(64) }
+    await expect(t.service.computerRequest(ADD, addWire, t.peer)).resolves.toEqual({ bots: [] })
+    expect(t.permissionSession).toHaveBeenCalledWith(bGroupId, t.peer.lifetime)
+    expect(t.liveOwner).toHaveBeenCalledWith(bGroupId, expect.anything(), expect.anything())
+    expect(computer).toHaveBeenCalledWith(t.peer, spaceId, LIST, { spaceId }, expect.anything())
+    expect(computer).toHaveBeenCalledWith(t.peer, spaceId, ADD, addWire, expect.anything())
   })
 
   it('forwards joining detail on not_in_group without leaking when caller authority drops', async () => {
@@ -646,16 +689,16 @@ describe('computer personal bot authority and journal execution', () => {
     t.permissionSession.mockResolvedValue({ still: () => true, rights: true })
     t.privateSession.mockResolvedValue({ lifetime: new AbortController().signal })
     t.liveOwner.mockResolvedValue({ computer })
-    await expect(t.service.computerRequest(LIST, { groupId }, t.peer)).resolves.toEqual({ bots: [] })
+    await expect(t.service.computerRequest(LIST, { spaceId }, t.peer)).resolves.toEqual({ bots: [] })
     expect(computer).toHaveBeenCalledTimes(1)
   })
 
   it('says not_in_group when B is not a member there, and passes other failures on as they are', async () => {
     const t = serviceOnB([])
     t.permissionSession.mockRejectedValueOnce(new DomainRpcError('access_denied', 'no'))
-    await expect(t.service.computerRequest(LIST, { groupId }, t.peer)).rejects.toMatchObject({ code: 'not_in_group' })
+    await expect(t.service.computerRequest(LIST, { spaceId }, t.peer)).rejects.toMatchObject({ code: 'not_in_group' })
     t.permissionSession.mockRejectedValueOnce(new DomainRpcError('unavailable', 'later'))
-    await expect(t.service.computerRequest(LIST, { groupId }, t.peer)).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(t.service.computerRequest(LIST, { spaceId }, t.peer)).rejects.toMatchObject({ code: 'unavailable' })
     expect(t.privateSession).not.toHaveBeenCalled()
   })
 
@@ -681,7 +724,7 @@ describe('computer personal bot authority and journal execution', () => {
     const node = newId('node') as NodeId
     expect(() => computerAuthority({ node, user: 'owner', starter: node, fullControl: false }, () => ({
       node, user: 'owner', kind: 'phone', device: 'd', pairing: 'p',
-      computer: 'c', profileId: 'pf', login: 'l', groupId, memberId, stay: memberId, signer: 's'
+      computer: 'c', profileId: 'pf', login: 'l', spaceId, groupId, memberId, stay: memberId, signer: 's'
     }), false)).toThrow()
     expect(computerOutcome({ state: 'absent' })).toEqual({ state: 'unknown' })
     expect(computerOutcome({ state: 'refused', reason: 'stale' })).toEqual({ state: 'refused', reason: 'stale_revision' })
