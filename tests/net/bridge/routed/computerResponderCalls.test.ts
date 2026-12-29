@@ -1,6 +1,6 @@
 /**
  * Calls that set up a Group bot on another computer, refused by that computer's access check. Inputs: refused before the
- * request went out (not offered), and refused in place of its answer, for a read and for a change. Through a real
+ * request went out (not offered, or not yet), and refused in place of its answer, for a read and for a change. Through a real
  * `RoutedClient` and `EngineClient` over a fake link to a real `EngineHost`, as the wire carries it.
  */
 import { expect, it } from 'vitest'
@@ -16,6 +16,7 @@ function computer(offered: Readonly<Record<string, number>>) {
   const node = newId('node') as NodeId
   const link = fakeLink({ ownerOnCaller: node, callerOnOwner: caller, grant: '1', endpoint: 'e' })
   const asked: string[] = []
+  const state = { offered, reads: 0, answers: false }
   new EngineHost(link.inbound, {
     gate: () => undefined,
     level: () => 'full',
@@ -26,8 +27,9 @@ function computer(offered: Readonly<Record<string, number>>) {
     name: () => 'Studio',
     rpc: {
       dispatch: async (method: string) => {
-        if (method === 'net.info') return { routed: offered, bots: {} }
+        if (method === 'net.info') return (state.reads++, { routed: state.offered, bots: {} })
         asked.push(method)
+        if (state.answers) return { ok: true, result: { done: method } }
         throw new NetError('forbidden')
       },
       result: async () => null,
@@ -42,13 +44,25 @@ function computer(offered: Readonly<Record<string, number>>) {
     computer: () => ({ node, name: 'Studio' }),
     signal: new AbortController().signal
   })
-  return { node, routed, asked }
+  return { node, routed, asked, state }
 }
 
 it.each(COMPUTER_RESPONDER_METHODS)('%s sends nothing where it is not offered', async (method) => {
   const c = computer({})
   expect(await c.routed.callComputerGroup(c.node, method, {})).toMatchObject({ ok: false, error: { code: 'not_available' } })
   expect(c.asked).toEqual([])
+})
+
+it('takes in access that was given while the computers were connected, and reads what is offered no more often than that', async () => {
+  const [method] = COMPUTER_RESPONDER_METHODS
+  const c = computer({})
+  c.state.answers = true
+  expect(await c.routed.callComputerGroup(c.node, method, {})).toMatchObject({ ok: false, error: { code: 'not_available' } })
+  expect(c.state.reads).toBe(2)
+  c.state.offered = COMPUTER_RESPONDER_VERSIONS
+  expect(await c.routed.callComputerGroup(c.node, method, {})).toEqual({ ok: true, result: { done: method } })
+  expect(await c.routed.callComputerGroup(c.node, method, {})).toMatchObject({ ok: true })
+  expect([c.state.reads, c.asked.length]).toEqual([3, 2])
 })
 
 it('calls a change uncertain when a refusal came in place of its answer, and a read refused', async () => {
