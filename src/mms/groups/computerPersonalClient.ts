@@ -164,6 +164,7 @@ export class ComputerPersonalClient {
   private readonly offerCache = new Map<string, { pairing: string; state: 'yes' | 'no' }>()
   private readonly nodeEpochs = new Map<string, number>()
   private readonly inFlightAdds = new Map<string, { request: GroupComputerAddRequest; work: Promise<GroupComputerAddResult> }>()
+  private readonly peerOnline = new Map<string, boolean>()
   private readonly wasOnline = new Map<string, boolean>()
   private readonly resentOnline = new Set<string>()
   private pending: PendingComputerAddRecord[] = []
@@ -197,6 +198,7 @@ export class ComputerPersonalClient {
     this.offerCache.clear()
     this.inFlightAdds.clear()
     this.resentOnline.clear()
+    this.peerOnline.clear()
     this.wasOnline.clear()
   }
 
@@ -206,23 +208,24 @@ export class ComputerPersonalClient {
       this.pending = this.deps.store.load()
       this.loaded = true
     } catch {
-      this.pending = []
-      // Leave loaded = false so a subsequent save/load can retry once storage is readable.
+      // Never treat an unreadable pending file as empty: leave loaded=false so new adds refuse to overwrite it.
     }
   }
 
   private savePending(next: PendingComputerAddRecord[]): void {
+    if (!this.loaded) {
+      throw new DomainRpcError('storage_unavailable', 'Could not read saved remote bot requests.')
+    }
     // Throw on failure so callers never send an unsaved request.
     this.deps.store.save(next)
     this.pending = next
-    this.loaded = true
   }
 
   private trySavePending(next: PendingComputerAddRecord[]): void {
+    if (!this.loaded) return
     this.pending = next
     try {
       this.deps.store.save(next)
-      this.loaded = true
     } catch {
       // In-memory state is already cleared; best-effort disk cleanup retries next reconcile.
     }
@@ -250,6 +253,7 @@ export class ComputerPersonalClient {
     for (const key of [...this.resentOnline]) {
       if (key.includes(`\n${node}\n`)) this.resentOnline.delete(key)
     }
+    this.peerOnline.delete(node)
     this.wasOnline.delete(node)
     return changed
   }
@@ -261,10 +265,11 @@ export class ComputerPersonalClient {
     this.offerCache.clear()
     this.inFlightAdds.clear()
     this.resentOnline.clear()
+    this.peerOnline.clear()
     this.wasOnline.clear()
     if (dropSaved) {
       this.ensureLoaded()
-      if (this.pending.length > 0) {
+      if (this.loaded && this.pending.length > 0) {
         changed = true
         this.trySavePending([])
       }
@@ -341,6 +346,19 @@ export class ComputerPersonalClient {
       for (const node of droppedNodes) changed = this.clearNodeData(node) || changed
     }
 
+    // Invalidate cached capability probes whenever a computer reconnects (offline -> online).
+    if (currentAccount) {
+      for (const ref of this.deps.computers() ?? []) {
+        if (!this.deps.computerPeer(ref.node)) continue
+        const isOnline = this.deps.online(ref.node)
+        const prev = this.peerOnline.get(ref.node)
+        this.peerOnline.set(ref.node, isOnline)
+        if (prev === false && isOnline) {
+          this.offerCache.delete(`${currentAccount}\n${ref.node}`)
+        }
+      }
+    }
+
     // Notify windows on peer/status/account changes so UI updates without polling.
     this.deps.emitChanged()
 
@@ -349,23 +367,29 @@ export class ComputerPersonalClient {
 
   private retryReconnected(account: string): void {
     const accountEpoch = this.accountEpoch
+    const transitions = new Map<string, boolean>()
+    const onlineNow = new Map<string, boolean>()
     for (const record of [...this.pending]) {
       if (record.profileId !== this.deps.profileId || record.account !== account) continue
       const node = record.node as NodeId
       const peer = this.deps.computerPeer(node)
       if (!peer || peer.device !== record.device || peer.pairing !== record.pairing) continue
-      const isOnline = this.deps.online(node)
-      const prevOnline = this.wasOnline.get(node)
-      this.wasOnline.set(node, isOnline)
+      // Compute the offline->online transition once per computer so every saved request for it retries.
+      if (!transitions.has(node)) {
+        const isOnline = this.deps.online(node)
+        const prevOnline = this.wasOnline.get(node)
+        this.wasOnline.set(node, isOnline)
+        onlineNow.set(node, isOnline)
+        transitions.set(node, isOnline && prevOnline !== true)
+      }
       const resendKey = `${account}\n${node}\n${record.request.opId}`
-      if (!isOnline) {
+      if (!onlineNow.get(node)) {
         this.resentOnline.delete(resendKey)
         continue
       }
-      // On startup (prevOnline === undefined) or offline->online transition, resend the saved request once.
-      if (prevOnline === true || this.resentOnline.has(resendKey)) continue
-      const flightKey = `${account}\n${node}\n${record.request.opId}`
-      if (this.inFlightAdds.has(flightKey)) continue
+      // On startup (prevOnline === undefined) or offline->online transition, resend every saved request once.
+      if (!transitions.get(node) || this.resentOnline.has(resendKey)) continue
+      if (this.inFlightAdds.has(resendKey)) continue
       this.resentOnline.add(resendKey)
       if (this.accountEpoch !== accountEpoch) return
       void this.dispatchAdd(record, peer, true).catch(() => undefined)
@@ -471,7 +495,6 @@ export class ComputerPersonalClient {
       if (!reply.ok) {
         this.listCache.delete(cacheKey)
         const state = reply.error.code === 'not_in_group' ? 'not_in_group' : 'not_available'
-        if (state === 'not_available') this.offerCache.set(`${account}\n${node}`, { pairing: peer.pairing, state: 'no' })
         return { node, computer, groupId, state, account }
       }
       const parsed = parseListResult(reply.result)
@@ -534,6 +557,9 @@ export class ComputerPersonalClient {
     }
 
     this.ensureLoaded()
+    if (!this.loaded) {
+      throw new DomainRpcError('storage_unavailable', 'Could not read saved remote bot requests.')
+    }
     const existing = this.pending.find(
       (r) => r.profileId === this.deps.profileId && r.account === account && r.request.opId === request.opId
     )
