@@ -559,7 +559,7 @@ try {
     })
   })
 
-  await check('A opens Add my own bot and opens the Your bot picker showing both computers', async () => {
+  await check('A opens Add my bot and opens the Your bot picker showing both computers', async () => {
     await desktopA.openChannel(groupName, 'general')
     const dumpA = async (tag) => {
       const [caps, feat, personal] = await Promise.all([
@@ -570,16 +570,17 @@ try {
       const keep = (arr) => (arr ?? []).filter((m) => /personal|private|rights|roles|features|audience/.test(m)).join(',')
       note(`A diag (${tag}): caps=[${caps.err ?? keep(caps.capabilities)}] feat.private=${feat.private} feat=[${feat.err ?? keep(feat.methods)}] personal=${personal.err ?? (personal.bots ?? []).map((b) => b.name).join(',')}`)
       if (desktopB && tag === 'after-open-info') {
-        const bHasOwn = await desktopB.has('Add my own bot').catch(() => false)
-        const bAddClick = bHasOwn || (await desktopB.click('Channel info', 3000).then(() => desktopB.has('Add my own bot')).catch(() => false))
+        const bAddClick = (await desktopB.has('Add a bot').catch(() => false)) || (await desktopB.click('Channel info', 3000).then(() => desktopB.has('Add a bot')).catch(() => false))
         note(`B diag: hasAddOwn=${bAddClick}`)
       }
     }
-    if (!(await desktopA.has('Add my own bot'))) await desktopA.click('Channel info')
+    if (!(await desktopA.has('Add a bot'))) await desktopA.click('Channel info')
     await dumpA('after-open-info')
-    const appeared = await until('Add my own bot appears', 10_000, async () => (await desktopA.has('Add my own bot')) || undefined).catch(() => false)
-    if (!appeared) throw new Failed('Add my own bot is missing in the first Group, with no reload')
-    await desktopA.click('Add my own bot', 20_000)
+    // The plus beside Bots opens a menu: Create group bot, Add my bot.
+    const appeared = await until('the plus beside Bots appears', 10_000, async () => (await desktopA.has('Add a bot')) || undefined).catch(() => false)
+    if (!appeared) throw new Failed('the plus beside Bots is missing in the first Group, with no reload')
+    await desktopA.click('Add a bot')
+    await desktopA.click('Add my bot', 20_000)
     await until('Add your bot sheet opens', 20_000, async () => /Add your bot/.test(await dialog()) || undefined)
     await desktopA.click('Your bot')
     await until('picker shows both Notes helper and Travel planner under On AGIbook', 25_000, async () => {
@@ -635,8 +636,9 @@ try {
     const info = await until('A lists the Group again', 30_000, () => desktopA.request('groups.info', { groupId: aGroupId }))
     const times = (info.bots ?? []).filter((b) => b.name === 'Travel planner').length
     if (times !== 1) throw new Failed(`after the reload A lists Travel planner ${times} times`)
-    if (!(await desktopA.has('Add my own bot'))) await desktopA.click('Channel info')
-    await desktopA.click('Add my own bot', 20_000)
+    if (!(await desktopA.has('Add a bot'))) await desktopA.click('Channel info')
+    await desktopA.click('Add a bot', 20_000)
+    await desktopA.click('Add my bot', 20_000)
     await until('Add your bot sheet opens', 20_000, async () => /Add your bot/.test(await dialog()) || undefined)
     await desktopA.click('Your bot')
     await until('the picker still lists what AGIbook has', 25_000, async () => (await desktopA.js(`document.querySelector('[role=listbox]')?.innerText ?? ''`)).includes('On AGIbook') || undefined)
