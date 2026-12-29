@@ -376,6 +376,8 @@ export const GIT_ACCESS = {
   'pullRequests.files': 'read',
   'pullRequests.file': 'read',
   'pullRequests.commits': 'read',
+  'pullRequests.guide': 'read',
+  'pullRequests.cancelGuide': 'none',
   'pullRequests.change': 'userRequested',
   'pullRequests.draft': 'owned',
   'pullRequests.create': 'userRequested',

@@ -374,6 +374,8 @@ const DECLARED = {
   'pullRequests.files': AS_ROUTED,
   'pullRequests.file': AS_ROUTED,
   'pullRequests.commits': AS_ROUTED,
+  'pullRequests.guide': KEYS,
+  'pullRequests.cancelGuide': 'none',
   'pullRequests.change': AS_ROUTED,
   'pullRequests.draft': AS_ROUTED,
   'pullRequests.create': AS_ROUTED,

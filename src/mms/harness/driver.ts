@@ -263,10 +263,10 @@ export interface OneShotSpec {
 }
 
 /**
- * What a one-shot writes: a chat title, a pull request draft, a commit message or a worktree branch's name on the title model, or the digest of a
+ * What a one-shot writes: a chat title, a pull request draft or guide, a commit message or a worktree branch's name on the title model, or the digest of a
  * bot's chat on the bot's own model.
  */
-export type OneShotTask = 'title' | 'pull_request' | 'commit_message' | 'chat_digest' | 'branch_name' | 'voice_learning'
+export type OneShotTask = 'title' | 'pull_request' | 'commit_message' | 'chat_digest' | 'branch_name' | 'voice_learning' | 'pull_request_guide'
 
 /** What each one-shot task does, for a refusal that names it ("… cannot name chats"). */
 export const ONE_SHOT_TASK_TEXT: Readonly<Record<OneShotTask, string>> = {
@@ -275,7 +275,8 @@ export const ONE_SHOT_TASK_TEXT: Readonly<Record<OneShotTask, string>> = {
   commit_message: 'write commit messages',
   chat_digest: "summarise a bot's chat",
   branch_name: 'name branches',
-  voice_learning: 'learn from voice chats'
+  voice_learning: 'learn from voice chats',
+  pull_request_guide: 'write guides to pull requests'
 }
 
 /** What a driver's `oneShotRoute` reads: the entry, its installed version and the model, all as cached. */

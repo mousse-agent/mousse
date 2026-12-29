@@ -1630,6 +1630,10 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'Diagnostics that no window calls for a thread.'
   },
   {
+    methods: ['pullRequests.guide', 'pullRequests.cancelGuide'],
+    reason: 'A guide is written with the model of the computer whose window asked, and kept in that window.'
+  },
+  {
     methods: ['github.createRepository', 'github.cloneRepository'],
     reason:
       'They use the computer’s own GitHub sign-in or take a raw folder path; they are not thread features.'

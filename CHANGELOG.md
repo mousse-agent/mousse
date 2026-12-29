@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- The Pull request tab now has a Guide. Press Write a guide and an agent reads the diff and puts the files in steps, in the order that is easiest to read. Tick a step when you have read it.
 - A failed check in the Pull request tab now opens to the end of its log. You can run failed checks again there, and let waiting runs start.
 - Failed checks, comments and merge conflicts in the Pull request tab now have Fix or Resolve, which gives them to an agent in this thread or a new one. Fix all hands over everything that is open.
 - You can also ask about a check, a comment or the whole pull request, or have it explained without any edits. The chat shows what the agent got as a small card.

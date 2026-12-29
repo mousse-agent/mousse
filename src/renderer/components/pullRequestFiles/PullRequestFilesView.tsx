@@ -24,7 +24,7 @@ import { FilesTree, LineCounts } from './FilesTree'
 import { FOLDED_LINES, TREE_MIN_WIDTH, fileName, folderOf, inTreeOrder, listedFiles, pullRequestViewedKey, threadPlace, type LinePlace } from './filesModel'
 import { threadsOfCommit } from './lineComments'
 import { PullRequestFileDiff, type FilePosition, type LineKeys } from './PullRequestFileDiff'
-import { fileOfHash, type PullRequestPlace } from './pullRequestPlace'
+import { fileOfPlace, type PullRequestPlace } from './pullRequestPlace'
 
 const ALL = 'all'
 const EARLIER = 'earlier'
@@ -137,7 +137,7 @@ export function PullRequestFilesView({ target, headSha, remarks, now, place, onP
     void (async () => {
       const thread = place.comment ? [...remarksOf.values()].flatMap((group) => group.threads).find((candidate) => threadHolds(candidate, place.comment!)) : undefined
       const unsent = place.comment ? pageDraft(draft).lines.find(({ id }) => id === place.comment) : undefined
-      const file = thread || unsent ? byPath.get((thread ?? unsent)!.path) : place.file ? await fileOfHash(list.files, place.file.hash) : null
+      const file = thread || unsent ? byPath.get((thread ?? unsent)!.path) : place.file ? await fileOfPlace(list.files, place.file) : null
       if (gone) return
       const line = thread ? threadPlace(thread)
         : unsent ? unsent.lostIn ? null : { side: unsent.side === 'LEFT' ? 'deletions' as const : 'additions' as const, line: unsent.line }

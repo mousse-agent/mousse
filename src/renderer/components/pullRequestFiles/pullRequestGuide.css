@@ -1,0 +1,437 @@
+/*
+ * The guide of a pull request: numbered steps on one line down the page. A finished one has a tick in its circle and is
+ * dimmed; an open one shows what to look at and its lines of the diff.
+ */
+
+.pr-guide {
+  padding: 14px 0 24px;
+  font-size: 13px;
+}
+
+.pr-guide > .pr-head-strip {
+  margin: 0 0 12px;
+}
+
+.pr-guide-line {
+  margin: 0;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.pr-guide .pr-panel-action {
+  height: 28px;
+  padding: 0 11px;
+  font-size: 12.5px;
+}
+
+.pr-guide-start {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-height: 28px;
+}
+
+.pr-guide-start > .pr-guide-line,
+.pr-guide-doing {
+  flex: 0 1 auto;
+}
+
+.pr-guide-doing {
+  color: var(--text-secondary);
+}
+
+.pr-head-strip > .pr-guide-doing {
+  flex: 1 1 auto;
+  color: inherit;
+}
+
+.pr-guide-seconds {
+  color: var(--ui-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.pr-guide-failed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.pr-guide-failed > .pr-panel-action {
+  color: var(--text-primary);
+}
+
+.pr-guide-intro {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pr-guide code {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.92em;
+}
+
+.pr-guide :is(.pr-guide-title, .pr-guide-text, .pr-guide-look) code {
+  overflow-wrap: anywhere;
+}
+
+/* A name of code in a heading is a word of it. */
+.pr-guide-title code {
+  font: inherit;
+}
+
+/* ---------- the steps ---------- */
+
+.pr-guide-steps {
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pr-guide-step {
+  position: relative;
+  display: flex;
+  gap: 14px;
+  padding-bottom: 8px;
+}
+
+/* From one circle to the next. */
+.pr-guide-step:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  top: 33px;
+  bottom: -3px;
+  left: 11.5px;
+  width: 1px;
+  background: var(--ui-line-strong);
+}
+
+.pr-guide-circle {
+  display: grid;
+  flex: none;
+  place-items: center;
+  box-sizing: border-box;
+  width: 24px;
+  height: 24px;
+  margin-top: 6px;
+  padding: 0;
+  border: 1px solid var(--ui-line-strong);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.pr-guide-circle:hover:not(:disabled) {
+  border-color: var(--text-secondary);
+  color: var(--text-primary);
+}
+
+.pr-guide-circle:disabled {
+  cursor: default;
+}
+
+.pr-guide-circle[aria-pressed='true'],
+.pr-guide-circle[aria-pressed='true']:hover {
+  border-color: var(--success);
+  color: var(--success);
+}
+
+.pr-guide-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.pr-guide-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 36px;
+  margin-inline: -8px;
+  padding-inline: 8px;
+  border-radius: var(--ui-row-radius);
+}
+
+.pr-guide-head:has(> .pr-guide-title > .pr-guide-toggle:hover) {
+  background: var(--ui-hover);
+}
+
+.pr-guide-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.pr-guide-toggle {
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pr-guide-step[data-done] .pr-guide-toggle {
+  color: var(--text-secondary);
+}
+
+/* The whole row opens the step; its files stand above that. */
+.pr-guide-toggle::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: var(--ui-row-radius);
+}
+
+.pr-guide-head > .pr-guide-title > button.pr-guide-toggle:focus-visible {
+  outline: none;
+  background: none;
+}
+
+.pr-guide-toggle:focus-visible::after {
+  background-image: var(--ui-focus-layer);
+}
+
+.pr-guide-files {
+  position: relative;
+  display: flex;
+  flex: none;
+  gap: 10px;
+  max-width: 55%;
+  color: var(--ui-faint);
+  font-size: 12.5px;
+  pointer-events: none;
+}
+
+.pr-guide-files > span {
+  flex: none;
+}
+
+.pr-guide-file,
+.pr-guide-place {
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+:is(.pr-guide-file, .pr-guide-place):hover:not(:disabled) {
+  color: var(--text-primary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+:is(.pr-guide-file, .pr-guide-place):disabled {
+  color: var(--ui-faint);
+  cursor: default;
+}
+
+:is(.pr-guide-file, .pr-guide-place, .pr-guide-circle, .pr-guide-fold):focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
+}
+
+.pr-guide-chevron {
+  flex: none;
+  color: var(--ui-faint);
+  pointer-events: none;
+}
+
+.pr-guide-head:has([aria-expanded='true']) > .pr-guide-chevron,
+[aria-expanded='true'] > .pr-guide-chevron {
+  transform: rotate(90deg);
+}
+
+.pr-guide-text {
+  margin: 0 0 6px;
+  max-width: 70ch;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.pr-guide-inside {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 0 8px;
+}
+
+.pr-guide-look {
+  display: flex;
+  gap: 10px;
+  margin: 0;
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: var(--ui-hover);
+  color: var(--text-primary);
+  line-height: 1.45;
+}
+
+.pr-guide-look > svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--warning);
+}
+
+.pr-guide-look strong {
+  font-weight: 500;
+}
+
+.pr-guide-code {
+  overflow: hidden;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--text-primary) 3.5%, transparent);
+}
+
+.pr-guide-place {
+  display: block;
+  max-width: calc(100% - 24px);
+  margin: 7px 12px 6px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+}
+
+.pr-guide-code > .pr-code {
+  padding-bottom: 6px;
+}
+
+.pr-guide-cut {
+  margin: 0;
+  padding: 0 12px 7px;
+  color: var(--ui-faint);
+  font-size: 12px;
+}
+
+.pr-guide-foot {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.pr-guide-list {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  min-width: 0;
+  padding-top: 5px;
+  color: var(--ui-faint);
+  font-size: 12.5px;
+}
+
+.pr-guide-ask {
+  margin-left: auto;
+}
+
+/* ---------- what it leaves out ---------- */
+
+.pr-guide-outside {
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ui-line);
+}
+
+.pr-guide-fold {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  width: calc(100% + 16px);
+  min-height: 32px;
+  margin-inline: -8px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--ui-row-radius);
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pr-guide-fold:hover {
+  background: var(--ui-hover);
+}
+
+.pr-guide-fold > span {
+  color: var(--ui-faint);
+  font-size: 12.5px;
+  font-weight: 400;
+}
+
+.pr-guide-outside-lists {
+  padding-left: 23px;
+}
+
+.pr-guide-why {
+  margin: 6px 0 4px;
+  color: var(--ui-faint);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.pr-guide-paths {
+  margin: 0 0 10px;
+  padding: 0;
+  list-style: none;
+}
+
+.pr-guide-paths .pr-guide-file {
+  max-width: 100%;
+  padding-block: 3px;
+  font-size: 12.5px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* A narrow panel: the files go under the title. */
+@container (max-width: 560px) {
+  .pr-guide-step {
+    gap: 10px;
+  }
+
+  .pr-guide-head {
+    flex-wrap: wrap;
+    gap: 0 10px;
+    padding-right: 28px;
+    padding-block: 2px;
+  }
+
+  .pr-guide-title {
+    flex-basis: 100%;
+  }
+
+  .pr-guide-files {
+    flex-wrap: wrap;
+    max-width: 100%;
+    padding-bottom: 4px;
+  }
+
+  .pr-guide-head > .pr-guide-chevron {
+    position: absolute;
+    top: 11px;
+    right: 8px;
+  }
+}

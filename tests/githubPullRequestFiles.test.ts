@@ -19,7 +19,7 @@ const sha = (letter: string) => letter.repeat(40)
 const [HEAD, BASE, LEFT_AT, NEWER, ONE, PARENT, OLDEST, FOREIGN] = ['a', 'b', 'c', 'd', 'e', 'f', '1', '2'].map(sha)
 const MEGABYTE = 1_048_576
 
-type Entry = { path: string; from?: string; status: string; additions?: number; deletions?: number; patched?: boolean; submodule?: string | null }
+type Entry = { path: string; from?: string; status: string; additions?: number; deletions?: number; patched?: boolean; submodule?: string | null; sha?: string; patch?: string }
 const entry = (value: Entry) => ({ from: null, additions: 1, deletions: 1, sha: sha('9'), patched: true, submodule: null, ...value })
 
 /** GitHub as `gh api` answers for it: `contents` holds a file's bytes by `<commit>:<path>`. */
@@ -92,6 +92,27 @@ describe('a changed file of a pull request', () => {
     const { host } = github(Array.from({ length: 1_234 }, (_, index) => ({ path: `f${index}.ts`, status: 'modified' })))
     const { files, truncated } = await host.listPullRequestFiles(identity)
     expect([files.length, new Set(files.map((file) => file.path)).size, truncated]).toEqual([1_234, 1_234, false])
+  })
+})
+
+// The guide is written from these: what a person reads and what the model was sent must be the same change.
+describe('the diff of a pull request, as its list showed it', () => {
+  it('has the host\'s lines for each file, or none', async () => {
+    const { host } = github([{ path: 'a.ts', status: 'modified', patch: '@@ -1 +1 @@\n-a\n+b' }, { path: 'a.png', status: 'added', patched: false }])
+    await host.listPullRequestFiles(identity)
+    expect(await host.readPullRequestDiff(identity, HEAD, 1_000)).toMatchObject([{ path: 'a.ts', patch: '@@ -1 +1 @@\n-a\n+b' }, { path: 'a.png', patch: null }])
+  })
+
+  it('has no lines of a file that a push changed meanwhile, and none at all once the list is of a newer commit', async () => {
+    const files: Entry[] = [{ path: 'a.ts', status: 'modified', patch: '@@ -1 +1 @@\n-a\n+b' }]
+    const { host, state } = github(files)
+    await host.listPullRequestFiles(identity)
+    files[0] = { ...files[0], sha: sha('8'), patch: '@@ -1 +1 @@\n-a\n+newer' }
+    state.head = NEWER
+    expect(await host.readPullRequestDiff(identity, HEAD, 1_000)).toMatchObject([{ path: 'a.ts', patch: null }])
+    state.now = 60_000
+    await host.listPullRequestFiles(identity)
+    await expect(host.readPullRequestDiff(identity, HEAD, 1_000)).rejects.toThrow('new commits')
   })
 })
 

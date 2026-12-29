@@ -1,11 +1,11 @@
 import type { KeyboardEvent } from 'react'
 import { countText } from '../pullRequestHeaderLogic'
 
-export type PageSegment = 'overview' | 'files' | 'commits'
+export type PageSegment = 'overview' | 'files' | 'commits' | 'guide'
 
-/** Overview, Files and Commits of a pull request, with how many. Left and Right move between them, as in the sidebar. */
+/** Overview, Files, Commits and Guide of a pull request, with how many. Left and Right move between them, as in the sidebar. */
 export function PageSegments({ value, files, commits, onSelect }: { value: PageSegment; files: number; commits: number | null; onSelect: (segment: PageSegment) => void }) {
-  const segments: ReadonlyArray<readonly [PageSegment, string, number | null]> = [['overview', 'Overview', null], ['files', 'Files', files], ['commits', 'Commits', commits]]
+  const segments: ReadonlyArray<readonly [PageSegment, string, number | null]> = [['overview', 'Overview', null], ['files', 'Files', files], ['commits', 'Commits', commits], ['guide', 'Guide', null]]
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0
     if (step === 0) return
