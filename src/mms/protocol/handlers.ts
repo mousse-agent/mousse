@@ -4594,7 +4594,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           pending.threadId,
           formatQuestionAnswersMessage(pending.questions, sent),
           describeQuestionAnswers(pending.questions, answers, indexes),
-          images
+          images,
+          pending.askedAt
         )
       }
       // The loser of a race learns who won and what they decided (SPEC §17.4).

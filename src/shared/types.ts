@@ -697,6 +697,8 @@ export interface PendingUserQuestions {
    * open until it is answered, dismissed or withdrawn; a new message does not close it.
    */
   wait?: false
+  /** When it was asked, on a request the agent waits on: the wait is no part of the time it worked. */
+  askedAt?: string
   /**
    * Set when the personal bot that started the thread answers this request (whoever started the turn): the
    * owner is not pinged for it and it is not in Needs me. The card still shows, and the owner may answer first.
@@ -1023,6 +1025,8 @@ export interface ChatMessage {
    * turn, not as a message from the user; the text (`Q:`/`A:`) stays for older apps.
    */
   questionAnswers?: AnsweredQuestion[]
+  /** With `questionAnswers`: when the agent asked, if it waited. From then to `timestamp` it did not work. */
+  askedAt?: string
   /**
    * Set by earlier versions on a scheduled job's result appended to its thread when it ran on another thread (a
    * workflow's): that thread and run, which the transcript links to.
