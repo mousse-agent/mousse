@@ -12,9 +12,10 @@ import { RowMenu, type RowMenuItem } from './integrations/RowMenu'
 import { openExternalUrl } from './PullRequestMarkdown'
 import { PersonMark, readPeople, type PageActions } from './PullRequestPickers'
 import { Body, LimitedList } from './PullRequestPanelParts'
+import { applySuggestion, pathInCheckout, type SuggestionCheckout } from './applySuggestion'
 import { RemarkInput, type Mentions } from './RemarkInput'
 import {
-  authorRole, botTest, firstWords, fullDate, quoted, remarkParts, shownCode, shownName, threadPlace, type ActivityThread, type CodeLine, type HostDetail
+  authorRole, botTest, firstWords, fullDate, quoted, remarkParts, shownCode, shownName, threadPlace, type ActivityThread, type CodeLine, type HostDetail, type SuggestedLines
 } from './pullRequestActivityLogic'
 import { JumpContext, useKept } from './pullRequestPanelMemory'
 import { PANEL_LIMITS, commentFileTarget, relativeTime } from './pullRequestPanelLogic'
@@ -36,18 +37,20 @@ export interface RemarkTools {
   /** Adds words to the comment box and goes there. */
   compose: (text: string) => void
   onOpenFile: (comment: PullRequestComment) => void
+  /** Where a suggested change can be written; null when the page is not of the thread's own checkout. */
+  checkout: SuggestionCheckout | null
 }
 
 export const RemarkToolsContext = createContext<RemarkTools | null>(null)
 
 /** The tools of the page that is shown; null while there is none. They change with the page, never with the clock. */
-export function usePageTools(page: HostDetail | null, actions: PageActions | null, onOpenFile: (comment: PullRequestComment) => void): RemarkTools | null {
-  const latest = useRef({ page, actions, onOpenFile })
-  latest.current = { page, actions, onOpenFile }
+export function usePageTools(page: HostDetail | null, actions: PageActions | null, onOpenFile: (comment: PullRequestComment) => void, checkout: SuggestionCheckout | null): RemarkTools | null {
+  const latest = useRef({ page, actions, onOpenFile, checkout })
+  latest.current = { page, actions, onOpenFile, checkout }
   const key = page ? draftKey(page.identity) : null
   const activity = page?.activity
   return useMemo((): RemarkTools | null => {
-    const { page, actions } = latest.current
+    const { page, actions, checkout } = latest.current
     if (!page || !key) return null
     return {
       draft: key,
@@ -61,9 +64,10 @@ export function usePageTools(page: HostDetail | null, actions: PageActions | nul
         addDraftText(key, text)
         focusAtEnd('.pr-dock textarea')
       },
-      onOpenFile: (comment) => latest.current.onOpenFile(comment)
+      onOpenFile: (comment) => latest.current.onOpenFile(comment),
+      checkout
     }
-  }, [key, activity, actions === null, page?.author])
+  }, [key, activity, actions === null, page?.author, checkout?.threadId, checkout?.folder])
 }
 
 /** Whoever is on the page or in a list that was read, and the pages of the repository that were read. */
@@ -359,12 +363,35 @@ function RemarkBody({ remark, thread }: { remark: Remark; thread: ActivityThread
       {parts.map((part, index) => (part.type === 'text'
         ? <Body key={index} text={part.text} truncated={remark.bodyTruncated && index === parts.length - 1} url={remark.url} clip={`${remark.id}:${index}`} />
         : (
-          <div key={index} className="pr-suggestion">
-            <div className="pr-suggestion-head">Suggested change</div>
-            <CodeLines lines={part.lines} path={thread?.path ?? ''} label="Suggested change" />
-          </div>
+          <Suggestion key={index} path={thread?.path ?? ''} lines={part.lines} edit={part.edit} />
         )))}
     </>
+  )
+}
+
+function Suggestion({ path, lines, edit }: { path: string; lines: CodeLine[]; edit: SuggestedLines | null }) {
+  const { checkout } = useRemarkTools()
+  const file = checkout && pathInCheckout(path, checkout)
+  const [step, setStep] = useState<'open' | 'busy' | 'applied'>('open')
+  const [refusal, setRefusal] = useState<string | null>(null)
+  const apply = async () => {
+    if (!checkout || !file || !edit) return
+    setStep('busy')
+    const reason = await applySuggestion(checkout.threadId, file, edit, () => setStep('open'))
+    setRefusal(reason)
+    setStep(reason === null ? 'applied' : 'open')
+  }
+  return (
+    <div className="pr-suggestion">
+      <div className="pr-suggestion-head">
+        Suggested change
+        {file && edit && (step === 'applied'
+          ? <span className="pr-suggestion-applied" role="status"><Check size={13} strokeWidth={2} aria-hidden="true" />Applied</span>
+          : <button type="button" className="pr-panel-action" disabled={step === 'busy'} aria-busy={step === 'busy'} title="Change the file in the thread’s folder" onClick={() => void apply()}>Apply locally</button>)}
+      </div>
+      {refusal && <p className="pr-panel-error" role="alert">{refusal}</p>}
+      <CodeLines lines={lines} path={path} label="Suggested change" />
+    </div>
   )
 }
 

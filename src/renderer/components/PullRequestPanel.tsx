@@ -2,13 +2,15 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 import { sameLinkedPullRequest, type PullRequestComment, type PullRequestDetail } from '../../shared/pullRequests'
 import type { IssueDetail } from '../../shared/issues'
 import type { PullRequestTarget } from '../../shared/pullRequestChanges'
-import { isQualifiedId } from '../../shared/threadRef'
+import { isQualifiedId, parseQualifiedId } from '../../shared/threadRef'
 import { useActiveThreadPullRequest } from '../hooks/useActiveThreadPullRequest'
 import { useProjectComputerName } from '../hooks/useProjectComputerName'
 import { useTransientError } from '../hooks/useTransientError'
 import { gitScopeFor } from '../lib/activeProject'
+import { useComputersStore } from '../lib/computers'
 import { GITHUB_SIGN_IN_COMMAND } from '../lib/githubSignIn'
 import { Check, ChevronDown, ChevronRight, CircleAlert, Clock, Cloud, Copy, ExternalLink, GitBranch, GitCommitHorizontal, GitMerge, GitPullRequest, RefreshCw, Terminal } from '../lib/icons'
+import { levelThere } from '../lib/levelThere'
 import { shownServiceThread } from '../lib/newChats'
 import { useAppStore } from '../stores/appStore'
 import {
@@ -38,6 +40,7 @@ import { ActivitySection } from './PullRequestActivity'
 import { CommentDock } from './PullRequestDock'
 import { Description, LimitedList, Section } from './PullRequestPanelParts'
 import { RemarkToolsContext, SelectedThreadContext, usePageTools } from './PullRequestRemarks'
+import type { SuggestionCheckout } from './applySuggestion'
 import { JumpContext, PanelMemoryContext, panelMemory, useKept } from './pullRequestPanelMemory'
 import { remarkHash, takePanelMerge, tookPanelRemark, useAskedRemark } from './pullRequestPanelRequests'
 import { useShownHead } from './useShownHead'
@@ -304,6 +307,8 @@ export interface PullRequestPanelViewProps {
   onOpenLink?: (link: RemarkLink) => void
   /** Commits came in since the page was opened, and it still shows the ones from then. */
   newCommits?: { line: string; onShow: () => void } | null
+  /** The checkout suggested changes can be written into, for the thread's own pull request. */
+  checkout?: SuggestionCheckout | null
 }
 
 /** A pull request or issue that was read: its head, the question or notice under it, and its text and conversation. */
@@ -372,7 +377,8 @@ export function PullRequestPanelView({
   url = null,
   checkedAt = null,
   onOpenLink = openLinkOutside,
-  newCommits = null
+  newCommits = null,
+  checkout = null
 }: PullRequestPanelViewProps) {
   const shown = state.kind === 'ready' ? state.detail : state.kind === 'issue' ? state.issue : null
   const shownUrl = shown?.url ?? null
@@ -382,7 +388,7 @@ export function PullRequestPanelView({
   useLayoutEffect(() => {
     if (memory && scroller.current) scroller.current.scrollTop = memory.scrollTop
   }, [memory])
-  const pageTools = usePageTools(shown, actions, onOpenFile)
+  const pageTools = usePageTools(shown, actions, onOpenFile, checkout)
   // A link to a comment or review, from this page or from anywhere else, goes to it.
   const [jump, setJump] = useState<{ url: string | null; id: string } | null>(null)
   const asked = useAskedRemark(shown?.identity ?? null)
@@ -679,6 +685,18 @@ export function PullRequestPanel() {
     }
   }
 
+  // Only the thread's own pull request is about the files in its folder. A computer that gives less than Full takes no change.
+  const { ownThreadId } = source
+  const mayWrite = useComputersStore(({ devices }) => {
+    const node = ownThreadId ? parseQualifiedId(ownThreadId)?.node : undefined
+    const there = node ? devices.find((device) => device.node === node)?.there : undefined
+    return there === undefined || levelThere(there) === 'full'
+  })
+  const { status } = source.git
+  const checkout = !viewedIdentity && ownThreadId && mayWrite && status?.isRepo && !status.missing && status.folder !== undefined
+    ? { threadId: ownThreadId, folder: status.folder }
+    : null
+
   // The same row, merge rules and expected head the side card uses, for the pull request the panel shows.
   // Merge belongs to the active thread's own pull request, never an external linked PR.
   const inWorktree = source.location.workspaceThreadId !== null
@@ -767,6 +785,7 @@ export function PullRequestPanel() {
         checkedAt={shownEntry?.checkedAt ?? null}
         onOpenLink={openLink}
         newCommits={newCommits ? { line: newCommits, onShow: showLatest } : null}
+        checkout={checkout}
         refreshing={refreshing}
         onRefresh={() => { setRefused(null); refresh() }}
         onOpenFile={openFile}

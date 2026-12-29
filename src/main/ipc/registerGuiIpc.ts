@@ -4254,12 +4254,16 @@ export function registerGuiIpc(
   const canonicalFileParams = (include: boolean, threadId?: string | null) =>
     include && !(threadId && isQualifiedId(threadId)) ? { includeCanonicalPath: true } : {}
 
+  // Another computer holds every path to its folder already.
+  const containedParams = (contained: boolean, threadId?: string | null) =>
+    contained && !(threadId && isQualifiedId(threadId)) ? { contained: true } : {}
+
   // A read answers the folder and revision of the file. An open file is read again with both: `folder` must still be
   // the one it was read in, and the text is left out while the file still holds `revision`.
   registerHandler(
     'fs:readFile',
-    (_e, filePath: string, projectId?: string, threadId?: string | null, root?: string, folder?: string, revision?: string) =>
-      guiMms.request<FileText>('files.read', { ...filesScope(projectId, threadId), ...browsedRoot(root), path: filePath, maxBytes: FILE_TEXT_MAX_BYTES, ...(folder ? { folder } : {}), ...(revision ? { revision } : {}) })
+    (_e, filePath: string, projectId?: string, threadId?: string | null, root?: string, folder?: string, revision?: string, contained = false) =>
+      guiMms.request<FileText>('files.read', { ...filesScope(projectId, threadId), ...browsedRoot(root), ...containedParams(contained, threadId), path: filePath, maxBytes: FILE_TEXT_MAX_BYTES, ...(folder ? { folder } : {}), ...(revision ? { revision } : {}) })
   )
   registerHandler(
     'fs:readAsset',
@@ -4518,11 +4522,11 @@ export function registerGuiIpc(
     } : undefined))
   registerHandler(
     'fs:saveFile',
-    async (_e, filePath: string, content: string, opened: { folder: string; revision: string }, threadId?: string | null, root?: string) => {
+    async (_e, filePath: string, content: string, opened: { folder: string; revision: string }, threadId?: string | null, root?: string, contained = false) => {
       // A request to the daemon is one frame of at most 4 MiB; say so before sending rather than fail inside the transport.
       if (saveExceedsRequest(content)) throw new Error(SAVE_TOO_LARGE_MESSAGE)
       const save = () => guiMms.request<{ revision: string }>('files.save', {
-        ...filesScope(undefined, threadId), ...browsedRoot(root), path: filePath, content, folder: opened.folder, revision: opened.revision
+        ...filesScope(undefined, threadId), ...browsedRoot(root), ...containedParams(contained, threadId), path: filePath, content, folder: opened.folder, revision: opened.revision
       })
       const node = threadId ? parseQualifiedId(threadId)?.node : undefined
       return node ? afterEarlierSaves(node, save) : save()

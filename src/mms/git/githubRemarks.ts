@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { PullRequestChange, PullRequestChanged } from '../../shared/pullRequestChanges'
 import {
-  REACTIONS, type PageActivity, type PageEvent, type Reaction, type ReactionCount, type RemarkChange, type RemarkCode, type RemarkThread, type ReviewVerdict
+  REACTIONS, REMARK_CODE_LINE_CHARS, type PageActivity, type PageEvent, type Reaction, type ReactionCount, type RemarkChange, type RemarkCode, type RemarkThread, type ReviewVerdict
 } from '../../shared/pullRequestRemarks'
 import type { PullRequestComment, PullRequestIdentity } from '../../shared/pullRequests'
 import { ghFailureText, removeTempFolder, type ExecutableRunner } from './ghRunner'
@@ -159,7 +159,6 @@ export async function readPageActivity(run: ExecutableRunner, page: PullRequestI
 /** The lines of the diff kept over a line comment: all it is about and some before, at most this many. */
 const CODE_LINES = 12
 const CODE_LINES_MAX = 40
-const CODE_LINE_CHARS = 240
 
 /**
  * The jq of the end of a comment's diff: its header, how many old and new lines come before what is kept, and the kept
@@ -171,7 +170,7 @@ export const REMARK_CODE_JQ = [
   `| ([([$about, ${CODE_LINES}] | max), ${CODE_LINES_MAX}] | min) as $keep`,
   '| ([($lines | length) - $keep, 0] | max) as $skip',
   '| {head: $all[0][:200], old: ([$lines[:$skip][] | select((startswith("+") or startswith("\\\\")) | not)] | length), new: ([$lines[:$skip][] | select((startswith("-") or startswith("\\\\")) | not)] | length)',
-  `, lines: [$lines[$skip:][] | .[:${CODE_LINE_CHARS}]]} end`
+  `, lines: [$lines[$skip:][] | .[:${REMARK_CODE_LINE_CHARS}]]} end`
 ].join(' ')
 
 /** What `REMARK_CODE_JQ` gave as the lines and the numbers they start at. */

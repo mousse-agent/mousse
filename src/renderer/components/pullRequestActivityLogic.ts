@@ -1,5 +1,5 @@
 import type { IssueDetail } from '../../shared/issues'
-import type { PageActivity, PageEvent, RemarkCode, RemarkThread } from '../../shared/pullRequestRemarks'
+import { REMARK_CODE_LINE_CHARS, type PageActivity, type PageEvent, type RemarkCode, type RemarkThread } from '../../shared/pullRequestRemarks'
 import type { PullRequestComment, PullRequestDetail, PullRequestReview } from '../../shared/pullRequests'
 import { commentText, groupPullRequestComments, type PullRequestLineThread } from './pullRequestPanelLogic'
 
@@ -302,7 +302,42 @@ export function shownCode(thread: Pick<ActivityThread, 'root'>): CodeLine[] {
   return lines.slice(Math.max(0, (first ? lines.indexOf(first) : lines.length - 1) - SHOWN_BEFORE))
 }
 
-export type RemarkPart = { type: 'text'; text: string } | { type: 'suggestion'; lines: CodeLine[] }
+/** What a suggested change does to its file: the lines it takes out, the first of them line `first`, and those it puts in. */
+export interface SuggestedLines {
+  first: number
+  from: string[]
+  to: string[]
+}
+
+/** `edit` is null when what the change takes out is not known whole, or is no longer in the pull request's code. */
+export type RemarkPart = { type: 'text'; text: string } | { type: 'suggestion'; lines: CodeLine[]; edit: SuggestedLines | null }
+
+/** The lines a thread is about as they are in the newest code; null when they are not there, or were cut when read. */
+function linesNow(root: ActivityThread['root'], about: readonly CodeLine[]): Omit<SuggestedLines, 'to'> | null {
+  const { line, startLine, side } = root
+  if (line === null || side === 'LEFT') return null
+  const first = startLine !== null && startLine < line ? startLine : line
+  if (about.length !== line - first + 1 || about.some(({ text }) => text.length + 1 >= REMARK_CODE_LINE_CHARS)) return null
+  return { first, from: about.map(({ text }) => text.replace(/\r$/, '')) }
+}
+
+/**
+ * A file's text with a suggested change made in it, with the line endings the file has; null when the file does not have
+ * exactly the lines the change takes out, where it takes them out. The same text when the change is in it already.
+ */
+export function withSuggestedLines(text: string, { first, from, to }: SuggestedLines): string | null {
+  const lines = text.match(/[^\n]*\n|[^\n]+$/g) ?? []
+  const end = (line = '') => /\r?\n$/.exec(line)?.[0] ?? ''
+  const has = (wanted: readonly string[]) => wanted.length > 0 && wanted.every((words, index) => {
+    const line = lines[first - 1 + index]
+    return line !== undefined && line.slice(0, line.length - end(line).length) === words
+  })
+  if (!has(from)) return has(to) ? text : null
+  const old = lines.slice(first - 1, first - 1 + from.length)
+  const between = end(old[0]) || end(lines[0]) || '\n'
+  const put = to.map((words, index) => words + (index < to.length - 1 ? between : end(old[old.length - 1])))
+  return [...lines.slice(0, first - 1), ...put, ...lines.slice(first - 1 + from.length)].join('')
+}
 
 const SUGGESTION = /^([ \t]*)(`{3,}|~{3,})suggestion[^\n]*\n([\s\S]*?)^[ \t]*\2[ \t]*$/gm
 
@@ -311,19 +346,21 @@ export function remarkParts(body: string, thread: Pick<ActivityThread, 'root'> |
   const parts: RemarkPart[] = []
   const words = (text: string) => { if (text.trim()) parts.push({ type: 'text', text }) }
   const about = thread?.root.code ? threadLines(thread, codeLines(thread.root.code)) : []
+  const now = thread && linesNow(thread.root, about)
   let from = 0
   if (about.length > 0) {
     for (const match of body.matchAll(SUGGESTION)) {
       words(body.slice(from, match.index))
       from = match.index + match[0].length
-      const added = match[3].replace(/\r?\n$/, '')
+      const added = match[3] === '' ? [] : match[3].replace(/\r?\n$/, '').split(/\r?\n/)
       const first = about[0].newLine ?? about[0].oldLine ?? 1
       parts.push({
         type: 'suggestion',
         lines: [
           ...about.map((line): CodeLine => ({ kind: 'removed', oldLine: line.newLine ?? line.oldLine, newLine: null, text: line.text })),
-          ...(match[3] === '' ? [] : added.split(/\r?\n/)).map((text, index): CodeLine => ({ kind: 'added', oldLine: null, newLine: first + index, text }))
-        ]
+          ...added.map((text, index): CodeLine => ({ kind: 'added', oldLine: null, newLine: first + index, text }))
+        ],
+        edit: now && { ...now, to: added }
       })
     }
   }

@@ -847,6 +847,14 @@ const api = {
     /** Saves an opened file; `opened` is what the read (or the save before) answered. */
     saveFile: (filePath: string, content: string, opened: { folder: string; revision: string }, threadId?: string | null, root?: string): Promise<{ revision: string }> =>
       invoke('fs:saveFile', filePath, content, opened, threadId, root),
+    /**
+     * `readFile` and `saveFile` for a path that came with something else (a pull request): refused when it leads out of
+     * the thread's folder, through a link too, or to a file Git or Mousse takes its settings from.
+     */
+    readContained: (filePath: string, threadId: string): Promise<FileText> =>
+      invoke('fs:readFile', filePath, undefined, threadId, undefined, undefined, undefined, true),
+    saveContained: (filePath: string, content: string, opened: { folder: string; revision: string }, threadId: string): Promise<{ revision: string }> =>
+      invoke('fs:saveFile', filePath, content, opened, threadId, undefined, true),
     /** This computer's drives (or root and volumes) and home folder, for the Files panel's path menu. */
     listDrives: (): Promise<{ home: string; drives: Array<{ path: string; label: string; volume?: string }> }> => invoke('fs:listDrives'),
     search: (
