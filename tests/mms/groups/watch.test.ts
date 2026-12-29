@@ -1225,18 +1225,27 @@ describe('a request that failed', () => {
     await t.groups.close()
   })
 
-  it('says when a slot is free after one found them all taken', async () => {
-    let answers = false
-    const t = setup({ 'groups.info': () => (answers ? { error: 'not_found' } : (undefined as never)) })
-    const held = Array.from({ length: 8 }, () => t.groups.call('groups.info', { groupId }).catch(() => undefined))
+  it('takes a burst far above the old limit of 8, answers every request in order, and refuses none', async () => {
+    const t = setup({})
+    const settled: number[] = []
+    const burst = Array.from({ length: 100 }, (_, i) =>
+      t.groups.call('groups.info', { groupId }).catch((e: { code?: string }) => {
+        settled.push(i)
+        return e.code
+      })
+    )
     await t.run()
-    await expect(t.groups.call('groups.info', { groupId })).rejects.toMatchObject({ code: 'busy' })
+    for (let i = 0; i < 100; i++) {
+      const last = t.children[0].requests.at(-1)!
+      expect(last.op).toBe('groups.info')
+      t.children[0].receive({ re: last.id, error: 'not_found' })
+      await vi.advanceTimersByTimeAsync(0)
+    }
+    expect(await Promise.all(burst)).toEqual(Array(100).fill('not_found'))
+    expect(settled).toEqual(Array.from({ length: 100 }, (_, i) => i))
+    // One client the whole time, and no window was told to read again.
+    expect(t.children).toHaveLength(1)
     expect(t.lists()).toBe(0)
-    void held
-    t.children[0].receive({ re: t.children[0].requests.at(-1)!.id, error: 'not_found' })
-    await vi.advanceTimersByTimeAsync(0)
-    expect(t.lists()).toBe(1)
-    answers = true
     await t.groups.close()
   })
 })

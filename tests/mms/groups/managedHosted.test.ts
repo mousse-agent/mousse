@@ -2516,7 +2516,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     }
   })
 
-  it('has the windows list again once the client answers, after it had no time for a list', async () => {
+  it('takes a burst of lists far above the old limit of 8, answers each, and has no window list again', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'hosted-busy-'))
     dirs.push(dir)
     let release = () => undefined as void
@@ -2525,15 +2525,11 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     const changed = vi.fn()
     const groups = new GroupService('p', dir, changed, () => child, () => true, () => true)
     try {
-      const under = Array.from({ length: 8 }, () => groups.call('groups.list', {}))
-      await expect(groups.call('groups.list', {})).rejects.toMatchObject({ code: 'busy' })
-      expect(changed).not.toHaveBeenCalled()
+      const under = Array.from({ length: 40 }, () => groups.call('groups.list', {}))
       release()
-      await Promise.all(under)
-      // Once for all of them, and an answered list says nothing more.
-      expect(changed.mock.calls).toEqual([['list']])
-      await groups.call('groups.list', {})
-      expect(changed).toHaveBeenCalledTimes(1)
+      await expect(Promise.all(under)).resolves.toHaveLength(40)
+      // Nothing was refused, so nobody is told to read again.
+      expect(changed).not.toHaveBeenCalled()
     } finally {
       await groups.close()
     }

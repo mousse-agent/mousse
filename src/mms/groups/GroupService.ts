@@ -85,6 +85,16 @@ function failure(code = 'unavailable') {
   return new DomainRpcError(code, 'Group request could not be completed')
 }
 
+/** A reply that took this long says, in the log, how much of it was the wait for the pipe and how much the client. */
+const SLOW_REPLY_MS = 5_000
+
+function slowReply({ op, queued, written }: { op: string; queued: number; written?: number }) {
+  const now = Date.now()
+  if (now - queued < SLOW_REPLY_MS) return
+  // Method names only: nothing about the Group or its people.
+  console.warn('[groups] slow reply', { op, pipeWaitMs: (written ?? now) - queued, clientMs: written ? now - written : 0 })
+}
+
 /** The child's operations for Groups hosted by Mousse Plus. Never offered to a window. */
 export const MANAGED_OPS = ['groups.create', 'groups.create.status', 'groups.pass.supply'] as const
 // Only the local responder service uses the bot key. None of these calls is in the window's method list.
@@ -239,6 +249,10 @@ type WatchAck = Omit<GroupWatchReply, 'groupId'> & {
 
 type Pending = {
   id: number
+  op: string
+  /** When it was queued, and when it was written to the client: the wait for the pipe and the client's own time. */
+  queued: number
+  written?: number
   events: PassNeeded[]
   /** The pieces of a reply too large for one frame that have come so far. */
   parts?: string[]
@@ -252,7 +266,7 @@ type Pending = {
 // All request IDs and callbacks belong to one process, including its handshake.
 class Session {
   private readonly replies = new Replies()
-  // GroupService bounds all outstanding calls (including handshake waiters).
+  // Every call waits here in order, however many there are; none is refused for their number.
   // Only the first queued call can have a live deadline and receive a reply.
   private readonly queue: Pending[] = []
   private timer?: NodeJS.Timeout
@@ -454,7 +468,7 @@ class Session {
       return
     }
     const id = this.next++
-    this.queue.push({ id, events: [], frame: () => command(id, op, input, { replyParts: this.inParts, requestParts: this.asksInParts }), ...settle })
+    this.queue.push({ id, op, queued: Date.now(), events: [], frame: () => command(id, op, input, { replyParts: this.inParts, requestParts: this.asksInParts }), ...settle })
     this.dispatch()
   }
 
@@ -484,6 +498,7 @@ class Session {
       })
       this.stop()
     }, timeoutMs)
+    request.written = Date.now()
     try {
       this.child.stdin.write(frame)
     } catch {
@@ -533,6 +548,7 @@ class Session {
     clearTimeout(this.timer)
     this.timer = undefined
     this.queue.shift()
+    slowReply(request)
     if (value.re === 1 && 'error' in value) this.stop()
     // Finish parsing this batch before another ID becomes eligible for a reply.
     else if (this.queue.length) queueMicrotask(() => this.dispatch())
@@ -787,16 +803,17 @@ export class GroupService {
   private disposed = false
   /** A list was refused because the client had no time for it: the windows read theirs once it answers again. */
   private listRefused = false
-  /** A request found every slot taken: the windows ask again when one is free. */
-  private slotRefused = false
   /** The Groups a request failed for in a way that can pass; `''` when it was for none. Cleared by `mayWorkNow`. */
   private readonly failedFor = new Set<string>()
   /** The Groups whose live connection was made again for such a failure, until a request for them works. */
   private readonly remade = new Set<string>()
   private reviving?: NodeJS.Timeout
   private reviveWait = REVIVE_FIRST_MS
-  /** The requests in flight. One count per client process: those of an ended one hold no slot of the next. */
-  private slots = { active: 0 }
+  /**
+   * The requests in flight, however many: the client takes them all and answers them in order. One count per client
+   * process, so those of an ended one are not counted for the next.
+   */
+  private inFlight = { active: 0 }
 
   constructor(
     readonly profileId: string,
@@ -863,8 +880,8 @@ export class GroupService {
     this.readers.clear()
     this.discoveredIds.clear()
     // An ending client tells the windows itself. An idle one keeps running, so they are told here.
-    if (!this.slots.active && !this.watches.size) return this.changed()
-    this.slots = { active: 0 }
+    if (!this.inFlight.active && !this.watches.size) return this.changed()
+    this.inFlight = { active: 0 }
     await this.session?.close()
   }
 
@@ -936,12 +953,6 @@ export class GroupService {
     const input = structuredClone(params)
     for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait, signal)
     if (method === 'groups.send' && this.era && (!signal || this.listedIn.get(signal) !== this.era)) throw failure()
-    if (this.slots.active >= 8) {
-      console.warn('[groups] client busy', { op: method, active: this.slots.active })
-      this.failedFor.add('')
-      this.slotRefused = true
-      throw failure('busy')
-    }
     let session: Session
     try {
       session = this.connect()
@@ -949,8 +960,8 @@ export class GroupService {
       this.failedOnce(undefined, input, error)
       throw error
     }
-    const slots = this.slots
-    slots.active++
+    const inFlight = this.inFlight
+    inFlight.active++
     const cancel = () => session.stop()
     const since = this.messages?.epoch ?? 0
 
@@ -996,11 +1007,7 @@ export class GroupService {
       throw error
     } finally {
       signal?.removeEventListener('abort', cancel)
-      slots.active--
-      if (this.slotRefused) {
-        this.slotRefused = false
-        this.mayWorkNow()
-      }
+      inFlight.active--
     }
   }
 
@@ -2108,15 +2115,14 @@ export class GroupService {
       if (!live()) throw failure()
       for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait, abort)
       if (!live()) throw failure()
-      const slots = this.slots
-      if (slots.active >= 8) throw failure('busy')
-      slots.active++
+      const inFlight = this.inFlight
+      inFlight.active++
       try {
         const result = await send({ still: live })
         if (!live()) throw failure()
         return result
       } finally {
-        slots.active--
+        inFlight.active--
       }
     }
     const dispatch: Dispatch = (op, input, abort) => run(abort, guard => {
@@ -2236,19 +2242,14 @@ export class GroupService {
 
   private async clientRequest(op: ManagedOp | 'groups.audience', input: Record<string, unknown>, guard?: GroupSendGuard): Promise<Record<string, unknown>> {
     if (this.disposed) throw failure()
-    // Supplying a pass or updating issuer keys is triggered by an already-active call inside passing(),
-    // so gating it behind `this.slots.active >= 8` would starve the call waiting on it.
-    // The clear of an account that left must not wait for a free slot either.
+    // Supplying a pass or updating issuer keys is part of a call already counted, inside passing().
+    // The clear of an account that left does not wait for the gate.
     const clear = op === 'groups.hosted.clear'
     const internal = clear || op === 'groups.pass.supply' || op === 'groups.issuers.set'
     if (!clear) for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait)
-    if (!internal && this.slots.active >= 8) {
-      console.warn('[groups] client busy', { op, active: this.slots.active })
-      throw failure('busy')
-    }
     const session = this.connect()
-    const slots = this.slots
-    if (!internal) slots.active++
+    const inFlight = this.inFlight
+    if (!internal) inFlight.active++
     try {
       const valid = (value: unknown): value is Record<string, unknown> =>
         !!value && typeof value === 'object' && !Array.isArray(value)
@@ -2266,7 +2267,7 @@ export class GroupService {
       if (needsChat && session !== this.session) throw failure()
       return result
     } finally {
-      if (!internal) slots.active--
+      if (!internal) inFlight.active--
     }
   }
 
