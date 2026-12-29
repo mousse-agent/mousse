@@ -21,6 +21,8 @@ on:
       - 'src/mms/bridge/routed/computerGroups.ts'
       - 'src/renderer/stores/groupComputerBots.ts'
       - 'tests/net/bridge/routed/computerGroups.test.ts'
+      - 'tests/net/bridge/routed/computerGroupVersion.test.ts'
+      - 'src/mms/bridge/routed/RoutedClient.ts'
       - 'tests/renderer/groupRemoteBotAdd.test.ts'
       - 'tests/renderer/groupBotsElsewhere.test.ts'
       - 'scripts/groups-bench/**'
@@ -69,7 +71,7 @@ jobs:
           tests/renderer/groupPrivateReads.test.ts tests/renderer/groupRights.test.ts
           tests/renderer/serverTrust.test.ts tests/renderer/hostedGroupCreation.test.ts tests/renderer/groupsWorkspace.test.ts
           tests/renderer/groupDevices.test.ts tests/net/bridge/routed/phoneGroups.test.ts
-          tests/net/bridge/routed/computerGroups.test.ts
+          tests/net/bridge/routed/computerGroups.test.ts tests/net/bridge/routed/computerGroupVersion.test.ts
           tests/renderer/groupRemoteBotAdd.test.ts tests/renderer/groupBotsElsewhere.test.ts
   live:
     if: github.event_name != 'pull_request'

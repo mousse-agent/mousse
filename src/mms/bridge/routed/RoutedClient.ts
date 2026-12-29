@@ -380,8 +380,14 @@ export class RoutedClient {
       return undefined
     }
     const asked = signal ? AbortSignal.any([this.deps.signal, signal]) : this.deps.signal
-    const versions = await this.guard(node, session, computer, () => this.infoWithSignal(node, session, asked))
-    return versions?.routed?.['groups.computer.personal.list']
+    const read = () => this.guard(node, session, computer, () => this.infoWithSignal(node, session, asked))
+    const versions = await read()
+    const offered = versions?.routed?.['groups.computer.personal.list']
+    if (offered !== undefined || asked.aborted) return offered
+    // What B offers can change while connected (access given there, or its Groups client ready later): a remembered
+    // "not offered" is asked once more instead of lasting until they reconnect.
+    this.infoCache.delete(session)
+    return (await read())?.routed?.['groups.computer.personal.list']
   }
 
   /**
