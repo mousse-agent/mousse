@@ -457,10 +457,11 @@ const sameBotMessage = (a: BotMessageProps, b: BotMessageProps) => a.message ===
  * `quote`: show the message this one answers (it is not the one right above). `starts`: the first of its group, with the group's space
  * above it. `time`: shows its time (the last of a run in one minute does). `asked`: the message it answers, when loaded. `onApplet`: opens one of its applets beside
  * the chat. `live`: the chat's turn, not posted yet: its typing dots, then its reply as it is written (`BotTurnBody`); its
- * message, once posted, is drawn in this same bubble (`useReplyKeys`, `useWorkBubble`). `follow`: keeps the chat's end
+ * message, once posted, is drawn in this same bubble (`useReplyKeys`, `useWorkBubble`). `inPlace`: it takes the place
+ * of the live bubble before it, at its full height from the start. `follow`: keeps the chat's end
  * in view as the bubble grows, given the bubble's message so a tall one stops at its start.
  */
-interface BotMessageProps { bot: BotSummary; message: BotChatMessage; onAction(action: NonNullable<BotError['action']>): void; settled?: boolean; quote: boolean; starts: boolean; time: boolean; onReply(message: BotChatMessage, questionId?: string): void; asked?: BotChatMessage; hiddenWatchers?: ReadonlySet<string>; onApplet(applet: BotOpenApplet): void; live?: BotLive; follow?: (article: HTMLElement | null) => void; onRetry?: () => void; expanded?: boolean; onToggleExpand?(id: string, expanded: boolean): void }
+interface BotMessageProps { bot: BotSummary; message: BotChatMessage; onAction(action: NonNullable<BotError['action']>): void; settled?: boolean; quote: boolean; starts: boolean; time: boolean; onReply(message: BotChatMessage, questionId?: string): void; asked?: BotChatMessage; hiddenWatchers?: ReadonlySet<string>; onApplet(applet: BotOpenApplet): void; live?: BotLive; inPlace?: boolean; follow?: (article: HTMLElement | null) => void; onRetry?: () => void; expanded?: boolean; onToggleExpand?(id: string, expanded: boolean): void }
 
 /** Who wrote a message, for its groups: the owner, the bot, or another of the owner's bots that sent it a message. */
 function senderOf(message: BotChatMessage): string {
@@ -514,7 +515,7 @@ function ownWords(row: BotChatMessage, answering: boolean): BotChatMessage {
  * the owner's bots sent it reads as in a group chat: that bot's face beside the bubble, its name on top, its colour.
  */
 const BotMessage = memo(
-function BotMessage({ bot, message: row, onAction, settled, quote, starts, time, onReply, asked, hiddenWatchers, onApplet, live, follow, onRetry, expanded, onToggleExpand }: BotMessageProps) {
+function BotMessage({ bot, message: row, onAction, settled, quote, starts, time, onReply, asked, hiddenWatchers, onApplet, live, inPlace = false, follow, onRetry, expanded, onToggleExpand }: BotMessageProps) {
   const store = useBotsStore.getState
   // A bubble that was the chat's live turn eases to each new size: a line that wraps, then its posted message's foot.
   const wasLive = useRef(false)
@@ -572,7 +573,7 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
   const article = useRef<HTMLElement>(null)
   const followHere = useMemo(() => (follow ? () => follow(article.current) : undefined), [follow])
   const resize = useEasedHeight(bubble, wasLive.current, followHere)
-  useGrowIn(article, Boolean(live), followHere)
+  useGrowIn(article, Boolean(live) && !inPlace, followHere)
   // After every change of a bubble that was live (its posted message replacing its live words among them).
   useLayoutEffect(() => { if (wasLive.current) resize() })
   const picked = () => {
@@ -1423,7 +1424,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   }, [remote, unreachable, shareLines, refreshShares])
   // The sent rows and the messages on their way, in one run of groups (a quiet line ends a group), with the day lines.
   const shown = useMemo<BotChatRow[]>(() => (pending.length ? [...rows, ...pending.map((message) => ({ kind: 'message' as const, message }))] : rows), [rows, pending])
-  const places = useMemo(() => placeMessages(shown.map((row, index) => (row.kind === 'message' ? { author: senderOf(row.message), at: row.message.at, sending: index >= rows.length } : { author: row.cut ? 'bot' : 'system', at: row.at }))), [shown, rows.length])
+  const places = useMemo(() => placeMessages(shown.map((row) => (row.kind === 'message' ? { author: senderOf(row.message), at: row.message.at } : { author: row.cut ? 'bot' : 'system', at: row.at }))), [shown])
   // Only the newest rows are drawn (botChatWindow.ts). `from`: the first row drawn while the reader is away from the
   // end; without it, the newest rows. A page asked for at the window's top shows once it arrived (`OLDEST`).
   const [from, setFrom] = useState<string | undefined>(undefined)
@@ -1726,6 +1727,12 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     }
   }
   workLive.current = workShown
+  // The one live bubble going from the job to the chat's turn (or back) keeps its room: grown in anew, the chat would
+  // drop by its height and climb again.
+  const liveKey = liveShown ? replyKeys.live : workShown?.key
+  const lastLiveKey = useRef<string | undefined>(undefined)
+  const liveInPlace = lastLiveKey.current !== undefined
+  useLayoutEffect(() => { lastLiveKey.current = liveKey })
   // The face and the name open Agent settings in the side panel, and close it there.
   const toggleAbout = () => (side.open && side.view === 'settings' ? side.close() : side.show('settings'))
   const pictureActions = useCallback((image: LightboxImage) => <BotPictureActions image={image} />, [])
@@ -1889,8 +1896,8 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
           </Fragment>
         // The chat turn's bubble, then the work's: a quick chat reply posts in its place above work that still goes on.
         // The one live bubble: the chat turn's, else the lead job's, where its report will land.
-        }), aboveMessage && <Fragment key={aboveMessage.id}>{null}<BotMessage bot={bot} message={aboveMessage} onAction={act} quote={false} starts={wordsStart} time={false} onReply={reply} onApplet={openApplet} live={live} /></Fragment>, wordsAt - start).concat(liveShown ? [<Fragment key={replyKeys.live}>{null}<BotMessage bot={bot} message={liveMessage} onAction={act} quote={false} starts={typingStarts} time={false} onReply={reply} onApplet={openApplet} live={endLive} follow={followEnd} /></Fragment>]
-          : workShown ? [<Fragment key={workShown.key}>{null}<BotMessage bot={bot} message={workShown.message} onAction={act} quote={false} starts={typingStarts} time={false} onReply={reply} onApplet={openApplet} live={workShown.live} follow={followEnd} /></Fragment>] : [])}
+        }), aboveMessage && <Fragment key={aboveMessage.id}>{null}<BotMessage bot={bot} message={aboveMessage} onAction={act} quote={false} starts={wordsStart} time={false} onReply={reply} onApplet={openApplet} live={live} /></Fragment>, wordsAt - start).concat(liveShown ? [<Fragment key={replyKeys.live}>{null}<BotMessage bot={bot} message={liveMessage} onAction={act} quote={false} starts={typingStarts} time={false} onReply={reply} onApplet={openApplet} live={endLive} inPlace={liveInPlace} follow={followEnd} /></Fragment>]
+          : workShown ? [<Fragment key={workShown.key}>{null}<BotMessage bot={bot} message={workShown.message} onAction={act} quote={false} starts={typingStarts} time={false} onReply={reply} onApplet={openApplet} live={workShown.live} inPlace={liveInPlace} follow={followEnd} /></Fragment>] : [])}
         {/* A bot of another computer is resumed from here only with Full there. */}
         {paused && <p className="bot-paused-line" role="status">{(pauseLine ?? (presence.line || 'Paused')).replace(/\.$/, '')}.{canSetup && <> <button type="button" onClick={() => void store().resume(bot.id)}>Resume</button></>}</p>}
       </div>

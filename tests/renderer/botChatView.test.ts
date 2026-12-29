@@ -317,8 +317,8 @@ describe('the transcript', () => {
     expect(time.querySelector('[aria-label="Sending"]')).not.toBeNull()
     expect(transcript().textContent).not.toContain('Sending')
     expect(sending.querySelector('.bot-not-sent')).toBeNull()
-    // The message above has no other time to lean on until this one is sent: it keeps its own.
-    expect(transcript().querySelector('[data-message-id="o1"] time.bot-bubble-time')).not.toBeNull()
+    // The message above gives up its time now, not once this one is sent: that would move the chat a second time.
+    expect(transcript().querySelector('[data-message-id="o1"] time.bot-bubble-time')).toBeNull()
   })
 
   it('says which messages wait for the owner’s answer, until the card is gone', async () => {

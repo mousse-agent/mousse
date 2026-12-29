@@ -6,7 +6,8 @@ import { cancelBotNavigation } from './botMessageNavigation'
  * The one place a bot chat's transcript is scrolled from. Everything that moves it (new messages and the live reply,
  * the springs that grow a bubble, folds, pictures that load, the reader's own sends, Go to latest, a quote's or a find
  * match's landing) goes through this controller, which is always in one of two modes:
- * - `follow`: the end stays in view. A new reply taller than the view stops with its first line near the top (`followTo`)
+ * - `follow`: the end stays in view. A new message, or the composer growing a line, glides it there (`glide`) instead of
+ *   jumping. A new reply taller than the view stops with its first line near the top (`followTo`)
  *   and the chat is then anchored there; the live bubble keeps its element as it becomes the posted reply, so it holds.
  * - `anchored`: a row the reader is looking at (or, inside a row taller than the view, the first direct child of it that
  *   shows) keeps its distance from the transcript's top through every change above or below it.
@@ -21,6 +22,8 @@ import { cancelBotNavigation } from './botMessageNavigation'
 export const LANDING_MARGIN = 16
 /** Within this of its end, the transcript counts as at its end. */
 const END_SLACK = 40
+/** How fast the chat glides to its end: it is nearly there after three times this, in ms. */
+const GLIDE_TAU_MS = 60
 /** Keys that scroll the transcript when it, or something in it that is not a field, has the focus. */
 const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '])
 
@@ -176,17 +179,44 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
      * its first line near the top, as a messenger does, and the chat is anchored there. Never moves up to that start:
      * a reader who scrolled past it on their own keeps the end. True when it stopped at the start.
      */
-    const followTo = (element: HTMLElement): boolean => {
+    const followTo = (element: HTMLElement, part = 1): boolean => {
       const article = s.followed?.isConnected ? s.followed : null
       const end = element.scrollHeight - element.clientHeight
       const start = article ? element.scrollTop + article.getBoundingClientRect().top - element.getBoundingClientRect().top - LANDING_MARGIN : Infinity
-      if (article && start < end - 0.5 && start >= element.scrollTop - 1) {
-        write(element, Math.max(0, start))
+      const to = Math.max(0, article && start < end - 0.5 && start >= element.scrollTop - 1 ? start : end)
+      if (part < 1 && Math.abs(to - element.scrollTop) > 1) {
+        write(element, element.scrollTop + Math.sign(to - element.scrollTop) * Math.max(1, Math.abs(to - element.scrollTop) * part))
+        return false
+      }
+      if (article && to === Math.max(0, start) && start < end - 0.5) {
+        write(element, to)
         anchorOn(article, LANDING_MARGIN)
         return true
       }
       if (end - element.scrollTop >= 0.5) write(element, element.scrollHeight)
       return false
+    }
+    /** On its way to the end, a part of what is left each frame; everything else that follows the end waits for it. */
+    let gliding = 0
+    const glide = () => {
+      if (gliding || motionOff()) return
+      let last = performance.now()
+      const step = (now: number) => {
+        gliding = 0
+        const element = lane()
+        if (!element || s.mode !== 'follow' || s.moving) return
+        // A frame drawn late counts as two at most, so it does not catch up in a jump.
+        const part = 1 - Math.exp(-Math.min(Math.max(now - last, 1), 33) / GLIDE_TAU_MS)
+        last = now
+        const before = element.scrollTop
+        if (!followTo(element, part) && element.scrollTop !== before) gliding = requestAnimationFrame(step)
+        else sync()
+      }
+      gliding = requestAnimationFrame(step)
+    }
+    const glideOff = () => {
+      cancelAnimationFrame(gliding)
+      gliding = 0
     }
     const restore = (element: HTMLElement) => {
       let anchor = s.anchor
@@ -215,7 +245,7 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
     const settle = (later = false) => {
       const element = lane()
       if (!element || s.moving === 'end') return
-      if (s.mode === 'follow' && !s.moving) followTo(element)
+      if (s.mode === 'follow' && !s.moving) { if (!gliding) followTo(element) }
       // A landing's smooth scroll is left to run: its own scroll events move the anchor with it.
       else if (s.mode === 'anchored' && !(s.moving === 'landing' && s.smooth)) restore(element)
       if (!later) sync()
@@ -365,7 +395,7 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
     }
     let findLanding: BotScrollLanding | undefined
     return {
-      s, lane, sync, settle, write, readPlace, interrupt, handle, foldSettles, endLandingNow, smoothOff,
+      s, lane, sync, settle, write, readPlace, interrupt, handle, foldSettles, endLandingNow, smoothOff, glide, glideOff,
       onScroll(): { following: boolean; down: boolean } {
         const element = lane()
         if (!element) return { following: s.mode === 'follow' && !s.moving, down: true }
@@ -394,11 +424,13 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
         const element = lane()
         if (!element || s.mode !== 'follow' || s.moving) return
         if (article) s.followed = article
+        if (gliding) return
         followTo(element)
         sync()
       },
       toEnd() {
         const element = lane()
+        glideOff()
         endLandingNow(true)
         s.moving = undefined
         s.mode = 'follow'
@@ -432,16 +464,22 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
       // Another bot's chat in the same view: it opens at its end.
       controller.endLandingNow(false)
       controller.smoothOff()
+      controller.glideOff()
       Object.assign(s, { mode: 'follow', anchor: undefined, moving: undefined, followed: null, unseen: false })
       s.seen = { botId, lastSeq: undefined, sent }
     } else if (sent > s.seen.sent) {
       controller.endLandingNow(true)
       controller.smoothOff()
+      // From where the reader was: near the end the chat glides to what they sent, from far up it is there at once.
+      if (element.scrollHeight - element.scrollTop - element.clientHeight < element.clientHeight) controller.glide()
       Object.assign(s, { mode: 'follow', moving: undefined, followed: null, unseen: false })
     } else if (newestReply && s.seen.lastSeq !== undefined && lastSeq !== undefined && lastSeq > s.seen.lastSeq) {
       const row = element.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(newestReply)}"]`)
       const article = row?.closest<HTMLElement>('article') ?? row
-      if (s.mode === 'follow') s.followed = article ?? s.followed
+      if (s.mode === 'follow') {
+        s.followed = article ?? s.followed
+        controller.glide()
+      }
       // A reply the chat stopped at as it streamed, posted now, is the one the reader is looking at: not unseen.
       else if (!article || s.anchor?.element !== article) s.unseen = true
     }
@@ -483,7 +521,11 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
     element.addEventListener('pointerdown', pointer)
     element.addEventListener('keydown', key)
     element.addEventListener('scrollend', ended)
-    const sizes = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(() => controller.settle(true))
+    const sizes = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver((entries) => {
+      // The composer below grew or gave back a line.
+      if (entries.some((entry) => entry.target === element)) controller.glide()
+      controller.settle(true)
+    })
     let rows: MutationObserver | undefined
     if (sizes) {
       sizes.observe(element)
@@ -506,6 +548,7 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
       element.removeEventListener('scrollend', ended)
       cancelAnimationFrame(s.folding)
       controller.smoothOff()
+      controller.glideOff()
       rows?.disconnect()
       sizes?.disconnect()
     }
