@@ -229,12 +229,17 @@ export class GroupMessageCache {
     const stored = this.load().get(id)
     const known = stored && this.expire(stored)
     const same = known && known.meta === meta && known.myMemberId === access.memberId ? known : undefined
-    // An older page alone would leave out what came after it.
-    if (older && !same?.messages.length) return
-    const joined = same && (older ? joinGroupHistory(page, same) : joinGroupHistory(same, page))
-    if (older && !joined) return
-    const history = joined ?? { head: page.head, ...(page.floor ? { floor: page.floor } : {}), messages: page.messages }
-    const gone = this.raise(id, BigInt(history.floor ?? '0'))
+    if (older && !same) return
+    // What retention removed only grows, whichever page says it, also one that comes late.
+    const raised = BigInt(page.floor ?? '0') > BigInt(same?.floor ?? '0')
+    const removed = raised ? page.floor : same?.floor
+    const joined = same && (older ? (same.messages.length ? joinGroupHistory(page, { ...same, floor: removed }) : null) : joinGroupHistory(same, page))
+    // An older page alone would leave out what came after it: then only what it says was removed counts.
+    if (older && !joined && !raised) return
+    const history = joined ?? (older ? same! : page)
+    const gone = this.raise(id, BigInt(removed ?? '0'))
+    // A server that went back can end before that.
+    const floor = removed && BigInt(removed) > BigInt(history.head) ? history.head : removed
     const messages = fitted(history.messages.filter((m) => BigInt(m.sequence) > gone))
     const now = this.now()
     const whole: CachedChannel = {
@@ -245,9 +250,9 @@ export class GroupMessageCache {
       meta,
       days: access.info?.retentionDays ?? same?.days ?? 0,
       keptUntil: now + KEEP_DAYS * DAY_MS,
-      seen: seenAfter(seenSince(same, history.head, now, !!same && startedAnew(same, page)), gone),
+      seen: seenAfter(seenSince(same, history.head, now, !!same && (!older || !!joined) && startedAnew(same, page)), gone),
       head: history.head,
-      ...(history.floor ? { floor: history.floor } : {}),
+      ...(floor ? { floor } : {}),
       ...people(access.info ?? same, messages),
       messages
     }
@@ -255,8 +260,7 @@ export class GroupMessageCache {
     const next = within(whole, now) ?? whole
     // The server removed more. This answer reaches one window; another may still show those, also when they are not kept
     // here any more.
-    if (same && BigInt(history.floor ?? '0') > BigInt(same.floor ?? '0'))
-      this.onForgotten({ groupId, channelId, before: String(BigInt(history.floor!) + 1n) })
+    if (same && raised) this.onForgotten({ groupId, channelId, before: String(BigInt(removed!) + 1n) })
     const entries = this.load()
     entries.delete(keyOf(groupId, channelId))
     for (const entry of [...entries.values()].slice(0, Math.max(0, entries.size + 1 - CACHED_CHANNELS))) {

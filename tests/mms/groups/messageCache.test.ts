@@ -392,7 +392,7 @@ describe('kept Group messages', () => {
       s.floor = 0
       s.messages.set(`${G}/${GENERAL}`, ['m1', 'm2'])
       await app.read()
-    }, null],
+    }, []],
     ['a server with another history', (s, app) => ((s.ids = 0x9000), s.messages.set(`${G}/${GENERAL}`, ['n1', 'n2']), app.read()), ['n1', 'n2']]
   ])('join %s', async (_name, change, expected) => {
     const s = server()
@@ -959,6 +959,32 @@ describe('kept Group messages', () => {
     expect(app.told).toEqual([{ groupId: G, channelId: GENERAL, before: '3' }])
     await app.read(GENERAL, G, '3')
     expect(app.told).toHaveLength(1)
+  })
+
+  it.each<[string, string, number, string[]]>([
+    ['next to what is kept, without any message', '29', 34, server().texts(40).slice(34)],
+    ['far before what is kept', '20', 5, server().texts(40).slice(28)]
+  ])('go with what an older page says was removed, and stay away when a later answer knows less: a page %s', async (_name, before, floor, left) => {
+    const s = server()
+    s.messages.set(`${G}/${GENERAL}`, s.texts(40))
+    const app = await readAll(s)
+    const older = () => app.groups.call('groups.history', { groupId: G, channelId: GENERAL, before })
+    expect(app.texts()).toEqual(s.texts(40).slice(28))
+    s.floor = floor
+    await older()
+    expect(app.texts()).toEqual(left)
+    expect(app.told).toEqual([{ groupId: G, channelId: GENERAL, before: String(floor + 1) }])
+    s.floor = 0
+    await older()
+    await app.read()
+    expect(app.texts()).toEqual(left)
+    // Told once: what was known before raises nothing again.
+    s.floor = floor
+    await app.read()
+    expect(app.told).toHaveLength(1)
+    const again = start(s)
+    await again.list()
+    expect(again.texts()).toEqual(left)
   })
 
   it('tell every window of a removal, also of messages a long gap replaced here', async () => {
