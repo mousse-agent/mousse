@@ -331,11 +331,12 @@ export class ManagedHosted {
       }
       return { groupId, joining: false }
     }
+    if (this.departed.has(spaceId)) return { joining: false }
     if (sawDiscovered || this.unjoined.has(spaceId) || this.hidden.has(spaceId) || this.active.has(spaceId)) {
       return { joining: true }
     }
     try {
-      if (this.load().joined?.includes(spaceId)) return { joining: true }
+      if (!this.told && this.load().joined?.includes(spaceId)) return { joining: true }
     } catch {
       return { joining: true }
     }
@@ -460,7 +461,12 @@ export class ManagedHosted {
     for (const space of active) this.made.delete(space)
     for (const space of fresh) this.hidden.delete(space)
     this.active = new Set(complete ? active : [...this.active, ...active])
-    if (complete) for (const space of this.departed) if (!this.active.has(space)) this.departed.delete(space)
+    if (complete) {
+      for (const space of this.departed) if (!this.active.has(space)) this.departed.delete(space)
+      for (const [groupId, space] of [...this.spaces]) {
+        if (!this.active.has(space) && !this.made.has(space)) this.spaces.delete(groupId)
+      }
+    }
     if (fresh.length || pruned) this.child.relist()
     this.joinAgain()
   }
@@ -846,6 +852,10 @@ export class ManagedHosted {
    * not for the other devices to look for.
    */
   left(groupId: string): void {
+    // Invalidate in-memory mapping first, even if reading the journal fails.
+    const knownSpace = this.spaces.get(groupId)
+    this.spaces.delete(groupId)
+    if (knownSpace) this.departed.add(knownSpace)
     let journal: Journal
     try {
       journal = this.load()
@@ -854,9 +864,8 @@ export class ManagedHosted {
       return
     }
     const made = Object.values(journal.creations).find((c) => c.state === 'created' && c.groupId === groupId)
-    const space = this.spaces.get(groupId) ?? (made && 'spaceId' in made ? made.spaceId : undefined)
+    const space = knownSpace ?? (made && 'spaceId' in made ? made.spaceId : undefined)
     if (!space) return
-    this.spaces.delete(groupId)
     this.departed.add(space)
     try {
       const without = (spaces?: string[]) => spaces?.filter((each) => each !== space)
