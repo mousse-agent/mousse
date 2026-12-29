@@ -26,7 +26,7 @@ const { setBotsClient } = await import('../../src/renderer/stores/botsStore')
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const place = { id: 'k', groupId: 'g', channelId: 'c' }
 const coded = (code: string) => Object.assign(new Error(), { code })
-const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 const row = (messageId: string, version: string, ...reactions: [emoji: string, ...memberIds: string[]][]): GroupReactions => ({
   messageId,
   version,
