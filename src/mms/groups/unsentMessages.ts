@@ -12,9 +12,6 @@ import { validUnsent } from './validation'
 type Saved = GroupUnsent & { v: 1; profile: string; owner: string }
 
 const FILE = /^([0-9a-f]{32})\.sealed$/
-/** How many messages of one account can wait. Each is one of the texts a Group takes. */
-export const UNSENT_LIMIT = 100
-
 const refusal = (code: string) => new DomainRpcError(code, 'Group request could not be completed')
 const digest = (text: string) => createHash('sha256').update(text).digest('hex')
 const sameSend = (a: KeptGroupSend, b: KeptGroupSend) =>
@@ -68,7 +65,6 @@ export class UnsentMessages {
       this.hold(id, window)
       return { order: before.order }
     }
-    if ([...entries.values()].filter((entry) => entry.owner === owner).length >= UNSENT_LIMIT) throw refusal('limit')
     const order = this.next()
     this.write({ ...message, v: 1, profile: this.profile, owner, order, state: 'queued', maybe: false })
     this.hold(id, window)
