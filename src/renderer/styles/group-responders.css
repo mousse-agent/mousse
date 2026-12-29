@@ -28,6 +28,22 @@
   flex-direction: column;
   gap: 8px;
 }
+/* What this person has a bot asked at set times (GroupSchedules.tsx). */
+.group-schedule-title {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.group-schedule-problem {
+  display: block;
+}
+.group-schedule-when {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  align-items: end;
+}
 .group-responder .ui-select {
   width: 100%;
 }

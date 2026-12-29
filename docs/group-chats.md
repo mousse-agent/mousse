@@ -265,6 +265,22 @@ A rollup reads that one channel. Private conversations and private replies are n
 never part of it. Your place in the channel is checked before the messages are read, again before they go to the model
 and again before you get the summary (`src/mms/groups/rollups/ChannelRollups.ts`).
 
+### Channel schedules
+
+**Channel info > Schedules** has one of your own bots asked in that channel at set times: days, a time and a time zone.
+At each time Mousse posts your message there, marked "Scheduled message", and the bot answers it like any other question
+of yours. So a schedule gives nobody a new right. Only you see the list, and only a window on this computer can change it;
+agents' schedule tools, Automations and your other devices do not reach it. The words are kept closed by the OS vault.
+
+- It runs on the scheduler that runs automations, while Mousse is open on this computer. One missed while it was closed
+  still runs when that time is nearer than the next one; older ones are skipped.
+- Before each post Mousse reads again who is signed in, your place and the bot's in the channel, and whether the Group
+  lets the bot answer. When you or the bot lost the channel, the schedule pauses until you resume it. When only admins can
+  post, nobody may ask the bot yet, or someone else is signed in, that one time is skipped.
+- The message's ID comes from the schedule and the time it was due, so a restart or a lost answer never posts it twice.
+- A Group that cannot be reached is tried again when the connection or the Groups change, or at the next time.
+- Leaving or deleting the Group deletes its schedules on this computer (`src/mms/groups/schedules/ChannelSchedules.ts`).
+
 ### Earlier personal bots
 
 No permission, pending reply or session from when personal bots first answered in Groups carries over.
