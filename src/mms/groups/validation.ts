@@ -595,12 +595,13 @@ const fileInputs: Record<GroupFileMethod, Rule> = {
 export const validFileInput = <M extends GroupFileMethod>(method: M, value: unknown): value is GroupFileCalls[M][0] =>
   Object.hasOwn(fileInputs, method) && fileInputs[method](value)
 
-const uploadStart = exact({ uploadId, offset: isGroupFileSize })
+const uploadStart = exact({ uploadId, offset: isGroupFileSize }, { complete: flag })
 const uploadPart = exact({ uploadId, offset: isGroupFileSize, complete: flag })
 const fileBytes = exact({ offset: isGroupFileSize, size: isGroupFileSize, sha256, data: base64, more: flag })
 /** Where an upload stands. The client may have more of it than was sent now, never more than there is. */
 export const validUploadStart = (v: unknown, size: string): v is { uploadId: string; offset: string } =>
-  uploadStart(v) && Number((v as { offset: string }).offset) <= Number(size)
+  uploadStart(v) && Number((v as { offset: string }).offset) <= Number(size) &&
+  ((v as { complete?: boolean }).complete ?? (v as { offset: string }).offset === size) === ((v as { offset: string }).offset === size)
 /** The answer to a piece that ended at `end`. */
 export const validUploadPart = (v: unknown, upload: string, end: number, size: string): boolean =>
   uploadPart(v) && (v as { uploadId: string }).uploadId === upload && Number((v as { offset: string }).offset) === end &&

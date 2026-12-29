@@ -67,7 +67,8 @@ function service() {
         const uploadId = createHash('sha256').update(input.sha256 + input.size).digest('hex').slice(0, 32)
         const upload = server.uploads.get(uploadId) ?? { sha256: input.sha256, size: Number(input.size), bytes: Buffer.alloc(0) }
         server.uploads.set(uploadId, upload)
-        return { result: { uploadId, offset: String(upload.bytes.length) } }
+        // As mousse-spaces 509d9f6 answers.
+        return { result: { uploadId, offset: String(upload.bytes.length), complete: upload.bytes.length === upload.size } }
       }
       case 'groups.files.part': {
         const upload = server.uploads.get(input.uploadId)
