@@ -137,8 +137,12 @@ function conversation(
   function show(id: string, history: GroupHistory, { members, bots }: Pick<GroupInfo, 'members' | 'bots'>, stop?: string) {
     const next = new Map(store.getState().history)
     const first = history.messages[0]
-    stop ??= next.get(id)?.stop
-    // A server that has such messages after all decides: it was restored, or keeps them longer.
+    const before = next.get(id)
+    const last = before?.messages.at(-1)?.messageId
+    // It belongs to the messages it was found with. Where the channel starts over at the latest ones, only its server
+    // says how far back it goes: it may be restored, or keep them longer than this computer counted.
+    if (last !== undefined && history.messages.some((m) => m.messageId === last)) stop ??= before?.stop
+    // The same goes for a server that has such messages after all.
     if (stop && first && BigInt(first.sequence) <= BigInt(stop)) stop = undefined
     next.delete(id)
     next.set(id, { head: history.head, floor: history.floor, messages: history.messages, members, bots, ...(stop ? { stop } : {}) })
