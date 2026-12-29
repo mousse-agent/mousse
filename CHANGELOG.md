@@ -6,6 +6,12 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A failed check in the Pull request tab now opens to the end of its log. You can run failed checks again there, and let waiting runs start.
+- Failed checks, comments and merge conflicts in the Pull request tab now have Fix or Resolve, which gives them to an agent in this thread or a new one. Fix all hands over everything that is open.
+- You can also ask about a check, a comment or the whole pull request, or have it explained without any edits. The chat shows what the agent got as a small card.
+- The Pull request tab now has a bell to watch a pull request. It can tell you about changes or wake the agent, and the open tab updates by itself.
+- You can start a thread from a pull request or issue in its tab, check it out in a new worktree, and link it to your thread or unlink it.
+- Checks are now called passed, failed or running everywhere, and show an icon instead of a dot.
 - The Pull request tab now shows everything that happened in one list, in order: comments, reviews with their code, commits and label changes. You can hide what you don't need, and comments by bots start hidden.
 - You can now comment, reply, react, resolve threads and send a review from the Pull request tab, and edit or delete your own comments. What you write is kept until it is sent, also after a restart.
 - A suggested change on your thread's own pull request now has Apply locally, which writes it into the thread's folder. Undo takes it back.

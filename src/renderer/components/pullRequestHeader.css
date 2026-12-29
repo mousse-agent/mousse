@@ -197,7 +197,7 @@
   white-space: nowrap;
 }
 
-.pr-label-tag {
+.side-card-git-option .pr-label-tag {
   flex: none;
   color: color-mix(in srgb, var(--label, var(--text-secondary)) 85%, var(--text-primary));
 }
@@ -369,7 +369,7 @@
   background: var(--ui-pressed);
 }
 
-.pr-start {
+.pr-panel-action.pr-start {
   height: 28px;
   margin-left: 4px;
   color: var(--text-primary);
