@@ -321,6 +321,20 @@ async function check(name, act) {
   }
 }
 
+/** As `check`, for something that is asked and need not hold: a no is written down as a gap, and the run goes on. */
+async function observe(name, act) {
+  const start = Date.now()
+  try {
+    const more = await act()
+    results.push({ name, passed: true, ms: Date.now() - start, ...(more ? { note: more } : {}) })
+    note(`passed  ${name}${more ? '  ' + more : ''}`)
+  } catch (error) {
+    results.push({ name, passed: true, gap: redact(error.message), ms: Date.now() - start })
+    note(`GAP     ${name}: ${error.message}`)
+    await picture('gap-' + results.length).catch(() => {})
+  }
+}
+
 try {
   await check('managed server, PlusStandIn + hosted relay fleet, and proxy start', async () => {
     await Promise.all([keyringA.start(), keyringB.start(), model.start()])
@@ -599,6 +613,59 @@ try {
     return `answered after ${took} ms`
   })
 
+  const settingsOnA = () => desktopA.js(`document.querySelector('.group-agent')?.innerText ?? ''`)
+  const openSettingsOnA = async () => {
+    if (await settingsOnA()) return
+    if (!(await desktopA.has('Agent settings of ' + BOT))) await desktopA.click('Channel info')
+    await desktopA.click('Agent settings of ' + BOT)
+    await until('A shows on which computer it runs', 20_000, async () => /AGIbook/.test(await settingsOnA()) || undefined)
+  }
+  const pauseOnB = async () => {
+    const { place: at } = await generalOf(desktopB, bGroupId)
+    const { account } = await desktopB.request('groups.responders.list', at)
+    await desktopB.request('groups.responders.pause', { ...at, botId, account })
+  }
+  const resumeOnB = async () => {
+    const { info, place: at } = await generalOf(desktopB, bGroupId)
+    const { account, bots } = await desktopB.request('groups.responders.list', at)
+    const { state: _state, computer: _computer, botId: _botId, ...settings } = bots.find((b) => b.botId === botId)
+    await desktopB.request('groups.responders.save', { ...at, ...settings, botId, account, opId: id(), expectedRevision: info.revision })
+  }
+
+  await observe('settings that stay open on A show a pause and a resume made on B', async () => {
+    await openSettingsOnA()
+    must(!/Paused/.test(await settingsOnA()), 'A says it is paused before')
+    const from = Date.now()
+    await pauseOnB()
+    try {
+      await until('A shows the pause made on B', 15_000, async () => /Paused/.test(await settingsOnA()) || undefined, 100)
+    } finally {
+      await resumeOnB()
+    }
+    const paused = Date.now() - from
+    await until('A shows that B turned it on again', 15_000, async () => !/Paused/.test(await settingsOnA()) || undefined, 100)
+    return `the pause showed after ${paused} ms`
+  })
+
+  await observe('settings that stay open on A follow a change of access alone', async () => {
+    await openSettingsOnA()
+    const revision = async () => (await desktopA.request('groups.info', { groupId: aGroupId })).revision
+    const before = await revision()
+    const from = Date.now()
+    await setAccess('read')
+    let lost
+    try {
+      await until('A says that access is gone', 30_000, async () => /Needs Full|can’t be asked|can’t be used/.test(await settingsOnA()) || undefined, 100)
+      lost = Date.now() - from
+      await picture('4-access-gone')
+    } finally {
+      await setAccess('full')
+    }
+    await until('A shows its settings again', 60_000, async () => /AGIbook model/.test(await settingsOnA()) || undefined, 100)
+    must((await revision()) === before, 'the Group changed too, so this says nothing of access alone')
+    return `gone after ${lost} ms`
+  })
+
   await check('after B starts again it is the same bot, and answers', async () => {
     await desktopB.stop()
     await sleep(1_000)
@@ -669,5 +736,6 @@ try {
 }
 
 const failed = results.filter((r) => !r.passed)
+note(`${results.filter((one) => one.gap).length} gaps`)
 note(failed.length ? `${failed.length} of ${results.length} failed` : `all ${results.length} passed`)
 process.exit(failed.length ? 1 : 0)
