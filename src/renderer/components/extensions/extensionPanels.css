@@ -63,13 +63,13 @@
   margin-left: 12px;
 }
 
-/* About → Can use: a connected extension's contents, as quiet lines on its row's surface. */
+/* About → Can use: a connected extension's contents, as quiet lines under its row. */
 .bot-about-extension-parts {
   display: flex;
   flex-direction: column;
   gap: 2px;
   margin: 0;
-  padding: 0 0 10px 38px;
+  padding: 0 0 10px 28px;
   list-style: none;
   color: var(--text-secondary);
   font-size: 12.5px;
@@ -133,14 +133,9 @@
   color: var(--text-primary);
 }
 
-/* About → Can use: the quiet label over the Extensions surface, a sibling of the permissions surface below it. */
+/* About → Can use: the label over the extensions, a group of its own under the permissions. */
 .bot-about-subhead {
-  margin: 4px 0 8px;
-  color: var(--text-secondary);
-  font-size: 12.5px;
-}
-
-.bot-about-extensions + .settings-group-rows,
-.bot-about-extensions + .bot-about-empty {
-  margin-top: 16px;
+  margin: 24px 0 4px;
+  font-size: 13px;
+  font-weight: 600;
 }

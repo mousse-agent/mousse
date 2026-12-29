@@ -110,7 +110,7 @@ export interface BotTransferHost {
   profileHome: string
   store: BotStore
   definitions: BotDefinitionStore
-  privacy?: Pick<BotPrivacyStore, 'private' | 'set' | 'dropBots'>
+  privacy?: Pick<BotPrivacyStore, 'every' | 'set' | 'dropBots'>
   filesFolder(botId: string): string
   definitionOf(botId: string): BotDefinition
   summaryOf(botId: string): BotSummary
@@ -568,8 +568,9 @@ export class BotTransferService {
 
   // ------------------------------------------------------------------ Source side
 
+  /** A bot that some device here is kept from arrives private: the other computer has its own devices, and nobody sees a bot they didn't see before. */
   private privateHere(botId: string): { private?: true } {
-    return this.host.privacy?.private(botId) ? { private: true } : {}
+    return this.host.privacy && !this.host.privacy.every(botId) ? { private: true } : {}
   }
 
   /**

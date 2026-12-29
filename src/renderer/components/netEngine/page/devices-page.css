@@ -913,6 +913,110 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
   color: var(--text-secondary);
 }
 
+.dp-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  min-height: 28px;
+  margin-right: -4px;
+  padding: 2px 4px 2px 6px;
+  border: 0;
+  border-radius: var(--ui-control-radius);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.dp-open:hover {
+  background: var(--ui-hover);
+}
+
+.dp-open svg {
+  color: var(--text-secondary);
+  flex: none;
+}
+
+.dp-bots-view {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.dp-bots-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--ui-line);
+}
+
+.dp-bots-head .dp-head-text {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+
+/* The switches reach 4px past their row, as in Settings: room for them, so the list never scrolls sideways. */
+.dp-bots {
+  display: flex;
+  flex-direction: column;
+  max-height: 240px;
+  margin-right: -4px;
+  padding-right: 4px;
+  overflow-y: auto;
+}
+
+.dp-bot {
+  gap: 9px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--ui-line);
+}
+
+.dp-bot:last-child {
+  border-bottom: 0;
+}
+
+.dp-bot.off .dp-face {
+  opacity: 0.42;
+  filter: grayscale(0.5);
+}
+
+.dp-bot.off .dp-bot-name b {
+  color: var(--text-secondary);
+}
+
+.dp-bot-name {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  gap: 1px;
+}
+
+.dp-bot-name b {
+  overflow: hidden;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dp-bot-name small {
+  overflow: hidden;
+  font-size: var(--dp-tiny);
+  line-height: 14px;
+  color: var(--text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* ---------- The ways between them ---------- */
 .dp-mid {
   position: relative;

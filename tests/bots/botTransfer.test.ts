@@ -631,6 +631,13 @@ describe('personal bot transfer engine', () => {
     await transferDirect(source.fixture, target.fixture, hidden, 'trf_private1')
     await transferDirect(source.fixture, target.fixture, shown, 'trf_private2')
     expect([target.privacy.private(hidden), target.privacy.private(shown)]).toEqual([true, false])
+    // One kept from some device is private there too, whose devices are others.
+    for (const [index, choice] of [{ mode: 'chosen' as const, nodes: ['cmp_phone'] }, { mode: 'all' as const, except: ['cmp_phone'] }].entries()) {
+      const { botId } = await createBot(source.fixture, { name: `Some ${index}`, reply: 'Hi.' })
+      source.privacy.setDeviceChoice(botId, choice)
+      await transferDirect(source.fixture, target.fixture, botId, `trf_private${index + 3}`)
+      expect(target.privacy.private(botId)).toBe(true)
+    }
     expect(listed.length && listed.every(Boolean)).toBe(true)
     // Nothing of it stays behind.
     expect(source.privacy.none()).toBe(true)

@@ -17,6 +17,12 @@ export interface StreamingLlmToolEvent extends LlmToolEvent {
   /** `update` carries a running call's streamed output or changed fields; it never starts or ends the call. */
   phase: 'start' | 'update' | 'complete'
   callId?: string
+  /**
+   * The model is still writing the call's arguments, so nothing runs yet: a `start` opens the row or states it again, an
+   * `update` says how much is written, and a `complete` ends a call that never ran. The `start` without it states the
+   * whole call. Until then the call holds no steer and has had no effect.
+   */
+  writing?: true
   /** The call's arguments when the runtime reports them apart from `response` (a bounded record, see `recordSubagentCall`). */
   input?: Record<string, unknown>
   /**

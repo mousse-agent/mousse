@@ -6,6 +6,17 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- You can now pick which of your devices see each bot, in Settings, Devices or in the bot's settings. The device needs Full access first.
+- A bot's settings have a new, simpler look: everything on one short list, each opening its own page.
+
+- Automations now group repeated runs per automation, collapse the run prompt behind a single row, let you clear Worth a look and No report runs with Undo, and put tuning and schedule controls in a labeled menu.
+- With Pi and local models, the chat now shows a tool as soon as the model starts writing it, such as "Publishing an applet", with about how many tokens it has written so far. Before, nothing showed until it was written.
+- You can now skip a Mousse update. The next version is offered as usual, and Settings still has the one you skipped.
+- An agent asked to archive its thread when done now does so when a helper it used has finished. Before, it was refused because background work was "still running".
+- Sending a message in a bot chat no longer flickers its bubble width or splits the typing dots into two bubbles.
+
+- Saving who can use a Group bot now closes right away and finishes in the background. Before, it could keep saying the Group just changed after an earlier save.
+- Group bots whose setup is missing on this computer now show "Not set up on this computer" with a Set up button in Bots.
 - Group bots now need a yes before they answer anyone, also those you already have. The Group owner or an admin opens Group settings, then Bots, and chooses who can use "Answer questions".
 - If a Group bot runs on another computer, update Mousse there too. Until then it can't reply.
 - If your Group is on your own server, update that server first. Until then nobody can give a bot this yes, and Group bots there don't answer.

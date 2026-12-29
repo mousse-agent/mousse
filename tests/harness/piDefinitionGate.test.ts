@@ -51,7 +51,8 @@ async function run(definition: (project: string) => DefinitionAuthority, calls: 
   const result = await engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host)
   expect(result.text).toBe('done')
   const results = turn.events.filter((event) => event.kind === 'tool' && event.phase === 'complete')
-  const starts = turn.events.filter((event) => event.kind === 'tool' && event.phase === 'start')
+  // A start marked `writing` only shows a call the model is still writing; the one without it is the call that runs.
+  const starts = turn.events.filter((event) => event.kind === 'tool' && event.phase === 'start' && !event.writing)
   return { project, results, starts }
 }
 
