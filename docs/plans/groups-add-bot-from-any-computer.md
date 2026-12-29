@@ -50,14 +50,15 @@ On A, the owner sees the same sheet as for a local bot, built from B's template,
 
 **Options considered:**
 
-- **A. Consent on the asking computer (chosen).** With Full bot access and the same verified account, B admits without a prompt. No trip to the other computer. The trust this takes: B cannot tell a person's Add on A from a request A sends by itself. The digest proves the choices did not change, not that a person saw them. A compromised computer with Full bot access on B can therefore add B's bots to Groups the owner is in, within the owner's own rights there. Because Full access is not required, this reaches any computer on the owner's Mousse ID. The limits: only the owner's own Groups and rights, only bots not made private, never a computer set to Off, and taking A off the Mousse ID or setting it to Off ends it.
-- **B. Confirm on the bot's computer, as phones do.** Safer against a compromised computer that has Full access, but it forces a switch of computer, which this work is meant to remove.
+- **A. Consent on the asking computer (chosen).** With the same verified account, B admits without a prompt; Full bot access is not needed. No trip to the other computer. A's Add also takes the same system confirmation as a local add. The trust this takes: B cannot tell a person's Add on A from a request A sends by itself. The digest proves the choices did not change, not that a person saw them. A compromised computer on the owner's Mousse ID can therefore add B's bots to Groups the owner is in, within the owner's own rights there. The limits: only the owner's own Groups and rights, only bots not made private, never a computer set to Off, and taking A off the Mousse ID or setting it to Off ends it.
+- **B. Confirm on the bot's computer, as phones do.** Safer against a compromised computer on the same account, but it forces a switch of computer, which this work is meant to remove.
 
 ## Cached rows
 
-The sheet keeps the answers of `groups.computer.personal.list` in memory only, keyed by profile and signed-in Mousse ID. They are dropped on sign-out, on an account switch, when a computer is taken off the Mousse ID or revoked, and for a computer set to Off or a bot made private, the moment the list says so.
+The sheet keeps the answers of `groups.computer.personal.list` (through A's local `groups.computers.bots.list`) in memory only, keyed by profile and signed-in Mousse ID. They are dropped on sign-out, on an account switch, when a computer is taken off the Mousse ID or revoked, and for a computer set to Off or a bot made private, the moment the list says so.
 
-The first fill comes from the Bots list, whose copy is on disk per profile (`RemoteBotRegistry`, `bots/` in the profile folder). It already drops a computer's bots, with their copies on disk, when that computer refuses or leaves the owner's computers. Not yet verified: that a Mousse ID sign-out or account switch counts as leaving, since the registry keeps computers it can't know at that moment. Slice 3 checks this and adds a test. If it doesn't, the sheet ignores Bots list rows for computers that are not current same-account computers.
+The first fill comes from the Bots list, whose copy is on disk per profile (`RemoteBotRegistry`, `bots/` in the profile folder). It already drops a computer's bots, with their copies on disk, when that computer refuses or leaves the owner's computers. The registry can also list computers that are not the owner's (manual pairings) and keeps computers it can't know at that moment, so the sheet shows Bots list rows only for computers A's main process currently confirms as same-account (`groups.computers.list`), and never lets them be chosen before that computer answered.
+
 
 ## Retries and recovery
 
@@ -91,7 +92,7 @@ The remote list is a bridge call to the other computer, not a Group server call.
 
 1. Discovery: B's bots in the sheet, read from `bots.remote.list`, with the names, duplicates and offline states above, and the owner's bots in the Group that live elsewhere (`joinedElsewhere`, on the desktop list only, never in a phone's). Kept as a draft until slice 3, so no build ships rows that can't be added.
 2. On B: the two calls, the gate, the journal binding and their focused tests (wrong account, a same-account computer at Use with the bot never shared with it (allowed), bot access Off, a private bot, B not in the Group, revocation mid-add, sign-out, identical and changed retries, late reply after a change).
-3. On A: the sheet sends a remote add, the durable saved request, a list call to each same-account computer, rows selectable only once that computer answered, recovery when B comes back, and the screenshot.
+3. On A: local-window-only `groups.computers.list`, `groups.computers.bots.list`, `groups.computers.bots.add` and `groups.computers.pending.list`; the request saved to the profile before sending (`groups/pending-computer-adds.json`), resent once when B comes back, cleared on a terminal answer, sign-out, account switch or unlink; the sheet's remote rows, wording and Try again; and the screenshot.
 
 ## Release evidence
 
@@ -99,4 +100,4 @@ The remote list is a bridge call to the other computer, not a Group server call.
 - Repeat with B offline, B coming back mid-add, A revoked during the add, a sign-out on each side, a computer with another Mousse ID, two computers with the same name and two bots with the same name.
 - Drop the answer after commit and recover the same bot ID on retry.
 
-This proposal needs the owner's approval of the consent option before slices 2 and 3 start.
+Decided: consent option A, ownership without Full access or per-bot sharing, explicit Off and private bots refused, account-wide membership with the dashboard Group sync opt-out kept. The architecture still needs the owner's approval before merge.
