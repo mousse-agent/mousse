@@ -1,4 +1,5 @@
 import type { ResponderCalls } from '../../shared/groupResponders'
+import type { RollupRequest } from '../../shared/groupRollups'
 import type { GroupAudience, GroupPermissionCalls, GroupPermissionMethod } from '../../shared/groupPermissions'
 import { validDraftInput } from './private/drafts'
 import { GROUP_HISTORY_LIMIT } from '../../shared/groupHistory'
@@ -831,6 +832,8 @@ export function validHostedInput(method: HostedGroupMethod, value: unknown): boo
 const responderPlace = { ...channel, memberId: id }
 const account: Rule = (v) => v === 'local' || id(v)
 const modelPart: Rule = (v) => typeof v === 'string' && v.length > 0 && v.length <= 512 && !/[\p{Cc}\p{Cs}]/u.test(v)
+const rollupRequest = exact({ ...responderPlace, account, instanceId: modelPart, model: modelPart })
+export const validRollupRequest = (value: unknown): value is RollupRequest => rollupRequest(value)
 const responderInputs = {
   'groups.responders.list': exact(responderPlace),
   'groups.responders.pause': exact({ ...responderPlace, account, botId: id }),
