@@ -477,3 +477,57 @@ describe('the draft card in a chat', () => {
     expect($('[data-testid="chat-draft-card"]')?.getAttribute('data-key')).toBe('job:d1')
   })
 })
+
+describe('grouping repeated runs and clearing Worth a look', () => {
+  it('collapses repeated FYI and Worth a look runs per automation in the sidebar, and shows all runs when filtered', async () => {
+    const fyi1 = run({ jobId: 'deps', level: 'fyi', summary: '90 GB free', threadId: 't-f1' })
+    const fyi2 = run({ jobId: 'deps', level: 'fyi', summary: '73 GB free', threadId: 't-f2' })
+    const fyi3 = run({ jobId: 'deps', level: 'fyi', summary: '45 GB free', threadId: 't-f3' })
+    const look1 = run({ jobId: 'nightly', threadId: 't-l1' })
+    const look2 = run({ jobId: 'nightly', threadId: 't-l2' })
+    await mount([look1, look2, fyi1, fyi2, fyi3], AUTOMATIONS)
+
+    const visibleRuns = [...document.querySelectorAll('[data-testid="inbox-run"]')]
+    expect(visibleRuns).toHaveLength(2)
+    expect($(`[data-run-id="${look1.id}"] [data-testid="inbox-run-count"]`)?.textContent).toBe('2 runs')
+    expect($(`[data-run-id="${fyi1.id}"] [data-testid="inbox-run-count"]`)?.textContent).toBe('3 runs')
+
+    // Filtering to one automation expands all of its runs.
+    await click($(`[data-run-id="${fyi1.id}"] .inbox-row-name`))
+    expect(document.querySelectorAll('[data-testid="inbox-run"]')).toHaveLength(3)
+  })
+
+  it('resolves Worth a look and No report runs with e, and keeps e synced with the run opened via RunStrip switcher', async () => {
+    const look1 = run({ jobId: 'nightly', level: 'look', summary: 'Try making a group', threadId: 't-l1' })
+    const noRep = run({ jobId: 'deps', threadId: 't-nr1' })
+    const fyiOld = run({ jobId: 'nightly', level: 'fyi', summary: 'Yesterday check', threadId: 't-f1' })
+    const mousse = await mount([look1, noRep, fyiOld], AUTOMATIONS)
+
+    // Resolving a Worth a look run and a No report run with `e`.
+    await press('e')
+    expect(calls(mousse, 'automations.inbox.resolve')).toEqual([['automations.inbox.resolve', { runId: look1.id }]])
+    await click($(`[data-run-id="${noRep.id}"]`))
+    await press('e')
+    expect(calls(mousse, 'automations.inbox.resolve').at(-1)).toEqual(['automations.inbox.resolve', { runId: noRep.id }])
+
+    // Switching from look1 to non-resolvable fyiOld via RunStrip's switcher updates cursor so `e` does NOT resolve look1.
+    await click($(`[data-run-id="${look1.id}"]`))
+    const { RunStrip } = await import('../../src/renderer/components/automations/inbox/RunStrip')
+    const stripHost = document.createElement('div')
+    document.body.append(stripHost)
+    const stripRoot = createRoot(stripHost)
+    try {
+      await act(async () => stripRoot.render(createElement(RunStrip)))
+      const pills = stripHost.querySelectorAll<HTMLButtonElement>('[data-testid="inbox-run-switcher"] .inbox-run-pill')
+      expect(pills).toHaveLength(2)
+      const countBefore = calls(mousse, 'automations.inbox.resolve').length
+      await click(pills[1])
+      expect(useInboxStore.getState().openRunId).toBe(fyiOld.id)
+      await press('e')
+      expect(calls(mousse, 'automations.inbox.resolve')).toHaveLength(countBefore)
+    } finally {
+      act(() => stripRoot.unmount())
+      stripHost.remove()
+    }
+  })
+})

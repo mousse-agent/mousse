@@ -300,3 +300,47 @@ it('never shows the answer to a change that came after access ended, or for the 
     () => permissions.resetPermissions()
   ]) expect(await shown(end)).toBe(false)
 })
+
+it('drops a late cached entry when unmounted and refreshes fresh reads on reopen', async () => {
+  const input = { groupId: 'atlas', botId: 'scout' }
+  const reads: number[] = []
+  let holdRead: Promise<void> | undefined
+  let releaseRead: (() => void) | undefined
+  const waiting: ((value: unknown) => void)[] = []
+  permissions.linkPermissions((async (method: string) => {
+    if (method === 'groups.rights.save') return new Promise((resolve) => waiting.push(resolve))
+    if (holdRead) await holdRead
+    const version = reads.length + 4
+    reads.push(version)
+    return { version, canEdit: true }
+  }) as never, ['groups.rights.read', 'groups.rights.save'])
+  const Sheet = () => {
+    const { value } = permissions.useGroupRead('groups.rights.read', input, true, true)
+    return createElement('i', null, value ? String(value.version) : '-')
+  }
+  await act(async () => root.render(createElement(Sheet)))
+  await act(() => vi.waitFor(() => expect(host.textContent).toBe('4')))
+  // Hold the refresh triggered by permissionsChanged so version 4 stays cached when the sheet unmounts.
+  holdRead = new Promise<void>((resolve) => { releaseRead = resolve })
+  const save = permissions.changePermissions('groups.rights.save', 'scout', { ...input, expectedVersion: 4, about: '', skills: [], abilities: [] })
+  await act(async () => permissions.permissionsChanged({ groupId: 'atlas', what: 'rights' }))
+  expect([...permissions.useGroupPermissions.getState().entries.values()].filter((e) => e.method === 'groups.rights.read')).toHaveLength(1)
+  await act(async () => root.unmount())
+  root = createRoot(host)
+  waiting.pop()!({ version: 5, canEdit: true })
+  const answer = await save
+  expect('done' in answer && permissions.showPermission('groups.rights.read', input, answer.done as never)).toBe(false)
+  expect([...permissions.useGroupPermissions.getState().entries.values()].filter((e) => e.method === 'groups.rights.read')).toEqual([])
+  // Reopening with fresh=true fetches again, and reopening an already-cached entry keeps showing it while refreshing.
+  holdRead = undefined
+  await act(async () => releaseRead!())
+  const afterDrop = reads.length
+  await act(async () => root.render(createElement(Sheet)))
+  await act(() => vi.waitFor(() => expect(reads.length).toBeGreaterThan(afterDrop)))
+  const reopened = host.textContent!
+  expect(Number(reopened)).toBeGreaterThan(4)
+  await act(async () => root.unmount())
+  root = createRoot(host)
+  await act(async () => root.render(createElement(Sheet)))
+  await act(() => vi.waitFor(() => expect(Number(host.textContent)).toBeGreaterThan(Number(reopened))))
+})

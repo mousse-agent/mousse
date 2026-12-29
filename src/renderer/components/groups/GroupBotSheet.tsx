@@ -4,7 +4,7 @@ import { create } from 'zustand'
 import type { AbilityRight, BotRights, BotRightsChange, GroupCalendarProvider, GroupPermissionCalls, GroupReceiptLine, GroupRole, RightAgreement, RightHolder } from '../../../shared/groupPermissions'
 import { DEFAULT_BOT_LOOK } from '../../../shared/bots/personal/look'
 import { Eye, Lock, Users } from '../../lib/icons'
-import { changePermissions, isRefusal, leftOpen, onPermissionsForgotten, permissionCall, permissionsChanged, showPermission, useGroupRead, useOffered, type Changed } from '../../stores/groupPermissions'
+import { alikeBotRights, changePermissions, discardPendingBotRights, isRefusal, leftOpen, onPermissionsForgotten, permissionCall, permissionsChanged, saveBotRights, showPermission, useGroupRead, useOffered, usePendingBotRights, type Changed } from '../../stores/groupPermissions'
 import { useGroupsStore, type GroupView } from '../../stores/groupsStore'
 import { Segmented, Switch } from '../settings/SettingsRow'
 import { DelayedLoader } from '../ui/DelayedLoader'
@@ -139,17 +139,6 @@ function live(form: Form, said: Form): Form {
       }
     })
   }
-}
-/**
- * Whether they say the same, whichever version of the Group each was read at. Which calendars there are to choose, and
- * how their tools are, is not somebody's change (`live`).
- */
-const alike = (a: BotRights, b: BotRights) => {
-  const said = (rights: BotRights) => {
-    const { abilities, ...rest } = formOf(rights)
-    return JSON.stringify([rest, abilities.map(({ abilityId, version, to, alone, scope }) => [abilityId, version, to, alone, scope?.filter((s) => s.on).map((s) => s.id)])])
-  }
-  return said(a) === said(b)
 }
 const changeOf = ({ about, skills, abilities, privateAnswers }: Form, personal: boolean): Omit<BotRightsChange, 'groupId' | 'botId'> => ({
   // A Group bot's words are not changed here, and go back as they were read.
@@ -570,8 +559,9 @@ function EditSheet({ view, botId, onClose }: { view: GroupView; botId: string; o
   const { groupId } = view.group
   const online = useGroupsStore((s) => s.online)
   const offers = useOffered(groupId)
-  const { value: rights, failed, reload } = useGroupRead('groups.rights.read', { groupId, botId })
+  const { value: rights, failed, behind, reload } = useGroupRead('groups.rights.read', { groupId, botId }, true, true)
   const { value: listed } = useGroupRead('groups.roles.list', offers('groups.roles.list') ? { groupId } : undefined)
+  const pending = usePendingBotRights(groupId, botId)
   /** `from`: the sheet as it was when this was begun. `rolesVersion`: that of the roles as they were looked at. */
   const [edited, setEdited] = useState<{ from: BotRights; form: Form; rolesVersion?: number }>()
   /** Sent, and never answered: it is finished first, exactly as it was sent. */
@@ -581,8 +571,10 @@ function EditSheet({ view, botId, onClose }: { view: GroupView; botId: string; o
   const [record, setRecord] = useState(false)
   const alert = useRef<HTMLParagraphElement>(null)
   useEffect(() => {
-    if (problem) alert.current?.scrollIntoView?.({ block: 'nearest' })
-  }, [problem])
+    if (problem || pending?.status === 'conflict' || pending?.status === 'failed' || pending?.status === 'refused' || pending?.status === 'unknown') {
+      alert.current?.scrollIntoView?.({ block: 'nearest' })
+    }
+  }, [problem, pending?.status])
   const bot = view.group.bots.find((b) => b.botId === botId)
   // Taken out of the Group meanwhile.
   useEffect(() => {
@@ -596,85 +588,154 @@ function EditSheet({ view, botId, onClose }: { view: GroupView; botId: string; o
     setSent(undefined)
     setProblem('')
   }, [ended])
+  useEffect(() => {
+    if (pending?.status === 'refused') setSent(undefined)
+  }, [pending?.status])
   if (!bot) return null
-  const form = ended ? formOf(rights) : sent ? rights && formSent(sent, formOf(rights)) : edited ? (rights ? live(edited.form, rights) : edited.form) : rights && formOf(rights)
-  const missing = form && edited && !sent ? unfinished(form, rights) : undefined
+  const close = () => {
+    if (pending?.status === 'refused') discardPendingBotRights(groupId, botId)
+    onClose()
+  }
+  const effectiveSent = sent ?? (pending?.status === 'unknown' ? pending.sent : undefined)
+  const isUnknown = !!effectiveSent || pending?.status === 'unknown'
+  const saving = pending?.status === 'saving'
+  const rightsConflict = pending?.status === 'conflict' && pending.conflictKind === 'rights' && !edited
+  const rolesConflict = pending?.status === 'conflict' && pending.conflictKind === 'roles' && !edited
+  const toolConflict = pending?.status === 'conflict' && pending.conflictKind === 'tool' && !edited
+  const pendingFailed = pending?.status === 'failed' && !edited
+  const pendingRefused = pending?.status === 'refused' && !edited
+  const displayRights = ended ? rights : (rights ?? pending?.optimistic)
+  const baseRights = rights ?? pending?.base ?? pending?.optimistic
+  const form = ended && rights
+    ? formOf(rights)
+    : effectiveSent
+      ? baseRights && formSent(effectiveSent, formOf(baseRights))
+      : edited
+        ? (rights ? live(edited.form, rights) : edited.form)
+        : pending?.optimistic
+          ? (rights ? live(formOf(pending.optimistic), rights) : formOf(pending.optimistic))
+          : rights && formOf(rights)
+  const missing = form && (edited || pendingFailed || toolConflict) && !isUnknown ? unfinished(form, rights) : undefined
   // Another sheet meanwhile is shown before saving. Any change in the Group makes a newer version, also one that leaves
   // this sheet as it was: that is no reason to begin again.
-  const outdated = !!edited && !!rights && !sent && !alike(edited.from, rights)
-  const canEdit = !!rights?.canEdit && offers('groups.rights.save')
+  const outdated = (!!edited && !!rights && !isUnknown && !alikeBotRights(edited.from, rights)) || rightsConflict
+  const canEdit = !!displayRights?.canEdit && offers('groups.rights.save')
   // A yes to a role is one to who was in it then. Also somebody who left and came back is another one, under the same name.
-  const recheck = rights?.personal && edited && !sent && listed && listed.version !== edited.rolesVersion ? chosenRoles(edited.form, listed.roles) : []
-  const settle = (answer: Changed<'groups.rights.save' | 'groups.rights.agree'>, saved: boolean) => {
+  const recheck = displayRights?.personal && edited && !isUnknown && listed && listed.version !== edited.rolesVersion ? chosenRoles(edited.form, listed.roles) : []
+  const recheckNames = rolesConflict ? (pending?.changedRoleNames ?? []) : recheck.map((r) => r.name)
+  const settle = (answer: Changed<'groups.rights.agree'>) => {
     setBusy(false)
     if ('unknown' in answer) return setProblem(CANT_CONFIRM)
     if ('refused' in answer) {
-      if (answer.refused === 'not_confirmed') return setProblem(sent && saved ? CANT_CONFIRM : refusedWords(answer.refused))
-      if (saved) setSent(undefined)
       reload()
       return setProblem(refusedWords(answer.refused))
     }
     const shown = showPermission('groups.rights.read', { groupId, botId }, answer.done)
     permissionsChanged({ groupId, what: 'approvals' })
-    if (saved) onClose()
     // Only the answer changed: what is being edited goes on from the version it made.
-    else if (shown) setEdited((now) => now && { ...now, from: answer.done })
+    if (shown) setEdited((now) => now && { ...now, from: answer.done })
   }
-  async function save() {
-    if (!form || !rights) return
-    const change = sent ?? {
-      botId, expectedVersion: rights.version,
-      ...(rights.personal ? { rolesVersion: listed?.version } : {}),
-      ...changeOf(asShown(form, view, listed?.roles, rights), rights.personal)
+  function save() {
+    if (!form || !displayRights) return
+    const base = rights ?? pending?.base ?? displayRights
+    const change = effectiveSent ?? {
+      botId,
+      ...(displayRights.personal ? { rolesVersion: edited ? edited.rolesVersion : (pending?.change?.rolesVersion ?? listed?.version) } : {}),
+      ...changeOf(asShown(form, view, listed?.roles, rights), displayRights.personal)
     }
-    setBusy(true)
+    const optimistic: BotRights = {
+      ...base,
+      about: displayRights.personal ? form.about.trim() : form.about,
+      skills: form.skills,
+      abilities: form.abilities,
+      ...(form.privateAnswers ? { privateAnswers: form.privateAnswers } : {})
+    }
     setProblem('')
-    const answer = await changePermissions('groups.rights.save', botId, { groupId, ...change })
-    if ('unknown' in answer) setSent(change)
-    settle(answer, true)
+    saveBotRights({
+      groupId,
+      botId,
+      base: edited?.from ?? (toolConflict && pending?.server ? pending.server : base),
+      change,
+      optimistic,
+      ...(effectiveSent ? { sent: effectiveSent } : {})
+    })
+    onClose()
   }
   async function agree(agreementId: string, yes: boolean) {
     setBusy(true)
     setProblem('')
-    settle(await changePermissions('groups.rights.agree', agreementId, { groupId, botId, expectedVersion: rights!.version, agreementId, yes }), false)
+    settle(await changePermissions('groups.rights.agree', agreementId, { groupId, botId, expectedVersion: rights!.version, agreementId, yes }))
+  }
+  const seeNewVersion = () => {
+    discardPendingBotRights(groupId, botId)
+    setEdited(undefined)
+    setProblem('')
+    reload()
   }
   const roles = listed?.roles ?? []
   // The record is for the bot's owner and the Group owner.
-  const mayAudit = offers('groups.receipts.list') && (bot.ownerMemberId === view.group.myMemberId || rights?.groupOwner === view.group.myMemberId)
+  const mayAudit = offers('groups.receipts.list') && (bot.ownerMemberId === view.group.myMemberId || displayRights?.groupOwner === view.group.myMemberId)
+  const dirtyOrPaused = !!edited || isUnknown || pendingFailed || toolConflict || !!displayRights?.abilities.some((a) => a.paused && !a.scope?.some((s) => s.tool?.changed))
+  const saveDisabled = busy || !online || (!!behind && !isUnknown) || outdated || !!recheck.length || rolesConflict || (!!displayRights?.personal && !isUnknown && !listed) || !!missing || !dirtyOrPaused || (saving && !edited)
+  const pendingMessage =
+    pendingRefused ? refusedWords(pending?.code ?? 'access_denied')
+      : pending?.status === 'unknown' ? CANT_CONFIRM
+        : rightsConflict ? CHANGED_AT_ONCE
+          : toolConflict ? GROUP_CHANGED
+            : pendingFailed ? refusedWords(pending?.code ?? '')
+              : ''
+  const shownAlert = problem || (outdated ? CHANGED_AT_ONCE : '') || pendingMessage
   return (
     <SheetFrame
       title={bot.name}
       busy={busy}
-      onClose={onClose}
+      onClose={close}
       footer={
         <>
-          {outdated && (
-            <button type="button" className="settings-btn" onClick={() => (setEdited(undefined), setProblem(''))}>
+          {(outdated || pendingFailed) && (
+            <button type="button" className="settings-btn" onClick={seeNewVersion}>
               See the new version
             </button>
           )}
+          {rightsConflict && pending?.server && form && (
+            <button
+              type="button"
+              className="settings-btn"
+              onClick={() => {
+                const nextForm = live(formOf(pending.optimistic ?? form), pending.server!)
+                setEdited({ from: pending.server!, form: nextForm, rolesVersion: listed?.version })
+                discardPendingBotRights(groupId, botId)
+                setProblem('')
+              }}
+            >
+              Keep my choice
+            </button>
+          )}
           {canEdit && (
-            <button type="button" className="settings-btn ui-btn-primary" disabled={busy || !online || outdated || !!recheck.length || (!!rights?.personal && !sent && !listed) || !!missing || (!edited && !sent && !rights?.abilities.some((a) => a.paused && !a.scope?.some((s) => s.tool?.changed)))} onClick={() => void save()}>
-              {sent ? 'Try again' : 'Save'}
+            <button type="button" className="settings-btn ui-btn-primary" disabled={saveDisabled} onClick={save}>
+              {isUnknown || pendingFailed ? 'Try again' : 'Save'}
             </button>
           )}
         </>
       }
     >
-      {!form || !rights ? (
-        failed ? (
-          <p role="alert">
-            Can’t show this right now.{' '}
-            <button type="button" className="group-approval-quiet" onClick={reload}>
-              Try again
-            </button>
-          </p>
-        ) : (
-          <DelayedLoader size="small" label="Loading" />
-        )
+      {!form || !displayRights ? (
+        <>
+          {pendingRefused && <p ref={alert} role="alert">{refusedWords(pending?.code ?? 'access_denied')}</p>}
+          {failed ? (
+            <p role="alert">
+              Can’t show this right now.{' '}
+              <button type="button" className="group-approval-quiet" onClick={reload}>
+                Try again
+              </button>
+            </p>
+          ) : (
+            <DelayedLoader size="small" label="Loading" />
+          )}
+        </>
       ) : (
         <>
-          {offers('groups.rights.agree') && rights.agreements.map((a) => (
+          {offers('groups.rights.agree') && !!rights && rights.agreements.map((a) => (
             <Agreement
               key={a.agreementId}
               view={view}
@@ -688,17 +749,21 @@ function EditSheet({ view, botId, onClose }: { view: GroupView; botId: string; o
             <SheetForm
               view={view}
               form={form}
-              rights={rights}
+              rights={displayRights}
               roles={roles}
-              disabled={busy || !!sent}
-              onChange={(next) => setEdited({ from: edited?.from ?? rights, form: next, rolesVersion: edited ? edited.rolesVersion : listed?.version })}
+              disabled={busy || isUnknown || (!!behind && !saving)}
+              onChange={(next) => setEdited({
+                from: edited?.from ?? (rights && !saving ? rights : (pending?.base ?? displayRights)),
+                form: next,
+                rolesVersion: edited ? edited.rolesVersion : (pending?.change?.rolesVersion ?? listed?.version)
+              })}
             />
           ) : (
             <SheetToRead
-              form={rights.set === false ? { ...form, abilities: [] } : form}
-              owner={rights.personal && bot.ownerMemberId !== view.group.myMemberId ? view.group.members.find((m) => m.memberId === bot.ownerMemberId)?.name : undefined} />
+              form={displayRights.set === false ? { ...form, abilities: [] } : form}
+              owner={displayRights.personal && bot.ownerMemberId !== view.group.myMemberId ? view.group.members.find((m) => m.memberId === bot.ownerMemberId)?.name : undefined} />
           )}
-          {canEdit && rights.personal && bot.ownerMemberId === view.group.myMemberId && <GroupCalendars groupId={groupId} disabled={busy || !!sent || !online} onChanged={reload} />}
+          {canEdit && displayRights.personal && bot.ownerMemberId === view.group.myMemberId && <GroupCalendars groupId={groupId} disabled={busy || isUnknown || !online} onChanged={reload} />}
           {mayAudit && (
             <section className="group-sheet-part">
               <button type="button" className="group-approval-quiet" aria-expanded={record} onClick={() => setRecord((open) => !open)}>
@@ -707,18 +772,31 @@ function EditSheet({ view, botId, onClose }: { view: GroupView; botId: string; o
               {record && <BotRecord view={view} botId={botId} />}
             </section>
           )}
-          {missing && !outdated && !problem && <p role="status">{missing}</p>}
-          {!!recheck.length && !outdated && !problem && (
+          {saving && !edited && !shownAlert && <p role="status">Saving…</p>}
+          {missing && !outdated && !shownAlert && <p role="status">{missing}</p>}
+          {(!!recheck.length || rolesConflict) && !outdated && !problem && (
             <p role="alert">
-              The Group just changed. Check who is in {recheck.map((r) => r.name).join(' and ')} above before you save.{' '}
-              <button type="button" className="group-approval-quiet" onClick={() => setEdited((now) => now && { ...now, rolesVersion: listed?.version })}>
+              The Group just changed. Check who is in {recheckNames.length ? recheckNames.join(' and ') : 'the chosen roles'} above before you save.{' '}
+              <button
+                type="button"
+                className="group-approval-quiet"
+                onClick={() => {
+                  if (rolesConflict && pending?.optimistic) {
+                    const base = pending.server ?? rights ?? pending.base!
+                    setEdited({ from: base, form: formOf(pending.optimistic), rolesVersion: listed?.version })
+                    discardPendingBotRights(groupId, botId)
+                    return
+                  }
+                  setEdited((now) => now && { ...now, rolesVersion: listed?.version })
+                }}
+              >
                 Go on
               </button>
             </p>
           )}
-          {(problem || outdated) && (
+          {shownAlert && (
             <p ref={alert} role="alert">
-              {problem === CHANGED_AT_ONCE && !outdated ? GROUP_CHANGED : problem || CHANGED_AT_ONCE}
+              {shownAlert === CHANGED_AT_ONCE && !outdated ? GROUP_CHANGED : shownAlert}
             </p>
           )}
         </>

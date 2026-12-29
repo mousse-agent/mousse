@@ -122,4 +122,62 @@ describe('which bots are private after the update from lists of devices', () => 
     privacy.convert(BOTS, nobody)
     expect([privateOf(privacy), privacy.none(), readdirSync(folder)]).toEqual([[], true, []])
   })
+
+  it('stores per-device rules in v2, keeps v1 readable, and changes only the bots in scope', () => {
+    const privacy = new BotPrivacyStore(folder)
+    expect(privacy.allows('bot_a', 'nod_phone')).toBe(true)
+    expect(privacy.allows('bot_a', 'nod_laptop')).toBe(true)
+    expect(privacy.none()).toBe(true)
+
+    const seen: number[] = []
+    const off = privacy.onChange(() => seen.push(1))
+
+    // Exclude one device while keeping future Full devices allowed.
+    privacy.setDeviceChoice('bot_a', { mode: 'all', except: ['nod_laptop'] })
+    expect(privacy.allows('bot_a', 'nod_phone')).toBe(true)
+    expect(privacy.allows('bot_a', 'nod_laptop')).toBe(false)
+    expect(privacy.allows('bot_a', 'nod_future')).toBe(true)
+    expect(privacy.private('bot_a')).toBe(false)
+    expect(privacy.none()).toBe(false)
+    expect(privacy.every('bot_a')).toBe(false)
+    expect(JSON.parse(readFileSync(privacy.path, 'utf8')).version).toBe(2)
+
+    // Choose specific devices for another bot.
+    privacy.setDeviceChoice('bot_b', { mode: 'chosen', nodes: ['nod_phone'] })
+    expect(privacy.allows('bot_b', 'nod_phone')).toBe(true)
+    expect(privacy.allows('bot_b', 'nod_laptop')).toBe(false)
+    expect(privacy.allows('bot_b', 'nod_future')).toBe(false)
+
+    // Scoped update leaving bot_b out leaves bot_b untouched.
+    privacy.setForDevice(['bot_c'], 'nod_phone', ['bot_a', 'bot_c'])
+    expect(privacy.allows('bot_a', 'nod_phone')).toBe(false)
+    expect(privacy.allows('bot_b', 'nod_phone')).toBe(true)
+    expect(privacy.allows('bot_c', 'nod_phone')).toBe(true)
+
+    // None of the bots in scope: the others stay as they are, and a bot left with no device is private.
+    privacy.setForDevice([], 'nod_phone', ['bot_c'])
+    expect(privacy.allows('bot_b', 'nod_phone')).toBe(true)
+    privacy.setForDevice([], 'nod_phone', ['bot_b'])
+    expect(privacy.allows('bot_b', 'nod_phone')).toBe(false)
+    expect(privacy.private('bot_b')).toBe(true)
+
+    // Shortcut set(botId, false) opens bot for all Full devices again.
+    privacy.set('bot_a', false)
+    expect(privacy.allows('bot_a', 'nod_laptop')).toBe(true)
+    expect(privacy.every('bot_a')).toBe(true)
+
+    expect(seen.length).toBeGreaterThanOrEqual(4)
+    off()
+
+    // A rule that says more than it may leaves every bot private.
+    const damaged = mkdtempSync(join(tmpdir(), 'bot-rule-'))
+    writeFileSync(join(damaged, 'private.json'), JSON.stringify({ version: 2, others: 'open', bots: {}, devices: { bot_a: { mode: 'all', nodes: ['nod_phone'] } } }))
+    expect(new BotPrivacyStore(damaged).allows('bot_b', 'nod_phone')).toBe(false)
+    rmSync(damaged, { recursive: true, force: true })
+
+    // A fresh instance re-reads the persisted state from disk.
+    const reloaded = new BotPrivacyStore(folder)
+    expect(reloaded.allows('bot_a', 'nod_laptop')).toBe(true)
+    expect(reloaded.private('bot_b')).toBe(true)
+  })
 })

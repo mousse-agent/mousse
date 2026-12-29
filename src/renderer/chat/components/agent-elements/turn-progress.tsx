@@ -19,6 +19,7 @@ import { ToolIcon } from "./tools/tool-icon";
 import { TextShimmer } from "./text-shimmer";
 import { useOffscreenPause } from "../../../lib/offscreenMotion";
 import { countRender } from "./render-counts";
+import { formatTokenCount } from "../../../components/ContextUsagePopover";
 import "./turn-progress.css";
 
 /**
@@ -81,6 +82,8 @@ export type TurnProgress = {
   detail?: string;
   /** Other calls running beside the one named: "+2 running". */
   more?: number;
+  /** About how many tokens of the call are written so far. Shown only: never announced. */
+  writtenTokens?: number;
   /** A retry's start (ms): the label counts down to it. */
   until?: number;
   /** The call's part type: the line shows its icon (pulsing while it runs) instead of the dots. */
@@ -102,7 +105,7 @@ export type TurnProgressInput = {
   now: number;
 };
 
-type Part = { type?: string; state?: string; input?: unknown; output?: unknown; text?: string; subagentTool?: unknown; toolCallId?: string; useToolTarget?: unknown };
+type Part = { type?: string; state?: string; input?: unknown; output?: unknown; text?: string; subagentTool?: unknown; toolCallId?: string; useToolTarget?: unknown; writtenTokens?: number };
 
 /** Fields a call's row has before its arguments arrive; they say nothing about what it will do. */
 const PLACEHOLDER_INPUT_KEYS = new Set(["label", "cwd"]);
@@ -358,7 +361,7 @@ function describeProgress({ state, messages, stepSince, awaitingSubagents, spawn
   if (running.length > 0) {
     const named = tail && isRunningTool(tail) ? tail : running[running.length - 1]!;
     const others = running.filter((part) => part !== named && !isNestedCall(part)).length;
-    const progress = toolProgress(named);
+    const progress: TurnProgress = { ...toolProgress(named), ...(named.writtenTokens ? { writtenTokens: named.writtenTokens } : {}) };
     return others > 0 ? { ...progress, more: others } : progress;
   }
   // A thought being written: the row above this line shows its headline.
@@ -648,6 +651,7 @@ export function TurnProgressRow({
           )}
           <span className={progress.kind === "failed-tool" ? "turn-progress-label turn-progress-failed" : "turn-progress-label"}>{progress.label}</span>
           {progress.detail && <span className="turn-progress-detail">{progress.detail}</span>}
+          {progress.writtenTokens ? <span className="turn-progress-detail tabular-nums">~{formatTokenCount(progress.writtenTokens)} tokens</span> : null}
           {progress.more ? <span className="turn-progress-more">+{progress.more} running</span> : null}
           {failed > 0 ? <span className="turn-progress-failed turn-progress-badge">· {failed} failed</span> : null}
         </div>

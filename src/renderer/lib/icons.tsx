@@ -13,6 +13,7 @@ import ArrowTurnBackwardIcon from '@hugeicons/core-free-icons/ArrowTurnBackwardI
 import ArchiveRestoreIcon from '@hugeicons/core-free-icons/ArchiveRestoreIcon'
 import ArrowShrink02Icon from '@hugeicons/core-free-icons/ArrowShrink02Icon'
 import ArrowDataTransferHorizontalIcon from '@hugeicons/core-free-icons/ArrowDataTransferHorizontalIcon'
+import UnfoldMoreIcon from '@hugeicons/core-free-icons/UnfoldMoreIcon'
 import ArrowDown01Icon from '@hugeicons/core-free-icons/ArrowDown01Icon'
 import ArrowDown02Icon from '@hugeicons/core-free-icons/ArrowDown02Icon'
 import ArrowDownDoubleIcon from '@hugeicons/core-free-icons/ArrowDownDoubleIcon'
@@ -267,6 +268,7 @@ export const Bot = /* @__PURE__ */ createIcon('Bot', Robot01Icon)
 export const Braces = /* @__PURE__ */ createIcon('Braces', SourceCodeIcon)
 export const Check = /* @__PURE__ */ createIcon('Check', Tick02Icon)
 export const CheckSquare = /* @__PURE__ */ createIcon('CheckSquare', CheckmarkSquare01Icon)
+export const ChevronsUpDown = /* @__PURE__ */ createIcon('ChevronsUpDown', UnfoldMoreIcon)
 export const ChevronDown = /* @__PURE__ */ createIcon('ChevronDown', ArrowDown01Icon)
 export const ChevronLeft = /* @__PURE__ */ createIcon('ChevronLeft', ArrowLeft01Icon)
 export const ChevronRight = /* @__PURE__ */ createIcon('ChevronRight', ArrowRight01Icon)

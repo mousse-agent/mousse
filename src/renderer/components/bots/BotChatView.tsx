@@ -397,16 +397,6 @@ function NotSentLine({ onRetry }: { onRetry(): void }) {
 }
 
 /**
- * How long a bot's reply took: from the message it answers to the reply, when that message is loaded; undefined
- * otherwise.
- */
-export function workedMs(message: Pick<BotChatMessage, 'at'>, asked: Pick<BotChatMessage, 'at'> | undefined): number | undefined {
-  if (!asked) return undefined
-  const ms = Date.parse(message.at) - Date.parse(asked.at)
-  return Number.isFinite(ms) && ms >= 0 ? ms : undefined
-}
-
-/**
  * `starts`: the first message of its group, with the group's space above it (messageGroups.ts). `time`: shows its time
  * (the last of a run in one minute does). `marks`: what the bot's replies left on it.
  */
@@ -465,7 +455,7 @@ const sameBotMessage = (a: BotMessageProps, b: BotMessageProps) => a.message ===
 
 /**
  * `quote`: show the message this one answers (it is not the one right above). `starts`: the first of its group, with the group's space
- * above it. `time`: shows its time (the last of a run in one minute does). `asked`: the message it answers, when loaded (how long it took). `onApplet`: opens one of its applets beside
+ * above it. `time`: shows its time (the last of a run in one minute does). `asked`: the message it answers, when loaded. `onApplet`: opens one of its applets beside
  * the chat. `live`: the chat's turn, not posted yet: its typing dots, then its reply as it is written (`BotTurnBody`); its
  * message, once posted, is drawn in this same bubble (`useReplyKeys`, `useWorkBubble`). `follow`: keeps the chat's end
  * in view as the bubble grows, given the bubble's message so a tall one stops at its start.
@@ -574,8 +564,6 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
   const shownFiles = useMemo(() => previewFiles(media.files, message.attachments), [media.files, message.attachments])
   const lostChips = failed.size ? media.images.filter((image) => image.path && failed.has(image.path) && !image.chip) : []
   const pictures = shownImages.length > 0
-  // The steps behind one quiet line: "Worked for 32s" when it is known how long it took, else "Steps", never dropped.
-  const ms = workedMs(message, asked)
   // The owner's reaction: one per message, set, replaced or removed here; the bot is told on its next chat turn.
   const react = (emoji: string | null) => void store().react(bot.id, message.id, emoji)
   // After a pick the bar goes, and stays gone while the pointer stays on the message; the focus goes to the bubble.
@@ -634,7 +622,8 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
       {message.error && <BotErrorLine error={errorActionShown(bot, message.error.action) ? message.error : { ...message.error, action: undefined }} onAction={onAction} settled={settled} onRetry={away ? undefined : onRetry} />}
       {stepsOpen && <BotSteps botId={bot.id} chips={steps} commands={commands} />}
       {(hasSteps || time && (!message.action || message.action.status === 'open')) && <div className="bot-bubble-foot">
-        {hasSteps && <WorkedToggle ms={ms} open={stepsOpen} onToggle={() => setStepsOpen((open) => !open)} />}
+        {/* The steps behind one quiet line: "Worked for 32s" when the bot's computer knows how long, else "Steps". */}
+        {hasSteps && <WorkedToggle ms={message.workedMs} open={stepsOpen} onToggle={() => setStepsOpen((open) => !open)} />}
         {time && (!message.action || message.action.status === 'open') && <BubbleTime at={message.action?.askedAt ?? message.at} label={message.action?.status === 'open' ? 'Asked · ' : undefined} />}
       </div>}
       {message.reaction && <BotReactionBadge emoji={message.reaction} onRemove={() => { if (!away) react(null) }} />}
@@ -736,7 +725,7 @@ function BotAwayItem({ message, open, onToggle }: { message: BotChatMessage; ope
  * writes a reply of its own, its report takes its place. `waiting`: the lead can't go on now (it waits its turn or for
  * the internet): its line shows without the dots.
  */
-interface BotLive { doing: string; more: number; work?: true; waiting?: true; wordsAbove?: true }
+interface BotLive { doing: string; more: number; work?: true; waiting?: true; wordsAbove?: true; onWords?: () => void }
 
 /**
  * How quickly a live bubble takes a new height (a wrapped line, its posted message's foot), before the speed scale: the
@@ -910,6 +899,10 @@ function BotTurnBody({ botId, botName, live, activationId, onSize, follow }: { b
   const shown = flowing || before.current
   const writing = shown !== ''
   const scale = useMotionScale()
+  const onWords = live.onWords
+  useLayoutEffect(() => {
+    if (writing) onWords?.()
+  }, [writing, onWords])
   useLayoutEffect(() => {
     onSize()
     follow?.()
@@ -1677,7 +1670,12 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   // Once the owner wrote again after its first words, those words stay above what the owner wrote (`wordsAt`, the row
   // they stand before), and the end has the typing bubble while the turn goes on.
   const replyPlace = useBotReplyPlace(bot.id)
-  const wordsAt = useMemo(() => (replyPlace ? shown.findIndex((row) => row.kind === 'message' && cameAfter(row.message, replyPlace)) : -1), [replyPlace, shown])
+  // Keep a live reply above newer owner messages only once it has actually shown words: a pre-word update still drawn
+  // as typing dots would otherwise split into two typing bubbles around a message sent while the bot is starting.
+  const [wordsBot, setWordsBot] = useState<string>()
+  if (!replyPlace && wordsBot === bot.id) setWordsBot(undefined)
+  const onWords = useCallback(() => setWordsBot((prev) => (prev === bot.id ? prev : bot.id)), [bot.id])
+  const wordsAt = useMemo(() => (replyPlace && wordsBot === bot.id ? shown.findIndex((row) => row.kind === 'message' && cameAfter(row.message, replyPlace)) : -1), [replyPlace, wordsBot, bot.id, shown])
   const wordsAbove = wordsAt >= 0
   const beforeWords = wordsAbove ? shown[wordsAt - 1] : undefined
   const wordsStart = !(beforeWords?.kind === 'message' && beforeWords.message.author === 'bot')
@@ -1690,7 +1688,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   const more = presence.more
   // A chat turn that waits for the internet says so, still; otherwise the bot's own words beside its dots.
   const chatWaits = chatLead?.waiting ? chatLead.line : undefined
-  const live = useMemo<BotLive>(() => (chatWaits !== undefined ? { doing: chatWaits, more, waiting: true } : { doing, more }), [chatWaits, doing, more])
+  const live = useMemo<BotLive>(() => (chatWaits !== undefined ? { doing: chatWaits, more, waiting: true, onWords } : { doing, more, onWords }), [chatWaits, doing, more, onWords])
   const endLive = useMemo<BotLive>(() => (wordsAbove ? { ...live, wordsAbove: true } : live), [wordsAbove, live])
   const liveMessage = useMemo<BotChatMessage>(() => ({ id: replyKeys.live, seq: -1, at: '', author: 'bot', kind: 'text', text: '', chips: [], ...(turn ? { activationId: turn } : {}) }), [replyKeys.live, turn])
   const aboveMessage = useMemo<BotChatMessage | undefined>(() => (replyKeys.above ? { ...liveMessage, id: replyKeys.above } : undefined), [replyKeys.above, liveMessage])
@@ -1871,8 +1869,9 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
             {inAway && <BotAwayItem message={message} open={awayOpen} onToggle={toggleAway} />}
           </Fragment>
           if (inAway && !awayOpen) return <Fragment key={key}>{heading}{null}</Fragment>
-          // The owner's first message under the bot's words starts a group.
+          // The owner's first message under the bot's words starts a group, and the message before them keeps its time.
           const starts = place.starts || index === wordsAt
+          const time = place.time || index === wordsAt - 1
           const sending = index >= rows.length
           // The owner's reply always shows what it answers, so its quote stays from sending to sent. The bot's reply
           // shows it unless that is the message right above it.
@@ -1881,8 +1880,8 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
           return <Fragment key={key}>
             {heading}
             {message.author === 'owner'
-              ? <OwnerMessage botId={bot.id} message={message} pending={sending} unsent={sending && unsent[message.id] === true} onRetrySend={retrySend} botName={bot.name} quote={quote} asked={message.replyTo ? byId.get(message.replyTo.id) : undefined} starts={starts} time={place.time} waits={!sending && waitsForCard(message, card)} marks={(marks ?? NO_MARKS).get(message.id)} delivery={deliveries.get(message.id)} onReply={sending || unreachable ? undefined : reply} expanded={isExpanded(message)} onToggleExpand={setMessageExpanded} />
-              : <BotMessage bot={bot} message={message} onAction={act} settled={message.error?.action?.kind === 'resume' && message.id !== resumeOn} quote={quote} starts={starts} time={place.time} onReply={reply} onApplet={openApplet}
+              ? <OwnerMessage botId={bot.id} message={message} pending={sending} unsent={sending && unsent[message.id] === true} onRetrySend={retrySend} botName={bot.name} quote={quote} asked={message.replyTo ? byId.get(message.replyTo.id) : undefined} starts={starts} time={time} waits={!sending && waitsForCard(message, card)} marks={(marks ?? NO_MARKS).get(message.id)} delivery={deliveries.get(message.id)} onReply={sending || unreachable ? undefined : reply} expanded={isExpanded(message)} onToggleExpand={setMessageExpanded} />
+              : <BotMessage bot={bot} message={message} onAction={act} settled={message.error?.action?.kind === 'resume' && message.id !== resumeOn} quote={quote} starts={starts} time={time} onReply={reply} onApplet={openApplet}
                 asked={message.replyTo ? byId.get(message.replyTo.id) : undefined} hiddenWatchers={hiddenWatchers} onRetry={message.id === retryOn ? retry : undefined} expanded={isExpanded(message)} onToggleExpand={setMessageExpanded} {...(replyKeys.keys.has(message.id) || work.keys.has(message.id) ? { follow: followEnd } : {})} />}
           </Fragment>
         // The chat turn's bubble, then the work's: a quick chat reply posts in its place above work that still goes on.

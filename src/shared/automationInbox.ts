@@ -45,8 +45,8 @@ export interface RunModelUsage {
 /** Who resolves a Needs you item: the person, or the automation's bot when its Who is a bot. */
 export type InboxAssignee = { kind: 'person' } | { kind: 'bot'; botId: string }
 
-/** Why an item is in Needs you: the report said so, the run failed, or the run waits on an approval or a question. */
-export type InboxItemKind = 'needs_you' | 'failed' | 'approval' | 'ask'
+/** Why an item is in Needs you: the report said so, the run failed, it waits on an approval or question, or a Worth a look / No report run was cleared. */
+export type InboxItemKind = 'needs_you' | 'failed' | 'approval' | 'ask' | 'look'
 
 export interface InboxItem {
   id: string
@@ -188,6 +188,13 @@ export function openForBot(run: Pick<InboxRun, 'items'>): boolean {
 /** It had items and every one is resolved. */
 export function resolvedRun(run: Pick<InboxRun, 'items'>): boolean {
   return run.items.length > 0 && run.items.every((item) => item.resolvedAt)
+}
+
+/** Whether Resolve acts on this run: an open item of the person's, or an ended Worth a look / No report run not yet cleared. */
+export function canResolveRun(run: Pick<InboxRun, 'items' | 'state' | 'level'>): boolean {
+  if (openForPerson(run)) return true
+  if (openForBot(run) || resolvedRun(run)) return false
+  return run.state === 'done' && (!run.level || run.level === 'look')
 }
 
 // ── Notifications: the per-automation level filter (the old Tell me) ─────────────────────────────

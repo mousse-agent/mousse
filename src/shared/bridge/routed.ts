@@ -1149,6 +1149,8 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'deviceAccess.list': read('computer', [], KEYS),
   'deviceAccess.ends': read('computer', ['device', 'level', 'projects', 'remove'], KEYS, { required: ['device'] }),
   'deviceAccess.set': write('computer', ['device', 'level', 'projects', 'confirmed', 'clientRequestId'], KEYS, { required: ['device'] }),
+  'deviceAccess.setBots': write('computer', ['device', 'botIds', 'scope', 'clientRequestId'], KEYS, { required: ['device', 'botIds', 'scope'] }),
+  'deviceAccess.setBot': write('computer', ['botId', 'choice', 'clientRequestId'], KEYS, { required: ['botId', 'choice'] }),
   'deviceAccess.remove': write('computer', ['device', 'confirmed', 'clientRequestId'], KEYS, { required: ['device'] }),
   // What was done there from a device, less anything of a private thread (`deviceActivityOf`).
   'deviceAccess.activity': read('computer', ['device'], KEYS, { required: ['device'] }),

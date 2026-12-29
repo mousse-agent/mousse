@@ -174,6 +174,11 @@ export interface BotChatMessage {
   ask?: BotAskCard
   error?: BotError
   activationId?: string
+  /**
+   * How long the bot worked for this message: the measured time of the turns behind it, less their waits for the owner.
+   * What passed before and between those turns is not in it. Absent when the bot's computer has no record of them.
+   */
+  workedMs?: number
   /** Files: the owner's attachments, and pictures a tool handed the bot (kept in its files folder). */
   /**
    * `previewUrl`: the composer's picture of an image still being sent (this window only; never stored or sent).

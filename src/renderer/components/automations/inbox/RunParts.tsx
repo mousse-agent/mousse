@@ -103,8 +103,8 @@ export const LEVEL_VIEW: Record<RunLevel | 'none', { label: string; icon: ReactN
   none: { label: 'No report', icon: <MessageQuestion size={13} strokeWidth={2} aria-hidden="true" /> }
 }
 
-/** The bot a run's items are assigned to, by its automation's Who. */
+/** The bot a run's items are assigned to, by its automation's Who; omitted when no named bot is matched. */
 export function botNameOf(run: InboxRun, automation: AutomationItem | undefined): string | undefined {
   if (!run.botId) return undefined
-  return automation?.who.kind === 'bot' ? automation.who.name : 'Bot'
+  return automation?.who.kind === 'bot' ? automation.who.name : undefined
 }
