@@ -695,6 +695,8 @@ interface TurnExecutionOptions extends SenderDevice {
   origin?: TurnOrigin
   /** The scheduled occurrence this turn is; the scheduler hears when its run ends. */
   schedule?: ScheduledTurnRef
+  /** The job whose workflow command this is. The turn only starts the workflow, so it is not the occurrence (`schedule`). */
+  commandOf?: ChatMessage['scheduled']
   /** The agent that sent this turn's message (`thread_send`): the stored message says so. */
   agent?: AgentOrigin
   /** Its place in the queue when the turn cannot start now (`OrchestratorSendOptions.agentFirst`). */
@@ -852,6 +854,9 @@ export interface ScheduledTurnRef {
   occurrenceKey: string
   jobName?: string
 }
+
+/** What a job's prompt is stored with, so the thread never shows it as typed. */
+const jobMark = ({ jobId, jobName }: ScheduledJobIngress): NonNullable<ChatMessage['scheduled']> => ({ jobId, ...(jobName ? { jobName } : {}) })
 
 /** Runs a job's saved agent for one occurrence (`setScheduledAgentRunner`). */
 export type ScheduledAgentRunner = (input: {
@@ -1921,7 +1926,7 @@ export class OrchestratorService extends EventEmitter {
     }
   }
   /** A scheduled run's hidden first message; the plain [SILENT] notice when the inbox cannot say more. */
-  private scheduledNotice(scheduled: ScheduledTurnRef): string {
+  private scheduledNotice(scheduled: NonNullable<ChatMessage['scheduled']>): string {
     try {
       return this.automationRunHooks?.notice(scheduled.jobId, scheduled.jobName) ?? SCHEDULED_SILENT_NOTICE
     } catch {
@@ -16526,7 +16531,7 @@ export class OrchestratorService extends EventEmitter {
     mode?: ChatMode,
     workflowRun?: WorkflowChatRun,
     subagentNotice?: SubagentNoticeItem[],
-    scheduled?: ScheduledTurnRef,
+    scheduled?: ChatMessage['scheduled'],
     approvalNote?: string,
     agent?: AgentOrigin,
     backgroundNotice?: BackgroundTaskNoticeItem[],
@@ -16565,7 +16570,7 @@ export class OrchestratorService extends EventEmitter {
       : null
     // A scheduled run's agent reports with run_report (the levels, the automation's context and Tuning notes are in
     // this hidden message), or says "nothing new" with [SILENT]; the person never writes either.
-    const silentNotice: ChatMessage | null = scheduled && displayUserMessage
+    const silentNotice: ChatMessage | null = scheduled && !workflowRun && displayUserMessage
       ? { id: uuidv4(), role: 'user', content: this.scheduledNotice(scheduled), timestamp: new Date().toISOString(), hidden: true }
       : null
     const said = spoken && displayUserMessage && !agent && !scheduled && runId !== undefined
@@ -18136,7 +18141,7 @@ export class OrchestratorService extends EventEmitter {
     request: NormalizedOrchestratorSendRequest,
     turnAbort: AbortController,
     onAccepted: () => void,
-    opts?: { runId?: string; queueItemId?: string; claimOwnerToken?: string; externalSignal?: AbortSignal; onTurnSettled?: (aborted: boolean) => void; onUserInputAccepted?: () => void }
+    opts?: { runId?: string; queueItemId?: string; claimOwnerToken?: string; commandOf?: ChatMessage['scheduled']; externalSignal?: AbortSignal; onTurnSettled?: (aborted: boolean) => void; onUserInputAccepted?: () => void }
   ): Promise<OrchestratorResponse> {
     if (!this.workflowChat) throw new Error('Workflow command execution is unavailable')
     const turn: ActiveTurnControl = { abort: turnAbort }
@@ -18169,7 +18174,7 @@ export class OrchestratorService extends EventEmitter {
       })
       if (!saved) {
         this.touchUserActivityAndNotify(session.threadId)
-        this.acceptTurnUserInput(session, request.content, undefined, true, opts?.runId, opts?.queueItemId, request.mode, run, undefined, undefined, undefined, undefined, undefined, undefined, opts?.claimOwnerToken)
+        this.acceptTurnUserInput(session, request.content, undefined, true, opts?.runId, opts?.queueItemId, request.mode, run, undefined, opts?.commandOf, undefined, undefined, undefined, undefined, opts?.claimOwnerToken)
       }
       onAccepted()
       this.notifyUserInputAccepted(session.threadId, opts?.onUserInputAccepted)
@@ -21219,6 +21224,7 @@ export class OrchestratorService extends EventEmitter {
             source: 'schedule',
             starter: ingress.starter,
             requestId: scheduleWorkflowInvocationId(ingress),
+            commandOf: jobMark(ingress),
             threadId: workflowThreadId,
             signal: this.lifecycle.signal,
             terminalOnly: ingress.resumeWaiting === true,
@@ -21426,7 +21432,7 @@ export class OrchestratorService extends EventEmitter {
     const at = new Date().toISOString()
     this.scheduledTurnThreads.add(threadId)
     try {
-      this.recordAgentDefinitionMessages(threadId, [{ id: `${runId}:user`, role: 'user', content: ask, timestamp: at, turnId: runId }])
+      this.recordAgentDefinitionMessages(threadId, [{ id: `${runId}:user`, role: 'user', content: ask, timestamp: at, turnId: runId, scheduled: jobMark(ingress) }])
       const run = await runner({ definitionId, threadId, workspaceRoot, prompt: ask, runId, starter: ingress.starter, signal: this.lifecycle.signal })
       const text = run.text.trim()
       const silent = run.status === 'completed' && (text === '[SILENT]' || text.startsWith('[SILENT]'))
@@ -21694,6 +21700,7 @@ export class OrchestratorService extends EventEmitter {
     starter: Starter
     sentFrom?: Thread['sentFrom']
     requestId?: string
+    commandOf?: ChatMessage['scheduled']
     threadId?: string
     signal: AbortSignal
     session?: ThreadSession
@@ -21728,6 +21735,7 @@ export class OrchestratorService extends EventEmitter {
         {
           source: input.source,
           sentFrom: input.sentFrom,
+          commandOf: input.commandOf,
           externalSignal: input.signal,
           admissionHeld: input.admissionHeld,
           onUserInputAccepted: input.onUserInputAccepted

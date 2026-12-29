@@ -978,6 +978,8 @@ describe('scheduled jobs run as turns', () => {
       expect((await runToEnd(w, job)).threadId).toBe(second.threadId)
       expect(second.threadId).not.toBe(first.threadId)
       expect(asked).toEqual(['write the report', expect.stringMatching(/Your last results:\n\n.*: Report 1\./), 'write the report'])
+      // Its prompts are the job's, not something the person typed.
+      expect(w.orch.getMessages(second.threadId!).map((message) => message.scheduled?.jobName)).toEqual(['Report', undefined, 'Report', undefined])
     })
 
     it('is where a workflow starts too; one that starts anew each run goes back to the thread it waits in', () => {
