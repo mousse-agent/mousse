@@ -1,11 +1,31 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { getPath, mergeNotes, setPath, workingTreeFingerprint } from '../scripts/work-lib.mjs'
 
 describe('output digesting', () => {
+  it('sees an edit of the same length made in the second the file was staged', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fingerprint-test-'))
+    try {
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+      const file = join(dir, 'a.txt')
+      const second = new Date(Math.floor(Date.now() / 1000) * 1000 - 10_000)
+      git('init', '-q')
+      git('config', 'user.name', 'T'); git('config', 'user.email', 't@example.invalid'); git('config', 'commit.gpgsign', 'false')
+      // This time can't be set, and would give the edit away once the test itself crosses a second.
+      git('config', 'core.trustctime', 'false')
+      writeFileSync(file, 'one\n'); utimesSync(file, second, second)
+      git('add', 'a.txt'); git('commit', '-qm', 'init')
+      writeFileSync(file, 'two\n'); utimesSync(file, second, second)
+      utimesSync(join(dir, '.git', 'index'), second, second)
+      expect(workingTreeFingerprint(dir).dirty).toBe(true)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('fingerprints the exact working-tree contents, and survives a commit of the same contents', () => {
     const dir = mkdtempSync(join(tmpdir(), 'fingerprint-test-'))
     try {
