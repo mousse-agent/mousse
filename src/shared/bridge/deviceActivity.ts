@@ -340,6 +340,8 @@ const PHRASES: Record<string, Phrase> = {
   'providers.instances.respondSignIn': PROVIDER_SIGN_IN,
   'providers.instances.signOut': PROVIDER_SIGN_IN,
   'deviceAccess.set': DEVICE_ACCESS,
+  'deviceAccess.setBots': DEVICE_ACCESS,
+  'deviceAccess.setBot': DEVICE_ACCESS,
   'deviceAccess.remove': DEVICE_REMOVE,
   'devices.way': DEVICE_WAY,
   'devices.answer': DEVICE_ANSWER,

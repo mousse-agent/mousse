@@ -121,6 +121,7 @@ export class BridgeProfileService {
     this.peers = options.peers ?? new PeerDirectory({ net, engine: () => undefined })
     const reach = createBotReach({
       privacy: services.botPrivacy,
+      deviceKey: (node) => services.netEngine?.deviceKey(node as NodeId) ?? node,
       full: (node) => isFull(node as NodeId),
       devices: () => this.peers.accountDevices(),
       changes: [
@@ -404,19 +405,20 @@ export class BridgeProfileService {
     }
     const recheckViews = (): void => views.recheck(false)
     services.personalBots?.events.on('changed', recheckViews)
+    const devicesChanged = (): void =>
+      void services.events.emit({
+        channel: 'protocol:event',
+        data: { type: 'ui.notify', data: { kind: 'net-engine', profileId: services.profileId } }
+      })
     const offViews = [
       reach.onChange(() => {
         views.recheck(true)
         // A held reply may name a bot its device no longer reaches: it asks again, checked anew.
         routes.pages.dropAll()
       }),
-      // Every window of this computer reads its devices again, whoever changed one.
-      devices.onChange(() =>
-        services.events.emit({
-          channel: 'protocol:event',
-          data: { type: 'ui.notify', data: { kind: 'net-engine', profileId: services.profileId } }
-        })
-      )
+      // Every window of this computer reads its devices again, whoever changed one or a bot it uses.
+      devices.onChange(devicesChanged),
+      services.botPrivacy.onChange(devicesChanged)
     ]
     this.disposers.add(() => {
       for (const off of offViews) off()
