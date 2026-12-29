@@ -961,6 +961,60 @@ it('does not ask twice after the model failed, says so, and answers the next men
   expect(await stateOf(responders, botId)).toBe('ready')
 })
 
+it('sends several messages of one answer in order, each once and as a reply to the mention', async () => {
+  think = async () => 'one\n[NEXT MESSAGE]\n\ntwo\n  [NEXT MESSAGE]  \nthree [NEXT MESSAGE] still three\n[NEXT MESSAGE]\n'
+  const responders = open()
+  const { botId } = await responders.save(change())
+  group.mention(botId, ANN, 'q')
+  await settled()
+  expect(group.texts()).toEqual(['one', 'two', 'three [NEXT MESSAGE] still three'])
+  const sent = group.asked.filter(({ op }) => op === 'groups.bots.reply').map(({ input }) => input)
+  expect(new Set(sent.map(({ opId }) => opId)).size).toBe(3)
+  expect(new Set(sent.map(({ replyTo }) => replyTo))).toEqual(new Set([hex(1001)]))
+  expect(requests).toHaveLength(1)
+})
+
+it('goes on after a restart with the messages that are not there yet', async () => {
+  think = async () => 'one\n[NEXT MESSAGE]\ntwo\n[NEXT MESSAGE]\nthree'
+  const responders = open()
+  const { botId } = await responders.save(change())
+  group.before = (op) => {
+    if (op === 'groups.bots.reply' && group.posted.size === 1) throw no('unavailable')
+  }
+  group.mention(botId, ANN, 'q')
+  await settled()
+  expect(group.texts()).toEqual(['one'])
+  responders.stop()
+  group.before = () => undefined
+  const sent = group.count('groups.bots.reply')
+  open()
+  await settled()
+  expect(group.texts()).toEqual(['one', 'two', 'three'])
+  expect(group.count('groups.bots.reply') - sent).toBe(2)
+  expect(requests).toHaveLength(1)
+})
+
+it.each(['the person may no longer ask', 'the Group changed'])('sends none of the messages left when %s', async (why) => {
+  think = async () => 'one\n[NEXT MESSAGE]\ntwo\n[NEXT MESSAGE]\nthree'
+  const responders = open()
+  const { botId } = await responders.save(change())
+  group.after = (op) => {
+    if (op !== 'groups.bots.reply') return
+    group.after = () => undefined
+    if (why === 'the Group changed') group.changed()
+    else group.granted.delete(ANN)
+  }
+  group.mention(botId, ANN, 'q')
+  await settled()
+  expect(group.texts()).toEqual(['one'])
+  // It is done with that mention, and answers the next one.
+  group.granted.add(ANN)
+  think = async (text) => `answer to ${text}`
+  group.mention(botId, ANN, 'next')
+  await settled()
+  expect(group.texts()).toEqual(['one', 'answer to next'])
+})
+
 it('keeps a mention until its model can be used again', async () => {
   const responders = open()
   const { botId } = await responders.save(change())
