@@ -15,9 +15,6 @@ import { useAppStore } from '../../src/renderer/stores/appStore'
 import { useGitPullRequestStore } from '../../src/renderer/stores/pullRequestStore'
 import { plainPullRequest } from '../fixtures/pullRequestFacts'
 
-// Diffs take their colours from a worker, which there is none of here.
-vi.mock('@pierre/diffs/worker/worker.js?worker', () => ({ default: class { addEventListener() {} postMessage() {} terminate() {} } }))
-
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const initialApp = useAppStore.getInitialState()
@@ -65,6 +62,8 @@ function sampleDetail(identity: PullRequestIdentity, title: string): PullRequest
 }
 
 beforeEach(() => {
+  // Diffs take their colours from a worker, which there is none of here.
+  vi.stubGlobal('Worker', class { addEventListener() {} postMessage() {} terminate() {} })
   viewMock = vi.fn(async (identity: PullRequestIdentity) => sampleDetail(identity, `PR ${identity.number} in ${identity.nameWithOwner}`))
   openMock = vi.fn(() => null)
   vi.stubGlobal('open', openMock)
