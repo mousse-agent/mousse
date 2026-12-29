@@ -193,7 +193,7 @@ function Facts({ of, tools }: { of: HostPage; tools: HeaderTools }) {
           {page.closingIssues.map((issue) => <ReferenceLink key={issue.url} to={issue} repository={repository} icon={CircleDot} onOpenLink={onOpenLink} />)}
         </span>
       )}
-      {kind === 'issue' && page.pullRequests.length > 0 && (
+      {kind === 'issue' && page.pullRequests.length > 0 && page.stateReason !== 'not_planned' && (
         <span className="pr-head-links">
           <span className="pr-head-caption">{page.state === 'open' ? 'Closed by' : 'by'}</span>
           {page.pullRequests.map((pullRequest) => <ReferenceLink key={pullRequest.url} to={pullRequest} repository={repository} icon={GitPullRequest} onOpenLink={onOpenLink} />)}

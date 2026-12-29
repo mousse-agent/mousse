@@ -400,6 +400,15 @@
   flex-wrap: wrap;
 }
 
+/* Beside its icon at every width; the buttons go under it where there is no room. */
+.pr-ask-consent .pr-head-strip-text {
+  flex-basis: 280px;
+}
+
+.pr-ask-consent .pr-head-strip-text + .pr-panel-action {
+  margin-left: auto;
+}
+
 .pr-watch[data-on] {
   color: var(--accent);
 }
