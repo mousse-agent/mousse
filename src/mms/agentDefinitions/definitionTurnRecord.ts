@@ -26,6 +26,8 @@ export class DefinitionTurnRecord {
   }
 
   tool(event: StreamingLlmToolEvent): void {
+    // A call still being written has not run, and its request may yet be retried: the text before it stays open.
+    if (event.writing) return
     // Text streamed before a tool call is an assistant message of its own.
     if (event.phase === 'start') this.flush()
     if (event.phase !== 'complete' || event.kind === 'skill_loaded') return

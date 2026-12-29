@@ -491,6 +491,8 @@ export const PROTOCOL_METHODS = [
   'deviceAccess.list',
   'deviceAccess.ends',
   'deviceAccess.set',
+  'deviceAccess.setBots',
+  'deviceAccess.setBot',
   'deviceAccess.remove',
   'deviceAccess.activity',
   'deviceAccess.clearRules',

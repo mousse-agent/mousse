@@ -4,6 +4,7 @@
  * phone app ask and are told.
  */
 import type { AppletSubmission } from './applets'
+import type { BotLook } from './bots/personal/look'
 import { isId, type NodeId } from './net/ids'
 import type { ChatMessage, Project, Task, Thread, ThreadSearchResult } from './types'
 
@@ -132,6 +133,10 @@ export const ACCESS_METHODS = [
    * `confirmed: true` once somebody said so (`NEEDS_CONFIRM`).
    */
   'deviceAccess.set',
+  /** `{ device, botIds, scope }` → `AccessView`: of the bots in `scope`, a Full device can use those in `botIds`. No other bot changes. */
+  'deviceAccess.setBots',
+  /** `{ botId, choice }` → `AccessView`: which Full devices can reach one bot (`all` with optional `except`, or `chosen`). */
+  'deviceAccess.setBot',
   /** `{ device, level?, projects?, remove? }` → `AccessEnds`: what that would end. It changes nothing. */
   'deviceAccess.ends',
   /** `{ device, confirmed? }` → `AccessView`. Ends every pairing with the device. */
@@ -166,6 +171,22 @@ export interface AccessEnds {
   editors?: number
 }
 
+/** Per-bot sharing among devices that have Full on the bot's computer. */
+export type BotDeviceSharing =
+  | { mode: 'all'; except?: string[] }
+  | { mode: 'chosen'; nodes: string[] }
+
+/** One bot shown on Settings → Devices for a computer. */
+export interface DeviceBotSummary {
+  botId: string
+  name: string
+  look: BotLook
+  /** Shared with every device listed with Full, and those added later. */
+  every: boolean
+  /** Current sharing rule (local callers, or remote Full callers sanitized to listed devices). */
+  choice?: BotDeviceSharing
+}
+
 /** One computer or phone and what it may do, however many pairings there are with it. */
 export interface AccessRow extends Access {
   /** The id of one of its pairings, which every method here takes for all of them. */
@@ -185,12 +206,16 @@ export interface AccessRow extends Access {
   caller?: true
   /** Its removal started and has not finished: remove it again. */
   removing?: true
+  /** Which of `view.bots` this device can use (set when `level === 'full'`). */
+  bots?: { on: string[] }
 }
 
 export interface AccessView {
   devices: AccessRow[]
   /** The projects that can be ticked. `null` in a `ProjectScope` is the line for threads in no project. */
   tickable: Array<{ id: string; name: string }>
+  /** This computer's bots (for a remote caller, only those it reaches itself). */
+  bots?: DeviceBotSummary[]
 }
 
 /** The device a message was sent from, by the name whoever asks may be shown. */

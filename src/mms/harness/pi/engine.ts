@@ -409,6 +409,19 @@ function toolCallsOf(message: unknown): Array<{ id: string; name: string; argume
     .map((block) => ({ id: block.id, name: block.name, arguments: block.arguments }))
 }
 
+/** A call the model is writing. `args`: a `use_tool` call's arguments so far, until they name the tool it runs. */
+interface WritingCall { name: string; index: number; args?: string; useToolTarget?: string; chars: number; countAt: number }
+/** A call written for this long says how much of it is written, then again at most this often. */
+const WRITTEN_COUNT_AFTER_MS = 2_000
+const WRITTEN_COUNT_EVERY_MS = 500
+/** About how much text a token is: a provider says the real count only once the request ends. */
+const CHARS_PER_TOKEN = 4
+/** How far into a `use_tool` call's arguments its tool's name is looked for: it is written before the tool's own. */
+const TARGET_CHARS = 2_000
+
+/** One `message_update`; `id` and `toolName` come with a `toolcall_start`. */
+type PiStreamUpdate = { type: string; contentIndex: number; delta?: string; content?: string; id?: string; toolName?: string }
+
 function linesOf(text: unknown): number {
   return typeof text === 'string' && text ? text.split('\n').length : 0
 }
@@ -598,6 +611,8 @@ class PiTurn {
   progressed = false
   readonly startedAt = Date.now()
   readonly openTools = new Map<string, { name: string; mousse: boolean; useToolTarget?: string }>()
+  /** Calls the model is still writing, by id: shown from their first word, not announced or run (`openTools`) yet. */
+  readonly writing = new Map<string, WritingCall>()
   /** Pi file calls awaiting their success and truncation result, by call id. */
   readonly fileCalls = new Map<string, { completed(success: boolean, read?: BotFileReadResult): void }>()
   /** A bot's built-in calls with a `started` ledger row, by call id. */
@@ -2353,6 +2368,7 @@ export class PiRpcEngine implements ProviderAdapter {
     for (const [callId, tool] of turn.openTools)
       turn.sink.tool({ kind: tool.mousse ? 'mcp_tool_call' : 'build_tool_result', phase: 'complete', callId, title: `Tool ${tool.name}`, summary: 'Interrupted: the agent stopped.', details: [] })
     turn.openTools.clear()
+    this.closeWriting(turn)
     turn.episode.revoke()
     // A cut waiting for its settlement ends here: the process that would settle is gone, and its steers come back below.
     turn.opGen += 1
@@ -2467,11 +2483,14 @@ export class PiRpcEngine implements ProviderAdapter {
         return
       }
       case 'message_update':
-        return this.streamUpdate(turn, event.assistantMessageEvent as { type: string; contentIndex: number; delta?: string; content?: string } | undefined)
+        return this.streamUpdate(turn, event.assistantMessageEvent as PiStreamUpdate | undefined)
       case 'message_end': {
         const message = event.message as { role?: string; content?: unknown; usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; cacheWrite1h?: number; cost?: { total?: number } }; stopReason?: string; errorMessage?: string }
         if (message?.role !== 'assistant') return
         turn.replyOpen = false
+        // The calls it ends with run next; one it was still writing (it failed, or was aborted) never will.
+        const calls = message.stopReason === 'error' || message.stopReason === 'aborted' ? [] : toolCallsOf(message)
+        this.closeWriting(turn, new Set(calls.map((call) => call.id)))
         // Every attempt's usage, failed ones included: they can be billable.
         const usage = message.usage ?? {}
         const reported = { input: usage.input ?? 0, output: usage.output ?? 0, cacheRead: usage.cacheRead ?? 0, cacheWrite: usage.cacheWrite ?? 0 }
@@ -2510,7 +2529,6 @@ export class PiRpcEngine implements ProviderAdapter {
         // Counted once: the message's blocks are in `texts` now.
         turn.text = new Map()
         // The calls this message ends with are announced: Pi runs them next, and a person's steer waits for them.
-        const calls = toolCallsOf(message)
         if (calls.length) turn.stepTools = true
         for (const call of calls) this.toolStarted(thread, turn, call.id, call.name, call.arguments, true)
         return
@@ -2686,6 +2704,81 @@ export class PiRpcEngine implements ProviderAdapter {
     turn.announced.clear()
   }
 
+  /**
+   * The model starts writing a call (`toolcall_start`). Its arguments can take minutes (an applet's whole page), so its
+   * row opens now. The reply above stays open: a retried request writes it again.
+   */
+  private toolWriting(turn: PiTurn, index: number, callId: string | undefined, name: string | undefined): void {
+    // Some providers send the id or the name later: the row then opens when the call is announced.
+    if (!callId || !name || turn.writing.has(callId) || turn.openTools.has(callId)) return
+    const mousse = !Object.hasOwn(BUILTIN_CLASSES, name)
+    const call: WritingCall = { name, index, chars: 0, countAt: Date.now() + WRITTEN_COUNT_AFTER_MS, ...(mousse && mousseToolOfName(name) === USE_TOOL ? { args: '' } : {}) }
+    turn.writing.set(callId, call)
+    this.showWriting(turn, callId, call)
+  }
+
+  /**
+   * More of a call's arguments (`toolcall_delta`): a long one says how much is written, and a `use_tool` row which tool
+   * it runs once they name it.
+   */
+  private argumentsWriting(turn: PiTurn, index: number, delta: string): void {
+    for (const [callId, call] of turn.writing) {
+      if (call.index !== index) continue
+      call.chars += delta.length
+      this.countWriting(turn, callId, call)
+      if (call.args === undefined) return
+      call.args += delta
+      const target = useToolTargetOf({ tool: /^\s*\{\s*"tool"\s*:\s*"([\w.-]+)"/.exec(call.args)?.[1] })
+      if (target) call.useToolTarget = target
+      else if (call.args.length < TARGET_CHARS) return
+      delete call.args
+      if (target) this.showWriting(turn, callId, call)
+      return
+    }
+  }
+
+  private countWriting(turn: PiTurn, callId: string, call: WritingCall): void {
+    const now = Date.now()
+    if (now < call.countAt) return
+    call.countAt = now + WRITTEN_COUNT_EVERY_MS
+    const { name, useToolTarget } = call
+    turn.sink.tool(toolRowsOf(turn).apply({
+      kind: Object.hasOwn(BUILTIN_CLASSES, name) ? 'build_tool_call' : 'mcp_tool_call',
+      phase: 'update', writing: true, callId, title: `Tool ${name}`, summary: '', details: [],
+      activity: { writtenTokens: Math.ceil(call.chars / CHARS_PER_TOKEN) }
+    }, { toolName: name, ...(useToolTarget ? { useToolTarget } : {}) }))
+  }
+
+  private showWriting(turn: PiTurn, callId: string, { name, useToolTarget }: WritingCall): void {
+    const mousse = !Object.hasOwn(BUILTIN_CLASSES, name)
+    const shown = (hidesCatalogue(turn) ? useToolTarget : undefined) ?? name
+    turn.sink.tool(toolRowsOf(turn).apply({
+      kind: mousse ? 'mcp_tool_call' : 'build_tool_call',
+      phase: 'start',
+      writing: true,
+      callId,
+      title: `Tool ${shown}`,
+      summary: mousse ? shown : 'Called a local project tool (Pi coding agent).',
+      details: [`Tool: ${shown}`]
+    }, { toolName: name, ...(useToolTarget ? { useToolTarget } : {}) }))
+  }
+
+  /** Ends the rows of calls whose writing stopped, but for those in `kept`. */
+  private closeWriting(turn: PiTurn, kept: ReadonlySet<string> = new Set()): void {
+    const interruptedBy = turn.phase === 'stopping' || turn.input.signal.aborted ? 'stop' : 'no_result'
+    for (const [callId, { name, useToolTarget }] of turn.writing) {
+      if (kept.has(callId)) continue
+      turn.writing.delete(callId)
+      const shown = (hidesCatalogue(turn) ? useToolTarget : undefined) ?? name
+      const summary = 'Not run: the agent stopped before this call was written.'
+      turn.sink.tool(toolRowsOf(turn).apply({
+        kind: Object.hasOwn(BUILTIN_CLASSES, name) ? 'build_tool_result' : 'mcp_tool_call',
+        phase: 'complete', writing: true, callId, title: `Tool ${shown}`, summary, details: [`Tool: ${shown}`],
+        activity: { status: 'interrupted', interruptedBy, summary }
+      }, { toolName: name, ...(useToolTarget ? { useToolTarget } : {}) }))
+    }
+  }
+
   /** A compaction whose end never came is over (a new step started, or the prompt settled): a steer waits no more. */
   private compactionOver(turn: PiTurn): void {
     if (!turn.compacting) return
@@ -2695,7 +2788,8 @@ export class PiRpcEngine implements ProviderAdapter {
 
   /**
    * A tool call starts: announced at the end of the assistant message that holds it (`announced`), or run
-   * (`tool_execution_start`). Its row opens once, at the first of the two, so a person's steer waits from there.
+   * (`tool_execution_start`). It opens once, at the first of the two, so a person's steer waits from there; a row shown
+   * while the call was written (`toolWriting`) is filled in then.
    */
   private toolStarted(thread: PiThreadProcess, turn: PiTurn, callId: string, name: string, args: unknown, announced: boolean): void {
     const mousse = !Object.hasOwn(BUILTIN_CLASSES, name)
@@ -2704,6 +2798,7 @@ export class PiRpcEngine implements ProviderAdapter {
       turn.announced.delete(callId)
     }
     if (turn.openTools.has(callId)) return
+    turn.writing.delete(callId)
     if (announced) turn.announced.add(callId)
     // A bot's use_tool keeps the tool it runs, so its end is held as that call too.
     const useToolTarget = mousse && mousseToolOfName(name) === USE_TOOL ? useToolTargetOf(args) : undefined
@@ -3042,7 +3137,7 @@ export class PiRpcEngine implements ProviderAdapter {
     logWarn('PiRpcEngine', 'a steer could not be handed back; it runs before the next queued message', error, { instanceId: this.options.instanceId, threadId: thread.threadId })
   }
 
-  private streamUpdate(turn: PiTurn, update: { type: string; contentIndex: number; delta?: string; content?: string } | undefined): void {
+  private streamUpdate(turn: PiTurn, update: PiStreamUpdate | undefined): void {
     if (!update) return
     const { sink } = turn
     turn.progress()
@@ -3066,6 +3161,10 @@ export class PiRpcEngine implements ProviderAdapter {
       case 'thinking_end':
         turn.thinking = update.content ?? turn.thinking
         return sink.thinking({ phase: 'complete', content: turn.thinking })
+      case 'toolcall_start':
+        return this.toolWriting(turn, update.contentIndex, update.id, update.toolName)
+      case 'toolcall_delta':
+        return this.argumentsWriting(turn, update.contentIndex, update.delta ?? '')
       default:
         return
     }

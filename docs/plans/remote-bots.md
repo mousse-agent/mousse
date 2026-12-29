@@ -47,7 +47,7 @@ A setting on each device's row in Settings → Devices on the computer that hold
 
 ### Who sees a bot
 
-Replaced by `docs/plans/access-by-device.md`: a bot is private, and seen on its own computer only, or it is seen by every device with Full there. There is no list of devices per bot. For any other device a private bot is not there: in no list, and every call answers as for a bot that does not exist.
+Replaced by `docs/plans/access-by-device.md`: a bot is seen only by devices with Full on its computer, and by the ones it is shared with (`docs/bots.md`, Which devices see a bot). For any other device the bot is not there: in no list, and every call answers as for a bot that does not exist.
 
 ## The shape
 

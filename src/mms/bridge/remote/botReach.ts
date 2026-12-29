@@ -47,15 +47,18 @@ function accountDelegations(
 
 /**
  * The one test of who sees which bot here from another device: `full`, whether the device has Full here, and
- * whether the bot is private. `devices`: the account's other devices, when they can be read. Each of `changes` may fire
+ * whether the bot is shared with it. `devices`: the account's other devices, when they can be read. Each of `changes` may fire
  * for more than this (a connection that came or went): `onChange` is called only when one of these did change.
  */
 export function createBotReach(options: {
-  privacy: Pick<BotPrivacyStore, 'private' | 'none' | 'standing'>
+  privacy: Pick<BotPrivacyStore, 'allows' | 'none' | 'standing'>
+  /** The key of the device a pairing is with: a bot is shared with a device, not with one pairing. */
+  deviceKey?(node: string): string
   full(node: string): boolean
   devices(): readonly string[] | undefined
   changes: Array<(listener: () => void) => () => void>
 }): BotReachPort & { close(): void } {
+  const allows = (botId: string, node: string): boolean => options.privacy.allows(botId, options.deviceKey?.(node) ?? node)
   const listeners = new Set<() => void>()
   /** All that decides who sees what, or undefined when it can't be read: then anything may have changed. */
   const standing = (): string | undefined => {
@@ -80,13 +83,13 @@ export function createBotReach(options: {
     }
   }
   const offs = options.changes.map((subscribe) => subscribe(changed))
-  const canReach = (botId: string, node: string): boolean => options.full(node) && !options.privacy.private(botId)
+  const canReach = (botId: string, node: string): boolean => options.full(node) && allows(botId, node)
   return {
     canReach,
     stillReaches: (botId, node) => options.devices()?.includes(node) !== false && canReach(botId, node),
     hiddenFor: (reader) => {
       if (reader === undefined || !options.full(reader)) return () => true
-      return options.privacy.none() ? undefined : (botId) => options.privacy.private(botId)
+      return options.privacy.none() ? undefined : (botId) => !allows(botId, reader)
     },
     onChange: (listener) => {
       listeners.add(listener)
