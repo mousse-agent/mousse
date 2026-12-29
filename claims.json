@@ -15,35 +15,6 @@
       "expiresAt": "2026-12-28T14:48:00.209Z"
     },
     {
-      "task": "pr-tab-basics",
-      "session": "pc-0db3bc-24660b",
-      "machine": "pc-0db3bc",
-      "branch": "pr-tab-basics",
-      "paths": [
-        "src/renderer/components/PullRequestPanel.tsx",
-        "src/renderer/components/PullRequestMarkdown.tsx",
-        "src/renderer/components/pullRequestPanel.css",
-        "src/renderer/stores/pullRequestStore.ts",
-        "src/mms/git/GitHubCodeHost.ts",
-        "src/renderer/utils/chatLinks.ts"
-      ],
-      "claimedAt": "2026-12-29T11:52:48.541Z",
-      "expiresAt": "2026-12-29T13:52:48.541Z"
-    },
-    {
-      "task": "quick-actions-leftovers",
-      "session": "pc-0db3bc-3e7df4",
-      "machine": "pc-0db3bc",
-      "branch": "quick-actions-leftovers",
-      "paths": [
-        "src/renderer/lib/executeQuickAction.ts",
-        "src/renderer/components/OrchestratorChat.tsx",
-        "src/renderer/components/sideCard/ActionsSection.tsx"
-      ],
-      "claimedAt": "2026-12-28T10:39:33.411Z",
-      "expiresAt": "2026-12-28T12:39:33.411Z"
-    },
-    {
       "task": "remote-device-requests",
       "session": "pc-0db3bc-6d3761",
       "machine": "pc-0db3bc",
