@@ -150,7 +150,7 @@ class FakeGroup {
       }
       case 'groups.files.read': {
         const row = this.feed.find((one) => one.messageId === input.messageId && one.channelId === input.channelId)
-        if (!row || !this.help.memberIds.includes(ME)) throw no('access_denied')
+        if (!row || !this.help.memberIds.includes(ME) || !this.help.botIds.includes(input.botId)) throw no('access_denied')
         const bytes = this.bytes[input.index]!
         const at = Number(input.offset)
         const data = bytes.subarray(at, at + 4)
@@ -1550,6 +1550,7 @@ it('never tells the bot the line that stands in for files as words of the person
 
 it.each<[string, (botId: string) => void]>([
   ['the person who asked left while its files were read', () => (group.members.delete(ANN), group.changed())],
+  ['the bot was taken out of the channel while its files were read', (botId) => void (group.help.botIds = group.help.botIds.filter((id) => id !== botId))],
   ['its files are others than were asked about', () => void (group.feed.at(-1)!.files![0]!.sha256 = 'f'.repeat(64))]
 ])('asks the model nothing when %s', async (_, happens) => {
   const responders = open()

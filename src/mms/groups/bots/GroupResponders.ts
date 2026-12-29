@@ -1019,10 +1019,10 @@ export class GroupResponders {
       reply = fitted(await untilStopped((async () => {
         const settings = { ...settingsOf(run.kept), instructions: permit.instructions ?? run.kept.instructions }
         if (!files) return this.deps.models.reply(settings, text, signal)
-        // Read with the owner's own access, which the server checks for each piece, and only while the answer is allowed.
+        // The server checks for each piece that the bot, not only its owner, reads the channel. Only while the answer is allowed.
         const guard: GroupSendGuard = { still: () => !signal.aborted && permit.still() }
         const question = await questionWithFiles(mention.fallback ? '' : text, files, async (index, offset) => {
-          const read: unknown = await this.deps.groups.managed('groups.files.read', { groupId: run.kept.groupId, channelId, messageId, index, offset }, guard)
+          const read: unknown = await this.deps.groups.managed('groups.files.read', { groupId: run.kept.groupId, botId: run.kept.botId, channelId, messageId, index, offset }, guard)
           if (!validFileBytes(read, offset)) throw refusal('unavailable')
           return read
         }, (images) => this.deps.models.pictures?.(settings, images) === true, signal)
