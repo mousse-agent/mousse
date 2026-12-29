@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { GroupPermissionCalls, PhoneBotState } from '../../../shared/groupPermissions'
+import type { GroupComputerWireAddRequest } from '../../../shared/groupsComputerPersonal'
 import { DomainRpcError, type BridgeCaller } from '../../protocol/domainRegistry'
 import { digest as inputDigest } from '../abilities/inputs'
 import { GroupPersonalBots, type PersonalAdmission, type PersonalCatalogue } from '../abilities/personal'
@@ -16,6 +17,7 @@ export interface ComputerEvidence {
   computer: string
   profileId: string
   login: string
+  spaceId: string
   groupId: string
   memberId: string
   stay: string
@@ -83,10 +85,11 @@ export function computerAuthority(caller: BridgeCaller, read: () => ComputerEvid
     try { e = read() } catch { unavailable() }
     if (!e || e.kind !== 'computer' || e.node !== caller.node || e.user !== caller.user) unavailable()
     // Domain-separated from phone requests so a computer and phone can never share a journal slot or binding.
+    // Bind to cross-device spaceId (not B's per-device groupId handle) so retries stay identical.
     const deviceId = sha('groups-computer-device-v1', e.computer, e.device)
     const binding = sha('groups-computer-request-v1', deviceId, e.profileId, e.node, e.user,
-      e.pairing, e.login, e.groupId, e.memberId, e.stay, e.signer)
-    return { deviceId, binding, groupId: e.groupId, memberId: e.memberId, stay: e.stay }
+      e.pairing, e.login, e.spaceId, e.memberId, e.stay, e.signer)
+    return { deviceId, binding, spaceId: e.spaceId, groupId: e.groupId, memberId: e.memberId, stay: e.stay }
   }
   const initial = current()
   function verify() {
@@ -126,8 +129,8 @@ export async function computerPersonalRequest(
   const { caller, agent, lifetime } = connection
   check(validComputerProposal(method, raw) && !lifetime.aborted)
   const auth = computerAuthority(caller, () => lifetime.aborted ? undefined : connection.evidence(), agent)
-  const request = structuredClone(raw) as { groupId: string }
-  check(request.groupId === auth.groupId)
+  const request = structuredClone(raw) as { spaceId: string }
+  check(request.spaceId === auth.spaceId)
 
   return auth.run(async () => {
     if (method === 'groups.computer.personal.list') {
@@ -135,21 +138,25 @@ export async function computerPersonalRequest(
       auth.check()
       verifyCatalogue(auth, snapshot)
       const choices = GroupPersonalBots.choices(snapshot, auth.groupId)
-      // Keep local installation account labels on this computer.
-      for (const ability of choices.template.abilities)
+      // Keep B's per-device groupId and local installation account labels off the wire.
+      const { groupId: _localGroupId, ...template } = choices.template
+      for (const ability of template.abilities)
         for (const resource of ability.scope ?? []) if (resource.tool) delete resource.tool.account
       // Only explicitly private bots are hidden (`BotPrivacyStore.private`); per-device sharing is not required.
       // `choices` (not `GroupPersonalBots.list`) also ensures `joinedElsewhere` stays desktop-only.
       const bots = choices.bots.filter(bot => connection.botAllowed(bot.mousseBotId))
       auth.check()
-      return { ...choices, bots }
+      return { ...choices, template, bots }
     }
 
     check(method === 'groups.computer.personal.add')
-    const input = request as AddInput
-    check(connection.botAllowed(input.mousseBotId))
-    const requestDigest = inputDigest({ binding: auth.binding, opId: input.opId, input })
-    const flightKey = `${auth.binding}:${input.opId}`
+    const wireAdd = request as GroupComputerWireAddRequest
+    check(connection.botAllowed(wireAdd.mousseBotId))
+    // Rewrite spaceId -> B's local groupId before admission & journal; bind digest to spaceId + caller binding.
+    const { spaceId, ...rest } = wireAdd
+    const input: AddInput = { ...rest, groupId: auth.groupId }
+    const requestDigest = inputDigest({ binding: auth.binding, spaceId, opId: wireAdd.opId, input: wireAdd })
+    const flightKey = `${auth.binding}:${wireAdd.opId}`
     const existing = inFlight?.get(flightKey)
     if (existing) {
       if (existing.digest !== requestDigest)

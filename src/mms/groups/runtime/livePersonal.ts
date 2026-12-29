@@ -314,14 +314,14 @@ export async function livePersonal(live: Live, profile: PersonalProfile) {
       }
     }, method, raw)
   }
-  async function computer(peer: ComputerPeer, method: string, raw: unknown, inFlight?: Map<string, ComputerFlight>) {
+  async function computer(peer: ComputerPeer, spaceId: string, method: string, raw: unknown, inFlight?: Map<string, ComputerFlight>) {
     check(phoneOps.every(op => methods.includes(op)), 'not_available')
     const signal = AbortSignal.any([lifetime, peer.lifetime])
     const evidence = () => {
       const trusted = peer.evidence()
       if (!trusted || signal.aborted || !current()) return
       return { ...trusted, node: peer.caller.node, user: peer.caller.user, kind: 'computer',
-        profileId, login: initial.epoch, groupId, memberId, stay, signer: initial.owner }
+        profileId, login: initial.epoch, spaceId, groupId, memberId, stay, signer: initial.owner }
     }
     const auth = computerAuthority(peer.caller, evidence, peer.agent)
     const botAllowed = (botId: string) => {

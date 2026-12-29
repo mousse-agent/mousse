@@ -722,14 +722,17 @@ export class GroupService {
   async computerRequest(method: string, raw: unknown, peer: ComputerPeer) {
     if (!validComputerProposal(method, raw) || peer.agent !== false ||
         peer.caller.starter !== peer.caller.node || peer.lifetime.aborted || !peer.evidence()) throw failure('not_available')
-    const input = structuredClone(raw) as { groupId: string }
-    const { groupId } = input
-    // Never open, join, auto-bind or enroll the Group on B as a side effect of list or add. A Group this computer only
-    // discovered is not joined yet. A joined one needs no window open on it: the session below works without a watch,
-    // as responders use it, and it never enrolls (only `groups.open` and `groups.info` do).
-    if (this.discoveredIds.has(groupId)) {
+    const input = structuredClone(raw) as { spaceId: string }
+    const { spaceId } = input
+    // Never open, join, auto-bind or enroll the Group on B as a side effect of list or add. Resolve the cross-device
+    // spaceId to B's own per-device joined Group handle via a bounded non-enrolling list read.
+    const resolved = await this.resolveGroupBySpace(spaceId, peer.lifetime)
+    if (peer.lifetime.aborted || !peer.evidence()) throw failure('not_available')
+    if (resolved.kind === 'discovered') {
       throw new DomainRpcError('not_in_group', 'This computer is still joining this Group.', { joining: true })
     }
+    if (resolved.kind !== 'joined') throw failure('not_in_group')
+    const { groupId } = resolved
     let session
     try {
       session = await this.permissionSession(groupId, peer.lifetime)
@@ -747,7 +750,54 @@ export class GroupService {
     const owner = await this.liveOwner(groupId, session, reader.lifetime)
     if (peer.lifetime.aborted || !peer.evidence()) throw failure('not_available')
     if (!owner) throw failure('not_in_group')
-    return owner.computer(peer, method, input, this.computerAdds)
+    return owner.computer(peer, spaceId, method, input, this.computerAdds)
+  }
+
+  private async readGroupsListPage(cursor: string | undefined, signal: AbortSignal): Promise<GroupCalls['groups.list'][1]> {
+    if (this.disposed || signal.aborted) throw failure()
+    for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait, signal)
+    const input = cursor ? { cursor } : {}
+    const session = this.connect()
+    const valid = (value: unknown): value is GroupCalls['groups.list'][1] => validReply('groups.list', input, value, false)
+    const cancel = () => session.stop()
+    signal.addEventListener('abort', cancel)
+    try {
+      return await this.passing(session, 'groups.list', input, false, valid)
+    } finally {
+      signal.removeEventListener('abort', cancel)
+    }
+  }
+
+  /**
+   * Resolves a cross-device `spaceId` to B's own joined Group handle without invoking `listFilter` (which triggers
+   * `joinListed`), opening, or enrolling any Group. Bounded page count with a cursor cycle guard.
+   */
+  private async resolveGroupBySpace(
+    spaceId: string,
+    signal: AbortSignal
+  ): Promise<{ kind: 'joined'; groupId: string } | { kind: 'discovered' } | { kind: 'none' }> {
+    const MAX_PAGES = 16
+    const seen = new Set<string>()
+    let cursor: string | undefined
+    let sawDiscovered = false
+    for (let i = 0; i < MAX_PAGES; i++) {
+      const page = await this.readGroupsListPage(cursor, signal)
+      if (this.disposed || signal.aborted) throw failure('not_available')
+      for (const group of page.groups) {
+        const groupSpace = group.spaceId ?? this.spaceLookup?.(group.groupId)
+        if (groupSpace !== spaceId) continue
+        if (group.discovered || this.discoveredIds.has(group.groupId)) {
+          sawDiscovered = true
+          continue
+        }
+        if (group.unreachable || group.joinedId) continue
+        return { kind: 'joined', groupId: group.groupId }
+      }
+      cursor = page.next
+      if (!cursor || seen.has(cursor)) break
+      seen.add(cursor)
+    }
+    return sawDiscovered ? { kind: 'discovered' } : { kind: 'none' }
   }
 
   async liveOwner(groupId: string, session: {
@@ -863,6 +913,12 @@ export class GroupService {
   /** Which Groups of a list page this service answers with. */
   setListFilter(filter: (groups: GroupSummary[]) => GroupSummary[]) {
     this.listFilter = filter
+  }
+
+  private spaceLookup?: (groupId: string) => string | undefined
+  /** Read-only mapping from this device's joined Group handle to its cross-device Space ID. */
+  setSpaceLookup(lookup: (groupId: string) => string | undefined) {
+    this.spaceLookup = lookup
   }
 
   private gate?: () => Promise<void> | undefined

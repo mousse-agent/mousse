@@ -79,6 +79,7 @@ export async function readIssuers(transport: Pick<SpacesTransport, 'post'>): Pro
 
 /** What the broker needs from the chat Group client. */
 export type ManagedChild = Pick<GroupService, 'managed' | 'listed' | 'setPassBroker' | 'setListFilter' | 'setGate' | 'retire' | 'stale' | 'relist' | 'call'> &
+  Partial<Pick<GroupService, 'setSpaceLookup'>> &
   Partial<Pick<GroupService, 'mayWorkNow'>>
 
 /** One hosted creation. Only public values: the device key stays in the child. */
@@ -214,6 +215,7 @@ export class ManagedHosted {
       }
     }, () => this.currentGen())
     child.setListFilter((groups) => this.offered(groups))
+    child.setSpaceLookup?.((groupId) => this.spaces.get(groupId))
     child.setGate(() => this.settle())
   }
 
