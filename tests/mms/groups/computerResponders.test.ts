@@ -102,11 +102,13 @@ it('changes a bot it runs with its own name and people, and takes neither from t
   expect(await service.request(CHANGE, { ...wire, botId, ...edit }, peer)).toEqual(MADE)
   expect(responders.save).toHaveBeenCalledWith({
     ...place, groupId: id('d'), account: 'me', botId, name: 'River', allowed: kept.allowed, followUp: kept.followUp, ...edit
-  }, expect.any(Function))
+  }, expect.any(Function), false)
+  await service.request(CHANGE, { ...wire, botId, ...edit, resume: true }, peer)
+  expect(responders.save.mock.lastCall!.slice(1)).toEqual([expect.any(Function), true])
   await expect(service.request(CHANGE, { ...wire, botId: id('9'), ...edit }, peer)).rejects.toMatchObject({ code: 'not_found' })
   for (const more of [{ name: 'Other' }, { allowed: [id('9')] }, { everyone: true }])
     await expect(service.request(CHANGE, { ...wire, botId, ...edit, ...more }, peer)).rejects.toMatchObject({ code: 'invalid_params' })
-  expect(responders.save).toHaveBeenCalledTimes(1)
+  expect(responders.save).toHaveBeenCalledTimes(2)
 })
 
 it('changes and tells nothing when access ends while it looks for the bot', async () => {
@@ -275,6 +277,9 @@ it('changes and pauses a bot only on the computer that runs it, and keeps a lost
   await expect(service.save({ ...asked, node: 'office' })).rejects.toMatchObject({ code: 'id_conflict' })
   expect(await service.save(asked)).toEqual(MADE)
   expect(send.mock.calls).toEqual([0, 1].map(() => ['studio', CHANGE, { ...wire, botId: MADE.botId, ...edit }, { deadlineMs: 60_000 }]))
+  await service.save({ ...asked, opId: id('8'), resume: true })
+  expect(send).toHaveBeenLastCalledWith('studio', CHANGE, { ...wire, botId: MADE.botId, ...edit, opId: id('8'), resume: true }, expect.anything())
+  await expect(service.save({ ...change, node: 'studio', resume: true })).rejects.toMatchObject({ code: 'invalid_params' })
   // An answer about another bot says nothing of this one.
   send.mockResolvedValueOnce(ok({ botId: id('9') }))
   await expect(service.save({ ...asked, opId: id('7') })).rejects.toMatchObject({ code: 'outcome_uncertain' })

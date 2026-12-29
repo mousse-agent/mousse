@@ -31,17 +31,17 @@ export const canAddBot = ({ channel }: GroupView) =>
  * Saves whose answer never came. The next try sends the very same request, so one bot is never made twice. By account and
  * place, so what somebody wrote is never shown to who signs in next.
  */
-type Sent = ResponderChange & { node?: string }
+type Sent = ResponderChange & { node?: string; resume?: true }
 const unanswered = new Map<string, Sent>()
 const slot = (account: string, place: ResponderPlace, botId = '') =>
   JSON.stringify([account, place.groupId, place.channelId, place.memberId, botId])
 
 export type SaveOutcome = 'saved' | 'closed' | { error: string; unanswered: boolean }
-/** Where a new bot is made: for whom, and on which other computer (left out: this one). */
-export type SaveOn = { account: string; node?: string; name?: string }
+/** Where a new bot is made: for whom, and on which other computer (left out: this one). `resume`: it is known to be paused there. */
+export type SaveOn = { account: string; node?: string; name?: string; resume?: true }
 /** Where a bot that is there is changed: on the computer that runs it. */
 export const runsOn = (bot: Responder, account: string): SaveOn | undefined =>
-  bot.computer && { account, node: bot.computer.id, name: bot.computer.name }
+  bot.computer && { account, node: bot.computer.id, name: bot.computer.name, ...(bot.state === 'paused' ? { resume: true as const } : {}) }
 
 /** The service said what became of a save. Anything else (a timeout, a lost connection) leaves it unknown. */
 const answered = (code?: string) => settled(code) || code === 'update_required' || code === 'not_found'
@@ -138,7 +138,7 @@ export function useGroupResponders(view: GroupView) {
       opId: crypto.randomUUID().replaceAll('-', ''),
       expectedRevision: revision,
       account,
-      ...(on?.node ? { node: on.node } : {})
+      ...(on?.node ? { node: on.node, ...(on.resume ? { resume: on.resume } : {}) } : {})
     }
     unanswered.set(key, change)
     let refused: string | undefined

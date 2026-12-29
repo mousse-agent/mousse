@@ -442,9 +442,10 @@ export class GroupResponders {
    * and kept here, and starts to listen behind it (`connecting`); a changed one once it listens or
    * could not yet. An `opId` stands for one request: repeated, also after a lost answer or a restart, it answers with the
    * same bot and changes nothing that was done since. A new request goes on with a bot that was never finished.
-   * `allowed`: whether whoever asks still may, checked before each step.
+   * `allowed`: whether whoever asks still may, checked before each step. `resumes`: whether it may turn on a paused bot.
+   * Another computer may not know of the pause yet, also of one that comes while this is on its way.
    */
-  async save(input: ResponderChange, allowed: () => boolean = () => true): Promise<ResponderCalls['groups.responders.save'][1]> {
+  async save(input: ResponderChange, allowed: () => boolean = () => true, resumes = true): Promise<ResponderCalls['groups.responders.save'][1]> {
     if (!validChange(input) || !input.allowed.includes(input.memberId)) throw refusal('invalid_params')
     const change = structuredClone(input)
     const { still: mine } = this.mine(change.account)
@@ -453,7 +454,7 @@ export class GroupResponders {
     if (botId && this.runs.has(botId)) this.open.set(botId, (this.open.get(botId) ?? new Map<string, string>()).set(opId, requestOf(change)))
     // One at a time in a channel: the next one sees the bot this one makes.
     const at = operation(change.groupId, change.channelId)
-    const done = (this.saving.get(at) ?? Promise.resolve()).then(() => this.apply(change, still))
+    const done = (this.saving.get(at) ?? Promise.resolve()).then(() => this.apply(change, still, resumes))
     const last = done.then(
       () => undefined,
       () => undefined
@@ -487,7 +488,7 @@ export class GroupResponders {
 
   // ---------- making a bot ----------
 
-  private async apply(change: ResponderChange, still: () => boolean): Promise<{ botId: string }> {
+  private async apply(change: ResponderChange, still: () => boolean, resumes: boolean): Promise<{ botId: string }> {
     if (!still()) throw refusal('unavailable')
     const { opId } = change
     const here = [...this.runs.values()].filter((run) => !run.kept.personal && isAt(run.kept, change))
@@ -515,6 +516,7 @@ export class GroupResponders {
       begun = this.unanswered(change)
     }
     if (made && before && !made.kept.unfinished) return { botId: made.kept.botId }
+    if (made && !resumes && !made.kept.enabled && !made.kept.unfinished) throw refusal('stale_revision')
     if (!this.offered(change)) throw refusal('unsupported')
     if (!before && info.revision !== change.expectedRevision) throw refusal('stale_revision')
     if (channel.adminsOnly || !channel.memberIds.includes(change.memberId)) throw refusal('access_denied')
