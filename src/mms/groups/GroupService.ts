@@ -223,8 +223,7 @@ function hello(value: unknown): value is { version: typeof PIPE_VERSION; capabil
   // Keep unknown operation names in the child's list. Windows get only the operations they can use.
   return (
     Array.isArray(caps) &&
-    // Private operations and proof capabilities share this bounded list with chat and roles.
-    caps.length <= 128 &&
+    // Any number of them: a client that offers more is not refused for it. The pipe's frame and its parts bound the reply.
     new Set(caps).size === caps.length &&
     caps.every((cap) => typeof cap === 'string' && cap.length <= 64 && /^groups(?:\.[a-z][a-z0-9_]*)+$/u.test(cap))
   )
