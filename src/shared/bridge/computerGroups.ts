@@ -11,3 +11,13 @@ export type ComputerGroupMethod = (typeof COMPUTER_GROUP_METHODS)[number]
 export const COMPUTER_GROUP_VERSIONS: Readonly<Record<string, number>> = Object.freeze(
   Object.fromEntries(COMPUTER_GROUP_METHODS.map((method) => [method, 1]))
 )
+
+/**
+ * Setting up a new Group bot that this computer will run, asked by the same computers but only with Full access: it runs
+ * on this computer's own models. The Group is named by `spaceId`, since each computer has its own `groupId` for it.
+ */
+export const COMPUTER_RESPONDER_METHODS = ['groups.computer.responders.choices', 'groups.computer.responders.save'] as const
+export type ComputerResponderMethod = (typeof COMPUTER_RESPONDER_METHODS)[number]
+export const COMPUTER_RESPONDER_VERSIONS: Readonly<Record<string, number>> = Object.freeze(
+  Object.fromEntries(COMPUTER_RESPONDER_METHODS.map((method) => [method, 1]))
+)
