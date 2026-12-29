@@ -1880,6 +1880,20 @@ export class GroupService {
     }
   }
 
+  /** Active watch object for this Group, for verifying watch identity across a renewal. */
+  activeWatch(groupId: string): object | undefined {
+    const watch = this.watches.get(groupId)
+    if (this.disposed || !watch || watch.session !== this.session || watch.leaving) return undefined
+    return watch
+  }
+
+  /** True while `watch` is still this Group's watch on the active session and renewing or replacing. */
+  isWatchRenewing(groupId: string, watch: object): boolean {
+    const current = this.watches.get(groupId)
+    return !this.disposed && !!current && current === watch && current.session === this.session &&
+      !current.leaving && Boolean(current.renewing || current.replacing)
+  }
+
   /** Bind the authenticated owner stream independently of calendar availability.
    * A replacement must also revoke calls holding the previous port. */
   async bindPersonalOwner(port: PersonalManagementPort) {

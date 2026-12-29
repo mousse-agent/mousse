@@ -300,17 +300,25 @@ it('says what a new bot can run on without a word to the server, and soon also w
   await expect(responders.choices()).rejects.toMatchObject({ code: 'unavailable' })
 })
 
-it.each([[GENERAL, 4], [HELP, 6]])('makes a bot in %s with %i questions to the client, never two at a time', async (channelId, questions) => {
+const MAKES = ['groups.info', 'groups.channels.info', 'groups.bots.register', 'groups.bots.list']
+it.each([
+  ['#general', GENERAL, MAKES],
+  ['another channel', HELP, [...MAKES, 'groups.channels.info', 'groups.channels.update']]
+])('makes a bot in %s with no more questions than it needs, never two at a time', async (_, channelId, questions) => {
   const responders = open()
-  let asked = 0, waiting = 0, most = 0
-  group.before = async () => {
-    asked++
+  const asked: string[] = []
+  let waiting = 0, most = 0
+  group.before = async (op) => {
+    asked.push(op)
     most = Math.max(most, ++waiting)
     await new Promise((resolve) => setImmediate(resolve))
     waiting--
   }
   await saveOnly(responders, change({ channelId }))
-  expect([asked, most]).toEqual([questions, 1])
+  // The bot may already have begun to listen behind the save: it reads the Group again first.
+  expect(asked.slice(0, questions.length)).toEqual(questions)
+  expect(asked.slice(questions.length).filter((op) => op !== 'groups.info')).toEqual([])
+  expect(most).toBe(1)
 })
 
 it('lists bots that are not set up here without two questions to the client at a time', async () => {
