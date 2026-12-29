@@ -100,10 +100,11 @@ export function ForkedReviewCardView({ card, now, reply, inheritedProvider, onOp
   const elapsed = cardElapsedLabel(card, now);
   const label = (card.forkedFrom && forkedReviewLabel(card.forkedFrom, snapshots)) || null;
   const running = isCardRunning(card);
-  const failed = !running && card.state !== "done" && card.error;
+  // Why it failed, without the code in front.
+  const failed = !running && card.state !== "done" && card.error?.replace(/^\[[a-z0-9_.-]+\]\s*/i, "");
   // The row's own line: while it runs, what it is doing (unless a state worth reading says more); else what it said.
   const runningText = card.forkedFrom?.origin === "agent" ? AGENT_FORK_RUNNING_TEXT : REVIEW_RUNNING_TEXT;
-  const line = running && !cardStateNote(card) ? runningText : failed ? card.error : reply ? lastResultText([{ role: "assistant", content: reply }]) : null;
+  const line = running && !cardStateNote(card) ? runningText : failed || (reply ? lastResultText([{ role: "assistant", content: reply }]) : null);
   const expandable = Boolean(reply) && card.state === "done" && card.latest && !card.continued;
   const shown = expandable && open;
   const capped = Boolean(reply && reply.length > REVIEW_INLINE_CHARS);
