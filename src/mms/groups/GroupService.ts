@@ -668,7 +668,6 @@ const TERMINAL_DENIAL_CODES = new Set([
   'not_linked',
   'not_plus'
 ])
-const IDLE_PASS_QUEUE_LIMIT = 16
 /** Not advertised to windows: MMS ends a client watch nobody shows any more, when the client offers this. */
 const GROUP_UNWATCH = 'groups.unwatch'
 /** A client with this reads bots' looks in `groups.info`. Mousse itself never sets one. */
@@ -1481,7 +1480,6 @@ export class GroupService {
       entry = { chain: Promise.resolve(), pending: 0 }
       this.passQueues.set(session, entry)
     }
-    if (entry.pending >= IDLE_PASS_QUEUE_LIMIT) return
     entry.pending++
     const run = async () => {
       try {

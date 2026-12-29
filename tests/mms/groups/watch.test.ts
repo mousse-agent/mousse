@@ -378,6 +378,28 @@ describe('groups.watch', () => {
     await groups.close()
   })
 
+  it('answers every idle pass.needed of a burst far above the old 16, one at a time and in order', async () => {
+    const { child, groups } = await started()
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const supplied: string[] = []
+    groups.setPassBroker(async ([event]) => {
+      supplied.push(event!.devicePublicKey)
+      if (supplied.length === 1) await held
+    })
+    await watched(child, groups, [])
+    const keys = Array.from({ length: 40 }, (_, i) => '04' + i.toString(16).padStart(2, '0').repeat(64))
+    for (const devicePublicKey of keys) child.receive({ ev: 'pass.needed', purpose: 'open', groupId, spaceId: groupId, devicePublicKey })
+    await tick()
+    // The broker still has the first: the others wait their turn, none is dropped.
+    expect(supplied).toEqual(keys.slice(0, 1))
+    release()
+    for (let i = 0; i < 50; i++) await tick()
+    expect(supplied).toEqual(keys)
+    expect(child.kill).not.toHaveBeenCalled()
+    await groups.close()
+  })
+
   it('swallows a broker failure on an idle pass.needed without killing the client', async () => {
     const { child, groups } = await started()
     const broker = vi.fn(async () => {
