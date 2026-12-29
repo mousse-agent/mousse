@@ -2048,6 +2048,8 @@ it('shows a message at once, with only a clock on it until its delivery is confi
     [...host.querySelectorAll('.bot-you')].map((row) => {
       const copy = row.cloneNode(true) as HTMLElement
       copy.querySelector('.bot-bubble-sending')?.remove()
+      // It can be replied to only once the server has it, and keeps its place until then.
+      copy.querySelector('[data-reply-action]')!.removeAttribute('disabled')
       return copy.innerHTML
     })
   expect(clocks()).toEqual([true, true, true])
@@ -6044,6 +6046,21 @@ it.each([[36, true], [90, false]])('while a channel is open, %i missed messages 
   expect(find('Show latest')).toBeUndefined()
 })
 
+it('joins as many missed messages when pages are short, as those with many files are', async () => {
+  let head = 3
+  const { open, push } = profileClient(['groups.history'], [], {
+    watch: true, kept: async () => kept(rows(1, 3)),
+    history: async ({ before }: { before: string }) => pageOf(rows(Math.max(1, Number(before) - 2), Number(before) - 1), { head: String(head) })
+  })
+  open.mockImplementation(serves(() => head))
+  await openDesign()
+  await settle()
+  head = 39
+  await push({ groupId: 'atlas', channelId: 'design', reason: 'message', head: '39' })
+  await settle()
+  expect(shown()).toEqual(range(1, 39))
+})
+
 it.each<[string, Parameters<typeof serves>, number[]]>([
   ['what retention removed since', [() => 3, 2], [3]],
   ['what a restored server no longer has', [() => 2], [1, 2]]
@@ -6538,6 +6555,74 @@ it('keeps a new choice made while the same words are being saved as plain text',
   await click('Send message')
   await settle()
   expect(send.mock.calls.map(([m]) => [m.text, m.mentions])).toEqual([['@Notes ', []], ['@Notes ', ['notes']]])
+})
+
+const replyingTo = () => host.querySelector('.composer-reply-text')?.textContent
+const replyTo = (index: number) => act(async () => [...host.querySelectorAll<HTMLButtonElement>('button[aria-label="Reply"]')][index]!.click())
+
+// A reply is part of its draft. Lost silently it would send an answer to nothing, and left behind it would quote the wrong message.
+it('sends what it replies to with the words, and keeps both while the message could not be kept', async () => {
+  const mms = keeper()
+  const { send } = design({ keeper: mms, hosted: hostedBy(() => 'mina') })
+  await openDesign()
+  await settle()
+  await typeMessage('Half a thought')
+  await replyTo(0)
+  const first = replyingTo()!
+  expect(first).toBeTruthy()
+  expect(box()).toBe('Half a thought')
+  await typeMessage('')
+  expect(replyingTo()).toBe(first)
+  // A reply without words of its own says nothing.
+  expect(button('Send message').disabled).toBe(true)
+  mms.state.refuse = 'storage_unavailable'
+  await composeMessage('Yes')
+  await settle()
+  expect([box(), replyingTo()]).toEqual(['Yes', first])
+  mms.state.refuse = undefined
+  await click('Send message')
+  await settle()
+  expect(send.mock.calls.map(([m]) => m.text)).toEqual([`> ${first}\n\nYes`])
+  expect(mms.saves[1]!.clientMessageId).toBe(mms.saves[0]!.clientMessageId)
+  expect([box(), replyingTo()]).toEqual(['', undefined])
+  expect([...host.querySelectorAll('.sent-quote-text')].map((quote) => quote.textContent)).toEqual([first])
+})
+
+it('leaves a reply picked while the last one is being saved for the next message', async () => {
+  const mms = keeper()
+  const { send } = design({ keeper: mms, hosted: hostedBy(() => 'mina') })
+  await openDesign()
+  await settle()
+  const saved = held<void>()
+  mms.state.before = (method) => (method === 'groups.unsent.save' ? saved.promise : Promise.resolve())
+  await replyTo(0)
+  const first = replyingTo()!
+  await composeMessage('Yes')
+  await replyTo(1)
+  const second = replyingTo()!
+  expect(second).not.toBe(first)
+  await saved.release()
+  await settle()
+  expect(send.mock.calls.map(([m]) => m.text)).toEqual([`> ${first}\n\nYes`])
+  expect([box(), replyingTo()]).toEqual(['', second])
+})
+
+it('keeps a reply in its own channel, until it is cancelled', async () => {
+  const mms = keeper()
+  design({ keeper: mms, hosted: hostedBy(() => 'mina') })
+  await openDesign()
+  await settle()
+  await replyTo(0)
+  const first = replyingTo()!
+  await click('Open #general')
+  await settle()
+  expect(replyingTo()).toBeUndefined()
+  await click('Open #design')
+  await settle()
+  expect(replyingTo()).toBe(first)
+  await typeMessage('Stays')
+  await click('Cancel reply')
+  expect([box(), replyingTo()]).toEqual(['Stays', undefined])
 })
 
 it('empties the box only once the message is kept, keeps what is typed meanwhile, and takes a second press for none', async () => {
@@ -8787,12 +8872,16 @@ it('takes the text box away when only admins may post after a change', async () 
   api.group.myMemberId = 'jo'
   api.group.role = 'member'
   const { push } = await writing()
+  await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Reply"]')!.click())
+  expect(host.querySelector('.composer-reply')).not.toBeNull()
   await api['groups.channels.posting']({ groupId: 'atlas', channelId: 'design', opId: 'elsewhere', expectedRevision: api.group.revision, adminsOnly: true })
   await push(revised())
   await settle()
   expect(host.textContent).toContain('Only admins can post')
   expect(document.body.querySelector('textarea')).toBeNull()
   expect(host.textContent).toContain('Notes for design')
+  // The reply went with the words: neither waits for the right to come back.
+  expect(useGroupsStore.getState().chat!.store.getState().drafts.size).toBe(0)
 })
 
 /** A server on which making or revoking an invitation is a new revision of the Group, told to every window at once. */

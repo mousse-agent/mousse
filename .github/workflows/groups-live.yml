@@ -1,8 +1,9 @@
 name: Groups live check
 
 # The built desktop app, the pinned Groups client and the server of the same mousse-spaces commit, used together: what
-# people do with permissions (scripts/groups-bench/live-check.mjs), and a private server that freshly installed apps don't
-# know (trust-check.mjs). Everything runs on the runner itself with made-up people. It needs no secret, publishes nothing
+# people do with permissions (scripts/groups-bench/live-check.mjs), a private server that freshly installed apps don't
+# know (trust-check.mjs), reactions and files (content-check.mjs), and scrolling back in a long channel
+# (history-check.mjs). Everything runs on the runner itself with made-up people. It needs no secret, publishes nothing
 # and reaches no Mousse service.
 on:
   pull_request:
@@ -80,6 +81,15 @@ jobs:
         with:
           node-version: '24.20.0'
           cache: npm
+      # Before the long build: without a keyring the app keeps no file and starts no added bot.
+      - name: Start a keyring of the run's own
+        run: |
+          for attempt in 1 2 3 4; do
+            sudo apt-get update --error-on=any && sudo apt-get install --yes --no-install-recommends dbus gnome-keyring libsecret-tools && break
+            [ "$attempt" = 4 ] && exit 1
+            sleep $((attempt * 30))
+          done
+          node scripts/groups-bench/keyring-check.mjs
       - name: Use the asked commit of mousse-spaces
         if: inputs.spaces
         env:
@@ -144,11 +154,15 @@ jobs:
           failed=0
           check live || failed=1
           wait "$trust" || failed=1
+          # Scrolling back, beside reactions and files. The latter says so and passes where the Groups client has none yet.
+          check history & history=$!
+          check content || failed=1
+          wait "$history" || failed=1
           exit "$failed"
       - name: Say what held
         if: always()
         run: |
-          { echo '```'; cat "$RUNNER_TEMP/groups-live/contract.txt" "$RUNNER_TEMP/groups-live/live.txt" "$RUNNER_TEMP/groups-live/trust.txt" 2>/dev/null || echo 'It did not get to the check.'; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo '```'; cat "$RUNNER_TEMP/groups-live/contract.txt" "$RUNNER_TEMP/groups-live/live.txt" "$RUNNER_TEMP/groups-live/trust.txt" "$RUNNER_TEMP/groups-live/content.txt" "$RUNNER_TEMP/groups-live/history.txt" 2>/dev/null || echo 'It did not get to the check.'; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
