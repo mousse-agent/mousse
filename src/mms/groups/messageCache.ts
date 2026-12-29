@@ -6,14 +6,15 @@ import { validCached } from './validation'
 
 /**
  * One channel's file. `meta`: read with message details, so bots' messages are told apart from their owners'. `days`:
- * the Group's retention, 0 for none. `seen`: when this computer first read the messages from each sequence on.
+ * the Group's retention, 0 for none. `seen`: when this computer first read the messages from each sequence on, the
+ * earliest of them at `at` and the latest at `last`. Those before the first mark are past their time, or were removed.
  */
 export type CachedChannel = GroupCachedPage & {
   v: 1
   meta: boolean
   days: number
   keptUntil: number
-  seen: { from: string; at: number }[]
+  seen: { from: string; at: number; last: number }[]
 }
 type Access = { memberId: string; channels: ReadonlySet<string>; info?: GroupInfo }
 
@@ -45,6 +46,8 @@ export class GroupMessageCache {
   /** The Groups of a listing still being read, by the cursor of its next page. */
   private readonly listings = new Map<string, { started: number; seen: Set<string> }>()
   private started = 0
+  /** How far the messages of a channel are past their time, or were removed: no answer brings those back. */
+  private readonly over = new Map<string, bigint>()
   /** `undefined`: signed in, but the account is not known yet, so nothing on disk is read or written. */
   private account: string | undefined = LOCAL
   /** Mousse ID said who is signed in. Until then another account's files are left alone, and not read. */
@@ -88,7 +91,8 @@ export class GroupMessageCache {
       return null
     }
     const left = this.expire(entry)
-    if (!left) return null
+    // The copy here can go before it is certain that every message is past its time.
+    if (!left || (!left.messages.length && !left.floor)) return null
     const { v: _v, meta: _meta, days: _days, keptUntil: _keptUntil, seen: _seen, ...page } = left
     return structuredClone({ ...page, ...people(access.info ?? left, left.messages) })
   }
@@ -221,16 +225,19 @@ export class GroupMessageCache {
     const { groupId, channelId } = page
     const access = this.access.get(groupId)
     if (!access?.channels.has(channelId)) return
-    const known = this.load().get(keyOf(groupId, channelId))
+    const id = keyOf(groupId, channelId)
+    const stored = this.load().get(id)
+    const known = stored && this.expire(stored)
     const same = known && known.meta === meta && known.myMemberId === access.memberId ? known : undefined
     // An older page alone would leave out what came after it.
-    if (older && !same) return
+    if (older && !same?.messages.length) return
     const joined = same && (older ? joinGroupHistory(page, same) : joinGroupHistory(same, page))
     if (older && !joined) return
     const history = joined ?? { head: page.head, ...(page.floor ? { floor: page.floor } : {}), messages: page.messages }
-    const messages = fitted(history.messages)
+    const gone = this.raise(id, BigInt(history.floor ?? '0'))
+    const messages = fitted(history.messages.filter((m) => BigInt(m.sequence) > gone))
     const now = this.now()
-    const next: CachedChannel = {
+    const whole: CachedChannel = {
       v: 1,
       groupId,
       channelId,
@@ -238,12 +245,14 @@ export class GroupMessageCache {
       meta,
       days: access.info?.retentionDays ?? same?.days ?? 0,
       keptUntil: now + KEEP_DAYS * DAY_MS,
-      seen: seenSince(same, history.head, now),
+      seen: seenAfter(seenSince(same, history.head, now, !!same && startedAnew(same, page)), gone),
       head: history.head,
       ...(history.floor ? { floor: history.floor } : {}),
       ...people(access.info ?? same, messages),
       messages
     }
+    // An older page can bring messages whose copy here already went.
+    const next = within(whole, now) ?? whole
     // The server removed more. This answer reaches one window; another may still show those, also when they are not kept
     // here any more.
     if (same && BigInt(history.floor ?? '0') > BigInt(same.floor ?? '0'))
@@ -269,16 +278,31 @@ export class GroupMessageCache {
     if (this.account) this.vault.write(this.account, id, JSON.stringify(entry))
   }
 
-  /** What of a channel is still within its time, and that alone is kept: `undefined` when nothing is. */
+  /**
+   * What of a channel is still within its time, and that alone is kept: `undefined` when nothing is. The windows are told
+   * only of messages that are certainly past it: they can show ones not kept here, and the copy here goes when in doubt.
+   */
   private expire(entry: CachedChannel): CachedChannel | undefined {
-    const left = within(entry, this.now())
+    const now = this.now()
+    const left = within(entry, now)
     if (left === entry) return left
-    if (left) this.save(left)
-    else this.drop(entry.groupId, entry.channelId)
     const { groupId, channelId } = entry
-    // By the time, not by what is kept here: a window can show older messages than these that are still within it.
-    this.onForgotten({ groupId, channelId, ...(left ? { before: left.seen[0].from } : {}) })
+    if (left) this.save(left)
+    else this.drop(groupId, channelId)
+    const before = pastBefore(entry, now)
+    if (before !== undefined) this.raise(keyOf(groupId, channelId), BigInt(before) - 1n)
+    // One nobody opened for long is not watched any more, so all of it goes, whatever its time.
+    if (!left) this.onForgotten({ groupId, channelId, ...(allPast(entry, now) ? { before } : {}) })
+    else if (before !== undefined) this.onForgotten({ groupId, channelId, before })
     return left
+  }
+
+  /** Messages up to this sequence are gone for good. Answers how far that is now. */
+  private raise(id: string, upTo: bigint): bigint {
+    const known = this.over.get(id) ?? 0n
+    if (upTo <= known) return known
+    this.over.set(id, upTo)
+    return upTo
   }
 
   private drop(groupId: string, channelId: string): void {
@@ -295,7 +319,12 @@ export class GroupMessageCache {
   private load(): Map<string, CachedChannel> {
     if (this.entries) return this.entries
     const entries = (this.entries = new Map<string, CachedChannel>())
-    if (this.stored) for (const entry of this.readVault()) entries.set(keyOf(entry.groupId, entry.channelId), entry)
+    if (this.stored)
+      for (const entry of this.readVault()) {
+        const id = keyOf(entry.groupId, entry.channelId)
+        entries.set(id, entry)
+        this.raise(id, BigInt(entry.seen[0].from) - 1n)
+      }
     return entries
   }
 
@@ -319,19 +348,27 @@ function parsed(text: string): unknown {
   }
 }
 
+const isPast = (entry: CachedChannel, read: number, now: number) => !!entry.days && read + entry.days * DAY_MS <= now
+const allPast = (entry: CachedChannel, now: number) => entry.seen.every((mark) => isPast(entry, mark.last, now))
+
+/** The first sequence that may still be within its time: every message before it was read longer ago than that. */
+function pastBefore(entry: CachedChannel, now: number): string | undefined {
+  const first = entry.seen.findIndex((mark) => !isPast(entry, mark.last, now))
+  return first < 0 ? String(BigInt(entry.head) + 1n) : first ? entry.seen[first].from : undefined
+}
+
 /**
- * The messages this computer first read less than the Group's retention ago. The server sends no message times, so one
- * already old when first read is known to be past its time only by the next read (`floor`).
+ * The messages this computer first read less than the Group's retention ago, and the marks of all that may be. The
+ * server sends no message times, so one already old when first read is known to be past its time only by the next read
+ * (`floor`). Where a mark stands for messages read at several times, its copies go with the first of them.
  */
 function within(entry: CachedChannel, now: number): CachedChannel | undefined {
-  if (entry.keptUntil <= now) return undefined
-  if (!entry.days) return entry
-  const first = entry.seen.findIndex((mark) => mark.at + entry.days * DAY_MS > now)
-  if (first < 0) return undefined
-  if (first === 0) return entry
-  const from = BigInt(entry.seen[first].from)
-  const messages = entry.messages.filter((m) => BigInt(m.sequence) >= from)
-  return messages.length ? { ...entry, ...people(entry, messages), seen: entry.seen.slice(first), messages } : undefined
+  if (entry.keptUntil <= now || allPast(entry, now)) return undefined
+  const mark = entry.seen.findIndex(({ last }) => !isPast(entry, last, now))
+  const from = entry.seen.find(({ at }) => !isPast(entry, at, now))?.from
+  const messages = from === undefined ? [] : entry.messages.filter((m) => BigInt(m.sequence) >= BigInt(from))
+  if (!mark && messages.length === entry.messages.length) return entry
+  return { ...entry, ...people(entry, messages), seen: entry.seen.slice(mark), messages }
 }
 
 /** Kept low, so the marks never outgrow the messages. */
@@ -339,18 +376,48 @@ const SEEN_MARKS = 256
 
 /**
  * Marks messages after the ones kept before as read now, to the hour. Older pages are as old as what follows them. The
- * marks of messages no longer kept stay until their time is over: a window may still show those.
+ * marks of messages no longer kept stay until their time is over: a window may still show those. `anew`: the server may
+ * have given numbers from before to other messages, which are read now.
  */
-function seenSince(before: CachedChannel | undefined, head: string, now: number) {
-  if (!before) return [{ from: '0', at: now }]
-  const seen = [...before.seen]
-  if (BigInt(head) > BigInt(before.head) && now - seen.at(-1)!.at >= HOUR_MS)
-    seen.push({ from: String(BigInt(before.head) + 1n), at: now })
-  const marks = seen.filter((mark) => BigInt(mark.from) <= BigInt(head))
-  // Without the second one, its messages count from the first one's time: they go sooner, never later.
-  while (marks.length > SEEN_MARKS) marks.splice(1, 1)
-  // A server restored to before every message still marked: what it has is at least as old as those.
-  return marks.length ? marks : [{ from: '0', at: seen[0].at }]
+function seenSince(before: CachedChannel | undefined, head: string, now: number, anew: boolean) {
+  if (!before) return [{ from: '0', at: now, last: now }]
+  // The first one stays also when the server went back to before it: it says what is gone.
+  const marks = before.seen
+    .filter((mark, i) => !i || BigInt(mark.from) <= BigInt(head))
+    .map((mark) => (anew ? { ...mark, last: now } : mark))
+  if (BigInt(head) > BigInt(before.head)) {
+    const newest = marks.at(-1)!
+    const from = BigInt(before.head) + 1n
+    if (now - newest.at >= HOUR_MS && from > BigInt(newest.from)) marks.push({ from: String(from), at: now, last: now })
+    else marks[marks.length - 1] = { ...newest, last: now }
+  }
+  // Two that were read closest to each other become one, so it stands for as short a time as can be.
+  while (marks.length > SEEN_MARKS) {
+    const span = (i: number) => marks[i + 1].last - marks[i].at
+    let closest = 0
+    for (let i = 1; i < marks.length - 1; i++) if (span(i) < span(closest)) closest = i
+    marks.splice(closest, 2, { ...marks[closest], last: marks[closest + 1].last })
+  }
+  return marks
+}
+
+/** The first mark begins after what is gone, so that is known again after a restart. */
+function seenAfter(marks: CachedChannel['seen'], gone: bigint): CachedChannel['seen'] {
+  let first = 0
+  while (first + 1 < marks.length && BigInt(marks[first + 1].from) <= gone + 1n) first++
+  const rest = marks.slice(first)
+  return BigInt(rest[0].from) > gone || !gone ? rest : [{ ...rest[0], from: String(gone + 1n) }, ...rest.slice(1)]
+}
+
+/**
+ * Whether the server may have gone on differently from an earlier state, as one restored from a backup. A message that
+ * is still the same one shows that those before it are, too.
+ */
+function startedAnew(before: CachedChannel, page: GroupPage): boolean {
+  const ids = new Map(before.messages.map((m) => [m.sequence, m.messageId]))
+  if (page.messages.some((m) => ids.has(m.sequence) && ids.get(m.sequence) !== m.messageId)) return true
+  const last = page.messages.at(-1)
+  return BigInt(page.head) < BigInt(before.head) && (!last || ids.get(last.sequence) !== last.messageId)
 }
 
 /** Only the people and bots the messages name: the rest of the roster is not kept. */

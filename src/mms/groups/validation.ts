@@ -319,7 +319,7 @@ const cachedPage = exact(
     meta: flag,
     days: size,
     keptUntil: millis,
-    seen: (v) => Array.isArray(v) && v.length > 0 && list(exact({ from: count, at: millis }), 'from', 1024)(v),
+    seen: (v) => Array.isArray(v) && v.length > 0 && list(exact({ from: count, at: millis, last: millis }), 'from', 1024)(v),
     head: count,
     members: list(member, 'memberId', ANY),
     bots: list(bot, 'botId', ANY),
