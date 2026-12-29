@@ -69,7 +69,7 @@ describe.skipIf(!installed)('the staged mousse-spaces-client', () => {
   const localOnly = '4eeefc63b4be9b4b0a221bf229c575149687c7e18eda29d62f90978eff766783'
   const beforeDrafts = '8c65b19c73de713b6e7163f4175d1894c3ae39beaf4ab0e2646e183534fb0d68'
   // Files and reactions together, on a branch for checks only until they are approved.
-  const filesAndReactions = 'a0576c9e4a848a85769c59c0e8aa4fe7c1e141bf70e5009e24ae4fb8d4d453f7'
+  const filesAndReactions = '46707a67faa97cda27b3dc6cb155fe366c2ef2ec7b04cd973e3ab1e01e88b8ab'
   const countOf = (commit: string) => (commit === beforeDrafts ? 117 : commit === filesAndReactions ? 125 : 120)
   const workers = (commit: string) => [
     ...(commit === beforeDrafts ? [] : ['groups.approvals.draft.context', 'groups.approvals.draft.supply', 'groups.approvals.draft.fail']),
