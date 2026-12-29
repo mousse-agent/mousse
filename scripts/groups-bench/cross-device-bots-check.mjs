@@ -332,11 +332,19 @@ try {
     await Promise.all([desktopA.giveName('Mina'), desktopB.giveName('Mina')])
   })
 
-  let groupId
+  let spaceId, aGroupId, bGroupId
   await check('computer A signs in and creates Harbour Bakery', async () => {
     await desktopA.makeHostedGroup('Harbour Bakery', (code) => proxy.approve(code))
     const space = await plus.group()
-    groupId = space.id.toString('hex')
+    spaceId = space.id.toString('hex')
+    await until('computer A lists Harbour Bakery with spaceId', 30_000, async () => {
+      const res = await desktopA.request('groups.list', {}).catch(() => ({ groups: [] }))
+      const found = (res.groups ?? []).find((g) => g.spaceId === spaceId)
+      if (!found) return undefined
+      aGroupId = found.groupId
+      return found
+    })
+    note(`computer A group handle resolved (distinctFromSpaceId=${aGroupId !== spaceId})`)
   })
 
   let bNode
@@ -385,14 +393,17 @@ try {
     await desktopB.request('groups.hosted.sync', {}).catch(() => undefined)
     await until('computer B sees Harbour Bakery', 60_000, async () => {
       const res = await desktopB.request('groups.list', {}).catch(() => ({ groups: [] }))
-      const found = (res.groups ?? []).find((g) => g.name === 'Harbour Bakery')
+      const found = (res.groups ?? []).find((g) => g.spaceId === spaceId || g.name === 'Harbour Bakery')
       if (!found) await desktopB.request('groups.hosted.sync', {}).catch(() => undefined)
       return found || undefined
     })
     await desktopB.openChannel('Harbour Bakery', 'general')
     const bList = await desktopB.request('groups.list', {}).catch(() => ({ groups: [] }))
-    const bGroup = (bList.groups ?? []).find((g) => g.name === 'Harbour Bakery')
-    note(`computer B groups.list after openChannel: discovered=${bGroup?.discovered}`)
+    const bGroup = (bList.groups ?? []).find((g) => g.spaceId === spaceId || g.name === 'Harbour Bakery')
+    if (!bGroup?.groupId) throw new Failed('computer B did not list Harbour Bakery after openChannel')
+    bGroupId = bGroup.groupId
+    const bFeat = await desktopB.request('groups.features', { groupId: bGroupId }).catch((e) => ({ err: String(e?.code ?? e) }))
+    note(`computer B group handle resolved (distinctFromA=${bGroupId !== aGroupId} distinctFromSpaceId=${bGroupId !== spaceId} matchedSpaceId=${bGroup.spaceId === spaceId} discovered=${bGroup.discovered} features.private=${bFeat?.private} features.err=${bFeat?.err ?? ''})`)
   })
 
   await check('A creates a local bot and B creates Travel planner', async () => {
@@ -424,7 +435,7 @@ try {
     await desktopB.request('groups.list', {}).catch(() => undefined)
     let lastListLog = ''
     await until('groups.computers.bots.list on A returns Travel planner from B', 45_000, async () => {
-      const res = await desktopA.request('groups.computers.bots.list', { groupId, node: bNode })
+      const res = await desktopA.request('groups.computers.bots.list', { groupId: aGroupId, spaceId, node: bNode })
       const line = `groups.computers.bots.list state=${res.state} joining=${res.joining ?? ''} bots=${(res.bots ?? []).map((b) => b.name).join(',')}`
       if (line !== lastListLog) {
         note(line)
@@ -472,10 +483,15 @@ try {
     }).catch(() => 'timeout: ' + 'still waiting')
     await sleep(500)
     await picture('3-after-add')
-    const info = await desktopA.request('groups.info', { groupId }).catch(() => ({ bots: [] }))
-    const added = (info.bots ?? []).filter((b) => b.name === 'Travel planner')
-    note(`after-add outcome=${outcome} addedCount=${added.length}`)
-    return `${outcome}; addedCount=${added.length}`
+    const [aInfo, bInfo, consent] = await Promise.all([
+      desktopA.request('groups.info', { groupId: aGroupId }).catch(() => ({ bots: [] })),
+      desktopB.request('groups.info', { groupId: bGroupId }).catch(() => ({ bots: [] })),
+      desktopA.consentAnswers().catch(() => ({ confirmed: 0, cancelled: 0 }))
+    ])
+    const addedA = (aInfo.bots ?? []).filter((b) => b.name === 'Travel planner').length
+    const addedB = (bInfo.bots ?? []).filter((b) => b.name === 'Travel planner').length
+    note(`after-add outcome=${outcome} addedA=${addedA} addedB=${addedB} consentConfirmed=${consent.confirmed} consentCancelled=${consent.cancelled}`)
+    return `${outcome}; addedA=${addedA}; addedB=${addedB}`
   })
 } catch (error) {
   note(`stopped: ${error instanceof Error ? error.message : JSON.stringify(error)}`)
