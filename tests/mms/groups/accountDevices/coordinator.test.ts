@@ -12,6 +12,7 @@ import {
   TICKET,
   deferred,
   freshOk,
+  freshOkFor,
   setupCoordinator
 } from './helpers'
 
@@ -20,10 +21,10 @@ describe('AccountDeviceJoinCoordinator (failure, recovery, stale scope, key_chan
     vi.useFakeTimers()
     try {
       let attemptNumber = 0
-      const listFresh = vi.fn(async (): Promise<HelperFreshListReply> =>
+      const listFresh = vi.fn(async ({ fresh }: { readonly fresh: string }): Promise<HelperFreshListReply> =>
         attemptNumber === 1
           ? { state: 'unavailable', account: ACCOUNT_A, link: 1 }
-          : freshOk()
+          : freshOkFor(fresh)
       )
       const requestTicketChallenge = vi.fn(async () => ({
         challenge: ++attemptNumber === 1 ? CHALLENGE_1 : CHALLENGE_2,
@@ -75,7 +76,7 @@ describe('AccountDeviceJoinCoordinator (failure, recovery, stale scope, key_chan
       })
       expect(listFresh).toHaveBeenNthCalledWith(2, { fresh: CHALLENGE_2 })
       expect(redeemDeviceTicket).toHaveBeenCalledTimes(1)
-      expect(redeemDeviceTicket).toHaveBeenCalledWith(expect.objectContaining({ envelope: 'mousse-plus-fresh-v1-b64url' }))
+      expect(redeemDeviceTicket).toHaveBeenCalledWith(expect.objectContaining({ envelope: freshOkFor(CHALLENGE_2).fresh_envelope }))
       expect(challenges.verify({ memberId: MEMBER, ticketId: TICKET, challenge: CHALLENGE_2, scope: HELPER_SCOPE, now: NOW })).toMatchObject({
         ok: false,
         reason: 'challenge_reused'
@@ -256,7 +257,7 @@ describe('AccountDeviceJoinCoordinator (failure, recovery, stale scope, key_chan
 
   it('requests a new challenge on the next trigger after server fresh_proof_invalid on redeem', async () => {
     let call = 0
-    const listFresh = vi.fn(async () => freshOk())
+    const listFresh = vi.fn(async ({ fresh }: { readonly fresh: string }) => freshOkFor(fresh))
     const requestTicketChallenge = vi.fn(async () => ({
       challenge: ++call === 1 ? CHALLENGE_1 : CHALLENGE_2,
       expiresAt: NOW + 600_000

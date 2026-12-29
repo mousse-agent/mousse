@@ -23,6 +23,9 @@ import {
   TICKET,
   deferred,
   freshOk,
+  freshOkFor,
+  hexToBase64Url,
+  loadNetGroupsVectors,
   refreshOk,
   setupCoordinator
 } from './helpers'
@@ -57,7 +60,7 @@ describe('evaluateFirstLinkGate', () => {
       deviceNamedAsComputer: true,
       desktopEnabled: true
     })
-    expect(ok).toMatchObject({ allowed: true, state: 'allowed', challenge: CHALLENGE_1, freshEnvelope: 'mousse-plus-fresh-v1-b64url' })
+    expect(ok).toMatchObject({ allowed: true, state: 'allowed', challenge: CHALLENGE_1, freshEnvelope: freshOk().fresh_envelope })
   })
 
   it('refuses disabled, cached/earlier-run lists, offline/error states, stale scope, and expired lists', () => {
@@ -135,12 +138,183 @@ describe('evaluateFirstLinkGate', () => {
       memberId: MEMBER,
       ticketId: TICKET,
       requestedChallenge: CHALLENGE_2,
-      helperReply: freshOk(),
+      helperReply: freshOkFor(CHALLENGE_2),
       currentScope: HELPER_SCOPE,
       challenges,
       now: NOW,
       desktopEnabled: true
     })).toMatchObject({ allowed: false, state: 'fresh_proof_invalid', reason: 'challenge_reused', requestNewChallengeOnNextTrigger: true })
+  })
+})
+
+describe('real mousse-plus-fresh-v1 fixture from Net spec/vectors/groups.json', () => {
+  const { plusFresh } = loadNetGroupsVectors()
+  const fixtureScope = { account: plusFresh.account, link: 1 }
+  const issuedAtMs = plusFresh.issuedAt * 1000
+  const challengeExpiresAtMs = (plusFresh.issuedAt + 600) * 1000
+  // listRecord in net-groups-vectors.json encodes notAfter = 0x6b4b23e4 (1800086500s).
+  const listNotAfterMs = 1_800_086_500 * 1000
+  const listB64Url = hexToBase64Url(plusFresh.listEnvelope)
+  const envelopeB64Url = hexToBase64Url(plusFresh.envelope)
+
+  const flipByte = (hex: string, byteIndexFromStart: number): string => {
+    const bytes = Buffer.from(hex, 'hex')
+    bytes[byteIndexFromStart] = (bytes[byteIndexFromStart] ?? 0) ^ 0x01
+    return bytes.toString('base64url')
+  }
+
+  const fixtureReply = (overrides: Partial<Extract<HelperFreshListReply, { state: 'ok' }>> = {}): HelperFreshListReply => ({
+    state: 'ok',
+    fresh: true,
+    list: listB64Url,
+    chain: '',
+    not_after: listNotAfterMs,
+    order: { epoch: 1, sequence: 7 },
+    list_issued_at: issuedAtMs,
+    issued_at: issuedAtMs,
+    verified_online_at: issuedAtMs,
+    fresh_envelope: envelopeB64Url,
+    account: plusFresh.account,
+    link: 1,
+    ...overrides
+  })
+
+  const openChallenges = (challenge = plusFresh.challenge) => {
+    const challenges = new TicketChallengeStore()
+    challenges.issue({
+      memberId: MEMBER,
+      ticketId: TICKET,
+      challenge,
+      expiresAt: challengeExpiresAtMs,
+      scope: fixtureScope
+    })
+    return challenges
+  }
+
+  it('accepts the genuine envelope, list, and challenge at the fixture timestamps', () => {
+    const result = evaluateFirstLinkGate({
+      memberId: MEMBER,
+      ticketId: TICKET,
+      requestedChallenge: plusFresh.challenge,
+      helperReply: fixtureReply(),
+      currentScope: fixtureScope,
+      challenges: openChallenges(),
+      now: issuedAtMs,
+      deviceNamedAsComputer: true,
+      desktopEnabled: true,
+      accountSigningPublicKeyHex: plusFresh.signingPublicKey
+    })
+    expect(result).toMatchObject({
+      allowed: true,
+      state: 'allowed',
+      challenge: plusFresh.challenge,
+      freshEnvelope: envelopeB64Url,
+      list: listB64Url
+    })
+  })
+
+  it('refuses one byte changed in the list or envelope, bad base64url padding, wrong challenge, and expired times', () => {
+    const wrongChallenge = `${plusFresh.challenge.slice(0, -1)}4`
+    const envByteLen = Buffer.from(plusFresh.envelope, 'hex').byteLength
+
+    // One byte changed in listEnvelope -> list digest mismatch.
+    expect(evaluateFirstLinkGate({
+      memberId: MEMBER,
+      ticketId: TICKET,
+      requestedChallenge: plusFresh.challenge,
+      helperReply: fixtureReply({ list: flipByte(plusFresh.listEnvelope, 10) }),
+      currentScope: fixtureScope,
+      challenges: openChallenges(),
+      now: issuedAtMs,
+      desktopEnabled: true,
+      accountSigningPublicKeyHex: plusFresh.signingPublicKey
+    })).toMatchObject({ allowed: false, state: 'fresh_proof_invalid', reason: 'list_digest_mismatch' })
+
+    // One byte changed in envelope signature -> invalid signature.
+    expect(evaluateFirstLinkGate({
+      memberId: MEMBER,
+      ticketId: TICKET,
+      requestedChallenge: plusFresh.challenge,
+      helperReply: fixtureReply({ fresh_envelope: flipByte(plusFresh.envelope, envByteLen - 1) }),
+      currentScope: fixtureScope,
+      challenges: openChallenges(),
+      now: issuedAtMs,
+      desktopEnabled: true,
+      accountSigningPublicKeyHex: plusFresh.signingPublicKey
+    })).toMatchObject({ allowed: false, state: 'fresh_proof_invalid', reason: 'invalid_signature' })
+
+    // One byte changed in envelope record (endpoint byte) -> invalid signature.
+    expect(evaluateFirstLinkGate({
+      memberId: MEMBER,
+      ticketId: TICKET,
+      requestedChallenge: plusFresh.challenge,
+      helperReply: fixtureReply({ fresh_envelope: flipByte(plusFresh.envelope, envByteLen - 70) }),
+      currentScope: fixtureScope,
+      challenges: openChallenges(),
+      now: issuedAtMs,
+      desktopEnabled: true,
+      accountSigningPublicKeyHex: plusFresh.signingPublicKey
+    })).toMatchObject({ allowed: false, state: 'fresh_proof_invalid' })
+
+    // Padded base64url rejected.
+    expect(evaluateFirstLinkGate({
+      memberId: MEMBER,
+      ticketId: TICKET,
+      requestedChallenge: plusFresh.challenge,
+      helperReply: fixtureReply({ fresh_envelope: `${envelopeB64Url}=` }),
+      currentScope: fixtureScope,
+      challenges: openChallenges(),
+      now: issuedAtMs,
+      desktopEnabled: true,
+      accountSigningPublicKeyHex: plusFresh.signingPublicKey
+    })).toMatchObject({ allowed: false, state: 'fresh_proof_invalid', reason: 'invalid_base64url' })
+
+    // Wrong challenge -> challenge mismatch even when the wrong challenge is open.
+    expect(evaluateFirstLinkGate({
+      memberId: MEMBER,
+      ticketId: TICKET,
+      requestedChallenge: wrongChallenge,
+      helperReply: fixtureReply(),
+      currentScope: fixtureScope,
+      challenges: openChallenges(wrongChallenge),
+      now: issuedAtMs,
+      desktopEnabled: true,
+      accountSigningPublicKeyHex: plusFresh.signingPublicKey
+    })).toMatchObject({ allowed: false, state: 'fresh_proof_invalid', reason: 'challenge_mismatch' })
+
+    // Expired challenge at the fixture's own expiry.
+    expect(evaluateFirstLinkGate({
+      memberId: MEMBER,
+      ticketId: TICKET,
+      requestedChallenge: plusFresh.challenge,
+      helperReply: fixtureReply(),
+      currentScope: fixtureScope,
+      challenges: openChallenges(),
+      now: challengeExpiresAtMs,
+      desktopEnabled: true,
+      accountSigningPublicKeyHex: plusFresh.signingPublicKey
+    })).toMatchObject({ allowed: false, state: 'fresh_proof_invalid', reason: 'challenge_expired' })
+
+    // Expired list past the fixture's own not_after.
+    const longChallenge = new TicketChallengeStore()
+    longChallenge.issue({
+      memberId: MEMBER,
+      ticketId: TICKET,
+      challenge: plusFresh.challenge,
+      expiresAt: listNotAfterMs + 60_000,
+      scope: fixtureScope
+    })
+    expect(evaluateFirstLinkGate({
+      memberId: MEMBER,
+      ticketId: TICKET,
+      requestedChallenge: plusFresh.challenge,
+      helperReply: fixtureReply(),
+      currentScope: fixtureScope,
+      challenges: longChallenge,
+      now: listNotAfterMs + 1,
+      desktopEnabled: true,
+      accountSigningPublicKeyHex: plusFresh.signingPublicKey
+    })).toMatchObject({ allowed: false, state: 'list_expired' })
   })
 })
 
