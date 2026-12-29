@@ -13,8 +13,9 @@ import {
   type GroupWatchReply
 } from '../../shared/groups'
 import { DomainRpcError } from '../protocol/domainRegistry'
-import { validPermissionInput, validPhoneProposal } from './validation'
-import { admissionOps, livePersonal, phoneOps, type PersonalOp, type PersonalProfile, type PhonePeer } from './runtime/livePersonal'
+import { validComputerProposal, validPermissionInput, validPhoneProposal } from './validation'
+import { admissionOps, livePersonal, phoneOps, type ComputerPeer, type PersonalOp, type PersonalProfile, type PhonePeer } from './runtime/livePersonal'
+import type { ComputerFlight } from './runtime/computerPersonal'
 import { draftOps, nativeDraft, type DraftOp } from './runtime/nativeDraft'
 import { createRoleHandlers } from './runtime/roles'
 import type { GroupAudience, GroupPermissionCalls, GroupPermissionEvent } from '../../shared/groupPermissions'
@@ -670,6 +671,7 @@ export class GroupService {
   private personalProfile?: PersonalProfile
   private readonly calendarLogins = new WeakMap<CalendarSettingsScope, string>()
   private readonly trackedPhones = new WeakMap<AbortSignal, Set<string>>()
+  private readonly computerAdds = new Map<string, ComputerFlight>()
 
   setPersonalProfile(profile: PersonalProfile) {
     if (this.personalProfile !== profile) this.stopDrafts()
@@ -708,6 +710,32 @@ export class GroupService {
     const list = roles['groups.roles.list']
     if (!list) throw failure('not_available')
     return owner.phone(this.phoneReviews, peer, method, input, () => list({ groupId }, reader.lifetime))
+  }
+
+  async computerAvailable() {
+    if (!this.personalProfile || this.disposed) return false
+    const caps = await this.listed()
+    return privateCapabilities(caps) && [...admissionOps, ...phoneOps,
+      'groups.rights.read', 'groups.rights.save'].every(key => caps.includes(key))
+  }
+
+  async computerRequest(method: string, raw: unknown, peer: ComputerPeer) {
+    if (!validComputerProposal(method, raw) || peer.agent !== false ||
+        peer.caller.starter !== peer.caller.node || peer.lifetime.aborted || !peer.evidence()) throw failure('not_available')
+    const input = structuredClone(raw) as { groupId: string }
+    const { groupId } = input
+    // Never open, join, auto-bind or enroll the Group on B as a side effect of list or add.
+    if (!this.watches.get(groupId)) throw failure('not_in_group')
+    const session = await this.permissionSession(groupId, peer.lifetime)
+    if (peer.lifetime.aborted || !peer.evidence()) throw failure('not_available')
+    if (!session?.still() || !session.rights) throw failure('not_in_group')
+    const reader = await this.privateSession(groupId, peer.lifetime)
+    if (peer.lifetime.aborted || !peer.evidence()) throw failure('not_available')
+    if (!reader || reader.lifetime.aborted) throw failure('not_in_group')
+    const owner = await this.liveOwner(groupId, session, reader.lifetime)
+    if (peer.lifetime.aborted || !peer.evidence()) throw failure('not_available')
+    if (!owner) throw failure('not_in_group')
+    return owner.computer(peer, method, input, this.computerAdds)
   }
 
   async liveOwner(groupId: string, session: {
@@ -2274,6 +2302,7 @@ export class GroupService {
     this.disposed = true
     this.stopDrafts()
     this.phoneReviews.clear()
+    this.computerAdds.clear()
     this.delegationWakes.invalidate()
     this.readers.clear()
     clearTimeout(this.reviving)

@@ -4,6 +4,7 @@ import { GroupPersonalBots, personalBotStore } from '../abilities/personal'
 import { nativePersonal, readPlacement, type NativePersonalSession } from './nativePersonal'
 import { phoneAuthority, phoneJournal, phoneOutcome, type PhoneEvidence } from './phoneAuthority'
 import { phoneRequest } from './phoneRequests'
+import { computerAuthority, computerOutcome, computerPersonalRequest, type ComputerEvidence, type ComputerFlight } from './computerPersonal'
 import { validRunner } from './personalAnswer'
 import type { PhoneReviews } from './phoneReviews'
 import type { PersonalManagementPort } from './personalManagement'
@@ -32,6 +33,14 @@ export type PhonePeer = {
   phone: string
   lifetime: AbortSignal
   evidence(): Pick<PhoneEvidence, 'device' | 'pairing' | 'period' | 'computer'> | undefined
+}
+export type ComputerPeer = {
+  caller: BridgeCaller
+  agent: boolean
+  computerName: string
+  lifetime: AbortSignal
+  evidence(): Pick<ComputerEvidence, 'device' | 'pairing' | 'computer'> | undefined
+  isBotPrivate(botId: string): boolean
 }
 type Live = {
   profileId: string
@@ -305,6 +314,69 @@ export async function livePersonal(live: Live, profile: PersonalProfile) {
       }
     }, method, raw)
   }
-  return { port, phone, runner, ownerKey: JSON.stringify(initial), epoch: initial.epoch, owner: initial.owner,
+  async function computer(peer: ComputerPeer, method: string, raw: unknown, inFlight?: Map<string, ComputerFlight>) {
+    check(phoneOps.every(op => methods.includes(op)), 'not_available')
+    const signal = AbortSignal.any([lifetime, peer.lifetime])
+    const evidence = () => {
+      const trusted = peer.evidence()
+      if (!trusted || signal.aborted || !current()) return
+      return { ...trusted, node: peer.caller.node, user: peer.caller.user, kind: 'computer',
+        profileId, login: initial.epoch, groupId, memberId, stay, signer: initial.owner }
+    }
+    const auth = computerAuthority(peer.caller, evidence, peer.agent)
+    const botAllowed = (botId: string) => {
+      try { return peer.isBotPrivate(botId) === false } catch { return false }
+    }
+    const targetBotId = raw && typeof raw === 'object' && 'mousseBotId' in raw && typeof raw.mousseBotId === 'string'
+      ? raw.mousseBotId : undefined
+    const authorized = (botId?: string) => {
+      try {
+        auth.check()
+        return botId === undefined || botAllowed(botId)
+      } catch {
+        return false
+      }
+    }
+    const journalCall = async (method: string, params: Record<string, string>) => {
+      const op = phoneOps.find(candidate => candidate === method)
+      check(op && op !== 'groups.personal.phone.confirm' && op !== 'groups.personal.phone.revoke')
+      const result = await call(op, params, signal, () => authorized(targetBotId))
+      if ((op === 'groups.personal.phone.reserve' || op === 'groups.personal.phone.status' || op === 'groups.personal.phone.expire') &&
+          result.state === 'added' && hex(result.botId)) {
+        auth.check()
+        check(targetBotId !== undefined && botAllowed(targetBotId), 'not_available')
+        await restore(result.botId, params.opId, signal, () => authorized(targetBotId))
+        auth.check()
+        check(targetBotId !== undefined && botAllowed(targetBotId), 'not_available')
+      }
+      return result
+    }
+    live.track?.(peer.lifetime, auth.binding, auth.deviceId)
+    const catalogue = () => personalBotStore(profile.chat, stream).list(groupId)
+    return computerPersonalRequest({
+      caller: peer.caller, agent: peer.agent, evidence, botAllowed, lifetime: signal, catalogue,
+      call: journalCall,
+      async confirm({ input, snapshot, admission, digest }) {
+        auth.check()
+        check(botAllowed(input.mousseBotId), 'not_available')
+        check(hex(snapshot.nativeSnapshotId, 64))
+        const add = { groupId, channelId: input.channelId, mousseBotId: input.mousseBotId, opId: input.opId, digest,
+          snapshotId: snapshot.nativeSnapshotId, rolesVersion: snapshot.rolesVersion, admission }
+        const result = await call('groups.personal.phone.confirm', {
+          groupId, opId: input.opId, phoneIdentity: auth.deviceId, binding: auth.binding, add
+        }, signal, () => authorized(input.mousseBotId))
+        auth.check()
+        check(botAllowed(input.mousseBotId), 'not_available')
+        if (result.state === 'added' && hex(result.botId)) await startResponder({
+          groupId, channelId: input.channelId, mousseBotId: input.mousseBotId, opId: input.opId, admission,
+          botId: result.botId, memberId, epoch: initial.epoch, owner: initial.owner
+        }, signal)
+        auth.check()
+        check(botAllowed(input.mousseBotId), 'not_available')
+        return computerOutcome(result)
+      }
+    }, method, raw, inFlight)
+  }
+  return { port, phone, computer, runner, ownerKey: JSON.stringify(initial), epoch: initial.epoch, owner: initial.owner,
     nativeProfile: initial.nativeProfile, verify }
 }
