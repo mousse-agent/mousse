@@ -879,6 +879,20 @@ describe('reply quotes', () => {
   })
 })
 
+it('a double-click on a message replies to it, and never while the bot’s computer is away', async () => {
+  fake.chats.inbox = [message(1, { text: 'First' })]
+  await open()
+  const twice = () => act(async () => {
+    for (const type of ['mousedown', 'dblclick']) transcript().querySelector('[data-find-text]')!.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }))
+  })
+  await twice()
+  expect(useBotsStore.getState().replyingTo.inbox).toMatchObject({ id: 'm1', author: 'bot' })
+  await act(async () => useBotsStore.getState().setReplyingTo('inbox', null))
+  await act(async () => useBotsStore.setState((state) => ({ bots: state.bots.map((bot) => ({ ...bot, lives: { node: 'laptop', name: 'Laptop', offline: true as const } })) })))
+  await twice()
+  expect(useBotsStore.getState().replyingTo.inbox ?? null).toBeNull()
+})
+
 describe('long replies', () => {
   /** Makes every message whose words start with "Long" tall enough to fold, measured when `measure` runs. */
   function tallLongMessages() {
