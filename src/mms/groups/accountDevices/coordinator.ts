@@ -135,6 +135,8 @@ export class AccountDeviceJoinCoordinator {
     if (!gate.allowed) {
       if (gate.state === 'key_changed') {
         this.cancel('key_changed')
+      } else if (gate.state === 'stale_scope') {
+        // Reply belongs to an older account or link: grant nothing and do not mutate the outbox.
       } else if (gate.state === 'invalid_challenge' || gate.state === 'bad_request') {
         // Client bug: hold the valid offer (no automatic retry, nothing granted, no unlink) until next start or scope change.
         this.outbox.markHeldClientError(groupId, memberId, gate.state, startScope, startEpoch)
