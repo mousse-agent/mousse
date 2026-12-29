@@ -2,7 +2,7 @@
  * Bot Phase 1 §5.10 and bot-context.md §10: the system text every bot works under.
  */
 import { describe, expect, it } from 'vitest'
-import { botInstructions } from '../../src/mms/bots/instructions'
+import { BOT_IF_NEEDED_RULE, botInstructions } from '../../src/mms/bots/instructions'
 import { mousseOrchestrationInstructions } from '../../src/mms/run/mcp/instructions'
 import { threadCatalogueInstructions } from '../../src/mms/run/mcp/appTools/threadCatalogue'
 import { PULL_REQUEST_LINK_RULE } from '../../src/shared/pullRequests'
@@ -43,4 +43,10 @@ it.each(['full', 'compact'] as const)('a bot on the %s profile knows a turn is t
     expect(text).toMatch(/^- showing: .*applets.*publish_applet.*a list to tick off/m)
     if (lane === 'chat') expect(text).toContain('remind with work does something at a set time and reports')
   }
+})
+
+// Told that it may end a reply to its owner with the marker, a small model also sent it for "nice" or "ok cool", and the
+// chat said "I finished without writing you an answer".
+it.each(['full', 'compact'] as const)('a chat turn is offered the silent marker only when its owner did not start it (%s)', (profile) => {
+  expect(botInstructions({ name: 'Pip', description: 'Helps.', lane: 'chat', profile }).replace(BOT_IF_NEEDED_RULE, '')).not.toContain('[SILENT]')
 })

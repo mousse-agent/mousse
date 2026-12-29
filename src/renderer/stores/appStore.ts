@@ -43,6 +43,7 @@ import type { ShortcutOverrides } from '../../shared/commands'
 import { cursorIndex, parseCursor } from '../../shared/pageCursor'
 import { isThreadStarted } from '../../shared/threadTitle'
 import { withHeldModelPicks } from '../lib/modelPicks'
+import type { UsedThread } from '../lib/lastUsedThread'
 import { newChatsAfterList, savedNewChats, withNewChats, type NewChat } from '../lib/newChats'
 import { tabFollowing, type SidebarTab, type ThreadListTab, type WorkspaceMode } from './sidebarTabFollow'
 import { MAX_SAVED_THREAD_PANELS, hasThreadPanel, threadPanels, type SavedThreadPanel } from './threadPanels'
@@ -300,7 +301,8 @@ export function sameMessageSnapshot(a: ChatMessage[], b: ChatMessage[]): boolean
       left.thinking?.content !== right.thinking?.content ||
       left.thinking?.status !== right.thinking?.status ||
       JSON.stringify(left.presentationParts) !== JSON.stringify(right.presentationParts) ||
-      JSON.stringify(left.handedFiles) !== JSON.stringify(right.handedFiles)
+      JSON.stringify(left.handedFiles) !== JSON.stringify(right.handedFiles) ||
+      JSON.stringify(left.shownPictures) !== JSON.stringify(right.shownPictures)
     ) {
       return false
     }
@@ -561,6 +563,8 @@ export interface AppState {
   lastThreadListView: ThreadListTab
   /** The order the Threads tab's rows were last dragged into (thread ids, top first); see `sortThreadFeed`. */
   threadFeedOrder: string[]
+  /** The threads this window showed last, newest first: the lists mark the last one that is not open (`lastUsedThread.ts`). */
+  usedThreads: readonly UsedThread[]
   setThreadFeedOrder: (ids: string[]) => void
   /** The Threads tab's "Group by status": working threads fold into a Working section under the others. */
   threadFeedGroupByStatus: boolean
@@ -1036,7 +1040,8 @@ const personalWorkspaceKeys = [
   'openedSurfaceKinds', 'viewedPullRequest', 'sideCardOn', 'sideCardCollapsed', 'chatsSidebarCollapsed',
   'composerDrafts', 'composerReferences', 'composerWorkspaceDrafts', 'newChats', 'sideChatTabs', 'threadsSidebarView', 'lastThreadListView', 'threadFeedOrder',
   'threadFeedGroupByStatus', 'threadFeedWorkingOpen',
-  'reviewIgnoreWhitespace', 'queueEditDrafts', 'lastNewThreadProjectId', 'lastNewThreadNode', 'newThreadPicks', 'newProjectParent'
+  'reviewIgnoreWhitespace', 'queueEditDrafts', 'lastNewThreadProjectId', 'lastNewThreadNode', 'newThreadPicks', 'newProjectParent',
+  'usedThreads'
 ] as const
 let profileActivated = false
 
@@ -1257,6 +1262,7 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
     lastNewThreadNode: null as string | null,
     newThreadPicks: EMPTY_NEW_THREAD_PICKS as NewThreadPicks,
     newProjectParent: null as string | null,
+    usedThreads: [] as readonly UsedThread[],
     composerDrafts: {},
     newChats: {} as Record<string, NewChat>,
     composerReferences: {},
@@ -1321,6 +1327,7 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
       if (typeof next.lastNewThreadNode !== 'string') next.lastNewThreadNode = null
       next.newThreadPicks = readNewThreadPicks(next.newThreadPicks)
       if (typeof next.newProjectParent !== 'string') next.newProjectParent = null
+      next.usedThreads = Array.isArray(next.usedThreads) ? next.usedThreads.filter((used) => typeof used?.id === 'string') : []
       if (typeof next.sideCardOn !== 'boolean') next.sideCardOn = true
       if (!next.panelByThread || typeof next.panelByThread !== 'object' || Array.isArray(next.panelByThread)) next.panelByThread = {}
       // Subagent tabs are kept only for the life of this window. Restore the rest of the thread's panel.
@@ -1596,6 +1603,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   setThreadsSidebarView: (view) => set(view === 'chats' ? { threadsSidebarView: view } : { threadsSidebarView: view, lastThreadListView: view }),
   revealThreadsSidebarView: (threadsSidebarView) => set({ threadsSidebarView }),
   lastThreadListView: 'projects',
+  usedThreads: [],
   threadFeedOrder: [],
   setThreadFeedOrder: (threadFeedOrder) => set({ threadFeedOrder }),
   threadFeedGroupByStatus: true,
@@ -2291,8 +2299,9 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   })
 }))
 
-// Persist active workspace changes, writing draft edits (`composerDrafts`) on a trailing timer so an edit never
-// blocks the main thread with a synchronous JSON.stringify + localStorage.setItem.
+// Persist active workspace changes, writing draft edits (`composerDrafts`) and the threads used last (`usedThreads`) on
+// a trailing timer so an edit or a switch never blocks the main thread with a synchronous JSON.stringify +
+// localStorage.setItem.
 // Clearing a draft (e.g. on send), profile switches, other workspace edits, and window close/hide flush immediately.
 useAppStore.subscribe((state, previous) => {
   if (!profileActivated) {
@@ -2305,7 +2314,7 @@ useAppStore.subscribe((state, previous) => {
   }
   let otherChanged = false
   for (const key of personalWorkspaceKeys) {
-    if (key !== 'composerDrafts' && state[key] !== previous[key]) {
+    if (key !== 'composerDrafts' && key !== 'usedThreads' && state[key] !== previous[key]) {
       otherChanged = true
       break
     }
@@ -2314,7 +2323,7 @@ useAppStore.subscribe((state, previous) => {
     savePersonalWorkspace(state)
     return
   }
-  if (state.composerDrafts === previous.composerDrafts) return
+  if (state.composerDrafts === previous.composerDrafts && state.usedThreads === previous.usedThreads) return
   const cleared = Object.keys(previous.composerDrafts).some(
     (key) => !(key in state.composerDrafts) || (previous.composerDrafts[key] && !state.composerDrafts[key])
   )

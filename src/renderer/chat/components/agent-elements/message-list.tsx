@@ -33,7 +33,7 @@ import { AppletCard, isAppletPart } from "../../../components/applets/AppletCard
 import { HandedFileChips, handedPictureUrl, isHandedFilesPart } from "../../../components/handedFiles/HandedFileChips";
 import { holdReplyPacing } from "../../../lib/replyPacingSetting";
 import { LiveMarkdown } from "./live-markdown";
-import { ReplyImageMessage, TranscriptThread, THREAD_IMAGES, threadImageUrl } from "./thread-images";
+import { ReplyImageMessage, ReplyPictures, TranscriptThread, THREAD_IMAGES, threadImageUrl } from "./thread-images";
 import { isQualifiedId } from "../../../../shared/threadRef";
 import { ErrorMessage } from "./error-message";
 import { errorAction, offersRollback } from "../../adapters/mousseToUI";
@@ -116,7 +116,7 @@ import { RepeatThisMenu } from "../../../components/automations/RepeatThis";
 import { TurnEditSummary } from "./turn-edit-summary";
 import { SpiralLoader } from "./spiral-loader";
 import { showChatOnly } from "../../../../shared/chatOnly";
-import { handedFilesOf } from "../../../../shared/handedFiles";
+import { handedFilesOf, shownPicturesOf } from "../../../../shared/handedFiles";
 import { hasSpeechAttachments, type SpeechAttachments } from "../../../readAloud/speechText";
 import { ReadAloudButton, useIsReadingAloud } from "../../../readAloud/ReadAloudButton";
 import { useVisiblePromptIds } from "./use-visible-prompt-ids";
@@ -4333,6 +4333,10 @@ const AssistantParts = memo(function AssistantParts({
   // Rolling back to the version before the last update: on the last turn's error only, like Retry.
   const rollback = retryPromptId ? turnActions?.rollback : undefined;
 
+  const shownPictures = (msg.metadata as { shownPictures?: unknown } | undefined)?.shownPictures;
+  const writing = isLast && isStreaming;
+  const pictures = useMemo(() => ({ shown: shownPicturesOf(shownPictures), writing }), [shownPictures, writing]);
+
   const { elements } = useMemo(() => {
     const elems: React.ReactNode[] = [];
     const taskPartIds = new Set(
@@ -4410,6 +4414,7 @@ const AssistantParts = memo(function AssistantParts({
               data-read-aloud-alias={`message:${msg.id}`}
             >
               <ReplyImageMessage.Provider value={msg.id}>
+              <ReplyPictures.Provider value={pictures}>
                 <LiveMarkdown
                   messageId={msg.id}
                   images={THREAD_IMAGES}
@@ -4419,6 +4424,7 @@ const AssistantParts = memo(function AssistantParts({
                   // Text followed by a tool call or more text is finished: it shows whole.
                   paced={isLast && isStreaming && !parts.slice(i + 1).some((later) => isTextPart(later) || isV5ToolPart(later))}
                 />
+              </ReplyPictures.Provider>
               </ReplyImageMessage.Provider>
             </div>,
           );
@@ -4489,6 +4495,7 @@ const AssistantParts = memo(function AssistantParts({
   }, [
     parts,
     msg.id,
+    pictures,
     isLast,
     isStreaming,
     retryPromptId,
