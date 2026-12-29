@@ -137,11 +137,15 @@ function conversation(
   // How far the messages of a channel are past their time, or were removed, since this window runs. Nothing lifts it: not
   // a channel that starts over or is opened again, and not a server that still has them, or has them back from a backup.
   const over = new Map<string, string>()
+  function raise(groupId: string, channelId: string, upTo = '0'): string | undefined {
+    const at = scopeOf(groupId, channelId)
+    if (BigInt(upTo) > BigInt(over.get(at) ?? '0')) over.set(at, upTo)
+    return over.get(at)
+  }
   function show(id: string, history: GroupHistory, { members, bots }: Pick<GroupInfo, 'members' | 'bots'>, stop?: string) {
     const next = new Map(store.getState().history)
     const [groupId, channelId] = JSON.parse(id) as string[]
-    const gone = over.get(scopeOf(groupId, channelId))
-    const floor = gone && BigInt(gone) > BigInt(history.floor ?? '0') ? gone : history.floor
+    const gone = raise(groupId, channelId, history.floor)
     const messages = gone ? history.messages.filter((m) => BigInt(m.sequence) > BigInt(gone)) : history.messages
     const before = next.get(id)
     const last = before?.messages.at(-1)?.messageId
@@ -149,7 +153,7 @@ function conversation(
     if (last !== undefined && messages.some((m) => m.messageId === last)) stop ??= before?.stop
     if (stop && messages[0] && BigInt(messages[0].sequence) <= BigInt(stop)) stop = undefined
     next.delete(id)
-    next.set(id, { head: history.head, floor, messages, members, bots, ...(stop ? { stop } : {}) })
+    next.set(id, { head: history.head, floor: gone, messages, members, bots, ...(stop ? { stop } : {}) })
     while (next.size > SHOWN_CHANNELS) next.delete(next.keys().next().value!)
     // Only the channel on screen is shown: the others give back what was read of them page by page.
     for (const [other, kept] of next)
@@ -607,15 +611,14 @@ function conversation(
         return (groupId ?? group) === group && (channelId ?? channel) === channel
       }
       lose(groupId, channelId)
-      const at = scopeOf(groupId, channelId)
-      if (before && BigInt(before) > BigInt(over.get(at) ?? '0')) over.set(at, String(BigInt(before) - 1n))
+      const floor = before && groupId && channelId ? raise(groupId, channelId, String(BigInt(before) - 1n)) : undefined
       store.setState((s) => ({
         history: new Map(
           [...s.history].flatMap(([id, shown]) => {
             if (!about(id)) return [[id, shown] as const]
             const messages = before ? shown.messages.filter((m) => BigInt(m.sequence) >= BigInt(before)) : []
             if (!before || !messages.length) return []
-            return [[id, { ...shown, messages, floor: over.get(at) }] as const]
+            return [[id, { ...shown, messages, floor }] as const]
           })
         ),
         liveMentions: new Map(
