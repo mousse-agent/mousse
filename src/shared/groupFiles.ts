@@ -52,8 +52,9 @@ export const isGroupPicture = ({ type }: Pick<GroupFileInfo, 'type'>) => PICTURE
 const utf8 = new TextEncoder()
 export const isGroupFileName = (v: unknown): v is string =>
   typeof v === 'string' && !!v && !/[/\\\p{Cc}\p{Cs}]/u.test(v) && utf8.encode(v).length <= 255
+/** As the server takes it (`valid_type` in mousse-spaces): a stricter rule here would make a page with an odd one unreadable. */
 export const isGroupFileType = (v: unknown): v is string =>
-  typeof v === 'string' && v.length <= 127 && /^[\w!#$&^.+-]+\/[\w!#$&^.+-]+$/.test(v)
+  typeof v === 'string' && v.length <= 127 && /^[!-~]+$/.test(v) && /^[^/;]+\/[^/;]+$/.test(v)
 /** A size that a number holds exactly. */
 export const isGroupFileSize = (v: unknown): v is string =>
   typeof v === 'string' && /^(0|[1-9]\d{0,15})$/.test(v) && Number.isSafeInteger(Number(v))
