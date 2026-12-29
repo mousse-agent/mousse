@@ -787,7 +787,7 @@ describe('computer personal bot authority and journal execution', () => {
     try {
       const internal = t.hosted as unknown as {
         load: () => unknown
-        tell: (active: string[], pruned: number, complete: boolean) => void
+        tell: (active: string[], pruned: number, complete: boolean, listed?: boolean) => void
         relist?: () => void
       }
       // 1. Journal load fails during leave: mapping is still dropped and no longer resolves or claims joining.
@@ -798,9 +798,12 @@ describe('computer personal bot authority and journal execution', () => {
       expect(t.hosted.joinedGroupFor(spaceId, new Set())).toEqual({ joining: false })
       await expect(t.service.computerRequest(LIST, { spaceId }, t.peer)).rejects.toMatchObject({ code: 'not_in_group' })
 
-      // 2. Remote prune removes the remaining Space from active list: mapping is dropped.
       ;(t.service as unknown as { relist: () => void }).relist = vi.fn()
-      internal.tell([], 1, true)
+      // 2. Group sync off: Plus lists nothing (no key 3), and this computer's joined Groups keep their mapping.
+      internal.tell([], 0, true, false)
+      expect(t.hosted.joinedGroupFor(otherSpaceId, new Set())).toEqual({ groupId: otherGroupId, joining: false })
+      // 3. Plus lists the account's Groups and this one is gone: mapping is dropped.
+      internal.tell([], 1, true, true)
       expect(t.hosted.joinedGroupFor(otherSpaceId, new Set())).toEqual({ joining: false })
       await expect(t.service.computerRequest(LIST, { spaceId: otherSpaceId }, t.peer)).rejects.toMatchObject({ code: 'not_in_group' })
     } finally {

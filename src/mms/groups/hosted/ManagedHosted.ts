@@ -453,7 +453,7 @@ export class ManagedHosted {
    * A discovery ended. Its Groups are only in the client's list, so the windows read theirs again when one is new to
    * them or one is gone. Each is told once: a Group the client leaves out must not make them read again and again.
    */
-  private tell(active: string[], pruned: number, complete: boolean) {
+  private tell(active: string[], pruned: number, complete: boolean, listed = false) {
     // The first one after a start: the windows list this device's own Groups without it.
     const known = this.told ?? new Set([...this.spaces.values(), ...(this.load().joined ?? [])])
     const fresh = active.filter((space) => !known.has(space) || this.hidden.has(space))
@@ -463,7 +463,8 @@ export class ManagedHosted {
     this.active = new Set(complete ? active : [...this.active, ...active])
     if (complete) {
       for (const space of this.departed) if (!this.active.has(space)) this.departed.delete(space)
-      for (const [groupId, space] of [...this.spaces]) {
+      // With Group sync off Plus lists nothing, and this computer's Groups stay joined: keep their mapping then.
+      if (listed) for (const [groupId, space] of [...this.spaces]) {
         if (!this.active.has(space) && !this.made.has(space)) this.spaces.delete(groupId)
       }
     }
@@ -1041,6 +1042,8 @@ export class ManagedHosted {
     const seenCursors = new Set<string>()
     let cursor: string | undefined
     let complete = false
+    /** Plus listed the account's Groups (key 3): only then does a complete scan say a Group is gone. */
+    let listed = false
 
     for (let page = 0; page < DISCOVERY_MAX_PAGES; page++) {
       const request = new Map<number, CborValue>()
@@ -1067,6 +1070,7 @@ export class ManagedHosted {
           complete = true
           break
         }
+        listed = true
         try {
           if (!this.load().enrollment) this.write({ ...this.load(), enrollment: true })
         } catch {
@@ -1115,7 +1119,7 @@ export class ManagedHosted {
         complete
       })
       const pruned = typeof result.pruned === 'number' ? result.pruned : 0
-      if (!this.disposed && this.currentGen() === gen) this.tell([...active.keys()], pruned, complete)
+      if (!this.disposed && this.currentGen() === gen) this.tell([...active.keys()], pruned, complete, listed)
       return { synced: true, active: typeof result.active === 'number' ? result.active : active.size, pruned }
     } catch (error) {
       if (this.disposed || this.currentGen() !== gen) return stale()
