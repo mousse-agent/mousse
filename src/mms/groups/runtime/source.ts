@@ -132,35 +132,28 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
             if (!await groups.watchReady(groupId, watch, abort, renewDeadline - Date.now())) return
             const next = await groups.permissionSession(groupId, abort)
             // A revocation this answer shows ends it, even if the session has ended meanwhile too.
-            if (!next?.watch || next.watch !== watch || !next.rights ||
+            if (!next?.watch || next.watch !== watch || !next.rights || next.privateEnabled === false ||
                 session.personal.some(key => !next.personal.includes(key)) ||
                 session.methods.some(key => !next.methods.includes(key))) return
             if (!next.still()) {
               if (abort.aborted) return
               throw new DomainRpcError('withdrawn', 'Group permissions changed')
             }
-            const reader = await groups.privateSession(groupId, abort)
-            if (!next.still()) {
-              if (abort.aborted) return
-              throw new DomainRpcError('withdrawn', 'Group permissions changed')
-            }
-            if (!reader) return
-            if (reader.lifetime.aborted) {
-              if (abort.aborted) return
-              throw new DomainRpcError('withdrawn', 'Group permissions changed')
-            }
+            // Do not borrow the shared PrivateSessions reader lifetime here: a concurrent
+            // groups.private.list invalidation aborts it while next.still() stays true, and
+            // adds an extra groups.features round-trip per retry.
             let renewed
             try {
-              renewed = await groups.liveOwner(groupId, next, reader.lifetime)
+              renewed = await groups.liveOwner(groupId, next, abort)
             } catch (error) {
-              if (!abort.aborted && (!next.still() || reader.lifetime.aborted) &&
+              if (!abort.aborted && !next.still() &&
                   error instanceof DomainRpcError && error.code === 'cannot_check')
                 throw new DomainRpcError('withdrawn', 'Group permissions changed')
               throw error
             }
-            // Another owner ends it, also when the session or reader ended meanwhile.
+            // Another owner ends it, also when the session ended meanwhile.
             if (renewed && renewed.ownerKey !== owner.ownerKey) return
-            if (!next.still() || reader.lifetime.aborted) {
+            if (!next.still()) {
               if (abort.aborted) return
               throw new DomainRpcError('withdrawn', 'Group permissions changed')
             }

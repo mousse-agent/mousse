@@ -231,8 +231,9 @@ it.each(['rights-revoked', 'other-owner', 'authorized-committed', 'persistent-de
       chat: { list: () => ({ bots: [{ id: 'pip', name: 'Pip', look: { colour: 'teal' as const, accessory: 'glasses' as const } }] }) },
       choices: async () => ({ skills: [skill], calendars: [], enabled: ['answer' as const] })
     }
-    const readers = [new AbortController(), new AbortController(), new AbortController()]
+    const readers = [new AbortController()]
     let s0Still = true
+    let s1Still = true
     let committed = false
     let addCalls = 0
     let ownerCalls = 0
@@ -259,7 +260,7 @@ it.each(['rights-revoked', 'other-owner', 'authorized-committed', 'persistent-de
         case 'groups.personal.status':
           if (ownerIndex === 0) return { state: 'absent' }
           if (ownerIndex === 1) {
-            readers[1]!.abort()
+            s1Still = false
             throw new DomainRpcError('access_denied', 'revoked')
           }
           if (scenario === 'persistent-denial') throw new DomainRpcError('access_denied', 'revoked')
@@ -274,13 +275,12 @@ it.each(['rights-revoked', 'other-owner', 'authorized-committed', 'persistent-de
     }
     const permissionSession = vi.spyOn(service, 'permissionSession')
       .mockResolvedValueOnce(makeSession(() => s0Still))
-      .mockResolvedValueOnce(makeSession(() => true))
+      .mockResolvedValueOnce(makeSession(() => s1Still))
       .mockResolvedValueOnce(makeSession(() => true, scenario !== 'rights-revoked'))
     vi.spyOn(service, 'watchReady').mockResolvedValue(true)
-    let readerIdx = 0
-    vi.spyOn(service, 'privateSession').mockImplementation(async () => ({
-      lifetime: readers[readerIdx++]!.signal, call: vi.fn()
-    }))
+    const privateSession = vi.spyOn(service, 'privateSession')
+      .mockResolvedValueOnce({ lifetime: readers[0]!.signal, call: vi.fn() })
+      .mockRejectedValue(new DomainRpcError('cannot_check', 'must not re-fetch privateSession'))
     vi.spyOn(service, 'requestSession').mockResolvedValue(undefined)
     vi.spyOn(service, 'liveOwner').mockImplementation(async (_g, session, lifetime) => {
       const idx = ownerCalls++
@@ -301,6 +301,7 @@ it.each(['rights-revoked', 'other-owner', 'authorized-committed', 'persistent-de
       expect(admitted).not.toHaveBeenCalled()
     }
     expect(permissionSession).toHaveBeenCalledTimes(3)
+    expect(privateSession).toHaveBeenCalledTimes(1)
     expect(addCalls).toBe(1)
     await service.close()
   }

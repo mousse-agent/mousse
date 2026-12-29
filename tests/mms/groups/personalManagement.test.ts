@@ -546,26 +546,26 @@ function sourceAddingAcrossEvents() {
 
 it('recovers a committed personal add with private notes across withdrawn and mid-renewal events', async () => {
   const f = sourceAddingAcrossEvents()
-  const readerForStale = new AbortController()
-  const finalReader = new AbortController()
+  let staleStill = true
   f.permissionSession
     .mockResolvedValueOnce(f.firstSession())
     .mockRejectedValueOnce(new DomainRpcError('withdrawn', 'placement event'))
+    .mockResolvedValueOnce(f.makeSession(() => staleStill))
     .mockResolvedValueOnce(f.makeSession(() => true))
-    .mockResolvedValueOnce(f.makeSession(() => true))
+  // Only the initial resolve() acquires privateSession; renew must not share or re-fetch it.
   f.privateSession
     .mockResolvedValueOnce({ lifetime: f.first.lifetime.signal, call: vi.fn() })
-    .mockResolvedValueOnce({ lifetime: readerForStale.signal, call: vi.fn() })
-    .mockResolvedValueOnce({ lifetime: finalReader.signal, call: vi.fn() })
+    .mockRejectedValue(new DomainRpcError('cannot_check', 'concurrent private.list invalidated reader'))
   f.liveOwner
     .mockResolvedValueOnce(f.makeOwner(f.first.port))
     .mockImplementationOnce(async () => {
-      readerForStale.abort()
+      staleStill = false
       throw new DomainRpcError('cannot_check', 'private readers changed')
     })
     .mockResolvedValueOnce(f.makeOwner(f.fresh.port))
   await expect(f.runAdd()).resolves.toEqual({ botId, placed: true })
   expect(f.permissionSession).toHaveBeenCalledTimes(4)
+  expect(f.privateSession).toHaveBeenCalledTimes(1)
   expect(f.first.writes).toEqual(['add'])
   expect(f.fresh.writes).toEqual([])
   expect(f.admitted).toHaveBeenCalledTimes(1)
@@ -630,26 +630,25 @@ it.each(['rights-revoked', 'other-owner'] as const)(
   'stops on %s even when that session already ended, and never confirms on a later valid one',
   async reason => {
     const f = sourceAddingAcrossEvents()
-    // Ends while the owner is read: before that, nothing says it ended.
-    const ended = new AbortController()
+    let secondStill = reason !== 'rights-revoked'
     f.privateSession
       .mockResolvedValueOnce({ lifetime: f.first.lifetime.signal, call: vi.fn() })
-      .mockResolvedValueOnce({ lifetime: ended.signal, call: vi.fn() })
-      .mockResolvedValue({ lifetime: f.fresh.lifetime.signal, call: vi.fn() })
+      .mockRejectedValue(new DomainRpcError('cannot_check', 'must not re-fetch privateSession'))
     f.permissionSession
       .mockResolvedValueOnce(f.firstSession())
       // The revocation and the end of the session come in the same answer.
-      .mockResolvedValueOnce(f.makeSession(() => reason !== 'rights-revoked', { rights: reason !== 'rights-revoked' }))
+      .mockResolvedValueOnce(f.makeSession(() => secondStill, { rights: reason !== 'rights-revoked' }))
       .mockResolvedValue(f.makeSession(() => true))
     f.liveOwner
       .mockResolvedValueOnce(f.makeOwner(f.first.port))
       .mockImplementationOnce(async () => {
-        ended.abort()
+        secondStill = false
         return { ...f.makeOwner(f.fresh.port), ownerKey: 'another-login' } as never
       })
       .mockResolvedValue(f.makeOwner(f.fresh.port))
     await expect(f.runAdd()).rejects.toMatchObject({ code: 'cannot_check' })
     expect(f.permissionSession).toHaveBeenCalledTimes(2)
+    expect(f.privateSession).toHaveBeenCalledTimes(1)
     expect(f.first.writes).toEqual(['add'])
     expect(f.fresh.writes).toEqual([])
     expect(f.admitted).not.toHaveBeenCalled()
