@@ -125,6 +125,20 @@ const qa = {
   open: (id: string) => { void openBotMessage('alpha', id) },
   /** A new reply from the bot, a few lines long. */
   reply: (seq: number) => post({ seq, id: `m${seq}`, at: AT, author: 'bot', kind: 'text', text: prose(seq, 400), chips: [] }),
+  /** A new reply arrives at the end: where the message above it is on each frame until the chat has come to rest. */
+  replyByFrame: async (seq: number) => {
+    const above = Array.from(transcript().querySelectorAll(':scope > [data-turn-key]')).at(-1)!
+    const at = () => Math.round((above.getBoundingClientRect().top - transcript().getBoundingClientRect().top) * 10) / 10
+    const tops = [at()]
+    qa.reply(seq)
+    for (let still = 0; still < 20;) {
+      await frame()
+      const now = at()
+      still = tops.length > 1 && now === tops.at(-1) ? still + 1 : 0
+      tops.push(now)
+    }
+    return tops
+  },
   /** The owner answers 24 quotes one by one in a long message, which folds. */
   ownerQuotes: (seq: number) => post({ seq, id: `m${seq}`, at: AT, author: 'owner', kind: 'text', text: Array.from({ length: 24 }, (_, index) => `> ${prose(index, 120)}\n\n${prose(index + 3, 80)}`).join('\n\n'), chips: [] }),
   /** From the last message's bottom to the end of what the chat scrolls over, in px. */

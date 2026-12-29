@@ -88,6 +88,8 @@ async function main() {
     const posted = await execute<{ same: boolean; top: number | null }>('qa.posted()')
     const postedView = await view()
 
+    // The bubble grows to the posted words; until then its last lines, the fold's button among them, show under the composer.
+    await until('!document.querySelector(\'[data-turn-key="m161"] .is-easing\')', 'the posted reply grew to its full height')
     // Read down into the long reply and fold it from below: it comes back into view with its first line.
     await execute('qa.toToggle("m161")')
     await settle()
@@ -181,10 +183,16 @@ async function main() {
     await settle()
     const typedOnThreeLines = await view()
 
+    // With motion on, a new reply at the end glides the chat there.
+    await execute('qa.speed("normal")')
+    await settle()
+    const glided = await execute<number[]>('qa.replyByFrame(166)')
+    const glidedView = await view()
+
     const pageErrors = await execute<string[]>('qa.errors()')
     const landing = { jumping, lit }
     await execute('qa.unmount()')
-    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ opened, tall, stopped, posted, postedView, readInto, folded, foldedLater, heading, stoppedEnd, stayedEnd, before, after, both, landed, landing, stayedLanding, reduced, windowed, landedAtEnd, followedAfterLanding, failedAtEnd, followedAfterFailed, belowReply, belowQuotes, typedWrap, typedWrapHeight, typedOnThreeLines, pageErrors, rendererErrors }))
+    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ opened, tall, stopped, posted, postedView, readInto, folded, foldedLater, heading, stoppedEnd, stayedEnd, before, after, both, landed, landing, stayedLanding, reduced, windowed, landedAtEnd, followedAfterLanding, failedAtEnd, followedAfterFailed, belowReply, belowQuotes, typedWrap, typedWrapHeight, typedOnThreeLines, glided, glidedView, pageErrors, rendererErrors }))
   } finally {
     window.destroy()
     server.close()

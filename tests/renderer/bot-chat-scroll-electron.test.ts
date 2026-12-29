@@ -4,7 +4,7 @@
  * reply from below brings it back into view; the reader's wheel stops Go to latest and a landing on their way; an older
  * page and a new reply arriving together leave the row the reader looks at where it was; with motion off Go to latest
  * is at the end at once, and there only the newest rows are drawn again; a folded message full of quotes leaves no empty
- * space under it.
+ * space under it; a new reply at the end glides the chat to it, never back down on the way.
  */
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
@@ -29,7 +29,7 @@ type Reply = { same: boolean; top: number | null }
 type Evidence = {
   opened: View; tall: Array<{ top: number | null }>; stopped: View; posted: Reply; postedView: View; readInto: Reply; folded: Reply; foldedLater: Reply
   heading: View; stoppedEnd: View; stayedEnd: View; before: { id: string; top: number } | null; after: number | null; both: View
-  landed: View; landing: { jumping: View; lit: boolean }; stayedLanding: View; reduced: View; windowed: View; landedAtEnd: View; followedAfterLanding: View; failedAtEnd: View; followedAfterFailed: View; belowReply: number; belowQuotes: number; typedWrap: View; typedWrapHeight: number; typedOnThreeLines: View; pageErrors: string[]; rendererErrors: string[]
+  landed: View; landing: { jumping: View; lit: boolean }; stayedLanding: View; reduced: View; windowed: View; landedAtEnd: View; followedAfterLanding: View; failedAtEnd: View; followedAfterFailed: View; belowReply: number; belowQuotes: number; typedWrap: View; typedWrapHeight: number; glided: number[]; glidedView: View; typedOnThreeLines: View; pageErrors: string[]; rendererErrors: string[]
 }
 
 it('keeps a bot chat where its scroll controller puts it: a tall reply at its first line, a fold from below, the reader\'s wheel over Go to latest and a landing, a page above and a reply below together', async () => {
@@ -116,6 +116,13 @@ it('keeps a bot chat where its scroll controller puts it: a tall reply at its fi
       expect(typed.fromEnd, all).toBeLessThan(2)
       expect(typed.jump, all).toBeNull()
     }
+
+    // A new reply at the end moves the chat up to it over several frames, and never back down on the way.
+    const steps = evidence.glided.slice(1).map((top, index) => top - evidence.glided[index]).filter((step) => step !== 0)
+    expect(steps.length, all).toBeGreaterThan(3)
+    expect(Math.max(...steps), all).toBeLessThan(1)
+    expect(evidence.glided.at(-1)! - evidence.glided[0], all).toBeLessThan(-40)
+    expect(evidence.glidedView.fromEnd, all).toBeLessThan(2)
   } finally {
     if (child?.pid && child.exitCode === null && child.signalCode === null) {
       child.kill('SIGTERM')

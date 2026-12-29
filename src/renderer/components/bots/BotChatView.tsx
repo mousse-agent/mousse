@@ -571,9 +571,17 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
   const [reacted, setReacted] = useState(false)
   const bubble = useRef<HTMLDivElement>(null)
   const article = useRef<HTMLElement>(null)
-  const followHere = useMemo(() => (follow ? () => follow(article.current) : undefined), [follow])
+  const leaving = live?.leaving
+  // One that folds away is not what the end follows.
+  const followHere = useMemo(() => (follow ? () => follow(leaving ? null : article.current) : undefined), [follow, leaving])
   const resize = useEasedHeight(bubble, wasLive.current, followHere)
   useGrowIn(article, Boolean(live) && !inPlace, followHere)
+  useFoldAway(article, leaving, followHere)
+  // The tools hang off the bubble's right edge: beside a wide bubble they move left, inside the transcript.
+  const tools = useRef<HTMLSpanElement>(null)
+  // Its time on its last line where that line has room (bubbleTime.ts), clear of its tools when they sit inside. Before
+  // the bubble's new height is read: a time still on a line of its own counts as 18 px the bubble then loses again.
+  useBubbleTime(bubble, tools)
   // After every change of a bubble that was live (its posted message replacing its live words among them).
   useLayoutEffect(() => { if (wasLive.current) resize() })
   const picked = () => {
@@ -583,11 +591,7 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
   // A service without reactions (an older one) shows no bar; nor does a bot whose computer is away.
   // While a picture's menu is open, the tools beside the bubble step aside for it.
   const [menuOpen, setMenuOpen] = useState(false)
-  // The tools hang off the bubble's right edge: beside a wide bubble they move left, inside the transcript.
-  const tools = useRef<HTMLSpanElement>(null)
   const clampTools = () => { if (tools.current) clampBotTools(tools.current) }
-  // Its time on its last line where that line has room (bubbleTime.ts), clear of its tools when they sit inside.
-  useBubbleTime(bubble, tools)
   // Another bot's message shows its words alone: who sent it is its name and face, not a header.
   const words = from ? from.message : media.text
   // Copy takes its cards too, as text.
@@ -724,9 +728,10 @@ function BotAwayItem({ message, open, onToggle }: { message: BotChatMessage; ope
  * What the chat's one live bubble shows: what its lead is doing now (`doing`), and how many more things run beside it
  * (`more`, "+2 more"). `work`: the lead is a job the owner asked for (`useWorkBubble`), not the chat's turn: it never
  * writes a reply of its own, its report takes its place. `waiting`: the lead can't go on now (it waits its turn or for
- * the internet): its line shows without the dots.
+ * the internet): its line shows without the dots. `leaving`: its words go without being posted, and it folds away; called
+ * once it has.
  */
-interface BotLive { doing: string; more: number; work?: true; waiting?: true; wordsAbove?: true; onWords?: () => void }
+interface BotLive { doing: string; more: number; work?: true; waiting?: true; wordsAbove?: true; onWords?: () => void; leaving?: () => void }
 
 /**
  * How quickly a live bubble takes a new height (a wrapped line, its posted message's foot), before the speed scale: the
@@ -820,6 +825,34 @@ function useEasedHeight(ref: RefObject<HTMLElement | null>, on: boolean, follow?
   }, [ref, on, scale, stop])
 }
 
+/** The other way round: a live bubble that goes without a message folds away, and `gone` is called once it has. */
+function useFoldAway(ref: RefObject<HTMLElement | null>, gone: (() => void) | undefined, follow?: () => void) {
+  const scale = useMotionScale()
+  const followRef = useRef(follow)
+  followRef.current = follow
+  useLayoutEffect(() => {
+    const element = ref.current
+    if (!element || !gone) return
+    if (scale === 0) return gone()
+    const height = element.getBoundingClientRect().height
+    const margin = parseFloat(getComputedStyle(element).marginTop) || 0
+    const spring: Spring = { x: height, v: 0, last: performance.now() }
+    element.classList.add('is-growing-in')
+    let frame = 0
+    const step = (now: number) => {
+      if (stepSpring(spring, 0, now, BOT_GROW_TAU_MS * scale)) return gone()
+      const part = height > 0 ? Math.max(0, spring.x / height) : 0
+      element.style.height = `${Math.max(0, spring.x)}px`
+      element.style.marginTop = `${part * margin}px`
+      element.style.opacity = `${part}`
+      frame = requestAnimationFrame(step)
+      followRef.current?.()
+    }
+    frame = requestAnimationFrame(step)
+    return () => cancelAnimationFrame(frame)
+  }, [ref, gone, scale])
+}
+
 /**
  * The chat's live turn grows into place where it starts, as tall and as far below the message above as it will be, and
  * fades in, so the chat moves up to it over a few frames instead of all at once (`follow` each frame). Only on its
@@ -895,7 +928,7 @@ function BotTurnBody({ botId, botName, live, activationId, onSize, follow }: { b
   // stay: once words show, the bubble never goes back to the dots while the turn writes.
   const flowing = useFlowingText(showChatOnly(reply?.text ?? '', { live: true }), true, reply?.messageId ?? '')
   const before = useRef('')
-  if (!reply) before.current = ''
+  if (!reply && !live.leaving) before.current = ''
   else if (flowing) before.current = flowing
   const shown = flowing || before.current
   const writing = shown !== ''
@@ -988,6 +1021,28 @@ export const WORK_AFTER_POST_MS = 1500
 
 /** The live bubble of the lead job: the job, the key its bubble is drawn under, and its fallback line. */
 interface WorkBubble { lead: BotPresenceLead; key: string }
+
+interface WordsAbove { message: BotChatMessage; live: BotLive; before: string; starts: boolean }
+
+/**
+ * The turn's words that stand above what the owner wrote since (`before`, that row's key). When they go without being
+ * posted (the turn became work, whose bubble says them), they fold away where they stand instead of vanishing.
+ */
+function useWordsAbove(now: WordsAbove | undefined, rows: readonly BotChatRow[]): WordsAbove | undefined {
+  const last = useRef<WordsAbove | undefined>(undefined)
+  const [, redraw] = useState(0)
+  const gone = useCallback(() => {
+    last.current = undefined
+    redraw((n) => n + 1)
+  }, [])
+  if (now) last.current = now
+  else if (last.current && !last.current.live.leaving) {
+    const { message, live } = last.current
+    const posted = rows.some((row) => row.kind === 'message' && row.message.author === 'bot' && row.message.activationId === message.activationId)
+    last.current = posted ? undefined : { ...last.current, live: { ...live, leaving: gone } }
+  }
+  return last.current
+}
 
 /**
  * The live bubble of the job the presence leads with (`lead`, a job the owner asked for), at the chat's end where its
@@ -1696,6 +1751,11 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   const endLive = useMemo<BotLive>(() => (wordsAbove ? { ...live, ...(live.waiting ? {} : { doing: '' }), wordsAbove: true } : live), [wordsAbove, live])
   const liveMessage = useMemo<BotChatMessage>(() => ({ id: replyKeys.live, seq: -1, at: '', author: 'bot', kind: 'text', text: '', chips: [], ...(turn ? { activationId: turn } : {}) }), [replyKeys.live, turn])
   const aboveMessage = useMemo<BotChatMessage | undefined>(() => (replyKeys.above ? { ...liveMessage, id: replyKeys.above } : undefined), [replyKeys.above, liveMessage])
+  const aboveNow = useMemo<WordsAbove | undefined>(() => (aboveMessage && shown[wordsAt] ? { message: aboveMessage, live, before: rowKey(shown[wordsAt]!), starts: wordsStart } : undefined), [aboveMessage, live, shown, wordsAt, wordsStart])
+  const above = useWordsAbove(aboveNow, shown)
+  // The owner's messages right above (false) and under (true) words that stood between them.
+  const apart = useRef(new Map<string, boolean>())
+  const aboveAt = above ? shown.findIndex((row) => rowKey(row) === above.before) : -1
   // A reply of the turn just posted: typing shows again only if the turn still works a moment later.
   const posted = !writing && turn && last?.kind === 'message' && last.message.author === 'bot' && last.message.activationId === turn ? last.message.id : undefined
   const [quietDone, setQuietDone] = useState<string>()
@@ -1879,9 +1939,11 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
             {inAway && <BotAwayItem message={message} open={awayOpen} onToggle={toggleAway} />}
           </Fragment>
           if (inAway && !awayOpen) return <Fragment key={key}>{heading}{null}</Fragment>
-          // The owner's first message under the bot's words starts a group, and the message before them keeps its time.
-          const starts = place.starts || index === wordsAt
-          const time = place.time || index === wordsAt - 1
+          // The owner's first message under the bot's words starts a group, and the message before them keeps its time;
+          // both stay so when the words go, or the chat would move once more.
+          if (index === wordsAt || index === wordsAt - 1) apart.current.set(message.id, index === wordsAt)
+          const starts = place.starts || apart.current.get(message.id) === true
+          const time = place.time || apart.current.get(message.id) === false
           const sending = index >= rows.length
           // The owner's reply always shows what it answers, so its quote stays from sending to sent. The bot's reply
           // shows it unless that is the message right above it.
@@ -1896,7 +1958,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
           </Fragment>
         // The chat turn's bubble, then the work's: a quick chat reply posts in its place above work that still goes on.
         // The one live bubble: the chat turn's, else the lead job's, where its report will land.
-        }), aboveMessage && <Fragment key={aboveMessage.id}>{null}<BotMessage bot={bot} message={aboveMessage} onAction={act} quote={false} starts={wordsStart} time={false} onReply={reply} onApplet={openApplet} live={live} /></Fragment>, wordsAt - start).concat(liveShown ? [<Fragment key={replyKeys.live}>{null}<BotMessage bot={bot} message={liveMessage} onAction={act} quote={false} starts={typingStarts} time={false} onReply={reply} onApplet={openApplet} live={endLive} inPlace={liveInPlace} follow={followEnd} /></Fragment>]
+        }), above && aboveAt >= 0 && <Fragment key={above.message.id}>{null}<BotMessage bot={bot} message={above.message} onAction={act} quote={false} starts={above.starts} time={false} onReply={reply} onApplet={openApplet} live={above.live} {...(above.live.leaving ? { follow: followEnd } : {})} /></Fragment>, aboveAt - start).concat(liveShown ? [<Fragment key={replyKeys.live}>{null}<BotMessage bot={bot} message={liveMessage} onAction={act} quote={false} starts={typingStarts} time={false} onReply={reply} onApplet={openApplet} live={endLive} inPlace={liveInPlace} follow={followEnd} /></Fragment>]
           : workShown ? [<Fragment key={workShown.key}>{null}<BotMessage bot={bot} message={workShown.message} onAction={act} quote={false} starts={typingStarts} time={false} onReply={reply} onApplet={openApplet} live={workShown.live} inPlace={liveInPlace} follow={followEnd} /></Fragment>] : [])}
         {/* A bot of another computer is resumed from here only with Full there. */}
         {paused && <p className="bot-paused-line" role="status">{(pauseLine ?? (presence.line || 'Paused')).replace(/\.$/, '')}.{canSetup && <> <button type="button" onClick={() => void store().resume(bot.id)}>Resume</button></>}</p>}

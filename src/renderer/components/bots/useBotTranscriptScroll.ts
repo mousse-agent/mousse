@@ -24,6 +24,8 @@ export const LANDING_MARGIN = 16
 const END_SLACK = 40
 /** How fast the chat glides to its end: it is nearly there after three times this, in ms. */
 const GLIDE_TAU_MS = 60
+/** A growing bubble moves the end by less than this, in px, each frame. */
+const GLIDE_FROM = 32
 /** Keys that scroll the transcript when it, or something in it that is not a field, has the focus. */
 const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '])
 
@@ -425,7 +427,9 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
         if (!element || s.mode !== 'follow' || s.moving) return
         if (article) s.followed = article
         if (gliding) return
-        followTo(element)
+        // Farther than a bubble grows in a frame: more was drawn with it (a message sent, a line of the composer gone).
+        if (fromEnd(element) > GLIDE_FROM) glide()
+        if (!gliding) followTo(element)
         sync()
       },
       toEnd() {
