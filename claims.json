@@ -54,19 +54,6 @@
       "expiresAt": "2026-12-28T09:41:35.356Z"
     },
     {
-      "task": "mousse/bugs-thread-fixes",
-      "session": "pc-0db3bc-b638e2",
-      "machine": "pc-0db3bc",
-      "branch": "mousse/bugs-thread-fixes",
-      "paths": [
-        "src/mms/harness/pi/engine.ts",
-        "src/mms/run/transcript/TranscriptAssembler.ts",
-        "src/renderer/chat/components/agent-elements/tools/mousse-tools.ts"
-      ],
-      "claimedAt": "2026-12-29T05:51:53.223Z",
-      "expiresAt": "2026-12-29T07:51:53.223Z"
-    },
-    {
       "task": "paused-resume",
       "session": "pc-0db3bc-0be222",
       "machine": "pc-0db3bc",
