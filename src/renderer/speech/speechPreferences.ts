@@ -107,10 +107,10 @@ function localModel(selection: DictationChoice) {
   return selection?.source === 'local' && selection.modelId ? findLocalSttModel(selection.modelId) : undefined
 }
 
-/** Whether the chosen model takes a spoken language: local Cohere and Whisper models do. */
+/** Whether the chosen model takes a spoken language: local Cohere, Whisper and TinyASR models do. */
 export function supportsDictationLanguage(selection: DictationChoice): boolean {
   const runtime = localModel(selection)?.runtime
-  return runtime === 'cohere-asr' || runtime === 'whisper'
+  return runtime === 'cohere-asr' || runtime === 'whisper' || runtime === 'tinyasr'
 }
 
 /** Whether the chosen model knows English only, so everything it writes is English. */
