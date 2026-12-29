@@ -31,6 +31,8 @@ export type Outgoing = {
   saved?: true
   /** It was given up, and what is kept does not say so yet: after a restart it would be sent by itself. */
   loose?: true
+  /** The list of its files does not fit one signed record: the same message never goes. */
+  tooManyFiles?: true
   /** Its place among the messages of its channel. */
   order: number
   /** Whose Groups these were when it was written, and what its Group and channel were called. */
@@ -271,7 +273,7 @@ export function createGroupOutbox(
           if (before || GROUP_SEND_NOT_TAKEN.has(code) || !(GROUP_SEND_PASSING.has(code) || code === 'id_conflict' || code === 'held')) change(channel, id, { maybe })
         }
         if (!GROUP_SEND_PASSING.has(code) || expired()) {
-          change(channel, id, { state: 'failed' })
+          change(channel, id, { state: 'failed', ...(code === 'limit' && input.files ? { tooManyFiles: true as const } : {}) })
           tries = 0
           const unclear = !!find(channel, id)?.maybe
           if (saved) giveUp(channel, id, unclear)
@@ -401,7 +403,7 @@ export function createGroupOutbox(
         if (failed?.state !== 'failed') return
         put(channel, [
           ...list(channel).filter((m) => m !== failed),
-          { ...failed, state: 'queued', order: Date.now(), since: Date.now(), before: undefined, waited: false, loose: undefined }
+          { ...failed, state: 'queued', order: Date.now(), since: Date.now(), before: undefined, waited: false, loose: undefined, tooManyFiles: undefined }
         ])
         void run(channel)
       }
