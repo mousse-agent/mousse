@@ -364,7 +364,7 @@ export class MousseMainService extends MmsProfileServices {
           list: (viewer, signal) => viewer === 'window' ? services.automationInboxForWindow(signal) : viewer === 'computer' ? services.automationInboxForComputer() : services.automationInbox(),
           counts: (viewer, signal) => viewer === 'window' ? services.automationInboxCountsForWindow(signal) : viewer === 'computer' ? services.automationInboxCountsForComputer() : services.automationInboxCounts(),
           answer: (runId) => services.automationRunAnswer(runId),
-          seen: (runId) => services.automationRuns?.seen(runId) ?? false,
+          seen: (runId, forComputer) => services.automationRuns?.seen(runId, forComputer ? (run) => services.inboxRunShared(run) : undefined) ?? false,
           resolve: (runId) => services.automationRuns?.resolve(runId) ?? 0,
           undo: (runId, forComputer) => services.automationRuns?.undo({ ...(runId ? { runId } : {}), ...(forComputer ? { only: (run: string) => services.inboxRunShared(run) } : {}) }),
           calibrate: (runId, kind) => {

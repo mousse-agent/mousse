@@ -184,6 +184,8 @@ describe('the Needs you queue', () => {
     expect(now()).toMatchObject({ state: 'done', summary: 'Empty the bin too?', files: 1, steps: [{ state: 'done' }, { state: 'done' }] })
     expect(now().seenAt).toBeUndefined()
     expect(open()).toEqual(['needs_you'])
+    // Its answer is the reply of the turn it went on with.
+    expect(runs.turnOf(id)).toBe('turn-2')
 
     runs.answered('t1', 'turn-3')
     runs.turnEnded('turn-3', 'The usage limit was reached')
@@ -193,6 +195,32 @@ describe('the Needs you queue', () => {
     // Nothing is asked now: a message on the thread starts nothing of the run's.
     runs.answered('t1', 'turn-4')
     expect(now().state).toBe('failed')
+  })
+
+  it('answers a question read by the turn of another run, which stays that run\'s', () => {
+    begin('j1', 'k1', { threadId: 't1' })
+    runs.report({ threadId: 't1' }, { level: 'needs_you', summary: 'Delete the build?' })
+    const asked = runs.finish({ jobId: 'j1', occurrenceKey: 'k1', failed: false })
+    const next = begin('j1', 'k2', { threadId: 't1' })
+    runs.update('j1', 'k2', { engineRunId: 'turn-2' })
+    runs.answered('t1', 'turn-2')
+    expect(runs.get(asked.id)).toMatchObject({ state: 'done', items: [{ resolvedBy: 'answered' }] })
+    expect(runs.liveRunFor({ threadId: 't1', runId: 'turn-2' })?.id).toBe(next.id)
+  })
+
+  it('leaves new, for another computer, the earlier runs that one may not see', () => {
+    begin('j1', 'k1', { threadId: 'private' })
+    const hidden = runs.finish({ jobId: 'j1', occurrenceKey: 'k1', failed: true, error: 'No access' })
+    begin('j1', 'k2', { threadId: 'shared' })
+    const shown = runs.finish({ jobId: 'j1', occurrenceKey: 'k2', failed: false })
+    expect(runs.seen(shown.id, (id) => id === shown.id)).toBe(true)
+    expect(runs.get(shown.id)!.seenAt).toBeDefined()
+    expect(runs.get(hidden.id)!.seenAt).toBeUndefined()
+    expect(runs.get(hidden.id)!.items[0]!.resolvedAt).toBeUndefined()
+    // Opened here, it takes those before it along.
+    expect(runs.seen(shown.id)).toBe(true)
+    expect(runs.get(hidden.id)!.seenAt).toBeDefined()
+    expect(runs.get(hidden.id)!.items[0]!.resolvedAt).toBeDefined()
   })
 
   it('makes an approval or a question on a run\'s thread an item until it is answered where it was asked', () => {
@@ -242,7 +270,7 @@ describe('the Needs you queue', () => {
 
 describe('what a run said, read from its thread', () => {
   const at = (minute: number) => new Date(Date.UTC(2026, 11, 29, 9, minute)).toISOString()
-  const message = (id: string, minute: number, content: string, extra: Partial<ChatMessage> = {}): ChatMessage => ({ id, role: 'assistant', content, timestamp: at(minute), ...extra })
+  const message = (id: string, minute: number, content: string, extra: Partial<ChatMessage> = {}): ChatMessage => ({ id, role: 'assistant', content, timestamp: at(minute), turnId: minute < 5 ? 'turn-1' : minute < 10 ? 'person' : minute < 20 ? 'turn-2' : 'turn-3', ...extra })
   const file = { id: 'hf_1', name: 'report.md', path: '/work/report.md', size: 9, modifiedAt: at(0), type: 'text' as const }
   // One thread with two runs of an automation, and what the person wrote after each.
   const thread = [
@@ -255,8 +283,8 @@ describe('what a run said, read from its thread', () => {
     message('m7', 12, '[SILENT]'),
     message('m8', 20, 'Later.')
   ]
-  const read = (from: number, to: number | undefined, pageSize = 50) => runAnswer(
-    { startedAt: at(from), ...(to === undefined ? {} : { endedAt: at(to) }) },
+  const read = (from: number, to: number | undefined, run: { turnId?: string; botId?: string }, pageSize = 50) => runAnswer(
+    { startedAt: at(from), ...(to === undefined ? {} : { endedAt: at(to) }), ...run },
     async (before) => {
       const end = before ? thread.findIndex((entry) => entry.id === before) : thread.length
       return thread.slice(Math.max(0, end - pageSize), end)
@@ -264,14 +292,26 @@ describe('what a run said, read from its thread', () => {
   )
 
   it.each([
-    ['its last reply, with the files it hands over', 0, 3, { messageId: 'm3', text: '90 GB free on /home.', files: [file] }],
-    ['no reply of another run or of the chat after it', 7, 9, {}],
-    ['nothing for one that ended with nothing new', 10, 13, {}],
-    ['nothing while it still goes', 19, undefined, {}]
-  ])('is %s', async (_what, from, to, answer) => {
-    expect(await read(from, to)).toEqual(answer)
+    ['its last reply, with the files it hands over', 0, 3, { turnId: 'turn-1' }, { messageId: 'm3', text: '90 GB free on /home.', files: [file] }],
+    ['no reply of the turn it waited behind, when its own said nothing', 0, 9, { turnId: 'turn-of-its-own' }, {}],
+    ['nothing for one that failed before it had a turn', 0, 9, {}, {}],
+    ['nothing for one that ended with nothing new', 10, 13, { turnId: 'turn-2' }, {}],
+    ['nothing while it still goes', 19, undefined, { turnId: 'turn-3' }, {}],
+    ['for a bot\'s, the last reply while it went', 0, 3, { botId: 'bot_1' }, { messageId: 'm3', text: '90 GB free on /home.', files: [file] }]
+  ])('is %s', async (_what, from, to, run, answer) => {
+    expect(await read(from, to, run)).toEqual(answer)
     // The same when the thread is read a page at a time.
-    expect(await read(from, to, 2)).toEqual(answer)
+    expect(await read(from, to, run, 2)).toEqual(answer)
+  })
+
+  it('is found however much was written in the thread since', async () => {
+    const later = Array.from({ length: 5_000 }, (_, index) => message(`x${index}`, 30, 'More.'))
+    const all = [...thread, ...later]
+    const answer = await runAnswer({ startedAt: at(0), endedAt: at(3), turnId: 'turn-1' }, async (before) => {
+      const end = before ? all.findIndex((entry) => entry.id === before) : all.length
+      return all.slice(Math.max(0, end - 50), end)
+    })
+    expect(answer.messageId).toBe('m3')
   })
 })
 
@@ -284,6 +324,18 @@ describe('Tuning notes', () => {
     expect(runs.tuning('j1')).toEqual([])
     expect(runs.meta('j1')).toBeUndefined()
     expect(runs.list().runs).toHaveLength(1)
+  })
+
+  it('closes what a deleted automation asked, and keeps what one asked that ran as often as it was made to', () => {
+    const ask = (jobId: string) => {
+      begin(jobId, 'k1', { threadId: jobId })
+      runs.report({ threadId: jobId }, { level: 'needs_you', summary: 'Delete the build?' })
+      return runs.finish({ jobId, occurrenceKey: 'k1', failed: false }).id
+    }
+    const [deleted, spent] = [ask('j1'), ask('j2')]
+    runs.forgetAutomation('j1')
+    runs.forgetAutomation('j2', { spent: true })
+    expect([deleted, spent].map((id) => runs.get(id)!.items.some((item) => !item.resolvedAt))).toEqual([false, true])
   })
 })
 

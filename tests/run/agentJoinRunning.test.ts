@@ -641,6 +641,10 @@ describe('work an agent sends a thread that is writing a reply', () => {
       w.adapter.slow.add('first')
       await w.working()
       await queued(w, 'person queued')
+      // What the person's own words answer: a question an automation's run left on the thread.
+      const answered: Array<string | undefined> = []
+      w.d.orch.setAutomationRunHooks({ notice: () => '', usage: () => undefined, files: () => undefined, turnEnded: () => undefined, answered: (threadId, turnId) => { if (threadId === w.worker) answered.push(turnId) } })
+      const reply = w.d.engine.getActiveRun(w.worker)!.runId
       // The provider has the first Steer; the others wait until it has read that one.
       await steered(w, 'person one')
       await waitFor(() => w.adapter.unread.length === 1, 'the first Steer with the provider')
@@ -655,6 +659,7 @@ describe('work an agent sends a thread that is writing a reply', () => {
       const read = (): string[] => w.adapter.read.map((entry) => entry.text).join('\n').match(new RegExp(NAMES, 'g')) ?? []
       await waitFor(() => read().length === order.length, 'every message in the reply')
       expect(read()).toEqual(order)
+      expect(answered).toEqual([reply, reply, reply])
       await ranInOrder(w, ['person queued'])
     })
 

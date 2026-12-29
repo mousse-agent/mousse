@@ -1894,7 +1894,7 @@ export class OrchestratorService extends EventEmitter {
     usage(input: { threadId: string; runId?: string; provider?: string; model: string; input: number; output: number; cacheRead: number; cacheWrite: number; costUsd?: number }): void
     /** A turn's reply hands over `count` more files. */
     files(turn: { threadId: string; runId?: string }, count: number): void
-    /** The person wrote in the thread; `turnId` is the turn (engine run) their message starts. */
+    /** The person wrote in the thread; `turnId` is the turn (engine run) their message starts or joins. */
     answered(threadId: string, turnId?: string): void
     /** A turn ended, with `error` when it failed. */
     turnEnded(turnId: string, error?: string): void
@@ -3582,6 +3582,7 @@ export class OrchestratorService extends EventEmitter {
       }
       this.persist(true)
       queue.finishConsumed(item.id, token)
+      if (steersAsPerson(item)) this.toldAutomations((hooks) => hooks.answered(threadId, runId))
     }
     if (!read) return
     // A spoken steer makes the rest of the turn a spoken one, on the device it was said on.

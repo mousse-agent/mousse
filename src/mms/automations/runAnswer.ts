@@ -4,30 +4,29 @@ import { handedFilesOf } from '../../shared/handedFiles'
 import type { ChatMessage } from '../../shared/types'
 import { isSilentOutput } from '../scheduled/computeNextRun'
 
-/** How far back a long thread is searched for a run's reply, in pages. */
-const MAX_PAGES = 40
-
 /**
- * What an ended run said and made: the last reply its thread got while the run went, with the files that reply hands
- * over. A thread can hold many runs and the person's own messages, so the run's time picks the reply. `earlier` gives
- * the messages before one, newest page first; undefined when there are none.
+ * What an ended run said and made: the last reply of its turn, with the files that reply hands over. A thread can hold
+ * many runs and the person's own messages, so the run's turn picks the reply. A bot's run, whose turns the ledger does
+ * not keep, is read by its time instead; any other run without a turn failed before it had one, and said nothing.
+ * `earlier` gives the messages before one, newest page first; undefined when there are none.
  */
 export async function runAnswer(
-  run: Pick<InboxRun, 'startedAt' | 'endedAt'>,
+  run: Pick<InboxRun, 'startedAt' | 'endedAt' | 'botId'> & { turnId?: string },
   earlier: (before?: string) => Promise<ChatMessage[] | undefined>
 ): Promise<RunAnswer> {
-  if (!run.endedAt) return {}
+  if (!run.endedAt || (!run.turnId && !run.botId)) return {}
   const from = Date.parse(run.startedAt)
   const to = Date.parse(run.endedAt)
   let before: string | undefined
-  for (let page = 0; page < MAX_PAGES; page += 1) {
+  for (;;) {
     const messages = await earlier(before)
-    if (!messages?.length) return {}
+    if (!messages?.length || messages[0]!.id === before) return {}
     for (let index = messages.length - 1; index >= 0; index -= 1) {
       const message = messages[index]!
       const at = Date.parse(message.timestamp)
       if (at < from) return {}
-      if (at > to || message.role !== 'assistant' || message.kind || message.hidden) continue
+      if (message.role !== 'assistant' || message.kind || message.hidden) continue
+      if (run.turnId ? message.turnId !== run.turnId : at > to) continue
       const text = modelFacingReplyText(message).trim()
       const files = handedFilesOf(message.handedFiles)
       if (!text && !files.length) continue
@@ -38,5 +37,4 @@ export async function runAnswer(
     }
     before = messages[0]!.id
   }
-  return {}
 }

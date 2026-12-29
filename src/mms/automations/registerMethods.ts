@@ -52,7 +52,7 @@ export interface AutomationsDomain {
     /** What an ended run said and made, read from its thread. */
     answer(runId: string): Promise<RunAnswer>
     /** The person opened an ended run: it is no longer new, and a failure no longer waits. */
-    seen(runId: string): boolean
+    seen(runId: string, forComputer: boolean): boolean
     /** Resolve: every open item of the run, a question too. */
     resolve(runId: string): number
     /**
@@ -345,7 +345,7 @@ export function registerAutomationMethods(
     validate: (params) => runIdOf(params),
     async handle(context, params, binding) {
       notBridge(context.connection)
-      return { seen: (await bound(binding)).inbox.seen(params.runId as string) }
+      return { seen: (await bound(binding)).inbox.seen(params.runId as string, Boolean(context.connection?.bridgeCaller)) }
     }
   })
   domains.register({

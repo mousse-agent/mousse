@@ -558,16 +558,20 @@ export class AutomationRuns {
   /**
    * The person opened an ended run: it, and what its automation ran before it, is no longer new, and a failure they have
    * now seen no longer waits for them. A question does, until it is answered (`answered`, `closeAsk`, `resolve`).
+   * `only`: the runs another computer may see; those before it that it may not stay new.
    */
-  seen(runId: string): boolean {
+  seen(runId: string, only: (runId: string) => boolean = () => true): boolean {
     const run = this.get(runId)
     if (!run?.endedAt) return false
     const now = this.now()
     const touched = this.db.transaction(() => {
-      const opened = this.db.statement('UPDATE runs SET seen_at = ? WHERE job_id = ? AND number <= ? AND ended_at IS NOT NULL AND seen_at IS NULL').run(now, run.jobId, run.number).changes
-      const failures = this.db.statement(`UPDATE items SET resolved_at = ?, resolved_by = 'person' WHERE resolved_at IS NULL AND kind = 'failed' AND assignee = 'person'
-        AND run_id IN (SELECT id FROM runs WHERE job_id = ? AND number <= ?)`).run(now, run.jobId, run.number).changes
-      return Number(opened) + Number(failures)
+      const opened = this.rows(`SELECT id FROM runs WHERE job_id = ? AND number <= ? AND ended_at IS NOT NULL AND (seen_at IS NULL
+        OR id IN (SELECT run_id FROM items WHERE resolved_at IS NULL AND kind = 'failed' AND assignee = 'person'))`, run.jobId, run.number).map((row) => String(row.id)).filter(only)
+      for (const id of opened) {
+        this.run('UPDATE runs SET seen_at = COALESCE(seen_at, ?) WHERE id = ?', now, id)
+        this.run(`UPDATE items SET resolved_at = ?, resolved_by = 'person' WHERE run_id = ? AND resolved_at IS NULL AND kind = 'failed' AND assignee = 'person'`, now, id)
+      }
+      return opened.length
     })
     if (touched) this.changed()
     return touched > 0
@@ -575,7 +579,7 @@ export class AutomationRuns {
 
   /**
    * The person wrote in this thread: what its ended runs asked them is answered, and the newest that asked goes on with
-   * the turn their message starts.
+   * the turn that reads their message, unless that turn is a run of its own.
    */
   answered(threadId: string, turnId?: string): void {
     const asked = this.rows(`SELECT items.id AS id, runs.id AS run_id FROM items JOIN runs ON runs.id = items.run_id WHERE items.resolved_at IS NULL AND items.kind = 'needs_you'
@@ -583,7 +587,7 @@ export class AutomationRuns {
     if (!asked.length) return
     const now = this.now()
     this.db.transaction(() => { for (const item of asked) this.run(`UPDATE items SET resolved_at = ?, resolved_by = 'answered' WHERE id = ?`, now, String(item.id)) })
-    if (turnId) this.goingOn.set(turnId, { runId: String(asked[0]!.run_id), threadId, files: 0 })
+    if (turnId && !this.row('SELECT id FROM runs WHERE engine_run_id = ? AND ended_at IS NULL', turnId)) this.goingOn.set(turnId, { runId: String(asked[0]!.run_id), threadId, files: 0 })
     this.changed()
   }
 
@@ -605,7 +609,7 @@ export class AutomationRuns {
       if (!row) return
       const now = this.now()
       const steps = endedSteps(row.steps, now, error !== undefined)
-      this.run('UPDATE runs SET state = ?, error = ?, ended_at = ?, seen_at = NULL, steps = ?, files = ? WHERE id = ?', error === undefined ? 'done' : 'failed', error ?? null, now, steps, run.files || null, run.runId)
+      this.run('UPDATE runs SET state = ?, error = ?, ended_at = ?, seen_at = NULL, steps = ?, files = ?, engine_run_id = ? WHERE id = ?', error === undefined ? 'done' : 'failed', error ?? null, now, steps, run.files || null, turnId, run.runId)
       if (error !== undefined) this.openItem(run.runId, 'failed')
       if (run.reported && row.level === 'needs_you') this.openItem(run.runId, 'needs_you')
     })
@@ -751,18 +755,26 @@ export class AutomationRuns {
     })
   }
 
-  /** A deleted automation: its notes and meta go; its runs (and their threads) stay in the inbox's history. */
-  forgetAutomation(jobId: string): void {
+  /**
+   * A deleted automation: its notes and meta go; its runs (and their threads) stay in the inbox's history. `spent`: it
+   * ran as often as it was made to, and what it asked the person still waits for them.
+   */
+  forgetAutomation(jobId: string, { spent = false }: { spent?: boolean } = {}): void {
     this.db.transaction(() => {
       this.run('DELETE FROM tuning WHERE job_id = ?', jobId)
       this.run('DELETE FROM meta WHERE job_id = ?', jobId)
       // Nothing of a deleted automation waits for anyone.
-      this.run(`UPDATE items SET resolved_at = ?, resolved_by = 'answered' WHERE resolved_at IS NULL AND run_id IN (SELECT id FROM runs WHERE job_id = ?)`, this.now(), jobId)
+      if (!spent) this.run(`UPDATE items SET resolved_at = ?, resolved_by = 'answered' WHERE resolved_at IS NULL AND run_id IN (SELECT id FROM runs WHERE job_id = ?)`, this.now(), jobId)
     })
     this.changed()
   }
 
   // ── Reads ───────────────────────────────────────────────────────────────────────────────────────
+
+  /** The turn (engine run) a run is or went on with last; undefined for one that never got to a turn, and a bot's. */
+  turnOf(runId: string): string | undefined {
+    return str(this.row('SELECT engine_run_id FROM runs WHERE id = ?', runId)?.engine_run_id)
+  }
 
   get(runId: string): InboxRun | undefined {
     const row = this.row('SELECT * FROM runs WHERE id = ?', runId)

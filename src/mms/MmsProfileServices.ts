@@ -1692,9 +1692,10 @@ export class MmsProfileServices {
         pending.unref?.()
       }
       runs.onChange(() => sendList(200))
-      // A deleted automation's Tuning notes and meta go; its runs and their threads stay in the inbox.
-      this.scheduled.on('jobRemoved', (jobId: string) => {
-        try { runs.forgetAutomation(jobId) } catch { /* the notes stay; nothing reads them */ }
+      // A deleted automation's Tuning notes and meta go; its runs and their threads stay in the inbox. One that ran as
+      // often as it was made to goes by itself: what it asked still waits.
+      this.scheduled.on('jobRemoved', (jobId: string, job: ScheduledJob) => {
+        try { runs.forgetAutomation(jobId, { spent: Boolean(job.repeat?.times && job.repeat.completed >= job.repeat.times) }) } catch { /* the notes stay; nothing reads them */ }
       })
     }
     this.scheduled.on('jobRemoved', (jobId: string) => botMemory?.removeProgressForJob(jobId))
@@ -3103,9 +3104,10 @@ export class MmsProfileServices {
    * without loading it.
    */
   async automationRunAnswer(runId: string): Promise<RunAnswer> {
-    const run = this.automationRuns?.get(runId)
-    const threadId = run?.threadId
-    if (!run || !threadId || !this.threads.getThread(threadId)) return {}
+    const ended = this.automationRuns?.get(runId)
+    const threadId = ended?.threadId
+    if (!ended || !threadId || !this.threads.getThread(threadId)) return {}
+    const run = { ...ended, turnId: this.automationRuns?.turnOf(runId) }
     if (this.orchestrator.hasSession(threadId)) {
       const messages = this.orchestrator.getMessages(threadId)
       return runAnswer(run, async (before) => (before ? undefined : messages))

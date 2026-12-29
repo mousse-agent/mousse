@@ -60,7 +60,8 @@ describe('the inbox of another computer', () => {
     const thread = t.owner.threads.createThread('Disk', undefined, undefined, { started: true })
     const ledger = t.owner.automationRuns!
     ledger.begin({ jobId: job.id, jobName: 'Disk', occurrenceKey: 'said', threadId: thread.id })
-    t.owner.threads.mutateThreadData(thread.id, () => ({ messages: [{ id: 'm1', role: 'assistant', content: '90 GB free on /home.', timestamp: new Date().toISOString() }] }))
+    ledger.update(job.id, 'said', { engineRunId: 'turn-1' })
+    t.owner.threads.mutateThreadData(thread.id, () => ({ messages: [{ id: 'm1', role: 'assistant', content: '90 GB free on /home.', timestamp: new Date().toISOString(), turnId: 'turn-1' }] }))
     const run = ledger.finish({ jobId: job.id, occurrenceKey: 'said', failed: true, error: 'Stopped' })
     expect(await t.dispatch('automations.inbox.answer', { runId: t.qualified(run.id) })).toEqual({ messageId: 'm1', text: '90 GB free on /home.' })
     expect(await t.dispatch('automations.inbox.seen', { runId: t.qualified(run.id) })).toEqual({ seen: true })
