@@ -22,7 +22,7 @@ const said = (count: number, text = (n: number) => 'm' + n): Row[] =>
 function world(rows: Row[], floor = 0) {
   const at = {
     rows, floor, revision: '5', channelRevision: '5', members: [mina, jo], owner: 'local' as string | undefined, offered: true,
-    asked: [] as string[], sent: [] as RollupLine[][], during: (_step: string) => {}
+    answer: ' Summary ', asked: [] as string[], sent: [] as RollupLine[][], during: (_step: string) => {}
   }
   const call = async (method: string, input: { groupId: string; channelId?: string; before?: string }) => {
     at.asked.push(method)
@@ -48,7 +48,7 @@ function world(rows: Row[], floor = 0) {
       summarize: async (_route, lines) => {
         at.sent.push([...lines])
         at.during('model')
-        return ' Summary '
+        return at.answer
       }
     }
   })
@@ -72,29 +72,35 @@ describe('What a rollup reads', () => {
     expect(at.asked).not.toContain('groups.open')
   })
 
-  it.each([
-    ['240 messages fit', said(240), 0, 240, 'm1', undefined],
+  it.each<[string, Row[], number, number, string, boolean]>([
+    ['240 messages fit', said(240), 0, 240, 'm1', false],
     ['of 241 the newest 240', said(241), 0, 240, 'm2', true],
     ['as many long ones as fit', said(20, (n) => n + 'x'.repeat(15_000)), 0, 6, '15x', true],
-    ['only what retention left', said(20), 15, 5, 'm16', undefined]
-  ] as const)('%s', async (_name, rows, floor, count, first, partial) => {
-    const { at, make } = world([...rows], floor)
+    ['only what retention left', said(20), 15, 5, 'm16', false]
+  ])('%s', async (_name, rows, floor, count, first, partial) => {
+    const { at, make } = world(rows, floor)
     expect(await make()).toMatchObject({ messages: count, through: String(rows.length) })
-    expect('partial' in (await make())).toBe(!!partial)
+    expect('partial' in (await make())).toBe(partial)
     expect(at.sent[0][0].text.startsWith(first)).toBe(true)
   })
 
   it('goes on after what an earlier run covered, without its own posts, and asks no model when nothing is new', async () => {
     const { at, make } = world(said(20))
-    expect(await make({ after: '17', skip: [at.rows[18].messageId] })).toMatchObject({ messages: 2, through: '20' })
+    expect(await make({ after: '17', own: (text) => text === 'm19' })).toMatchObject({ messages: 2, through: '20' })
     expect(at.sent[0].map((line) => line.text)).toEqual(['m18', 'm20'])
     expect(await make({ after: '20' })).toEqual({ nothing: true, through: '20' })
-    expect(await make({ after: '19', skip: [at.rows[19].messageId] })).toEqual({ nothing: true, through: '20' })
-    // The server went back to a backup: what was covered is not known any more.
-    await expect(make({ after: '21' })).rejects.toMatchObject({ code: 'cannot_check' })
+    expect(await make({ after: '19', own: (text) => text === 'm20' })).toEqual({ nothing: true, through: '20' })
     expect(at.sent).toHaveLength(1)
+    // The server went back to a backup: what was covered is not known any more, so it starts over.
+    expect(await make({ after: '21' })).toMatchObject({ messages: 20, through: '20' })
     expect(await world([]).make()).toEqual({ nothing: true, through: '0' })
   })
+})
+
+it('gives out words that address nobody, whatever was quoted', async () => {
+  const { at, make } = world(said(1))
+  at.answer = `<@${bot}> asked @Jo and @@mina. <@${id('d')}> and <@x were quoted; write to a@b.example`
+  expect(await make()).toMatchObject({ text: 'Notes asked Jo and mina. a former bot and <x were quoted; write to a@b.example' })
 })
 
 describe('What changes while a rollup is made', () => {
@@ -127,7 +133,7 @@ describe('What changes while a rollup is made', () => {
     expect(out.at.asked).not.toContain('groups.history')
     const none = world(said(3))
     none.at.offered = false
-    await expect(none.make()).rejects.toMatchObject({ code: 'unsupported' })
+    await expect(none.make()).rejects.toMatchObject({ code: 'model_unavailable' })
     expect(none.at.asked).toEqual([])
   })
 
@@ -145,9 +151,11 @@ describe('What changes while a rollup is made', () => {
 
 it('only a live local window may ask, for exactly one channel', async () => {
   const domains = new DomainHandlerRegistry()
+  const schedule = { ...request, opId: id('c'), when: { days: [1], time: '09:00', timeZone: 'UTC' } }
   const made = { nothing: true as const, through: '0' }
   const create = vi.fn(async () => made)
-  registerRollups(domains, async () => ({ create }))
+  const schedules = { listRollups: vi.fn(async () => ({ account: 'local', schedules: [] })), saveRollup: vi.fn(async () => ({ id: 'x' })) }
+  registerRollups(domains, async () => ({ rollups: { create }, schedules }))
   const context = (overrides: Partial<DomainConnectionContext> = {}) => ({
     connection: { id: 'local', clientType: 'gui', capabilities: new Set([CHAT_CAPABILITY]), binding: { profileId: 'one', epoch: 1 }, ...overrides }
   }) as HandlerContext
@@ -155,7 +163,13 @@ it('only a live local window may ask, for exactly one channel', async () => {
   for (const from of [
     context({ clientType: 'cli' }), context({ clientType: 'bridge' }), context({ bridgeCaller: { node: 'other', user: 'one' } }),
     { ...context(), routedAgent: true } as HandlerContext
-  ]) await expect(ask(from)).rejects.toMatchObject({ code: 'access_denied' })
+  ]) {
+    await expect(ask(from)).rejects.toMatchObject({ code: 'access_denied' })
+    await expect(domains.dispatch(from, 'groups.rollups.schedules', { groupId: group, channelId: channel, memberId: mina })).rejects.toMatchObject({ code: 'access_denied' })
+    await expect(domains.dispatch(from, 'groups.rollups.schedule', schedule)).rejects.toMatchObject({ code: 'access_denied' })
+  }
+  await expect(domains.dispatch(context(), 'groups.rollups.schedule', { ...schedule, botId: bot })).rejects.toMatchObject({ code: 'invalid_params' })
+  expect(schedules.saveRollup).not.toHaveBeenCalled()
   for (const bad of [{ after: '1' }, { channelId: 'design' }, { account: '' }, { model: '' }])
     await expect(ask(context(), { ...request, ...bad })).rejects.toMatchObject({ code: 'invalid_params' })
   const closed = new AbortController()

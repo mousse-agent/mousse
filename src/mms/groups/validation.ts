@@ -1,5 +1,5 @@
 import type { ResponderCalls } from '../../shared/groupResponders'
-import type { RollupRequest } from '../../shared/groupRollups'
+import type { RollupCalls, RollupRequest } from '../../shared/groupRollups'
 import type { ChannelScheduleCalls } from '../../shared/groupSchedules'
 import { isTimeZone } from '../scheduled/computeNextRun'
 import type { GroupAudience, GroupPermissionCalls, GroupPermissionMethod } from '../../shared/groupPermissions'
@@ -872,5 +872,14 @@ const scheduleInputs = {
   'groups.schedules.pause': exact({ ...responderPlace, account, id: scheduleId, paused: flag }),
   'groups.schedules.remove': exact({ ...responderPlace, account, id: scheduleId })
 } satisfies Record<keyof ChannelScheduleCalls, Rule>
+const rollupScheduleInputs = {
+  'groups.rollups.schedules': exact(responderPlace),
+  'groups.rollups.schedule': exact(
+    { ...responderPlace, account, opId: id, instanceId: modelPart, model: modelPart, when: scheduleTime },
+    { change: exact({ id: scheduleId, revision: id }) }
+  )
+} satisfies Record<Exclude<keyof RollupCalls, 'groups.rollups.create'>, Rule>
+export const validRollupScheduleInput = <M extends keyof typeof rollupScheduleInputs>(method: M, value: unknown): value is RollupCalls[M][0] =>
+  rollupScheduleInputs[method](value)
 export const validScheduleInput = <M extends keyof ChannelScheduleCalls>(method: M, value: unknown): value is ChannelScheduleCalls[M][0] =>
   scheduleInputs[method](value)
