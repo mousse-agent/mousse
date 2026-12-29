@@ -78,7 +78,8 @@ const told = []
 const row = (messageId) => `article[data-message-id="${messageId}"]`
 const badges = (messageId) => desktop.js(`[...document.querySelectorAll('${row(messageId)} .group-reaction')].map((b) => b.getAttribute('aria-label') + (b.getAttribute('aria-pressed') === 'true' ? ' mine' : ''))`)
 const shows = (messageId, wanted) => until(`the app shows ${JSON.stringify(wanted)}`, 20_000, async () => (JSON.stringify(await badges(messageId)) === JSON.stringify(wanted)) || undefined)
-const spotOf = (selector, x = 0.5) => desktop.js(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.x + r.width * ${x}, y: r.y + r.height / 2 } })()`)
+// What takes no part in the layout (`display: contents`) has no size: a press there would land in the window's corner.
+const spotOf = (selector, x = 0.5) => desktop.js(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); if (!r.width) throw new Error('no box to press'); return { x: r.x + r.width * ${x}, y: r.y + r.height / 2 } })()`)
 const mouse = (type, { x, y }, clickCount = 1) => desktop.send('Input.dispatchMouseEvent', { type, x, y, ...(type === 'mouseMoved' ? {} : { button: 'left', clickCount }) })
 async function doubleClick(spot) {
   await mouse('mouseMoved', spot)
@@ -281,7 +282,7 @@ try {
       const mine = `.bot-conversation article.bot-you:not(.is-pending)`
       await until('the message is there and can be replied to', 20_000, async () => (await desktop.js(`!!document.querySelector('${mine} [data-reply-action]')`)) || undefined)
       const pill = () => desktop.js(`document.querySelector('.bot-input-area .bot-replying')?.innerText ?? ''`)
-      for (const [where, selector, x] of [['on it', mine + ' .bot-find-text', 0.5], ['beside it', mine, 0.05]]) {
+      for (const [where, selector, x] of [['on it', mine + ' .bot-markdown', 0.5], ['beside it', mine, 0.05]]) {
         await sleep(400)
         await doubleClick(await spotOf(selector, x))
         await until(`the reply shows after a double-click ${where}`, 5000, async () => (await pill()).includes('When does the new oven') || undefined)
