@@ -319,6 +319,20 @@ describe('streaming speaker', () => {
     expect(markdownToSpeechText('Done 👍, run `echo 😂` now.', { capabilities: eleven })).toBe('Done, run echo now.')
   })
 
+  it('keeps stage directions out of v2 and literal examples out of the acting channel', () => {
+    const say = (modelId: string, text: string) => markdownToSpeechText(text, {
+      capabilities: speechCapabilitiesFor({ source: 'provider', providerId: 'speech-elevenlabs', modelId, label: 'Eleven' })
+    })
+    expect(say('eleven_multilingual_v2', '[laughs] Good one. [sighs] Back to work.')).toBe('Good one. Back to work.')
+    expect(say('eleven_v3', '😂 Good one.')).toBe('[laughs] Good one.')
+    expect(say('eleven_v3', 'No joke here.')).toBe('No joke here.')
+    expect(say('eleven_multilingual_v2', 'Use `[laughs]` and [label] here.')).toMatch(/laughs.*label/)
+    expect(say('eleven_multilingual_v2', '[laughs](https://example.org)')).toContain('laughs')
+    const capabilities = speechCapabilitiesFor({ source: 'local', modelId: 'supertonic-3', label: 'Supertonic' })
+    expect(markdownToSpeechText('<laugh> Good one. 🎉 Done.', { capabilities })).toBe('<laugh> Good one. Done.')
+    expect(markdownToSpeechChunks('<laugh>', { capabilities })).toEqual([])
+  })
+
   it('never sends a voice an act on its own, which it would refuse', () => {
     const capabilities = speechCapabilitiesFor({ source: 'provider', providerId: 'speech-elevenlabs', modelId: 'eleven_v4_turbo', label: 'v4 Turbo' })
     expect(markdownToSpeechChunks('😂', { capabilities })).toEqual([])
@@ -337,7 +351,7 @@ describe('streaming speaker', () => {
     expect(markdownToSpeechText('Cached (about 2 seconds) and empty ().', { capabilities: kokoro })).toBe('Cached (about two seconds) and empty.')
     expect(markdownToSpeechText('Hi <laugh> there [cheerful].', { capabilities: kokoro })).toBe('Hi there, cheerful.')
 
-    // Supertonic 3 says most of its own tags out loud ("yawn", "throat clear"), so it gets none.
+    // Supertonic 3 says most of its own tags out loud ("yawn", "throat clear"), so emoji never add one.
     const supertonic = speechCapabilitiesFor({ source: 'local', modelId: 'supertonic-3', label: 'Supertonic' })
     expect(markdownToSpeechText('Hi there <sigh> <yawn>.', { capabilities: supertonic })).toBe('Hi there.')
 

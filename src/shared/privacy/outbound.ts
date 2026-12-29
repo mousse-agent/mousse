@@ -174,9 +174,9 @@ export const OUTBOUND: readonly OutboundEntry[] = [
       'api.mistral.ai', 'api.openai.com', 'openrouter.ai', 'api.sarvam.ai', 'stt-rt.soniox.com',
       'api.together.ai', 'ai-gateway.vercel.sh', 'api.grok.com'
     ],
-    when: 'When you use an online listening or speaking model. While OpenRouter is connected, Mousse also checks its public model lists and prices.',
-    sends: 'your recording for transcription or the text to read aloud, along with the model, voice if selected and API key. OpenRouter and Vercel also pass the recording or text to the model provider. Model list requests contain no recording or text.',
-    sources: ['src/mms/providers/voice/speechProviders.ts', 'src/mms/providers/voice/openRouterVoices.ts']
+    when: 'When you use an online listening or speaking model. While connected, Mousse checks OpenRouter’s public model lists and prices and your ElevenLabs voice list.',
+    sends: 'your recording for transcription or the text to read aloud, along with the model, voice if selected and API key. OpenRouter and Vercel also pass the recording or text to the model provider. List requests contain no recording or text. ElevenLabs requires your API key to list voices.',
+    sources: ['src/mms/providers/voice/speechProviders.ts', 'src/mms/providers/voice/openRouterVoices.ts', 'src/mms/providers/voice/elevenVoices.ts']
   },
   {
     label: 'Bug reports (Mousse and GitHub)',

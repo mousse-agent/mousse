@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
+import { isElevenVoiceId } from '../../shared/voiceModels'
 import { COHERE_LANGUAGES } from '../../shared/dictation'
 import { DEFAULT_PILL_SETTINGS, type PillSettings } from '../../shared/pill'
 import type { MousseSettings, MousseSettingsUpdate } from '../../shared/settings'
@@ -144,7 +145,34 @@ function Speaking() {
           }
         />
       )}
+      {current?.row?.model.source === 'provider' && current.row.model.providerId === 'speech-elevenlabs' && (
+        <ElevenVoiceId key={current.key} choose={(id) => { setVoice(id); replay() }} />
+      )}
     </>
+  )
+}
+
+function ElevenVoiceId({ choose }: { choose(id: string): void }) {
+  const [draft, setDraft] = useState('')
+  const id = useId()
+  return (
+    <SettingsRow
+      title="Voice ID"
+      htmlFor={id}
+      leading={<span />}
+      description="If your voice is missing, allow Voices Read on your ElevenLabs key or enter the voice ID here."
+      control={
+        <form className="sp-voice-id" onSubmit={(event) => {
+          event.preventDefault()
+          if (!isElevenVoiceId(draft.trim())) return
+          choose(draft.trim())
+          setDraft('')
+        }}>
+          <input id={id} className="settings-input" autoComplete="off" value={draft} onChange={(event) => setDraft(event.target.value)} />
+          <button className="settings-btn" type="submit" disabled={!isElevenVoiceId(draft.trim())}>Use voice</button>
+        </form>
+      }
+    />
   )
 }
 

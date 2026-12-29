@@ -20,7 +20,7 @@ import type {
 import { usageText } from './usageText'
 import type { ProviderTranscriptionRequest, ProviderTranscriptionResult } from '../../shared/dictation'
 import type { ProviderSpeechRequest, ProviderSpeechResult } from '../../shared/readAloud'
-import { onlineVoiceAbility, UNSAID_VOICE_ABILITY, voiceOf, type VoiceModel } from '../../shared/voiceModels'
+import { onlineVoiceAbility, UNSAID_VOICE_ABILITY, voiceOf, type VoiceAbility, type VoiceModel } from '../../shared/voiceModels'
 import { getMousseHomeDir } from '../data/paths'
 import { isCloudSignIn, signedInCloudOnly } from '../harness/drivers/pi/environmentKeys'
 import { EXCLUDED_PI_PROVIDER_IDS } from '../harness/drivers/pi/supportedProviders'
@@ -38,6 +38,7 @@ import { publicModelLists, type PublicModelLists } from './publicModelLists'
 import { getProviderDisplayName as getProductProviderDisplayName } from './providerMetadata'
 import { AppError } from '../../shared/errors'
 import { isSpeechProvider, SPEECH_PROVIDERS } from '../../shared/speechProviders'
+import { readElevenVoices } from './voice/elevenVoices'
 import { routerBaseUrl, speechConnection, speechPlug } from './voice/speechProviders'
 import { openAiVoicePlug } from './voice/openAiVoicePlug'
 import { OpenRouterVoices } from './voice/openRouterVoices'
@@ -138,6 +139,8 @@ export class ProviderAuthService {
   private refreshInFlight: Promise<void> | null = null
   private refreshQueued: Promise<void> | null = null
   private refreshController: AbortController | null = null
+  private elevenVoices?: VoiceAbility
+  private elevenRefresh?: Promise<void>
   private readonly voicesStop = new AbortController()
   private stopped = false
 
@@ -266,9 +269,28 @@ export class ProviderAuthService {
     return this.refreshInFlight
   }
 
-  /** OpenRouter leaves its voice models out of its ordinary list; they are read only while it is signed in. */
+  private refreshElevenVoices(): Promise<void> | undefined {
+    if (this.stopped || !this.speechKeys.has('speech-elevenlabs')) return
+    if (this.elevenRefresh) return this.elevenRefresh
+    const connection = this.voiceConnection('speech-elevenlabs', '', 'voices', fetch)
+    const reading = readElevenVoices(connection, this.voicesStop.signal).then((voices) => {
+      // A replaced or removed key invalidates even an already running read.
+      if (!voices || this.stopped || this.elevenRefresh !== reading) return
+      this.elevenVoices = voices
+      this.localChanged()
+    }).catch(() => undefined).finally(() => {
+      if (this.elevenRefresh === reading) this.elevenRefresh = undefined
+    })
+    this.elevenRefresh = reading
+    return reading
+  }
+
   async refreshVoices(): Promise<void> {
     await this.init()
+    await Promise.all([this.refreshElevenVoices(), this.refreshRouterVoices()])
+  }
+
+  private async refreshRouterVoices(): Promise<void> {
     const direct = this.speechKeys.has('speech-openrouter')
     const baseUrl = direct ? routerBaseUrl : this.openAiBaseUrl('openrouter')
     if (!this.stopped && baseUrl && (direct || this.getStoredApiKey('openrouter'))) {
@@ -287,7 +309,7 @@ export class ProviderAuthService {
 
   /** Differs whenever the voice models do. The providers' snapshots don't have those, so the notice to the windows carries this. */
   voiceSignature(): string {
-    const voices = [this.speechKeys.listProviderIds(), this.openRouterVoices.models(), this.local.ids().map((id) => [this.local.get(id)?.voices, this.local.get(id)?.models.map((model) => model.voice)])]
+    const voices = [this.speechKeys.listProviderIds(), this.elevenVoices, this.openRouterVoices.models(), this.local.ids().map((id) => [this.local.get(id)?.voices, this.local.get(id)?.models.map((model) => model.voice)])]
     return createHash('sha256').update(JSON.stringify(voices)).digest('hex').slice(0, 16)
   }
 
@@ -705,13 +727,17 @@ export class ProviderAuthService {
         errorInfo: { category: 'unavailable', retryable: true }
       }, cause)
     }
+    if (id === 'speech-elevenlabs') {
+      this.elevenRefresh = undefined
+      this.elevenVoices = undefined
+    }
     this.localChanged()
-    if (key && id === 'speech-openrouter') void this.refreshVoices().catch(() => undefined)
+    if (key && (id === 'speech-openrouter' || id === 'speech-elevenlabs')) void this.refreshVoices().catch(() => undefined)
   }
 
   /** The plug that runs a provider's voice models. */
   private voicePlug(providerId: string): VoicePlug {
-    if (isSpeechProvider(providerId)) return speechPlug(providerId, this.openRouterVoices)
+    if (isSpeechProvider(providerId)) return speechPlug(providerId, this.openRouterVoices, this.elevenVoices)
     if (providerId.startsWith('local-')) return openAiVoicePlug((modelId) => this.local.voiceAbility(providerId, modelId))
     if (providerId === 'openrouter') return openAiVoicePlug((modelId) => this.openRouterVoices.can(modelId), () => this.openRouterVoices.models())
     return openAiVoicePlug((modelId) => onlineVoiceAbility(providerId, modelId))
@@ -761,7 +787,7 @@ export class ProviderAuthService {
     const plug = this.voicePlug(providerId)
     const { speak } = plug.can(modelId)
     if (!speak) throw new Error(`${this.getProviderDisplayName(providerId)} has no supported text-to-speech voice for ${modelId}`)
-    return plug.speak(this.voiceConnection(providerId, modelId, 'text-to-speech', fetchImpl), { modelId, text, voice: voiceOf(speak, request.voice) })
+    return plug.speak(this.voiceConnection(providerId, modelId, 'text-to-speech', fetchImpl), { modelId, text, voice: voiceOf(speak, request.voice, providerId) })
   }
 
   /** Transcribes a recording with a provider's voice model. */

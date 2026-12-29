@@ -194,6 +194,13 @@
   width: 76px;
 }
 
+.sp-voice-id {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sp-voice-id .settings-input,
 #speech .ui-select.sp-voice {
   width: 184px;
 }

@@ -62,6 +62,7 @@ export interface SpeechAttachments {
 }
 
 export interface SpeechCapabilities {
+  explicitLaugh?: boolean
   preserveParentheses?: boolean
   preserveBracketDirections?: readonly string[]
   /** How this voice is asked for each act. */
@@ -97,10 +98,13 @@ export function hasSpeechAttachments(attachments: SpeechAttachments | undefined)
   return Boolean((attachments.applets && attachments.applets.length > 0) || (attachments.images ?? 0) > 0 || (attachments.files ?? 0) > 0)
 }
 
+const ELEVEN_DIRECTIONS = ['laughs', 'sighs', 'inhales', 'whispers', 'excited', 'sad']
+
 /** Union of expression capabilities kept before forwarding to a remote host (which applies its own model's filter). */
 const REMOTE_SPEECH_CAPABILITIES: SpeechCapabilities = {
+  explicitLaugh: true,
   preserveParentheses: true,
-  preserveBracketDirections: GROQ_ORPHEUS_ENGLISH_DIRECTIONS,
+  preserveBracketDirections: [...GROQ_ORPHEUS_ENGLISH_DIRECTIONS, ...ELEVEN_DIRECTIONS],
   acts: 'as written'
 }
 
@@ -108,20 +112,23 @@ const REMOTE_SPEECH_CAPABILITIES: SpeechCapabilities = {
 export function speechCapabilitiesFor(target: ReadAloudRoute | ReadAloudSelection | LocalTtsModel | null | undefined): SpeechCapabilities {
   if (!target) return {}
   if ('runtime' in target) {
+    if (target.runtime === 'supertonic' && target.id === 'supertonic-3') return { explicitLaugh: true }
     if (target.runtime === 'kokoro') return { preserveParentheses: true }
     return {}
   }
   if (target.source === 'remote') return REMOTE_SPEECH_CAPABILITIES
   if (target.source === 'local') {
+    if (target.modelId === 'supertonic-3') return { explicitLaugh: true }
     if (target.modelId === 'kokoro-82m') return { preserveParentheses: true }
     return {}
   }
   // Exact match only: do not enable English bracket directions for Arabic Orpheus.
-  if (target.source === 'provider' && target.providerId === 'groq' && target.modelId === 'canopylabs/orpheus-v1-english') {
+  if (target.source === 'provider' && ['groq', 'speech-groq'].includes(target.providerId) && target.modelId === 'canopylabs/orpheus-v1-english') {
     return { preserveBracketDirections: GROQ_ORPHEUS_ENGLISH_DIRECTIONS, acts: { laugh: '[laugh]', sigh: '[sigh]', excited: '[excited]', sad: '[sad]' } }
   }
-  // ElevenLabs acts from its third version on; the older ones read the words in brackets aloud.
-  if (/(^|\/)eleven[-_]v[34]/.test(target.modelId)) return { acts: { laugh: '[laughs]', sigh: '[sighs]', excited: '[excited]', sad: '[sad]' } }
+  if (target.providerId === 'speech-elevenlabs' && ['eleven_v3', 'eleven_v4_turbo'].includes(target.modelId)) {
+    return { preserveBracketDirections: ELEVEN_DIRECTIONS, acts: { laugh: '[laughs]', sigh: '[sighs]', excited: '[excited]', sad: '[sad]' } }
+  }
   return {}
 }
 
@@ -542,7 +549,7 @@ function tidyPunctuation(text: string): string {
 
 /** Whether there are words to say. A direction like `[laughs]` is none: a voice refuses one sent on its own. */
 export function hasSpokenContent(text: string): boolean {
-  return /[\p{L}\p{N}]/u.test(text.replace(/\[[a-z]+\]/g, ' '))
+  return /[\p{L}\p{N}]/u.test(text.replace(DIRECTION_ONLY, ' '))
 }
 
 interface TagProtector {
@@ -550,6 +557,8 @@ interface TagProtector {
   restore: (input: string) => string
   restoreDisplay: (input: string) => string
 }
+
+const DIRECTION_ONLY = new RegExp(`<laugh>|\\[(?:${[...ELEVEN_DIRECTIONS, ...GROQ_ORPHEUS_ENGLISH_DIRECTIONS].join('|')})\\]`, 'gi')
 
 const escapeRe = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
@@ -565,16 +574,21 @@ const ACT_RE = new RegExp(`(${ACT_EMOJI})(?:\\s*${ACT_EMOJI})*`, 'gu')
 function protectEngineTags(markdown: string, capabilities: SpeechCapabilities | undefined): TagProtector {
   const bracketDirs = capabilities?.preserveBracketDirections?.filter(Boolean) ?? []
   const acts = capabilities?.acts
-  if (!acts && bracketDirs.length === 0) {
+  if (!acts && bracketDirs.length === 0 && !markdown.includes('[') && !markdown.includes('<')) {
     return { text: markdown, restore: (input) => input, restoreDisplay: (input) => input }
   }
   let prefix = 'ZZQTAG'
   while (markdown.includes(prefix)) prefix += 'X'
   const values: Array<{ spoken: string; display: string }> = []
   const stash = (display: string, spoken: string): string => `${prefix}${values.push({ spoken, display }) - 1}ZZQ`
-  const bracketRe = bracketDirs.length > 0 ? new RegExp(`\\[(${bracketDirs.map(escapeRe).join('|')})\\](?![([:])`, 'gi') : null
+  const directions = [...new Set([...bracketDirs, ...ELEVEN_DIRECTIONS, 'laugh', 'sigh'])]
+  const bracketRe = new RegExp(String.raw`(?<![\\\w!])\[(${directions.map(escapeRe).join('|')})\](?![\w([:])`, 'gi')
   const protectProse = (segment: string): string => {
-    let out = segment
+    // Only standalone directions in prose. Keep links, identifiers, escapes and code as ordinary text.
+    let out = segment.replace(bracketRe, (match, name: string) =>
+      bracketDirs.includes(name.toLowerCase()) ? stash(match, match.toLowerCase()) : ' ')
+    // Supertonic may only pause for this. Never infer a tag from an emoji on this engine.
+    out = out.replace(/<laugh>/gi, (tag) => capabilities?.explicitLaugh ? stash(tag, '<laugh>') : ' ')
     if (acts) {
       out = out.replace(ACT_RE, (match, emoji: string, at: number, whole: string) => {
         const said = acts === 'as written' ? emoji : acts[ACT_BY_EMOJI.get(emoji)!]
@@ -584,7 +598,6 @@ function protectEngineTags(markdown: string, capabilities: SpeechCapabilities | 
         return `${before}${stash(match, said)}${after}`
       })
     }
-    if (bracketRe) out = out.replace(bracketRe, (match) => stash(match, match.toLowerCase()))
     return out
   }
   const replaceOutsideInlineCode = (line: string): string =>
