@@ -14,7 +14,7 @@ What another device may do on this computer: one mode for each device, checked i
 
 - **One mode per device, and each direction has its own.** A laptop can have Full on a server while the server is Off on the laptop.
 - **Every device starts at Off** until somebody picks a mode, one on the Mousse ID too. Pairing asks for the mode and nothing else, and nothing is chosen beforehand.
-- **A mode is changed on the computer it is for, or from a device with Full there.** Lowering it stops whatever the device has going there, at once.
+- **A mode is changed on the computer it is for, or from a device with Full there.** Lowering it stops whatever the device has going there, at once. A pick is saved as it is made; it is asked about first only when it stops running work, or when a device lowers itself.
 - **Projects belong to Read-only.** It is all projects until some are ticked. Full has none: it runs commands, and nothing on a normal computer keeps those inside one folder.
 - Nothing runs with less than was asked for: it is allowed, or it is refused. Nobody is asked to approve single requests.
 

@@ -233,8 +233,6 @@ describe('the devices on the Mousse ID', () => {
     expect(checked()).toEqual([])
     expect(text(here())).toContain('Off until you pick one.')
     await click(choice('Full', here()))
-    expect(d.called('deviceAccess.set')).toEqual([])
-    await click(button('Save', here()))
     expect(d.called('deviceAccess.set')).toEqual([{ device: 'n5', level: 'full' }])
     expect(checked()).toEqual(['Full'])
   })
@@ -318,33 +316,70 @@ describe('the mode of a device', () => {
     expect(checked()).toEqual(['Off'])
   })
 
-  it('is Off at once when nothing ends, and Full never without a Save', async () => {
+  it('is saved as it is picked when nothing ends, with nothing to press after it', async () => {
     const d = start({ level: 'read' })
     await page()
-    await click(choice('Full', here()))
-    expect(d.called('deviceAccess.set')).toEqual([])
-    await click(choice('Off', here()))
-    expect(d.called('deviceAccess.set')).toEqual([{ device: 'n1', level: 'off' }])
+    for (const [mode, level] of [['Full', 'full'], ['Off', 'off']] as const) {
+      await click(choice(mode, here()))
+      expect(d.called('deviceAccess.set').at(-1)).toEqual({ device: 'n1', level })
+      expect(checked()).toEqual([mode])
+      expect(button('Save', here())).toBeUndefined()
+      expect(button('Cancel', here())).toBeUndefined()
+    }
   })
 
-  it('has its projects under Read-only: all of them until some are ticked, and then at least one', async () => {
+  // What the first pick lets the device start isn't known before that pick is through.
+  it.each<[string, boolean, object, string[]]>([
+    ['is saved next', true, {}, ['full', 'off']],
+    ['is saved next after a failed one too', false, {}, ['full', 'off']],
+    ['asks about work that began in between', true, { turns: 2 }, ['full']]
+  ])('a pick made while the one before it is being saved %s', async (_what, works, began, sent) => {
+    const modes: Record<string, Partial<AccessRow>> = { n1: { level: 'read' } }
+    let ends: object = {}
+    let done = () => undefined as void
+    const d = daemon({ devices: [device({ node: 'n1' })] }, {
+      'deviceAccess.ends': () => ends,
+      'deviceAccess.set': (params: unknown) => new Promise((answer, fail) => (done = () => {
+        const { level } = params as { level: AccessRow['level'] }
+        if (level === 'full' && !works) return fail(new Error('It didn’t work.'))
+        modes.n1 = { level }
+        ends = began
+        answer({})
+      }))
+    }, { modes, tickable })
+    await page()
+    await click(choice('Full', here()))
+    await click(choice('Off', here()))
+    expect(d.called('deviceAccess.set')).toEqual([{ device: 'n1', level: 'full' }])
+    expect(checked()).toEqual(['Off'])
+    await act(async () => done())
+    await flush()
+    expect(d.called('deviceAccess.set').map((params) => (params as { level: string }).level)).toEqual(sent)
+    expect(checked()).toEqual(['Off'])
+    expect(!!button('Save', here())).toBe(sent.length === 1)
+  })
+
+  it('goes back to what it is when it can’t be saved, and says why', async () => {
+    const d = daemon({ devices: [device({ node: 'n1' })] }, { 'deviceAccess.set': () => Promise.reject(new Error('Turn networking on first.')) }, { modes: { n1: { level: 'read' } }, tickable })
+    await page()
+    await click(choice('Full', here()))
+    expect(text(here())).toContain('Turn networking on first.')
+    expect(checked()).toEqual(['Read-only'])
+    expect(d.called('deviceAccess.set')).toHaveLength(1)
+  })
+
+  it('has its projects under Read-only: all of them until some are ticked, each tick saved', async () => {
     const d = start({ level: 'full' })
     await page()
     expect(part('Projects')).toBeNull()
     await click(choice('Read-only', here()))
     expect(tick('App', here())).toBeUndefined()
     await click(tick('All projects', here()))
-    expect(button('Save', here())!.disabled).toBe(true)
     await click(tick('App', here()))
     await click(tick('No project', here()))
-    expect(d.called('deviceAccess.ends').at(-1)).toEqual({ device: 'n1', level: 'read', projects: ['app', null] })
-    await click(button('Save', here()))
-    expect(d.called('deviceAccess.set')).toEqual([{ device: 'n1', level: 'read', projects: ['app', null] }])
+    // Never more than the ticks show: with none of them it reads nothing.
+    expect(d.called('deviceAccess.set')).toEqual([null, [], ['app'], ['app', null]].map((projects) => ({ device: 'n1', level: 'read', projects })))
     expect(pill('Studio')!.title).toContain('Read-only · 1 project and No project')
-    // Only a change can be saved.
-    await click(tick('App', here()))
-    await click(tick('App', here()))
-    expect(button('Save', here())).toBeUndefined()
   })
 
   // Another window changes it between a change here and its Undo.
@@ -357,7 +392,6 @@ describe('the mode of a device', () => {
     const d = daemon({ devices: [device({ node: 'n1' })] }, {}, { modes, tickable })
     await mount(createElement(Fragment, null, createElement(EngineDevicesSection), createElement(ToastHost)))
     await click(choice('Read-only', here()))
-    await click(button('Save', here()))
     modes.n1 = { ...modes.n1, ...meanwhile }
     await click(button('Undo'))
     expect(text().includes('was changed since.')).toBe(said)
