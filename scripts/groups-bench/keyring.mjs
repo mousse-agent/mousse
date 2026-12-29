@@ -1,8 +1,8 @@
 // The system keyring of the desktop app in a run: the real KDE secret service with an empty wallet of its own, on a
 // session bus of its own. The app finds this one alone, never the person's session or keyring.
-import { existsSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { Missing, own, plainEnv, run, sleep, until } from './lib.mjs'
+import { Missing, own, plainEnv, run, until } from './lib.mjs'
 
 const NEEDS = { '/usr/bin/dbus-daemon': 'D-Bus', '/usr/bin/dbus-send': 'D-Bus', '/usr/bin/python3': 'Python 3', '/usr/bin/ksecretd': 'the kwallet6 package' }
 /** Before anything starts: a run without a keyring says nothing of what the app keeps on people's computers. */
@@ -70,14 +70,16 @@ export class Keyring {
 
 /** GNOME's keyring on the run's own bus: the KDE one above is not packaged for the hosted runner. */
 export class GnomeKeyring extends Keyring {
+  /** Again after `stop` it opens the same keyring, with what was kept in it. */
   async start() {
     const { home, address, log } = this
+    mkdirSync(home, { recursive: true, mode: 0o700 })
     rmSync(join(home, 'bus'), { force: true })
     writeFileSync(join(home, 'bus.conf'), `<busconfig><type>session</type><listen>${address}</listen><auth>EXTERNAL</auth>
       <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>`)
     this.bus = own('/usr/bin/dbus-daemon', [`--config-file=${join(home, 'bus.conf')}`, '--nofork'], { env: plainEnv(), log })
     const env = { ...plainEnv(), HOME: home, XDG_RUNTIME_DIR: home, DBUS_SESSION_BUS_ADDRESS: address }
-    await sleep(1000)
+    await until('the bus of the run starts', 10_000, () => existsSync(join(home, 'bus')) || undefined)
     this.service = own('/usr/bin/gnome-keyring-daemon', ['--foreground', '--unlock', '--components=secrets'], { env, log, stdio: ['pipe', 'pipe', 'pipe'] })
     this.service.child.stdin.end('made-up-password')
     await until('the keyring of the run opens', 20_000, async () => {
