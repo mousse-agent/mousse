@@ -82,6 +82,8 @@ if (asked && params.get('ask') === 'passing')
 if (asked && params.get('ask') === 'other')
   for (const [opId, text, botId] of [['d-1', 'What would the new price mean for my budget?', 'ledger'], ['d-2', 'Can we talk before Thursday?', 'scout']])
     asked.edits.push({ groupId: 'atlas', channelId: 'design', opId, replaces: null, draft: { locked: true, text, mentions: [], memberIds: [], botIds: [botId], audienceVersion: 1 } })
+// `nobots=1`: a new Group, where nobody has added a bot yet.
+if (asked && params.has('nobots')) api.group.bots = []
 // `unread=2`: private messages that were not read yet.
 // `phone=1`: this person asked for one of their bots on their phone.
 if (asked && params.has('phone')) asked.reviews.push(phoneBotReview(asked, now + 9 * 60_000))
@@ -246,10 +248,11 @@ if (chat) {
 }
 
 if (mode === 'bot-add' || mode === 'bot-edit') {
-  const wanted = mode === 'bot-add' ? 'Add bot' : 'Edit Release helper'
-  const control = () => [...document.querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent) === wanted && !b.disabled)
-  while (!control()) await new Promise((resolve) => setTimeout(resolve, 20))
-  control()!.click()
+  for (const wanted of mode === 'bot-add' ? ['Add a bot', 'Create group bot'] : ['Edit Release helper']) {
+    const control = () => [...document.querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent) === wanted && !b.disabled && b.ariaDisabled !== 'true')
+    while (!control()) await new Promise((resolve) => setTimeout(resolve, 20))
+    control()!.click()
+  }
 }
 
 // Drive the actual controls. No alternate step or draft props in the renderer.
