@@ -316,6 +316,11 @@ export class ManagedHosted {
     })
   }
 
+  /** The cross-device ID of a Group of this device, from what is held in memory. None for a self-hosted Group. */
+  spaceOf(groupId: string): string | undefined {
+    return this.spaces.get(groupId)
+  }
+
   /**
    * Resolves a cross-device Space ID to this device's joined Group handle from state already held in memory,
    * with no client call. When the map has not been populated yet (fresh start) or the Space is only discovered,

@@ -872,6 +872,12 @@ export class GroupService {
     this.joinedGroupLookup = lookup
   }
 
+  /** This device's own Group for a Space, never one it only heard of. No client call, and nothing is joined. */
+  joinedHere(spaceId: string): { groupId?: string; joining: boolean } {
+    const found = this.joinedGroupLookup?.(spaceId, this.discoveredIds) ?? { joining: false }
+    return found.groupId && this.discoveredIds.has(found.groupId) ? { joining: found.joining } : found
+  }
+
   private gate?: () => Promise<void> | undefined
   /**
    * Asked before every request but the clear itself: what the request has to wait for, if anything. When that fails,
