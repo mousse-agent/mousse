@@ -16,7 +16,7 @@ import type {
   GroupSend,
   GroupSummary,
   GroupUnsentCalls,
-  GroupWatchEvent, GroupNotLive, GroupWatchReply,
+  GroupWatchEvent, GroupNotLive, GroupWatchReply, GroupLimits,
   HostedGroupCalls,
   HostedGroupMethod,
   HostedGroupsState,
@@ -705,7 +705,7 @@ function conversation(
       if (draftText(draft) !== text || draftTo(draft)) return
       const mentions = typeof draft === 'string' ? [] : [...selectedIds(draft, channelBots(view))].sort()
       // Past the old limits only where this Group's live watch takes it; MMS checks it again as it sends.
-      if (!groupSendFits(text, mentions.length, state().unbounded.has(group.groupId))) return
+      if (!groupSendFits(text, mentions.length, state().limits.get(group.groupId))) return
       const before = tried.get(id)?.input
       const input: GroupSend = before?.text === text && before.mentions.join() === mentions.join() ? before : {
         groupId: group.groupId,
@@ -916,14 +916,14 @@ export function profileGroups(profile: string) {
     else next.delete(groupId)
     useGroupsStore.setState({ notLive: next })
   }
-  /** Whether messages to this Group may go past the old limits: only while its watch says so, as its newest answer. */
-  function noteUnbounded(groupId: string, on: boolean) {
-    const before = state().unbounded
-    if (before.has(groupId) === on) return
-    const next = new Set(before)
-    if (on) next.add(groupId)
+  /** What messages to this Group may go past: only while its watch says so, as its newest answer. */
+  function noteLimits(groupId: string, limits?: GroupLimits) {
+    const before = state().limits
+    if (JSON.stringify(before.get(groupId) ?? null) === JSON.stringify(limits ?? null)) return
+    const next = new Map(before)
+    if (limits) next.set(groupId, limits)
     else next.delete(groupId)
-    useGroupsStore.setState({ unbounded: next })
+    useGroupsStore.setState({ limits: next })
   }
   // The service that refused what older ones do not know, until this window connects again (`generation`).
   let plainFor: number | undefined
@@ -1070,7 +1070,7 @@ export function profileGroups(profile: string) {
         // One refused lately starts from where its waits were: it may only be ended again.
         if (Date.now() - watchRefusedAt >= 60_000) watchRetryAttempt = 0
         clearWatchRetry()
-        const { channels: listed, revision, notLive, unbounded } = (reply ?? {}) as Partial<GroupWatchReply>
+        const { channels: listed, revision, notLive, limits } = (reply ?? {}) as Partial<GroupWatchReply>
         const channels = Array.isArray(listed) ? listed : []
         const before = covered
         covered = new Set(channels.map((c) => c.channelId))
@@ -1078,7 +1078,7 @@ export function profileGroups(profile: string) {
         // What came in a channel between the read that showed it and now was not told: its count is read once.
         if (before && channels.some((c) => !before.has(c.channelId))) others.read(target)
         noteCoverage(target, notLive)
-        noteUnbounded(target, unbounded === true)
+        noteLimits(target, limits)
         // Another channel was opened meanwhile.
         queueMicrotask(follow)
         const shown = state().view
@@ -1278,7 +1278,7 @@ export function profileGroups(profile: string) {
     }
     if (event.reason === 'coverage') {
       noteCoverage(event.groupId, event.notLive)
-      noteUnbounded(event.groupId, event.unbounded === true)
+      noteLimits(event.groupId, event.limits)
       if (event.groupId !== watching || !covered) return
       covered = new Set(event.channelIds)
       const live = chat.store.getState().live
@@ -1288,7 +1288,7 @@ export function profileGroups(profile: string) {
     // What an ended watch could not cover says nothing about the next one.
     if (event.reason === 'ended') {
       noteCoverage(event.groupId)
-      noteUnbounded(event.groupId, false)
+      noteLimits(event.groupId)
     }
     if (event.reason === 'message') {
       const known = heads.get(event.groupId)

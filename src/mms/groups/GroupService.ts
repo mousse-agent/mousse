@@ -11,6 +11,7 @@ import {
   type GroupNotLive, type GroupWatchEvent,
   type GroupWatchInput,
   type GroupWatchReply,
+  type GroupLimits,
   groupSendFits
 } from '../../shared/groups'
 import { DomainRpcError } from '../protocol/domainRegistry'
@@ -423,8 +424,8 @@ class Session {
             channels: ack.channels.map(({ floor: _floor, ...channel }) => channel),
             revision: ack.revision,
             notLive: ack.notLive,
-            // Both have to say so: this client, and this Group's server on this very watch.
-            ...(this.unbounded && ack.unbounded === true ? { unbounded: true as const } : {}),
+            // Only from a client that offers it: what this Group's server takes, as heard on this very watch.
+            ...(this.unbounded && ack.limits ? { limits: { unbounded: ack.limits.unbounded, longBody: ack.limits.longBody } } : {}),
             watchId: ack.watchId,
             resumes,
             mentions,
@@ -676,8 +677,8 @@ type Watch = {
   mentions?: boolean
   // Set once the watch opted into `readSync: true`; read events on any other watch are dropped.
   readSync?: boolean
-  // Its server and this client both take messages past the old limits, on this watch (`groupSendFits`).
-  unbounded?: true
+  // What its server takes past the old limits, on this watch, from a client that offers it (`groupSendFits`).
+  limits?: GroupLimits
   // Set while renewing a watch that ended with a pass error, and bounded to avoid retry loops.
   renewing?: boolean
   passRenewals?: number
@@ -991,7 +992,7 @@ export class GroupService {
     if (method === 'groups.send' && this.era && (!signal || this.listedIn.get(signal) !== this.era)) throw failure()
     if (method === 'groups.send') {
       const { groupId, text, mentions } = input as GroupCalls['groups.send'][0]
-      if (!groupSendFits(text, mentions.length, this.unboundedFor(groupId))) throw failure('invalid_params')
+      if (!groupSendFits(text, mentions.length, this.limitsFor(groupId))) throw failure('invalid_params')
     }
     let session: Session
     try {
@@ -1048,10 +1049,10 @@ export class GroupService {
     }
   }
 
-  /** Whether a message to this Group may go past the old limits now: its live watch, on this client, says so. */
-  private unboundedFor(groupId: string): boolean {
+  /** What a message to this Group may go past now: what its live watch, on this client, says. The client checks again. */
+  private limitsFor(groupId: string): GroupLimits | undefined {
     const watch = this.watches.get(groupId)
-    return !!watch?.unbounded && watch.session === this.session && !watch.session.over
+    return watch?.limits && watch.session === this.session && !watch.session.over ? watch.limits : undefined
   }
 
   /**
@@ -1146,7 +1147,7 @@ export class GroupService {
       channels: structuredClone(watch.channels),
       ...(watch.revision ? { revision: watch.revision } : {}),
       ...(watch.notLive ? { notLive: structuredClone(watch.notLive) } : {}),
-      ...(watch.unbounded ? { unbounded: true } : {})
+      ...(watch.limits ? { limits: { ...watch.limits } } : {})
     }
   }
 
@@ -1452,7 +1453,7 @@ export class GroupService {
     watch.channels = ack.channels
     watch.revision = ack.revision
     watch.notLive = ack.notLive
-    watch.unbounded = ack.unbounded
+    watch.limits = ack.limits
     watch.resumes = ack.resumes
     watch.watchId = ack.watchId
     watch.mentions = ack.mentions
@@ -1580,20 +1581,20 @@ export class GroupService {
           return
         const was = { channels: watch.channels, revision: watch.revision }
         const wasNotLive = watch.notLive
-        const wasUnbounded = watch.unbounded
+        const wasLimits = JSON.stringify(watch.limits ?? null)
         await this.startWatch(session, watch.input, watch.cancel.signal, (ack) => {
           if (this.disposed || this.session !== session || this.watches.get(groupId) !== watch) return
           this.acked(watch, ack)
           watch.passRenewals = 0
           // Every window of the Group hears which channels are covered now, also after the server was updated.
           // So does what it takes: a server moved back to an older version takes only the old limits again.
-          if (wasNotLive || ack.notLive || wasUnbounded !== ack.unbounded)
+          if (wasNotLive || ack.notLive || wasLimits !== JSON.stringify(ack.limits ?? null))
             this.deliver(watch, {
               groupId,
               reason: 'coverage',
               channelIds: ack.channels.map((c) => c.channelId),
               ...(ack.notLive ? { notLive: ack.notLive } : {}),
-              ...(ack.unbounded ? { unbounded: true } : {})
+              ...(ack.limits ? { limits: ack.limits } : {})
             })
           for (const { channelId, head, maxRead } of ack.channels) {
             const prev = was.channels.find((c) => c.channelId === channelId)

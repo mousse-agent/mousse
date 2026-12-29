@@ -422,16 +422,16 @@ export function GroupChatComposer({
   const selected = selectedIds(message, active)
   // PROPOSED (mousse-spaces#152): past the old limits only where this Group's live watch takes it. Private messages
   // keep them.
-  const unbounded = useGroupsStore((s) => s.unbounded.has(view.group.groupId)) && !closed
-  const fitsText = unbounded ? isReadGroupMessageText : isGroupMessageText
-  const tooMany = !unbounded && selected.size > MAX_MENTIONS
+  const limits = useGroupsStore((s) => (closed ? undefined : s.limits.get(view.group.groupId)))
+  const fitsText = limits?.longBody ? isReadGroupMessageText : isGroupMessageText
+  const tooMany = !limits?.unbounded && selected.size > MAX_MENTIONS
   const composerField = useCallback(
     () => composerArea.current?.querySelector<HTMLTextAreaElement>('textarea') ?? null,
     [composerArea]
   )
   const notKept = useStore(chat.store, (s) => s.notKept.get(chat.key(view)))
   const valid = !tooMany && fitsText(draft)
-  const tooLong = !valid && !unbounded && groupMessageTooLong(draft)
+  const tooLong = !valid && !limits?.longBody && groupMessageTooLong(draft)
 
   // Capture the old range before the browser changes it. Replacing a selection with identical text fires
   // input but no React change, so that case also has to clear the picks that were replaced.

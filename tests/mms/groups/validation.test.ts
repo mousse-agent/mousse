@@ -329,9 +329,11 @@ describe('what is read back, at any size', () => {
     expect(validReply('groups.open', channel, { ...channel, head: message.sequence, messages: [long] })).toBe(true)
     expect(watchEvent({ ev: 'groups.changed', ...channel, reason: 'message', head: '9', mentions: ids(40, 'f') })).not.toBeNull()
     // What this computer writes stays within the old limits unless its Group takes more (`GroupService.call` checks).
-    expect(groupSendFits(long.text, 0, false)).toBe(false)
-    expect(groupSendFits('Hi', 33, false)).toBe(false)
-    expect(groupSendFits(long.text, 40, true)).toBe(true)
+    expect(groupSendFits(long.text, 0)).toBe(false)
+    expect(groupSendFits('Hi', 33)).toBe(false)
+    expect(groupSendFits(long.text, 40, { unbounded: true, longBody: true })).toBe(true)
+    expect(groupSendFits(long.text, 0, { unbounded: true, longBody: false })).toBe(false)
+    expect(groupSendFits('Hi', 33, { unbounded: false, longBody: true })).toBe(false)
   })
 
   it('takes a Group with more than 256 channels, and a watch of all of them', () => {

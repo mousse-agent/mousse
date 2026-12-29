@@ -1331,9 +1331,10 @@ describe('a request that failed', () => {
 })
 
 
-// PROPOSED (mousse-spaces#152, not approved): `groups.unbounded` from the client and `unbounded: true` on a Group's watch.
-describe('messages past the old limits, only where both the client and the Group take them', () => {
-  const unbounded = [...pinned, 'groups.unbounded']
+// PROPOSED (mousse-spaces#152, not approved): `groups.unbounded` from the client and `limits` on a Group's watch.
+describe('messages past the old limits, only past those the client and the Group take', () => {
+  const offers = [...pinned, 'groups.unbounded']
+  const both = { limits: { unbounded: true, longBody: true } }
   const long = 'x'.repeat(20_000)
   const many = Array.from({ length: 40 }, (_, i) => 'f'.repeat(24) + i.toString(16).padStart(8, '0'))
   const sendTo = (id: string, over: Partial<GroupSend> = {}): GroupSend =>
@@ -1345,52 +1346,64 @@ describe('messages past the old limits, only where both the client and the Group
     return reply
   }
   const written = (child: Child) => child.requests.filter((r) => r.op === 'groups.send').length
+  const refused = (groups: GroupService, send: GroupSend) => expect(groups.call('groups.send', send)).rejects.toMatchObject({ code: 'invalid_params' })
 
-  it('sends past them when both say so, and tells the window', async () => {
-    const { child, groups } = await started(unbounded)
-    expect(await watchedWith(child, groups, groupId, { unbounded: true })).toMatchObject({ unbounded: true })
+  it('sends past both when both are taken, and tells the window', async () => {
+    const { child, groups } = await started(offers)
+    expect(await watchedWith(child, groups, groupId, both)).toMatchObject(both)
     void groups.call('groups.send', sendTo(groupId, { mentions: many })).catch(() => undefined)
     await tick()
     expect(written(child)).toBe(1)
     await groups.close()
   })
 
+  it('goes past only the limit its Group takes', async () => {
+    const { child, groups } = await started(offers)
+    await watchedWith(child, groups, groupId, { limits: { unbounded: true, longBody: false } })
+    await refused(groups, sendTo(groupId))
+    void groups.call('groups.send', sendTo(groupId, { text: 'Hi', mentions: many })).catch(() => undefined)
+    await tick()
+    expect(written(child)).toBe(1)
+    await groups.close()
+  })
+
   it.each([
-    ['the client does not offer it', pinned, { unbounded: true }],
-    ['the Group\'s server does not say so', unbounded, {}]
+    ['the client does not offer it', pinned, both],
+    ['the Group\'s server says nothing', offers, {}],
+    ['the Group\'s server takes neither', offers, { limits: { unbounded: false, longBody: false } }]
   ])('keeps them when %s', async (_name, caps, ack) => {
     const { child, groups } = await started(caps)
-    expect(await watchedWith(child, groups, groupId, ack)).not.toHaveProperty('unbounded')
-    await expect(groups.call('groups.send', sendTo(groupId))).rejects.toMatchObject({ code: 'invalid_params' })
-    await expect(groups.call('groups.send', sendTo(groupId, { text: 'Hi', mentions: many }))).rejects.toMatchObject({ code: 'invalid_params' })
+    const reply = await watchedWith(child, groups, groupId, ack)
+    expect(reply.limits?.unbounded ?? false).toBe(false)
+    await refused(groups, sendTo(groupId))
+    await refused(groups, sendTo(groupId, { text: 'Hi', mentions: many }))
     expect(written(child)).toBe(0)
     await groups.close()
   })
 
   it('keeps them for another Group, and for one with no live watch', async () => {
-    const { child, groups } = await started(unbounded)
-    await watchedWith(child, groups, groupId, { unbounded: true })
-    await expect(groups.call('groups.send', sendTo(other))).rejects.toMatchObject({ code: 'invalid_params' })
+    const { child, groups } = await started(offers)
+    await watchedWith(child, groups, groupId, both)
+    await refused(groups, sendTo(other))
     expect(written(child)).toBe(0)
     await groups.close()
   })
 
-  it('keeps them again once the client starts over, until the new watch says so', async () => {
-    const { child, groups } = await started(unbounded)
-    const events: GroupWatchEvent[] = []
-    await watchedWith(child, groups, groupId, { unbounded: true }, events)
+  it('keeps them again once the client starts over, until a new watch says otherwise', async () => {
+    const { child, groups } = await started(offers)
+    await watchedWith(child, groups, groupId, both)
     child.emit('close')
     await tick()
-    await expect(groups.call('groups.send', sendTo(groupId))).rejects.toMatchObject({ code: 'invalid_params' })
+    await refused(groups, sendTo(groupId))
     expect(written(child)).toBe(0)
     await groups.close()
   })
 
   it('tells the windows and keeps them when the server goes back to an older version', async () => {
-    const { child, groups } = await started(unbounded)
+    const { child, groups } = await started(offers)
     groups.setPassBroker(async () => {})
     const events: GroupWatchEvent[] = []
-    await watchedWith(child, groups, groupId, { unbounded: true }, events)
+    await watchedWith(child, groups, groupId, both, events)
     child.receive({ ev: 'groups.changed', groupId, reason: 'ended', error: 'pass_expired' })
     await tick()
     await tick()
@@ -1399,7 +1412,7 @@ describe('messages past the old limits, only where both the client and the Group
     child.receive({ re: reopen.id, result: { groupId, channels: [{ channelId, head: '4' }] } })
     await tick()
     expect(events).toContainEqual({ groupId, reason: 'coverage', channelIds: [channelId] })
-    await expect(groups.call('groups.send', sendTo(groupId))).rejects.toMatchObject({ code: 'invalid_params' })
+    await refused(groups, sendTo(groupId))
     expect(written(child)).toBe(0)
     await groups.close()
   })

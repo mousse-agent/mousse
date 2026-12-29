@@ -9,6 +9,7 @@ import type {
   GroupCreationAdapter,
   GroupJoinAdapter,
   GroupJoinRequest,
+  GroupLimits,
   InviteRequest,
   InviteResult,
   PendingDecision,
@@ -509,10 +510,10 @@ export interface GroupsState {
   /** Channels without live updates until their Group's server is updated, by Group. */
   notLive: ReadonlyMap<string, ReadonlySet<string>>
   /**
-   * PROPOSED (mousse-spaces#152, not approved): Groups whose live watch says a message may go past the old limits
-   * (`groupSendFits`). Any other Group, or one whose watch ended, keeps them.
+   * PROPOSED (mousse-spaces#152, not approved): what a message may go past, by Group, as its live watch says
+   * (`groupSendFits`). Any other Group, or one whose watch ended, keeps the old limits.
    */
-  unbounded: ReadonlySet<string>
+  limits: ReadonlyMap<string, GroupLimits>
   transferOffer(view: GroupView, successorMemberId: string): Promise<TransferOfferResult>
   transferStatus(view: GroupView, opId: string): Promise<TransferOfferResult>
   transferPending(groupId: string): Promise<PendingTransferOffer[]>
@@ -599,7 +600,7 @@ const initial = {
   words: 0,
   openings: 0,
   notLive: new Map(),
-  unbounded: new Set(),
+  limits: new Map(),
   creation: null,
   chat: null,
   edits: null,
