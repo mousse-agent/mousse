@@ -216,10 +216,15 @@ export class DeviceAccessHost {
     const devices = await this.devices(caller)
     this.requireFull(caller)
     if (!this.botsFor(caller).some((bot) => bot.id === botId)) throw new DomainRpcError('not_found', 'That bot is no longer on this computer.')
-    const keys = (ids: readonly string[] = []) => devices.filter(({ nodes }) => nodes.some((node) => ids.includes(node))).map(({ device }) => this.keyOf(device.device))
+    const listed = devices.map(({ device }) => this.keyOf(device.device))
+    // A page read before a device paired again names its old id, which has the same key. Any other id is refused, never dropped.
+    const keys = (ids: readonly string[] = []) => ids.map((id) => {
+      const key = this.keyOf(id)
+      if (!listed.includes(key)) throw new DomainRpcError('not_found', 'That device is no longer on this computer.')
+      return key
+    })
     // A device left out and since removed isn't listed, so whoever asks can't name it: it stays left out.
     const now = this.services.botPrivacy.deviceChoice(botId)
-    const listed = keys(devices.flatMap(({ nodes }) => nodes))
     const gone = now.mode === 'all' ? (now.except ?? []).filter((key) => !listed.includes(key)) : []
     const next: BotDeviceSharing = asked.mode === 'all' ? { mode: 'all', except: [...keys(asked.except), ...gone] } : { mode: 'chosen', nodes: keys(asked.nodes) }
     if (caller !== undefined && (next.mode === 'all' ? next.except!.includes(this.keyOf(caller)) : !next.nodes.includes(this.keyOf(caller))))

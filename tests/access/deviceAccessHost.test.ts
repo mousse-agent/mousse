@@ -146,6 +146,9 @@ describe('which devices with Full use a bot', () => {
     const { devices, bots } = await ask('deviceAccess.list')
     expect(devices.map(({ device, bots }) => [device, bots?.on])).toEqual([[after, [kept]]])
     expect(bots!.map(({ choice }) => choice)).toEqual(expect.arrayContaining([{ mode: 'all', except: [after] }, { mode: 'chosen', nodes: [after] }]))
+    // A page that still has the old id saves the same.
+    await ask('deviceAccess.setBot', { botId: out, choice: { mode: 'all', except: [before] } })
+    expect(reach(after)).toEqual([false, true])
   }, 60_000)
 
   it('still leaves out a device that was removed, when the others are changed', async () => {
@@ -173,6 +176,7 @@ describe('which devices with Full use a bot', () => {
       setBot(alpha, { mode: 'none' }),
       setBot(alpha, { mode: 'chosen' }),
       setBot(alpha, { mode: 'chosen', nodes: [''] }),
+      setBot(alpha, { mode: 'all', except: [newId('node')] }),
       setBot(alpha, { mode: 'all', nodes: [] }),
       setBot('bot_nothing', { mode: 'all' })
     ] as Array<[AccessMethod, Record<string, unknown>]>)
