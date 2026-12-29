@@ -339,6 +339,23 @@ async function runDefaultScenario() {
     await desktop.openChannel(GROUP, 'design')
     await picture('startup-recovered')
   }, { stops: true })
+
+  // The header says "Can’t check who can read this" also while it still asks, so only what it says later tells.
+  await check('after the restart the channel header says who can read it', async () => {
+    const start = Date.now()
+    const took = () => `${Date.now() - start} ms`
+    const header = () => desktop.js(`document.querySelector('.group-audience')?.innerText.trim() ?? ''`)
+    const first = await header()
+    const read = desktop.request('groups.audience', { groupId, channelId: designId }).then((reply) => `OK, ${reply.readers.length} readers`, (error) => 'refused: ' + error.message).then((said) => `${said}, after ${took()}`)
+    const changed = await until('the header says who can read it', 15_000, async () => {
+      const now = await header()
+      return now && !now.includes('check who can read') ? now : undefined
+    }).then((now) => `"${now}" after ${took()}`, () => undefined)
+    await picture('header-after-restart')
+    const seen = `header at first "${first}", then ${changed ?? `"${await header()}" still after ${took()}`}; groups.audience ${await read}`
+    must(changed, seen)
+    return seen
+  })
 }
 
 async function runSplitReplyScenario() {
