@@ -71,14 +71,13 @@ const pick = async (label: string, of = 'Model') => {
   const option = [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].find((o) => o.textContent === label)!
   await act(async () => option.click())
 }
-/** New bot's model, from the entry named. */
-const pickModel = async (entry: string) => {
-  const row = () => dialog()!.querySelector<HTMLElement>(`button[aria-label^="New bot's model"]`)!
-  await act(async () => row().click())
-  const option = () => [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].find((o) => o.title.includes(entry))
-  if (!option()) await act(async () => document.body.querySelector<HTMLElement>(`[role="tab"][aria-label="${entry}"]`)!.click())
-  await act(async () => option()!.click())
-  if (document.body.querySelector('[role="listbox"][aria-label="Select model"]')) await act(async () => row().click())
+/** New bot's model, as `entry/model`. */
+const pickModel = async (value: string) => {
+  const list = dialog()!.querySelector<HTMLSelectElement>(`select[aria-label="New bot's model"]`)!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(list, value)
+    list.dispatchEvent(new Event('change', { bubbles: true }))
+  })
 }
 const dialog = () => document.body.querySelector('[role="dialog"]')
 const submit = async (label = 'Create bot') => {
@@ -154,7 +153,7 @@ it('adds a bot to the channel that nobody can ask yet, and says who can change t
   expect(find('Add people')).toBeUndefined()
   const revision = api.group.revision
   await type('Bot name', '  Helper ')
-  await pickModel('OpenAI')
+  await pickModel('openai/mini')
   await type('Instructions', 'Be brief.')
   await act(async () => [...dialog()!.querySelectorAll('button')].find((b) => b.textContent === 'Create bot')!.click())
   await settle()
