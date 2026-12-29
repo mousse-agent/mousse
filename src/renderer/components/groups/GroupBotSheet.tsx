@@ -835,13 +835,17 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
   const now = bot && value && (sent ? formSent(sent, value.template) : live(form ?? { ...formOf(value.template), about: bot.about }, value.template))
   const changed = !!bot && !sent && (!snapshotId || snapshotId !== value?.snapshotId || listed?.version !== value?.rolesVersion)
   const missing = now && !sent ? unfinished(now) : undefined
+  // What was sent and never answered is sent again exactly as it was, under the same operation: it needs no list, and the
+  // service checks it again as the first time. So a list that can't be read now does not keep it from being finished.
+  const botName = bot?.name ?? value?.bots.find((b) => b.mousseBotId === sent?.mousseBotId)?.name ?? 'Your bot'
   async function add() {
     const { at, adding } = useBotSheet.getState()
-    if (!offered || !at || !('add' in at) || at.groupId !== groupId || adding || !now || !bot || changed) return
+    if (!offered || !at || !('add' in at) || at.groupId !== groupId || adding) return
+    if (!sent && (!now || !bot || changed)) return
     useBotSheet.setState({ adding: true })
     setProblem('')
-    const change = sent ?? { snapshotId, groupId, channelId: channel.channelId, mousseBotId: bot.mousseBotId, ...changeOf(asShown(now, view, listed?.roles), true) }
-    const answer = await changePermissions('groups.personal.add', bot.mousseBotId, change)
+    const change = sent ?? { snapshotId, groupId, channelId: channel.channelId, mousseBotId: bot!.mousseBotId, ...changeOf(asShown(now!, view, listed?.roles), true) }
+    const answer = await changePermissions('groups.personal.add', change.mousseBotId, change)
     if (useBotSheet.getState().at !== at) return
     useBotSheet.setState({ adding: false })
     if ('unknown' in answer) {
@@ -860,7 +864,7 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
     permissionsChanged({ groupId, what: 'audience' })
     if (answer.done.placed === false && answer.done.placement) {
       setSent(undefined)
-      return setAdded({ botName: bot.name, placement: answer.done.placement })
+      return setAdded({ botName, placement: answer.done.placement })
     }
     onClose()
   }
@@ -885,7 +889,7 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
             Close
           </button>
         ) : (
-          <button type="button" className="settings-btn ui-btn-primary" disabled={busy || !online || !now || changed || !!missing} onClick={() => void add()}>
+          <button type="button" className="settings-btn ui-btn-primary" disabled={busy || !online || (!sent && (!now || changed || !!missing))} onClick={() => void add()}>
             {sent ? 'Try again' : `Add ${bot?.name ?? 'bot'}`}
           </button>
         )
