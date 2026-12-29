@@ -5,11 +5,13 @@
  * the retention that comes back, and a view that jumps.
  * Inputs: how many messages there are; what happens while a page is on its way (a new message, another channel, another
  * account, another profile, access lost, the time of some messages over); how it ends (answered, failed, refused, a
- * retention that moved past what is shown); how many messages were missed meanwhile.
+ * retention that moved past what is shown); how many messages were missed meanwhile; a message of files alone, and a
+ * picture that takes its room late.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { GroupMessageFile } from '../../src/shared/groupFiles'
 import type { GroupForgotten, GroupWatchEvent } from '../../src/shared/groups'
 import { atlas } from '../fixtures/groups/atlas'
 import { atlasChat } from '../fixtures/groups/chat'
@@ -28,6 +30,9 @@ const { setBotsClient } = await import('../../src/renderer/stores/botsStore')
 const PAGE = 12
 /** jsdom has no layout, so the list gets one: rows of one height under the line that offers older messages. */
 const ROW = 20, LINE = 36, SCREEN = 100
+/** The messages of #design that are taller than one row. */
+const heights = new Map<number, number>()
+const PICTURE: GroupMessageFile = { index: 0, name: 'crane.png', type: 'image/png', size: '3', sha256: 'x' }
 const coded = (code: string) => Object.assign(new Error(), { code })
 const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i)
 
@@ -47,12 +52,14 @@ function server(count: number) {
     silent: false,
     /** The `before` of every older page asked for. */
     asked: [] as number[],
+    /** The messages of files alone. */
+    files: new Map<number, GroupMessageFile[]>(),
     /** What an older page waits for, or fails with. */
     older: undefined as (() => Promise<void>) | undefined,
     page(channelId: string, above: number, below: number) {
       const head = s.heads[channelId]
       const messages = range(Math.max(above, s.floor) + 1, Math.min(below - 1, head)).slice(-PAGE)
-        .map((n) => ({ messageId: `${channelId}-${n}`, sequence: String(n), memberId: 'sam', text: `${channelId} ${n}` }))
+        .map((n) => ({ messageId: `${channelId}-${n}`, sequence: String(n), memberId: 'sam', ...(s.files.has(n) ? { text: '', files: s.files.get(n) } : { text: `${channelId} ${n}` }) }))
       return { groupId: 'atlas', channelId, head: String(head), ...(s.floor ? { floor: String(s.floor) } : {}), messages }
     }
   }
@@ -108,6 +115,7 @@ async function open(s: ReturnType<typeof server>) {
           if (s.denied) throw coded('access_denied')
           return page
         }
+        if (method === 'groups.files.read') return { offset: '0', size: '3', sha256: 'x', data: 'AAAA', more: false }
         return sample.request(method, input)
       }
     },
@@ -136,16 +144,24 @@ function hold(s: ReturnType<typeof server>) {
 const forget = (what: GroupForgotten) => act(async () => forgotten!({ ...what, profileId: useGroupsStore.getState().profile! }))
 
 beforeEach(() => {
+  heights.clear()
+  URL.createObjectURL = () => 'blob:crane'
+  URL.revokeObjectURL = () => {}
   host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
   const isList = (e: Element) => e.classList.contains('group-transcript')
   const line = () => (host.querySelector('.group-earlier') ? LINE : 0)
+  const heightOf = (row: HTMLElement) => heights.get(Number(row.dataset.messageId!.split('-')[1])) ?? ROW
+  const heightOfAll = (some: HTMLElement[]) => some.reduce((sum, row) => sum + heightOf(row), 0)
   vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (this: Element) { return isList(this) ? SCREEN : 0 })
-  vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) { return isList(this) ? line() + rows().length * ROW : 0 })
+  vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) { return isList(this) ? line() + heightOfAll(rows()) : 0 })
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    // Words that are not there are not laid out (`.group-message-text:empty` in groups.css).
+    if (this.matches('.group-message-text:empty')) return { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0, x: 0, y: 0 } as DOMRect
     const row = this.closest<HTMLElement>('.group-transcript > article')
-    const top = row ? line() + rows().indexOf(row) * ROW - list().scrollTop : 0
-    return { top, bottom: top + (row ? ROW : SCREEN), left: 0, right: 0, width: 0, height: row ? ROW : SCREEN, x: 0, y: top } as DOMRect
+    const top = row ? line() + heightOfAll(rows().slice(0, rows().indexOf(row))) - list().scrollTop : 0
+    const height = row ? heightOf(row) : SCREEN
+    return { top, bottom: top + height, left: 0, right: 0, width: 0, height, x: 0, y: top } as DOMRect
   })
 })
 afterEach(() => {
@@ -319,4 +335,56 @@ it('closes the gap to what was missed under the older messages, and goes on read
   await scrollTo(50)
   await until(() => expect(shown()).toEqual(range(25, 90)))
   expect(s.asked.at(-1)).toBe(37)
+})
+
+it('keeps the place of a reader at a message of files alone', async () => {
+  const s = server(40)
+  s.files.set(29, [{ ...PICTURE, name: 'plan.pdf', type: 'application/pdf' }])
+  await open(s)
+  await scrollTo(50)
+  await until(() => expect(shown()).toEqual(range(17, 40)))
+  expect(topOf(29)).toBe(LINE - 50)
+})
+
+it('lets go of the pictures it read when an older page is refused', async () => {
+  const s = server(40)
+  s.files.set(40, [PICTURE])
+  await open(s)
+  const { files } = useGroupsStore.getState().chat!
+  const picture = { groupId: 'atlas', channelId: 'design', messageId: 'design-40', file: PICTURE }
+  await until(() => expect(files.shown(picture)).toBe('blob:crane'))
+  // The channel's own read is not answered, so only the refused page can have done it.
+  s.silent = s.denied = true
+  await scrollTo(50)
+  await until(() => expect(shown()).toEqual([]))
+  expect(files.shown(picture)).toBeUndefined()
+})
+
+it('keeps the message being read in place when a picture above it takes its room', async () => {
+  const s = server(12)
+  s.files.set(1, [PICTURE])
+  await open(s)
+  await until(() => expect(host.querySelector('.group-picture > img')).not.toBeNull())
+  await scrollTo(30)
+  expect(useGroupsStore.getState().chat!.place()).toMatchObject({ messageId: 'design-2' })
+  const before = topOf(2)
+  heights.set(1, 160)
+  await act(async () => void host.querySelector('.group-picture > img')!.dispatchEvent(new Event('load')))
+  expect(topOf(2)).toBe(before)
+})
+
+it('asks for nothing when the browser moves the view because something above it shrank', async () => {
+  const s = server(40)
+  heights.set(29, 100)
+  await open(s)
+  await scrollTo(140)
+  const before = topOf(30)
+  heights.set(29, ROW)
+  await scrollTo(60)
+  expect(topOf(30)).toBe(before)
+  expect(s.asked).toEqual([])
+  // The reader's own scroll still does.
+  await scrollTo(40)
+  await until(() => expect(shown()).toEqual(range(17, 40)))
+  expect(s.asked).toEqual([29])
 })
