@@ -8,6 +8,7 @@ import type {
   GroupComputerAddRequest,
   GroupComputerAddResult,
   GroupComputerBotsResult,
+  GroupComputerWireAddRequest,
   PendingComputerAdd,
   RecentComputerAddOutcome
 } from '../../shared/groupsComputerPersonal'
@@ -22,6 +23,7 @@ const DEFAULT_ADD_TIMEOUT_MS = 20_000
 const DEFAULT_OFFER_TIMEOUT_MS = 5_000
 const MAX_RECENT_OUTCOMES = 50
 
+const HEX32 = /^[a-f0-9]{32}$/
 const HEX64 = /^[a-f0-9]{64}$/
 const OFFLINE_CODES = new Set([
   'computer_offline',
@@ -47,6 +49,7 @@ export interface PendingComputerAddRecord {
   node: string
   device: string
   pairing: string
+  spaceId: string
   request: GroupComputerAddRequest
   createdAt: number
   state: 'pending' | 'unknown'
@@ -112,25 +115,38 @@ function canonical(value: unknown): unknown {
 const sameRequest = (a: GroupComputerAddRequest, b: GroupComputerAddRequest): boolean =>
   JSON.stringify(canonical(a)) === JSON.stringify(canonical(b))
 
+/** Builds the cross-device wire add request using `spaceId` (never A's per-device `groupId`). */
+const toWireAdd = (request: GroupComputerAddRequest, spaceId: string): GroupComputerWireAddRequest => {
+  const { groupId: _localGroupId, ...rest } = request
+  return { ...rest, spaceId }
+}
+
 function isValidRecord(value: unknown): value is PendingComputerAddRecord {
   if (!isRecord(value)) return false
-  return (
-    value.v === 1 &&
-    typeof value.profileId === 'string' &&
-    value.profileId.length > 0 &&
-    typeof value.account === 'string' &&
-    value.account.length > 0 &&
-    typeof value.node === 'string' &&
-    value.node.length > 0 &&
-    typeof value.device === 'string' &&
-    value.device.length > 0 &&
-    typeof value.pairing === 'string' &&
-    value.pairing.length > 0 &&
-    typeof value.createdAt === 'number' &&
-    Number.isFinite(value.createdAt) &&
-    (value.state === 'pending' || value.state === 'unknown') &&
-    validComputerProposal('groups.computer.personal.add', value.request)
-  )
+  if (
+    value.v !== 1 ||
+    typeof value.profileId !== 'string' ||
+    !value.profileId.length ||
+    typeof value.account !== 'string' ||
+    !value.account.length ||
+    typeof value.node !== 'string' ||
+    !value.node.length ||
+    typeof value.device !== 'string' ||
+    !value.device.length ||
+    typeof value.pairing !== 'string' ||
+    !value.pairing.length ||
+    typeof value.spaceId !== 'string' ||
+    !HEX32.test(value.spaceId) ||
+    typeof value.createdAt !== 'number' ||
+    !Number.isFinite(value.createdAt) ||
+    (value.state !== 'pending' && value.state !== 'unknown') ||
+    !isRecord(value.request) ||
+    typeof value.request.groupId !== 'string' ||
+    !HEX32.test(value.request.groupId)
+  ) {
+    return false
+  }
+  return validComputerProposal('groups.computer.personal.add', toWireAdd(value.request as unknown as GroupComputerAddRequest, value.spaceId))
 }
 
 /** Durable JSON file store using atomic temp-write + fsync + rename with private permissions. */
@@ -527,48 +543,49 @@ export class ComputerPersonalClient {
       })
   }
 
-  /** Lists one computer's bots for a Group. Never blocks on an offline computer. */
-  async listBots(groupId: string, nodeId: string): Promise<GroupComputerBotsResult> {
+  /** Lists one computer's bots for a Space. Never blocks on an offline computer or sends A's local groupId. */
+  async listBots(groupId: string, nodeId: string, spaceId: string): Promise<GroupComputerBotsResult> {
     const node = nodeId as NodeId
     const computer = this.computerName(node)
     const account = this.deps.account()
     const peer = this.deps.computerPeer(node)
-    if (!account || !peer) {
-      return { node, computer, groupId, state: 'not_available', ...(account ? { account } : {}) }
+    if (!account || !peer || !HEX32.test(spaceId)) {
+      return { node, computer, groupId, spaceId, state: 'not_available', ...(account ? { account } : {}) }
     }
     if (!this.deps.online(node)) {
-      return { node, computer, groupId, state: 'offline', account }
+      return { node, computer, groupId, spaceId, state: 'offline', account }
     }
     const accountEpoch = this.accountEpoch
     const nodeEpoch = this.nodeEpochs.get(node) ?? 0
     const timeoutMs = this.deps.listTimeoutMs ?? DEFAULT_LIST_TIMEOUT_MS
-    const cacheKey = `${account}\n${groupId}\n${node}`
+    const cacheKey = `${account}\n${spaceId}\n${node}`
     try {
       const reply = await this.deps.call(
         node,
         'groups.computer.personal.list',
-        { groupId },
+        { spaceId },
         { deadlineMs: timeoutMs, signal: AbortSignal.timeout(timeoutMs) }
       )
       if (!this.sameBinding(account, accountEpoch, node, peer, nodeEpoch)) {
-        return { node, computer, groupId, state: 'not_available' }
+        return { node, computer, groupId, spaceId, state: 'not_available' }
       }
       if (!reply.ok) {
         this.listCache.delete(cacheKey)
         if (reply.error.code === 'not_in_group') {
-          return { node, computer, groupId, state: 'not_in_group', joining: isJoining(reply.error), account }
+          return { node, computer, groupId, spaceId, state: 'not_in_group', joining: isJoining(reply.error), account }
         }
-        return { node, computer, groupId, state: 'not_available', account }
+        return { node, computer, groupId, spaceId, state: 'not_available', account }
       }
       const parsed = parseListResult(reply.result)
       if (!parsed) {
         this.listCache.delete(cacheKey)
-        return { node, computer, groupId, state: 'not_available', account }
+        return { node, computer, groupId, spaceId, state: 'not_available', account }
       }
       const result: GroupComputerBotsResult = {
         node,
         computer,
         groupId,
+        spaceId,
         state: 'ok',
         account,
         ...parsed
@@ -578,14 +595,14 @@ export class ComputerPersonalClient {
       return result
     } catch (error) {
       if (!this.sameBinding(account, accountEpoch, node, peer, nodeEpoch)) {
-        return { node, computer, groupId, state: 'not_available' }
+        return { node, computer, groupId, spaceId, state: 'not_available' }
       }
       const code = error instanceof DomainRpcError ? error.code : ''
       if (OFFLINE_CODES.has(code)) {
-        return { node, computer, groupId, state: 'offline', account }
+        return { node, computer, groupId, spaceId, state: 'offline', account }
       }
       this.listCache.delete(cacheKey)
-      return { node, computer, groupId, state: 'not_available', account }
+      return { node, computer, groupId, spaceId, state: 'not_available', account }
     }
   }
 
@@ -599,6 +616,7 @@ export class ComputerPersonalClient {
       .map((r): PendingComputerAdd => ({
         node: r.node,
         computer: this.computerName(r.node as NodeId),
+        spaceId: r.spaceId,
         request: structuredClone(r.request),
         createdAt: r.createdAt,
         state: r.state
@@ -613,13 +631,14 @@ export class ComputerPersonalClient {
     return { account, pending: rows, outcomes }
   }
 
-  private recordOutcome(record: PendingComputerAddRecord, computer: string, outcome: Omit<RecentComputerAddOutcome, 'node' | 'computer' | 'groupId' | 'opId' | 'mousseBotId'>): void {
+  private recordOutcome(record: PendingComputerAddRecord, computer: string, outcome: Omit<RecentComputerAddOutcome, 'node' | 'computer' | 'groupId' | 'spaceId' | 'opId' | 'mousseBotId'>): void {
     const key = `${record.account}\n${record.request.opId}`
     this.recentOutcomes.delete(key)
     this.recentOutcomes.set(key, {
       node: record.node,
       computer,
       groupId: record.request.groupId,
+      spaceId: record.spaceId,
       opId: record.request.opId,
       mousseBotId: record.request.mousseBotId,
       ...outcome
@@ -631,9 +650,9 @@ export class ComputerPersonalClient {
     }
   }
 
-  /** Durably saves the exact request before sending it to `node`. Sends nothing if saving fails. */
-  async addBot(nodeId: string, request: GroupComputerAddRequest): Promise<GroupComputerAddResult> {
-    if (!validComputerProposal('groups.computer.personal.add', request)) {
+  /** Durably saves the exact request and `spaceId` before sending to `node`. Sends nothing if saving fails. */
+  async addBot(nodeId: string, request: GroupComputerAddRequest, spaceId: string): Promise<GroupComputerAddResult> {
+    if (!HEX32.test(spaceId) || !HEX32.test(request.groupId) || !validComputerProposal('groups.computer.personal.add', toWireAdd(request, spaceId))) {
       throw new DomainRpcError('invalid_params', 'Invalid Group request')
     }
     const node = nodeId as NodeId
@@ -653,7 +672,7 @@ export class ComputerPersonalClient {
     )
     let record: PendingComputerAddRecord
     if (existing) {
-      if (existing.node !== node || !sameRequest(existing.request, request)) {
+      if (existing.node !== node || existing.spaceId !== spaceId || !sameRequest(existing.request, request)) {
         throw new DomainRpcError('id_conflict', 'Another request has this ID.')
       }
       record = existing
@@ -665,6 +684,7 @@ export class ComputerPersonalClient {
         node,
         device: peer.device,
         pairing: peer.pairing,
+        spaceId,
         request: structuredClone(request),
         createdAt: this.now(),
         state: 'pending'
@@ -708,7 +728,7 @@ export class ComputerPersonalClient {
         const reply = await this.deps.call(
           node,
           'groups.computer.personal.add',
-          structuredClone(record.request) as unknown as Record<string, unknown>,
+          toWireAdd(structuredClone(record.request), record.spaceId) as unknown as Record<string, unknown>,
           { deadlineMs: timeoutMs, signal: AbortSignal.timeout(timeoutMs) }
         )
         if (!this.sameBinding(record.account, accountEpoch, node, peer, nodeEpoch)) {
@@ -795,17 +815,19 @@ function parseListResult(raw: unknown): {
   snapshotId: string
   rolesVersion: number
   bots: JoinableBot[]
-  template: Omit<BotRights, 'botId' | 'version'>
+  template: Omit<BotRights, 'groupId' | 'botId' | 'version'>
 } | undefined {
   if (!isRecord(raw)) return undefined
   if (typeof raw.snapshotId !== 'string' || !HEX64.test(raw.snapshotId)) return undefined
   if (typeof raw.rolesVersion !== 'number' || !Number.isSafeInteger(raw.rolesVersion) || raw.rolesVersion < 0) return undefined
   if (!Array.isArray(raw.bots) || !isRecord(raw.template)) return undefined
+  // Never keep B's per-device `template.groupId`.
+  const { groupId: _remoteGroupId, ...template } = raw.template
   return {
     snapshotId: raw.snapshotId,
     rolesVersion: raw.rolesVersion,
     bots: raw.bots as JoinableBot[],
-    template: raw.template as Omit<BotRights, 'botId' | 'version'>
+    template: template as Omit<BotRights, 'groupId' | 'botId' | 'version'>
   }
 }
 

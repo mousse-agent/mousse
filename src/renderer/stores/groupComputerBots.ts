@@ -95,8 +95,14 @@ const listKey = (groupId: string, node: string) => `${groupId}\n${node}`
 /**
  * Loads the same-Mousse-ID computers and saved pending adds, then fires one `groups.computers.bots.list` call per
  * computer concurrently so rows fill progressively as each computer answers.
+ * A Group without a `spaceId` (self-hosted) offers no other computers' rows at all.
  */
-export async function refreshGroupComputers(groupId: string): Promise<void> {
+export async function refreshGroupComputers(groupId: string, spaceId: string | undefined): Promise<void> {
+  if (!spaceId) {
+    resetGroupComputerBots()
+    set({ loaded: true })
+    return
+  }
   const req = requestFn()
   if (!req) return
   const since = era
@@ -150,7 +156,7 @@ export async function refreshGroupComputers(groupId: string): Promise<void> {
     const key = listKey(groupId, computer.node)
     const seq = (listSeqs.get(key) ?? 0) + 1
     listSeqs.set(key, seq)
-    void req('groups.computers.bots.list', { groupId, node: computer.node })
+    void req('groups.computers.bots.list', { groupId, spaceId, node: computer.node })
       .then((result) => {
         if (currentEra !== era || listSeqs.get(key) !== seq) return
         if (result.account && result.account !== get().account) return
@@ -184,16 +190,17 @@ export async function refreshGroupComputers(groupId: string): Promise<void> {
   }
 }
 
-/** Sends a remote bot add (or resends a saved one with the same `opId`) to the bot's computer. */
+/** Sends a remote bot add (or resends a saved one with the same `opId` and `spaceId`) to the bot's computer. */
 export async function addBotOnComputer(
   node: string,
   computer: string,
+  spaceId: string,
   request: GroupComputerAddRequest
 ): Promise<GroupComputerAddResult> {
   const req = requestFn()
-  if (!req) return { state: 'not_available', opId: request.opId, node, computer }
+  if (!req || !spaceId) return { state: 'not_available', opId: request.opId, node, computer }
   const since = era
-  const result = await req('groups.computers.bots.add', { node, request })
+  const result = await req('groups.computers.bots.add', { node, spaceId, request })
   if (since !== era) return { state: 'not_available', opId: request.opId, node, computer }
   set((state) => {
     const rest = state.pending.filter((p) => p.request.opId !== request.opId)
@@ -204,7 +211,7 @@ export async function addBotOnComputer(
           ...rest,
           existing
             ? { ...existing, state: 'unknown' as const }
-            : { node, computer, request, createdAt: Date.now(), state: 'unknown' as const }
+            : { node, computer, spaceId, request, createdAt: Date.now(), state: 'unknown' as const }
         ]
       }
     }
@@ -213,14 +220,15 @@ export async function addBotOnComputer(
   return result
 }
 
-/** Reads and subscribes to same-account computers and their bots for `groupId` while mounted. */
-export function useGroupComputerBots(groupId: string) {
+/** Reads and subscribes to same-account computers and their bots for a hosted Group (`spaceId`). */
+export function useGroupComputerBots(groupId: string, spaceId: string | undefined) {
   const state = useGroupComputerBotsStore()
   useEffect(() => {
-    void refreshGroupComputers(groupId)
+    void refreshGroupComputers(groupId, spaceId)
+    if (!spaceId) return undefined
     return subscribeChanges(() => {
-      void refreshGroupComputers(groupId)
+      void refreshGroupComputers(groupId, spaceId)
     })
-  }, [groupId])
+  }, [groupId, spaceId])
   return state
 }

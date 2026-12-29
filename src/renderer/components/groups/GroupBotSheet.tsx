@@ -812,12 +812,12 @@ function EditSheet({ view, botId, onClose }: { view: GroupView; botId: string; o
 /** Adds one of this person's own bots, with the same sheet. It starts fresh: nothing it knows comes along. */
 function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void; offered: boolean }) {
   const { group, channel } = view
-  const { groupId } = group
+  const { groupId, spaceId } = group
   const online = useGroupsStore((s) => s.online)
   const offers = useOffered(groupId)
   const { value, failed, reload } = useGroupRead('groups.personal.list', offered ? { groupId } : undefined)
   const { value: listed, reload: readRoles } = useGroupRead('groups.roles.list', offered && offers('groups.roles.list') ? { groupId } : undefined)
-  const remote = useGroupComputerBots(groupId)
+  const remote = useGroupComputerBots(groupId, spaceId)
   const [left] = useState(() => leftOpen('groups.personal.add', { groupId }))
   const [chosen, setChosen] = useState(left?.mousseBotId ?? '')
   const [snapshotId, setSnapshotId] = useState('')
@@ -825,16 +825,19 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
   /** Sent, and never answered: it is finished first, exactly as it was sent. */
   const [sent, setSent] = useState<Omit<GroupPermissionCalls['groups.personal.add'][0], 'opId'> | undefined>(left)
   /** Remote add saved on main and awaiting a terminal answer or reconnect retry. */
-  const [remoteSent, setRemoteSent] = useState<{ node: string; computer: string; request: GroupComputerAddRequest }>()
+  const [remoteSent, setRemoteSent] = useState<{ node: string; computer: string; spaceId: string; request: GroupComputerAddRequest }>()
   const busy = useBotSheet((s) => !!s.adding)
   const addingOn = useBotSheet((s) => s.addingOn)
   const [problem, setProblem] = useState(left ? CANT_CONFIRM : '')
   /** Added, but not put in the chosen channel yet. Shows Close only so it is never added again. */
   const [added, setAdded] = useState<{ botName: string; placement: 'pending' | 'refused' }>()
-  const pendingForGroup = useMemo(() => remote.pending.find((p) => p.request.groupId === groupId), [remote.pending, groupId])
+  const pendingForGroup = useMemo(
+    () => (spaceId ? remote.pending.find((p) => p.spaceId === spaceId || p.request.groupId === groupId) : undefined),
+    [remote.pending, groupId, spaceId]
+  )
   useEffect(() => {
     if (!sent && !remoteSent && pendingForGroup && !remote.outcomes.has(pendingForGroup.request.opId)) {
-      setRemoteSent({ node: pendingForGroup.node, computer: pendingForGroup.computer, request: pendingForGroup.request })
+      setRemoteSent({ node: pendingForGroup.node, computer: pendingForGroup.computer, spaceId: pendingForGroup.spaceId, request: pendingForGroup.request })
       setChosen(`remote:${pendingForGroup.node}:${pendingForGroup.request.mousseBotId}`)
       setProblem((prev) => prev || CANT_CONFIRM)
     }
@@ -850,7 +853,7 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
       return
     }
     if (recoveredOutcome.state === 'refused') {
-      void refreshGroupComputers(groupId)
+      void refreshGroupComputers(groupId, spaceId)
       setProblem(refusedWords(recoveredOutcome.reason ?? ''))
       return
     }
@@ -858,9 +861,9 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
       setProblem(elsewhereWords({ computer: recoveredOutcome.computer, state: 'not_in_group', joining: recoveredOutcome.joining }))
       return
     }
-    void refreshGroupComputers(groupId)
+    void refreshGroupComputers(groupId, spaceId)
     setProblem(refusedWords('not_available'))
-  }, [remoteSent, recoveredOutcome, groupId, onClose])
+  }, [remoteSent, recoveredOutcome, groupId, spaceId, onClose])
   const place = remoteSent
     ? group.channels.find((c) => c.channelId === remoteSent.request.channelId)
     : sent
@@ -868,13 +871,13 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
       : channel
   // One that was sent may count as joined already, before this window was told that it went through.
   const bots = value?.bots.filter((b) => !b.joined || b.mousseBotId === sent?.mousseBotId) ?? []
-  // Ignore Bots list rows for computers that are not current same-Mousse-ID computers.
+  // Ignore Bots list rows for computers that are not current same-Mousse-ID computers, and for self-hosted Groups (no spaceId).
   const allBots = useBotsStore((s) => s.bots)
-  const accountNodes = useMemo(() => new Set(remote.computers.map((c) => c.node)), [remote.computers])
+  const accountNodes = useMemo(() => new Set(spaceId ? remote.computers.map((c) => c.node) : []), [spaceId, remote.computers])
   const computerNames = useMemo(() => computerDisplayNames(remote.computers), [remote.computers])
   const elsewhere = useMemo(
-    () => botsElsewhere(allBots, value?.joinedElsewhere).filter((row) => accountNodes.has(row.node)),
-    [allBots, value?.joinedElsewhere, accountNodes]
+    () => (spaceId ? botsElsewhere(allBots, value?.joinedElsewhere).filter((row) => accountNodes.has(row.node)) : []),
+    [spaceId, allBots, value?.joinedElsewhere, accountNodes]
   )
   type RemoteOption = {
     value: string
@@ -889,9 +892,10 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
     choosable: boolean
     snapshotId?: string
     rolesVersion?: number
-    template?: Omit<BotRights, 'botId' | 'version'>
+    template?: Omit<BotRights, 'groupId' | 'botId' | 'version'>
   }
   const { remoteRows, remoteNotices } = useMemo(() => {
+    if (!spaceId) return { remoteRows: [] as RemoteOption[], remoteNotices: [] as string[] }
     const joinedSet = new Set(value?.joinedElsewhere ?? [])
     const rows: RemoteOption[] = []
     const notices: string[] = []
@@ -986,7 +990,7 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
       }
     }
     return { remoteRows: rows, remoteNotices: notices }
-  }, [remote.computers, remote.lists, computerNames, groupId, elsewhere, value?.joinedElsewhere, remoteSent])
+  }, [spaceId, remote.computers, remote.lists, computerNames, groupId, elsewhere, value?.joinedElsewhere, remoteSent])
 
   const duplicateNames = useMemo(() => {
     const counts = new Map<string, number>()
@@ -1033,6 +1037,8 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
     if (!remoteSent && (!now || !remoteBot || !remoteBot.snapshotId || changed)) return
     const targetNode = remoteSent?.node ?? remoteBot!.node
     const targetComputer = remoteSent?.computer ?? remoteBot!.computer
+    const targetSpaceId = remoteSent?.spaceId ?? spaceId
+    if (!targetSpaceId) return
     const request: GroupComputerAddRequest = remoteSent?.request ?? {
       snapshotId: snapshotId || remoteBot!.snapshotId!,
       groupId,
@@ -1044,7 +1050,7 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
     useBotSheet.setState({ adding: true, addingOn: targetComputer })
     setProblem('')
     try {
-      const answer = await addBotOnComputer(targetNode, targetComputer, request)
+      const answer = await addBotOnComputer(targetNode, targetComputer, targetSpaceId, request)
       if (useBotSheet.getState().at !== at) return
       useBotSheet.setState({ adding: false, addingOn: undefined })
       if (answer.state === 'added') {
@@ -1055,12 +1061,12 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
         return
       }
       if (answer.state === 'unknown') {
-        setRemoteSent({ node: targetNode, computer: targetComputer, request })
+        setRemoteSent({ node: targetNode, computer: targetComputer, spaceId: targetSpaceId, request })
         setProblem(CANT_CONFIRM)
         return
       }
       if (answer.state === 'offline') {
-        setRemoteSent({ node: targetNode, computer: targetComputer, request })
+        setRemoteSent({ node: targetNode, computer: targetComputer, spaceId: targetSpaceId, request })
         setProblem(elsewhereWords({ computer: targetComputer, state: 'offline' }))
         return
       }
@@ -1071,12 +1077,12 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
       }
       if (answer.state === 'refused') {
         setRemoteSent(undefined)
-        void refreshGroupComputers(groupId)
+        void refreshGroupComputers(groupId, spaceId)
         setProblem(refusedWords(answer.reason))
         return
       }
       setRemoteSent(undefined)
-      void refreshGroupComputers(groupId)
+      void refreshGroupComputers(groupId, spaceId)
       setProblem(refusedWords('not_available'))
     } catch (error) {
       if (useBotSheet.getState().at !== at) return
@@ -1233,7 +1239,7 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
                   setProblem('')
                   if (isRemote) {
                     if (activeSnapshotId) setSnapshotId(activeSnapshotId)
-                    void refreshGroupComputers(groupId)
+                    void refreshGroupComputers(groupId, spaceId)
                     readRoles()
                     return
                   }

@@ -64,14 +64,20 @@ export function registerGroupComputerMethods(
     ...common,
     method: 'groups.computers.bots.list',
     validate(params) {
-      if (!isRecord(params) || Object.keys(params).sort().join() !== 'groupId,node' || !hex32(params.groupId) || !isNode(params.node)) {
+      if (
+        !isRecord(params) ||
+        Object.keys(params).sort().join() !== 'groupId,node,spaceId' ||
+        !hex32(params.groupId) ||
+        !hex32(params.spaceId) ||
+        !isNode(params.node)
+      ) {
         throw new DomainRpcError('invalid_params', 'Invalid Group request')
       }
-      return { groupId: params.groupId, node: params.node }
+      return { groupId: params.groupId, spaceId: params.spaceId, node: params.node }
     },
-    async handle(context, { groupId, node }, binding) {
+    async handle(context, { groupId, spaceId, node }, binding) {
       const client = await local(context, binding?.profileId)
-      return client.listBots(groupId, node)
+      return client.listBots(groupId, node, spaceId)
     }
   })
 
@@ -81,20 +87,27 @@ export function registerGroupComputerMethods(
     validate(params) {
       if (
         !isRecord(params) ||
-        Object.keys(params).sort().join() !== 'node,request' ||
+        Object.keys(params).sort().join() !== 'node,request,spaceId' ||
         !isNode(params.node) ||
-        !validComputerProposal('groups.computer.personal.add', params.request)
+        !hex32(params.spaceId) ||
+        !isRecord(params.request) ||
+        !hex32(params.request.groupId)
       ) {
+        throw new DomainRpcError('invalid_params', 'Invalid Group request')
+      }
+      const { groupId: _localGroupId, ...rest } = params.request
+      if (!validComputerProposal('groups.computer.personal.add', { ...rest, spaceId: params.spaceId })) {
         throw new DomainRpcError('invalid_params', 'Invalid Group request')
       }
       return {
         node: params.node,
+        spaceId: params.spaceId,
         request: structuredClone(params.request) as GroupComputerCalls['groups.computers.bots.add'][0]['request']
       }
     },
-    async handle(context, { node, request }, binding) {
+    async handle(context, { node, spaceId, request }, binding) {
       const client = await local(context, binding?.profileId)
-      return client.addBot(node, request)
+      return client.addBot(node, request, spaceId)
     }
   })
 
