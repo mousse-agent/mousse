@@ -1954,6 +1954,8 @@ it('shows a message at once, with only a clock on it until its delivery is confi
     [...host.querySelectorAll('.bot-you')].map((row) => {
       const copy = row.cloneNode(true) as HTMLElement
       copy.querySelector('.bot-bubble-sending')?.remove()
+      // It can be replied to only once the server has it, and keeps its place until then.
+      copy.querySelector('[data-reply-action]')!.removeAttribute('disabled')
       return copy.innerHTML
     })
   expect(clocks()).toEqual([true, true, true])

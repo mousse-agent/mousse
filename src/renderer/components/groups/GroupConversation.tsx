@@ -300,7 +300,8 @@ function GroupMessageRow({
           <span className="bot-you-actions">
             {reactionBar}
             {text && <CopyButton text={text} />}
-            {canReply && !outgoing && <ReplyButton onReply={reply} />}
+            {/* It has no ID to reply to before the server has it. The button keeps its room, so nothing moves then. */}
+            {canReply && <ReplyButton onReply={reply} disabled={!!outgoing} />}
             {askPrivately}
             {bringIt}
           </span>
