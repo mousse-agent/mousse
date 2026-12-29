@@ -6,33 +6,16 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- The Pull request tab now has a Guide. Press Write a guide and an agent reads the diff and puts the files in steps, in the order that is easiest to read. Tick a step when you have read it.
-- The Pull request tab is now called GitHub. It lists your project's pull requests, with the ones that wait on you first, and its issues. You can search, filter or paste a link, and each one you open gets a tab of its own.
-- A failed check in the Pull request tab now opens to the end of its log. You can run failed checks again there, and let waiting runs start.
-- Failed checks, comments and merge conflicts in the Pull request tab now have Fix or Resolve, which gives them to an agent in this thread or a new one. Fix all hands over everything that is open.
-- You can also ask about a check, a comment or the whole pull request, or have it explained without any edits. The chat shows what the agent got as a small card.
-- The Pull request tab now has a bell to watch a pull request. It can tell you about changes or wake the agent, and the open tab updates by itself.
-- You can start a thread from a pull request or issue in its tab, check it out in a new worktree, and link it to your thread or unlink it.
-- Checks are now called passed, failed or running everywhere, and show an icon instead of a dot.
-- The Pull request tab now has Files and Commits. Read every changed file with its comments under their lines, see changed pictures before and after, look at one commit at a time, and mark files as viewed. A link to a file or line opens it there.
-- You can now comment on lines in the Pull request tab's Files: press the button beside a line, or drag over several. Send a comment right away or add it to your review. Comments you have not sent stay with their lines when new commits come in.
-- The Pull request tab now shows everything that happened in one list, in order: comments, reviews with their code, commits and label changes. You can hide what you don't need, and comments by bots start hidden.
-- You can now comment, reply, react, resolve threads and send a review from the Pull request tab, and edit or delete your own comments. What you write is kept until it is sent, also after a restart.
-- A suggested change on your thread's own pull request now has Apply locally, which writes it into the thread's folder. Undo takes it back.
-- The Pull request tab now shows the pull request a thread is linked to when its folder is on no branch.
-- GitHub issues in Mousse now have the same list and comment box, and can be closed with a comment.
-- The Pull request tab now tells you when new commits came in while you had it open, and shows them when you ask.
-- A link to one comment on GitHub now opens Mousse at that comment.
-- You can now change a GitHub pull request or issue from its tab: labels, reviewers, assignees, title, description, draft, close and reopen.
-- The Pull request tab now says why a pull request can't merge yet, and has Update branch when it is behind.
-- The Pull request tab now plays videos and shows images from private repositories. Click an image to see it large and step through the others. GIFs have a pause button.
-- Descriptions and comments in the Pull request tab now look as they do on GitHub, with notes, folded parts, diagrams, formulas, wide tables and coloured code you can copy. Numbers like #123, names and commits are links.
-- GitHub issue links now open in Mousse, in the same tab as pull requests. Hold Ctrl or Cmd to open one in your browser.
-- The Pull request tab is easier to read. The text is bigger with more space, comments show at once, and long ones are cut with a button to show the rest.
-- The Pull request tab keeps your place when you look at another tab. It also refreshes by itself while checks run, and says when it last did.
-- A pull request now opens even when some of its comments can't be loaded. When it can't be opened at all, the tab offers Open on GitHub.
-- Links to files in pull request descriptions and comments now open the file.
-- Clicking a pull request in a thread's pop-up now opens it in Mousse. Hold Ctrl or Cmd to open it in your browser.
+- The Pull request tab is now called GitHub. It lists your project's pull requests, with the ones that wait on you first, and its issues. You can search or paste a link, and each one you open gets its own tab.
+- You can now comment, reply, react and send a review from Mousse, and change labels, reviewers, assignees, the title and the description of a pull request or issue.
+- The GitHub tab now shows every changed file and commit. Press the button beside a line to comment on it, and mark files as viewed.
+- A failed check now opens to the end of its log. Press Fix to give a failed check, a comment or a merge conflict to an agent.
+- You can now have an agent write a guide to a pull request: the files in steps, in the order that is easiest to read.
+- The bell on a pull request now watches it for you. It can tell you about changes or wake the agent.
+- Descriptions and comments now look as they do on GitHub, with larger text, videos, pictures and diagrams, and comments load by themselves.
+- A suggested change on your thread's own pull request can now be applied to the thread's folder.
+- GitHub issue links now open in Mousse, like pull requests. Hold Ctrl or Cmd to open one in your browser.
+- On your phone, pictures in a bot's chat keep their shape when you open the chat again. Before, they could turn into boxes of one size with grey bars.
 - In a Group's Channel info, a plus beside Bots now opens a short menu: Create group bot or Add my bot.
 - The thread you used last now has a faint shade in the thread list, so you can find it again.
 - You can now pick which of your devices see each bot, in Settings, Devices or in the bot's settings. The device needs Full access first.

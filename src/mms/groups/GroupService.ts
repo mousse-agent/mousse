@@ -24,7 +24,7 @@ import { calendarSettings, type CalendarIdentity, type CalendarSettingsScope } f
 import { revisionFromValue } from '../integrations/revision'
 import { personalMethods, type PersonalManagementPort } from './runtime/personalManagement'
 import { PhoneReviews } from './runtime/phoneReviews'
-import { PrivateSessions, approvalOps, privateCapabilities, publicationCapabilities, requestOps, type Dispatch, type PrivateOp, type PublicationOp } from './runtime/session'
+import { PrivateSessions, approvalOps, privateCapabilities, publicationCapabilities, requestOps, verifiedPrivateOffer, type Dispatch, type PrivateOp, type PublicationOp } from './runtime/session'
 import { command, groupClientInstalled, groupServerLocalOnly, groupProfileProvisioned, provisionEmptyProfile, Replies, spawnGroupClient, type GroupChild } from './pipe'
 import type { GroupMessageCache } from './messageCache'
 import type { UnsentMessages } from './unsentMessages'
@@ -1799,6 +1799,34 @@ export class GroupService {
       !watch.leaving && !watch.renewing && !watch.replacing && !watch.notLive
   }
 
+  /** Wait until this exact watch is live again, bounded by `deadlineMs` and `signal`. */
+  async watchReady(groupId: string, watch: object, signal?: AbortSignal, deadlineMs = 10_000): Promise<boolean> {
+    if (this.disposed || signal?.aborted || deadlineMs <= 0) return false
+    const timeout = new AbortController()
+    const timer = setTimeout(() => timeout.abort(), deadlineMs)
+    const stop = signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal
+    const wait = (work: Promise<unknown>) => new Promise<void>(resolve => {
+      const done = () => { stop.removeEventListener('abort', done); resolve() }
+      if (stop.aborted) return resolve()
+      stop.addEventListener('abort', done, { once: true })
+      work.then(done, done)
+    })
+    try {
+      while (!this.disposed && !stop.aborted) {
+        const current = this.watches.get(groupId)
+        if (!current || current !== watch || current.session !== this.session || current.leaving) return false
+        if (this.liveReaderWatch(current)) return true
+        if (!current.renewing && !current.replacing) return false
+        const ready = current.ready
+        await wait(ready)
+        if (current.ready === ready && !current.renewing && !current.replacing && !this.liveReaderWatch(current)) return false
+      }
+      return false
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
   /** Bind the authenticated owner stream independently of calendar availability.
    * A replacement must also revoke calls holding the previous port. */
   async bindPersonalOwner(port: PersonalManagementPort) {
@@ -2196,7 +2224,8 @@ export class GroupService {
     // Handover risk can be known even without a live reader watch. This is
     // informational only. The separate private session authorizes each call.
     const privateEnabled = typeof reply.private === 'boolean' ? reply.private : undefined
-    return { methods, roles, rights, call, still, privateEnabled,
+    const privateVerified = verifiedPrivateOffer(groupId, reply) && privateCapabilities(caps)
+    return { methods, roles, rights, call, still, privateEnabled, privateVerified,
       draftWorker: rights && privateEnabled === true && privateCapabilities(caps) && privateCapabilities(offered) &&
         draftOps.every(enabled) && approvalOps.every(enabled) && new Set(offered).size === offered.length,
       ownerTools: reply.ownerTools === true && enabled('groups.owner.tools.observe'),

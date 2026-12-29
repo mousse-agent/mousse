@@ -48,7 +48,7 @@ import type { BotModelPick, BotModelSlots } from '../../../shared/bots/personal/
 import { BOT_FILE_MAX_WIDTH, BOT_FILE_MIN_WIDTH, BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_BYTES, REMOTE_BOT_FILE_PAGE_BYTES, REMOTE_BOT_LARGE_FILE_BYTES, REMOTE_BOT_SENT_FILE_BYTES, isBotFileRef, isBotFolderRef, isBotStageId, isShownFileRef, parseShownFileRef, shownFileRef } from '../../../shared/bots/personal/remoteFiles'
 import { WEB_PICTURE_MAX_BYTES } from '../../net-public/publicImageFetch'
 import { botFileRef, devicePictureFiles, listBotFolder, openBotFileWhole, openInside, openShownPictureWhole, readBotFilePage, readShownPicture, remoteFileType, sniffImage, type WholeBotFile } from './botFiles'
-import { shownInOwnWords, type ShowingMessage } from '../../bots/chat/messagePictures'
+import { shownInOwnWords, type PictureFiles, type ShowingMessage } from '../../bots/chat/messagePictures'
 import type { PictureInfo } from '../../../shared/pictureInfo'
 import { webImageAddress } from '../../../shared/replyImages'
 import { SECFORM_MAX_FIELDS } from '../../../shared/secform'
@@ -1347,6 +1347,11 @@ export function remoteBotMethods(options: {
     if (!options.legacyBrowser) throw new NetError('conflict', 'The browser is unavailable on this computer.')
     return options.legacyBrowser
   }
+  /** How the files of the called bot's messages are described for another device: through the checks of its reads. */
+  const pictureFiles = (p: Record<string, unknown>, port: RemoteBotsPort): PictureFiles => devicePictureFiles(port.filesFolderOf(botId(p)), botId(p), pictureInfos)
+  /** A message of the bot's as a call answers it, its pictures described as a page's are: the device's copy becomes this one. */
+  const answered = async (message: BotChatMessage, p: Record<string, unknown>, port: RemoteBotsPort, context: RpcContext): Promise<RemoteBotMessage> =>
+    fitted(remoteBotMessage((await port.withPictures(botId(p), [message], pictureFiles(p, port)))[0]!, botId(p), context.caller.node))
   return [
     method('bots.get', async (p, port) => remoteBotDetail(port.get(botId(p)))),
     method('bots.browser.get', async (p, _port, context) =>
@@ -1369,7 +1374,7 @@ export function remoteBotMethods(options: {
         await port.chatListShown(botId(p), {
           ...(p.beforeSeq !== undefined ? { beforeSeq: p.beforeSeq as number } : {}),
           ...(p.limit !== undefined ? { limit: p.limit as number } : {})
-        }, devicePictureFiles(port.filesFolderOf(botId(p)), botId(p), pictureInfos)),
+        }, pictureFiles(p, port)),
         botId(p),
         context.caller.node
       )
@@ -1658,7 +1663,7 @@ export function remoteBotMethods(options: {
           clientRequestId: p.clientRequestId as string,
           from: { node: context.caller.node }
         })
-        return { message: fitted(remoteBotMessage(message, botId(p), context.caller.node)), ...(question ? { question: fitted(remoteBotMessage(question, botId(p), context.caller.node)) } : {}) }
+        return { message: fitted(remoteBotMessage(message, botId(p), context.caller.node)), ...(question ? { question: await answered(question, p, port, context) } : {}) }
       },
       first((p, port) => port.questionCheck(botId(p), p.questionId as string))
     ),
@@ -1668,7 +1673,7 @@ export function remoteBotMethods(options: {
       'bots.questions.skip',
       async (p, port, context) => {
         const { question } = await port.skipQuestion({ botId: botId(p), questionId: p.questionId as string, from: { node: context.caller.node } })
-        return question ? { question: fitted(remoteBotMessage(question, botId(p), context.caller.node)) } : {}
+        return question ? { question: await answered(question, p, port, context) } : {}
       },
       first((p, port) => port.questionCheck(botId(p), p.questionId as string))
     ),
@@ -1752,9 +1757,9 @@ export function remoteBotMethods(options: {
         settingRefusal(error)
       }
     }),
-    method('bots.chat.react', async (p, port, context) => ({ message: fitted(remoteBotMessage(port.react(botId(p), p.messageId as string, p.emoji as string | null).message, botId(p), context.caller.node)) })),
+    method('bots.chat.react', async (p, port, context) => ({ message: await answered(port.react(botId(p), p.messageId as string, p.emoji as string | null).message, p, port, context) })),
     method('bots.settings.undo', async (p, port, context) => ({ message: fitted(remoteBotMessage(port.undoSettings(botId(p), p.messageId as string).message, botId(p), context.caller.node)) })),
-    method('bots.reminders.snooze', async (p, port, context) => fitted(remoteBotMessage(port.reminderSnooze(botId(p), p.messageId as string, p.choice as import('../../../shared/bots/personal/chat').BotSnoozeChoice, context.caller.node), botId(p), context.caller.node))),
+    method('bots.reminders.snooze', async (p, port, context) => answered(port.reminderSnooze(botId(p), p.messageId as string, p.choice as import('../../../shared/bots/personal/chat').BotSnoozeChoice, context.caller.node), p, port, context)),
     method('bots.personal.pause', async (p, port) => ({ bot: remoteBotSummary(port.pause(botId(p)).bot) })),
     method('bots.personal.resume', async (p, port) => ({ bot: remoteBotSummary((await port.resume(botId(p))).bot) })),
     method('bots.create', async (p, port, context) => {
