@@ -12,7 +12,7 @@
 // and accounts are made up. Never logs IPs or network IDs.
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -407,6 +407,73 @@ try {
     const keep = (arr) => (arr ?? []).filter((m) => /personal|private|rights|roles|features|audience/.test(m)).join(',')
     note(`computer B group handle resolved (distinctFromA=${bGroupId !== aGroupId} distinctFromSpaceId=${bGroupId !== spaceId} matchedSpaceId=${bGroup.spaceId === spaceId} discovered=${bGroup.discovered} features.private=${bFeat?.private} feat=[${bFeat.err ?? keep(bFeat.methods)}] personal=${bPersonal.err ?? (bPersonal.bots ?? []).map((b) => b.name).join(',')})`)
   })
+
+  // Non-blocking i437 check (own messages from another computer counted as unread). Ready for the next planned run;
+  // expected to show "1" at step 2 until mousse-spaces client and server are at 1aa2bd515a or later.
+  {
+    const stepName = 'i437 (non-blocking): own message from B in #general raises no unread badge on A'
+    const start = Date.now()
+    const spacesCommit = (() => {
+      try {
+        return readFileSync(join(root, 'native/spaces-client/SPACES_COMMIT'), 'utf8').trim()
+      } catch {
+        return 'unknown'
+      }
+    })()
+    const HOME = 'Harbour Bakery'
+    const badge = () =>
+      desktopA.js(
+        `document.querySelector('.groups-tree section[aria-label="${HOME}"] button[aria-label="Open #general"] small[aria-label$=" unread"]')?.textContent ?? ''`
+      )
+    const arrivedOnB = (channelId, text) =>
+      until(`"${text}" is in #general on B`, 20_000, async () => {
+        const page = await desktopB.request('groups.open', { groupId: bGroupId, channelId })
+        return (page.messages ?? []).some((m) => m.text === text) || undefined
+      })
+    const counted = async (channelId, text, wanted, why) => {
+      await arrivedOnB(channelId, text)
+      await sleep(3000)
+      const now = await badge()
+      if (now !== wanted) throw new Failed(`${why}: the badge says "${now}", not "${wanted}"`)
+      return now
+    }
+    try {
+      const aInfo = await desktopA.request('groups.info', { groupId: aGroupId })
+      const bList = await desktopB.request('groups.list', {})
+      const bGeneral = (bList.groups ?? []).find((g) => g.groupId === bGroupId)?.channels?.find((c) => c.name === 'general')
+      if (!bGeneral?.channelId) throw new Failed('computer B could not find #general channelId')
+      if (!aInfo.channels.some((c) => c.name === 'design')) {
+        await desktopA.request('groups.channels.create', {
+          groupId: aGroupId,
+          opId: id(),
+          expectedRevision: aInfo.revision,
+          name: 'design',
+          memberIds: aInfo.members.map((m) => m.memberId),
+          botIds: []
+        })
+      }
+      await desktopA.openChannel(HOME, 'design')
+      const msg = 'Written on AGIbook.'
+      await desktopB.request('groups.send', {
+        groupId: bGroupId,
+        channelId: bGeneral.channelId,
+        clientMessageId: id(),
+        text: msg,
+        mentions: []
+      })
+      const got = await counted(bGeneral.channelId, msg, '', 'B own-account message')
+      await picture('i437-own-unread').catch(() => {})
+      const detail = `spaces=${spacesCommit.slice(0, 12)} badge="${got}" step3=skipped (no second member or live bot responder in bench)`
+      results.push({ name: stepName, passed: true, ms: Date.now() - start, note: detail })
+      note(`passed  ${stepName}  ${detail}`)
+    } catch (error) {
+      await picture('i437-own-unread').catch(() => {})
+      const why = error instanceof Error ? error.message : JSON.stringify(error)
+      const detail = `spaces=${spacesCommit.slice(0, 12)} ${why}; step3=skipped (no second member or live bot responder in bench)`
+      results.push({ name: stepName, passed: false, why: redact(detail), ms: Date.now() - start })
+      note(`FAILED  ${stepName}: ${detail}`)
+    }
+  }
 
   await check('A creates a local bot and B creates Travel planner', async () => {
     await desktopA.request('bots.create', {
