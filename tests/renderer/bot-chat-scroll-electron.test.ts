@@ -4,7 +4,8 @@
  * reply from below brings it back into view; the reader's wheel stops Go to latest and a landing on their way; an older
  * page and a new reply arriving together leave the row the reader looks at where it was; with motion off Go to latest
  * is at the end at once, and there only the newest rows are drawn again; a folded message full of quotes leaves no empty
- * space under it; a new reply at the end glides the chat to it, never back down on the way.
+ * space under it; a new reply at the end glides the chat to it, never back down on the way; a reply posted while its
+ * bubble still grows never fades, and a bubble measured on the way never takes the chat back down.
  */
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
@@ -29,7 +30,7 @@ type Reply = { same: boolean; top: number | null }
 type Evidence = {
   opened: View; tall: Array<{ top: number | null }>; stopped: View; posted: Reply; postedView: View; readInto: Reply; folded: Reply; foldedLater: Reply
   heading: View; stoppedEnd: View; stayedEnd: View; before: { id: string; top: number } | null; after: number | null; both: View
-  landed: View; landing: { jumping: View; lit: boolean }; stayedLanding: View; reduced: View; windowed: View; landedAtEnd: View; followedAfterLanding: View; failedAtEnd: View; followedAfterFailed: View; belowReply: number; belowQuotes: number; typedWrap: View; typedWrapHeight: number; glided: number[]; glidedView: View; typedOnThreeLines: View; pageErrors: string[]; rendererErrors: string[]
+  landed: View; landing: { jumping: View; lit: boolean }; stayedLanding: View; reduced: View; windowed: View; landedAtEnd: View; followedAfterLanding: View; failedAtEnd: View; followedAfterFailed: View; belowReply: number; belowQuotes: number; typedWrap: View; typedWrapHeight: number; glided: number[]; glidedView: View; grown: Array<{ shows: number; top: number }>; measured: { tops: number[]; measured: number }; sent: number[]; typedOnThreeLines: View; pageErrors: string[]; rendererErrors: string[]
 }
 
 it('keeps a bot chat where its scroll controller puts it: a tall reply at its first line, a fold from below, the reader\'s wheel over Go to latest and a landing, a page above and a reply below together', async () => {
@@ -124,8 +125,28 @@ it('keeps a bot chat where its scroll controller puts it: a tall reply at its fi
     const moved = evidence.glided[0] - evidence.glided.at(-1)!
     expect(moved, all).toBeGreaterThan(40)
     // No frame takes most of the way: two frames' worth of the glide is 42% of it.
-    expect(Math.min(...steps), all).toBeGreaterThan(-moved * 0.6)
+    expect(Math.min(...steps), all).toBeGreaterThan(-moved * 0.5)
     expect(evidence.glidedView.fromEnd, all).toBeLessThan(2)
+
+    // Posted as its bubble grows: at no frame fainter, or the chat lower, than on the one before.
+    expect(evidence.grown[0].shows, all).toBeLessThan(0.9)
+    expect(evidence.grown.at(-1)!.shows, all).toBeGreaterThan(0.99)
+    for (const [index, { shows, top }] of evidence.grown.slice(1).entries()) {
+      expect(shows, all).toBeGreaterThanOrEqual(evidence.grown[index].shows)
+      expect(top, all).toBeLessThanOrEqual(evidence.grown[index].top + 0.5)
+    }
+
+    // The browser moved the chat down as the bubble was measured; the chat went on from where it was in the same frame. The
+    // oldest row drawn left as the reply came, and the glide still started from where the chat was.
+    expect(evidence.measured.measured, all).toBeGreaterThan(5)
+    for (const tops of [evidence.measured.tops, evidence.sent]) {
+      const way = tops[0] - tops.at(-1)!
+      expect(way, all).toBeGreaterThan(40)
+      for (const [index, top] of tops.slice(1).entries()) {
+        expect(top, all).toBeLessThanOrEqual(tops[index] + 0.5)
+        expect(tops[index] - top, all).toBeLessThan(way * 0.5)
+      }
+    }
   } finally {
     if (child?.pid && child.exitCode === null && child.signalCode === null) {
       child.kill('SIGTERM')

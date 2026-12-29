@@ -1207,8 +1207,6 @@ export interface OrchestratorResponse {
   steerUnanswered?: boolean
   /** On a bot's turn that ended well: the id of the thread's message holding `message`, its final row. */
   messageId?: string
-  /** On a bot's turn that ended well: the reply row before its final one (what it wrote before its last steps). */
-  earlier?: { text: string; messageId: string }
   actions: OrchestratorAction[]
   /**
    * When true, the send was accepted onto the thread queue instead of starting a turn.

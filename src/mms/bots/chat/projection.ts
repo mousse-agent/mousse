@@ -313,7 +313,9 @@ export class BotChatProjection {
     emit(event: { botId: string; message: BotChatMessage }): void
     /** Puts dots for each password the bot's memory keeps (`BotMemoryAdmin.hiding`). */
     hiding?(botId: string): (text: string) => string
-    classify?(message: BotChatMessage, input: PostInput): 'now' | 'soon' | 'later' | null
+    classify?(message: BotChatMessage, input: Pick<PostInput, 'scheduleLine'>): 'now' | 'soon' | 'later' | null
+    /** The owner's message a chat turn's reply answers as it stands now (`BotEngine.answeredOwnerMessageOf`). */
+    answers?(activationId: string): string | undefined
     /** A bot's schedules, from the shared store (`BotEngine.listSchedules`), for About → Runs. */
     schedules?(botId: string): Array<{ scheduleId: string; label: string; nextAt?: string; jobId?: string; paused?: boolean; name?: string; prompt?: string; when?: BotScheduleWhen; say?: string; createdBy?: 'owner' | 'bot' }>
     /**
@@ -592,6 +594,18 @@ export class BotChatProjection {
     const message = this.toMessage(row)
     if (!row.held) this.emitMessage(message, row.botId)
     return message
+  }
+
+  /** Words a turn said on its way (`BotEngine.postSaid`) are its reply after all: they show its steps, and the owner is told. */
+  lastWord(messageId: string, chips: readonly BotChip[]): void {
+    this.store.db.transaction(() => {
+      this.store.run('UPDATE bot_messages SET chips_json = ? WHERE id = ?', JSON.stringify(chips), messageId)
+      const row = this.store.message(messageId)!
+      const tell = this.options.classify?.(this.toMessage(row), {}) ?? null
+      if (row.held) this.store.run('UPDATE bot_messages SET held = ? WHERE id = ?', tell ?? 'quiet', messageId)
+      else this.store.run('UPDATE bot_messages SET tell = ?, tell_at = ? WHERE id = ?', tell, tell ? this.store.now() : null, messageId)
+      this.store.db.afterCommit(() => this.republish(messageId))
+    })
   }
 
   private emitMessage(message: BotChatMessage, botId: string): void {
@@ -1082,6 +1096,7 @@ export class BotChatProjection {
       ...(chatTurn ? { chat: {
         activationId: chatTurn.id,
         ...(chatTurn.offline ? { offline: true as const } : {}),
+        ...(ownerTurn && this.options.answers?.(ownerTurn.id) ? { answers: this.options.answers(ownerTurn.id) } : {}),
         // Only another bot's message names its thread, so only its reply streams: a wake-up's or a thread's notice's words
         // may be internal or end silent (`[SILENT]`), and the chat shows only what it posts.
         ...(unattendedChatTurn(chatTurn) ? { fromBot: true as const, ...(chatTurn.threadId && streams(chatTurn) ? { threadId: chatTurn.threadId } : {}) } : {})

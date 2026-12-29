@@ -6,8 +6,8 @@ import { cancelBotNavigation } from './botMessageNavigation'
  * The one place a bot chat's transcript is scrolled from. Everything that moves it (new messages and the live reply,
  * the springs that grow a bubble, folds, pictures that load, the reader's own sends, Go to latest, a quote's or a find
  * match's landing) goes through this controller, which is always in one of two modes:
- * - `follow`: the end stays in view. A new message, or the composer growing a line, glides it there (`glide`) instead of
- *   jumping. A new reply taller than the view stops with its first line near the top (`followTo`)
+ * - `follow`: the end stays in view. A new message, or the composer growing a line, glides it there (`glide`) from what
+ *   the reader sees (`hold`) instead of jumping. A new reply taller than the view stops with its first line near the top (`followTo`)
  *   and the chat is then anchored there; the live bubble keeps its element as it becomes the posted reply, so it holds.
  * - `anchored`: a row the reader is looking at (or, inside a row taller than the view, the first direct child of it that
  *   shows) keeps its distance from the transcript's top through every change above or below it.
@@ -200,6 +200,21 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
     }
     /** On its way to the end, a part of what is left each frame; everything else that follows the end waits for it. */
     let gliding = 0
+    /** The first row that shows, and its top below the transcript's, as the chat was last left. */
+    let first: { row: Element; top: number } | undefined
+    const topOf = (element: HTMLElement, row: Element) => row.getBoundingClientRect().top - element.getBoundingClientRect().top
+    const mark = (element: HTMLElement) => {
+      let row = element.lastElementChild
+      while (row?.previousElementSibling && topOf(element, row) > 0) row = row.previousElementSibling
+      first = row ? { row, top: topOf(element, row) } : undefined
+    }
+    /**
+     * A glide starts, and goes on, from what the reader sees: the oldest row leaves as a new one comes (`botChatWindow`),
+     * and a bubble is shorter for the moment it is measured, which has the browser scroll the chat back.
+     */
+    const hold = (element: HTMLElement) => {
+      if (first?.row.isConnected) write(element, element.scrollTop + topOf(element, first.row) - first.top)
+    }
     const glide = () => {
       if (gliding || motionOff()) return
       let last = performance.now()
@@ -215,9 +230,11 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
         // A frame drawn late counts as two at most, so it does not catch up in a jump.
         const part = 1 - Math.exp(-Math.min(Math.max(now - last, 1), 33) / GLIDE_TAU_MS)
         last = now
+        hold(element)
         const before = element.scrollTop
         if (!followTo(element, part) && element.scrollTop !== before) gliding = requestAnimationFrame(step)
         else sync()
+        mark(element)
       }
       gliding = requestAnimationFrame(step)
     }
@@ -252,9 +269,10 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
     const settle = (later = false) => {
       const element = lane()
       if (!element || s.moving === 'end') return
-      if (s.mode === 'follow' && !s.moving) { if (!gliding) followTo(element) }
+      if (s.mode === 'follow' && !s.moving) { if (gliding) hold(element); else followTo(element) }
       // A landing's smooth scroll is left to run: its own scroll events move the anchor with it.
       else if (s.mode === 'anchored' && !(s.moving === 'landing' && s.smooth)) restore(element)
+      mark(element)
       if (!later) sync()
       else if (!syncing) syncing = requestAnimationFrame(() => { syncing = 0; sync() })
     }
@@ -432,6 +450,7 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
           } else readPlace(element)
         }
         s.lastTop = top
+        mark(element)
         sync()
         return { following: s.mode === 'follow' && !s.moving, down }
       },
@@ -443,6 +462,7 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
         // Farther than a bubble grows in a frame: more was drawn with it (a message sent, a line of the composer gone).
         if (fromEnd(element) > GLIDE_FROM) glide()
         if (!gliding) followTo(element)
+        mark(element)
         sync()
       },
       toEnd() {
@@ -490,15 +510,15 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
       // From where the reader was: near the end the chat glides to what they sent, from far up it is there at once.
       if (element.scrollHeight - element.scrollTop - element.clientHeight < element.clientHeight) controller.glide()
       Object.assign(s, { mode: 'follow', moving: undefined, followed: null, unseen: false })
-    } else if (newestReply && s.seen.lastSeq !== undefined && lastSeq !== undefined && lastSeq > s.seen.lastSeq) {
-      const row = element.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(newestReply)}"]`)
-      const article = row?.closest<HTMLElement>('article') ?? row
+    } else if (s.seen.lastSeq !== undefined && lastSeq !== undefined && lastSeq > s.seen.lastSeq) {
+      const row = newestReply && element.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(newestReply)}"]`)
+      const article = row ? row.closest<HTMLElement>('article') ?? row : null
       if (s.mode === 'follow') {
         s.followed = article ?? s.followed
         controller.glide()
       }
       // A reply the chat stopped at as it streamed, posted now, is the one the reader is looking at: not unseen.
-      else if (!article || s.anchor?.element !== article) s.unseen = true
+      else if (newestReply && (!article || s.anchor?.element !== article)) s.unseen = true
     }
     s.seen = { botId, lastSeq, sent }
     controller.settle()

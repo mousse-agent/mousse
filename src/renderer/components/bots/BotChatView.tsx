@@ -99,6 +99,7 @@ import { botChatImages } from './imageSources'
 import type { RevealNavigation } from '../../chat/components/agent-elements/find/reveal'
 import { useBotChatFind } from './useBotChatFind'
 import { LANDING_MARGIN, botTranscriptScroll, botTranscriptScrollOf, useBotTranscriptScroll } from './useBotTranscriptScroll'
+import { liveFileLinks } from '../../../shared/bots/personal/fileLinks'
 import { type BotReplyPlace, useBotCutReplies, useBotLiveReply, useBotReplyPlace } from '../../stores/botLiveReplies'
 import { useFlowingText } from '../../chat/components/agent-elements/reply-flow'
 import { FindInThreadBar } from '../../chat/components/agent-elements/find/FindInThreadBar'
@@ -871,8 +872,10 @@ function useGrowIn(ref: RefObject<HTMLElement | null>, on: boolean, follow?: () 
     const margin = parseFloat(getComputedStyle(element).marginTop) || 0
     const spring: Spring = { x: 0, v: 0, last: performance.now() }
     element.classList.add('is-growing-in')
+    let part = 0
     const draw = (height: number) => {
-      const part = height > 0 ? Math.min(1, spring.x / height) : 1
+      // Never less than it was: a reply posted while its bubble still grows makes it taller, not fainter.
+      part = Math.max(part, height > 0 ? Math.min(1, spring.x / height) : 1)
       element.style.height = `${spring.x}px`
       element.style.marginTop = `${part * margin}px`
       element.style.opacity = `${part}`
@@ -927,7 +930,7 @@ function BotTurnBody({ botId, botName, live, activationId, onSize, follow }: { b
   const reply = live.work || live.wordsAbove || live.leaving ? undefined : streamed
   // Each reply of the turn is paced from its own start. Until the next reply's first word is whole, the words before it
   // stay: once words show, the bubble never goes back to the dots while the turn writes.
-  const flowing = useFlowingText(showChatOnly(reply?.text ?? '', { live: true }), true, reply?.messageId ?? '')
+  const flowing = useFlowingText(liveFileLinks(showChatOnly(reply?.text ?? '', { live: true }), botId), true, reply?.messageId ?? '')
   const before = useRef('')
   if (!reply && !live.leaving) before.current = ''
   else if (flowing) before.current = flowing
@@ -970,6 +973,21 @@ function BotTurnBody({ botId, botName, live, activationId, onSize, follow }: { b
     <div className="an-markdown bot-markdown bot-turn-place">{typing}</div>
     {writing && <div className={`bot-turn-reply${leaving ? ' is-arriving' : ''}`} data-read-aloud-alias={activationId ? `bot-voice:${botId}:${activationId}` : undefined}><BotMarkdown text={shown} className="bot-markdown" streaming /></div>}
   </div>
+}
+
+/**
+ * Whether the owner's message `id` is right above row `index`, a bot message of `turn`: only that turn's own messages stand
+ * between, or one of them quotes it already.
+ */
+function rightAbove(rows: readonly BotChatRow[], index: number, id: string, turn: string | undefined): boolean {
+  for (let at = index - 1; at >= 0; at -= 1) {
+    const row = rows[at]!
+    if (row.kind === 'system') return row.of === id
+    const { message } = row
+    if (message.id === id || !turn || message.author !== 'bot' || message.activationId !== turn) return message.id === id
+    if (message.replyTo?.id === id) return true
+  }
+  return false
 }
 
 /** Whether the owner sent `message` after the words of the reply at `place` began, so it goes under them. */
@@ -1755,8 +1773,11 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   const live = useMemo<BotLive>(() => (chatWaits !== undefined ? { doing: chatWaits, more, waiting: true, onWords } : { doing, more, onWords }), [chatWaits, doing, more, onWords])
   // Its words stand above: the dots at the end don't say them again.
   const endLive = useMemo<BotLive>(() => (wordsAbove ? { ...live, ...(live.waiting ? {} : { doing: '' }), wordsAbove: true } : live), [wordsAbove, live])
-  const liveMessage = useMemo<BotChatMessage>(() => ({ id: replyKeys.live, seq: -1, at: '', author: 'bot', kind: 'text', text: '', chips: [], ...(turn ? { activationId: turn } : {}) }), [replyKeys.live, turn])
-  const aboveMessage = useMemo<BotChatMessage | undefined>(() => (replyKeys.above ? { ...liveMessage, id: replyKeys.above } : undefined), [replyKeys.above, liveMessage])
+  // Its words quote what they answer from the first one on, as the message they become does.
+  const asked = writing ? byId.get(bot.chat?.answers ?? '') : undefined
+  const quoted = asked && !rightAbove(shown, shown.length, asked.id, turn) ? asked : undefined
+  const liveMessage = useMemo<BotChatMessage>(() => ({ id: replyKeys.live, seq: -1, at: '', author: 'bot', kind: 'text', text: '', chips: [], ...(turn ? { activationId: turn } : {}), ...(quoted ? { replyTo: quoteOf(quoted) } : {}) }), [replyKeys.live, turn, quoted])
+  const aboveMessage = useMemo<BotChatMessage | undefined>(() => (replyKeys.above ? { ...liveMessage, id: replyKeys.above, replyTo: undefined } : undefined), [replyKeys.above, liveMessage])
   const aboveNow = useMemo<WordsAbove | undefined>(() => (aboveMessage && shown[wordsAt] ? { message: aboveMessage, live, before: sentKey(shown[wordsAt]!), starts: wordsStart } : undefined), [aboveMessage, live, shown, wordsAt, wordsStart])
   const above = useWordsAbove(aboveNow, shown)
   // The owner's messages right above (false) and under (true) words that stood between them.
@@ -1949,12 +1970,12 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
           // both stay so when the words go, or the chat would move once more.
           if (index === wordsAt || index === wordsAt - 1) apart.current.set(sentKey(row), index === wordsAt)
           const starts = place.starts || apart.current.get(sentKey(row)) === true
-          const time = place.time || apart.current.get(sentKey(row)) === false
+          // A message of a turn that goes on has none yet: its next one, a moment later, would take it away again.
+          const time = (place.time && !(turn && message.author === 'bot' && message.activationId === turn)) || apart.current.get(sentKey(row)) === false
           const sending = index >= rows.length
           // The owner's reply always shows what it answers, so its quote stays from sending to sent. The bot's reply
           // shows it unless that is the message right above it.
-          const above = shown[index - 1]
-          const quote = Boolean(message.replyTo) && (sending || message.author === 'owner' || !((above?.kind === 'message' && above.message.id === message.replyTo!.id) || (above?.kind === 'system' && above.of === message.replyTo!.id)))
+          const quote = Boolean(message.replyTo) && (sending || message.author === 'owner' || !rightAbove(shown, index, message.replyTo!.id, message.activationId))
           return <Fragment key={key}>
             {heading}
             {message.author === 'owner'
@@ -1964,7 +1985,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
           </Fragment>
         // The chat turn's bubble, then the work's: a quick chat reply posts in its place above work that still goes on.
         // The one live bubble: the chat turn's, else the lead job's, where its report will land.
-        }), above && aboveAt >= 0 && <Fragment key={above.message.id}>{null}<BotMessage bot={bot} message={above.message} onAction={act} quote={false} starts={above.starts} time={false} onReply={reply} onApplet={openApplet} live={above.live} {...(above.live.leaving ? { follow: followEnd } : {})} /></Fragment>, aboveAt - start).concat(liveShown ? [<Fragment key={replyKeys.live}>{null}<BotMessage bot={bot} message={liveMessage} onAction={act} quote={false} starts={typingStarts} time={false} onReply={reply} onApplet={openApplet} live={endLive} inPlace={liveInPlace} follow={followEnd} /></Fragment>]
+        }), above && aboveAt >= 0 && <Fragment key={above.message.id}>{null}<BotMessage bot={bot} message={above.message} onAction={act} quote={false} starts={above.starts} time={false} onReply={reply} onApplet={openApplet} live={above.live} {...(above.live.leaving ? { follow: followEnd } : {})} /></Fragment>, aboveAt - start).concat(liveShown ? [<Fragment key={replyKeys.live}>{null}<BotMessage bot={bot} message={liveMessage} onAction={act} quote={Boolean(liveMessage.replyTo)} asked={liveMessage.replyTo ? byId.get(liveMessage.replyTo.id) : undefined} starts={typingStarts} time={false} onReply={reply} onApplet={openApplet} live={endLive} inPlace={liveInPlace} follow={followEnd} /></Fragment>]
           : workShown ? [<Fragment key={workShown.key}>{null}<BotMessage bot={bot} message={workShown.message} onAction={act} quote={false} starts={typingStarts} time={false} onReply={reply} onApplet={openApplet} live={workShown.live} inPlace={liveInPlace} follow={followEnd} /></Fragment>] : [])}
         {/* A bot of another computer is resumed from here only with Full there. */}
         {paused && <p className="bot-paused-line" role="status">{(pauseLine ?? (presence.line || 'Paused')).replace(/\.$/, '')}.{canSetup && <> <button type="button" onClick={() => void store().resume(bot.id)}>Resume</button></>}</p>}
