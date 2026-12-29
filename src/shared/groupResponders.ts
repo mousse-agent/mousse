@@ -55,10 +55,16 @@ export type ResponderComputerCalls = {
    * `suggested` is never billed by use, and left out when that isn't known at once.
    */
   'groups.responders.choices': [ResponderPlace & { node?: string }, { node?: string; account: string; providers: LlmProviderOption[]; suggested?: ResponderModel }]
-  /** As `groups.responders.save`, on `node`. A repeat keeps its `opId` and `node`. */
+  /**
+   * The bot of this person that another of their computers runs, and what it can run on there. `unchecked`: those that
+   * could not be asked, and why, while it is not found.
+   */
+  'groups.responders.find': [ResponderPlace & { botId: string }, { bot?: Responder; providers?: LlmProviderOption[]; unchecked?: ResponderComputer[] }]
+  'groups.responders.pause': [ResponderPlace & { botId: string; account: string; node?: string }, Record<string, never>]
+  /** As `groups.responders.save`, on `node`, which with a `botId` runs that bot already. A repeat keeps its `opId` and `node`. */
   'groups.responders.save': [ResponderChange & { node?: string }, { botId: string }]
 }
 export const RESPONDER_METHODS = [
   'groups.responders.list', 'groups.responders.save', 'groups.responders.pause',
-  'groups.responders.computers', 'groups.responders.choices'
+  'groups.responders.computers', 'groups.responders.choices', 'groups.responders.find'
 ] as const satisfies readonly (keyof ResponderCalls | keyof ResponderComputerCalls)[]

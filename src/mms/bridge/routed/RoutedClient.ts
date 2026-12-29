@@ -1,7 +1,7 @@
 import { ACCESS_VERSION } from '../../../shared/access'
 import { NetError, newId, type NodeId, type RpcId } from '../../../shared/net'
 import { busyError } from '../../../shared/net/busy'
-import { COMPUTER_GROUP_METHODS, COMPUTER_RESPONDER_METHODS, type ComputerGroupMethod, type ComputerResponderMethod } from '../../../shared/bridge/computerGroups'
+import { COMPUTER_GROUP_CHANGES, COMPUTER_GROUP_METHODS, COMPUTER_RESPONDER_METHODS, type ComputerGroupMethod, type ComputerResponderMethod } from '../../../shared/bridge/computerGroups'
 import {
   ROUTED_AGENT_KEY,
   ROUTED_RUN_WAIT_DEADLINE_MS,
@@ -417,7 +417,7 @@ export class RoutedClient {
     const versions = await this.guard(node, session, computer, () => this.infoWithSignal(node, session, asked))
     if ((versions?.routed?.[method] ?? 0) < 1)
       return { ok: false, error: { code: 'not_available', message: 'This request is unavailable.' } }
-    const adds = method === 'groups.computer.personal.add' || method === 'groups.computer.responders.save'
+    const adds = COMPUTER_GROUP_CHANGES.has(method)
     try {
       const reply = await session.rpc(routedNetMethod(method), params, {
         id: newId('rpc'),

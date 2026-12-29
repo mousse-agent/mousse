@@ -1,4 +1,4 @@
-import { COMPUTER_GROUP_METHODS, COMPUTER_GROUP_VERSIONS, COMPUTER_RESPONDER_METHODS, COMPUTER_RESPONDER_VERSIONS, type ComputerGroupMethod, type ComputerResponderMethod } from '../../../shared/bridge/computerGroups'
+import { COMPUTER_GROUP_CHANGES, COMPUTER_GROUP_METHODS, COMPUTER_GROUP_VERSIONS, COMPUTER_RESPONDER_METHODS, COMPUTER_RESPONDER_VERSIONS, type ComputerGroupMethod, type ComputerResponderMethod } from '../../../shared/bridge/computerGroups'
 import { routedNetMethod, type RoutedReply } from '../../../shared/bridge/routed'
 import { NetError, type NodeCapability, type NodeId } from '../../../shared/net'
 import type { AccessGate } from '../../access/AccessGate'
@@ -50,9 +50,10 @@ const TOLD: Readonly<Record<string, string>> = {
   stale_revision: 'The Group changed. Choose again.',
   not_in_group: 'This computer is not in this Group yet.'
 }
-/** What it is told besides of a bot that was not made. */
+/** What it is told besides of a bot that was not made or changed. */
 const TOLD_OF_BOT: Readonly<Record<string, string>> = {
   access_denied: 'You can’t have a bot in this channel.',
+  not_found: 'This computer doesn’t run that bot.',
   name_unavailable: 'Choose another name.',
   unsupported: 'That model can’t answer in a Group now.',
   unprotected: 'That computer has no secure storage.',
@@ -62,6 +63,8 @@ const UNCERTAIN: Codes = { code: 'outcome_uncertain', message: 'It may have happ
 type Method = ComputerGroupMethod | ComputerResponderMethod
 const SETS_UP: ReadonlySet<Method> = new Set(COMPUTER_RESPONDER_METHODS)
 const isSetup = (method: Method): method is ComputerResponderMethod => SETS_UP.has(method)
+/** It makes or changes a bot here. */
+const setsBot = (method: Method) => isSetup(method) && COMPUTER_GROUP_CHANGES.has(method)
 const same = (a: ComputerGroupEvidence, b: ComputerGroupEvidence | undefined) =>
   !!b && a.device === b.device && a.pairing === b.pairing && a.computer === b.computer
 
@@ -96,7 +99,7 @@ export class ComputerGroupRoutes {
     for (const method of [...COMPUTER_GROUP_METHODS, ...COMPUTER_RESPONDER_METHODS]) this.options.rpc.register(this.methodFor(method))
   }
 
-  /** What `net.info` offers this caller besides the ordinary rows: each pair of methods at version 1, or not at all. */
+  /** What `net.info` offers this caller besides the ordinary rows: each set of methods at version 1, or not at all. */
   async versions(caller: RpcContext['caller']): Promise<Readonly<Record<string, number>>> {
     const before = this.evidence(caller)
     if (!before) return {}
@@ -167,7 +170,7 @@ export class ComputerGroupRoutes {
   }
 
   private methodFor(method: Method): RpcMethod {
-    const adds = method === 'groups.computer.personal.add' || method === 'groups.computer.responders.save'
+    const adds = COMPUTER_GROUP_CHANGES.has(method)
     return {
       method: routedNetMethod(method),
       capability: (adds ? 'write' : 'read') as NodeCapability,
@@ -220,14 +223,14 @@ export class ComputerGroupRoutes {
         ? await this.options.responders!()!.request(method, params, peer)
         : await this.options.groups()!.computerRequest!(method, params, peer)
       // An answer that comes after the access ended is not theirs any more.
-      if (lifetime.aborted || !same(before, evidence())) throw refused(method === 'groups.computer.responders.save' ? UNCERTAIN : UNAVAILABLE)
+      if (lifetime.aborted || !same(before, evidence())) throw refused(setsBot(method) ? UNCERTAIN : UNAVAILABLE)
       return { ok: true, result: mmsJson(result) }
     } catch (error) {
       const standing = same(before ?? NOBODY, evidence())
       const code = error instanceof DomainRpcError && standing ? error.code : ''
-      if (method === 'groups.computer.responders.save' && begun && code !== 'not_available') {
+      if (setsBot(method) && begun && code !== 'not_available') {
         const told = Object.hasOwn(TOLD_OF_BOT, code) ? TOLD_OF_BOT[code]! : code !== 'earlier_access' && Object.hasOwn(TOLD, code) ? TOLD[code]! : undefined
-        // The bot may be made all the same. Said as such, also when the access ended meanwhile: it tells nothing else.
+        // It may be done all the same. Said as such, also when the access ended meanwhile: it tells nothing else.
         if (code !== 'not_in_group') return { ok: false, error: told ? { code, message: told } : UNCERTAIN }
       }
       const allowed = code !== 'earlier_access' || method === 'groups.computer.personal.add'
