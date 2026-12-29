@@ -224,6 +224,15 @@
   text-decoration: line-through;
 }
 
+.pr-tree-changed {
+  display: grid;
+  flex: none;
+}
+
+.pr-tree-row .pr-tree-changed svg {
+  color: var(--accent);
+}
+
 .pr-tree-tests {
   flex: none;
   width: calc(100% - 16px);
@@ -436,6 +445,10 @@
 .pr-line-write > :is(.pr-write-text, .pr-write-preview) {
   flex: none;
   width: 100%;
+.pr-line-form > .pr-line-lost {
+  padding: 6px 4px 10px;
+}
+
   min-height: 68px;
   padding: 8px 10px;
   border-radius: var(--ui-row-radius);
@@ -481,13 +494,34 @@
   padding: 14px 4px 24px;
 }
 
+.pr-file-remark > .pr-thread > .pr-code:first-child {
+  padding-top: 8px;
+}
+
 .pr-file-rest-title {
+  display: flex;
+  gap: 7px;
   margin: 0 12px 4px;
   font-size: 12.5px;
   font-weight: 600;
 }
 
 /* ---------- pictures ---------- */
+  line-height: 18px;
+}
+
+.pr-line-lost > svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.pr-not-sent {
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  gap: 5px;
+  color: var(--text-secondary);
+  font-size: 12px;
 
 .pr-pictures {
   display: grid;

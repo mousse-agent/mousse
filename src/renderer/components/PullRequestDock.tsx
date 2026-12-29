@@ -3,7 +3,7 @@ import type { IssueDetail } from '../../shared/issues'
 import { MAX_REVIEW_COMMENTS, type ReviewVerdict } from '../../shared/pullRequestRemarks'
 import type { PullRequestDetail } from '../../shared/pullRequests'
 import { useDictation } from '../dictation/useDictation'
-import { Check, ChevronDown, CircleCheck, CircleDot, CircleX, Eye, Mic, Pencil, Stop, Trash2, X } from '../lib/icons'
+import { Check, ChevronDown, CircleAlert, CircleCheck, CircleDot, CircleX, Clock, Eye, Mic, Pencil, Stop, Trash2, X } from '../lib/icons'
 import { forgetFailure, linePlace, linesTaken, pageDraft, readyLines, removeLineComments, sendDraft, setDraftText, setDraftVerdict, usePageDraft, useSending, type PendingLineComment } from '../stores/pullRequestDrafts'
 import { setPullRequestPlace } from '../stores/pullRequestFilesStore'
 import { RowMenu } from './integrations/RowMenu'
@@ -228,8 +228,8 @@ export function ReviewBar({ page }: { page: PullRequestDetail }) {
   return (
     <div className="pr-review-bar">
       <span className="pr-review-bar-text" role="status">
-        {ready.length > 0 && <span>{counted(ready.length)}<span className="pr-review-bar-where"> in your review</span>, not sent yet</span>}
-        {left.length > 0 && <span className="pr-panel-time">{ready.length > 0 ? `${left.length} left out, the code changed` : `${counted(left.length)} can’t be sent, the code changed`}</span>}
+        {ready.length > 0 && <span><Clock size={14} strokeWidth={1.8} aria-hidden="true" />{counted(ready.length)}<span className="pr-review-bar-where"> in your review</span>, not sent yet</span>}
+        {left.length > 0 && <span className="pr-review-bar-left"><CircleAlert size={14} strokeWidth={1.8} aria-hidden="true" />{ready.length > 0 ? `${left.length} left out, the code changed` : `${counted(left.length)} can’t be sent, the code changed`}</span>}
       </span>
       <button type="button" className="pr-panel-action" aria-label="Discard" title="Discard" disabled={busy} onClick={() => discardLines(draft, [...ready, ...left])}><Trash2 size={13} strokeWidth={1.8} aria-hidden="true" /><span>Discard</span></button>
       <ReviewMenu page={page} label="Submit review" />

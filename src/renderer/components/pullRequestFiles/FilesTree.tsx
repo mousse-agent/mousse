@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, type ReactNode } from 'react'
 import type { PullRequestFile } from '../../../shared/pullRequestFiles'
-import { Check, ChevronDown, ChevronRight, Eye, EyeOff, FileText, MessageSquare, Search, X } from '../../lib/icons'
+import { Check, ChevronDown, ChevronRight, Eye, EyeOff, FileText, MessageSquare, RefreshCw, Search, X } from '../../lib/icons'
 import { useFixedRowWindow } from '../../lib/virtualRows'
 import { plural, statusWord, type ViewedState } from '../changes/changesModel'
 import { useKept, useKeptRef } from '../pullRequestPanelMemory'
@@ -90,7 +90,7 @@ export function FilesTree({ name, files, open, onOpen, viewedOf, commentsOf, que
                 {state !== 'viewed' && <LineCounts file={file} />}
                 {comments > 0 && <span className="changes-comments" title={plural(comments, 'comment')}><MessageSquare size={12} strokeWidth={1.8} aria-hidden="true" />{comments}</span>}
                 {state === 'viewed' && <Check size={13} strokeWidth={2} aria-label="Viewed" />}
-                {state === 'changed' && <span className="changes-changed-dot" title="Changed since you viewed it" role="img" aria-label="Changed since you viewed it" />}
+                {state === 'changed' && <span className="pr-tree-changed" title="Changed since you viewed it" role="img" aria-label="Changed since you viewed it"><RefreshCw size={12} strokeWidth={2} aria-hidden="true" /></span>}
               </button>
             )
           })}

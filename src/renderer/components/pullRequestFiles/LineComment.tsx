@@ -1,5 +1,5 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { FileText, Pencil, Trash2 } from '../../lib/icons'
+import { CircleAlert, Clock, FileText, Pencil, Trash2 } from '../../lib/icons'
 import {
   changeLineComment, editLineComment, forgetFailure, linePlace, linesTaken, sendDraft, usePageDraft, usePullRequestDrafts, useSending, type PendingLineComment
 } from '../../stores/pullRequestDrafts'
@@ -16,11 +16,15 @@ export const linePlaceText = ({ path, line, startLine }: Pick<PendingLineComment
 
 /** Why a comment stays, and the code it was about, which nothing else shows any more. */
 function Lost({ line }: { line: PendingLineComment }) {
-  const code = useMemo(() => line.anchor.lines.map((text): CodeLine => ({ kind: 'same', oldLine: null, newLine: null, text })), [line.anchor])
+  const { anchor, side } = line
+  const first = line.startLine ?? line.line
+  const code = useMemo(() => anchor.lines.map((text, at): CodeLine => ({
+    kind: 'same', oldLine: side === 'LEFT' ? first + at : null, newLine: side === 'LEFT' ? null : first + at, text
+  })), [anchor, side, first])
   return (
     <>
       <CodeLines lines={code} path={line.path} label="The code as it was" />
-      <p className="pr-line-lost" role="status">This code changed after you wrote this, so it stays here and is not sent.</p>
+      <p className="pr-line-lost" role="status"><CircleAlert size={14} strokeWidth={1.8} aria-hidden="true" />This code changed after you wrote this, so it stays here and is not sent.</p>
     </>
   )
 }
@@ -158,7 +162,7 @@ export const LineComment = memo(function LineComment({ id, inDiff, fresh }: {
       <Written
         line={line}
         viewer={viewer}
-        state={<span className="pr-panel-badge">Not sent</span>}
+        state={<span className="pr-not-sent"><Clock size={13} strokeWidth={1.8} aria-hidden="true" />Not sent</span>}
         tools={(
           <>
             <ToolButton label="Edit" icon={Pencil} onClick={() => { setEditing(true); setBefore(line.body) }} />

@@ -740,6 +740,23 @@ button.pr-remark-reaction:hover {
   white-space: nowrap;
 }
 
+.pr-review-bar-text > span {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  white-space: pre;
+}
+
+.pr-review-bar-text svg {
+  flex: none;
+  margin-right: 7px;
+  color: var(--text-secondary);
+}
+
+.pr-review-bar-left {
+  color: var(--text-secondary);
+}
+
 .pr-review-bar .pr-panel-action {
   height: 28px;
   padding: 0 11px;
