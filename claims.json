@@ -73,17 +73,6 @@
       ],
       "claimedAt": "2026-12-29T19:30:03.561Z",
       "expiresAt": "2026-12-29T21:30:03.561Z"
-    },
-    {
-      "task": "working-group-stays-open",
-      "session": "pc-0db3bc-b1c69e",
-      "machine": "pc-0db3bc",
-      "branch": "working-group-stays-open",
-      "paths": [
-        "src/renderer/components/threadsSidebarSectionFocus.ts"
-      ],
-      "claimedAt": "2026-12-29T20:19:10.568Z",
-      "expiresAt": "2026-12-29T22:19:10.568Z"
     }
   ]
 }
