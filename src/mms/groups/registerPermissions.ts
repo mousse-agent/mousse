@@ -13,6 +13,19 @@ type Input<M extends GroupPermissionMethod> = GroupPermissionCalls[M][0]
 type Handler<M extends Method> = (input: Input<M>, signal?: AbortSignal) => Promise<GroupPermissionCalls[M][1]>
 export type GroupPermissionHandlers = { [M in Method]?: Handler<M> }
 
+/** Explicit evidence that a resolved binding ended, allowing one bounded retry for idempotent reads. */
+export interface ReadRenewal {
+  ended(method: GroupPermissionMethod): boolean
+  renew(method: GroupPermissionMethod, signal?: AbortSignal): Promise<ResolvedPermissions | undefined>
+}
+export type ResolvedPermissions = GroupPermissionHandlers & { privateEnabled?: boolean; readRenewal?: ReadRenewal }
+
+const RENEWABLE_READS = new Set<GroupPermissionMethod>([
+  'groups.rights.read', 'groups.private.list', 'groups.features', 'groups.personal.list', 'groups.roles.list'
+])
+const isEndedError = (error: unknown) =>
+  error instanceof DomainRpcError && (error.code === 'cannot_check' || error.code === 'unavailable' || error.code === 'withdrawn')
+
 /**
  * Only installed for operations with proven prerequisites. A fresh lookup for each request may narrow the
  * profile's capabilities. The handler must still verify authority at commit. Approvals belong to a profile alone.
@@ -20,7 +33,7 @@ export type GroupPermissionHandlers = { [M in Method]?: Handler<M> }
 export interface GroupPermissionSource {
   methods: readonly Method[]
   available(profileId: string, signal?: AbortSignal): Promise<readonly Method[]>
-  resolve(profileId: string, groupId: string | undefined, signal?: AbortSignal): Promise<GroupPermissionHandlers & { privateEnabled?: boolean }>
+  resolve(profileId: string, groupId: string | undefined, signal?: AbortSignal): Promise<ResolvedPermissions>
   /** Verified updates for this reader alone, including their own cards regardless of which Group is open. */
   subscribe(profileId: string, tell: (event: GroupPermissionEvent) => void): () => void
 }
@@ -165,31 +178,64 @@ export function registerPermissions(
         const handlers = source && (available.length || method === 'groups.features') ? await source.resolve(profile, groupId, c.lifetime) : {}
         check()
         if (method === 'groups.features') {
-          // Resolving the verified owner can create the first calendar binding.
-          // Recheck its profile offer before returning it on this first request.
-          const offered = handlers['groups.tools.list'] && !available.includes('groups.tools.list')
-            ? await availableMethods(source, profile, c.lifetime) : available
-          check()
-          const methods = offered.filter((key) => key !== 'groups.audience' && typeof handlers[key] === 'function')
-          const caps = await groups.capabilities(c.lifetime)
-          check()
-          if (caps.includes('groups.audience')) {
-            const info = await groups.call('groups.info', params as Input<'groups.features'>, c.lifetime, true)
+          const buildFeatures = async (resolved: ResolvedPermissions) => {
+            // Resolving the verified owner can create the first calendar binding.
+            // Recheck its profile offer before returning it on this first request.
+            const offered = resolved['groups.tools.list'] && !available.includes('groups.tools.list')
+              ? await availableMethods(source, profile, c.lifetime) : available
             check()
-            if (info.groupId === groupId) methods.push('groups.audience')
+            const methods = offered.filter((key) => key !== 'groups.audience' && typeof resolved[key] === 'function')
+            const caps = await groups.capabilities(c.lifetime)
+            check()
+            if (caps.includes('groups.audience')) {
+              const info = await groups.call('groups.info', params as Input<'groups.features'>, c.lifetime, true)
+              check()
+              if (info.groupId === groupId) methods.push('groups.audience')
+            }
+            const enabled = methods.includes('groups.private.list') || resolved.privateEnabled
+            return { methods, ...(typeof enabled === 'boolean' && { private: enabled }) }
           }
-          const enabled = methods.includes('groups.private.list') || handlers.privateEnabled
-          return { methods, ...(typeof enabled === 'boolean' && { private: enabled }) }
+          if (handlers.readRenewal?.ended('groups.features')) {
+            const renewed = await handlers.readRenewal.renew('groups.features', c.lifetime)
+            check()
+            if (!renewed) throw new DomainRpcError('cannot_check', 'Group permissions could not be confirmed.')
+            return buildFeatures(renewed)
+          }
+          return buildFeatures(handlers)
         }
         const key = method as Method
-        const call = handlers[key] as Handler<Method> | undefined
-        if (!available.includes(key) || !call) throw new DomainRpcError('not_available', 'Group request unavailable')
-        const invoke = () => call(params as Input<Method>, c.lifetime)
-        const result = (method === 'groups.tools.signIn' || method === 'groups.tools.remove') &&
-          groupId && 'toolId' in params
-          ? await calendarAction(c, binding, method === 'groups.tools.signIn' ? 'connect' : 'disconnect',
-            groupId, params.toolId, invoke)
-          : await invoke()
+        const readRenewal = RENEWABLE_READS.has(method) ? handlers.readRenewal : undefined
+        if (!available.includes(key)) throw new DomainRpcError('not_available', 'Group request unavailable')
+        const retryOnce = async (): Promise<GroupPermissionCalls[Method][1]> => {
+          const renewed = await readRenewal!.renew(method, c.lifetime)
+          check()
+          if (!renewed || !renewed[key]) throw new DomainRpcError('cannot_check', 'Group permissions could not be confirmed.')
+          return runOnce(renewed, false)
+        }
+        const runOnce = async (resolved: ResolvedPermissions, canRetry: boolean): Promise<GroupPermissionCalls[Method][1]> => {
+          const call = resolved[key] as Handler<Method> | undefined
+          if (!call) {
+            if (canRetry && readRenewal?.ended(method)) return retryOnce()
+            throw new DomainRpcError('not_available', 'Group request unavailable')
+          }
+          const invoke = () => call(params as Input<Method>, c.lifetime)
+          try {
+            const value = (method === 'groups.tools.signIn' || method === 'groups.tools.remove') &&
+              groupId && 'toolId' in params
+              ? await calendarAction(c, binding, method === 'groups.tools.signIn' ? 'connect' : 'disconnect',
+                groupId, params.toolId, invoke)
+              : await invoke()
+            check()
+            // Discard a stale reply resolved on a session that ended while running.
+            if (canRetry && readRenewal?.ended(method)) return retryOnce()
+            return value
+          } catch (error) {
+            check()
+            if (canRetry && isEndedError(error) && readRenewal?.ended(method)) return retryOnce()
+            throw error
+          }
+        }
+        const result = await runOnce(handlers, !!readRenewal)
         check()
         // A Group can revoke access while the window stays open. The connection's part cache
         // cannot recheck that permission, so these responses must fit a single envelope.
