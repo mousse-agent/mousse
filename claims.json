@@ -28,6 +28,18 @@
       "expiresAt": "2026-12-29T17:06:20.608Z"
     },
     {
+      "task": "pr-tab-lines",
+      "session": "pc-0db3bc-7daf70",
+      "machine": "pc-0db3bc",
+      "branch": "pr-tab-lines",
+      "paths": [
+        "src/renderer/components/pullRequestFiles",
+        "src/renderer/stores/pullRequestDrafts.ts"
+      ],
+      "claimedAt": "2026-12-29T15:13:42.378Z",
+      "expiresAt": "2026-12-29T17:13:42.378Z"
+    },
+    {
       "task": "thread-picture-sizes",
       "session": "pc-0db3bc-a1d6c1",
       "machine": "pc-0db3bc",
