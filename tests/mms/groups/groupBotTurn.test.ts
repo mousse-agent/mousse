@@ -1,0 +1,98 @@
+/**
+ * The owner's question to their personal bot in a chat Group, over the real bot engine and `bots.db`; the provider is
+ * scripted. What the turn holds, that nothing of it reaches the private chat, and how it ends when it is stopped.
+ */
+import { afterEach, beforeEach, expect, it } from 'vitest'
+import type { GroupQuestion } from '../../../src/mms/bots/activation/BotEngine'
+import { groupTurnManifest } from '../../../src/mms/bots/grants/compile'
+import type { BotManifest } from '../../../src/shared/bots/personal/definition'
+import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from '../../bots/botFixture'
+
+const hex = (c: string) => c.repeat(32)
+let f: BotFixture
+let bot: string
+
+beforeEach(async () => {
+  f = botFixture()
+  await f.bots.reconcileOnStartup()
+  bot = (await createBot(f, { name: 'Notes', description: 'PRIVATEROLE of mine', reply: 'Hello.' })).botId
+})
+afterEach(() => f.close())
+
+const question = (more: Partial<GroupQuestion> = {}): GroupQuestion => ({
+  botId: bot, groupId: hex('a'), groupBotId: hex('b'), memberId: hex('e'), messageId: hex('1'),
+  text: 'GROUPWORD please', name: 'Helper', instructions: 'Text for the Group', alone: false, ...more
+})
+const groupTurn = () => f.store.listActivations(bot).find((row) => row.idempotencyKey.startsWith('botmsg:group-'))!
+async function ask(signal: AbortSignal, more?: Partial<GroupQuestion>) {
+  const answer = f.bots.answerInGroup(question(more), signal)
+  answer.catch(() => undefined)
+  await flush()
+  return { answer, ...(await start(f, groupTurn().id)) }
+}
+
+it('answers with several messages and keeps all of it out of the private chat', async () => {
+  const { answer, payload, prepared } = await ask(new AbortController().signal)
+  expect(prepared.prompt).toBe('GROUPWORD please')
+  expect(prepared.unwritten).toBe(true)
+  expect(prepared.steer).toBeUndefined()
+  expect(prepared.instructions).toContain('Text for the Group')
+  expect(prepared.instructions).not.toContain('PRIVATEROLE')
+  await finish(f, payload, 'completed', { text: 'GROUPWORD one\n[NEXT MESSAGE]\nGROUPWORD two' })
+  expect(await answer).toBe('GROUPWORD one\n[NEXT MESSAGE]\nGROUPWORD two')
+  expect(JSON.stringify([chatOf(f, bot), f.bots.service.chatList(bot), f.bots.searchBotChats('GROUPWORD', 10)])).not.toContain('GROUPWORD')
+})
+
+it("holds none of the owner's private tools, and asks for none in the private chat", async () => {
+  const { prepared } = await ask(new AbortController().signal, { alone: true })
+  const { allow } = prepared.policy.tools as { allow: string[] }
+  for (const tool of ['memory_search', 'memory_save', 'thread_read', 'thread_create', 'secret_request', 'bot_send', 'work_start', 'permission_ask', 'question_ask'])
+    expect(allow).not.toContain(tool)
+  expect(prepared.authority.secretFetch).toBeUndefined()
+  const refused = prepared.authority.check({ kind: 'app', tool: 'memory_save', args: {} })
+  expect(refused.ok).toBe(false)
+  expect(refused).toHaveProperty('refused')
+  expect(f.store.escalations({ activationId: groupTurn().id })).toEqual([])
+  expect(groupTurn().status).toBe('running')
+})
+
+it('gives private results only where the owner reads alone', () => {
+  const manifest = {
+    tools: ['shell', 'read', 'web_search'], appTools: ['web_fetch', 'make_image', 'threads', 'browser'],
+    mcp: [{ serverId: 'mail', tool: 'read' }], skills: ['mine'], extensions: ['calendar']
+  } as unknown as BotManifest
+  const shared = groupTurnManifest(manifest, { alone: false })
+  expect([shared.tools, shared.mcp, shared.skills, shared.extensions]).toEqual([[], [], [], undefined])
+  expect([...shared.appTools].sort()).toEqual(['web_fetch', 'web_search'])
+  const alone = groupTurnManifest(manifest, { alone: true })
+  expect([alone.tools, alone.mcp, alone.skills, alone.extensions]).toEqual([[], manifest.mcp, ['mine'], ['calendar']])
+  expect([...alone.appTools].sort()).toEqual(['web_fetch', 'web_search'])
+})
+
+it('stops with whoever asked, and refuses what its tools would do after', async () => {
+  const stop = new AbortController()
+  const { answer, payload, prepared } = await ask(stop.signal)
+  stop.abort(new Error('the Group changed'))
+  await expect(answer).rejects.toThrow('the Group changed')
+  expect(groupTurn().status).toBe('cancelled')
+  expect(prepared.authority.check({ kind: 'app', tool: 'web_search', args: {} }).ok).toBe(false)
+  await finish(f, payload, 'interrupted', { text: 'late' })
+  expect(JSON.stringify(chatOf(f, bot))).not.toContain('late')
+})
+
+it('ends without an answer when the turn fails, and leaves the bot free', async () => {
+  const { answer, payload } = await ask(new AbortController().signal)
+  await finish(f, payload, 'failed', { outcome: { error: 'no quota' } })
+  await expect(answer).rejects.toThrow()
+  await f.bots.service.chatSend({ botId: bot, text: 'Hi', clientRequestId: 'own' })
+  await flush()
+  expect(f.store.laneActivations(bot, 'chat', ['running'])).toHaveLength(1)
+})
+
+it('never goes on by itself after a restart', async () => {
+  await ask(new AbortController().signal)
+  await f.restart({ crashed: true })
+  await flush()
+  expect(groupTurn().status).toBe('paused')
+  expect(f.runs.store.listNonTerminalRuns()).toEqual([])
+})
