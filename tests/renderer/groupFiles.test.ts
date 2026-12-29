@@ -5,12 +5,16 @@
  * Inputs: a file that is added, removed while it is added, fails and is tried again; a send before all are ready; a
  * picture or a download answered after access was lost, cut short, or of other bytes than its message names.
  */
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createGroupFiles } from '../../src/renderer/stores/groupFiles'
 import { withoutPhotoDetails } from '../../src/renderer/lib/photoDetails'
+import { GroupMessageFiles } from '../../src/renderer/components/groups/GroupMessageFiles'
 import { canSendText } from '../../src/renderer/components/groups/groupMentions'
 import { GROUP_FILE_CHUNK, type GroupMessageFile } from '../../src/shared/groupFiles'
 
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const place = { groupId: 'g', channelId: 'c' }
 const BOX = JSON.stringify(['g', 'c', 'me'])
 const coded = (code: string) => Object.assign(new Error(), { code })
@@ -128,6 +132,22 @@ it.each([
   const { files, serve } = setup()
   serve(bytes)
   await expect(files.download(of, () => true)).rejects.toMatchObject({ code })
+})
+
+it.each([
+  ['invalid_request', 'This file is damaged', false],
+  ['unavailable', 'Try again', true]
+])('says what became of a picture refused with %s, and offers to load it again only where that can help', async (code, words, again) => {
+  const { files, fail } = setup()
+  fail.set('groups.files.read', code)
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  await act(async () => root.render(createElement(GroupMessageFiles, { files: [file], source: files, at: { ...place, messageId: 'm' }, onSize: () => undefined })))
+  await act(() => vi.waitFor(() => expect(host.textContent).toContain(words)))
+  expect(host.textContent!.includes('Try again')).toBe(again)
+  // `fail` refuses one read: another one would have shown the picture.
+  expect(host.querySelector('img')).toBeNull()
+  act(() => root.unmount())
 })
 
 it('sends files without words, but no reply or blank line without either', () => {
