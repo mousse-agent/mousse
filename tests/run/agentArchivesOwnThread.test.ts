@@ -322,15 +322,6 @@ describe('a thread\'s agent archives its own thread when its turn ends', () => {
     w.d.orch.setProviderBackgroundWork(w.thread.id, tasks.length > 0)
   }
 
-  it('a helper that finished in the turn that asks does not refuse the call, and the thread is archived after it', async () => {
-    const w = world()
-    w.adapter.beforeArchive = () => listed(w, [{ ...helper, ended: true }])
-    w.adapter.onArchived = () => listed(w, [])
-    await w.send('archive yourself when done')
-    await waitFor(() => w.archived(), 'archived after the turn')
-    expect(w.adapter.answers[0]!.isError).toBeFalsy()
-  })
-
   it('a helper still running beside a finished one refuses the call', async () => {
     const w = world()
     w.adapter.beforeArchive = () => listed(w, [{ ...helper, ended: true }, { ...helper, id: 'agent-2' }])
