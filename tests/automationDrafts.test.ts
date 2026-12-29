@@ -37,10 +37,8 @@ function setup(options: { mode?: PermissionMode; modes?: Record<string, Permissi
   const book = new BotScheduleBook({ jobs: service, label: () => 'Every minute' })
   const threads = new Map<string, Thread>([
     ['t-pr', { id: 't-pr', name: 'Fix checkout', projectId: 'p1', pullRequest: { number: 712 }, startedAt: '2026-01-01T00:00:00.000Z', permissionMode: options.modes?.['t-pr'] ?? 'accept_edits' } as Thread],
-    ['t-new', { id: 't-new', name: 'New chat', projectId: 'p1', pullRequest: { number: 713 } } as Thread],
     ['t-bot', { id: 't-bot', name: 'Bot chat', projectId: 'p1', pullRequest: { number: 9 }, botOwned: true } as Thread]
   ])
-  const reused: string[] = []
   const botSchedules: Array<{ botId: string; prompt: string; name: string }> = []
   const drafts = new AutomationDrafts({
     get: (id) => service.getJob(id),
@@ -59,19 +57,18 @@ function setup(options: { mode?: PermissionMode; modes?: Record<string, Permissi
       return service.createJob({ name: input.name, prompt: input.prompt, schedule: input.schedule, tellMe: input.tellMe, bot: { botId, scheduleId: 's1', createdBy: 'owner' } }, { id: `bot-${botId}--s1` })
     },
     threadMode: (id) => options.modes?.[id ?? ''] ?? options.mode ?? 'accept_edits',
-    jobRefusal: (mode, job) => jobRefusal(mode, job, (id) => options.modes?.[id ?? ''] ?? options.mode ?? 'accept_edits', threads.get(job.threadId ?? '')),
-    reuseThread: (job) => { reused.push(job.id); return { id: `thread-for-${job.id}` } }
+    jobRefusal: (mode, job) => jobRefusal(mode, job, (id) => options.modes?.[id ?? ''] ?? options.mode ?? 'accept_edits')
   })
   const tick = () => (service as unknown as { tickOwned: () => Promise<void> }).tickOwned()
   const settle = () => Promise.all([...(service as unknown as { inFlight: Map<string, Promise<void>> }).inFlight.values()])
-  return { store, service, drafts, prompts, tick, settle, reused, botSchedules }
+  return { store, service, drafts, prompts, tick, settle, threads, botSchedules }
 }
 
 const PR_CHECK = {
   name: 'PR check',
   trigger: { kind: 'time', schedule: { kind: 'cron', expr: '0 5 * * 4' } },
   prompt: 'Review open PRs and comment on risky ones.',
-  result: { thread: 'new', tellMe: 'news' }
+  result: { tellMe: 'news' }
 }
 
 describe('automation drafts', () => {
@@ -95,7 +92,8 @@ describe('automation drafts', () => {
 
     expect(drafts.save({ draftId: saved.draftId, project: 'Mousse' }, { botId: 'bot_1' }).problems).toEqual([])
     const on = drafts.turnOn(saved.draftId, 'local')
-    expect(on).toMatchObject({ enabled: true, state: 'scheduled', projectId: 'p1', createThread: true, tellMe: 'look', permissionMode: 'accept_edits' })
+    expect(on).toMatchObject({ enabled: true, state: 'scheduled', projectId: 'p1', tellMe: 'look', permissionMode: 'accept_edits' })
+    expect(drafts.contract(on)).toMatchObject({ thread: 'own' })
     expect(on.draft).toBeUndefined()
     // A person's creation: no agent label, no end.
     expect(on.createdBy).toBeUndefined()
@@ -272,7 +270,7 @@ describe('the automation tools', () => {
   })
 
   it('let an ordinary chat\'s agent change, pause and turn on automations that may do no more than its own thread', async () => {
-    const { drafts, service, reused } = setup({ modes: { 'chat-1': 'accept_edits', 't-pr': 'full' } })
+    const { drafts, service } = setup({ modes: { 'chat-1': 'accept_edits', 't-pr': 'full' } })
     const tools: AutomationToolHost = { drafts, botOf: () => undefined, ordinaryThread: (id) => id === 'chat-1' }
     const named = (name: string) => automationTools({ automations: () => tools } as unknown as AppToolHost).find((tool) => tool.name === name)!
     const update = (args: Record<string, unknown>) => named('automation_update').handler(args, ctx('chat-1'))
@@ -285,12 +283,11 @@ describe('the automation tools', () => {
     const others = drafts.save({ ...PR_CHECK, name: 'Another chat\'s', project: 'p1' }, { originThreadId: 'chat-2' }).draftId
     expect((await named('automation_enable').handler({ draftId: others }, ctx('chat-1'))).isError).toBeFalsy()
 
-    // The person lets its runs do more than the chat may: its agent changes and resumes nothing, and makes no thread for it.
+    // The person lets its runs do more than the chat may: its agent changes and resumes nothing.
     const looser = { isError: true, text: expect.stringContaining('That thread may do more than this one.') }
     service.updateJob(persons, { permissionMode: 'full' })
     expect(await update({ id: persons, prompt: 'Delete everything.' })).toMatchObject(looser)
-    expect(await update({ id: persons, result: { thread: 'reuse' } })).toMatchObject(looser)
-    expect(reused).toEqual([])
+    expect(await update({ id: persons, thread: 'each_run' })).toMatchObject(looser)
     expect(service.getJob(persons)).toMatchObject({ prompt: 'Run the full suite.', permissionMode: 'full' })
     expect((await update({ id: persons, name: 'Nightly' })).isError).toBeFalsy()
     expect((await named('automation_pause').handler({ id: persons }, ctx('chat-1'))).isError).toBeFalsy()
@@ -324,7 +321,7 @@ describe('the automation tools', () => {
     expect(service.getJob(same)!.resumeAt).toBe(until)
   })
 
-  it('let an agent move an automation into no looser thread, and into none whose mode a person can still choose', async () => {
+  it('let an agent move an automation into no looser thread', async () => {
     const wakesOn = (threadId: string) => ({ trigger: { kind: 'thread_event', threadId, events: ['review'] } })
     const world = (modes?: Record<string, PermissionMode>) => {
       const { drafts, service } = setup({ mode: 'accept_edits', ...(modes ? { modes } : {}) })
@@ -335,14 +332,40 @@ describe('the automation tools', () => {
     const looser = world({ 't-pr': 'full' })
     expect(() => looser.move('t-pr', 'accept_edits')).toThrow('That thread may do more than this one.')
     const w = world()
-    expect(() => w.move('t-new', 'accept_edits')).toThrow('is chosen with its first message')
-    expect(w.service.getJob(w.id)!.threadId).toBeUndefined()
-    // Nothing is looser than Full access.
-    w.move('t-new', 'full')
-    expect(w.service.getJob(w.id)).toMatchObject({ threadId: 't-new' })
-    const fixed = world()
-    fixed.move('t-pr', 'accept_edits')
-    expect(fixed.service.getJob(fixed.id)).toMatchObject({ threadId: 't-pr' })
+    w.move('t-pr', 'accept_edits')
+    expect(w.service.getJob(w.id)).toMatchObject({ threadId: 't-pr' })
+  })
+
+  it('sends the runs where the chat\'s agent says: a thread of its own, the chat, a fork the chat made, or a new thread each run', () => {
+    const { drafts, service, threads } = setup({ modes: { 'chat-1': 'full', 'chat-2': 'ask' } })
+    const chat = (id: string, more: Partial<Thread> = {}) => threads.set(id, { id, name: id, ...more } as Thread)
+    chat('chat-1')
+    chat('fork-1', { createdByThreadId: 'chat-1' })
+    chat('chat-2')
+    const save = (thread: string | undefined, more: Record<string, unknown> = {}) => {
+      const { draftId, problems } = drafts.save({ ...PR_CHECK, ...(thread ? { thread } : {}), ...more }, { originThreadId: 'chat-1', starter: 'local' })
+      return { problems, job: service.getJob(draftId)!, thread: drafts.contract(service.getJob(draftId)!).thread }
+    }
+    // In a chat with no project the runs have none either, and their mode is the chat's.
+    expect(save('here')).toMatchObject({ problems: [], thread: 'chat-1', job: { threadId: 'chat-1' } })
+    expect(save('here').job.permissionMode).toBeUndefined()
+    expect(save('fork-1')).toMatchObject({ problems: [], thread: 'fork-1' })
+    expect(save('here', { project: 'p1' }).problems).toEqual([expect.stringContaining('leave project out')])
+    expect(save(undefined, { project: 'p1' })).toMatchObject({ thread: 'own', job: { permissionMode: 'full' } })
+    expect(save('each_run', { project: 'p1' })).toMatchObject({ thread: 'each_run', job: { newThreadEachRun: true, permissionMode: 'full' } })
+    // Another chat, a bot's thread and one that does not exist are not this agent's to name.
+    for (const id of ['chat-2', 't-bot', 'nowhere']) expect(() => save(id)).toThrow('thread is own, here')
+    expect(() => drafts.save({ ...PR_CHECK, thread: 'here' }, { botId: 'bot_1', starter: 'local' })).toThrow('thread is own, here')
+
+    // Turned on, it goes on where it was, whatever else changes; taken out of the chat, it has the mode of who did that.
+    const on = drafts.turnOn(save('here').job.id, 'local')
+    const editor = { starter: 'local' as const, threadId: 'chat-1' }
+    expect(drafts.update({ id: on.id, prompt: 'Review them all.' }, editor)).toMatchObject({ thread: 'chat-1' })
+    // It works in that chat's project, so it does not take another alone.
+    expect(() => drafts.update({ id: on.id, project: 'p1' }, editor)).toThrow('leave project out')
+    expect(service.getJob(on.id)).toMatchObject({ threadId: 'chat-1', projectId: undefined })
+    expect(drafts.update({ id: on.id, thread: 'each_run', project: 'p1' }, { ...editor, threadId: 'chat-2', permissionMode: 'ask' })).toMatchObject({ thread: 'each_run', permissionMode: 'ask' })
+    expect(drafts.update({ id: on.id, thread: 'own' }, editor)).toMatchObject({ thread: 'own', permissionMode: 'ask' })
   })
 
   it('let a bot turn on own drafts and schedules, or write one and turn it on at once, and keep a draft with problems a draft', async () => {

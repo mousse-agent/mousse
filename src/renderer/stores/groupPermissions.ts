@@ -924,9 +924,8 @@ async function executeRightsSave(botKey: string, job: RightsSaveJob, active: () 
       dropPendingOnLoss(groupId, botId, freshRead.failed)
       return
     }
-    if (isLatest()) {
-      setPendingRights(botKey, { groupId, botId, seq, status: 'failed', base: job.base, change: job.change, optimistic: job.optimistic, code: freshRead.failed })
-    }
+    // The server confirmed the save: only what it left can't be read now. What shows it asks again by itself.
+    if (isLatest()) setPendingRights(botKey, undefined)
     return
   }
   const fresh = freshRead.ok

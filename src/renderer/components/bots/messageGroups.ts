@@ -4,8 +4,9 @@
  * starts with a day line ("Today", "Yesterday", "3 Nov").
  *
  * Times: messages from one sender in a row within the same minute, with nothing between them, show one time, on the
- * last of them. Another sender, a quiet line, a day line or another minute ends that run. A message still on its way
- * always shows its own time, with a small clock beside it, so it ends the run too: the message above it keeps its time.
+ * last of them. Another sender, a quiet line, a day line or another minute ends that run. A message still on its way is
+ * part of the run (the message above it gives up its time at once, not when it arrives, which would move the chat a
+ * second time) and always shows its own time, with a small clock beside it.
  *
  * A message without a time (`at` left out: a Group message, until Spaces sends one) never opens a gap or a day. It stays
  * with its sender's messages, and the next one's gap is counted from the last time known before it.
@@ -25,8 +26,7 @@ export interface MessagePlace {
   time: boolean
 }
 
-/** A row to place: `sending` for a message still on its way, which shows its time with a small clock beside it. */
-export interface PlacedMessage { author: string; at?: string; sending?: boolean }
+export interface PlacedMessage { author: string; at?: string }
 
 const minuteOf = (time: number) => (Number.isNaN(time) ? Number.NaN : Math.floor(time / 60_000))
 
@@ -52,7 +52,7 @@ export function botGroupTime(at: string, locales?: Intl.LocalesArgument): string
 /** Where each message sits: whether it starts or ends its group, and the day line above it. */
 export function placeMessages(messages: ReadonlyArray<PlacedMessage>, now = new Date()): MessagePlace[] {
   const places: MessagePlace[] = []
-  let previous: { author: string; time: number; day: string; sending: boolean } | undefined
+  let previous: { author: string; time: number; day: string } | undefined
   for (const message of messages) {
     const undated = message.at === undefined
     const date = new Date(message.at ?? Number.NaN)
@@ -62,10 +62,9 @@ export function placeMessages(messages: ReadonlyArray<PlacedMessage>, now = new 
     const starts = !previous || newDay || message.author !== previous.author || (!undated && !(time - previous.time <= GROUP_GAP_MS))
     if (starts && places.length) places[places.length - 1]!.ends = true
     // Another day is another minute; NaN never equals NaN, so a message with no readable time never joins a run.
-    const sending = Boolean(message.sending)
-    if (previous && !sending && !previous.sending && message.author === previous.author && minuteOf(time) === minuteOf(previous.time)) places[places.length - 1]!.time = false
+    if (previous && message.author === previous.author && minuteOf(time) === minuteOf(previous.time)) places[places.length - 1]!.time = false
     places.push({ starts, ends: false, time: true, ...(newDay ? { day: botDayLabel(message.at!, now) } : {}) })
-    previous = { author: message.author, time: undated ? (previous?.time ?? time) : time, day: day || (previous?.day ?? ''), sending }
+    previous = { author: message.author, time: undated ? (previous?.time ?? time) : time, day: day || (previous?.day ?? '') }
   }
   if (places.length) places[places.length - 1]!.ends = true
   return places

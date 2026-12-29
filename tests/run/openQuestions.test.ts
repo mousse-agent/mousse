@@ -165,6 +165,24 @@ describe('a question asked without waiting (question_ask wait: false)', () => {
     expect(w.messages().filter((message) => message.role === 'user' && !message.subagentNotice && message.content.includes('Green'))).toEqual([])
   })
 
+  it('the answer to a question the agent waits on is kept with when it was asked, one it does not wait on without', async () => {
+    const w = world()
+    const phone = { mms: { questions: w.d.questions, orchestrator: w.d.orch, threads: w.d.store } } as unknown as HandlerContext
+    const ask = { id: 'colour', prompt: 'Which colour?', options: [{ id: 'green', label: 'Green' }] }
+    const from = Date.now()
+    const answers = w.d.questions.requestAnswers([ask], w.thread.id)
+    const pending = w.d.questions.listPendingForThread(w.thread.id)[0]!
+    const askedAt = Date.parse(pending.askedAt!)
+    expect(askedAt).toBeGreaterThanOrEqual(from)
+    expect(askedAt).toBeLessThanOrEqual(Date.now())
+    await dispatchMethod(phone, 'orchestrator.answerQuestions', { requestId: pending.requestId, answers: { colour: 'green' } })
+    await expect(answers).resolves.toEqual({ colour: 'green' })
+    const open = w.ask()
+    await dispatchMethod(phone, 'orchestrator.answerQuestions', { requestId: open, answers: { colour: 'green' } })
+    const kept = w.messages().filter((message) => message.questionAnswers)
+    expect(kept.map((message) => message.askedAt)).toEqual([pending.askedAt, undefined])
+  })
+
   it('an answer from a linked phone (the protocol handler) starts the turn the same way, and adds no second row', async () => {
     const w = world()
     await w.send('build the badge')

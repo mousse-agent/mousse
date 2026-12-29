@@ -49,6 +49,7 @@ class FakeGroup {
   members = new Map([[ME, 'Me'], [ANN, 'Ann'], [OTHER_ANN, 'Ann']])
   help = { memberIds: [ME, ANN, OTHER_ANN], botIds: [] as string[], canManage: true, adminsOnly: false }
   bots = new Map<string, string>()
+  looks = new Map<string, string>()
   journal = new Map<string, { botId: string; request: string }>()
   feed: (Row & { botId: string })[] = []
   started = new Set<string>()
@@ -95,7 +96,9 @@ class FakeGroup {
         return {
           groupId: GROUP, revision: String(this.revision), myMemberId: ME,
           members: [...this.members].map(([memberId, name]) => ({ memberId, name, role: 'member' })),
-          bots: [...this.bots].map(([botId, name]) => ({ botId, name, ownerMemberId: ME, online: true }))
+          bots: [...this.bots].map(([botId, name]) => ({
+            botId, name, ownerMemberId: ME, online: true, ...(input.includeLook && this.looks.has(botId) ? { look: this.looks.get(botId) } : {})
+          }))
         }
       case 'groups.channels.info':
         return {
@@ -120,6 +123,11 @@ class FakeGroup {
         this.revision++
         return { revision: String(this.revision), botId }
       }
+      case 'groups.bots.look':
+        if (!this.bots.has(input.botId)) throw no('access_denied')
+        if (input.expectedRevision !== String(this.revision)) throw no('stale_revision')
+        this.looks.set(input.botId, input.look)
+        return { revision: String(++this.revision) }
       case 'groups.bots.list':
         return { groupId: GROUP, bots: [...this.bots].map(([botId, name]) => ({ botId, name })) }
       case 'groups.rights.read':
@@ -195,8 +203,15 @@ const open = (rights: GroupRespondersDeps['rights'] | null = checked, personal?:
   })
   running.push(responders)
   responders.start()
+  // A new bot starts to listen behind its save. Here each save is waited out, but for those sent with `saveOnly`.
+  responders.save = async (input) => {
+    const made = await saveOnly(responders, input)
+    await settled()
+    return made
+  }
   return responders
 }
+const saveOnly = (responders: GroupResponders, input: ResponderChange) => GroupResponders.prototype.save.call(responders, input)
 const place = { groupId: GROUP, channelId: HELP, memberId: ME }
 const change = (more: Partial<ResponderChange> = {}): ResponderChange => ({
   ...place, name: 'Helper', instructions: 'Be kind to beginners', instanceId: 'claude', model: 'small', allowed: [ME, ANN],
@@ -234,6 +249,162 @@ it('makes a bot in the chosen channel that answers each later mention once, with
   expect([...group.posted.values()]).toEqual([{ channelId: HELP, text: 'answer to @Helper hello' }])
   expect(requests).toHaveLength(1)
   expect(requests[0]).toMatchObject({ text: '@Helper hello', settings: { name: 'Helper', instructions: 'Be kind to beginners', instanceId: 'claude', model: 'small' } })
+})
+
+it.each(['groups.watch', 'groups.bots.mentions'])('has made a new bot while %s still waits for an answer, and only then calls it ready', async (step) => {
+  const responders = open()
+  let go = () => {}
+  const waits = new Promise<void>((resolve) => (go = resolve))
+  group.before = (op) => (op === step ? waits : undefined)
+  const { botId } = await saveOnly(responders, change())
+  expect(group.help.botIds).toEqual([botId])
+  expect(await stateOf(responders, botId)).toBe('connecting')
+  // Asked for again meanwhile, it is the same bot.
+  expect(await saveOnly(responders, change({ expectedRevision: '5' }))).toEqual({ botId })
+  expect(group.bots.size).toBe(1)
+  go()
+  await settled()
+  expect(await stateOf(responders, botId)).toBe('ready')
+})
+
+it('makes a bot that could not listen yet, and listens once it can', async () => {
+  const responders = open()
+  group.before = (op) => {
+    if (op === 'groups.watch') throw no('unavailable')
+  }
+  const { botId } = await saveOnly(responders, change())
+  await settled()
+  expect(await stateOf(responders, botId)).toBe('connecting')
+  group.before = () => undefined
+  responders.wake()
+  await settled()
+  expect(await stateOf(responders, botId)).toBe('ready')
+  expect(group.bots.size).toBe(1)
+})
+
+it('says what a new bot can run on without a word to the server, and soon also when a suggestion never comes', async () => {
+  const responders = open()
+  group.before = () => new Promise(() => {})
+  expect(await responders.choices()).toEqual({ account: 'acc1', providers: [] })
+  expect(group.asked).toEqual([])
+  const { deps } = responders as unknown as { deps: GroupRespondersDeps }
+  deps.suggested = async () => ({ instanceId: 'claude', model: 'small' })
+  expect(await responders.choices()).toMatchObject({ suggested: { instanceId: 'claude', model: 'small' } })
+  // One that can't answer in a Group is not suggested.
+  deps.suggested = async () => ({ instanceId: 'claude', model: 'huge' })
+  expect(await responders.choices()).not.toHaveProperty('suggested')
+  deps.suggested = () => new Promise(() => {})
+  expect(await responders.choices()).not.toHaveProperty('suggested')
+  await expect(responders.choices({ node: 'other' })).rejects.toMatchObject({ code: 'not_available' })
+  account = undefined
+  await expect(responders.choices()).rejects.toMatchObject({ code: 'unavailable' })
+})
+
+const MAKES = ['groups.info', 'groups.channels.info', 'groups.bots.register', 'groups.bots.list']
+it.each([
+  ['#general', GENERAL, MAKES],
+  ['another channel', HELP, [...MAKES, 'groups.channels.info', 'groups.channels.update']]
+])('makes a bot in %s with no more questions than it needs, never two at a time', async (_, channelId, questions) => {
+  const responders = open()
+  const asked: string[] = []
+  let waiting = 0, most = 0
+  group.before = async (op) => {
+    asked.push(op)
+    most = Math.max(most, ++waiting)
+    await new Promise((resolve) => setImmediate(resolve))
+    waiting--
+  }
+  await saveOnly(responders, change({ channelId }))
+  // The bot may already have begun to listen behind the save: it reads the Group again first.
+  expect(asked.slice(0, questions.length)).toEqual(questions)
+  expect(asked.slice(questions.length).filter((op) => op !== 'groups.info')).toEqual([])
+  expect(most).toBe(1)
+})
+
+it('lists bots that are not set up here without two questions to the client at a time', async () => {
+  for (let i = 0; i < 9; i++) {
+    group.bots.set(hex(400 + i), `Orphan ${i}`)
+    group.help.botIds.push(hex(400 + i))
+  }
+  let slow = false, waiting = 0, most = 0
+  const checking = async () => {
+    if (!slow) return
+    most = Math.max(most, ++waiting)
+    await new Promise((resolve) => setImmediate(resolve))
+    waiting--
+  }
+  group.before = checking
+  const responders = open(checked, undefined, async () => (await checking(), undefined))
+  // What it looks up once it starts is over by then.
+  await settled()
+  slow = true
+  expect((await responders.list(place)).bots).toHaveLength(9)
+  expect(most).toBe(1)
+})
+
+const LOOK = 'v1|orange|beret|mouse|oval|black'
+const OTHER_LOOK = 'v1|teal|glasses|mousse|round|white'
+it('gives a new bot its look in the Group before it is on, and changes it later without making another', async () => {
+  const responders = open()
+  const { botId } = await responders.save(change({ look: LOOK }))
+  expect(group.looks.get(botId)).toBe(LOOK)
+  expect((await responders.list(place)).bots[0]).toMatchObject({ botId, look: LOOK })
+  await responders.save(change({ botId, opId: 'op-2', look: OTHER_LOOK }))
+  expect(group.looks.get(botId)).toBe(OTHER_LOOK)
+  // The same look again, and a save that says nothing of it, leave it alone.
+  await responders.save(change({ botId, opId: 'op-3', look: OTHER_LOOK }))
+  await responders.save(change({ botId, opId: 'op-4' }))
+  expect(group.count('groups.bots.look')).toBe(2)
+  expect(group.looks.get(botId)).toBe(OTHER_LOOK)
+  expect(group.bots.size).toBe(1)
+})
+
+it.each<['before' | 'after', number]>([['before', 1], ['after', 1]])(
+  'finishes the same bot when its look failed %s it was written, also after a restart', async (when, sent) => {
+    let lose = true
+    group[when] = (op) => {
+      if (op === 'groups.bots.look' && lose) throw (lose = false, no('unavailable'))
+    }
+    const asked = change({ look: LOOK })
+    await expect(open().save(asked)).rejects.toMatchObject({ code: 'unavailable' })
+    running.pop()!.stop()
+    const responders = open()
+    const { botId } = await responders.save(asked)
+    expect([...group.bots.keys()]).toEqual([botId])
+    expect(group.looks.get(botId)).toBe(LOOK)
+    expect(group.count('groups.bots.look')).toBe(sent)
+    await settled()
+    expect(await stateOf(responders, botId)).toBe('ready')
+  }
+)
+
+it('gives the look for the revision the Group has now when it changed on the way', async () => {
+  let once = true
+  group.before = (op) => {
+    if (op === 'groups.bots.look' && once) (once = false, group.revision++)
+  }
+  const { botId } = await open().save(change({ look: LOOK }))
+  expect(group.looks.get(botId)).toBe(LOOK)
+})
+
+it('makes the bot without a look where the Group knows none, and none where its owner lost access', async () => {
+  let code = 'unsupported'
+  group.before = (op) => {
+    if (op === 'groups.bots.look') throw no(code)
+  }
+  const responders = open()
+  const { botId } = await responders.save(change({ look: LOOK }))
+  await settled()
+  expect(await stateOf(responders, botId)).toBe('ready')
+  code = 'access_denied'
+  await expect(responders.save(change({ opId: 'op-2', name: 'Second', look: LOOK, expectedRevision: String(group.revision) }))).rejects.toMatchObject({ code })
+  expect((await responders.list(place)).bots.find((bot) => bot.name === 'Second')?.state).toBe('paused')
+})
+
+it('takes a repeated request with another look for a different one', async () => {
+  const responders = open()
+  await responders.save(change({ look: LOOK }))
+  await expect(responders.save(change({ look: OTHER_LOOK }))).rejects.toMatchObject({ code: 'id_conflict' })
 })
 
 it('answers in general without touching its roster', async () => {
@@ -1073,6 +1244,62 @@ it('does not resume a paused bot for a request from before the pause, nor take i
   const { botId: other } = await responders.save(change({ opId: 'op-4' }))
   expect(other).not.toBe(botId)
   expect(await stateOf(responders, botId)).toBe('paused')
+})
+
+it('tells once for each change of a bot in which Group it is, and nothing when all stays as it was', async () => {
+  const responders = open()
+  const { deps } = responders as unknown as { deps: GroupRespondersDeps }
+  const told: string[] = []
+  deps.changed = (groupId) => void told.push(groupId)
+  const since = async (act: () => unknown) => {
+    told.length = 0
+    await act()
+    await settled()
+    expect(told.every((one) => one === GROUP)).toBe(true)
+    return told.length
+  }
+  let botId = ''
+  // Connecting, then ready.
+  expect(await since(async () => ({ botId } = await saveOnly(responders, change())))).toBeGreaterThanOrEqual(1)
+  expect(await stateOf(responders, botId)).toBe('ready')
+  // Reading them, a message for nobody and an answer change nothing that is shown.
+  expect(await since(() => responders.list(place))).toBe(0)
+  expect(await since(() => group.mention(botId, ANN, 'q'))).toBe(0)
+  expect(await since(() => responders.modelsChanged())).toBe(0)
+  const [offer] = offers
+  offers = []
+  expect(await since(() => responders.modelsChanged())).toBe(1)
+  offers = [offer]
+  expect(await since(() => responders.modelsChanged())).toBe(1)
+  expect(await since(() => group.tell({ groupId: GROUP, reason: 'coverage', channelIds: [] }))).toBeGreaterThanOrEqual(1)
+  expect(await stateOf(responders, botId)).toBe('connecting')
+  await since(() => group.tell({ groupId: GROUP, reason: 'coverage', channelIds: [HELP] }))
+  expect(await stateOf(responders, botId)).toBe('ready')
+  // Other words for it, also when it is ready before and after.
+  expect(await since(() => responders.save(change({ botId, opId: 'op-2', instructions: 'New' })))).toBeGreaterThanOrEqual(1)
+  expect(await since(() => responders.pause({ ...place, botId, account: 'acc1' }))).toBe(1)
+  expect(await since(() => group.removeBot(botId))).toBe(0)
+  expect(await since(() => responders.list(place))).toBe(1)
+  expect(await since(() => responders.stop())).toBe(0)
+})
+
+it('tells that a bot can not answer and that it can again, also between two questions read together', async () => {
+  const responders = open()
+  const { botId } = await responders.save(change())
+  const told: Promise<string | undefined>[] = []
+  ;(responders as unknown as { deps: GroupRespondersDeps }).deps.changed = () => void told.push(stateOf(responders, botId).catch(() => 'stopped'))
+  let go = (_text: string) => {}
+  think = (text) => (text === 'first' ? Promise.reject(new Error('no quota')) : new Promise((resolve) => (go = resolve)))
+  group.mention(botId, ANN, 'first')
+  group.mention(botId, ANN, 'second')
+  await settled()
+  expect(requests.map(({ text }) => text)).toEqual(['first', 'second'])
+  // A window that reads now sees the failure, and has to hear that it is over.
+  expect(await told.at(-1)).toBe('unavailable')
+  go('better')
+  await settled()
+  expect(await told.at(-1)).toBe('ready')
+  expect(group.texts()).toEqual(['better'])
 })
 
 it('takes up no unfinished bot that was paused, removed, of another account or asked for with an old revision', async () => {

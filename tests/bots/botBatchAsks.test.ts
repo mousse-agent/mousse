@@ -4,7 +4,7 @@ import type { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { botItems } from '../../src/mms/bots/memory/items'
 import { createProfileBotMemory } from '../../src/mms/bots/memory/profileMemory'
 import { appToolRegistry, appTurn, fakeAppToolHost } from '../run/appToolsFixture'
-import { botFixture, createBot, finish, flush, start, type BotFixture } from './botFixture'
+import { botFixture, createBot, finish, flush, start, stepAfter, type BotFixture } from './botFixture'
 
 let f: BotFixture
 let botId: string
@@ -209,15 +209,17 @@ it.each([false, true])('keeps explicit work and later promises, without listing 
   expect(listed()).toEqual([['Check the morning inbox', 'todo'], ["I'll draft the agenda next.", 'todo']])
 })
 
-// The turn's own tools ran after the first kind of line, so what it was doing "now" is done. After the second nothing ran.
+// A step ran after the first, so what it was doing then is done. Nothing ran after the second.
 it.each([
-  ['before its tools', { text: '[SILENT]', messageId: 't-2', earlier: { text: "I'll add the snack to your log now. I'll draft the agenda tomorrow.", messageId: 't-1' } }, ["I'll draft the agenda tomorrow."]],
-  ['after them', { text: "I'll add the snack to your log now.", messageId: 't-2' }, ["I'll add the snack to your log now."]]
-] as const)('a reply written %s leaves open only what is still to do', async (_when, outcome, left) => {
+  ['before its last step', true, ["I'll draft the agenda tomorrow."]],
+  ['after its last step', false, ["I'll draft the agenda tomorrow.", "I'm adding the snack to your log."]]
+])('a reply said %s leaves open what is still to do', async (_when, before, left) => {
+  const text = "I'm adding the snack to your log. I'll draft the agenda tomorrow."
   const { turn } = await chat('I had a banana.')
-  await finish(f, turn.payload, 'completed', outcome)
+  stepAfter(f, turn.payload.threadId, ['a1', before ? text : 'One moment.'])
+  await finish(f, turn.payload, 'completed', before ? { text: '[SILENT]', messageId: 'a2' } : { text, messageId: 'a2' })
   await flush()
-  expect(listed().map(([text]) => text)).toEqual(left)
+  expect(listed().map(([line]) => line).sort()).toEqual(left)
 })
 
 describe('a new promise beside work the same turn handed off', () => {

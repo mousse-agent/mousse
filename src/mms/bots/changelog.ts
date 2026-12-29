@@ -404,6 +404,12 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     id: 73,
     date: '2026-12-29',
     text: "Nothing happens after your turn ends unless a call in it started work or set a reminder: when you say you'll do something, make the call in the same turn. publish_applet makes an applet, and it shows right under that reply. For \"check X tomorrow at 9\", set remind with work."
+  },
+  {
+    id: 74,
+    date: '2026-12-30',
+    text: 'In the chat, what you say before a call stays there as a message of its own. So say at most one short line before you start, nothing between steps unless it is news to your owner, and never the same thing twice.',
+    gone: [/Only your final message, after the last tool call, stays in the chat/i]
   }
 ]
 

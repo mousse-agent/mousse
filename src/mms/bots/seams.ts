@@ -502,9 +502,9 @@ export interface BotContextProvider {
   afterDispatch(e: { botId: string; activationId: string; dispatchId: string; lane: BotLane; memoryLane?: BotLane; threadId: string; endedBy: BotDispatchEnd; consult?: true }): Promise<void>
   /**
    * After a chat turn's reply is posted, outside its transaction: what the reply says the bot will still do and no open
-   * item names is listed (`trackReplyPromises`). `beforeTools`: the turn wrote it before its last tools.
+   * item names is listed (`trackReplyPromises`). `said`: the message it said before its last tools, when that is its reply.
    */
-  afterReply?(e: { botId: string; activationId: string; beforeTools?: true }): void
+  afterReply?(e: { botId: string; activationId: string; said?: string }): void
 }
 
 /** One journal row to write. `kind` follows bot-context.md §3. */

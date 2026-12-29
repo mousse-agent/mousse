@@ -154,7 +154,7 @@ import { OtherComputerBotRefusal, type OtherComputerBotMessage, type OtherComput
 import { message as mousseMessage, notice as mousseNotice, quoted } from '../../../shared/mousseContext'
 import { reminderWords, sameReminder } from '../reminderMatch'
 import { PAUSED_HINT_PREFIX, PAUSED_HINT_TEXT } from '../../../shared/bots/personal/state'
-import { MAX_WAKE_BRIEF_CHARS, WAKE_LINE_PREFIX, wakeDeadline, wakeEventLabel, wakeFiredLabel, wakeInput, pendingWakeKey, SILENT_REPLY, isOnlySilent, readSilentReply, type BotWakeEndReason, type BotWakeEvent, type BotWakeFired, WATCHER_TAIL_CHARS, WATCH_REQUEST_HELD, WATCH_REQUEST_OTHER_COMMAND } from '../../../shared/bots/personal/wakes'
+import { MAX_WAKE_BRIEF_CHARS, WAKE_LINE_PREFIX, wakeDeadline, wakeEventLabel, wakeFiredLabel, wakeInput, pendingWakeKey, SILENT_REPLY, readSilentReply, type BotWakeEndReason, type BotWakeEvent, type BotWakeFired, WATCHER_TAIL_CHARS, WATCH_REQUEST_HELD, WATCH_REQUEST_OTHER_COMMAND } from '../../../shared/bots/personal/wakes'
 import { commandMaxMinutes, normalizeGuardrailSettings, type GuardrailSettings, type LlmProviderOption } from '../../../shared/settings'
 import { BOT_THREADS_READ_ONLY_TURN_NOTE, botAllowedOf, catalogueWithout, namedPowerOf, type BotAllowed, type BotSwitchedOff } from '../instructions'
 import { isProviderTurnCap, type Enforceability, type HarnessError, type ProviderSelection, type RunPolicy } from '../../../shared/harness/types'
@@ -197,7 +197,7 @@ import { isSilentOutput, MISSED_OCCURRENCES_CAP } from '../../scheduled/computeN
 import { webhookOccurrenceKey } from '../../scheduled/ScheduledJobStore'
 import { tellMeNotifies } from '../../../shared/automations'
 import type { RunLevel } from '../../../shared/automationInbox'
-import { statusLineOf } from '../activity/statusLine'
+import { statusLine, wordsBeforeStep } from '../activity/statusLine'
 import type { ChatMessage } from '../../../shared/types'
 import type { WebPictures } from '../../webPictures/WebPictures'
 import type { AppletStore } from '../../applets/AppletStore'
@@ -1314,7 +1314,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * The thread's message each dispatch's final message is (`OrchestratorResponse.messageId`), with that text, by
    * `<activationId>:<n>`: a chat reply posted with that text names it, so the journal holds the reply once.
    */
-  private readonly replyRows = new Map<string, { messageId: string; text: string; beforeTools?: true }>()
+  private readonly replyRows = new Map<string, { messageId: string; text: string }>()
   /** Chat turns whose main dispatch (`n`) read the owner's messages as a steer while it answered, by activation. */
   private readonly steeredChats = new Map<string, number>()
   /** Each chat activation's quick calls (`quickCallsOf`), for the main dispatch `n` that holds them. */
@@ -1523,6 +1523,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         return tellingClass({ message, scheduleLine: input.scheduleLine, ownerTurn: !!activation && memoryLaneOf(activation) === 'chat',
           reminder: !!reminder, reminderOwner: reminder?.ownerSet, quiet: this.quietReport(this.store.message(message.id)!.botId, message) })
       },
+      answers: (activationId) => this.answeredOwnerMessageOf(activationId),
       schedules: (botId) => this.schedulesOf(botId).map((schedule) => ({ scheduleId: schedule.scheduleId, label: schedule.label, ...(schedule.nextAt ? { nextAt: schedule.nextAt } : {}), jobId: schedule.jobId, paused: schedule.paused, name: schedule.name, prompt: schedule.prompt,
         ...(schedule.when.kind === 'interval' || schedule.when.kind === 'cron' ? { when: schedule.when } : {}), ...(schedule.say !== undefined ? { say: schedule.say } : {}), createdBy: schedule.createdBy })),
       // The threads it started that still work: it is busy while it manages them.
@@ -4222,7 +4223,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (row.lane !== 'chat') return false
     if (text && (replyMayCarryPicture(text) || extractAppletParts(text, true).some(part => part.type !== 'text') || this.withFiles(row, text).handsOver)) return false
     if (!unanswered && !allowed && !this.store.pendingWorkNotes(row.id).length) return false
-    return !this.store.get("SELECT 1 FROM bot_messages WHERE activation_id = ? AND author = 'bot' AND kind = 'text'", row.id)
+    // A line said before a step (`postSaid`) is no reply.
+    return !this.store.get("SELECT 1 FROM bot_messages WHERE activation_id = ? AND author = 'bot' AND kind = 'text' AND id NOT GLOB ?", row.id, saidId(row.id, '*'))
   }
 
   /**
@@ -4852,29 +4854,52 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * that reply posts, so a turn that writes nothing more, fails or is stopped still posts it (`postChatDraft`).
    */
   private keepReplyBeforeSteer(row: BotActivationRow, n: number, reply: { messageId: string; text: string }): void {
+    this.postMidTurn(row, n, reply, false)
+  }
+
+  /**
+   * What the owner's chat turn said before a step ("I'll write that up now."): a message of its own as the step begins,
+   * so words the owner has read never change or go. False when there is nothing to post (an applet's source is published
+   * as the turn ends).
+   */
+  private postSaid(row: BotActivationRow, n: number, said: { messageId: string; text: string }): boolean {
+    return extractAppletParts(said.text, true).every((part) => part.type === 'text') && this.postMidTurn(row, n, said, true)
+  }
+
+  /** Posts words of a chat turn that goes on: said before a step (`said`), or a reply that hands over a file; any other reply is held. */
+  private postMidTurn(row: BotActivationRow, n: number, reply: { messageId: string; text: string }, said: boolean): boolean {
     const text = readSilentReply(withoutRuntimePlaceholder(reply.text).text).text.trim()
-    if (!text) return
+    if (!text) return false
     try {
       const dispatch = this.store.dispatch(row.id, n)
       // The turn ended while its runtime took the message in: a Stop, or a cleared chat, which gets nothing more of it.
-      if (!dispatch || ENDED_ACTIVATION_STATUSES.has(this.store.activation(row.id)!.status)) return
+      if (!dispatch || ENDED_ACTIVATION_STATUSES.has(this.store.activation(row.id)!.status)) return false
       // An applet in it is only named: the turn publishes it as it ends, and posts it then (`settle`). What to call the
       // owner is asked after its last reply (`postReply`).
       const sent = this.withFiles(row, redactAppletFences(readAskComplete(takeNameQuestion(text).text).text))
       const replyTo = this.answeredOwnerMessageOf(row.id)
       this.store.db.transaction(() => {
-        if (!sent.handsOver) return void this.holdChatDraft(row, n, text)
+        if (!said && !sent.handsOver) return void this.holdChatDraft(row, n, text)
         this.chat.post({
-          id: replyBeforeSteerId(row.id, reply.messageId), files: sent.files, botId: row.botId, author: 'bot', kind: 'text', text: sent.text,
+          id: (said ? saidId : replyBeforeSteerId)(row.id, reply.messageId), files: sent.files, botId: row.botId, author: 'bot', kind: 'text', text: sent.text,
+          // Its answer is still to come: that is what the owner is told of.
+          ...(said ? { quiet: true } : {}),
           ...(replyTo ? { replyTo } : {}), activationId: row.id, lane: row.lane, threadId: dispatch.threadId, transcriptMessageId: reply.messageId
         })
-        this.clearChatDraft(row)
+        if (!said) this.clearChatDraft(row)
       })
       // What it said it was doing is done.
       if (sent.handsOver && this.liveStatuses.delete(row.id)) this.publishActivity({ botId: row.botId, activationId: row.id, chip: this.liveChips.get(row.id)?.chip ?? null })
+      return true
     } catch (error) {
-      console.warn('a reply written before the owner\'s next message could not be kept', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
+      console.warn('words of a chat turn that goes on could not be kept', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
+      return false
     }
+  }
+
+  /** Whether words of a chat turn, its thread's row `messageId`, were posted while it went on (`postMidTurn`). */
+  private postedMidTurn(activationId: string, messageId: string): boolean {
+    return Boolean(this.store.message(saidId(activationId, messageId)) ?? this.store.message(replyBeforeSteerId(activationId, messageId)))
   }
 
   /**
@@ -8892,10 +8917,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (askComplete) text = askComplete.text
     const { text: shown, files } = this.withFiles(row, text ?? '')
     text = shown
-    // A chat turn that handed work off and says its one line twice (before the work_start call and after it) says it
-    // once. Any other reply is posted as written.
+    // A chat turn that handed work off and says its one line twice (before the work_start call, which is in the chat by
+    // now, and after it) says it once. Any other reply is posted as written.
     const handedOff = row.lane === 'chat' && chips.some((chip) => WORK_STARTED_CHIPS.has(chip.text))
-    const said = handedOff ? sayOnce((text ?? '').trim()) : (text ?? '').trim()
+    const line = row.lane === 'chat' ? this.lastSaid(row.id) : undefined
+    const once = handedOff ? sayOnce((text ?? '').trim()) : (text ?? '').trim()
+    const said = handedOff && line && once && sayOnce(`${line.text}\n\n${once}`) === once ? '' : once
     // Only the last turn of a run reports; an earlier one (work that went on with the owner's notes) is an update.
     const report = row.lane === 'run' && row.status === 'done' && (this.store.lastMainDispatch(row.id)?.n ?? dispatch.n) === dispatch.n
     // Work that took on a saved owner request (`managedAsk`): its own report is the reply, and closes that request when it
@@ -8965,6 +8992,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const nameQuestion = askOwnerName && this.host.ownerAddress!.spend(row.id) ? named.question ?? OWNER_NAME_FALLBACK_QUESTION : undefined
     const body = named.text
     const toolImages = files.ready.length > 0
+    // Nothing to add to what it said before its last step: those words are its reply.
+    if (line && !body && !nameQuestion && !toolImages && !asks.length && !waiting && !questions.length && !cards) {
+      this.chat.lastWord(line.id, chips)
+      this.clearChatDraft(row)
+      return this.readPromises(row, line.id)
+    }
     // Ordinary tool chips never justify an empty chat bubble on their own; only a handoff (`handedOff`), tool image,
     // card, ask, question, report, waiting room notice, or name question does.
     if (!body && !nameQuestion && !handedOff && !toolImages && !asks.length && !report && !waiting && !questions.length && !cards) {
@@ -9028,15 +9061,25 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         text: body,
         ...(questions.length ? { questions: questions.slice(0, MAX_RELAY_NEWS_QUESTIONS).map((question) => question.spec.question) } : {})
       })
-      // What the reply says the bot will still do is listed once it is posted, never before: the owner sees it at once.
-      const context = this.host.context
-      if (reply && body && row.lane === 'chat' && context?.afterReply) queueMicrotask(() => {
-        try { context.afterReply!({ botId: row.botId, activationId: row.id, ...(replyRow?.beforeTools ? { beforeTools: true } : {}) }) } catch { /* the next chat turn reads it */ }
-      })
+      if (reply && body && row.lane === 'chat') this.readPromises(row)
     } catch (error) {
       console.warn('a bot message could not be saved', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
       if (isJournalFailure(error)) this.journalFailed(row)
     }
+  }
+
+  /** What a chat turn's reply says the bot will still do is listed once it is posted, never before: the owner sees it at once. */
+  private readPromises(row: BotActivationRow, said?: string): void {
+    const context = this.host.context
+    if (context?.afterReply) queueMicrotask(() => {
+      try { context.afterReply!({ botId: row.botId, activationId: row.id, ...(said ? { said } : {}) }) } catch { /* the next chat turn reads it */ }
+    })
+  }
+
+  /** The last line chat turn `activationId` said before a step (`postSaid`). */
+  private lastSaid(activationId: string): BotMessageRow | undefined {
+    const row = this.store.get('SELECT id FROM bot_messages WHERE activation_id = ? AND id GLOB ? ORDER BY seq DESC LIMIT 1', activationId, saidId(activationId, '*'))
+    return row ? this.store.message(String(row.id)) : undefined
   }
 
   /** What ended chat turn `row` closed that needed `files`, which its owner never got (`OwnerAsks.closedWithout`). */
@@ -10824,7 +10867,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * A consult: its end, and its final message for the waiting `consult` call. Idempotent; the
    * executor's final message may come after the run's terminal event settled the dispatch.
    */
-  settle(payload: BotTurnPayload, outcome: { text?: string; messageId?: string; unanswered?: boolean; earlier?: { text: string; messageId: string }; /** Only the run's end is known (`settleRun`): its last message may still come. */ runOnly?: true }): void {
+  settle(payload: BotTurnPayload, outcome: { text?: string; messageId?: string; unanswered?: boolean; /** Only the run's end is known (`settleRun`): its last message may still come. */ runOnly?: true }): void {
     // A work's subagent: what it returned is its run's result, which its delegation publishes.
     if (payload.delegationId !== undefined) return this.settleDelegatedSubagent(payload.runId)
     const runs = this.host.runs()
@@ -10838,13 +10881,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const sessionEnded = this.dispatchEnded(row, dispatch)
     if (sessionEnded) outcome = outcome.runOnly ? { runOnly: true } : {}
     if (run.status === 'completed' && !sessionEnded) this.confirmWorkDelivery(row.id, dispatch.n, 'completed')
-    // The owner watched it write those words before its last step, so `[SILENT]` after them only adds nothing: they are its
-    // reply ("On it, comparing the fares.", then the work it started). No one watches a notice's turn.
-    const kept = outcome.earlier && row.lane === 'chat' && !unattendedChatTurn(row) && isOnlySilent(outcome.text)
-    if (kept) outcome = { ...outcome, ...outcome.earlier }
-    // Posted already, when the owner's next message came (`keepReplyBeforeSteer`): that message ended there, so only the
-    // applets the turn publishes as it ends are new in it.
-    if (outcome.messageId && this.store.message(replyBeforeSteerId(row.id, outcome.messageId)))
+    // Posted already, as a step began or the owner's next message came (`postMidTurn`): that message ended there, so only
+    // the applets the turn publishes as it ends are new in it.
+    if (outcome.messageId && this.postedMidTurn(row.id, outcome.messageId))
       outcome = { ...outcome, text: extractAppletParts(outcome.text ?? '', true).map((part) => part.type === 'text' ? '' : part.source).join('') }
     if (outcome.unanswered) this.cutReplies.set(row.id, dispatch.n)
     const key = `${row.id}:${dispatch.n}`
@@ -10854,7 +10893,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // A reply the owner's message reached was never posted (`keepReplyBeforeSteer`): the turn's last row is its reply,
     // whether it wrote a new one after their message or that row stayed its last (with an applet added to it, say).
     const text = run.status === 'failed' && !capped ? undefined : outcome.text
-    if (text !== undefined && !capped && outcome.messageId) this.replyRows.set(key, { messageId: outcome.messageId, text, ...(kept ? { beforeTools: true } : {}) })
+    if (text !== undefined && !capped && outcome.messageId) this.replyRows.set(key, { messageId: outcome.messageId, text })
     if (dispatch.endedAt !== null) {
       // A capped turn's words that arrive after its end: its work already went on (its next message carries them), or
       // it is still moving on (`advance` reads them as a late text).
@@ -11056,17 +11095,21 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
-   * A step of a bot's turn began (a tool call landed in its thread): the bot's latest words before it in that turn are
-   * what it is doing now ("Checking prices at Indian stores now"), its status beside its typing dots. Its reply comes
-   * after its last step, so it never shows there. A subagent's or a consult's words are not the bot's own.
+   * A step of a bot's turn began (a tool call landed in its thread). The bot's latest words before it in that turn are a
+   * message in its owner's chat (`postSaid`); work's are what it is doing now ("Checking prices at Indian stores now"),
+   * its status beside its typing dots. A subagent's or a consult's words are not the bot's own.
    */
   stepStarted(threadId: string, messages: () => readonly ChatMessage[], step: string | undefined): void {
     const at = this.activationOf(threadId)
     // A runtime that checks its own commands and web searches with nobody first (Codex) is only seen making them.
     if (at && (step === 'command' || step === 'search' || step === 'web_search')) this.store.markReadOutside(at.activationId)
     if (!at || (at.role !== 'home' && at.role !== 'activation') || !this.live.has(at.activationId)) return
-    const status = statusLineOf(messages(), (id) => Boolean(this.store.message(replyBeforeSteerId(at.activationId, id))))
-    if (!status || this.liveStatuses.get(at.activationId) === status) return
+    const words = wordsBeforeStep(messages(), (id) => this.postedMidTurn(at.activationId, id))
+    if (!words) return
+    const row = this.store.activation(at.activationId)
+    if (row?.lane === 'chat' && !unattendedChatTurn(row) && !isGroupTurn(row) && this.postSaid(row, this.live.get(row.id)!.n, { messageId: words.id, text: words.content })) return
+    const status = statusLine(words.content)
+    if (this.liveStatuses.get(at.activationId) === status) return
     this.liveStatuses.set(at.activationId, status)
     this.publishActivity({ botId: at.botId, activationId: at.activationId, chip: this.liveChips.get(at.activationId)?.chip ?? null })
   }
@@ -19060,6 +19103,9 @@ export function withoutRuntimePlaceholder(text: string): { text: string; cut: bo
 /** The runtime's placeholder as a whole paragraph, in any case, with or without its full stop. */
 const RUNTIME_PLACEHOLDER_PATTERN = /^no response requested\.?$/i
 
+/** The chat message of what a chat turn said before a step (`postSaid`). */
+const saidId = (activationId: string, messageId: string): string => `bm_${activationId}_s_${messageId}`
+
 /** The chat message of a reply posted while its turn went on with the owner's next message (`keepReplyBeforeSteer`). */
 const replyBeforeSteerId = (activationId: string, messageId: string): string => `bm_${activationId}_r_${messageId}`
 
@@ -19086,7 +19132,7 @@ function withQuestions(body: string, questions: readonly Pick<BotQuestionRow, 's
  * conversation, answered in the one reply the turn is writing, never as a separate request.
  */
 export function chatSteerText(messages: readonly string[]): string {
-  return `${mousseMessage({ from: 'owner', reply: 'required' }, messages.join('\n\n'))}\n\nThe owner wrote this while you were answering, and is waiting. Only your last reply this turn stays in the chat, apart from one that links a file: they have that already, so don't repeat it. Answer everything else in one fresh reply, their earlier messages included, and first give whatever longer job is still left to your own work.`
+  return `${mousseMessage({ from: 'owner', reply: 'required' }, messages.join('\n\n'))}\n\nThe owner wrote this while you were answering, and is waiting. They have what you said before a step and any reply that links a file, so don't repeat those; any other reply you had begun was not sent. Answer everything else in one fresh reply, their earlier messages included, and first give whatever longer job is still left to your own work.`
 }
 
 /** Keeps `key` in a small in-memory set, dropping the oldest past 512 (a restart forgets: the reply is then written as typed). */
