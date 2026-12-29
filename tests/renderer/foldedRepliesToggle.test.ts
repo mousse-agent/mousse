@@ -414,7 +414,10 @@ describe('a woken thread keeps what it said', () => {
     ['a restart whose line was written after the next prompt', [...answers(2), user('next', 90, 'And now?'), reply('n', 95, 'Now this.'), cutOff('run-1', 100, 'daemon_restart')], [/^Worked for 5s$/, /^Interrupted after 4s/, /^Worked for 5s$/]],
     ['a restart before the prompt had an answer', [cutOff('run-0', 40, 'daemon_restart'), ...answers(3).slice(2)], [/^Interrupted after 4s/, /^Continued for 4s$/]],
     ['a crash, which saves what was written without its run', [reply('r0', 5, 'Answer 0.'), cutOff('run-0', 40, 'crash'), ...answers(2).slice(2)], [/^Interrupted after 5s/, /^Continued for 4s$/]],
-    ['two Stops', [...answers(1), cutOff('run-0', 40, 'user'), ...answers(2).slice(2), cutOff('run-1', 90, 'user')], [/^Stopped after 40s/, /^Stopped after 29s/]]
+    ['two Stops', [...answers(1), cutOff('run-0', 40, 'user'), ...answers(2).slice(2), cutOff('run-1', 90, 'user')], [/^Stopped after 40s/, /^Stopped after 29s/]],
+    ['a restart before many answers', [cutOff('run-0', 40, 'daemon_restart'), ...answers(6).slice(2)], [/^Interrupted after 8s/, /^Continued for 4s$/, /^Continued for 4s$/, /^Continued for 4s$/]],
+    ['a Stop of a run that wrote nothing', [...answers(1), cutOff('run-1', 90, 'user')], [/^Stopped after 5s/]],
+    ['a Stop of a run whose messages were saved without it', [...answers(1), tool('x', 60, 'check'), cutOff('run-1', 90, 'user')], [/^Stopped after 1m 30s/]]
   ])('says which answer was cut off, and how long it worked: %s', (_name, messages, lines) => {
     renderList([go, ...messages])
     expect(shown()).toEqual(lines.map((line) => expect.stringMatching(line)))

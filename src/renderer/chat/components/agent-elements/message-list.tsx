@@ -3655,14 +3655,16 @@ const TurnRow = memo(function TurnRow({
           // The run of the prompt and of each message: one saved without its run is of the one before it.
           let run: string | undefined;
           const runs = [turn.userMsg, ...turnMsgs].map((msg) => (run = messageTurnId(msg) ?? run));
+          const runSections = [sectionIn[0] ?? 0, ...sectionIn];
           // What was cut off: the sections such a run is in, as a wake-up can go on after it, and the runs, each with
-          // when a Stop ended it. A run that wrote nothing is in its prompt's section, or else counts as the last one.
+          // when a Stop ended it. A run that no message names labels the last section: the messages there are of it when
+          // they were saved without their run, and else it wrote nothing and the run they name had finished.
           const cutSections = new Map<number, TurnEndMark>();
           const cutRuns = new Map<string | undefined, number | undefined>();
           for (const end of turn.ends ?? []) {
-            const last = runs.lastIndexOf(end.runId);
-            cutSections.set([0, ...sectionIn].at(last)!, end);
-            cutRuns.set(runs.at(last), end.endedAt);
+            const last = end.runId ? runs.lastIndexOf(end.runId) : runs.length - 1;
+            cutSections.set(runSections.at(last)!, end);
+            if (last !== -1 || !messageTurnId(turnMsgs.at(-1))) cutRuns.set(runs.at(last), end.endedAt);
           }
           // Each section of a finished turn ends on its answer: the work that led to it comes above it. A cut-off run
           // keeps the order it ran in when work followed its last text.
@@ -3993,7 +3995,8 @@ const TurnRow = memo(function TurnRow({
               const messages = turnMsgs.filter((_, index) => sectionIn[index] === id);
               // The turn's end: as this view measured it, else what was saved (a Stop line runs to the Stop).
               const ends = k === parts.length - 1 && settledMs != null && start != null ? [start + settledMs] : messages.filter(isWork).map(readEndedAt);
-              const known = [...ends, cutSections.get(id)?.endedAt].filter((at) => at != null);
+              const stops = runs.filter((_, index) => runSections[index] === id).map((of) => cutRuns.get(of));
+              const known = [...ends, ...stops].filter((at) => at != null);
               // A later part starts at its steered message, or the first message of the run that was woken.
               const first = messages[0];
               return {
