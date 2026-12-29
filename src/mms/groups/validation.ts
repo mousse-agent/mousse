@@ -771,10 +771,10 @@ const changes: Rule[] = [
   // Retention removed messages up to `floor` before they were pushed.
   exact({ ev: (v) => v === 'groups.changed', ...channel, reason: (v) => v === 'reset', cause: (v) => v === 'floor', floor: count }, watchTag),
   exact({ ev: (v) => v === 'groups.changed', ...group, reason: (v) => v === 'ended', error: (v) => typeof v === 'string' && endCodes.has(v) }, watchTag),
-  // PROPOSED (mousse-spaces#152): what the Group's server takes changed on this watch's connection.
+  // mousse-spaces#152 (docs/groups-wire-caps.md): what the Group's server takes changed on this watch's connection.
   exact({ ev: (v) => v === 'groups.changed', ...group, reason: (v) => v === 'capabilities', limits: groupLimits }, watchTag)
 ]
-/** PROPOSED (mousse-spaces#152): the client's word that what a Group's server takes changed. Not for a window as it is. */
+/** mousse-spaces#152 (docs/groups-wire-caps.md): the client's word that what a Group's server takes changed. Not for a window as it is. */
 export type GroupCapabilitiesEvent = { groupId: string; reason: 'capabilities'; limits: GroupLimits }
 export type GroupFloorEvent = { groupId: string; channelId: string; reason: 'reset'; cause: 'floor'; floor: string }
 /**

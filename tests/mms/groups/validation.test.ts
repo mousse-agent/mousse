@@ -331,9 +331,15 @@ describe('what is read back, at any size', () => {
     // What this computer writes stays within the old limits unless its Group takes more (`GroupService.call` checks).
     expect(groupSendFits(long.text, 0)).toBe(false)
     expect(groupSendFits('Hi', 33)).toBe(false)
-    expect(groupSendFits(long.text, 32, { unbounded: true, longBody: true })).toBe(true)
-    // More than 32 waits for the extra mentions record, whatever the Group takes (`SEND_EXTRA_MENTIONS`).
+    // Nothing past the old limits until those stages ship, whatever the Group takes (`SEND_EXTRA_MENTIONS`, `SEND_LONG_BODIES`).
+    expect(groupSendFits(long.text, 32, { unbounded: true, longBody: true })).toBe(false)
     expect(groupSendFits('Hi', 40, { unbounded: true, longBody: true })).toBe(false)
+    // Once a stage ships, each limit follows its own word from the Group.
+    const on = { extraMentions: true, longBodies: true }
+    expect(groupSendFits(long.text, 40, { unbounded: true, longBody: true }, on)).toBe(true)
+    expect(groupSendFits(long.text, 0, { unbounded: true, longBody: false }, on)).toBe(false)
+    expect(groupSendFits('Hi', 40, { unbounded: false, longBody: true }, on)).toBe(false)
+    expect(groupSendFits(long.text, 0, undefined, on)).toBe(false)
     expect(groupSendFits(long.text, 0, { unbounded: true, longBody: false })).toBe(false)
     expect(groupSendFits('Hi', 33, { unbounded: false, longBody: true })).toBe(false)
   })

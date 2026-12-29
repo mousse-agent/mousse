@@ -4,7 +4,7 @@ import type { BotWatcherCard } from '../../../shared/bots/personal/cards'
 import type { BotChip } from '../../../shared/bots/personal/chat'
 import { BOT_COLOUR_HEX, normalizeBotLook } from '../../../shared/bots/personal/look'
 import { readGroupQuestion } from '../../../shared/groupQuestions'
-import { isGroupMessageText, isReadGroupMessageText, SEND_EXTRA_MENTIONS, groupMessageTooLong, type GroupInfo, type GroupPage, type GroupSend, type GroupSummary } from '../../../shared/groups'
+import { isGroupMessageText, isReadGroupMessageText, SEND_EXTRA_MENTIONS, SEND_LONG_BODIES, groupMessageTooLong, type GroupInfo, type GroupPage, type GroupSend, type GroupSummary } from '../../../shared/groups'
 import { ArrowUpRight, Lock, LockOpen } from '../../lib/icons'
 import { CopyButton } from '../../chat/components/agent-elements/copy-button'
 import { ReadAloudButton } from '../../readAloud/ReadAloudButton'
@@ -420,10 +420,10 @@ export function GroupChatComposer({
   const draft = draftText(message)
   const { active, bots } = useMemo(() => mentionChoices(view), [view])
   const selected = selectedIds(message, active)
-  // PROPOSED (mousse-spaces#152): past the old limits only where this Group's live watch takes it. Private messages
+  // mousse-spaces#152 (docs/groups-wire-caps.md): past the old limits only where this Group's live watch takes it. Private messages
   // keep them.
   const limits = useGroupsStore((s) => (closed ? undefined : s.limits.get(view.group.groupId)))
-  const fitsText = limits?.longBody ? isReadGroupMessageText : isGroupMessageText
+  const fitsText = SEND_LONG_BODIES && limits?.longBody ? isReadGroupMessageText : isGroupMessageText
   const tooMany = !(SEND_EXTRA_MENTIONS && limits?.unbounded) && selected.size > MAX_MENTIONS
   const composerField = useCallback(
     () => composerArea.current?.querySelector<HTMLTextAreaElement>('textarea') ?? null,
@@ -431,7 +431,7 @@ export function GroupChatComposer({
   )
   const notKept = useStore(chat.store, (s) => s.notKept.get(chat.key(view)))
   const valid = !tooMany && fitsText(draft)
-  const tooLong = !valid && !limits?.longBody && groupMessageTooLong(draft)
+  const tooLong = !valid && !(SEND_LONG_BODIES && limits?.longBody) && groupMessageTooLong(draft)
 
   // Capture the old range before the browser changes it. Replacing a selection with identical text fires
   // input but no React change, so that case also has to clear the picks that were replaced.

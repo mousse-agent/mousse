@@ -276,7 +276,7 @@ class Session {
   private readonly ready: Promise<{ result: { capabilities: GroupCapability[] } }>
   private stopped = false
   offersInvites = false
-  /** PROPOSED (mousse-spaces#152, not approved): the client writes past the old limits where a Group's server takes it. */
+  /** mousse-spaces#152 (docs/groups-wire-caps.md): the client writes past the old limits where a Group's server takes it. */
   offersLimits = false
   private inParts = false
   private asksInParts = false
@@ -713,7 +713,7 @@ const TERMINAL_DENIAL_CODES = new Set([
   'not_linked',
   'not_plus'
 ])
-/** PROPOSED (mousse-spaces#152, not approved): the client writes past the old limits where a Group's server takes it. */
+/** mousse-spaces#152 (docs/groups-wire-caps.md): the client writes past the old limits where a Group's server takes it. */
 const LIMITS = 'groups.limits'
 /** Not advertised to windows: MMS ends a client watch nobody shows any more, when the client offers this. */
 const GROUP_UNWATCH = 'groups.unwatch'
@@ -1394,7 +1394,7 @@ export class GroupService {
     const { event: pushed, watchId } = parsed
     const watch = this.watches.get(pushed.groupId)
     if (!watch || watch.session !== session) return true
-    // PROPOSED (mousse-spaces#152): its server takes more, or less, from now on. The windows show it; sends check it.
+    // mousse-spaces#152 (docs/groups-wire-caps.md): its server takes more, or less, from now on. The windows show it; sends check it.
     if (pushed.reason === 'capabilities') {
       if (watchId && watch.watchId && watchId !== watch.watchId) return true
       const limits = session.heard(pushed.limits)

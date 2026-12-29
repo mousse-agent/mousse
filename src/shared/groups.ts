@@ -102,7 +102,7 @@ export function isReadGroupMessageText(value: unknown): value is string {
 }
 
 /**
- * PROPOSED (mousse-spaces#152): what a Group's server takes past the old limits. `unbounded`: more mentions (and other
+ * mousse-spaces#152 (docs/groups-wire-caps.md): what a Group's server takes past the old limits. `unbounded`: more mentions (and other
  * counts); `longBody`: messages over 16K.
  */
 export type GroupLimits = { unbounded: boolean; longBody: boolean }
@@ -113,13 +113,18 @@ export const GROUP_SEND_MENTIONS = 32
  * mention lost and none told twice. Until then no message names more than `GROUP_SEND_MENTIONS`, whatever its Group takes.
  */
 export const SEND_EXTRA_MENTIONS: boolean = false
+/** Off until the long-body stage of mousse-spaces#152 ships: until then no message is sent over 16K, whatever its Group takes. */
+export const SEND_LONG_BODIES: boolean = false
+/** Which sends past the old limits this build makes at all. Each also needs its Group's `limits` to say so. */
+export type GroupSendStages = { extraMentions: boolean; longBodies: boolean }
+const STAGES: GroupSendStages = { extraMentions: SEND_EXTRA_MENTIONS, longBodies: SEND_LONG_BODIES }
 /**
- * Whether a message can be sent to its Group as it is: within the old limits, or past each one its Group takes. Every
- * reader takes more already (`isReadGroupMessageText`).
+ * Whether a message can be sent to its Group as it is: within the old limits, or past each one its Group takes and this
+ * build sends (`stages`). Every reader takes more already (`isReadGroupMessageText`).
  */
-export const groupSendFits = (text: string, mentions: number, limits?: GroupLimits) =>
-  (mentions <= GROUP_SEND_MENTIONS || (SEND_EXTRA_MENTIONS && !!limits?.unbounded)) &&
-  (limits?.longBody ? isReadGroupMessageText(text) : isGroupMessageText(text))
+export const groupSendFits = (text: string, mentions: number, limits?: GroupLimits, stages: GroupSendStages = STAGES) =>
+  (mentions <= GROUP_SEND_MENTIONS || (stages.extraMentions && !!limits?.unbounded)) &&
+  (stages.longBodies && limits?.longBody ? isReadGroupMessageText(text) : isGroupMessageText(text))
 
 // Rust str::trim uses Unicode White_Space. JS trim drops U+FEFF and misses
 // U+0085. Check the original scalar values without changing the signed text.
@@ -413,7 +418,7 @@ export type GroupNotLive = { channelIds: string[]; reason: 'server_update' }
 export type GroupWatchReply = Group & {
   revision?: string
   /**
-   * PROPOSED (mousse-spaces#152, not approved): what this Group's server takes past the old limits, on this watch, as
+   * mousse-spaces#152 (docs/groups-wire-caps.md): what this Group's server takes past the old limits, on this watch, as
    * the client heard it (`groupSendFits`). A hint for what is shown: the client checks every send itself. Absent: the old
    * limits hold.
    */
@@ -431,7 +436,7 @@ export type GroupWatchEvent =
   | (Group & { reason: 'revision'; revision: string; channelsAdded?: string[]; channelsRemoved?: string[] })
   // Another window's channel took a place: which channels are covered now, and which are not.
   | (Group & { reason: 'coverage'; channelIds: string[]; notLive?: GroupNotLive })
-  // PROPOSED (mousse-spaces#152): what this Group's server takes past the old limits changed. Absent: the old limits.
+  // mousse-spaces#152 (docs/groups-wire-caps.md): what this Group's server takes past the old limits changed. Absent: the old limits.
   | (Group & { reason: 'limits'; limits?: GroupLimits })
   // The watch stopped (`access_denied` after a removal, `unavailable` when the client or its connection went away).
   | (Group & { reason: 'ended'; error: string })
