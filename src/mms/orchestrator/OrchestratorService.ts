@@ -12423,7 +12423,7 @@ export class OrchestratorService extends EventEmitter {
       return { answered: false as const, code, message: `"${target.title}" asked for an approval you cannot give. ${describeApprovalRefusal(code)}` }
     }
     // As in the GUI: the model gets the answers as the tool result; the transcript shows what was said.
-    this.recordQuestionResponseMessage(target.childThreadId, formatQuestionAnswersMessage(pending.questions, input.answers), describeQuestionAnswers(pending.questions, input.answers))
+    this.recordQuestionResponseMessage(target.childThreadId, formatQuestionAnswersMessage(pending.questions, input.answers), describeQuestionAnswers(pending.questions, input.answers), undefined, pending.askedAt)
     return { answered: true as const, subagent: target.title, childThreadId: target.childThreadId, requestId: input.requestId }
   }
 
@@ -17564,7 +17564,7 @@ export class OrchestratorService extends EventEmitter {
    * returns null when the thread is gone.
    */
   /** `questionAnswers`, for answers (not a dismissal), makes the transcript show them as a step of the agent's turn. */
-  recordQuestionResponseMessage(threadId: string, content: string, questionAnswers?: AnsweredQuestion[], images?: ChatImageAttachment[]): ChatMessage | null {
+  recordQuestionResponseMessage(threadId: string, content: string, questionAnswers?: AnsweredQuestion[], images?: ChatImageAttachment[], askedAt?: string): ChatMessage | null {
     const text = content.trim()
     if (!text || threadId === '__unbound__') return null
     if (this.threadStore && !this.threadStore.getThread(threadId)) return null
@@ -17576,7 +17576,7 @@ export class OrchestratorService extends EventEmitter {
         role: 'user',
         content: text,
         timestamp: new Date().toISOString(),
-        ...(questionAnswers?.length ? { questionAnswers } : {}),
+        ...(questionAnswers?.length ? { questionAnswers, ...(askedAt ? { askedAt } : {}) } : {}),
         // The images sent with the answers: shown under each answer, and a model a handoff gives the thread to sees them.
         ...(images?.length ? { images } : {}),
         // Presentation-only echo: preserve the tracked mode so the next real
