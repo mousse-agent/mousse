@@ -226,7 +226,7 @@ describe('Local Group bot setup', () => {
       context({ bridgeCaller: { node: 'other', user: 'one' } }),
       { ...context(), routedAgent: true }
     ]) {
-      for (const [method, p] of Object.entries({ list: place, save, pause, choices: place, computers: place }))
+      for (const [method, p] of Object.entries({ list: place, save, pause, choices: place, computers: place, find: { ...place, botId: pause.botId } }))
         await expect(domains.dispatch(source as HandlerContext, 'groups.responders.' + method, p)).rejects.toMatchObject({ code: 'access_denied' })
     }
     // Explicit IDs only. An old window cannot grant tools or send a private bot's identity.
@@ -252,6 +252,8 @@ describe('Local Group bot setup', () => {
     await expect(domains.dispatch(context(), 'groups.responders.choices', { ...place, node: '' })).rejects.toMatchObject({ code: 'invalid_params' })
     // No other computer can run one yet.
     await expect(domains.dispatch(context(), 'groups.responders.computers', place)).resolves.toEqual({ computers: [] })
+    await expect(domains.dispatch(context(), 'groups.responders.find', { ...place, botId: pause.botId })).resolves.toEqual({})
+    await expect(domains.dispatch(context(), 'groups.responders.find', place)).rejects.toMatchObject({ code: 'invalid_params' })
   })
 
   it('offers only isolated requests and stops when the provider changes after setup', async () => {
