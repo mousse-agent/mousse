@@ -615,12 +615,29 @@ describe('computer personal bot authority and journal execution', () => {
     return { service, peer, permissionSession, privateSession, liveOwner }
   }
 
-  it('returns not_in_group without opening, joining, or binding a Group B only discovered', async () => {
+  it('returns not_in_group with joining: true without opening, joining, or binding a Group B only discovered', async () => {
     const t = serviceOnB([groupId])
-    await expect(t.service.computerRequest(LIST, { groupId }, t.peer)).rejects.toMatchObject({ code: 'not_in_group' })
+    await expect(t.service.computerRequest(LIST, { groupId }, t.peer)).rejects.toMatchObject({
+      code: 'not_in_group',
+      details: { joining: true }
+    })
     expect(t.permissionSession).not.toHaveBeenCalled()
     expect(t.privateSession).not.toHaveBeenCalled()
     expect(t.liveOwner).not.toHaveBeenCalled()
+  })
+
+  it('forwards joining detail on not_in_group without leaking when caller authority drops', async () => {
+    const t = await setup()
+    t.groups.computerRequest.mockRejectedValueOnce(new DomainRpcError('not_in_group', 'joining', { joining: true }))
+    expect(await t.call(LIST)).toMatchObject({ ok: false, error: { code: 'not_in_group', details: { joining: true } } })
+    t.groups.computerRequest.mockRejectedValueOnce(new DomainRpcError('not_in_group', 'nope'))
+    expect(await t.call(LIST)).toMatchObject({ ok: false, error: { code: 'not_in_group', details: { joining: false } } })
+    t.groups.computerRequest.mockImplementationOnce(async () => {
+      t.peersMap.delete(t.f.callerNode)
+      t.pairingsChanged()
+      throw new DomainRpcError('not_in_group', 'joining', { joining: true })
+    })
+    expect(await t.call(LIST)).toEqual(NOT)
   })
 
   it('serves a Group B joined, though no window on B has it open', async () => {

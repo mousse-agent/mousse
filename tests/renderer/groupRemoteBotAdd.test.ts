@@ -13,7 +13,7 @@
 import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import type { GroupComputerAddResult, GroupComputerBotsResult, GroupComputerCalls } from '../../src/shared/groupsComputerPersonal'
+import type { GroupComputerAddResult, GroupComputerBotsResult, GroupComputerCalls, RecentComputerAddOutcome } from '../../src/shared/groupsComputerPersonal'
 import type { BotSummary } from '../../src/shared/bots/personal/chat'
 import { atlas } from '../fixtures/groups/atlas'
 import { permissions } from '../fixtures/groups/permissions'
@@ -24,7 +24,7 @@ const { GroupBotSheet, openBotSheet } = await import('../../src/renderer/compone
 const { useGroupsStore } = await import('../../src/renderer/stores/groupsStore')
 const { linkPermissions } = await import('../../src/renderer/stores/groupPermissions')
 const { useBotsStore } = await import('../../src/renderer/stores/botsStore')
-const { linkGroupComputerBots } = await import('../../src/renderer/stores/groupComputerBots')
+const { linkGroupComputerBots, refreshGroupComputers, useGroupComputerBotsStore } = await import('../../src/renderer/stores/groupComputerBots')
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -170,14 +170,15 @@ it('sends a remote add using the remote computer template and closes on added', 
   expect(calls[0]!.request).toMatchObject({ groupId: 'atlas', mousseBotId: 'pip', snapshotId: SNAPSHOT_B })
 })
 
-it('shows not_in_group and offline wording for remote computers', async () => {
+it('shows not_in_group (joining and not-in) and offline wording for remote computers', async () => {
   await openAddSheet(() => async (method, params) => {
     if (method === 'groups.computers.list') {
       return {
         account: ACCOUNT,
         computers: [
           { node: NODE_B, name: 'AGIbook', offline: false },
-          { node: NODE_C, name: 'Studio', offline: true }
+          { node: NODE_C, name: 'Studio', offline: false },
+          { node: 'nod_dddddddddddddddddddddddddd', name: 'Desk', offline: true }
         ]
       } as never
     }
@@ -185,15 +186,124 @@ it('shows not_in_group and offline wording for remote computers', async () => {
     if (method === 'groups.computers.bots.list') {
       const node = (params as { node: string }).node
       if (node === NODE_B) return { node: NODE_B, computer: 'AGIbook', groupId: 'atlas', state: 'not_in_group', joining: true, account: ACCOUNT } as never
-      return { node: NODE_C, computer: 'Studio', groupId: 'atlas', state: 'offline', account: ACCOUNT } as never
+      if (node === NODE_C) return { node: NODE_C, computer: 'Studio', groupId: 'atlas', state: 'not_in_group', joining: false, account: ACCOUNT } as never
+      return { node: 'nod_dddddddddddddddddddddddddd', computer: 'Desk', groupId: 'atlas', state: 'offline', account: ACCOUNT } as never
     }
     throw new Error(method)
   })
 
   await until(() => {
     expect(dialog()?.textContent).toContain('AGIbook is still joining this Group')
-    expect(dialog()?.textContent).toContain('Studio is offline')
+    expect(dialog()?.textContent).toContain('Studio isn’t in this Group')
+    expect(dialog()?.textContent).toContain('Desk is offline')
   })
+})
+
+it('B4: reconciles recovered added and refused outcomes without resubmitting', async () => {
+  for (const outcome of ['added', 'refused'] as const) {
+    let notifyChange: (() => void) | undefined
+    const calls: Array<GroupComputerCalls['groups.computers.bots.add'][0]['request']> = []
+    let recovered: RecentComputerAddOutcome[] = []
+    const api = atlas()
+    const service = permissions(api, 'sam')
+    await act(async () => {
+      const id = 'remote-recover-' + ++profile
+      useGroupsStore.getState().activate(id)
+      await useGroupsStore.getState().connect(id, api)
+      await useGroupsStore.getState().open('atlas', 'general')
+    })
+    await until(() => expect(useGroupsStore.getState().view).toBeTruthy())
+    await act(async () => {
+      linkPermissions(service.request as never, service.offered)
+      linkGroupComputerBots(
+        async (method, params) => {
+          if (method === 'groups.computers.list') return { account: ACCOUNT, computers: [{ node: NODE_B, name: 'AGIbook', offline: false }] } as never
+          if (method === 'groups.computers.pending.list') return { account: ACCOUNT, pending: [], outcomes: recovered } as never
+          if (method === 'groups.computers.bots.list') return okList(NODE_B, 'AGIbook', service.roles.version) as never
+          if (method === 'groups.computers.bots.add') {
+            const req = (params as { request: GroupComputerCalls['groups.computers.bots.add'][0]['request'] }).request
+            calls.push(req)
+            return { state: 'unknown', opId: req.opId, node: NODE_B, computer: 'AGIbook' } as never
+          }
+          throw new Error(method)
+        },
+        (cb) => {
+          notifyChange = cb
+          return () => {
+            notifyChange = undefined
+          }
+        }
+      )
+      openBotSheet({ groupId: 'atlas', add: true })
+      root.render(createElement(GroupBotSheet, { view: useGroupsStore.getState().view! }))
+    })
+    await until(() => expect(document.body.querySelector('[aria-label="Your bot"]')).toBeTruthy())
+    await act(async () => document.body.querySelector<HTMLElement>('[aria-label="Your bot"]')!.click())
+    const pip = () => [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].find((el) => el.textContent?.includes('Pip'))
+    await until(() => expect(pip()?.getAttribute('aria-disabled')).not.toBe('true'))
+    await act(async () => pip()!.click())
+    await press('Add Pip')
+    await until(() => expect(dialog()?.textContent).toContain('Can’t confirm yet.'))
+
+    // Automatic recovery completes the op and pushes a change event.
+    recovered = [{
+      node: NODE_B,
+      computer: 'AGIbook',
+      groupId: 'atlas',
+      opId: calls[0]!.opId,
+      mousseBotId: 'pip',
+      ...(outcome === 'added' ? { state: 'added' as const, botId: 'f'.repeat(32) } : { state: 'refused' as const, reason: 'stale_revision' })
+    }]
+    await act(async () => notifyChange?.())
+    if (outcome === 'added') {
+      await until(() => expect(dialog()).toBeNull())
+    } else {
+      await until(() => expect(dialog()?.textContent).toContain('Someone else changed this.'))
+      expect(find('Try again')).toBeUndefined()
+    }
+    expect(calls).toHaveLength(1)
+  }
+})
+
+it('B5 & B6: keeps cached bots across consecutive offline replies and drops stale out-of-order list answers', async () => {
+  let listCall = 0
+  const stale = Promise.withResolvers<GroupComputerBotsResult>()
+  const fresh = Promise.withResolvers<GroupComputerBotsResult>()
+  linkGroupComputerBots(async (method) => {
+    if (method === 'groups.computers.list') return { account: ACCOUNT, computers: [{ node: NODE_B, name: 'AGIbook', offline: false }] } as never
+    if (method === 'groups.computers.pending.list') return { account: ACCOUNT, pending: [], outcomes: [] } as never
+    if (method === 'groups.computers.bots.list') {
+      listCall++
+      if (listCall === 1) return okList(NODE_B, 'AGIbook', 1) as never
+      if (listCall === 2 || listCall === 3) return { node: NODE_B, computer: 'AGIbook', groupId: 'atlas', state: 'offline', account: ACCOUNT } as never
+      if (listCall === 4) return stale.promise as never
+      return fresh.promise as never
+    }
+    throw new Error(method)
+  })
+
+  // Initial ok answer, followed by two consecutive offline replies: cached bots remain.
+  await refreshGroupComputers('atlas')
+  await vi.waitFor(() => expect(useGroupComputerBotsStore.getState().lists.get(`atlas\n${NODE_B}`)?.bots?.[0]?.mousseBotId).toBe('pip'))
+  await refreshGroupComputers('atlas')
+  await vi.waitFor(() => expect(useGroupComputerBotsStore.getState().lists.get(`atlas\n${NODE_B}`)?.state).toBe('offline'))
+  await refreshGroupComputers('atlas')
+  await vi.waitFor(() => expect(listCall).toBe(3))
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(useGroupComputerBotsStore.getState().lists.get(`atlas\n${NODE_B}`)).toMatchObject({
+    state: 'offline',
+    bots: [{ mousseBotId: 'pip' }]
+  })
+
+  // Out-of-order responses: newer request resolves first, older stale request resolves last and is ignored.
+  await refreshGroupComputers('atlas') // call 4 (stale)
+  await refreshGroupComputers('atlas') // call 5 (fresh)
+  await vi.waitFor(() => expect(listCall).toBe(5))
+  fresh.resolve({ ...okList(NODE_B, 'AGIbook', 2), bots: [{ mousseBotId: 'new-bot', name: 'New', about: '', joined: false }] })
+  await vi.waitFor(() => expect(useGroupComputerBotsStore.getState().lists.get(`atlas\n${NODE_B}`)?.bots?.[0]?.mousseBotId).toBe('new-bot'))
+  stale.resolve({ ...okList(NODE_B, 'AGIbook', 1), bots: [{ mousseBotId: 'old-bot', name: 'Old', about: '', joined: false }] })
+  await Promise.resolve()
+  expect(useGroupComputerBotsStore.getState().lists.get(`atlas\n${NODE_B}`)?.bots?.[0]?.mousseBotId).toBe('new-bot')
 })
 
 it('on unknown, Try again resends the exact same saved request once', async () => {

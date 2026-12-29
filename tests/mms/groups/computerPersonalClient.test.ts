@@ -167,6 +167,14 @@ describe('ComputerPersonalClient (asking side A)', () => {
   it('lists same-account computers offering v1, excludes other-account and non-v1, and does not block on offline', async () => {
     const t = makeRig()
     t.client.start()
+    // First call starts probes without blocking on them.
+    const initial = await t.client.listComputers()
+    expect(initial.account).toBe(ACCOUNT_1)
+    expect(initial.computers.some((c) => c.node === t.nodeOtherAccount)).toBe(false)
+    await vi.waitFor(async () => {
+      const next = await t.client.listComputers()
+      expect(next.computers.every((c) => !c.probing)).toBe(true)
+    })
     const listed = await t.client.listComputers()
     expect(listed.account).toBe(ACCOUNT_1)
     expect(listed.computers.map((c) => [c.node, c.offline])).toEqual([
@@ -185,6 +193,156 @@ describe('ComputerPersonalClient (asking side A)', () => {
     expect(onRes.state).toBe('ok')
     expect(onRes.bots?.map((b) => b.mousseBotId)).toEqual(['pip'])
     expect(t.call).toHaveBeenCalledTimes(1)
+    t.client.close()
+  })
+
+  it('B7: fast computer probe completes and serves rows while a slow computer probe is still pending', async () => {
+    const t = makeRig()
+    const slowProbe = Promise.withResolvers<number | undefined>()
+    t.listVersion.mockImplementation((node) => {
+      if (node === t.nodeB) return Promise.resolve(1)
+      return slowProbe.promise
+    })
+    t.client.start()
+    const first = await t.client.listComputers()
+    expect(first.computers.find((c) => c.node === t.nodeB)?.probing).toBe(true)
+    expect(first.computers.find((c) => c.node === t.nodeNoV1)?.probing).toBe(true)
+    // B finishes while C (nodeNoV1) is still probing.
+    await vi.waitFor(async () => {
+      const afterFast = await t.client.listComputers()
+      expect(afterFast.computers.find((c) => c.node === t.nodeB)).toMatchObject({ offline: false })
+      expect(afterFast.computers.find((c) => c.node === t.nodeB)?.probing).toBeUndefined()
+      expect(afterFast.computers.find((c) => c.node === t.nodeNoV1)?.probing).toBe(true)
+    })
+    const rows = await t.client.listBots(groupId, t.nodeB)
+    expect(rows.state).toBe('ok')
+    expect(rows.bots?.map((b) => b.mousseBotId)).toEqual(['pip'])
+    slowProbe.resolve(undefined)
+    await vi.waitFor(async () => {
+      const settled = await t.client.listComputers()
+      expect(settled.computers.some((c) => c.node === t.nodeNoV1)).toBe(false)
+    })
+    t.client.close()
+  })
+
+  it('B2: keeps list refusal separate from capability cache and re-probes on reconnect', async () => {
+    const t = makeRig()
+    t.client.start()
+    await t.client.listComputers()
+    await vi.waitFor(async () => {
+      expect((await t.client.listComputers()).computers.find((c) => c.node === t.nodeB)?.probing).toBeUndefined()
+    })
+    // Transient refusal in group 1 must not hide B across Groups.
+    t.call.mockResolvedValueOnce({ ok: false, error: { code: 'not_available', message: 'busy' } })
+    expect((await t.client.listBots(groupId, t.nodeB)).state).toBe('not_available')
+    expect((await t.client.listComputers()).computers.some((c) => c.node === t.nodeB)).toBe(true)
+    const otherGroup = 'f'.repeat(32)
+    t.call.mockResolvedValueOnce(listReply('scout', 'Scout'))
+    const second = await t.client.listBots(otherGroup, t.nodeB)
+    expect(second.state).toBe('ok')
+    expect(second.bots?.map((b) => b.mousseBotId)).toEqual(['scout'])
+
+    // Offline -> online transition invalidates cached capability probe so B is probed again.
+    t.listVersion.mockClear()
+    t.onlineMap.set(t.nodeB, false)
+    t.notifyStatus(t.nodeB)
+    t.onlineMap.set(t.nodeB, true)
+    t.notifyStatus(t.nodeB)
+    const afterReconnect = await t.client.listComputers()
+    expect(afterReconnect.computers.find((c) => c.node === t.nodeB)?.probing).toBe(true)
+    expect(t.listVersion).toHaveBeenCalledWith(t.nodeB, expect.anything())
+    t.client.close()
+  })
+
+  it('B3: refuses a new add without sending or overwriting when the pending file cannot be read', async () => {
+    const call = vi.fn(async (): Promise<RoutedReply> => ({ ok: true, result: { state: 'added', botId } }))
+    const save = vi.fn()
+    const nodeB = newId('node') as NodeId
+    const client = new ComputerPersonalClient({
+      profileId: 'prof-1',
+      account: () => ACCOUNT_1,
+      accountKnown: () => true,
+      computerPeer: (node) => (node === nodeB ? { device: 'comp-b', pairing: 'pair-b1' } : undefined),
+      computers: () => [{ node: nodeB, name: 'AGIbook' }],
+      online: () => true,
+      listVersion: async () => 1,
+      call,
+      store: {
+        load: () => {
+          throw new Error('corrupt file')
+        },
+        save
+      },
+      onPeers: () => () => undefined,
+      onStatus: () => () => undefined,
+      onAccount: () => () => undefined,
+      onLink: () => () => undefined,
+      emitChanged: () => undefined
+    })
+
+    await expect(client.addBot(nodeB, baseRequest('op-unreadable'))).rejects.toMatchObject({ code: 'storage_unavailable' })
+    expect(call).not.toHaveBeenCalled()
+    expect(save).not.toHaveBeenCalled()
+    client.close()
+  })
+
+  it('B1 & B4: retries every saved add for one computer after restart and reconnect, and records terminal outcomes', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mousse-comp-multi-'))
+    tempDirs.push(dir)
+    const filePath = join(dir, 'pending-computer-adds.json')
+    const req1: GroupComputerAddRequest = { ...baseRequest('op-pip'), mousseBotId: 'pip' }
+    const req2: GroupComputerAddRequest = { ...baseRequest('op-scout'), mousseBotId: 'scout' }
+
+    const first = makeRig({ filePath })
+    first.onlineMap.set(first.nodeB, false)
+    first.client.start()
+    expect((await first.client.addBot(first.nodeB, req1)).state).toBe('offline')
+    expect((await first.client.addBot(first.nodeB, req2)).state).toBe('offline')
+    expect(first.fileStore.load()).toHaveLength(2)
+    // Reconnect on the same run: BOTH saved adds retry once.
+    first.call.mockImplementation(async (_node, _method, params) => {
+      const opId = (params as { opId: string }).opId
+      if (opId === 'op-pip') return { ok: true, result: { state: 'unknown' } }
+      return { ok: true, result: { state: 'refused', reason: 'stale_revision' } }
+    })
+    first.onlineMap.set(first.nodeB, true)
+    first.notifyStatus(first.nodeB)
+    await vi.waitFor(() => expect(first.call).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(first.fileStore.load()).toHaveLength(1))
+    expect(first.client.listPending(groupId).outcomes).toEqual([
+      expect.objectContaining({ opId: 'op-scout', state: 'refused', reason: 'stale_revision' })
+    ])
+    // Add a second saved request while offline again, then restart.
+    first.onlineMap.set(first.nodeB, false)
+    first.notifyStatus(first.nodeB)
+    const req3: GroupComputerAddRequest = { ...baseRequest('op-third'), mousseBotId: 'clerk' }
+    expect((await first.client.addBot(first.nodeB, req3)).state).toBe('offline')
+    expect(first.fileStore.load()).toHaveLength(2)
+    first.client.close()
+
+    // Restart: BOTH saved adds (op-pip and op-third) retry once and record terminal outcomes.
+    const second = makeRig({ filePath })
+    second.peers.set(first.nodeB, { device: 'comp-b', pairing: 'pair-b1' })
+    second.onlineMap.set(first.nodeB, true)
+    second.computers.push({ node: first.nodeB, name: 'AGIbook' })
+    second.call.mockResolvedValue({ ok: true, result: { state: 'added', botId } })
+    second.client.start()
+    await vi.waitFor(() => expect(second.call).toHaveBeenCalledTimes(2))
+    expect(second.call.mock.calls.map((c) => (c[2] as { opId: string }).opId).sort()).toEqual(['op-pip', 'op-third'])
+    await vi.waitFor(() => expect(second.fileStore.load()).toEqual([]))
+    expect(second.client.listPending(groupId).outcomes.map((o) => o.opId).sort()).toEqual(['op-pip', 'op-third'])
+    second.client.close()
+  })
+
+  it('B8: maps not_in_group joining detail accurately on list and add', async () => {
+    const t = makeRig()
+    t.client.start()
+    t.call.mockResolvedValueOnce({ ok: false, error: { code: 'not_in_group', message: 'joining', details: { joining: true } } })
+    expect(await t.client.listBots(groupId, t.nodeB)).toMatchObject({ state: 'not_in_group', joining: true })
+    t.call.mockResolvedValueOnce({ ok: false, error: { code: 'not_in_group', message: 'not in group', details: { joining: false } } })
+    expect(await t.client.listBots(groupId, t.nodeB)).toMatchObject({ state: 'not_in_group', joining: false })
+    t.call.mockResolvedValueOnce({ ok: false, error: { code: 'not_in_group', message: 'not in group', details: { joining: false } } })
+    expect(await t.client.addBot(t.nodeB, baseRequest('op-not-in'))).toMatchObject({ state: 'not_in_group', joining: false })
     t.client.close()
   })
 
