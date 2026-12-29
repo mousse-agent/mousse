@@ -62,12 +62,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx vitest run tests/netEngine/appSessionVectors.test.ts tests/noMousseIdLeftovers.test.ts tests/electronFixturesWithoutGpu.test.ts
-      # Integration branch only: each reports, also when another failed.
-      - run: npx tsc --noEmit -p tsconfig.node.json
-      - if: ${{ !cancelled() }}
-        run: npx tsc --noEmit -p tsconfig.web.json
-      - if: ${{ !cancelled() }}
-        run: npm run lint
+      - run: npm run typecheck
+      - run: npm run lint
         env:
           # Type-aware ESLint loads both tsconfig.node.json and tsconfig.web.json in one process,
           # which exceeds Node's default 4 GB heap ceiling on ubuntu-24.04 runners.
