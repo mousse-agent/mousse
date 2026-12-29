@@ -87,7 +87,8 @@ async function confirmed(button, { allowUnplaced = false } = {}) {
   await desktop.armConsent()
   await desktop.click(button)
   return until(`"${button}" is confirmed on the first press`, 25_000, async () => {
-    const ready = !allowUnplaced || await desktop.has('Add my own bot')
+    // Drawn from the same answer as Add my bot, which is out of sight in its menu.
+    const ready = !allowUnplaced || await desktop.js(`!!document.querySelector('.group-private-open')`)
     const now = await dialog()
     if (/Can’t confirm|could not|Nothing was/.test(now)) throw new Failed('the dialog says: ' + now)
     if (allowUnplaced && /was added, but it (isn’t in|couldn’t be put in)/.test(now)) {
@@ -252,11 +253,29 @@ try {
     must(!(await as('sam', ({ ask, channel }) => ask('groups.open', { channelId: channel('general') }))).messages.some((m) => [SECRET, REPLY].includes(m.text)), 'Sam reads it in #general')
   })
 
+  await check('the plus beside Bots opens its menu on a click, and Create group bot its dialog', async () => {
+    if (!(await desktop.has('Add a bot'))) await desktop.click('Channel info')
+    const items = () => desktop.js(`[...document.querySelectorAll('[role=menu] [role=menuitem]')].map((x) => x.innerText.trim()).join()`)
+    await until('the plus is there', 20_000, async () => (await desktop.has('Add a bot')) || undefined)
+    const { x, y } = await desktop.js(`(() => { const r = document.querySelector('[aria-label="Add a bot"]').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 } })()`)
+    await desktop.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
+    await sleep(800)
+    must(!(await items()), 'resting the pointer on the plus opened the menu')
+    await desktop.click('Add a bot')
+    await until('both choices are there', 20_000, async () => (await items()) === 'Create group bot,Add my bot' || undefined)
+    await picture('6b-bots-menu')
+    await desktop.click('Create group bot')
+    await until('the Group bot dialog is there', 20_000, async () => /^Add a bot to #/.test(await dialog()) || undefined)
+    await picture('6c-create-group-bot')
+    await desktop.click('Close')
+  })
+
   await check('one of her own bots joins once, with only what she gave', async () => {
     await desktop.request('bots.create', { look: { colour: 'teal', accessory: 'glasses' }, name: 'Travel planner', description: 'Finds trips', clientRequestId: id() })
     await desktop.openChannel('Harbour Bakery', 'design')
     if (!(await desktop.has('What Ledger can do'))) await desktop.click('Channel info')
-    await desktop.click('Add my own bot')
+    await desktop.click('Add a bot')
+    await desktop.click('Add my bot')
     await desktop.click('Your bot')
     await press('option', 'Travel planner')
     await until('its choices are there', 20_000, async () => /Answer questions/.test(await dialog()) || undefined)

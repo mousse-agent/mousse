@@ -15,7 +15,7 @@ import { errorText } from '../../lib/errorText'
 /** The Who chip's value for "+ New bot…": it opens the New bot dialog instead of being chosen. */
 export const NEW_BOT_KEY = '__new_bot__'
 
-/** Who does it: the default agent, one of your bots, or a new bot. The person picks it; the manager never does. */
+/** Who does it: the default agent, one of your bots, or a new bot. The person picks it; who wrote the draft never does. */
 export function whoChoices(bots: readonly BotChoice[]): SelectOption[] {
   return [
     { value: 'default', label: 'Default agent' },
@@ -55,6 +55,19 @@ export function whenWords(item: Pick<AutomationItem, 'trigger' | 'whenText' | 'c
   return undefined
 }
 
+/** When it runs, in words: its schedule, or its trigger. */
+export function whenColumn(item: AutomationItem, now: Date): string {
+  return whenWords(item, now) ?? (item.schedule ? describeSchedule(item.schedule, now) : '')
+}
+
+/** What an automation is, in one line: when it runs, who runs it when that is a bot, and where. */
+export function rowSentence(item: AutomationItem, now: Date): string {
+  const parts = [whenColumn(item, now)]
+  if (item.who.kind === 'bot') parts.push(`by ${item.who.name}`)
+  if (item.where) parts.push(`in ${item.where.name}`)
+  return parts.filter(Boolean).join(', ')
+}
+
 /** The folded line of a draft that is on: its current state, never a stale Turn on. */
 export function onLine(item: Pick<AutomationItem, 'paused' | 'next' | 'computer' | 'trigger' | 'whenText' | 'cliName'>, now: Date, viewerZone: string): string {
   if (item.paused) return 'Paused'
@@ -76,15 +89,12 @@ export interface DraftCardProps {
   onTurnOn?: () => Promise<void>
   onEditDetails?: () => void
   onDiscard?: () => void | Promise<void>
-  /** A quick answer to the manager's question. */
+  /** A quick answer to the question under it. */
   onAnswer?: (answer: string) => void
-  onOpenConversation?: () => void
-  /** Just written for the person's words: lit until they send again. */
-  fresh?: boolean
   testIdPrefix?: string
 }
 
-export function DraftCard({ item, context, projects, bots, now, onWhen, onWho, onProject, onTurnOn, onEditDetails, onDiscard, onAnswer, onOpenConversation, fresh, testIdPrefix = 'automation-draft' }: DraftCardProps) {
+export function DraftCard({ item, context, projects, bots, now, onWhen, onWho, onProject, onTurnOn, onEditDetails, onDiscard, onAnswer, testIdPrefix = 'automation-draft' }: DraftCardProps) {
   const [busy, setBusy] = useState(false)
   /** Which action is on its way, so its own button says so. */
   const [doing, setDoing] = useState<'on' | 'discard' | null>(null)
@@ -110,12 +120,9 @@ export function DraftCard({ item, context, projects, bots, now, onWhen, onWho, o
     ...(item.where && !projects.some((project) => project.id === item.where!.projectId) ? [{ value: item.where.projectId, label: item.where.name }] : [])
   ]
   return (
-    <section className="inbox-draft" data-mousse-guarded="" data-testid={`${testIdPrefix}-card`} data-key={item.key} data-fresh={fresh || undefined} aria-label={`Draft: ${item.name}`}>
+    <section className="inbox-draft" data-mousse-guarded="" data-testid={`${testIdPrefix}-card`} data-key={item.key} aria-label={`Draft: ${item.name}`}>
       <div className="inbox-draft-head">
         <strong>{item.name}</strong>
-        {fresh ? <span className="inbox-draft-tag">New</span> : null}
-        <span className="inbox-strip-spacer" />
-        {onOpenConversation ? <button type="button" className="inbox-text-btn muted" title="The chat it was written in" onClick={onOpenConversation}>Open chat</button> : null}
       </div>
       {context ? (
         <p className="inbox-draft-context" data-testid={`${testIdPrefix}-context`} title="What “this” means, taken from the chat. Every run gets it.">

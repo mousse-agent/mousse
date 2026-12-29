@@ -3,7 +3,6 @@ import { create } from 'zustand'
 import { savedMainAreaWidth } from '../lib/panelSplit'
 import { useAppStore } from './appStore'
 import { botThreadShownNow, useShownBotThread } from '../lib/botThread'
-import { inboxShowsThread, useInboxShowsThread, useInboxStore } from '../components/automations/inbox/inboxStore'
 
 /**
  * What the one app panel (`MainViewPanel` in the workspace's panel area) serves: the thread on screen, or a personal
@@ -79,19 +78,17 @@ export const usePanelTargetStore = create<PanelTargetState>((set, get) => ({
 
 /**
  * Whether a bound bot is the panel's target: its chat is on screen in Chats, not a thread it started (that thread's
- * panel serves it), and not a run's thread on the Automations page. One rule for App, the panel and every action.
- * `inboxThread` is the run the Automations inbox has open (`inboxShowsThread`), which it keeps after its page closes:
- * it counts only while that page is on screen (`scheduledOpen`), as App's own check does.
+ * panel serves it). One rule for App, the panel and every action.
  */
-export function botPanelTargetShown(binding: BotPanelBinding | null, app: { sidebarMode: string; scheduledOpen: boolean }, botThreadShown: boolean, inboxThread: boolean): binding is BotPanelBinding {
-  return binding !== null && app.sidebarMode === 'chats' && !botThreadShown && !(app.scheduledOpen && inboxThread)
+export function botPanelTargetShown(binding: BotPanelBinding | null, app: { sidebarMode: string }, botThreadShown: boolean): binding is BotPanelBinding {
+  return binding !== null && app.sidebarMode === 'chats' && !botThreadShown
 }
 
 /** The panel's target now: the bot on screen, else the active thread. */
 export function currentPanelTarget(): PanelTarget {
   const bot = usePanelTargetStore.getState().bot
   const app = useAppStore.getState()
-  if (botPanelTargetShown(bot, app, botThreadShownNow(), inboxShowsThread(useInboxStore.getState())))
+  if (botPanelTargetShown(bot, app, botThreadShownNow()))
     return { kind: 'bot', botId: bot.botId, homeThreadId: bot.homeThreadId, remote: bot.remote }
   return { kind: 'thread', threadId: app.activeThreadId }
 }
@@ -100,10 +97,8 @@ export function currentPanelTarget(): PanelTarget {
 export function useBotPanelTarget(): BotPanelBinding | null {
   const binding = usePanelTargetStore((s) => s.bot)
   const sidebarMode = useAppStore((s) => s.sidebarMode)
-  const scheduledOpen = useAppStore((s) => s.scheduledOpen)
   const botThread = useShownBotThread() !== null
-  const inboxThread = useInboxShowsThread()
-  return botPanelTargetShown(binding, { sidebarMode, scheduledOpen }, botThread, inboxThread) ? binding : null
+  return botPanelTargetShown(binding, { sidebarMode }, botThread) ? binding : null
 }
 
 // ---------------------------------------------------------------------------------------------------------------

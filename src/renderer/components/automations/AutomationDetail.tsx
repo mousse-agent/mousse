@@ -219,6 +219,9 @@ export function AutomationDetail({
   const [failure, setFailure] = useState<string | null>(null)
   const promptRef = useRef<HTMLTextAreaElement>(null)
   const mounted = useRef(true)
+  // It has the keys as soon as it opens: Escape goes back from it, and not from the page behind it.
+  const formRef = useRef<HTMLFormElement>(null)
+  useEffect(() => { formRef.current?.focus({ preventScroll: true }) }, [])
   const ids = useId()
   const id = (field: string) => `${ids}-${field}`
   useEffect(() => () => { mounted.current = false }, [])
@@ -350,6 +353,8 @@ export function AutomationDetail({
 
   return (
     <form
+      ref={formRef}
+      tabIndex={-1}
       className="automation-detail"
       data-testid="automation-detail"
       data-job-id={job.id}

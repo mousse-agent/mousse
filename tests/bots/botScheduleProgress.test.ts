@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { createBotContextProvider } from '../../src/mms/bots/memory/contextPack'
+import type { RunReport } from '../../src/mms/automations/AutomationRuns'
 import { botTools } from '../../src/mms/run/mcp/appTools/bots'
 import { automationTools } from '../../src/mms/run/mcp/appTools/automations'
 import type { AppToolHost } from '../../src/mms/run/mcp/appTools/host'
@@ -30,7 +31,7 @@ async function setup() {
   const host = {
     activationOf: () => id,
     saveLeftOff: (activationId: string, text: string) => f.bots.saveLeftOff(activationId, text),
-    runs: { liveRunFor: (caller: { threadId: string; activationId?: string }) => f.automationRuns.liveRunFor(caller), report: (caller: { threadId: string; activationId?: string }, level: unknown, summary: unknown) => f.automationRuns.report(caller, level, summary) }
+    runs: { liveRunFor: (caller: { threadId: string; activationId?: string }) => f.automationRuns.liveRunFor(caller), report: (caller: { threadId: string; activationId?: string }, report: RunReport) => f.automationRuns.report(caller, report) }
   }
   const tool = automationTools({ automations: () => host } as unknown as AppToolHost).find((t) => t.name === 'run_report')!
   const call = { caller: { threadId: turn.payload.threadId, runId: turn.payload.runId } } as ToolCallContext

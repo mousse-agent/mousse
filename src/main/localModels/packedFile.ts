@@ -71,11 +71,15 @@ export interface PackedFileRestorer {
 }
 
 /**
- * Writes the restored form of a `byte-shuffle-gzip` download to `output` as the packed bytes
- * arrive. More than `maxBytes` of restored data fails the download, so a damaged or hostile file
- * cannot fill the disk.
+ * Writes the restored form of a packed download (`gzip`, or `byte-shuffle-gzip` by default) to
+ * `output` as the packed bytes arrive. More than `maxBytes` of restored data fails the download, so
+ * a damaged or hostile file cannot fill the disk.
  */
-export function restorePackedFile(output: FileHandle, maxBytes: number): PackedFileRestorer {
+export function restorePackedFile(
+  output: FileHandle,
+  maxBytes: number,
+  encoding: 'gzip' | 'byte-shuffle-gzip' = 'byte-shuffle-gzip'
+): PackedFileRestorer {
   const gunzip = createGunzip()
   const hash = createHash('sha256')
   let bytes = 0
@@ -90,7 +94,7 @@ export function restorePackedFile(output: FileHandle, maxBytes: number): PackedF
       output.writeFile(chunk).then(() => done(), done)
     }
   })
-  const finished = pipeline(gunzip, new UnshuffleStream(), sink)
+  const finished = encoding === 'gzip' ? pipeline(gunzip, sink) : pipeline(gunzip, new UnshuffleStream(), sink)
   // Reported by `write` or `end`; never left unhandled when the download stops first.
   finished.catch(() => undefined)
 

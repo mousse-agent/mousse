@@ -42,9 +42,9 @@ export interface PageApi {
   remove: (node: string) => void
   /**
    * On another computer's page: asks first when `change` ends what this computer may do there. What to send with the
-   * change, or undefined when the person doesn't want it after all.
+   * change, or undefined when the person doesn't want it after all. `ends`: what else the change stops, in words.
    */
-  sure?: (change: AccessChange) => Promise<{ confirmed?: true } | undefined>
+  sure?: (change: AccessChange, ends?: string) => Promise<{ confirmed?: true } | undefined>
   /** Settings → This computer, at one of its groups. */
   thisComputer?: (anchor?: string) => void
   /** Reads everything again. */

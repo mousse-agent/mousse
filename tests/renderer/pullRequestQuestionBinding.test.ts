@@ -9,6 +9,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { GitPullRequestInfo, GitPullRequestLookup, PullRequestDetail, PullRequestMergeMethod } from '../../src/shared/pullRequests'
 import type { GitStatusSnapshot } from '../../src/shared/types'
+import { plainPullRequest } from '../fixtures/pullRequestFacts'
 
 const merge = vi.fn(async (_target: unknown, _headSha?: string, method?: PullRequestMergeMethod) => ({ method }))
 const close = vi.fn(async () => ({}))
@@ -27,7 +28,7 @@ vi.mock('../../src/renderer/stores/pullRequestStore', async (importOriginal) => 
   pullRequestMergeMethod: (target: { path: string }) => mergeMethod(target)
 }))
 
-const { PullRequestPanel } = await import('../../src/renderer/components/PullRequestPanel')
+const { GitHubPanel } = await import('../../src/renderer/components/GitHubPanel')
 const { MenuButton } = await import('../../src/renderer/components/changes/MenuButton')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 
@@ -66,6 +67,7 @@ const detail = (number: number, repo: string, headSha: string) => ({
   reviews: [],
   comments: [],
   commentsTruncated: false,
+  ...plainPullRequest,
   checkRuns: [],
   updatedAt: '2026-10-26T12:00:00Z',
   mergedAt: null,
@@ -88,7 +90,9 @@ const source = (threadId: string, path: string, number: number, repo: string) =>
 
 let host: HTMLDivElement
 let root: Root
-const render = async () => { await act(async () => root.render(createElement(PullRequestPanel))) }
+/** A thread comes back with the page it had open. */
+const show = (id: string) => useAppStore.setState({ activeThreadId: id, viewedPullRequest: details[sources[id]!.path!]!.identity })
+const render = async () => { await act(async () => root.render(createElement(GitHubPanel))) }
 const click = async (element: Element | null | undefined) => {
   if (!element) throw new Error('element not found')
   await act(async () => { (element as HTMLElement).click() })
@@ -106,7 +110,8 @@ beforeEach(() => {
   details['/repo-a'] = detail(12, 'acme/a', 'aaa1111')
   details['/repo-b'] = detail(40, 'acme/b', 'bbb2222')
   mergeMethod.mockImplementation(async (target) => (target.path === '/repo-a' ? 'squash' : 'rebase'))
-  useAppStore.setState({ activeThreadId: 'a' })
+  ;(window as unknown as { mousse: unknown }).mousse = { pullRequests: { onUpdated: () => () => undefined, watchStatus: async () => null } }
+  show('a')
 })
 afterEach(async () => {
   await act(async () => root.unmount())
@@ -123,7 +128,7 @@ describe('a Merge or Close question in the pull request panel', () => {
     await click(host.querySelector('.pr-panel-merge'))
     expect(question()?.textContent).toContain('Squash #12')
 
-    await act(async () => { useAppStore.setState({ activeThreadId: 'b' }) })
+    await act(async () => show('b'))
     expect(question()).toBeNull()
     expect(merge).not.toHaveBeenCalled()
 
@@ -143,7 +148,7 @@ describe('a Merge or Close question in the pull request panel', () => {
     await click([...document.querySelectorAll('[role="menuitem"]')].find((item) => item.textContent?.includes('Close pull request')))
     expect(question()?.textContent).toContain('Close #12 without merging?')
 
-    await act(async () => { useAppStore.setState({ activeThreadId: 'b' }) })
+    await act(async () => show('b'))
     expect(question()).toBeNull()
     expect(close).not.toHaveBeenCalled()
   })

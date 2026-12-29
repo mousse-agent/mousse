@@ -19,7 +19,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { MessageList } from '../../src/renderer/chat/components/agent-elements/message-list'
 import { forgetThreadOpenMemory } from '../../src/renderer/chat/components/agent-elements/thread-open-memory'
-import { turnAnswer } from '../../src/renderer/chat/components/agent-elements/utils/assistant-blocks'
+import { turnAnswer, turnSections } from '../../src/renderer/chat/components/agent-elements/utils/assistant-blocks'
 import { setReplyPacing } from '../../src/renderer/lib/replyPacingSetting'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -127,6 +127,20 @@ const workButtons = () => [...host.querySelectorAll<HTMLButtonElement>('button.t
 const replyButtons = () => [...host.querySelectorAll<HTMLButtonElement>('button.turn-work-replies-toggle')]
 
 describe('folded replies toggle', () => {
+  it("keeps an automation's draft in view once its turn has ended, and folds the other work", () => {
+    const draft = {
+      id: 'd', role: 'assistant', createdAt: at(3),
+      parts: [{ type: 'tool-mcp__mousse__automation_draft_save', toolCallId: 'draft-1', state: 'output-available', input: { name: 'Round-up' }, output: '{"draftId":"d1"}' }]
+    } as unknown as UIMessage
+    const toolRenderers = { automation_draft_save: () => createElement('p', { 'data-testid': 'draft' }, 'Round-up') }
+    act(() => {
+      root.render(createElement(MessageList, { messages: [user('u', 0, 'Every Friday…'), tool('t', 1, 'ls'), draft, reply('r', 5, 'Here it is.')], status: 'ready', toolRenderers }))
+    })
+    expect(host.querySelector('[data-testid="draft"]')?.textContent).toBe('Round-up')
+    expect(workButtons()).toHaveLength(1)
+    expect(workButtons()[0]!.getAttribute('aria-expanded')).toBe('false')
+  })
+
   it('opens only hidden text replies on click, keeps tools and thoughts collapsed, and transitions cleanly with Worked for', () => {
     const messages: UIMessage[] = [
       user('u1', 0, 'Explain QUIC upload and ping Foundation'),
@@ -355,5 +369,47 @@ describe('compactions in a finished turn', () => {
       compaction('c2', 9001, '', { compacting: true }),
     ], 'thread-compaction-kept')
     expect(order('cmd_before', 'THE_ANSWER', 'BY_THE_PERSON', 'Compacting context…')).toEqual(['THE_ANSWER', 'BY_THE_PERSON', 'Compacting context…'])
+  })
+})
+
+describe('a woken thread keeps what it said', () => {
+  const inRun = (run: string, message: UIMessage): UIMessage => ({ ...message, turnId: run }) as UIMessage
+  const answers = (count: number, text: (n: number) => string = (n) => `Answer ${n}.`) =>
+    Array.from({ length: count }, (_, i) => [
+      inRun(`run-${i}`, tool(`t${i}`, i * 60 + 1, `step ${i}`)),
+      inRun(`run-${i}`, reply(`r${i}`, i * 60 + 5, text(i)))
+    ]).flat()
+  const shown = () => [...host.querySelectorAll('.turn-work')].map((line) => line.textContent)
+
+  it.each<[string, UIMessage[], number[]]>([
+    ['one run', answers(1), [0, 0]],
+    ['two runs', answers(2), [0, 0, 1, 1]],
+    ['an older answer joins the next one in view', answers(6), [2, 2, 2, 2, 2, 2, 3, 3, 4, 4, 5, 5]],
+    ['an older answer with a picture keeps its place', answers(6, (n) => (n === 0 ? '![Design](/tmp/a.png)' : `Answer ${n}.`)), [0, 0, 2, 2, 2, 2, 3, 3, 4, 4, 5, 5]],
+    ['a run that says nothing stays with the answer before it', [...answers(1), inRun('quiet', tool('q', 90, 'check')), inRun('last', reply('l', 120, 'Done.'))], [0, 0, 0, 2]],
+    ['a steered message and the run it starts are one section', [...answers(1), steer('s', 70, 'Also this'), inRun('next', reply('n', 80, 'Done.'))], [0, 0, 1, 1]],
+    ['rows saved without their run', [tool('a', 1, 'x'), reply('b', 2, 'One.'), reply('c', 3, 'Two.')], [0, 0, 0]]
+  ])('%s', (_name, messages, sections) => {
+    expect(turnSections(messages)).toEqual(sections)
+  })
+
+  it('shows each answer under a line with the time its run worked, not the time between runs', () => {
+    renderList([user('u', 0, 'Go'), ...answers(2)])
+    expect(shown()).toEqual(['Worked for 5s', 'Continued for 4s'])
+    expect(host.textContent).toContain('Answer 0.')
+    expect(host.textContent).toContain('Answer 1.')
+  })
+
+  it('says which answer a restart cut off, when a later run went on', () => {
+    const [first, ...later] = [answers(1), answers(2).slice(2)]
+    renderList([user('u', 0, 'Go'), ...first!, inRun('run-0', { id: 'end', role: 'system', createdAt: at(8), parts: [], metadata: { turnEnd: { cause: 'daemon_restart' } } } as unknown as UIMessage), ...later.flat()])
+    expect(shown()).toEqual([expect.stringMatching(/^Interrupted after 5s/), 'Continued for 4s'])
+  })
+
+  it('keeps a picture in view when the agent goes on working after it', () => {
+    renderList([user('u', 0, 'Show me'), reply('p', 2, 'Now:\n\n![Now](https://example.com/now.png)'), reply('n', 3, 'Fixing it.'), tool('t', 4, 'fix'), reply('a', 6, 'Fixed.')])
+    expect(host.textContent).toContain('Now:')
+    expect(host.textContent).not.toContain('Fixing it.')
+    expect(host.textContent).toContain('Fixed.')
   })
 })

@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import type { ExecutableRunner } from '../src/mms/git/ghRunner'
 import { assertGitAllowed, GitPolicyError } from '../src/mms/git/gitPolicy'
-import { CONVERSATION_COMMENT_EDITS_JQ, GitHubCodeHost, LINE_COMMENT_JQ, parseCheckRuns, parseConversationCommentEditsPage, parsePullRequestDetail, PULL_REQUEST_VIEW_JQ, PullRequestReadError } from '../src/mms/git/GitHubCodeHost'
+import { CONVERSATION_COMMENT_EDITS_JQ, GitHubCodeHost, LINE_COMMENT_JQ, parseCheckRuns, parseConversationCommentEditsPage, parsePullRequestDetail, PULL_REQUEST_FACTS_JQ, PULL_REQUEST_VIEW_JQ, PullRequestReadError } from '../src/mms/git/GitHubCodeHost'
+import { readPageActivity } from '../src/mms/git/githubRemarks'
 import type { PullRequestIdentity } from '../src/shared/pullRequests'
 import { isTrustedAssociation } from '../src/shared/pullRequestSeed'
 
@@ -39,6 +40,9 @@ function newestFirst(first: number, count: number) {
   return items.reverse()
 }
 
+/** What `PULL_REQUEST_FACTS_JQ` leaves of the REST pull request. */
+const facts = (association: string, patch: Record<string, unknown> = {}) => JSON.stringify({ association, commits: 1, reviewers: [], teams: [], ...patch })
+
 interface Setup {
   view?: string | (() => Promise<{ stdout: string; stderr: string }>)
   /** The line comment page requested (1-based). */
@@ -49,6 +53,8 @@ interface Setup {
   association?: () => Promise<{ stdout: string; stderr: string }>
   /** The REST issue-comments page requested for edited conversation comment timestamps (1-based). */
   conversationEdits?: (page: number, args: readonly string[]) => Promise<{ stdout: string; stderr: string }>
+  /** What `gh api rate_limit` prints with the projection that keeps only the reset. */
+  rateLimit?: () => Promise<{ stdout: string; stderr: string }>
   imagePage?: (endpoint: string, args: readonly string[]) => Promise<{ stdout: string; stderr: string }>
 }
 
@@ -69,11 +75,12 @@ const runner = (setup: Setup = {}) =>
       return typeof view === 'string' ? ok(view) : view()
     }
     if (args[0] === 'api' && args.includes('user')) return (setup.viewer ?? (async () => ok('octocat\n')))()
+    if (args.includes('rate_limit')) return (setup.rateLimit ?? (async () => ok()))()
     if (isImageRead(args)) {
       if (!setup.imagePage) throw failure('HTTP 415: Unsupported Media Type')
       return setup.imagePage(args[3] ?? '', args)
     }
-    if (isAssociationRead(args)) return (setup.association ?? (async () => ok('MEMBER\n')))()
+    if (isAssociationRead(args)) return (setup.association ?? (async () => ok(facts('MEMBER'))))()
     if (isIssueCommentsRead(args)) return (setup.conversationEdits ?? (async () => ok('[]')))(commentPage(args), args)
     if (args[0] === 'api') return (setup.page ?? (async () => ok('[]')))(commentPage(args), args)
     throw new Error(`unexpected ${args.join(' ')}`)
@@ -84,11 +91,11 @@ const callsTo = (run: ReturnType<typeof runner>, kind: 'view' | 'comments') =>
 
 describe('parseCheckRuns', () => {
   it('gives each check its own state and link', () => {
-    expect(parseCheckRuns(JSON.parse(fixture('pr-view')).statusCheckRollup)).toEqual([
-      { name: 'build', state: 'passing', url: 'https://github.com/acme/app/actions/runs/1/job/1', workflowName: 'CI' },
-      { name: 'test', state: 'failing', url: 'https://github.com/acme/app/actions/runs/1/job/2', workflowName: 'CI' },
-      { name: 'lint', state: 'pending', url: 'https://github.com/acme/app/actions/runs/1/job/3', workflowName: 'CI' },
-      { name: 'docs', state: 'skipped', url: 'https://github.com/acme/app/actions/runs/2/job/4', workflowName: 'Docs' },
+    expect(parseCheckRuns(JSON.parse(fixture('pr-view')).statusCheckRollup, identity)).toEqual([
+      { name: 'build', state: 'passing', url: 'https://github.com/acme/app/actions/runs/1/job/1', workflowName: 'CI', run: '1', job: '1' },
+      { name: 'test', state: 'failing', url: 'https://github.com/acme/app/actions/runs/1/job/2', workflowName: 'CI', run: '1', job: '2' },
+      { name: 'lint', state: 'pending', url: 'https://github.com/acme/app/actions/runs/1/job/3', workflowName: 'CI', run: '1', job: '3' },
+      { name: 'docs', state: 'skipped', url: 'https://github.com/acme/app/actions/runs/2/job/4', workflowName: 'Docs', run: '2', job: '4' },
       { name: 'ci/deploy-preview', state: 'passing', url: 'https://preview.example.com/7' }
     ])
   })
@@ -102,7 +109,7 @@ describe('parseCheckRuns', () => {
       { __typename: 'CheckRun', name: 'w', status: 'COMPLETED', conclusion: 'ACTION_REQUIRED' },
       { __typename: 'CheckRun', name: 'q', status: 'QUEUED', conclusion: '' },
       { __typename: 'CheckRun', name: 'x', status: 'COMPLETED', conclusion: 'TIMED_OUT' }
-    ]).map((check) => [check.name, check.state, check.url])).toEqual([
+    ], identity).map((check) => [check.name, check.state, check.url])).toEqual([
       ['ci/a', 'failing', 'https://ci.example.com/a'],
       ['ci/b', 'pending', null],
       ['ci/c', 'failing', null],
@@ -175,6 +182,28 @@ describe('parsePullRequestDetail', () => {
 describe('image proxies', () => {
   const hasJq = spawnSync('jq', ['--version'], { stdio: 'ignore' }).status === 0
 
+  it.skipIf(!hasJq)('finds the signed copy of each attached image and video, by its lasting address', async () => {
+    const id = (last: number) => `40790887-169c-48e5-9c76-7d3412e7c23${last}`
+    const signed = (last: number, type: string, origin = 'https://private-user-images.githubusercontent.com') => `${origin}/5/74-${id(last)}.${type}?jwt=a.b.c`
+    const body_html = [
+      `<img width="100%" alt="a" src="${signed(1, 'png')}">`,
+      `<video src="${signed(2, 'mp4')}" data-canonical-src="${signed(2, 'mp4')}" controls="controls"></video>`,
+      '<source media="(prefers-color-scheme: dark)" srcset="https://camo.githubusercontent.com/dark" data-canonical-src="https://example.test/dark.png">',
+      `<img src="${signed(3, 'png', 'https://example.test')}" alt="https://private-user-images.githubusercontent.com/">`
+    ].join('\n')
+    const run = runner({
+      imagePage: async (endpoint, args) => ok(execFileSync('jq', ['-c', args[args.indexOf('--jq') + 1]!], {
+        input: JSON.stringify(endpoint === 'repos/acme/app/pulls/7' ? { body_html } : []), encoding: 'utf8'
+      })),
+      page: async () => ok('[]')
+    })
+    expect((await new GitHubCodeHost(run).getPullRequestDetail('/repo', 7)).imageProxies).toEqual({
+      [`https://github.com/user-attachments/assets/${id(1)}`]: signed(1, 'png'),
+      [`https://github.com/user-attachments/assets/${id(2)}`]: signed(2, 'mp4'),
+      'https://example.test/dark.png': 'https://camo.githubusercontent.com/dark'
+    })
+  })
+
   it.skipIf(!hasJq)('projects camo image tags from all four recorded REST responses through the Git policy', async () => {
     // Response excerpts from Azure/kafka-sink-azure-kusto#211 and mousse-agent/mousse#2655.
     const recorded = JSON.parse(fixture('pr-camo-rest'))
@@ -195,15 +224,26 @@ describe('image proxies', () => {
     })
     const detail = await new GitHubCodeHost(run).getPullRequestDetail('/repo', 7)
     const images = Object.entries(detail.imageProxies ?? {})
-    expect(images).toHaveLength(5)
+    expect(images).toHaveLength(7)
     expect(images.every(([, proxy]) => new URL(proxy).origin === 'https://camo.githubusercontent.com')).toBe(true)
     expect(images.map(([original]) => new URL(original).pathname.split('/').pop())).toEqual(expect.arrayContaining([
-      'giphy.gif', 'explain-change.svg', 'major.svg', 'major-16.svg', 'demo%281%29.gif'
+      'giphy.gif', 'explain-change.svg', 'major.svg', 'major-16.svg', 'demo%281%29.gif',
+      // The pictures' dark looks.
+      'explain-change-dark.svg', 'major-dark.svg'
     ]))
     expect(detail.imageProxies?.['https://example.test/demo%281%29.gif?x=1&y=2']).toBe('https://camo.githubusercontent.com/gif/image')
     expect(detail.authorAssociation).toBe('MEMBER')
     expect(detail.comments.find((comment) => comment.id === '10')?.body).toBe('comment 10')
     expect(callsTo(run, 'comments')).toHaveLength(1)
+  })
+
+  it.skipIf(!hasJq)('reads line comments whole, and cuts the long ones only on a page that would be too large', () => {
+    const read = (comments: number, length: number) => JSON.parse(execFileSync('jq', ['-c', LINE_COMMENT_JQ], {
+      input: JSON.stringify(Array.from({ length: comments }, (_, id) => ({ id, path: 'a.ts', line: null, original_line: 3, original_commit_id: 'abc', user: { login: 'mona' }, body: 'é'.repeat(length), diff_hunk: '@@ -1 +1 @@\n+a' }))), encoding: 'utf8'
+    })) as Array<{ body: string; body_truncated?: boolean; made: object }>
+    expect(read(2, 9_000)[0]).toMatchObject({ body: 'é'.repeat(9_000), made: { commit: 'abc', line: 3 } })
+    expect(read(2, 9_000)[0].body_truncated).toBeFalsy()
+    expect(read(100, 9_000)[0]).toMatchObject({ body: 'é'.repeat(2_000), body_truncated: true })
   })
 
   it.each([
@@ -227,13 +267,26 @@ describe('image proxies', () => {
       page: async () => ok(JSON.stringify([projected(10, '2026-10-26T09:50:00Z')]))
     })
     const limited: ExecutableRunner = async (executable, args, options) => {
-      if (args[0] === 'api' && quota-- <= 0) throw failure('API rate limit exceeded for user ID 1.')
+      // GitHub counts GraphQL requests apart.
+      if (args[0] === 'api' && args[1] !== 'graphql' && quota-- <= 0) throw failure('API rate limit exceeded for user ID 1.')
       return read(executable, args, options)
     }
     const detail = await new GitHubCodeHost(limited).getPullRequestDetail('/repo', 7)
     expect(detail.authorAssociation).toBe('MEMBER')
     expect(detail.comments.find((comment) => comment.id === '10')?.body).toBe('comment 10')
     expect(detail.imageProxies).toEqual({})
+  })
+})
+
+describe('PULL_REQUEST_VIEW_JQ', () => {
+  const hasJq = spawnSync('jq', ['--version'], { stdio: 'ignore' }).status === 0
+  // 20 texts of 20,000 bytes are the most that is kept whole; one byte more cuts the long ones.
+  it.skipIf(!hasJq).each([['', false], ['x', true]])('keeps long comments and reviews whole until together they are too much for one read (one more: %j)', (more, cut) => {
+    const long = Array.from({ length: 10 }, () => ({ body: 'é'.repeat(10_000) }))
+    const view = { body: '', comments: [...long, { body: more }], reviews: long }
+    const value = JSON.parse(execFileSync('jq', ['-c', PULL_REQUEST_VIEW_JQ], { input: JSON.stringify(view), encoding: 'utf8' }))
+    for (const item of [value.comments[0], value.reviews[9]]) expect([item.body.length, item.bodyTruncated]).toEqual(cut ? [4_000, true] : [10_000, false])
+    expect(value.comments[10]).toEqual({ body: more, bodyTruncated: false })
   })
 })
 
@@ -265,7 +318,7 @@ describe('GitHubCodeHost.getPullRequestDetail', () => {
       'reviewRequests', 'reviews', 'state', 'statusCheckRollup', 'title', 'updatedAt', 'url'
     ])
     const run = runner({
-      association: async () => ok('OWNER\n'),
+      association: async () => ok(facts('OWNER', { commits: 5, reviewers: ['linus', 'mona'], teams: ['core'] })),
       conversationEdits: async () => ok(JSON.stringify([
         { id: 'IC_first', created_at: '2026-10-26T09:50:00Z', updated_at: '2026-10-26T10:15:00Z' },
         { id: 'IC_second', created_at: '2026-10-26T09:05:00Z', updated_at: '2026-10-26T09:05:00Z' }
@@ -275,16 +328,35 @@ describe('GitHubCodeHost.getPullRequestDetail', () => {
     const [view] = callsTo(run, 'view')
     const fields = String(view[1][4]).split(',')
     expect(fields.filter((field) => !GH_2_98_PR_VIEW_FIELDS.has(field))).toEqual([])
-    expect(run).toHaveBeenCalledWith('gh', ['api', '--hostname', 'github.com', 'repos/acme/app/pulls/7', '--jq', '.author_association'], { cwd: '/repo' })
+    expect(run).toHaveBeenCalledWith('gh', ['api', '--hostname', 'github.com', 'repos/acme/app/pulls/7', '--jq', PULL_REQUEST_FACTS_JQ], { cwd: '/repo' })
     expect(run).toHaveBeenCalledWith(
       'gh',
       ['api', '--hostname', 'github.com', 'repos/acme/app/issues/7/comments?per_page=100&page=1', '--jq', CONVERSATION_COMMENT_EDITS_JQ],
       { cwd: '/repo' }
     )
-    expect(detail.authorAssociation).toBe('OWNER')
+    expect(detail).toMatchObject({ authorAssociation: 'OWNER', commitCount: 5, reviewRequests: ['linus', 'mona', 'acme/core'] })
     expect(detail.comments.find((comment) => comment.id === 'IC_first')?.editedAt).toBe('2026-10-26T10:15:00Z')
     expect(detail.comments.find((comment) => comment.id === 'IC_second')?.editedAt).toBeUndefined()
     expect(parseConversationCommentEditsPage('not json')).toBeNull()
+  })
+
+  it('reads labels, people, size and the issues it closes, and which verdicts are about an older commit', async () => {
+    const head = '0123456789abcdef0123456789abcdef01234567'
+    const review = (id: string, oid: string) => ({ id, author: { login: 'grace' }, state: 'APPROVED', body: '', submittedAt: '2026-10-26T09:00:00Z', commit: { oid } })
+    const view = JSON.stringify({
+      ...JSON.parse(fixture('pr-view')),
+      labels: [{ id: 'LA_1', name: 'ready', color: '22a778', description: 'Checks pass' }, { id: 'LA_2', name: 'odd', color: 'nope' }],
+      assignees: [{ login: 'ada' }], additions: 1297, deletions: 377, changedFiles: 36,
+      closingIssuesReferences: [{ number: 4290, url: 'https://github.com/acme/app/issues/4290', repository: { name: 'app', owner: { login: 'acme' } } }],
+      reviews: [review('old', 'f'.repeat(40)), review('new', head)]
+    })
+    const detail = await new GitHubCodeHost(runner({ view })).getPullRequestDetail('/repo', 7)
+    expect(detail).toMatchObject({
+      labels: [{ name: 'ready', color: '22a778', description: 'Checks pass' }, { name: 'odd', color: '', description: '' }],
+      assignees: ['ada'], additions: 1297, deletions: 377, changedFiles: 36,
+      closingIssues: [{ number: 4290, url: 'https://github.com/acme/app/issues/4290', repository: 'acme/app' }]
+    })
+    expect(detail.reviews.map(({ id, outdated }) => [id, outdated])).toEqual([['old', true], ['new', false]])
   })
 
   it('opens the pull request as unchecked, and so untrusted, when its author\'s association cannot be read', async () => {
@@ -318,13 +390,44 @@ describe('GitHubCodeHost.getPullRequestDetail', () => {
 })
 
 describe('GitHubCodeHost.getPullRequestDetail failures', () => {
-  it('passes a rate limit and other failures on in the host\'s words, and a failed comment page too', async () => {
-    const limited = runner({ view: async () => { throw failure('GraphQL: API rate limit exceeded for user ID 1.') } })
+  // `gh api rate_limit` with the projection prints the reset in seconds, and nothing while no limit is used up (a secondary limit).
+  it.each([['1792922400\n', '2026-10-25T10:00:00.000Z'], ['', undefined]])('passes a rate limit on in the host\'s words, with when it ends when the host says so (%j)', async (reset, resetAt) => {
+    const limited = runner({
+      view: async () => { throw failure('GraphQL: API rate limit exceeded for user ID 1.') },
+      rateLimit: async () => ok(reset)
+    })
     const rateLimited = await new GitHubCodeHost(limited).getPullRequestDetail('/repo', 7).catch((caught: unknown) => caught as PullRequestReadError)
     expect(rateLimited).toMatchObject({ kind: 'rate-limited', message: 'GraphQL: API rate limit exceeded for user ID 1.' })
-
-    const broken = runner({ page: async () => { throw failure('HTTP 502: Bad Gateway') } })
-    const bad = await new GitHubCodeHost(broken).getPullRequestDetail('/repo', 7).catch((caught: unknown) => caught as PullRequestReadError)
-    expect(bad).toMatchObject({ kind: 'error', message: 'HTTP 502: Bad Gateway' })
+    expect(rateLimited).toHaveProperty('resetAt', resetAt)
   })
+
+  it('still gives the pull request when a page of line comments fails, says why, and reads them again when asked again', async () => {
+    let broken = true
+    const run = runner({
+      page: async (page) => {
+        if (page === 1) return ok(JSON.stringify(newestFirst(101, 100)))
+        if (broken) throw failure('HTTP 502: Bad Gateway')
+        return ok(JSON.stringify(newestFirst(1, 100)))
+      }
+    })
+    const host = new GitHubCodeHost(run)
+    const partial = await host.getPullRequestDetail('/repo', 7)
+    expect(partial).toMatchObject({ number: 7, lineCommentsError: 'HTTP 502: Bad Gateway' })
+    const lines = (detail: typeof partial) => detail.comments.filter((comment) => comment.path !== null).length
+    expect(lines(partial)).toBe(100)
+    broken = false
+    const whole = await host.getPullRequestDetail('/repo', 7)
+    expect(whole.lineCommentsError).toBeUndefined()
+    expect(lines(whole)).toBeGreaterThan(100)
+  })
+})
+
+it('asks how far a pull request is behind its base in the one request for what is around its remarks', async () => {
+  const run = vi.fn(async (_file: string, args: readonly string[]) => ok(JSON.stringify({ viewer: 'ada', permission: 'WRITE', behind: args.some((arg) => arg.startsWith('query=') && arg.includes('behindBy')) ? 12 : null })))
+  const read = (kind: 'pull' | 'issue') => readPageActivity(run as unknown as ExecutableRunner, identity, kind)
+  expect((await read('pull'))?.behind).toBe(12)
+  // The host's own name of the branch: one of a fork has no other in this repository.
+  expect(run.mock.lastCall![1]).toContain('head=refs/pull/7/head')
+  expect((await read('issue'))?.behind).toBeNull()
+  expect(run).toHaveBeenCalledTimes(2)
 })

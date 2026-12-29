@@ -1,4 +1,5 @@
 import { showChatOnly } from "../../../../../shared/chatOnly";
+import { markdownImages } from "../../../../../shared/replyImages";
 import { getToolStatus, thoughtHeadline } from "./format-tool";
 import { normalizeAssistantToolParts } from "./tool-part-normalizer";
 import type { LiveThoughtSource } from "../../../../stores/liveTextStore";
@@ -43,13 +44,14 @@ export function isV5ToolPart(part: unknown): part is ToolPartBase {
 
 /**
  * Rows that need their own surface and never join an activity group or fold behind a finished turn's
- * "Worked for" line: questions and what the user answered, an approval card, a plan to approve.
+ * "Worked for" line: questions and what the user answered, an approval card, a plan to approve. An automation's draft
+ * too, by its tool's own name, whatever server prefix the runtime gave it.
  */
 const STANDALONE_TOOL_TYPES = new Set(["tool-Question", "tool-QuestionAnswers", "tool-QuickAction", "tool-PlanWrite", "tool-Workflow"]);
 
 /** A call drawn on its own surface, never inside a group (see `STANDALONE_TOOL_TYPES`). */
 export function isStandaloneToolType(type: string): boolean {
-  return STANDALONE_TOOL_TYPES.has(type);
+  return STANDALONE_TOOL_TYPES.has(type) || type.endsWith("automation_draft_save");
 }
 
 export type AssistantToolItem = {
@@ -138,7 +140,7 @@ export function analyzeAssistantMessage(
     if (part.type === "tool-TaskOutput") continue;
     if (suppressQuestionTool && part.type === "tool-Question") continue;
     if (part.toolCallId && nestedToolIds.has(part.toolCallId)) continue;
-    if (STANDALONE_TOOL_TYPES.has(part.type)) {
+    if (isStandaloneToolType(part.type)) {
       return notGroupable;
     }
     if (part.toolCallId && cardIds.has(part.toolCallId)) {
@@ -225,7 +227,7 @@ function replyText(message: SettleTurnMessage): string {
     .join("\n\n");
 }
 
-export type SettleTurnMessage = { id: string; role?: string; parts?: unknown[]; metadata?: unknown };
+export type SettleTurnMessage = { id: string; role?: string; parts?: unknown[]; metadata?: unknown; turnId?: string };
 
 /** A turn's answer: its last reply row, the one a finished turn draws last, by id with its text. */
 export function turnAnswer(messages: SettleTurnMessage[]): { id: string; text: string } | undefined {
@@ -287,6 +289,53 @@ export function settleFinishedTurn(
 
 function isSteerRow(message: SettleTurnMessage): boolean {
   return isRecord(message.metadata) && Array.isArray((message.metadata as { steerGroup?: unknown }).steerGroup);
+}
+
+/** True for a reply that shows something beside its words: pictures, an applet, files it hands over. */
+export function showsMore(message: SettleTurnMessage): boolean {
+  if (message.role !== "assistant") return false;
+  if (Array.isArray((message.metadata as { shownPictures?: unknown } | undefined)?.shownPictures)) return true;
+  return (message.parts ?? []).some((part) =>
+    isTextPart(part) ? markdownImages(part.text).length > 0 : isRecord(part) && (part.type === "data-applet" || part.type === "data-handed-files"));
+}
+
+/** How many of a turn's newest answers stay in view, when wake-ups made it say several. */
+const ANSWERS_IN_VIEW = 4;
+
+/**
+ * The section each message of a turn is in, one per answer that stays in view. A turn goes on after a steered message,
+ * and when the thread is woken (a background task or a subagent finished, a reminder, a restart): what it said before
+ * was an answer, and the new run says its own. The newest answers stay in view, and every one that shows more than words
+ * (`showsMore`); an older one is in the section of the next answer in view, with the work that led to it. A run that says
+ * nothing stays in the section before it. A section's number is its answer's, so a fold that is open stays open as the
+ * turn goes on. Rows saved without their run start no section.
+ */
+export function turnSections(messages: readonly SettleTurnMessage[]): number[] {
+  const starts: Array<{ at: number; steer: boolean }> = [{ at: 0, steer: true }];
+  let run: string | undefined;
+  messages.forEach((message, index) => {
+    const steer = isSteerRow(message);
+    // The run a steered message started goes on in that message's section.
+    const woken = Boolean(message.turnId && run && message.turnId !== run) && !(index > 0 && isSteerRow(messages[index - 1]!));
+    if (index > 0 && (steer || woken)) starts.push({ at: index, steer });
+    if (!steer && message.turnId) run = message.turnId;
+  });
+  const stretches = starts
+    .map((start, number) => {
+      const rows = messages.slice(start.at, starts[number + 1]?.at ?? messages.length);
+      return { ...start, number, answers: rows.some((message) => replyText(message)), more: rows.some(showsMore) };
+    })
+    .filter(({ steer, answers, more }) => steer || answers || more);
+  const newest = new Set(stretches.filter(({ answers }) => answers).slice(-ANSWERS_IN_VIEW));
+  const sections = messages.map(() => 0);
+  let from = 0;
+  stretches.forEach((stretch, index) => {
+    const next = stretches[index + 1];
+    if (next && !next.steer && !stretch.more && !newest.has(stretch)) return;
+    sections.fill(stretch.number, from, next?.at);
+    from = next?.at ?? messages.length;
+  });
+  return sections;
 }
 
 /** A thinking part's text (what streamed so far, or its final output). */
@@ -510,8 +559,12 @@ export type FoldRow = {
   kind: TurnSegment["kind"];
   /** Tool calls and thoughts only. */
   toolsOnly?: boolean;
+  /** The section of the turn it is in (`turnSections`). */
+  section?: number;
   /** A reply row with text (narration, or the answer), calls written beside the text included. */
   text?: boolean;
+  /** A reply row that shows more than words (`showsMore`): it stays in view, whatever follows. */
+  shows?: boolean;
   /** A person's message steered into the turn. */
   steer?: boolean;
   /**
@@ -522,26 +575,24 @@ export type FoldRow = {
 };
 
 /**
- * The parts of a finished turn that each get their own fold line, as ranges of its rows: the rows before the first
- * steered message ("Worked for"), then each steered message with the rows after it ("Continued for"). A turn nobody
- * steered is one part.
+ * The parts of a finished turn that each get their own fold line ("Worked for", then "Continued for"), as ranges of its
+ * rows: one per section (`turnSections`), `id` its number.
  */
-export function turnFoldParts(rows: ReadonlyArray<Pick<FoldRow, "steer">>): Array<{ from: number; to: number }> {
-  const parts: Array<{ from: number; to: number }> = [];
-  let from = 0;
-  rows.forEach((row, index) => {
-    if (!row.steer || index === 0) return;
-    parts.push({ from, to: index });
-    from = index;
+export function turnFoldParts(rows: ReadonlyArray<Pick<FoldRow, "section">>): Array<{ id: number; from: number; to: number }> {
+  const parts: Array<{ id: number; from: number; to: number }> = [];
+  rows.forEach(({ section = 0 }, index) => {
+    const last = parts[parts.length - 1];
+    if (last?.id === section) last.to = index + 1;
+    else parts.push({ id: section, from: index, to: index + 1 });
   });
-  parts.push({ from, to: rows.length });
-  return parts;
+  return parts.length > 0 ? parts : [{ id: 0, from: 0, to: 0 }];
 }
 
 /**
  * Which rows of a finished turn fold behind their part's line (see `turnFoldParts`): the work (thoughts, tool groups,
  * narration, settled subagent cards, the compactions the agent made). Each part's last reply row stays below its line, whether it is the answer, a
- * reply to a steered message or the last thing a stopped turn said: what was said to the person is never hidden. What
+ * reply to a steered message or the last thing a stopped turn said: what was said to the person is never hidden. So does
+ * a reply that shows pictures, an applet or files (`shows`). What
  * needs the person stays in view too: errors and failures the agent did not get past, questions, approvals, notices,
  * Mousse's own markers, steered messages, and subagent cards still running or failed without being continued (`keep`).
  */
@@ -558,7 +609,7 @@ export function foldTurnWork(rows: FoldRow[]): boolean[] {
     }
     for (let index = from; index < to; index += 1) {
       const row = rows[index]!;
-      if (row.steer || row.keep || index === reply) continue;
+      if (row.steer || row.keep || row.shows || index === reply) continue;
       folded[index] = true;
     }
   }
@@ -625,6 +676,22 @@ export function partWorkTimes(
   });
 }
 
+
+/** The time between two runs of a turn, when the thread had stopped and nothing had woken it yet: no time it worked. */
+export function betweenRuns(messages: ReadonlyArray<{ run?: string; startedAt: number | null; endedAt: number | null }>): WaitSpan[] {
+  const spans: WaitSpan[] = [];
+  let run: string | undefined;
+  let end: number | null = null;
+  for (const message of messages) {
+    if (message.run && message.run !== run) {
+      if (run && end != null && message.startedAt != null && message.startedAt > end) spans.push({ from: end, to: message.startedAt });
+      run = message.run;
+      end = null;
+    }
+    if (message.endedAt != null && (end == null || message.endedAt > end)) end = message.endedAt;
+  }
+  return spans;
+}
 
 const PERMISSION_PART = "data-permission-request";
 const SECRET_PART = "data-secret-request";
@@ -721,6 +788,8 @@ export function partitionTurnSegments(
   /** Whether a run of fewer calls still folds into a group (while the turn runs, one with a call still running). */
   groupSmallRun?: (msgIndices: number[]) => boolean,
   cardBurst?: CardBurst,
+  /** The section each message is in (`turnSections`): nothing groups across two. */
+  sections: readonly number[] = [],
 ): TurnSegment[] {
   const segments: TurnSegment[] = [];
   let run: number[] = [];
@@ -754,6 +823,11 @@ export function partitionTurnSegments(
     thoughts.forEach(place);
   };
   toolsOnlyFlags.forEach((_flag, msgIndex) => {
+    if (msgIndex > 0 && sections[msgIndex] !== sections[msgIndex - 1]) {
+      flushCards();
+      release();
+      flush();
+    }
     if (cardsOnlyFlags[msgIndex]) {
       const last = cards[cards.length - 1];
       if (last !== undefined && cardBurst && !cardBurst.join(last, msgIndex)) {

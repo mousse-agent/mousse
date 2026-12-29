@@ -227,13 +227,13 @@ export function personalManagement(profileId: string, groupId: string, port: Per
     const { watch, ownerKey } = scope
     const request = caller ?? new AbortController().signal
     for (let left = 4; left && !request.aborted; left--) {
-      // The placement event can interrupt groups.features while the reader
-      // for the admission event is still being acquired. Only retry the read.
+      // Placement or private-reader events can interrupt groups.features or the
+      // renewal reader with unavailable/withdrawn. Only retry the read.
       let reader
       try {
         reader = await scope.renew(request)
       } catch (error) {
-        if (error instanceof DomainRpcError && error.code === 'unavailable' && !request.aborted) continue
+        if (error instanceof DomainRpcError && (error.code === 'unavailable' || error.code === 'withdrawn') && !request.aborted) continue
         throw error
       }
       check(reader && reader.watch === watch && reader.ownerKey === ownerKey)
@@ -243,7 +243,7 @@ export function personalManagement(profileId: string, groupId: string, port: Per
       const live = () => !abort.aborted && reader.still() && reader.port === next && next.lifetime === period &&
         next.profileId === profileId && next.groupId === groupId && next.memberId === memberId && next.stay === stay &&
         [...methods].every(method => next.methods.includes(method))
-      if (!reader.still()) continue
+      if (!request.aborted && (!reader.still() || period.aborted)) continue
       check(live())
       try {
         const result = await new GroupPersonalBots(personalBotStore(next.chat, {
@@ -254,7 +254,13 @@ export function personalManagement(profileId: string, groupId: string, port: Per
         check(live())
         return { botId: result.botId, ...readPlacement(result) }
       } catch (error) {
-        if (reader.still() || request.aborted) throw error
+        // PrivateSessions shares one reader lifetime per Group, so a concurrent
+        // reader invalidation can abort period while next.still() stays true.
+        // Safe to retry: renew re-checks watch/rights/methods/owner, live(), and classify() before returning added.
+        const ended = !reader.still() || period.aborted
+        if (request.aborted || !ended ||
+            (error instanceof DomainRpcError && error.code !== 'cannot_check' && error.code !== 'unavailable' && error.code !== 'withdrawn'))
+          throw error
       }
     }
     throw new DomainRpcError('cannot_check', 'Bot permissions could not be confirmed.')

@@ -12,17 +12,18 @@ import { mathTextBackslash, mathTextDollar } from "./math-text";
 /**
  * micromark extension for chat math: `$x$`, `$$x$$`, `\(x\)` and `\[x\]` in
  * text, and `$$` / `\[` blocks. The token names match the ones
- * `mdast-util-math` turns into `math` and `inlineMath` nodes.
+ * `mdast-util-math` turns into `math` and `inlineMath` nodes. Without
+ * `backslash`, only dollars open math, as on GitHub, where `\[` is a bracket.
  */
-export function mousseMath(): Extension {
+export function mousseMath({ backslash = true }: { backslash?: boolean } = {}): Extension {
   return {
     flow: {
       [codes.dollarSign]: mathFlow,
-      [codes.backslash]: mathFlow,
+      ...(backslash ? { [codes.backslash]: mathFlow } : {}),
     },
     text: {
       [codes.dollarSign]: mathTextDollar,
-      [codes.backslash]: mathTextBackslash,
+      ...(backslash ? { [codes.backslash]: mathTextBackslash } : {}),
     },
   };
 }

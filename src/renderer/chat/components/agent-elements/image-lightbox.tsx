@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { modalBackdrop } from "../../../lib/modalBackdrop";
+import { ImageZoomControls, ImageZoomView, useImageZoom } from "../../../components/fileViewer/imageZoom";
 import { coverMotion } from "../../../lib/offscreenMotion";
 import { createPortal } from "react-dom";
 import {
@@ -43,6 +44,10 @@ export type ImageLightboxProps = {
   thumbnails?: boolean;
 };
 
+/** Room (px) around the fitted image for the arrows, Close and the bar; with thumbnails, for their row too. */
+const ROOM = { x: 88, top: 64, bottom: 64 };
+const ROOM_THUMBNAILS = { x: 88, top: 64, bottom: 152 };
+
 /** How far (px) a two-finger sideways swipe travels before it turns the image. */
 const SWIPE_DISTANCE = 60;
 /** A swipe ends when no wheel event has come for this long (ms); one swipe turns one image. */
@@ -61,7 +66,9 @@ function preload(url: string | undefined) {
  * escapes any clipping/transform/stacking context. With more than one image,
  * Previous and Next sit at the edges (also the arrow keys and a sideways
  * two-finger swipe), with "3 / 12" under the image; the first and last image
- * have no arrow past them.
+ * have no arrow past them. The bar under the image zooms it, as do the zoom
+ * keys, Control with the wheel, a pinch and a click on it; a zoomed image is
+ * dragged or scrolled to move it.
  */
 export function ImageLightbox({
   open,
@@ -162,6 +169,14 @@ export function ImageLightbox({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shownImage?.id]);
 
+  const withThumbnails = hasMultipleImages && thumbnails;
+  const zoom = useImageZoom(overlay, {
+    id: shownImage?.id ?? "",
+    room: withThumbnails ? ROOM_THUMBNAILS : ROOM,
+    size: shownImage?.size,
+    ownKeys: true,
+  });
+
   // Lock body scroll while open so the page underneath doesn't move.
   useEffect(() => {
     if (!open) return;
@@ -172,11 +187,11 @@ export function ImageLightbox({
     };
   }, [open]);
 
-  // A two-finger sideways swipe on a trackpad turns one image per swipe; pinches and up-down scrolls do nothing.
+  // A two-finger sideways swipe on a trackpad turns one image per swipe; on a zoomed image it moves the image.
   const swipe = useRef({ distance: 0, turned: false, timer: 0 });
   useEffect(() => () => window.clearTimeout(swipe.current.timer), []);
   const handleWheel = (event: React.WheelEvent) => {
-    if (!hasMultipleImages || event.ctrlKey) return;
+    if (!hasMultipleImages || event.ctrlKey || zoom.larger) return;
     const state = swipe.current;
     window.clearTimeout(state.timer);
     state.timer = window.setTimeout(() => {
@@ -203,7 +218,9 @@ export function ImageLightbox({
   const edge =
     "image-preview-edge group/edge absolute top-16 bottom-16 z-10 flex w-20 items-center justify-center outline-none";
   const arrow =
-    "inline-flex size-10 items-center justify-center rounded-lg text-white/45 transition-colors group-hover/edge:text-white group-focus-visible/edge:text-white";
+    "inline-flex size-10 items-center justify-center rounded-lg text-white/45 transition-colors group-hover/edge:text-white group-focus-visible/edge:text-white" +
+    // Over a zoomed image, which may be as light as the chevron.
+    (zoom.larger ? " bg-neutral-800/80 text-white/80" : "");
 
   return createPortal(
     <div
@@ -211,7 +228,8 @@ export function ImageLightbox({
       role="dialog"
       aria-modal="true"
       aria-label={currentImage.filename ?? "Image"}
-      className={`image-preview-overlay fixed inset-0 z-50 flex items-center justify-center ${thumbnails ? "bg-black" : "bg-black/90 backdrop-blur-sm"}`}
+      tabIndex={-1}
+      className={`image-preview-overlay fixed inset-0 z-50 flex outline-none ${thumbnails ? "bg-black" : "bg-black/90 backdrop-blur-sm"}`}
       {...modalBackdrop}
       onWheel={handleWheel}
     >
@@ -222,7 +240,7 @@ export function ImageLightbox({
         aria-label="Close fullscreen (Esc)"
         className="group/close absolute top-4 right-4 z-10 outline-none"
       >
-        <span className="inline-flex size-9 items-center justify-center rounded-full bg-white/10 text-white/80 transition-colors group-hover/close:bg-white/20 group-hover/close:text-white group-focus-visible/close:bg-white/25 group-focus-visible/close:text-white">
+        <span className="inline-flex size-9 items-center justify-center rounded-full bg-neutral-800/80 text-white/80 transition-colors group-hover/close:bg-neutral-700 group-hover/close:text-white group-focus-visible/close:bg-neutral-700 group-focus-visible/close:text-white">
           <IconX className="size-4" />
         </span>
       </button>
@@ -246,13 +264,12 @@ export function ImageLightbox({
         </button>
       )}
 
-      <img
+      <ImageZoomView
         key={currentImage.id}
+        zoom={zoom}
         src={shownUrl}
-        {...(currentImage.size ? { width: currentImage.size.width, height: currentImage.size.height } : {})}
         alt={currentImage.filename ?? "Image preview"}
-        className={`max-w-[calc(100vw-11rem)] object-contain select-none ${hasMultipleImages && thumbnails ? "image-preview-picture mb-24 max-h-[calc(100vh-13rem)]" : "max-h-[85vh]"}`}
-        draggable={false}
+        size={currentImage.size}
       />
 
       {hasNext && (
@@ -268,7 +285,7 @@ export function ImageLightbox({
         </button>
       )}
 
-      {hasMultipleImages && thumbnails && (
+      {withThumbnails && (
         <div className="image-preview-thumbs absolute bottom-6 left-1/2 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 gap-2.5">
           {images.map((image, at) => (
             <button
@@ -284,14 +301,21 @@ export function ImageLightbox({
         </div>
       )}
 
-      {hasMultipleImages && !thumbnails && (
-        <span
-          className="image-preview-counter absolute bottom-5 left-1/2 -translate-x-1/2 rounded-full bg-white/10 px-2.5 py-0.5 text-xs tabular-nums text-white/75"
-          aria-live="polite"
-        >
-          {index + 1} / {count}
-        </span>
-      )}
+      <div
+        role="toolbar"
+        aria-label="Picture controls"
+        className={`image-preview-bar absolute left-1/2 z-10 flex -translate-x-1/2 items-center gap-1.5 rounded-full bg-neutral-800/95 px-2 py-1 ${withThumbnails ? "bottom-[107px]" : "bottom-4"}`}
+      >
+        {hasMultipleImages && !thumbnails && (
+          <span
+            className="image-preview-counter px-1.5 text-xs tabular-nums text-white/75"
+            aria-live="polite"
+          >
+            {index + 1} / {count}
+          </span>
+        )}
+        <ImageZoomControls zoom={zoom} />
+      </div>
     </div>,
     document.body,
   );

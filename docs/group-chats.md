@@ -193,7 +193,8 @@ actions you can use. For settings specific to one channel, open **Channel info**
 
 ## Bots in a Group
 
-1. Open the channel on the desktop that will run the bot. Choose **Channel info** and **Add bot**.
+1. Open the channel on the desktop that will run the bot. Choose **Channel info**, then **+** beside
+   **Bots** and **Create group bot**.
    In a private channel you need permission to manage it. Bots cannot post where only admins can post.
 2. Give it a name, choose a model and optionally add instructions. Leave out anything private.
    Save and wait for **Ready**.

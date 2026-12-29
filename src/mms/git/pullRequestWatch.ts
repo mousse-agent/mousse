@@ -434,6 +434,22 @@ export function formatPullRequestNotice(
   return new TextEncoder().encode(text).length <= NOTICE_PR_BYTES ? text : `${clipBytes(text, NOTICE_PR_BYTES - 1).trimEnd()}…`
 }
 
+const REVIEWED: Partial<Record<PullRequestReview['state'], string>> = { approved: 'approved it', changes_requested: 'asked for changes' }
+
+/** What the chat shows for that text: "Pull request #45: test failed, jonas commented". */
+export function formatPullRequestNoticeLine(changes: readonly PullRequestChange[], number: number): string {
+  const of = <Kind extends PullRequestChange['kind']>(kind: Kind) => changes.filter((change): change is Extract<PullRequestChange, { kind: Kind }> => change.kind === kind)
+  // One thing by name, more than one counted.
+  const said = <T,>(items: readonly T[], one: (item: T) => string, many: string): string[] => (items.length === 0 ? [] : [items.length === 1 ? one(items[0]) : `${items.length} ${many}`])
+  return `Pull request #${number}: ${[
+    ...said(of('checks_failed').flatMap(({ checks }) => checks), (check) => `${flatten(check.name, 120)} failed`, 'checks failed'),
+    ...(of('checks_passed').length ? ['all checks passed'] : []),
+    ...(of('conflicting').length ? ['it now has merge conflicts'] : []),
+    ...said(of('review'), ({ review }) => `${flatten(review.author, 80)} ${REVIEWED[review.state] ?? 'reviewed it'}`, 'new reviews'),
+    ...said(of('comment'), ({ comment, edited }) => `${flatten(comment.author, 80)} ${edited ? 'changed a comment' : 'commented'}`, 'new comments')
+  ].join(', ')}`
+}
+
 /** Short label for the wake row when an agent PR watch wakes the thread. */
 export function formatPullRequestWakeLabel(
   changes: readonly PullRequestChange[],
@@ -515,7 +531,7 @@ export function formatPullRequestWakeGaveUpNotice(reason: PullRequestWatchEnd, p
 
 /** The line a thread gets when its watch ends, with how to turn it on again. */
 export function watchEndedLine(reason: PullRequestWatchEnd, number: number): string {
-  const again = 'Turn the watch on again from the side card to keep watching.'
+  const again = 'Turn the watch on again with the bell in its tab to keep watching.'
   const advice = reason === 'merged' || reason === 'closed' || reason === 'unlinked' || reason === 'archived' || reason === 'trashed' ? '' : ` ${again}`
   return `Watch ended: ${endReasons(number)[reason]}${advice}`
 }

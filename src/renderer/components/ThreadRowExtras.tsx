@@ -1,9 +1,11 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject, type SyntheticEvent } from 'react'
-import { ExternalLink, GitMerge, GitPullRequest, GitPullRequestClosed } from '../lib/icons'
+import { GitMerge, GitPullRequest, GitPullRequestClosed } from '../lib/icons'
 import { pullRequestIdentityKey, type ThreadPullRequestSummary } from '../../shared/pullRequests'
 import { FloatingPortal, useFloatingPosition } from '../lib/floatingLayer'
-import { refreshViewedPullRequest, useGitPullRequestStore } from '../stores/pullRequestStore'
-import { openExternalUrl } from './PullRequestMarkdown'
+import { openThreadOnScreen } from '../lib/openThread'
+import { isQualifiedId } from '../../shared/threadRef'
+import { openViewedPullRequest, refreshViewedPullRequest, useGitPullRequestStore } from '../stores/pullRequestStore'
+import { openExternalUrl } from './pullRequestPanelLogic'
 import { threadAge } from './ThreadRowStatus'
 import { pullRequestGroups, pullRequestIdentityOf, pullRequestStateCounts, pullRequestStateLabel, readsLive, type PullRequestLine } from './threadPullRequestLines'
 
@@ -31,7 +33,7 @@ const CLOSE_DELAY_MS = 180
  * `ThreadPullRequestPopover`). The row's own hover card stays closed meanwhile (`data-hover-card-owner`). Nothing when it
  * has none.
  */
-export function ThreadPullRequestCount({ pullRequests, className = '' }: { pullRequests: readonly ThreadPullRequestSummary[]; className?: string }) {
+export function ThreadPullRequestCount({ threadId, pullRequests, className = '' }: { threadId: string; pullRequests: readonly ThreadPullRequestSummary[]; className?: string }) {
   const anchor = useRef<HTMLSpanElement>(null)
   const timer = useRef<number | undefined>(undefined)
   const [open, setOpen] = useState(false)
@@ -60,7 +62,7 @@ export function ThreadPullRequestCount({ pullRequests, className = '' }: { pullR
     >
       <GitPullRequest size={11} strokeWidth={2} aria-hidden="true" />
       {pullRequests.length}
-      {open && <ThreadPullRequestPopover pullRequests={pullRequests} anchorRef={anchor} onKeep={clear} onLeave={leave} onClose={close} />}
+      {open && <ThreadPullRequestPopover threadId={threadId} pullRequests={pullRequests} anchorRef={anchor} onKeep={clear} onLeave={leave} onClose={close} />}
     </span>
   )
 }
@@ -75,10 +77,11 @@ const stop = (event: SyntheticEvent) => event.stopPropagation()
 /**
  * The pop-up of a thread's pull request count: newest first, grouped by repository when they span several. Each line has
  * the state icon, the title, and under it the number, state and, for an open one, its checks, review and age, read from
- * the host (the saved line shows until the read arrives). A line opens the pull request on the host. It sits in the row's
- * React tree, so its events stop here and never reach the row (open, drag, its hover card).
+ * the host (the saved line shows until the read arrives). A line opens the pull request in the thread's Pull request tab,
+ * and with Ctrl or Cmd in the person's browser. It sits in the row's React tree, so its events stop here and never reach the row (open, drag, its hover card).
  */
-function ThreadPullRequestPopover({ pullRequests, anchorRef, onKeep, onLeave, onClose }: {
+function ThreadPullRequestPopover({ threadId, pullRequests, anchorRef, onKeep, onLeave, onClose }: {
+  threadId: string
   pullRequests: readonly ThreadPullRequestSummary[]
   anchorRef: RefObject<HTMLElement | null>
   onKeep: () => void
@@ -100,6 +103,15 @@ function ThreadPullRequestPopover({ pullRequests, anchorRef, onKeep, onLeave, on
     return identity ? viewed[pullRequestIdentityKey(identity)]?.detail : null
   })
   const lines = groups.flatMap((group) => group.lines)
+  const openLine = (line: PullRequestLine, inBrowser: boolean) => {
+    onClose()
+    const entry = pullRequests.find((item) => item.url === line.url)
+    const identity = entry ? pullRequestIdentityOf(entry) : null
+    if (inBrowser || !identity) return openExternalUrl(line.url)
+    // A thread of another computer: its pull request is read there first, with that computer's GitHub login.
+    const viewed = isQualifiedId(threadId) ? { ...identity, threadId } : identity
+    void openThreadOnScreen(threadId).then((shown) => { if (shown) openViewedPullRequest(viewed) }, () => undefined)
+  }
   // What the host's read adds (checks, review, a longer title) changes the height: place it again then.
   const shape = lines.map((line) => [line.title, line.state, line.checks?.label, line.review?.label, line.changedAt].join('\u0000')).join('\u0001')
   const style = useFloatingPosition({ open: true, anchorRef, contentRef: content, placement: 'right-start', gap: 10, deps: [shape] })
@@ -145,7 +157,7 @@ function ThreadPullRequestPopover({ pullRequests, anchorRef, onKeep, onLeave, on
           {groups.map((group) => (
             <Fragment key={group.repository ?? ''}>
               {group.repository && <div className="threads-sidebar-pr-popover-repo">{group.repository}</div>}
-              {group.lines.map((line) => <PullRequestPopoverLine key={line.key} line={line} onOpen={onClose} />)}
+              {group.lines.map((line) => <PullRequestPopoverLine key={line.key} line={line} onOpen={openLine} />)}
             </Fragment>
           ))}
         </div>
@@ -154,7 +166,7 @@ function ThreadPullRequestPopover({ pullRequests, anchorRef, onKeep, onLeave, on
   )
 }
 
-function PullRequestPopoverLine({ line, onOpen }: { line: PullRequestLine; onOpen: () => void }) {
+function PullRequestPopoverLine({ line, onOpen }: { line: PullRequestLine; onOpen: (line: PullRequestLine, inBrowser: boolean) => void }) {
   const Icon = STATE_ICONS[line.state ?? 'open']
   const state = pullRequestStateLabel(line.state)
   const age = line.changedAt ? threadAge(line.changedAt) : ''
@@ -162,7 +174,7 @@ function PullRequestPopoverLine({ line, onOpen }: { line: PullRequestLine; onOpe
     <button
       type="button"
       className="threads-sidebar-pr-popover-line"
-      onClick={() => { openExternalUrl(line.url); onOpen() }}
+      onClick={(event) => onOpen(line, event.ctrlKey || event.metaKey)}
     >
       <Icon className="threads-sidebar-pr-popover-icon" data-state={line.state ?? undefined} size={14} strokeWidth={1.8} aria-hidden="true" />
       <span className="threads-sidebar-pr-popover-body">
@@ -175,7 +187,6 @@ function PullRequestPopoverLine({ line, onOpen }: { line: PullRequestLine; onOpe
           {age && <span>{age}</span>}
         </span>
       </span>
-      <ExternalLink className="threads-sidebar-pr-popover-open" size={12} strokeWidth={1.8} aria-hidden="true" />
     </button>
   )
 }

@@ -1,9 +1,10 @@
-// The Chats sidebar's project dot: the project group's automation runs that need the person (unresolved Needs you
-// items assigned to them), on every computer that holds the group's projects. Clicking it opens the Runs list filtered to it.
+// The Chats sidebar's mark on a project: the group's automation runs that need the person (unresolved Needs you
+// items assigned to them), on every computer that holds the group's projects. Clicking it opens the Automations page with only that project's.
 import { useEffect } from 'react'
 import { dotLabel, projectDotCount } from './inboxModel'
 import { openProjectRuns, refreshCounts, useInboxStore } from './inboxStore'
 import { useComputersStore } from '../../../lib/computers'
+import { MessageQuestion } from '../../../lib/icons'
 import './inbox.css'
 
 /** How often the dots are read again while other computers count: nothing tells this one when theirs change. */
@@ -37,7 +38,7 @@ export function ProjectRunsDot({ name, projectIds }: { name: string; projectIds:
   return (
     <button
       type="button"
-      className="inbox-project-dot"
+      className="inbox-project-asks"
       data-testid="inbox-project-dot"
       title={label}
       aria-label={`${name}: ${label}`}
@@ -45,7 +46,7 @@ export function ProjectRunsDot({ name, projectIds }: { name: string; projectIds:
       onMouseDown={(event) => event.stopPropagation()}
       onClick={(event) => { event.stopPropagation(); openProjectRuns({ name, projectIds }) }}
     >
-      <span aria-hidden="true" />
+      <MessageQuestion size={14} aria-hidden="true" />
     </button>
   )
 }

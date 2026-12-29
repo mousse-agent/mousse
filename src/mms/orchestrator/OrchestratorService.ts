@@ -151,7 +151,6 @@ import { SPOKEN_REPLY_PREAMBLE, stripSpokenSteerPreamble, withSpokenSteerPreambl
 import type { AutomationToolHost } from '../run/mcp/appTools/automations'
 import type { AppearanceToolHost } from '../run/mcp/appTools/appearance'
 import type { SettingsToolHost } from '../run/mcp/appTools/settings'
-import { AUTOMATION_MANAGER_INSTRUCTIONS } from '../automations/automationManager'
 import { RelayCatalog, relayTurnContext } from '../run/mcp/relay/catalog'
 import { RelayHandler } from '../run/mcp/relay/handler'
 import { BotMcp } from '../bots/mcp/BotMcp'
@@ -344,6 +343,8 @@ import {
   parsePullRequestDraft,
   type PullRequestDraftInputs
 } from '../git/pullRequestDraft'
+import { buildGuidePrompt, chooseGuideFiles, GUIDE_SYSTEM, guideErrors, readGuideAnswer, type GuideInput } from '../git/pullRequestGuide'
+import { GUIDE_NO_MODEL_CODE, type PullRequestGuide } from '../../shared/pullRequestGuide'
 import {
   COMMIT_SUGGESTION_SYSTEM,
   buildCommitSuggestionPrompt,
@@ -1203,6 +1204,8 @@ interface TitleRequestOptions {
   scope: ProviderScope | undefined
   /** The thread named or quoted: one on a local server is served only by its own warm model (`localTitleModel`). */
   threadId?: string
+  /** Asked in place of the title model (`writePullRequestGuide`). */
+  selection?: ModelOverride
   sessionKey: string
   maxChars: number
   /** Bounded inline images attached to the request, forwarded only when the target model supports vision. */
@@ -1650,7 +1653,7 @@ export class OrchestratorService extends EventEmitter {
 
   /** The profile's scheduled jobs, for the agents' `schedule_*` tools; without them the tools are not registered. */
   setScheduledJobs(jobs: Omit<AgentScheduleHost, 'callerMode' | 'refusal'> | undefined): void { this.scheduledJobs = jobs }
-  /** The automation drafts the Automation manager and granted bots write (`automation_*`). */
+  /** The automation drafts chats and bots write (`automation_*`). */
   private automationTools?: AutomationToolHost
   setAutomationTools(tools: AutomationToolHost | undefined): void { this.automationTools = tools }
   /** The profile's appearance settings, for the agents' `theme_read` and `theme_set`. */
@@ -1901,8 +1904,22 @@ export class OrchestratorService extends EventEmitter {
   private automationRunHooks?: {
     notice(jobId: string, jobName?: string): string
     usage(input: { threadId: string; runId?: string; provider?: string; model: string; input: number; output: number; cacheRead: number; cacheWrite: number; costUsd?: number }): void
+    /** A turn's reply hands over `count` more files. */
+    files(turn: { threadId: string; runId?: string }, count: number): void
+    /** The person wrote in the thread; `turnId` is the turn (engine run) their message starts or joins. */
+    answered(threadId: string, turnId: string): void
+    /** A turn ended, with `error` when it failed. */
+    turnEnded(turnId: string, error?: string): void
   }
   setAutomationRunHooks(hooks: OrchestratorService['automationRunHooks']): void { this.automationRunHooks = hooks }
+  /** Tells the Automations inbox something; what it can't record never stops a turn. */
+  private toldAutomations(tell: (hooks: NonNullable<OrchestratorService['automationRunHooks']>) => void): void {
+    try {
+      if (this.automationRunHooks) tell(this.automationRunHooks)
+    } catch (error) {
+      logDebug('OrchestratorService', 'the automations inbox could not be told', error)
+    }
+  }
   /** A scheduled run's hidden first message; the plain [SILENT] notice when the inbox cannot say more. */
   private scheduledNotice(scheduled: ScheduledTurnRef): string {
     try {
@@ -1910,11 +1927,6 @@ export class OrchestratorService extends EventEmitter {
     } catch {
       return SCHEDULED_SILENT_NOTICE
     }
-  }
-  /** The Automation manager's thread has no project; its turns work in the composer's project or the manager's folder. */
-  private automationManagerCwd(threadId: string): string | null {
-    if (!this.automationTools?.managerWorkspace || !this.threadStore?.getThread(threadId)?.automationManager) return null
-    return resolveProjectWorkingDirectory(this.automationTools.managerWorkspace())
   }
 
   /** What this computer calls the user's other ones; asks none of them anything. */
@@ -2496,8 +2508,8 @@ export class OrchestratorService extends EventEmitter {
       ? [{
           id: prWatch.id,
           kind: 'wake' as const,
-          description: `Watching ${prWatch.pr.nameWithOwner}#${prWatch.pr.number}`,
-          waitsFor: `when ${prWatch.pr.nameWithOwner}#${prWatch.pr.number} updates`,
+          description: `Watching #${prWatch.pr.number}`,
+          waitsFor: 'when it changes',
           startedAt: prWatch.startedAt,
           until: ''
         }]
@@ -3577,6 +3589,7 @@ export class OrchestratorService extends EventEmitter {
       }
       this.persist(true)
       queue.finishConsumed(item.id, token)
+      if (!item.origin && !item.inboxIds?.length) this.toldAutomations((hooks) => hooks.answered(threadId, runId))
     }
     if (!read) return
     // A spoken steer makes the rest of the turn a spoken one, on the device it was said on.
@@ -4643,14 +4656,14 @@ export class OrchestratorService extends EventEmitter {
     return (notice) => this.noteThreadUpdate(threadId, notice.text, { messageId: notice.id, kind: 'warning' })
   }
 
-  async noteThreadUpdate(threadId: string, text: string, opts: { messageId: string; kind?: 'warning' }): Promise<'delivered' | 'already'> {
+  async noteThreadUpdate(threadId: string, text: string, opts: { messageId: string; kind?: 'warning'; noticeLine?: string }): Promise<'delivered' | 'already'> {
     if (this.lifecycle.stopping) throw new Error('The daemon is stopping')
     if (this.threadStore?.lifecycleStore?.get(threadId)) this.threadStore.assertThreadAdmission(threadId)
     const session = this.getOrCreateSession(threadId)
     return this.sessionAls.run(session, async () => {
       const held = session.messages.some((message) => message.id === opts.messageId)
       if (!held) {
-        const message: ChatMessage = { id: opts.messageId, role: 'system', ...(opts.kind ? { kind: opts.kind } : {}), content: text, timestamp: new Date().toISOString() }
+        const message: ChatMessage = { id: opts.messageId, role: 'system', ...(opts.kind ? { kind: opts.kind } : {}), ...(opts.noticeLine ? { noticeLine: opts.noticeLine } : {}), content: text, timestamp: new Date().toISOString() }
         session.messages.push(message)
         this.emitMessageAdded(message)
       }
@@ -6304,16 +6317,12 @@ export class OrchestratorService extends EventEmitter {
       // `catalogue` false: the texts of a catalogue turn as they are with it off, for a runtime that finds at dispatch that
       // the turn runs with no tool (`TurnBridge.catalogueOff`).
       instructions: (mcpAttached, relayAttached, catalogue = true) => turn.definition ? { sessionInstructions: '', turnPreamble: '' } : ({
-        sessionInstructions: turn.bot ? input.botInstructions?.trim() ?? '' : [
-          sessionInstructions({
-            mcp: mcpAttached,
-            appletGuidance: this.appletStore ? APPLET_GENERATION_GUIDANCE : undefined,
-            ...(turn.threadCatalogue && catalogue ? { threadCatalogue: true } : {}),
-            ...(turn.subagent ? { subagent: true } : {})
-          }),
-          // The Automation manager's thread runs the default agent with its own brief (v4 Automations).
-          ...(mcpAttached && !turn.subagent && this.threadStore?.getThread(turn.threadId)?.automationManager ? [AUTOMATION_MANAGER_INSTRUCTIONS] : [])
-        ].filter(Boolean).join('\n\n'),
+        sessionInstructions: turn.bot ? input.botInstructions?.trim() ?? '' : sessionInstructions({
+          mcp: mcpAttached,
+          appletGuidance: this.appletStore ? APPLET_GENERATION_GUIDANCE : undefined,
+          ...(turn.threadCatalogue && catalogue ? { threadCatalogue: true } : {}),
+          ...(turn.subagent ? { subagent: true } : {})
+        }),
         turnPreamble: preambleOf(mcpAttached, relayAttached, catalogue, input.botPreamble, input.botToolsHeld)
       }),
       ...(botReplaced ? {
@@ -6362,9 +6371,8 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * Whether a turn gets the thread's tool catalogue (docs/plans/local-tool-catalogue.md): a thread's turn on a Pi
-   * connection whose switch is not `off` (`toolCatalogueOn`). Never a bot's, an agent definition's, an automation run's
-   * or the Automation manager thread's: their instructions name tools such as `run_report` and `automation_*` to call
-   * directly.
+   * connection whose switch is not `off` (`toolCatalogueOn`). Never a bot's, an agent definition's or an automation
+   * run's: their instructions name tools such as `run_report` to call directly.
    * Never a `Chat only` local model's either: Pi sends it no tool, so the catalogue's text would name tools it cannot call.
    */
   private threadCatalogueTurn(turn: AppToolTurn, input: { instanceId: string; model: string; automationRun?: true }): boolean {
@@ -6375,8 +6383,7 @@ export class OrchestratorService extends EventEmitter {
     if (!instance?.enabled || !toolCatalogueOn(instance.config)) return false
     // The same facts the Pi engine reads to send the model no tool (`PiRpcEngine.chatOnly`).
     const local = findListedModel(this.harness.catalog.models(input.instanceId, { kind: 'device' }), input.model)?.local
-    if (local && localChatOnly(local)) return false
-    return !this.threadStore?.getThread(turn.threadId)?.automationManager
+    return !(local && localChatOnly(local))
   }
 
   /** `ToolRegistry.capabilityRevision` of a thread, when it can be read. */
@@ -15446,7 +15453,8 @@ export class OrchestratorService extends EventEmitter {
    */
   private async titleModelText(system: string, prompt: string, options: TitleRequestOptions): Promise<string> {
     // The title prompt is the title's own instruction (`generateTitleText`) and the mode its Automatic switch: neither is part of the selection.
-    const { prompt: _titlePrompt, mode: _mode, ...selection } = this.settingsStore.get().title
+    const { prompt: _titlePrompt, mode: _mode, ...titleSelection } = this.settingsStore.get().title
+    const selection = options.selection ?? titleSelection
     // A local thread's text stays on its own server, whatever title model is chosen.
     const local = options.threadId ? this.localTitleModel(options.threadId) : undefined
     if (local) return this.localTitleText(local, system, prompt, options)
@@ -15600,6 +15608,17 @@ export class OrchestratorService extends EventEmitter {
     throw lastError ?? new Error('No connected model can name threads now.')
   }
 
+  /** The model a thread's next turn runs: its own choice, else the default (a cleared override included). */
+  private ownModel(threadId: string): ModelOverride | undefined {
+    try {
+      const session = this.boundSession?.threadId === threadId ? this.boundSession : this.sessions?.get(threadId)
+      const explicit = this.namingBindings().get(threadId) ?? session?.modelOverride ?? this.threadStore?.getThread(threadId)?.modelOverride
+      return this.harness.instanceMap.normalize(explicit ?? resolveModelForMode(this.settingsStore.get(), 'agent')) ?? undefined
+    } catch {
+      return undefined
+    }
+  }
+
   /**
    * The local server model a thread runs on, when it does (`pi:local-<slug>`): its entry, server and exact model id.
    * Such a thread's text never goes to a cloud model by Automatic naming.
@@ -15607,15 +15626,7 @@ export class OrchestratorService extends EventEmitter {
   private localTitleModel(threadId: string): { instanceId: string; providerId: string; model: string } | undefined {
     const local = this.providerAuth?.local
     if (!local) return undefined
-    let selection: ModelOverride | undefined
-    try {
-      // The model the thread's next turn runs: its own choice, else the default (a cleared override included).
-      const session = this.boundSession?.threadId === threadId ? this.boundSession : this.sessions?.get(threadId)
-      const explicit = this.namingBindings().get(threadId) ?? session?.modelOverride ?? this.threadStore?.getThread(threadId)?.modelOverride
-      selection = this.harness.instanceMap.normalize(explicit ?? resolveModelForMode(this.settingsStore.get(), 'agent')) ?? undefined
-    } catch {
-      return undefined
-    }
+    const selection = this.ownModel(threadId)
     const instanceId = selection?.instanceId
     const providerId = instanceId ? piProviderIdOf(instanceId) : undefined
     if (!selection || !instanceId || !providerId) return undefined
@@ -15764,6 +15775,53 @@ export class OrchestratorService extends EventEmitter {
     } catch (error) {
       throw commitSuggestionErrors.create('git_suggest_failed', error)
     }
+  }
+
+  /**
+   * The thread's own model for a guide, or null when there is none or it can't take a single request. It is asked at its
+   * default reasoning level: the thread's may think for longer than one request may take.
+   */
+  private singleRequestModel(threadId: string | null): ModelOverride | null {
+    if (!threadId || !this.threadStore?.getThread(threadId)) return null
+    const own = this.ownModel(threadId)
+    if (!own?.instanceId) return null
+    const { effort: _effort, ...selection } = own
+    return this.harness.admitsOneShot?.(own.instanceId, own.model, 'pr_guide') ? selection : null
+  }
+
+  /**
+   * Has a model write the order a pull request is best read in. Only a model the person chose is used: the title model,
+   * else the one the thread beside the page runs, when it can take a single request. Without either this refuses with
+   * `pull_request_guide_no_model` before `read` asks the host for the diff.
+   */
+  async writePullRequestGuide(params: {
+    read: () => Promise<GuideInput>
+    /** The project on screen; the title model is resolved in its scope. */
+    projectId: string | null
+    /** The thread on screen, whose model writes it when no title model is chosen. */
+    threadId: string | null
+    /** Names the provider's cache session. */
+    sessionKey: string
+    signal: AbortSignal
+  }): Promise<PullRequestGuide> {
+    const selection = this.hasExplicitTitleModel() ? undefined : this.singleRequestModel(params.threadId)
+    if (selection === null) throw guideErrors.create(GUIDE_NO_MODEL_CODE)
+    const input = await params.read()
+    params.signal.throwIfAborted()
+    const chosen = chooseGuideFiles(input.files)
+    if (chosen.read.length === 0) throw guideErrors.create('pull_request_guide_no_diff')
+    const answer = await this.titleModelText(GUIDE_SYSTEM, buildGuidePrompt(input, chosen), {
+      task: 'pull_request_guide',
+      ...(selection ? { selection } : {}),
+      scope: selection ? this.threadScope(params.threadId!) : params.projectId ? { kind: 'project', projectId: params.projectId } : { kind: 'device' },
+      sessionKey: params.sessionKey,
+      maxChars: 60_000,
+      signal: params.signal
+    }).catch((error: unknown) => {
+      // The provider's own reason is shown where it has one for a person (signed out, a limit, no answer in time).
+      throw error instanceof AppError || params.signal.aborted ? error : guideErrors.create('pull_request_guide_failed', error)
+    })
+    return readGuideAnswer(answer, input, chosen)
   }
 
   /**
@@ -16573,6 +16631,9 @@ export class OrchestratorService extends EventEmitter {
 
     if (!addedMessage.hidden) this.emitMessageAdded(addedMessage)
     for (const message of after) this.emitMessageAdded(message)
+    // A workflow an automation starts has no run of its own here, and no person wrote it.
+    if (runId && displayUserMessage && !scheduled && !agent && !subagentNotice?.length && !backgroundNotice?.length && !settleNotice?.length)
+      this.toldAutomations((hooks) => hooks.answered(session.threadId, runId))
     return { claimAccepted: true }
   }
 
@@ -17824,6 +17885,13 @@ export class OrchestratorService extends EventEmitter {
       this.settleRunAfterTurn(opts?.runId, requeued, turnFailure, !opts?.bot && (this.lifecycle.stopping || this.isShutdownAbort(opts?.externalSignal?.reason)))
       if (opts?.schedule && opts.runId && !requeued) this.reportScheduledOccurrence(session, opts.schedule, opts.runId, turnResponse)
       if (opts?.schedule) this.scheduledTurnThreads.delete(session.threadId)
+      if (opts?.runId && !requeued) {
+        const { runId } = opts
+        this.toldAutomations((hooks) => {
+          const run = this.runEngine.getRun(runId)
+          hooks.turnEnded(runId, run?.status === 'completed' ? undefined : run?.outcome?.error ?? (run?.status === 'paused' ? 'The usage limit was reached' : 'It was stopped'))
+        })
+      }
       // The one place a turn lets go of its thread, in the same step that ends its admission: what waits for the lease
       // never finds a finished turn still running, and no other turn can hold the lease yet.
       this.releaseTurnLease(session, session.executionLease)
@@ -18571,7 +18639,7 @@ export class OrchestratorService extends EventEmitter {
           folderIsSetUp(threadDir)
         } else {
           session.workspace = null
-          session.projectCwd = projectPath ? resolveProjectWorkingDirectory(projectPath) : this.automationManagerCwd(session.threadId)
+          session.projectCwd = projectPath ? resolveProjectWorkingDirectory(projectPath) : null
         }
         if (threadDir && !opts?.bot && modeMutatesFiles(request.mode)) snapshotFolder = this.snapshotFolderFor(session, request.mode, threadDir, projectPath, turnModel)
         // Only move worktree root when this is the bound session and no concurrent turn
@@ -19378,6 +19446,7 @@ export class OrchestratorService extends EventEmitter {
         const checked = attaching.then(async () => {
           const { files, answer } = await checkHandedFiles(args, { ...(session.projectCwd ? { folder: session.projectCwd } : {}), threadDir: this.resolveThreadDir(session.threadId) ?? undefined, held: stagedFiles })
           stagedFiles.push(...files)
+          if (files.length) this.toldAutomations((hooks) => hooks.files({ threadId: session.threadId, runId: engineRunId }, files.length))
           return answer
         })
         attaching = checked.catch(() => undefined)
@@ -21146,10 +21215,13 @@ export class OrchestratorService extends EventEmitter {
             threadId: workflowThreadId,
             signal: this.lifecycle.signal,
             terminalOnly: ingress.resumeWaiting === true,
-            onWorkflowPrepared: ingress.onWorkflowPrepared
+            onWorkflowPrepared: (invocationId) => {
+              ingress.onWorkflowPrepared?.(invocationId)
+              ingress.onTurn?.(invocationId)
+            }
           })
         : null
-      if (workflow) return workflow
+      if (workflow) return { ...workflow, threadId: workflowThreadId }
       if (!ingress) return { text: '', silent: false, error: 'A scheduled run needs its job' }
       if (ingress.agent) return await this.runScheduledAgentTurn(prompt, ingress, ingress.agent.definitionId)
       return await this.runScheduledTurn(prompt, ingress)
@@ -21319,6 +21391,7 @@ export class OrchestratorService extends EventEmitter {
       return { text: '', silent: false, error: error instanceof Error ? error.message : String(error), threadId, transcriptWritten: true }
     }
     const runId = `schedule-agent:${ingress.jobId}:${uuidv4()}`
+    ingress.onTurn?.(runId)
     const at = new Date().toISOString()
     this.scheduledTurnThreads.add(threadId)
     try {

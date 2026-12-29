@@ -29,7 +29,7 @@ function InfoPanel({ view }: { view: GroupView }) {
   const disabled = busy || !online
   const members = group.members.filter((m) => channel.memberIds.includes(m.memberId))
   const bots = group.bots.filter((b) => channel.botIds.includes(b.botId))
-  const setup = useBotSetup(view, 'Add bot')
+  const setup = useBotSetup(view)
   const Icon = channel.isGeneral ? Hash : Lock
   const close = useRef<HTMLButtonElement>(null)
   usePanelFocus(close)
@@ -57,7 +57,6 @@ function InfoPanel({ view }: { view: GroupView }) {
         {/* The people below are the readers, each with why. Who comes later is the one thing they don't show. */}
         <p>{audience ? `People ${channel.isGeneral ? 'who join' : 'added'} later can read earlier messages too.` : CANT_CHECK}</p>
         <div className="group-info-actions">
-          {setup.add}
           {can('groups.channels.update') && channel.canManage && !channel.isGeneral && (
             <button className="settings-btn" disabled={disabled} onClick={() => show('access')}>
               Manage access
@@ -82,7 +81,7 @@ function InfoPanel({ view }: { view: GroupView }) {
         />
       </SettingsGroup>
       {/* Before the people, who can be many: whether a bot just added is ready shows without scrolling. */}
-      <GroupBots view={view} bots={bots} whole={false} responders={setup.responders} onEdit={setup.edit} />
+      <GroupBots view={view} bots={bots} whole={false} responders={setup.responders} onEdit={setup.edit} titleAction={setup.menu} />
       {audience ? (
         <SettingsGroup title={'Who can read · ' + audience.readers.length}>
           {audience.readers.map((reader) => {
