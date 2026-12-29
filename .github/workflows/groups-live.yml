@@ -80,7 +80,7 @@ jobs:
           tests/net/bridge/routed/computerGroupVersion.test.ts
           tests/renderer/groupRemoteBotAdd.test.ts tests/renderer/groupBotsElsewhere.test.ts
   live:
-    if: github.event_name != 'pull_request' && github.ref_name != 'groups-live/two-computer-group-bot'
+    if: github.event_name != 'pull_request' && github.ref_name != 'groups-live/bot-pause-elsewhere'
     name: App, server and clients
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -182,7 +182,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
   two-computer-group-bot:
-    if: github.event_name == 'push' && github.ref_name == 'groups-live/two-computer-group-bot'
+    if: github.event_name == 'push' && github.ref_name == 'groups-live/bot-pause-elsewhere'
     name: A Group bot on another computer, made and answering
     runs-on: ubuntu-24.04
     timeout-minutes: 45

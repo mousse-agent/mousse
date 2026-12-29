@@ -605,43 +605,70 @@ try {
     await desktopB.request('groups.responders.save', { ...at, ...settings, botId, account, opId: id(), expectedRevision: info.revision })
   }
 
-  await observe('settings that stay open on A show a pause and a resume made on B', async () => {
+  const showsPaused = (paused, most = 15_000) =>
+    until(paused ? 'A shows the pause made on B' : 'A shows that B turned it on again', most, async () => /Paused/.test(await settingsOnA()) === paused || undefined, 100)
+
+  await check('settings that stay open on A show a pause and a resume made on B', async () => {
     await openSettingsOnA()
     must(!/Paused/.test(await settingsOnA()), 'A says it is paused before')
-    const from = Date.now()
+    let from = Date.now()
     await pauseOnB()
-    try {
-      await until('A shows the pause made on B', 15_000, async () => /Paused/.test(await settingsOnA()) || undefined, 100)
-    } finally {
-      await resumeOnB()
-    }
+    await showsPaused(true)
     const paused = Date.now() - from
-    await until('A shows that B turned it on again', 15_000, async () => !/Paused/.test(await settingsOnA()) || undefined, 100)
-    return `the pause showed after ${paused} ms`
+    await picture('4-paused-on-b')
+    from = Date.now()
+    await resumeOnB()
+    await showsPaused(false)
+    const resumed = Date.now() - from
+    await until('A shows that it is ready again', 15_000, async () => /Ready/.test(await settingsOnA()) || undefined, 100)
+    await picture('5-resumed-on-b')
+    return `pause shown after ${paused} ms, resume after ${resumed} ms`
   })
 
-  await observe('settings that stay open on A follow a change of access alone', async () => {
+  await check('settings that stay open on B show a pause and a resume made on A', async () => {
+    const { info } = await generalOf(desktopB, bGroupId)
+    const onB = () => desktopB.js(`document.querySelector('.group-agent')?.innerText ?? ''`)
+    await desktopB.openChannel(info.name, 'general')
+    if (!(await desktopB.has('Agent settings of ' + BOT))) await desktopB.click('Channel info')
+    await desktopB.click('Agent settings of ' + BOT)
+    await until('B shows the bot ready', 20_000, async () => /Ready/.test(await onB()) || undefined, 100)
+    await openSettingsOnA()
+    let from = Date.now()
+    await desktopA.click('Pause')
+    await until('B shows the pause made on A', 15_000, async () => /Paused/.test(await onB()) || undefined, 100)
+    const paused = Date.now() - from
+    await showsPaused(true)
+    from = Date.now()
+    await desktopA.click('Resume')
+    await until('B shows the resume made on A', 15_000, async () => /Ready/.test(await onB()) || undefined, 100)
+    return `pause shown after ${paused} ms, resume after ${Date.now() - from} ms`
+  })
+
+  await check('settings that stay open on A follow a change of access alone, and a pause made without it', async () => {
     await openSettingsOnA()
     const revision = async () => (await desktopA.request('groups.info', { groupId: aGroupId })).revision
     const before = await revision()
-    const from = Date.now()
+    let from = Date.now()
     await setAccess('read')
-    let lost
-    try {
-      await until('A says that access is gone', 30_000, async () => /Needs Full|can’t be asked|can’t be used/.test(await settingsOnA()) || undefined, 100)
-      lost = Date.now() - from
-      await picture('4-access-gone')
-    } finally {
-      await setAccess('full')
-    }
-    await until('A shows its settings again', 60_000, async () => /AGIbook model/.test(await settingsOnA()) || undefined, 100)
+    await until('A says that access is gone', 30_000, async () => /Needs Full|can’t be asked|can’t be used/.test(await settingsOnA()) || undefined, 100)
+    const lost = Date.now() - from
+    await pauseOnB()
+    await sleep(3_000)
+    must(!/Paused/.test(await settingsOnA()), 'A is told of a pause without access')
+    from = Date.now()
+    await setAccess('full')
+    await until('A shows its settings again, with the pause', 60_000, async () => /AGIbook model[^]*Paused|Paused[^]*AGIbook model/.test(await settingsOnA()) || undefined, 100)
+    const back = Date.now() - from
+    await resumeOnB()
+    await showsPaused(false)
     must((await revision()) === before, 'the Group changed too, so this says nothing of access alone')
-    return `gone after ${lost} ms`
+    return `gone after ${lost} ms, back with the pause after ${back} ms`
   })
 
   await check('after B starts again it is the same bot, and answers', async () => {
+    await openSettingsOnA()
     await desktopB.stop()
-    await sleep(1_000)
+    await until('A shows that B is offline', 60_000, async () => /offline/.test(await settingsOnA()) || undefined)
     // What was asked while B was away is answered once it is back.
     model.resetStats()
     const { replies, before } = await asks('Is the oven still coming?')
@@ -651,6 +678,17 @@ try {
     must((await replies()).length === before + 1, 'it answered more than once after the restart')
     must((await botsIn(desktopA, aGroupId)).length === 1 && sealed() === 1, 'the restart made another bot')
     await desktopB.enterAgain()
+  })
+
+  await check('settings that stayed open on A while B was away show a pause made right after', async () => {
+    must(await settingsOnA(), 'the settings did not stay open')
+    const from = Date.now()
+    await pauseOnB()
+    await showsPaused(true, 60_000)
+    const paused = Date.now() - from
+    await resumeOnB()
+    await showsPaused(false)
+    return `pause shown after ${paused} ms`
   })
 
   await check('a pause on B holds until A turns the bot on knowingly', async () => {
