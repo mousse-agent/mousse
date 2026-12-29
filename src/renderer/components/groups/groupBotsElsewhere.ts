@@ -3,7 +3,20 @@ import { unqualifyId } from '../../../shared/threadRef'
 import { sameNames } from './sameNames'
 
 /** Why a bot of another computer can or can't be added from here now (docs/plans/groups-add-bot-from-any-computer.md). */
-export type ElsewhereState = 'ready' | 'offline'
+export type ElsewhereState = 'ready' | 'offline' | 'not_in_group' | 'not_available'
+
+/** Disambiguates duplicate computer names by the start of their ID (`nod_` prefix skipped). */
+export function computerDisplayNames(computers: ReadonlyArray<{ node: string; name: string }>): Map<string, string> {
+  const unique = new Map(computers.map((c) => [c.node, c.name]))
+  // Node IDs all start with `nod_`: tell computers apart by what follows.
+  const marks = sameNames([...unique].map(([id, name]) => ({ id: id.replace(/^nod_/, ''), name })))
+  const out = new Map<string, string>()
+  for (const [node, name] of unique) {
+    const mark = marks.get(node.replace(/^nod_/, ''))
+    out.set(node, mark ? `${name} (${mark})` : name)
+  }
+  return out
+}
 
 /** One of the owner's bots that lives on another of their computers, as the Add sheet lists it. */
 export interface BotElsewhere {
@@ -27,19 +40,16 @@ export interface BotElsewhere {
 export function botsElsewhere(all: readonly BotSummary[], joined: readonly string[] = []): BotElsewhere[] {
   const left = new Set(joined)
   const there = all.filter((bot) => bot.lives && !left.has(unqualifyId(bot.id)))
-  const computers = new Map(there.map((bot) => [bot.lives!.node, bot.lives!.name]))
-  // Node IDs all start with `nod_`: tell computers apart by what follows.
-  const marks = sameNames([...computers].map(([id, name]) => ({ id: id.replace(/^nod_/, ''), name })))
+  const names = computerDisplayNames(there.map((bot) => ({ node: bot.lives!.node, name: bot.lives!.name })))
   const rows = there.map((bot): BotElsewhere => {
     const { node, name, offline } = bot.lives!
-    const mark = marks.get(node.replace(/^nod_/, ''))
     return {
       id: bot.id,
       mousseBotId: unqualifyId(bot.id),
       name: bot.name,
       look: bot.look,
       node,
-      computer: mark ? `${name} (${mark})` : name,
+      computer: names.get(node) ?? name,
       state: offline ? 'offline' : 'ready'
     }
   })
@@ -48,7 +58,9 @@ export function botsElsewhere(all: readonly BotSummary[], joined: readonly strin
 }
 
 /** What a row of another computer says under its name. */
-export function elsewhereWords({ computer, state }: Pick<BotElsewhere, 'computer' | 'state'>): string {
+export function elsewhereWords({ computer, state, joining }: Pick<BotElsewhere, 'computer' | 'state'> & { joining?: boolean }): string {
   if (state === 'offline') return `${computer} is offline`
+  if (state === 'not_in_group') return joining ? `${computer} is still joining this Group` : `${computer} isn’t in this Group`
+  if (state === 'not_available') return `${computer} isn’t available`
   return `On ${computer}`
 }

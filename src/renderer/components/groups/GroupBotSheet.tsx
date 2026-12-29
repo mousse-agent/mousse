@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNod
 import { createPortal } from 'react-dom'
 import { create } from 'zustand'
 import type { AbilityRight, BotRights, BotRightsChange, GroupCalendarProvider, GroupPermissionCalls, GroupReceiptLine, GroupRole, RightAgreement, RightHolder } from '../../../shared/groupPermissions'
+import type { GroupComputerAddRequest } from '../../../shared/groupsComputerPersonal'
 import { DEFAULT_BOT_LOOK } from '../../../shared/bots/personal/look'
 import { Eye, Lock, Users } from '../../lib/icons'
 import { alikeBotRights, changePermissions, discardPendingBotRights, isRefusal, leftOpen, onPermissionsForgotten, permissionCall, permissionsChanged, saveBotRights, showPermission, useGroupRead, useOffered, usePendingBotRights, type Changed } from '../../stores/groupPermissions'
@@ -16,15 +17,16 @@ import { BotFace } from '../bots/face/BotFace'
 import { ChipPicker, type ChipItem } from './ChipPicker'
 import { RosterAvatar } from './GroupEditors'
 import { parseWireBotLook } from './groupBotLooks'
-import { botsElsewhere, elsewhereWords } from './groupBotsElsewhere'
+import { botsElsewhere, computerDisplayNames, elsewhereWords, type ElsewhereState } from './groupBotsElsewhere'
+import { addBotOnComputer, refreshGroupComputers, useGroupComputerBots } from '../../stores/groupComputerBots'
 import { GroupFact } from './GroupPane'
 import { abilityWords, CANT_CONFIRM, CHANGED_AT_ONCE, GROUP_CHANGED, refusedWords } from './groupNotices'
 import { sameNames } from './sameNames'
 
 /** The bot whose sheet is open, or that one of this person's own is being added: here, or as asked for on their phone. */
 type SheetAt = { groupId: string; botId: string } | { groupId: string; add: true } | { groupId: string; reviewId: string }
-export const useBotSheet = create<{ at?: SheetAt; adding?: boolean }>(() => ({}))
-export const openBotSheet = (at: SheetAt | undefined) => useBotSheet.setState({ at, adding: false })
+export const useBotSheet = create<{ at?: SheetAt; adding?: boolean; addingOn?: string }>(() => ({}))
+export const openBotSheet = (at: SheetAt | undefined) => useBotSheet.setState({ at, adding: false, addingOn: undefined })
 onPermissionsForgotten(({ account }) => {
   if (account && useBotSheet.getState().at) openBotSheet(undefined)
 })
@@ -815,39 +817,268 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
   const offers = useOffered(groupId)
   const { value, failed, reload } = useGroupRead('groups.personal.list', offered ? { groupId } : undefined)
   const { value: listed, reload: readRoles } = useGroupRead('groups.roles.list', offered && offers('groups.roles.list') ? { groupId } : undefined)
+  const remote = useGroupComputerBots(groupId)
   const [left] = useState(() => leftOpen('groups.personal.add', { groupId }))
   const [chosen, setChosen] = useState(left?.mousseBotId ?? '')
   const [snapshotId, setSnapshotId] = useState('')
   const [form, setForm] = useState<Form>()
   /** Sent, and never answered: it is finished first, exactly as it was sent. */
   const [sent, setSent] = useState<Omit<GroupPermissionCalls['groups.personal.add'][0], 'opId'> | undefined>(left)
-  const busy = useBotSheet(s => !!s.adding)
+  /** Remote add saved on main and awaiting a terminal answer or reconnect retry. */
+  const [remoteSent, setRemoteSent] = useState<{ node: string; computer: string; request: GroupComputerAddRequest }>()
+  const busy = useBotSheet((s) => !!s.adding)
+  const addingOn = useBotSheet((s) => s.addingOn)
   const [problem, setProblem] = useState(left ? CANT_CONFIRM : '')
   /** Added, but not put in the chosen channel yet. Shows Close only so it is never added again. */
   const [added, setAdded] = useState<{ botName: string; placement: 'pending' | 'refused' }>()
-  const place = sent ? group.channels.find((c) => c.channelId === sent.channelId) : channel
+  const pendingForGroup = useMemo(() => remote.pending.find((p) => p.request.groupId === groupId), [remote.pending, groupId])
+  useEffect(() => {
+    if (!sent && !remoteSent && pendingForGroup) {
+      setRemoteSent({ node: pendingForGroup.node, computer: pendingForGroup.computer, request: pendingForGroup.request })
+      setChosen(`remote:${pendingForGroup.node}:${pendingForGroup.request.mousseBotId}`)
+      setProblem((prev) => prev || CANT_CONFIRM)
+    }
+  }, [sent, remoteSent, pendingForGroup])
+  const place = remoteSent
+    ? group.channels.find((c) => c.channelId === remoteSent.request.channelId)
+    : sent
+      ? group.channels.find((c) => c.channelId === sent.channelId)
+      : channel
   // One that was sent may count as joined already, before this window was told that it went through.
   const bots = value?.bots.filter((b) => !b.joined || b.mousseBotId === sent?.mousseBotId) ?? []
-  const bot = bots.find((b) => b.mousseBotId === chosen)
-  // The owner's bots on their other computers come from the Bots list, and never wait for this computer's list.
+  // Ignore Bots list rows for computers that are not current same-Mousse-ID computers.
   const allBots = useBotsStore((s) => s.bots)
-  const elsewhere = useMemo(() => botsElsewhere(allBots, value?.joinedElsewhere), [allBots, value?.joinedElsewhere])
-  const now = bot && value && (sent ? formSent(sent, value.template) : live(form ?? { ...formOf(value.template), about: bot.about }, value.template))
-  const changed = !!bot && !sent && (!snapshotId || snapshotId !== value?.snapshotId || listed?.version !== value?.rolesVersion)
-  const missing = now && !sent ? unfinished(now) : undefined
+  const accountNodes = useMemo(() => new Set(remote.computers.map((c) => c.node)), [remote.computers])
+  const computerNames = useMemo(() => computerDisplayNames(remote.computers), [remote.computers])
+  const elsewhere = useMemo(
+    () => botsElsewhere(allBots, value?.joinedElsewhere).filter((row) => accountNodes.has(row.node)),
+    [allBots, value?.joinedElsewhere, accountNodes]
+  )
+  type RemoteOption = {
+    value: string
+    node: string
+    computer: string
+    mousseBotId: string
+    name: string
+    about: string
+    look?: unknown
+    state: ElsewhereState
+    joining?: boolean
+    choosable: boolean
+    snapshotId?: string
+    rolesVersion?: number
+    template?: Omit<BotRights, 'botId' | 'version'>
+  }
+  const { remoteRows, remoteNotices } = useMemo(() => {
+    const joinedSet = new Set(value?.joinedElsewhere ?? [])
+    const rows: RemoteOption[] = []
+    const notices: string[] = []
+    for (const c of remote.computers) {
+      const computerName = computerNames.get(c.node) ?? c.name
+      const answer = remote.lists.get(`${groupId}\n${c.node}`)
+      const cachedRows = elsewhere.filter((row) => row.node === c.node)
+      if (answer?.state === 'ok' && !c.offline && answer.bots && answer.template && answer.snapshotId) {
+        for (const b of answer.bots) {
+          if (b.joined && !(remoteSent?.node === c.node && remoteSent.request.mousseBotId === b.mousseBotId)) continue
+          rows.push({
+            value: `remote:${c.node}:${b.mousseBotId}`,
+            node: c.node,
+            computer: computerName,
+            mousseBotId: b.mousseBotId,
+            name: b.name,
+            about: b.about,
+            look: b.look,
+            state: 'ready',
+            choosable: true,
+            snapshotId: answer.snapshotId,
+            rolesVersion: answer.rolesVersion,
+            template: answer.template
+          })
+        }
+        continue
+      }
+      if (c.offline || answer?.state === 'offline') {
+        const source = answer?.bots?.length
+          ? answer.bots
+              .filter((b) => !b.joined || (remoteSent?.node === c.node && remoteSent.request.mousseBotId === b.mousseBotId))
+              .map((b) => ({
+                mousseBotId: b.mousseBotId,
+                name: b.name,
+                about: b.about,
+                look: b.look
+              }))
+          : cachedRows.map((b) => ({ mousseBotId: b.mousseBotId, name: b.name, about: '', look: b.look }))
+        if (!source.length) {
+          notices.push(elsewhereWords({ computer: computerName, state: 'offline' }))
+        }
+        for (const b of source) {
+          rows.push({
+            value: `remote:${c.node}:${b.mousseBotId}`,
+            node: c.node,
+            computer: computerName,
+            mousseBotId: b.mousseBotId,
+            name: b.name,
+            about: b.about,
+            look: b.look,
+            state: 'offline',
+            choosable: false
+          })
+        }
+        continue
+      }
+      if (answer?.state === 'not_in_group') {
+        if (!cachedRows.length) {
+          notices.push(elsewhereWords({ computer: computerName, state: 'not_in_group', joining: answer.joining }))
+        }
+        for (const b of cachedRows) {
+          if (joinedSet.has(b.mousseBotId)) continue
+          rows.push({
+            value: `remote:${c.node}:${b.mousseBotId}`,
+            node: c.node,
+            computer: computerName,
+            mousseBotId: b.mousseBotId,
+            name: b.name,
+            about: '',
+            look: b.look,
+            state: 'not_in_group',
+            joining: answer.joining,
+            choosable: false
+          })
+        }
+        continue
+      }
+      if (answer?.state === 'not_available') continue
+      // Still waiting for this computer's list answer: show Bots list rows unchoosable until it answers.
+      for (const b of cachedRows) {
+        rows.push({
+          value: `remote:${c.node}:${b.mousseBotId}`,
+          node: c.node,
+          computer: computerName,
+          mousseBotId: b.mousseBotId,
+          name: b.name,
+          about: '',
+          look: b.look,
+          state: 'ready',
+          choosable: false
+        })
+      }
+    }
+    return { remoteRows: rows, remoteNotices: notices }
+  }, [remote.computers, remote.lists, computerNames, groupId, elsewhere, value?.joinedElsewhere, remoteSent])
+
+  const duplicateNames = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const b of bots) counts.set(b.name.toLowerCase(), (counts.get(b.name.toLowerCase()) ?? 0) + 1)
+    for (const b of remoteRows) counts.set(b.name.toLowerCase(), (counts.get(b.name.toLowerCase()) ?? 0) + 1)
+    return new Set([...counts].filter(([, count]) => count > 1).map(([name]) => name))
+  }, [bots, remoteRows])
+
+  const bot = bots.find((b) => b.mousseBotId === chosen)
+  const remoteBot = remoteRows.find((b) => b.value === chosen && (b.choosable || (remoteSent?.node === b.node && remoteSent.request.mousseBotId === b.mousseBotId)))
+  const isRemote = !!remoteSent || chosen.startsWith('remote:')
+  const activeTemplate = isRemote ? (remoteBot?.template ?? (remoteSent ? remote.lists.get(`${groupId}\n${remoteSent.node}`)?.template : undefined)) : value?.template
+  const activeSnapshotId = isRemote ? remoteBot?.snapshotId : value?.snapshotId
+  const activeRolesVersion = isRemote ? remoteBot?.rolesVersion : value?.rolesVersion
+  const now =
+    !isRemote && bot && value
+      ? sent
+        ? formSent(sent, value.template)
+        : live(form ?? { ...formOf(value.template), about: bot.about }, value.template)
+      : isRemote && remoteBot && activeTemplate
+        ? remoteSent
+          ? formSent(remoteSent.request, activeTemplate)
+          : live(form ?? { ...formOf(activeTemplate), about: remoteBot.about }, activeTemplate)
+        : undefined
+  const changed =
+    !sent &&
+    !remoteSent &&
+    (isRemote
+      ? !!remoteBot && (!snapshotId || snapshotId !== activeSnapshotId || (offers('groups.roles.list') && listed?.version !== activeRolesVersion))
+      : !!bot && (!snapshotId || snapshotId !== value?.snapshotId || listed?.version !== value?.rolesVersion))
+  const missing = now && !sent && !remoteSent ? unfinished(now) : undefined
   // What was sent and never answered is sent again exactly as it was, under the same operation: it needs no list, and the
   // service checks it again as the first time. So a list that can't be read now does not keep it from being finished.
-  const botName = bot?.name ?? value?.bots.find((b) => b.mousseBotId === sent?.mousseBotId)?.name ?? 'Your bot'
+  const botName =
+    remoteBot?.name ??
+    bot?.name ??
+    value?.bots.find((b) => b.mousseBotId === sent?.mousseBotId)?.name ??
+    (remoteSent ? remote.lists.get(`${groupId}\n${remoteSent.node}`)?.bots?.find((b) => b.mousseBotId === remoteSent.request.mousseBotId)?.name : undefined) ??
+    'Your bot'
+
+  async function addRemote() {
+    const { at, adding } = useBotSheet.getState()
+    if (!offered || !at || !('add' in at) || at.groupId !== groupId || adding) return
+    if (!remoteSent && (!now || !remoteBot || !remoteBot.snapshotId || changed)) return
+    const targetNode = remoteSent?.node ?? remoteBot!.node
+    const targetComputer = remoteSent?.computer ?? remoteBot!.computer
+    const request: GroupComputerAddRequest = remoteSent?.request ?? {
+      snapshotId: snapshotId || remoteBot!.snapshotId!,
+      groupId,
+      channelId: channel.channelId,
+      mousseBotId: remoteBot!.mousseBotId,
+      opId: crypto.randomUUID().replaceAll('-', ''),
+      ...changeOf(asShown(now!, view, listed?.roles), true)
+    }
+    useBotSheet.setState({ adding: true, addingOn: targetComputer })
+    setProblem('')
+    try {
+      const answer = await addBotOnComputer(targetNode, targetComputer, request)
+      if (useBotSheet.getState().at !== at) return
+      useBotSheet.setState({ adding: false, addingOn: undefined })
+      if (answer.state === 'added') {
+        setRemoteSent(undefined)
+        void useGroupsStore.getState().reread()
+        permissionsChanged({ groupId, what: 'audience' })
+        onClose()
+        return
+      }
+      if (answer.state === 'unknown') {
+        setRemoteSent({ node: targetNode, computer: targetComputer, request })
+        setProblem(CANT_CONFIRM)
+        return
+      }
+      if (answer.state === 'offline') {
+        setRemoteSent({ node: targetNode, computer: targetComputer, request })
+        setProblem(elsewhereWords({ computer: targetComputer, state: 'offline' }))
+        return
+      }
+      if (answer.state === 'not_in_group') {
+        setRemoteSent(undefined)
+        setProblem(elsewhereWords({ computer: targetComputer, state: 'not_in_group', joining: answer.joining }))
+        return
+      }
+      if (answer.state === 'refused') {
+        setRemoteSent(undefined)
+        void refreshGroupComputers(groupId)
+        setProblem(refusedWords(answer.reason))
+        return
+      }
+      setRemoteSent(undefined)
+      void refreshGroupComputers(groupId)
+      setProblem(refusedWords('not_available'))
+    } catch (error) {
+      if (useBotSheet.getState().at !== at) return
+      useBotSheet.setState({ adding: false, addingOn: undefined })
+      const code = (error as { code?: string } | null)?.code
+      if (code === 'not_confirmed') {
+        setProblem(refusedWords('not_confirmed'))
+        return
+      }
+      setProblem(refusedWords(code ?? 'not_available'))
+    }
+  }
+
   async function add() {
+    if (isRemote) return addRemote()
     const { at, adding } = useBotSheet.getState()
     if (!offered || !at || !('add' in at) || at.groupId !== groupId || adding) return
     if (!sent && (!now || !bot || changed)) return
-    useBotSheet.setState({ adding: true })
+    useBotSheet.setState({ adding: true, addingOn: undefined })
     setProblem('')
     const change = sent ?? { snapshotId, groupId, channelId: channel.channelId, mousseBotId: bot!.mousseBotId, ...changeOf(asShown(now!, view, listed?.roles), true) }
     const answer = await changePermissions('groups.personal.add', change.mousseBotId, change)
     if (useBotSheet.getState().at !== at) return
-    useBotSheet.setState({ adding: false })
+    useBotSheet.setState({ adding: false, addingOn: undefined })
     if ('unknown' in answer) {
       setSent(change)
       return setProblem(CANT_CONFIRM)
@@ -870,14 +1101,19 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
   }
   // Admission itself can invalidate the offer. Hide the form during that
   // refresh without turning a pending operation into a retry on remount.
-  if (busy) return (
-    <SheetFrame title="Adding your bot" busy footer={null} onClose={onClose}>
-      <DelayedLoader size="small" label="Adding your bot" />
-    </SheetFrame>
-  )
+  if (busy) {
+    const busyTitle = addingOn ? `Adding on ${addingOn}…` : 'Adding your bot'
+    return (
+      <SheetFrame title={busyTitle} busy footer={null} onClose={onClose}>
+        <DelayedLoader size="small" label={busyTitle} />
+      </SheetFrame>
+    )
+  }
   if (!offered) return null
   const where = place ? `#${place.name}` : 'that channel'
   const local = failed ? <p role="alert">Can’t show your bots right now.</p> : <DelayedLoader size="small" label="Loading" />
+  const anyRemote = remoteRows.length > 0
+  const retrying = !!sent || !!remoteSent
   return (
     <SheetFrame
       title={added ? `${added.botName} added` : place ? 'Add your bot to #' + place.name : 'Add your bot'}
@@ -889,8 +1125,8 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
             Close
           </button>
         ) : (
-          <button type="button" className="settings-btn ui-btn-primary" disabled={busy || !online || (!sent && (!now || changed || !!missing))} onClick={() => void add()}>
-            {sent ? 'Try again' : `Add ${bot?.name ?? 'bot'}`}
+          <button type="button" className="settings-btn ui-btn-primary" disabled={busy || !online || (!retrying && (!now || changed || !!missing))} onClick={() => void add()}>
+            {retrying ? 'Try again' : `Add ${(isRemote ? remoteBot?.name : bot?.name) ?? 'bot'}`}
           </button>
         )
       }
@@ -901,48 +1137,70 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
             ? `${added.botName} was added, but it isn’t in ${where} yet.`
             : `${added.botName} was added, but it couldn’t be put in ${where}. You can add it there from the channel.`}
         </p>
-      ) : !value && !elsewhere.length ? (
+      ) : !value && !anyRemote && !remoteNotices.length ? (
         local
-      ) : !bots.length && !elsewhere.length ? (
+      ) : !bots.length && !anyRemote && !remoteNotices.length ? (
         <p>All of your bots are here already.</p>
       ) : (
         <>
           {!value && local}
-          <Select
-            ariaLabel="Your bot"
-            placeholder="Choose a bot"
-            value={chosen}
-            disabled={busy || !!sent}
-            onChange={(id) => (setChosen(id), setSnapshotId(value?.snapshotId ?? ''), setForm(undefined), setProblem(''))}
-            options={[
-              ...bots.map((b) => ({
-                value: b.mousseBotId,
-                textValue: b.name,
-                ...(elsewhere.length ? { group: 'On this computer' } : {}),
-                label: (
-                  <span className="group-own-bot">
-                    <BotFace look={parseWireBotLook(b.look) ?? DEFAULT_BOT_LOOK} state="idle" size={20} view="head" still />
-                    {b.name}
-                  </span>
-                )
-              })),
-              // Adding one of these from here comes with the call to its computer; until then they are shown, not chosen.
-              ...elsewhere.map((b) => ({
-                value: b.id,
-                textValue: `${b.name} ${b.computer}`,
-                group: `On ${b.computer}`,
-                disabled: true,
-                ...(b.state === 'ready' ? {} : { description: elsewhereWords(b) }),
-                label: (
-                  <span className="group-own-bot">
-                    <BotFace look={b.look ?? DEFAULT_BOT_LOOK} state="idle" size={20} view="head" still />
-                    {b.name}
-                  </span>
-                )
-              }))
-            ]}
-          />
-          {changed && value && (
+          {(!!bots.length || anyRemote) && (
+            <Select
+              ariaLabel="Your bot"
+              placeholder="Choose a bot"
+              value={chosen}
+              disabled={busy || retrying}
+              onChange={(id) => {
+                setChosen(id)
+                if (id.startsWith('remote:')) {
+                  const picked = remoteRows.find((r) => r.value === id)
+                  setSnapshotId(picked?.snapshotId ?? '')
+                } else {
+                  setSnapshotId(value?.snapshotId ?? '')
+                }
+                setForm(undefined)
+                setProblem('')
+              }}
+              options={[
+                ...bots.map((b) => ({
+                  value: b.mousseBotId,
+                  textValue: b.name,
+                  ...(anyRemote ? { group: 'On this computer' } : {}),
+                  label: (
+                    <span className="group-own-bot">
+                      <BotFace look={parseWireBotLook(b.look) ?? DEFAULT_BOT_LOOK} state="idle" size={20} view="head" still />
+                      {b.name}
+                    </span>
+                  )
+                })),
+                ...remoteRows.map((b) => {
+                  const dup = duplicateNames.has(b.name.toLowerCase())
+                  const faceLook = typeof b.look === 'string'
+                    ? (parseWireBotLook(b.look) ?? DEFAULT_BOT_LOOK)
+                    : ((b.look as typeof DEFAULT_BOT_LOOK | undefined) ?? DEFAULT_BOT_LOOK)
+                  return {
+                    value: b.value,
+                    textValue: `${b.name} ${b.computer}`,
+                    group: `On ${b.computer}`,
+                    disabled: !b.choosable,
+                    ...(b.state === 'ready' ? {} : { description: elsewhereWords(b) }),
+                    label: (
+                      <span className="group-own-bot">
+                        <BotFace look={faceLook} state="idle" size={20} view="head" still />
+                        {dup ? `${b.name} · ${b.computer}` : b.name}
+                      </span>
+                    )
+                  }
+                })
+              ]}
+            />
+          )}
+          {remoteNotices.map((notice) => (
+            <p key={notice} role="status">
+              {notice}
+            </p>
+          ))}
+          {changed && activeTemplate && (
             <p role="alert">
               Something changed while this was open. Check what is chosen below before you add it.{' '}
               <button
@@ -951,7 +1209,13 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
                 disabled={busy}
                 onClick={() => {
                   setProblem('')
-                  if (listed?.version === value.rolesVersion) return setSnapshotId(value.snapshotId)
+                  if (isRemote) {
+                    if (activeSnapshotId) setSnapshotId(activeSnapshotId)
+                    void refreshGroupComputers(groupId)
+                    readRoles()
+                    return
+                  }
+                  if (listed?.version === value?.rolesVersion) return setSnapshotId(value!.snapshotId)
                   reload()
                   readRoles()
                 }}
@@ -960,12 +1224,12 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
               </button>
             </p>
           )}
-          {now && value && (
+          {now && activeTemplate && (
             <>
               <GroupFact icon={Eye}>You read every conversation here that it is in, and its readers see your name.</GroupFact>
               <GroupFact icon={Lock}>What it reads here stays with this Group.</GroupFact>
-              <SheetForm view={view} form={now} rights={value.template} roles={listed?.roles ?? []} disabled={busy || !!sent} onChange={setForm} />
-              <GroupCalendars groupId={groupId} disabled={busy || !!sent || !online} onChanged={reload} />
+              <SheetForm view={view} form={now} rights={activeTemplate} roles={listed?.roles ?? []} disabled={busy || retrying} onChange={setForm} />
+              {!isRemote && <GroupCalendars groupId={groupId} disabled={busy || retrying || !online} onChanged={reload} />}
             </>
           )}
         </>
