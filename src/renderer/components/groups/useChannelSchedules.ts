@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import type { RollupCalls, RollupSchedule, RollupScheduleChange } from '../../../shared/groupRollups'
 import { CHANNEL_SCHEDULE_REFUSED, type ChannelSchedule, type ChannelScheduleCalls, type ChannelScheduleChange } from '../../../shared/groupSchedules'
 import { settled, useGroupsStore, type GroupView } from '../../stores/groupsStore'
 
-type Listed = ChannelScheduleCalls['groups.schedules.list'][1]
 type Failure = { code?: string; message?: string } | null
-const request = <M extends keyof ChannelScheduleCalls>(method: M, input: ChannelScheduleCalls[M][0]) =>
-  window.mousse.platformRequest.request(method as never, input as never) as Promise<ChannelScheduleCalls[M][1]>
+type Calls = ChannelScheduleCalls & RollupCalls
+const request = <M extends keyof Calls>(method: M, input: Calls[M][0]) =>
+  window.mousse.platformRequest.request(method as never, input as never) as Promise<Calls[M][1]>
 
 /** The service said what became of a change. Anything else (a timeout, a lost connection) leaves it unknown. */
 const answered = (code?: string) =>
@@ -25,15 +26,33 @@ function why(error: Failure) {
 /** `unanswered`: whether it was saved is not known, so the next try must send exactly the same. */
 export type ScheduleOutcome = 'saved' | { error: string; unanswered: boolean }
 
-const same = (a: ChannelSchedule, b: ChannelScheduleChange) =>
-  a.botId === b.botId && a.text === b.text && JSON.stringify([a.when.days, a.when.time, a.when.timeZone]) === JSON.stringify([b.when.days, b.when.time, b.when.timeZone])
+/** One kind of schedule: how it is read and saved, and whether one already is what a change asked for. */
+type Kind<S, C> = {
+  list: (place: ChannelScheduleCalls['groups.schedules.list'][0]) => Promise<{ account: string; schedules: S[] }>
+  save: (change: C) => Promise<unknown>
+  same: (one: S, change: C) => boolean
+}
+const sameTime = ({ when: a }: Pick<ChannelSchedule, 'when'>, { when: b }: Pick<ChannelSchedule, 'when'>) =>
+  JSON.stringify([a.days, a.time, a.timeZone]) === JSON.stringify([b.days, b.time, b.timeZone])
+const QUESTIONS: Kind<ChannelSchedule, ChannelScheduleChange> = {
+  list: (place) => request('groups.schedules.list', place),
+  save: (change) => request('groups.schedules.save', change),
+  same: (a, b) => a.botId === b.botId && a.text === b.text && sameTime(a, b)
+}
+const ROLLUPS: Kind<RollupSchedule, RollupScheduleChange> = {
+  list: (place) => request('groups.rollups.schedules', place),
+  save: (change) => request('groups.rollups.schedule', change),
+  same: (a, b) => a.instanceId === b.instanceId && a.model === b.model && sameTime(a, b)
+}
+export const useChannelSchedules = (view: GroupView) => useSchedules(view, QUESTIONS)
+export const useRollupSchedules = (view: GroupView) => useSchedules(view, ROLLUPS)
 
 /** This person's schedules of the channel shown. Read when it opens and when the Groups or the connection changed (a run posted, say), never on a timer. */
-export function useChannelSchedules(view: GroupView) {
+function useSchedules<S extends { id: string }, C extends { change?: { id: string } }>(view: GroupView, kind: Kind<S, C>) {
   const { groupId, myMemberId: memberId, revision } = view.group
   const { channelId } = view.channel
   const online = useGroupsStore((s) => s.online)
-  const [read, setRead] = useState<{ at: string; listed?: Listed }>()
+  const [read, setRead] = useState<{ at: string; listed?: { account: string; schedules: S[] } }>()
   const [busy, setBusy] = useState(false)
   const [alert, setAlert] = useState<{ at: string; text: string } | null>(null)
   const at = JSON.stringify([groupId, channelId, memberId])
@@ -49,7 +68,7 @@ export function useChannelSchedules(view: GroupView) {
   const load = useCallback(async () => {
     const ask = ++asks.current
     try {
-      const listed = await request('groups.schedules.list', { groupId, channelId, memberId })
+      const listed = await kind.list({ groupId, channelId, memberId })
       // An answer for another channel, or one that a later read has overtaken, is not shown.
       if (shown.current !== at || ask !== asks.current) return
       setRead({ at, listed })
@@ -57,7 +76,7 @@ export function useChannelSchedules(view: GroupView) {
     } catch {
       // What was read stays: an answer that did not come says nothing about the schedules.
     }
-  }, [at, groupId, channelId, memberId])
+  }, [at, groupId, channelId, memberId, kind])
   useEffect(() => {
     void load()
   }, [load, revision, online])
@@ -65,17 +84,17 @@ export function useChannelSchedules(view: GroupView) {
 
   const listed = read?.at === at ? read.listed : undefined
 
-  async function save(change: ChannelScheduleChange): Promise<ScheduleOutcome> {
+  async function save(change: C): Promise<ScheduleOutcome> {
     let failure: Failure = null
     try {
-      await request('groups.schedules.save', change)
+      await kind.save(change)
     } catch (error) {
       failure = (error ?? {}) as Failure
     }
     const now = await load()
     if (!failure) return 'saved'
     // An earlier try whose answer was lost had changed it already.
-    if (failure.code === 'stale_revision' && now?.schedules.some((one) => one.id === change.change?.id && same(one, change))) return 'saved'
+    if (failure.code === 'stale_revision' && now?.schedules.some((one) => one.id === change.change?.id && kind.same(one, change))) return 'saved'
     const known = answered(failure.code)
     return { error: known ? why(failure) : 'Can’t confirm yet. Try again to finish.', unanswered: !known }
   }
@@ -106,3 +125,4 @@ export function useChannelSchedules(view: GroupView) {
   }
 }
 export type ChannelSchedulesState = ReturnType<typeof useChannelSchedules>
+export type RollupSchedulesState = ReturnType<typeof useRollupSchedules>

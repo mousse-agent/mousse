@@ -261,6 +261,13 @@ only the missing ones are posted. When the permission ends in between, the rest 
 choose on this computer. The messages go to that model's provider on your account. Only you see the summary. It is not
 posted or kept, and it is gone when you close Channel info. Making one marks nothing as read.
 
+The **+** beside **Rollup** posts one at set times instead, as a [channel schedule](#channel-schedules): in the channel,
+as your message, for everyone who can read it. It starts with "Scheduled summary", how many messages it covers and which
+model wrote it, and mentions nobody: a quoted "@name" loses its "@". Each one goes on after the messages the last one
+covered and leaves that one out. Nothing is posted when nothing is new. Your right to read and post is checked when it
+starts and again when the summary is written. The words are saved, closed by the OS vault, before they are sent
+(`src/mms/groups/rollups/ScheduledRollups.ts`), so another try sends the same ones and never posts twice.
+
 A rollup reads that one channel. Private conversations and private replies are not in a channel's history, so they are
 never part of it. Your place in the channel is checked before the messages are read, again before they go to the model
 and again before you get the summary (`src/mms/groups/rollups/ChannelRollups.ts`).

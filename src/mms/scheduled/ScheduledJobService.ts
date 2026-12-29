@@ -57,10 +57,10 @@ export interface ScheduledBotRunner {
 }
 
 /**
- * How a Group channel's occurrence ended: posted, not posted this time and why, no longer possible so that it is paused
+ * How a Group channel's occurrence ended: posted, with `nothing` to post, not posted this time and why, no longer possible so that it is paused
  * with why, or not possible yet (`waiting`): the occurrence stays due until `ScheduledJobService.channels.ready`.
  */
-export type ChannelRunResult = { kind: 'sent' } | { kind: 'skipped' | 'ended'; reason: string } | { kind: 'waiting' }
+export type ChannelRunResult = { kind: 'sent' | 'nothing' } | { kind: 'skipped' | 'ended'; reason: string } | { kind: 'waiting' }
 
 /** Runs a Group channel's occurrence (`ChannelSchedules.run`). */
 export interface ScheduledChannelRunner {
@@ -1071,8 +1071,8 @@ export class ScheduledJobService extends EventEmitter {
       if (changes === this.channelChanges) this.waitingChannels.set(job.id, next ? Date.parse(next) : Infinity)
       return
     }
-    const reason = result.kind === 'sent' ? undefined : result.reason
-    if (this.store.finishBotClaim(job.id, token, { occurrenceAt: at, ...(reason ? { skipped: reason } : {}) }, this.clock())) this.ownedRunClaims.delete(job.id)
+    const reason = 'reason' in result ? result.reason : undefined
+    if (this.store.finishBotClaim(job.id, token, { occurrenceAt: at, ...(reason ? { skipped: reason } : {}), ...(result.kind === 'nothing' ? { checked: true } : {}) }, this.clock())) this.ownedRunClaims.delete(job.id)
     if (result.kind === 'ended') this.store.pauseJob(job.id, result.reason)
   }
 

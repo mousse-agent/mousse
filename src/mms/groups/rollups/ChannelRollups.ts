@@ -4,6 +4,7 @@ import { isGroupMessageText, type ChannelInfo, type GroupInfo, type GroupPage } 
 import { refusal } from '../bots/responderWire'
 import type { GroupService } from '../GroupService'
 import type { RollupLine } from './rollupModel'
+import { withoutMentions } from './withoutMentions'
 
 export interface ChannelRollupsDeps {
   groups: Pick<GroupService, 'call'>
@@ -15,8 +16,8 @@ export interface ChannelRollupsDeps {
   }
 }
 
-/** What a scheduled run adds: only messages after `after`, and never the rollups it posted before (`skip`). */
-export type RollupSince = { after?: string; skip?: readonly string[] }
+/** What a scheduled run adds: only messages after `after`, without its `own` earlier rollups, and while it is `still` wanted. */
+export type RollupSince = { after?: string; own?: (text: string) => boolean; still?: () => boolean }
 
 type Access = { info: GroupInfo; channel: ChannelInfo }
 
@@ -38,26 +39,39 @@ const CONTROL = /^\[mousse:transfer:(offer|accept):v1\] /
 export class ChannelRollups {
   constructor(private readonly deps: ChannelRollupsDeps) {}
 
-  async create(request: RollupRequest, signal: AbortSignal, { after = '0', skip = [] }: RollupSince = {}): Promise<Rollup> {
+  async create(request: RollupRequest, signal: AbortSignal, { after = '0', own = () => false, still = () => true }: RollupSince = {}): Promise<Rollup> {
     const { groupId, channelId, account, instanceId, model } = request
     const offered = () => this.deps.models.list().some((m) => m.instanceId === instanceId && m.model === model)
     // The signal is only looked at between calls: given to the service, it would end the client for every window.
     const live = () => {
       if (signal.aborted || this.deps.owner() !== account) throw refusal('unavailable')
+      if (!still()) throw refusal('withdrawn')
     }
     live()
-    if (!offered()) throw refusal('unsupported')
+    if (!offered()) throw refusal('model_unavailable')
     await this.access(request, live)
     const page = await this.read(groupId, channelId, after, live)
     const { info } = await this.access(request, live)
-    const lines = linesOf(page.messages, info, skip)
+    const lines = linesOf(page.messages, info, own)
     if (!lines.length) return { nothing: true, through: page.through }
-    if (!offered()) throw refusal('unsupported')
-    const text = (await this.deps.models.summarize({ instanceId, model }, lines, signal)).trim()
-    live()
+    if (!offered()) throw refusal('model_unavailable')
+    const text = withoutMentions(await this.written({ instanceId, model }, lines, signal, live), info).trim()
     await this.access(request, live)
-    if (!isGroupMessageText(text)) throw refusal('unavailable')
+    if (!isGroupMessageText(text)) throw refusal('model_failed')
     return { text, through: page.through, messages: lines.length, ...(page.partial ? { partial: true as const } : {}) }
+  }
+
+  private async written(route: ResponderModel, lines: readonly RollupLine[], signal: AbortSignal, live: () => void): Promise<string> {
+    let text: string
+    try {
+      text = await this.deps.models.summarize(route, lines, signal)
+    } catch (error) {
+      live()
+      console.warn('[groups] a rollup could not be written', { code: (error as { code?: unknown } | null)?.code ?? 'unknown' })
+      throw refusal('model_failed')
+    }
+    live()
+    return text
   }
 
   /** The person's place there now, from one revision of the Group. */
@@ -76,7 +90,7 @@ export class ChannelRollups {
 
   /** The newest messages after `after`, oldest first, as many as fit. */
   private async read(groupId: string, channelId: string, after: string, live: () => void) {
-    const since = BigInt(after)
+    let since = BigInt(after)
     const messages: GroupPage['messages'] = []
     let through: string | undefined
     let before = NEWEST
@@ -85,8 +99,8 @@ export class ChannelRollups {
       const page = await this.deps.groups.call('groups.history', { groupId, channelId, before, includeMeta: true })
       live()
       through ??= page.head
-      // A server restored from a backup: what was covered before says nothing about it.
-      if (BigInt(through) < since) throw refusal('cannot_check')
+      // A server restored from a backup: what was covered before says nothing about it, so this starts over.
+      if (BigInt(through) < since) since = 0n
       for (const message of [...page.messages].reverse()) {
         if (BigInt(message.sequence) <= since) return { messages, through }
         bytes += Buffer.byteLength(message.text)
@@ -100,11 +114,11 @@ export class ChannelRollups {
   }
 }
 
-function linesOf(messages: GroupPage['messages'], info: GroupInfo, skip: readonly string[]): RollupLine[] {
+function linesOf(messages: GroupPage['messages'], info: GroupInfo, own: (text: string) => boolean): RollupLine[] {
   const people = new Map(info.members.map((m) => [m.memberId, m.name]))
   const bots = new Map(info.bots.map((b) => [b.botId, b.name]))
   return messages
-    .filter((m) => !skip.includes(m.messageId) && !CONTROL.test(m.text))
+    .filter((m) => !own(m.text) && !CONTROL.test(m.text))
     .map(({ botId, memberId, text }) =>
       botId ? { from: bots.get(botId) ?? 'Former bot', bot: true, text } : { from: people.get(memberId) ?? 'Former member', text }
     )

@@ -187,6 +187,8 @@ import { GroupResponders } from './groups/bots/GroupResponders'
 import { responderModels } from './groups/bots/responderModel'
 import { ChannelRollups } from './groups/rollups/ChannelRollups'
 import { rollupReply } from './groups/rollups/rollupModel'
+import { ScheduledRollups } from './groups/rollups/ScheduledRollups'
+import { createSecretCodec } from './providers/secretCodec'
 import { ChannelSchedules } from './groups/schedules/ChannelSchedules'
 import { GroupsMark } from './groups/groupsMark'
 import { GroupMessageCache } from './groups/messageCache'
@@ -2101,7 +2103,13 @@ export class MmsProfileServices {
       groups: this.groups,
       jobs: this.scheduled.channels,
       owner: groupsOwnerNow,
-      rights: (groupId) => this.groups.responderRights(groupId)
+      rights: (groupId) => this.groups.responderRights(groupId),
+      rollups: new ScheduledRollups({
+        rollups: this.channelRollups,
+        label: ({ instanceId, model }) => rollupModels.list().find((m) => m.instanceId === instanceId && m.model === model)?.label,
+        root: join(this.homeDir, 'groups', 'rollups'),
+        codec: createSecretCodec
+      })
     })
     this.scheduled.setChannelRunner(this.channelSchedules)
     // A remembered owner is enough to hold an unsent draft, but starting a public reply also
@@ -3463,6 +3471,7 @@ export class MmsProfileServices {
     // the relay.
     this.speechRelay.shutdown()
     this.groupResponders?.stop()
+    this.channelSchedules?.stop()
     this.voiceLearning.stop()
     this.browserHostInstance?.shutdown()
     this.mcpManager.beginShutdown()
