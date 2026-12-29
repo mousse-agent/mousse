@@ -1,6 +1,6 @@
 import type { AbilityResource, BotRights, GroupRoles } from '../../../shared/groupPermissions'
 import { DomainRpcError, type BridgeCaller } from '../../protocol/domainRegistry'
-import { GroupPersonalBots, personalBotStore } from '../abilities/personal'
+import { GroupPersonalBots, personalBotStore, type BotAnswersLookup } from '../abilities/personal'
 import { nativePersonal, readPlacement, type NativePersonalSession } from './nativePersonal'
 import { phoneAuthority, phoneJournal, phoneOutcome, type PhoneEvidence } from './phoneAuthority'
 import { phoneRequest } from './phoneRequests'
@@ -18,6 +18,7 @@ export const phoneOps = ['groups.personal.phone.reserve', 'groups.personal.phone
 export type PersonalOp = typeof admissionOps[number] | typeof phoneOps[number] | 'groups.rights.read' | 'groups.rights.save' |
   'groups.owner.tools.observe'
 export type PersonalProfile = Pick<PersonalManagementPort, 'chat'> & Pick<NativePersonalSession, 'choices'> & {
+  botAnswers?: BotAnswersLookup
   drafts?: ReturnType<typeof import('./approvalDraftWorker').profileDrafts>
   admitted?(binding: PersonalBinding): Promise<void>
   calendarOwner?: CalendarOwner
@@ -213,7 +214,7 @@ export async function livePersonal(live: Live, profile: PersonalProfile) {
     }
   })
   const port: PersonalManagementPort = {
-    profileId, groupId, memberId, stay, lifetime, methods, chat: profile.chat, stream,
+    profileId, groupId, memberId, stay, lifetime, methods, chat: profile.chat, stream, botAnswers: profile.botAnswers,
     async classify(botId, signal) {
       const row = await call('groups.rights.read', { groupId, botId }, signal)
       check(row.groupId === groupId && row.botId === botId && typeof row.personal === 'boolean')
@@ -352,7 +353,7 @@ export async function livePersonal(live: Live, profile: PersonalProfile) {
       return result
     }
     live.track?.(peer.lifetime, auth.binding, auth.deviceId)
-    const catalogue = () => personalBotStore(profile.chat, stream).list(groupId)
+    const catalogue = () => personalBotStore(profile.chat, stream, profile.botAnswers).list(groupId)
     return computerPersonalRequest({
       caller: peer.caller, agent: peer.agent, evidence, botAllowed, lifetime: signal, catalogue,
       call: journalCall,

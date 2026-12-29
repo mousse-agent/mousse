@@ -139,7 +139,7 @@ export async function computerPersonalRequest(
       const snapshot = await connection.catalogue().catch(() => unavailable())
       auth.check()
       verifyCatalogue(auth, snapshot)
-      const choices = GroupPersonalBots.choices(snapshot, auth.groupId)
+      const choices = GroupPersonalBots.choices(snapshot, auth.groupId, { includeAnswers: true })
       // Keep B's per-device groupId and local installation account labels off the wire.
       const { groupId: _localGroupId, ...template } = choices.template
       for (const ability of template.abilities)
