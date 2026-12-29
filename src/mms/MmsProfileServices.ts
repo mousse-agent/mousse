@@ -185,6 +185,7 @@ import { bindCalendarWorker } from './groups/runtime/calendarWorker'
 import { digest as groupChoiceDigest } from './groups/abilities/inputs'
 import { GroupResponders } from './groups/bots/GroupResponders'
 import { responderModels } from './groups/bots/responderModel'
+import { ChannelSchedules } from './groups/schedules/ChannelSchedules'
 import { GroupsMark } from './groups/groupsMark'
 import { GroupMessageCache } from './groups/messageCache'
 import { MessageVault } from './groups/messageVault'
@@ -474,6 +475,7 @@ export class MmsProfileServices {
   private updateRolloutsInstance?: UpdateRollouts
   readonly groups: GroupService
   readonly groupResponders: GroupResponders
+  readonly channelSchedules: ChannelSchedules
   /** What an earlier version kept of its Group bots' replies (`savedReplies.ts`). */
   private readonly groupBotReplies: ReturnType<typeof fileBridgeStore>
   /** Groups this profile created on Mousse Plus (issue #3287). */
@@ -2002,7 +2004,10 @@ export class MmsProfileServices {
     )
     const spacesTransport = engineSpacesTransport(this.netEngine)
     this.groups = new GroupService(this.profileId, this.homeDir, (reason) => {
-      if (reason === 'list' && this.started && !this.requests.stopping) this.groupResponders.wake()
+      if (reason === 'list' && this.started && !this.requests.stopping) {
+        this.groupResponders.wake()
+        this.scheduled.channels.ready()
+      }
       this.events.emit({
         channel: 'protocol:event',
         data: { type: 'ui.notify', data: { kind: 'groups.changed', reason, profileId: this.profileId } }
@@ -2077,6 +2082,19 @@ export class MmsProfileServices {
       () => this.groupsMark.moved()
     )
     const managedHosted = this.managedHosted
+    const groupsOwnerNow = () => {
+      if (this.requests.stopping) return undefined
+      const owner = managedHosted.groupsOwner()
+      const current = spacesTransport.linked() ? spacesTransport.account() : 'local'
+      return current === owner ? owner : undefined
+    }
+    this.channelSchedules = new ChannelSchedules({
+      groups: this.groups,
+      jobs: this.scheduled.channels,
+      owner: groupsOwnerNow,
+      rights: (groupId) => this.groups.responderRights(groupId)
+    })
+    this.scheduled.setChannelRunner(this.channelSchedules)
     // A remembered owner is enough to hold an unsent draft, but starting a public reply also
     // requires the live sign-in to agree. Nothing from the retired personal bridge is loaded.
     this.groupResponders = new GroupResponders({
@@ -2104,12 +2122,7 @@ export class MmsProfileServices {
         if (session.still()) return proof
         return undefined
       },
-      owner: () => {
-        if (this.requests.stopping) return undefined
-        const owner = managedHosted.groupsOwner()
-        const current = spacesTransport.linked() ? spacesTransport.account() : 'local'
-        return current === owner ? owner : undefined
-      }
+      owner: groupsOwnerNow
     })
     const offPermissions = this.groups.subscribePrivate(({ groupId, what }) => {
       if (what === 'roles' || what === 'rights') this.groupResponders.permissionsChanged(groupId)
@@ -2118,8 +2131,10 @@ export class MmsProfileServices {
       this.groupResponders.stop()
       groupMessages.setAccount(linked ? account : null)
       void managedHosted.onLinkChanged(gen, linked, account).then(() => {
-        if (this.started && !this.requests.stopping && this.netEngine.plus.generation() === gen)
+        if (this.started && !this.requests.stopping && this.netEngine.plus.generation() === gen) {
           this.groupResponders.start()
+          this.scheduled.channels.ready()
+        }
       }).catch(() => console.warn('[groups] bot replies paused after an account change'))
     })
     const offGroups = this.netEngine.plus.onGroups((heard) => managedHosted.heardFromPlus(heard))
@@ -4137,6 +4152,7 @@ export class MmsProfileServices {
     this.requests.assertAccepting()
     this.started = true
     this.groupResponders.start()
+    this.scheduled.channels.ready()
     // Threads that expired, also while the daemon was not running, are deleted once the start's own request
     // ended (a delete waits for the profile to be idle). Until then no turn starts in them: the orchestrator refuses.
     this.threadExpiry.start()
@@ -4384,6 +4400,7 @@ export class MmsProfileServices {
   /** This profile deleted or left that Group. */
   groupLeft(groupId: string): void {
     this.groupResponders.left(groupId)
+    this.channelSchedules.left(groupId)
     this.managedHosted?.left(groupId)
   }
 
