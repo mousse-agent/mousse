@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import type { PrivateDraft, PrivateDraftBody, PrivateDraftEdit } from '../../shared/groupPrivateDrafts'
 import { groupMessageTooLong } from '../../shared/groups'
-import { channelBots, draftMentions, draftText, draftTo, type GroupDraft, type GroupMention } from '../components/groups/groupMentions'
+import { channelBots, draftMentions, draftReply, draftText, draftTo, sentText, type GroupDraft, type GroupMention } from '../components/groups/groupMentions'
 import { isRefusal, onPermissionsForgotten, permissionCall, permissionsChanged, showPermission } from './groupPermissions'
 import type { GroupView } from './groupsStore'
 import type { ProfileChat } from './profileGroups'
@@ -59,7 +59,8 @@ function bodyOf(key: string, draft: GroupDraft | undefined): PrivateDraftBody | 
   const { place } = whereOf(key)
   if (draft === undefined) return null
   const to = draftTo(draft)
-  const text = draftText(draft)
+  // Another device knows no pill of this one: it gets the words they stand for.
+  const text = draftText(draft).trim() ? sentText(draftText(draft), draftReply(draft)) : ''
   if ((place === undefined && !to) || !text.trim() || groupMessageTooLong(text)) return null
   return {
     locked: true,

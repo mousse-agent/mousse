@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { createStore } from 'zustand/vanilla'
 import { joinGroupHistory, type GroupHistory } from '../../shared/groupHistory'
-import { GROUP_CACHED, GROUP_CHAT_METHODS, GROUP_SENT_IDS, GROUP_TRANSFER_METHODS, GROUP_TRUST_METHODS, isGroupMessageText } from '../../shared/groups'
+import { GROUP_CACHED, GROUP_CHAT_METHODS, GROUP_SENT_IDS, GROUP_TRANSFER_METHODS, GROUP_TRUST_METHODS } from '../../shared/groups'
 import type {
   GroupCachedInput,
   GroupCachedReply,
@@ -36,7 +36,8 @@ import { useGroupsStore, type GroupsState, type GroupView, summaryOf } from './g
 import { afterRevision, otherGroups } from './otherGroups'
 import { passes, readRetry, type ReadRetry } from './groupReads'
 import {
-  afterSave, channelBots, draftText, draftTo, editDraft, joinDrafts, lockDraft, MAX_MENTIONS, selectedIds, type GroupDraft, type GroupEdit
+  afterSave, canSendText, channelBots, draftReply, draftText, draftTo, editDraft, joinDrafts, lockDraft, MAX_MENTIONS, replyDraft, selectedIds, sentText,
+  type GroupDraft, type GroupEdit, type GroupReply
 } from '../components/groups/groupMentions'
 import type { PrivateWith } from '../../shared/groupPermissions'
 import { showToast } from '../components/ui/Toast'
@@ -417,7 +418,7 @@ function conversation(
     },
     restore,
     privateKey,
-    /** `place`: of a private conversation. Emptying a box leaves its lock as it is. */
+    /** `place`: of a private conversation. Emptying a box leaves its lock and its reply as they are. */
     edit(view: GroupView, text: string, edit?: GroupEdit, place?: string) {
       const id = place === undefined ? key(view) : privateKey(view, place)
       if (
@@ -426,7 +427,14 @@ function conversation(
       )
         return
       const before = store.getState().drafts.get(id)
-      this.setDraft(id, text || draftTo(before) ? editDraft(view, before ?? '', text, edit) : '')
+      this.setDraft(id, text || draftTo(before) || draftReply(before) ? editDraft(view, before ?? '', text, edit) : '')
+      say(id)
+    },
+    /** Makes what is in the channel's box a reply to this message, or no reply. */
+    reply(view: GroupView, to: GroupReply | undefined) {
+      if (!current(view) || (view.channel.adminsOnly && view.group.role === 'member')) return
+      const id = key(view)
+      this.setDraft(id, replyDraft(store.getState().drafts.get(id) ?? '', to))
       say(id)
     },
     /** `kept`: it comes from what is kept of this person's drafts, so there is nothing to keep. */
@@ -696,21 +704,22 @@ function conversation(
      */
     async send(view: GroupView, text: string, anyway = false) {
       const { group, channel } = view
-      if (!current(view) || (channel.adminsOnly && group.role === 'member') || !isGroupMessageText(text)) return
+      if (!current(view) || (channel.adminsOnly && group.role === 'member')) return
       const id = key(view)
       // Pressed twice, or while the last one is still being saved.
       if (saving.has(id)) return
       const draft = store.getState().drafts.get(id) ?? text
       // Behind the lock: it goes to its own readers, never to the channel (`privateConversations`).
-      if (draftText(draft) !== text || draftTo(draft)) return
+      if (draftText(draft) !== text || draftTo(draft) || !canSendText(text, draftReply(draft))) return
+      const words = sentText(text, draftReply(draft))
       const mentions = typeof draft === 'string' ? [] : [...selectedIds(draft, channelBots(view))].sort()
       if (mentions.length > MAX_MENTIONS) return
       const before = tried.get(id)?.input
-      const input: GroupSend = before?.text === text && before.mentions.join() === mentions.join() ? before : {
+      const input: GroupSend = before?.text === words && before.mentions.join() === mentions.join() ? before : {
         groupId: group.groupId,
         channelId: channel.channelId,
         clientMessageId: messageId(),
-        text,
+        text: words,
         mentions,
         ...(recovers() ? { createdAt: Date.now() } : {})
       }
