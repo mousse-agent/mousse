@@ -1,8 +1,11 @@
 import { expect, it, vi } from 'vitest'
 import { newId, type NodeId } from '../../../src/shared/net'
+import { GroupService } from '../../../src/mms/groups/GroupService'
+import { DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
 import { admissionOps, livePersonal, phoneOps, type PersonalOp } from '../../../src/mms/groups/runtime/livePersonal'
 import { PhoneReviews } from '../../../src/mms/groups/runtime/phoneReviews'
 import { personalManagement } from '../../../src/mms/groups/runtime/personalManagement'
+import { groupPermissionSource } from '../../../src/mms/groups/runtime/source'
 
 const groupId = 'a'.repeat(32), memberId = 'b'.repeat(32), botId = 'c'.repeat(32)
 const nativeSnapshot = 'd'.repeat(64)
@@ -207,3 +210,97 @@ it('starts the responder and forwards placement on add, and accepts off skills a
   expect(rights.skills).toEqual([{ id: 'plan', on: false, name: 'Plan' }])
   expect(rights.abilities[1]).toMatchObject({ abilityId: 'free_busy', scope: [] })
 })
+
+it.each(['rights-revoked', 'other-owner', 'authorized-committed', 'persistent-denial'] as const)(
+  'revalidates through real livePersonal and nativePersonal after a masked access_denied (%s)',
+  async scenario => {
+    const service = new GroupService('p', 'home', vi.fn())
+    const watch = {}
+    const methods = [...admissionOps, 'groups.rights.read', 'groups.rights.save'] as const
+    const skill = { id: 'plan', name: 'Plan', version: '1', text: 'Local skill' }
+    const roster = { groupId, owner: memberId, groupOwner: botId, roles: [], rolesVersion: 4, current: true,
+      members: [{ memberId, stay: memberId }, { memberId: botId, stay: botId }], joined: [], snapshotId: nativeSnapshot }
+    const runner = { channelId: input.channelId, mousseBotId: 'pip', opId: input.opId,
+      admission: { owner: memberId, name: 'Pip', about: input.about, skills: [{ id: 'plan', text: 'Local skill' }], grants: [] } }
+    const identity = (epoch = '4'.repeat(64)) => ({
+      profileId: '2'.repeat(32), ownerId: '3'.repeat(64), epoch, groupId, actor: { memberId, stay: memberId }
+    })
+    const admitted = vi.fn(async () => {})
+    const profile = {
+      admitted,
+      chat: { list: () => ({ bots: [{ id: 'pip', name: 'Pip', look: { colour: 'teal' as const, accessory: 'glasses' as const } }] }) },
+      choices: async () => ({ skills: [skill], calendars: [], enabled: ['answer' as const] })
+    }
+    const readers = [new AbortController(), new AbortController(), new AbortController()]
+    let s0Still = true
+    let committed = false
+    let addCalls = 0
+    let ownerCalls = 0
+    const makeSession = (still: () => boolean, rights = true) => ({
+      rights, roles: false, ownerTools: false, privateEnabled: true, draftWorker: false, calendarWorker: false,
+      methods: ['groups.rights.read', 'groups.rights.save'] as ('groups.rights.read' | 'groups.rights.save' |
+        'groups.rights.agree' | 'groups.receipts.list')[],
+      personal: ['groups.personal.list', 'groups.personal.add'] as ('groups.personal.list' | 'groups.personal.add')[],
+      personalOps: [...methods],
+      watch, still, call: vi.fn()
+    })
+    const makeSend = (ownerIndex: number) => async (op: PersonalOp, params: Record<string, unknown>): Promise<Record<string, unknown>> => {
+      switch (op) {
+        case 'groups.owner.session':
+          return identity(ownerIndex === 2 && scenario === 'other-owner' ? '9'.repeat(64) : '4'.repeat(64))
+        case 'groups.personal.list':
+          return roster
+        case 'groups.personal.add':
+          addCalls++
+          committed = true
+          s0Still = false
+          readers[0]!.abort()
+          throw new DomainRpcError('cannot_check', 'admission ended session')
+        case 'groups.personal.status':
+          if (ownerIndex === 0) return { state: 'absent' }
+          if (ownerIndex === 1) {
+            readers[1]!.abort()
+            throw new DomainRpcError('access_denied', 'revoked')
+          }
+          if (scenario === 'persistent-denial') throw new DomainRpcError('access_denied', 'revoked')
+          return committed ? { state: 'committed', botId } : { state: 'absent' }
+        case 'groups.rights.read':
+          return { groupId, botId, personal: true, canEdit: true, groupOwner: 'f'.repeat(32), set: true, version: 2,
+            about: input.about, agreements: [], rolesVersion: 4,
+            skills: [{ id: 'plan', on: true }], abilities: [{ abilityId: 'answer', kind: 'answer', version: 1, to: [] }],
+            ...(params.includeRunner ? { runner } : {}) }
+        default: throw Error(op)
+      }
+    }
+    const permissionSession = vi.spyOn(service, 'permissionSession')
+      .mockResolvedValueOnce(makeSession(() => s0Still))
+      .mockResolvedValueOnce(makeSession(() => true))
+      .mockResolvedValueOnce(makeSession(() => true, scenario !== 'rights-revoked'))
+    let readerIdx = 0
+    vi.spyOn(service, 'privateSession').mockImplementation(async () => ({
+      lifetime: readers[readerIdx++]!.signal, call: vi.fn()
+    }))
+    vi.spyOn(service, 'requestSession').mockResolvedValue(undefined)
+    vi.spyOn(service, 'liveOwner').mockImplementation(async (_g, session, lifetime) => {
+      const idx = ownerCalls++
+      return livePersonal({ profileId: 'p', groupId, methods, lifetime, send: makeSend(idx), current: session.still }, profile)
+    })
+    const source = groupPermissionSource(async () => service)
+    const handlers = await source.resolve('p', groupId)
+    const { snapshotId } = await handlers['groups.personal.list']!({ groupId })
+    const result = handlers['groups.personal.add']!({ ...input, snapshotId })
+    if (scenario === 'authorized-committed') {
+      await expect(result).resolves.toEqual({ botId })
+      expect(admitted).toHaveBeenCalledTimes(1)
+    } else if (scenario === 'persistent-denial') {
+      await expect(result).rejects.toMatchObject({ code: 'access_denied' })
+      expect(admitted).not.toHaveBeenCalled()
+    } else {
+      await expect(result).rejects.toMatchObject({ code: 'cannot_check' })
+      expect(admitted).not.toHaveBeenCalled()
+    }
+    expect(permissionSession).toHaveBeenCalledTimes(3)
+    expect(addCalls).toBe(1)
+    await service.close()
+  }
+)

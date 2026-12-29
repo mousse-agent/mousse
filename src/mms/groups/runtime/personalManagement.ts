@@ -256,6 +256,7 @@ export function personalManagement(profileId: string, groupId: string, port: Per
       } catch (error) {
         // PrivateSessions shares one reader lifetime per Group, so a concurrent
         // reader invalidation can abort period while next.still() stays true.
+        // Safe to retry: renew re-checks watch/rights/methods/owner, live(), and classify() before returning added.
         const ended = !reader.still() || period.aborted
         if (request.aborted || !ended ||
             (error instanceof DomainRpcError && error.code !== 'cannot_check' && error.code !== 'unavailable' && error.code !== 'withdrawn'))
