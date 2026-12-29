@@ -100,7 +100,9 @@ describe('the rows', () => {
   it('puts where it waits for the person after what is done, before what is left', () => {
     const steps = [{ text: 'Found it', state: 'done' as const }, { text: 'Delete it', state: 'todo' as const }]
     expect(shownSteps(run({ jobId: 'a', steps, items: question() })).map((step) => step.state)).toEqual(['done', 'ask', 'todo'])
-    expect(shownSteps(run({ jobId: 'a', steps, state: 'running', endedAt: undefined })).map((step) => step.state)).toEqual(['done', 'doing', 'todo'])
+    // With no steps to stand among, the line above says it.
+    expect(shownSteps(run({ jobId: 'a', items: question() }))).toEqual([])
+    expect(runLine(run({ jobId: 'a', state: 'running', endedAt: undefined, summary: undefined, items: question() }))).toBe('Waiting for you')
   })
 })
 
@@ -234,11 +236,24 @@ describe('the mailbox', () => {
     expect(steps()).toEqual([['doing', 'Build the app'], ['todo', 'Run the tests']])
     await tell([{ ...live, steps: [{ text: 'Built the app', state: 'done' }, { text: 'Run the tests', state: 'doing' }] }])
     expect(steps()).toEqual([['done', 'Built the app'], ['doing', 'Run the tests']])
-    expect(text('[data-testid="mail-result"]')).toBe('Run the tests')
+    expect(text('[data-testid="mail-result"]')).toBe('Working')
+    expect(row('tests')?.textContent).toContain('Run the tests')
     service.answers[live.id] = { messageId: 'm1', text: 'It waits a fixed 200 ms.' }
     await tell([{ ...live, state: 'done', endedAt: ago(0), level: 'look', summary: '1 flaky test', steps: [{ text: 'Built the app', state: 'done' }, { text: '1 test failed', state: 'done' }] }])
     expect(text('[data-testid="mail-result"]')).toBe('1 flaky test')
     expect($$('[data-testid="mail-steps"] > li')[1]!.querySelector('[data-testid="mail-answer"]')?.textContent).toContain('It waits a fixed 200 ms.')
+  })
+
+  it('says a run without steps is working once beside its row, and lists only its other runs', async () => {
+    const live = run({ jobId: 'retry', state: 'running', endedAt: undefined, summary: undefined })
+    const before = run({ jobId: 'retry', summary: 'No Mac yet', seenAt })
+    // Its automation is gone: it made itself end after this run.
+    await mount([live, before], [])
+    expect(text('.mail-about')).toBe('Won’t run again')
+    expect($('[data-testid="mail-steps"]')).toBeNull()
+    expect($$('[data-testid="mail-run-row"]').map((entry) => entry.querySelector('span:last-of-type')?.textContent)).toEqual(['No Mac yet'])
+    await click($('[data-testid="mail-run-row"]'))
+    expect($$('[data-testid="mail-run-row"]')).toHaveLength(2)
   })
 
   it('sends a suggested answer to the run\'s thread as the person\'s words', async () => {
@@ -258,7 +273,7 @@ describe('the mailbox', () => {
     // The scheduler starts it after it answered the press.
     const started = run({ jobId: 'disk', state: 'running', endedAt: undefined, summary: undefined, number: 2000, steps: [{ text: 'Look at the disk', state: 'doing' }] })
     await tell([started, asked])
-    expect(text('[data-testid="mail-result"]')).toBe('Look at the disk')
+    expect(text('.mail-step-text')).toBe('Look at the disk')
     // Its row stays with what waits, and it can't be started twice.
     expect($('[data-group="new"] [data-id="disk"]')).not.toBeNull()
     expect($<HTMLButtonElement>('[data-testid="mail-run-now"]')?.disabled).toBe(true)
@@ -324,7 +339,7 @@ describe('the mailbox', () => {
     await act(async () => { reading = refreshInbox() })
     service.inbox = inboxOf([{ ...live, steps: [{ text: 'Build the app', state: 'doing' }] }])
     await act(async () => { changed!(); release(); await reading })
-    expect(text('[data-testid="mail-result"]')).toBe('Build the app')
+    expect(text('.mail-step-text')).toBe('Build the app')
   })
 
   it('says which computer another computer\'s run was on, answers it by its qualified id, and which one needs an update', async () => {

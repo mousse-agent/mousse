@@ -7,13 +7,39 @@ import { useBotsStore } from '../../stores/botsStore'
 /** About's prompt section. */
 export const BOT_PROMPT_ID = 'bot-about-prompt'
 
+/** A bot's prompt in About: its description, which Edit changes and Reset puts back to the words before the first edit. */
+export function BotPrompt({ bot }: { bot: BotSummary }) {
+  return <PromptEditor
+    name={bot.name}
+    text={bot.description}
+    max={MAX_BOT_DESCRIPTION_CHARS}
+    edited={bot.promptEdited}
+    onSave={(text) => useBotsStore.getState().setPrompt(bot.id, text)}
+    onReset={() => useBotsStore.getState().setPrompt(bot.id, null)}
+  />
+}
+
 /**
- * The bot's prompt in About: the owner's words on what it does and how it talks (its description), read as a profile
+ * A bot's prompt, for a personal bot and a Group's: the owner's words on what it does and how it talks, read as a profile
  * section: line breaks kept, a long prompt folded to a few lines with Show more. Edit opens it in place, in the same card:
  * Save applies from its next message, Cancel (or Escape) leaves it as it was, Reset to default puts back the words from
- * before the owner's first edit (offered once they edited it). A failed save keeps the editor open with why.
+ * before the owner's first edit (offered where there is a default, once they edited it). A failed save keeps the editor
+ * open with why.
  */
-export function BotPrompt({ bot }: { bot: BotSummary }) {
+export function PromptEditor({ name, text: saved, max, empty, edited, locked = false, saveLabel = 'Save', onSave, onReset }: {
+  name: string
+  text: string
+  max: number
+  /** Said in place of no words. Without it a bot must have some, so none can't be saved. */
+  empty?: string
+  edited?: boolean
+  /** Nothing can be changed now: Edit and Save wait. What is being written stays. */
+  locked?: boolean
+  saveLabel?: string
+  /** Why it was not saved, or nothing. */
+  onSave: (text: string) => Promise<string | null | undefined>
+  onReset?: () => Promise<string | null | undefined>
+}) {
   const [draft, setDraft] = useState<string | null>(null)
   const [busy, setBusy] = useState<'save' | 'reset' | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -32,7 +58,7 @@ export function BotPrompt({ bot }: { bot: BotSummary }) {
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure)
     observer?.observe(element)
     return () => observer?.disconnect()
-  }, [bot.description, open, editing])
+  }, [saved, open, editing])
 
   // The field grows with what is in it, up to the card's limit (then it scrolls).
   useLayoutEffect(() => {
@@ -44,7 +70,7 @@ export function BotPrompt({ bot }: { bot: BotSummary }) {
 
   const start = () => {
     setError(null)
-    setDraft(bot.description)
+    setDraft(saved)
     requestAnimationFrame(() => {
       const element = field.current
       if (!element) return
@@ -53,10 +79,10 @@ export function BotPrompt({ bot }: { bot: BotSummary }) {
     })
   }
   const close = () => { setDraft(null); setError(null); setBusy(null) }
-  const send = async (description: string | null, kind: 'save' | 'reset') => {
+  const send = async (work: () => Promise<string | null | undefined>, kind: 'save' | 'reset') => {
     setBusy(kind)
     setError(null)
-    const failed = await useBotsStore.getState().setPrompt(bot.id, description)
+    const failed = await work()
     if (failed) {
       setBusy(null)
       setError(failed)
@@ -66,15 +92,15 @@ export function BotPrompt({ bot }: { bot: BotSummary }) {
   }
 
   const text = draft?.trim() ?? ''
-  const tooLong = (draft?.length ?? 0) > MAX_BOT_DESCRIPTION_CHARS
-  const canSave = editing && !busy && text.length > 0 && !tooLong && text !== bot.description.trim()
+  const tooLong = (draft?.length ?? 0) > max
+  const canSave = editing && !busy && !locked && (text.length > 0 || empty !== undefined) && !tooLong && text !== saved.trim()
 
   return <section className="bot-prompt" id={BOT_PROMPT_ID} aria-labelledby={`${BOT_PROMPT_ID}-label`}>
     <div className="bot-prompt-head">
       <h3 id={`${BOT_PROMPT_ID}-label`}>PROMPT</h3>
-      {bot.promptEdited && !editing ? <span className="bot-prompt-mark" title="You changed it. Edit to reset it.">Edited</span> : null}
+      {edited && !editing ? <span className="bot-prompt-mark" title="You changed it. Edit to reset it.">Edited</span> : null}
       {!editing
-        ? <button type="button" className="bot-prompt-edit" aria-label={`Edit ${bot.name}'s prompt`} title="What it does and how it talks" onClick={start}>
+        ? <button type="button" className="bot-prompt-edit" aria-label={`Edit ${name}'s prompt`} title="What it does and how it talks" disabled={locked} onClick={start}>
           <Pencil size={12} aria-hidden />Edit
         </button>
         : null}
@@ -85,7 +111,7 @@ export function BotPrompt({ bot }: { bot: BotSummary }) {
           <textarea
             ref={field}
             className="bot-prompt-field"
-            aria-label={`${bot.name}'s prompt`}
+            aria-label={`${name}'s prompt`}
             value={draft}
             rows={3}
             disabled={busy !== null}
@@ -93,13 +119,13 @@ export function BotPrompt({ bot }: { bot: BotSummary }) {
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close() }
-              if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && canSave) { event.preventDefault(); void send(text, 'save') }
+              if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && canSave) { event.preventDefault(); void send(() => onSave(text), 'save') }
             }}
           />
-          <div className={`bot-prompt-count${tooLong ? ' is-over' : ''}`} aria-live="polite">{draft.length} / {MAX_BOT_DESCRIPTION_CHARS}</div>
+          <div className={`bot-prompt-count${tooLong ? ' is-over' : ''}`} aria-live="polite">{draft.length} / {max}</div>
         </>
         : <>
-          <p ref={body} className={`bot-prompt-body${open ? '' : ' is-folded'}${folds && !open ? ' is-cut' : ''}`}>{bot.description}</p>
+          <p ref={body} className={`bot-prompt-body${open ? '' : ' is-folded'}${folds && !open ? ' is-cut' : ''}`}>{saved || empty}</p>
           {folds || open
             ? <button type="button" className="bot-prompt-more" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Show less' : 'Show more'}</button>
             : null}
@@ -107,15 +133,15 @@ export function BotPrompt({ bot }: { bot: BotSummary }) {
     </div>
     {editing
       ? <div className="bot-prompt-actions">
-        <button type="button" className="bot-prompt-reset" disabled={!bot.promptEdited || busy !== null}
-          title={bot.promptEdited ? 'Back to the words from before your first edit' : 'Already the default'}
-          onClick={() => void send(null, 'reset')}>
+        {onReset ? <button type="button" className="bot-prompt-reset" disabled={!edited || locked || busy !== null}
+          title={edited ? 'Back to the words from before your first edit' : 'Already the default'}
+          onClick={() => void send(onReset, 'reset')}>
           {busy === 'reset' ? <Loader2 size={12} className="chat-spin" aria-hidden /> : null}Reset to default
-        </button>
+        </button> : null}
         <span className="bot-prompt-spacer" />
         <button type="button" className="bot-ghost-button" disabled={busy !== null} onClick={close}>Cancel</button>
-        <button type="button" className="chat-primary-button" disabled={!canSave} title="Applies from its next message" onClick={() => void send(text, 'save')}>
-          {busy === 'save' ? <><Loader2 size={12} className="chat-spin" aria-hidden />Saving…</> : 'Save'}
+        <button type="button" className="chat-primary-button" disabled={!canSave} title="Applies from its next message" onClick={() => void send(() => onSave(text), 'save')}>
+          {busy === 'save' ? <><Loader2 size={12} className="chat-spin" aria-hidden />Saving…</> : saveLabel}
         </button>
       </div>
       : null}

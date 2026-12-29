@@ -1,16 +1,20 @@
 import { CHAT_CAPABILITY } from '../../../shared/chats'
-import type { ResponderCalls } from '../../../shared/groupResponders'
+import type { ResponderCalls, ResponderComputerCalls } from '../../../shared/groupResponders'
 import { DomainRpcError, type DomainHandlerRegistry } from '../../protocol/domainRegistry'
 import { validResponderInput } from '../validation'
 import { LargeReplies } from '../largeReplies'
 
+type Calls = Omit<ResponderCalls, 'groups.responders.save'> & ResponderComputerCalls
 type Methods = {
-  [M in keyof ResponderCalls]: (params: ResponderCalls[M][0]) => Promise<ResponderCalls[M][1]>
+  [M in keyof Calls]: (params: Calls[M][0]) => Promise<Calls[M][1]>
 }
 type ResponderService = {
   list: Methods['groups.responders.list']
   save: Methods['groups.responders.save']
   pause: Methods['groups.responders.pause']
+  choices: Methods['groups.responders.choices']
+  /** Left out while no other computer can run one. */
+  computers?: Methods['groups.responders.computers']
 }
 
 /** The local window can configure a bot. It cannot read the feed or author a reply. */
@@ -19,11 +23,11 @@ export function registerResponders(
   resolve: (profileId: string) => Promise<ResponderService>,
   large = new LargeReplies()
 ) {
-  function register<M extends keyof ResponderCalls>(
+  function register<M extends keyof Calls>(
     method: M,
-    call: (service: ResponderService, params: ResponderCalls[M][0]) => Promise<ResponderCalls[M][1]>
+    call: (service: ResponderService, params: Calls[M][0]) => Promise<Calls[M][1]>
   ) {
-    domains.register<ResponderCalls[M][0]>({
+    domains.register<Calls[M][0]>({
       method,
       scope: 'profile',
       capability: CHAT_CAPABILITY,
@@ -58,4 +62,6 @@ export function registerResponders(
   register('groups.responders.list', (service, params) => service.list(params))
   register('groups.responders.save', (service, params) => service.save(params))
   register('groups.responders.pause', (service, params) => service.pause(params))
+  register('groups.responders.choices', (service, params) => service.choices(params))
+  register('groups.responders.computers', async (service, params) => (await service.computers?.(params)) ?? { computers: [] })
 }

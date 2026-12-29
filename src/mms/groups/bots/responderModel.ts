@@ -1,5 +1,7 @@
 import type { ResponderModel, ResponderSettings } from '../../../shared/groupResponders'
 import { isGroupMessageText } from '../../../shared/groups'
+import { legacyProviderForInstance, type ProviderDriverKind } from '../../../shared/providerInstances'
+import type { LlmProviderOption } from '../../../shared/settings'
 import type { ChatImageAttachment } from '../../../shared/types'
 import type { Harness } from '../../harness/gateway'
 import { DomainRpcError } from '../../protocol/domainRegistry'
@@ -7,6 +9,8 @@ import { DomainRpcError } from '../../protocol/domainRegistry'
 /** A public reply has no conversation, private context or tools. Recheck the route at dispatch. */
 export interface ResponderModels {
   list(): (ResponderModel & { label: string })[]
+  /** The same models, each entry's together, for the model picker. */
+  providers?(): LlmProviderOption[]
   /** Whether the model takes these pictures with a question. */
   pictures?(settings: Pick<ResponderSettings, 'instanceId' | 'model'>, images: readonly ChatImageAttachment[]): boolean
   reply(settings: ResponderSettings, text: string, signal: AbortSignal, images?: readonly ChatImageAttachment[]): Promise<string>
@@ -26,6 +30,11 @@ export function responderModels(harness: Pick<Harness, 'titleListing' | 'oneShot
   )
   return {
     list,
+    providers: () => harness.titleListing().entries.flatMap(({ instanceId, driver, label, models }) => {
+      const held = models.filter((m) => m.state === 'held').map((m) => ({ id: m.id, label: m.label }))
+      const id = legacyProviderForInstance(instanceId, { driver: driver as ProviderDriverKind }) ?? instanceId
+      return held.length ? [{ id, instanceId, label, models: held }] : []
+    }),
     pictures: ({ instanceId, model }, images) => harness.supportsOneShotImages?.(instanceId, model, images) === true,
     async reply({ instanceId, model, name, instructions }, text, signal, images) {
       if (signal.aborted || !list().some((m) => m.instanceId === instanceId && m.model === model))

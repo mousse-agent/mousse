@@ -1786,6 +1786,8 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
       'groups.responders.list',
       'groups.responders.save',
       'groups.responders.pause',
+      'groups.responders.computers',
+      'groups.responders.choices',
       'groups.bots.remove',
       'groups.bots.pending'
     ],

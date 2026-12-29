@@ -1,6 +1,6 @@
-import { Fragment, useCallback, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
-  Activity, Automations, Bell, BookOpen, BrainMemory, BrowserTab, ChevronLeft, ChevronRight, CircleGauge, Clock, Coins, Cpu, ExternalLink, FileText, Folder,
+  Activity, Automations, Bell, BookOpen, BrainMemory, BrowserTab, ChevronRight, CircleGauge, Clock, Coins, Cpu, ExternalLink, FileText, Folder,
   FolderSearch, GitPullRequest, Globe, Laptop, Lock, MessagesSquare, Monitor, Palette, Pause, Pencil, Play, Plug, Search, ShieldCheck, Sparkles, Terminal, Trash2, X, Zap
 } from '../../lib/icons'
 import type { BotContextSummary, BotDetail, BotPermissionItem, BotReminderItem, BotRunItem, BotSummary, BotTurnUsageSummary } from '../../../shared/bots/personal/chat'
@@ -15,6 +15,7 @@ import { Switch } from '../settings/SettingsRow'
 import { RemoveButton } from '../settings/IconButtons'
 import { useAppStore } from '../../stores/appStore'
 import { errorText } from '../../services/personalBotsClient'
+import { AboutPage, NavRow, Row, type Icon } from './AgentSettingsParts'
 import { BotComputerSelect, BotModelRows } from './BotRunsOn'
 import { BotFace } from './face/BotFace'
 import { BotDeviceRows, useBotDevices } from './BotDevices'
@@ -30,10 +31,7 @@ import type { ExtensionManifest, ExtensionSummary } from '../../../shared/extens
 import { extensionErrorText, useExtensionsStore } from '../../stores/extensionsStore'
 import { Puzzle } from '../extensions/extensionIcons'
 import { statusLabel } from '../extensions/extensionUi'
-import '../../styles/settings.css'
 import '../extensions/extensionPanels.css'
-
-type Icon = ComponentType<{ size?: number; strokeWidth?: number; className?: string; 'aria-hidden'?: boolean }>
 
 /** About's Runs on section, which a bot's Pick a model scrolls to. */
 export const RUNS_ON_ID = 'bot-about-runs-on'
@@ -199,54 +197,6 @@ function BotExtensions({ botId }: { botId: string }) {
       {installed.map((summary) => <BotExtensionRow key={summary.record.extensionId} botId={botId} summary={summary} />)}
     </div>
   </>
-}
-
-/** One line of the panel's list, as Settings lists its pages: a tile in its own hue, its name, and what is in it now. */
-function NavRow({ icon: Glyph, hue, title, summary, testId, page, onOpen }: { icon: Icon; hue: number; title: string; summary?: ReactNode; testId?: string; page?: PageId; onOpen: () => void }) {
-  return <button type="button" className="bot-about-nav-row" data-testid={testId} data-about-page={page} {...(page ? {} : { 'aria-haspopup': 'dialog' as const })} onClick={onOpen}>
-    <span className="settings-nav-item-icon" data-hue={hue}><Glyph size={13} strokeWidth={1.8} aria-hidden /></span>
-    <span className="bot-about-nav-title">{title}</span>
-    {summary ? <span className="bot-about-nav-summary">{summary}</span> : null}
-    <ChevronRight size={14} aria-hidden className="bot-about-nav-chevron" />
-  </button>
-}
-
-/** A page of the panel: Back beside its title, and at most one action for the whole page. */
-function AboutPage({ id, action, onBack, children }: { id: PageId; action?: ReactNode; onBack: () => void; children: ReactNode }) {
-  const back = useRef<HTMLButtonElement>(null)
-  useEffect(() => { back.current?.focus({ preventScroll: true }) }, [])
-  return <section className="bot-about-page from-right" aria-labelledby={`bot-about-${id}`}>
-    <header className="bot-about-page-head">
-      <button ref={back} type="button" className="settings-icon-btn" aria-label="Back" title="Back" onClick={onBack}><ChevronLeft size={15} aria-hidden /></button>
-      <h2 id={`bot-about-${id}`}>{PAGE_TITLES[id]}</h2>
-      {action}
-    </header>
-    <div className="bot-about-scroll">{children}</div>
-  </section>
-}
-
-/** A row of a page, in Settings' row anatomy: an identifying glyph, title and line, then its controls. */
-function Row({ icon: Glyph, title, desc, status, children, className, titleTip, testId }: {
-  icon?: Icon
-  title: ReactNode
-  desc?: ReactNode
-  status?: { text: string; tone: 'ok' | 'warn' | 'bad' | 'quiet' }
-  children?: ReactNode
-  className?: string
-  titleTip?: string
-  testId?: string
-}) {
-  return <div className={`settings-item bot-about-item${className ? ` ${className}` : ''}`} data-testid={testId}>
-    {Glyph ? <div className="settings-item-lead" aria-hidden="true"><Glyph size={16} strokeWidth={1.6} /></div> : null}
-    <div className="settings-item-text">
-      <span className="settings-item-title" title={titleTip}>
-        {title}
-        {status ? <span className={`bot-about-status is-${status.tone}`}>{status.text}</span> : null}
-      </span>
-      {desc ? <span className="settings-item-desc">{desc}</span> : null}
-    </div>
-    {children ? <div className="settings-item-control">{children}</div> : null}
-  </div>
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -561,7 +511,7 @@ function BotAboutFull({ bot, inPanel }: { bot: BotSummary; inPanel: boolean }) {
 
   // A page whose last item went away (the only reminder, cancelled) gives way to the list.
   const shown = page === 'reminders' && !reminders.length ? null : page === 'devices' && !devices ? null : page
-  if (shown) return shell(<AboutPage key={shown} id={shown} onBack={back}
+  if (shown) return shell(<AboutPage key={shown} id={shown} title={PAGE_TITLES[shown]} onBack={back}
     action={shown === 'devices' && devices && devices.rows.some((row) => row.level === 'full')
       ? <button type="button" className="bot-about-page-action" disabled={devices.busy} onClick={() => devices.setAll(!devices.allOn)}>{devices.allOn ? 'All off' : 'All on'}</button>
       : undefined}>
