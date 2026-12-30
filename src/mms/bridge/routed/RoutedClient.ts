@@ -304,14 +304,15 @@ export class RoutedClient {
     return remoteCallWaiting('versions', () => held)
   }
 
-  /** The keys of a call that the owner's version of the row accepts; the first it does not know, or undefined. */
-  async unsupportedKey(
+  /** The keys of a call that the owner's version of the row accepts, asked over `session`; the first it does not know, or undefined. */
+  private async unsupportedKey(
     node: NodeId,
+    session: BridgeClient,
     method: string,
     row: RoutedRow,
     params: Record<string, unknown>
   ): Promise<{ outdated: boolean; key?: string }> {
-    const versions = await this.versions(node)
+    const versions = await this.versions(node, session)
     const version = versions?.[method]
     if (version === undefined) return { outdated: true }
     const known = new Set(routedKeysAt(row, version))
@@ -500,11 +501,11 @@ export class RoutedClient {
     const computer = this.deps.computer(node)
     let session = await this.sessionFor(node, computer, options.signal)
     const params = Object.fromEntries(Object.entries(given).filter(([, value]) => value !== undefined))
-    const supports = () => this.unsupportedKey(node, method, row, params)
+    const supports = () => this.unsupportedKey(node, session, method, row, params)
     let verdict = await this.guard(node, session, computer, () =>
       supports().catch((error: unknown) => {
         const lost = (isLinkLoss(error) || session.state() !== 'open') && !isUnresponsive(error)
-        if (!lost || this.deps.signal.aborted || options.signal?.aborted) throw error
+        if (!lost || this.deps.gone?.(node) || this.deps.signal.aborted || options.signal?.aborted) throw error
         return undefined
       })
     )
