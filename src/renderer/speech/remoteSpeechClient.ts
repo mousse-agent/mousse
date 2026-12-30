@@ -16,7 +16,7 @@ import {
   type SpeechRemoteProgressEvent
 } from '../../shared/speechRelay'
 import { RecordingSender, type SentWords } from '../../shared/recordingSender'
-import { creditHeard, trackAudioElementCues, type SpeakOptions } from '../readAloud/playback'
+import { creditHeard, keepSounding, trackAudioElementCues, type SpeakOptions } from '../readAloud/playback'
 import { projectSpansAcrossParts, type SpeechHighlightSpan, type SpeechPiece } from '../readAloud/speechText'
 import { base64ToBytes, bytesToBase64 } from '../speechRelay/audioEncoding'
 import { createLevelMeter } from './audioLevels'
@@ -605,11 +605,13 @@ export interface RemoteSpeakTuning {
 async function playRemoteSegments(
   node: string,
   nextSegment: (signal: AbortSignal) => Promise<RemoteSegment | null>,
-  options: SpeakOptions,
+  reading: SpeakOptions,
   { retryDelays = REMOTE_SPEAK_RETRY_DELAYS_MS, wait = sleep }: RemoteSpeakTuning
 ): Promise<void> {
   const asked = modelAskedOf(node, 'readAloud')
   const wished: NamedSpeechModel | undefined = asked && { model: asked.model, ...(asked.voice ? { voice: asked.voice } : {}) }
+  const broken = new AbortController()
+  const options = { ...reading, signal: AbortSignal.any([reading.signal, broken.signal]) }
   let started = false
   let playError: unknown = null
   // Ends the fetches of this reading however it ends, so no part is read on the other computer for nobody.
@@ -619,6 +621,7 @@ async function playRemoteSegments(
   const speakers = (): { context: AudioContext; node: AudioNode } => {
     if (output) return output
     const context = new AudioContext()
+    keepSounding(context, { onLost: (error) => broken.abort(error) })
     const meter = createLevelMeter(context)
     meter.analyser.connect(context.destination)
     options.onLevels(meter.levels)
@@ -707,6 +710,7 @@ async function playRemoteSegments(
   } finally {
     fetching.abort()
     if (output) void output.context.close().catch(() => undefined)
+    if (!reading.signal.aborted) broken.signal.throwIfAborted()
   }
 }
 
