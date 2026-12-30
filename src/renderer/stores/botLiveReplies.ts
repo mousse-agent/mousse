@@ -17,10 +17,10 @@ import { assistantDisplayText } from '../chat/adapters/mousseToUI'
  * the readers at most once per animation frame, and only the live bubble reads the text, so the chat around it never
  * renders for a token.
  *
- * What counts as the reply: the latest plain text of the chat's turn. Once its words show they stay until the turn's
- * next text takes their place or its message is posted: a step (a tool call) after them, or the owner writing again (a
- * steer, which reaches the turn through its runtime and cuts the words where they stood), never takes the chat back to
- * the typing dots. A new message in the turn's thread (its turn starting) ends it. A later message of the turn that is
+ * What counts as the reply: the latest plain text of the chat's turn. Once its words show they stay until their message is
+ * posted (at the turn's next step, or its end), or the turn's next text takes their place: a step (a tool call) after them,
+ * or the owner writing again (a steer, which reaches the turn through its runtime and cuts the words where they stood),
+ * never takes the chat back to the typing dots. A new message in the turn's thread (its turn starting) ends it. A later message of the turn that is
  * the silent marker, whole, leaves them: they are posted as its reply. In a turn that answers another bot it ends them,
  * as that turn posts nothing. A reply older than a bot message the chat already holds is never shown: it was posted
  * already.
@@ -100,11 +100,9 @@ const pendingOwnerReplies = new Map<string, { reply: LiveReply; timer: ReturnTyp
 /** The last replies, by bot, whose message was posted or that settled: a late update of one never shows it again. */
 const finished = new Map<string, string[]>()
 const FINISHED_KEPT = 8
-/** A tool call of a bot's chat turn, for voice chat's wait cues. Never shown in the chat. */
+/** A tool call of a bot's chat turn, for voice chat: it ends what is spoken so far. Never shown in the chat. */
 export interface BotLiveTool {
   rowId: string
-  /** The tool's name or row kind (`toolCueCategory` sorts it). */
-  name?: string
   /** The live reply message shown when it started: the tool comes after those words. */
   afterMessageId?: string
 }
@@ -161,8 +159,6 @@ interface ReplyNote {
   content: string
   hidden?: boolean
   timestamp?: string
-  /** A tool row's tool name, when the thread message names it. */
-  toolName?: string
   /** Whose step it is: a subagent's says nothing of the reply. */
   activity?: { parentId?: string }
 }
@@ -180,7 +176,7 @@ function noteTool(bot: BotSummary, message: ReplyNote): void {
   if (!entry || entry.activationId !== activationId) tools.set(bot.id, (entry = { activationId, rows: [] }))
   if (entry.rows.some((row) => row.rowId === message.id)) return
   const shown = held.get(bot.id) ?? replies.get(bot.id)
-  entry.rows.push({ rowId: message.id, name: message.toolName ?? message.kind, afterMessageId: shown?.messageId })
+  entry.rows.push({ rowId: message.id, afterMessageId: shown?.messageId })
   notify(bot.id)
 }
 
@@ -266,7 +262,7 @@ function schedule(): void {
 export function noteThreadMessage(threadId: string, message: ChatMessage | undefined, added: boolean): void {
   if (!message) return
   const bot = sources.bots().find((entry) => !entry.chat?.fromBot && entry.homeThreadId === threadId)
-  if (bot) noteReply(bot, { ...message, toolName: message.toolCall?.toolName }, added)
+  if (bot) noteReply(bot, message, added)
 }
 
 /**

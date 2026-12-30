@@ -58,6 +58,9 @@ export const BRIDGE_REMOTE_METHODS = {
   // The limits of each provider this computer's Usage page lists, with the account each belongs to as the provider
   // reports it (`deviceUsageLimits.ts`): shares left and resets, never a key, proxy, amount or path.
   'usage.limits': { capability: 'read', mutating: false },
+  // What a link in a message shows of its video, reel or post, read from its site by this computer: a phone never asks
+  // the site itself. Only links `previewLinkOf` takes are read.
+  'links.preview': { capability: 'read', mutating: false },
   // A thread's secret requests (`secret_request`), answered by the device's person as at a window here. The ledger
   // matches a retry of `answer` without its value (`remoteLedgerMatch`), so net.db keeps no trace of it.
   'secrets.requests.list': { capability: 'read', mutating: false },

@@ -4,7 +4,7 @@ import type { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { botItems } from '../../src/mms/bots/memory/items'
 import { createProfileBotMemory } from '../../src/mms/bots/memory/profileMemory'
 import { appToolRegistry, appTurn, fakeAppToolHost } from '../run/appToolsFixture'
-import { botFixture, createBot, finish, flush, start, type BotFixture } from './botFixture'
+import { botFixture, createBot, finish, flush, start, stepAfter, type BotFixture } from './botFixture'
 
 let f: BotFixture
 let botId: string
@@ -207,6 +207,21 @@ it.each([false, true])('keeps explicit work and later promises, without listing 
   await finish(f, turn.payload, 'completed', { text: "I'll draft the agenda next." })
   await flush()
   expect(listed()).toEqual([['Check the morning inbox', 'todo'], ["I'll draft the agenda next.", 'todo']])
+})
+
+// A step ran after the first, so what it was doing then is done. Nothing ran after the second.
+it.each([
+  ['before its last step', true, ["I'll draft the agenda tomorrow."]],
+  ['after its last step', false, ["I'll draft the agenda tomorrow.", "I'm adding the snack to your log."]]
+])('a reply said %s leaves open what is still to do', async (_when, before, left) => {
+  const text = "I'm adding the snack to your log. I'll draft the agenda tomorrow."
+  const { turn } = await chat('I had a banana.')
+  stepAfter(f, turn.payload.threadId, ['a1', before ? text : 'One moment.'])
+  // A turn beside this one reads the bot's replies meanwhile.
+  f.host.context!.afterReply!({ botId, activationId: 'act_beside' })
+  await finish(f, turn.payload, 'completed', before ? { text: '[SILENT]', messageId: 'a2' } : { text, messageId: 'a2' })
+  await flush()
+  expect(listed().map(([line]) => line).sort()).toEqual(left)
 })
 
 describe('a new promise beside work the same turn handed off', () => {

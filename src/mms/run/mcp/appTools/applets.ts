@@ -29,7 +29,8 @@ const PUBLISH_APPLET_ARGUMENTS = {
   description: Type.Optional(Type.String({ maxLength: 1000, description: 'Required for a new applet; a revision with edits keeps its description when omitted.' })),
   html: Type.Optional(Type.String({ description: 'Inline HTML. Omitted parts default to empty when creating a new applet.' })),
   css: Type.Optional(Type.String({ description: 'Inline CSS. Omitted parts default to empty when creating a new applet.' })),
-  js: Type.Optional(Type.String({ description: 'Inline JavaScript. Omitted parts default to empty when creating a new applet.' })),
+  // The page's own calls: a bot that calls the tool before loading it is shown these arguments, not the description.
+  js: Type.Optional(Type.String({ description: 'Inline JavaScript, with addEventListener (inline handlers are blocked). Omitted parts default to empty when creating a new applet. The page can\'t message you: on a click, window.mousseApplet.requestConversationInput(text) puts text in the message the person is writing, for them to send. window.mousseApplet.saveState(json) keeps what they did; read window.mousseApplet.state on load.' })),
   htmlPath: Type.Optional(Type.String({ description: "An HTML file in this thread's folder, instead of html." })),
   cssPath: Type.Optional(Type.String({ description: "A CSS file in this thread's folder, instead of css." })),
   jsPath: Type.Optional(Type.String({ description: "A JavaScript file in this thread's folder, instead of js." })),
@@ -48,7 +49,7 @@ const PUBLISH_APPLET_ARGUMENTS = {
 export const PUBLISH_APPLET_TOOL: Tool = {
   name: 'publish_applet',
   description:
-    'Publish a complete HTML/CSS/JS illustration or interactive dashboard in this thread. This stages presentation until the response completes; never performs workspace actions. Give each part inline (html, css, js) or as a file in this thread\'s folder (htmlPath, cssPath, jsPath); when the page is already on disk, prefer the path over retyping it. A part not given is empty. To revise a published applet, give its appletId and expectedRevision with edits (exact old_str/new_str replacements in its stored parts, read with read_applet) instead of resending the source; fields not given keep their values.',
+    'Publish a complete HTML/CSS/JS illustration or interactive dashboard in this thread. It shows right under your reply. Give each part inline (html, css, js) or as a file in this thread\'s folder (htmlPath, cssPath, jsPath); when the page is already on disk, prefer the path over retyping it. To revise a published applet, give its appletId and expectedRevision with edits (exact old_str/new_str replacements in its stored parts, read with read_applet) instead of resending the source; fields not given keep their values.',
   parameters: Type.Object(PUBLISH_APPLET_ARGUMENTS)
 }
 

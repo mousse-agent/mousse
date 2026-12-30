@@ -5,10 +5,16 @@ import { contextCompactionPoint } from '../../../shared/settings'
  * How long a bot's chat conversation may grow before it folds (docs/plans/bot-context.md §14). With chat epochs on, the
  * bot's home chat is one resumed runtime conversation per epoch: its first turn starts from a cleared context with the
  * base pack, every later turn appends a small delta and the owner's message, and the epoch ends (the next turn starts a
- * new one from the journal) when one of the rules in `chatEpochEnd` says so. It folds at the model window's own
- * compaction limit (`contextCompactionPoint`). The sizes come from what the runtime reported (`bot_turn_usage`), never
- * from a character count, when it reported anything.
+ * new one from the journal) when one of the rules in `chatEpochEnd` says so. It folds at `BOT_CHAT_FOLD_TOKENS`, or at
+ * the model window's own compaction limit (`contextCompactionPoint`) when that is lower. The sizes come from what the
+ * runtime reported (`bot_turn_usage`), never from a character count, when it reported anything.
  */
+
+/**
+ * The whole prompt (system text, tools and conversation) at which a bot's chat folds: a long conversation makes every
+ * reply slower. A new epoch starts far below it, because what its base carries is bounded (`BOT_CHAT_PACK_BUDGET`).
+ */
+export const BOT_CHAT_FOLD_TOKENS = 100_000
 
 /** The recent chat a new epoch's base carries verbatim, in tokens; older rows are in the chat summary. */
 export const BOT_CHAT_FOLD_TAIL_TOKENS = 4_000
@@ -16,21 +22,11 @@ export const BOT_CHAT_FOLD_TAIL_TOKENS = 4_000
  * From this share of the fold point the digest of the coming fold (the model-written summary, prepared in the
  * background) is asked for, so it is usually ready when the epoch folds. A fold never waits for it.
  */
-export const BOT_CHAT_DIGEST_LEAD = 0.9
+export const BOT_CHAT_DIGEST_LEAD = 0.8
 
-export interface BotContextBudget {
-  /** The whole prompt (system text, tools and conversation) at which the conversation folds; Infinity when unknown. */
-  foldAt: number
-}
-
-/**
- * The budget of a bot chat's epoch: folds at the model window's limit (`contextCompactionPoint`) once known,
- * or Infinity when the window is unknown.
- */
-export function contextBudget(input: { contextWindow?: number | null }): BotContextBudget {
-  const window = input.contextWindow && input.contextWindow > 0 ? input.contextWindow : undefined
-  const point = window ? contextCompactionPoint(window) : undefined
-  return { foldAt: point !== undefined && Number.isFinite(point) ? point : Infinity }
+/** Where a bot's chat on a model with this window folds (null: the runtime has not said how large it is). */
+export function chatFoldPoint(contextWindow: number | null): number {
+  return Math.min(BOT_CHAT_FOLD_TOKENS, contextCompactionPoint(contextWindow ?? 0))
 }
 
 /** A bot chat's epoch as `bots.db` keeps it (`bot_memory_state`, key `chat_epoch`). */
@@ -96,7 +92,7 @@ export type BotChatEpochVerdict = BotChatEpochEnd | 'prepare' | undefined
  * Whether the bot chat's epoch goes on for the next turn: undefined, or why it ends. `turns` are the epoch's turns as
  * `bot_turn_usage` holds them, oldest first. The conversation's size is the whole prompt the last turn's last request
  * sent, as a thread's context is measured; with no report, the estimate the pack kept. It folds (`full`) once that
- * reaches the fold point (`contextBudget`), before the turn starts, as a thread compacts before its turn. From
+ * reaches the fold point (`chatFoldPoint`), before the turn starts, as a thread compacts before its turn. From
  * `BOT_CHAT_DIGEST_LEAD` of the point a coming digest is asked for (`prepare`), so it is usually ready by then; a fold
  * without one uses the deterministic summary.
  */
@@ -106,7 +102,6 @@ export function chatEpochEnd(input: {
   /** The turn is compact: an epoch started on the other profile ends, so its base's memory protocol matches. */
   compact?: boolean
   turns: readonly BotTurnUsageRow[]
-  budget: (last: BotTurnUsageRow | undefined) => BotContextBudget
   /** Absent: `none`, so no digest is asked for. */
   digest?: BotChatDigestState
 }): BotChatEpochVerdict {
@@ -118,7 +113,7 @@ export function chatEpochEnd(input: {
   // A runtime that compacted rewrote the conversation the epoch holds: the next turn starts again from the journal.
   if (input.turns.some((turn) => turn.compactions > 0)) return 'compacted'
   const last = input.turns.filter((turn) => typeof turn.lastPrompt === 'number').at(-1)
-  const { foldAt } = input.budget(last)
+  const foldAt = chatFoldPoint(last?.contextWindow ?? null)
   const size = last ? last.lastPrompt! : epoch.addedTokens
   if (size >= foldAt) return 'full'
   if (size >= foldAt * BOT_CHAT_DIGEST_LEAD && input.digest === 'coming') return 'prepare'

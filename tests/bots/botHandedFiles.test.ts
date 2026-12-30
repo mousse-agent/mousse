@@ -42,6 +42,7 @@ vi.mock('../../src/mms/bots/files/BotFileAccess', async (importOriginal) => {
 })
 
 import { linkedFiles } from '../../src/mms/bots/chat/linkedFiles'
+import { liveFileLinks } from '../../src/shared/bots/personal/fileLinks'
 import { keepToolImages } from '../../src/mms/bots/chat/toolImages'
 import { readBotFilePage } from '../../src/mms/bridge/remote/botFiles'
 import { remoteBotMessage } from '../../src/mms/bridge/remote/RemoteBots'
@@ -200,6 +201,10 @@ describe('a file linked in the bot’s message', () => {
     const linked = linkedFiles(written.replace('{folder}', folder), folder, 10)
     expect(linked.text).toBe(shown)
     expect(linked.files.map((file) => [file.path, Boolean(file.fileId)])).toEqual(names.map((name) => [join(folder, name), !name.endsWith('gone.md')]))
+    // The owner reads the same words as it writes them, also from another computer; only the app that posts them can tell
+    // that a file's path leads nowhere.
+    for (const id of ['pip', 'nod_11111111111111111111111111:pip'])
+      expect(liveFileLinks(written.replace('{folder}', '/data/bots/files/pip'), id)).toBe(shown.replace('[code](src/mms/app.ts)', 'code'))
   })
 })
 

@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BotEngine } from '../../src/mms/bots/activation/BotEngine'
 import { remoteBotMessage } from '../../src/mms/bridge/remote/RemoteBots'
 import { browserTools } from '../../src/mms/run/mcp/appTools/browser'
-import { botFixture, chatOf, createBot, finish, flush, runDispatch, start, type BotFixture } from './botFixture'
+import { botFixture, chatOf, createBot, finish, flush, runDispatch, start, stepAfter, type BotFixture } from './botFixture'
 
 let f: BotFixture
 let botId: string
@@ -216,7 +216,7 @@ describe('bots.chat.send', () => {
     steer.attached()
     const second = await f.bots.service.chatAccept({ botId, text: 'also hetzner raised prices', clientRequestId: `hetzner-${_label}` })
     const read = steer.take()!
-    expect(read.text).toContain('Only your last reply this turn stays in the chat')
+    expect(read.text).toContain('any other reply you had begun was not sent')
     steer.accepted(read.token, { messageId: 't-table', text: 'Hourly VPS table' })
     const posted = () => chatOf(f, botId).filter((row) => row.activationId === activationId && row.author === 'bot').map((row) => row.text)
     expect(posted()).toEqual([])
@@ -259,7 +259,7 @@ describe('bots.chat.send', () => {
   it.each([
     ['an answer after it', 'completed', { text: 'Quiz is next.', messageId: 't-2' }, ['Your plan: plan.md', 'Quiz is next.']],
     ['nothing after it', 'completed', { text: 'Your plan: [plan.md](plan.md)', messageId: 't-1' }, ['Your plan: plan.md']],
-    ['only the silent marker', 'completed', { text: '[SILENT]', messageId: 't-2', earlier: { text: 'Your plan: [plan.md](plan.md)', messageId: 't-1' } }, ['Your plan: plan.md']],
+    ['only the silent marker', 'completed', { text: '[SILENT]', messageId: 't-2' }, ['Your plan: plan.md']],
     ['a held reply, then a failure', 'failed', { outcome: { error: 'boom' } }, ['Your plan: plan.md', 'And the quiz?']]
   ] as const)('a reply that hands over a file is posted before the owner\'s next message is answered (%s)', async (label, status, end, replies) => {
     const { message } = await f.bots.service.chatAccept({ botId, text: 'Write a plan', clientRequestId: `plan-${label}` })
@@ -270,17 +270,12 @@ describe('bots.chat.send', () => {
     steer.attached()
     writeFileSync(join(f.bots.filesFolder(botId), 'plan.md'), 'Day 1')
     await f.bots.service.chatAccept({ botId, text: 'and a quiz', clientRequestId: `quiz-${label}` })
-    const doing = (...rows: Array<[string, string]>) => {
-      f.bots.stepStarted(running.payload.threadId, () => [...rows.map(([id, content]) => ({ id, role: 'assistant' as const, content, timestamp: '' })), { id: 'step', role: 'system' as const, kind: 'tool_call' as const, content: '', timestamp: '' }], undefined)
-      return f.bots.liveActivity(botId)?.status
-    }
-    expect(doing(['t-0', 'Writing the plan'])).toBe('Writing the plan')
     steer.accepted(steer.take()!.token, { messageId: 't-1', text: 'Your plan: [plan.md](plan.md)' })
     const posted = () => chatOf(f, botId).filter((row) => row.activationId === activationId && row.author === 'bot' && row.kind === 'text')
     expect(posted()).toMatchObject([{ text: 'Your plan: plan.md', replyTo: { id: message.id }, attachments: [{ name: 'plan.md' }] }])
-    // The plan is in the chat now, so the typing dots say neither that it is written nor its words; its next words they do.
-    expect(doing(['t-0', 'Writing the plan'], ['t-1', 'Your plan: [plan.md](plan.md)'])).toBeUndefined()
-    expect(doing(['t-1', 'Your plan: [plan.md](plan.md)'], ['t-n', 'Writing the quiz'])).toBe('Writing the quiz')
+    // A step that begins now does not post it again.
+    stepAfter(f, running.payload.threadId, ['t-1', 'Your plan: [plan.md](plan.md)'])
+    expect(posted()).toHaveLength(1)
     if (status === 'failed') {
       await f.bots.service.chatAccept({ botId, text: 'hello?', clientRequestId: `hello-${label}` })
       steer.accepted(steer.take()!.token, { messageId: 't-2', text: 'And the quiz?' })

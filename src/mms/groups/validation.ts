@@ -15,6 +15,7 @@ import {
   GROUP_REACTION_IDS,
   GROUP_SENT_IDS,
   type GroupBotCalls,
+  type GroupLimits,
   type GroupCalls,
   type GroupEditCalls,
   type GroupMethod,
@@ -572,11 +573,12 @@ const transferOutputs = {
   'groups.transfer.status': transferOfferResult
 } satisfies Record<keyof GroupTransferCalls, Rule>
 
+// Text is checked with its files (`sendWith`); how many mentions a Group takes, as it is sent (`groupMentionsFit` in `GroupService.call`).
 const sendFields = {
   ...channel,
   clientMessageId: id,
   text: (v: unknown) => typeof v === 'string',
-  mentions: inputList(id, undefined, 32)
+  mentions: inputList(id, undefined, ANY)
 }
 /** A message to be sent, whose text can be blank when it has files. */
 const sendWith = (required: Fields, files: Rule, optional: Fields = {}): Rule => (v) =>
@@ -828,7 +830,7 @@ const watchAck = exact(
   { ...watchTag, revision: count, private: (v) => v === true, limits: groupLimits, notLive: exact({ channelIds: (v) => list(id, undefined, ANY)(v) && (v as unknown[]).length > 0, reason: (v) => v === 'server_update' }) }
 )
 /** The client's `groups.watch` reply: the same Group, and every channel asked for, covered or named as not live. */
-export function validWatchAck(input: GroupWatchInput, value: unknown): value is { groupId: string; channels: { channelId: string; head: string; maxRead?: string; floor?: string }[]; watchId?: string; revision?: string; notLive?: GroupNotLive } {
+export function validWatchAck(input: GroupWatchInput, value: unknown): value is { groupId: string; channels: { channelId: string; head: string; maxRead?: string; floor?: string }[]; watchId?: string; revision?: string; notLive?: GroupNotLive; limits?: GroupLimits } {
   if (!watchAck(value)) return false
   const ack = value as { groupId: string; channels: { channelId: string }[]; notLive?: GroupNotLive }
   const named = [...ack.channels.map((c) => c.channelId), ...(ack.notLive?.channelIds ?? [])]
@@ -873,11 +875,11 @@ const changes: Rule[] = [
   // Retention removed messages up to `floor` before they were pushed.
   exact({ ev: (v) => v === 'groups.changed', ...channel, reason: (v) => v === 'reset', cause: (v) => v === 'floor', floor: count }, watchTag),
   exact({ ev: (v) => v === 'groups.changed', ...group, reason: (v) => v === 'ended', error: (v) => typeof v === 'string' && endCodes.has(v) }, watchTag),
-  // What the Group's server takes changed on this watch's connection (mousse-spaces#152).
+  // mousse-spaces#152 (docs/groups-wire-caps.md): what the Group's server takes changed on this watch's connection.
   exact({ ev: (v) => v === 'groups.changed', ...group, reason: (v) => v === 'capabilities', limits: groupLimits }, watchTag)
 ]
-/** The client's word that what a Group's server takes changed. Not for a window as it is. */
-export type GroupCapabilitiesEvent = { groupId: string; reason: 'capabilities'; limits: { unbounded: boolean; longBody: boolean } }
+/** mousse-spaces#152 (docs/groups-wire-caps.md): the client's word that what a Group's server takes changed. Not for a window as it is. */
+export type GroupCapabilitiesEvent = { groupId: string; reason: 'capabilities'; limits: GroupLimits }
 export type GroupFloorEvent = { groupId: string; channelId: string; reason: 'reset'; cause: 'floor'; floor: string }
 /**
  * A frame the client pushed between replies. `groups.changed` must match one exact shape (`null` otherwise: a protocol

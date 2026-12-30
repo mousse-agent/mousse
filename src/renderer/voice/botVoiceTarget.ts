@@ -7,7 +7,6 @@ import type { SpeechAttachments } from '../readAloud/speechText'
 import { botHasRead, botReadsSoFar, getOwnerBotLiveReply, getOwnerBotLiveTools, liveReplyText, subscribeBotLiveReply } from '../stores/botLiveReplies'
 import { useBotsStore } from '../stores/botsStore'
 import { observeVoiceTarget, type SentWords, type WordsRead } from './observeVoiceTarget'
-import { toolCueCategory } from './processingCues'
 import type { VoiceReply, VoiceStall, VoiceTarget } from './voiceTarget'
 
 function stripIncompleteTrailingImage(text: string): string {
@@ -133,7 +132,7 @@ export function createBotVoiceTarget(botId: string): VoiceTarget {
       const toolTurnId = activeTurnId ?? liveTurnId
       const tools = toolTurnId ? getOwnerBotLiveTools(botId, bot.chat?.activationId ?? live?.activationId) : []
       const toolRow = (tool: (typeof tools)[number]): VoiceReply =>
-        ({ botId, turnId: toolTurnId!, rowId: tool.rowId, text: '', kind: 'tool', toolCategory: toolCueCategory(tool.name) })
+        ({ botId, turnId: toolTurnId!, rowId: tool.rowId, text: '', kind: 'tool' })
       const afterLive = live ? tools.filter((tool) => tool.afterMessageId === live.messageId) : []
       for (const tool of tools) if (!afterLive.includes(tool)) rows.push(toolRow(tool))
       if (live && liveTurnId && !rows.some((row) => row.rowId === live.messageId)) {

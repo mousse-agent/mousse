@@ -5,6 +5,7 @@ import { AgentDefinitionError } from '../../shared/agents/errors'
 import type { AgentExecutionResult, AgentRuntimeContextSnapshot, AgentRuntimeHostBindings, AgentRuntimeToolApprovalRequest } from '../../shared/agents/execution'
 import type { AgentDefinitionDomainServices, DefinitionTryRunPending, DefinitionTryRunResult } from '../agentDefinitions/registerMethods'
 import type { UserQuestionAnswers } from '../../shared/types'
+import { askPersonForTool } from '../agentDefinitions/askPerson'
 import { approvalTooLongReason, assertRuntimeSettingsSupported } from '../agentDefinitions/runtimePolicy'
 import type { MmsProfileServices } from '../MmsProfileServices'
 import { OwnedWorkBarrier, type OwnedWorkEntry } from '../execution/OwnedWorkBarrier'
@@ -172,9 +173,7 @@ export class MmsAgentExecutionService {
     }
     atomicWriteJsonSync(path, { version: 1, approvalId, request, state: 'pending' })
     try {
-      const answers = await this.services.questions.requestAnswers([{ id: 'approval', prompt: `Allow ${request.canonicalToolName}?\nDigest: ${request.argumentDigest}\nArguments: ${argumentsJson}`,
-        options: [{ id: 'approve', label: 'Allow this action' }, { id: 'reject', label: 'Reject' }] }], request.threadId)
-      const approved = !this.lifecycle.stopping && answers.approval === 'approve'
+      const approved = await askPersonForTool(this.services.questions, request) && !this.lifecycle.stopping
       this.assertRoot()
       atomicWriteJsonSync(path, { version: 1, approvalId, request, state: approved ? 'approved' : 'denied', decidedAt: new Date().toISOString() })
       return { status: approved ? 'approved' as const : 'denied' as const, digest: request.argumentDigest }

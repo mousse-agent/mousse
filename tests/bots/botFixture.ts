@@ -389,14 +389,19 @@ export async function start(f: BotFixture, activationId: string, n = 1): Promise
   return { payload, prepared }
 }
 
+/** A tool call begins in `threadId`, after the assistant rows `said` (id and words), as the thread's own event says it. */
+export function stepAfter(f: BotFixture, threadId: string, ...said: Array<readonly [string, string]>): void {
+  f.bots.stepStarted(threadId, () => [...said.map(([id, content]) => ({ id, role: 'assistant' as const, content, timestamp: '' })), { id: 'step', role: 'system' as const, kind: 'tool_call' as const, content: '', timestamp: '' }], undefined)
+}
+
 /**
  * The run ends and the executor settles it with its final message; then everything that follows runs. A work
  * subagent's final message is its run's result, kept in the run's terminal write as the orchestrator keeps it, and the
  * reconciler's pass hands what its delegation published to the bots (`deliverBotResults`).
  */
-export async function finish(f: BotFixture, payload: BotTurnPayload, status: 'completed' | 'failed' | 'interrupted' = 'completed', options: { text?: string; messageId?: string; outcome?: RunOutcome; unanswered?: boolean; earlier?: { text: string; messageId: string } } = {}): Promise<void> {
+export async function finish(f: BotFixture, payload: BotTurnPayload, status: 'completed' | 'failed' | 'interrupted' = 'completed', options: { text?: string; messageId?: string; outcome?: RunOutcome; unanswered?: boolean } = {}): Promise<void> {
   f.runs.markTerminal(payload.runId, status, options.outcome, payload.delegationId !== undefined && options.text !== undefined ? { resultText: options.text } : undefined)
-  f.bots.settle(payload, { ...(options.text !== undefined ? { text: options.text } : {}), ...(options.messageId ? { messageId: options.messageId } : {}), ...(options.unanswered ? { unanswered: true } : {}), ...(options.earlier ? { earlier: options.earlier } : {}) })
+  f.bots.settle(payload, { ...(options.text !== undefined ? { text: options.text } : {}), ...(options.messageId ? { messageId: options.messageId } : {}), ...(options.unanswered ? { unanswered: true } : {}) })
   f.runs.deliverBotResults()
   await flush()
 }
