@@ -1800,8 +1800,7 @@ export class ToolRegistry {
             action: 'edit',
             permissionKey: tool.permissionKey ?? PERMISSION_KEYS.mousseIntegrate,
             options: [{ id: 'allow', decision: 'allow', scope: 'once' }, { id: 'reject', decision: 'reject' }],
-            // An OK given after a restart answers the same question only: a call that asks in every mode is saved with what it asked.
-            tool: { name: tool.name, input: needs === 'always' ? { ...args, asked: prompt } : args },
+            tool: { name: tool.name, input: args },
             // A helper's ask is the hosting run's own request, shown on the helper's thread as well.
             ...(helper?.kind === 'helper' ? { helper: { agentId: helper.agentId } } : {}),
             // A call that needs Full access to run unasked is the person's alone: no agent answers it for them.
