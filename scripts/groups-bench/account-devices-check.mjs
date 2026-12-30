@@ -151,14 +151,17 @@ class AccountPlusStandIn {
       const chunks = []
       req.on('data', (chunk) => chunks.push(chunk)).on('end', async () => {
         let status = 200
+        let code = null
         let answer
         try {
           answer = await this.handle(req, Buffer.concat(chunks))
         } catch (error) {
           status = error instanceof Refused ? error.status : 500
-          answer = cborMap([[1, error instanceof Refused ? error.message : 'internal']])
+          code = error instanceof Refused ? error.message : 'internal'
+          answer = cborMap([[1, code]])
           if (status === 500 && !this.trouble) this.trouble = error
         }
+        this.requests.push({ method: req.method, path: req.url.split('?')[0], status, ...(code ? { code } : {}) })
         const bytes = encodeCbor(answer)
         res.writeHead(status, {
           'content-type': 'application/cbor',
@@ -252,7 +255,6 @@ class AccountPlusStandIn {
 
   async handle({ method, url, headers }, body) {
     const path = url.split('?')[0]
-    this.requests.push({ method, path })
     if (!/^1\.\d+$/.test(headers['mousse-plus-api'] ?? '')) throw new Refused(400, 'version')
     const read = () => {
       try {
@@ -303,6 +305,11 @@ class AccountPlusStandIn {
       return cborMap([[1, token], [2, nowSec() + 3600]])
     }
 
+    // Unauthenticated route in mousse-plus-client (`call_at("/v1/account/keys", None, None, ...)`).
+    if (method === 'GET' && path === '/v1/account/keys') {
+      return cborMap([[1, this.chain]])
+    }
+
     const token = /^Bearer (.+)$/.exec(headers.authorization ?? '')?.[1]
     const endpoint = token && this.tokens.get(token)
     if (!endpoint) throw new Refused(401, 'unauthorized')
@@ -316,10 +323,6 @@ class AccountPlusStandIn {
         [5, [...this.endpoints.values()].filter((e) => e.linked).length],
         [6, ACCOUNT_ID]
       ])
-    }
-
-    if (method === 'GET' && path === '/v1/account/keys') {
-      return cborMap([[1, this.chain]])
     }
 
     if (method === 'POST' && path === '/v1/account/member') {
@@ -973,6 +976,7 @@ try {
 
 const failed = results.filter((r) => !r.passed)
 if (failed.length) {
+  if (plus?.requests.length) console.log('--- plus stand-in requests ---\n' + JSON.stringify(plus.requests.slice(-30)))
   if (ownerHelper?.stderr) console.log('--- owner helper stderr (tail) ---\n' + ownerHelper.stderr.slice(-1500))
   if (newcomerHelper?.stderr) console.log('--- newcomer helper stderr (tail) ---\n' + newcomerHelper.stderr.slice(-1500))
   if (serverLogs.length) console.log('--- server log (tail) ---\n' + serverLogs.join('').slice(-2000))
