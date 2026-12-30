@@ -18,6 +18,8 @@ const INTERRUPT_FRAMES = Math.ceil(250 / FRAME_MS)
 const INTERRUPT_PROBABILITY = 0.5
 const INTERRUPT_BRIDGE_PROBABILITY = 0.35
 const INTERRUPT_BRIDGE_FRAMES = 2
+/** The pause after which what follows is no longer part of what was passed over. */
+const PASSED_OVER_FRAMES = Math.ceil(600 / FRAME_MS)
 const MAX_WAITING_FRAMES = Math.ceil(10_000 / FRAME_MS)
 /** Another computer hears a turn only once it has this much sound or ended: most noise is over before. */
 const HOLD_SECONDS = 1
@@ -60,6 +62,8 @@ export interface VoiceInput {
   settling: () => boolean
   /** Discards everything captured so far, including audio on its way to the detector. */
   discard: () => void
+  /** Hears nothing more of what is being said now: the next turn begins after a pause in the sound itself. */
+  passOver: () => void
   /** Completes a detected turn, or cuts it at the latest captured sample on Send now. */
   finishTurn: (sendNow?: boolean) => Promise<string>
   close: () => void
@@ -80,6 +84,8 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
   let consecutive = 0
   let bridged = 0
   let sustained = false
+  /** Quiet frames still to come before a turn may begin (`passOver`). */
+  let passingOver = 0
   /** Waiting for the capture buffer before a settle call; a reset or a newer call supersedes it. */
   let settleFlush: object | undefined
   /** Frames still to score before a settle call is decided; undefined when none is pending. */
@@ -105,6 +111,11 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
   function handleFrame(probability: number, transition: TurnDetectorEvent | undefined): void {
     const frame = pending.shift()
     if (!frame || signal.aborted || !enabled) return
+    if (passingOver) {
+      detector.endTurn()
+      passingOver = probability >= INTERRUPT_BRIDGE_PROBABILITY ? PASSED_OVER_FRAMES : passingOver - 1
+      return
+    }
     // Capture starts at the first frame that may be speech, so a short word is never cut.
     if (transition?.type === 'speech-started') {
       hearing = true
@@ -268,6 +279,10 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
     settle,
     settling: () => Boolean(settleFlush) || settleRemaining !== undefined,
     discard,
+    passOver: () => {
+      discard()
+      passingOver = PASSED_OVER_FRAMES
+    },
     finishTurn: async (sendNow) => {
       if (!hearing) return ''
       if (sendNow) {

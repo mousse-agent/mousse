@@ -394,6 +394,8 @@ export class VoiceSession {
       clearTimeout(timer)
       this.learning = undefined
       if (this.closed) return
+      // They may still be talking, and the last sound may still be on its way here.
+      this.input?.passOver()
       if (!learned && late) this.error = 'Your voice was not heard. Nothing changed.'
       this.syncHeld()
       this.syncInput()

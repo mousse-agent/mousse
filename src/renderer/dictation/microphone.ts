@@ -19,8 +19,8 @@ export interface Microphone {
   setEnabled: (enabled: boolean) => void
   /**
    * Takes whoever speaks next as the voice to keep, in place of the one learned so far, until the microphone closes.
-   * Resolves once they have stopped talking: true when their voice was learned, false when `signal` gave up first, and
-   * then the voice from before stays. Absent when no voice is told from another.
+   * Resolves with true as soon as their voice is learned, while they may still be talking, or with false when `signal`
+   * gave up first, and then the voice from before stays. Absent when no voice is told from another.
    */
   learnVoice?: (signal: AbortSignal) => Promise<boolean>
   stop: () => void

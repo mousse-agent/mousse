@@ -137,7 +137,7 @@ const says = (who: VoiceSpec, seconds: number, seed = who.seed): number => hears
 const sampled = () => told.filter(({ type }) => type === 'sampled')
 const ask = (what: 'learn' | 'forget'): void => processor.port.onmessage!({ data: what })
 
-it('listens to the person who gave a sample, no longer to the voice that spoke first, and only once they stopped talking', () => {
+it('listens to the person who gave a sample, no longer to the voice that spoke first', () => {
   says(TELEVISION, 3)
   pause(0.6)
   expect(says(OWNER, 2)).toBeLessThan(0.02)
@@ -145,30 +145,31 @@ it('listens to the person who gave a sample, no longer to the voice that spoke f
 
   ask('learn')
   says(OWNER, 3, 4)
-  expect(sampled()).toEqual([])
-  pause(0.8)
+  // Known as soon as it is learned, whether or not they stop talking.
   expect(sampled()).toEqual([{ type: 'sampled', learned: true }])
+  ask('forget')
+  expect(sampled()).toHaveLength(1)
 
+  pause(0.6)
   expect(says(OWNER, 3, 8)).toBeGreaterThan(0.95)
   pause(0.6)
   expect(says(TELEVISION, 3, 5)).toBeLessThan(0.02)
 })
 
 it.each([
-  ['before anything was said', 0],
-  ['in the middle of the sample', 0.5]
-])('given up %s, keeps the voice from before, and says so only once they stopped talking', (_when, seconds) => {
-  says(OWNER, 3)
-  pause(0.6)
-  ask('learn')
-  if (seconds) says(TELEVISION, seconds)
-  ask('forget')
-  if (seconds) {
-    says(TELEVISION, 1)
-    expect(sampled()).toEqual([])
+  ['with a voice learned before', 3],
+  ['before any voice was learned', 0]
+])('a sample given up %s changes nothing, however long somebody else goes on talking', (_when, before) => {
+  if (before) {
+    says(OWNER, before)
+    pause(0.6)
   }
-  pause(1)
+  ask('learn')
+  says(TELEVISION, 0.9)
+  ask('forget')
   expect(sampled()).toEqual([{ type: 'sampled', learned: false }])
+  if (before) says(TELEVISION, 4)
+  pause(1)
   expect(says(OWNER, 3, 8)).toBeGreaterThan(0.95)
   pause(0.6)
   expect(says(TELEVISION, 3, 5)).toBeLessThan(0.02)

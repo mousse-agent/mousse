@@ -719,7 +719,7 @@ describe('what is said over a reply', () => {
 })
 
 describe('a sample of the person\'s voice', () => {
-  /** Resolves as the microphone does: only once the person has stopped talking. */
+  /** Resolves as the microphone does: as soon as the voice is learned or the sample given up. */
   let over: (learned: boolean) => void
   let givenUp: AbortSignal
   beforeEach(() => {
@@ -735,11 +735,17 @@ describe('a sample of the person\'s voice', () => {
     expect(session.snapshot.state).toBe('learning')
     expect(track.enabled).toBe(true)
     frames(40, 0.9)
-    frames(25, 0)
     session.sendNow()
+    // Its last words, some of them still on their way from the microphone, come after the voice was learned.
     over(true)
     await turned()
     expect(session.snapshot).toMatchObject({ state: 'listening', error: undefined })
+    frames(12, 0.9)
+    frames(10, 0)
+    frames(12, 0.9)
+    frames(25, 0)
+    await turned()
+    expect(session.snapshot.state).toBe('listening')
     expect(mocks.transcribeLocalSamples).not.toHaveBeenCalled()
     say('What is on?')
     await vi.waitFor(() => expect(sentWords()).toEqual(['What is on?']))
@@ -765,18 +771,23 @@ describe('a sample of the person\'s voice', () => {
   it.each([
     { how: 'the button again', act: (session: VoiceSession) => session.learnVoice(false), during: 'learning', after: 'listening' },
     { how: 'Mute', act: (session: VoiceSession) => session.setMuted(true), during: 'muted', after: 'muted' }
-  ])('is given up by $how, and nothing is heard until the person has stopped talking', async ({ act, during, after }) => {
+  ])('is given up by $how, and what is said then is not heard until a pause', async ({ act, during, after }) => {
     const session = await start()
     session.learnVoice(true)
     act(session)
     expect(givenUp.aborted).toBe(true)
     expect(session.snapshot.state).toBe(during)
     frames(40, 0.9)
-    frames(25, 0)
     over(false)
     await turned()
     expect(session.snapshot).toMatchObject({ state: after, error: undefined })
+    session.setMuted(false)
+    frames(40, 0.9)
+    frames(25, 0)
+    await turned()
     expect(mocks.transcribeLocalSamples).not.toHaveBeenCalled()
+    say('What is on?')
+    await vi.waitFor(() => expect(sentWords()).toEqual(['What is on?']))
   })
 
   it('is given up when no voice is heard for a while, and says so', async () => {
