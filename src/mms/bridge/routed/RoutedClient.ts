@@ -498,9 +498,22 @@ export class RoutedClient {
     options: RoutedCallOptions
   ): Promise<unknown> {
     const computer = this.deps.computer(node)
-    const session = await this.sessionFor(node, computer, options.signal)
+    let session = await this.sessionFor(node, computer, options.signal)
     const params = Object.fromEntries(Object.entries(given).filter(([, value]) => value !== undefined))
-    const verdict = await this.guard(node, session, computer, () => this.unsupportedKey(node, method, row, params))
+    const supports = () => this.unsupportedKey(node, method, row, params)
+    let verdict = await this.guard(node, session, computer, () =>
+      supports().catch((error: unknown) => {
+        const lost = (isLinkLoss(error) || session.state() !== 'open') && !isUnresponsive(error)
+        if (!lost || this.deps.signal.aborted || options.signal?.aborted) throw error
+        return undefined
+      })
+    )
+    if (!verdict) {
+      // Two computers that just connected keep one of their connections and close the other. Nothing of the call was sent
+      // yet, so it goes on over the one that stays, once. A computer that is really away is offline here as before.
+      session = await this.sessionFor(node, computer, options.signal)
+      verdict = await this.guard(node, session, computer, supports)
+    }
     if (verdict.outdated) throw computerOutdated(computer, method, verdict.key)
     // The window that asked closing (or giving up) and the profile closing end the whole call.
     const asked = AbortSignal.any([this.deps.signal, ...(options.signal ? [options.signal] : [])])
