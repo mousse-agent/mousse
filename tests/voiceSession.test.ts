@@ -31,6 +31,8 @@ const mocks = vi.hoisted(() => ({
   readAloudStatus: 'idle',
   readAloudChanged: (_now: { status: string }, _before: { status: string }) => {},
   holdLocalEngine: vi.fn(),
+  /** Who speaks, as far as their voice tells: `null` for nobody can say. The real one is in tests/speech/firstVoice.test.ts. */
+  speaker: 'first' as string | null,
   /** The waiting sound: how often it began, and whether it goes on. */
   waits: { begun: 0, on: false },
   sttPicker: vi.fn(),
@@ -44,6 +46,16 @@ vi.mock('../src/renderer/dictation/pcmCapture', () => ({ capturePcm: mocks.captu
 vi.mock('../src/renderer/dictation/localEngine', () => ({ transcribeLocalSamples: mocks.transcribeLocalSamples, localEngineState: () => mocks.engine, warmLocalEngine() {} }))
 vi.mock('../src/renderer/dictation/providerEngine', async (original) => ({ ...await original<object>(), transcribeWithProvider: mocks.transcribeWithProvider }))
 vi.mock('../src/renderer/speech/remoteSpeechClient', () => ({ transcribeOnRemoteComputer: mocks.transcribeOnRemoteComputer }))
+vi.mock('../src/renderer/speech/firstVoice', () => ({
+  FirstVoice: class {
+    known: string | null = null
+    hear() {}
+    sofar() { return mocks.speaker }
+    end() { return mocks.speaker }
+    isFirst(who: string | null) { return !this.known || who === this.known }
+    took(who: string | null) { this.known ??= who }
+  }
+}))
 vi.mock('../src/renderer/voice/waitingSound', () => ({
   playWaitingSound: () => {
     Object.assign(mocks.waits, { begun: mocks.waits.begun + 1, on: true })
@@ -178,6 +190,7 @@ beforeEach(() => {
   }
   mocks.selection = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet' }
   mocks.engine = 'loading'
+  mocks.speaker = 'first'
   mocks.ttsSelection = true
   mocks.preferences = {}
   mocks.readAloudActiveKey = null
@@ -861,6 +874,93 @@ describe('what is said over a reply', () => {
 
     say('Stop.')
     await vi.waitFor(() => expect(sentWords()).toEqual(['Stop.']))
+  })
+})
+
+describe('only the first person to speak is listened to', () => {
+  /** Voice chat in which the first person has said something, which was sent. */
+  const begun = async () => {
+    const session = new VoiceSession({ target: chat.target, onChange: vi.fn() })
+    mocks.preferences = { isolateVoice: true }
+    await expect(session.start()).resolves.toBe(true)
+    say('What is on?')
+    await vi.waitFor(() => expect(sentWords()).toEqual(['What is on?']))
+    await turned()
+    return session
+  }
+  let running: VoiceSession | undefined
+  afterEach(() => { running?.end() })
+
+  it.each([
+    ['somebody else', 'second', 'And tomorrow?'],
+    ['somebody else, who says stop', 'second', 'Stop.'],
+    ['nobody can say who', null, 'And tomorrow?']
+  ])('%s: the reply pauses at once, goes on, and nothing is sent', async (_who, speaker, words) => {
+    running = await begun()
+    await playing()
+    mocks.speaker = speaker
+    say(words)
+    expect(pauseAudio.mock.calls).toEqual([[true]])
+    await vi.waitFor(() => expect(running!.snapshot.state).toBe('speaking'))
+    expect(pauseAudio.mock.calls).toEqual([[true], [false]])
+    expect(abortAudio).not.toHaveBeenCalled()
+    expect(sentWords()).toEqual(['What is on?'])
+    expect(running.snapshot.error).toBeUndefined()
+
+    // The first person is still heard, however often others spoke, and after a mute.
+    running.setMuted(true)
+    running.setMuted(false)
+    mocks.speaker = 'first'
+    say('And the day after?')
+    await vi.waitFor(() => expect(sentWords()).toEqual(['What is on?', 'And the day after?']))
+    expect(abortAudio).toHaveBeenCalled()
+  })
+
+  it('somebody else who goes on talking does not hold up the reply, and their words are not shown', async () => {
+    running = await begun()
+    await playing()
+    mocks.engine = 'ready'
+    mocks.speaker = 'second'
+    mocks.transcribeLocalSamples.mockResolvedValue('And then she said that we should go')
+    for (let part = 0; part < 12; part++) {
+      frames(8, 0.9)
+      await turned()
+      expect(running.snapshot.words).toBeNull()
+    }
+    expect(running.snapshot.state).toBe('speaking')
+    expect(pauseAudio.mock.calls).toEqual([[true], [false]])
+    expect(abortAudio).not.toHaveBeenCalled()
+  })
+
+  it('is whoever said the first words that were sent, not a noise before them', async () => {
+    mocks.preferences = { isolateVoice: true }
+    running = new VoiceSession({ target: chat.target, onChange: vi.fn() })
+    await running.start()
+    mocks.speaker = 'noise'
+    say('')
+    await turned()
+    mocks.speaker = 'first'
+    say('What is on?')
+    await vi.waitFor(() => expect(sentWords()).toEqual(['What is on?']))
+  })
+
+  it('Send now sends what was heard, whoever it was: the person pressed it', async () => {
+    running = await begun()
+    mocks.speaker = null
+    mocks.transcribeLocalSamples.mockResolvedValueOnce('Yes')
+    frames(12, 0.9)
+    running.sendNow()
+    await vi.waitFor(() => expect(sentWords()).toEqual(['What is on?', 'Yes']))
+  })
+
+  it('what somebody else said as voice chat ends is not sent either', async () => {
+    running = await begun()
+    mocks.speaker = 'second'
+    mocks.transcribeLocalSamples.mockResolvedValueOnce('Are you coming')
+    frames(12, 0.9)
+    running.end()
+    await turned()
+    expect(sentWords()).toEqual(['What is on?'])
   })
 })
 

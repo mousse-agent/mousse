@@ -39,7 +39,7 @@ const audio = vi.hoisted(() => ({ hear: undefined as ((event: SpeechEvent) => vo
 vi.mock('../../src/renderer/voice/voiceInput', () => ({
   startVoiceInput: async ({ onSpeech }: { onSpeech: (event: SpeechEvent) => void }) => {
     audio.hear = onSpeech
-    return { setEnabled() {}, capturing: () => false, drop() {}, settle() {}, settling: () => false, discard() {}, finishTurn: async () => { if (audio.words instanceof Error) throw audio.words; return audio.words }, close() {} }
+    return { setEnabled() {}, capturing: () => false, drop() {}, settle() {}, settling: () => false, discard() {}, finishTurn: async () => { if (audio.words instanceof Error) throw audio.words; return { text: audio.words, sound: null } }, close() {} }
   }
 }))
 vi.mock('../../src/renderer/voice/streamingSpeaker', () => ({

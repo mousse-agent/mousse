@@ -11,6 +11,7 @@ import { holdLocalEngine } from '../readAloud/localEngine'
 import { useReadAloudStore } from '../readAloud/readAloudStore'
 import { hasSpeechAttachments, unmentionedAttachmentReferences, type SpeechAttachments } from '../readAloud/speechText'
 import type { AudioLevels } from '../speech/audioLevels'
+import { FirstVoice, type VoiceTurnSound } from '../speech/firstVoice'
 import { claimVoiceChatMicrophone, type VoiceChatMicrophone } from '../speech/microphoneClaim'
 import { currentSpeechPreferences, takeSettingsSpeed, voiceFor } from '../speech/speechPreferences'
 import { speechRoute } from '../speech/speechRoute'
@@ -143,6 +144,8 @@ export class VoiceSession {
   /** The conversation main was last told this voice chat talks in. */
   private toldConversation: string | undefined
   private input: VoiceInput | undefined
+  /** Knows the voice of the first person whose words were sent: only they are listened to until voice chat ends. */
+  private voices: FirstVoice | undefined
   private reply: Reply | undefined
   /** The voices that have something to say or still say it, in the order they are heard, with their replies. */
   private readonly draining = new Map<StreamingSpeaker, Reply | undefined>()
@@ -282,14 +285,18 @@ export class VoiceSession {
         return false
       }
       this.publish()
+      if (preferences.isolateVoice) this.voices = new FirstVoice()
       const input = await startVoiceInput({
         selection,
+        ...(this.voices ? { voice: this.voices } : {}),
         stream: this.microphone.stream,
         endOfTurnMs: () => this.voice.endOfTurnMs,
         signal,
         onSpeech: (event) => this.onSpeech(event),
-        onWords: (words) => {
+        onWords: (heard) => {
           if (!this.turn.hearing || this.closed) return
+          // Somebody else's words are as good as none.
+          const words = this.voices && !this.voices.isFirst(this.voices.sofar()) ? null : heard
           // Noise that passes for speech can go on for as long as a television does: with no words in it, it holds up no reply.
           this.turn.apply({ type: words && !isListeningSound(words.settled + words.open) ? 'some-words' : 'no-words' })
           this.syncHeld()
@@ -785,7 +792,7 @@ export class VoiceSession {
     // even if a provider responds out of order.
     const input = this.input
     const microphone = this.microphone
-    let cut: Promise<string>
+    let cut: Promise<{ text: string; sound: VoiceTurnSound }>
     if (how === 'now' && microphone) {
       this.cutting++
       cut = microphone.drain().then(() => input.finishTurn(true)).finally(() => { this.cutting-- })
@@ -801,9 +808,14 @@ export class VoiceSession {
         else this.fail(result.reason)
         return
       }
-      const words = result.value.trim()
+      const words = result.value.text.trim()
       // Send now is the user's choice to send: the reply already stopped, and every word goes.
       if (!words || (how !== 'now' && !answers && isListeningSound(words))) {
+        this.letReplyGoOn(id)
+        return
+      }
+      // Nor is what somebody else said, or nobody can say who. Send now is pressed by the person themselves.
+      if (how !== 'now' && this.voices && !this.voices.isFirst(result.value.sound)) {
         this.letReplyGoOn(id)
         return
       }
@@ -814,6 +826,7 @@ export class VoiceSession {
         void this.noteUnheard()
         return
       }
+      this.voices?.took(result.value.sound)
       // A new message: the reply it was said over is over. One with no sound yet is over once the words are taken.
       this.untilSent = [...this.draining.values(), this.reply].filter((reply) => reply !== undefined && !reply.sounded && !reply.suppressed) as Reply[]
       if (this.reply?.sounded) this.reply.suppressed = true

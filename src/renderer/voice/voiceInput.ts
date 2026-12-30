@@ -4,6 +4,7 @@ import { listenThere } from '../dictation/listenThere'
 import { startLiveTranscription, type LiveTranscription } from '../dictation/liveTranscription'
 import type { LiveWords } from '../dictation/liveWords'
 import { capturePcm } from '../dictation/pcmCapture'
+import type { FirstVoice, VoiceTurnSound } from '../speech/firstVoice'
 import type { DictationRoute } from '../speech/speechRoute'
 import { startTurnDetector, type TurnDetectorEvent } from './turnDetector'
 import { VAD_FRAME_SAMPLES, VAD_SAMPLE_RATE } from './vad'
@@ -37,6 +38,8 @@ interface VoiceInputOptions {
   /** The quiet that ends a turn, as set now: it may change while listening. */
   endOfTurnMs: () => number
   signal: AbortSignal
+  /** Hears each turn, to tell whose it is. */
+  voice?: FirstVoice
   onSpeech: (event: SpeechEvent) => void
   /** All the words of the turn so far, null for none. */
   onWords: (words: LiveWords | null) => void
@@ -61,13 +64,13 @@ export interface VoiceInput {
   /** Discards everything captured so far, including audio on its way to the detector. */
   discard: () => void
   /** Completes a detected turn, or cuts it at the latest captured sample on Send now. */
-  finishTurn: (sendNow?: boolean) => Promise<string>
+  finishTurn: (sendNow?: boolean) => Promise<{ text: string; sound: VoiceTurnSound }>
   close: () => void
 }
 
 /** The VAD scores the same PCM the transcriber gets. Only confirmed turn audio and pre-roll reach STT. */
 export async function startVoiceInput(options: VoiceInputOptions): Promise<VoiceInput> {
-  const { selection, stream, endOfTurnMs, signal, onSpeech, onWords, onError } = options
+  const { selection, stream, endOfTurnMs, signal, voice, onSpeech, onWords, onError } = options
   const pending: Float32Array[] = []
   const preRoll: Float32Array[] = []
   let liveSamples = 0
@@ -89,6 +92,7 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
 
   const append = (samples: Float32Array): void => {
     liveSamples += samples.length
+    voice?.hear(samples)
     appendLive(samples)
   }
 
@@ -215,6 +219,7 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
 
   const discard = (): void => {
     reset()
+    voice?.end()
     live?.discard()
   }
 
@@ -249,6 +254,7 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
 
   /** Drops a turn the detector judged to be noise, keeping the frames already on their way. */
   function dropTurn(): void {
+    voice?.end()
     hearing = false
     announced = false
     sustained = false
@@ -269,7 +275,7 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
     settling: () => Boolean(settleFlush) || settleRemaining !== undefined,
     discard,
     finishTurn: async (sendNow) => {
-      if (!hearing) return ''
+      if (!hearing) return { text: '', sound: null }
       if (sendNow) {
         for (const frame of pending) append(frame)
         if (filled) append(partialFrame.subarray(0, filled))
@@ -280,7 +286,8 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
         announced = false
         consecutive = 0
       }
-      return live!.flush(liveSamples)
+      const sound = voice?.end() ?? null
+      return { text: await live!.flush(liveSamples), sound }
     },
     close: () => {
       detector.close()
