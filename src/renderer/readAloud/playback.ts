@@ -406,6 +406,8 @@ export class AudioQueuePlayer {
 const SPEAKERS_BACK_MS = [0, 500, 2_000]
 /** Audio that has to play after a failure before the next one counts as a new one. */
 const SOUNDED_AGAIN_SECONDS = 1
+/** An output that is not open this long after a try has failed: a sound server that restarted may never answer. */
+const SPEAKERS_OPEN_MS = 2_000
 
 /**
  * Keeps `context` sounding when its output fails: a device or stream that goes away. Chromium then suspends the context
@@ -415,9 +417,19 @@ const SOUNDED_AGAIN_SECONDS = 1
 export function keepSounding(context: AudioContext, { paused = () => false, onLost }: { paused?: () => boolean; onLost: (error: Error) => void }): void {
   let failures = 0
   let failedAt = -Infinity
+  /** A try is on its way: one failure can come as more than one error. */
+  let waiting = false
+  let timer: ReturnType<typeof setTimeout> | undefined
   const target = context as AudioContext & { onerror?: (() => void) | null }
-  target.onerror = () => {
-    if (context.state === 'closed') return
+  const check = (): void => {
+    if (context.state === 'closed' || context.state === 'running') return
+    // One paused meanwhile opens the output as it goes on.
+    if (paused()) timer = setTimeout(check, SPEAKERS_OPEN_MS)
+    else failed()
+  }
+  const failed = (): void => {
+    if (waiting || context.state === 'closed') return
+    clearTimeout(timer)
     if (context.currentTime - failedAt >= SOUNDED_AGAIN_SECONDS) failures = 0
     failedAt = context.currentTime
     const wait = SPEAKERS_BACK_MS[failures++]
@@ -427,11 +439,15 @@ export function keepSounding(context: AudioContext, { paused = () => false, onLo
       return
     }
     console.warn(`[read aloud] the audio output failed; trying again (${failures}/${SPEAKERS_BACK_MS.length})`)
-    setTimeout(() => {
-      // A paused one opens it again when it goes on.
-      if (context.state !== 'closed' && !paused()) void context.resume().catch(() => undefined)
+    waiting = true
+    timer = setTimeout(() => {
+      waiting = false
+      if (context.state === 'closed') return
+      if (!paused()) void context.resume().catch(() => undefined)
+      timer = setTimeout(check, SPEAKERS_OPEN_MS)
     }, wait)
   }
+  target.onerror = failed
 }
 
 type QueueClip = (play: (output: StreamOutput) => Promise<void>) => Promise<void>

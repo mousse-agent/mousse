@@ -649,15 +649,31 @@ describe('an audio output that fails while a reply is read', () => {
     expect(onLost).not.toHaveBeenCalled()
   })
 
-  it('gives up, once, when it keeps failing without a sound', () => {
+  it.each([
+    ['fails again each time', 12],
+    ['never answers, as after a restart of the sound server', 1]
+  ])('gives up, once, when the output %s', (_what, errors) => {
     const context = speakers({ comesBack: false })
     const onLost = watch(context)
-    for (let time = 0; time < 6; time++) {
+    for (let error = 0; error < errors; error++) {
       context.fail()
-      vi.advanceTimersByTime(5_000)
+      vi.advanceTimersByTime(1_000)
     }
+    vi.advanceTimersByTime(20_000)
     expect(context.resumed).toBe(3)
     expect(onLost).toHaveBeenCalledExactlyOnceWith(expect.any(Error))
+  })
+
+  it('says so when the output is still gone as a held reply goes on', () => {
+    const context = speakers({ comesBack: false })
+    let held = true
+    const onLost = watch(context, () => held)
+    context.fail()
+    vi.advanceTimersByTime(60_000)
+    expect(onLost).not.toHaveBeenCalled()
+    held = false
+    vi.advanceTimersByTime(20_000)
+    expect(onLost).toHaveBeenCalledOnce()
   })
 
   it.each([
