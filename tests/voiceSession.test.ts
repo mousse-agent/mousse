@@ -944,6 +944,61 @@ describe('only the first person to speak is listened to', () => {
     await vi.waitFor(() => expect(sentWords()).toEqual(['What is on?']))
   })
 
+  it('a turn that sounded like the first person at first, but was not, leaves the reply to go on', async () => {
+    running = await begun()
+    await playing()
+    mocks.engine = 'ready'
+    mocks.transcribeLocalSamples.mockResolvedValue('Wait, listen to this')
+    for (let part = 0; part < 12; part++) {
+      frames(8, 0.9)
+      await turned()
+    }
+    expect(running.snapshot.state).toBe('hearing')
+    mocks.speaker = 'second'
+    frames(25, 0)
+    await vi.waitFor(() => expect(running!.snapshot.state).toBe('speaking'))
+    expect(abortAudio).not.toHaveBeenCalled()
+    expect(pauseAudio.mock.calls).toEqual([[true], [false]])
+    expect(sentWords()).toEqual(['What is on?'])
+  })
+
+  it('is not somebody whose words were refused', async () => {
+    mocks.preferences = { isolateVoice: true }
+    running = new VoiceSession({ target: chat.target, onChange: vi.fn() })
+    await running.start()
+    vi.mocked(chat.target.send).mockRejectedValueOnce(new Error('offline'))
+    mocks.speaker = 'second'
+    say('Hello')
+    await vi.waitFor(() => expect(running!.snapshot.error).toBe('offline'))
+    mocks.speaker = 'first'
+    say('What is on?')
+    await vi.waitFor(() => expect(sentWords()).toEqual(['Hello', 'What is on?']))
+    await turned()
+    mocks.speaker = 'second'
+    say('And tomorrow?')
+    await turned()
+    expect(sentWords()).toEqual(['Hello', 'What is on?'])
+  })
+
+  it.each([
+    ['somebody else', 'second', 0],
+    ['the first person', 'first', 1]
+  ])('words of %s that could not be transcribed are offered again %s: %i time(s)', async (_who, speaker, times) => {
+    const onMissing = vi.fn()
+    mocks.preferences = { isolateVoice: true }
+    running = new VoiceSession({ target: chat.target, onChange: vi.fn(), onMissing })
+    await running.start()
+    say('What is on?')
+    await vi.waitFor(() => expect(sentWords()).toEqual(['What is on?']))
+    await turned()
+    await playing()
+    mocks.speaker = speaker
+    say(Promise.reject(new Error('Service unavailable')) as Promise<string>)
+    await vi.waitFor(() => expect(running!.snapshot.state).toBe('speaking'))
+    expect(onMissing).toHaveBeenCalledTimes(times)
+    expect(running.snapshot.error).toBeUndefined()
+  })
+
   it('Send now sends what was heard, whoever it was: the person pressed it', async () => {
     running = await begun()
     mocks.speaker = null

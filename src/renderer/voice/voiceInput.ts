@@ -46,6 +46,13 @@ interface VoiceInputOptions {
   onError: (error: Error) => void
 }
 
+/** One turn: its words, or why they could not be heard, and what its voice sounded like. */
+export interface SaidTurn {
+  text: string
+  error?: unknown
+  sound: VoiceTurnSound
+}
+
 export interface VoiceInput {
   /** Used for mute. */
   setEnabled: (enabled: boolean) => void
@@ -64,7 +71,7 @@ export interface VoiceInput {
   /** Discards everything captured so far, including audio on its way to the detector. */
   discard: () => void
   /** Completes a detected turn, or cuts it at the latest captured sample on Send now. */
-  finishTurn: (sendNow?: boolean) => Promise<{ text: string; sound: VoiceTurnSound }>
+  finishTurn: (sendNow?: boolean) => Promise<SaidTurn>
   close: () => void
 }
 
@@ -287,7 +294,11 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
         consecutive = 0
       }
       const sound = voice?.end() ?? null
-      return { text: await live!.flush(liveSamples), sound }
+      try {
+        return { text: await live!.flush(liveSamples), sound }
+      } catch (error) {
+        return { text: '', error, sound }
+      }
     },
     close: () => {
       detector.close()

@@ -77,7 +77,10 @@ export class FirstVoice {
     return { frames: voice.length, mean, semitones: pitches[pitches.length >> 1]! }
   }
 
-  /** Whether the first person said it. Until somebody is known everyone is; after that, a turn that is not clearly theirs is not. */
+  /**
+   * Whether the first person said it. Until somebody is known everyone is, also with too little voice to know them by (a
+   * whisper); after that, a turn that is not clearly theirs is not.
+   */
   isFirst(sound: VoiceTurnSound): boolean {
     return !this.known || this.distance(sound) <= 1
   }
