@@ -290,6 +290,8 @@ class Session {
   // Every call waits here in order, however many there are; none is refused for their number.
   // Only the first queued call can have a live deadline and receive a reply.
   private readonly queue: Pending[] = []
+  /** The `groups.features` asked last, by its input (`offer`). */
+  private readonly offers = new Map<string, { pending: Pending; answer: Promise<{ result: unknown; events: PassNeeded[] }> }>()
   private timer?: NodeJS.Timeout
   private next = 1
   private readonly ready: Promise<{ result: { capabilities: GroupCapability[] } }>
@@ -395,9 +397,44 @@ class Session {
     const hold = guard || beforeWrite
       ? () => (guard ? withdrawn(guard) : undefined) ?? beforeWrite?.()
       : undefined
-    const reply = await this.exchange(method, sent, valid, hold, signal)
+    const reply = await (method === 'groups.features' ? this.offer(sent, valid, hold, signal) : this.exchange(method, sent, valid, hold, signal))
     if (this.stopped) throw failure()
     return reply
+  }
+
+  /**
+   * `groups.features`, which many parts of the app ask at once when a Group changes. Who asks while the same question still
+   * waits its turn gets that answer: it is asked only after that, so it is as new as one of its own. A question already
+   * with the client is never shared. An answer that is an error or came with a pass is only for who asked.
+   */
+  private async offer<T>(input: unknown, valid: (value: unknown) => value is T, hold?: Pending['hold'], signal?: AbortSignal): Promise<{ result: T; events: PassNeeded[] }> {
+    const key = JSON.stringify(input)
+    const first = this.offers.get(key)
+    if (first && first.pending.written === undefined && this.queue.includes(first.pending)) {
+      const reply = await new Promise<{ result: unknown; events: PassNeeded[] } | undefined>((resolve) => {
+        const over = () => resolve(undefined)
+        signal?.addEventListener('abort', over, { once: true })
+        void first.answer.then(resolve, over).finally(() => signal?.removeEventListener('abort', over))
+      })
+      if (this.stopped || signal?.aborted) throw failure()
+      const held = hold?.()
+      if (held) throw held
+      if (!reply || reply.events.length) return this.offer(input, valid, hold, signal)
+      const result = structuredClone(reply.result)
+      if (!valid(result)) throw failure()
+      return { result, events: [] }
+    }
+    const mine: { pending?: Pending } = {}
+    const answer = this.exchange('groups.features', input, valid, hold, signal, (pending) => { mine.pending = pending })
+    // Refused at once: nothing waits.
+    if (!mine.pending) return answer
+    const entry = { pending: mine.pending, answer }
+    this.offers.set(key, entry)
+    try {
+      return await answer
+    } finally {
+      if (this.offers.get(key) === entry) this.offers.delete(key)
+    }
   }
 
   /** What a Group's server takes, as far as this client offers to write it too. Neither: the old limits. */
@@ -493,7 +530,8 @@ class Session {
     input: unknown,
     valid: (value: unknown) => value is T,
     hold?: Pending['hold'],
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    waits?: (pending: Pending) => void
   ): Promise<{ result: T; events: PassNeeded[] }> {
     return new Promise((resolve, reject) => {
       if (signal?.aborted) return reject(failure())
@@ -513,7 +551,10 @@ class Session {
         hold: () => (signal?.aborted ? failure() : hold?.())
       })
       // Refused at once (too large, or the client stopped): nothing is left to take back.
-      if (pending && this.queue.includes(pending)) signal?.addEventListener('abort', abort, { once: true })
+      if (pending && this.queue.includes(pending)) {
+        signal?.addEventListener('abort', abort, { once: true })
+        waits?.(pending)
+      }
     })
   }
 
