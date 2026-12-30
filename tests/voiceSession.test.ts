@@ -355,6 +355,16 @@ it('uses a pause changed while voice chat was still opening, and stops following
   expect(settingsListeners.size).toBe(0)
 })
 
+it('ends and says why when its microphone is gone for good, and still sends what was said before', async () => {
+  const session = await start()
+  mocks.transcribeLocalSamples.mockResolvedValueOnce('The last thing')
+  frames(12, 0.9)
+  mocks.openMicrophone.mock.lastCall![0].onLost(Object.assign(new Error('denied'), { name: 'NotAllowedError' }))
+  expect(session.snapshot).toMatchObject({ state: 'ended', error: expect.any(String) })
+  expect(mic.stop).toHaveBeenCalledOnce()
+  await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledWith('The last thing', expect.anything()))
+})
+
 describe('what the agent asks of the voice chat', () => {
   const inThread = async () => {
     chat = fakeTarget(() => ({ threadId: 'thread' }))
