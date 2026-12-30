@@ -622,7 +622,7 @@ export function GroupChatComposer({
     <div className="group-composer-notices">
       <ComposerNoticeSlot />
       {privacy?.notices}
-      {selected.size > 0 && (!closed || tooMany) && (
+      {selected.size > 0 && (
         <ComposerNotice
           tone={tooMany ? 'error' : 'info'}
           title={tooMany ? `Mention up to ${MAX_MENTIONS} bots.` : 'Mentioning ' + bots
