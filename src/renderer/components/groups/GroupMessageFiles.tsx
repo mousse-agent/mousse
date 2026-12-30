@@ -70,6 +70,10 @@ const wordsFor = (error: unknown) => {
   return undefined
 }
 
+/** A message can name thousands of files. So many are drawn at first, and with each press on Show more: all at once would hold the window up. */
+const AT_FIRST = 100
+const AND_THEN = 500
+
 type Shown = { info: GroupFileInfo; of?: PictureOf; preview?: string }
 
 /**
@@ -87,13 +91,20 @@ export function GroupMessageFiles({ files, drafts, source, at, onSize }: {
   const shown: Shown[] = files
     ? files.map((file) => ({ info: file, of: { ...at, file }, preview: drafts?.[file.index] && source.preview(drafts[file.index]!.fileId) }))
     : (drafts ?? []).map((file) => ({ info: file, preview: source.preview(file.fileId) }))
+  const [most, setMost] = useState(AT_FIRST)
   if (!shown.length) return null
+  const left = shown.length - most
   return (
     <div className="group-files">
-      {shown.map((one, index) =>
+      {shown.slice(0, most).map((one, index) =>
         isGroupPicture(one.info) && (one.of || one.preview)
           ? <Picture key={index} {...one} source={source} onSize={onSize} />
           : <FileRow key={index} {...one} source={source} />
+      )}
+      {left > 0 && (
+        <button type="button" className="settings-btn" onClick={() => setMost(most + AND_THEN)}>
+          {left > AND_THEN ? `Show ${AND_THEN} more of ${left.toLocaleString('en-US')}` : `Show ${left} more`}
+        </button>
       )}
     </div>
   )
