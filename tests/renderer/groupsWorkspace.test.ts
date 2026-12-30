@@ -6937,6 +6937,90 @@ it('sends nothing by itself that was written while no account was ever known, on
   expect(said()).toEqual(['Whose: sent'])
 })
 
+it('keeps a draft and its mentions when the first account becomes known, sends nothing by itself, and retries once', async () => {
+  const mms = keeper()
+  let owner: string | null = null
+  const { send, relist } = design({ keeper: mms, hosted: () => ({ ...hostedBy(() => 'mina')(), groupsOwner: owner }) })
+  await openDesign()
+  await settle()
+  await act(async () => useGroupsStore.getState().chat!.edit(useGroupsStore.getState().view!, '@Notes hello', { start: 0, end: 6, botId: 'notes' }))
+  await composerKey('Enter')
+  expect([box(), said(), losing(), !!find('Send anyway')]).toEqual(['@Notes hello', [], false, false])
+  expect(host.textContent).toContain('Mentioning @Notes')
+  expect(host.querySelector('.composer-notice')!.textContent).toContain('can’t save this message right now')
+  expect([mms.saves, send.mock.calls]).toEqual([[], []])
+  owner = 'mina'
+  await act(async () => relist())
+  await settle()
+  // Nothing is lost and nothing goes out automatically once the first account is known.
+  expect([box(), said(), losing()]).toEqual(['@Notes hello', [], false])
+  expect(host.textContent).toContain('Mentioning @Notes')
+  expect(find('Try again')).toBeDefined()
+  expect([mms.saves, send.mock.calls]).toEqual([[], []])
+  await click('Try again')
+  await settle()
+  expect(mms.saves).toHaveLength(1)
+  expect(send.mock.calls).toHaveLength(1)
+  expect(mms.saves[0]!.clientMessageId).toBe(send.mock.calls[0]![0].clientMessageId)
+  expect(mms.saves[0]!.mentions).toEqual(['notes'])
+  expect(send.mock.calls[0]![0].mentions).toEqual(['notes'])
+  expect(said()).toEqual(['@Notes hello: sent'])
+})
+
+it.each(['directly', 'through unknown'])('shows and sends nothing from an unavailable draft when another account replaces it %s', async (how) => {
+  let account: string | null = 'mina'
+  const mms = keeper(() => account ?? 'unknown')
+  const { send, accountChanged, relist } = design({ keeper: mms, hosted: () => ({ ...hostedBy(() => account ?? 'mina')(), groupsOwner: account }) })
+  await openDesign()
+  await settle()
+  mms.state.refuse = 'unavailable'
+  await composeMessage('For Mina')
+  expect(find('Try again')).toBeDefined()
+  if (how === 'through unknown') {
+    account = null
+    await accountChanged()
+    await relist()
+    await settle()
+  }
+  send.mockClear()
+  mms.state.refuse = undefined
+  account = 'kim'
+  await accountChanged()
+  await relist()
+  await settle()
+  expect([box(), said(), send.mock.calls, document.body.textContent!.includes('For Mina')]).toEqual(['', [], [], false])
+  expect(host.querySelector('.composer-notice')).toBeNull()
+})
+
+it('drops an in-flight Try again save when another account replaces the first one', async () => {
+  let account = 'mina'
+  const mms = keeper(() => account)
+  const save = held<void>()
+  const { send, accountChanged, relist } = design({ keeper: mms, hosted: hostedBy(() => account) })
+  await openDesign()
+  await settle()
+  mms.state.refuse = 'unavailable'
+  await composeMessage('For Mina')
+  expect(find('Try again')).toBeDefined()
+  mms.state.refuse = undefined
+  mms.state.before = (method) => (method === 'groups.unsent.save' ? save.promise : Promise.resolve())
+  const savesBefore = mms.calls.filter((c) => c === 'save').length
+  await click('Try again')
+  expect(mms.calls.filter((c) => c === 'save')).toHaveLength(savesBefore + 1)
+  send.mockClear()
+  account = 'kim'
+  await accountChanged()
+  await relist()
+  await settle()
+  await save.release()
+  await settle()
+  expect([box(), said(), send.mock.calls, document.body.textContent!.includes('For Mina')]).toEqual(['', [], [], false])
+  expect(host.querySelector('.composer-notice')).toBeNull()
+  await composeMessage('From Kim')
+  await settle()
+  expect(said()).toEqual(['From Kim: sent'])
+})
+
 it.each(['its save', 'the list of what waits'])('sends nothing to a Group that the newest list lacks while %s is on its way, and goes on once it is back', async (what) => {
   const mms = keeper()
   const { all, gone, state, relist, send } = design({ keeper: mms, hosted: hostedBy(() => 'mina') })
