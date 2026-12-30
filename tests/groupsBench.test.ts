@@ -1901,3 +1901,69 @@ process.stdin.on('data', (data) => {
     await expect(client(1, passFor).request('groups.list', {})).rejects.toMatchObject({ code: 'pass_required' })
   })
 })
+
+describe('a click on the desktop', () => {
+  /** A list of rows that a late row above can push down by one row, between a press and its release. */
+  function page(late = true) {
+    const listeners = new Set<(event: { target: unknown }) => void>()
+    let offset = 0
+    const rows = ['general', 'design'].map((name, index) => ({
+      name,
+      clicks: 0,
+      textContent: name,
+      disabled: false,
+      ariaDisabled: null,
+      getAttribute: () => null,
+      checkVisibility: () => true,
+      contains(other: unknown) { return other === this },
+      getBoundingClientRect: () => ({ x: 90, y: 289 + offset + index * 32, width: 200, height: 32 })
+    }))
+    const at = (y: number) => rows.find((row) => { const r = row.getBoundingClientRect(); return y >= r.y && y < r.y + r.height })
+    const body = { querySelectorAll: () => rows }
+    const document = { querySelectorAll: () => [body], elementFromPoint: (_x: number, y: number) => at(y) ?? null }
+    const window: Record<string, unknown> = {
+      addEventListener: (_type: string, listener: (event: { target: unknown }) => void) => listeners.add(listener),
+      removeEventListener: (_type: string, listener: (event: { target: unknown }) => void) => listeners.delete(listener)
+    }
+    let pressed: ReturnType<typeof at>
+    let lateRow = late
+    const presses: number[] = []
+    const send = async (_method: string, { type, y }: { type: string; y: number }) => {
+      if (type === 'mousePressed') {
+        presses.push(y)
+        pressed = at(y)
+        // The row that comes late, at the moment of the first press.
+        if (lateRow) { lateRow = false; offset = 32 }
+      }
+      if (type === 'mouseReleased' && pressed && at(y) === pressed) {
+        pressed.clicks++
+        for (const listener of [...listeners]) listener({ target: pressed })
+      }
+    }
+    const js = (expression: string) => new Function('window', 'document', 'return ' + expression)(window, document)
+    return { rows, presses, send, js }
+  }
+
+  it('lands on the control it names when the page moves under the press, and only once', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'groups-bench-test-'))
+    onTestFinished(() => rmSync(home, { recursive: true, force: true }))
+    const desktop = new Desktop({ home, log: () => {}, managed: { client: 'client', helper: 'helper' } })
+    const { rows, presses, send, js } = page()
+    Object.assign(desktop, { send, js })
+    await desktop.click('design', 5_000)
+    expect(rows.map(({ name, clicks }) => [name, clicks])).toEqual([['general', 0], ['design', 1]])
+    // The first press was at the place the row had before it moved, the second where it is now.
+    expect(presses).toEqual([337, 369])
+  })
+
+  it('presses once when nothing moves', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'groups-bench-test-'))
+    onTestFinished(() => rmSync(home, { recursive: true, force: true }))
+    const desktop = new Desktop({ home, log: () => {}, managed: { client: 'client', helper: 'helper' } })
+    const { rows, presses, send, js } = page(false)
+    Object.assign(desktop, { send, js })
+    await desktop.click('general', 5_000)
+    expect(rows.map(({ name, clicks }) => [name, clicks])).toEqual([['general', 1], ['design', 0]])
+    expect(presses).toHaveLength(1)
+  })
+})
