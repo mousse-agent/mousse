@@ -186,17 +186,37 @@ export class Desktop {
       if (!it || it.disabled || it.ariaDisabled === 'true') return null
       const r = it.getBoundingClientRect(), x = Math.round(r.x + r.width / 2), y = Math.round(r.y + r.height / 2)
       const top = document.elementFromPoint(x, y)
-      return top && (it.contains(top) || top.contains(it)) ? { x, y } : null
+      if (!top || !(it.contains(top) || top.contains(it))) return null
+      window.__benchTarget = it
+      return { x, y }
     })()`
+    // A page can still move after the control held still for one look: a row or field that arrives late pushes it
+    // away between that look and the press. The press then lands on something else, or press and release on two
+    // different things, which is no click at all. So the click counts only once the control itself got it.
+    const arm = `(() => {
+      const it = window.__benchTarget
+      window.__benchClicked = false
+      window.__benchDisarm?.()
+      const heard = (event) => { if (it?.contains(event.target)) window.__benchClicked = true }
+      window.addEventListener('click', heard, true)
+      window.__benchDisarm = () => { window.removeEventListener('click', heard, true); window.__benchDisarm = undefined }
+      return !!it
+    })()`
+    const heard = `(() => { window.__benchDisarm?.(); return window.__benchClicked === true })()`
     let before
-    const { x, y } = await until(`"${label}" can be clicked on the desktop`, ms, async () => {
+    await until(`"${label}" can be clicked on the desktop`, ms, async () => {
       const now = await this.js(spot)
       const still = now && before && now.x === before.x && now.y === before.y
       before = now
-      return still ? now : undefined
+      if (!still) return undefined
+      const { x, y } = now
+      if (!(await this.js(arm))) return undefined
+      await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
+      for (const type of ['mousePressed', 'mouseReleased']) await this.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 })
+      if (await this.js(heard)) return true
+      before = undefined
+      throw new Error(`the click at ${x},${y} reached something else, as the page moved`)
     })
-    await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
-    for (const type of ['mousePressed', 'mouseReleased']) await this.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 })
   }
 
   has(label) {
