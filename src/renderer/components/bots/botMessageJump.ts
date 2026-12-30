@@ -1,4 +1,6 @@
 import { motionOff, scaleMotionMs } from '../../lib/motion'
+import { fitsInView } from '../../chat/components/agent-elements/find/reveal'
+import { putOutQuoted } from '../../chat/components/agent-elements/quote-jump'
 import { botTranscriptScroll, type BotTranscriptScrollHandle } from './useBotTranscriptScroll'
 
 /**
@@ -88,6 +90,7 @@ function putOut(lane: HTMLElement): void {
 /** Lights `element` and dims the rest of `lane`; lighting it again restarts the blink. */
 function light(lane: HTMLElement, element: HTMLElement): void {
   putOut(lane)
+  putOutQuoted()
   // Restarts the animation when the same message is shown twice in a row.
   void element.offsetWidth
   element.classList.add(SHOWN_CLASS)
@@ -110,9 +113,9 @@ export interface JumpWords {
 }
 
 /**
- * Takes the reader to `element` of the transcript `lane`, or to `words` in it, and lights it once the scroll has
- * stopped. A newer jump, `isCurrent` turning false (a newer landing elsewhere in the chat, or the chat left), or the
- * reader's own scroll stops it before it lights.
+ * Takes the reader to `element` of the transcript `lane`, or to `words` in it (words in view already stay where they
+ * are), and lights it once the scroll has stopped. A newer jump, `isCurrent` turning false (a newer landing elsewhere in
+ * the chat, or the chat left), or the reader's own scroll stops it before it lights.
  */
 export async function jumpToMessage(lane: HTMLElement, element: HTMLElement, isCurrent: () => boolean = () => true, words?: JumpWords): Promise<void> {
   const jump = ++jumpCount
@@ -120,7 +123,10 @@ export async function jumpToMessage(lane: HTMLElement, element: HTMLElement, isC
   const scroll = botTranscriptScroll(lane)
   const landing = scroll?.beginLanding()
   const stale = () => jumps.get(lane) !== jump || !isCurrent() || (landing ? !landing.isCurrent() : false)
-  const place = () => centredTop(lane, words?.span() ?? element)
+  const place = () => {
+    const span = words?.span()
+    return span && fitsInView(span, lane) ? lane.scrollTop : centredTop(lane, span ?? element)
+  }
   try {
     let target = place()
     if (Math.abs(target - lane.scrollTop) >= 1) {

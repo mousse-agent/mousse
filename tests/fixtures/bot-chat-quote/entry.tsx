@@ -7,7 +7,8 @@ import type { PersonalBotsClient } from '../../../src/renderer/services/personal
 import { BotChatView } from '../../../src/renderer/components/bots/BotChatView'
 import { SelectionReplyButton } from '../../../src/renderer/components/SelectionReplyButton'
 import { setBotsClient, useBotsStore } from '../../../src/renderer/stores/botsStore'
-import { setAnimationSpeed } from '../../../src/renderer/lib/motion'
+import { ToastHost } from '../../../src/renderer/components/ui/Toast'
+import { motionOff, setAnimationSpeed } from '../../../src/renderer/lib/motion'
 import '../../../src/renderer/styles/app.css'
 import '../../../src/renderer/styles/chats.css'
 import '../../../src/renderer/styles/bots.css'
@@ -90,7 +91,7 @@ function placeOf(id: string, words: string, nth: number): Range {
     useBotsStore.getState().activate('profile')
     await useBotsStore.getState().refresh()
     await useBotsStore.getState().loadChat(bot.id)
-    flushSync(() => root.render(<div className="chat-workspace" style={{ display: 'flex', width: 1000, height: 720 }}><BotChatView bot={bot} /><SelectionReplyButton /></div>))
+    flushSync(() => root.render(<div className="chat-workspace" style={{ display: 'flex', width: 1000, height: 720 }}><BotChatView bot={bot} /><SelectionReplyButton /><ToastHost /></div>))
   },
   ready: () => Boolean(document.querySelector('[data-message-id="m160"]')),
   frames: async (count: number) => { for (let index = 0; index < count; index++) await frame() },
@@ -119,7 +120,7 @@ function placeOf(id: string, words: string, nth: number): Range {
   sent: () => sent,
   pills: () => document.querySelectorAll('.bot-you button.sent-quote-pill').length,
   toEnd: async () => { lane().scrollTop = lane().scrollHeight; await frame(); await frame() },
-  still: () => setAnimationSpeed(0),
+  still: () => { setAnimationSpeed('off'); return motionOff() },
   /** The words lit (their message, what is before them in it, and whether they show), the messages lit, and the view. */
   view: () => {
     const box = lane().getBoundingClientRect()
@@ -135,7 +136,7 @@ function placeOf(id: string, words: string, nth: number): Range {
       inView: rect ? rect.height > 0 && rect.top >= box.top && rect.bottom <= box.bottom : false,
       lit: [...document.querySelectorAll<HTMLElement>('.is-shown')].map((element) => element.dataset.messageId ?? null),
       top: Math.round(lane().scrollTop),
-      toast: [...document.querySelectorAll('[data-toast-key], .toast, [role="status"]')].some((element) => element.textContent?.includes('no longer available'))
+      toast: document.body.innerText.includes('no longer available')
     }
   },
   errors: () => errors,

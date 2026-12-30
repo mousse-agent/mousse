@@ -23,7 +23,7 @@ const NO_MICROPHONE: Plugin = { name: 'no-microphone', setup(builder) {
 } }
 
 type View = { words: string | null; message: string | null; before: string | null; inView: boolean; lit: Array<string | null>; top: number; toast: boolean }
-type Evidence = { draft: string; sent: Array<{ text: string; replyTo?: string }>; second: View; again: View; first: View; other: View; older: View; settled: View; oldest: View; folded: View; resting: View; visible: View; before: View; missing: View; still: View; pageErrors: string[]; rendererErrors: string[] }
+type Evidence = { draft: string; sent: Array<{ text: string; replyTo?: string }>; second: View; again: View; first: View; other: View; nearEnd: View; near: View; older: View; settled: View; oldest: View; folded: View; resting: View; visible: View; before: View; missing: View; still: View; pageErrors: string[]; rendererErrors: string[] }
 
 it('takes a quote of selected text in a bot chat to the exact words it was made of', async () => {
   const directory = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-bot-chat-quote-'))
@@ -57,13 +57,16 @@ it('takes a quote of selected text in a bot chat to the exact words it was made 
     expect(evidence.first, all).toMatchObject({ ...there, message: 'm140', before: 't 🚀 do not ' })
     expect(evidence.other, all).toMatchObject({ ...there, message: 'm156', before: ' and I will ' })
 
+    // On screen already, away from the middle: they light and the chat stays.
+    expect(evidence.near, all).toMatchObject({ ...there, message: 'm156', before: ' and I will ', top: evidence.nearEnd.top })
+
     expect(evidence.older, all).toMatchObject({ words: 'paper boat', message: 'm90', inView: true })
     expect(evidence.settled, all).toMatchObject({ words: 'paper boat', message: 'm90', inView: true })
     expect(evidence.oldest, all).toMatchObject({ words: 'copper kettle', message: 'm2', inView: true })
     expect(evidence.folded, all).toMatchObject({ words: 'silver lantern', message: 'm120', inView: true })
     // A quote of a whole message lights the message, here one on screen already: the chat does not move.
     expect(evidence.visible, all).toMatchObject({ words: null, lit: ['m164'], top: evidence.resting.top })
-    expect(evidence.missing, all).toMatchObject({ words: null, lit: [], top: evidence.before.top })
+    expect(evidence.missing, all).toMatchObject({ words: null, lit: [], top: evidence.before.top, toast: true })
     expect(evidence.still, all).toMatchObject({ ...there, message: 'm140', before: 'an, you can ' })
   } finally {
     if (child?.pid && child.exitCode === null && child.signalCode === null) {

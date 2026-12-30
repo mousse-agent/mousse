@@ -92,6 +92,7 @@ import { slotModels, submitBotChat } from './runBotCommand'
 import { parseBotCommand } from './botCommands'
 import type { BotLocalNote } from '../../stores/botsStore'
 import { WithSentQuotes } from '../QuotePill'
+import { BOT_TAG } from '../../../shared/botLink'
 import { sentQuoteSource, type QuoteSource } from '../../lib/composerQuotes'
 import { findQuotedMessage, quoteRanges, quoteSpan, showQuoted, type QuotedMessage } from '../../chat/components/agent-elements/quote-jump'
 import { quoteSourceRange } from '../../chat/components/agent-elements/quote-source'
@@ -310,7 +311,9 @@ async function showQuote(botId: string, quote: SelectedQuote): Promise<void> {
   try {
     const landing = beginBotNavigation(botId)
     const { source } = quote
-    const found = source ? { messageId: source.messageId, whole: false } : await findQuote(botId, quote, landing)
+    // A bot named in the quote is sent as its tag, and shows as its name where the words were selected.
+    const text = quote.text.replace(BOT_TAG, '@$1')
+    const found = source ? { messageId: source.messageId, whole: false } : await findQuote(botId, { ...quote, text }, landing)
     if (!found) return
     if (found === 'gone') return sayGone()
     const landed = await landOn(botId, found.messageId, landing)
@@ -318,16 +321,18 @@ async function showQuote(botId: string, quote: SelectedQuote): Promise<void> {
     const { element, lane } = landed
     const ranges = () => {
       if (found.whole) return []
-      if (!source) return quoteRanges(element, found.messageId, quote.text)
-      const range = quoteSourceRange(element, source, quote.text)
+      if (!source) return quoteRanges(element, found.messageId, text)
+      const range = quoteSourceRange(element, source, text)
       return range ? [range] : []
     }
     // A long message drawn just now folds in this frame, and opens in the next.
     await nextFrame()
+    if (!landing.isCurrent()) return
     const words = quoteSpan(ranges())
     if (!words) return await jumpToMessage(lane, element, landing.isCurrent)
     openAround(words, lane)
     await nextFrame()
+    if (!landing.isCurrent()) return
     await jumpToMessage(lane, element, landing.isCurrent, { span: () => quoteSpan(ranges()), light: () => showQuoted(element, ranges()) })
   } finally {
     held?.end()

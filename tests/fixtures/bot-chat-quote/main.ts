@@ -83,6 +83,14 @@ async function main() {
     const first = await jump('[data-message-id="m161"] .bot-you-bubble button.sent-quote-pill:nth-last-of-type(2)')
     const other = await jump('[data-message-id="m161"] .bot-you-bubble button.sent-quote-pill:last-of-type')
 
+    // Its words are on screen with the quote, not in the middle: they light where they are.
+    await until('qa.view().words === null', 'nothing is lit any more')
+    await execute('qa.toEnd()')
+    const nearEnd = await view()
+    await click('[data-message-id="m161"] .bot-you-bubble button.sent-quote-pill:last-of-type')
+    await until('qa.view().words !== null', 'the words on screen lit')
+    const near = await view()
+
     // A quote nothing knows the place of: its words are in a message of the page above those loaded. The rows above
     // that one join the chat too, and leave it where it is.
     await execute('qa.legacy("> paper boat\\n\\nwhich desk?")')
@@ -115,14 +123,14 @@ async function main() {
     await execute('qa.toEnd()')
     const before = await view()
     await click(pillOf('m166'))
-    await execute('qa.frames(40)')
+    await until('qa.view().toast', 'the app said the message is gone')
     const missing = await view()
     // With motion off the landing is at once and the words are lit, still, until they go out.
-    await execute('qa.still()')
+    if (!await execute<boolean>('qa.still()')) throw new Error('Motion is still on.')
     const still = await jump(pillOf('m161'))
     const pageErrors = await execute<string[]>('qa.errors()')
     await execute('qa.unmount()')
-    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ draft, sent, second, again, first, other, older, settled, oldest, folded, resting, visible, before, missing, still, pageErrors, rendererErrors }))
+    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ draft, sent, second, again, first, other, nearEnd, near, older, settled, oldest, folded, resting, visible, before, missing, still, pageErrors, rendererErrors }))
   } finally {
     window.destroy()
     server.close()

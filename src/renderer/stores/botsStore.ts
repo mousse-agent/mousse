@@ -1377,7 +1377,8 @@ export const useBotsStore = create<BotsState>((set, get) => {
         ? previous
         : { text, ...(replyTo ? { replyToId: replyTo.id } : {}), clientRequestId: options?.requestId ?? crypto.randomUUID() }
       failedSends.delete(botId)
-      if (spokenText === undefined) rememberSentQuotes(admission.clientRequestId, get().drafts[botId] ?? '', text)
+      // By the words before a bot named in them became its tag.
+      if (spokenText === undefined) rememberSentQuotes(admission.clientRequestId, get().drafts[botId] ?? '', typedText)
       const shown: BotChatMessage = {
         seq: Number.MAX_SAFE_INTEGER, id: pendingId(admission.clientRequestId), at: new Date().toISOString(), author: 'owner', kind: 'text',
         text, chips: [], ...(attachments.length ? { attachments: attachments.map((attached) => ({ name: attached.file.name, path: '', ...(attached.previewUrl ? { previewUrl: attached.previewUrl } : {}) })) } : {}),

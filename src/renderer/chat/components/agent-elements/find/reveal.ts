@@ -88,6 +88,17 @@ export function openAround(range: Range, container: HTMLElement): void {
   }
 }
 
+/** Whether the whole range is in view in `container`, clear of its edges. */
+export function fitsInView(range: Range, container: HTMLElement): boolean {
+  const rect = range.getBoundingClientRect();
+  const box = container.getBoundingClientRect();
+  return (
+    rect.top >= box.top + REVEAL_MARGIN &&
+    rect.bottom <= box.bottom - REVEAL_MARGIN &&
+    rect.height <= box.height - 2 * REVEAL_MARGIN
+  );
+}
+
 /**
  * Puts the range where the reader can see it: in what holds it first
  * (`openAround`), since only then is the range's rectangle the place the reader
@@ -96,13 +107,9 @@ export function openAround(range: Range, container: HTMLElement): void {
 export function bringIntoView(range: Range, deps: Pick<RevealDeps, "container" | "onProgrammaticScroll">): void {
   const { container } = deps;
   openAround(range, container);
+  if (fitsInView(range, container)) return;
   const rect = range.getBoundingClientRect();
   const box = container.getBoundingClientRect();
-  const fits =
-    rect.top >= box.top + REVEAL_MARGIN &&
-    rect.bottom <= box.bottom - REVEAL_MARGIN &&
-    rect.height <= box.height - 2 * REVEAL_MARGIN;
-  if (fits) return;
   const centered = rect.top + rect.height / 2 - (box.top + box.height / 2);
   const delta = rect.height > box.height - 2 * REVEAL_MARGIN ? rect.top - (box.top + REVEAL_MARGIN) : centered;
   if (Math.abs(delta) < 1) return;
