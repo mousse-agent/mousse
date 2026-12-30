@@ -246,9 +246,13 @@ export class RoutedClient {
     return { ...params, startedFrom }
   }
 
-  /** The versions of the routed rows `node` accepts; undefined for a computer from before the API. */
-  async versions(node: NodeId, session?: BridgeClient): Promise<Record<string, number> | undefined> {
-    return (await this.info(node, session ?? (await this.sessionFor(node, this.deps.computer(node)))))?.routed
+  /**
+   * The versions of the routed rows `node` accepts; undefined for a computer from before the API. `signal` ends only this
+   * caller's wait: the question goes on for whoever else asked it over this session.
+   */
+  async versions(node: NodeId, session?: BridgeClient, signal?: AbortSignal): Promise<Record<string, number> | undefined> {
+    const over = session ?? (await this.sessionFor(node, this.deps.computer(node), signal))
+    return (await (signal ? this.infoWithSignal(node, over, signal) : this.info(node, over)))?.routed
   }
 
   /**
@@ -313,8 +317,7 @@ export class RoutedClient {
     params: Record<string, unknown>,
     signal?: AbortSignal
   ): Promise<{ outdated: boolean; key?: string }> {
-    // `signal` ends only this caller's wait: the question goes on for whoever else asked it over this session.
-    const versions = signal ? (await this.infoWithSignal(node, session, signal))?.routed : await this.versions(node, session)
+    const versions = await this.versions(node, session, signal)
     const version = versions?.[method]
     if (version === undefined) return { outdated: true }
     const known = new Set(routedKeysAt(row, version))
