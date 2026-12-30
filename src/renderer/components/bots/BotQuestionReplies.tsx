@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { BotChatQuestion } from '../../../shared/bots/personal/chat'
 import type { BotCardAnswer } from '../../../shared/bots/personal/questions'
 import { botGroupTime } from './messageGroups'
@@ -25,7 +25,7 @@ export function BotQuestionReplies({ question, number, onAnswer, onOther, onSend
   const replies = (() => {
     if (question.status !== 'open') return null
     const card = question.thread?.card
-    if (card) return onSendCard ? <BotCardReplies card={card} status={question.status} onSend={onSendCard} /> : null
+    if (card) return onSendCard ? <BotCardReplies id={question.questionId} card={card} status={question.status} onSend={onSendCard} /> : null
     const tap = async (choice: string) => {
       if (sending !== undefined) return
       setSending(choice)
@@ -68,6 +68,8 @@ export function BotQuestionReplies({ question, number, onAnswer, onOther, onSend
 
 /** What the owner has picked for one question of a card: one of its buttons, or their own words (`writing`). */
 interface CardPick { choice?: string; writing?: boolean; text: string }
+/** What the owner has picked so far for a card not sent yet, by its question's id: it is there again after another card. */
+const unsentPicks = new Map<string, CardPick[]>()
 
 /**
  * A card of a thread's questions (docs/plans/owner-answer-relay.md, "Several questions in one card"), under the bubble
@@ -75,13 +77,15 @@ interface CardPick { choice?: string; writing?: boolean; text: string }
  * options as plain text, and "Other…" for the owner's own words; then one Send, on once every question has an answer.
  * Nothing goes until Send; the words go exactly as typed.
  */
-function BotCardReplies({ card, status, onSend }: {
+function BotCardReplies({ id, card, status, onSend }: {
+  id: string
   card: NonNullable<NonNullable<BotChatQuestion['thread']>['card']>
   status: BotChatQuestion['status']
   onSend(answers: BotCardAnswer[]): Promise<boolean>
 }) {
   // A question with no buttons is answered in words from the start.
-  const [picks, setPicks] = useState<CardPick[]>(() => card.map((part) => ({ text: '', ...(part.choices.length ? {} : { writing: true }) })))
+  const [picks, setPicks] = useState<CardPick[]>(() => unsentPicks.get(id) ?? card.map((part) => ({ text: '', ...(part.choices.length ? {} : { writing: true }) })))
+  useEffect(() => { unsentPicks.set(id, picks) }, [id, picks])
   const [sending, setSending] = useState(false)
   const fields = useRef<Array<HTMLTextAreaElement | null>>([])
   const pick = (index: number, next: Omit<CardPick, 'text'>) => setPicks((all) => all.map((entry, at) => (at === index ? { text: entry.text, ...next } : entry)))
@@ -92,7 +96,8 @@ function BotCardReplies({ card, status, onSend }: {
     setSending(true)
     try {
       // Sent: the card stays off until the question comes back answered.
-      if (!(await onSend(answers as BotCardAnswer[]))) setSending(false)
+      if (await onSend(answers as BotCardAnswer[])) unsentPicks.delete(id)
+      else setSending(false)
     } catch {
       setSending(false)
     }

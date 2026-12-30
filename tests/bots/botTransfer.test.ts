@@ -32,7 +32,7 @@ import type { HandlerContext } from '../../src/mms/protocol/handlers'
 import { DomainRpcError } from '../../src/mms/protocol/domainRegistry'
 import { qualifyId } from '../../src/shared/threadRef'
 import { replyPictureFiles } from '../../src/mms/webPictures/replyWebImage'
-import { botFixture, chatOf, createBot, finish, start, type BotFixture } from './botFixture'
+import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
 const cleanups: Array<() => void> = []
 
@@ -190,6 +190,20 @@ describe('personal bot transfer engine', () => {
     await transferDirect(src.fixture, dst.fixture, botId, 'trf_sandboxmoves01')
     expect(dst.fixture.store.sandboxSetting(botId)).toEqual({ sandbox: 'on', network: { kind: 'blocked' }, servers: 'ask', revision: 1 })
     expect((await dst.fixture.bots.service.sandboxGet(botId)).setting).toEqual({ sandbox: 'on', network: { kind: 'blocked' }, servers: 'ask', revision: 1 })
+  })
+
+  it('what it asked of its own accord still waits on the list there, not in the chat', async () => {
+    const src = makeProfile()
+    const dst = makeProfile()
+    const { botId } = await createBot(src.fixture, { name: 'Asks', reply: 'Hello.' })
+    await src.fixture.bots.threadMessage(botId, 'thread-1', { message: 'The build is green.', title: 'Build', requestKey: 'k' })
+    await flush()
+    const { payload } = await start(src.fixture, src.fixture.store.activationByKey('threadmsg:thread-1:k')!.id)
+    src.fixture.bots.tools.questions!.ask(botId, payload.activationId, [{ spec: { question: 'Ship it?', choices: [{ label: 'Yes' }, { label: 'No' }], other: true } }])
+    await finish(src.fixture, payload, 'completed', { text: 'It is ready.' })
+    await transferDirect(src.fixture, dst.fixture, botId, 'trf_waitingquestion')
+    expect(dst.fixture.bots.service.openMessages(botId)).toMatchObject([{ waiting: true, question: { words: 'Ship it?' } }])
+    expect(chatOf(dst.fixture, botId).map((message) => message.text)).toEqual(['Hello.'])
   })
 
   it('shows the pictures of its messages there once their files are gone', async () => {

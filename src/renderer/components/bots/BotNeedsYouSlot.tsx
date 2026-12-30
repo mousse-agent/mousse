@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useLayoutEffect, useState, useSyn
 import { createPortal } from 'react-dom'
 import type { BotChatMessage, BotSummary } from '../../../shared/bots/personal/chat'
 import type { BotChatQuestion } from '../../../shared/bots/personal/questions'
-import { ArrowUp, Shield } from '../../lib/icons'
+import { ArrowUp, ChevronRight, Shield } from '../../lib/icons'
 import { sourceControlClient } from '../../lib/sourceControl'
 import { botFileAskTitle, useBotFileAccess } from '../../stores/botFileAccessStore'
 import { useBotsStore } from '../../stores/botsStore'
@@ -17,8 +17,9 @@ import { NeedsYouStore, openQuestionsOf, type NeedsYouAnswer, type NeedsYouView 
 
 /**
  * The needs-you slot above a bot chat's message box (docs/plans/bot-one-person.md): one thing that waits on the owner at
- * a time, drawn by its own card, the oldest first; the one on screen stays until it is settled. Each source wraps its
- * card in `NeedsYouItem`, which registers it and draws it into the slot while it is the one shown.
+ * a time, drawn by its own card, the oldest first; the one on screen stays until it is settled. The others wait under it
+ * behind one line that opens a list of them (docs/plans/bot-asks-one-thing.md). Each source wraps its card in
+ * `NeedsYouItem`, which registers it, draws it into the slot while it is the one shown, and its row into the list else.
  */
 
 interface SlotContext {
@@ -26,6 +27,11 @@ interface SlotContext {
   /** Where the item on screen is drawn: the slot's own element, once it is mounted. */
   target: HTMLElement | null
   setTarget(element: HTMLElement | null): void
+  /** Where the others' rows are drawn while the list is open. */
+  list: HTMLElement | null
+  setList(element: HTMLElement | null): void
+  open: boolean
+  setOpen(open: boolean): void
 }
 
 const NeedsYouContext = createContext<SlotContext | null>(null)
@@ -33,13 +39,15 @@ const NeedsYouContext = createContext<SlotContext | null>(null)
 /** The slot's registry for one bot's chat, given to everything drawn in it. */
 export function NeedsYouProvider({ store, children }: { store: NeedsYouStore; children: ReactNode }) {
   const [target, setTarget] = useState<HTMLElement | null>(null)
-  return <NeedsYouContext.Provider value={{ store, target, setTarget }}>{children}</NeedsYouContext.Provider>
+  const [list, setList] = useState<HTMLElement | null>(null)
+  const [open, setOpen] = useState(false)
+  return <NeedsYouContext.Provider value={{ store, target, setTarget, list, setList, open, setOpen }}>{children}</NeedsYouContext.Provider>
 }
 
-const NO_VIEW: NeedsYouView = { count: 0 }
+const NO_VIEW: NeedsYouView = { keys: [] }
 const noSubscribe = () => () => {}
 
-/** What the slot shows now (the item on screen, how many wait, the only one): for the slot and the composer. */
+/** What the slot shows now (the item on screen, which wait, the only one): for the slot and the composer. */
 export function useNeedsYouView(): NeedsYouView {
   const slot = useContext(NeedsYouContext)
   return useSyncExternalStore(slot?.store.subscribe ?? noSubscribe, slot?.store.snapshot ?? (() => NO_VIEW))
@@ -47,10 +55,11 @@ export function useNeedsYouView(): NeedsYouView {
 
 /**
  * One thing that waits on the owner. While it has a card (`children`) it is in the slot's queue; it is drawn there only
- * while it is the one shown. `at`: when it started waiting (ms), when known. `answer`: a plain question typed words may
- * answer. Outside a chat's slot the card is drawn where it is.
+ * while it is the one shown; the list has its row otherwise: `line`, its words, which bring it on screen (and `onPick`),
+ * and `quick`, its likeliest answer. `at`: when it started waiting (ms), when known. `answer`: a plain question typed
+ * words may answer. `listed`: it is not in the chat yet. Outside a chat's slot the card is drawn where it is.
  */
-export function NeedsYouItem({ itemKey, at, answer, children }: { itemKey: string; at?: number; answer?: NeedsYouAnswer; children: ReactNode }) {
+export function NeedsYouItem({ itemKey, line, quick, onPick, at, answer, listed, children }: { itemKey: string; line: ReactNode; quick?: ReactNode; onPick?(): void; at?: number; answer?: NeedsYouAnswer; listed?: boolean; children: ReactNode }) {
   const slot = useContext(NeedsYouContext)
   const present = children !== null && children !== undefined && children !== false
   const store = slot?.store
@@ -60,24 +69,41 @@ export function NeedsYouItem({ itemKey, at, answer, children }: { itemKey: strin
     return () => store.set(itemKey, null)
   }, [store, itemKey, present])
   useLayoutEffect(() => {
-    if (store && present) store.set(itemKey, { ...(at !== undefined ? { at } : {}), ...(answer ? { answer } : {}) })
-  }, [store, itemKey, present, at, answer])
+    if (store && present) store.set(itemKey, { ...(at !== undefined ? { at } : {}), ...(answer ? { answer } : {}), ...(listed ? { listed: true as const } : {}) })
+  }, [store, itemKey, present, at, answer, listed])
   const view = useNeedsYouView()
   if (!slot) return <>{children}</>
-  return present && view.current === itemKey && slot.target ? createPortal(children, slot.target) : null
+  if (!present) return null
+  if (view.current === itemKey) return slot.target ? createPortal(children, slot.target) : null
+  return slot.list ? createPortal(<li style={{ order: view.keys.indexOf(itemKey) }}>
+    <button type="button" className="bot-needs-you-row" onClick={() => {
+      slot.store.markShown(itemKey)
+      slot.setOpen(false)
+      onPick?.()
+    }}>{line}</button>
+    {quick}
+  </li>, slot.list) : null
 }
 
-/** The slot itself: the item on screen, and how many more wait after it. Takes no room while nothing waits. */
+/** The slot itself: the item on screen, and one line that opens the list of the others. Takes no room while nothing waits. */
 export function BotNeedsYouSlot() {
   const slot = useContext(NeedsYouContext)
   const view = useNeedsYouView()
   // Once drawn, the item stays on screen until it is settled: what arrives meanwhile, even older, shows after it.
-  useEffect(() => { slot?.store.markShown(view.current) }, [slot, view.current])
+  // Read as the effect runs: one brought up since this was drawn is the one on screen.
+  const store = slot?.store
+  useEffect(() => { store?.markShown(store.snapshot().current) }, [store, view.current])
+  const more = view.keys.length - 1
+  // Nothing left to list: the next thing that waits doesn't find the list open.
+  const setOpen = slot?.setOpen
+  useEffect(() => { if (more < 1) setOpen?.(false) }, [setOpen, more])
   if (!slot) return null
-  const more = view.count - 1
-  return <section className="bot-needs-you" aria-label="Needs you" hidden={view.count === 0}>
+  return <section className="bot-needs-you" aria-label="Needs you" hidden={view.keys.length === 0}>
     <div ref={slot.setTarget} className="bot-needs-you-item" />
-    {more > 0 && <p className="bot-needs-you-more" role="status">{more} more after this</p>}
+    {more > 0 && <button type="button" className="bot-needs-you-more" aria-expanded={slot.open} onClick={() => slot.setOpen(!slot.open)}>
+      <span>{more} more waiting for you</span><ChevronRight size={12} className="bot-exchange-chevron" aria-hidden />
+    </button>}
+    {more > 0 && slot.open && <ul ref={slot.setList} className="bot-needs-you-list" aria-label="Also waiting for you" />}
   </section>
 }
 
@@ -140,7 +166,21 @@ export function NeedsYouQuestions({ bot, message, answer, onShow, onOther }: {
     })}
   </div> : null
   const at = atOf(message)
-  return <NeedsYouItem itemKey={`question:${message.id}`} {...(at !== undefined ? { at } : {})} {...(answer ? { answer } : {})}>{card}</NeedsYouItem>
+  const only = questions.length === 1 ? questions[0]! : undefined
+  const likeliest = only && !only.thread?.card ? only.choices[0]?.label : undefined
+  return <NeedsYouItem itemKey={`question:${message.id}`} line={only ? words(only) : `${questions.length} questions`} onPick={onShow} listed={message.waiting === true}
+    {...(only && likeliest !== undefined ? { quick: <QuickAnswer label={likeliest} onAnswer={() => store().answerQuestion(bot.id, only.questionId, likeliest)} /> } : {})}
+    {...(at !== undefined ? { at } : {})} {...(answer ? { answer } : {})}>{card}</NeedsYouItem>
+}
+
+/** A question's likeliest answer on its row in the list. */
+function QuickAnswer({ label, onAnswer }: { label: string; onAnswer(): Promise<boolean> }) {
+  const [sending, setSending] = useState(false)
+  return <button type="button" className="bot-needs-you-quick" disabled={sending} onClick={() => {
+    setSending(true)
+    // One that went through goes from the list once the question comes back answered.
+    void onAnswer().then((sent) => { if (!sent) setSending(false) }, () => setSending(false))
+  }}>{label}</button>
 }
 
 /** A permission ask (a folder's, a server's, or another), by its usual card. */
@@ -174,7 +214,7 @@ export function NeedsYouAsk({ bot, message, onShow }: { bot: Pick<BotSummary, 'i
       onSubmit={(dir) => store().exportMemoryTo(bot.id, ask.askId, dir)}
       onClose={() => setPickingFolder(false)} />}
   </div>
-  return <NeedsYouItem itemKey={`ask:${ask.askId}`} {...(at !== undefined ? { at } : {})}>{card}</NeedsYouItem>
+  return <NeedsYouItem itemKey={`ask:${ask.askId}`} line={title ?? `Wants to ${ask.title}`} onPick={onShow} {...(at !== undefined ? { at } : {})}>{card}</NeedsYouItem>
 }
 
 /** A held action waiting to be sent, by its full review card: masked details, hidden paths, repeat warnings, Send and Not now. */
@@ -182,7 +222,7 @@ export function NeedsYouAction({ bot, message, onShow }: { bot: Pick<BotSummary,
   const action = message.action?.status === 'open' ? message.action : undefined
   if (!action) return null
   const asked = Date.parse(action.askedAt ?? message.at)
-  return <NeedsYouItem itemKey={`action:${action.actionId}`} {...(Number.isFinite(asked) ? { at: asked } : {})}>
+  return <NeedsYouItem itemKey={`action:${action.actionId}`} line="Something to send" onPick={onShow} {...(Number.isFinite(asked) ? { at: asked } : {})}>
     <div className="bot-needs-you-action">
       <ItemHead onShow={onShow}><p className="bot-needs-you-words">Waiting for you to send this</p></ItemHead>
       <BotActionCard card={action} botId={bot.id} botName={bot.name} messageId={message.id} />
@@ -195,7 +235,7 @@ export function NeedsYouBrowser({ bot, message, onShow }: { bot: Pick<BotSummary
   const browserAsk = message.browserAsk?.status === 'open' ? message.browserAsk : undefined
   const at = atOf(message)
   if (!browserAsk) return null
-  return <NeedsYouItem itemKey={`browser:${browserAsk.askId}`} {...(at !== undefined ? { at } : {})}>
+  return <NeedsYouItem itemKey={`browser:${browserAsk.askId}`} line={browserAsk.reason} onPick={onShow} {...(at !== undefined ? { at } : {})}>
     <div className="bot-needs-you-browser">
       <ItemHead onShow={onShow}><p className="bot-needs-you-words">{browserAsk.reason}</p></ItemHead>
       <div className="bot-ask-replies bot-question-replies">

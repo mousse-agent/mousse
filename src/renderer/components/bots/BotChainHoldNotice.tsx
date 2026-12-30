@@ -67,7 +67,7 @@ export function BotChainHoldNotice({ botId, botName, hold }: { botId: string; bo
     catch (failure) { setError(ipcErrorLine(failure) || 'The held messages could not be changed.') }
     finally { setBusy(null) }
   }
-  return <NeedsYouItem itemKey={`hold:${hold?.holdId ?? ''}`}>
+  return <NeedsYouItem itemKey={`hold:${hold?.holdId ?? ''}`} line={hold ? `Send ${botChainHoldWhat(hold)}?` : ''}>
     {hold ? <div className="bot-needs-you-hold"><ComposerNotice {...botChainHoldNotice({ hold, botName, busy, error, onAnswer: (choice) => void answer(choice), onDismissError: () => setError(null) })} /></div> : null}
   </NeedsYouItem>
 }
