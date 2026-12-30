@@ -31,6 +31,18 @@
       "expiresAt": "2026-12-30T10:31:48.558Z"
     },
     {
+      "task": "browser-click-scale",
+      "session": "pc-0db3bc-6dd11c",
+      "machine": "pc-0db3bc",
+      "branch": "browser-click-scale",
+      "paths": [
+        "src/main/browser/NativeTabs.ts",
+        "src/main/browser/NativeBrowserHost.ts"
+      ],
+      "claimedAt": "2026-12-30T06:40:10.802Z",
+      "expiresAt": "2026-12-30T08:40:10.802Z"
+    },
+    {
       "task": "browser-preview-whole-page",
       "session": "pc-0db3bc-c844c0",
       "machine": "pc-0db3bc",
