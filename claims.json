@@ -27,21 +27,6 @@
       "expiresAt": "2026-12-30T08:40:10.802Z"
     },
     {
-      "task": "browser-tests-prune",
-      "session": "pc-0db3bc-c844c0",
-      "machine": "pc-0db3bc",
-      "branch": "browser-tests-prune",
-      "paths": [
-        "tests/run",
-        "tests/renderer",
-        "tests/nativeTabs-electron.test.ts",
-        "tests/fixtures/native-tabs",
-        "tests/net/bridge"
-      ],
-      "claimedAt": "2026-12-30T06:45:33.637Z",
-      "expiresAt": "2026-12-30T08:45:33.637Z"
-    },
-    {
       "task": "groups-bot-reply-asks-any",
       "session": "pc-edd4ed-cfeb39",
       "machine": "pc-edd4ed",
