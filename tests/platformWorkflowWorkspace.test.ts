@@ -548,7 +548,7 @@ describe('workflow agent worktrees', () => {
       const request = startRequest(f, record)
       await f.agents.prepare(request, record)
       const policy = policyOf(f)
-      const manifest = runningManifest(f, request, policy)
+      const manifest = { ...runningManifest(f, request, policy), permissionMode: 'accept_edits' as const }
       f.setManifest(manifest)
       const agentResponses = new Map([
         ['left-bytes', [
