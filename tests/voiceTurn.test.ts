@@ -3,7 +3,7 @@ import { QUIET, VOICE_TURN_TABLE, VoiceTurn, voiceTurnChange, voiceTurnState, ty
 
 /** Every event, with two utterances that can overlap and both answers to whether a reply is still owed. */
 const EVENTS: VoiceTurnEvent[] = [
-  { type: 'hear' }, { type: 'unhear' }, { type: 'sound' }, { type: 'stop' }, { type: 'card-open' }, { type: 'ended' }, { type: 'stalled' },
+  { type: 'hear' }, { type: 'unhear' }, { type: 'no-words' }, { type: 'some-words' }, { type: 'sound' }, { type: 'stop' }, { type: 'card-open' }, { type: 'ended' }, { type: 'stalled' },
   ...['a', 'b'].flatMap((id): VoiceTurnEvent[] => [
     { type: 'pause', id }, { type: 'nothing', id }, { type: 'words', id }, { type: 'saved', id }, { type: 'stop', id },
     { type: 'refused', id, awaiting: true }, { type: 'refused', id, awaiting: false }
@@ -48,6 +48,8 @@ it.each<[string, VoiceTurnEvent[], VoiceTurnState[]]>([
     ['hearing', 'deciding', 'sending', 'waiting', 'hearing', 'deciding', 'waiting']],
   ['refused words', [hear, pause, words, { type: 'refused', id: 'a', awaiting: false }], ['hearing', 'deciding', 'sending', 'listening']],
   ['noise over a reply', [sound, hear, pause, nothing], ['speaking', 'held', 'held', 'speaking']],
+  ['noise that goes on over a reply', [sound, hear, { type: 'no-words' }, pause, nothing], ['speaking', 'held', 'hearing', 'deciding', 'speaking']],
+  ['words after a while of noise over a reply', [sound, hear, { type: 'no-words' }, { type: 'some-words' }, pause, words], ['speaking', 'held', 'hearing', 'held', 'held', 'sending']],
   ['real words over a reply', [sound, hear, pause, words], ['speaking', 'held', 'held', 'sending']],
   ['a bare stop over a reply', [sound, hear, pause, { type: 'stop', id: 'a' }], ['speaking', 'held', 'held', 'listening']],
   ['a card while an answer is awaited, then answered on screen', [hear, pause, words, saved, card, { type: 'card-closed', awaiting: true }],
