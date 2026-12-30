@@ -106,6 +106,25 @@ it('lets go of a file that was removed while it was added, and of every one when
   expect(gone).toEqual(['f1', 'f2'])
 })
 
+it('revokes preview URLs when files are removed or cleared, and keeps them when handed to a sent message', async () => {
+  const { files } = setup()
+  const kept = { ...attached('1', 'a', 'a.png', 'image/png'), previewUrl: 'blob:keep' }
+  const dropped = { ...attached('2', 'b', 'b.png', 'image/png'), previewUrl: 'blob:drop' }
+  const cleared = { ...attached('3', 'c', 'c.png', 'image/png'), previewUrl: 'blob:clear' }
+  files.set(BOX, place, 'me', [kept, dropped])
+  await until(() => expect(states(files)).toEqual(['ready', 'ready']))
+  files.set(BOX, place, 'me', [kept])
+  expect(revoked).toEqual(['blob:drop'])
+  const sent = files.ready(BOX)!
+  files.taken(BOX, sent)
+  expect(revoked).toEqual(['blob:drop'])
+  expect(files.preview(sent[0]!.fileId)).toBe('blob:keep')
+  files.set(BOX, place, 'me', [cleared])
+  await until(() => expect(states(files)).toEqual(['ready']))
+  files.clear(() => true)
+  expect(revoked).toEqual(['blob:drop', 'blob:clear'])
+})
+
 const file: GroupMessageFile = { index: 0, name: 'a.png', type: 'image/png', size: '3', sha256: 'x' }
 const of = { ...place, messageId: 'm', file }
 
