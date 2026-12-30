@@ -15,6 +15,22 @@
       "expiresAt": "2026-12-29T17:29:12.485Z"
     },
     {
+      "task": "bot-selected-quote-jump",
+      "session": "pc-0db3bc-00e4d8",
+      "machine": "pc-0db3bc",
+      "branch": "bot-selected-quote-jump",
+      "paths": [
+        "src/renderer/components/bots/BotChatView.tsx",
+        "src/renderer/components/bots/botMessageJump.ts",
+        "src/renderer/components/QuotePill.tsx",
+        "src/renderer/lib/composerQuotes.ts",
+        "src/renderer/components/SelectionReplyButton.tsx",
+        "src/renderer/chat/components/agent-elements/quote-jump.ts"
+      ],
+      "claimedAt": "2026-12-30T05:57:17.812Z",
+      "expiresAt": "2026-12-30T07:57:17.812Z"
+    },
+    {
       "task": "groups-channel-rollups",
       "session": "pc-edd4ed-255b6f",
       "machine": "pc-edd4ed",
