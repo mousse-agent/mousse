@@ -253,7 +253,8 @@ it('gives a later question in the Group nothing of the call or of its private re
   expect(JSON.stringify(chatOf(f, t.botId))).toContain('It went out: PRIVATERESULT')
   const later = await t.ask({ text: 'What came of it?' })
   const { prepared } = later
-  expect(prepared.history).toBe('none')
+  // Each starts by clearing its own conversation, which is not the private chat's, and is refused when that was not done.
+  expect(prepared.history).toBe('cleared')
   expect(prepared.replaced).toBeUndefined()
   expect(JSON.stringify([prepared.prompt, prepared.preamble, prepared.instructions])).not.toMatch(/PRIVATERESULT|Exact text|one@example/)
   await later.end('I only know this message.')
