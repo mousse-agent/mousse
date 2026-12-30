@@ -762,15 +762,16 @@ describe('what is said over a reply', () => {
       expect(session.snapshot.state).toBe(words === 'Stop.' ? 'listening' : 'speaking')
     })
 
-    it('a reply that ends under it leaves voice chat listening', async () => {
+    it.each(['', 'Okay.'])('a reply that ends under it ("%s") leaves voice chat listening, with nothing sent', async (words) => {
       const session = await start()
-      mocks.transcribeLocalSamples.mockResolvedValue('')
+      mocks.transcribeLocalSamples.mockResolvedValue(words)
       await playing()
       await sounds(3)
       chat.end()
       await turned()
       frames(25, 0)
       await turned()
+      expect(sentWords()).toEqual([])
       expect(session.snapshot.state).toBe('listening')
     })
   })
