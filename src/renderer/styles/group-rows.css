@@ -1,0 +1,204 @@
+/* A Group's messages: rows across the whole channel. The first of a run shows who wrote it, the others only their words. */
+.chat-transcript.group-transcript {
+  --bot-text: 1rem;
+  --bot-meta: 12.5px;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 16px 8px;
+  overflow-x: hidden;
+}
+.group-transcript > .group-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: 0 10px;
+  margin: 0;
+  padding: 3px 16px;
+  border-radius: var(--ui-row-radius);
+}
+.group-transcript > .group-row.is-group-start {
+  margin-top: 10px;
+}
+.group-transcript > .group-row:first-child {
+  margin-top: 0;
+}
+.group-row:hover,
+.group-row:has(> .group-row-tools:focus-within) {
+  background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+}
+/* The face, or the time of a message without one: under the pointer, and while it is on its way. */
+.group-row-side {
+  display: flex;
+  justify-content: flex-end;
+  align-items: flex-start;
+}
+.group-row-side > .chat-avatar {
+  width: 32px;
+  height: 32px;
+  font-size: 13px;
+}
+.group-row-side > .bot-bubble-time,
+.group-row-side > .bot-bubble-sending {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 24px;
+}
+.group-row-side > .bot-bubble-sending {
+  height: 24px;
+}
+.group-row:not(:hover, :focus-within) > .group-row-side > .bot-bubble-time:not(:has(.bot-bubble-sending)) {
+  opacity: 0;
+}
+.group-row-by {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  line-height: 20px;
+}
+.group-row-by > strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.group-row-by > .bot-bubble-time {
+  flex: none;
+  margin: 0;
+}
+.group-row-bot {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 5px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--text-secondary);
+  background: var(--ui-hover);
+}
+.group-row-content {
+  font-size: var(--bot-text);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.group-row-content:focus {
+  outline: none;
+}
+.group-row-body > .bot-not-sent {
+  padding: 0;
+}
+.group-transcript .group-message-text,
+.group-unsent .group-message-text {
+  white-space: pre-wrap;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* What can be done with a message, over its top right corner. */
+.group-row-tools {
+  position: absolute;
+  z-index: 1;
+  top: -15px;
+  right: 14px;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--surface-elevated);
+  box-shadow: 0 0 0 1px var(--ui-line), var(--ui-raised-shadow);
+  opacity: 0;
+  translate: 0 4px;
+  pointer-events: none;
+  transition: opacity var(--ui-dur-fast) ease-out, translate var(--ui-dur) ease-out;
+}
+.group-transcript > .group-row:first-child > .group-row-tools {
+  top: 2px;
+}
+.group-row:hover > .group-row-tools,
+.group-row-tools:focus-within,
+.group-row-tools:has(.is-open, [data-read-aloud='loading'], [data-read-aloud='playing'], [data-read-aloud='paused']) {
+  opacity: 1;
+  translate: none;
+  pointer-events: auto;
+}
+.group-row-tools button:not([role^='menuitem']) {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 24px;
+  border-radius: 7px;
+  color: var(--text-secondary);
+}
+.group-row-tools > button,
+.group-row-tools > .bot-react-bar {
+  opacity: 1;
+  pointer-events: auto;
+}
+/* Copy and Read aloud bring a fainter colour of their own. */
+.group-row-tools > button svg {
+  color: inherit;
+}
+.group-row-tools button:not([role^='menuitem']):hover {
+  color: var(--text-primary);
+  background: var(--ui-hover);
+}
+
+/* Reactions: each emoji with its count, under the words. */
+.group-reactions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 4px 0 2px;
+}
+.group-reaction {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 12px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  background: var(--ui-hover);
+}
+/* At full strength: the grey of the count would show through an emoji. */
+.group-reaction > :first-child {
+  font-size: 14px;
+  color: var(--text-primary);
+}
+.group-reaction:hover,
+.group-reaction:focus-visible {
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--text-primary) 14%, transparent);
+}
+.group-reaction[aria-pressed='true'] {
+  color: var(--text-primary);
+  background: rgba(var(--accent-rgb), 0.24);
+  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.55);
+}
+.group-reaction[data-picked] {
+  animation: group-reaction-in calc(280ms * var(--ui-motion-scale)) cubic-bezier(0.34, 1.5, 0.64, 1);
+}
+@keyframes group-reaction-in {
+  from {
+    opacity: 0;
+    scale: 0.5;
+  }
+}
+
+/* What the message being written replies to: a line of its own over the text box, its corners following the box's. */
+.group-conversation .group-input-area .composer-reply {
+  flex: 1 0 100%;
+  min-width: 0;
+}
+.group-conversation .group-input-area .composer-reply-bar {
+  padding-left: 10px;
+  border-radius: 13px;
+}
+.group-conversation .group-input-area .composer-reply-cancel {
+  border-radius: 50%;
+}

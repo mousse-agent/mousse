@@ -255,9 +255,13 @@ it('follows the reactions of others in the open channel, sets one from the picke
   await until(() => expect(badges()).toEqual([['👍 1', 'false']]))
   await until(() => expect(useGroupsStore.getState().chat!.store.getState().live).toBe('on'))
 
+  // They take room under the last message, which stays in sight.
+  const log = host.querySelector('[role="log"]')!
+  Object.defineProperty(log, 'scrollHeight', { value: 1234 })
   sample.react('m1', 'sam', '👍')
   await act(async () => push!({ groupId: 'atlas', channelId: 'design', reason: 'reaction', messageId: 'm1' }))
   await until(() => expect(badges()).toEqual([['👍 2', 'false']]))
+  expect(log.scrollTop).toBe(1234)
 
   await press('Add reaction')
   await press('React 👍')

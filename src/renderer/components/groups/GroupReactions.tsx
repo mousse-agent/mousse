@@ -56,10 +56,14 @@ export function useGroupReactions(
   )
 }
 
-/** Under a bubble: each emoji with how many people chose it. Pressing one sets it as yours, or takes yours away. */
-export function GroupReactionBadges({ reactions, mine, nameOf, onReact }: {
+/**
+ * Under a message: each emoji with how many people chose it. Pressing one sets it as yours, or takes yours away. The one
+ * just `picked` here pops in.
+ */
+export function GroupReactionBadges({ reactions, mine, picked, nameOf, onReact }: {
   reactions: MessageReactions
   mine?: string
+  picked: string | null
   nameOf(memberId: string): string
   onReact(emoji: string | null): void
 }) {
@@ -71,6 +75,7 @@ export function GroupReactionBadges({ reactions, mine, nameOf, onReact }: {
           type="button"
           className="group-reaction"
           aria-pressed={emoji === mine}
+          data-picked={emoji === picked || undefined}
           aria-label={`${emoji} ${memberIds.length}`}
           title={memberIds.map(nameOf).join(', ')}
           onClick={() => onReact(toggled(mine, emoji))}

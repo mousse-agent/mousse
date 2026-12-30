@@ -9,8 +9,7 @@ import { useLayoutEffect, type RefObject } from 'react'
  * Only a bubble whose words end it: one that ends with cards, rows, files, a question, a quote, a code block or a table
  * keeps its time on a line of its own, under them (those fill their line), and so does a reply whose Steps share the
  * time's line. Words drawn as several parts (quotes between them) take the space in their last part.
- * A folded message's "Show more" line has room for it. A Group message's words are plain text in one block, which takes the
- * space itself; words written right to left end at the lower left, so their time keeps a line of its own.
+ * A folded message's "Show more" line has room for it.
  *
  * Where a reply's tools must sit inside its corner (`clampBotTools`: no room beside the bubble), the space is as wide as
  * they are, so they never cover its words.
@@ -67,10 +66,6 @@ export function placeBubbleTime(bubble: HTMLElement, tools?: HTMLElement | null)
   // The foot holds the time alone (no Steps beside it).
   if (foot && time && (foot === time || foot.children.length === 1)) {
     if (before?.matches('.bot-message-fold-toggle')) inline = true
-    else if (before?.matches('.group-message-text')) {
-      target = getComputedStyle(before).direction === 'rtl' ? null : before
-      inline = target !== null
-    }
     else if (before?.matches('.bot-message-fold-body:not(.is-folded)')) {
       // The words' last Markdown root; words that end with a quote (or anything else) keep the time on a line of its own.
       const last = lastDrawn(before.querySelector('.bot-message-fold-inner'))

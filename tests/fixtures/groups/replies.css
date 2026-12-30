@@ -4,7 +4,7 @@
   gap: 6px;
   max-width: 100%;
   min-height: 24px;
-  margin: 4px 0 2px 36px;
+  margin: 2px 0 0 -4px;
   padding: 0 8px 0 4px;
   border-radius: var(--ui-control-radius);
   font-size: 12px;
@@ -22,10 +22,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.bot-you > .sample-replies-link {
-  margin-left: 0;
-  color: var(--text-secondary);
-}
 .sample-replies-people {
   display: flex;
   gap: 3px;
@@ -33,7 +29,6 @@
 .sample-replies-people .chat-avatar {
   width: 18px;
   height: 18px;
-  border-radius: 5px;
   font-size: 10px;
 }
 .group-details.sample-replies {
