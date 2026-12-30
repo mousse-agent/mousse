@@ -136,6 +136,62 @@ it('a row\'s own button answers it from the list, which stays open for the next'
   expect(rows().map((row) => row.textContent)).toEqual(['Is the tile right?Looks good'])
 })
 
+describe('what comes while a call to the bot is on its way', () => {
+  const chat = () => useBotsStore.getState().chats.pip!
+  const open = () => chat().open.map((one) => one.id)
+  /** Holds the next answer of `call` back: what it answers is settled now, and comes when let go. */
+  function hold(call: 'messages' | 'bringUp') {
+    const answers = vi.mocked(fake.client[call] as (...args: unknown[]) => Promise<unknown>)
+    const real = answers.getMockImplementation()!
+    let go!: () => void
+    const gate = new Promise<void>((resolve) => { go = resolve })
+    answers.mockImplementationOnce(async (...args) => { const answer = structuredClone(await real(...args)); await gate; return answer })
+    return () => act(async () => { go(); await settle() })
+  }
+  const asked = (seq: number, words: string, over: Partial<BotChatMessage> = {}): BotChatMessage => {
+    const { waiting: _waiting, ...rest } = waits(seq, words, 'Yes')
+    return { ...rest, ...over }
+  }
+  const answered = (one: BotChatMessage): BotChatMessage => ({ ...one, question: { ...one.question!, status: 'answered', answer: 'Yes' } })
+
+  it('an answered question does not come back with the late answer that brought it up', async () => {
+    const release = hold('bringUp')
+    await openChat([owner(1), waits(3, 'Ship it?', 'Yes')])
+    const up = asked(3, 'Ship it?', { seq: 2001 })
+    await act(async () => { fake.emit.message('pip', up); fake.emit.message('pip', answered(up)) })
+    await release()
+    expect(open()).toEqual([])
+    expect(chat().messages.find((one) => one.id === 'm3')?.question?.status).toBe('answered')
+  })
+
+  it('a chat read again keeps the question that came meanwhile, and what became of one it holds', async () => {
+    await openChat([owner(1), asked(2, 'Ship it?')])
+    const release = hold('messages')
+    let read!: Promise<void>
+    await act(async () => { read = useBotsStore.getState().loadChat('pip'); await settle() })
+    await act(async () => { fake.emit.message('pip', waits(2001, 'Keep the old name?', 'Yes')); fake.emit.message('pip', answered(asked(2, 'Ship it?'))) })
+    await release()
+    await read
+    expect(open()).toEqual(['m2001'])
+    expect(chat().messages.map((one) => [one.id, one.question?.status])).toEqual([['m1', undefined], ['m2', 'answered']])
+  })
+
+  it('an old question let go does not hide the messages between it and what is loaded', async () => {
+    const all = [...Array.from({ length: 70 }, (_, index) => (index === 2 ? waits(3, 'Ship it?', 'Yes') : message(index + 1)))]
+    vi.mocked(fake.client.bringUp).mockResolvedValue(undefined)
+    await openChat(all)
+    const oldest = chat().messages[0]!.seq
+    expect(oldest).toBeGreaterThan(4)
+    const dropped = answered(asked(3, 'Ship it?'))
+    fake.chats.pip = all.map((one) => (one.seq === 3 ? dropped : one))
+    await act(async () => { fake.emit.message('pip', dropped) })
+    expect(open()).toEqual([])
+    expect(chat().messages[0]!.seq).toBe(oldest)
+    await act(async () => { await useBotsStore.getState().loadOlder('pip') })
+    expect(chat().messages.map((one) => one.seq)).toEqual(all.map((one) => one.seq))
+  })
+})
+
 it('what the bot says of its own accord is one quiet line; one that says more opens its message', async () => {
   await openChat([owner(1), aside(2, { text: 'The nightly is out.' }), aside(3, { text: 'Prices: the V15 is cheapest.\n\nIt is £399 there.' }), message(4, { text: 'Two calls.' })])
   expect(transcript().querySelector('[data-message-id="m2"]')?.className).toContain('is-quiet')

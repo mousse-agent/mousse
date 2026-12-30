@@ -215,6 +215,28 @@ it('work a notice started asks the same way it reports: its report is a quiet li
   expect(chatOf(f, botId).at(-1)).not.toHaveProperty('aside')
 })
 
+it('two questions of work a notice started are two things, in the bot\'s words as its replies are', async () => {
+  const turn = await noticeTurn()
+  const { workId } = await f.bots.tools.work.start(botId, turn.payload.activationId, { title: 'Page', brief: 'Tidy the page.', key: 'w' })
+  await finish(f, turn.payload, 'completed', { text: '[SILENT]' })
+  await tool('question_ask', await start(f, workId), { questions: [TILE, NAME] })
+  // Voice chats speak what is `text`, and say nothing of a notice.
+  expect(f.bots.service.openMessages(botId).map((message) => [words(message), message.kind, message.waiting, message.questions]))
+    .toEqual([[TILE.question, 'text', true, undefined], [NAME.question, 'text', true, undefined]])
+})
+
+it('however many quiet lines came since, a visit brings no second one while the first is unanswered', async () => {
+  await noticeAsks([TILE], 'The Limits tile is ready.')
+  await noticeAsks([NAME], 'I renamed the page.')
+  later()
+  await comes()
+  for (let line = 1; line <= 60; line++) f.bots.chat.post({ id: `bm_quiet_${line}`, botId, author: 'bot', kind: 'text', text: `Update ${line}.`, activationId: waited('renamed the page').activationId!, lane: 'chat' })
+  expect(chatOf(f, botId).at(-1)).toMatchObject({ text: 'Update 60.', aside: true })
+  later()
+  await comes()
+  expect(list()).toEqual(['The Limits tile is ready.\n\nIs the new tile right?'])
+})
+
 it('the bot\'s header names the question the chat shows, not one that only waits on the list', async () => {
   await noticeAsks([TILE], 'The Limits tile is ready.')
   await noticeAsks([NAME], 'The notes are sorted.')

@@ -15742,11 +15742,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         return id
       })
       // Their one bubble: the bot's words from its work (several numbered, `withQuestions`), under the owner's message
-      // that asked for it, with the files the work attached for it. Its id is its first question's place among the work's
+      // that asked for it, with the files the work attached for it. Asked of the bot's own accord, each question is a
+      // message of its own, in the bot's words like its replies. The id is the (first) question's place among the work's
       // questions, so it is written once.
-      if (fresh.length) this.chat.post({
-        id: `bm_${row.id}_q${this.store.activationQuestions(row.id).length - fresh.length + 1}`, botId: row.botId, author: 'bot', kind: 'notice',
-        text: withQuestions('', fresh), questionIds: fresh.map((question) => question.id), activationId: row.id, lane: 'run', toolImages: true,
+      const before = this.store.activationQuestions(row.id).length - fresh.length
+      const own = this.chat.ownAccord(row.id)
+      for (const [index, questions] of (own ? fresh.map((question) => [question]) : fresh.length ? [fresh] : []).entries()) this.chat.post({
+        id: `bm_${row.id}_q${before + index + 1}`, botId: row.botId, author: 'bot', kind: own ? 'text' : 'notice',
+        text: withQuestions('', questions), questionIds: questions.map((question) => question.id), activationId: row.id, lane: 'run', toolImages: true,
         ...(row.trigger.kind === 'work' && row.trigger.replyTo ? { replyTo: row.trigger.replyTo } : {})
       })
       return 'asked'

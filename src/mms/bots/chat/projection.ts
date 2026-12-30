@@ -561,10 +561,19 @@ export class BotChatProjection {
   nextToBringUp(botId: string): string | undefined {
     const next = this.store.listedMessages(botId).at(-1)
     if (!next) return undefined
-    // Its quiet lines are no conversation.
-    const last = this.store.messages(botId, { limit: 20 }).map((row) => this.toMessage(row)).reverse().find((message) => !message.aside || waitsOnOwner(message))
+    const last = this.lastTalk(botId)
     if (last && (waitsOnOwner(last) || Date.parse(this.store.now()) - Date.parse(last.at) < BOT_VISIT_GAP_MS)) return undefined
     return next.id
+  }
+
+  /** The last message of the conversation: the bot's quiet lines are none of it, however many came since. */
+  private lastTalk(botId: string): BotChatMessage | undefined {
+    for (let beforeSeq: number | undefined; ;) {
+      const page = this.store.messages(botId, { limit: 50, ...(beforeSeq === undefined ? {} : { beforeSeq }) })
+      const last = page.map((row) => this.toMessage(row)).reverse().find((message) => !message.aside || waitsOnOwner(message))
+      if (last || page.length < 50) return last
+      beforeSeq = page[0]!.seq
+    }
   }
 
   /** Whether the turn behind a message speaks of the bot's own accord (`ownAccord`). */

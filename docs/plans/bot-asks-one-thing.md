@@ -13,7 +13,7 @@ A bot that worked while its owner was away posted a wall: one long report for ea
 - **One of them comes into the chat when the owner opens it** or comes back to the app. Opening it again soon, or while that one still waits, brings up nothing more.
 - **Tap a question in the list** and the list closes. The question shows in the chat, with what it is about above it and all its answers under it.
 - **Not answering is not a no.** A question never expires and never holds up other work. The bot comes back to one once, when what they talk about is settled. Only "later" means leave it.
-- **What the bot says of its own accord with nothing to ask** is one quiet line in the chat. One that says more opens on a tap. It never knocks.
+- **What the bot says of its own accord with nothing to ask** is one quiet line in the chat. One that says more opens on a tap. It notifies as before, but the bot never brings it up.
 - **In a voice chat** a new question is said aloud, since nobody reads a list while talking.
 
 ## How it works

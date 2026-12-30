@@ -378,14 +378,14 @@ export function questionIdentity(spec: Pick<BotQuestionSpec, 'question' | 'choic
 }
 
 /** `question_ask`'s answer once the question is kept: it ends the reply, in the same message. */
-export const QUESTION_ASKED_TEXT = "The owner sees it at the end of your reply, in the same message, with its buttons. Don't repeat it in your reply; end your turn."
+export const QUESTION_ASKED_TEXT = "It goes to the owner at the end of your reply, in the same message, with its buttons. Don't repeat it in your reply; end your turn."
 
 /** `question_ask`'s answer in work: the question is in the chat now, and the work waits for the answer. */
-export const QUESTION_WORK_ASKED_TEXT = 'Asked: your owner sees it in the chat, with its buttons. Stop here and end your turn now; you carry on in this thread with their answer.'
+export const QUESTION_WORK_ASKED_TEXT = 'Asked: your owner gets it, with its buttons. Stop here and end your turn now; you carry on in this thread with their answer.'
 
 /** `question_ask`'s answer in work that asked without waiting: the work goes on, and the answer comes as a note. */
 export function questionWorkKeepsWorkingText(questionId: string): string {
-  return `Asked (${questionId}): your owner sees it in the chat, with its buttons. Keep working on what doesn't need the answer, and don't do the part that does yet. Their answer reaches you as a note naming this question while you work; if your turn ends first, you carry on in this thread with it.`
+  return `Asked (${questionId}): your owner gets it, with its buttons. Keep working on what doesn't need the answer, and don't do the part that does yet. Their answer reaches you as a note naming this question while you work; if your turn ends first, you carry on in this thread with it.`
 }
 
 /** What every call of work's turn after it asked is refused with: the turn ends, and the answer continues the work. */
