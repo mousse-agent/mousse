@@ -16,6 +16,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In a bot's chat, clicking a reply to an older message no longer leaves that message off the screen.
 - Opening something on another computer right after the two connect no longer fails once with "offline".
 - Agents now check your saved secrets when they need a service like PostHog, instead of stopping at its sign-in page.
+- Your bot in a Group no longer skips a question now and then while people or bots are being added.
 - When an agent needs one of your saved secrets, it asks you once and then uses it. Before, it failed twice before asking, and a name in small letters didn't work.
 - Groups no longer stall on "server is busy" when you open many channels at once, and Add your bot no longer spins.
 - You can now untick “No project” in the sidebar filter to hide those threads from search and Archived.
