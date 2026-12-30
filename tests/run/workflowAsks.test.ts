@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { handleApprovalCommand } from '../../src/cli/interactive/approvals'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import { MmsWorkflowCoordinator } from '../../src/mms/platform/MmsWorkflowCoordinator'
 import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
@@ -124,7 +125,7 @@ describe('a workflow step that waits for a person', () => {
     const rpc = (method: string, params: unknown, daemon = w.d) => dispatchMethod({ mms: { questions: daemon.questions, orchestrator: daemon.orch, threads: daemon.store } } as unknown as HandlerContext, method as never, params)
     const answer = (requestId: string, value: string, daemon = w.d) => rpc('orchestrator.answerQuestions', { requestId, answers: { step: value } }, daemon)
     const dismiss = (requestId: string) => rpc('orchestrator.dismissQuestions', { requestId })
-    return { ...w, thread, publish, run, cards, card, get, ends, answer, dismiss }
+    return { ...w, thread, publish, run, cards, card, get, ends, rpc, answer, dismiss }
   }
 
   it('asks in plain words, waits on the person, and Allow lets the step run once', async () => {
@@ -183,12 +184,12 @@ describe('a workflow step that waits for a person', () => {
     expect(await w.answer(requestId, 'refuse')).toEqual({ ok: false })
     finish()
     await w.ends(runId, 'succeeded')
-    // The other way round: once the card allowed it, the CLI's answer is refused.
+    // The other way round: once the card allowed it (here from the CLI's chat, which lists it too), the CLI's answer is refused.
     const second = await w.run([APPROVE])
     const card = await w.card()
     const id = (await w.get(second.runId)).pendingApprovalId!
     expect(card.questions[0]!.prompt).toBe('Workflow “Monthly invoices” wants to go on with: Send the invoices (step send).')
-    await w.answer(card.requestId, 'allow')
+    expect(await handleApprovalCommand('/approve', { request: (method, params) => w.rpc(method, params) as never }, w.thread.id)).toBe('Answered: allow')
     await expect(w.flows.runtime.approve(second.runId, { profileId: PROFILE }, { approvalId: id, approved: false, actorId: 'cli' })).rejects.toThrow('already consumed')
     await w.ends(second.runId, 'succeeded')
   })

@@ -169,3 +169,12 @@ export function useSideCardUnavailable(): SideCardUnavailableReason | null {
   const botThreadShown = Boolean(useShownBotThread())
   return useAppStore((state) => deriveSideCardState({ ...state, botThreadShown }).unavailable)
 }
+
+/** Whether resting at the right edge may show the closed card: a thread is on screen, with no app panel at that edge. */
+export function useSideCardCanPeek(): boolean {
+  const botThreadShown = Boolean(useShownBotThread())
+  return useAppStore((state) => {
+    const { visible, unavailable } = deriveSideCardState({ ...state, botThreadShown })
+    return !visible && unavailable === null && !state.mainAreaOpen
+  })
+}

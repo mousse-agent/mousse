@@ -53,6 +53,11 @@ export function botFindTurns(rows: readonly BotChatRow[]): FindTurn[] {
   return rows.flatMap((row) => (row.kind === 'message' ? [{ key: row.message.id, assistantMsgs: [findMessageOf(row.message)] }] : []))
 }
 
+/** The chat's messages as a quote is looked for in them (`findQuotedMessage`): the owner's without their own quotes. */
+export function botQuoteTurns(messages: readonly BotChatMessage[]): FindTurn[] {
+  return messages.map((message) => ({ key: message.id, assistantMsgs: [message.author === 'owner' ? { ...findMessageOf(message), role: 'user' } : findMessageOf(message)] }))
+}
+
 /**
  * Loads the chat's older pages, one after another, until the whole history is held or `stopped` says to end. A page
  * that brings nothing older (the start was reached, it failed, or the profile changed) ends it too.

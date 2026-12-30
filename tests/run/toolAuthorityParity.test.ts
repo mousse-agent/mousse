@@ -15,7 +15,7 @@ import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { botManifestDigest, compileBotThread, type CompileInput } from '../../src/mms/bots/grants/compile'
 import { OrchestratorService } from '../../src/mms/orchestrator/OrchestratorService'
 import { AppToolTurns, createAppToolRegistry, type AppToolHost, type AppToolTurn, type BotAppToolDeps, type McpCallRequest, type McpTurnBinding, type UserMcpProxy } from '../../src/mms/run/mcp/appTools'
-import type { McpToolDescriptor } from '../../src/shared/integrations'
+import { MOUSSE_BUILTIN_TOOLS, type McpToolDescriptor } from '../../src/shared/integrations'
 import type { AgentRuntimePolicy } from '../../src/shared/agents/execution'
 import type { PermissionMode } from '../../src/shared/permissionMode'
 import { BOT_THREADS_PERMISSION, botStarterManifest } from '../../src/shared/bots/personal/manifest'
@@ -248,5 +248,14 @@ describe('who holds each Mousse tool, by kind of turn', () => {
 
   it('matches the pinned table', async () => {
     await expect(`${JSON.stringify(table, null, 1)}\n`).toMatchFileSnapshot('./__snapshots__/toolAuthorityParity.json')
+  })
+
+  it('a workflow step held to Ask asks about every tool a person’s Ask turn asks about', async () => {
+    const kind = KINDS['definition run']!()
+    const definition = kind.turn.definition!
+    const builtinTools = MOUSSE_BUILTIN_TOOLS.map(({ id }) => ({ id, source: 'definition' as never }))
+    const step = await snapshotOf({ ...kind, turn: { definition: { ...definition, policy: { ...definitionPolicy, permissionMode: 'ask' }, grants: { ...definition.grants, builtinTools } } } })
+    const asking = (dispatch: Record<string, string>, says: string) => builtinTools.map(({ id }) => id).filter((id) => dispatch[id]?.includes(says))
+    expect(asking(step.dispatch, 'definition approval asked')).toEqual(asking(table['person, Ask']!.dispatch, 'ask_first'))
   })
 })
