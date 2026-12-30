@@ -5,6 +5,7 @@
  */
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 import { eventually as waitFor, rowFor, type Computer } from './checks/harness'
+import { EngineHelper } from '../../src/mms/netEngine/helper/connections'
 import { give, modeHere } from '../access/modes'
 import { Account, computer, crashOnce, device, fabricOf, peersOf, sleep, stored } from './linkStateKit'
 
@@ -19,7 +20,10 @@ describe('Remove of a device of the Mousse ID', { timeout: 60_000 }, () => {
   const fabric = fabricOf()
   fabric.network.features!.push('account-computers')
   const accounts: Account[] = []
-  afterEach(() => accounts.splice(0).forEach((account) => account.end()))
+  afterEach(() => {
+    accounts.splice(0).forEach((account) => account.end())
+    vi.restoreAllMocks()
+  })
   afterAll(() => fabric.close(), 60_000)
 
   const nodeOf = (on: Computer, other: Computer) => rowFor(on, other)!.localId
@@ -333,11 +337,18 @@ describe('Remove of a device of the Mousse ID', { timeout: 60_000 }, () => {
     const old = nodeOf(desk, attic)
     await remove(desk, old)
     expect(device(desk, old)?.state).toBe('removing')
+    // Seen as it is sent: one that was sent before may still arrive after the two paired again.
+    let askedAfter = 0
+    const send = EngineHelper.prototype.request
+    vi.spyOn(EngineHelper.prototype, 'request').mockImplementation(function (this: EngineHelper, ...args) {
+      if (args[0] === LEAVE && pairedNow(desk, attic)) askedAfter++
+      return send.apply(this, args)
+    })
     const paired = joins ? fabric.pair(attic, desk) : fabric.pair(desk, attic)
     void paired.catch(() => undefined)
     await eventually(() => expect(pairedNow(desk, attic)).toBe(true))
     // What was asked before that is answered by now: the helper answers in order.
-    await desk.mms.netEngine.helperRequest('account.status', {})
+    await desk.mms.netEngine.helperRequest('grants.list', {})
 
     // The server can be asked from here on.
     if (onId) desk.fake!.answer(LEAVE, () => fabric.network.takeOff(desk.fake!, attic.endpoint))
@@ -345,6 +356,7 @@ describe('Remove of a device of the Mousse ID', { timeout: 60_000 }, () => {
     fabric.network.listUnread.delete(desk.endpoint)
     await eventually(() => expect(stored(desk, old)?.state).not.toBe('removing'))
     await sleep(500)
+    expect(askedAfter).toBe(0)
     expect(fabric.network.takenOff.has(attic.endpoint)).toBe(false)
     await paired
     expect(listed(desk)).toHaveLength(1)
