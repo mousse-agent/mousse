@@ -172,6 +172,14 @@ interface ConnectAttempt {
   controller: AbortController
   /** Google only: settles once the browser came back and the account is saved. */
   result?: Promise<{ email: string }>
+  /** Google only, with the browser on another computer: takes the code that came back there. */
+  answer?: (code: string) => void
+}
+
+/** A person signs in from another computer: that one listens for its browser, on this port of its own loopback, for this state. */
+export interface GoogleSignInCallback {
+  port: number
+  state: string
 }
 
 export interface ExtensionAccountsOptions {
@@ -197,7 +205,7 @@ export interface ExtensionAccountsOptions {
   now?: () => number
 }
 
-const SIGN_IN_TIMEOUT_MS = 5 * 60_000
+export const SIGN_IN_TIMEOUT_MS = 5 * 60_000
 const STATUS_CACHE_MS = 60_000
 const REQUEST_TIMEOUT_MS = 15_000
 /** One account check, with the time the extension's server may take to start. */
@@ -395,8 +403,9 @@ export class ExtensionAccounts {
   /**
    * Starts Sign in with Google: checks the key, listens on 127.0.0.1, and returns Google's consent page address for
    * the window to open. A new start for the same extension cancels the one before it. `finishGoogleSignIn` waits.
+   * With `elsewhere`, another computer listens instead and brings the code (`answerGoogleSignIn`).
    */
-  async startGoogleSignIn(request: ExtensionGoogleSignInStartRequest): Promise<{ authUrl: string }> {
+  async startGoogleSignIn(request: ExtensionGoogleSignInStartRequest, elsewhere?: GoogleSignInCallback): Promise<{ authUrl: string }> {
     const record = this.runningRecord(request.extensionId)
     const spec = accountsSetting(record, request.key).accounts.google
     if (!spec) throw new ExtensionAccountError('not_supported', 'This extension doesn\'t sign in with Google.')
@@ -420,12 +429,12 @@ export class ExtensionAccounts {
     const attempt = this.begin(record.extensionId, request.attemptId)
     const { controller } = attempt
     const scopes = [...new Set([...spec.scopes, 'openid', 'email'])]
-    const state = randomBytes(32).toString('base64url')
+    const state = elsewhere?.state ?? randomBytes(32).toString('base64url')
     const verifier = randomBytes(48).toString('base64url')
     const challenge = createHash('sha256').update(verifier).digest('base64url')
-    let callback: Awaited<ReturnType<typeof listenForCallback>>
+    let callback: Awaited<ReturnType<typeof listenForGoogle>>
     try {
-      callback = await listenForCallback(state, controller.signal)
+      callback = elsewhere ? answeredElsewhere(elsewhere.port, attempt) : await listenForGoogle(state, controller.signal)
     } catch (error) {
       this.end(attempt)
       throw error
@@ -471,6 +480,13 @@ export class ExtensionAccounts {
     })()
     void attempt.result.catch(() => undefined)
     return { authUrl: authUrl.toString() }
+  }
+
+  /** The code Google gave the browser on the other computer that listens for this sign-in. */
+  answerGoogleSignIn(extensionId: string, attemptId: string, code: string): void {
+    const attempt = this.attempts.get(extensionId)
+    if (!attempt?.answer || attempt.attemptId !== attemptId) throw new ExtensionAccountError('sign_in_not_running', 'This sign-in has ended. Start it again.')
+    attempt.answer(code)
   }
 
   /** Waits for the sign-in `startGoogleSignIn` began and returns the account it added. */
@@ -564,11 +580,24 @@ function abortReason(signal: AbortSignal): Error {
 const page = (text: string): string =>
   `<!doctype html><html><head><meta charset="utf-8"><title>Mousse</title></head><body style="font-family:system-ui,sans-serif;margin:48px"><p>${text}</p></body></html>`
 
+/** The answer of a browser on another computer, which listens at `port` there. */
+function answeredElsewhere(port: number, attempt: ConnectAttempt): { port: number; code: Promise<string>; close: () => void } {
+  const { signal } = attempt.controller
+  let onAbort!: () => void
+  const code = new Promise<string>((resolve, reject) => {
+    attempt.answer = resolve
+    onAbort = () => reject(abortReason(signal))
+  })
+  void code.catch(() => undefined)
+  signal.addEventListener('abort', onAbort, { once: true })
+  return { port, code, close: () => signal.removeEventListener('abort', onAbort) }
+}
+
 /**
  * Listens on 127.0.0.1 at a free port for Google's redirect. Only a request carrying this sign-in's `state` settles it;
  * anything else (an old tab, another app) gets an error page and the sign-in keeps waiting.
  */
-async function listenForCallback(state: string, signal: AbortSignal): Promise<{ port: number; code: Promise<string>; close: () => void }> {
+export async function listenForGoogle(state: string, signal: AbortSignal): Promise<{ port: number; code: Promise<string>; close: () => void }> {
   let settle!: { resolve: (code: string) => void; reject: (error: Error) => void }
   const code = new Promise<string>((resolve, reject) => { settle = { resolve, reject } })
   void code.catch(() => undefined)

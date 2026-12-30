@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { readChannelAudience, validHostedInput, validInput, validPermissionInput, validPrivateOpenReply, validReply, validWatchAck, watchEvent } from '../../../src/mms/groups/validation'
-import { groupMentionsFit, HOSTED_GROUP_METHODS, type GroupSend } from '../../../src/shared/groups'
+import { GROUP_SEND_MENTIONS, groupMentionLimit, groupMentionsFit, HOSTED_GROUP_METHODS, type GroupSend } from '../../../src/shared/groups'
 
 const groupId = 'a'.repeat(32)
 const memberId = 'b'.repeat(32)
@@ -373,11 +373,18 @@ describe('what is read back, at any size', () => {
     expect(watchEvent({ ev: 'groups.changed', ...channel, reason: 'message', head: '9', mentions: ids(40, 'f') })).not.toBeNull()
     // What this computer writes stays within what every reader takes: long bodies are a later stage.
     expect(validInput('groups.send', { ...send, text: long.text })).toBe(false)
-    // Mentions past 32 only where the Group takes them (`GroupService.call` checks), and not until that stage ships.
+    // Mentions past 32 only where the Group takes them (`GroupService.call` checks), and when that stage is on.
     expect(validInput('groups.send', { ...send, mentions: ids(33, 'f') })).toBe(true)
+    expect(groupMentionLimit()).toBe(GROUP_SEND_MENTIONS)
+    expect(groupMentionLimit({ unbounded: true, longBody: true }, false)).toBe(GROUP_SEND_MENTIONS)
+    expect(groupMentionLimit({ unbounded: true, longBody: false }, true)).toBeUndefined()
+    expect(groupMentionLimit({ unbounded: true, longBody: true })).toBeUndefined()
+    expect(groupMentionLimit({ unbounded: false, longBody: true }, true)).toBe(GROUP_SEND_MENTIONS)
+    expect(groupMentionLimit(undefined, true)).toBe(GROUP_SEND_MENTIONS)
     expect(groupMentionsFit(32)).toBe(true)
     expect(groupMentionsFit(33)).toBe(false)
-    expect(groupMentionsFit(40, { unbounded: true, longBody: true })).toBe(false)
+    expect(groupMentionsFit(40, { unbounded: true, longBody: true }, false)).toBe(false)
+    expect(groupMentionsFit(40, { unbounded: true, longBody: true })).toBe(true)
     expect(groupMentionsFit(40, { unbounded: true, longBody: false }, true)).toBe(true)
     expect(groupMentionsFit(40, { unbounded: false, longBody: true }, true)).toBe(false)
     expect(groupMentionsFit(40, undefined, true)).toBe(false)

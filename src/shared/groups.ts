@@ -113,16 +113,24 @@ export type GroupLimits = { unbounded: boolean; longBody: boolean }
 /** Mentions one message may hold where its Group does not take more (`GroupLimits.unbounded`). */
 export const GROUP_SEND_MENTIONS = 32
 /**
- * Off until the extra mentions record (`mousse-spaces-message-mentions-v1`) is read and written end to end, with no
- * mention lost and none told twice. Until then no message names more than `GROUP_SEND_MENTIONS`, whatever its Group takes.
+ * Send mentions past `GROUP_SEND_MENTIONS` where the Group's live watch reports `limits.unbounded: true`.
+ * `mousse-spaces` writes and merges `mousse-spaces-message-mentions-v1` (pinned `stdio.rs` / `unbounded.rs` tests);
+ * desktop guards retries and downgrades in `GroupService` and `groupOutbox`.
  */
-export const SEND_EXTRA_MENTIONS: boolean = false
+export const SEND_EXTRA_MENTIONS: boolean = true
 /**
- * Whether a message's mentions can be sent to its Group: no more than `GROUP_SEND_MENTIONS`, or more where its Group
- * takes them and this build sends them (`extra`). Its text is checked as before: long bodies are a later stage.
+ * Mention limit for a message to a Group: `undefined` (no limit) when its live watch reports `limits.unbounded: true`
+ * and this build sends them (`extra`), otherwise `GROUP_SEND_MENTIONS`. Its text is checked as before: long bodies are a later stage.
  */
-export const groupMentionsFit = (mentions: number, limits?: GroupLimits, extra: boolean = SEND_EXTRA_MENTIONS) =>
-  mentions <= GROUP_SEND_MENTIONS || (extra && !!limits?.unbounded)
+export const groupMentionLimit = (limits?: GroupLimits, extra: boolean = SEND_EXTRA_MENTIONS): number | undefined =>
+  extra && limits?.unbounded ? undefined : GROUP_SEND_MENTIONS
+/**
+ * Whether a message's mentions can be sent to its Group: checked against `groupMentionLimit`.
+ */
+export const groupMentionsFit = (mentions: number, limits?: GroupLimits, extra: boolean = SEND_EXTRA_MENTIONS) => {
+  const limit = groupMentionLimit(limits, extra)
+  return limit === undefined || mentions <= limit
+}
 
 // Rust str::trim uses Unicode White_Space. JS trim drops U+FEFF and misses
 // U+0085. Check the original scalar values without changing the signed text.
