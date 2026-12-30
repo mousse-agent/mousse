@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PhoneSpeechAudioPart, SpeechRemoteProgressEvent } from '../../src/shared/speechRelay'
 import { PauseGate, type SpeakOptions } from '../../src/renderer/readAloud/playback'
+import { playChunks, speakWithProviderStream } from '../../src/renderer/readAloud/providerEngine'
 import { speakOnRemoteComputer, speakPiecesOnRemoteComputer } from '../../src/renderer/speech/remoteSpeechClient'
 import type { SpeechPiece } from '../../src/renderer/readAloud/speechText'
 import { bytesToBase64 } from '../../src/renderer/speechRelay/audioEncoding'
@@ -46,7 +47,7 @@ beforeEach(() => {
       return { fftSize: 0, smoothingTimeConstant: 0, frequencyBinCount: 4, connect: vi.fn(), getByteTimeDomainData: vi.fn() }
     }
     createMediaElementSource() {
-      return { connect: vi.fn() }
+      return { connect: vi.fn(), disconnect: vi.fn() }
     }
     close = vi.fn(async () => undefined)
   }
@@ -406,5 +407,62 @@ describe('reading a streamed reply with another computer\'s voice', () => {
     clipControls.shift()!.end()
     await reading
     expect(cues.at(-1)).toBeNull()
+  })
+})
+
+describe('speakers that go away in the middle of a clip', () => {
+  const clip = { audio: new Uint8Array(100), mimeType: 'audio/wav' }
+  const paths: Array<[string, (options: SpeakOptions) => Promise<void>]> = [
+    ['a message in an online voice', (options) => playChunks(['Hello there.'], async () => clip, options)],
+    ['a reply in an online voice', (options) => speakWithProviderStream('openai', 'tts-1', (async function* () { yield { text: 'Hello there.' } })(), options)],
+    ['another computer\'s voice', (options) => speakOnRemoteComputer(NODE, 'Hello there.', options)]
+  ]
+  let output: { state: string; onerror?: () => void }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    serve(partsFor([100], 100), 1)
+    Object.assign(window.mousse, { readAloud: { synthesizeWithProvider: async () => clip } })
+    const Speakers = globalThis.AudioContext as unknown as new () => object
+    vi.stubGlobal('AudioContext', class extends Speakers {
+      state = 'running'
+      onerror?: () => void
+      currentTime = 0
+      // It opens no output again.
+      resume = async () => undefined
+      constructor() {
+        super()
+        output = this
+      }
+    })
+    const Clip = globalThis.Audio as unknown as new () => object
+    vi.stubGlobal('Audio', class extends Clip {
+      addEventListener() {}
+      removeEventListener() {}
+      play = async () => undefined
+    })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
+  it.each(paths)('%s: says so when they stay away, and just ends when it is stopped', async (_voice, read) => {
+    const lose = (): void => {
+      output.state = 'suspended'
+      output.onerror!()
+    }
+    const lost = expect(read(options())).rejects.toThrow('could not be played')
+    await vi.advanceTimersByTimeAsync(0)
+    lose()
+    await vi.advanceTimersByTimeAsync(20_000)
+    await lost
+
+    const stop = new AbortController()
+    const stopped = read(options(stop.signal))
+    await vi.advanceTimersByTimeAsync(0)
+    lose()
+    stop.abort()
+    await expect(stopped).resolves.toBeUndefined()
   })
 })
