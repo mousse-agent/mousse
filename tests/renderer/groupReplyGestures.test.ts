@@ -247,6 +247,34 @@ it('warns of a key before other people read it, takes it out, or sends it when t
   expect(JSON.stringify({ ...localStorage })).not.toContain(KEY)
 })
 
+it('disables Send as is and keeps the key hint when a locked Group draft has no readers yet', async () => {
+  for (const key of Object.keys(localStorage)) if (key.startsWith('mousse.keyHint.')) localStorage.removeItem(key)
+  await open()
+  await act(async () => {
+    const { chat, view } = useGroupsStore.getState()
+    chat!.lock(view!, { memberIds: [], botIds: [] })
+  })
+  await write(KEY)
+  expect(hint()).not.toBeNull()
+  const buttons = [...hint()!.querySelectorAll('button')]
+  const sendAsIs = buttons.find((b) => b.textContent === 'Send as is')!
+  const removeIt = buttons.find((b) => b.textContent === 'Remove it')!
+  expect(sendAsIs.disabled).toBe(true)
+  expect(removeIt.disabled).toBe(false)
+  await act(async () => {
+    sendAsIs.click()
+    host.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  })
+  expect(hint()).not.toBeNull()
+  expect(Object.keys(localStorage).some((key) => key.startsWith('mousse.keyHint.'))).toBe(false)
+  await act(async () => {
+    const { chat, view } = useGroupsStore.getState()
+    chat!.lock(view!, undefined)
+  })
+  expect(hint()).not.toBeNull()
+  expect([...hint()!.querySelectorAll('button')].find((b) => b.textContent === 'Send as is')!.disabled).toBe(false)
+})
+
 const people = { members: [{ memberId: 'sam', name: 'Sam', role: 'member' as const }, { memberId: 'lee', name: 'Lee', role: 'member' as const }], bots: [] }
 const said = (messageId: string, memberId: string, text: string) => ({ messageId, sequence: messageId.slice(1), memberId, text })
 const log = [said('m1', 'sam', 'Yes, the tall\none'), said('m2', 'lee', 'Yes, the tall one'), said('m3', 'sam', '> Lee: Yes, the tall one\n\nGood')]

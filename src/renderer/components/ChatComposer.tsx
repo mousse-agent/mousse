@@ -2781,6 +2781,7 @@ export function ChatComposer({
           value={input.slice(keyShape.start, keyShape.end)}
           onReplace={onInputChange}
           onSend={() => submit(sendMode === 'steer' ? { steer: true } : undefined)}
+          sendDisabled={!canSend}
         />
       )}
     </div>

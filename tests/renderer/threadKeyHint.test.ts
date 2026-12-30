@@ -199,4 +199,25 @@ describe('a key in a thread draft', () => {
     await settle()
     expect(sent()).toBe(KEY)
   })
+
+  it('disables Send as is and does not silence the hint when sending is blocked', async () => {
+    await openThread()
+    await type(`use ${KEY}`)
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    await act(async () => useAppStore.setState({ workspaceReady: false }))
+    await settle()
+    const sendAsIs = button('Send as is') as HTMLButtonElement
+    const saveAsSecret = button('Save as secret') as HTMLButtonElement
+    expect(sendAsIs.disabled).toBe(true)
+    expect(saveAsSecret.disabled).toBe(false)
+    await click(sendAsIs)
+    await press('Enter')
+    expect(sent()).toBeUndefined()
+    expect(hint()).not.toBeNull()
+    expect(Object.keys(localStorage).some((key) => key.startsWith('mousse.keyHint.'))).toBe(false)
+    await act(async () => useAppStore.setState({ workspaceReady: true }))
+    await settle()
+    expect((button('Send as is') as HTMLButtonElement).disabled).toBe(false)
+    expect(hint()).not.toBeNull()
+  })
 })
