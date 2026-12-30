@@ -1,6 +1,6 @@
 import type { BotRights, GroupPermissionCalls } from '../../../shared/groupPermissions'
 import { DomainRpcError } from '../../protocol/domainRegistry'
-import { GroupPersonalBots, personalBotStore, type PersonalOwnerStream } from '../abilities/personal'
+import { GroupPersonalBots, personalBotStore, type BotAnswersLookup, type PersonalOwnerStream } from '../abilities/personal'
 import type { GroupPermissionHandlers } from '../registerPermissions'
 import { validPermissionInput } from '../validation'
 import { createPersonalRightsHandlers, type PersonalRightsPort } from './personalRights'
@@ -26,6 +26,7 @@ export interface PersonalManagementPort extends PersonalRightsPort {
   methods: readonly string[]
   chat: Parameters<typeof personalBotStore>[0]
   stream: PersonalOwnerStream
+  botAnswers?: BotAnswersLookup
   classify(botId: string, signal: AbortSignal): Promise<Classification | undefined>
 }
 
@@ -214,7 +215,7 @@ export function personalManagement(profileId: string, groupId: string, port: Per
       admit(key, build) {
         return port.stream.admit(key, snapshot => build(verify(snapshot)))
       }
-    }))
+    }, port.botAnswers))
   }
   if (methods.has('groups.personal.list')) handlers['groups.personal.list'] = (input, caller) => run(caller, signal => {
     check(validPermissionInput('groups.personal.list', input) && input.groupId === groupId, 'invalid_params')

@@ -79,6 +79,7 @@ export async function readIssuers(transport: Pick<SpacesTransport, 'post'>): Pro
 
 /** What the broker needs from the chat Group client. */
 export type ManagedChild = Pick<GroupService, 'managed' | 'listed' | 'setPassBroker' | 'setListFilter' | 'setGate' | 'retire' | 'stale' | 'relist' | 'call'> &
+  Partial<Pick<GroupService, 'setJoinedGroupLookup'>> &
   Partial<Pick<GroupService, 'mayWorkNow'>>
 
 /** One hosted creation. Only public values: the device key stays in the child. */
@@ -214,6 +215,7 @@ export class ManagedHosted {
       }
     }, () => this.currentGen())
     child.setListFilter((groups) => this.offered(groups))
+    child.setJoinedGroupLookup?.((spaceId, discoveredIds) => this.joinedGroupFor(spaceId, discoveredIds))
     child.setGate(() => this.settle())
   }
 
@@ -312,6 +314,40 @@ export class ManagedHosted {
         ...(joinedId ? { joinedId } : {})
       }
     })
+  }
+
+  /** The cross-device ID of a Group of this device, from what is held in memory. None for a self-hosted Group. */
+  spaceOf(groupId: string): string | undefined {
+    return this.spaces.get(groupId)
+  }
+
+  /**
+   * Resolves a cross-device Space ID to this device's joined Group handle from state already held in memory,
+   * with no client call. When the map has not been populated yet (fresh start) or the Space is only discovered,
+   * reports `joining: true` so the asking computer shows "still joining".
+   */
+  joinedGroupFor(spaceId: string, discoveredIds?: ReadonlySet<string>): { groupId?: string; joining: boolean } {
+    let sawDiscovered = false
+    for (const [groupId, space] of this.spaces) {
+      if (space !== spaceId) continue
+      if (discoveredIds?.has(groupId)) {
+        sawDiscovered = true
+        continue
+      }
+      return { groupId, joining: false }
+    }
+    if (this.departed.has(spaceId)) return { joining: false }
+    if (sawDiscovered || this.unjoined.has(spaceId) || this.hidden.has(spaceId) || this.active.has(spaceId)) {
+      return { joining: true }
+    }
+    try {
+      if (!this.told && this.load().joined?.includes(spaceId)) return { joining: true }
+    } catch {
+      return { joining: true }
+    }
+    // Fresh start before any open/list populated the map: report still joining instead of falsely denying.
+    if (this.spaces.size === 0 && !this.told) return { joining: true }
+    return { joining: false }
   }
 
   /** Whether the client made this name up from the id of the Space. */
@@ -422,7 +458,7 @@ export class ManagedHosted {
    * A discovery ended. Its Groups are only in the client's list, so the windows read theirs again when one is new to
    * them or one is gone. Each is told once: a Group the client leaves out must not make them read again and again.
    */
-  private tell(active: string[], pruned: number, complete: boolean) {
+  private tell(active: string[], pruned: number, complete: boolean, listed = false) {
     // The first one after a start: the windows list this device's own Groups without it.
     const known = this.told ?? new Set([...this.spaces.values(), ...(this.load().joined ?? [])])
     const fresh = active.filter((space) => !known.has(space) || this.hidden.has(space))
@@ -430,7 +466,13 @@ export class ManagedHosted {
     for (const space of active) this.made.delete(space)
     for (const space of fresh) this.hidden.delete(space)
     this.active = new Set(complete ? active : [...this.active, ...active])
-    if (complete) for (const space of this.departed) if (!this.active.has(space)) this.departed.delete(space)
+    if (complete) {
+      for (const space of this.departed) if (!this.active.has(space)) this.departed.delete(space)
+      // With Group sync off Plus lists nothing, and this computer's Groups stay joined: keep their mapping then.
+      if (listed) for (const [groupId, space] of [...this.spaces]) {
+        if (!this.active.has(space) && !this.made.has(space)) this.spaces.delete(groupId)
+      }
+    }
     if (fresh.length || pruned) this.child.relist()
     this.joinAgain()
   }
@@ -816,6 +858,10 @@ export class ManagedHosted {
    * not for the other devices to look for.
    */
   left(groupId: string): void {
+    // Invalidate in-memory mapping first, even if reading the journal fails.
+    const knownSpace = this.spaces.get(groupId)
+    this.spaces.delete(groupId)
+    if (knownSpace) this.departed.add(knownSpace)
     let journal: Journal
     try {
       journal = this.load()
@@ -824,9 +870,8 @@ export class ManagedHosted {
       return
     }
     const made = Object.values(journal.creations).find((c) => c.state === 'created' && c.groupId === groupId)
-    const space = this.spaces.get(groupId) ?? (made && 'spaceId' in made ? made.spaceId : undefined)
+    const space = knownSpace ?? (made && 'spaceId' in made ? made.spaceId : undefined)
     if (!space) return
-    this.spaces.delete(groupId)
     this.departed.add(space)
     try {
       const without = (spaces?: string[]) => spaces?.filter((each) => each !== space)
@@ -1002,6 +1047,8 @@ export class ManagedHosted {
     const seenCursors = new Set<string>()
     let cursor: string | undefined
     let complete = false
+    /** Plus listed the account's Groups (key 3): only then does a complete scan say a Group is gone. */
+    let listed = false
 
     for (let page = 0; page < DISCOVERY_MAX_PAGES; page++) {
       const request = new Map<number, CborValue>()
@@ -1028,6 +1075,7 @@ export class ManagedHosted {
           complete = true
           break
         }
+        listed = true
         try {
           if (!this.load().enrollment) this.write({ ...this.load(), enrollment: true })
         } catch {
@@ -1076,7 +1124,7 @@ export class ManagedHosted {
         complete
       })
       const pruned = typeof result.pruned === 'number' ? result.pruned : 0
-      if (!this.disposed && this.currentGen() === gen) this.tell([...active.keys()], pruned, complete)
+      if (!this.disposed && this.currentGen() === gen) this.tell([...active.keys()], pruned, complete, listed)
       return { synced: true, active: typeof result.active === 'number' ? result.active : active.size, pruned }
     } catch (error) {
       if (this.disposed || this.currentGen() !== gen) return stale()

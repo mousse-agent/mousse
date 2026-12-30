@@ -1,6 +1,7 @@
 import { ACCESS_VERSION } from '../../../shared/access'
 import { NetError, newId, type NodeId, type RpcId } from '../../../shared/net'
 import { busyError } from '../../../shared/net/busy'
+import { COMPUTER_GROUP_CHANGES, COMPUTER_GROUP_METHODS, COMPUTER_RESPONDER_METHODS, type ComputerGroupMethod, type ComputerResponderMethod } from '../../../shared/bridge/computerGroups'
 import {
   ROUTED_AGENT_KEY,
   ROUTED_RUN_WAIT_DEADLINE_MS,
@@ -334,6 +335,125 @@ export class RoutedClient {
       const session = await this.sessionFor(node, computer, signal)
       return this.guard(node, session, computer, () => this.versions(node, session))
     })
+  }
+
+  private async infoWithSignal(node: NodeId, session: BridgeClient, signal: AbortSignal): Promise<PeerVersions | undefined> {
+    if (signal.aborted) {
+      throw (signal.reason as { name?: string } | undefined)?.name === 'TimeoutError'
+        ? timedOut(this.deps.computer(node))
+        : new DomainRpcError('cancelled', 'The request was cancelled.')
+    }
+    return new Promise<PeerVersions | undefined>((resolve, reject) => {
+      const onAbort = (): void => {
+        reject(
+          (signal.reason as { name?: string } | undefined)?.name === 'TimeoutError'
+            ? timedOut(this.deps.computer(node))
+            : new DomainRpcError('cancelled', 'The request was cancelled.')
+        )
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+      this.info(node, session).then(
+        (value) => {
+          signal.removeEventListener('abort', onAbort)
+          resolve(value)
+        },
+        (error) => {
+          signal.removeEventListener('abort', onAbort)
+          reject(error)
+        }
+      )
+    })
+  }
+
+  /**
+   * Checks whether an online same-account computer offers `groups.computer.personal.list` in `net.info`'s `routed` map.
+   * Never waits on an offline or connecting computer, and honors the caller's bounded `signal`.
+   */
+  async computerGroupVersion(node: NodeId, signal?: AbortSignal): Promise<number | undefined> {
+    const computer = this.deps.computer(node)
+    const status = this.deps.status?.(node)
+    if (status && (status.kind === 'connecting' || statusRefusal(status, computer))) return undefined
+    let session: BridgeClient
+    try {
+      session = this.deps.session(node)
+    } catch {
+      return undefined
+    }
+    const asked = signal ? AbortSignal.any([this.deps.signal, signal]) : this.deps.signal
+    const read = () => this.guard(node, session, computer, () => this.infoWithSignal(node, session, asked))
+    const versions = await read()
+    const offered = versions?.routed?.['groups.computer.personal.list']
+    if (offered !== undefined || asked.aborted) return offered
+    // What B offers can change while connected (access given there, or its Groups client ready later): a remembered
+    // "not offered" is asked once more instead of lasting until they reconnect.
+    this.infoCache.delete(session)
+    return (await read())?.routed?.['groups.computer.personal.list']
+  }
+
+  /**
+   * Calls a same-account computer Group method (`COMPUTER_GROUP_METHODS`, `COMPUTER_RESPONDER_METHODS`) without going through
+   * `ROUTED_METHODS` or the 30s reconnect loop: the asking-side store owns durable retry with the exact same `opId`.
+   * Returns the raw `RoutedReply` envelope so callers handle `not_in_group` / `not_available` directly.
+   */
+  async callComputerGroup(
+    node: NodeId,
+    method: ComputerGroupMethod | ComputerResponderMethod,
+    params: Record<string, unknown>,
+    options: { deadlineMs?: number; signal?: AbortSignal } = {}
+  ): Promise<RoutedReply> {
+    if (!([...COMPUTER_GROUP_METHODS, ...COMPUTER_RESPONDER_METHODS] as string[]).includes(method))
+      throw new DomainRpcError('not_available_remotely', `${method} is not available from another computer.`)
+    const computer = this.deps.computer(node)
+    const status = this.deps.status?.(node)
+    const refused = status && statusRefusal(status, computer)
+    if (refused) throw refused
+    if (status?.kind === 'connecting') throw computerOffline(computer)
+    let session: BridgeClient
+    try {
+      session = this.deps.session(node)
+    } catch (error) {
+      throw translateNetError(error, computer, method) ?? error
+    }
+    const deadlineMs = options.deadlineMs ?? 15_000
+    const asked = AbortSignal.any([
+      this.deps.signal,
+      ...(options.signal ? [options.signal] : []),
+      AbortSignal.timeout(deadlineMs)
+    ])
+    const offers = async () =>
+      ((await this.guard(node, session, computer, () => this.infoWithSignal(node, session, asked)))?.routed?.[method] ?? 0) >= 1
+    const setsBot = COMPUTER_GROUP_CHANGES.has(method) && (COMPUTER_RESPONDER_METHODS as readonly string[]).includes(method)
+    // Before a change it is asked anew: a refusal of one that was sent leaves open whether it was done.
+    if (setsBot) this.infoCache.delete(session)
+    let offered = await offers()
+    if (!offered && !setsBot) {
+      // What it offers is read once for each connection, but these come with access given there meanwhile. Asked once more.
+      this.infoCache.delete(session)
+      offered = await offers()
+    }
+    if (!offered)
+      return { ok: false, error: { code: 'not_available', message: 'This request is unavailable.' } }
+    const adds = COMPUTER_GROUP_CHANGES.has(method)
+    try {
+      const reply = await session.rpc(routedNetMethod(method), params, {
+        id: newId('rpc'),
+        deadlineMs,
+        signal: asked
+      })
+      if (!isRoutedReply(reply)) throw new DomainRpcError('bad_reply', 'The other computer sent an unreadable reply.')
+      return reply
+    } catch (error) {
+      if (this.deps.signal.aborted) throw new DomainRpcError('cancelled', 'Mousse is shutting down.')
+      if (asked.aborted) throw adds ? mayHaveHappened(computer, method) : timedOut(computer)
+      if (error instanceof NetError && error.code === 'deadline_exceeded')
+        throw adds ? mayHaveHappened(computer, method) : timedOut(computer)
+      if (isUnresponsive(error)) throw adds ? mayHaveHappened(computer, method) : stoppedAnswering(computer)
+      if (isLinkLoss(error) || session.state() !== 'open')
+        throw adds ? mayHaveHappened(computer, method) : this.away(node, computer)
+      // Access that ends while a bot is set up there replaces the answer with a refusal: it may be done all the same.
+      if (setsBot) throw mayHaveHappened(computer, method)
+      throw translateNetError(error, computer, method) ?? error
+    }
   }
 
   /** Whether a call to `node` goes out now: its status is not a refusal and a session is open. Asks nothing of it. */

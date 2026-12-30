@@ -1883,6 +1883,145 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     }
   })
 
+  it('keeps joined Space mapping on sync() unless top-level CBOR key 3 === 1 and the scan is complete', async () => {
+    const spaceX = 'c'.repeat(32)
+    const spaceOther = 'd'.repeat(32)
+    const cursorOne = 'e'.repeat(32)
+    let openAsked = false
+    let respondList!: (reqBody: CborMap) => { status: number; body: Uint8Array }
+    const syncCaps = [...CAPS, 'groups.hosted.sync', 'groups.hosted.clear']
+    const dir = mkdtempSync(join(tmpdir(), 'hosted-space-prune-'))
+    const child = new EventEmitter() as EventEmitter & {
+      requests: Req[]
+      stdin: Writable
+      stdout: PassThrough
+      kill: () => void
+    }
+    child.requests = []
+    child.stdout = new PassThrough()
+    child.kill = vi.fn(() => child.emit('close'))
+    child.stdin = new Writable({
+      write: (bytes: Buffer, _encoding, done) => {
+        const req = JSON.parse(bytes.subarray(5).toString()) as Req
+        child.requests.push(req)
+        done()
+        queueMicrotask(() => {
+          const out = (v: unknown) => child.stdout.emit('data', Buffer.from(jsonFrame(v)))
+          if (req.op === 'hello') return out({ re: req.id, result: { version: req.input.version, capabilities: syncCaps } })
+          if (req.op === 'groups.issuers.set') return out({ re: req.id, result: { generation: req.input.generation } })
+          if (req.op === 'groups.pass.supply') return out({ re: req.id, result: {} })
+          if (req.op === 'groups.list') {
+            if (!openAsked) {
+              openAsked = true
+              out({ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: spaceX, devicePublicKey: DEVICE })
+              return out({ re: req.id, error: 'pass_required' })
+            }
+            return out({ re: req.id, result: { groups: [] } })
+          }
+          if (req.op === 'groups.hosted.sync') {
+            const count = (req.input.spaces as unknown[]).length
+            return out({ re: req.id, result: { active: count, pruned: 0 } })
+          }
+          out({ re: req.id, error: 'unsupported' })
+        })
+      }
+    })
+    const groups = new GroupService('p', dir, vi.fn(), () => child as never, () => true, () => true)
+    const transport = {
+      available: async () => true,
+      linked: () => true,
+      account: () => 'acc',
+      linkGeneration: () => 1,
+      post: async (route: SpacesRoute, body: Uint8Array) => {
+        const decoded = decodeCbor(body) as CborMap
+        if (route === 'resolve') {
+          return {
+            status: 200,
+            body: encodeCbor(new Map<number, CborValue>([
+              [1, 'wss://node.example:8443'],
+              [2, Buffer.from(SERVER, 'hex')],
+              [3, 1],
+              [4, Buffer.from(PASS, 'hex')],
+              [5, 1_900_000_000_000]
+            ]))
+          }
+        }
+        if (route === 'list') return respondList(decoded)
+        throw new SpacesTransportError('unsupported')
+      }
+    }
+    const managed = new ManagedHosted(join(dir, 'managed.json'), transport, groups, dir, async () => ({
+      generation: 1,
+      issuers: [ISSUER]
+    }))
+    try {
+      // Seed GROUP -> spaceX via the real open pass.needed event path.
+      await groups.call('groups.list', {})
+      expect(managed.joinedGroupFor(spaceX, new Set())).toEqual({ groupId: GROUP, joining: false })
+
+      // key 3 absent, 0, raw CBOR false, and malformed ('1', 2, byte string): mapping must stay.
+      const keepKeys: Array<CborValue | undefined> = [undefined, 0, '1', 2, Buffer.from([1])]
+      for (const key3 of keepKeys) {
+        respondList = () => {
+          const reply = new Map<number, CborValue>([[1, []]])
+          if (key3 !== undefined) reply.set(3, key3)
+          return { status: 200, body: encodeCbor(reply) }
+        }
+        const res = await managed.sync()
+        expect(res.synced).toBe(true)
+        expect(managed.joinedGroupFor(spaceX, new Set())).toEqual({ groupId: GROUP, joining: false })
+      }
+      // Raw CBOR `{ 1: [], 3: false }`: decoder rejects major type 7, sync fails, mapping stays.
+      respondList = () => ({ status: 200, body: Uint8Array.from([0xa2, 0x01, 0x80, 0x03, 0xf4]) })
+      expect((await managed.sync()).synced).toBe(false)
+      expect(managed.joinedGroupFor(spaceX, new Set())).toEqual({ groupId: GROUP, joining: false })
+
+      // key 3 === 1 but partial (repeated cursor): mapping must stay.
+      respondList = () => ({
+        status: 200,
+        body: encodeCbor(new Map<number, CborValue>([
+          [1, [new Map<number, CborValue>([[1, Buffer.from(spaceOther, 'hex')], [2, 'active'], [3, 'member']])]],
+          [2, Buffer.from(cursorOne, 'hex')],
+          [3, 1]
+        ]))
+      })
+      expect((await managed.sync()).synced).toBe(true)
+      expect(managed.joinedGroupFor(spaceX, new Set())).toEqual({ groupId: GROUP, joining: false })
+
+      // key 3 === 1 but partial (failed second page): mapping must stay.
+      respondList = (reqBody) => {
+        if (!reqBody.has(1)) {
+          return {
+            status: 200,
+            body: encodeCbor(new Map<number, CborValue>([
+              [1, [new Map<number, CborValue>([[1, Buffer.from(spaceOther, 'hex')], [2, 'active'], [3, 'member']])]],
+              [2, Buffer.from(cursorOne, 'hex')],
+              [3, 1]
+            ]))
+          }
+        }
+        return { status: 500, body: encodeCbor(new Map<number, CborValue>([[1, 'internal']])) }
+      }
+      expect((await managed.sync()).synced).toBe(false)
+      expect(managed.joinedGroupFor(spaceX, new Set())).toEqual({ groupId: GROUP, joining: false })
+
+      // key 3 === 1 and complete (no cursor), spaceX absent: mapping is pruned.
+      respondList = () => ({
+        status: 200,
+        body: encodeCbor(new Map<number, CborValue>([
+          [1, [new Map<number, CborValue>([[1, Buffer.from(spaceOther, 'hex')], [2, 'active'], [3, 'member']])]],
+          [3, 1]
+        ]))
+      })
+      expect((await managed.sync()).synced).toBe(true)
+      expect(managed.joinedGroupFor(spaceX, new Set())).toEqual({ joining: false })
+    } finally {
+      managed.dispose()
+      await groups.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   // Nightly 368 listed Groups with no enrollment gate, and opening one saved a device key the node never bound. The
   // client keeps that key and lists the Group as discovered each time the node refuses it.
   it('hides a refused Group until Plus has let devices enroll on this account, and never hides a joined one', async () => {
