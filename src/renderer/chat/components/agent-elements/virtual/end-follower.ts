@@ -1,8 +1,10 @@
 import { motionScale } from "../../../../lib/motion";
 import {
   COLLAPSE_MS,
+  GLIDE_MS,
   QUEUED_TURN_HOLD_MS,
   collapsedReserve,
+  glideLeft,
   heldReserve,
   heldTotalReserve,
 } from "./end-follow";
@@ -22,6 +24,8 @@ import type { FollowMode } from "./follow-mode";
  *   queued, the queue is held where it was painted until the next turn starts; its prompt then
  *   takes that place at the end and its reply grows from there. The turn's work folding away
  *   above it moves only what is above it, and leaves no space.
+ * - **Sent:** the one exception to landing at once. A message sent here pops in at the end (`use-sent-pop.ts`) and the
+ *   chat above it glides up by what the message added; whatever else changes meanwhile still lands in its own frame.
  * - **Pill:** the pill that floats above the composer covers the end of the transcript, so the end stands that much
  *   higher while it shows (`setPillRoom`). The room eases in and out with the view riding it, and is never held.
  * - **Close:** a space nothing grew into never stays. While the reader follows the end (the turn
@@ -65,6 +69,23 @@ export function createEndFollower(options: {
   let collapseFrame = 0;
   /** The person folded something near the end away (`closeNext`): the next shrink is not held. */
   let closing = false;
+  /**
+   * A message sent here is popping in: the view starts where it was (`top`) and closes the `shift` to the end. What
+   * stands under the message moves from where it was before the content grew by `grown`.
+   */
+  let glide: {
+    top: number;
+    content: number;
+    shift: number;
+    grown: number;
+    /** 1 at the start, 0 at the end. */
+    left: number;
+    /** False through its first frame: what else that frame lays out (the composer emptied) is part of the start. */
+    moving: boolean;
+    under: () => HTMLElement[];
+  } | null = null;
+  let glideFrame = 0;
+  let glided: HTMLElement[] = [];
   let lastAnchor: {
     row: Element;
     prompt: Element | null;
@@ -133,10 +154,28 @@ export function createEndFollower(options: {
     queueTail = null;
   };
 
+  const glideOffset = () => (glide ? Math.round(glide.grown * glide.left) : 0);
+
+  /** Draws what stands under the sent message where the glide has it; back in place without one. */
+  const drawUnder = () => {
+    const under = glide?.under() ?? [];
+    for (const el of glided) if (!under.includes(el)) el.style.translate = "";
+    for (const el of under) el.style.translate = `0 ${-glideOffset()}px`;
+    glided = under;
+  };
+
+  const stopGlide = () => {
+    if (glideFrame) cancelAnimationFrame(glideFrame);
+    glideFrame = 0;
+    glide = null;
+    drawUnder();
+  };
+
   /** The top of the queue in scroll space; null when nothing is queued. */
   const queueTop = (container: HTMLElement): number | null => {
     const after = options.after?.();
-    return after && after.childElementCount > 0 ? offsetIn(container, after) : null;
+    if (!after || after.childElementCount === 0) return null;
+    return offsetIn(container, after) + (glided.includes(after) ? glideOffset() : 0);
   };
 
   const held = (container: HTMLElement) =>
@@ -261,7 +300,15 @@ export function createEndFollower(options: {
 
   const landOnEnd = (container: HTMLElement) => {
     if (options.mode() !== "following-end") return;
-    const end = container.scrollHeight - container.clientHeight;
+    let end = container.scrollHeight - container.clientHeight;
+    if (glide) {
+      if (!glide.moving) {
+        glide.shift = Math.min(Math.max(0, end - glide.top), container.clientHeight);
+        glide.grown = Math.max(0, contentHeight(container) - glide.content);
+      }
+      end -= Math.round(glide.shift * glide.left);
+      drawUnder();
+    }
     if (Math.abs(container.scrollTop - end) >= 1) write(container, end);
   };
 
@@ -341,6 +388,38 @@ export function createEndFollower(options: {
     },
 
     /**
+     * A message was just sent from here and is laid out at the end: the next landings glide to it. `under` gives what
+     * stands under it. Nothing to glide for a reader up in the thread. Sent during another glide, it starts from
+     * where that one is.
+     */
+    sent(under: () => HTMLElement[]) {
+      const container = options.container();
+      if (!container || options.mode() !== "following-end") return;
+      const duration = GLIDE_MS * motionScale();
+      if (duration <= 0) return;
+      const content = lastContent - glideOffset();
+      if (glideFrame) cancelAnimationFrame(glideFrame);
+      const own = { top: container.scrollTop, content, shift: 0, grown: 0, left: 1, moving: false, under };
+      glide = own;
+      glideFrame = requestAnimationFrame((startedAt) => {
+        const step = (now: number) => {
+          if (options.mode() !== "following-end") {
+            stopGlide();
+            return;
+          }
+          own.moving = true;
+          own.left = glideLeft(now - startedAt, duration);
+          if (own.left > 0) glideFrame = requestAnimationFrame(step);
+          else stopGlide();
+          landOnEnd(container);
+        };
+        glideFrame = requestAnimationFrame(step);
+      });
+    },
+    /** Whether a sent message is still gliding in. */
+    gliding: () => glide !== null,
+
+    /**
      * The transcript changed size (a streamed update, an image, a card opening, the viewport). Runs
      * after layout and before paint. Resizes the space, then lands on the end if following, so the
      * frame that shows the change shows it at the end.
@@ -410,6 +489,7 @@ export function createEndFollower(options: {
     /** Any input from the person: stop every motion of ours where it is. `settle` follows it. */
     cancel() {
       stopCollapse();
+      stopGlide();
     },
 
     /** The size of the space under the content, for tests. */
@@ -418,6 +498,7 @@ export function createEndFollower(options: {
 
     dispose() {
       stopCollapse();
+      stopGlide();
       stopPillRoom();
       releaseHold();
       if (rewrapFrame) cancelAnimationFrame(rewrapFrame);
