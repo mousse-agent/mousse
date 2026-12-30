@@ -43,9 +43,12 @@ describe('Remove of a device of the Mousse ID', { timeout: 60_000 }, () => {
     return { desk, attic, account }
   }
 
-  /** What `on` keeps of `node`, once it has heard where that can be reached: it hears so only after they are connected. */
-  async function kept(on: Computer, node: Parameters<typeof stored>[1]) {
-    await eventually(() => expect(stored(on, node)).toHaveProperty('reach'))
+  /**
+   * What `on` keeps of `node`. A computer says where it can be reached only to one that may do something there. One paired
+   * by hand may, and hears it just after they connect, so that is waited for. One linked by the Mousse ID alone starts Off.
+   */
+  async function kept(on: Computer, node: Parameters<typeof stored>[1], byHand: boolean) {
+    if (byHand) await eventually(() => expect(stored(on, node)).toHaveProperty('reach'))
     return stored(on, node)
   }
 
@@ -85,7 +88,7 @@ describe('Remove of a device of the Mousse ID', { timeout: 60_000 }, () => {
     const { desk, attic } = await linked(byHand ? 'no-both' : 'no-only', byHand)
     const node = nodeOf(desk, attic)
     give(desk, node, 'full')
-    const before = await kept(desk, node)
+    const before = await kept(desk, node, byHand)
     const answer = desk.fake!.hold(LEAVE)
     const pressed = remove(desk, node)
     void pressed.catch(() => undefined)
@@ -262,7 +265,7 @@ describe('Remove of a device of the Mousse ID', { timeout: 60_000 }, () => {
   ])('refuses a Remove that another computer asks for, and changes nothing, %s', async (_, byHand) => {
     const { desk, attic } = await linked(byHand ? 'other-both' : 'other-only', byHand)
     const node = nodeOf(desk, attic)
-    const before = await kept(desk, node)
+    const before = await kept(desk, node, byHand)
     // Ending only the pairing made by hand would tell that person it is gone, and the Mousse ID links it again.
     await expect(desk.mms.netEngine.removeDevice(node)).rejects.toMatchObject({ details: { reason: 'managed_by_account' } })
     expect(asked(desk)).toBe(0)
