@@ -24,7 +24,7 @@ import {
 // `ssh2` is a CommonJS package; its client is used here only as a test peer.
 const library = createRequire(import.meta.url)('ssh2') as {
   Client: new () => SshClient
-  utils: { generateKeyPairSync(type: 'ed25519'): { private: string; public: string } }
+  utils: { generateKeyPairSync(type: 'ed25519'): { private: string; public: string }; parseKey(key: string): unknown }
 }
 
 /** The slice of the `ssh2` client the tests use. */
@@ -106,8 +106,15 @@ export function memoryKeys(): {
   }
 }
 
+/**
+ * A key that reads back. `ssh2` drops the zero bytes a public key starts with, so it can't read about one in 256 of the
+ * keys it writes. `loadEndpointHostKey` keeps none of those either.
+ */
 export function sshKeyPair(): { private: string; public: string } {
-  return library.utils.generateKeyPairSync('ed25519')
+  for (;;) {
+    const pair = library.utils.generateKeyPairSync('ed25519')
+    if (!(library.utils.parseKey(pair.private) instanceof Error)) return pair
+  }
 }
 
 /** Joins two streams with a hop to a later turn in each direction. */
