@@ -351,6 +351,23 @@ describe('a steer reaches a live turn through its delivery, exactly once', () =>
     expect(waiting()).toBe(from === 'person' ? 0 : 1)
   })
 
+  it('a message steered from the composer is announced as a steer from the first list on, never as a queued message', async () => {
+    const w = world()
+    w.adapter.holdPrompts.add('first')
+    const first = w.send('first')
+    await waitFor(() => w.adapter.prompts.includes('first'), 'first turn')
+    const listed: string[] = []
+    w.d.orch.on('queue-updated', ({ items }: { items: Array<{ content: string; intent: string; state: string }> }) => {
+      for (const item of items) listed.push(`${item.content}: ${item.intent}`)
+    })
+    expect(w.d.orch.steerThreadOrEnqueue(w.thread.id, 'use pnpm', { starter: 'local', source: 'gui-steer' })).toMatchObject({ steered: true })
+    await waitFor(() => w.adapter.read.length > 0, 'steer read')
+    expect(new Set(listed)).toEqual(new Set(['use pnpm: steer']))
+    w.adapter.release('first')
+    await first
+    await w.idle('queue drained')
+  })
+
   it('a second Steer click on the same message changes nothing', async () => {
     const w = world()
     w.adapter.mode = 'own'

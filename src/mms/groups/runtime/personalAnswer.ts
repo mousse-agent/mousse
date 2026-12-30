@@ -65,8 +65,9 @@ export function validRunner(value: unknown): value is Runner {
   if (!fields(value, ['channelId', 'mousseBotId', 'opId', 'admission']) ||
       !id(value.channelId) || !token(value.mousseBotId) || !token(value.opId)) return false
   const a = value.admission
+  // What is read back is taken at any size: a newer writer may store a longer name.
   return fields(a, ['owner', 'name', 'about', 'skills', 'grants']) && id(a.owner) &&
-    words(a.name) && !!a.name.trim() && !/\p{Cc}/u.test(a.name) && [...a.name].length <= 64 &&
+    words(a.name) && !!a.name.trim() && !/\p{Cc}/u.test(a.name) &&
     words(a.about) && distinct(a.skills, skill => {
       if (fields(skill, ['id', 'text'], ['on']) && (!('on' in skill) || skill.on === false) &&
           token(skill.id) && words(skill.text) && skill.text.trim()) return skill.id
