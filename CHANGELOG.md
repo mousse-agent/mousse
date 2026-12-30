@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- When a bot in a Group names more bots than one message can ask, the message now says how many were not asked.
 - With the info card closed, rest the pointer at the right edge of the window to see it.
 - A new thread now keeps the info card closed when it was closed in the thread you came from.
 - In a bot's chat, clicking text you quoted in your message now takes you to those exact words and blinks them, even when the same words appear many times.
