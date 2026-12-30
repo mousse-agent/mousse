@@ -62,6 +62,7 @@ import type { SecretRequestView } from '../../../shared/secretRequests'
 import { SecretRequestError, type SecretRequests } from '../../secrets/SecretRequests'
 import type { SecretShares } from '../../secrets/SecretShares'
 import { secretShareNote } from '../../secrets/secretShareNote'
+import { quoteSourcesNote, type SentQuoteSource } from '../../../shared/quoteSources'
 
 /**
  * The Bot UI's daemon side (Bot Phase 1 §5.3, §5.11): create a bot from a look and a sentence,
@@ -233,23 +234,25 @@ export function chatInput(text: string, attachments: readonly SavedBotAttachment
 /**
  * An owner's message row as the bot's input, as `chatSend` built it: the reply line when it answers an earlier
  * message of the same chat (the question line when it answers the question that message carries), its text, and its
- * files. Rebuilt from the rows after a restart, so it must match.
+ * files, then where its quotes were selected. Rebuilt from the rows after a restart, so it must match.
  */
 export function messageInput(
-  row: { id?: string; botId: string; text: string; attachments: readonly SavedBotAttachment[] | null; replyTo: string | null; questionId?: string },
+  row: { id?: string; botId: string; text: string; attachments: readonly SavedBotAttachment[] | null; replyTo: string | null; questionId?: string; quotes?: readonly SentQuoteSource[] },
   quoted: (id: string) => ({ botId: string; questionId?: string } & QuotedMessage) | undefined,
-  question?: (id: string) => Pick<BotQuestionRow, 'status' | 'spec' | 'answer' | 'answerMessage' | 'follow' | 'messageId'> | undefined
+  question?: (id: string) => Pick<BotQuestionRow, 'status' | 'spec' | 'answer' | 'answerMessage' | 'follow' | 'messageId'> | undefined,
+  refOf: (id: string) => string | undefined = () => undefined
 ): string {
   const imageHint = row.attachments?.some((file) => isImageFile(file.name))
     ? `\n\n${BOT_CHAT_IMAGE_HINT}`
     : ''
-  const body = chatInput(row.text, row.attachments ?? undefined) + imageHint
+  const sources = quoteSourcesNote(row.text, row.quotes ?? [], refOf)
+  const body = chatInput(row.text, row.attachments ?? undefined) + imageHint + (sources && `\n\n${sources}`)
   const reply = row.replyTo ? quoted(row.replyTo) : undefined
   if (!reply || reply.botId !== row.botId) return body
   // It answers a question that message carries (its bubble, or a nudge of it; one of several a reply asked): the
   // question's own words, and, after the bot went ahead with its default, that it did.
   const asked = row.questionId ? question?.(row.questionId) : undefined
-  if (!row.questionId || reply.author !== 'bot' || (reply.questionId !== row.questionId && asked?.messageId !== row.replyTo)) return `${replyLine(reply)}\n\n${body}`
+  if (!row.questionId || reply.author !== 'bot' || (reply.questionId !== row.questionId && asked?.messageId !== row.replyTo)) return `${replyLine(reply, refOf(row.replyTo!))}\n\n${body}`
   if (asked?.status === 'defaulted' && row.id && asked.answerMessage === row.id) return `${lateLineOf(asked)}\n\n${body}`
   // A thread's question the bot showed them: it passes their answer on by the question's id (docs/plans/owner-answer-relay.md).
   if (asked?.spec.relay?.parts) return `${relayCardAnsweringLine(asked.spec.question, asked.spec.relay.title, row.questionId)}\n\n${body}`
@@ -294,12 +297,13 @@ const REPLY_QUOTE_CHARS = 600
 
 /**
  * The line before the owner's message when it replies to an earlier one, so the bot knows what "this" or "done" is
- * about: the bot's own message, or one the owner wrote before.
+ * about: the bot's own message, or one the owner wrote before. `ref` is what the bot's history calls it (`j12`), which tells
+ * it from another message of the same words.
  */
-export function replyLine(quoted: QuotedMessage): string {
+export function replyLine(quoted: QuotedMessage, ref?: string): string {
   const applets = (quoted.attachments ?? []).flatMap((file) => (file.applet ? [file.applet] : []))
   const cut = cutQuote(withAppletNames(quoted.text || plainCards(quoted.cards), applets))
-  return quoted.author === 'bot' ? `(Replying to your message: "${cut}")` : `(About their earlier message: "${cut}")`
+  return quoted.author === 'bot' ? `(Replying to your message${ref ? ` ${ref}` : ''}: "${cut}")` : `(About their earlier message${ref ? ` ${ref}` : ''}: "${cut}")`
 }
 
 /** One match from searching personal bots and their owner-visible chats. */
@@ -346,6 +350,8 @@ interface BotChatSendInput {
   /** Which of the questions `replyTo` asked together the reply answers (its "Other…"); else the first still open. */
   questionId?: string
   spoken?: true
+  /** Where the text's quotes were selected (`SentQuoteSource`); one in another chat is dropped. */
+  quotes?: readonly SentQuoteSource[]
   from?: BotOwnerTurn
 }
 
@@ -430,7 +436,7 @@ export class BotChatService {
         this.store.dropSpokenWaits(botId, wait.activationId)
         const said = wait.messages.flatMap((id) => this.store.message(id) ?? []).filter((row) => !this.store.messageForgotten(botId, row.id))
         if (!said.length) continue
-        const prompt = said.map((row) => messageInput({ ...row, questionId: undefined }, (id) => this.store.message(id))).join('\n\n')
+        const prompt = said.map((row) => messageInput({ ...row, questionId: undefined }, (id) => this.store.message(id), undefined, (id) => this.store.messageRef(botId, id))).join('\n\n')
         const refused = this.engine.queueChatInTx(botId, wait.key, prompt, wait.activationId, undefined, { starter: starterOfOwner(wait.node === undefined ? undefined : { node: wait.node }), spoken: true })
         queued.push({ activationId: wait.activationId, ...(refused ? { refused } : {}), messages: said.map((row) => row.id) })
       }
@@ -1418,6 +1424,7 @@ export class BotChatService {
     // A reply names a message of this bot's chat; any other id is dropped, never shown or sent.
     const quoted = input.replyTo ? this.store.message(input.replyTo) : undefined
     const replyTo = quoted && quoted.botId === input.botId ? quoted : undefined
+    const quotes = this.quotesHere(input.botId, input.quotes ?? [])
     // A tap is the owner's reply too, but not their own words: its turn can't act on their threads or models.
     const key = `${tap ? 'answer' : 'chat'}:${input.clientRequestId}`
     // The owner wrote this: the turn it starts or continues may start, message and stop their threads. A device that takes offered messages says so; a turn it starts may offer it one (`bot_offer`), carrying back the
@@ -1447,7 +1454,7 @@ export class BotChatService {
           const wait = behind ?? { activationId: ownTurn, key, ...(owner ? { node: owner.node } : {}), messages: [] }
           const posted = this.engine.chat.post({
             botId: input.botId, author: 'owner', kind: 'text', text, ...(saved.length ? { attachments: saved } : {}),
-            clientRequestId: input.clientRequestId, activationId: wait.activationId, lane: 'chat', ...spoken, ...(replyTo ? { replyTo: replyTo.id } : {})
+            clientRequestId: input.clientRequestId, activationId: wait.activationId, lane: 'chat', ...spoken, quotes, ...(replyTo ? { replyTo: replyTo.id } : {})
           })
           this.store.holdSpoken(input.botId, { ...wait, messages: [...wait.messages, posted.id] })
           return posted.id
@@ -1479,6 +1486,7 @@ export class BotChatService {
           activationId,
           lane: 'chat',
           ...spoken,
+          quotes,
           ...(replyTo ? { replyTo: replyTo.id } : {}),
           ...(answers ? { questionId: answers.id } : {})
         })
@@ -1487,7 +1495,7 @@ export class BotChatService {
         // Every other question stays open, with its buttons and its default: this message says nothing of it. The bot reads
         // which are open in its situation (`BotEngine.openQuestionLines`), and settles one these words answer after all.
         touched = answers
-        const body = messageInput({ id: posted.id, botId: input.botId, text, attachments: saved, replyTo: replyTo?.id ?? null, ...(answers ? { questionId: answers.id } : {}) }, (id) => this.store.message(id), (id) => this.store.question(id))
+        const body = messageInput({ id: posted.id, botId: input.botId, text, attachments: saved, replyTo: replyTo?.id ?? null, quotes, ...(answers ? { questionId: answers.id } : {}) }, (id) => this.store.message(id), (id) => this.store.question(id), (id) => this.store.messageRef(input.botId, id))
         // The late answer's line quotes the question and the default: kept with the question, so forgetting the bubble
         // finds it in the turn this message starts or continues.
         if (late) this.store.recordQuestionCopy(late.id, activationId, lateLineOf(this.store.question(late.id) ?? late))
@@ -1529,6 +1537,20 @@ export class BotChatService {
     // A turn that runs now takes it as it answers: nothing else starts.
     if (joined && this.store.activation(joined)?.status !== 'queued') return { message, started: Promise.resolve() }
     return { message, started: this.startAfterSend(input.botId, joined ?? ownTurn, refused) }
+  }
+
+  /**
+   * The quotes selected in this bot's chat, as they are kept and told to it. The words around one are left out when its
+   * message holds a password the bot's memory keeps: its history shows it that message without the password.
+   */
+  private quotesHere(botId: string, quotes: readonly SentQuoteSource[]): SentQuoteSource[] {
+    const hide = this.options.memory?.hiding(botId) ?? ((text: string) => text)
+    return quotes.flatMap((source) => {
+      const row = this.store.message(source.messageId)
+      if (row?.botId !== botId) return []
+      const { before, after, ...place } = source
+      return [[row.text, before ?? '', after ?? ''].every((text) => hide(text) === text) ? source : place]
+    })
   }
 
   /** After `send` saved the message: the turn queued with it starts when the chat lane is free. */

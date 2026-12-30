@@ -28,6 +28,7 @@ import { fileAccessScopeOf } from '../files/fileAccessScope'
 import { isGroupMentionRow, isGroupTurnKey } from '../../../shared/bots/personal/botMessages'
 import type { SecretCodec } from '../../providers/secretCodec'
 import { GroupWords, GroupWordsUnreadable, LOST_WORDS, isProtectedWords, type OpenedWords } from './groupWords'
+import type { SentQuoteSource } from '../../../shared/quoteSources'
 
 /**
  * `<profileHome>/bots/bots.db` (PR 6 §4): personal bots' grants, threads, activations, dispatches
@@ -622,6 +623,13 @@ ALTER TABLE bot_reminders DROP COLUMN device_json;
 ALTER TABLE bot_owner_asks DROP COLUMN permission_limit;
 ALTER TABLE bot_owner_ask_launches DROP COLUMN device_json;
 `
+  },
+  {
+    // Where the quotes of an owner's message were selected (`BotMessageRow.quotes`); one from before: not known, so NULL.
+    version: 32,
+    sql: `
+ALTER TABLE bot_messages ADD COLUMN quotes_json TEXT;
+`
   }
 ]
 
@@ -791,6 +799,8 @@ export interface BotMessageRow {
   questionId?: string
   /** A bot message's cards (`show_card`, a question's card), as the bot made them (`cards_json`, v8); absent for none. */
   cards?: BotCard[]
+  /** An owner's message: where its quotes were selected in this chat (`quotes_json`, v32); absent for none known. */
+  quotes?: SentQuoteSource[]
   /** Telling class (v10); null means this row is never told. Unused until telling is implemented. */
   tell?: 'now' | 'soon' | 'later' | null
   tellAt?: string | null
@@ -966,6 +976,7 @@ function messageOf(row: Row): BotMessageRow {
     ...(str(row.owner_reaction) && str(row.owner_reaction_at) ? { ownerReaction: { emoji: row.owner_reaction as string, at: row.owner_reaction_at as string } } : {}),
     ...(str(row.question_id) ? { questionId: row.question_id as string } : {}),
     ...(cardsOf(row.cards_json) ? { cards: cardsOf(row.cards_json)! } : {}),
+    ...(json<SentQuoteSource[]>(row.quotes_json)?.length ? { quotes: json<SentQuoteSource[]>(row.quotes_json)! } : {}),
     ...(row.spoken === 1 ? { spoken: true as const } : {}),
     ...(typeof row.worked_ms === 'number' ? { workedMs: row.worked_ms } : {})
   }
@@ -3096,13 +3107,20 @@ export class BotStore {
     // A tool's chip can quote what was asked. No window shows a Group turn's row, so it keeps none.
     const group = isGroupMentionRow(row.id) || this.ofGroup(row.activationId) !== undefined
     const inserted = this.run(
-      'INSERT INTO bot_messages(id, bot_id, at, author, kind, text, chips_json, ask_id, error_json, activation_id, attachments_json, client_request_id, reply_to, question_id, cards_json, spoken) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
+      'INSERT INTO bot_messages(id, bot_id, at, author, kind, text, chips_json, ask_id, error_json, activation_id, attachments_json, client_request_id, reply_to, question_id, cards_json, spoken, quotes_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
       row.id, row.botId, row.at, row.author, row.kind, group ? '' : row.text, JSON.stringify(group ? [] : row.chips), row.askId, row.error ? JSON.stringify(row.error) : null,
       row.activationId, row.attachments ? JSON.stringify(row.attachments) : null, row.clientRequestId, row.replyTo ?? null, row.questionId ?? null,
-      row.cards?.length ? JSON.stringify(row.cards) : null, row.spoken && row.author === 'owner' ? 1 : 0
+      row.cards?.length ? JSON.stringify(row.cards) : null, row.spoken && row.author === 'owner' ? 1 : 0, row.quotes?.length ? JSON.stringify(row.quotes) : null
     ) > 0
     if (inserted && group && row.text) this.keepWords(row.botId, messagePlace(row.id), row.text)
     return inserted
+  }
+
+  /** What the bot's own history calls a chat message (`[j12 · …]` in its chat, `memory_read`); undefined when it has no row of it. */
+  messageRef(botId: string, messageId: string): string | undefined {
+    if (!this.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bot_journal'")) return undefined
+    const row = this.get('SELECT seq FROM bot_journal WHERE bot_id = ? AND source_key = ?', botId, `bm:${messageId}`)
+    return row ? `j${String(row.seq)}` : undefined
   }
 
   // -- The words of chat Groups (`GroupWords`) ---------------------------------------------------

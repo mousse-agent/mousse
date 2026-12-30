@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
 import { ThreadDbClient } from '../src/mms/data/threadDb/threadDbClient'
+import { quoteSourcesNote } from '../src/shared/quoteSources'
 import type { ChatMessage } from '../src/shared/types'
 
 const homes: string[] = []
@@ -65,6 +66,17 @@ describe('thread search index', () => {
     const [hit] = (await store.searchThreadsAsync('dear')).filter((result) => result.matchType === 'message')
     expect(hit!.snippet).toContain('Dear Sam')
     expect(hit!.snippet).not.toContain('chat-only')
+  })
+
+  it('neither finds nor shows the words around a quote, which only the agent is told', async () => {
+    const store = open(home())
+    const words = '> retry the build\n\nwhy?'
+    const note = quoteSourcesNote(words, [{ quote: 0, messageId: 'said', part: 0, start: 12, end: 27, before: 'the harbour ', after: ' at noon' }])
+    thread(store, 'Quotes', [message('said', 'the harbour retry the build at noon'), message('asks', `${words}\n\n${note}`)])
+    expect(messageIds(await store.searchThreadsAsync('harbour'))).toEqual(['said'])
+    const hit = (await store.searchThreadsAsync('why?')).find((result) => result.matchType === 'message')!
+    expect(hit).toMatchObject({ messageId: 'asks' })
+    expect(JSON.stringify(hit)).not.toContain('Mousse references')
   })
 
   it('decides who may be matched before the limit', async () => {

@@ -13,6 +13,7 @@ import type { BotForwardChange, BotSandboxServers } from './localServers'
 import type { BotFileAccessChange, BotFileAccessView } from './fileAccess'
 import type { SecformExpiry, SecretShareView } from '../../secform'
 import type { SecretKeep, SecretRequestView } from '../../secretRequests'
+import type { SentQuoteSource } from '../../quoteSources'
 
 /**
  * An answer to an ask card (`bots.asks.answer`): Allow, Not now, or Allow once, which only a destructive command's card
@@ -314,7 +315,7 @@ export interface BotsPersonalV2Api {
      */
     result: { messages: BotChatMessage[]; live?: { activationId: string; chip?: BotChip; status?: string }; stale?: true; open?: BotChatMessage[] }
   }
-  'bots.chat.send': { params: { botId: string; text: string; attachments?: BotChatAttachment[]; clientRequestId: string; replyTo?: string; spoken?: true; questionId?: string }; result: { message: BotChatMessage } }
+  'bots.chat.send': { params: { botId: string; text: string; attachments?: BotChatAttachment[]; clientRequestId: string; replyTo?: string; spoken?: true; questionId?: string; quotes?: SentQuoteSource[] }; result: { message: BotChatMessage } }
   'bots.chat.stop': { params: { botId: string; activationId?: string }; result: Record<string, never> }
   /** Stops one piece of work (or a scheduled run) of the bot; the chat goes on. `stopped` is false when it had ended. */
   'bots.work.stop': { params: { botId: string; workId: string }; result: { stopped: boolean } }

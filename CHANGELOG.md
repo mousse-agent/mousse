@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - In a bot's chat, clicking text you quoted in your message now takes you to those exact words and blinks them, even when the same words appear many times.
+- When you quote the same words from two places, your agent or bot now knows which place each quote came from. The quotes look the same as before.
 - In a bot's chat, clicking a reply to an older message no longer leaves that message off the screen.
 - Groups no longer stall on "server is busy" when you open many channels at once, and Add your bot no longer spins.
 - When you are alone in a Group, your bot can use tools that ask first. You approve each one in your own chat with the bot, and the result stays there.

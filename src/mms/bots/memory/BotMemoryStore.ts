@@ -45,6 +45,7 @@ import { CHAT_DIGEST_KEY, type ChatDigest, type ChatSummaryState, chatFingerprin
 import { shortChipText } from '../../../shared/bots/personal/chips'
 import { classifyMemorySearchText, guardMemoryText, maskMemoryCredentials, MEMORY_SECRET_DOTS, relativeDateRefusal, secretHider, secretPiece, takeCredential } from './guard'
 import { agoLabel, coreGauge, cut, dayLabel, memoryCapacity, memorySecretMark, runNotesGauge, usedTokens, zonedDayBound } from './render'
+import { quoteSourceLine, sentQuotesOf, type SentQuoteSource } from '../../../shared/quoteSources'
 
 /**
  * The bot memory store (docs/plans/bot-context.md §3, §6–§8) over `bots.db`: the journal (append,
@@ -1851,6 +1852,28 @@ function defaultRedactMessage(tx: BotStoreTx, botId: string, messageId: string, 
       }
       const kept = Array.isArray(files) ? (files as Array<{ card?: unknown } | null>).filter((file) => !file?.card) : []
       tx.statement('UPDATE bot_messages SET cards_json = NULL, attachments_json = ? WHERE id = ? AND bot_id = ?').run(kept.length ? JSON.stringify(kept) : null, messageId, botId)
+    }
+  }
+  // A message that quotes the forgotten one tells the bot the words around the quote: they go from it, and from the
+  // prompts and captured rows of its turn, found by the message that was quoted.
+  if (tx.statement("SELECT 1 FROM pragma_table_info('bot_messages') WHERE name = 'quotes_json'").get()) {
+    const quoting = tx.statement('SELECT id, text, activation_id, quotes_json FROM bot_messages WHERE bot_id = ? AND quotes_json IS NOT NULL AND (id = ? OR instr(quotes_json, ?) > 0)')
+      .all(botId, messageId, JSON.stringify(messageId)) as Array<{ id: string; text: string; activation_id: string | null; quotes_json: string }>
+    // As the bot was told of it (`BotStore.messageRef`).
+    const journaled = has('bot_journal') ? tx.statement('SELECT seq FROM bot_journal WHERE bot_id = ? AND source_key = ?').get(botId, `bm:${messageId}`) as { seq: number } | undefined : undefined
+    for (const row of quoting) {
+      const sources = JSON.parse(row.quotes_json) as SentQuoteSource[]
+      const kept = row.id === messageId ? [] : sources.filter((source) => source.messageId !== messageId)
+      tx.statement('UPDATE bot_messages SET quotes_json = ? WHERE id = ? AND bot_id = ?').run(kept.length ? JSON.stringify(kept) : null, row.id, botId)
+      const words = sentQuotesOf(row.text)
+      for (const source of sources) {
+        const line = source.messageId === messageId && row.activation_id && words[source.quote] !== undefined ? quoteSourceLine(source, words[source.quote]!, journaled && `j${journaled.seq}`) : undefined
+        if (!line) continue
+        if (has('bot_activations')) tx.statement("UPDATE bot_activations SET trigger_json = json_set(trigger_json, '$.input', replace(json_extract(trigger_json, '$.input'), ?, ?)) WHERE id = ? AND instr(json_extract(trigger_json, '$.input'), ?) > 0").run(line, text, row.activation_id, line)
+        if (has('bot_dispatches')) tx.statement("UPDATE bot_dispatches SET prompt_json = json_set(prompt_json, '$.text', replace(json_extract(prompt_json, '$.text'), ?, ?)) WHERE activation_id = ? AND instr(json_extract(prompt_json, '$.text'), ?) > 0").run(line, text, row.activation_id, line)
+        if (has('bot_work_notes')) tx.statement('UPDATE bot_work_notes SET text = replace(text, ?, ?) WHERE bot_id = ? AND from_message = ?').run(line, text, botId, row.id)
+        if (has('bot_journal')) tx.statement('UPDATE bot_journal SET text = replace(text, ?, ?) WHERE bot_id = ? AND activation_id = ? AND instr(text, ?) > 0').run(line, text, botId, row.activation_id, line)
+      }
     }
   }
   // Forgetting a message clears its reaction.

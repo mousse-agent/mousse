@@ -17,6 +17,9 @@ export const BOT_SPOKEN_SEND_VERSION = 5
  */
 export const BOT_QUESTION_SEND_VERSION = 6
 
+/** The `bots.chat.send` version from which a bot's computer takes `quotes`; an older one is sent the message without them. */
+export const BOT_QUOTES_SEND_VERSION = 7
+
 /** The `bots.chat.stop` version from which a bot's computer takes `activationId`; an older one is sent the Stop without it. */
 export const BOT_CHAT_STOP_TURN_VERSION = 2
 
@@ -134,7 +137,7 @@ export const BOT_METHODS = {
   // `thread.prepare` for a bot's chat: voice chat opened on it, or its last reply was just played.
   'bots.chat.prepare': { remote: { capability: 'chat', mutating: false, required: ['botId'] }, refs: BY_BOT },
   'bots.chat.send': {
-    local: chat(['botId', 'text', 'attachments', 'clientRequestId', 'replyTo', 'spoken', 'questionId']),
+    local: chat(['botId', 'text', 'attachments', 'clientRequestId', 'replyTo', 'spoken', 'questionId', 'quotes']),
     // `staged`: files another device sent ahead with `bots.stage`, for this bot and from that device alone. 2: `sent`,
     // the files of a send that device opened for this bot's chat (`bots.send.open`), each with its name; never with `staged`.
     // 3: `offers` (`BOT_OFFERS_KEY`), set by the sending computer's router: it takes offered messages (`bot_offer`).
@@ -143,7 +146,8 @@ export const BOT_METHODS = {
     // 5: `spoken`, a voice chat's message: the bot keeps its reply short, to be read aloud (`BOT_SPOKEN_SEND_VERSION`).
     // 6: `questionId`, with `replyTo`: which of the questions that message asked together the reply answers
     // (`BOT_QUESTION_SEND_VERSION`).
-    remote: chats(['botId', 'text', 'clientRequestId'], ['replyTo', 'staged', 'sent', 'offers', 'run', 'spoken', 'questionId'], BOT_QUESTION_SEND_VERSION), refs: BY_BOT
+    // 7: `quotes`, where the message's quotes were selected (`SentQuoteSource`, `BOT_QUOTES_SEND_VERSION`).
+    remote: chats(['botId', 'text', 'clientRequestId'], ['replyTo', 'staged', 'sent', 'offers', 'run', 'spoken', 'questionId', 'quotes'], BOT_QUOTES_SEND_VERSION), refs: BY_BOT
   },
   // What became of an offered message, from the computer it is for (issue #2490): sent by that computer's router itself,
   // never a window (`fromBot`), and taken only for an offer made for that device.

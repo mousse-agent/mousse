@@ -22,6 +22,7 @@ import { isFacePictureKey, MAX_FACE_PICTURE_BYTES } from './facePicture'
 import { WEB_PICTURE_MAX_BYTES } from '../net-public/publicImageFetch'
 import { SECFORM_MAX_FIELDS } from '../../shared/secform'
 import { BOT_METHODS } from '../../shared/bots/personal/methodTable'
+import { parseSentQuoteSources, sentQuotesOf, type SentQuoteSource } from '../../shared/quoteSources'
 
 /**
  * The Bot UI's methods (`bots.personal.v2`, Bot Phase 1 §5.11): profile-bound, validated with exact
@@ -156,6 +157,11 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
       if (p.replyTo !== undefined && !text(p.replyTo, 200)) throw new DomainRpcError('invalid_params', 'replyTo is a message id')
       if (p.spoken !== undefined && typeof p.spoken !== 'boolean') throw new DomainRpcError('invalid_params', 'spoken must be a boolean')
       if (p.questionId !== undefined && (typeof p.questionId !== 'string' || !QUESTION_ID.test(p.questionId) || p.replyTo === undefined)) throw new DomainRpcError('invalid_params', 'questionId names a question of the message replied to')
+      if (p.quotes !== undefined) {
+        const quotes = parseSentQuoteSources(p.quotes, sentQuotesOf(p.text).length)
+        if (!quotes) throw new DomainRpcError('invalid_params', 'quotes say where each quote of the message was selected')
+        p.quotes = quotes
+      }
       break
     // A piece of work, or a background command (`rem_…`): its line's Stop and `/stop` name either.
     case 'bots.work.stop':
@@ -345,7 +351,7 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
     case 'bots.personal.resume': return bots.resume(botId)
     case 'bots.delete': return bots.delete(botId, 'local')
     case 'bots.chat.list': return bots.chatListShown(botId, { ...(p.beforeSeq !== undefined ? { beforeSeq: p.beforeSeq as number } : {}), ...(p.limit !== undefined ? { limit: p.limit as number } : {}) })
-    case 'bots.chat.send': return bots.chatAccept({ botId, text: p.text as string, ...(p.attachments ? { attachments: p.attachments as BotChatAttachment[] } : {}), clientRequestId: p.clientRequestId as string, ...(typeof p.replyTo === 'string' ? { replyTo: p.replyTo } : {}), ...(p.spoken === true ? { spoken: true } : {}), ...(typeof p.questionId === 'string' ? { questionId: p.questionId } : {}) })
+    case 'bots.chat.send': return bots.chatAccept({ botId, text: p.text as string, ...(p.attachments ? { attachments: p.attachments as BotChatAttachment[] } : {}), clientRequestId: p.clientRequestId as string, ...(typeof p.replyTo === 'string' ? { replyTo: p.replyTo } : {}), ...(p.spoken === true ? { spoken: true } : {}), ...(typeof p.questionId === 'string' ? { questionId: p.questionId } : {}), ...(p.quotes ? { quotes: p.quotes as SentQuoteSource[] } : {}) })
     case 'bots.chat.stop': return bots.chatStop(botId, typeof p.activationId === 'string' ? p.activationId : undefined, 'local')
     case 'bots.work.stop': return bots.workStop(botId, p.workId as string, 'local')
     case 'bots.browser.resumeAsk': return bots.resumeBrowserAsk(botId, p.workId as string, p.askId as string)

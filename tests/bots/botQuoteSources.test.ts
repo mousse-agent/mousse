@@ -1,0 +1,129 @@
+/**
+ * Where the quotes of the owner's message were selected, over a real engine and a real `bots.db`: the bot's input tells two
+ * quotes of the same words apart, the chat's message stays its words, and a Forget of the quoted message takes the words
+ * around the quote with it.
+ *
+ * Inputs: a turn of its own, a message that joins a running turn, a restart before the turn starts, a source in another
+ * bot's chat, no sources (an older app, words typed by hand), a password in the quoted message, that message forgotten.
+ */
+import { afterEach, beforeEach, expect, it } from 'vitest'
+import { createProfileBotMemory } from '../../src/mms/bots/memory/profileMemory'
+import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
+import type { SentQuoteSource } from '../../src/shared/quoteSources'
+import { botFixture, chatOf, createBot, finish, start, type BotFixture } from './botFixture'
+
+let f: BotFixture
+let botId: string
+
+beforeEach(async () => {
+  f = botFixture()
+  const { journal } = createProfileBotMemory({
+    memory: { db: f.store.db, log: () => {} }, journal: { readThread: () => ({ messages: [] }), listThreads: () => [] }, activations: f.store
+  })
+  f.host.journal!.appendInTx = (tx, row) => journal.appendInTx(tx, row)
+  await f.bots.reconcileOnStartup()
+  botId = (await createBot(f, { name: 'Pip', reply: 'Hi.' })).botId
+})
+afterEach(() => f.close())
+
+/** What the bot's running turn was given. */
+const told = () => f.store.dispatch(running().id, 1)!.prompt.text
+const running = () => f.store.laneActivations(botId, 'chat', ['running'])[0]!
+
+/** The owner asks, and the bot answers `reply`: the id of that answer. */
+async function answered(ask: string, id: string, reply: string): Promise<string> {
+  await f.bots.service.chatSend({ botId, text: ask, clientRequestId: id })
+  const { payload } = await start(f, running().id)
+  await finish(f, payload, 'completed', { text: reply })
+  return chatOf(f, botId).findLast((message) => message.author === 'bot')!.id
+}
+
+const source = (quote: number, messageId: string, start: number, before: string, after: string): SentQuoteSource => ({ quote, messageId, part: 0, start, end: start + 15, before, after })
+const SAME = '> retry the build\n\nfirst\n\n> retry the build\n\nsecond'
+const linesOf = (prompt: string) => prompt.split('\n').filter((line) => line.startsWith('- quote '))
+
+it('tells the bot which of two equal quotes is which, in its own turn, in one it joins and after a restart, and the chat shows the words alone', async () => {
+  const one = await answered('How?', 'q1', 'On the desktop, retry the build.')
+  const two = await answered('And there?', 'q2', 'On the phone, retry the build.')
+  const quotes = [source(0, two, 14, 'On the phone, ', '.'), source(1, one, 16, 'On the desktop, ', '.')]
+  // The refs are the ones the bot's own history gives those messages.
+  const ref = (id: string) => `j${f.store.get('SELECT seq FROM bot_journal WHERE source_key = ?', `bm:${id}`)!.seq as number}`
+  expect(ref(one)).not.toBe(ref(two))
+  const lines = [
+    `- quote 1 ("retry the build"): message ${ref(two)} (${two}), offsets 14–29 in its text as shown, right after "On the phone, ", right before "."`,
+    `- quote 2 ("retry the build"): message ${ref(one)} (${one}), offsets 16–31 in its text as shown, right after "On the desktop, ", right before "."`
+  ]
+
+  const { message } = await f.bots.service.chatSend({ botId, text: SAME, clientRequestId: 'own', quotes })
+  await start(f, running().id)
+  expect(told()).toContain(SAME)
+  expect(linesOf(told())).toEqual(lines)
+  expect(message).toMatchObject({ text: SAME, quotes })
+
+  // Sent while that turn runs: it joins it.
+  await f.bots.service.chatSend({ botId, text: `${SAME}!`, clientRequestId: 'joins', quotes: [quotes[1]!] })
+  const note = f.store.get('SELECT text FROM bot_work_notes WHERE bot_id = ?', botId)!.text as string
+  expect(linesOf(note)).toEqual([lines[1]])
+  expect(chatOf(f, botId).find((row) => row.clientRequestId === 'joins')).toMatchObject({ text: `${SAME}!`, quotes: [quotes[1]] })
+
+  await f.restart()
+  expect(chatOf(f, botId).find((row) => row.clientRequestId === 'own')).toMatchObject({ text: SAME, quotes })
+})
+
+it('tells nothing of a place in another bot’s chat, or of a quote with no place', async () => {
+  const mine = await answered('How?', 'q1', 'On the desktop, retry the build.')
+  const other = (await createBot(f, { name: 'Pop', reply: 'Hi.' })).botId
+  await f.bots.service.chatSend({ botId, text: SAME, clientRequestId: 'mixed', quotes: [source(0, chatOf(f, other)[0]!.id, 2, 'their private words ', ''), source(1, mine, 16, 'On the desktop, ', '.')] })
+  const mixed = await start(f, running().id)
+  expect(linesOf(told())).toEqual([expect.stringMatching(new RegExp(`^- quote 2 \\("retry the build"\\): message j\\d+ \\(${mine}\\)`))])
+  expect(JSON.stringify(f.store.all('SELECT * FROM bot_messages WHERE bot_id = ?', botId))).not.toContain('their private words')
+  await finish(f, mixed.payload, 'completed', { text: 'Yes.' })
+
+  await f.bots.service.chatSend({ botId, text: SAME, clientRequestId: 'plain' })
+  await start(f, running().id)
+  expect(told()).toContain(SAME)
+  expect(told()).not.toContain('Mousse references')
+})
+
+it('leaves out the words around a quote when its message holds a password the bot’s memory keeps, also one cut short', async () => {
+  const memory = new BotMemoryStore({ db: f.store.db, clock: () => f.clock.now, timeZone: () => 'UTC' })
+  const quoted = await answered('How?', 'q1', 'The router password is plum-harbour-88. Then retry the build.')
+  expect(memory.save(botId, { lane: 'chat', kind: 'owner', text: 'Router password', secret: 'plum-harbour-88' })).not.toHaveProperty('error')
+  await f.bots.service.chatSend({ botId, text: '> retry the build\n\nnow?', clientRequestId: 'own', quotes: [source(0, quoted, 45, '…-harbour-88. Then ', '.')] })
+  await start(f, running().id)
+  expect(told()).not.toContain('harbour')
+  expect(linesOf(told())).toEqual([expect.stringMatching(/, offsets 45–60 in its text as shown$/)])
+})
+
+it('names which of two equal messages a reply is to', async () => {
+  const first = await answered('Run it', 'q1', 'Done. The tests pass.')
+  await answered('Run it again', 'q2', 'Done. The tests pass.')
+  await f.bots.service.chatSend({ botId, text: 'Sure?', clientRequestId: 'reply', replyTo: first })
+  await start(f, running().id)
+  const { seq } = f.store.get('SELECT seq FROM bot_journal WHERE source_key = ?', `bm:${first}`)!
+  expect(told()).toContain(`(Replying to your message j${seq as number}: "Done. The tests pass.")`)
+})
+
+it('forgetting the quoted message leaves none of the words around the quote in bots.db', async () => {
+  const quoted = await answered('How?', 'q1', 'The harbour code is 4417, so retry the build after noon.')
+  // The turn that wrote the forgotten answer keeps it as its result; that is not about its quotes.
+  const said = f.store.message(quoted)!.activationId
+  const kept = await answered('And there?', 'q2', 'On the phone, retry the build.')
+  const quotes = [source(0, quoted, 29, 'The harbour code is 4417, so ', ' after noon.'), source(1, kept, 14, 'On the phone, ', '.')]
+  await f.bots.service.chatSend({ botId, text: SAME, clientRequestId: 'own', quotes })
+  await start(f, running().id)
+  await f.bots.service.chatSend({ botId, text: `${SAME}!`, clientRequestId: 'joins', quotes })
+  const everything = () => {
+    const tables = f.store.all("SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB 'bot*' AND sql NOT LIKE '%VIRTUAL%'").map((row) => row.name as string)
+    expect(tables).toContain('bot_dispatches')
+    return tables.filter((table) => JSON.stringify(f.store.all(`SELECT * FROM "${table}"`).filter((row) => !(table === 'bot_activations' && row.id === said))).includes('harbour'))
+  }
+  expect(everything()).toEqual(expect.arrayContaining(['bot_messages', 'bot_activations', 'bot_dispatches', 'bot_work_notes', 'bot_journal']))
+
+  const memory = new BotMemoryStore({ db: f.store.db, clock: () => f.clock.now, timeZone: () => 'UTC' })
+  const row = f.store.get('SELECT seq FROM bot_journal WHERE source_key = ?', `bm:${quoted}`)!
+  expect(memory.forget(botId, { refs: [`j${row.seq as number}`], by: 'owner_ui' })).not.toHaveProperty('error')
+  expect(everything()).toEqual([])
+  // The other quote of the same message keeps its place.
+  expect(chatOf(f, botId).find((message) => message.clientRequestId === 'own')).toMatchObject({ text: SAME, quotes: [quotes[1]] })
+})

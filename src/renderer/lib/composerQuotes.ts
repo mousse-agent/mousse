@@ -7,6 +7,10 @@
  * again (`splitSentQuotes`). The quote is in the text itself, so a message shows its pills on every computer.
  */
 
+import { parseQuoteSource, quoteSourcesNote, sentQuotesOf, type QuoteSource, type SentQuoteSource, type SentReplySource } from '../../shared/quoteSources'
+
+export { splitSentQuotes, type QuoteSource, type SentSegment } from '../../shared/quoteSources'
+
 const OPEN = '\u2068'
 const CLOSE = '\u2069'
 const NBSP = '\u00a0'
@@ -16,7 +20,6 @@ const PREVIEW_CHARS = 32
 /** Zero-width: tells apart the tokens of the same words selected in two places, which look the same. */
 const SAME_WORDS_MARK = '\u2060'
 const STORAGE_KEY = 'mousse.composerQuotes'
-const SENT_STORAGE_KEY = 'mousse.sentQuoteSources'
 const MAX_KEPT = 200
 
 /** The opening mark and the icon slot that start every token: where the pill's icon goes. */
@@ -24,17 +27,6 @@ export const QUOTE_TAG_LENGTH = OPEN.length + ICON_SLOT.length
 
 /** Token → quoted words. Kept across thread switches and restarts, as drafts are. */
 export type QuoteRegistry = Map<string, string>
-
-/**
- * Where a quote's words were selected: the message, which of its text parts (a bot's message has one), and the words'
- * UTF-16 range in that part's text as the page shows it (`quote-source.ts`).
- */
-export interface QuoteSource {
-  messageId: string
-  part: number
-  start: number
-  end: number
-}
 
 export interface QuoteTokenSpan {
   index: number
@@ -145,18 +137,26 @@ export function deleteQuoteTokenAt(
 }
 
 let shared: QuoteRegistry | null = null
-/** Where the words of a token were selected, when that is known; kept and dropped with its words. */
-const tokenSources = new Map<string, QuoteSource>()
+/** Where the words of a token were selected, and in which conversation, when that is known; kept and dropped with its words. */
+const tokenSources = new Map<string, HeldSource>()
 /** Tokens whose words are never written to disk (`registerQuote`). */
 const unkept = new Set<string>()
 
-function isSource(value: unknown): value is QuoteSource {
-  const source = value as Partial<QuoteSource> | null | undefined
-  return typeof source?.messageId === 'string' && [source.part, source.start, source.end].every((at) => Number.isInteger(at))
+interface HeldSource {
+  source: QuoteSource
+  /** The thread's or the bot's id: another conversation is never told of its messages. */
+  conversation?: string
 }
 
-const sameSource = (a: QuoteSource | undefined, b: QuoteSource | undefined) =>
-  a?.messageId === b?.messageId && a?.part === b?.part && a?.start === b?.start && a?.end === b?.end
+function heldSourceOf(value: unknown): HeldSource | null {
+  const held = value as { source?: unknown; conversation?: unknown } | null | undefined
+  const source = parseQuoteSource(held?.source)
+  return source && { source, ...(typeof held?.conversation === 'string' ? { conversation: held.conversation } : {}) }
+}
+
+const sameSource = (a: HeldSource | undefined, b: HeldSource | undefined) =>
+  a?.conversation === b?.conversation && a?.source.messageId === b?.source.messageId &&
+  a?.source.part === b?.source.part && a?.source.start === b?.source.start && a?.source.end === b?.source.end
 
 /** The app's one registry, read from local storage on first use. */
 export function quoteRegistry(): QuoteRegistry {
@@ -168,7 +168,8 @@ export function quoteRegistry(): QuoteRegistry {
       for (const entry of saved) {
         if (!Array.isArray(entry) || typeof entry[0] !== 'string' || typeof entry[1] !== 'string') continue
         shared.set(entry[0], entry[1])
-        if (isSource(entry[2])) tokenSources.set(entry[0], entry[2])
+        const held = heldSourceOf(entry[2])
+        if (held) tokenSources.set(entry[0], held)
       }
     }
   } catch {
@@ -178,14 +179,15 @@ export function quoteRegistry(): QuoteRegistry {
 }
 
 /**
- * Registers `text`, selected at `source` when that is known, and returns its token. The newest quotes are kept; the
+ * Registers `text`, selected at `source` in `conversation` when that is known, and returns its token. The newest quotes are kept; the
  * oldest go past the limit. `memoryOnly`: the words stay out of local storage, as a Group's messages are never on disk
  * unencrypted. Its drafts end with the window too.
  */
-export function registerQuote(text: string, memoryOnly = false, source?: QuoteSource): string {
+export function registerQuote(text: string, memoryOnly = false, source?: QuoteSource, conversation?: string): string {
   const registry = quoteRegistry()
-  const token = quoteTokenFor(text, registry, (held) => !sameSource(tokenSources.get(held), source))
-  if (source) tokenSources.set(token, source)
+  const place = source && { source, ...(conversation ? { conversation } : {}) }
+  const token = quoteTokenFor(text, registry, (held) => !sameSource(tokenSources.get(held), place))
+  if (place) tokenSources.set(token, place)
   if (!memoryOnly) unkept.delete(token)
   else if (!registry.has(token)) unkept.add(token)
   registry.delete(token)
@@ -204,93 +206,39 @@ export function registerQuote(text: string, memoryOnly = false, source?: QuoteSo
   return token
 }
 
-export type SentSegment = { kind: 'text'; text: string } | { kind: 'quote'; text: string }
-
-/** Splits a sent message at Markdown quote paragraphs, as written by `expandQuoteTokens`. */
-export function splitSentQuotes(text: string): SentSegment[] {
-  const spans: Array<{ index: number; end: number; text: string }> = []
-  if (text.includes('>')) {
-    // Each paragraph whose every line starts with `>`.
-    for (let start = 0; start < text.length; ) {
-      const found = text.indexOf('\n\n', start)
-      const end = found < 0 ? text.length : found
-      const lines = text.slice(start, end).split('\n')
-      if (lines.every((line) => line.startsWith('>'))) {
-        const quoted = lines.map((line) => line.slice(1).replace(/^ /, '')).join('\n').trim()
-        if (quoted) spans.push({ index: start, end, text: quoted })
-      }
-      start = end + 2
-      while (text[start] === '\n') start += 1
-    }
-  }
-  if (!spans.length) return [{ kind: 'text', text }]
-  const segments: SentSegment[] = []
-  let from = 0
-  for (const span of spans) {
-    let before = text.slice(from, span.index).replace(/\n\n$/, '')
-    if (from > 0) before = before.replace(/^\n\n/, '')
-    if (before) segments.push({ kind: 'text', text: before })
-    segments.push({ kind: 'quote', text: span.text })
-    from = span.end
-  }
-  const rest = text.slice(from).replace(/^\n\n/, '')
-  if (rest) segments.push({ kind: 'text', text: rest })
-  return segments
-}
-
 /** `expandQuoteTokens` with the app's registry. */
 export function expandComposerQuotes(input: string): string {
   return expandQuoteTokens(input, quoteRegistry())
 }
 
-/** Where each quote of a message sent from here came from, by the message's request id, in the order it shows them. */
-let sentSources: Map<string, Array<QuoteSource | null>> | null = null
-
-function sentQuoteSources(): Map<string, Array<QuoteSource | null>> {
-  if (sentSources) return sentSources
-  sentSources = new Map()
-  try {
-    const saved = JSON.parse(globalThis.localStorage?.getItem(SENT_STORAGE_KEY) ?? '[]') as unknown
-    if (Array.isArray(saved)) {
-      for (const entry of saved) {
-        if (Array.isArray(entry) && typeof entry[0] === 'string' && Array.isArray(entry[1])) sentSources.set(entry[0], entry[1].map((source) => (isSource(source) ? source : null)))
-      }
-    }
-  } catch {
-    // A broken saved list starts empty: those quotes are found by their words.
-  }
-  return sentSources
-}
-
 /**
- * Keeps where the quotes of `sent` (the draft `input` as its message `requestId` goes) were selected. A quote whose
- * words the message quotes more often than the draft had pills for them (typed by hand as well) keeps none.
+ * Where the quotes of `sent` (the draft `input` as it goes to `conversation`) were selected, for the agent that reads it.
+ * `reply`: the message of that conversation it replies to, whose opening goes first. A quote whose words the message
+ * quotes more often than the draft had pills for them (typed by hand as well) has no source, nor has one selected in
+ * another conversation.
  */
-export function rememberSentQuotes(requestId: string, input: string, sent: string): void {
-  const spans = findQuoteTokens(input, quoteRegistry())
-  if (!spans.length) return
+export function sentQuoteSourcesOf(input: string, sent: string, conversation: string, reply?: { messageId: string; text: string }): Array<SentQuoteSource | SentReplySource> {
   const words = (text: string) => text.replace(/\s+/g, ' ').trim()
-  const quotes = splitSentQuotes(sent).flatMap((segment) => (segment.kind === 'quote' ? [words(segment.text)] : []))
-  const sources = quotes.map((quote, index) => {
-    const pills = spans.filter((span) => words(span.text) === quote)
-    if (pills.length !== quotes.filter((other) => other === quote).length) return null
-    return tokenSources.get(pills[quotes.slice(0, index).filter((other) => other === quote).length]!.token) ?? null
+  const pills: Array<{ text: string; source?: QuoteSource | { messageId: string } }> = findQuoteTokens(input, quoteRegistry()).map(({ token, text }) => {
+    const held = tokenSources.get(token)
+    return { text, ...(held?.conversation === conversation ? { source: held.source } : {}) }
   })
-  if (!sources.some(Boolean)) return
-  const kept = sentQuoteSources()
-  kept.delete(requestId)
-  kept.set(requestId, sources)
-  while (kept.size > MAX_KEPT) kept.delete(kept.keys().next().value as string)
-  try {
-    globalThis.localStorage?.setItem(SENT_STORAGE_KEY, JSON.stringify([...kept]))
-  } catch {
-    // Storage full or unavailable: the places still hold until the app closes.
-  }
+  if (reply?.text) pills.unshift({ text: reply.text, source: { messageId: reply.messageId } })
+  if (!pills.some((pill) => pill.source)) return []
+  const quotes = sentQuotesOf(sent).map(words)
+  return quotes.flatMap((quote, index) => {
+    const same = pills.filter((pill) => words(pill.text) === quote)
+    if (same.length !== quotes.filter((other) => other === quote).length) return []
+    const source = same[quotes.slice(0, index).filter((other) => other === quote).length]!.source
+    // The window's own copy of a message on its way has an id no agent can look up.
+    return source && !/^(?:optimistic|pending):/.test(source.messageId) ? [{ quote: index, ...source }] : []
+  })
 }
 
-/** Where the quote at `index` of the message sent as `requestId` was selected, when it was sent from here. */
-export function sentQuoteSource(requestId: string, index: number): QuoteSource | undefined {
-  return sentQuoteSources().get(requestId)?.[index] ?? undefined
+/** A thread's message `sent` with the note of where its quotes were selected (`sentQuoteSourcesOf`), when that fits in `max`. */
+export function withQuoteSources(sent: string, input: string, conversation: string, max: number, reply?: { messageId: string; text: string }): string {
+  const note = quoteSourcesNote(sent, sentQuoteSourcesOf(input, sent, conversation, reply))
+  return note && sent.length + note.length + 2 <= max ? `${sent}\n\n${note}` : sent
 }
 
 /** Asks the composer of the conversation `source` is in to take a quote. */

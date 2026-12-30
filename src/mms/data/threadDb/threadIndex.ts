@@ -15,6 +15,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { existsSync, renameSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { sqliteFilePath } from '../sqliteFilePath'
+import { withoutQuoteSourcesNote } from '../../../shared/quoteSources'
 import type { ThreadDbEngine } from './threadDbEngine'
 import { THREAD_DB_FILE } from './threadDbEngine'
 
@@ -343,7 +344,9 @@ export class ThreadIndex {
         remove.run(threadId, row.rid)
         const message = JSON.parse(row.payload) as { id?: unknown; content?: unknown }
         if (typeof message.id !== 'string' || typeof message.content !== 'string' || !message.content) continue
-        insert.run(threadId, row.rid, row.ord, message.id, message.content, message.content.toLowerCase())
+        // Not the words around a quote, which the message carries for its agent and never shows.
+        const body = withoutQuoteSourcesNote(message.content)
+        insert.run(threadId, row.rid, row.ord, message.id, body, body.toLowerCase())
       }
       db.prepare('INSERT INTO indexed(thread_id, db_id, epoch, seq, stamp) VALUES (?, ?, ?, ?, ?) ON CONFLICT(thread_id) DO UPDATE SET db_id = excluded.db_id, epoch = excluded.epoch, seq = excluded.seq, stamp = excluded.stamp')
         .run(threadId, changes.info.dbId, changes.info.epoch, changes.info.seq, stamp)
