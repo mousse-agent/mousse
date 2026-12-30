@@ -1,6 +1,6 @@
 import { providerTtsMaxChars, type ProviderSpeechResult } from '../../shared/readAloud'
 import { createLevelMeter } from '../speech/audioLevels'
-import { creditHeard, playClipStream, trackAudioElementCues, type SpeakOptions } from './playback'
+import { creditHeard, keepSounding, playClipStream, trackAudioElementCues, type SpeakOptions } from './playback'
 import { splitSpeechChunks, splitSpeechChunksWithSpans, type SpeechChunk, type SpeechHighlightSpan, type SpeechPiece } from './speechText'
 
 type Synthesize = (text: string) => Promise<ProviderSpeechResult>
@@ -64,7 +64,9 @@ const chunkText = (chunk: ProviderChunk): string => (typeof chunk === 'string' ?
 const chunkSpans = (chunk: ProviderChunk): readonly SpeechHighlightSpan[] | undefined => (typeof chunk === 'string' ? undefined : chunk.spans)
 
 /** Plays provider chunks in order, prefetching the next chunk while the current one plays. */
-export async function playChunks(chunks: readonly ProviderChunk[], synthesize: Synthesize, options: SpeakOptions): Promise<void> {
+export async function playChunks(chunks: readonly ProviderChunk[], synthesize: Synthesize, asked: SpeakOptions): Promise<void> {
+  const speakers = new AbortController()
+  const options = { ...asked, signal: AbortSignal.any([asked.signal, speakers.signal]) }
   const { signal, onPlaying } = options
   const request = (index: number): Promise<ProviderSpeechResult> | null => {
     if (index >= chunks.length) return null
@@ -74,6 +76,7 @@ export async function playChunks(chunks: readonly ProviderChunk[], synthesize: S
   }
   let started = false
   const context = new AudioContext()
+  keepSounding(context, { onLost: (error) => speakers.abort(error) })
   const meter = createLevelMeter(context)
   meter.analyser.connect(context.destination)
   options.onLevels(meter.levels)
@@ -96,6 +99,7 @@ export async function playChunks(chunks: readonly ProviderChunk[], synthesize: S
     }
   } finally {
     void context.close().catch(() => undefined)
+    if (!asked.signal.aborted) speakers.signal.throwIfAborted()
   }
 }
 

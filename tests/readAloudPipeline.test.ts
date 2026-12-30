@@ -1,12 +1,12 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { KokoroTokenizer, kokoroPhonemes } from '../src/main/readAloud/kokoroText'
 import { readMisakiLexicon } from '../src/main/readAloud/misakiEn'
 import { phonemizeKeepingPunctuation } from '../src/renderer/readAloud/espeakPhonemes'
 import { kittenTokens } from '../src/renderer/readAloud/kittenTts'
 import { PHONON_TEXT } from '../src/renderer/readAloud/phononTts'
-import { AudioQueuePlayer, PauseGate, trackAudioElementCues, transitionReadAloud, trimSilence, type ReadAloudEvent, type ReadAloudStatus } from '../src/renderer/readAloud/playback'
+import { AudioQueuePlayer, keepSounding, PauseGate, trackAudioElementCues, transitionReadAloud, trimSilence, type ReadAloudEvent, type ReadAloudStatus } from '../src/renderer/readAloud/playback'
 import { preparePocketText } from '../src/renderer/readAloud/pocketText'
 import {
   createStreamSegmenter,
@@ -575,7 +575,7 @@ describe('AudioQueuePlayer & trimSilence', () => {
         speed: () => 1,
         pause: new PauseGate(),
         onLevels: () => undefined
-      })
+      }, () => undefined)
       const clip = new Float32Array(24_000).fill(0.2) // 1.0s at 24kHz
       player.enqueue(clip, 24_000, 0.25)
       player.enqueue(clip, 24_000, 0)
@@ -606,6 +606,87 @@ describe('AudioQueuePlayer & trimSilence', () => {
     // Sound that runs to the very end is not cut, so it does not fade either.
     const toEnd = new Float32Array(2400).fill(0.3)
     expect(trimSilence(toEnd, 24_000).at(-1)).toBeCloseTo(0.3)
+  })
+})
+
+describe('an audio output that fails while a reply is read', () => {
+  beforeEach(() => { vi.useFakeTimers() })
+  afterEach(() => { vi.useRealTimers() })
+
+  /** As Chromium does it: a failed output suspends the context and says so in an `error` event alone. */
+  function speakers({ comesBack = true } = {}) {
+    const context = {
+      state: 'running' as string,
+      currentTime: 0,
+      onerror: null as (() => void) | null,
+      resumed: 0,
+      resume: async () => {
+        context.resumed++
+        if (comesBack) context.state = 'running'
+      },
+      fail: () => {
+        context.state = 'suspended'
+        context.onerror?.()
+      }
+    }
+    return context
+  }
+  const watch = (context: ReturnType<typeof speakers>, paused = () => false) => {
+    const onLost = vi.fn()
+    keepSounding(context as unknown as AudioContext, { paused, onLost })
+    return onLost
+  }
+
+  it('sounds again each time, however often it fails, as long as it plays in between', () => {
+    const context = speakers()
+    const onLost = watch(context)
+    for (let time = 1; time <= 6; time++) {
+      context.currentTime = time * 2
+      context.fail()
+      vi.advanceTimersByTime(0)
+      expect(context.state).toBe('running')
+    }
+    expect(onLost).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['fails again each time', 12],
+    ['never answers, as after a restart of the sound server', 1]
+  ])('gives up, once, when the output %s', (_what, errors) => {
+    const context = speakers({ comesBack: false })
+    const onLost = watch(context)
+    for (let error = 0; error < errors; error++) {
+      context.fail()
+      vi.advanceTimersByTime(1_000)
+    }
+    vi.advanceTimersByTime(20_000)
+    expect(context.resumed).toBe(3)
+    expect(onLost).toHaveBeenCalledExactlyOnceWith(expect.any(Error))
+  })
+
+  it('says so when the output is still gone as a held reply goes on', () => {
+    const context = speakers({ comesBack: false })
+    let held = true
+    const onLost = watch(context, () => held)
+    context.fail()
+    vi.advanceTimersByTime(60_000)
+    expect(onLost).not.toHaveBeenCalled()
+    held = false
+    vi.advanceTimersByTime(20_000)
+    expect(onLost).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['held by the person speaking over it', (_context: ReturnType<typeof speakers>, hold: () => void) => hold()],
+    ['over', (context: ReturnType<typeof speakers>, _hold: () => void) => { context.state = 'closed' }]
+  ])('stays silent when the reply is %s before the output is back', (_what, meanwhile) => {
+    const context = speakers()
+    let held = false
+    watch(context, () => held)
+    context.fail()
+    meanwhile(context, () => { held = true })
+    vi.advanceTimersByTime(5_000)
+    expect(context.resumed).toBe(0)
   })
 })
 
@@ -742,7 +823,7 @@ describe('sentence highlight spans and playback clock', () => {
         pause,
         onLevels: () => undefined,
         onActiveCue: (cue) => cues.push(cue)
-      })
+      }, () => undefined)
       const clip = new Float32Array(24_000).fill(0.2) // 1.0s clip starting at 0.01s
       player.enqueue(clip, 24_000, 0, undefined, [
         { id: 1, text: 'Yes.', weight: 1 },
@@ -776,7 +857,7 @@ describe('sentence highlight spans and playback clock', () => {
         pause: new PauseGate(),
         onLevels: () => undefined,
         onActiveCue: (cue) => proseCues.push(cue)
-      })
+      }, () => undefined)
       prosePlayer.enqueue(clip, 24_000, 0, undefined, [{ id: 5, text: 'Still speaking.', weight: 1 }])
       flushFrame(0.1)
       expect(proseCues.at(-1)).toEqual({ id: 5, text: 'Still speaking.' })
