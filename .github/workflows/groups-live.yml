@@ -299,6 +299,13 @@ jobs:
         run: |
           [[ "$SPACES" =~ ^[0-9a-f]{64}$ ]] || { echo '::error::spaces must be a full commit ID'; exit 1; }
           echo "$SPACES" > native/spaces-client/SPACES_COMMIT
+      - name: Install libdbus-1-dev for the Net helper build
+        run: |
+          for attempt in 1 2 3 4; do
+            sudo apt-get update --error-on=any && sudo apt-get install --yes --no-install-recommends libdbus-1-dev pkg-config && break
+            [ "$attempt" = 4 ] && exit 1
+            sleep $((attempt * 30))
+          done
       - name: Install dependencies, and meanwhile build the Groups client, server, and Net helper
         id: build
         env:
