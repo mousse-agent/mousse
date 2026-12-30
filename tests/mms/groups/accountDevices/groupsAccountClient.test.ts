@@ -216,7 +216,7 @@ describe('GroupsAccountClient over GroupService groups.account', () => {
       { groupId: HANDLE, group: GROUP },
       { groupId: HANDLE, group: GROUP, revoked: null, extra: true },
       { groupId: HANDLE, group: GROUP, revoked: 'not-hex' },
-      { groupId: HANDLE, group: GROUP, revoked: DEVICE.toUpperCase() }
+      { groupId: HANDLE, group: GROUP, revoked: 'A'.repeat(32) }
     ]) {
       const rejected = client.remove({ groupId: HANDLE, tag: TAG })
       await replyNext('groups.account', { result: badRemove })
