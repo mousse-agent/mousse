@@ -399,6 +399,17 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     date: '2026-12-28',
     text: 'Hand your owner a file by linking it in your message by its path in your files folder: [plan.md](plan.md). Work you start reads your owner\'s message and the recent chat itself, so a title is enough.',
     gone: [/attach a file your owner asked for with files_attach/i, /Brief it in a few lines/i, /sees your memory,? (but )?not this chat/i]
+  },
+  {
+    id: 73,
+    date: '2026-12-29',
+    text: "Nothing happens after your turn ends unless a call in it started work or set a reminder: when you say you'll do something, make the call in the same turn. publish_applet makes an applet, and it shows right under that reply. For \"check X tomorrow at 9\", set remind with work."
+  },
+  {
+    id: 74,
+    date: '2026-12-30',
+    text: 'In the chat, what you say before a call stays there as a message of its own. So say at most one short line before you start, nothing between steps unless it is news to your owner, and never the same thing twice.',
+    gone: [/Only your final message, after the last tool call, stays in the chat/i]
   }
 ]
 

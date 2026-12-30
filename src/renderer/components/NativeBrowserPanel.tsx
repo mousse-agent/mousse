@@ -20,7 +20,7 @@ function covers(viewport: HTMLElement): boolean {
 }
 
 /** Whether a menu, dialog or list popup of the page overlaps `viewport`. Follows the DOM as it changes; no polling. */
-export function useCovered(viewport: HTMLElement | null, active: boolean): boolean {
+function useCovered(viewport: HTMLElement | null, active: boolean): boolean {
   const [covered, setCovered] = useState(false)
   useEffect(() => {
     if (!viewport || !active) {
@@ -140,13 +140,13 @@ export function NativeBrowserPanel({ threadId, showing }: { threadId: string; sh
   useEffect(() => {
     const browser = window.mousse.nativeBrowser
     if (!placed || !viewport) {
-      void browser.place({ clear: 'panel' }).catch(() => {})
+      void browser.place(null).catch(() => {})
       return
     }
     const place = () => {
       const { x, y, width, height } = viewport.getBoundingClientRect()
-      if (width < 1 || height < 1) void browser.place({ clear: 'panel' }).catch(() => {})
-      else void browser.place({ threadId, kind: 'panel', bounds: { x: Math.max(0, x), y: Math.max(0, y), width, height } }).catch(() => {})
+      if (width < 1 || height < 1) void browser.place(null).catch(() => {})
+      else void browser.place({ threadId, bounds: { x: Math.max(0, x), y: Math.max(0, y), width, height } }).catch(() => {})
     }
     place()
     // Size changes, window resizes, and the end of a slide or fade that moved the panel without resizing it.
@@ -161,7 +161,7 @@ export function NativeBrowserPanel({ threadId, showing }: { threadId: string; sh
       window.removeEventListener('resize', place)
       document.removeEventListener('transitionend', place, true)
       document.removeEventListener('animationend', place, true)
-      void browser.place({ clear: 'panel' }).catch(() => {})
+      void browser.place(null).catch(() => {})
     }
   }, [placed, viewport, threadId])
 

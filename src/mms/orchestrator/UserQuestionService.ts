@@ -143,6 +143,8 @@ interface PendingRequest {
   threadId: string
   questions: PendingUserQuestions['questions']
   approval?: ApprovalTag
+  /** No agent may answer it (`requestAnswers`' `personOnly`). */
+  personOnly?: true
   /** Saved in the Run Engine database: its row, not this entry, says whether it is still pending. */
   durable: boolean
   askedAt: string
@@ -368,6 +370,7 @@ export class UserQuestionService extends EventEmitter {
    * deadline (the Mousse MCP `question_ask` waits up to an hour, since its client gives up). An aborted `options.signal`
    * dismisses the request (its caller's run ended).
    * `options.approval` marks a provider's approval request (see `ApprovalTag`).
+   * `options.personOnly` keeps a request for the person: no agent answers it, whatever its mode.
    * `options.onAttachments` is told the images a plain question's answer carries, by question id, before the answers
    * resolve: for a caller that can hand images to its agent (`question_ask`). Their paths are in the answers either way.
    */
@@ -378,6 +381,7 @@ export class UserQuestionService extends EventEmitter {
       timeoutMs?: number
       signal?: AbortSignal
       approval?: ApprovalTag
+      personOnly?: true
       onAttachments?: (attachments: UserQuestionAttachments) => void
       /** The asker takes an owner's answer relayed by their bot, and is told its source (`settleOwnerRelay`). Never an approval's. */
       onOwnerRelay?: (sources: Record<string, OwnerRelaySource>) => void
@@ -482,6 +486,7 @@ export class UserQuestionService extends EventEmitter {
         askedAt,
         questions: shown.questions,
         ...(shown.approval ? { approval: shown.approval } : {}),
+        ...(options.personOnly ? { personOnly: true } : {}),
         durable,
         resolve,
         reject,
@@ -512,6 +517,7 @@ export class UserQuestionService extends EventEmitter {
     const pending = this.pending.get(requestId)
     if ((pending?.durable || (!pending && this.binding))) return this.settleSaved(requestId, answers, answeredBy, options)
     if (!pending) return { ok: false, reason: 'unknown' }
+    if (pending.personOnly && answeredBy?.kind !== 'user') return { ok: false, reason: answeredBy ? 'person_only' : 'answerer_required' }
     let decision: 'allow' | 'reject' | undefined
     if (pending.approval) {
       // An approval is never settled for an unnamed answerer: nothing here may skip the rule.

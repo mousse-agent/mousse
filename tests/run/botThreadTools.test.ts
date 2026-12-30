@@ -344,6 +344,8 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     expect(registry.listForThread('mine').find((tool) => tool.name === 'thread_create')).toMatchObject({ name: 'thread_create' })
     expect(registry.listForThread('mine').find((tool) => tool.name === 'thread_create')!.alwaysLoad).toBeUndefined()
     expect(Object.keys((listed.inputSchema as { properties: object }).properties)).toEqual(expect.arrayContaining(['kind', 'title', 'brief', 'projectId']))
+    // `ask` is an id: a small model wrote the request itself there and was refused.
+    expect(JSON.stringify((listed.inputSchema as { properties: Record<string, unknown> }).properties.ask)).toContain('For a new request, leave it out')
     // Each kind's own calls fit it: a thread (kind named or not) and work on a model from model_list.
     const fits = new Ajv({ strict: false }).compile(listed.inputSchema)
     for (const args of [{ kind: 'thread', projectId: 'p1', title: 'Quick check', message: 'Check.', model: 'opus' }, { kind: 'thread', projectId: 'p1', title: 'Quick check' }, { kind: 'subagent', title: 'Reader', brief: 'Read the logs', model: { instanceId: 'claude', model: 'opus' } }])

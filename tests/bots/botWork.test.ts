@@ -43,10 +43,10 @@ describe('the chat is the front desk', () => {
     await f.bots.service.answer(botId, f.store.openAsks(botId)[0]!.id, 'allow')
     await flush()
     // The walled turn goes on first, then the message's turn: each shows as the chat's turn while it runs.
-    expect(summary().chat).toEqual({ activationId: walled.activation.id })
+    expect(summary().chat).toEqual({ activationId: walled.activation.id, answers: chatOf(f, botId).find((message) => message.author === 'owner')!.id })
     await runDispatch(f, walled.activation.id, 2, { text: 'Made it.' })
     await vi.waitFor(() => expect(f.store.activation(queued.id)?.status).toBe('running'))
-    expect(summary().chat).toEqual({ activationId: queued.id })
+    expect(summary().chat).toMatchObject({ activationId: queued.id })
   })
 })
 

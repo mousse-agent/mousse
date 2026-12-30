@@ -104,7 +104,7 @@ app.whenReady().then(async () => {
   assert.equal(BaseWindow.getAllWindows().length, windows)
   assert.ok(BaseWindow.getAllWindows().every(window => !window.isVisible()))
   const panel = new BrowserWindow({ show: false, width: 400, height: 300 })
-  const pip = new BrowserWindow({ show: false, width: 320, height: 240 })
+  const other = new BrowserWindow({ show: false, width: 320, height: 240 })
   const bounds = { x: 0, y: 0, width: 300, height: 180 }
   await panel.loadURL('about:blank')
   const interrupted = tabs.capture(a)
@@ -126,10 +126,10 @@ app.whenReady().then(async () => {
   panel.reload()
   await loaded
   assert.equal(panel.contentView.children.length, childCount - 1)
-  tabs.mount(a, { kind: 'pip', window: pip, bounds })
-  pip.showInactive()
+  tabs.mount(a, { kind: 'panel', window: other, bounds })
+  other.showInactive()
   panel.destroy()
-  pip.destroy()
+  other.destroy()
   await first.executeJavaScript("document.body.style.background='lime'")
   await checkColor(a, 1)
   assert.equal(tabs.contents(a), first)

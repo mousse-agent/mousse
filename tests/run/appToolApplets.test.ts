@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { appletFromFiles, appletTools, prepareAppletArgs } from '../../src/mms/run/mcp/appTools/applets'
+import { appletDocument } from '../../src/shared/appletDocument'
 import { APPLET_SOURCE_LIMIT, validateAppletSubmission } from '../../src/shared/applets'
 import type { AppletPreviewRequest } from '../../src/shared/appletPreview'
 import type { WebPictures } from '../../src/mms/webPictures/WebPictures'
@@ -56,21 +57,34 @@ describe('applet creation vs revision validation', () => {
     const tool = appletTools().find((t) => t.name === 'publish_applet')!
     const create = await tool.handler({ ...base, html: '<p>hi</p>' }, ctx((value) => {
       published.push(value)
-      return { queued: true, title: (value as { title: string }).title }
+      return { title: (value as { title: string }).title, shows: 'right under this reply' }
     }))
     expect(create.isError).toBeUndefined()
-    expect(JSON.parse(create.text)).toMatchObject({ queued: true, title: 'T', operation: 'create' })
+    expect(JSON.parse(create.text)).toMatchObject({ title: 'T', shows: 'right under this reply', operation: 'create' })
     expect(published[0]).toMatchObject({ html: '<p>hi</p>', css: '', js: '' })
 
     const revise = await tool.handler(
       { schemaVersion: 1, appletId: 'app-1', expectedRevision: 'rev-1', edits: [{ part: 'html', old_str: 'hi', new_str: 'bye' }] },
       ctx((value) => {
         published.push(value)
-        return { queued: true, title: 'T' }
+        return { title: 'T', shows: 'right under this reply' }
       })
     )
     expect(revise.isError).toBeUndefined()
-    expect(JSON.parse(revise.text)).toMatchObject({ queued: true, title: 'T', operation: 'revision', appletId: 'app-1', expectedRevision: 'rev-1' })
+    expect(JSON.parse(revise.text)).toMatchObject({ title: 'T', shows: 'right under this reply', operation: 'revision', appletId: 'app-1', expectedRevision: 'rev-1' })
+  })
+
+  // A bot reads the applet guidance only when it opens the "showing" group; without it a small model invented a Submit
+  // call of its own, so the page said "Submitted" and nothing reached the chat.
+  it('names the calls an applet needs to send something back and to keep its state, as the page has them', () => {
+    // On the argument, which a bot that calls the tool before loading it is shown too; the description it is not.
+    const { inputSchema } = appletTools().find((t) => t.name === 'publish_applet')!
+    const { js } = (inputSchema as { properties: Record<string, { description: string }> }).properties
+    const named = [...js!.description.matchAll(/window\.mousseApplet\.(\w+)/g)].map((match) => match[1]!)
+    expect(named).toEqual(expect.arrayContaining(['requestConversationInput', 'saveState', 'state']))
+    const page = appletDocument({ html: '', css: '', js: '' })
+    const api = page.slice(page.indexOf("defineProperty(window,'mousseApplet'"))
+    for (const call of named) expect(api).toMatch(new RegExp(`[{,]${call}:`))
   })
 
   it('refuses mismatched revision fields and edits mixed with full parts before publishing', () => {
@@ -91,7 +105,7 @@ describe('applet creation vs revision validation', () => {
     expect(() => validateAppletSubmission({ ...valid, description: 'a'.repeat(1001) })).toThrow(/description is 1001 characters; the maximum is 1000/)
     expect(() => validateAppletSubmission({ ...valid, html: 'x'.repeat(APPLET_SOURCE_LIMIT) })).toThrow(/512 KiB.*bytes/)
     const tool = appletTools().find((t) => t.name === 'publish_applet')!
-    const failed = await tool.handler({ ...base, appletId: 'app-1' }, ctx(() => ({ queued: true })))
+    const failed = await tool.handler({ ...base, appletId: 'app-1' }, ctx(() => ({ title: 'T' })))
     expect(refusalOf(failed)?.code).toBe('invalid_arguments')
   })
 })
