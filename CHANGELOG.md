@@ -50,6 +50,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Saving who can use a Group bot now closes right away and finishes in the background. Before, it could keep saying the Group just changed after an earlier save.
 - Creating a Group bot now works like creating your own: pick how it looks, then what it does. It opens right away, and everyone in the Group sees its look. It can also run on another of your computers that gives this one Full access.
 - A Group bot now has its own Agent settings beside the chat, like your own bots: its model, instructions, look and who can use it. This also works for one that runs on another of your computers.
+- Open Agent settings of a Group bot on another of your computers now show at once when it was paused or resumed there.
 - Choosing who can use a bot in a Group no longer says "Not saved yet" when it was saved.
 - Group bots whose setup is missing on this computer now show "Not set up on this computer" with a Set up button in Bots.
 - Group bots now need a yes before they answer anyone, also those you already have. The Group owner or an admin opens Group settings, then Bots, and chooses who can use "Answer questions".

@@ -105,6 +105,25 @@ it('lists the Groups of the account by itself, answers for no bot, and leaves wh
   expect(readFileSync(join(home, 'groups', 'bot-bindings.json'), 'utf8')).toBe(BINDINGS)
 }, 60_000)
 
+it('tells the other computers when a bot it runs changed, and its windows when theirs did', async () => {
+  const { services } = start()
+  const told: unknown[] = []
+  services.events.on('protocol:event', (event) => {
+    const { type, data } = event as { type?: string; data?: { kind?: string; groupId?: string; node?: string } }
+    if (type === 'ui.notify' && data?.kind === 'groups.bots') told.push([data.groupId, data.node])
+  })
+  const before = services.groupsMark.revision()
+  ;(services.groupResponders as unknown as { deps: { changed(groupId: string): void } }).deps.changed(hex(0xa1))
+  expect(services.groupsMark.revision()).not.toBe(before)
+  expect(told.splice(0)).toEqual([[hex(0xa1), undefined]])
+  // One that is not on this Mousse ID is not heard.
+  expect(services.groupsMovedOn('nod_other' as never)).toBe(false)
+  expect(told).toEqual([])
+  vi.spyOn(services.groupsMark, 'shared').mockReturnValue(true)
+  expect(services.groupsMovedOn('nod_other' as never)).toBe(true)
+  expect(told).toEqual([[undefined, 'nod_other']])
+}, 60_000)
+
 it('takes the Groups of an account off this computer when it signs out', async () => {
   const journal = join(home, 'groups', 'managed.json')
   writeFileSync(journal, JSON.stringify({ v: 1, creations: {}, owner: createHash('sha256').update(ACCOUNT).digest('hex') }))
