@@ -39,6 +39,20 @@
       ],
       "claimedAt": "2026-12-29T13:06:28.307Z",
       "expiresAt": "2026-12-29T15:06:28.307Z"
+    },
+    {
+      "task": "mousse/whatsapp-link-previews",
+      "session": "pc-0db3bc-f8a6b0",
+      "machine": "pc-0db3bc",
+      "branch": "mousse/whatsapp-link-previews",
+      "paths": [
+        "src/mms/linkPreviews",
+        "src/shared/linkPreview.ts",
+        "src/mms/net-public",
+        "src/renderer/components/LinkPreview.tsx"
+      ],
+      "claimedAt": "2026-12-30T05:56:08.104Z",
+      "expiresAt": "2026-12-30T07:56:08.104Z"
     }
   ]
 }
