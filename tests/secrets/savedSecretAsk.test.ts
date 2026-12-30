@@ -23,7 +23,7 @@ describe('secret_run with a saved secret the thread was not given', () => {
     home = undefined
   })
 
-  const setup = async (options: { mode?: 'ask' | 'accept_edits' | 'full'; answer?: 'allow' | 'reject'; unattended?: boolean } = {}) => {
+  const setup = async (options: { mode?: 'ask' | 'accept_edits' | 'full'; answer?: 'allow' | 'reject'; unattended?: boolean; whileAsked?: (vault: SecretVault) => void } = {}) => {
     home = mkdtempSync(join(tmpdir(), 'mousse-named-secret-'))
     const vault = new SecretVault({ profileRoot: home, threadAlive: () => true })
     vault.setKey('POSTHOG_API_KEY', VALUE)
@@ -39,6 +39,7 @@ describe('secret_run with a saved secret the thread was not given', () => {
       permissionModeFor: () => options.mode ?? 'full',
       askApproval: async (_threadId, questions, ask) => {
         asked.push({ prompt: questions[0]!.prompt, reason: ask.approval.reason, given: vault.usableIn('POSTHOG_API_KEY', 'parent') })
+        options.whileAsked?.(vault)
         return { permission: options.answer ?? 'allow' }
       }
     })
@@ -77,6 +78,21 @@ describe('secret_run with a saved secret the thread was not given', () => {
     const { call, asked, vault } = await setup(options)
     expect((await call(['POSTHOG_API_KEY'])).isError).toBe(true)
     expect(asked).toHaveLength(cards)
+    expect(vault.usableIn('POSTHOG_API_KEY', 'parent')).toBe(false)
+  })
+
+  it('gives only what the card named, when another secret of the call is replaced while it waits', async () => {
+    const { call, asked, vault } = await setup({
+      whileAsked: (store) => {
+        store.delete('OTHER_KEY')
+        store.setKey('OTHER_KEY', 'a-new-value-the-card-never-named')
+      }
+    })
+    vault.grant('OTHER_KEY', 'parent')
+    expect((await call(['POSTHOG_API_KEY', 'OTHER_KEY'])).isError).toBe(true)
+    expect(asked).toHaveLength(1)
+    expect(asked[0]!.prompt).not.toContain('OTHER_KEY')
+    expect(vault.usableIn('OTHER_KEY', 'parent')).toBe(false)
     expect(vault.usableIn('POSTHOG_API_KEY', 'parent')).toBe(false)
   })
 

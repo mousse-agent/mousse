@@ -151,7 +151,16 @@ function runAvailable(host: AppToolHost, turn: AppToolTurn, tool = 'secret_run')
 const secretNameOf = (value: unknown): string | null => (typeof value === 'string' ? keyNameOf(value) : null)
 
 /** The card that gives saved secrets to the thread that asks. */
-const letUse = (names: readonly string[]): string => `Let this thread use ${names.join(', ')}?\nIts agents can run commands with ${names.length > 1 ? 'them' : 'it'} from now on. The value stays hidden from them.`
+const letUse = (names: readonly string[]): string => `Let this thread use ${names.join(', ')}?\nIts agents can run commands with ${names.length > 1 ? 'them' : 'it'} from now on. Mousse hides the value in what they print.`
+
+/** The longest command `secret_run` takes, and how much of one its card shows. */
+const MAX_COMMAND_CHARS = 16_000
+const CARD_COMMAND_CHARS = 600
+/** `secret_run`'s card for saved secrets its thread was not given: which ones, and the command that runs on Allow. */
+const letRun = (names: readonly string[], command: string): string => {
+  const more = command.length - CARD_COMMAND_CHARS
+  return `${letUse(names)}\n$ ${command.slice(0, CARD_COMMAND_CHARS)}${more > 0 ? `… (${more} more characters)` : ''}`
+}
 
 const text = (value: unknown, max: number): string => (typeof value === 'string' ? value.trim().slice(0, max) : '')
 
@@ -189,7 +198,7 @@ export function secretTools(host: AppToolHost): MousseTool[] {
   /** The saved secrets a `secret_run` call needs the person to allow; none when it can't run anyway. */
   const secretsToAllow = (args: Record<string, unknown>, threadId: string, bot: boolean): string[] => {
     const service = secrets()
-    const named = service && typeof args.command === 'string' && args.command.trim() ? secretsNamed(service, args, threadId, bot) : undefined
+    const named = service && typeof args.command === 'string' && args.command.trim() && args.command.length <= MAX_COMMAND_CHARS ? secretsNamed(service, args, threadId, bot) : undefined
     return named && 'ask' in named ? named.ask : []
   }
   /**
@@ -242,7 +251,7 @@ export function secretTools(host: AppToolHost): MousseTool[] {
     if (!cwd) return { text: ctx.turn.bot ? `${tool} needs your files folder, and this bot has none.` : NO_FOLDER, isError: true }
     const command = typeof args.command === 'string' ? args.command : ''
     if (!command.trim()) return { text: 'A command is required.', isError: true }
-    if (command.length > 16_000) return { text: 'The command is too long.', isError: true }
+    if (command.length > MAX_COMMAND_CHARS) return { text: 'The command is too long.', isError: true }
     // A bot's command with a secret is a command: a destructive one waits for its owner's OK, as its other commands do.
     if (ctx.turn.bot) {
       const decided = ctx.turn.bot.check({ kind: 'builtin', tool: 'shell', nativeName: tool, args: { command, cwd } })
@@ -251,8 +260,8 @@ export function secretTools(host: AppToolHost): MousseTool[] {
     const named = tool === BOT_COMMAND_TOOL ? { wanted: [], ask: [] } : secretsNamed(service, args, threadId, Boolean(ctx.turn.bot))
     if ('problem' in named) return { text: named.problem, isError: true }
     const { wanted, ask } = named
-    // Given only by the person's answer to this call's own card.
-    if (ask.length && ctx.allowed !== 'always') return { text: `The user has not let this thread use ${ask.join(', ')}. Nothing ran: call secret_run again, and they get a card to allow it.`, isError: true }
+    // Given only by the person's OK to exactly this: a secret that was removed and saved again while the card waited was not on it.
+    if (ask.length && ctx.allowed !== letRun(ask, command)) return { text: `The user has not let this thread use ${ask.join(', ')}. Nothing ran: call secret_run again, and they get a card to allow it.`, isError: true }
     for (const name of ask) service.share!(name, threadId)
     // A bot's command runs as its sandbox says for Mousse's own runner (probed now): held, open, or not at all, with the
     // words its owner sees on the card (which the probe posts).
@@ -387,7 +396,7 @@ export function secretTools(host: AppToolHost): MousseTool[] {
       runsWithoutAsking: (args, turn) => (secretsToAllow(args, turn.threadId, Boolean(turn.bot)).length ? 'always' : 'edit'),
       approvalPrompt: (args, caller) => {
         const names = secretsToAllow(args, caller.threadId, false)
-        return names.length ? `${letUse(names)}\n$ ${text(args.command, 600)}` : 'Allow the agent to run this command with a secret you gave this thread?'
+        return names.length ? letRun(names, String(args.command)) : 'Allow the agent to run this command with a secret you gave this thread?'
       },
       // A personal bot's owner allowed "use secrets you give it" and "run commands": that is its answer, so nothing asks.
       botGrantAnswers: true,

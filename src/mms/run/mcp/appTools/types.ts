@@ -210,8 +210,8 @@ export interface ToolCallContext {
   /** Set by the registry's central check for `readsOthers` and `managesOthers` tools. */
   scope?: ToolScope
   transport: 'mcp' | 'in_process'
-  /** Set when the person was asked about this call and allowed it: what it asked for (`AskFirst.needs`). */
-  allowed?: 'edit' | 'full' | 'always'
+  /** The question the person was asked about this call and allowed, word for word: the call has their OK for that and no more. */
+  allowed?: string
   /** In-process calls only: the caller's timeline. */
   timeline?: ToolTimeline
   /** A trusted definition's call is about to leave Mousse (`effects.dispatched`). */
