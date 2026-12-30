@@ -112,6 +112,28 @@ it('leaves out the words around a quote when its message holds a password the bo
   expect(linesOf(told())).toEqual([expect.stringMatching(/, offsets 45–60 in its text as shown$/)])
 })
 
+it.each([
+  // The password, the quoted message, where the quote is in it, the words before it, and whether they go with it.
+  { secret: 'A1!', text: 'Use A1! before you retry the build.', start: 19, before: 'Use A1! before you ', kept: false },
+  { secret: '417', text: 'The gate code is 417, then retry the build.', start: 27, before: 'The gate code is 417, then ', kept: false },
+  { secret: '7', text: 'It is 7. Now retry the build.', start: 13, before: 'It is 7. Now ', kept: false },
+  // Said in the message, away from the words told.
+  { secret: 'A1!', text: 'Use A1! first.\n\nThen retry the build.', start: 19, before: 'Then ', kept: false },
+  // Part of another word or number is not it, so those words stay.
+  { secret: '417', text: 'Room 4417: retry the build.', start: 11, before: 'Room 4417: ', kept: true },
+  { secret: 'on', text: 'Once ready, retry the build.', start: 12, before: 'Once ready, ', kept: true }
+])('a kept password of any length holds back the words around a quote and never its place: $secret in "$text"', async ({ secret, text, start: at, before, kept }) => {
+  const memory = new BotMemoryStore({ db: f.store.db, clock: () => f.clock.now, timeZone: () => 'UTC' })
+  const quoted = await answered('How?', 'q1', text)
+  expect(memory.save(botId, { lane: 'chat', kind: 'owner', text: 'Gate code', secret })).not.toHaveProperty('error')
+  const sent = source(0, quoted, at, before, '.')
+  const { message } = await f.bots.service.chatSend({ botId, text: '> retry the build\n\nnow?', clientRequestId: 'own', quotes: [sent] })
+  await start(f, running().id)
+  const { before: _before, after: _after, ...place } = sent
+  expect(message.quotes).toEqual([kept ? sent : place])
+  expect(linesOf(told())).toEqual([expect.stringMatching(new RegExp(`, offsets ${at}–${at + 15} in its text as shown${kept ? `, right after ${JSON.stringify(before)}, right before "\\."` : ''}$`))])
+})
+
 it('leaves out the words around a quote when its message holds what looks like a key, as the bot’s history does', async () => {
   const quoted = await answered('How?', 'q1', 'Password: plum-harbour-88\nThen retry the build.')
   await f.bots.service.chatSend({ botId, text: '> retry the build\n\nnow?', clientRequestId: 'own', quotes: [source(0, quoted, 31, 'Password: plum-harbour-88 Then ', '.')] })
@@ -165,4 +187,20 @@ it('a quote picked before its message was forgotten and sent after goes as its w
   expect(told()).not.toContain('harbour')
   expect(linesOf(told())).toEqual([expect.stringContaining(`- quote 2 ("retry the build"): message`)])
   expect(message.quotes).toEqual([quotes[1]])
+})
+
+it('forgetting a password saved after the quote was sent leaves the quote its place, without the words that said it', async () => {
+  const quoted = await answered('How?', 'q1', 'The router password is plum-harbour-88. Then retry the build.')
+  const kept = await answered('And there?', 'q2', 'On the phone, retry the build.')
+  const quotes = [source(0, quoted, 45, 'The router password is plum-harbour-88. Then ', '.'), source(1, kept, 14, 'On the phone, ', '.')]
+  await f.bots.service.chatSend({ botId, text: SAME, clientRequestId: 'own', quotes })
+  await start(f, running().id)
+  expect(told()).toContain('plum-harbour-88')
+  const memory = new BotMemoryStore({ db: f.store.db, clock: () => f.clock.now, timeZone: () => 'UTC' })
+  const saved = memory.save(botId, { lane: 'chat', kind: 'owner', text: 'Router password', secret: 'plum-harbour-88' }) as { id: string }
+  expect(memory.forget(botId, { id: saved.id, by: 'owner_ui' })).not.toHaveProperty('error')
+  expect(told()).not.toContain('harbour')
+  expect(JSON.stringify(f.store.all('SELECT * FROM bot_messages WHERE bot_id = ?', botId))).not.toContain('harbour')
+  const { before: _before, after: _after, ...place } = quotes[0]!
+  expect(chatOf(f, botId).find((message) => message.clientRequestId === 'own')).toMatchObject({ text: SAME, quotes: [place, quotes[1]] })
 })

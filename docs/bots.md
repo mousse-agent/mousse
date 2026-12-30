@@ -255,8 +255,8 @@ Every bot message can name the message it answers (`bot_messages.reply_to`, bots
 Text selected in the chat and replied to is a quote inside the message (`> …`), and the words alone don't say where it is from. `bots.chat.send` carries `quotes` (`SentQuoteSource`, `src/shared/quoteSources.ts`): for each quote whose place is known, the message, the UTF-16 range in its text as shown, and up to 80 characters shown on either side. For a quote selected on into the next message that is where it starts, and `goesOn` says so. They are kept with the message (`bot_messages.quotes_json`, bots.db v32), lead the quote back to its words in the chat, and end the bot's input as a note the chat never shows:
 
 - **Never a guess.** A quote typed by hand, or whose words the message quotes more often than the composer had pills for, has no source, and the bot is told nothing of it.
-- **This chat only.** A source in any other chat is dropped (`BotChatService.quotesHere`). The words around a quote are left out when its message holds what the bot's history hides from it: a password its memory keeps, or what looks like a key.
-- **Forget.** Forgetting the quoted message also removes the source from the messages that quote it, and its line from their prompts and captured journal rows. A quote still in the composer then goes as its words alone.
+- **This chat only.** A source in any other chat is dropped (`BotChatService.quotesHere`). The words around a quote are left out when its message holds a password the bot's memory keeps, of any length, or what looks like a key.
+- **Forget.** Forgetting the quoted message also removes the source from the messages that quote it, and its line from their prompts and captured journal rows. A quote still in the composer then goes as its words alone. Forgetting a password drops the words around a quote that say it.
 
 ## Questions
 

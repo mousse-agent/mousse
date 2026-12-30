@@ -601,9 +601,9 @@ export class BotMemoryStore {
   }
 
   /** Hides each password this bot's memory keeps in a text written elsewhere: its mark names the entry, or is `mark`. */
-  hiding(botId: string, mark?: string): (text: string) => string {
+  hiding(botId: string, mark?: string, options?: { short?: boolean }): (text: string) => string {
     return secretHider(this.all('SELECT id, secret FROM bot_memories WHERE bot_id = ? AND secret IS NOT NULL ORDER BY length(secret) DESC, row_id DESC', botId)
-      .map((row) => ({ value: row.secret as string, mark: mark ?? memorySecretMark(row.id as string) })))
+      .map((row) => ({ value: row.secret as string, mark: mark ?? memorySecretMark(row.id as string) })), options)
   }
 
   hideSecrets(botId: string, text: string): string {
@@ -1410,6 +1410,15 @@ export class BotMemoryStore {
           if (words !== row.words) this.run(`UPDATE ${table} SET ${column} = ? WHERE rowid = ?`, words, num(row.row)!)
         }
     }
+    // The words around a quote go whole: with a mark in them they could be too long to send again (`parseQuoteSource`).
+    if (this.get("SELECT 1 FROM pragma_table_info('bot_messages') WHERE name = 'quotes_json'"))
+      for (const row of this.all(`SELECT id, quotes_json FROM bot_messages WHERE bot_id = ? AND ${holds('quotes_json')}`, botId, ...pieces)) {
+        const quotes = (JSON.parse(row.quotes_json as string) as SentQuoteSource[]).map((source) => {
+          const { before = '', after = '', ...place } = source
+          return cut(before) === before && cut(after) === after ? source : place
+        })
+        this.run('UPDATE bot_messages SET quotes_json = ? WHERE id = ?', JSON.stringify(quotes), row.id as string)
+      }
     this.cutGroupWords?.(botId, cut)
     return seqs
   }

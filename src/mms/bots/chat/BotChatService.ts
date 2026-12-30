@@ -1542,11 +1542,12 @@ export class BotChatService {
 
   /**
    * The quotes selected in this bot's chat, as they are kept and told to it. The words around one are left out when its
-   * message holds what the bot's history hides from it there: a password its memory keeps, or what looks like a key. A
-   * quote of a message forgotten since it was selected goes as its words alone.
+   * message holds a password its memory keeps, of any length, or what looks like a key: a match by chance costs only those
+   * words, and the place still says which quote is meant. A quote of a message forgotten since it was selected goes as its
+   * words alone.
    */
   private quotesHere(botId: string, quotes: readonly SentQuoteSource[]): SentQuoteSource[] {
-    const hide = this.options.memory?.hiding(botId) ?? ((text: string) => text)
+    const hide = this.options.memory?.hiding(botId, { short: true }) ?? ((text: string) => text)
     return quotes.flatMap((source) => {
       const row = this.store.message(source.messageId)
       if (row?.botId !== botId || (this.options.memory && this.store.messageForgotten(botId, source.messageId))) return []

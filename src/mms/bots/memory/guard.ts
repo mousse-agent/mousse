@@ -166,18 +166,20 @@ export function takeCredential(text: string, secret?: string): { text: string; s
   return { text: rest.replace(new RegExp(`[\\s:="'\`]*${secretPattern(value)}["'\`]?`, 'gu'), ' ').trim(), secret: value }
 }
 
-/** The longest piece of `value` that reads the same in every copy of it (`secretPattern`); undefined for a value not looked for. */
+/** The longest piece of `value` that reads the same in every copy of it (`secretPattern`). */
+const pieceOf = (value: string): string => value.split(/[\s"\\]+/).reduce((longest, piece) => piece.length > longest.length ? piece : longest, '')
+
+/** `pieceOf` a value; undefined for one not looked for. */
 export function secretPiece(value: string): string | undefined {
-  return value.length < MIN_SECRET_CHARS ? undefined
-    : value.split(/[\s"\\]+/).reduce((longest, piece) => piece.length > longest.length ? piece : longest, '')
+  return value.length < MIN_SECRET_CHARS ? undefined : pieceOf(value)
 }
 
-/** Replaces each of `secrets` in a text by its `mark`. */
-export function secretHider(secrets: ReadonlyArray<{ value: string; mark: string }>): (text: string) => string {
-  const looked = secrets.filter(({ value }) => secretPiece(value) !== undefined)
+/** Replaces each of `secrets` in a text by its `mark`. `short`: the shorter ones too, where a match by chance does no harm. */
+export function secretHider(secrets: ReadonlyArray<{ value: string; mark: string }>, { short = false }: { short?: boolean } = {}): (text: string) => string {
+  const looked = secrets.filter(({ value }) => (short ? value.trim() !== '' : value.length >= MIN_SECRET_CHARS))
   if (!looked.length) return (text) => text
   // Most texts hold none, and are left at once.
-  const pieces = looked.map(({ value }) => secretPiece(value)!)
+  const pieces = looked.map(({ value }) => pieceOf(value))
   const pattern = new RegExp(looked.map(({ value }) => `(${secretPattern(value)})`).join('|'), 'gu')
   return (text) => pieces.some((piece) => text.includes(piece))
     ? text.replace(pattern, (...found) => looked[found.slice(1).findIndex((group) => group !== undefined)]!.mark)
