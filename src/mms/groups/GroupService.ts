@@ -362,6 +362,8 @@ class Session {
       this.inParts = (value.capabilities as string[]).includes(REPLY_PARTS)
       this.asksInParts = (value.capabilities as string[]).includes(REQUEST_PARTS)
       this.declaredAbilities = new Set(value.abilities ?? [])
+      if (this.offersUncapped) console.info('[groups] abilities declared', { taken: [...this.declaredAbilities] })
+      else console.info('[groups] abilities not declared (client does not support them)')
       return true
     })
   }
