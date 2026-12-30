@@ -26,5 +26,5 @@ export function messagesOf(answer: string): string[] {
     .map((part) => part.trim())
     .filter(Boolean)
   const kept = parts.length > MOST ? [...parts.slice(0, MOST - 1), parts.slice(MOST - 1).join('\n\n')] : parts
-  return kept.map(fitted).filter(isGroupMessageText)
+  return kept.map((part) => fitted(part)).filter(isGroupMessageText)
 }
