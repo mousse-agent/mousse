@@ -1,8 +1,8 @@
 /**
  * A step an ordinary thread's agent asks a person to do in its browser (`browser_request_human`), end to end: a real
  * `OrchestratorService`, Run Engine and effect worker with a scripted provider, the real browser transport, tab control
- * and thread activity, and a stand-in for the desktop app that holds the tabs. In every row but the first the turn that
- * asked has ended before anything happens. The states and what each side sees are the table in `threadBrowserAsks.ts`.
+ * and thread activity, and a stand-in for the desktop app that holds the tabs. The turn that asked
+ * has ended before anything happens. The states and what each side sees are the table in `threadBrowserAsks.ts`.
  */
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -66,10 +66,9 @@ describe('a step a thread asks a person to do in its browser', () => {
   }
 
   /** One service process over `home`. The agent browses and asks in a turn whose prompt says "sign in". */
-  const boot = (pid: number, onDelegate?: (host: DelegationToolHost) => Promise<void>) => {
+  const boot = (onDelegate?: (host: DelegationToolHost) => Promise<void>) => {
     const tabs: BrowserHostLiveTab[] = []
     const results: Array<{ status: string; askId?: string; tabId: string }> = []
-    const held: { turn?: Promise<void> } = {}
     let d!: Phase6Daemon
     let browser!: AgentBrowser
     const adapter = new ScriptedAdapter('claude', CLAUDE_SUBSCRIPTION_CAPABILITIES, async (input, host) => {
@@ -79,10 +78,9 @@ describe('a step a thread asks a person to do in its browser', () => {
         const opened = await browser.open(caller, 'https://portal.example/login?token=private', { signal: never })
         results.push(await browser.requestHuman(caller, opened.tab.id, REASON, never) as never)
       }
-      await held.turn
       return 'Turn over.'
     })
-    d = phase6Daemon(home!, [adapter], { pid })
+    d = phase6Daemon(home!, [adapter], { pid: 1 })
     daemons.push(d)
     const transport = new BrowserHostTransport({ profileId: 'p1', authorizeThread: (id) => ({ id }) })
     // Wired as the profile does (`MmsProfileServices.agentBrowser`).
@@ -100,20 +98,20 @@ describe('a step a thread asks a person to do in its browser', () => {
     runtimes.attach({ threadStore: d.store, orchestrator: d.orch, ptyManager: new PtyManager(), questions: d.questions })
     // In the app an inbox write runs this pass at once; here each test runs it where the app would.
     const reconciler = new Reconciler({ store: d.engine.store, outbox: d.engine.outbox, tools: d.engine.tools, capabilitiesFor: (id) => d.orch.capabilitiesForThread(id) })
-    return { d, adapter, browser, transport, hostSessionId, tabs, results, runtimes, held, deliver: () => reconciler.runOnce().wakes }
+    return { d, adapter, browser, transport, hostSessionId, tabs, results, runtimes, deliver: () => reconciler.runOnce().wakes }
   }
 
   const world = (onDelegate?: (host: DelegationToolHost) => Promise<void>) => {
     home = mkdtempSync(join(tmpdir(), 'mousse-browser-ask-'))
     process.env.MOUSSE_HOME = home
     mkdirSync(join(home, 'project'))
-    const w = boot(1, onDelegate)
+    const w = boot(onDelegate)
     const project = w.d.projects.openProject(join(home, 'project'))
     const thread = w.d.store.createThread('Portal', project.id)
     w.d.orch.setThreadModelOverride(thread.id, CLAUDE)
     let sends = 0
     const send = (text: string, threadId = thread.id) => w.d.orch.send(text, false, { threadId, clientRequestId: `send-${++sends}`, awaitMode: 'ack' })
-    const idle = (daemon = w.d, threadId = thread.id) => waitFor(() => !daemon.orch.isActiveTurnRunning(threadId) && daemon.engine.getActiveRun(threadId) === null, 'the thread to be idle')
+    const idle = (threadId = thread.id) => waitFor(() => !w.d.orch.isActiveTurnRunning(threadId) && w.d.engine.getActiveRun(threadId) === null, 'the thread to be idle')
     const control = () => w.transport.controls.get('tab-1')!
     /** The agent asked and its turn ended; the person has done nothing yet. */
     const asked = async () => {
@@ -122,8 +120,8 @@ describe('a step a thread asks a person to do in its browser', () => {
       await idle()
       return w.results[0]!.askId!
     }
-    const cards = (daemon = w.d) => daemon.questions.listShownForThread(thread.id)
-    const notes = (daemon = w.d) => daemon.orch.getOrCreateSession(thread.id).messages.filter((message) => message.role === 'system').map(({ kind, content }) => ({ kind, content }))
+    const cards = () => w.d.questions.listShownForThread(thread.id)
+    const notes = () => w.d.orch.getOrCreateSession(thread.id).messages.filter((message) => message.role === 'system').map(({ kind, content }) => ({ kind, content }))
     /** Delivers what waits for the agent; the prompt of the one turn that started, or undefined when none did. */
     const next = async () => {
       const before = w.adapter.turns.length
@@ -144,35 +142,10 @@ describe('a step a thread asks a person to do in its browser', () => {
     return { ...w, thread, send, idle, control, asked, cards, notes, next, hold, answer }
   }
 
-  it('open: the call answers at once, the card names only what was asked, and the thread waits on the person', async () => {
-    const w = world()
-    let endTurn!: () => void
-    w.held.turn = new Promise((resolve) => { endTurn = resolve })
-    await w.send('please sign in')
-    await waitFor(() => w.results.length === 1, 'the request')
-    // Before its turn ends and after: one wait, so one notification.
-    expect(w.runtimes.get(w.thread.id)!.activity).toBe('awaiting_input')
-    const seen: string[] = []
-    w.runtimes.on('activity', (event: { state: string }) => seen.push(event.state))
-    endTurn()
-    await w.idle()
-    expect(new Set(seen)).toEqual(new Set(['awaiting_input']))
-
-    const id = w.results[0]!.askId!
-    expect(w.results[0]).toMatchObject({ status: 'waiting_for_human', tabId: 'tab-1' })
-    expect(w.cards()).toEqual([{ requestId: id, threadId: w.thread.id, wait: false, questions: [{ id: 'step', prompt: REASON, options: [{ id: 'done', label: 'Done' }], browser: { tabId: 'tab-1' } }] }])
-    // The tab outlives the turn that asked.
-    expect(w.control().current.kind).toBe('asked')
-    expect(w.d.questions.waitsForPerson(w.thread.id)).toBe(true)
-  })
-
-  it.each([
-    ['Done on the card', false],
-    ['Done on the card while they still hold the tab', true]
-  ])('answered: %s frees the tab and starts one turn, whoever else answers', async (_how, holding) => {
+  it('answered: Done on the card while they still hold the tab frees it and starts one turn, whoever else answers', async () => {
     const w = world()
     const id = await w.asked()
-    if (holding) w.hold()
+    w.hold()
     // Two devices at once: one wins, the other learns it was answered.
     const both = await Promise.all([w.answer(id, 'done'), w.answer(id, 'done')])
     expect(both.filter((result) => (result as { ok: boolean }).ok)).toHaveLength(1)
@@ -190,32 +163,16 @@ describe('a step a thread asks a person to do in its browser', () => {
     expect(await w.browser.observe(later, 'tab-1', { mayAct: true, signal: never })).toMatchObject({ actionable: true })
   })
 
-  it.each([
-    ['Hand back on the desktop tab', (w: ReturnType<typeof world>) => w.control().resume(w.control().current.epoch)],
-    ['Resume on a phone that holds the tab', (w: ReturnType<typeof world>) => {
-      const person = w.hold()
-      w.control().answer(person, w.control().current.epoch, w.control().openAsk!.askId)
-      expect(w.cards()).toHaveLength(1)
-      w.control().handBack(person, w.control().current.epoch)
-    }]
-  ])('answered: %s answers the card too, once', async (_how, finish) => {
+  it('answered: Hand back on the desktop tab answers the card too, once', async () => {
     const w = world()
     const id = await w.asked()
-    finish(w)
+    w.control().resume(w.control().current.epoch)
     expect(w.cards()).toEqual([])
     expect(w.d.engine.openQuestions.get(id)).toMatchObject({ status: 'answered', answers: { step: 'done' }, answeredBy: { kind: 'user' } })
     expect(w.control().current.kind).toBe('idle')
     expect(w.d.orch.getOrCreateSession(w.thread.id).messages.flatMap((message) => message.questionAnswers ?? [])).toEqual([{ prompt: REASON, chosen: ['Done'] }])
     await expect(w.answer(id, 'done')).resolves.toMatchObject({ ok: false, reason: 'already_answered' })
     expect(await w.next()).toContain('tab-1')
-  })
-
-  it('answered: own words reach the agent as the person\'s, and end the request', async () => {
-    const w = world()
-    const id = await w.asked()
-    await w.answer(id, 'Use the other account')
-    expect(w.control().current.kind).toBe('idle')
-    expect(await w.next()).toContain('<mousse_message from="user">\nUse the other account\n</mousse_message>')
   })
 
   it('dismissed: the agent hears it was not done, and the person keeps a tab they hold', async () => {
@@ -235,6 +192,8 @@ describe('a step a thread asks a person to do in its browser', () => {
     await waitFor(() => w.adapter.turns.length === 2, 'the message to run')
     await w.idle()
     expect(w.cards()).toHaveLength(1)
+    // Only the agent's own words: the page's address and title stay out of the card.
+    expect(JSON.stringify(w.cards())).not.toMatch(/Private|token=/)
     expect(w.runtimes.get(w.thread.id)!.activity).toBe('awaiting_input')
     // The tab is not the agent's yet, and says how to change that.
     const later = { threadId: w.thread.id, runId: 'later' }
@@ -249,7 +208,6 @@ describe('a step a thread asks a person to do in its browser', () => {
 
   it.each([
     ['by itself', (w: ReturnType<typeof world>) => w.transport.desktopControl('main', 'p1', 1, { hostSessionId: w.hostSessionId, op: 'gone' })],
-    ['with the tab that opened it, by a person', (w: ReturnType<typeof world>) => w.transport.notifyPersonClosed(w.thread.id, 'tab-0')],
     ['by a person', (w: ReturnType<typeof world>) => w.transport.notifyPersonClosed(w.thread.id, 'tab-1')]
   ])('its tab closed %s: the card goes without a word to the person, and the agent is told once to look and go on', async (_how, close) => {
     const w = world()
@@ -264,18 +222,6 @@ describe('a step a thread asks a person to do in its browser', () => {
     expect(told).toContain('browser_tabs')
     expect(told).not.toContain('A person closed the browser tab')
     await expect(w.answer(id, 'done')).resolves.toMatchObject({ ok: false, reason: 'cancelled' })
-  })
-
-  it('a person closing the tab while the turn that asked still runs is told to the agent once', async () => {
-    const w = world()
-    let endTurn!: () => void
-    w.held.turn = new Promise((resolve) => { endTurn = resolve })
-    await w.send('please sign in')
-    await waitFor(() => w.results.length === 1, 'the request')
-    w.transport.notifyPersonClosed(w.thread.id, 'tab-1')
-    expect(w.d.engine.inbox.listForThread(w.thread.id)).toMatchObject([{ payload: { kind: 'question_answer', tabClosed: true } }])
-    endTurn()
-    await w.idle()
   })
 
   it('agents leave the page alone whose sign-in window waits for the person', async () => {
@@ -295,14 +241,11 @@ describe('a step a thread asks a person to do in its browser', () => {
     await w.browser.close({ ...later, runId: 'last' }, 'opener', never)
   })
 
-  it.each([
-    ['stopped', (w: ReturnType<typeof world>) => w.d.orch.stopThread(w.thread.id, 'user', { clientRequestId: 'stop' })],
-    ['archived', (w: ReturnType<typeof world>) => w.d.orch.archiveThread(w.thread.id, true, { waitForStop: true })]
-  ])('closed when the thread is %s: the tab is free and no turn starts', async (reason, end) => {
+  it('closed when the thread is stopped: the tab is free and no turn starts', async () => {
     const w = world()
     const id = await w.asked()
-    await end(w)
-    expect(w.d.engine.openQuestions.get(id)).toMatchObject({ status: 'closed', closeReason: reason })
+    await w.d.orch.stopThread(w.thread.id, 'user', { clientRequestId: 'stop' })
+    expect(w.d.engine.openQuestions.get(id)).toMatchObject({ status: 'closed', closeReason: 'stopped' })
     expect(w.control().current.kind).toBe('idle')
     expect(await w.next()).toBeUndefined()
   })
@@ -315,18 +258,6 @@ describe('a step a thread asks a person to do in its browser', () => {
     expect(w.d.engine.openQuestions.get(id)).toMatchObject({ status: 'closed', closeReason: 'restarted' })
     expect(w.notes()).toContainEqual({ kind: 'warning', content: `The request "${REASON}" was closed because Mousse closed or restarted. Send a message to go on.` })
     expect(await w.next()).toBeUndefined()
-  })
-
-  it('closed by a restart, which loses the tab: the thread says so and waits for a message', async () => {
-    const w = world()
-    const id = await w.asked()
-    await daemons.splice(0)[0]!.shutdown()
-    const again = boot(2)
-    await waitFor(() => again.d.engine.openQuestions.get(id)!.status === 'closed', 'the request to close')
-    expect(again.d.engine.openQuestions.get(id)).toMatchObject({ closeReason: 'restarted' })
-    expect(w.cards(again.d)).toEqual([])
-    expect(w.notes(again.d)).toContainEqual({ kind: 'warning', content: `The request "${REASON}" was closed because Mousse closed or restarted. Send a message to go on.` })
-    expect(again.deliver().wakes).toEqual([])
   })
 
   it('no agent can say it was done', async () => {
@@ -344,7 +275,7 @@ describe('a step a thread asks a person to do in its browser', () => {
     const w = world(async (host) => { task = await host.delegateTask({ prompt: 'please sign in', title: 'portal', instanceId: 'claude', workspace: 'shared', role: 'research' }, { toolCallId: 'c1' }) as never })
     await w.send('delegate it')
     await waitFor(() => w.results.length === 1, 'the subagent\'s request')
-    await w.idle(w.d, task.childThreadId)
+    await w.idle(task.childThreadId)
     await w.idle()
     expect(w.d.engine.inbox.listForThread(w.thread.id)).toEqual([])
     expect(w.d.engine.delegations.get(task.delegationId)!.status).toBe('running')

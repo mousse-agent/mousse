@@ -104,6 +104,7 @@ import {
   showsMore,
   turnAnswer,
   type AssistantToolItem,
+  isModelSwitch,
   turnFoldParts,
   turnSections,
   noticeRuns,
@@ -147,6 +148,7 @@ import {
 } from "./virtual/turn-window";
 import { useTurnWindow } from "./virtual/use-turn-window";
 import { createEndFollower, type EndFollower } from "./virtual/end-follower";
+import { useSentPop } from "./virtual/use-sent-pop";
 import { captureFoldHold, runFoldHold, type FoldHold } from "./virtual/fold-hold";
 import { TurnIdContext } from "./turn-context";
 import { countRender } from "./render-counts";
@@ -1159,15 +1161,20 @@ export function readSteerGroup(message: UIMessage): UIMessage[] | undefined {
 /** True for a steered message the agent does not have yet: still sending, waiting, or its delivery uncertain. */
 function isPendingSteer(message: UIMessage): boolean {
   const state = (message.metadata as { steerState?: unknown } | undefined)?.steerState;
-  return message.id.startsWith("optimistic:") || state === "waiting" || state === "uncertain";
+  return message.id.startsWith("optimistic:") || state === "waiting" || isHeldSteer(message);
 }
 
-/** True when a turn segment is a steer group whose messages are still sending or unread. */
-function isPendingSteerSegment(segment: TurnSegment, answerMsgs: readonly UIMessage[]): boolean {
+/** True for a steered message that stays unread for a reason: the turn says what it waits for, or its delivery is uncertain. */
+function isHeldSteer(message: UIMessage): boolean {
+  const state = (message.metadata as { steerState?: unknown } | undefined)?.steerState;
+  return state === "held" || state === "uncertain";
+}
+
+/** True when a turn segment is a steer group and `test` holds for its messages. */
+function isSteerSegment(segment: TurnSegment, answerMsgs: readonly UIMessage[], test: (group: UIMessage[]) => boolean): boolean {
   if (segment.kind !== "message") return false;
   const group = readSteerGroup(answerMsgs[segment.msgIndex]!);
-  if (!group || group.length === 0) return false;
-  return group.every(isPendingSteer);
+  return Boolean(group?.length) && test(group!);
 }
 
 /** True for a message the person sent: not an agent's or a bot's, not a notice, and with something to show. */
@@ -1208,11 +1215,18 @@ function steerGroupRow(members: UIMessage[]): UIMessage {
   return row;
 }
 
+/** A model switch that sits just ahead of its own prompt: saved threads can hold one stamped a moment too early. */
+function isSwitchOf(message: UIMessage, prompt: UIMessage | undefined): boolean {
+  if (prompt?.role !== "user" || isSteeredMessage(prompt) || isResultNotice(prompt) || !isModelSwitch(message)) return false;
+  return messageTurnId(message) !== undefined && messageTurnId(message) === messageTurnId(prompt);
+}
+
 export function groupMessagesIntoTurns(messages: UIMessage[]): Turn[] {
   const turns: Turn[] = [];
   let current: Turn | null = null;
-  // Messages steered into the reply one after another, with nothing of the reply between them: one block. Those the
-  // agent has and those that still wait are two: what it does now shows between them.
+  // Messages steered into the reply one after another, with nothing of the reply between them: one block. Those it
+  // holds back for a reason are a second one: what it does now shows between them. One just sent joins the first at
+  // once, where it is once read, a moment later.
   let steered: UIMessage[] = [];
   const flushSteered = () => {
     if (!steered.length || !current) return;
@@ -1224,9 +1238,9 @@ export function groupMessagesIntoTurns(messages: UIMessage[]): Turn[] {
   // turn it falls inside.
   const endMarkers: Array<{ marker: UIMessage; end: TurnEnd; inside: Turn | null }> = [];
 
-  for (const msg of messages) {
+  for (const [index, msg] of messages.entries()) {
     if (msg.role === "user" && current && isSteeredMessage(msg) && !isResultNotice(msg)) {
-      if (steered.length && !isPendingSteer(steered[steered.length - 1]!) && isPendingSteer(msg)) flushSteered();
+      if (steered.length && !isHeldSteer(steered[steered.length - 1]!) && isHeldSteer(msg)) flushSteered();
       steered.push(msg);
       continue;
     }
@@ -1247,8 +1261,10 @@ export function groupMessagesIntoTurns(messages: UIMessage[]): Turn[] {
         continue;
       }
       if (current) turns.push(current);
-      current = { userMsg: msg, assistantMsgs: [] };
+      const before = messages[index - 1];
+      current = { userMsg: msg, assistantMsgs: before && isSwitchOf(before, msg) ? [before] : [] };
     } else if (msg.role === "assistant") {
+      if (isSwitchOf(msg, messages[index + 1])) continue;
       if (!current) current = { assistantMsgs: [] };
       current.assistantMsgs.push(msg);
     }
@@ -2401,6 +2417,7 @@ export const MessageList = memo(function MessageList({
     }
   }, [liveClockId, startingStartedAt, normalizedMessages, turns, openMemory]);
 
+  useSentPop({ rowsRef, afterTurnsRef, messages: normalizedMessages, follower });
   const lastUserMessageIdRef = useRef(lastUserMessageId);
   // The last turn ended with messages still queued: the next prompt to arrive is the queue's next turn.
   const queuedTurnNextRef = useRef(false);
@@ -2421,7 +2438,8 @@ export const MessageList = memo(function MessageList({
         dispatchFollow({ type: "new-turn" });
         // The prompt shows at the end and the reply grows from there, the view on the end.
         followerRef.current?.turnStarted();
-        void virtualizationRef.current?.settleToEnd();
+        // Gliding there already: a landing would cut it short.
+        if (!followerRef.current?.gliding()) void virtualizationRef.current?.settleToEnd();
       }
       lastUserMessageIdRef.current = lastUserMessageId;
     }
@@ -3556,6 +3574,13 @@ const TurnRow = memo(function TurnRow({
           // the same elements in the same places, so when the first output arrives the live row stays the same
           // element and only rows above it are added.
           const liveBeforeOutput = isLastTurn && (showAwaitingReply || showPlanning);
+          // What the turn runs on comes before its work: above the Working line from the start, not a row under it.
+          const modelSwitch = turn.assistantMsgs.find(isModelSwitch);
+          const switchMarker = modelSwitch && (
+            <div className="turn-model-switch">
+              <ContextHandoffMarker handoff={(modelSwitch.metadata as { contextHandoff: HandoffMarker }).contextHandoff} text="" />
+            </div>
+          );
           // Steer bubbles belong to the reply even before the model writes anything.
           const replyMessages = isLastTurn && showPlanning
             ? turn.assistantMsgs.filter(readSteerGroup)
@@ -3564,6 +3589,7 @@ const TurnRow = memo(function TurnRow({
             if (!liveBeforeOutput) return null;
             return (
               <div className="group/assistant-turn">
+                {switchMarker}
                 <TurnWorkStatus
                   active
                   startedAt={liveStartedAt ?? sentAt}
@@ -3716,20 +3742,29 @@ const TurnRow = memo(function TurnRow({
           // has followed yet counts too, as it will if the turn ends there.
           const failedNow = (item: AssistantToolItem) =>
             isUnrecoveredFailure(item.part) || (isTurnStreaming && Boolean(item.part.toolCallId && turnFailures.has(item.part.toolCallId)));
-          // The turn's current run of work: its last segment while it streams, looking past any trailing unread pending
+          // The turn's current run of work: its last segment while it streams, looking past any trailing unread
           // steers so sending a steer never collapses the active thought/tool run or drops a duplicate row below it.
+          // With no such run a steer is already where it stays once read, so the live row is below it from the start;
+          // only one held back for a reason waits under the live row.
           const liveTurn = isLastTurn && isStreaming;
+          const runEndingAt = (end: number): number[] => {
+            const last = segments[end - 1];
+            if (!liveTurn || !last || last.kind === "cards") return [];
+            return last.kind === "tools" ? last.msgIndices : [last.msgIndex];
+          };
+          const itemsOf = (msgIndices: number[]) => msgIndices.flatMap((msgIndex) => analyses[msgIndex]!.toolItems);
           let liveTailEnd = segments.length;
           if (isTurnStreaming || liveBeforeOutput) {
-            while (liveTailEnd > 0 && isPendingSteerSegment(segments[liveTailEnd - 1]!, answerMsgs)) {
-              liveTailEnd -= 1;
-            }
+            const before = (test: (group: UIMessage[]) => boolean) => {
+              let end = segments.length;
+              while (end > 0 && isSteerSegment(segments[end - 1]!, answerMsgs, test)) end -= 1;
+              return end;
+            };
+            const unread = before((group) => group.every(isPendingSteer));
+            liveTailEnd = itemsOf(runEndingAt(unread)).length > 0 ? unread : before((group) => isHeldSteer(group[0]!));
           }
-          const lastSegment = liveTailEnd > 0 ? segments[liveTailEnd - 1] : undefined;
-          const liveRunMsgs = !liveTurn || !lastSegment || lastSegment.kind === "cards"
-            ? []
-            : lastSegment.kind === "tools" ? lastSegment.msgIndices : [lastSegment.msgIndex];
-          const liveRunItems = liveRunMsgs.flatMap((msgIndex) => analyses[msgIndex]!.toolItems);
+          const liveRunMsgs = runEndingAt(liveTailEnd);
+          const liveRunItems = itemsOf(liveRunMsgs);
           const liveRunIndex = liveRunItems.length > 0 ? liveTailEnd - 1 : -1;
           // The latest thought of the current run, for the live row's first line.
           const runThought = liveRunItems.filter((item) => item.part.type === "tool-Thinking").at(-1)?.part;
@@ -3808,6 +3843,7 @@ const TurnRow = memo(function TurnRow({
             }
             if (segment.kind === "message") {
               const msg = answerMsgs[segment.msgIndex]!;
+              if (msg.id === modelSwitch?.id) return { fold, node: null };
               const steeredGroup = readSteerGroup(msg);
               if (steeredGroup) {
                 return {
@@ -4117,6 +4153,7 @@ const TurnRow = memo(function TurnRow({
 
           return (
             <div className="group/assistant-turn">
+              {switchMarker}
               <TurnWorkStatus
                 active={isTurnStreaming}
                 startedAt={isTurnStreaming ? liveStart : null}

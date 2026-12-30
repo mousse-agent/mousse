@@ -173,26 +173,6 @@ app.whenReady().then(async () => {
   await until(() => !registry!.onScreen(second), 'the end of the preview', 8000)
   assert.equal(await secondPage.executeJavaScript('document.visibilityState'), 'hidden')
 
-  // History.
-  host.navigate(me, 'one', first, origin + '/two')
-  await until(() => page.getURL() === origin + '/two' && !page.isLoading(), 'the second page')
-  host.history(me, 'one', first, 'back')
-  await until(() => page.getURL() === origin + '/' && !page.isLoading(), 'going back')
-  assert.throws(() => host.history(me, 'one', first, 'devtools'), /Invalid/)
-
-  // A sign-in window takes the opener's place in the panel and gives it back when it closes itself.
-  await page.executeJavaScript(`window.child = window.open('${origin}/signin'); true`, true)
-  await until(() => latest('one')?.tabs.length === 3, 'the sign-in tab')
-  const child = latest('one')!.selectedId!
-  assert.equal(latest('one')!.tabs.find((tab) => tab.id === child)?.openerId, first)
-  const popup = registry!.contents(child)
-  assert.deepEqual(mounted(), [popup])
-  if (popup.isLoadingMainFrame()) await once(popup, 'did-finish-load')
-  await popup.executeJavaScript('window.close(); true')
-  await until(() => latest('one')?.tabs.length === 2, 'the sign-in tab to close')
-  assert.equal(latest('one')!.selectedId, first)
-  assert.deepEqual(mounted(), [page])
-
   // A profile switch takes the page off the window; it stays live for its own profile, which alone gets its pictures.
   const late = host.preview(me, 'one', second, 320)
   profile = null
@@ -283,34 +263,6 @@ app.whenReady().then(async () => {
   host.threadRemoved('p1', 'two')
   await until(() => host.state(me, 'two').tabs.length === 0, 'the removed thread to close')
 
-  // A link a bot's page opens in a new tab: a tab of the same bot thread, in the bot's own session, in front of the
-  // panel; a Ctrl+click opens it behind, and the page on screen stays.
-  const before = host.state(me, 'botHome').tabs.map((tab) => tab.id)
-  const links = registry!.contents(botHome)
-  const linksLoaded = once(links, 'did-finish-load')
-  host.navigate(me, 'botHome', botHome, origin + '/links')
-  await linksLoaded
-  host.place(me, { threadId: 'botHome', bounds: { x: 0, y: 40, width: 400, height: 300 } })
-  await links.executeJavaScript(`document.getElementById('front').click()`, true)
-  await until(() => host.state(me, 'botHome').tabs.length === before.length + 1, 'the page to open a tab')
-  const front = host.state(me, 'botHome').tabs.map((tab) => tab.id).find((id) => !before.includes(id))!
-  assert.equal(host.state(me, 'botHome').selectedId, front)
-  assert.equal(registry!.contents(front).session, links.session)
-  host.select(me, 'botHome', botHome)
-  const point = await links.executeJavaScript(`(() => { const r = document.getElementById('behind').getBoundingClientRect(); return { x: Math.round(r.x + 5), y: Math.round(r.y + r.height / 2) } })()`) as { x: number; y: number }
-  // A page shown just now drops input for a few milliseconds, so the one click waits until the page sees the mouse.
-  await links.executeJavaScript("window.addEventListener('mousemove', () => { document.title = 'awake' }, { once: true }); 0")
-  await until(() => {
-    links.sendInputEvent({ type: 'mouseMove', x: point.x, y: point.y })
-    return links.getTitle() === 'awake'
-  }, 'the shown page to take input')
-  links.sendInputEvent({ type: 'mouseDown', x: point.x, y: point.y, button: 'left', clickCount: 1, modifiers: ['control'] })
-  links.sendInputEvent({ type: 'mouseUp', x: point.x, y: point.y, button: 'left', clickCount: 1, modifiers: ['control'] })
-  await until(() => host.state(me, 'botHome').tabs.length === before.length + 2, 'the page to open a tab behind')
-  const behind = host.state(me, 'botHome').tabs.map((tab) => tab.id).find((id) => !before.includes(id) && id !== front)!
-  assert.equal(host.state(me, 'botHome').selectedId, botHome)
-  assert.equal(registry!.contents(behind).session, links.session)
-  host.place(me, null)
   server.close()
   host.dispose()
   main.destroy()

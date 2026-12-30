@@ -487,12 +487,18 @@ async function main() {
     const narrowed = { steps: narrowSteps, alive: await execute<boolean>('qa.alive()'), errors: (await execute<string[]>('qa.errors()')).slice(errorsBefore) }
     await execute('qa.setWidth(1000)')
 
+    // 13. A message sent here pops in at the end while the chat glides up to make room for it.
+    // First with the test app's reduced motion, then with motion on.
+    const still = await execute('qa.sendRun(true)')
+    await window.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] })
+    const sent = { still, steer: await execute('qa.sendRun(true)'), prompt: await execute('qa.sendRun(false)'), opened: await execute('qa.openWithSending()') }
+
     await execute('qa.unmount()')
     await delay(50)
     writeFileSync(join(directory, 'evidence.json'), JSON.stringify({
       small, large, opened, positions, hold, held, codeHold, codeGrowth, up, down, afterSweeps, toolCards, nested, thinking, table,
       followGaps, leftEnd, readingAfterStream, jumpFrames, jumped, streamFar, farSentinel, streamInside, turnFrames, afterTurn,
-      markerFrames, marker, interrupted, afterScripted, ten, small40, grown, afterLoad, fold, prepend, narrowed,
+      markerFrames, marker, interrupted, afterScripted, ten, small40, grown, afterLoad, fold, prepend, narrowed, sent,
       find: {
         opened: findOpened, focusFrames: findFocusFrames, farFrames: findFarFrames, far: findFar, manyFrames: findManyFrames, many: findMany,
         last: findLast, wrapFrames: findWrapFrames, wrapped: findWrapped, backFrames: findBackFrames, back: findBack, closed: findClosed,
