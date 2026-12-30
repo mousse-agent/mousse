@@ -189,9 +189,6 @@ function publicSelection(selection: DictationSelection | ReadAloudSelection | nu
     : { source: 'local', modelId: selection.modelId, label: selection.label }
 }
 
-/** Bytes of voice ids an answer has room for beside the rest (`SPEECH_HOST_MAX_MESSAGE_BYTES`). */
-const MAX_VOICE_BYTES = 36 * 1024
-
 async function options(job: SpeechJobInput, deps: PhoneSpeechDeps): Promise<PhoneSpeechOptions> {
   const { kind } = job
   const [online, states] = await Promise.all([deps.onlineModels(kind).catch(() => []), localStates(kind, deps)])
@@ -215,21 +212,19 @@ async function options(job: SpeechJobInput, deps: PhoneSpeechDeps): Promise<Phon
   const voices = speaker ? voiceAbility(speaker).speak?.voices ?? [] : []
   const voiceIds = voices.map((entry) => entry.id)
   const labels = speaker?.source === 'provider' && speaker.providerId === 'speech-elevenlabs' ? voices.map((entry) => entry.label) : undefined
-  const bytes = (value: string[]) => new TextEncoder().encode(JSON.stringify(value)).length
+  const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length
   const idBytes = bytes(voiceIds)
   const offered = online.map(({ providerId, providerLabel, modelId, label }) => ({ providerId, providerLabel, modelId, label }))
   // Only dictation has a first model a phone picks by itself; for reading aloud it asks the person.
   // After the chosen one was deleted, or the computer it is on was unpaired, it picks no online model by itself either (dictation/firstModel.ts).
   const apart = kind === 'dictation' && !selection ? offered.filter((model) => preferences.gone.dictation || deps.dictationWasChosen?.() || listsItsVoiceModels(model.providerId)) : []
-  return {
+  const answer: PhoneSpeechOptions = {
     ok: true,
     takesModel: true,
     kind,
     selection: publicSelection(selection),
     ...(speechNode(kind, preferences, selection) ? { runsElsewhere: true as const } : {}),
     ...(voice ? { voice } : {}),
-    ...(voiceIds.length && idBytes <= MAX_VOICE_BYTES ? { modelVoices: voiceIds } : {}),
-    ...(labels?.length && idBytes + bytes(labels) <= MAX_VOICE_BYTES ? { modelVoiceLabels: labels } : {}),
     ...(kind === 'readAloud'
       ? { speed: preferences.speed, voices: { ...preferences.voices } }
       : { reduceNoise: false, warmKeepsListening: true as const, takesVoice: true as const }),
@@ -237,6 +232,13 @@ async function options(job: SpeechJobInput, deps: PhoneSpeechDeps): Promise<Phon
     providers: offered.filter((model) => !apart.includes(model)),
     ...(apart.length > 0 ? { onlyWhenPicked: apart } : {}),
     local
+  }
+  // The voices go along as far as the models leave room for them in one message.
+  const room = SPEECH_HOST_MAX_MESSAGE_BYTES - 1024 - bytes(answer)
+  return {
+    ...answer,
+    ...(voiceIds.length && idBytes <= room ? { modelVoices: voiceIds } : {}),
+    ...(labels?.length && idBytes + bytes(labels) <= room ? { modelVoiceLabels: labels } : {})
   }
 }
 

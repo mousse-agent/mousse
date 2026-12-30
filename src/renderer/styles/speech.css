@@ -308,7 +308,7 @@
   opacity: 0.6;
 }
 
-.sp-rail button > span:first-of-type {
+.sp-rail-name {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -360,7 +360,18 @@
   background: var(--ui-hover);
 }
 
-.sp-connect svg,
+.sp-connect-name,
+.sp-sent,
+.sp-key strong {
+  flex: 1;
+  min-width: 0;
+}
+
+.sp-connect-name {
+  text-align: left;
+}
+
+.sp-connect > svg:last-child,
 .sp-key {
   color: var(--text-secondary);
 }

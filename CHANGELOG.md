@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- New listening and speaking models from ElevenLabs, Cartesia, Deepgram, Mistral, Soniox, Together AI and Vercel now show up by themselves. Press Refresh beside a provider to check right away.
+- Listening and Speaking models now show each provider's own logo.
 - Groups no longer stall on "server is busy" when you open many channels at once, and Add your bot no longer spins.
 - When you are alone in a Group, your bot can use tools that ask first. You approve each one in your own chat with the bot, and the result stays there.
 - When a pairing code is wrong, Mousse now always says so and lets you type it again. Before, it could miss that and wait until the link expired.

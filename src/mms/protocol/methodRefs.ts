@@ -252,6 +252,7 @@ const DECLARED = {
   'providers.setUsageProxyKey': 'none',
   'providers.clearUsageProxyKey': 'none',
   'providers.setSpeechKey': 'none',
+  'providers.refreshSpeechModels': 'none',
   'providers.synthesizeSpeech': 'none',
   'providers.transcribeAudio': 'none',
   'providers.snapshots': AS_ROUTED,

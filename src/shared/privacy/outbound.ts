@@ -195,12 +195,12 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     kind: 'contacted',
     hosts: [
       'api.cartesia.ai', 'api.deepgram.com', 'api.elevenlabs.io', 'api.groq.com', 'api.inworld.ai',
-      'api.mistral.ai', 'api.openai.com', 'openrouter.ai', 'api.sarvam.ai', 'stt-rt.soniox.com',
+      'api.mistral.ai', 'api.openai.com', 'openrouter.ai', 'api.sarvam.ai', 'api.soniox.com', 'stt-rt.soniox.com',
       'api.together.ai', 'ai-gateway.vercel.sh', 'api.grok.com'
     ],
-    when: 'When you use an online listening or speaking model. While connected, Mousse checks OpenRouter’s public model lists and prices and your ElevenLabs voice list.',
-    sends: 'your recording for transcription or the text to read aloud, along with the model, voice if selected and API key. OpenRouter and Vercel also pass the recording or text to the model provider. List requests contain no recording or text. ElevenLabs requires your API key to list voices.',
-    sources: ['src/mms/providers/voice/speechProviders.ts', 'src/mms/providers/voice/openRouterVoices.ts', 'src/mms/providers/voice/elevenVoices.ts']
+    when: 'When you use an online listening or speaking model. While connected, Mousse checks OpenRouter’s public model lists and prices, your ElevenLabs voice list and, once a day or when you press Refresh, the model lists of Cartesia, Deepgram, ElevenLabs, Mistral, Soniox, Together AI and Vercel.',
+    sends: 'your recording for transcription or the text to read aloud, along with the model, voice if selected and API key. OpenRouter and Vercel also pass the recording or text to the model provider. List requests contain no recording or text, only your API key for that provider, and none for OpenRouter.',
+    sources: ['src/mms/providers/voice/speechProviders.ts', 'src/mms/providers/voice/speechModelLists.ts', 'src/mms/providers/voice/openRouterVoices.ts', 'src/mms/providers/voice/elevenVoices.ts']
   },
   {
     label: 'Bug reports (Mousse and GitHub)',

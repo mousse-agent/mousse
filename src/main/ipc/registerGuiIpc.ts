@@ -5045,6 +5045,9 @@ export function registerGuiIpc(
   registerHandler('providers:setSpeechKey', async (_e, providerId: string, apiKey: string | null, replace: boolean) => {
     await guiMms.request('providers.setSpeechKey', { providerId, apiKey, replace })
   })
+  registerHandler('providers:refreshSpeechModels', async (_e, providerId: string) => {
+    await guiMms.request('providers.refreshSpeechModels', { providerId })
+  })
   registerHandler('readAloud:synthesizeWithProvider', async (_e, request: ProviderSpeechRequest): Promise<ProviderSpeechResult> => {
     const res = await guiMms.request<{ audioBase64: string; mimeType: string }>('providers.synthesizeSpeech', {
       providerId: request?.providerId,

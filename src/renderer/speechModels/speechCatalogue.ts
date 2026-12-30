@@ -75,6 +75,8 @@ export interface ModelPlace {
   offline?: true
   /** Its models are still being read. */
   loading?: true
+  /** How the last read of an online provider's own list went (`VoiceModel.list`). */
+  list?: VoiceModel['list']
 }
 
 /** The choice in use, whether or not it can run now. */
@@ -200,6 +202,13 @@ function throughRows(computer: SpeechComputer, offer: PhoneSpeechOptions, here: 
   }))
 }
 
+/** Why new models of a provider may be missing. */
+function listNote(name: string, list: VoiceModel['list']): string | undefined {
+  if (list === 'denied') return `${name} does not let this key list its models, so new ones do not show here.`
+  if (list === 'failed') return `Could not read the models of ${name}. These are the ones known before.`
+  return undefined
+}
+
 /** Why another computer's models cannot be used, or not all; undefined while it has yet to answer. */
 export function computerNote(computer: SpeechComputer, answer: ComputerAnswer | undefined): string | undefined {
   const { name } = computer
@@ -281,10 +290,16 @@ export function buildCatalogue({ kind, computers, online, here, answers, asked, 
     places.push({ id: computer.node, name: computer.name, kind: 'computer', rows: listed, ...(note ? { note } : {}), ...(computer.online ? {} : { offline: true }), ...(computer.online && !answer ? { loading: true } : {}) })
   }
   for (const row of onlineRows(kind, online ?? [])) {
-    const id = `online:${(row.model as { providerId: string }).providerId}`
+    const { providerId } = row.model as { providerId: string }
+    const id = `online:${providerId}`
     const place = places.find((entry) => entry.id === id)
-    if (place) place.rows.push(row)
-    else places.push({ id, name: row.placeName, kind: 'online', rows: [row] })
+    if (place) {
+      place.rows.push(row)
+      continue
+    }
+    const list = online?.find((model) => model.providerId === providerId)?.list
+    const note = listNote(row.placeName, list)
+    places.push({ id, name: row.placeName, kind: 'online', rows: [row], ...(list ? { list } : {}), ...(note ? { note } : {}) })
   }
 
   const all = places.flatMap((place) => place.rows)

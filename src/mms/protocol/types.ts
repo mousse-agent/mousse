@@ -481,6 +481,7 @@ export const PROTOCOL_METHODS = [
   'providers.setUsageProxyKey',
   'providers.clearUsageProxyKey',
   'providers.setSpeechKey',
+  'providers.refreshSpeechModels',
   'providers.synthesizeSpeech',
   'providers.transcribeAudio',
   // Harness gateway: instance snapshots and commands. Long operations return an operation id

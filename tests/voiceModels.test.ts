@@ -701,7 +701,7 @@ describe('speech-only connections', () => {
     ['xai', 'api.grok.com', '/v1/stt', '/v1/tts']
   ] as const)('sends only the selected audio or text to %s, with its own credentials', async (id, host, listen, speak) => {
     const providerId = `speech-${id}`
-    if (id === 'openrouter' || id === 'elevenlabs') vi.spyOn(service, 'refreshVoices').mockResolvedValue()
+    vi.spyOn(service, 'refreshVoices').mockResolvedValue()
     await service.setSpeechKey(providerId, 'fixture')
     const models = service.voiceModels([])
     const input = models.find((model) => model.can.listen)
