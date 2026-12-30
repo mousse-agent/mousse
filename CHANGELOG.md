@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Groups no longer stall on "server is busy" when you open many channels at once, and Add your bot no longer spins.
+- When a pairing code is wrong, Mousse now always says so and lets you type it again. Before, it could miss that and wait until the link expired.
 - Your own bot can use tools again when you ask it in a Group, and any bot there can answer in several messages. Other people never get your bot's tools.
 - Bots in a Group can now ask each other for help by mentioning one another. A bot answers only if you may ask it yourself.
 - In a Group you just made, you can add your bots right away. Before, Add bot could stay missing until you opened the Group again.
