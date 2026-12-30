@@ -290,7 +290,7 @@ export function threadCatalogueInstructions(options?: { subagent?: boolean }): s
     IMAGES_BULLET,
     PULL_REQUEST_LINKS_BULLET,
     TURN_USE_BULLET,
-    `- ${SECRETS_SENTENCES.never}`,
+    `- ${SECRETS_SENTENCES.never} ${SECRETS_SENTENCES.check}`,
     '',
     threadCatalogueIndex(options)
   ].join('\n')

@@ -218,6 +218,9 @@ export function permissionSummary(
   // A file write into Git's own files asks as a command does: "Allow Pi to change Git's own files (.git/config)?".
   const gitFiles = question.match(/^Allow .+? to change Git's own files \((.+)\)\?$/i);
   if (gitFiles) return { verb: "Change", target: gitFiles[1]! };
+  // A saved secret's card says what it does itself: "Give OPENAI_API_KEY to …?", "Show the value of …?", "Let this thread use …?".
+  const own = question.match(/^(Give|Show|Let) (.+)$/);
+  if (own) return { verb: own[1]!, target: own[2]! };
   const verbOf = (kind: PermissionRequestData["action"]) =>
     kind === "command" ? "Run" : kind === "edit" ? "Edit" : "Use";
   // What the question names: "Allow Codex to edit a.ts, b.ts?", "Allow Pi to run this command?", "Allow Claude Code to run a command (Bash)?".

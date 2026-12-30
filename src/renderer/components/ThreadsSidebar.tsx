@@ -1,4 +1,4 @@
-import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useOpenRowInPeek, useSectionFocus, useWorkingRoom, type SidebarSection } from './threadsSidebarSectionFocus'
 import { createPortal, flushSync } from 'react-dom'
 
@@ -1061,6 +1061,9 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   // A project that several computers hold for the same repository is one group; the others' projects that
   // match none of this computer's stay groups of their own, named with their computer.
   const { groups: projectGroups, groupOf } = useMemo(() => groupProjects(projects), [projects])
+  // Threads without a project and those whose project was removed share one group in the tree and filters.
+  const listGroupOf = useCallback((projectId: string | undefined) =>
+    projectId ? groupOf.get(projectId) ?? OTHER_THREADS_ID : OTHER_THREADS_ID, [groupOf])
   const groupById = useMemo(() => new Map(projectGroups.map((group) => [group.id, group])), [projectGroups])
 
   // The filter row's (ThreadFilterBar): Show, a bot, a project, a computer, Archived and what is typed; the Projects
@@ -1122,7 +1125,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     const projectById = new Map(projects.map((project) => [project.id, project]))
     const botById = new Map(bots.map((bot) => [bot.id, bot]))
     const context = {
-      groupOf: (projectId: string) => groupOf.get(projectId) ?? projectId,
+      groupOf: listGroupOf,
       projectName: (projectId: string) => projectById.get(projectId)?.name,
       botName: (botId: string) => botById.get(botId)?.name,
       computerName: hasOtherComputers
@@ -1132,7 +1135,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
       self: selfNode
     }
     return (thread: Thread) => threadInFilter(thread, filter, context)
-  }, [filter, projects, bots, groupOf, computers, hasOtherComputers, messageMatches, selfNode])
+  }, [filter, projects, bots, listGroupOf, computers, hasOtherComputers, messageMatches, selfNode])
 
   // Subagent threads sit under their parent, not beside it: the list holds the threads people started. A thread one of
   // the owner's bots keeps out of the sidebar (`Thread.hidden`, how a bot's threads start) is listed in its chat instead,
@@ -1196,8 +1199,8 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   const archivedThreads = useMemo(() => {
     const hidden = contentView === 'projects' ? new Set(hiddenProjectIds) : undefined
     return sortArchivedThreads(archivedListThreads.filter((thread) => Boolean(thread.archivedAt) && isThreadStarted(thread) &&
-      !(hidden?.size && thread.projectId && hidden.has(groupOf.get(thread.projectId) ?? thread.projectId))))
-  }, [archivedListThreads, contentView, hiddenProjectIds, groupOf])
+      !hidden?.has(listGroupOf(thread.projectId))))
+  }, [archivedListThreads, contentView, hiddenProjectIds, listGroupOf])
   // The Threads tab: in the order its rows were dragged into, with threads started since on top, newest
   // first. Later messages do not move a row. With the filter's Archived on, both tabs list the archived threads instead.
   const feedThreads = useMemo(
@@ -1273,15 +1276,17 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   // What the filter row offers: each project group with its icon or coloured folder, each bot with its face; "Recent"
   // in their lists is by their newest thread.
   const projectOptions = useMemo((): ProjectOption[] => {
-    const lastUsed = lastUsedBy(threads, (thread) => (thread.projectId ? groupOf.get(thread.projectId) ?? thread.projectId : undefined))
-    return projectGroups.map((group) => ({
+    const lastUsed = lastUsedBy(threads, (thread) => listGroupOf(thread.projectId))
+    const options: ProjectOption[] = projectGroups.map((group) => ({
       id: group.id,
       name: group.project.name,
       project: group.project,
       color: projectHueColor(hueByGroup.get(group.id)),
       lastUsed: lastUsed.get(group.id)
     }))
-  }, [threads, projectGroups, groupOf, hueByGroup])
+    options.push({ id: OTHER_THREADS_ID, name: 'No project', lastUsed: lastUsed.get(OTHER_THREADS_ID) })
+    return options
+  }, [threads, projectGroups, listGroupOf, hueByGroup])
   const botOptions = useMemo((): BotOption[] => {
     // A bot is used by the threads it starts and those answered as it (a Quick chat).
     const lastUsed = lastUsedBy(threads, (thread) => startedBotIdHere(thread, selfNode) ?? answeredBotIdHere(thread, selfNode))
@@ -1316,17 +1321,9 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     if (hasLocalProjects) void loadEditors()
   }, [hasLocalProjects])
   const groupIdOf = (projectId: string | undefined): string | undefined => (projectId ? groupOf.get(projectId) ?? projectId : undefined)
-  // The Projects tree group a thread lists under: its project's, else "No project" (threads without a project,
-  // and threads whose project was removed from the sidebar).
-  const listGroupOf = (projectId: string | undefined): string => {
-    const groupId = groupIdOf(projectId)
-    return groupId && groupById.has(groupId) ? groupId : OTHER_THREADS_ID
-  }
   const treeThreadsByGroup = useMemo(
     () => threadsByListGroup(treeThreads, listGroupOf),
-    // listGroupOf reads groupOf and groupById, which are listed.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [treeThreads, groupOf, groupById]
+    [treeThreads, listGroupOf]
   )
   const otherThreads = treeThreadsByGroup.get(OTHER_THREADS_ID) ?? NO_GROUP_THREADS
   // The group in focus: the open thread's (a draft's project too), whose header stays bright while the other
@@ -1363,9 +1360,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     if (position >= PROJECT_THREAD_PREVIEW_LIMIT) {
       setExpandedProjectThreadLists((prev) => (prev.has(groupId) ? prev : new Set(prev).add(groupId)))
     }
-    // listGroupOf reads groupOf and groupById, which are listed.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeThreadId, openSubagentParentId, threads, availableThreads, groupOf, groupById, inFilter])
+  }, [activeThreadId, openSubagentParentId, threads, availableThreads, listGroupOf, inFilter])
 
   const toggleProject = (projectId: string) => {
     toggledProjectRef.current = projectId
@@ -1430,9 +1425,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     revealProject.current = groupId
     // A new set even when the group is open already, so the scroll above runs.
     setExpandedProjects((prev) => new Set(prev).add(groupId))
-    // listGroupOf reads groupOf and groupById, which are listed.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [revealRequest, groupOf, groupById])
+  }, [revealRequest, listGroupOf])
 
   // Marks the list while rows sit below its fold, for the fade and the drawn scrollbar.
   useEffect(() => {
@@ -1490,7 +1483,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   const groupOpen = (groupId: string) => treeNarrowed || expandedProjects.has(groupId)
   // "No project" is always listed once there is a project, like a project with no threads, unless the filter narrows
   // to threads it has none of. With no project at all it waits for a thread (the empty state says "No projects").
-  const showOtherThreads = otherThreads.length > 0 || (!treeNarrowed && projectGroups.length > 0)
+  const showOtherThreads = !hiddenProjectSet.has(OTHER_THREADS_ID) && (otherThreads.length > 0 || (!treeNarrowed && projectGroups.length > 0))
   const treeGroupIds = [...shownGroups.map((group) => group.id), ...(showOtherThreads ? [OTHER_THREADS_ID] : [])]
   const treeKeys = treeGroupIds.flatMap((groupId) => {
     const key = `project:${groupId}`
@@ -2157,7 +2150,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
             aria-label={title}
           >
             {attention === 'working' ? (
-              <Loader2 size={12} strokeWidth={2.2} className={sidebarAnimations ? 'icon-spin' : undefined} aria-hidden="true" />
+              <Loader2 size={10} strokeWidth={2.2} className={sidebarAnimations ? 'icon-spin' : undefined} aria-hidden="true" />
             ) : attention === 'paused' ? (
               <Pause size={11} strokeWidth={2.2} aria-hidden="true" />
             ) : needsMeCount}

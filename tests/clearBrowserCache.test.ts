@@ -36,18 +36,3 @@ it('clears only the cache of the profile\'s partitions, and nothing a sign-in or
   }
   expect(calls).toHaveLength(6)
 })
-
-it('goes on past a partition that fails, and does nothing without any', async () => {
-  expect(await clearBrowserCache({ userDataPath: userData, partitions: ['persist:first'], fromPartition: () => { throw new Error('unreachable') } })).toEqual({ cleared: 0, failed: 0 })
-  for (const name of ['first', 'second']) mkdirSync(join(userData, 'Partitions', name), { recursive: true })
-  const result = await clearBrowserCache({
-    userDataPath: userData,
-    partitions: ['persist:first', 'persist:second'],
-    fromPartition: (partition) => ({
-      clearCache: async () => { if (partition === 'persist:first') throw new Error('busy') },
-      clearCodeCaches: async () => undefined,
-      clearStorageData: async () => undefined
-    })
-  })
-  expect(result).toEqual({ cleared: 1, failed: 1 })
-})

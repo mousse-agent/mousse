@@ -135,6 +135,36 @@ describe('per-thread workspace persistence', () => {
     })
   })
 
+  it('a new thread keeps the info card as in the thread it is opened from; other threads keep their own', () => {
+    const row = (id: string, startedAt?: string) => ({ id, name: 'New thread', ...(startedAt ? { startedAt } : {}) }) as never
+    const cardIn = (id: string | null, more = {}) => {
+      useAppStore.setState({ activeThreadId: id, ...more })
+      return useAppStore.getState().sideCardOn
+    }
+    const at = '2026-12-01T00:00:00.000Z'
+    useAppStore.setState({
+      threads: [row('closed', at), row('open', at), row('empty'), row('draft')],
+      composerDrafts: { draft: 'half a question' },
+      newChats: {},
+      activeThreadId: 'closed',
+      sideCardOn: false
+    })
+    // The blank composer, the thread made for it, and the chat its first message starts.
+    expect(cardIn(null)).toBe(false)
+    expect(cardIn('made', { threads: [...useAppStore.getState().threads, row('made')] })).toBe(false)
+    expect(cardIn('sent', { newChats: { sent: { thread: row('sent') } } })).toBe(false)
+    expect(cardIn('open')).toBe(true)
+    // An empty thread that New thread opens again follows the thread left, both ways.
+    expect(cardIn('empty')).toBe(true)
+    expect(cardIn('closed')).toBe(false)
+    expect(cardIn('empty')).toBe(false)
+    expect(cardIn('open')).toBe(true)
+    expect(cardIn('empty')).toBe(true)
+    // A draft with text is a thread of its own.
+    expect(cardIn('closed')).toBe(false)
+    expect(cardIn('draft')).toBe(true)
+  })
+
   it('loads legacy workspaces missing width, sideCardOn, and botPanelById with defaults', () => {
     window.localStorage.setItem(keyOf(P2), JSON.stringify({
       mainView: 'files',

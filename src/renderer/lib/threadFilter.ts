@@ -38,8 +38,8 @@ export const SHOW_LABELS: Record<ThreadShow, string> = { mine: 'My threads', bot
 
 /** What a thread is matched against, besides its own fields. */
 export interface ThreadFilterContext {
-  /** The group a project belongs to (the project itself when it has no group). */
-  groupOf(projectId: string): string
+  /** The sidebar group, including No project for absent or removed projects. */
+  groupOf(projectId: string | undefined): string
   projectName(projectId: string): string | undefined
   botName(botId: string): string | undefined
   /** The computer a thread runs on; omitted when only this computer is in use. */
@@ -102,7 +102,7 @@ export function threadInFilter(thread: Thread, filter: ThreadFilter, context: Th
   } else if (filter.show === 'bots' && !bot) {
     return false
   }
-  if (filter.projectIds !== null && (!thread.projectId || !filter.projectIds.includes(context.groupOf(thread.projectId)))) return false
+  if (filter.projectIds !== null && !filter.projectIds.includes(context.groupOf(thread.projectId))) return false
   if (filter.computerIds.length > 0) {
     const computer = thread.node ?? LOCAL_COMPUTER_ID
     if (!filter.computerIds.includes(computer)) return false
@@ -122,7 +122,7 @@ export function threadInFilter(thread: Thread, filter: ThreadFilter, context: Th
  * The Threads tab's projects after a pick, worked out from `projectIds` as the menu shows them (by group, so a project
  * whose group changed still unticks): a project ticks or unticks (`add`, a search suggestion, only ticks), and `null`
  * ("All projects") unticks them all when all are kept, else keeps them all. Keeping every one of `allProjectIds` is all
- * projects (`null`), so threads in no project show again; with no project at all, never none.
+ * projects (`null`), including the No project group.
  */
 export function pickProjects(
   projectIds: readonly string[] | null,

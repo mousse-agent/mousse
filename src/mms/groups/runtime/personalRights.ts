@@ -95,9 +95,10 @@ function project(snapshot: PersonalRightsSnapshot, target: Read, profileId: stri
   const { rights: r, memberId, calendars, isolatedProfileId } = snapshot
   requireValid(snapshot.current === true && snapshot.profileId === profileId && !!profileId &&
     id(memberId) && snapshot.botOwnerId === memberId && r.personal === true && r.canEdit === true, 'access_denied')
+  // What is read back is taken at any size: a newer writer may send more than this one does (`validation.ts` keeps its limit).
   requireValid(r.groupId === target.groupId && r.botId === target.botId && id(r.groupOwner) &&
     Number.isSafeInteger(r.version) && r.version >= 0 && typeof r.about === 'string' &&
-    r.about.length <= 2000 && !/[\u0000\p{Cs}]/u.test(r.about) && (r.set === undefined || typeof r.set === 'boolean'))
+    !/[\u0000\p{Cs}]/u.test(r.about) && (r.set === undefined || typeof r.set === 'boolean'))
   requireValid(Array.isArray(calendars) && unique(calendars.map(c => c.id)) &&
     (!calendars.length || (typeof isolatedProfileId === 'string' && !!isolatedProfileId.trim() && isolatedProfileId !== profileId)))
   requireValid(Array.isArray(r.abilities) && unique(r.abilities.map(a => a.abilityId)))

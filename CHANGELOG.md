@@ -6,20 +6,29 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- In a private Group conversation, the message box now shows which bots you picked and lets you keep them as text.
-- When a Group message can't be saved, the message box now explains why and waits instead of skipping the save while your account is unknown.
-- Send as is on a pasted key warning is now disabled while the message can't be sent, and no longer hides the warning.
+- A message you send now pops into the chat while the messages above it glide up to make room. It follows your Animation speed.
+- A message sent into a running reply lands in its place at once, instead of flickering and jumping.
+- With the info card closed, rest the pointer at the right edge of the window to see it.
+- A new thread now keeps the info card closed when it was closed in the thread you came from.
+- In a bot's chat, clicking text you quoted in your message now takes you to those exact words and blinks them, even when the same words appear many times.
+- In a bot's chat, clicking a reply to an older message no longer leaves that message off the screen.
+- Agents now check your saved secrets when they need a service like PostHog, instead of stopping at its sign-in page.
+- When an agent needs one of your saved secrets, it asks you once and then uses it. Before, it failed twice before asking, and a name in small letters didn't work.
 - Groups no longer stall on "server is busy" when you open many channels at once, and Add your bot no longer spins.
+- You can now untick “No project” in the sidebar filter to hide those threads from search and Archived.
 - When you are alone in a Group, your bot can use tools that ask first. You approve each one in your own chat with the bot, and the result stays there.
 - When a pairing code is wrong, Mousse now always says so and lets you type it again. Before, it could miss that and wait until the link expired.
 - Your own bot can use tools again when you ask it in a Group, and any bot there can answer in several messages. Other people never get your bot's tools.
 - Bots in a Group can now ask each other for help by mentioning one another. A bot answers only if you may ask it yourself.
 - In a Group you just made, you can add your bots right away. Before, Add bot could stay missing until you opened the Group again.
 - When a computer doesn't let your phone in over the relay, the phone now says so instead of Offline.
+- On Linux screens not at 100% scale, agents now see the whole page in the side panel's browser, open lists included, and their clicks land where they aim. Before, clicks and typing could miss.
 - "Worked for" in a thread on your phone now leaves out the time it waited for you.
 - A Read-only device keeps the projects you ticked when you change it to Full or Off and back, in Settings, Devices. Before, it went back to all projects.
 - "Interrupted" and "Stopped" now show on the answer that was cut off, with the time it really worked.
 - A thread's earlier answers stay in view when a finished task wakes it. Replies with pictures never fold away.
+- A workflow's agent now asks before it changes files or runs commands when the thread is set to Ask before changes. Before, it did not ask.
+- You can now answer a workflow that waits for you from the command line too, with `/approve`, `/deny` or `mousse-cli approvals`.
 - The Pull request tab is now called GitHub. It lists your project's pull requests, with the ones that wait on you first, and its issues. You can search or paste a link, and each one you open gets its own tab.
 - You can now comment, reply, react and send a review from Mousse, and change labels, reviewers, assignees, the title and the description of a pull request or issue.
 - The GitHub tab now shows every changed file and commit. Press the button beside a line to comment on it, and mark files as viewed.
@@ -861,6 +870,10 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Scroll up in a Group channel to read all its older messages. Before, only the newest 240 could show.
 - When a saved agent asks before it runs something, only you can allow it now. Before, another agent could.
 - The small browser preview now shows the whole page, not a page squeezed into a small box. Click it to open the panel.
+- In the project list, the spinner and the number of threads that need you no longer sit against the project's icon.
+- In a private Group conversation, the message box now shows which bots you picked and lets you keep them as text.
+- When a Group message can't be saved, the message box now explains why and waits instead of skipping the save while your account is unknown.
+- Send as is on a pasted key warning is now disabled while the message can't be sent, and no longer hides the warning.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

@@ -7,6 +7,9 @@ export const FIND_SCOPE_SELECTOR = "[data-find-text]";
 const SKIP_SELECTOR =
   'svg, [data-find-ignore], [role="toolbar"], [data-streamdown="code-block-header"], [data-streamdown="code-block-actions"]';
 
+/** Whether find skips `element` and everything in it. */
+export const isFindSkipped = (element: Element): boolean => element.matches(SKIP_SELECTOR);
+
 /** A block boundary: text on either side of one never forms a match. */
 const BLOCK_TAGS = new Set([
   "P", "LI", "PRE", "H1", "H2", "H3", "H4", "H5", "H6", "BLOCKQUOTE", "TABLE", "THEAD", "TBODY",
@@ -73,7 +76,7 @@ function collectScope(scope: Element, needle: string, out: DomOccurrence[]): voi
     }
     if (node.nodeType !== Node.ELEMENT_NODE) return;
     const element = node as Element;
-    if (element.matches(SKIP_SELECTOR)) return;
+    if (isFindSkipped(element)) return;
     if (element !== scope && element.matches(FIND_SCOPE_SELECTOR)) return;
     const block = BLOCK_TAGS.has(element.tagName);
     if (block) flush();
