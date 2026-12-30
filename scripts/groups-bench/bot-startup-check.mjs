@@ -492,15 +492,21 @@ async function runDefaultScenario() {
     await until('the plain answer', 45_000, async () => answers(await page()).length >= 2 || undefined)
     same(answers(await page()), expected.slice(0, 2), 'the channel')
 
-    // The server goes while the model answers, so the answer meets a closed door and is sent when it is back.
+    // The server goes once the answer is written and kept, before it is posted. Earlier than that the bot would rightly
+    // stop: it answers nobody while it can't check who may ask.
+    const kept = () => Math.max(...readdirSync(join(minaGroups, 'responders')).filter((name) => name.endsWith('.sealed')).map((name) => statSync(join(minaGroups, 'responders', name)).mtimeMs))
     model.resetStats()
     const held = model.holdAnswersTo(CROWD_TRIGGER)
     await as(GROUP, 'jo', ({ ask }) => ask('groups.send', { channelId: designId, clientMessageId: id(), text: `@${BOT} ${CROWD_TRIGGER}`, mentions: [botId] }))
     await until('the model has the question', 45_000, () => held.waiting.length || undefined)
-    await server.stop()
+    await sleep(1000)
+    const before = kept()
     model.letGo()
+    await until('the answer is kept', 10_000, () => kept() > before || undefined, 5)
+    await server.stop()
     await sleep(5000)
     await server.start()
+    must(answers(await page()).length === 2, 'the answer was posted before the server went, so nothing was interrupted')
     await until('the answer to 40 bots', 90_000, async () => answers(await page()).length >= 3 || undefined)
     await sleep(8000)
     same(answers(await page()), expected, 'the channel for Jo')
