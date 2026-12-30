@@ -1,9 +1,10 @@
 import { useState } from 'react'
 import { Plus } from '../../lib/icons'
-import { extensionErrorText, useExtensionsStore } from '../../stores/extensionsStore'
+import { extensionErrorText } from '../../stores/extensionsStore'
 import { RemoveButton } from '../settings/IconButtons'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
+import { useComputerExtensions } from './extensionComputers'
 
 interface Draft {
   name: string
@@ -17,9 +18,9 @@ const EMPTY: Draft = { name: '', catalogUrl: '', signatureUrl: '', keyId: '', pu
 
 /** Where the marketplace lists from: the built-in Mousse source and any signed sources the person added. */
 export function ExtensionRegistriesModal({ onClose }: { onClose: () => void }) {
-  const registries = useExtensionsStore((s) => s.registries)
-  const addRegistry = useExtensionsStore((s) => s.addRegistry)
-  const removeRegistry = useExtensionsStore((s) => s.removeRegistry)
+  const registries = useComputerExtensions((s) => s.registries)
+  const addRegistry = useComputerExtensions((s) => s.addRegistry)
+  const removeRegistry = useComputerExtensions((s) => s.removeRegistry)
   const [adding, setAdding] = useState(false)
   const [draft, setDraft] = useState<Draft>(EMPTY)
   const [busy, setBusy] = useState(false)

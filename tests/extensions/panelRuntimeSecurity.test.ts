@@ -469,6 +469,18 @@ describe('registerExtensionIpc guest channels', async () => {
     return { handlers, guest, contents, request, pick, gui, token: new URL(attached.src).hostname }
   }
 
+  it('sends another computer only the calls its Extensions page takes', async () => {
+    const { handlers, contents, request } = await window()
+    const remote = (input: unknown) => handlers.get('extensions:remote')!({ sender: contents, senderFrame: contents.mainFrame }, input)
+    await remote({ node: 'nod_mac', method: 'extensions.setEnabled', params: { extensionId: 'acme.video', enabled: false, node: 'nod_other' } })
+    // The computer the window named is the one asked, whatever the call itself holds.
+    expect(request).toHaveBeenCalledWith('extensions.setEnabled', { extensionId: 'acme.video', enabled: false, node: 'nod_mac' })
+    request.mockClear()
+    for (const method of ['extensions.panel.attach', 'extensions.panel.invokeTool', 'extensions.inspectLocal', 'threads.delete', undefined])
+      await expect(remote({ node: 'nod_mac', method, params: {} })).rejects.toThrow('Not an extension call another computer takes.')
+    expect(request).not.toHaveBeenCalled()
+  })
+
   it('opens the file dialog only for the mounted guest after a click, and leases files through MMS', async () => {
     const { handlers, guest, contents, request, pick, token } = await window()
     const pickFiles = handlers.get('ext-guest:pick-files')!

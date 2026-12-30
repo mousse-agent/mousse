@@ -3985,7 +3985,12 @@ export class MmsProfileServices {
   private createExtensions(homeDir: string): ExtensionDomainServices & { bridge: ExtensionIntegrationBridge; ready: Promise<unknown> } {
     const store = new ExtensionStateStore(join(homeDir, 'extensions'))
     const secrets = new ExtensionSecrets(homeDir)
+    // What another computer's page compares to know it should read again (`extensions.changes`).
+    const run = randomUUID()
+    const changes = { all: 0, catalog: 0 }
     const emitChanged = (data: ExtensionsChangedEventData): void => {
+      changes.all += 1
+      if (data.reason === 'catalog' || data.reason === 'registries') changes.catalog += 1
       this.events.emit({ channel: 'protocol:event', data: { type: 'extensions.changed', data } })
     }
     let installer: ExtensionInstallerService | undefined
@@ -4068,6 +4073,7 @@ export class MmsProfileServices {
       accounts,
       bridge,
       ready,
+      revisions: () => ({ revision: `${run}:${changes.all}`, catalog: `${run}:${changes.catalog}` }),
       changed: (reason, extensionIds) => bridge.reconcile(reason, extensionIds),
       accountsChanged: async (extensionId, botId) => { await this.extensionPanels?.panels.dropAccountSessions(extensionId, botId === undefined ? 'thread' : 'bot', botId) },
       botConnections: async (extensionId) => this.personalBots?.extensionConnections(extensionId) ?? [],
