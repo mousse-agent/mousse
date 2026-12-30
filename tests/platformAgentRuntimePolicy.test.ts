@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Context } from '@earendil-works/pi-ai'
 import { AgentExecutionService } from '../src/mms/agentDefinitions/AgentExecutionService'
+import type { PermissionMode } from '../src/shared/permissionMode'
 import {
   createOutsideSecretLayout,
   createPolicyTempRoot,
@@ -205,6 +206,34 @@ describe('runtime policy helpers', () => {
         }).map(([toolName]) => toolName)
         expect(free, `${policy}, ${unattendedBehavior}`).toEqual(policy === 'always' ? [] : ['read'])
       }
+    }
+  })
+
+  it('asks as the permission mode its host holds the run to does, and a schedule still runs only reads', async () => {
+    const { prepareTrustedToolDispatch, compileRuntimePolicy } = await import('../src/mms/agentDefinitions/runtimePolicy')
+    const root = createPolicyTempRoot()
+    const calls: Array<[string, Record<string, unknown>, boolean]> = [
+      ['read', { path: 'a.txt' }, false], ['question_ask', {}, false], ['task_create', {}, false],
+      ['write', { path: 'a.txt', content: 'x' }, false], ['edit', { path: 'a.txt' }, false], ['theme_set', { theme: 'dark' }, false],
+      ['theme_set', { userTheme: { wallpaper: { path: '/a.png' } } }, false], ['bash', { command: 'ls' }, false], ['mcp__s__t', {}, true]
+    ]
+    const EDITS = ['write', 'edit', 'theme_set'], OUTSIDE = ['theme_set', 'bash', 'mcp__s__t']
+    const rows: Array<[PermissionMode | undefined, string[]]> = [
+      ['ask', [...EDITS, ...OUTSIDE]], ['accept_edits', OUTSIDE], ['auto', OUTSIDE], ['full', []],
+      // No mode: the definition's own approval settings decide (Try Run).
+      [undefined, []]
+    ]
+    for (const [permissionMode, asked] of rows) {
+      const outcome = (source: 'gui' | 'schedule') => {
+        const snapshot = resolvedDefinition()
+        snapshot.settings.approval = { askUser: true, policy: 'inherit', unattendedBehavior: 'skip' }
+        const policy = compileRuntimePolicy({ resolved: snapshot, runId: 'run', threadId: 't', source, host: { workspaceRoots: [root], ...(permissionMode ? { permissionMode } : {}) } })
+        const prepared = calls.map(([toolName, args, isMcp]) => ({ toolName, ...prepareTrustedToolDispatch({ policy, grants: snapshot.grants, toolName, args, isMcp, projectPath: root }) }))
+        const named = (list: typeof prepared) => list.map(({ toolName }) => toolName)
+        return { refused: named(prepared.filter((call) => !call.allowed)), asked: named(prepared.filter((call) => call.allowed && call.needsApproval)) }
+      }
+      expect(outcome('gui'), `${permissionMode}`).toEqual({ refused: [], asked })
+      expect(outcome('schedule'), `${permissionMode}, scheduled`).toEqual({ refused: ['task_create', ...EDITS, ...OUTSIDE], asked: [] })
     }
   })
 })

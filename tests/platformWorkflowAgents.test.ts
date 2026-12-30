@@ -1,4 +1,4 @@
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { isAbsolute, join, relative } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -281,6 +281,42 @@ describe('production workflow Agent/Instruction adapter', () => {
       const own = f.services.threads.listAllThreads().find((thread) => thread.name.startsWith('Workflow agent ') && thread.id !== f.thread.id)!
       const run = f.services.runEngine.listRuns(own.id).at(-1)!
       expect(own.permissionMode).toBe(f.services.runEngine.bindingForRun(run.runId)!.policy.permissionMode)
+    } finally { await f.close() }
+  }, 30_000)
+
+  it('a workflow in an Ask thread asks there before its agent writes a file, and a refusal reaches the agent (#338)', async () => {
+    const f = await fixture()
+    try {
+      const { orchestrator, questions, threads } = f.services
+      threads.updateThreadMeta(f.thread.id, { permissionMode: 'ask' })
+      const write = (path: string) => providerResponse([{ type: 'toolCall', id: randomUUID(), name: 'write', arguments: { path, content: 'written' } }], 'toolUse')
+      f.outputs.push(write('refused.md'), write('allowed.md'), providerResponse([{ type: 'text', text: 'Done' }], 'stop'))
+      const written = () => readdirSync(f.services.getProfileHomeDir(), { recursive: true }).map(String).filter((path) => path.endsWith('.md')).map((path) => path.split('/').at(-1))
+      const record = publishWorkflow(f, { id: 'agent', type: 'agent', version: 1, config: { agent: { kind: 'main' }, instructions: 'Write the notes.' } })
+      await orchestrator.send(await f.services.platform.workflowChat.prepare(f.thread.id, { content: `/${record.compiled.slug}`, requestId: randomUUID() }, 'gui', 'local'), false, { threadId: f.thread.id, source: 'gui' })
+      const [{ runId }] = await f.services.platform.workflowRuns.runtime.list({ profileId: f.alice.id })
+      /** The next question on the thread, or none once the run ended without one. */
+      const asked = () => vi.waitFor(async () => {
+        const [card] = questions.listShownForThread(f.thread.id)
+        if (!card) expect((await f.services.platform.workflowRuns.runtime.get(runId, { profileId: f.alice.id })).manifest.state).toMatch(/succeeded|failed/)
+        return card
+      }, { timeout: 10_000, interval: 25 })
+
+      const first = await asked()
+      expect({ asked: first?.questions[0]!.prompt, written: written() }).toEqual({ asked: expect.stringContaining('refused.md'), written: [] })
+      const person = { kind: 'user' as const, clientId: 'test' }
+      // Only a person answers it, and a looser thread does not loosen the run that already started.
+      expect(questions.settle(first!.requestId, { approval: 'approve' }, { kind: 'agent', threadId: f.thread.id } as never)).toMatchObject({ ok: false, reason: 'person_only' })
+      threads.updateThreadMeta(f.thread.id, { permissionMode: 'full' })
+      expect(questions.settle(first!.requestId, { approval: 'reject' }, person).ok).toBe(true)
+
+      const second = await asked()
+      expect({ asked: second?.questions[0]!.prompt, written: written() }).toEqual({ asked: expect.stringContaining('allowed.md'), written: [] })
+      expect(JSON.stringify(f.captured.at(-1))).toContain('The user rejected this write call')
+      expect(questions.settle(second!.requestId, { approval: 'approve' }, person).ok).toBe(true)
+      expect(await asked()).toBeUndefined()
+      expect((await f.services.platform.workflowRuns.runtime.get(runId, { profileId: f.alice.id })).manifest.state).toBe('succeeded')
+      expect(written()).toEqual(['allowed.md'])
     } finally { await f.close() }
   }, 30_000)
 

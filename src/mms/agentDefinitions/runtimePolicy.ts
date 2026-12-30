@@ -17,6 +17,7 @@ import type {
   EffectiveAgentGrants,
   ResolvedAgentDefinition
 } from '../../shared/agents/types'
+import { permissionModeAllows, type PermissionAction } from '../../shared/permissionMode'
 import { normalizeOsPath } from '../orchestrator/toolPathSafety'
 import { gitMetadataRefusal, touchesGitMetadata } from '../agents/gitMetadata'
 import { MOUSSE_TOOL_ALIASES } from '../../shared/toolAliases'
@@ -37,6 +38,8 @@ const READ_FS_TOOLS = new Set(['read', 'grep', 'find', 'ls', 'git_status', 'git_
 const WRITE_FS_TOOLS = new Set(['write', 'edit'])
 const SCRIPT_TOOLS = new Set(['bash'])
 const ASK_TOOLS = new Set(['question_ask'])
+/** The granted app tools that change Mousse's settings (`access: 'changesSettings'`): a thread's mode asks about them as about an edit. */
+const SETTINGS_TOOLS = new Set(['create_quick_action', 'theme_set'])
 const PATH_ARG_KEYS = ['path', 'file_path', 'filePath', 'directory', 'dir'] as const
 const SUPPORTED_WORKSPACE_INTERPRETERS = new Set(['bash', 'sh', 'shell', 'powershell', 'pwsh', 'cmd'])
 
@@ -56,6 +59,15 @@ export function classifyTrustedTool(toolName: string, isMcp: boolean): AgentRunt
 
 export function isFilesystemTool(classification: AgentRuntimeToolClassification): boolean {
   return classification === 'read' || classification === 'write' || classification === 'script'
+}
+
+/** What a call does, as a thread's permission mode sees it; undefined for one no mode asks about (a read, a question). */
+function permissionActionOf(classification: AgentRuntimeToolClassification, canonicalToolName: string, args: Record<string, unknown>): PermissionAction | undefined {
+  // A new wallpaper makes Mousse read a file by its path, which may be one the agent could not read: only Full access does not ask.
+  if (canonicalToolName === 'theme_set' && (args.userTheme as { wallpaper?: { path?: unknown } } | undefined)?.wallpaper?.path !== undefined) return 'command'
+  if (classification === 'write' || SETTINGS_TOOLS.has(canonicalToolName)) return 'edit'
+  if (classification === 'script') return 'command'
+  return classification === 'mcp' ? 'tool' : undefined
 }
 
 /**
@@ -358,6 +370,7 @@ export function compileRuntimePolicy(input: {
       policy: settings.approval.policy,
       unattendedBehavior: settings.approval.unattendedBehavior
     },
+    ...(host?.permissionMode ? { permissionMode: host.permissionMode } : {}),
     memoryScope: settings.memory.scope,
     includeCurrentThread: settings.context.includeCurrentThread,
     includeProjectInstructions: settings.context.includeProjectInstructions,
@@ -505,8 +518,13 @@ export function prepareTrustedToolDispatch(input: {
   const shellAsk = input.uncontainedShell === true
   if (shellAsk && input.policy.unattended) return deny(UNATTENDED_SHELL_REFUSAL)
 
+  // The mode the host holds the run to asks as it does in a thread.
+  const action = permissionActionOf(classification, canonicalToolName, input.args)
+  const modeAsks = action !== undefined && input.policy.permissionMode !== undefined && !permissionModeAllows(input.policy.permissionMode, action)
+
   const needsApproval =
     shellAsk
+    || modeAsks
     || (input.policy.approval.policy === 'always' && classification !== 'ask')
     || (unattended && input.policy.approval.policy === 'inherit' && mutating && input.policy.approval.unattendedBehavior === 'pause')
 
