@@ -18,6 +18,8 @@ const mocks = vi.hoisted(() => ({
   openMicrophone: vi.fn(),
   capturePcm: vi.fn(),
   transcribeLocalSamples: vi.fn(),
+  /** `ready`: speech to text also hears what is still being said, about once a second. */
+  engine: 'loading' as 'loading' | 'ready',
   transcribeWithProvider: vi.fn(),
   transcribeOnRemoteComputer: vi.fn(),
   preferences: {} as Record<string, unknown>,
@@ -39,7 +41,7 @@ vi.mock('../src/renderer/dictation/dictationStore', () => ({
 }))
 vi.mock('../src/renderer/dictation/microphone', () => ({ openMicrophone: mocks.openMicrophone }))
 vi.mock('../src/renderer/dictation/pcmCapture', () => ({ capturePcm: mocks.capturePcm }))
-vi.mock('../src/renderer/dictation/localEngine', () => ({ transcribeLocalSamples: mocks.transcribeLocalSamples, localEngineState: () => 'loading', warmLocalEngine() {} }))
+vi.mock('../src/renderer/dictation/localEngine', () => ({ transcribeLocalSamples: mocks.transcribeLocalSamples, localEngineState: () => mocks.engine, warmLocalEngine() {} }))
 vi.mock('../src/renderer/dictation/providerEngine', async (original) => ({ ...await original<object>(), transcribeWithProvider: mocks.transcribeWithProvider }))
 vi.mock('../src/renderer/speech/remoteSpeechClient', () => ({ transcribeOnRemoteComputer: mocks.transcribeOnRemoteComputer }))
 vi.mock('../src/renderer/voice/waitingSound', () => ({
@@ -175,6 +177,7 @@ beforeEach(() => {
     setEnabled: (enabled) => { track.enabled = enabled }
   }
   mocks.selection = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet' }
+  mocks.engine = 'loading'
   mocks.ttsSelection = true
   mocks.preferences = {}
   mocks.readAloudActiveKey = null
@@ -697,6 +700,66 @@ describe('what is said over a reply', () => {
     expect(abortAudio).toHaveBeenCalled()
     expect(pauseAudio).not.toHaveBeenCalledWith(false)
     expect(session.snapshot.state).not.toBe('speaking')
+  })
+
+  describe('a sound that goes on, such as people talking far away', () => {
+    beforeEach(() => { mocks.engine = 'ready' })
+    /** About `seconds` of it, with time for speech to text to hear each part. */
+    const sounds = async (seconds: number) => {
+      for (let part = 0; part < seconds * 4; part++) {
+        frames(8, 0.9)
+        await turned()
+      }
+    }
+
+    it.each([
+      ['in the middle of the reply', false],
+      ['from before its first sound', true]
+    ])('%s: with no words in it, the reply plays on under it and is not paused again', async (_when, before) => {
+      const session = await start()
+      mocks.transcribeLocalSamples.mockResolvedValue('')
+      if (before) await sounds(0.5)
+      await playing()
+      if (!before) await sounds(0.5)
+      expect(session.snapshot.state).toBe('hearing')
+      expect(pauseAudio.mock.calls).toEqual([[true]])
+      await sounds(8)
+      expect(session.snapshot.state).toBe('speaking')
+      frames(25, 0)
+      await turned()
+      expect(pauseAudio.mock.calls).toEqual([[true], [false]])
+      expect(session.snapshot.state).toBe('speaking')
+      expect(abortAudio).not.toHaveBeenCalled()
+      expect(sentWords()).toEqual([])
+    })
+
+    it('words said after a while of it pause the reply at once, stop it and are sent once', async () => {
+      const session = await start()
+      mocks.transcribeLocalSamples.mockResolvedValue('')
+      await playing()
+      await sounds(3)
+      expect(session.snapshot.state).toBe('speaking')
+      mocks.transcribeLocalSamples.mockResolvedValue('Can you check tomorrow')
+      while (pauseAudio.mock.lastCall![0] === false) await sounds(0.25)
+      expect(session.snapshot.state).toBe('hearing')
+      frames(25, 0)
+      await vi.waitFor(() => expect(sentWords()).toHaveLength(1))
+      expect(sentWords()[0]).toContain('Can you check tomorrow')
+      expect(abortAudio).toHaveBeenCalled()
+      expect(session.snapshot.state).toBe('thinking')
+    })
+
+    it('a reply that ends under it leaves voice chat listening', async () => {
+      const session = await start()
+      mocks.transcribeLocalSamples.mockResolvedValue('')
+      await playing()
+      await sounds(3)
+      chat.end()
+      await turned()
+      frames(25, 0)
+      await turned()
+      expect(session.snapshot.state).toBe('listening')
+    })
   })
 
   it('a bare "stop" silences the rest of the reply and sends nothing, while the turn goes on; said with nothing to hear it is a message', async () => {
