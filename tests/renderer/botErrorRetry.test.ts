@@ -6,6 +6,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { botRetryOf } from '../../src/renderer/components/bots/botRetry'
 import type { BotChatMessage, BotError } from '../../src/shared/bots/personal/chat'
+import { MAX_BOT_CHAT_TEXT } from '../../src/shared/bots/personal/methods'
 import { failureText } from '../../src/mms/bots/activation/BotEngine'
 import { VERIFICATION_REQUIRED_CODE } from '../../src/shared/harness/verification'
 import { VERIFICATION_MESSAGE } from '../fixtures/agyVerification'
@@ -28,6 +29,17 @@ describe('Retry on a failed bot turn', () => {
       failed(4, 'a1')
     ]
     expect(botRetryOf(messages, messages[3]!)).toEqual({ text: 'fix the build\n\nand the tests', attachments: [{ name: 'log.txt', path: 'C:/log.txt' }], replyTo: 'm0' })
+  })
+
+  it('sends the places of its quotes again, counted over the joined messages, but none of a quote the length limit cut', () => {
+    const place = { messageId: 'm7', part: 0, start: 4, end: 19 }
+    const first = row(1, 'owner', { text: '> retry the build\n\nthis?', activationId: 'a1', quotes: [{ quote: 0, ...place }] })
+    const second = (words: string) => row(2, 'owner', { text: `${words}> retry the build`, activationId: 'a1', quotes: [{ quote: 0, ...place, messageId: 'm9' }] })
+    const quotesOf = (words: string) => botRetryOf([first, second(words), failed(3, 'a1')], failed(3, 'a1'))?.quotes
+    expect(quotesOf('or this?\n\n')).toEqual([{ quote: 0, ...place }, { quote: 1, ...place, messageId: 'm9' }])
+    // The limit falls inside the second quote's words.
+    const room = MAX_BOT_CHAT_TEXT - `${first.text}\n\n`.length
+    expect(quotesOf(`${'x'.repeat(room - 2 - '> retry'.length)}\n\n`)).toEqual([{ quote: 0, ...place }])
   })
 
   it('offers none once the owner wrote after it, for a line with its own way out, or for work with no message of the owner', () => {

@@ -15,6 +15,8 @@ export interface QuoteSource {
   /** The words shown just before and after, cut to `QUOTE_CONTEXT_CHARS`; empty where the text starts or ends. */
   before?: string
   after?: string
+  /** The quote was selected on past this text: only its first words are here. */
+  goesOn?: true
 }
 
 /** The source of the quote at `quote` (from 0) of a message's quotes (`splitSentQuotes`). */
@@ -40,10 +42,10 @@ const isPlace = (value: unknown): value is number => typeof value === 'number' &
 const isContext = (value: unknown): value is string | undefined => value === undefined || (typeof value === 'string' && value.length <= MAX_CONTEXT_CHARS)
 
 export function parseQuoteSource(value: unknown): QuoteSource | null {
-  const { messageId, part, start, end, before, after } = (value ?? {}) as Partial<Record<keyof QuoteSource, unknown>>
+  const { messageId, part, start, end, before, after, goesOn } = (value ?? {}) as Partial<Record<keyof QuoteSource, unknown>>
   if (typeof messageId !== 'string' || !messageId || messageId.length > MAX_ID_CHARS || /\s/.test(messageId)) return null
   if (!isPlace(part) || !isPlace(start) || !isPlace(end) || end <= start || !isContext(before) || !isContext(after)) return null
-  return { messageId, part, start, end, ...(before === undefined ? {} : { before }), ...(after === undefined ? {} : { after }) }
+  return { messageId, part, start, end, ...(before === undefined ? {} : { before }), ...(after === undefined ? {} : { after }), ...(goesOn === true ? { goesOn } : {}) }
 }
 
 /** The sources in `value` whose quote is among a message's `quotes`, one for each quote at most; null when it is no list of sources. */
@@ -124,7 +126,7 @@ export function quoteSourceLine(source: SentQuoteSource | SentReplySource, words
   const { before, after } = source
   const around = [
     before === undefined ? '' : before ? `right after ${JSON.stringify(before)}` : 'at its start',
-    after === undefined ? '' : after ? `right before ${JSON.stringify(after)}` : 'at its end'
+    source.goesOn ? 'to its end, where the quote goes on into what comes after it' : after === undefined ? '' : after ? `right before ${JSON.stringify(after)}` : 'at its end'
   ].filter(Boolean)
   const place = `offsets ${source.start}–${source.end} in its text as shown${source.part ? ` (part ${source.part})` : ''}`
   return `${named}: ${[message, place, ...around].join(', ')}`

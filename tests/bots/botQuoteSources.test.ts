@@ -3,8 +3,9 @@
  * quotes of the same words apart, the chat's message stays its words, and a Forget of the quoted message takes the words
  * around the quote with it.
  *
- * Inputs: a turn of its own, a message that joins a running turn, a restart before the turn starts, a source in another
- * bot's chat, no sources (an older app, words typed by hand), a password in the quoted message, that message forgotten.
+ * Inputs: a turn of its own, a message that joins a running turn, one a restart left unread, a source in another
+ * bot's chat, no sources (an older app, words typed by hand), a password in the quoted message, that message forgotten
+ * after the quote was sent and before.
  */
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { createProfileBotMemory } from '../../src/mms/bots/memory/profileMemory'
@@ -42,7 +43,7 @@ const source = (quote: number, messageId: string, start: number, before: string,
 const SAME = '> retry the build\n\nfirst\n\n> retry the build\n\nsecond'
 const linesOf = (prompt: string) => prompt.split('\n').filter((line) => line.startsWith('- quote '))
 
-it('tells the bot which of two equal quotes is which, in its own turn, in one it joins and after a restart, and the chat shows the words alone', async () => {
+it('tells the bot which of two equal quotes is which, in its own turn and in one it joins, and the chat shows the words alone, also after a restart', async () => {
   const one = await answered('How?', 'q1', 'On the desktop, retry the build.')
   const two = await answered('And there?', 'q2', 'On the phone, retry the build.')
   const quotes = [source(0, two, 14, 'On the phone, ', '.'), source(1, one, 16, 'On the desktop, ', '.')]
@@ -70,6 +71,22 @@ it('tells the bot which of two equal quotes is which, in its own turn, in one it
   expect(chatOf(f, botId).find((row) => row.clientRequestId === 'own')).toMatchObject({ text: SAME, quotes })
 })
 
+it('tells a turn that goes on after a restart where the quotes of a message it had not read are from', async () => {
+  const one = await answered('How?', 'q1', 'On the desktop, retry the build.')
+  const two = await answered('And there?', 'q2', 'On the phone, retry the build.')
+  await f.bots.service.chatSend({ botId, text: 'Look around first', clientRequestId: 'busy' })
+  const cut = running().id
+  await start(f, cut)
+  await f.bots.service.chatSend({ botId, text: SAME, clientRequestId: 'joins', quotes: [source(0, two, 14, 'On the phone, ', '.'), source(1, one, 16, 'On the desktop, ', '.')] })
+  await f.restart()
+  const { prompt } = f.store.dispatch(cut, 2)!
+  expect(prompt.text).toContain(SAME)
+  expect(linesOf(prompt.text)).toEqual([
+    expect.stringContaining(`(${two}), offsets 14–29 in its text as shown, right after "On the phone, "`),
+    expect.stringContaining(`(${one}), offsets 16–31 in its text as shown, right after "On the desktop, "`)
+  ])
+})
+
 it('tells nothing of a place in another bot’s chat, or of a quote with no place', async () => {
   const mine = await answered('How?', 'q1', 'On the desktop, retry the build.')
   const other = (await createBot(f, { name: 'Pop', reply: 'Hi.' })).botId
@@ -93,6 +110,14 @@ it('leaves out the words around a quote when its message holds a password the bo
   await start(f, running().id)
   expect(told()).not.toContain('harbour')
   expect(linesOf(told())).toEqual([expect.stringMatching(/, offsets 45–60 in its text as shown$/)])
+})
+
+it('leaves out the words around a quote when its message holds what looks like a key, as the bot’s history does', async () => {
+  const quoted = await answered('How?', 'q1', 'Password: plum-harbour-88\nThen retry the build.')
+  await f.bots.service.chatSend({ botId, text: '> retry the build\n\nnow?', clientRequestId: 'own', quotes: [source(0, quoted, 31, 'Password: plum-harbour-88 Then ', '.')] })
+  await start(f, running().id)
+  expect(told()).not.toContain('harbour')
+  expect(linesOf(told())).toEqual([expect.stringMatching(/, offsets 31–46 in its text as shown$/)])
 })
 
 it('names which of two equal messages a reply is to', async () => {
@@ -126,4 +151,18 @@ it('forgetting the quoted message leaves none of the words around the quote in b
   expect(everything()).toEqual([])
   // The other quote of the same message keeps its place.
   expect(chatOf(f, botId).find((message) => message.clientRequestId === 'own')).toMatchObject({ text: SAME, quotes: [quotes[1]] })
+})
+
+it('a quote picked before its message was forgotten and sent after goes as its words alone', async () => {
+  const quoted = await answered('How?', 'q1', 'The harbour code is 4417, so retry the build after noon.')
+  const kept = await answered('And there?', 'q2', 'On the phone, retry the build.')
+  const memory = new BotMemoryStore({ db: f.store.db, clock: () => f.clock.now, timeZone: () => 'UTC' })
+  const row = f.store.get('SELECT seq FROM bot_journal WHERE source_key = ?', `bm:${quoted}`)!
+  expect(memory.forget(botId, { refs: [`j${row.seq as number}`], by: 'owner_ui' })).not.toHaveProperty('error')
+  const quotes = [source(0, quoted, 29, 'The harbour code is 4417, so ', ' after noon.'), source(1, kept, 14, 'On the phone, ', '.')]
+  const { message } = await f.bots.service.chatSend({ botId, text: SAME, clientRequestId: 'own', quotes })
+  await start(f, running().id)
+  expect(told()).not.toContain('harbour')
+  expect(linesOf(told())).toEqual([expect.stringContaining(`- quote 2 ("retry the build"): message`)])
+  expect(message.quotes).toEqual([quotes[1]])
 })

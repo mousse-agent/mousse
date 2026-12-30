@@ -1375,10 +1375,10 @@ export const useBotsStore = create<BotsState>((set, get) => {
       // again while the first are still on their way are a second message, with their own id.
       const previous = failedSends.get(botId)
       // Where its quotes were selected in this chat: the bot is told, and the quote leads back there. A draft given back
-      // after a failure has the quotes as text, so the failed send's sources stand for them. Matched by the words before a
-      // bot named in them became its tag.
+      // after a failure has the quotes as text, so the failed send's sources stand for them; the same words selected
+      // again somewhere else are another message. Matched by the words before a bot named in them became its tag.
       const quotes = spokenText === undefined ? sentQuoteSourcesOf(get().drafts[botId] ?? '', typedText, botId).filter((source): source is SentQuoteSource => 'start' in source) : []
-      const admission = previous?.text === text && previous.replyToId === replyTo?.id
+      const admission = previous?.text === text && previous.replyToId === replyTo?.id && (!quotes.length || JSON.stringify(quotes) === JSON.stringify(previous.quotes))
         ? previous
         : { text, ...(replyTo ? { replyToId: replyTo.id } : {}), ...(quotes.length ? { quotes } : {}), clientRequestId: options?.requestId ?? crypto.randomUUID() }
       failedSends.delete(botId)

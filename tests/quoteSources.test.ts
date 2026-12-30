@@ -8,8 +8,8 @@
  */
 import { beforeEach, describe, expect, it } from 'vitest'
 import { extractChatReferences, formatChatReferences } from '../src/shared/chatReferences'
-import { contextAfter, contextBefore, parseSentQuoteSources, quoteSourcesNote, type QuoteSource } from '../src/shared/quoteSources'
-import { expandComposerQuotes, registerQuote, withQuoteSources } from '../src/renderer/lib/composerQuotes'
+import { contextAfter, contextBefore, MAX_QUOTE_SOURCES, parseSentQuoteSources, quoteSourcesNote, type QuoteSource } from '../src/shared/quoteSources'
+import { expandComposerQuotes, registerQuote, sentQuoteSourcesOf, withQuoteSources } from '../src/renderer/lib/composerQuotes'
 import { withReplyQuote } from '../src/renderer/lib/composerReply'
 import { queuedContentWithText } from '../src/renderer/lib/queuedContent'
 
@@ -53,6 +53,13 @@ describe('the same words quoted from different places', () => {
   it('are not told by the id this window gave a message still on its way, which no agent can look up', () => {
     const quote = registerQuote('retry the build', false, from('optimistic:1f2e', 40, '', ''), 't1')
     expect(send(`${quote} here?`)).toBe('> retry the build\n\nhere?')
+  })
+
+  it('are told for as many quotes as a message may carry places for, never more', () => {
+    const draft = Array.from({ length: MAX_QUOTE_SOURCES + 1 }, (_, index) => registerQuote(`part ${index}`, false, from('m1', index, '', ''), 't1')).join(' ')
+    const sources = sentQuoteSourcesOf(draft, expandComposerQuotes(draft), 't1')
+    expect(sources.map((source) => source.quote)).toEqual(Array.from({ length: MAX_QUOTE_SOURCES }, (_, index) => index))
+    expect(parseSentQuoteSources(sources, MAX_QUOTE_SOURCES + 1)).toEqual(sources)
   })
 
   it('come after the message a reply answers, which is told by its id', () => {

@@ -44,6 +44,7 @@ import type { Enforceability, RunPolicy } from '../../../shared/harness/types'
 import { identityChange, REPRESENTATIVE_BOT_POLICY } from '../model/BotModelResolver'
 import { copyBotAttachments, removeBotAttachments, type BotChatFile, type SavedBotAttachment } from './attachments'
 import { BotCreateModelRefused, BotEngineError, memoryLaneOf, newActivationId, starterOfOwner, type BotEngine } from '../activation/BotEngine'
+import { maskMemoryCredentials } from '../memory/guard'
 import type { BotMemoryAdmin } from '../seams'
 import { outOfSightRow, type BotMessageRow, type BotQuestionRow, type BotStore } from '../store/BotStore'
 import type { BotPrivacyStore, BotSwitchStore } from '../definitions/BotSwitchStore'
@@ -1541,15 +1542,16 @@ export class BotChatService {
 
   /**
    * The quotes selected in this bot's chat, as they are kept and told to it. The words around one are left out when its
-   * message holds a password the bot's memory keeps: its history shows it that message without the password.
+   * message holds what the bot's history hides from it there: a password its memory keeps, or what looks like a key. A
+   * quote of a message forgotten since it was selected goes as its words alone.
    */
   private quotesHere(botId: string, quotes: readonly SentQuoteSource[]): SentQuoteSource[] {
     const hide = this.options.memory?.hiding(botId) ?? ((text: string) => text)
     return quotes.flatMap((source) => {
       const row = this.store.message(source.messageId)
-      if (row?.botId !== botId) return []
+      if (row?.botId !== botId || (this.options.memory && this.store.messageForgotten(botId, source.messageId))) return []
       const { before, after, ...place } = source
-      return [[row.text, before ?? '', after ?? ''].every((text) => hide(text) === text) ? source : place]
+      return [[row.text, before ?? '', after ?? ''].every((text) => maskMemoryCredentials(hide(text)) === text) ? source : place]
     })
   }
 

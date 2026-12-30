@@ -31,12 +31,15 @@ export function botRetryOf(messages: readonly BotChatMessage[], failed: BotChatM
     .map(({ name, path, remote }) => ({ name, path, ...(remote ? { remote } : {}) }))
   if (!text && !attachments.length) return null
   const replyTo = asked[0]!.replyTo?.id
-  // Each message's quotes are counted on from those of the messages before it.
+  // Each message's quotes are counted on from those of the messages before it. One the length limit cut has other words
+  // than its place.
+  const sent = sentQuotesOf(text)
   let counted = 0
   const quotes = asked.flatMap((message) => {
     const from = counted
-    counted += sentQuotesOf(message.text).length
-    return (message.quotes ?? []).map((source) => ({ ...source, quote: source.quote + from }))
-  }).filter((source) => source.quote < sentQuotesOf(text).length).slice(0, MAX_QUOTE_SOURCES)
+    const said = sentQuotesOf(message.text)
+    counted += said.length
+    return (message.quotes ?? []).flatMap((source) => (sent[source.quote + from] === said[source.quote] ? [{ ...source, quote: source.quote + from }] : []))
+  }).slice(0, MAX_QUOTE_SOURCES)
   return { text, attachments, ...(replyTo ? { replyTo } : {}), ...(quotes.length ? { quotes } : {}) }
 }

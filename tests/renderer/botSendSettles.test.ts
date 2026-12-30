@@ -10,6 +10,7 @@ import { fakeBots, installPreload, message, summary } from './fakeBotsClient'
 
 const { setBotsClient, useBotsStore } = await import('../../src/renderer/stores/botsStore')
 const { BOT_SEND_ATTEMPT_MS, BOT_SEND_LIMIT_MS } = await import('../../src/renderer/stores/botSendRetry')
+const { registerQuote } = await import('../../src/renderer/lib/composerQuotes')
 const botsInitial = useBotsStore.getInitialState()
 
 afterEach(() => {
@@ -176,6 +177,27 @@ describe('sending again with the same request id', () => {
     const [a, b, c, d] = keys()
     expect(b).toBe(a)
     expect(new Set([a, c, d]).size).toBe(3)
+  })
+
+  it('reuses it with the places of its quotes, and not once the same words are quoted from another place', async () => {
+    const fake = await openChat()
+    const sends: Array<{ key: string; quotes?: unknown }> = []
+    vi.mocked(fake.client.send).mockImplementation((_botId, _text, clientRequestId, _files, _replyTo, options) => {
+      sends.push({ key: clientRequestId!, quotes: options?.quotes })
+      return Promise.reject(Object.assign(new Error('This bot is moving to another computer.'), { code: 'transfer_in_progress' }))
+    })
+    const place = (start: number) => ({ messageId: 'm1', part: 0, start, end: start + 15, before: '', after: '' })
+    useBotsStore.getState().setDraft('loki', `${registerQuote('retry the build', false, place(4), 'loki')} why?`)
+    await useBotsStore.getState().send('loki')
+    // Given back as text: sent as it is, it is the same message.
+    expect(useBotsStore.getState().drafts.loki).toBe('> retry the build\n\nwhy?')
+    await useBotsStore.getState().send('loki')
+    // The text deleted, and the same words quoted from another place.
+    useBotsStore.getState().setDraft('loki', `${registerQuote('retry the build', false, place(90), 'loki')} why?`)
+    await useBotsStore.getState().send('loki')
+    expect(sends.map(({ quotes }) => quotes)).toEqual([[{ quote: 0, ...place(4) }], [{ quote: 0, ...place(4) }], [{ quote: 0, ...place(90) }]])
+    expect(sends[1]!.key).toBe(sends[0]!.key)
+    expect(sends[2]!.key).not.toBe(sends[0]!.key)
   })
 
   it('never starts a message with files again while an attempt is still going up; only after one failed', async () => {

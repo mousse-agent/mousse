@@ -7,7 +7,7 @@
  * again (`splitSentQuotes`). The quote is in the text itself, so a message shows its pills on every computer.
  */
 
-import { parseQuoteSource, quoteSourcesNote, sentQuotesOf, type QuoteSource, type SentQuoteSource, type SentReplySource } from '../../shared/quoteSources'
+import { MAX_QUOTE_SOURCES, parseQuoteSource, quoteSourcesNote, sentQuotesOf, type QuoteSource, type SentQuoteSource, type SentReplySource } from '../../shared/quoteSources'
 
 export { splitSentQuotes, type QuoteSource, type SentSegment } from '../../shared/quoteSources'
 
@@ -232,7 +232,7 @@ export function sentQuoteSourcesOf(input: string, sent: string, conversation: st
     const source = same[quotes.slice(0, index).filter((other) => other === quote).length]!.source
     // The window's own copy of a message on its way has an id no agent can look up.
     return source && !/^(?:optimistic|pending):/.test(source.messageId) ? [{ quote: index, ...source }] : []
-  })
+  }).slice(0, MAX_QUOTE_SOURCES)
 }
 
 /** A thread's message `sent` with the note of where its quotes were selected (`sentQuoteSourcesOf`), when that fits in `max`. */

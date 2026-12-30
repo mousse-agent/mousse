@@ -66,7 +66,8 @@ export function quoteSourceOf(range: Range, text: string): QuoteSource | undefin
   }
   const rest = wordsOf(after);
   if (start < 0 || !isQuoted(shown, text, rest)) return undefined;
-  return { messageId, part: Number(scope.dataset.partIndex ?? "0"), start, end, before: contextBefore(wordsOf(before)), after: contextAfter(rest) };
+  const goesOn = solid(shown) !== solid(text);
+  return { messageId, part: Number(scope.dataset.partIndex ?? "0"), start, end, before: contextBefore(wordsOf(before)), after: contextAfter(rest), ...(goesOn ? { goesOn } : {}) };
 }
 
 /** The words of the quote `text` where `source` says they are, in its message drawn under `root`; null when they are not there. */
