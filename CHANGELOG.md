@@ -26,6 +26,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - You can now have an agent write a guide to a pull request: the files in steps, in the order that is easiest to read.
 - The bell on a pull request now watches it for you. It can tell you about changes or wake the agent.
 - Descriptions and comments now look as they do on GitHub, with larger text, videos, pictures and diagrams, and comments load by themselves.
+- YouTube, Instagram and Facebook links you send now show a preview. Press × above the text box to send only the link.
 - A suggested change on your thread's own pull request can now be applied to the thread's folder.
 - GitHub issue links now open in Mousse, like pull requests. Hold Ctrl or Cmd to open one in your browser.
 - New local dictation model: TinyASR for English, Spanish, Italian and Portuguese, a 34 MB download with punctuation.
@@ -38,6 +39,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - You can now pick which of your devices see each bot, in Settings, Devices or in the bot's settings. The device needs Full access first.
 - Changing what a device may do in Settings, Devices now takes effect as you pick it, with an Undo. It asks first only when that would stop running work.
 - A bot's settings have a new, simpler look: everything on one short list, each opening its own page.
+- Bot chats now move smoothly. Before, the chat jumped up and down when you sent a message or the bot answered.
+- What your bot says before it starts on something now stays in the chat. Before, its next words replaced it while you read.
 
 - An automation now keeps one thread for all its runs, so each run knows the ones before. Pick "A new thread each run" in its details if you want the old way.
 - You can ask for an automation in the chat you are in, or in a fork of it.
@@ -76,6 +79,17 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - On Windows, saving a secret works again after Mousse restarts. Before, it could fail with "Nothing was stored" and earlier secrets seemed to be gone; they come back by themselves.
 - Agents and bots now link every pull request they mention, so you can open it from the reply.
 - Your bot tells you what it is about to do right away when you give it a longer job, and that line stays in the chat.
+- When your bot says it will do something, it does it right away. Before, it could say "I'll make that now" and then do nothing.
+- Your bot takes a short request, such as "Applet", from what you were just talking about, instead of asking what you mean.
+- Ask your bot to check something tomorrow and it sets that up. Before, it could say it can't.
+- A Submit button in an applet your bot makes now puts your answers in your message, ready to send. Before, some did nothing.
+- Your bot stays quick in a long chat: once the chat gets long, it goes on from a summary and the newest messages.
+- In voice chat, your bot answers first and then does its saving, logging and file edits. Before, you waited in silence for those.
+- Your bot says so when it disagrees, and changes its mind for a good reason, not because you press.
+- In voice chat on your phone, you hear your bot's reply while it is being written. Before, you waited until all of it was there.
+- While you wait for a reply, voice chat now sounds three soft falling notes instead of saying "One moment" and other phrases.
+- The voice can now laugh, sigh, or sound excited or sad where it fits. Pick ElevenLabs v4 Turbo, new in the list of voices, to hear it.
+- The Supertonic voice no longer reads words like "yawn" or "scream" aloud when a reply has them as tags.
 - Your bot does longer jobs beside the chat, several at once if you ask for several, so it stays free to answer you.
 - When you send your bot several requests in a row, each finished file reaches you right away. Before, they all waited for the last one.
 - Your bot reads less of each page when it looks things up, and switches to another search when one stops working, so research is quicker and uses less.
@@ -114,6 +128,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A Group you make on another device now appears automatically even if the first attempt to load your Groups fails.
 - Voice Learning, in Labs: once a day a model you choose reads your voice chats and learns the words they get wrong. It is off until you turn it on, sends no audio, and your phone can change it too.
 - A computer that another one added over SSH no longer tries to call it back every second, only to be refused.
+- Spoken replies now say times, dates, scores and units the way people do. Before, "9:30 and 10:15" came out as "nine thirtyand ten fifteen", and "Hmm" was read out loud.
 - When a reply is corrected while it is written, voice chat now says the corrected words. Before, it could say the old ones.
 - You now choose a thread's permission mode before its first message, and it stays: a new default no longer changes your old threads. To go on in another mode, open the mode under the message box and fork the thread into it.
 - An agent can no longer give work to a thread that may do more than its own. It is told why, and your own messages always go through.
@@ -160,7 +175,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In the first setup, Clone now opens on top of the page, and what you type no longer ends up in the message box behind it.
 - Mousse can now install Claude Code for you. Before, it only said "Not found".
 - Starting voice chat on your phone now gets the speech models on your computer ready right away. Before, the computer refused, so the first answer was slow.
-- Asking in voice chat to speak faster, change the pause, turn the fillers off or end voice chat now works on the device you talk on, also when the bot or agent runs on another computer. If that device can't do it, you are told so.
+- Asking in voice chat to speak faster, change the pause, turn the waiting sound off or end voice chat now works on the device you talk on, also when the bot or agent runs on another computer. If that device can't do it, you are told so.
 - Interrupting a spoken reply on your phone now also stops the voice on your computer, so the next answer starts sooner.
 - Switches are now small keys that stay down and light up when on, and a tick box is a line that folds into a tick.
 - Starting voice chat again within five minutes no longer waits for the voice to load.
@@ -515,7 +530,6 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - You can mute a thread to silence its notifications and badge count, or hide it for a set time, until it replies, or forever, and bring it back from the Hidden filter or search.
 - Short or quiet dictation clips are recognized more reliably with Moonshine speech models instead of coming back empty or cut off.
 - In voice chat you can always talk over a reply to stop it, and the Interrupt by voice setting is gone.
-- Voice chat's "One moment" style updates now start at once and no longer hold up the reply.
 - Read Aloud and voice replies sound calmer: natural pauses at commas, dashes, colons and sentence ends, and no clipped word endings.
 - Kokoro read aloud sounds more natural: English words are pronounced the way the voice was trained, and short replies no longer sound rushed.
 - Short spoken words like "yes" or "stop" are recognized more often with Parakeet speech models.
@@ -842,6 +856,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A Group now warns you when your message looks like it holds a key, and can take it out for you.
 - Replying in a Group now shows the message you reply to above the text box, and quotes show as neat pills once sent.
 - Scroll up in a Group channel to read all its older messages. Before, only the newest 240 could show.
+- When a saved agent asks before it runs something, only you can allow it now. Before, another agent could.
+- The small browser preview now shows the whole page, not a page squeezed into a small box. Click it to open the panel.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

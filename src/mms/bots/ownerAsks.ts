@@ -487,7 +487,7 @@ export class OwnerAsks {
     return this.store.db.transaction(() => {
       const { botId, ask, from, caller, kind, destination, payload, mayStart, retryFrom, workEnded } = input
       // The ask's assignee works on it: the bot that saved it, or the one its owner's tap handed it to (`handoff`).
-      if (this.assignee(ask) !== botId) throw new Error('That saved ask is unavailable.')
+      if (this.assignee(ask) !== botId) throw new Error('That is not one of your saved asks. For a new request, leave ask out: Mousse saves one.')
       const latest = this.store.get(
         'SELECT * FROM bot_owner_ask_launches WHERE ask_id = ? ORDER BY attempt DESC LIMIT 1', ask
       )

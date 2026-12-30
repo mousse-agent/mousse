@@ -4,9 +4,10 @@ import remarkParse from 'remark-parse'
 import { unified } from 'unified'
 import {
   GROQ_ORPHEUS_ENGLISH_DIRECTIONS,
-  SUPERTONIC_EXPRESSION_TAGS,
+  VOCAL_ACTS,
   type LocalTtsModel,
-  type ReadAloudSelection
+  type ReadAloudSelection,
+  type VocalAct
 } from '../../shared/readAloud'
 import type { ReadAloudRoute } from '../speech/speechRoute'
 
@@ -62,8 +63,9 @@ export interface SpeechAttachments {
 
 export interface SpeechCapabilities {
   preserveParentheses?: boolean
-  preserveAngleTags?: readonly string[]
   preserveBracketDirections?: readonly string[]
+  /** How this voice is asked for each act. */
+  acts?: Readonly<Record<VocalAct, string>> | 'as written'
 }
 
 export interface SpeechPipelineOptions {
@@ -98,8 +100,8 @@ export function hasSpeechAttachments(attachments: SpeechAttachments | undefined)
 /** Union of expression capabilities kept before forwarding to a remote host (which applies its own model's filter). */
 const REMOTE_SPEECH_CAPABILITIES: SpeechCapabilities = {
   preserveParentheses: true,
-  preserveAngleTags: SUPERTONIC_EXPRESSION_TAGS,
-  preserveBracketDirections: GROQ_ORPHEUS_ENGLISH_DIRECTIONS
+  preserveBracketDirections: GROQ_ORPHEUS_ENGLISH_DIRECTIONS,
+  acts: 'as written'
 }
 
 /** Resolves text-cleaning capabilities for a local model, selection, or read-aloud route. */
@@ -107,19 +109,19 @@ export function speechCapabilitiesFor(target: ReadAloudRoute | ReadAloudSelectio
   if (!target) return {}
   if ('runtime' in target) {
     if (target.runtime === 'kokoro') return { preserveParentheses: true }
-    if (target.runtime === 'supertonic') return { preserveAngleTags: SUPERTONIC_EXPRESSION_TAGS }
     return {}
   }
   if (target.source === 'remote') return REMOTE_SPEECH_CAPABILITIES
   if (target.source === 'local') {
     if (target.modelId === 'kokoro-82m') return { preserveParentheses: true }
-    if (target.modelId === 'supertonic-3') return { preserveAngleTags: SUPERTONIC_EXPRESSION_TAGS }
     return {}
   }
   // Exact match only: do not enable English bracket directions for Arabic Orpheus.
-  if (target.source === 'provider' && target.providerId === 'groq' && target.modelId === 'canopylabs/orpheus-v1-english') {
-    return { preserveBracketDirections: GROQ_ORPHEUS_ENGLISH_DIRECTIONS }
+  if (target.source === 'provider' && (target.providerId === 'groq' || target.providerId === 'speech-groq') && target.modelId === 'canopylabs/orpheus-v1-english') {
+    return { preserveBracketDirections: GROQ_ORPHEUS_ENGLISH_DIRECTIONS, acts: { laugh: '[laugh]', sigh: '[sigh]', excited: '[excited]', sad: '[sad]' } }
   }
+  // ElevenLabs acts from its third version on; the older ones read the words in brackets aloud.
+  if (/(^|\/)eleven[-_]v[34]/.test(target.modelId)) return { acts: { laugh: '[laughs]', sigh: '[sighs]', excited: '[excited]', sad: '[sad]' } }
   return {}
 }
 
@@ -163,6 +165,17 @@ const UNITS: Record<string, string> = {
   mph: 'miles per hour', kph: 'kilometers per hour', fps: 'frames per second', ms: 'milliseconds', ns: 'nanoseconds',
   'µs': 'microseconds', s: 'seconds', '°c': 'degrees Celsius', '°f': 'degrees Fahrenheit'
 }
+/** By case, unlike `UNITS`: 5G and 4K are names. */
+const EVERYDAY_UNITS: Record<string, readonly [one: string, more: string]> = {
+  k: ['thousand', 'thousand'], g: ['gram', 'grams'], l: ['liter', 'liters'], L: ['liter', 'liters'],
+  sec: ['second', 'seconds'], secs: ['second', 'seconds'], min: ['minute', 'minutes'], mins: ['minute', 'minutes'],
+  hr: ['hour', 'hours'], hrs: ['hour', 'hours'], cal: ['calorie', 'calories'], kcal: ['calorie', 'calories'],
+  lb: ['pound', 'pounds'], lbs: ['pound', 'pounds'], mm: ['millimeter', 'millimeters'], cm: ['centimeter', 'centimeters']
+}
+/** A sound of thought. A voice spells it out or moans it, so it is left to the screen. "10 mm" is a length. */
+const HUM_RE = /(?<![\p{L}\p{N}'’-]|\d\s*)(?:h+m+|m{2,}|mm-?hmm|mhm)(?![\p{L}\p{N}'’-])[,.!…—-]*\s*/giu
+/** What follows a fraction that is an amount: "9/8 of a cup", "3/5 mile". */
+const AMOUNT_RE = /^\s+(?:of|cups?|inch(?:es)?|miles?|teaspoons?|tablespoons?|tsp|tbsp)\b/i
 const SHORT_FORMS: Record<string, string> = {
   idk: "I don't know", imo: 'in my opinion', imho: 'in my humble opinion', tbh: 'to be honest', btw: 'by the way',
   fyi: 'for your information', afaik: 'as far as I know', asap: 'as soon as possible', lgtm: 'looks good to me',
@@ -275,7 +288,7 @@ function durationToWords(raw: string): string {
 }
 
 function expandEnglishPhrasing(input: string): string {
-  let text = input
+  let text = input.replace(HUM_RE, '')
   // ISO dates before generic ranges/numbers: 2026-11-12 -> November twelfth, twenty twenty-six
   text = text.replace(/\b(20\d{2}|19\d{2})-(0?[1-9]|1[0-2])-(0?[1-9]|[12]\d|3[01])\b/g, (_m, y, mo, d) => {
     const month = MONTHS[Number(mo)]
@@ -290,18 +303,28 @@ function expandEnglishPhrasing(input: string): string {
     const month = names[mo.toLowerCase()]
     return month ? `${month} ${ordinalWords(Number(d))}` : _m
   })
+  // Month + day: Dec 28 -> December twenty-eighth
+  text = text.replace(/\b(Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)\.?\s+(3[01]|[12]\d|0?[1-9])\b(?![:.]\d)/g, (_m, mo, d) =>
+    `${MONTHS.find((month) => month.startsWith(mo.slice(0, 3)))} ${ordinalWords(Number(d))}`)
   // Compact durations: 3h3m59s, 2m30s, 45s
   text = text.replace(/\b(?=\d+[hms])(\d+h)?(\d+m)?(\d+s)?\b/gi, (match) => (match.length >= 2 && /[hm]/i.test(match) ? durationToWords(match) : match))
   // Dimensions: 1280×720 or 1280x720
   text = text.replace(/\b(\d+)\s*[×x]\s*(\d+)\b/gi, (_m, a, b) => `${numberToWords(Number(a))} by ${numberToWords(Number(b))}`)
-  // Times: 10:30, 3:05 pm, 7:00
-  text = text.replace(/\b(\d{1,2}):(\d{2})(?::\d{2})?\s*(am|pm)?\b/gi, (_m, h, min, ap) => {
+  // A range of times: 10:30-11:00 -> ten thirty to eleven o'clock
+  text = text.replace(/\b(\d{1,2}:\d{2}(?:\s*[ap]m)?)\s*[-–—]\s*(?=\d{1,2}:\d{2}\b)/gi, '$1 to ')
+  // Times: 10:30, 3:05 pm, 7:00, 9.30am. The space after a time without am or pm belongs to the next word.
+  text = text.replace(/\b(\d{1,2})(?::(\d{2})(?::\d{2})?(?:\s*([ap]m))?|\.([0-5]\d)\s*([ap]m))\b/gi, (_m, h, colonMin, colonAp, dotMin, dotAp) => {
+    const min = colonMin ?? dotMin
+    const ap = colonAp ?? dotAp
     const hour = numberToWords(Number(h))
     const m = Number(min)
     const tail = ap ? ` ${ap.toLowerCase()}` : ''
     if (m === 0) return ap ? `${hour}${tail}` : `${hour} o'clock`
     return `${hour} ${m < 10 ? `oh ${numberToWords(m)}` : numberToWords(m)}${tail}`
   })
+  // Rates: ₹1,500/month, 60 km/hour
+  text = text.replace(/(?<=\d\s?[a-z]*)\s*\/\s*(second|minute|hour|day|night|week|month|year|person|serving)\b/gi, ' per $1')
+  text = text.replace(/(?<![a-zA-Z\d.])(\d+(?:\.\d+)?)\s?(k|g|l|L|secs?|mins?|hrs?|k?cal|lbs?|[cm]m)(?![a-zA-Z\d])/g, (_m, n, unit) => `${n} ${EVERYDAY_UNITS[unit][n === '1' ? 0 : 1]}`)
   // Currency: $5.50, $1,000,000, £1.01
   text = text.replace(new RegExp(String.raw`([$€£¥₹₩₿])\s*(${NUMBER})\s*([KMBT])?(?![a-zA-Z\d])`, 'g'), (_m, sym, amt, sfx) => {
     const unit = CURRENCY[sym] ?? ''
@@ -325,10 +348,15 @@ function expandEnglishPhrasing(input: string): string {
   text = text.replace(/\b(\d+)\s*[-–]\s*(\d+)\b/g, (_m, lo, hi) => `${numberToWords(Number(lo))} to ${numberToWords(Number(hi))}`)
   // Percentages & fractions
   text = text.replace(new RegExp(String.raw`(-?${NUMBER})\s*%`, 'g'), (_m, n) => `${numWords(n)} percent`)
-  text = text.replace(/\b(\d+)\s*\/\s*(\d+)\b/g, (m, n, d) => {
+  text = text.replace(/\b(\d+)\s*\/\s*(\d+)\b/g, (m, n, d, at: number, whole: string) => {
     const num = Number(n)
     const den = Number(d)
     if (den === 0) return m
+    if (num === 24 && den === 7) return 'twenty-four seven'
+    const amount = AMOUNT_RE.test(whole.slice(at + m.length))
+    // A score or a count (7/10, 12/15, 5/5), not a fraction. A larger first number is neither: a date, a ratio.
+    if (num > den && den > 4 && !amount) return `${numberToWords(num)} ${numberToWords(den)}`
+    if (num === den || (!amount && (den > 8 || den === 5))) return `${numberToWords(num)} out of ${numberToWords(den)}`
     if (den === 2) return `${numberToWords(num)} ${num === 1 ? 'half' : 'halves'}`
     if (den === 4) return `${numberToWords(num)} ${num === 1 ? 'quarter' : 'quarters'}`
     return `${numberToWords(num)} ${ordinalWords(den)}${num === 1 ? '' : 's'}`
@@ -515,8 +543,9 @@ function tidyPunctuation(text: string): string {
     .trim()
 }
 
+/** Whether there are words to say. A direction like `[laughs]` is none: a voice refuses one sent on its own. */
 export function hasSpokenContent(text: string): boolean {
-  return /[\p{L}\p{N}]/u.test(text)
+  return /[\p{L}\p{N}]/u.test(text.replace(/\[[a-z]+\]/g, ' '))
 }
 
 interface TagProtector {
@@ -527,31 +556,38 @@ interface TagProtector {
 
 const escapeRe = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
+const ACT_BY_EMOJI = new Map(Object.entries(VOCAL_ACTS).flatMap(([act, emojis]) => emojis.map((emoji) => [emoji as string, act as VocalAct])))
+const ACT_EMOJI = `(?:${[...ACT_BY_EMOJI.keys()].join('|')})`
+/** A run of them (`😂😂😂`) is one act, the first. */
+const ACT_RE = new RegExp(`(${ACT_EMOJI})(?:\\s*${ACT_EMOJI})*`, 'gu')
+
 /**
- * Replaces allowlisted vocal tags/directions outside code spans and fences with ASCII word sentinels
- * before Remark parses, so Remark (even on standalone line-leading `<laugh>`) and text cleaning leave
- * them intact.
+ * Replaces allowlisted vocal directions and acted emoji outside code spans and fences with ASCII word
+ * sentinels before Remark parses, so Remark and text cleaning leave them intact.
  */
 function protectEngineTags(markdown: string, capabilities: SpeechCapabilities | undefined): TagProtector {
-  const angleTags = capabilities?.preserveAngleTags?.filter(Boolean) ?? []
   const bracketDirs = capabilities?.preserveBracketDirections?.filter(Boolean) ?? []
-  if (angleTags.length === 0 && bracketDirs.length === 0) {
+  const acts = capabilities?.acts
+  if (!acts && bracketDirs.length === 0) {
     return { text: markdown, restore: (input) => input, restoreDisplay: (input) => input }
   }
   let prefix = 'ZZQTAG'
   while (markdown.includes(prefix)) prefix += 'X'
   const values: Array<{ spoken: string; display: string }> = []
-  const stash = (tag: string): string => {
-    // Bracket directions render literally in the DOM; angle tags are hidden as raw HTML.
-    const id = values.push({ spoken: tag.toLowerCase(), display: tag.startsWith('<') ? '' : tag }) - 1
-    return `${prefix}${id}ZZQ`
-  }
-  const angleRe = angleTags.length > 0 ? new RegExp(`<(${angleTags.map(escapeRe).join('|')})>`, 'gi') : null
+  const stash = (display: string, spoken: string): string => `${prefix}${values.push({ spoken, display }) - 1}ZZQ`
   const bracketRe = bracketDirs.length > 0 ? new RegExp(`\\[(${bracketDirs.map(escapeRe).join('|')})\\](?![([:])`, 'gi') : null
   const protectProse = (segment: string): string => {
     let out = segment
-    if (angleRe) out = out.replace(angleRe, (match) => stash(match))
-    if (bracketRe) out = out.replace(bracketRe, (match) => stash(match))
+    if (acts) {
+      out = out.replace(ACT_RE, (match, emoji: string, at: number, whole: string) => {
+        const said = acts === 'as written' ? emoji : acts[ACT_BY_EMOJI.get(emoji)!]
+        // An emoji may touch the words around it; the sentinel must not become part of them.
+        const before = /[\p{L}\p{N}.,!?;:…)"”’]$/u.test(whole.slice(0, at)) ? ' ' : ''
+        const after = /^[\p{L}\p{N}]/u.test(whole.slice(at + match.length)) ? ' ' : ''
+        return `${before}${stash(match, said)}${after}`
+      })
+    }
+    if (bracketRe) out = out.replace(bracketRe, (match) => stash(match, match.toLowerCase()))
     return out
   }
   const replaceOutsideInlineCode = (line: string): string =>
@@ -1124,6 +1160,16 @@ export function splitSentences(text: string, completeOnly = false): string[] {
   return sentences
 }
 
+/** The sentences of `text`, an emoji or direction left over after the last one counted with it. */
+function wholeSentences(text: string): string[] {
+  const parts: string[] = []
+  for (const part of splitSentences(text)) {
+    if (parts.length > 0 && !hasSpokenContent(part)) parts.push(`${parts.pop()} ${part}`)
+    else parts.push(part)
+  }
+  return parts
+}
+
 function clausePause(text: string): number {
   const last = text.trimEnd().replace(/"$/, '').at(-1)
   if (!last) return 0
@@ -1136,7 +1182,7 @@ function clausePause(text: string): number {
 function ensureEndMark(text: string, endsMidSentence: boolean): string {
   const t = text.trim()
   if (!t || endsMidSentence) return t
-  return /[.!?…]"?$/.test(t) ? t : `${t}.`
+  return /[.!?…]"?( \[[a-z]+\])*$/.test(t) ? t : `${t}.`
 }
 
 const NUMBER_WORDS = new Set([
@@ -1188,9 +1234,9 @@ export interface SpeechSentence {
 function blockSentences(blocks: readonly SpokenBlock[]): SpeechSentence[] {
   const sentences: SpeechSentence[] = []
   for (const block of blocks) {
-    const parts = splitSentences(block.text)
+    const parts = wholeSentences(block.text)
     const displayParts = !block.synthetic && block.displayText
-      ? splitSentences(normalizeQuotesForSplit(block.displayText))
+      ? wholeSentences(normalizeQuotesForSplit(block.displayText))
       : []
     const aligned = displayParts.length === parts.length
     parts.forEach((part, idx) => {

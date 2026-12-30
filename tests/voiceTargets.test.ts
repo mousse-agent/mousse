@@ -113,6 +113,28 @@ it('a bot\'s tool, sent as the service sends it, ends the words before it, and a
   replies.stop()
 })
 
+it('a line the bot said before a step is heard once: posted as its own message, it is still the words that were streaming', async () => {
+  const bot = summary('bot', { homeThreadId: 'home', chat: { activationId: 'chat' }, work: [] })
+  setBotsClient(fakeBots({ bots: [bot] }).client)
+  const show = (...messages: BotChatMessage[]) => useBotsStore.setState({ chats: { bot: { messages, hasMore: false, loadingOlder: false, loaded: true, stale: false, open: [] } } })
+  useBotsStore.setState({ profileId: 'profile', bots: [bot] })
+  const replies = read(createBotVoiceTarget('bot'))
+  noteThreadMessage('home', assistant('line', 'chat', 'Looking now.', true), false)
+  await vi.waitFor(() => expect(replies.texts()).toEqual(['Looking now.']))
+  const said = message(1, { id: 'said', author: 'bot', activationId: 'chat', text: 'Looking now.' })
+  show(said)
+  noteThreadMessage('home', { id: 'step', role: 'system', kind: 'tool_call', content: '', timestamp: AT }, true)
+  noteThreadMessage('home', assistant('answer', 'chat', 'Two are overdue.', true), false)
+  await vi.waitFor(() => expect(replies.texts()).toContain('Two are overdue.'))
+  useBotsStore.setState({ bots: [{ ...bot, chat: undefined }] })
+  show(said, message(2, { id: 'posted', author: 'bot', activationId: 'chat', text: 'Two are overdue.' }))
+  // Each row keeps its place: the same words again under the same row are nothing new to say.
+  const spoken = replies.events.filter((event): event is VoiceReply => typeof event !== 'string' && event.kind !== 'tool')
+  expect([...new Map(spoken.map((row) => [row.rowId, row.text]))]).toEqual([['line', 'Looking now.'], ['answer', 'Two are overdue.']])
+  expect(replies.texts().at(-1)).toBe('end chat')
+  replies.stop()
+})
+
 it('emits bot turn attachments on turn end without double-counting extracted local images in live or posted text', async () => {
   const bot = summary('bot', { homeThreadId: 'home', chat: { activationId: 'chat' }, work: [] })
   const service = fakeBots({ bots: [bot] })

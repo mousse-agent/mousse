@@ -52,8 +52,8 @@ export function steppedSpeed(current: number, pace: 'faster' | 'slower' | 'norma
 
 /**
  * `voice_settings_read` and `voice_settings_set`: during voice chat, the agent reads and changes how it speaks (read
- * aloud speed) and how voice chat listens (filler cues, end-of-turn pause), when the person asks ("speak
- * faster", "stop the filler"). `voice_chat_end` closes it. Each acts on the device whose words the turn answers, and
+ * aloud speed) and how voice chat listens (waiting sound, end-of-turn pause), when the person asks ("speak
+ * faster", "stop the beep"). `voice_chat_end` closes it. Each acts on the device whose words the turn answers, and
  * says what that device answered (`VoiceAsks`). Offered only on spoken turns.
  */
 export function voiceTools(host: AppToolHost, bots?: () => BotAppToolDeps | undefined): MousseTool[] {
@@ -75,7 +75,7 @@ export function voiceTools(host: AppToolHost, bots?: () => BotAppToolDeps | unde
     {
       name: VOICE_SETTINGS_READ_TOOL,
       description:
-        'Read the voice chat settings of the device the person is talking on: speed (read aloud speed), availableSpeeds, processingCues (short spoken fillers while a reply is slow), endOfTurnMs (pause that ends the person\'s turn). Voice chat only.',
+        'Read the voice chat settings of the device the person is talking on: speed (read aloud speed), availableSpeeds, processingCues (a quiet sound while they wait for a reply), endOfTurnMs (pause that ends the person\'s turn). Voice chat only.',
       inputSchema: { type: 'object', properties: {} },
       access: 'reads',
       class: 'read',
@@ -88,13 +88,13 @@ export function voiceTools(host: AppToolHost, bots?: () => BotAppToolDeps | unde
     {
       name: VOICE_SETTINGS_SET_TOOL,
       description:
-        `Change voice chat settings when the person asks ("speak faster", "speed up", "slower", "turn off the filler"). pace steps the speaking speed by 25% (faster, slower) or resets it (normal); or speed sets it exactly in 25% steps up to 300% (${speeds}). processingCues turns the short spoken fillers on or off; endOfTurnMs (${END_OF_TURN_MS_RANGE.min}-${END_OF_TURN_MS_RANGE.max}) is the pause that ends their turn. Applies at once on the device the person is talking on, and is kept there. Voice chat only.`,
+        `Change voice chat settings when the person asks ("speak faster", "speed up", "slower", "turn off the beep"). pace steps the speaking speed by 25% (faster, slower) or resets it (normal); or speed sets it exactly in 25% steps up to 300% (${speeds}). processingCues turns the quiet waiting sound on or off; endOfTurnMs (${END_OF_TURN_MS_RANGE.min}-${END_OF_TURN_MS_RANGE.max}) is the pause that ends their turn. Applies at once on the device the person is talking on, and is kept there. Voice chat only.`,
       inputSchema: {
         type: 'object',
         properties: {
           speed: { type: 'number', enum: [...SPEECH_SPEEDS], description: 'Exact read aloud speed (25% steps up to 3x); 1 is normal. Not with pace.' },
           pace: { type: 'string', enum: ['faster', 'slower', 'normal'], description: 'One 25% step faster or slower (0.75x to 3x), or back to normal (1). Not with speed.' },
-          processingCues: { type: 'boolean', description: 'Short spoken fillers while a reply is slow to start.' },
+          processingCues: { type: 'boolean', description: 'A quiet sound while the person waits for a reply.' },
           endOfTurnMs: { type: 'integer', minimum: END_OF_TURN_MS_RANGE.min, maximum: END_OF_TURN_MS_RANGE.max, description: 'Silence, in ms, that ends the person\'s turn.' }
         }
       },

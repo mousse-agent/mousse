@@ -185,4 +185,26 @@ describe('runtime policy helpers', () => {
     expect(denied.allowed).toBe(false)
     expect(denied.message).toMatch(/canonical workspace roots/i)
   })
+
+  // An agent in Ask may schedule any saved agent (`jobRefusal`), so none may do more than Ask on its own there.
+  it('lets a scheduled run only read without asking, whatever the approval settings', async () => {
+    const { prepareTrustedToolDispatch, compileRuntimePolicy } = await import('../src/mms/agentDefinitions/runtimePolicy')
+    const root = createPolicyTempRoot()
+    const calls: Array<[string, Record<string, unknown>, boolean]> = [
+      ['read', { path: 'a.txt' }, false], ['write', { path: 'a.txt', content: 'x' }, false], ['edit', { path: 'a.txt' }, false],
+      ['bash', { command: 'ls' }, false], ['thread_send', { threadId: 't' }, false], ['mcp__s__t', {}, true]
+    ]
+    for (const policy of ['inherit', 'always', 'unattended_deny', 'unattended_allow_readonly'] as const) {
+      for (const unattendedBehavior of ['pause', 'skip', 'fail'] as const) {
+        const snapshot = resolvedDefinition()
+        snapshot.settings.approval = { askUser: true, policy, unattendedBehavior }
+        const compiled = compileRuntimePolicy({ resolved: snapshot, runId: 'run', threadId: 't', source: 'schedule', host: { workspaceRoots: [root] } })
+        const free = calls.filter(([toolName, args, isMcp]) => {
+          const prepared = prepareTrustedToolDispatch({ policy: compiled, grants: snapshot.grants, toolName, args, isMcp, projectPath: root })
+          return prepared.allowed && !prepared.needsApproval
+        }).map(([toolName]) => toolName)
+        expect(free, `${policy}, ${unattendedBehavior}`).toEqual(policy === 'always' ? [] : ['read'])
+      }
+    }
+  })
 })

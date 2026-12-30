@@ -125,6 +125,98 @@ const qa = {
   open: (id: string) => { void openBotMessage('alpha', id) },
   /** A new reply from the bot, a few lines long. */
   reply: (seq: number) => post({ seq, id: `m${seq}`, at: AT, author: 'bot', kind: 'text', text: prose(seq, 400), chips: [] }),
+  /**
+   * A new reply arrives at the end, or a message of the owner's as the bot types: where the message above it is on each
+   * frame until the chat has come to rest.
+   */
+  replyByFrame: async (seq: number, asItTypes = false) => {
+    if (asItTypes) {
+      render({ ...working, chat: { activationId: `act${seq}` } })
+      await qa.frames(90)
+    }
+    const above = Array.from(transcript().querySelectorAll(':scope > [data-turn-key^="m"]')).at(-1)!
+    const at = () => Math.round((above.getBoundingClientRect().top - transcript().getBoundingClientRect().top) * 10) / 10
+    const tops = [at()]
+    if (asItTypes) post({ seq, id: `m${seq}`, at: AT, author: 'owner', kind: 'text', text: prose(seq, 200), chips: [] })
+    else qa.reply(seq)
+    for (let still = 0; still < 20;) {
+      await frame()
+      const now = at()
+      still = tops.length > 1 && now === tops.at(-1) ? still + 1 : 0
+      tops.push(now)
+    }
+    return tops
+  },
+  /**
+   * The owner's message, then a reply posted while its bubble is still growing in: on each frame until the chat has come to
+   * rest, how strongly the bubble shows and where the message above it is.
+   */
+  postedAsItGrows: async (seq: number) => {
+    post({ seq, id: `m${seq}`, at: AT, author: 'owner', kind: 'text', text: prose(seq, 200), chips: [], activationId: 'act2' })
+    render({ ...working, chat: { activationId: 'act2' } })
+    for (const listener of events.added) listener({ threadId: 'home1', message: { id: 'u2', role: 'user', content: 'And the backup?', timestamp: AT } } as never)
+    const row = (id: string) => transcript().querySelector<HTMLElement>(`:scope > [data-turn-key="${id}"]`)!
+    const bubble = () => transcript().querySelector<HTMLElement>('article.bot-turn') ?? row(`m${seq + 1}`)
+    while (!transcript().querySelector('article.bot-turn')) await frame()
+    const frames: Array<{ shows: number; top: number }> = []
+    let posted = false
+    for (let still = 0; still < 20;) {
+      await frame()
+      const now = { shows: Number(getComputedStyle(bubble()).opacity), top: Math.round((row(`m${seq}`).getBoundingClientRect().top - transcript().getBoundingClientRect().top) * 10) / 10 }
+      still = posted && frames.at(-1)?.top === now.top ? still + 1 : 0
+      frames.push(now)
+      if (!posted && now.shows > 0.6) {
+        posted = true
+        post({ seq: seq + 1, id: `m${seq + 1}`, at: AT, author: 'bot', kind: 'text', text: prose(seq, 400), chips: [], activationId: 'act2' })
+        render(idle)
+      }
+    }
+    return frames
+  },
+  /** A new reply glides the chat to its end, and near it the newest bubble is measured, which makes it shorter for a moment. */
+  measuredAsItGlides: async (seq: number) => {
+    const above = Array.from(transcript().querySelectorAll(':scope > [data-turn-key]')).at(-1)!
+    const at = () => Math.round((above.getBoundingClientRect().top - transcript().getBoundingClientRect().top) * 10) / 10
+    qa.reply(seq)
+    const tops = [at()]
+    let measured = 0
+    for (let still = 0; still < 20;) {
+      await frame()
+      const lane = transcript()
+      const left = lane.scrollHeight - lane.scrollTop - lane.clientHeight
+      if (!measured && left > 1 && left < 15) {
+        const newest = lane.querySelector<HTMLElement>(`:scope > [data-turn-key="m${seq}"]`)!
+        newest.style.display = 'none'
+        measured = Math.round(at() - tops.at(-1)!)
+        newest.style.display = ''
+        render({ ...idle })
+      }
+      const now = at()
+      still = now === tops.at(-1) ? still + 1 : 0
+      tops.push(now)
+    }
+    return { tops, measured }
+  },
+  /**
+   * The message box takes one more line, and the chat is drawn again before that frame (another chip, say); a reply is
+   * posted on the next one: where the last message is on each frame until the chat has come to rest.
+   */
+  drawnAsTheBoxGrows: async (seq: number) => {
+    const above = Array.from(transcript().querySelectorAll(':scope > [data-turn-key]')).at(-1)!
+    const at = () => Math.round((above.getBoundingClientRect().top - transcript().getBoundingClientRect().top) * 10) / 10
+    const box = document.querySelector<HTMLElement>('.bot-input-area textarea')!
+    const tops = [at()]
+    box.style.minHeight = `${box.getBoundingClientRect().height + 24}px`
+    render({ ...working, chat: { activationId: `act${seq - 1}` } })
+    for (let still = 0; still < 20;) {
+      await frame()
+      const now = at()
+      if (tops.length === 2) qa.reply(seq)
+      still = now === tops.at(-1) ? still + 1 : 0
+      tops.push(now)
+    }
+    return tops
+  },
   /** The owner answers 24 quotes one by one in a long message, which folds. */
   ownerQuotes: (seq: number) => post({ seq, id: `m${seq}`, at: AT, author: 'owner', kind: 'text', text: Array.from({ length: 24 }, (_, index) => `> ${prose(index, 120)}\n\n${prose(index + 3, 80)}`).join('\n\n'), chips: [] }),
   /** From the last message's bottom to the end of what the chat scrolls over, in px. */
