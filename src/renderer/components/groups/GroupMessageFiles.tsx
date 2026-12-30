@@ -99,9 +99,12 @@ export function GroupMessageFiles({ files, drafts, source, at, onSize }: {
   for (let from = AT_FIRST; from < Math.min(count, most); from += AND_THEN) starts.push(from)
   return (
     <div className="group-files">
-      {starts.map((from) => (
-        <Portion key={from} files={files} drafts={drafts} source={source} {...at} from={from} to={from ? from + AND_THEN : AT_FIRST} onSize={grown} />
-      ))}
+      {/* A box of their own, so new ones come last in it: put in before the button, each press had the browser style every file again. */}
+      <div className="group-files-portion">
+        {starts.map((from) => (
+          <Portion key={from} files={files} drafts={drafts} source={source} {...at} from={from} to={from ? from + AND_THEN : AT_FIRST} onSize={grown} />
+        ))}
+      </div>
       {left > 0 && (
         <button type="button" className="settings-btn" onClick={() => setMost(most + AND_THEN)}>
           {left > AND_THEN ? `Show ${AND_THEN} more of ${left.toLocaleString('en-US')}` : `Show ${left} more`}

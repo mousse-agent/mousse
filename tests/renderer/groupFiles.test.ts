@@ -185,8 +185,11 @@ it('draws no file again when more of a long list are shown, or the message is dr
   drawn = 0
   act(show)
   expect(drawn).toBe(0)
-  act(() => host.querySelector<HTMLElement>('.group-files > button')!.click())
+  const button = host.querySelector<HTMLElement>('.group-files > button')!
+  act(() => button.click())
   expect(drawn).toBe(500 * each)
+  // Nothing follows them where they were put: a browser would style every file before them again.
+  expect(host.querySelector('.group-files > div')!.lastElementChild!.querySelectorAll('.group-file')).toHaveLength(500)
   act(() => list.unmount())
 })
 
