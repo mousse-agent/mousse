@@ -104,6 +104,7 @@ import {
   showsMore,
   turnAnswer,
   type AssistantToolItem,
+  isModelSwitch,
   turnFoldParts,
   turnSections,
   noticeRuns,
@@ -3565,6 +3566,13 @@ const TurnRow = memo(function TurnRow({
           // the same elements in the same places, so when the first output arrives the live row stays the same
           // element and only rows above it are added.
           const liveBeforeOutput = isLastTurn && (showAwaitingReply || showPlanning);
+          // What the turn runs on comes before its work: above the Working line from the start, not a row under it.
+          const modelSwitch = turn.assistantMsgs.find(isModelSwitch);
+          const switchMarker = modelSwitch && (
+            <div className="turn-model-switch">
+              <ContextHandoffMarker handoff={(modelSwitch.metadata as { contextHandoff: HandoffMarker }).contextHandoff} text="" />
+            </div>
+          );
           // Steer bubbles belong to the reply even before the model writes anything.
           const replyMessages = isLastTurn && showPlanning
             ? turn.assistantMsgs.filter(readSteerGroup)
@@ -3573,6 +3581,7 @@ const TurnRow = memo(function TurnRow({
             if (!liveBeforeOutput) return null;
             return (
               <div className="group/assistant-turn">
+                {switchMarker}
                 <TurnWorkStatus
                   active
                   startedAt={liveStartedAt ?? sentAt}
@@ -3826,6 +3835,7 @@ const TurnRow = memo(function TurnRow({
             }
             if (segment.kind === "message") {
               const msg = answerMsgs[segment.msgIndex]!;
+              if (msg.id === modelSwitch?.id) return { fold, node: null };
               const steeredGroup = readSteerGroup(msg);
               if (steeredGroup) {
                 return {
@@ -4135,6 +4145,7 @@ const TurnRow = memo(function TurnRow({
 
           return (
             <div className="group/assistant-turn">
+              {switchMarker}
               <TurnWorkStatus
                 active={isTurnStreaming}
                 startedAt={isTurnStreaming ? liveStart : null}
