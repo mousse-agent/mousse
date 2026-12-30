@@ -31,8 +31,9 @@ it('asks for pictures of a still page less and less often, and for none once the
       return preview.mock.calls.length
     }
     act(() => root.render(createElement(NativeBrowserPip, { panelOpen: false, panelClosing: false, blocked: false, threadAvailable: true, botTarget: null })))
-    expect(await asked(30_000)).toBeGreaterThan(1)
+    const first = await asked(30_000)
     expect(await asked(30_000)).toBe(10)
+    expect(first).toBeGreaterThan(10)
     await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Dismiss preview"]')!.click())
     expect(await asked(30_000)).toBe(0)
   } finally {
