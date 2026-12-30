@@ -57,7 +57,7 @@ async function setup() {
     const row = f.store.listActivations(botId).find((one) => one.idempotencyKey.includes(`-${messageId}-`))!
     const turn = await start(f, row.id)
     const call = (toolCallId = `call-${messageId}`) => callForBot({ bot: turn.prepared.authority, mcp, name: 'Mail__send', args: ARGS, toolCallId, signal: new AbortController().signal })
-    return { answer, stop, row, call, end: (text = 'It waits for you in our own chat.') => finish(f, turn.payload, 'completed', { text }) }
+    return { answer, stop, row, call, prepared: turn.prepared, end: (text = 'It waits for you in our own chat.') => finish(f, turn.payload, 'completed', { text }) }
   }
   const cards = () => chatOf(f, botId).flatMap((message) => (message.action ? [message.action] : []))
   const tap = (answer: 'send' | 'not_now' = 'send', card = cards().at(-1)!) => f.bots.actions.answer({ actionId: card.actionId, digest: card.digest, answer })
@@ -190,4 +190,72 @@ it.each([[true, 'open'], [false, 'withdrawn']] as const)('after a restart keeps 
   if (!ended) return
   await t.tap()
   expect(t.sent).toEqual([ARGS])
+})
+
+it.each([['inside', 540_000, true], ['outside', 660_000, false]] as const)('sends an approved call that waited for the Group only %s ten minutes from Send, also after a restart', async (_, elapsed, goes) => {
+  const t = await setup()
+  const turn = await t.ask()
+  await turn.call()
+  await turn.end()
+  const tapped = f.clock.now
+  // The Group can be checked as the owner presses Send, and no more right after.
+  const check = f.host.groupStillAlone!
+  let first = true
+  f.host.groupStillAlone = async (asked) => {
+    const held = await check(asked)
+    if (first) t.group.state = 'away'
+    first = false
+    return held && { still: () => true }
+  }
+  await t.tap()
+  expect(t.cards()).toMatchObject([{ status: 'approved' }])
+  expect(f.bots.nextDueAt(t.botId)).toBe(new Date(tapped + 600_000).toISOString())
+  f.clock.now = tapped + 240_000
+  await f.restart({ crashed: true })
+  await flush()
+  expect(t.sent).toEqual([])
+  f.clock.now = tapped + elapsed
+  t.group.state = 'alone'
+  f.bots.fillMcpAsks()
+  await flush()
+  expect(t.sent).toEqual(goes ? [ARGS] : [])
+  expect(t.cards()).toMatchObject([{ status: goes ? 'done' : 'failed' }])
+})
+
+it('sends nothing when checking the Group took longer than the ten minutes', async () => {
+  const t = await setup()
+  const turn = await t.ask()
+  await turn.call()
+  await turn.end()
+  const check = f.host.groupStillAlone!
+  let checks = 0
+  f.host.groupStillAlone = async (asked) => {
+    if (++checks === 2) f.clock.now += 600_000
+    return check(asked)
+  }
+  await t.tap()
+  expect(checks).toBe(2)
+  expect(t.sent).toEqual([])
+  expect(t.cards()).toMatchObject([{ status: 'failed' }])
+})
+
+it('gives a later question in the Group nothing of the call or of its private result', async () => {
+  const t = await setup()
+  const first = await t.ask()
+  await first.call()
+  await first.end()
+  await t.tap()
+  await flush()
+  const result = f.store.listActivations(t.botId).find((row) => row.provenance === 'action_result')!
+  const told = await start(f, result.id)
+  expect(told.prepared.prompt).toContain('PRIVATERESULT')
+  await finish(f, told.payload, 'completed', { text: 'It went out: PRIVATERESULT' })
+  expect(JSON.stringify(chatOf(f, t.botId))).toContain('It went out: PRIVATERESULT')
+  const later = await t.ask({ text: 'What came of it?' })
+  const { prepared } = later
+  expect(prepared.history).toBe('none')
+  expect(prepared.replaced).toBeUndefined()
+  expect(JSON.stringify([prepared.prompt, prepared.preamble, prepared.instructions])).not.toMatch(/PRIVATERESULT|Exact text|one@example/)
+  await later.end('I only know this message.')
+  expect(await later.answer).not.toContain('PRIVATERESULT')
 })
