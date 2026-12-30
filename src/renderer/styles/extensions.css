@@ -581,9 +581,10 @@ button.extension-picture:focus-visible {
 /* Install on: one line per computer, its tick at the end. */
 .extension-install-on {
   max-height: 240px;
-  overflow-y: auto;
-  margin: 0;
-  padding: 0;
+  overflow: hidden auto;
+  /* A tick is drawn a little past its box. */
+  margin: 0 -2px 0 0;
+  padding: 0 2px 0 0;
   list-style: none;
 }
 

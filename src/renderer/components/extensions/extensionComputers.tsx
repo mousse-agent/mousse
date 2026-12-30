@@ -101,6 +101,9 @@ export function useEveryComputer(computers: readonly ExtensionComputer[]): void 
 export const installedOn = ({ node }: ExtensionComputer, extensionId: string): ExtensionSummary | undefined =>
   extensionsOf(node).getState().installed.find((summary) => summary.record.extensionId === extensionId)
 
+/** Whether a computer is not known to have it. */
+export const missingSomewhere = (computers: readonly ExtensionComputer[], extensionId: string): boolean => computers.some((each) => !installedOn(each, extensionId))
+
 const ComputerIcon = ({ computer }: { computer: ExtensionComputer }) => (computer.node ? <Monitor size={14} aria-hidden="true" /> : <Laptop size={14} aria-hidden="true" />)
 
 /** Whose extensions the page shows, over the lists: one row that scrolls sideways. `scroll` keeps its place between computers. */
@@ -137,14 +140,15 @@ export function ComputerMenu({ extensionId, onShow, onInstallElsewhere }: {
   const { computer, computers, several } = useShownComputer()
   if (!several) return null
   const having = computers.filter((each) => each.node === computer.node || installedOn(each, extensionId))
+  const addTo = missingSomewhere(computers, extensionId) ? onInstallElsewhere : undefined
   return <div className="extension-on">
     <span>on</span>
     <MenuButton label={`Computer: ${computer.name}`} title={computer.name} className="ui-select extension-on-computer" compact single items={[
       ...having.map((each, index) => ({
         label: each.name, title: each.name, icon: each.node ? Monitor : Laptop, hint: noteOf(each, installedOn(each, extensionId)), checked: each.node === computer.node,
-        disabled: each.away !== undefined && each.node !== computer.node, lineAfter: onInstallElsewhere !== undefined && index === having.length - 1, onSelect: () => onShow(each)
+        disabled: each.away !== undefined && each.node !== computer.node, lineAfter: addTo !== undefined && index === having.length - 1, onSelect: () => onShow(each)
       })),
-      ...(onInstallElsewhere ? [{ label: 'Install on other computers…', icon: Plus, onSelect: onInstallElsewhere }] : [])
+      ...(addTo ? [{ label: 'Install on other computers…', icon: Plus, onSelect: addTo }] : [])
     ]}>
       <ComputerIcon computer={computer} /><span className="ui-select-value">{computer.name}</span><ChevronDown size={14} className="ui-select-chevron" aria-hidden="true" />
     </MenuButton>

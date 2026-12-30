@@ -13,7 +13,7 @@ import { useBotsStore } from '../../stores/botsStore'
 import { BotFace } from '../bots/face/BotFace'
 import { RowMenu } from '../integrations/RowMenu'
 import { MoreDetails, Switch } from '../settings/SettingsRow'
-import { useShownBotId } from './extensionComputers'
+import { missingSomewhere, useShownBotId, useShownComputer } from './extensionComputers'
 import { Puzzle } from './extensionIcons'
 
 export const TRUST_LABELS: Record<ExtensionTrustTier, string> = {
@@ -220,8 +220,9 @@ export function ExtensionUpdateButton({ summary, actions, page = false }: { summ
 /** ⋯ of an installed extension. Going back a version is offered on its own page (`page`). */
 export function ExtensionMenu({ summary, actions, page = false }: { summary: ExtensionSummary; actions: ExtensionActions; page?: boolean }) {
   const { record } = summary
+  const { computers } = useShownComputer()
   return <RowMenu label={`More actions for ${record.manifest.name}`} iconSize={17} disabled={actions.pending.has(record.extensionId)} items={[
-    ...(actions.installElsewhere && record.source.kind === 'registry' ? [{ label: 'Install on other computers…', action: 'install-elsewhere', onSelect: () => actions.installElsewhere!(summary) }] : []),
+    ...(actions.installElsewhere && record.source.kind === 'registry' && missingSomewhere(computers, record.extensionId) ? [{ label: 'Install on other computers…', action: 'install-elsewhere', onSelect: () => actions.installElsewhere!(summary) }] : []),
     ...(page && record.rollback ? [{ label: `Go back to ${record.rollback.version}`, action: 'rollback', onSelect: () => actions.rollback(summary) }] : []),
     { label: 'Uninstall', action: 'uninstall', danger: true, onSelect: () => actions.uninstall(summary) }
   ]} />
