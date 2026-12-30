@@ -20,7 +20,7 @@ import {
   DEFAULT_SIGINT_EXIT_WINDOW_MS
 } from './sigintSemantics'
 import { canUsePiTui, loadPiTui } from './piTui'
-import { alwaysOption, describeApproval, handleApprovalCommand, type PendingApproval } from './approvals'
+import { alwaysOption, describeApproval, handleApprovalCommand, isApproval, type PendingApproval } from './approvals'
 import { shortThreadId } from '../../shared/threadSelection'
 import { ReplyPrinter, threadSwitcher } from './threadView'
 
@@ -79,10 +79,10 @@ export async function runInteractiveChat(opts: InteractiveChatOptions): Promise<
   const unsub = client.client.onEvent((ev) => {
     if (ev.threadId && ev.threadId !== state.threadId) return
     printer.event(ev.type, ev.data)
-    // A saved approval request: show what it asks, why, and how to answer it from here.
+    // An approval request: show what it asks, why, and how to answer it from here.
     if (ev.type === 'questions.pending') {
       const entry = ev.data as PendingApproval
-      if (entry?.approval && entry.requestId) {
+      if (entry?.requestId && isApproval(entry)) {
         for (const line of describeApproval(entry)) writeLine(line)
         const short = entry.requestId.slice(0, 8)
         const always = entry.questions.some((question) => alwaysOption(question)) ? `, /approve always ${short} to allow it for this thread` : ''
