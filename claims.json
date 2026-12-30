@@ -2,19 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "bot-picture-sizes",
-      "session": "pc-0db3bc-0ab479",
-      "machine": "pc-0db3bc",
-      "branch": "bot-picture-sizes",
-      "paths": [
-        "src/mms/bridge/live/bots.ts",
-        "src/mms/bots/chat/BotChatService.ts",
-        "src/mms/bridge/remote"
-      ],
-      "claimedAt": "2026-12-29T15:29:12.485Z",
-      "expiresAt": "2026-12-29T17:29:12.485Z"
-    },
-    {
       "task": "first-voice-only",
       "session": "pc-edd4ed-b10fcc",
       "machine": "pc-edd4ed",
@@ -27,18 +14,6 @@
       ],
       "claimedAt": "2026-12-30T16:53:56.254Z",
       "expiresAt": "2026-12-30T18:53:56.254Z"
-    },
-    {
-      "task": "groups-bot-reply-asks-any",
-      "session": "pc-edd4ed-cfeb39",
-      "machine": "pc-edd4ed",
-      "branch": "groups-bot-reply-asks-any",
-      "paths": [
-        "src/mms/groups/bots",
-        "tests/mms/groups/groupResponders.test.ts"
-      ],
-      "claimedAt": "2026-12-30T08:35:03.415Z",
-      "expiresAt": "2026-12-30T10:35:03.415Z"
     },
     {
       "task": "groups-channel-rollups",
