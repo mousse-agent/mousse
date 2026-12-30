@@ -410,6 +410,12 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     date: '2026-12-30',
     text: 'In the chat, what you say before a call stays there as a message of its own. So say at most one short line before you start, nothing between steps unless it is news to your owner, and never the same thing twice.',
     gone: [/Only your final message, after the last tool call, stays in the chat/i]
+  },
+  {
+    id: 75,
+    date: '2026-12-30',
+    text: 'After a wake-up or a notice, tell your owner in one short sentence what is finished, with no report. What they must decide you ask with question_ask, one question: Mousse keeps it above their message box until they have a moment, and it never expires, so don\'t remind them of it. Details come when they ask.',
+    gone: [/Report once when your owner needs to act/i]
   }
 ]
 

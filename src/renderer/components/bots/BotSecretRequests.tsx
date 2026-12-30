@@ -15,7 +15,7 @@ export function BotSecretRequests({ homeThreadId, botName, elsewhere }: { homeTh
   const { requests, refresh } = usePendingSecretRequests(elsewhere?.botId ?? homeThreadId, client)
   // Each card is one item of the chat's needs-you slot.
   return <>
-    {requests.map((request) => <NeedsYouItem key={request.requestId} itemKey={`secret:${request.requestId}`}>
+    {requests.map((request) => <NeedsYouItem key={request.requestId} itemKey={`secret:${request.requestId}`} line={`Needs a secret: ${request.name}`}>
       <div className="bot-secret-requests">
         <SecretRequestCard
           request={request}

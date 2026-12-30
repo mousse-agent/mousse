@@ -351,7 +351,8 @@ export function questionStillOpenText(questionIds: readonly string[]): string {
 
 /**
  * What a chat turn is told of the questions the chat asked that are still open: they wait on their own, so none is asked
- * again; one the owner's words answered is recorded, and one no longer needed is taken back. Undefined with none.
+ * again; the bot may come back to one once, when what they were on is settled; one the owner's words answered is recorded,
+ * and one no longer needed is taken back. Undefined with none.
  */
 export function openQuestionsBlock(open: ReadonlyArray<{ questionId: string; question: string; choices: string; default?: string; defaultAt?: string }>): string | undefined {
   if (!open.length) return undefined
@@ -360,7 +361,8 @@ export function openQuestionsBlock(open: ReadonlyArray<{ questionId: string; que
     "Questions you asked your owner that are still open, with their buttons. Never ask one again, in these or other words:",
     ...open.slice(0, MAX_OPEN_QUESTION_LINES).map((entry) => `- [${entry.questionId}] "${quoteOf(entry.question, 160)}"${entry.choices ? ` (${entry.choices})` : ''}${entry.default && entry.defaultAt ? ` If they haven't answered by ${entry.defaultAt}, you go with "${entry.default}".` : ''}`),
     ...(more > 0 ? [`- and ${more} more`] : []),
-    "An answer they tapped or gave as a reply to a question is recorded already: record nothing for it. When their own message answers one of these, record it before you reply with request_answer (the work group; load it if you don't have it): its id, and their answer in their words, only for the question they answered. Saying it in your reply records nothing: the card would still ask them. Take back one you no longer need with question_withdraw. Leave the rest open."
+    "An answer they tapped or gave as a reply to a question is recorded already: record nothing for it. When their own message answers one of these, record it before you reply with request_answer (the work group; load it if you don't have it): its id, and their answer in their words, only for the question they answered. Saying it in your reply records nothing: the card would still ask them. Take back one you no longer need with question_withdraw. Leave the rest open.",
+    "They stay in your owner's sight, and not answering is not a no. While your owner is on something else, don't mention them. Once that is settled, you may come back to one of them, in a few words at the end of your reply, and only once. When they say later, leave it open and don't bring it up again."
   ].join('\n')
 }
 

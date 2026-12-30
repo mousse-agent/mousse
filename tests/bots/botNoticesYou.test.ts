@@ -3,7 +3,7 @@
  * engine and a real `bots.db`: while the owner types (`bots.chat.typing`), the bot's updates wait and post right after
  * the owner's message, in the order written and each once; what needs the owner, and the reply they watched stream, show
  * at once; the hold ends `BOT_TYPING_HOLD_MS` after the last signal, and at a restart. Updates that come while the owner
- * is away make one notification, and what a schedule or a reminder they set brought never groups.
+ * is away make one notification, and what a schedule or a reminder they set brought is never a quiet line.
  *
  * Inputs: what is written while they type (a job's report; a job's question, which needs the owner; the reply of the
  * chat turn they watched; a row the chat never shows); what ends the hold (the owner's message, the hold running out
@@ -20,7 +20,7 @@ import { botTools } from '../../src/mms/run/mcp/appTools/bots'
 import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
 import { BOT_TYPING_HOLD_MS, type BotChatMessage } from '../../src/shared/bots/personal/chat'
 import { WAKE_LINE_PREFIX } from '../../src/shared/bots/personal/wakes'
-import { awayGroup } from '../../src/renderer/components/bots/botChatShape'
+import { quietLine } from '../../src/renderer/components/bots/botChatShape'
 import type { BotTelling } from '../../src/shared/bots/personal/telling'
 import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
@@ -205,7 +205,7 @@ it('a held message that posted, was read and was cleared away never makes a late
   expect(tellings.some((telling) => telling.rows.some((row) => row.messageId === report.id))).toBe(true)
 })
 
-it('a report of work a reminder the owner set started never groups with the reports they asked for in the chat', async () => {
+it('reports of work the owner asked for, now or by a reminder they set, are never quiet lines', async () => {
   const prices = await job('Prices', 'p')
   const trains = await job('Trains', 't')
   await f.bots.service.chatSend({ botId, text: 'Check the weather tomorrow and tell me', clientRequestId: 'remind' })
@@ -220,8 +220,7 @@ it('a report of work a reminder the owner set started never groups with the repo
   await finish(f, weather.payload, 'completed', { text: 'Weather: dry and sunny tomorrow.' })
   await finish(f, trains.work.payload, 'completed', { text: 'Trains: the 08:12 gets you there.' })
   const messages = chatOf(f, botId)
-  const first = messages.find((message) => message.text.startsWith('Prices:'))!
-  const { rows, group } = awayGroup(messages.map((message) => ({ kind: 'message' as const, message })), { from: first.seq, to: messages.at(-1)!.seq })
-  expect(rows.slice(group!.start, group!.end).map((row) => (row.kind === 'message' ? row.message.text : ''))).toEqual(['Prices: the V15 is cheapest.', 'Trains: the 08:12 gets you there.'])
+  // They asked for all three, so each is an answer to them: none is a quiet line.
+  expect(messages.filter((message) => quietLine({ kind: 'message', message }))).toEqual([])
   expect(messages.find((message) => message.text.startsWith('Weather:'))?.scheduled).toBe(true)
 })

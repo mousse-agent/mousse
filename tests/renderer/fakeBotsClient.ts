@@ -185,7 +185,7 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       const all = fake.chats[botId] ?? []
       const before = page.beforeSeq === undefined ? all : all.filter((row) => row.seq < page.beforeSeq!)
       // As the service: the newest page also brings every message that waits on the owner, however old.
-      return { messages: before.slice(-(page.limit ?? 100)), ...(fake.live[botId] ? { live: fake.live[botId] } : {}), ...(page.beforeSeq === undefined ? { open: all.filter(waitsOnOwner) } : {}) }
+      return { messages: before.filter((row) => !row.waiting).slice(-(page.limit ?? 100)), ...(fake.live[botId] ? { live: fake.live[botId] } : {}), ...(page.beforeSeq === undefined ? { open: all.filter(waitsOnOwner) } : {}) }
     })),
     send: vi.fn((botId, text, clientRequestId, attachments, replyTo) => record('send', [botId, text, clientRequestId, attachments, ...(replyTo ? [replyTo] : [])], () => {
       // The service saves the files in the bot's files folder; the row names the copies: by full path on this
@@ -216,6 +216,15 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
     stopWork: vi.fn((botId, workId) => record('stopWork', [botId, workId], () => undefined)),
     markRead: vi.fn((botId, at) => record('markRead', [botId, at], () => undefined)),
     typing: vi.fn((botId) => record('typing', [botId], () => undefined)),
+    bringUp: vi.fn((botId, messageId) => record('bringUp', [botId, ...(messageId ? [messageId] : [])], () => {
+      // As the service, for an owner who just came: the picked one, else the newest, moves to the chat's end.
+      const row = (fake.chats[botId] ?? []).filter((entry) => entry.waiting && (messageId === undefined || entry.id === messageId)).at(-1)
+      if (!row) return undefined
+      const { waiting: _waiting, ...rest } = row
+      const up = { ...rest, seq: ++seq }
+      fake.chats[botId] = [...fake.chats[botId]!.filter((entry) => entry.id !== row.id), up]
+      return up
+    })),
     react: vi.fn((botId, messageId, emoji) => record('react', [botId, messageId, emoji], () => {
       const rows = fake.chats[botId] ?? []
       const at = rows.findIndex((entry) => entry.id === messageId)

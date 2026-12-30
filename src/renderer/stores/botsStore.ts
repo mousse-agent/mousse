@@ -298,6 +298,11 @@ interface BotsState {
    */
   typing(botId: string): void
   /**
+   * Something the bot kept for its owner (`BotChatMessage.waiting`) comes into the chat: the one they picked, or, without
+   * `messageId`, at most one as they come to the chat (`bots.chat.bringUp`). Settles once it is in the chat.
+   */
+  bringUp(botId: string, messageId?: string): Promise<void>
+  /**
    * What this computer marks on the bots it lists, by bot ref (`bot-marks.json` on this computer): pinned, hidden, muted,
    * marked unread. Read once the list shows, and again when any window here changes them.
    */
@@ -676,13 +681,14 @@ export async function readBotWebPicture(botId: string, messageId: string, src: s
 const WEB_PICTURE_PIECES_AT_ONCE = 4
 /**
  * `botId`'s `messages` with `incoming` added or replaced by id, in seq order. A bot of another computer's files are
- * placed (`remoteBotFiles.ts`), and its pictures without a copy here are read.
+ * placed (`remoteBotFiles.ts`), and its pictures without a copy here are read. One that still waits on the list above
+ * the message box (`waiting`) is not in the chat: only `withOpen` keeps it.
  */
 function upsert(botId: string, messages: BotChatMessage[], incoming: BotChatMessage[]): BotChatMessage[] {
   const placed = placeRemoteFiles(botId, incoming)
   copyRemotePictures(botId, placed, readRemoteFile)
   const byId = new Map(messages.map((message) => [message.id, message]))
-  for (const message of placed) byId.set(message.id, message)
+  for (const message of placed) if (!message.waiting) byId.set(message.id, message)
   return [...byId.values()].sort(bySeq)
 }
 /**
@@ -1254,7 +1260,9 @@ export const useBotsStore = create<BotsState>((set, get) => {
     },
 
     markRead(botId) {
-      const last = cacheOf(botId).messages.at(-1)
+      const { messages, open } = cacheOf(botId)
+      // What waits on the list above the message box is in sight too, and may be newer than the chat's last message.
+      const last = [...messages.slice(-1), ...open].sort(bySeq).at(-1)
       if (!last || (readSeq.get(botId) ?? 0) >= last.seq) return
       // Read state lives with the bot: a computer that is offline is told once it is back and its chat is read again.
       if (get().bots.find((bot) => bot.id === botId)?.lives?.offline) return
@@ -1270,6 +1278,19 @@ export const useBotsStore = create<BotsState>((set, get) => {
       if (get().bots.find((bot) => bot.id === botId)?.lives?.offline) return
       typingSent.set(botId, now)
       void bots().typing(botId).catch(() => typingSent.delete(botId))
+    },
+
+    async bringUp(botId, messageId) {
+      if (!cacheOf(botId).open.some((message) => message.waiting && (messageId === undefined || message.id === messageId))) return
+      if (get().bots.find((bot) => bot.id === botId)?.lives?.offline) return
+      const owner = epoch
+      try {
+        const message = await bots().bringUp(botId, messageId)
+        if (message && owner === epoch) putMessages(botId, [message])
+      } catch (cause) {
+        // Nobody asked for the one that comes up by itself: it only stays on the list.
+        if (messageId !== undefined) fail(owner, cause, botId)
+      }
     },
 
     focusRemote(botId, focused) {

@@ -9172,6 +9172,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     try {
       this.store.db.transaction(() => {
         const id = `bm_${row.id}_d${dispatch.n}`
+        // What it asks of its own accord comes one thing at a time: each question past the first is a message of its own.
+        const together = this.chat.ownAccord(row.id) ? questions.slice(0, 1) : questions
         const results = reply ? this.attachWatcherResults(wakes, id) : []
         if (reply) this.chat.post({
           id,
@@ -9180,9 +9182,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           botId: row.botId,
           author: 'bot',
           kind,
-          text: waiting ? roomText(body) : withQuestions(body || (first ? askNoticeText(name, this.chat.card(first).title) : report ? 'Done.' : ''), questions),
+          text: waiting ? roomText(body) : withQuestions(body || (first ? askNoticeText(name, this.chat.card(first).title) : report ? 'Done.' : ''), together),
           chips,
-          ...(questions.length ? { questionIds: questions.map((question) => question.id) } : {}),
+          ...(together.length ? { questionIds: together.map((question) => question.id) } : {}),
           ...(results.length ? { cards: results } : {}),
           ...(first ? { askId: first.id } : {}),
           ...(onlyStartedCommands ? { quiet: true } : replyTo ? { replyTo } : {}),
@@ -9198,6 +9200,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           this.ownerAsks.finishItem(this.host.ownerAskMemory, row.botId, managedAsk, row, outOfDate)
         // Its own message, written once (its id is the turn's), with no thread: the reply took the turn's.
         if (nameQuestion) this.chat.post({ id: `bm_${row.id}_name`, botId: row.botId, author: 'bot', kind: 'text', text: nameQuestion, activationId: row.id, lane: 'chat' })
+        for (const [index, question] of questions.slice(together.length).entries())
+          this.chat.post({ id: `${id}_q${index + 2}`, botId: row.botId, author: 'bot', kind, text: withQuestions('', [question]), questionIds: [question.id], activationId: row.id, lane: row.lane, threadId: dispatch.threadId })
         for (const ask of more)
           this.chat.post({ botId: row.botId, author: 'bot', kind: 'notice', text: askNoticeText(name, this.chat.card(ask).title), askId: ask.id, activationId: row.id, lane: row.lane, threadId: dispatch.threadId })
       })
@@ -14928,6 +14932,21 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   ownerTyping(botId: string): void {
     this.entry(botId)
     this.typing.signal(botId)
+  }
+
+  /**
+   * `bots.chat.bringUp`: message `messageId`, which waits on the list above the message box, comes into the chat (the
+   * owner picked it). Without one the owner came to the chat, and the bot may bring up one thing
+   * (`BotChatProjection.nextToBringUp`), unless it is answering them or they are typing. Returns the message, when there
+   * is one; a picked one that came into the chat meanwhile stays where it is.
+   */
+  bringUp(botId: string, messageId?: string): BotMessageRow | undefined {
+    this.entry(botId)
+    const busy = messageId === undefined && (this.typing.holds(botId) || this.store.laneActivations(botId, 'chat', ['queued', 'running']).some(ownerChatTurn))
+    const id = messageId ?? (busy ? undefined : this.chat.nextToBringUp(botId))
+    if (id) this.chat.bringUp(botId, id)
+    const row = id ? this.store.message(id) : undefined
+    return row?.botId === botId ? row : undefined
   }
 
   /** `bots.chat.heard`: its chat's agent, on its home thread, is told what the owner did not hear of its replies. */
