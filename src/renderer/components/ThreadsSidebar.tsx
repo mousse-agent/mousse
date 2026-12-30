@@ -2150,7 +2150,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
             aria-label={title}
           >
             {attention === 'working' ? (
-              <Loader2 size={12} strokeWidth={2.2} className={sidebarAnimations ? 'icon-spin' : undefined} aria-hidden="true" />
+              <Loader2 size={10} strokeWidth={2.2} className={sidebarAnimations ? 'icon-spin' : undefined} aria-hidden="true" />
             ) : attention === 'paused' ? (
               <Pause size={11} strokeWidth={2.2} aria-hidden="true" />
             ) : needsMeCount}

@@ -199,11 +199,16 @@ export function isProviderRetryRow(message: SettleTurnMessage): boolean {
 }
 
 /**
- * A model switch marker: Mousse's line naming the model that takes over, drawn where the turn starts. It is
- * neither the answer nor work, so it stays in view when the turn folds its work.
+ * Mousse's line naming the model that takes over, or where the thread was forked or merged back. It is neither the
+ * answer nor work, so it stays in view when the turn folds its work.
  */
 function isHandoffMarker(message: SettleTurnMessage): boolean {
   return (message.metadata as { contextHandoff?: unknown } | undefined)?.contextHandoff != null;
+}
+
+/** A turn's model or reasoning switch: saved with its prompt, one at most, and drawn above the turn's work line. */
+export function isModelSwitch(message: SettleTurnMessage): boolean {
+  return isHandoffMarker(message) && (message.metadata as { contextHandoff: { transfer?: unknown } }).contextHandoff.transfer == null;
 }
 
 /**

@@ -6,7 +6,10 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- Removing a file from a Group warning or private message box now removes its chip from the message text, and Group file errors say when your account is not confirmed yet.
+- You can now manage the extensions of your other computers from the Extensions page, when they allow this one Full control. Pick a computer at the top, change an extension's settings and accounts there, or install one on several computers at once.
+- "Model changed" now shows above "Working", right under your message, instead of below it.
+- A message you send now pops into the chat while the messages above it glide up to make room. It follows your Animation speed.
+- A message sent into a running reply lands in its place at once, instead of flickering and jumping.
 - With the info card closed, rest the pointer at the right edge of the window to see it.
 - A new thread now keeps the info card closed when it was closed in the thread you came from.
 - In a bot's chat, clicking text you quoted in your message now takes you to those exact words and blinks them, even when the same words appear many times.
@@ -21,6 +24,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Bots in a Group can now ask each other for help by mentioning one another. A bot answers only if you may ask it yourself.
 - In a Group you just made, you can add your bots right away. Before, Add bot could stay missing until you opened the Group again.
 - When a computer doesn't let your phone in over the relay, the phone now says so instead of Offline.
+- On Linux screens not at 100% scale, agents now see the whole page in the side panel's browser, open lists included, and their clicks land where they aim. Before, clicks and typing could miss.
 - "Worked for" in a thread on your phone now leaves out the time it waited for you.
 - A Read-only device keeps the projects you ticked when you change it to Full or Off and back, in Settings, Devices. Before, it went back to all projects.
 - "Interrupted" and "Stopped" now show on the answer that was cut off, with the time it really worked.
@@ -868,6 +872,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Scroll up in a Group channel to read all its older messages. Before, only the newest 240 could show.
 - When a saved agent asks before it runs something, only you can allow it now. Before, another agent could.
 - The small browser preview now shows the whole page, not a page squeezed into a small box. Click it to open the panel.
+- In the project list, the spinner and the number of threads that need you no longer sit against the project's icon.
+- Removing a file from a Group warning or private message box now removes its chip from the message text, and Group file errors say when your account is not confirmed yet.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

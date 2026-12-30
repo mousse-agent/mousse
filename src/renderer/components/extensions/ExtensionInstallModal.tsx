@@ -1,9 +1,10 @@
 import { useState } from 'react'
 import type { EffectiveAuthority, ExtensionCatalogListing, ExtensionSummary, ExtensionTrustTier } from '../../../shared/extensions/types'
 import { AlertTriangle } from '../../lib/icons'
-import { extensionErrorText, useExtensionsStore, type InspectedLocalPackage } from '../../stores/extensionsStore'
+import { extensionErrorText, type InspectedLocalPackage } from '../../stores/extensionsStore'
 import { Modal } from '../ui/Modal'
 import { AuthorityText, describeAuthority, describeAuthorityDiff, ExtensionLogo, Maker, type AuthorityLine } from './extensionUi'
+import { useComputerExtensions, useShownComputer } from './extensionComputers'
 
 /** What the review sheet is for: a marketplace install, a sideloaded package, or an update that asks for more. */
 export type ExtensionInstallTarget =
@@ -24,7 +25,7 @@ interface Review {
   confirmLabel: string
 }
 
-function reviewOf(target: ExtensionInstallTarget): Review | null {
+function reviewOf(target: ExtensionInstallTarget, place: string): Review | null {
   if (target.kind === 'registry') {
     const resolved = target.listing.resolved
     if (!resolved) return null
@@ -35,7 +36,7 @@ function reviewOf(target: ExtensionInstallTarget): Review | null {
       version: resolved.version,
       iconDataUrl: target.listing.iconDataUrl,
       authority: resolved.effectiveAuthority,
-      lines: describeAuthority(resolved.effectiveAuthority),
+      lines: describeAuthority(resolved.effectiveAuthority, place),
       confirmLabel: 'Install'
     }
   }
@@ -48,7 +49,7 @@ function reviewOf(target: ExtensionInstallTarget): Review | null {
       version: manifest.version,
       iconDataUrl: target.inspected.iconDataUrl,
       authority: effectiveAuthority,
-      lines: describeAuthority(effectiveAuthority),
+      lines: describeAuthority(effectiveAuthority, place),
       note: claimedByRegistries.length > 0 ? 'Replaces the marketplace version of this extension on this computer.' : undefined,
       confirmLabel: 'Install'
     }
@@ -63,7 +64,7 @@ function reviewOf(target: ExtensionInstallTarget): Review | null {
     version: pending.version,
     iconDataUrl: target.summary.iconDataUrl,
     authority: pending.approvedAuthority,
-    lines: describeAuthorityDiff(pending.authorityDiff, record.approvedAuthority),
+    lines: describeAuthorityDiff(pending.authorityDiff, record.approvedAuthority, place),
     confirmLabel: 'Approve update'
   }
 }
@@ -78,11 +79,12 @@ export function ExtensionInstallModal({ target, onClose, onDone }: {
   onClose: () => void
   onDone?: (extensionId: string) => void
 }) {
-  const install = useExtensionsStore((s) => s.install)
-  const update = useExtensionsStore((s) => s.update)
+  const install = useComputerExtensions((s) => s.install)
+  const update = useComputerExtensions((s) => s.update)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const review = reviewOf(target)
+  const { place, several } = useShownComputer()
+  const review = reviewOf(target, place)
   const warned = review && (review.tier === 'community' || review.tier === 'local') && review.lines.some((line) => line.key === 'local')
 
   const confirm = async () => {
@@ -125,7 +127,7 @@ export function ExtensionInstallModal({ target, onClose, onDone }: {
       <button type="button" className="settings-btn" disabled={busy} onClick={onClose}>Cancel</button>
       <button type="button" className="settings-btn" data-action="confirm-install" disabled={busy} onClick={() => void confirm()}>{review.confirmLabel}</button>
     </> : undefined}>
-    {!review ? <p className="settings-muted">Nothing here fits this computer.</p> : <>
+    {!review ? <p className="settings-muted">Nothing here fits {place}.</p> : <>
       <div className="extension-review-head">
         <ExtensionLogo src={review.iconDataUrl} size="lg" name={review.name} />
         <div className="extension-review-title">
@@ -137,7 +139,7 @@ export function ExtensionInstallModal({ target, onClose, onDone }: {
       {review.lines.length === 0
         ? <p className="settings-muted extension-review-empty">{target.kind === 'update' ? 'Asks for nothing new.' : 'Asks for nothing beyond its own files.'}</p>
         : <>
-          {target.kind === 'update' && <h4 className="extension-review-new">New in version {review.version}</h4>}
+          {target.kind === 'update' && <h4 className="extension-review-new">New in version {review.version}{several && ` on ${place}`}</h4>}
           <ul className="extension-review-list" aria-label={target.kind === 'update' ? 'New in this update' : 'What it does'}>
             {review.lines.map((line) => <li key={line.key} data-authority={line.key}><AuthorityText line={line} /></li>)}
           </ul>
