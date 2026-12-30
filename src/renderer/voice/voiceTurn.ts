@@ -28,6 +28,8 @@ export type VoiceTurnEvent =
   | { type: 'no-words' }
   /** There are words in it after all. */
   | { type: 'some-words' }
+  /** Speech to text takes too long to say what was heard: the reply it paused plays on until it does. */
+  | { type: 'late' }
   /** The pause that ends what was said. */
   | { type: 'pause'; id: string }
   /** It held no words, or only an "okay": what it paused carries on. */
@@ -80,6 +82,7 @@ export const VOICE_TURN_TABLE: Record<VoiceTurnState, Partial<Record<VoiceTurnEv
   held: {
     hear: ['held'],
     'no-words': ['hearing'],
+    late: ['deciding'],
     unhear: ['speaking', 'needs-you', 'held'],
     pause: ['held'],
     sound: ['held'],
@@ -91,7 +94,7 @@ export const VOICE_TURN_TABLE: Record<VoiceTurnState, Partial<Record<VoiceTurnEv
     'card-closed': ['held']
   },
   deciding: {
-    // `held`: over a reply that played on under a sound without words.
+    // `held`: over a reply that plays on, under a sound without words or while speech to text is late.
     hear: ['hearing', 'held'],
     pause: ['deciding', 'held'],
     sound: ['held'],
@@ -183,6 +186,8 @@ export function voiceTurnChange(facts: VoiceTurnFacts, event: VoiceTurnEvent): V
       return facts.hearing ? settled({ ...facts, hearing: false }) : null
     case 'no-words':
       return facts.hearing && facts.held && !facts.utterances.size ? { ...facts, held: false } : null
+    case 'late':
+      return facts.held && !facts.hearing ? { ...facts, held: false } : null
     case 'some-words':
       return facts.hearing && facts.playing && !facts.held ? { ...facts, held: true } : null
     case 'pause':
