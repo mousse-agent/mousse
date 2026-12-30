@@ -217,6 +217,8 @@ it.each([
   const text = "I'm adding the snack to your log. I'll draft the agenda tomorrow."
   const { turn } = await chat('I had a banana.')
   stepAfter(f, turn.payload.threadId, ['a1', before ? text : 'One moment.'])
+  // A turn beside this one reads the bot's replies meanwhile.
+  f.host.context!.afterReply!({ botId, activationId: 'act_beside' })
   await finish(f, turn.payload, 'completed', before ? { text: '[SILENT]', messageId: 'a2' } : { text, messageId: 'a2' })
   await flush()
   expect(listed().map(([line]) => line).sort()).toEqual(left)

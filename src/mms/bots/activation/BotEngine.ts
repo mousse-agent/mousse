@@ -8918,11 +8918,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const { text: shown, files } = this.withFiles(row, text ?? '')
     text = shown
     // A chat turn that handed work off and says its one line twice (before the work_start call, which is in the chat by
-    // now, and after it) says it once. Any other reply is posted as written.
+    // now, and after it) says it once. Any other reply is posted as written, also one that opens as that line does and
+    // says something new.
     const handedOff = row.lane === 'chat' && chips.some((chip) => WORK_STARTED_CHIPS.has(chip.text))
     const line = row.lane === 'chat' ? this.lastSaid(row.id) : undefined
     const once = handedOff ? sayOnce((text ?? '').trim()) : (text ?? '').trim()
-    const said = handedOff && line && once && sayOnce(`${line.text}\n\n${once}`) === once ? '' : once
+    const said = handedOff && line && addsNothing(line.text, once) ? '' : once
     // Only the last turn of a run reports; an earlier one (work that went on with the owner's notes) is an update.
     const report = row.lane === 'run' && row.status === 'done' && (this.store.lastMainDispatch(row.id)?.n ?? dispatch.n) === dispatch.n
     // Work that took on a saved owner request (`managedAsk`): its own report is the reply, and closes that request when it
@@ -8994,8 +8995,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const toolImages = files.ready.length > 0
     // Nothing to add to what it said before its last step: those words are its reply.
     if (line && !body && !nameQuestion && !toolImages && !asks.length && !waiting && !questions.length && !cards) {
-      this.chat.lastWord(line.id, chips)
-      this.clearChatDraft(row)
+      this.store.db.transaction(() => {
+        this.chat.lastWord(line.id, chips)
+        // Its answer as it is in the chat: a start after this one posts nothing more for it (`postMissingReplies`).
+        this.store.run('UPDATE bot_activations SET result = ? WHERE id = ?', line.text, row.id)
+        this.clearChatDraft(row)
+      })
       return this.readPromises(row, line.id)
     }
     // Ordinary tool chips never justify an empty chat bubble on their own; only a handoff (`handedOff`), tool image,
@@ -11679,6 +11684,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         const row = this.store.activation(id as string)
         const main = row ? this.store.lastMainDispatch(row.id) : undefined
         if (!row || !main?.endedAt || this.store.message(`bm_${row.id}_d${main.n}`)) continue
+        // What it said before its last step was its reply (`lastWord`).
+        if (row.result && row.lane === 'chat' && this.lastSaid(row.id)?.text === row.result) continue
         // What was said in a Group is posted nowhere any more.
         if (this.groupTurnHeld(row)) continue
         // Its end path already owns the bounded wait for the executor's final words.
@@ -18825,6 +18832,13 @@ export function sayOnce(text: string): string {
   if (parts.length !== 2 || parts.some((part) => part.length > 240 || part.includes('\n'))) return text
   const opening = (part: string) => part.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean).slice(0, 3).join(' ')
   return opening(parts[0]!) && opening(parts[0]!) === opening(parts[1]!) ? parts[1]! : text
+}
+
+/** Whether `text` says nothing that `line`, already in the chat, did not ("On it, checking the fares now."). */
+function addsNothing(line: string, text: string): boolean {
+  const words = (part: string) => part.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean)
+  const said = new Set([...words(line), 'now'])
+  return words(text).every((word) => said.has(word))
 }
 
 /** `text` cut to `max` characters at most, with an ellipsis when cut. */
