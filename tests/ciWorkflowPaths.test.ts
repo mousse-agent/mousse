@@ -12,7 +12,7 @@ const workflows = readdirSync(join(root, '.github/workflows')).filter((name) => 
 describe('the CI workflows', () => {
   it.each(workflows)('%s names only scripts and tests that exist', (name) => {
     const text = readFileSync(join(root, '.github/workflows', name), 'utf8')
-    const named = [...text.matchAll(/(?:^|[\s'"=])((?:scripts|tests)\/[\w./-]+\.(?:mjs|cjs|js|ts|tsx))/gm)].map((match) => match[1]!)
+    const named = [...text.matchAll(/(?:^|[\s'"=])((?:scripts|tests)\/[\w./-]+\.(?:mjs|cjs|js|ts|tsx))(?!\w)/gm)].map((match) => match[1]!)
     expect(named.filter((path) => !existsSync(join(root, path)))).toEqual([])
     expect(text).not.toMatch(/browser-binaries/)
   })
