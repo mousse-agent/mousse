@@ -211,8 +211,12 @@ const abilityChange = (adding: boolean): Rule => value => {
   if (adding && ((!scope.length && to.length) || (tools?.length ?? 0) !== scope.length)) return false
   return (tools ?? []).every(tool => scope.includes(tool.id))
 }
-const rights = (adding: boolean) => ({
-  about: (v: unknown) => typeof v === 'string' && v.length <= 2000 && !/[\u0000\p{Cs}]/u.test(v),
+const aboutText = (uncapped = false): Rule =>
+  (v: unknown) => typeof v === 'string' && (uncapped || v.length <= 2000) && !/[\u0000\p{Cs}]/u.test(v)
+const reviseText = (uncapped = false): Rule =>
+  (v: unknown) => text(v) && (uncapped || [...v].length <= 4000)
+const rights = (adding: boolean, botTextUncapped = false) => ({
+  about: aboutText(botTextUncapped),
   skills: inputList(token),
   abilities: inputList(abilityChange(adding), 'abilityId')
 })
@@ -299,8 +303,21 @@ export function validReceiptPage(input: Receipts[0], value: unknown): value is R
     receipts.every(r => r.botIds.includes(input.botId) && (r.result !== 'sent_with_ok' || r.ability === 'private_answers'))
 }
 
-export function validPermissionInput<M extends GroupPermissionMethod>(method: M, value: unknown): value is GroupPermissionCalls[M][0] {
-  return Object.hasOwn(permissionInputs, method) && permissionInputs[method](value)
+export function validPermissionInput<M extends GroupPermissionMethod>(
+  method: M,
+  value: unknown,
+  uncapped?: Partial<GroupUncapped>
+): value is GroupPermissionCalls[M][0] {
+  if (!Object.hasOwn(permissionInputs, method)) return false
+  if (method === 'groups.rights.save' && uncapped?.botText === true)
+    return exact({ ...revisionChange, ...rights(false, true), botId: id }, { privateAnswers: holders, rolesVersion: version })(value)
+  if (method === 'groups.personal.add' && uncapped?.botText === true)
+    return exact({ ...channel, ...op, ...rights(true, true), mousseBotId: token, snapshotId: digest }, admissionOptions)(value)
+  if (method === 'groups.approvals.revise' && uncapped?.approvals === true)
+    return exact({ ...approval, digest }, {
+      text: reviseText(true), memberIds: people.memberIds, withoutOthersSource: (v) => v === true
+    })(value)
+  return permissionInputs[method](value)
 }
 const roster = { name, memberIds: list(id, undefined, ANY), botIds: list(id, undefined, ANY) }
 const revision = exact({ revision: count })

@@ -1420,7 +1420,7 @@ export class GroupService {
             (op === draftOps[0] || !Object.keys(v).length), { still: () => still() && guard() })
         if (!still() || reply.events.length) throw failure()
         return reply.result
-      })
+      }, () => this.uncappedFor(groupId)?.approvals === true)
     }).catch(() => {
       // No logs or retries of uncertain writes. Native retains unresolved jobs.
     }).finally(() => {
@@ -2451,7 +2451,7 @@ export class GroupService {
   async approvalSession(signal?: AbortSignal) {
     // This client's profile-local offer is independent of whichever Group a window shows.
     const scope = await this.readerScope(undefined, signal, () => true)
-    if (scope) return this.readers.owner(scope.caps, signal, scope.dispatch)
+    if (scope) return this.readers.owner(scope.caps, signal, scope.dispatch, () => this.anyApprovalsUncapped())
     return undefined
   }
 
@@ -2612,6 +2612,13 @@ export class GroupService {
 
   private async clientRequest(op: ManagedOp | 'groups.audience', input: Record<string, unknown>, guard?: GroupSendGuard): Promise<Record<string, unknown>> {
     if (this.disposed) throw failure()
+    if (
+      (op === 'groups.rights.save' || op === 'groups.personal.add') &&
+      typeof input.about === 'string' &&
+      input.about.length > 2000 &&
+      (typeof input.groupId !== 'string' || !this.uncappedFor(input.groupId)?.botText)
+    )
+      throw failure('invalid_params')
     // Supplying a pass or updating issuer keys is part of a call already counted, inside passing().
     // The clear of an account that left does not wait for the gate.
     const clear = op === 'groups.hosted.clear'
