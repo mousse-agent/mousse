@@ -10,6 +10,7 @@ let read: Set<Track>
 let answers: Array<Error | 'wait' | 'dead'>
 /** What the browser says of the microphone's permission. */
 let permission: string
+let ask: () => Promise<{ state: string }>
 let answer: (() => void) | undefined
 let context: { state: string; onerror?: () => void; resume: ReturnType<typeof vi.fn> }
 let microphone: Microphone
@@ -39,9 +40,10 @@ beforeEach(async () => {
   answers = []
   answer = undefined
   permission = 'granted'
+  ask = async () => ({ state: permission })
   onLost.mockReset()
   const node = () => ({ connect: (to: unknown) => to, disconnect: () => {}, port: { postMessage: () => {}, onmessage: null } })
-  vi.stubGlobal('navigator', { permissions: { query: async () => ({ state: permission }) }, mediaDevices: { getUserMedia: vi.fn(async () => {
+  vi.stubGlobal('navigator', { permissions: { query: () => ask() }, mediaDevices: { getUserMedia: vi.fn(async () => {
     const next = answers.shift()
     if (next === 'wait') await new Promise<void>((resolve) => { answer = resolve })
     else if (next && next !== 'dead') throw next
@@ -122,6 +124,37 @@ it.each([
   await vi.advanceTimersByTimeAsync(30_000)
   expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledTimes(asked)
   expect(onLost).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: expect.stringMatching(/^(NotAllowed|Security)Error$/) }))
+})
+
+it('is not asked for again when nobody can say whether it still may be used', async () => {
+  ask = async () => { throw refused('SecurityError') }
+  tracks[0]!.lose()
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledOnce()
+  expect(onLost).toHaveBeenCalledOnce()
+})
+
+it('says so when the browser never says whether it still may be used', async () => {
+  ask = () => new Promise(() => {})
+  tracks[0]!.lose()
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledOnce()
+  expect(onLost).toHaveBeenCalledOnce()
+})
+
+it.each([
+  ['voice chat ended', () => microphone.stop()],
+  ['the try was given up', () => {}]
+])('does not touch the device when its permission is confirmed after %s', async (_what, meanwhile) => {
+  const later: Array<() => void> = []
+  ask = () => new Promise((resolve) => { later.push(() => resolve({ state: 'granted' })) })
+  tracks[0]!.lose()
+  await vi.advanceTimersByTimeAsync(0)
+  meanwhile()
+  await vi.advanceTimersByTimeAsync(60_000)
+  for (const confirm of later) confirm()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledOnce()
 })
 
 it.each([

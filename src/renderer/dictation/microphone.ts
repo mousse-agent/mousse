@@ -72,18 +72,23 @@ const MICROPHONE_OPEN_MS = 3_000
 
 const isRefused = (error: unknown): boolean => ['NotAllowedError', 'SecurityError'].includes((error as Partial<Error> | null)?.name ?? '')
 
-/** Throws when the microphone would have to be asked for again: its permission was taken back while it was open. */
-async function stillAllowed(): Promise<void> {
-  const permission = await navigator.permissions?.query({ name: 'microphone' as PermissionName }).catch(() => undefined)
-  if (permission && permission.state !== 'granted') throw new DOMException('The microphone may no longer be used', 'NotAllowedError')
-}
-
-/** A microphone that sounds now. One that is dead, or comes too late, is closed and counts as a failure. */
-async function openSoon(open: () => Promise<MediaStream>): Promise<MediaStream> {
-  const opening = open()
+/**
+ * Opens a microphone that went away, as `open` did, while it still may be used: a permission that was taken back is not
+ * asked for again. One that is dead, or comes too late, is closed and counts as a failure. `wanted` turns false when voice
+ * chat ends, and then no device is touched.
+ */
+async function openAgain(open: () => Promise<MediaStream>, wanted: () => boolean): Promise<MediaStream> {
+  let waited = true
+  const opening = (async (): Promise<MediaStream | null> => {
+    const permission = await navigator.permissions?.query({ name: 'microphone' as PermissionName })
+    if (!waited || !wanted()) return null
+    if (permission && permission.state !== 'granted') throw new DOMException('The microphone may no longer be used', 'NotAllowedError')
+    return open()
+  })()
   const stream = await Promise.race([opening, delay(MICROPHONE_OPEN_MS).then(() => null)])
   if (stream?.getAudioTracks()[0]?.readyState === 'live') return stream
-  void opening.then(stopTracks, () => undefined)
+  waited = false
+  void opening.then((late) => { if (late) stopTracks(late) }, () => undefined)
   throw new DOMException('The microphone did not open', 'NotReadableError')
 }
 
@@ -215,8 +220,7 @@ export async function openMicrophone({ reduceNoise, isolateVoice = false, browse
         if (wait) await delay(wait)
         if (stopped) return
         try {
-          await stillAllowed()
-          const next = await openSoon(open)
+          const next = await openAgain(open, () => !stopped)
           if (stopped) return stopTracks(next)
           enableTracks(next, enabled)
           source.disconnect()
