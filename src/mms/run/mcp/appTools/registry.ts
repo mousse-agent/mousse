@@ -483,6 +483,13 @@ function notLive(message: string): McpToolError {
   return new McpToolError('mousse_caller_not_live', message)
 }
 
+/** The question a call that asks first shows the person. */
+function approvalPromptOf(tool: MousseTool, args: Record<string, unknown>, caller: McpCaller): string {
+  return (typeof tool.approvalPrompt === 'function' ? tool.approvalPrompt(args, caller) : tool.approvalPrompt) ?? (tool.name === 'thread_return'
+    ? "Allow Mousse to hand this fork's work back to the thread it was forked from?"
+    : 'Allow this Mousse tool to change files in this workspace?')
+}
+
 /** A tool as a personal bot's thread reads it: its `botDescription`, `botInputSchema` and `botClass` where it has them. */
 function asBotTool(tool: MousseTool): MousseTool {
   return tool.botDescription || tool.botInputSchema || tool.botClass
@@ -1478,9 +1485,11 @@ export class ToolRegistry {
     // A tool that changes the workspace or settings asks first unless the run's permission mode allows this variant of
     // the call; a rejection ends the call before its handler runs and writes no ledger row.
     const ask = compiled.askFirst(args)
+    let allowed: string | undefined
     if (ask) {
       trace.reach('approval')
-      const refusal = await this.askFirst(tool, caller, request.signal, args, ask, request.helper)
+      allowed = approvalPromptOf(tool, args, caller)
+      const refusal = await this.askFirst(tool, caller, request.signal, args, ask, allowed, request.helper)
       if (refusal) return refusal
       // Asking took time: a bot's grant may have narrowed while the person answered. The call runs only under what holds
       // now, never the authority it had when it asked.
@@ -1490,7 +1499,7 @@ export class ToolRegistry {
       scope = still.scope
     }
     trace.reach('handler')
-    const ctx: ToolCallContext = { caller, turn, toolCallId: request.toolCallId, signal: request.signal, transport: 'mcp', ...(scope ? { scope } : {}) }
+    const ctx: ToolCallContext = { caller, turn, toolCallId: request.toolCallId, signal: request.signal, transport: 'mcp', ...(scope ? { scope } : {}), ...(allowed !== undefined ? { allowed } : {}) }
     const ledger = this.options.toolLedger?.(active)
     const ledgerId = ledger?.start({ type: 'toolCall', id: ctx.toolCallId, name, arguments: args } as ToolCall)
     // A bot's call runs now: its activation counts it here, once (`BotAuthority.callRuns`).
@@ -1770,7 +1779,7 @@ export class ToolRegistry {
    * A call that asks first (`CompiledTool.askFirst`): the outcome it gets instead of running, or null when the person
    * allowed it once. An owner that cannot ask rejects, and so does a run nobody answers: nothing runs unapproved.
    */
-  private async askFirst(tool: MousseTool, caller: McpCaller, signal: AbortSignal, args: Record<string, unknown>, ask: AskFirst, helper?: McpCallRequest['helper']): Promise<ToolOutcome | null> {
+  private async askFirst(tool: MousseTool, caller: McpCaller, signal: AbortSignal, args: Record<string, unknown>, ask: AskFirst, prompt: string, helper?: McpCallRequest['helper']): Promise<ToolOutcome | null> {
     const { needs } = ask
     // A run nobody answers (`approvals: 'never'`) is refused at once rather than waiting for a person.
     if (ask.unattended) return refused('needs_person', APPROVALS_REFUSED_MESSAGE)
@@ -1782,9 +1791,7 @@ export class ToolRegistry {
         caller.threadId,
         [{
           id: 'permission',
-          prompt: (typeof tool.approvalPrompt === 'function' ? tool.approvalPrompt(args, caller) : tool.approvalPrompt) ?? (tool.name === 'thread_return'
-            ? "Allow Mousse to hand this fork's work back to the thread it was forked from?"
-            : 'Allow this Mousse tool to change files in this workspace?'),
+          prompt,
           options: [{ id: 'allow', label: 'Allow once' }, { id: 'reject', label: 'Reject' }]
         }],
         {
@@ -1798,8 +1805,8 @@ export class ToolRegistry {
             ...(helper?.kind === 'helper' ? { helper: { agentId: helper.agentId } } : {}),
             // A call that needs Full access to run unasked is the person's alone: no agent answers it for them.
             ...(needs === 'full' ? { reason: 'Only you can allow this: it needs Full access to run without asking.' } : {}),
-            // A call that asks every time (`asksEveryCall`) is the person's alone, in every mode.
-            ...(needs === 'always' ? { reason: 'Only you can allow this: Mousse asks you every time.' } : {})
+            // A call that asks in every mode is the person's alone; `asksEveryCall` asks again next time too.
+            ...(needs === 'always' ? { reason: tool.asksEveryCall ? 'Only you can allow this: Mousse asks you every time.' : 'Only you can allow this.' } : {})
           }
         }
       )

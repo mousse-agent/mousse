@@ -77,6 +77,7 @@ const OVENS = 'Oven three is free on Monday.'
 /** One pixel, a whole PNG. */
 const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
 const TWO_MESSAGES = 'BENCH_TWO_MESSAGES'
+const ASK_TRIGGER = 'BENCH_ASK_BOT'
 const model = new ModelStandin(option['split-reply'] ? {
   toolName: 'bench_note',
   toolArgs: { note: 'solo-group-note' },
@@ -85,13 +86,21 @@ const model = new ModelStandin(option['split-reply'] ? {
   more: [{ toolName: 'bench_send', toolArgs: { note: SENT_NOTE }, toolTrigger: SEND_TRIGGER, engineReply: WAITS }],
   oneShotReply: (text) => `Bench reply: ${text.replace(/\s+/g, ' ').trim().slice(0, 80)}`
 } : {
-  oneShotReply: (text) => text.includes(TWO_MESSAGES) ? 'First half.\n[NEXT MESSAGE]\nSecond half.' : `Bench reply: ${text.replace(/\s+/g, ' ').trim().slice(0, 80)}`
+  // The first bot asks the second by its tag. The second, asked with those words, tags the first one back.
+  oneShotReply: (text) => text.includes(ASK_TRIGGER) ? `Over to <@${asking.other}>` : text.includes('Over to @') ? `Back to <@${botId}>`
+    : text.includes(TWO_MESSAGES) ? 'First half.\n[NEXT MESSAGE]\nSecond half.' : `Bench reply: ${text.replace(/\s+/g, ' ').trim().slice(0, 80)}`
 })
 
 let desktop, groupId, botId, botChannel
 /** Whether the Groups client the app ships can carry files. If it can, a step that finds none has failed. */
 let clientFiles
-const carriesFiles = async (device) => (await device.ready).capabilities.includes('groups.files.begin')
+/** The same for bots that ask each other. `other`: the bot that is asked. */
+const asking = { offered: false, other: '' }
+const reads = async (device) => {
+  const { capabilities } = await device.ready
+  clientFiles = capabilities.includes('groups.files.begin')
+  asking.offered = capabilities.includes('groups.bots.asks')
+}
 // Only with `includeMeta` does the client say which messages a bot wrote.
 const botSaid = async () => (await desktop.request('groups.open', { groupId, channelId: botChannel, includeMeta: true })).messages.filter((m) => m.botId === botId).map((m) => m.text)
 const picture = (name) => desktop?.picture(join(out, name + '.png'))
@@ -168,6 +177,23 @@ async function connectModel() {
   return choices
 }
 
+/** Adds the person's bot of that name to the open channel through the app's sheet, for everyone to ask. Gives its ID there. */
+async function addForEveryone(name) {
+  if (!(await desktop.has('Add a bot'))) await desktop.click('Channel info')
+  await desktop.click('Add a bot')
+  await desktop.click('Add my bot')
+  await desktop.click('Your bot')
+  await press('option', name)
+  await until('its choices are there', 20_000, async () => /Answer questions/.test(await dialog()) || undefined)
+  await desktop.js(`document.querySelector('[role=radiogroup][aria-label="Answer questions"]').scrollIntoView({ block: 'center' })`)
+  await press('radio', 'Everyone', '[role=radiogroup][aria-label="Answer questions"]')
+  const outcome = await confirmed(`Add ${name}`)
+  if (outcome !== 'closed') await desktop.click('Close')
+  const added = (await desktop.request('groups.info', { groupId })).bots.filter((b) => b.name === name)
+  must(added.length === 1, `expected 1 ${name}, saw ${added.length}`)
+  return added[0].botId
+}
+
 function sealedCount(groupsFolder) {
   const dir = join(groupsFolder, 'responders')
   if (!existsSync(dir)) return 0
@@ -186,7 +212,7 @@ async function runDefaultScenario() {
   const SAM_Q = 'Sam is not allowed to ask.'
   const JO_Q_DOWN = 'Question while keyring is unavailable.'
   const JO_Q_BACK = 'Second allowed question after recovery.'
-  let minaGroups, designId
+  let minaGroups, designId, pick
 
   await check('start server, keyring, loopback model and Group', async () => {
     await model.start()
@@ -204,7 +230,7 @@ async function runDefaultScenario() {
     await server.start()
     const mina = new NativeDevice({ binary: client, folder: minaGroups })
     try {
-      clientFiles = await carriesFiles(mina)
+      await reads(mina)
       const info = await mina.group(GROUP)
       groupId = info.groupId
       const { members } = await mina.request('groups.info', { groupId })
@@ -222,7 +248,7 @@ async function runDefaultScenario() {
   }, { stops: true })
 
   await check('add personal bot through the real sheet and confirm keyring-backed responder start', async () => {
-    const pick = await connectModel()
+    pick = await connectModel()
     await desktop.request('bots.create', {
       look: { colour: 'teal', accessory: 'glasses' },
       name: BOT,
@@ -382,6 +408,30 @@ async function runDefaultScenario() {
     return seen
   })
 
+  const OTHER = 'Oven helper'
+  if (!asking.offered) console.log('skipped  a bot that asks another: the Groups client passes no such question on yet')
+  else await check('a bot asks another by its tag: each answers once, and it ends when it comes back', async () => {
+    await desktop.request('bots.create', { look: { colour: 'teal', accessory: 'glasses' }, name: OTHER, description: 'Knows the ovens.', clientRequestId: id(), slots: { talk: pick } })
+    await desktop.openChannel(GROUP, 'design')
+    asking.other = await addForEveryone(OTHER)
+    await sleep(1500)
+    const messages = () => as(GROUP, 'jo', async ({ ask }) => (await ask('groups.open', { channelId: designId, includeMeta: true })).messages)
+    const last = (await messages()).at(-1).sequence
+    const since = async () => (await messages()).filter((m) => BigInt(m.sequence) > BigInt(last) && m.botId).map((m) => [m.botId === botId ? BOT : OTHER, m.text])
+    model.resetStats()
+    await as(GROUP, 'jo', ({ ask }) => ask('groups.send', { channelId: designId, clientMessageId: id(), text: `@${BOT} ${ASK_TRIGGER}`, mentions: [botId] }))
+    await until('both bots answer', 60_000, async () => (await since()).length >= 2 || undefined)
+    await sleep(8000)
+    const said = JSON.stringify(await since())
+    must(said === JSON.stringify([[BOT, `Over to @${OTHER}`], [OTHER, `Back to @${BOT}`]]), `the bots said ${said}`)
+    must(model.stats.total === 2, `the models were asked ${model.stats.total} times`)
+    // A name alone, also one after an @, asks nobody.
+    await as(GROUP, 'jo', ({ ask }) => ask('groups.send', { channelId: designId, clientMessageId: id(), text: `@${OTHER} is only named here`, mentions: [] }))
+    await sleep(5000)
+    must((await since()).length === 2 && model.stats.total === 2, 'a name alone started a bot')
+    await picture('bot-asks-bot')
+  })
+
   if (!clientFiles) return console.log('skipped  files that people send with a question: the Groups client carries none yet')
   const FILES = [['oven.png', 'image/png', PIXEL], ['ovens.txt', 'text/plain', Buffer.from(OVENS)]]
   const asksWithFiles = (who, words) => as(GROUP, who, async ({ ask, upload }) => ask('groups.send', {
@@ -453,7 +503,7 @@ async function runSplitReplyScenario() {
     await server.start()
     const mina = new NativeDevice({ binary: client, folder: minaGroups })
     try {
-      clientFiles = await carriesFiles(mina)
+      await reads(mina)
       const info = await mina.group(GROUP)
       groupId = info.groupId
       generalId = info.channels.find((c) => c.name === 'general').channelId
@@ -501,20 +551,7 @@ async function runSplitReplyScenario() {
     })
     priorPrivateSeq = (beforePrivate.messages ?? []).reduce((max, m) => Math.max(max, m.seq ?? 0), 0)
 
-    await desktop.click('Channel info')
-    await desktop.click('Add a bot')
-    await desktop.click('Add my bot')
-    await desktop.click('Your bot')
-    await press('option', BOT)
-    await until('its choices are there', 20_000, async () => /Answer questions/.test(await dialog()) || undefined)
-    await desktop.js(`document.querySelector('[role=radiogroup][aria-label="Answer questions"]').scrollIntoView({ block: 'center' })`)
-    await press('radio', 'Everyone', '[role=radiogroup][aria-label="Answer questions"]')
-    const outcome = await confirmed(`Add ${BOT}`)
-    if (outcome !== 'closed') await desktop.click('Close')
-    const info = await desktop.request('groups.info', { groupId })
-    const added = info.bots.filter((b) => b.name === BOT)
-    must(added.length === 1, `expected 1 ${BOT}, saw ${added.length}`)
-    botId = added[0].botId
+    botId = await addForEveryone(BOT)
     await sleep(1500)
     assertKeyringAccepted()
 
