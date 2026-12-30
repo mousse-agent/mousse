@@ -14,6 +14,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A new thread now keeps the info card closed when it was closed in the thread you came from.
 - In a bot's chat, clicking text you quoted in your message now takes you to those exact words and blinks them, even when the same words appear many times.
 - In a bot's chat, clicking a reply to an older message no longer leaves that message off the screen.
+- Opening something on another computer right after the two connect no longer fails once with "offline".
 - Agents now check your saved secrets when they need a service like PostHog, instead of stopping at its sign-in page.
 - When an agent needs one of your saved secrets, it asks you once and then uses it. Before, it failed twice before asking, and a name in small letters didn't work.
 - Groups no longer stall on "server is busy" when you open many channels at once, and Add your bot no longer spins.
