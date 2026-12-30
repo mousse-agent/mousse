@@ -37,7 +37,6 @@ const ENTRY_POINTS = [
   'tests/fixtures/native-tabs/background.ts',
   'tests/fixtures/native-tabs/browsing.ts',
   'tests/fixtures/native-tabs/composer.ts',
-  'tests/fixtures/native-tabs/exit.ts',
   'tests/fixtures/native-tabs/firstPicture.ts',
   'tests/fixtures/native-tabs/focus.ts',
   'tests/fixtures/native-tabs/guards.ts',
@@ -115,8 +114,7 @@ const COMPUTED_LAUNCHES: Record<string, Array<{ starts: string; how: string }>> 
   'tests/renderer/mermaid-size-electron.test.ts': [{ starts: 'tests/fixtures/mermaid-size/main.ts', how: 'esbuild bundle of tests/fixtures/mermaid-size/main.ts in a temporary folder' }],
   'tests/windowZoom-electron.test.ts': [{ starts: 'tests/fixtures/window-zoom/main.ts', how: 'esbuild bundle of tests/fixtures/window-zoom/main.ts in a temporary folder' }],
   'tests/nativeTabs-electron.test.ts': [
-    { starts: 'tests/fixtures/native-tabs/main.ts', how: 'esbuild bundle of native-tabs/main.ts, host.ts, browsing.ts, phoneView.ts, firstPicture.ts, exit.ts, focus.ts or guards.ts in a temporary folder' },
-    { starts: 'tests/fixtures/native-tabs/background.ts', how: 'esbuild bundle of the windowless native tab host' },
+    { starts: 'tests/fixtures/native-tabs/main.ts', how: 'esbuild bundle of native-tabs/main.ts, host.ts, browsing.ts, phoneView.ts, firstPicture.ts, focus.ts or guards.ts in a temporary folder' },
     { starts: 'tests/fixtures/native-tabs/input.ts', how: 'esbuild bundle for native input and focus checks' },
     { starts: 'tests/fixtures/native-tabs/composer.ts', how: 'esbuild bundle on a private Xvfb display' },
     { starts: 'tests/fixtures/native-tabs/takeover.ts', how: 'esbuild bundle on a private Xvfb display' },
