@@ -214,6 +214,29 @@ it.each([['an error', 'access_denied'], ['a pass', 'pass_required']])('leaves %s
   expect(client.asked()).toEqual([other, groupId, ...(code === 'pass_required' ? [groupId] : [])])
 })
 
+it.each(['an error', 'a pass that is needed'])('asks for the others before what was asked later, after %s', async (what) => {
+  const { client, groups, before, ask } = await busy()
+  const pass = what !== 'an error'
+  groups.setPassBroker(vi.fn(async () => undefined))
+  const first = ask()
+  void first.catch(() => undefined)
+  const rest = [ask(), ask()]
+  const later = groups.managed('groups.rights.save', { groupId })
+  await client.reply({ result: { groupId: other, methods: [] } })
+  await before
+  if (pass) client.stdout.emit('data', Buffer.from(jsonFrame({ ev: 'pass.needed', purpose: 'open', groupId, spaceId: 'd'.repeat(32) })))
+  await client.reply({ error: pass ? 'pass_required' : 'unavailable' })
+  await client.reply(offer('rest'))
+  expect(await Promise.all(rest)).toEqual([offer('rest').result, offer('rest').result])
+  await client.reply({ result: {} })
+  await later
+  // The first one asks again once it has its pass, as it did alone.
+  if (pass) await client.reply(offer('first'))
+  if (pass) expect(await first).toMatchObject({ methods: ['first'] })
+  else await expect(first).rejects.toMatchObject({ code: 'unavailable' })
+  expect(client.sent.slice(2).map(({ op }) => op)).toEqual(['groups.features', 'groups.features', 'groups.rights.save', ...(pass ? ['groups.features'] : [])])
+})
+
 it('lets nobody back in who might not have it when it was asked', async () => {
   const { client, before, ask } = await busy()
   let allowed = false
