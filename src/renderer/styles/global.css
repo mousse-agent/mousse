@@ -285,6 +285,10 @@ html[data-theme='light'] {
 .an-message-list .turn-work + .turn-answer {
   margin-top: var(--space-16);
 }
+/* "Model changed", above the turn's work line. */
+.an-message-list .turn-model-switch {
+  margin-bottom: var(--space-16);
+}
 /* A turn's folded work (a Collapse in its column, message-list.tsx) takes the column's gap (12px) inside its clip,
    so the gap closes with the rows instead of snapping shut when the fold unmounts. */
 .an-message-list .turn-answer > .ui-collapse:not(:first-child) {

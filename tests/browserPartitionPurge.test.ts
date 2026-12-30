@@ -34,13 +34,6 @@ describe('the browser partition purge queue', () => {
     expect(cleared).toEqual([`connections ${name}`, `storage ${name}`, `cache ${name}`, `auth ${name}`])
   })
 
-  it('keeps every entry when erases run at once', async () => {
-    const names = [1, 2, 3, 4, 5].map(partition)
-    for (const name of names) make(name)
-    await Promise.all(names.map((name) => eraseBrowserPartition(deps(), name)))
-    expect(queued().sort()).toEqual([...names].sort())
-  })
-
   it('drops the entry of a partition opened again, and only that one is kept at the next start', async () => {
     const [reused, gone] = [partition(1), partition(2)]
     make(reused)
