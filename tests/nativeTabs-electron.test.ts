@@ -5,10 +5,14 @@ import { join } from 'node:path'
 import electron from 'electron'
 import { build } from 'esbuild'
 import { expect, it, vi } from 'vitest'
+import { STALE_PAGE_SCALE_FEATURE } from '../src/shared/chromiumSwitches'
 import { OFF_THE_DESKTOP } from './support/offTheDesktop'
 
+/** What the app itself starts with (`src/main/index.ts`). */
+const AS_THE_APP = `--disable-features=${STALE_PAGE_SCALE_FEATURE}`
+
 /** Bundles a fixture and runs it in real Electron once per phase. */
-async function runFixture(entry: string, phases: string[], timeout = 15000): Promise<void> {
+async function runFixture(entry: string, phases: string[], timeout = 15000, extra: string[] = []): Promise<void> {
   const directory = mkdtempSync(join(tmpdir(), 'mousse-native-tabs-'))
   try {
     const outfile = join(directory, 'main.cjs')
@@ -16,7 +20,7 @@ async function runFixture(entry: string, phases: string[], timeout = 15000): Pro
     const env: NodeJS.ProcessEnv = { ...process.env, TEST_BROWSER_HOME: directory }
     delete env.ELECTRON_RUN_AS_NODE
     for (const phase of phases) {
-      const run = spawnSync(electron as unknown as string, [outfile, phase, ...OFF_THE_DESKTOP], { env, timeout, killSignal: 'SIGKILL', encoding: 'utf8' })
+      const run = spawnSync(electron as unknown as string, [outfile, phase, ...OFF_THE_DESKTOP, AS_THE_APP, ...extra], { env, timeout, killSignal: 'SIGKILL', encoding: 'utf8' })
       // What it wrote, also when it was killed at the time limit.
       if (run.status !== 0) throw new Error(`${entry} ${phase}: ${run.error?.message ?? `exit ${run.status ?? run.signal}`}\n${run.stderr}`)
     }
@@ -222,7 +226,7 @@ const desktopInput = process.platform === 'linux' && ['Xvfb', 'xvfb-run', 'xauth
 function launchInXvfb(binary: string, outfile: string, env: NodeJS.ProcessEnv) {
   delete env.DISPLAY
   delete env.WAYLAND_DISPLAY
-  return spawn('xvfb-run', ['-a', binary, '--ozone-platform=x11', outfile], { env, timeout: 30000, killSignal: 'SIGTERM' })
+  return spawn('xvfb-run', ['-a', binary, '--ozone-platform=x11', AS_THE_APP, outfile], { env, timeout: 30000, killSignal: 'SIGTERM' })
 }
 
 it.skipIf(!desktopInput)('leaves the keyboard in the message box while an agent opens pages beside it', async () => {
@@ -385,7 +389,9 @@ it.skipIf(!desktopInput)('blocks the desktop page while the agent or another dev
 }, 45000)
 
 it('shows someone elsewhere the whole page and nothing else, and a tap lands where it was in the picture, wherever the tab is and whatever the page\'s size and zoom', async () => {
-  await runFixture('tests/fixtures/native-tabs/phoneView.ts', ['run'], 60000)
+  // The panel's screen has another scale than the hidden window, as on any Wayland desktop that is not at 1.
+  await runFixture('tests/fixtures/native-tabs/phoneView.ts', ['run'], 60000,
+    ['--screen-info={1280x900}{1280,0 1600x1125 devicePixelRatio=1.25}'])
 }, 75000)
 
 it('gives a picture of a page after its first ones were cancelled', async () => {

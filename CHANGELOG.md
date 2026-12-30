@@ -22,6 +22,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Bots in a Group can now ask each other for help by mentioning one another. A bot answers only if you may ask it yourself.
 - In a Group you just made, you can add your bots right away. Before, Add bot could stay missing until you opened the Group again.
 - When a computer doesn't let your phone in over the relay, the phone now says so instead of Offline.
+- On Linux screens not at 100% scale, agents now see the whole page in the side panel's browser, open lists included, and their clicks land where they aim. Before, clicks and typing could miss.
 - "Worked for" in a thread on your phone now leaves out the time it waited for you.
 - A Read-only device keeps the projects you ticked when you change it to Full or Off and back, in Settings, Devices. Before, it went back to all projects.
 - "Interrupted" and "Stopped" now show on the answer that was cut off, with the time it really worked.
