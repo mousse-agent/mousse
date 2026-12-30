@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Voice chat keeps hearing you when your microphone drops out and comes back. If it stays away, voice chat ends and says why. Before, it went on listening to nothing.
 - When your speakers drop out while a reply is read aloud, it now goes on where it stopped, or tells you when they stay away. Before, the reply stayed silent and never ended.
 - Bots now ask you one simple thing at a time. The rest waits above the message box, with a button to answer each.
 - A bot's own updates in its chat are now one quiet line each. Click a line to read the rest.
