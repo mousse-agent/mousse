@@ -10,7 +10,7 @@ import { PageChecks, pageSetting, type PageSetting } from '../pageChecks'
 import { WORK_WAIT_RULES, workWaitInput, workWaitRule, workReadiness, workWaitLine, parkedNeedsOwner, type WorkWaitLookups, type WorkWaitFacts, type WorkWaitReason } from './workWaiting'
 import { BOT_RELAY_OWNER_ONLY_TEXT, BOT_TURN_KINDS, turnRefusals, turnRights, type BotTurnRights } from './turnKinds'
 import { CHAT_REPLY_WAIT_MS, chatSideOf, fastNotice, hiddenChatActivity, noticeClass, unattendedChatTurn, type ChatSide } from './unattended'
-import { BOT_CHAT_ACTION_MS, BotActions, BotActionChanged, actionContinuation, removeHiddenArguments, botAsksFirst, maskedActionData, readableActionTitle, type ActionRow } from '../actions/BotActions'
+import { BOT_CHAT_ACTION_MS, BotActions, BotActionChanged, actionContinuation, removeHiddenArguments, botAsksFirst, maskedActionData, readableActionTitle, type ActionRow, type GroupStill } from '../actions/BotActions'
 import { callForBot, type BotMcp } from '../mcp/BotMcp'
 import { BotTellings } from '../chat/BotTellings'
 import { BotTypingHolds } from '../chat/typingHolds'
@@ -147,7 +147,7 @@ import { sandboxInstallCommand } from '../sandbox/install'
 import { BOT_RUNNER_FENCED, BOT_SANDBOX_DEFAULT, BOT_SANDBOX_RUNTIME_NAMES, botRunnerHeldRefusal, botSandboxAllowanceFor, botSandboxAllowanceOf, type BotSandboxAllowance, botSandboxCard, botSandboxNetworkWidens, botSandboxReasonText, botSandboxRefusal, botSandboxSystemLine, type BotSandboxCard, type BotSandboxLaunch, type BotSandboxLaunchAnswer, type BotSandboxNetwork, type BotSandboxPolicy, type BotSandboxReach, type BotSandboxForwarded, type BotSandboxSetting, type BotSandboxUnavailable, type BotSandboxView } from '../../../shared/bots/personal/sandbox'
 import type { BotCommandSandbox } from '../../../shared/bots/personal/authority'
 import { BOT_OFFERS_REPORTED, MAX_OFFERS_PER_TURN, MAX_OFFER_TO_CHARS, OFFER_ROW_PREFIX, RECENT_OFFERS_LISTED, RECENT_OFFERS_WINDOW_MS, RECENT_OFFER_ROWS_READ, isOffersTaken, isRunToken, offerMessageProblem, offerRowText, offerShownState, plainOfferName, type BotOfferCard, type BotOfferOutcome, type BotRecentOffer } from '../../../shared/bots/personal/offers'
-import { BOT_MESSAGE_KEY_PREFIX, isGroupTurn, isGroupTurnKey, BOT_MESSAGE_REPEAT_WINDOW_MS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddressName, botMessageInput, botMessageKey, botMessageRowId, botMessageRowText, botNamed, botNewsInput, botNewsKey, MAX_RELAY_NEWS_QUESTIONS, otherComputerNote, ownerBotMessageInput, type BotMessageSender, type BotOwnerBotMark, type BotRelayNews, type OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
+import { BOT_MESSAGE_KEY_PREFIX, groupTurnOf, isGroupTurn, isGroupTurnKey, BOT_MESSAGE_REPEAT_WINDOW_MS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddressName, botMessageInput, botMessageKey, botMessageRowId, botMessageRowText, botNamed, botNewsInput, botNewsKey, MAX_RELAY_NEWS_QUESTIONS, otherComputerNote, ownerBotMessageInput, type BotMessageSender, type BotOwnerBotMark, type BotRelayNews, type OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
 import { parseQualifiedId, qualifyId } from '../../../shared/threadRef'
 import { MAX_OUTBOX_TEXT_BYTES, MAX_OUTBOX_WAITING, MAX_REPLIES_PER_MESSAGE, OUTBOX_WAIT_MS, REACH_KNOWN_MS, REPLY_WINDOW_MS, BOT_CARRY_NOT_YET, hasUnknownTag, outboxTextBytes, taggedBotIds, taggedBots, taggedMessageInput, tagsName, withoutChips, type BotCarriedMessage, type BotCarryRefusal, type BotOutboxItem, type BotOutboxOutcome, type BotReachView, type BotReachableBot, type BotTagDelivery } from '../../../shared/bots/personal/botOutbox'
 import { OtherComputerBotRefusal, type OtherComputerBotMessage, type OtherComputersBotsPort } from '../../protocol/otherComputersBotsPort'
@@ -427,6 +427,11 @@ export class BotFileAccessRefusal extends BotEngineError {
 export interface BotEngineHost {
   /** The chat's quick-call budgets (`BOT_CHAT_CALL_MS`, `BOT_CHAT_TOOL_MS`) when not the defaults: tests only. */
   chatCallLimits?: Pick<ChatQuickCallsOptions, 'callMs' | 'turnMs'> & { actionMs?: number }
+  /**
+   * Whether the owner who asked in a chat Group may still ask that bot there and still is its only reader. Undefined when
+   * not; rejects when it can't be checked now.
+   */
+  groupStillAlone?(asked: NonNullable<ReturnType<typeof groupTurnOf>>): Promise<GroupStill | undefined>
   profileHome: string
   /** The notes the bot kept of chat Groups, deleted with it. */
   groupNotes?: { purge(botId: string): void }
@@ -828,6 +833,9 @@ const OWNER_PAUSED = 'owner_paused'
 /** What a Group turn is told of a call it may not make there. It never becomes a card in the owner's own chat. */
 export const BOT_GROUP_LACKS_TEXT = "You can't use this when you answer in a chat Group. Don't try it again: answer without it, and say what your owner can ask you in your own chat instead."
 
+/** What a Group turn is told of a call that waits for its owner's Send. The card, and later its result, are in the owner's own chat. */
+export const BOT_GROUP_HELD_TEXT = "Not sent yet: this call waits for your owner's Send on a card in your own chat with them. Its result goes there too, never to this Group. Say here in one short line that it waits for them in your own chat, without its details. Then end your turn."
+
 /** The owner's mention of the bot in a chat Group, as `GroupResponders` checked it (`BotEngine.answerInGroup`). */
 export interface GroupQuestion {
   botId: string
@@ -845,6 +853,8 @@ export interface GroupQuestion {
   instructions: string
   /** Only the owner reads the channel now. Whoever asks for the answer stops it (`signal`) when that changes. */
   alone: boolean
+  /** The Group and channel by name, for a card that asks the owner in their own chat. */
+  place?: string
   /** A stop of Mousse cut an earlier try off, which may have acted already. */
   again?: true
 }
@@ -1147,7 +1157,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       await this.host.mcp?.warm()
     },
     park: (row) => { if (!this.park(row, 'approval')) throw new Error('work ended') },
+    askedIn: row => this.groupQuestions.get(row.id)?.place,
+    group: row => {
+      if (!isGroupTurnKey(row.idempotencyKey)) return undefined
+      const asked = groupTurnOf(row.idempotencyKey)
+      return asked && this.host.groupStillAlone ? this.host.groupStillAlone(asked) : Promise.reject(new Error('the Group cannot be checked'))
+    },
     origin: row => {
+      // Only its owner's own question gets a turn in a Group (`answerInGroup`).
+      if (isGroupTurnKey(row.idempotencyKey)) return 'owner'
       // A chat turn's call: the owner's when their own message or tap started the turn.
       if (row.lane === 'chat') return memoryLaneOf(row) === 'chat' ? 'owner' : 'unattended'
       if (row.trigger.kind === 'schedule') return 'unattended'
@@ -1220,7 +1238,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     },
     // A held action's card carries the pictures and files the work attached for it (files_attach), so its owner sees them
     // before approving. Nothing is attached by itself.
-    post: (row, id, text) => this.chat.post({ id, botId: row.botId, author: 'bot', kind: 'notice', text, external: true, ...(id === `bm_asks_first_${row.botId}` ? { quiet: true as const } : { toolImages: true as const }), activationId: row.id, lane: row.lane, ...(row.trigger.kind === 'work' && row.trigger.replyTo ? { replyTo: row.trigger.replyTo } : {}) }),
+    post: (row, id, text) => this.chat.post({ id, botId: row.botId, author: 'bot', kind: 'notice', text, external: true, ...(id === `bm_asks_first_${row.botId}` ? { quiet: true as const } : { toolImages: true as const }), lane: row.lane,
+      // Of a Group's turn nothing else is in this chat, and what is linked to it is not shown (`ofGroup`).
+      ...(isGroupTurnKey(row.idempotencyKey) ? {} : { activationId: row.id }), ...(row.trigger.kind === 'work' && row.trigger.replyTo ? { replyTo: row.trigger.replyTo } : {}) }),
     sentAlone: () => this.scheduledCallChecks.clear(),
     settled: (row) => { this.pruneSelfCountedHolds(row.id); const action = this.actions.forWork(row.id); if (action?.card_json !== null) this.chat.republish(action!.message_id); this.changed({ botId: row.botId }); this.pumpLater(row.botId) },
     execute: async (row, target, args, action) => {
@@ -6824,7 +6844,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         maskMcpArguments: (args: Record<string, unknown>) => maskedActionData(args) as Record<string, unknown>,
         holdMcp: (tool: import('../../../shared/bots/personal/authority').BotMcpTool, args: Record<string, unknown>, toolCallId?: string, invocationId?: string) => {
           if (!this.mcpAsksFirstNow(row.botId, tool)) return undefined
-          if (group) return { text: BOT_GROUP_LACKS_TEXT, isError: true }
+          // In a Group only its owner reading alone can be asked, once and in their own chat.
+          if (group && (!this.groupQuestions.get(row.id)?.alone || !this.host.groupStillAlone)) return { text: BOT_GROUP_LACKS_TEXT, isError: true }
           if (row.lane === 'run' && row.trigger.kind !== 'work' && row.trigger.kind !== 'schedule') return { text: "A run started by hand can't wait for your owner. Say in your report what you would have sent.", isError: true }
           if (row.trigger.kind === 'schedule' && !this.host.schedules?.get(row.botId, row.trigger.scheduleId)) return { text: "This schedule has ended, so this can't wait for your owner. Say in your report what you would have sent.", isError: true }
           const existing = toolCallId && this.store.get('SELECT id FROM bot_actions WHERE call_key = ?', JSON.stringify([row.id, input.callDispatchId ?? input.dispatchId, toolCallId]))
@@ -6839,6 +6860,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           if (toolCallId && !input.countsAppCalls?.()) this.selfCountedHold(row.id, JSON.stringify([row.id, input.callDispatchId ?? input.dispatchId, toolCallId]), true)
           const outcome = this.actions.hold(row, input.callDispatchId ?? input.dispatchId, tool, args, toolCallId, invocationId)
           if (outcome instanceof Promise) return outcome
+          if (group && !outcome.isError && this.actions.forWork(row.id)?.status === 'open') return { text: BOT_GROUP_HELD_TEXT }
           // The turn ends: work waits for the answer holding no slot, and a chat turn ends done, its card left open.
           if (!outcome.isError && this.actions.forWork(row.id)?.status === 'open') { this.askedIn.set(row.id, input.mainN); if (row.lane === 'run') this.releaseParked(this.store.activation(row.id) ?? row, 'approval') }
           return outcome
@@ -15169,7 +15191,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       : settled?.status === 'uncertain' ? ": Mousse couldn't tell if it went through"
         : result.toolReportedError || card.toolReportedError ? ' was sent; the tool reported an error' : ' was not sent'
     this.chat.post({
-      id: `bm_${action.id}_result`, botId: action.bot_id, author: 'bot', kind: 'notice', external: true, activationId: origin.id, lane: 'chat',
+      id: `bm_${action.id}_result`, botId: action.bot_id, author: 'bot', kind: 'notice', external: true, ...(isGroupTurnKey(origin.idempotencyKey) ? {} : { activationId: origin.id }), lane: 'chat',
       text: `${what}${outcome}. ${this.botName(action.bot_id) ?? 'The bot'} can't follow up on it now.`
     })
   }

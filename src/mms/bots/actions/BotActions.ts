@@ -199,6 +199,7 @@ export function actionContinuation(action: Pick<ActionRow, 'status' | 'result_js
   if (forgotten) return `${line} The saved details of this outcome were removed.`
   return `${line}${['done', 'failed', 'withdrawn', 'expired'].includes(action.status) ? `\n${result?.text ?? 'Carry on without it.'}` : ''}`
 }
+export interface GroupStill { still(): boolean }
 interface Host {
   store: BotStore
   enabled(): boolean
@@ -207,6 +208,14 @@ interface Host {
   refresh(tool?: BotMcpTool, botId?: string): Promise<boolean | void>
   park(row: BotActivationRow): void
   origin(row: BotActivationRow): 'owner' | 'unattended' | undefined
+  /** Where the owner asked, when it was in a chat Group: named on the card. */
+  askedIn?(row: BotActivationRow): string | undefined
+  /**
+   * Only for a call held by a Group's turn: whether the owner may still ask there and still reads alone, as when it was
+   * held. Undefined when that is over; rejects when it can't be checked now. `still` says at any later moment whether
+   * what was checked holds.
+   */
+  group?(row: BotActivationRow): Promise<GroupStill | undefined> | undefined
   schema(tool: BotMcpTool): unknown
   binding(row: BotActivationRow, tool: BotMcpTool): unknown | undefined
   alone?(row: BotActivationRow, tool: BotMcpTool, place: Record<string, unknown> | undefined, args: Record<string, unknown>, dispatch: string): string | undefined
@@ -234,6 +243,7 @@ interface Host {
 const pending = new Set(['open', 'approved', 'running'])
 const outdatedText = (reason: string) => `This request changed since you made this call, so nothing was sent: ${reason}. Check the call against the request as it is now before you ask again.`
 export class BotActionChanged extends Error { constructor(message: string, readonly code = 'bot_action_changed') { super(message) } }
+const groupChanged = () => new BotActionChanged(botActionRefusalText('bot_action_group_changed'), 'bot_action_group_changed')
 const changed = () => new BotActionChanged('This changed since you saw it. Check it again before sending.')
 export class BotActions {
   private warming?: Promise<void>
@@ -246,6 +256,8 @@ export class BotActions {
    */
   private readonly retired = new Map<string, BotActionChanged>()
   private readonly answering = new Set<string>()
+  /** The Group checks of calls that are sending, read once more as the last thing before the server sees them. */
+  private readonly groups = new Map<string, GroupStill>()
   constructor(private readonly host: Host) {
     registerHeldCalls(host.store.db, {
       endWork: (id, to) => this.withdrawWork(id, to),
@@ -463,6 +475,7 @@ export class BotActions {
     const capped = !!exception && (Number(counts?.hour) >= BOT_ALONE_HOURLY_CALLS || Number(counts?.day) >= BOT_ALONE_DAILY_CALLS)
     const alone = exception && !capped
     const capNote = capped ? `${this.host.name(row.botId)} has used ${Number(counts?.hour) >= BOT_ALONE_HOURLY_CALLS ? `this action ${counts?.hour} times this hour` : `tools ${counts?.day} times today`}. Send this one too?` : undefined
+    const askedIn = this.host.askedIn?.(row)
     const id = `action_${randomUUID()}`
     const messageId = `bm_${id}`
     this.host.store.db.transaction(() => {
@@ -471,7 +484,7 @@ export class BotActions {
       this.host.store.run(`INSERT INTO bot_actions(id, call_key, bot_id, activation_id, lane, kind, target_json, exec_args,
         args_json, args_digest, binding_json, place_json, bot_note, card_json, status, message_id, expires_at, created_at, answered_at, answered_device)
         VALUES(?, ?, ?, ?, ?, 'mcp', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      id, callKey, row.botId, row.id, row.lane, JSON.stringify({ server: tool.server, tool: tool.tool }), exact, JSON.stringify(review.args), actionDigest(JSON.parse(exact)), JSON.stringify(binding), place ? JSON.stringify(place) : null, null, alone ? null : JSON.stringify({ hasHiddenValues: review.hasHiddenValues, title: capNote ?? readableActionTitle(tool.tool), actionTitle: readableActionTitle(tool.tool), serverName: tool.serverName, ...(read.length ? { read } : {}), ...(invocationId ? { invocationId } : {}) }), alone ? 'approved' : 'open', messageId,
+      id, callKey, row.botId, row.id, row.lane, JSON.stringify({ server: tool.server, tool: tool.tool }), exact, JSON.stringify(review.args), actionDigest(JSON.parse(exact)), JSON.stringify(binding), place ? JSON.stringify(place) : null, null, alone ? null : JSON.stringify({ hasHiddenValues: review.hasHiddenValues, title: capNote ?? readableActionTitle(tool.tool), actionTitle: readableActionTitle(tool.tool), serverName: tool.serverName, ...(askedIn ? { askedIn } : {}), ...(read.length ? { read } : {}), ...(invocationId ? { invocationId } : {}) }), alone ? 'approved' : 'open', messageId,
       // expires_at is retained for older settled rows; open rows have no deadline.
       '9999-12-31T23:59:59.999Z', this.host.store.now(), alone ? this.host.store.now() : null, alone ? exception : null)
       if (alone) return
@@ -556,6 +569,7 @@ export class BotActions {
     // Its request changed while it connected. From here on the server may have it, and a later change never undoes that.
     const late = this.outdated(action)
     if (late) throw new BotActionChanged(late, 'bot_action_binding_changed')
+    if (this.groups.get(id)?.still() === false) throw groupChanged()
     this.dispatched.add(id)
   }
   /** Admission may retire stale lifecycle state; it never approves or dispatches the call. */
@@ -601,6 +615,20 @@ export class BotActions {
     try { return await this.answerOnce(input) }
     finally { this.answering.delete(input.actionId) }
   }
+  /** Before a call from a Group's turn is approved: withdrawn when the Group changed, left open when that can't be checked now. */
+  private async askedStill(action: ActionRow): Promise<void> {
+    const row = this.host.store.activation(action.activation_id)
+    const check = row && this.host.group?.(row)
+    if (!check) return
+    const group = await check.catch(() => { throw new BotActionChanged(botActionRefusalText('bot_action_unreachable', { serverName: 'The Group' }), 'bot_action_unreachable') })
+    if (group) return
+    this.withdrawFromGroup(action.id)
+    throw groupChanged()
+  }
+  private withdrawFromGroup(id: string): void {
+    const action = this.get(id)
+    if (action && this.transition(id, action.status, 'withdrawn', { text: groupChanged().message }, 'bot_action_group_changed')) this.finish(action)
+  }
   /** Saves the answering device with the answer, inside its transaction and before the call moves on. */
   private answeredFrom(id: string, from: BotOwnerTurn | undefined): void {
     if (from) this.host.store.run("UPDATE bot_actions SET answered_from_json = ? WHERE id = ? AND status = 'open'", JSON.stringify({ node: from.node }), id)
@@ -612,6 +640,7 @@ export class BotActions {
         const service = JSON.parse(held.card_json ?? '{}').serverName ?? 'The service'
         throw new BotActionChanged(botActionRefusalText('bot_action_unreachable', { serverName: service }), 'bot_action_unreachable')
       }
+      if (held?.status === 'open' && held.args_digest === input.digest) await this.askedStill(held)
     }
     const action = this.checked(input, true)
     if (input.answer === 'not_now') {
@@ -634,6 +663,19 @@ export class BotActions {
   }
   private async runApproved(id: string, refresh = false): Promise<void> {
     if (refresh) await this.host.refresh()
+    const asked = this.get(id)
+    const from = asked && this.host.store.activation(asked.activation_id)
+    const check = asked?.status === 'approved' && from ? this.host.group?.(from) : undefined
+    if (check) {
+      const group = await check.catch(() => 'unknown' as const)
+      // It keeps waiting, as for a service that can't be reached: tried again later, or never sent once its time is over.
+      if (group === 'unknown') return this.expireDue()
+      if (!group) { if (this.get(id)?.status === 'approved') this.withdrawFromGroup(id); return }
+      return this.sendApproved(id, group)
+    }
+    return this.sendApproved(id)
+  }
+  private async sendApproved(id: string, group?: GroupStill): Promise<void> {
     this.withdrawDisabled()
     const action = this.get(id)
     if (!action || action.status !== 'approved') return
@@ -657,6 +699,7 @@ export class BotActions {
     // Separate autocommits: a restart can distinguish approved from a call that may have reached the server.
     if (!action.exec_args || !this.transition(id, 'approved', 'running')) return
     this.executing.add(id)
+    if (group) this.groups.set(id, group)
     try {
       const result = await this.host.execute(row, JSON.parse(action.target_json), JSON.parse(action.exec_args), action)
       // A transport failure can have happened after the server acted. Never promise that retrying is safe.
@@ -667,6 +710,7 @@ export class BotActions {
       this.executing.delete(id)
       this.dispatched.delete(id)
       this.retired.delete(id)
+      this.groups.delete(id)
     }
     if (action.card_json === null) this.host.sentAlone?.()
     this.finish(action)
