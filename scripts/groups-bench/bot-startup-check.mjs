@@ -311,7 +311,16 @@ async function runDefaultScenario() {
     return seen
   })
 
-  const botReplies = () => as(GROUP, 'jo', async ({ ask }) => (await ask('groups.open', { channelId: designId, includeMeta: true })).messages.filter((m) => m.botId === botId).length)
+  // Of the whole channel: a page has only the newest messages, so a new reply can push an old one out and leave the count as it was.
+  const botReplies = () => as(GROUP, 'jo', async ({ ask }) => {
+    let { messages } = await ask('groups.open', { channelId: designId, includeMeta: true })
+    const all = [...messages]
+    while (messages.length && messages[0].sequence !== '1') {
+      ;({ messages } = await ask('groups.history', { channelId: designId, before: messages[0].sequence, includeMeta: true }))
+      all.push(...messages)
+    }
+    return all.filter((m) => m.botId === botId).length
+  })
   let beforeDown = 0
 
   // The provider's key is sealed by the keyring, so Mousse does not start without one rather than run with half its settings.
