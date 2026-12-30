@@ -141,6 +141,8 @@ export interface BotTranscriptScroll {
   away: boolean
   /** A reply came while away: Go to latest says New message. */
   unseen: boolean
+  /** On its way to a message: nothing is drawn above the rows until it is over, which would carry the message away. */
+  landing: boolean
   /** The transcript's `onScroll`: whether the chat follows its end now, and whether the scroll went down. */
   onScroll(): { following: boolean; down: boolean }
   /** A bubble grew (a spring's frame): the end follows it while the chat follows, never past its start. */
@@ -156,6 +158,7 @@ export interface BotTranscriptScroll {
 export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | null>, options: Options): BotTranscriptScroll {
   const [away, setAway] = useState(false)
   const [unseen, setUnseen] = useState(false)
+  const [landing, setLanding] = useState(false)
   const botRef = useRef(options.botId)
   botRef.current = options.botId
   const state = useRef<State>({ mode: 'follow', landing: 0, smooth: false, followed: null, lastTop: 0, unseen: false, folding: 0, seen: { sent: 0 } })
@@ -166,6 +169,7 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
     const sync = () => {
       setAway(s.mode !== 'follow' && s.moving !== 'end')
       setUnseen(s.unseen)
+      setLanding(s.moving === 'landing')
     }
     const write = (element: HTMLElement, top: number) => {
       if (Math.abs(top - element.scrollTop) < 0.5) return
@@ -606,5 +610,5 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
     return () => { if (byBot.get(botId) === controller.handle) byBot.delete(botId) }
   }, [botId, controller])
 
-  return { away, unseen, onScroll: controller.onScroll, followEnd: controller.followEnd, toEnd: controller.toEnd, beginLanding: controller.beginLanding, endLanding: controller.endLanding }
+  return { away, unseen, landing, onScroll: controller.onScroll, followEnd: controller.followEnd, toEnd: controller.toEnd, beginLanding: controller.beginLanding, endLanding: controller.endLanding }
 }
