@@ -20,11 +20,11 @@ import {
 } from './ports'
 
 /**
- * Flipped to `true` in the pin-bump commit once `native/spaces-client/SPACES_COMMIT` includes
- * `mousse-spaces#261` (`groups.features { groupId, accountDevices: true }`). Never send the opt-in
- * field to older clients, which refuse it.
+ * Enabled now that `native/spaces-client/SPACES_COMMIT` includes `mousse-spaces#261`
+ * (`2036607d`, `groups.features { groupId, accountDevices: true }`). Never send the opt-in field to
+ * older clients, which refuse it.
  */
-export const GROUPS_FEATURES_ACCOUNT_DEVICES_OPT_IN = false
+export const GROUPS_FEATURES_ACCOUNT_DEVICES_OPT_IN = true
 
 const hasValidFeatureMethods = (reply: Record<string, unknown>): boolean =>
   Array.isArray(reply.methods) && reply.methods.every((item) => typeof item === 'string')

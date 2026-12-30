@@ -377,12 +377,12 @@ describe('GroupsAccountClient over GroupService groups.account', () => {
 })
 
 describe('readGroupAccountDevicesFeatures (mousse-spaces#261 opt-in)', () => {
-  it('keeps the opt-in off by default and sends no field to older clients while accepting old replies', async () => {
-    expect(GROUPS_FEATURES_ACCOUNT_DEVICES_OPT_IN).toBe(false)
+  it('defaults to opted in now that SPACES_COMMIT includes #261, and with optIn=false sends no field while accepting old replies', async () => {
+    expect(GROUPS_FEATURES_ACCOUNT_DEVICES_OPT_IN).toBe(true)
     const { groups, handshake, replyNext } = startService([...chatMethods, 'groups.features'])
     await handshake()
 
-    const call = readGroupAccountDevicesFeatures(groups, HANDLE)
+    const call = readGroupAccountDevicesFeatures(groups, HANDLE, false)
     const sent = await replyNext('groups.features', {
       result: { methods: ['groups.roles.list'], ownerTools: false, private: false }
     })
@@ -390,7 +390,7 @@ describe('readGroupAccountDevicesFeatures (mousse-spaces#261 opt-in)', () => {
     expect(Object.hasOwn(sent.input, 'accountDevices')).toBe(false)
     expect(await call).toEqual([])
 
-    const badMethods = readGroupAccountDevicesFeatures(groups, HANDLE)
+    const badMethods = readGroupAccountDevicesFeatures(groups, HANDLE, false)
     await replyNext('groups.features', { result: { methods: 'nope' } })
     await expect(badMethods).rejects.toMatchObject({ code: 'unavailable' })
 
