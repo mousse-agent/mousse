@@ -472,7 +472,7 @@ it('answers in general without touching its roster', async () => {
   const { botId } = await responders.save(change({ channelId: GENERAL }))
   group.mention(botId, ANN, 'hi', GENERAL)
   await settled()
-  expect(group.texts()).toEqual(['answer to hi'])
+  expect([...group.posted.values()]).toEqual([{ channelId: GENERAL, text: 'answer to hi', mentions: undefined }])
   expect(group.count('groups.channels.update')).toBe(0)
 })
 
@@ -2195,7 +2195,7 @@ it.each([
   mostAsked = undefined
   group.takesMany = takesMany
   const responders = open()
-  const { botId } = await crowd(responders)
+  const { botId, others } = await crowd(responders)
   let lose = true
   // The server has the message, and nobody hears so.
   group.after = (op) => {
@@ -2213,9 +2213,11 @@ it.each([
   responders.stop()
   open()
   await settled()
-  expect(replies().at(-1)!.mentions).toHaveLength(sent)
+  const words = `All of you: ${[...others.keys(), 0].map((i) => `@Bot ${i}`).join(' ')}`
+  const more = takesMany ? '' : '\n\n(8 of the bots named here were not asked: one message here can ask 32.)'
+  expect([...group.posted.values()]).toEqual([{ channelId: expect.any(String), text: words + more, mentions: others.slice(0, sent) }])
+  expect(replies().at(-1)).toMatchObject({ text: words + more, mentions: others.slice(0, sent) })
   expect(new Set(replies().map(({ opId }) => opId)).size).toBe(1)
-  expect(group.texts()).toHaveLength(1)
   expect(requests).toHaveLength(1)
 })
 
