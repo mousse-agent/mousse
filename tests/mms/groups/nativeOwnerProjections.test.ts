@@ -3,6 +3,7 @@ import { approvalHandlers, approvalMethods } from '../../../src/mms/groups/runti
 import { nativeRequestHandlers, requestMethods } from '../../../src/mms/groups/runtime/nativeRequests'
 import { PrivateSessions } from '../../../src/mms/groups/runtime/session'
 import { DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
+import { validPermissionInput } from '../../../src/mms/groups/validation'
 
 const groupId = '1'.repeat(32)
 const channelId = '2'.repeat(32)
@@ -183,4 +184,53 @@ it.each(['approval', 'confirmation'])('recovers a lost %s receipt only on explic
   expect(attempts).toBe(1)
   await expect(send()).resolves.toEqual(kind === 'approval' ? expect.objectContaining({ state: 'sent' }) : {})
   await expect(send(true)).rejects.toMatchObject({ code: 'id_conflict' })
+})
+
+it('reads oversized approval cards across list, decide, end and revise while keeping writer and shape checks', async () => {
+  const files = Array.from({ length: 11 }, (_, i) => ({ name: `file-${i}.txt`, bytes: i + 1, hiddenDetails: true as const }))
+  const longText = 'x'.repeat(4001)
+  const longEmoji = '😀'.repeat(4001)
+  const maxEmoji = '😀'.repeat(4000)
+
+  // List returns both an ordinary card and cards past the old 4,000-scalar and 10-file caps.
+  const normal = { ...card(), approvalId: '9'.repeat(32) }
+  const bigText = { ...card(), approvalId: 'a'.repeat(32), text: longText }
+  const bigEmoji = { ...card(), approvalId: 'b'.repeat(32), text: longEmoji }
+  const manyFiles = { ...card(), approvalId: 'c'.repeat(32), files }
+  const list = approvalHandlers(session(async () => ({ cards: [normal, bigText, bigEmoji, manyFiles], agreements: [] })))
+  expect((await list['groups.approvals.list']!({})).cards.map(c => c.approvalId))
+    .toEqual([normal.approvalId, bigText.approvalId, bigEmoji.approvalId, manyFiles.approvalId])
+
+  // Decide, end and revise reply readers accept cards past the old caps.
+  const large = { ...card(), text: longEmoji, files }
+  await expect(approvalHandlers(session(async () => ({ ...large, state: 'sent', sentAs: message.messageId, canToday: false })))
+    ['groups.approvals.decide']!(tap)).resolves.toMatchObject({ state: 'sent', text: longEmoji, files })
+  await expect(approvalHandlers(session(async () => ({ ...large, state: 'today', sentAs: message.messageId, canToday: false, until: Date.now() + 30_000 })))
+    ['groups.approvals.decide']!({ ...tap, decision: 'today' })).resolves.toMatchObject({ state: 'today', text: longEmoji, files })
+  await expect(approvalHandlers(session(async () => ({ ...large, state: 'rejected', canToday: false })))
+    ['groups.approvals.decide']!({ ...tap, decision: 'reject' })).resolves.toMatchObject({ state: 'rejected', text: longEmoji, files })
+  await expect(approvalHandlers(session(async () => ({ ...large, state: 'ended', sentAs: message.messageId, canToday: false, expires: 10, until: 9 })))
+    ['groups.approvals.end']!({ approvalId, opId: 'end' })).resolves.toMatchObject({ state: 'ended', text: longEmoji, files })
+  await expect(approvalHandlers(session(async () => ({ ...large, approvalId: 'd'.repeat(32), digest: 'b'.repeat(64) })))
+    ['groups.approvals.revise']!({ approvalId, opId: 'edit-src', digest, withoutOthersSource: true }))
+    .resolves.toMatchObject({ approvalId: 'd'.repeat(32), text: longEmoji, files })
+
+  // Malformed oversized cards are still refused.
+  for (const bad of [
+    { ...card(), text: longText + '\u202e' },
+    { ...card(), text: longText + '\ud800' },
+    { ...card(), files: [...files.slice(0, 10), { name: 'bad.txt', bytes: 0, hiddenDetails: true }] }
+  ]) {
+    await expect(approvalHandlers(session(async () => ({ cards: [normal, bad], agreements: [] })))
+      ['groups.approvals.list']!({})).rejects.toMatchObject({ code: 'cannot_check' })
+  }
+
+  // Writers stay capped at 4,000 Unicode scalars (8,000 UTF-16 units for emoji).
+  expect(validPermissionInput('groups.approvals.revise', { ...edit, text: maxEmoji })).toBe(true)
+  expect(validPermissionInput('groups.approvals.revise', { ...edit, text: longText })).toBe(false)
+  expect(validPermissionInput('groups.approvals.revise', { ...edit, text: longEmoji })).toBe(false)
+  const revise = approvalHandlers(session(async () => ({ ...card(), text: maxEmoji, approvalId: 'e'.repeat(32), digest: 'c'.repeat(64) })))['groups.approvals.revise']!
+  await expect(revise({ approvalId, opId: 'edit', digest, text: maxEmoji })).resolves.toMatchObject({ text: maxEmoji })
+  await expect(revise({ approvalId, opId: 'edit', digest, text: longText })).rejects.toMatchObject({ code: 'cannot_check' })
+  await expect(revise({ approvalId, opId: 'edit', digest, text: longEmoji })).rejects.toMatchObject({ code: 'cannot_check' })
 })
