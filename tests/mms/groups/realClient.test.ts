@@ -6,9 +6,9 @@ import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { GroupService } from '../../../src/mms/groups/GroupService'
 import { privateNativeMethods } from '../../../src/mms/groups/runtime/private'
-import { groupClientInstalled, provisionHostedProfile } from '../../../src/mms/groups/pipe'
+import { groupClientInstalled, groupClientSupportsUncapped, provisionHostedProfile } from '../../../src/mms/groups/pipe'
 import { GROUP_FILE_OPS } from '../../../src/shared/groupFiles'
-import { GROUP_BOT_METHODS, GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, GROUP_REACTION_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS, GROUP_TRUST_METHODS } from '../../../src/shared/groups'
+import { GROUP_BOT_METHODS, GROUP_CHAT_METHODS, GROUP_DEVICE_ABILITIES, GROUP_EDIT_METHODS, GROUP_REACTION_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS, GROUP_TRUST_METHODS } from '../../../src/shared/groups'
 
 // Source-only runs may omit the native build. The live job must exercise the
 // same staged executable the desktop app will resolve, even under Vitest.
@@ -282,6 +282,45 @@ describe.skipIf(!installed)('the staged mousse-spaces-client', () => {
       rmSync(watchHome, { recursive: true, force: true })
     }
   }, 30000)
+
+  it.skipIf(!installed || staged() !== withUncapped)(
+    'accepts the real client hello reply with abilities declared, parses watch uncapped, and keeps the pipe open',
+    async () => {
+      const abilitiesHome = mkdtempSync(join(tmpdir(), 'spaces-abilities-'))
+      provision(abilitiesHome)
+      expect(groupClientSupportsUncapped()).toBe(true)
+      const groups = new GroupService('abilities', abilitiesHome, vi.fn(), undefined, undefined, undefined, true, true)
+      try {
+        // Strict hello(value, true) accepts the real reply: exact {version, capabilities, abilities}, sorted and unique.
+        const listed = await groups.listed()
+        expect(listed).toHaveLength(countOf(withUncapped))
+        const session = (groups as unknown as {
+          session?: { over: boolean; declaredAbilities: ReadonlySet<string> }
+        }).session
+        expect(session).toBeDefined()
+        expect(session!.over).toBe(false)
+        expect([...session!.declaredAbilities]).toEqual([...GROUP_DEVICE_ABILITIES])
+
+        // WatchRequest uses deny_unknown_fields and parses before connect(). Nothing listens at 127.0.0.1:9,
+        // so a full uncapped watch ack is not reachable here, but a non-invalid_request refusal proves uncapped: true parsed.
+        const groupId = randomBytes(16).toString('hex')
+        const refused = await groups.watch({ groupId, channelIds: [randomBytes(16).toString('hex')] }, 'w', vi.fn()).then(
+          () => 'watched',
+          (error: { code?: string }) => error.code
+        )
+        expect(['access_denied', 'unavailable', 'trust_failed', 'limit']).toContain(refused)
+
+        // Still the exact same live client: pipe stayed open without restart.
+        await expect(groups.capabilities()).resolves.toContain('groups.watch')
+        expect((groups as unknown as { session?: unknown }).session).toBe(session)
+        expect(session!.over).toBe(false)
+      } finally {
+        await groups.close()
+        rmSync(abilitiesHome, { recursive: true, force: true })
+      }
+    },
+    30000
+  )
 })
 
 // A build of the previous pin (version 1 only), when one is at hand: MOUSSE_SPACES_V1_CLIENT names the executable.
