@@ -1490,7 +1490,7 @@ export class ToolRegistry {
       scope = still.scope
     }
     trace.reach('handler')
-    const ctx: ToolCallContext = { caller, turn, toolCallId: request.toolCallId, signal: request.signal, transport: 'mcp', ...(scope ? { scope } : {}) }
+    const ctx: ToolCallContext = { caller, turn, toolCallId: request.toolCallId, signal: request.signal, transport: 'mcp', ...(scope ? { scope } : {}), ...(ask ? { allowed: ask.needs } : {}) }
     const ledger = this.options.toolLedger?.(active)
     const ledgerId = ledger?.start({ type: 'toolCall', id: ctx.toolCallId, name, arguments: args } as ToolCall)
     // A bot's call runs now: its activation counts it here, once (`BotAuthority.callRuns`).
@@ -1798,8 +1798,8 @@ export class ToolRegistry {
             ...(helper?.kind === 'helper' ? { helper: { agentId: helper.agentId } } : {}),
             // A call that needs Full access to run unasked is the person's alone: no agent answers it for them.
             ...(needs === 'full' ? { reason: 'Only you can allow this: it needs Full access to run without asking.' } : {}),
-            // A call that asks every time (`asksEveryCall`) is the person's alone, in every mode.
-            ...(needs === 'always' ? { reason: 'Only you can allow this: Mousse asks you every time.' } : {})
+            // A call that asks in every mode is the person's alone; `asksEveryCall` asks again next time too.
+            ...(needs === 'always' ? { reason: tool.asksEveryCall ? 'Only you can allow this: Mousse asks you every time.' : 'Only you can allow this.' } : {})
           }
         }
       )
