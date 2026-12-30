@@ -95,6 +95,19 @@
       ],
       "claimedAt": "2026-12-30T06:39:13.978Z",
       "expiresAt": "2026-12-30T08:39:13.978Z"
+    },
+    {
+      "task": "workflow-steps-ask",
+      "session": "pc-0db3bc-50fc24",
+      "machine": "pc-0db3bc",
+      "branch": "workflow-steps-ask",
+      "paths": [
+        "src/mms/platform/MmsWorkflowAgents.ts",
+        "src/mms/agentDefinitions/runtimePolicy.ts",
+        "src/shared/agents/execution.ts"
+      ],
+      "claimedAt": "2026-12-30T07:04:40.906Z",
+      "expiresAt": "2026-12-30T09:04:40.906Z"
     }
   ]
 }
