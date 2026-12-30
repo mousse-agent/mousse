@@ -526,7 +526,7 @@ it('keeps a 40-mention message and its mentions on invalid_params refusal, and r
   outbox.add('c', message)
   await pass(0)
   expect(accepted.size).toBe(0)
-  expect(queue()[0]).toMatchObject({ state: 'failed', input: message })
+  expect(queue()[0]).toMatchObject({ state: 'failed', tooManyMentions: true, input: message })
   expect(queue()[0]!.maybe).toBeFalsy()
   expect(failedIn).toHaveBeenCalledWith('c', false)
 
@@ -534,9 +534,9 @@ it('keeps a 40-mention message and its mentions on invalid_params refusal, and r
   outbox.retry('c', 'id-1')
   await pass(0)
   expect(accepted.size).toBe(0)
-  expect(queue()[0]).toMatchObject({ state: 'failed', input: message })
+  expect(queue()[0]).toMatchObject({ state: 'failed', tooManyMentions: true, input: message })
 
-  // After recovery, Retry sends the exact same clientMessageId and 40 mentions once.
+  // After recovery, Retry sends the exact same clientMessageId and 40 mentions once and clears the reason.
   deliver = async (sent) => accept(sent)
   outbox.retry('c', 'id-1')
   await pass(0)
@@ -548,4 +548,14 @@ it('keeps a 40-mention message and its mentions on invalid_params refusal, and r
   ])
   expect(accepted.size).toBe(1)
   expect(queue()[0]).toMatchObject({ state: 'sent', messageId: 'server-id-1', sequence: '11', input: message })
+  expect(queue()[0]!.tooManyMentions).toBeUndefined()
+
+  // An invalid_params refusal at or under 32 mentions is not labelled as tooManyMentions.
+  deliver = async () => {
+    throw refuse('invalid_params')
+  }
+  outbox.add('c', { ...input(2, 'Fine'), mentions: forty.slice(0, 32) })
+  await pass(0)
+  expect(queue()[1]).toMatchObject({ state: 'failed' })
+  expect(queue()[1]!.tooManyMentions).toBeUndefined()
 })

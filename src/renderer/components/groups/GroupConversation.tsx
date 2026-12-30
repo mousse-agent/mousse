@@ -157,10 +157,17 @@ function MentionChips({
 }
 
 /** Under a message that could not be delivered. Until then only the clock in its bubble says it is on its way. */
-function NotSentLine({ maybe, tooManyFiles, onRetry, onRemove }: { maybe?: boolean; tooManyFiles?: boolean; onRetry(): void; onRemove(): void }) {
+function NotSentLine({ maybe, tooManyFiles, tooManyMentions, onRetry, onRemove }: { maybe?: boolean; tooManyFiles?: boolean; tooManyMentions?: boolean; onRetry(): void; onRemove(): void }) {
+  const label = tooManyFiles
+    ? 'Not sent: too many files in one message'
+    : tooManyMentions
+      ? `${maybe ? 'May not have been sent' : 'Not sent'}: mention up to ${GROUP_SEND_MENTIONS} bots`
+      : maybe
+        ? 'May not have been sent'
+        : 'Not sent'
   return (
     <p className="bot-not-sent" role="alert">
-      {tooManyFiles ? 'Not sent: too many files in one message' : maybe ? 'May not have been sent' : 'Not sent'} ·{' '}
+      {label} ·{' '}
       {!tooManyFiles && (
         <>
           <button type="button" title="Retrying never sends it twice" onClick={onRetry}>
@@ -322,6 +329,7 @@ function GroupMessageRow({
           <NotSentLine
             maybe={outgoing.maybe}
             tooManyFiles={outgoing.tooManyFiles}
+            tooManyMentions={outgoing.tooManyMentions}
             onRetry={() => chat.outbox.retry(chatKey, outgoing.input.clientMessageId)}
             onRemove={() => removeUnsent(chat, chatKey, outgoing.input.clientMessageId)}
           />
