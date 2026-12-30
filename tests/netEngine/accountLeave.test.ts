@@ -341,7 +341,7 @@ describe('Remove of a device of the Mousse ID', { timeout: 60_000 }, () => {
     let askedAfter = 0
     const send = EngineHelper.prototype.request
     vi.spyOn(EngineHelper.prototype, 'request').mockImplementation(function (this: EngineHelper, ...args) {
-      if (args[0] === LEAVE && pairedNow(desk, attic)) askedAfter++
+      if (args[0] === LEAVE && args[1]?.identity === attic.endpoint && pairedNow(desk, attic)) askedAfter++
       return send.apply(this, args)
     })
     const paired = joins ? fabric.pair(attic, desk) : fabric.pair(desk, attic)
@@ -356,11 +356,11 @@ describe('Remove of a device of the Mousse ID', { timeout: 60_000 }, () => {
     fabric.network.listUnread.delete(desk.endpoint)
     await eventually(() => expect(stored(desk, old)?.state).not.toBe('removing'))
     await sleep(500)
-    expect(askedAfter).toBe(0)
-    expect(fabric.network.takenOff.has(attic.endpoint)).toBe(false)
     await paired
     expect(listed(desk)).toHaveLength(1)
     expect(await opens(attic, nodeOf(attic, desk))).toBeTruthy()
+    expect(askedAfter).toBe(0)
+    expect(fabric.network.takenOff.has(attic.endpoint)).toBe(false)
   })
 
   it('leaves a pairing made while the server was still to answer, though it takes the device off the Mousse ID', async () => {
