@@ -28,13 +28,10 @@ export const CHALLENGE_BYTES = 32
 export const CHALLENGE_HEX = /^[0-9a-f]{64}$/
 export const FRESH_ENVELOPE_DOMAIN = 'mousse-plus-fresh-v1'
 const BASE64URL_NO_PAD_NON_EMPTY = /^[A-Za-z0-9_-]+$/
-const BASE64URL_NO_PAD_OPTIONAL = /^[A-Za-z0-9_-]*$/
 
 /** Decodes canonical base64url without padding; returns null on padding, wrong alphabet, or non-canonical bits. */
-export function decodeBase64UrlNoPad(value: string, allowEmpty = false): Buffer | null {
-  const pattern = allowEmpty ? BASE64URL_NO_PAD_OPTIONAL : BASE64URL_NO_PAD_NON_EMPTY
-  if (!pattern.test(value)) return null
-  if (value.length === 0) return Buffer.alloc(0)
+export function decodeBase64UrlNoPad(value: string): Buffer | null {
+  if (!BASE64URL_NO_PAD_NON_EMPTY.test(value)) return null
   const decoded = Buffer.from(value, 'base64url')
   return decoded.toString('base64url') === value ? decoded : null
 }
@@ -54,7 +51,7 @@ export type FreshEnvelopeBindingResult =
 /**
  * Verifies the desktop-side encoding and binding of a `mousse-plus-fresh-v1` proof (no signature check;
  * signature verification belongs to the Net helper and the Groups server):
- * - `freshEnvelope` and `list` are non-empty canonical base64url without padding (`chain` may be empty);
+ * - `freshEnvelope`, `list`, and each link of `chain` (may be empty array) are non-empty canonical base64url without padding;
  * - `freshEnvelope` is canonical CBOR `{ 1: recordBytes, 2: signature64 }`;
  * - `recordBytes` is canonical CBOR `{ 1: "mousse-plus-fresh-v1", 2: keyId(8), 3: challenge(32),
  *   4: listDigest(32), 5: issuedAt(uint), 6: endpoint(16) }`;
@@ -63,13 +60,13 @@ export type FreshEnvelopeBindingResult =
 export function verifyFreshEnvelopeBinding(input: {
   readonly freshEnvelope: string
   readonly list: string
-  readonly chain: string
+  readonly chain: readonly string[]
   readonly challenge: string
 }): FreshEnvelopeBindingResult {
-  const envelopeBytes = decodeBase64UrlNoPad(input.freshEnvelope, false)
-  const listBytes = decodeBase64UrlNoPad(input.list, false)
-  const chainBytes = decodeBase64UrlNoPad(input.chain, true)
-  if (!envelopeBytes || !listBytes || !chainBytes) {
+  const envelopeBytes = decodeBase64UrlNoPad(input.freshEnvelope)
+  const listBytes = decodeBase64UrlNoPad(input.list)
+  const chainValid = Array.isArray(input.chain) && input.chain.every((link) => typeof link === 'string' && decodeBase64UrlNoPad(link) !== null)
+  if (!envelopeBytes || !listBytes || !chainValid) {
     return { ok: false, reason: 'invalid_base64url' }
   }
   if (!CHALLENGE_HEX.test(input.challenge)) {
@@ -283,7 +280,7 @@ export type FirstLinkGateResult =
       readonly challenge: string
       readonly freshEnvelope: string
       readonly list: string
-      readonly chain: string
+      readonly chain: readonly string[]
       readonly notAfter: number
       readonly verifiedOnlineAt: number
       readonly account: string
@@ -553,7 +550,7 @@ export type RefreshEvaluationResult =
   | {
       readonly ok: true
       readonly list: string
-      readonly chain: string
+      readonly chain: readonly string[]
       readonly notAfter: number
       /** Advisory upper bound `not_after + 24 h`; server authority always wins. */
       readonly maxFreshUntil: number

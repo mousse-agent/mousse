@@ -72,8 +72,8 @@ export interface HelperFreshListOk extends HelperScope {
   readonly fresh: true
   /** Base64url without padding of the exact Plus list bytes; passed through unchanged. */
   readonly list: string
-  /** Base64url without padding of the exact Plus chain bytes; passed through unchanged. */
-  readonly chain: string
+  /** Base64url without padding of each Plus chain link (generation 1 first); passed through unchanged. */
+  readonly chain: readonly string[]
   readonly not_after: number
   readonly order: { readonly epoch: number; readonly sequence: number }
   readonly list_issued_at: number
@@ -104,8 +104,8 @@ export interface HelperRefreshListOk extends HelperScope {
   readonly state: 'ok'
   /** Base64url without padding of the exact Plus list bytes; passed through unchanged. */
   readonly list: string
-  /** Base64url without padding of the exact Plus chain bytes; passed through unchanged. */
-  readonly chain: string
+  /** Base64url without padding of each Plus chain link (generation 1 first); passed through unchanged. */
+  readonly chain: readonly string[]
   readonly not_after: number
   readonly order: { readonly epoch: number; readonly sequence: number }
   readonly list_issued_at: number
@@ -202,11 +202,17 @@ export type ProvisionalServerErrorCode =
   | 'fresh_proof_invalid'
   | 'current_list_needed'
   | 'ticket_unknown'
+  | 'tag_key_mismatch'
   | 'handoff_needed'
   | 'access_denied'
   | 'suspended'
   | 'revoked'
   | 'denied'
+  | 'unsupported'
+  | 'unreachable'
+  | 'invalid'
+  | 'storage_unavailable'
+  | 'id_conflict'
 
 export type ProvisionalRedeemReply =
   | {
@@ -235,12 +241,13 @@ export type ProvisionalRefreshReply =
     }
 
 /**
- * PROVISIONAL port for the unbuilt bundled Spaces client operations corresponding to wire actions:
- * `TicketChallenge`, `Login::DeviceTicket`, `RefreshAccountDevice`, `Login::AccountOpen`,
- * and rights re-read. Do NOT treat these method names as final client JSON op names.
+ * Internal port over the bundled Spaces client's `groups.account` operation (mousse-spaces#231,
+ * `docs/groups-account-devices-client.md` at `cd89ca01`). Method names stay internal and are never
+ * exposed to a renderer window.
  *
- * Encodings: `list`, `chain`, `binding`, and `envelope` are base64url without padding of the exact
- * Plus bytes (passed through unchanged). `groupId`, `memberId`, `ticketId`, and `challenge` stay lowercase hex.
+ * Encodings: `list`, each entry of `chain` (generation 1 first), `binding`, and `envelope` are
+ * base64url without padding of the exact Plus/Net bytes (passed through unchanged).
+ * `group`, `member`, `ticketId`, and `challenge` stay lowercase hex.
  */
 export interface AccountDevicesClientPort {
   requestTicketChallenge(input: {
@@ -255,26 +262,26 @@ export interface AccountDevicesClientPort {
     readonly secret: string
     /** Base64url without padding. */
     readonly list: string
-    /** Base64url without padding. */
-    readonly chain: string
+    /** Base64url without padding, generation 1 first. */
+    readonly chain: readonly string[]
     /** Base64url without padding. */
     readonly binding: string
-    /** Base64url without padding `mousse-plus-fresh-v1` proof. */
-    readonly envelope: string
+    /** Base64url without padding `mousse-plus-fresh-v1` proof; omitted on lost-reply retry. */
+    readonly envelope?: string
   }): Promise<ProvisionalRedeemReply>
   refreshAccountDevice(input: {
     readonly groupId: string
     /** Base64url without padding. */
     readonly list: string
-    /** Base64url without padding. */
-    readonly chain: string
+    /** Base64url without padding, generation 1 first. */
+    readonly chain: readonly string[]
   }): Promise<ProvisionalRefreshReply>
   openAccountDevice(input: {
     readonly groupId: string
     /** Base64url without padding. */
     readonly list: string
-    /** Base64url without padding. */
-    readonly chain: string
+    /** Base64url without padding, generation 1 first. */
+    readonly chain: readonly string[]
   }): Promise<ProvisionalRefreshReply>
   readMemberRights(input: { readonly groupId: string }): Promise<void>
 }
