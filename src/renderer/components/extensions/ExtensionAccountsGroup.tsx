@@ -2,18 +2,19 @@ import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } 
 import { checkGoogleKey } from '../../../shared/extensions/accountKeys'
 import type { ExtensionAccountRow, ExtensionAccountsSpec, ExtensionSettingContribution } from '../../../shared/extensions/types'
 import { ArrowUpRight, ChevronLeft, ExternalLink, Loader2, Plus } from '../../lib/icons'
-import { accountsKey, extensionErrorText, useExtensionsStore } from '../../stores/extensionsStore'
+import { accountsKey, extensionErrorText } from '../../stores/extensionsStore'
 import { RowMenu } from '../integrations/RowMenu'
 import { openExternalUrl } from '../pullRequestPanelLogic'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
+import { useComputerExtensions, useShownComputer } from './extensionComputers'
 
 /**
  * One try at a time to connect an account, named by this window. Cancelling ends it in the service as well, and
  * whatever a cancelled or replaced try still answers changes nothing here.
  */
 function useConnectAttempt(extensionId: string) {
-  const cancelConnect = useExtensionsStore((s) => s.cancelConnect)
+  const cancelConnect = useComputerExtensions((s) => s.cancelConnect)
   const [running, setRunning] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const current = useRef<string | null>(null)
@@ -56,11 +57,11 @@ export function ExtensionAccountsGroup({ extensionId, extensionName, setting }: 
   setting: ExtensionSettingContribution & { accounts: ExtensionAccountsSpec }
 }) {
   const key = setting.key
-  const view = useExtensionsStore((s) => s.accounts[accountsKey(extensionId, key)])
-  const loadAccounts = useExtensionsStore((s) => s.loadAccounts)
-  const setDefaultAccount = useExtensionsStore((s) => s.setDefaultAccount)
-  const removeAccount = useExtensionsStore((s) => s.removeAccount)
-  const signInWithGoogle = useExtensionsStore((s) => s.signInWithGoogle)
+  const view = useComputerExtensions((s) => s.accounts[accountsKey(extensionId, key)])
+  const loadAccounts = useComputerExtensions((s) => s.loadAccounts)
+  const setDefaultAccount = useComputerExtensions((s) => s.setDefaultAccount)
+  const removeAccount = useComputerExtensions((s) => s.removeAccount)
+  const signInWithGoogle = useComputerExtensions((s) => s.signInWithGoogle)
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState<string | null>(null)
   /** The open dialog: a new account, or the app-password account it reconnects. */
@@ -150,6 +151,7 @@ export function ConnectDialog({ extensionId, extensionName, settingKey, spec, em
   onClose: () => void
 }) {
   const attempt = useConnectAttempt(extensionId)
+  const { place, several } = useShownComputer()
   const [method, setMethod] = useState<'app-password' | 'google'>(spec.appPassword ? 'app-password' : 'google')
   const [ready, setReady] = useState(false)
   const formId = useId()
@@ -157,7 +159,7 @@ export function ConnectDialog({ extensionId, extensionName, settingKey, spec, em
   const show = (next: typeof method) => { attempt.cancel(); attempt.clearError(); setReady(false); setMethod(next) }
   const props = { extensionId, settingKey, spec, attempt, onConnected: onClose }
 
-  return <Modal open title={`Connect ${extensionName}`} onClose={close} className="extension-connect"
+  return <Modal open title={`Connect ${extensionName}${several ? ` on ${place}` : ''}`} onClose={close} className="extension-connect"
     headerStart={method === 'google' && spec.appPassword
       ? <button type="button" className="settings-icon-btn" data-action="use-app-password" title="Back" aria-label="Back to app password" onClick={() => show('app-password')}><ChevronLeft size={16} aria-hidden="true" /></button>
       : undefined}
@@ -181,7 +183,7 @@ function AppPasswordForm({ extensionId, settingKey, spec, attempt, onConnected, 
   /** Whether both fields hold something. */
   onReady: (ready: boolean) => void
 }) {
-  const connectAppPassword = useExtensionsStore((s) => s.connectAppPassword)
+  const connectAppPassword = useComputerExtensions((s) => s.connectAppPassword)
   const [email, setEmail] = useState(knownEmail ?? '')
   const [appPassword, setAppPassword] = useState('')
   const { createUrl, note, noteUrl } = spec.appPassword ?? {}
@@ -216,7 +218,7 @@ function OutsideLink({ url, label }: { url: string; label: string }) {
 
 /** Make a Google key, paste it, sign in: for accounts whose company blocks app passwords. */
 function GoogleKeySteps({ extensionId, settingKey, spec, attempt, onConnected }: ConnectProps) {
-  const signInWithGoogle = useExtensionsStore((s) => s.signInWithGoogle)
+  const signInWithGoogle = useComputerExtensions((s) => s.signInWithGoogle)
   const [asJson, setAsJson] = useState(true)
   const [keyJson, setKeyJson] = useState('')
   const [clientId, setClientId] = useState('')

@@ -125,7 +125,7 @@ const NOT_DRIVEN: Readonly<Record<string, string>> = {
   'applets.get': 'Needs the window that owns the applet host; reads applets.get with the thread (tests/appletPageGoneBackstop.test.ts).',
   'applets.mount': 'Needs the window that owns the applet host; reads applets.get with the thread (tests/appletPageGoneBackstop.test.ts).',
   'applets.export': 'Needs the window that owns the applet host; reads applets.get with the thread (tests/appletPageGoneBackstop.test.ts).',
-  'extensions.setConnection': 'Registered via registerExtensionIpc; extensions stay on this computer (src/shared/bridge/routed.ts, tests/extensions/panelRuntimeSecurity.test.ts).'
+  'extensions.setConnection': 'Registered via registerExtensionIpc; another computer’s go through extensions:remote (tests/extensions/panelRuntimeSecurity.test.ts, tests/net/bridge/routed/remoteExtensions.test.ts).'
 }
 
 /** Gaps this check found that are not fixed yet: each is a follow-up of #2202 or names its own. Remove an entry once its API routes. */

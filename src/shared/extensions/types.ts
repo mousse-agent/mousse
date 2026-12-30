@@ -838,6 +838,12 @@ export interface ExtensionSettingsUpdateRequest {
   values?: Record<string, string | number | boolean | null>
 }
 
+/** `extensions.changes`: values that differ once anything of the extensions (`revision`) or the marketplace (`catalog`) changed. */
+export interface ExtensionRevisions {
+  revision: string
+  catalog: string
+}
+
 /** `extensions.changed`: installed state, registries or connections changed; refetch what is shown. */
 export interface ExtensionsChangedEventData {
   /** Empty when everything may have changed (e.g. registries). */

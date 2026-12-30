@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- You can now manage the extensions of your other computers from the Extensions page, when they allow this one Full control. Pick a computer at the top, change an extension's settings and accounts there, or install one on several computers at once.
 - "Model changed" now shows above "Working", right under your message, instead of below it.
 - A message you send now pops into the chat while the messages above it glide up to make room. It follows your Animation speed.
 - A message sent into a running reply lands in its place at once, instead of flickering and jumping.

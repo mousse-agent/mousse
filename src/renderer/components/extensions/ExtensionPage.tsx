@@ -6,6 +6,8 @@ import {
 } from '../../lib/icons'
 import { openExternalUrl } from '../pullRequestPanelLogic'
 import { ExtensionScreenshotGallery } from './ExtensionScreenshots'
+import { DelayedLoader } from '../ui/DelayedLoader'
+import { useShownComputer } from './extensionComputers'
 import { ExtensionSettings } from './ExtensionSettings'
 import { AuthorityText, describeAuthority, ExtensionLogo, ExtensionMenu, extensionProblem, ExtensionSwitch, ExtensionUpdateButton, Maker, missingSettingsOf, updateOf, type ExtensionActions } from './extensionUi'
 
@@ -98,13 +100,17 @@ function listingFacts({ entry, publisher, resolved, iconDataUrl }: ExtensionCata
  * One extension's page, installed or not: what it is and does (Overview), and for an installed one its accounts, who can
  * use it and its settings (Settings). What its maker didn't say is left out, heading and all.
  */
-export function ExtensionPage({ summary, listing, tab, onTab, actions, stale, error, onBack, onInstall }: {
+export function ExtensionPage({ summary, listing, tab, onTab, state, menu, actions, stale, error, onBack, onInstall }: {
   /** The installed copy, when there is one. */
   summary?: ExtensionSummary
   /** Its listing, when the page was opened from the Marketplace. */
   listing?: ExtensionCatalogListing
   tab: ExtensionPageTab
   onTab: (tab: ExtensionPageTab) => void
+  /** Why nothing of it on the shown computer can be, only what it is: that computer can't be asked, or doesn't have it. */
+  state?: 'loading' | { text: string }
+  /** The menu that picks the computer. */
+  menu?: ReactNode
   actions: ExtensionActions
   /** Its source is out of date: installing waits. */
   stale: boolean
@@ -116,8 +122,9 @@ export function ExtensionPage({ summary, listing, tab, onTab, actions, stale, er
   const panelId = useId()
   if (!facts) return null
   const extensionId = summary?.record.extensionId ?? listing!.entry.id
-  const problem = summary && extensionProblem(summary)
+  const problem = summary && !state && extensionProblem(summary)
   const shown = summary ? tab : 'overview'
+  const has = summary !== undefined && !state
   return <div className="extension-page" data-extension-page={extensionId}>
     <button type="button" className="extension-back" data-action="back" onClick={onBack}><ChevronLeft size={15} aria-hidden="true" />Extensions</button>
     <header className="extension-page-head">
@@ -127,31 +134,34 @@ export function ExtensionPage({ summary, listing, tab, onTab, actions, stale, er
         {facts.summary && <p>{facts.summary}</p>}
         <span className="extension-page-meta"><Maker publisher={facts.publisher} tier={facts.tier} />{facts.category && ` · ${facts.category}`}</span>
       </div>
-      <div className="extension-page-actions">
+      {!state && <div className="extension-page-actions">
         {summary ? <>
           <ExtensionUpdateButton summary={summary} actions={actions} page />
           {shown === 'overview' && missingSettingsOf(summary).length > 0 && <button type="button" className="settings-btn" data-action="set-up" onClick={() => onTab('settings')}>Set up</button>}
           <ExtensionMenu summary={summary} actions={actions} page />
           <ExtensionSwitch summary={summary} actions={actions} />
         </> : <InstallButton listing={listing!} stale={stale} onInstall={onInstall} page />}
-      </div>
+      </div>}
     </header>
     {problem && <p className={`extension-page-line settings-status-${problem.tone}`} role="status">{problem.text}</p>}
     {error && <p className="extension-page-line settings-status-bad" role="alert">{error}</p>}
-    {summary && <PageTabs tab={tab} onTab={onTab} panelId={panelId} />}
-    <div {...(summary ? { id: panelId, role: 'tabpanel', 'aria-label': shown === 'overview' ? 'Overview' : 'Settings' } : {})}
+    <div className="extension-page-bar">{has && <PageTabs tab={tab} onTab={onTab} panelId={panelId} />}{menu}</div>
+    {state === 'loading' ? <div className="extensions-loader"><DelayedLoader label="Loading extensions" /></div>
+      : state ? <p className="extension-page-line settings-muted" role="status">{state.text}</p>
+      : <div {...(summary ? { id: panelId, role: 'tabpanel', 'aria-label': shown === 'overview' ? 'Overview' : 'Settings' } : {})}
       className={shown === 'overview' ? 'extension-overview' : 'extension-settings'} {...(summary && shown === 'settings' ? { 'data-extension-detail': extensionId } : {})}>
       {summary && shown === 'settings'
         ? <ExtensionSettings summary={summary} />
         : <Overview extensionId={extensionId} registryId={summary ? undefined : listing!.registryId} facts={facts} />}
-    </div>
+    </div>}
   </div>
 }
 
 /** Install, for a listing this computer doesn't have: the lit button on its page (`page`), an icon and its word in a list. */
 export function InstallButton({ listing, stale, onInstall, page = false }: { listing: ExtensionCatalogListing; stale: boolean; onInstall: (listing: ExtensionCatalogListing) => void; page?: boolean }) {
-  const why = listing.revoked ? 'Withdrawn by its source' : !listing.resolved ? 'Not available for this computer' : stale ? 'The marketplace is out of date' : undefined
-  return <button type="button" className={page ? 'extension-primary' : 'extension-quiet-btn'} data-action="install" disabled={why !== undefined} title={why}
+  const { place, several } = useShownComputer()
+  const why = listing.revoked ? 'Withdrawn by its source' : !listing.resolved ? `Not available for ${place}` : stale ? 'The marketplace is out of date' : undefined
+  return <button type="button" className={page ? 'extension-primary' : 'extension-quiet-btn'} data-action="install" disabled={why !== undefined && !several} title={why}
     aria-label={`Install ${listing.entry.name}`} onClick={() => onInstall(listing)}><Download size={page ? 16 : 15} aria-hidden="true" /><span>Install</span></button>
 }
 
@@ -173,7 +183,8 @@ function PageTabs({ tab, onTab, panelId }: { tab: ExtensionPageTab; onTab: (tab:
 
 function Overview({ extensionId, registryId, facts }: { extensionId: string; registryId: string | undefined; facts: PageFacts }) {
   const paragraphs = (facts.description ?? '').split(/\n\s*\n/).map((text) => text.trim()).filter(Boolean)
-  const access = facts.authority ? describeAuthority(facts.authority) : []
+  const { place } = useShownComputer()
+  const access = facts.authority ? describeAuthority(facts.authority, place) : []
   const website = websiteOf(facts.website)
   const updated = facts.updated ? new Date(facts.updated).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' }) : undefined
   return <>

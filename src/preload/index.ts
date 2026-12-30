@@ -349,6 +349,8 @@ export interface ExtensionsApi {
     setDefault(request: { extensionId: string; key: string; email: string }): Promise<ExtensionAccountsView>
     remove(request: { extensionId: string; key: string; email: string }): Promise<ExtensionAccountsView>
   }
+  /** One of the calls above for another computer (`node`) that this one has Full control of, and `extensions.changes`. */
+  remote<T>(node: string, method: string, params: object): Promise<T>
   /** Native picker for sideloading: a `.mousse-ext` file, or an unpacked folder (developer mode). Null when cancelled. */
   pickLocalPackage(request?: { folder?: boolean }): Promise<string | null>
   panel: {
@@ -490,6 +492,7 @@ const api = {
       setDefault: request => invoke('extensions:accounts-set-default', request),
       remove: request => invoke('extensions:accounts-remove', request)
     },
+    remote: (node, method, params) => invoke('extensions:remote', { node, method, params }),
     pickLocalPackage: request => invoke('extensions:pick-local-package', request),
     panel: {
       listSessions: request => invoke('extensions:panel-list-sessions', request),

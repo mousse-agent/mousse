@@ -172,9 +172,10 @@ describe('the routed method table', () => {
         expect(row.keys).toEqual(expect.arrayContaining(['threadId', 'projectId']))
       if (row.target === 'project') expect(row.keys).toContain('projectId')
       // Everything that changes something goes through the ledger, except numbered terminal input and a thread browser's
-      // hold and input and getting a thread's agent ready (`live`); reads keep nothing on disk.
+      // hold and input, getting a thread's agent ready and a Google sign-in's start, which carries a key (`live`); reads
+      // keep nothing on disk.
       expect(row.durable, label('durability')).toBe(row.capability !== 'read' && !row.sequenced && !row.live)
-      if (row.live) expect(method.startsWith('browser.view.') || method === 'thread.prepare', label('live')).toBe(true)
+      if (row.live) expect(method.startsWith('browser.view.') || ['thread.prepare', 'extensions.accounts.startGoogleSignIn'].includes(method), label('live')).toBe(true)
       // Only the terminal rows need the terminal switch.
       expect(Boolean(row.terminal), label('terminal')).toBe(method.startsWith('pty.'))
     }
