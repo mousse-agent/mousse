@@ -7,8 +7,10 @@ interface Track { enabled: boolean; readyState: 'live' | 'ended'; stop: () => vo
 let tracks: Track[]
 /** The tracks the audio graph reads from now. */
 let read: Set<Track>
-let answers: Array<Error | 'wait'>
-let answer: () => void
+let answers: Array<Error | 'wait' | 'dead'>
+/** What the browser says of the microphone's permission. */
+let permission: string
+let answer: (() => void) | undefined
 let context: { state: string; onerror?: () => void; resume: ReturnType<typeof vi.fn> }
 let microphone: Microphone
 const onLost = vi.fn()
@@ -35,13 +37,16 @@ beforeEach(async () => {
   tracks = []
   read = new Set()
   answers = []
+  answer = undefined
+  permission = 'granted'
   onLost.mockReset()
   const node = () => ({ connect: (to: unknown) => to, disconnect: () => {}, port: { postMessage: () => {}, onmessage: null } })
-  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: vi.fn(async () => {
+  vi.stubGlobal('navigator', { permissions: { query: async () => ({ state: permission }) }, mediaDevices: { getUserMedia: vi.fn(async () => {
     const next = answers.shift()
     if (next === 'wait') await new Promise<void>((resolve) => { answer = resolve })
-    else if (next) throw next
+    else if (next && next !== 'dead') throw next
     const track = newTrack()
+    if (next === 'dead') track.stop()
     return { track, getTracks: () => [track], getAudioTracks: () => [track] }
   }) } })
   vi.stubGlobal('AudioWorkletNode', class { constructor() { return node() } })
@@ -100,21 +105,54 @@ it('stays muted when it was muted, before or while it is opened again', async ()
   tracks[1]!.lose()
   await vi.advanceTimersByTimeAsync(0)
   microphone.setEnabled(false)
-  answer()
+  answer!()
   await vi.advanceTimersByTimeAsync(0)
   expect(tracks[2]!.enabled).toBe(false)
 })
 
-it('is not asked for again once its permission was taken back, and says so', async () => {
-  answers = [refused('NotAllowedError')]
+it.each([
+  ['the browser refuses it', 'granted', [refused('NotAllowedError')], 2],
+  ['the system refuses it', 'granted', [refused('SecurityError')], 2],
+  ['it is denied', 'denied', [], 1],
+  ['it would have to be asked for', 'prompt', [], 1]
+] as const)('is not asked for again once its permission was taken back, and says so (%s)', async (_how, state, refusals, asked) => {
+  permission = state
+  answers = [...refusals]
   tracks[0]!.lose()
   await vi.advanceTimersByTimeAsync(30_000)
-  expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledTimes(2)
-  expect(onLost).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'NotAllowedError' }))
+  expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledTimes(asked)
+  expect(onLost).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: expect.stringMatching(/^(NotAllowed|Security)Error$/) }))
 })
 
-it('says so, once, when no device comes back', async () => {
-  answers = Array.from({ length: 20 }, () => refused('NotFoundError'))
+it.each([
+  ['the one it got was gone already', () => { answers = ['dead', 'dead'] }],
+  ['the first try gets no answer', () => { answers = ['wait'] }]
+])('tries again when %s', async (_what, set) => {
+  set()
+  tracks[0]!.lose()
+  await vi.advanceTimersByTimeAsync(10_000)
+  expect([...read]).toEqual([tracks.findLast(({ readyState }) => readyState === 'live')])
+  expect(onLost).not.toHaveBeenCalled()
+  // An answer that comes after all leaves no second microphone open.
+  answer?.()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(tracks.filter(({ readyState }) => readyState === 'live')).toHaveLength(1)
+})
+
+it('is opened again when it went away while voice chat was still starting', async () => {
+  answers = ['dead']
+  const started = await openMicrophone({ reduceNoise: false, isolateVoice: true, browserProcessing: true, onLost })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(tracks.at(-1)!.readyState).toBe('live')
+  expect(read).toContain(tracks.at(-1))
+  started.stop()
+})
+
+it.each([
+  ['refuses every try', () => Array.from({ length: 20 }, () => refused('NotFoundError'))],
+  ['never answers', () => Array.from({ length: 20 }, () => 'wait' as const)]
+])('says so, once, when the browser %s', async (_what, make) => {
+  answers = make()
   tracks[0]!.lose()
   await vi.advanceTimersByTimeAsync(60_000)
   expect(onLost).toHaveBeenCalledOnce()
@@ -125,7 +163,7 @@ it('never opens again after voice chat ended, also when it was on its way', asyn
   tracks[0]!.lose()
   await vi.advanceTimersByTimeAsync(0)
   microphone.stop()
-  answer()
+  answer!()
   await vi.advanceTimersByTimeAsync(30_000)
   expect(tracks.map(({ readyState }) => readyState)).toEqual(['ended', 'ended'])
   expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledTimes(2)

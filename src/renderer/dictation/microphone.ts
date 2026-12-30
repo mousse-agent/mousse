@@ -67,6 +67,25 @@ export interface MicrophoneOptions {
 
 /** Waits before each try to open a microphone that went away. */
 const MICROPHONE_BACK_MS = [0, 500, 1_000, 2_000, 4_000]
+/** A try without an answer for this long has failed: a sound server that is gone may never answer. */
+const MICROPHONE_OPEN_MS = 3_000
+
+const isRefused = (error: unknown): boolean => ['NotAllowedError', 'SecurityError'].includes((error as Partial<Error> | null)?.name ?? '')
+
+/** Throws when the microphone would have to be asked for again: its permission was taken back while it was open. */
+async function stillAllowed(): Promise<void> {
+  const permission = await navigator.permissions?.query({ name: 'microphone' as PermissionName }).catch(() => undefined)
+  if (permission && permission.state !== 'granted') throw new DOMException('The microphone may no longer be used', 'NotAllowedError')
+}
+
+/** A microphone that sounds now. One that is dead, or comes too late, is closed and counts as a failure. */
+async function openSoon(open: () => Promise<MediaStream>): Promise<MediaStream> {
+  const opening = open()
+  const stream = await Promise.race([opening, delay(MICROPHONE_OPEN_MS).then(() => null)])
+  if (stream?.getAudioTracks()[0]?.readyState === 'live') return stream
+  void opening.then(stopTracks, () => undefined)
+  throw new DOMException('The microphone did not open', 'NotReadableError')
+}
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -139,8 +158,12 @@ function loadRnnoiseBinary(): Promise<ArrayBuffer> {
 }
 
 const stopTracks = (stream: MediaStream): void => stream.getTracks().forEach((track) => track.stop())
-/** Told when the device goes away; a track that is stopped here does not tell. */
-const onEnded = (stream: MediaStream, listener: () => void): void => stream.getAudioTracks()[0]?.addEventListener('ended', listener, { once: true })
+/** Told when the device goes away, also when it already has; a track that is stopped here does not tell. */
+function onEnded(stream: MediaStream, listener: () => void): void {
+  const track = stream.getAudioTracks()[0]
+  if (track?.readyState === 'ended') listener()
+  else track?.addEventListener('ended', listener, { once: true })
+}
 const enableTracks = (stream: MediaStream, enabled: boolean): void => stream.getTracks().forEach((track) => { track.enabled = enabled })
 
 /**
@@ -192,7 +215,8 @@ export async function openMicrophone({ reduceNoise, isolateVoice = false, browse
         if (wait) await delay(wait)
         if (stopped) return
         try {
-          const next = await open()
+          await stillAllowed()
+          const next = await openSoon(open)
           if (stopped) return stopTracks(next)
           enableTracks(next, enabled)
           source.disconnect()
@@ -204,7 +228,7 @@ export async function openMicrophone({ reduceNoise, isolateVoice = false, browse
           return
         } catch (error) {
           failure = error
-          if ((error as Partial<Error> | null)?.name === 'NotAllowedError') break
+          if (isRefused(error)) break
         }
       }
       if (!stopped) onLost?.(failure)
