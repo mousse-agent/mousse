@@ -72,7 +72,10 @@ describe.skipIf(!installed)('the staged mousse-spaces-client', () => {
   const filesAndReactions = '7879a2a184e34626954342e4d9c680bbe9a03fa6eec96581d8e575644205939b'
   // The first client that offers `groups.limits` (mousse-spaces #188).
   const offersLimits = '66a5e7d9829631fec760fdeb8e622677b5d3cc5485a38e0ba2a62f6bc9762430'
-  const countOf = (commit: string) => (commit === beforeDrafts ? 117 : commit === filesAndReactions ? 125 : commit === offersLimits ? 121 : 120)
+  // `limits` only for a watch that asks (#206), reactions (#179), and `groups.account` (#200, inert).
+  const limitsOptIn = 'aec06360bc29568cbfafa5e96ab5efa7b4b59047dcc969a002bd6167c9ea8d06'
+  const countOf = (commit: string) =>
+    commit === beforeDrafts ? 117 : commit === filesAndReactions ? 125 : commit === offersLimits ? 121 : commit === limitsOptIn ? 124 : 120
   const workers = (commit: string) => [
     ...(commit === beforeDrafts ? [] : ['groups.approvals.draft.context', 'groups.approvals.draft.supply', 'groups.approvals.draft.fail']),
     'groups.owner.publication.lookup', 'groups.owner.publication.commit',
