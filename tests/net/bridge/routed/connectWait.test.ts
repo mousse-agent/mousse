@@ -191,3 +191,61 @@ describe('a call on its way to a pairing that is gone', () => {
     })
   })
 })
+
+/** What this computer asks the other one first, over connections of which each may go before it answers. */
+function replaced(goes: readonly (boolean | 'refuses')[], after: ComputerStatusKind = 'online') {
+  const asked: string[] = []
+  const sessions = goes.map((gone, n) => {
+    let state = 'open'
+    return {
+      state: () => state,
+      rpc: async (method: string) => {
+        asked.push(`${n}:${method}`)
+        if (method !== 'net.info') return { ok: true, result: { pullRequests: [] } }
+        if (!gone) return { routed: versions }
+        if (gone === 'refuses') throw new NetError('rate_limited')
+        state = 'closed'
+        current++
+        if (after !== 'online') kind = after
+        throw new NetError('peer_offline')
+      }
+    }
+  })
+  let current = 0
+  let kind: ComputerStatusKind = 'online'
+  const routed = new RoutedClient({
+    session: () => sessions[Math.min(current, sessions.length - 1)] as never,
+    status: () => statusOf(kind),
+    changed: () => new Promise<void>(() => {}),
+    computer: () => ({ node, name: 'ANIMATRIX' }),
+    signal: new AbortController().signal
+  })
+  return { asked, call: () => routed.call(node, 'pullRequests.list', { projectId: 'p1' }) }
+}
+
+describe('a connection that is replaced before anything of the call was sent', () => {
+  it('goes on over the one that stays, and sends the call once', async () => {
+    const c = replaced([true, false])
+    await expect(c.call()).resolves.toMatchObject({ pullRequests: [] })
+    expect(c.asked.map((one) => one.split(':')[0])).toEqual(['0', '1', '1'])
+    expect(c.asked.filter((one) => !one.endsWith('net.info'))).toHaveLength(1)
+  })
+
+  it('is offline when the computer is really away, and sends nothing', async () => {
+    const c = replaced([true, false], 'offline')
+    expect(await failure(c.call())).toMatchObject({ code: 'computer_offline' })
+    expect(c.asked).toEqual(['0:net.info'])
+  })
+
+  it('says what the connection that stays answered, not that the computer is offline', async () => {
+    const error = await failure(replaced([true, 'refuses']).call())
+    expect(error).toBeDefined()
+    expect(error!.code).not.toBe('computer_offline')
+  })
+
+  it('tries once only', async () => {
+    const c = replaced([true, true, false])
+    expect(await failure(c.call())).toMatchObject({ code: 'computer_offline' })
+    expect(c.asked).toEqual(['0:net.info', '1:net.info'])
+  })
+})
