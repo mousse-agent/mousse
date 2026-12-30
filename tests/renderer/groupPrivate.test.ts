@@ -255,7 +255,8 @@ it('gives the words back when the connection is lost on the way, and sends them 
   await until(() => expect(box('Reply privately')?.value).toBe('Do not lose this'))
   await until(() => expect(text()).toContain('You, Ledger and Ana (Group owner) can read this'))
   await enter('Reply privately')
-  await until(() => expect(sent('groups.private.send')).toHaveLength(2))
+  // It goes once the first one's wait for another try is over.
+  await act(() => vi.waitFor(() => expect(sent('groups.private.send')).toHaveLength(2), 3000))
   const [first, second] = sent('groups.private.send')
   expect(second).toEqual(first)
   expect(service.held.get('p-prices')!.messages).toHaveLength(before + 1)
@@ -351,7 +352,7 @@ it('gives the card to the bot’s owner alone, whole, and decides once', async (
   expect(card.textContent).toContain('map.png')
   expect(card.textContent).toContain('you, Priya and Ana (Group owner)')
   // It is not part of anybody's message.
-  expect(card.closest('.bot-bubble')).toBeNull()
+  expect(card.closest('.group-row-content')).toBeNull()
 
   service.fail.set('groups.approvals.decide', { code: 'timeout', lost: true })
   await press('Allow Once')

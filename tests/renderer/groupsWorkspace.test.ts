@@ -2018,10 +2018,10 @@ it('ignores a stale history denial after a newer authorized refresh', async () =
   expect(document.body.querySelector('textarea')?.value).toBe('New text')
 })
 
-const bubbles = () => [...host.querySelectorAll('.group-transcript .bot-you-bubble')].map((b) => b.textContent)
+const bubbles = () => [...host.querySelectorAll('.group-row.is-own .group-message-text')].map((b) => b.textContent)
 const channelMessage = (messageId: string, sequence: string, text: string, memberId = 'mina') => ({ messageId, memberId, sequence, text })
 
-const clocks = () => [...host.querySelectorAll('.bot-you')].map((row) => !!row.querySelector('[role="img"][aria-label="Sending"]'))
+const clocks = () => [...host.querySelectorAll('.group-row.is-own')].map((row) => !!row.querySelector('[role="img"][aria-label="Sending"]'))
 
 it('shows a message at once, with only a clock on it until its delivery is confirmed', async () => {
   const { send, open } = profileClient()
@@ -2044,7 +2044,7 @@ it('shows a message at once, with only a clock on it until its delivery is confi
   }
   // Apart from the clock the row is the same before and after its confirmation.
   const looks = () =>
-    [...host.querySelectorAll('.bot-you')].map((row) => {
+    [...host.querySelectorAll('.group-row.is-own')].map((row) => {
       const copy = row.cloneNode(true) as HTMLElement
       copy.querySelector('.bot-bubble-sending')?.remove()
       // It can be replied to only once the server has it, and keeps its place until then.
@@ -2056,7 +2056,7 @@ it('shows a message at once, with only a clock on it until its delivery is confi
   expect(host.querySelector('.group-history-actions, .composer-notice, .bot-not-sent, [aria-busy="true"]')).toBeNull()
   // One at a time, in order.
   expect(send).toHaveBeenCalledTimes(1)
-  const rows = [...host.querySelectorAll('.bot-you')]
+  const rows = [...host.querySelectorAll('.group-row.is-own')]
   for (const answer of [0, 1, 2]) {
     await act(async () => answers[answer]!())
     expect(clocks()).toEqual([0, 1, 2].map((row) => row > answer))
@@ -2070,7 +2070,7 @@ it('shows a message at once, with only a clock on it until its delivery is confi
   expect(bubbles()).toEqual(texts)
   expect(looks()).toEqual(waiting)
   // The server's copies took the place of the same rows: nothing was removed and drawn again.
-  expect([...host.querySelectorAll('.bot-you')]).toEqual(rows)
+  expect([...host.querySelectorAll('.group-row.is-own')]).toEqual(rows)
   expect(rows.every((row) => row.isConnected)).toBe(true)
   expect(rows.map((row) => row.getAttribute('data-message-id'))).toEqual(['sent-2', 'sent-3', 'sent-4'])
   expect(useGroupsStore.getState().chat!.outbox.store.getState().channels.size).toBe(0)
@@ -6236,7 +6236,7 @@ function design(options: { kept?: () => Promise<GroupCachedPage | null>; hosted?
 }
 /** This person's messages on screen: the words, the row's own name, and what is said about it. */
 const mine = () =>
-  [...host.querySelectorAll('.bot-you')].map((row) => ({
+  [...host.querySelectorAll('.group-row.is-own')].map((row) => ({
     text: row.querySelector('.group-message-text')!.textContent,
     key: row.getAttribute('data-row')!,
     says: row.querySelector('[role="alert"]') ? 'not sent' : row.querySelector('[aria-label="Sending"]') ? 'on its way' : 'sent'

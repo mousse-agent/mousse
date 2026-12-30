@@ -123,9 +123,25 @@
   display: inline-flex;
   flex: none;
 }
-/* The sidebar's Group rows: flat and uncoloured, as its channels. */
+/* The sidebar's Group rows: the arrow that folds it, its circle and its name. */
+.group-head .group-link {
+  gap: 6px;
+}
 .group-head .group-link > svg {
   color: var(--text-secondary);
+  transition: rotate var(--ui-dur) ease-out;
+}
+.group-head .group-link[aria-expanded='true'] > svg {
+  rotate: 90deg;
+}
+.group-link > .chat-avatar {
+  width: 18px;
+  height: 18px;
+  font-size: 10px;
+}
+/* One with nothing to unfold has no arrow. */
+.group-link > .chat-avatar:first-child {
+  margin-left: 20px;
 }
 .group-head .group-link .chat-list-name {
   font-weight: 600;

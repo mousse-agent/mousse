@@ -87,3 +87,19 @@ it('never offers missing, hidden or truncated words for approval', async () => {
   expect(await run()).toBe('not_found')
   expect(oneShot).toHaveBeenCalledTimes(4)
 })
+
+it('accepts drafts past 4,000 characters and lifts maxChars only when uncapped is true', async () => {
+  const { input, oneShot } = fixture()
+  const longText = 'x'.repeat(4001)
+  oneShot.mockResolvedValueOnce({ text: longText })
+  const draft = approvalDraftModel({
+    titleListing: () => ({ entries: [
+      { instanceId: 'pinned', driver: 'codex', label: 'Pinned', models: [
+        { id: 'chosen', label: 'Chosen', state: 'held', route: 'codex:direct' }
+      ] }
+    ] }),
+    oneShot
+  })
+  expect(await draft({ ...input, uncapped: true }, new AbortController().signal)).toEqual({ text: longText, files: [] })
+  expect(oneShot.mock.calls[0]![0].maxChars).toBe(32_769)
+})

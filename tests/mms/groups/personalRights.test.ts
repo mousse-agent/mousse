@@ -184,3 +184,29 @@ it('reads personal bot about text past the old 2,000-unit cap while keeping malf
   expect(validPermissionInput('groups.rights.save', { ...base, about: 'a'.repeat(2001) })).toBe(false)
   expect(validPermissionInput('groups.rights.save', { ...base, about: '😀'.repeat(1001) })).toBe(false)
 })
+
+it('saves about past 2,000 units only while uncapped is true, blocks on downgrade, and preserves limit refusal', async () => {
+  const { snapshot, controller } = fixture()
+  const base = {
+    ...target, expectedVersion: 2, rolesVersion: 3, opId: 'about-long', skills: [],
+    privateAnswers: [{ kind: 'everyone' as const }],
+    abilities: [{ abilityId: 'answer', version: 1, to: [{ kind: 'everyone' as const }] }]
+  }
+  const longAbout = 'a'.repeat(2001)
+  let allow = true
+  let saved = 0
+  const handlers = createPersonalRightsHandlers({
+    groupId: target.groupId, profileId: snapshot.profileId, lifetime: controller.signal,
+    read: async () => structuredClone(snapshot),
+    save: async () => {
+      saved++
+      throw new DomainRpcError('limit', 'too large')
+    }
+  }, () => allow)
+  await expect(handlers['groups.rights.save']!({ ...base, about: longAbout })).rejects.toMatchObject({ code: 'limit' })
+  expect(saved).toBe(1)
+
+  allow = false
+  await expect(handlers['groups.rights.save']!({ ...base, about: longAbout })).rejects.toMatchObject({ code: 'invalid_params' })
+  expect(saved).toBe(1)
+})

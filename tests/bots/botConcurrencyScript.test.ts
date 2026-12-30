@@ -252,14 +252,15 @@ describe('scripts/bot-concurrency.mjs', () => {
       }
       return '[SILENT]'
     })
-    const pending = drive(world.client, BOT, [{ id: 'batch', atMs: 0, text: `Check these separately: ${titles.join(', ')}` }], { timeoutMs: 12_000, pollMs: 20, quietMs: 200 })
+    const pending = drive(world.client, BOT, [{ id: 'batch', atMs: 0, text: `Check these separately: ${titles.join(', ')}` }], { timeoutMs: 20_000, pollMs: 20, quietMs: 200 })
     const { client, store } = world
     let run: Awaited<typeof pending>
     try {
       await vi.waitFor(async () => {
         expect(live.size).toBe(running)
         expect((await client.request('bots.get', { botId: BOT })).summary.chat).toBeFalsy()
-      }, { timeout: 3000 })
+        // They start one after another, which took a busy test machine 3.7 s.
+      }, { timeout: 10_000 })
       await client.request('bots.chat.send', { botId: BOT, clientRequestId: 'arithmetic', text: 'What is three plus four?' })
       await vi.waitFor(() => {
         expect(store.get("SELECT id FROM bot_messages WHERE bot_id = ? AND author = 'bot' AND text = 'Seven.'", BOT)).toBeTruthy()
