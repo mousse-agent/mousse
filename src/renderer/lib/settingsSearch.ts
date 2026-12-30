@@ -138,7 +138,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Leave out “um” and “uh”', section: 'speech', anchor: 'speech-dictation-clean-up', keywords: ['remove filler words', 'fillers', 'dictation', 'clean up', 'hesitations', 'um', 'uh'] },
   { title: 'Ignore other voices', section: 'speech', anchor: 'speech-isolate-voice', keywords: ['dictation', 'voice chat', 'microphone', 'speaker', 'background voices', 'people talking'] },
   { title: 'Names to spell right', section: 'speech', anchor: 'speech-vocabulary', keywords: ['vocabulary', 'terms', 'dictation', 'names', 'spelling'] },
-  { title: 'Say when a reply is slow', section: 'speech', anchor: 'speech-slow-reply', keywords: ['voice chat', 'filler', 'thinking', 'still working', 'pill'] },
+  { title: 'Play a sound while you wait', section: 'speech', anchor: 'speech-slow-reply', keywords: ['voice chat', 'beep', 'waiting sound', 'slow reply', 'thinking', 'pill'] },
   { title: 'Share this computer’s models with your devices', section: 'speech', anchor: 'speech-serve-remote', keywords: ['serve speech to other devices', 'speech service', 'serve speech', 'share speech', 'remote speech', 'tts', 'stt', 'devices', 'computers', "share this computer's models"] },
 
   { title: 'Bot for the pill', section: 'pill', anchor: 'pill-bot', keywords: ['mousse', 'face', 'quick chat', 'voice chat'] },

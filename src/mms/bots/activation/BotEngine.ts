@@ -37,7 +37,7 @@ import type { ScheduledMissedRuns } from '../../../shared/types'
 import { commonStarter, devicesOf, readStarter, type Starter } from '../../../shared/access'
 import { requestJournalRows } from '../memory/requestFrames'
 import { mirrorUsage, startTurnMeter, type ReportedUsage, type UsageMirror } from './turnUsage'
-import { chatEpochEnd, contextBudget, type BotChatDigestState, type BotChatEpoch, type BotChatEpochVerdict } from '../memory/contextBudget'
+import { chatEpochEnd, type BotChatDigestState, type BotChatEpoch, type BotChatEpochVerdict } from '../memory/contextBudget'
 import { grantedPermissions, permissionId, restorePermission, switchedOffPermission, withoutPermission } from '../chat/projection'
 import { createHash, randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
@@ -3782,16 +3782,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
-   * Whether the chat's epoch goes on for this turn, from what its turns sent (`bot_turn_usage`), the owner's Compact
-   * context setting (the same one threads compact by) and whether the digest of its fold is ready.
+   * Whether the chat's epoch goes on for this turn, from what its turns sent (`bot_turn_usage`) and whether the digest
+   * of its fold is ready.
    */
   private epochEnd(row: BotActivationRow, selection: { instanceId: string; model: string }, epoch: BotChatEpoch | undefined, digest: BotChatDigestState, compact: boolean): BotChatEpochVerdict {
-    const settings = this.host.settings?.get()
-    return chatEpochEnd({
-      epoch, selection, digest, compact,
-      turns: epoch ? this.store.turnUsageOfContext(row.botId, 'chat', epoch.id) : [],
-      budget: (last) => contextBudget({ contextWindow: last?.contextWindow ?? null })
-    })
+    return chatEpochEnd({ epoch, selection, digest, compact, turns: epoch ? this.store.turnUsageOfContext(row.botId, 'chat', epoch.id) : [] })
   }
 
   private runPackInput(row: BotActivationRow, profile: BotPromptProfile) {

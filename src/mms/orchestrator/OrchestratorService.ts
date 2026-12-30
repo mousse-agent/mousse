@@ -19442,7 +19442,7 @@ export class OrchestratorService extends EventEmitter {
       const onPublishApplet = this.appletStore ? (value: unknown) => {
         if (stagedApplets.length >= APPLETS_PER_MESSAGE) throw new Error(`A response holds at most ${APPLETS_PER_MESSAGE} applets.`)
         stagedApplets.push(this.stageableApplet(session.threadId, session.messages, value, stagedApplets))
-        return { queued: true, title: stagedApplets[stagedApplets.length - 1].title }
+        return { title: stagedApplets[stagedApplets.length - 1].title, shows: 'right under this reply' }
       } : undefined
       // `preview_applet`: the same checks against what this response staged so far, staging nothing.
       const onPrepareApplet = this.appletStore ? (value: unknown) => {

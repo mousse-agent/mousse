@@ -100,11 +100,9 @@ const pendingOwnerReplies = new Map<string, { reply: LiveReply; timer: ReturnTyp
 /** The last replies, by bot, whose message was posted or that settled: a late update of one never shows it again. */
 const finished = new Map<string, string[]>()
 const FINISHED_KEPT = 8
-/** A tool call of a bot's chat turn, for voice chat's wait cues. Never shown in the chat. */
+/** A tool call of a bot's chat turn, for voice chat: it ends what is spoken so far. Never shown in the chat. */
 export interface BotLiveTool {
   rowId: string
-  /** The tool's name or row kind (`toolCueCategory` sorts it). */
-  name?: string
   /** The live reply message shown when it started: the tool comes after those words. */
   afterMessageId?: string
 }
@@ -161,8 +159,6 @@ interface ReplyNote {
   content: string
   hidden?: boolean
   timestamp?: string
-  /** A tool row's tool name, when the thread message names it. */
-  toolName?: string
   /** Whose step it is: a subagent's says nothing of the reply. */
   activity?: { parentId?: string }
 }
@@ -180,7 +176,7 @@ function noteTool(bot: BotSummary, message: ReplyNote): void {
   if (!entry || entry.activationId !== activationId) tools.set(bot.id, (entry = { activationId, rows: [] }))
   if (entry.rows.some((row) => row.rowId === message.id)) return
   const shown = held.get(bot.id) ?? replies.get(bot.id)
-  entry.rows.push({ rowId: message.id, name: message.toolName ?? message.kind, afterMessageId: shown?.messageId })
+  entry.rows.push({ rowId: message.id, afterMessageId: shown?.messageId })
   notify(bot.id)
 }
 
@@ -266,7 +262,7 @@ function schedule(): void {
 export function noteThreadMessage(threadId: string, message: ChatMessage | undefined, added: boolean): void {
   if (!message) return
   const bot = sources.bots().find((entry) => !entry.chat?.fromBot && entry.homeThreadId === threadId)
-  if (bot) noteReply(bot, { ...message, toolName: message.toolCall?.toolName }, added)
+  if (bot) noteReply(bot, message, added)
 }
 
 /**
