@@ -33,18 +33,23 @@
   cursor: default;
 }
 
-/* Shown only when the wait lasts: a message on its way goes in within moments. */
+/* Shown only when the wait lasts: a message on its way goes in within moments. Until then it takes no room, so the
+   label stands where it stays (the margin takes back the row's gap). */
 .steer-hold-wait.is-late {
+  overflow: hidden;
+  white-space: nowrap;
   animation: steer-late 0s linear 1s both;
 }
 
 @keyframes steer-late {
-  from { visibility: hidden; }
-  to { visibility: visible; }
+  from { visibility: hidden; width: 0; margin-left: -4px; }
+  to { visibility: visible; width: auto; margin-left: 0; }
 }
 
 .steer-hold-send {
   height: 20px;
+  /* No taller than the label's own line, so the bubble under it does not move as the button comes. */
+  margin-block: -2px;
   padding: 0 6px;
   border: 0;
   border-radius: 6px;
@@ -148,10 +153,16 @@
   margin: 4px 4px 14px 0;
 }
 
-/* A steer the turn has not read yet: its bubble is quieter until the turn takes it. */
+/* A steer the turn has not read yet: its bubble is quieter until the turn takes it. Only when that lasts, as most are
+   read within moments. */
 .steer-group-item[data-steer-pending] > :first-child,
 .agent-message-item[data-steer-pending] > :first-child {
-  opacity: 0.72;
+  animation: steer-pending 160ms ease-out 1s forwards;
+}
+
+@keyframes steer-pending {
+  from { opacity: 1; }
+  to { opacity: 0.72; }
 }
 
 /* A message that may have been delivered: the line and its two actions sit under the bubble, at the right. */
