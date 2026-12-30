@@ -380,11 +380,13 @@ class AccountPlusStandIn {
 
 /** Minimal framed app-channel client for the real `mousse-helper` binary. */
 class RealHelper {
-  constructor(name, stateDir, plusUrl, caPem) {
+  constructor(name, stateDir, plusUrl, caPem, filterFeatures) {
     this.name = name
     this.stateDir = stateDir
     this.plusUrl = plusUrl
     this.caPem = caPem
+    this.filterFeatures = filterFeatures
+    this.features = []
     this.next = 0
     this.waiting = new Map()
     this.events = []
@@ -456,9 +458,11 @@ class RealHelper {
       }
     })
     const hello = await this.request('hello', { proto: [1, 2], features: ['grant-roles'], name: this.name })
+    // Filter through the exact same ENGINE_FEATURES allowlist used by `HelperConnection.features()`.
+    this.features = this.filterFeatures(hello.features)
     must(
-      Array.isArray(hello.features) && hello.features.includes('groups-slots'),
-      `real helper ${this.name} hello missing groups-slots feature: ${JSON.stringify(hello.features)}`
+      this.features.includes('groups-slots'),
+      `real helper ${this.name} filtered features missing groups-slots (raw: ${JSON.stringify(hello.features)}, filtered: ${JSON.stringify(this.features)})`
     )
     return hello
   }
@@ -505,6 +509,7 @@ async function loadDesktopModules() {
   await build({
     stdin: {
       contents: `
+        export { filterEngineFeatures } from './src/shared/netEngine/local'
         export { GroupService } from './src/mms/groups/GroupService'
         export {
           ACCOUNT_DEVICES_CAPABILITY,
@@ -609,6 +614,7 @@ try {
     PendingTicketOutbox,
     TicketChallengeStore,
     canUseAccountDevices,
+    filterEngineFeatures,
     isAccountDevicesEnabled
   } = desktop
   envName = ACCOUNT_DEVICES_TEST_ENABLE_ENV
@@ -744,10 +750,15 @@ try {
       'expected canUseAccountDevices() true when all three flags are enabled'
     )
 
-    ownerHelper = new RealHelper('owner-helper', place('owner-helper-state'), plus.url, plusTls.caPem)
-    newcomerHelper = new RealHelper('newcomer-helper', place('newcomer-helper-state'), plus.url, plusTls.caPem)
+    ownerHelper = new RealHelper('owner-helper', place('owner-helper-state'), plus.url, plusTls.caPem, filterEngineFeatures)
+    newcomerHelper = new RealHelper('newcomer-helper', place('newcomer-helper-state'), plus.url, plusTls.caPem, filterEngineFeatures)
     await ownerHelper.start()
     await newcomerHelper.start()
+    must(
+      canUseAccountDevices([ACCOUNT_DEVICES_CAPABILITY], ownerHelper.features) &&
+        canUseAccountDevices([ACCOUNT_DEVICES_CAPABILITY], newcomerHelper.features),
+      'expected canUseAccountDevices() true with filtered helper features from real hello'
+    )
 
     await linkHelper(ownerHelper, 'owner')
     await until('owner member statement reaches Plus stand-in', 20_000, () => (plus.memberCount() >= 1 ? true : undefined))

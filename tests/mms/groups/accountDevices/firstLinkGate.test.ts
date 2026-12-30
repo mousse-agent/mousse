@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
+import { filterEngineFeatures } from '../../../../src/shared/netEngine/local'
 import {
   ACCOUNT_DEVICES_TEST_ENABLE_ENV,
+  AccountDeviceJoinCoordinator,
   F3_GRACE_MS,
   TicketChallengeStore,
   canUseAccountDevices,
@@ -47,6 +49,29 @@ describe('account-devices capability check', () => {
     expect(isAccountDevicesEnabled({ env: { [ACCOUNT_DEVICES_TEST_ENABLE_ENV]: '1' }, packaged: false })).toBe(true)
     expect(isAccountDevicesEnabled({ env: { [ACCOUNT_DEVICES_TEST_ENABLE_ENV]: '1' }, packaged: true })).toBe(false)
     expect(canUseAccountDevices(['account-devices'], ['groups-slots'], isAccountDevicesEnabled({ env: { [ACCOUNT_DEVICES_TEST_ENABLE_ENV]: '1' }, packaged: true }))).toBe(false)
+  })
+
+  it('keeps groups-slots through ENGINE_FEATURES filtering and gates cleanly when account trust is off', async () => {
+    const withAccountTrust = filterEngineFeatures(['front', 'account-access', 'account-computers', 'groups-slots', 'unknown-feature'])
+    expect(withAccountTrust).toEqual(['front', 'account-access', 'account-computers', 'groups-slots'])
+    expect(canUseAccountDevices(['account-devices'], withAccountTrust, true)).toBe(true)
+    expect(canUseAccountDevices([], withAccountTrust, true)).toBe(false)
+    expect(canUseAccountDevices(['account-devices'], withAccountTrust, false)).toBe(false)
+
+    // Without groups-slots (helper running with account trust off): gate is false and no calls run.
+    const withoutAccountTrust = filterEngineFeatures(['front', 'unknown-feature'])
+    expect(withoutAccountTrust).toEqual(['front'])
+    expect(canUseAccountDevices(['account-devices'], withoutAccountTrust, true)).toBe(false)
+
+    const { outbox, challenges, helper, client } = setupCoordinator()
+    const gated = new AccountDeviceJoinCoordinator(outbox, challenges, helper, client, () => NOW, {
+      desktopEnabled: canUseAccountDevices(['account-devices'], withoutAccountTrust, true)
+    })
+    const result = await gated.attemptFirstLink(GROUP, MEMBER)
+    expect(result).toMatchObject({ outcome: 'gate_refused', state: 'disabled' })
+    expect(helper.listFresh).not.toHaveBeenCalled()
+    expect(client.requestTicketChallenge).not.toHaveBeenCalled()
+    expect(client.redeemDeviceTicket).not.toHaveBeenCalled()
   })
 })
 
