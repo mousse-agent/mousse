@@ -786,6 +786,7 @@ export class BotChatProjection {
       actionId: row.id, digest: row.args_digest, askedAt: row.created_at,
       title: typeof metadata.title === 'string' ? metadata.title : readableActionTitle(JSON.parse(row.target_json).tool),
       serverName: typeof metadata.serverName === 'string' ? metadata.serverName : 'Your service', args,
+      ...(typeof metadata.askedIn === 'string' ? { askedIn: metadata.askedIn } : {}),
       hasHiddenValues: !forgotten && metadata.hasHiddenValues === true, hiddenPaths,
       ...(forgotten ? { forgotten: true as const } : {}),
       status: row.status as BotActionCard['status'],

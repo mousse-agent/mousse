@@ -2255,6 +2255,32 @@ export class NetEngineService implements EngineDirectoryPort {
     return { device: DeviceRegistry.deviceKey(row), pairing: JSON.stringify([row.localId, row.ownEnrollment]) }
   }
 
+  /**
+   * Another computer of this same Mousse ID: serving, not a phone, in `account.devices` with an account grant, and
+   * verified by the `mousse.hello` computer proof (no active proof refusal). Pairing again or changing the account
+   * grant binding yields another `pairing`.
+   */
+  accountComputerPairing(node: NodeId): { device: string; pairing: string } | undefined {
+    const peers = this.storedPairings()
+    const row = peers?.get(node)
+    if (!peers || !row || !isServingState(row.state) || row.deviceKind === 'phone' || !row.ownEnrollment) return undefined
+    if (row.leaving || row.notAccepted || row.proofRefused) return undefined
+    const hasAccountGrant =
+      row.source === 'account' || !!row.computerBinding || (!!row.accountGrant && row.accountGrant !== ACCOUNT_PHONE)
+    if (!hasAccountGrant || !this.plus.account.listsComputer(row.endpoint)) return undefined
+    const computer = peers.computerColumn(node)
+    if (!computer) return undefined
+    return {
+      device: computer,
+      pairing: JSON.stringify([row.localId, row.ownEnrollment, row.computerBinding ?? row.accountGrant ?? ''])
+    }
+  }
+
+  /** Notifies when account state or the account device list changes (sign-out, device removal, helper restart). */
+  onAccountChange(listener: () => void): () => void {
+    return this.plus.account.onChange(listener)
+  }
+
   /** Whether `node` is a phone, as its account or its own hello says; with the engine off or still starting too. */
   isPhone(node: NodeId): boolean {
     const row = this.storedPairings()?.get(node)

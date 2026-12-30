@@ -210,7 +210,6 @@ describe('groups.watch', () => {
       { ev: 'groups.changed', groupId, channelId, reason: 'message', head: '5', mentions: ['not-hex'] },
       { ev: 'groups.changed', groupId, channelId, reason: 'message', head: '5', mentions: [botA, botA] },
       { ev: 'groups.changed', groupId, channelId, reason: 'message', head: '5', mentions: [botA], messageId: 'nope' },
-      { ev: 'groups.changed', groupId, channelId, reason: 'message', head: '5', mentions: Array.from({ length: 33 }, (_, i) => i.toString(16).padStart(32, '0')) },
       { ev: 'groups.changed', groupId, reason: 'revision', revision: '9', mentions: [botA] }
     ]) {
       const next = await started()
@@ -384,6 +383,53 @@ describe('groups.watch', () => {
     // The existing watch continues uninterrupted.
     child.receive({ ev: 'groups.changed', groupId, reason: 'revision', revision: '5' })
     expect(events).toEqual([{ groupId, reason: 'revision', revision: '5' }])
+    await groups.close()
+  })
+
+  it('answers every idle pass.needed of a burst far above the old 16, one at a time and in order', async () => {
+    const { child, groups } = await started()
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const supplied: string[] = []
+    groups.setPassBroker(async ([event]) => {
+      supplied.push(event!.devicePublicKey)
+      if (supplied.length === 1) await held
+    })
+    await watched(child, groups, [])
+    const keys = Array.from({ length: 40 }, (_, i) => '04' + i.toString(16).padStart(2, '0').repeat(64))
+    for (const devicePublicKey of keys) child.receive({ ev: 'pass.needed', purpose: 'open', groupId, spaceId: groupId, devicePublicKey })
+    await tick()
+    // The broker still has the first: the others wait their turn, none is dropped.
+    expect(supplied).toEqual(keys.slice(0, 1))
+    release()
+    for (let i = 0; i < 50; i++) await tick()
+    expect(supplied).toEqual(keys)
+    expect(child.kill).not.toHaveBeenCalled()
+    await groups.close()
+  })
+
+  it('answers the same renewal asked again while the first still waits, each in order, also after one failed', async () => {
+    const { child, groups } = await started()
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const calls: string[] = []
+    groups.setPassBroker(async ([event]) => {
+      calls.push(event!.devicePublicKey)
+      if (calls.length === 1) await held
+      // The second answer fails: the ones after it are still answered.
+      if (calls.length === 2) throw new Error('renewal failed')
+    })
+    await watched(child, groups, [])
+    const key = '04' + '33'.repeat(64)
+    const other = '04' + '34'.repeat(64)
+    // The same renewal three times, one other between them, while the first is still being answered.
+    for (const devicePublicKey of [key, key, other, key]) child.receive({ ev: 'pass.needed', purpose: 'open', groupId, spaceId: groupId, devicePublicKey })
+    await tick()
+    expect(calls).toEqual([key])
+    release()
+    for (let i = 0; i < 20; i++) await tick()
+    expect(calls).toEqual([key, key, other, key])
+    expect(child.kill).not.toHaveBeenCalled()
     await groups.close()
   })
 
@@ -784,6 +830,22 @@ describe('groups.watch dispatch', () => {
     await newer.groups.close()
   })
 
+  it('asks for reaction changes only of a client that keeps them, and drops them otherwise and for other channels', async () => {
+    const reaction = { groupId, channelId, reason: 'reaction', messageId: 'd'.repeat(32), version: '2' }
+    for (const [capabilities, asks] of [[pinned, false], [[...pinned, 'groups.reactions', 'groups.react'], true]] as const) {
+      const { child, groups } = await started([...capabilities])
+      const events: GroupWatchEvent[] = []
+      await watched(child, groups, events)
+      expect('reactions' in (child.requests.at(-1)!.input as object)).toBe(asks)
+      child.receive({ ev: 'groups.changed', ...reaction })
+      child.receive({ ev: 'groups.changed', ...reaction, channelId: other })
+      await tick()
+      expect(events).toEqual(asks ? [reaction] : [])
+      expect(child.kill).not.toHaveBeenCalled()
+      await groups.close()
+    }
+  })
+
   it('accepts an enrolled handle from groups.info when opening a discovered-only Group', async () => {
     const enrolledId = 'f'.repeat(32)
     const memberId = 'b'.repeat(32)
@@ -893,6 +955,22 @@ describe('a client whose watches resume', () => {
       { groupId, channelId: ids[1], reason: 'message', head: '10' },
       { groupId, reason: 'revision', revision: '9' }
     ])
+    await groups.close()
+  })
+
+  it('says that reactions may have changed while a watch was renewed', async () => {
+    const { child, groups } = await started([...resuming, 'groups.reactions', 'groups.react'])
+    groups.setPassBroker(async () => {})
+    const events: GroupWatchEvent[] = []
+    const reply = groups.watch({ groupId, channelIds: [ids[0]] }, 'w1', (e) => events.push(e))
+    await tick()
+    await answer(child, '1', { channels: [{ channelId: ids[0], head: '4' }] })
+    await reply
+    expect(events).toEqual([])
+    says(child, '1', { reason: 'ended', error: 'pass_expired' })
+    await settle()
+    await answer(child, '2', { channels: [{ channelId: ids[0], head: '4' }] })
+    expect(events).toEqual([{ groupId, channelId: ids[0], reason: 'reaction' }])
     await groups.close()
   })
 
@@ -1234,19 +1312,167 @@ describe('a request that failed', () => {
     await t.groups.close()
   })
 
-  it('says when a slot is free after one found them all taken', async () => {
-    let answers = false
-    const t = setup({ 'groups.info': () => (answers ? { error: 'not_found' } : (undefined as never)) })
-    const held = Array.from({ length: 8 }, () => t.groups.call('groups.info', { groupId }).catch(() => undefined))
+  it('lets a request still waiting its turn go when its window closes, and keeps the client and the one in flight', async () => {
+    const t = setup({})
+    const first = t.groups.call('groups.info', { groupId }).catch((e: { code?: string }) => e.code)
+    const closing = new AbortController()
+    const queued = t.groups.call('groups.info', { groupId: other }, closing.signal).catch((e: { code?: string }) => e.code)
+    const third = t.groups.call('groups.info', { groupId }).catch((e: { code?: string }) => e.code)
     await t.run()
-    await expect(t.groups.call('groups.info', { groupId })).rejects.toMatchObject({ code: 'busy' })
-    expect(t.lists()).toBe(0)
-    void held
-    t.children[0].receive({ re: t.children[0].requests.at(-1)!.id, error: 'not_found' })
+    const written = t.children[0].requests.at(-1)!
+    closing.abort()
+    expect(await queued).toBe('unavailable')
+    expect(t.children[0].kill).not.toHaveBeenCalled()
+    t.children[0].receive({ re: written.id, error: 'not_found' })
+    expect(await first).toBe('not_found')
     await vi.advanceTimersByTimeAsync(0)
-    expect(t.lists()).toBe(1)
-    answers = true
+    // The one that left was never written: the next one is.
+    const next = t.children[0].requests.at(-1)!
+    expect((next.input as { groupId: string }).groupId).toBe(groupId)
+    t.children[0].receive({ re: next.id, error: 'not_found' })
+    expect(await third).toBe('not_found')
+    expect(t.children[0].requests.filter((r) => r.op === 'groups.info')).toHaveLength(2)
+    await t.groups.close()
+  })
+
+  it('writes none of the waiting requests of a window that closes just as the one before is answered', async () => {
+    const t = setup({})
+    const first = t.groups.call('groups.info', { groupId }).catch((e: { code?: string }) => e.code)
+    const closing = new AbortController()
+    const b = t.groups.call('groups.info', { groupId: other }, closing.signal).catch((e: { code?: string }) => e.code)
+    const c = t.groups.call('groups.info', { groupId: other }, closing.signal).catch((e: { code?: string }) => e.code)
+    const after = t.groups.call('groups.info', { groupId }).catch((e: { code?: string }) => e.code)
+    await t.run()
+    // The answer to the first and the window closing come together, before the queue moves on.
+    t.children[0].receive({ re: t.children[0].requests.at(-1)!.id, error: 'not_found' })
+    closing.abort()
+    expect(await first).toBe('not_found')
+    expect(await b).toBe('unavailable')
+    expect(await c).toBe('unavailable')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.children[0].kill).not.toHaveBeenCalled()
+    const infos = t.children[0].requests.filter((r) => r.op === 'groups.info')
+    expect(infos.map((r) => (r.input as { groupId: string }).groupId)).toEqual([groupId, groupId])
+    t.children[0].receive({ re: infos[1].id, error: 'not_found' })
+    expect(await after).toBe('not_found')
+    await t.groups.close()
+  })
+
+  it('still ends the client when a request it already has is taken back', async () => {
+    const t = setup({})
+    const closing = new AbortController()
+    const written = t.groups.call('groups.info', { groupId }, closing.signal).catch((e: { code?: string }) => e.code)
+    await t.run()
+    closing.abort()
+    expect(await written).toBe('unavailable')
+    expect(t.children[0].kill).toHaveBeenCalled()
+    await t.groups.close()
+  })
+
+  it('takes a burst far above the old limit of 8, answers every request in order, and refuses none', async () => {
+    const t = setup({})
+    const settled: number[] = []
+    const burst = Array.from({ length: 100 }, (_, i) =>
+      t.groups.call('groups.info', { groupId }).catch((e: { code?: string }) => {
+        settled.push(i)
+        return e.code
+      })
+    )
+    await t.run()
+    for (let i = 0; i < 100; i++) {
+      const last = t.children[0].requests.at(-1)!
+      expect(last.op).toBe('groups.info')
+      t.children[0].receive({ re: last.id, error: 'not_found' })
+      await vi.advanceTimersByTimeAsync(0)
+    }
+    expect(await Promise.all(burst)).toEqual(Array(100).fill('not_found'))
+    expect(settled).toEqual(Array.from({ length: 100 }, (_, i) => i))
+    // One client the whole time, and no window was told to read again.
+    expect(t.children).toHaveLength(1)
+    expect(t.lists()).toBe(0)
     await t.groups.close()
   })
 })
 
+
+// mousse-spaces#152: a client that offers `groups.limits` says on each watch, and when it changes, what the Group's
+// server takes. Desktop takes exactly that shape, and nothing else is let through for it.
+describe('what a Group server takes, as the client reports it', () => {
+  const offers = [...pinned, 'groups.limits']
+  async function watchWith(child: Child, groups: GroupService, ack: object) {
+    const events: GroupWatchEvent[] = []
+    const reply = groups.watch({ groupId, channelIds: [channelId] }, 'w1', (e) => events.push(e)).then(
+      (r) => r,
+      (e: { code?: string }) => e.code
+    )
+    await tick()
+    child.receive({ re: child.requests.at(-1)!.id, result: { groupId, channels: [{ channelId, head: '4' }], ...ack } })
+    return { reply: await reply, events }
+  }
+
+  it.each([
+    ['both taken', { limits: { unbounded: true, longBody: true } }],
+    ['neither taken', { limits: { unbounded: false, longBody: false } }],
+    ['nothing said, as an older client', {}]
+  ])('takes a watch reply with %s, and the client goes on', async (_name, ack) => {
+    const { child, groups } = await started(offers)
+    const { reply } = await watchWith(child, groups, ack)
+    expect(reply).toMatchObject({ groupId, channels: [{ channelId, head: '4' }] })
+    expect(child.kill).not.toHaveBeenCalled()
+    await groups.close()
+  })
+
+  it.each([
+    ['a word that is not a flag', { limits: { unbounded: 'yes', longBody: false } }],
+    ['a flag missing', { limits: { unbounded: true } }],
+    ['a flag it does not know', { limits: { unbounded: true, longBody: true, files: true } }],
+    ['no object', { limits: true }]
+  ])('refuses a watch reply whose limits have %s, as any malformed reply', async (_name, ack) => {
+    const { child, groups } = await started(offers)
+    const { reply } = await watchWith(child, groups, ack)
+    expect(reply).toBe('unavailable')
+    expect(child.kill).toHaveBeenCalled()
+    await groups.close()
+  })
+
+  it('takes the word that what the server takes changed, tells no window, and refuses it malformed', async () => {
+    const { child, groups } = await started(offers)
+    const { events } = await watchWith(child, groups, { limits: { unbounded: false, longBody: false } })
+    child.receive({ ev: 'groups.changed', groupId, reason: 'capabilities', limits: { unbounded: true, longBody: false } })
+    child.receive({ ev: 'groups.changed', groupId, channelId, reason: 'message', head: '5' })
+    expect(events).toEqual([{ groupId, channelId, reason: 'message', head: '5' }])
+    expect(child.kill).not.toHaveBeenCalled()
+    child.receive({ ev: 'groups.changed', groupId, reason: 'capabilities', limits: { unbounded: true } })
+    expect(child.kill).toHaveBeenCalled()
+    await groups.close()
+  })
+
+  it('works on with a client that offers it no longer after it starts again', async () => {
+    let caps = offers
+    const children: Child[] = []
+    const groups = new GroupService('p', 'home', vi.fn(), () => {
+      const child = new Child()
+      children.push(child)
+      return child
+    })
+    const hello = async () => {
+      await tick()
+      children.at(-1)!.receive({ re: 1, result: { version: 2, capabilities: caps } })
+      await tick()
+    }
+    const first = groups.capabilities()
+    await hello()
+    await first
+    expect((await watchWith(children[0], groups, { limits: { unbounded: true, longBody: true } })).reply).toMatchObject({ groupId })
+    children[0].emit('close')
+    await tick()
+    caps = pinned
+    const second = groups.capabilities()
+    await hello()
+    await second
+    expect(children).toHaveLength(2)
+    expect((await watchWith(children[1], groups, {})).reply).toMatchObject({ groupId })
+    expect(children[1].kill).not.toHaveBeenCalled()
+    await groups.close()
+  })
+})

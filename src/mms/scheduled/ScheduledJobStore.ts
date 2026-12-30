@@ -539,6 +539,7 @@ export class ScheduledJobStore {
       selection: input.selection,
       ...(input.agent && !isWorkflowPrompt(input.prompt) ? { agent: { definitionId: input.agent.definitionId } } : {}),
       ...(input.bot ? { bot: { botId: input.bot.botId, scheduleId: input.bot.scheduleId, createdBy: input.bot.createdBy, ...(input.bot.ownerAsked !== undefined ? { ownerAsked: input.bot.ownerAsked } : {}), ...(input.bot.ownerBegan ? { ownerBegan: true as const } : {}), ...(input.bot.say !== undefined ? { say: input.bot.say } : {}), ...(input.bot.model ? { model: input.bot.model } : {}), ...(input.bot.model && input.bot.pick ? { pick: input.bot.pick } : {}) } } : {}),
+      ...(input.channel ? { channel: { groupId: input.channel.groupId, account: input.channel.account, sealed: input.channel.sealed } } : {}),
       workspace: input.workspace,
       permissionMode: input.permissionMode,
       starter: readStarter(input.starter),
@@ -1378,14 +1379,14 @@ export class ScheduledJobStore {
    * ends without a run record (the bot's activations are its runs) and the schedule moves on; occurrences missed while
    * Mousse was closed collapse into this one, so a backlog never runs. A request URL's delivery never moves the timer and
    * its log row ends with the hand-over; an on-demand job waits for its next start; a one-time job has run its time (Run
-   * now starts it again).
+   * now starts it again). A Group channel's occurrence ends the same way: its message in the channel is the run.
    */
   finishBotClaim(id: string, claimToken: string, outcome: { skipped?: string; occurrenceAt?: string; checked?: boolean }, now: Date = new Date()): ScheduledJob | null {
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
       const jobs = this.listJobs()
       const job = jobs.find((entry) => entry.id === id)
       const claim = job?.runClaim
-      if (!job?.bot || !claim || job.state !== 'running' || claim.token !== claimToken) return null
+      if (!(job?.bot || job?.channel) || !claim || job.state !== 'running' || claim.token !== claimToken) return null
       const delivery = webhookIdOfOccurrence(claim.occurrenceKey) !== undefined
       const occurrenceAt = outcome.occurrenceAt ?? (delivery ? now.toISOString() : claim.occurrenceKey)
       job.runClaim = undefined
@@ -1570,6 +1571,14 @@ export class ScheduledJobStore {
         return job
       }
       const claim = job.runClaim
+      // A Group channel's occurrence stays due: run again, it posts under the same ID.
+      if (job.channel) {
+        job.runClaim = undefined
+        job.state = 'scheduled'
+        job.updatedAt = now
+        this.saveJobs(jobs)
+        return job
+      }
       // An admitted occurrence is the engine's: its run ends on its own terms, not this claim's.
       if (this.holdAdmittedOccurrence(job, claim, now)) {
         this.saveJobs(jobs)
@@ -1626,6 +1635,17 @@ export class ScheduledJobStore {
       const claim = job.runClaim
       // Legacy running without claim, or dead owner → interrupt.
       if (claim && isOwnerLive(claim)) continue
+
+      // Its message carries an ID made from the occurrence, so the same occurrence is run again and never posts twice.
+      if (job.channel && claim) {
+        job.runClaim = undefined
+        job.state = 'scheduled'
+        job.nextRunAt = claim.occurrenceKey
+        job.updatedAt = nowIso
+        interrupted.push({ ...job })
+        dirty = true
+        continue
+      }
 
       // Bot handover commits its activation separately. Replay the same occurrence so findOccurrence
       // can recover it before admission or a new fetch; never turn that handover into an interrupted run.

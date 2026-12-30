@@ -22,12 +22,14 @@ const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
 const { useProfileGroups } = await import('../../src/renderer/stores/profileGroups')
 const { permissionsChanged } = await import('../../src/renderer/stores/groupPermissions')
 const { useOtherDrafts } = await import('../../src/renderer/stores/privateDrafts')
+const { registerQuote } = await import('../../src/renderer/lib/composerQuotes')
 const { setBotsClient } = await import('../../src/renderer/stores/botsStore')
 const { draftText, draftTo, joinDrafts } = await import('../../src/renderer/components/groups/groupMentions')
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 let host: HTMLElement, root: Root, service: ReturnType<typeof permissions>
 let profile = 0
+const KEY = 'sk-E5SyntheticKeyForTestsOnly123456AAAAAAAAAAAAAAAA'
 const until = (check: () => void, timeout = 3000) => act(() => vi.waitFor(check, { timeout, interval: 20 }))
 const later = (ms = 900) => act(() => new Promise((resolve) => setTimeout(resolve, ms)))
 const view = () => useGroupsStore.getState().view!
@@ -108,6 +110,29 @@ it('keeps a locked draft with whom it is for, and never an open one', async () =
   await write('My budget is 5000, for everyone')
   await later()
   expect(JSON.stringify(saves())).not.toContain('for everyone')
+})
+
+it('keeps the words of a quote in a locked draft, not the pill only this device knows', async () => {
+  await start()
+  await lock(['scout'])
+  await write(registerQuote('The budget is far above what we agreed in March') + ' Is that right?')
+  await until(() => expect(kept()).toEqual([['> The budget is far above what we agreed in March\n\nIs that right?', ['scout']]]))
+})
+
+it('never saves a draft that holds a key, nor lets another device take its box, and saves again once it is out', async () => {
+  await start()
+  await lock(['scout'])
+  await write('Use this')
+  await until(() => expect(kept()).toEqual([['Use this', ['scout']]]))
+  await write(`Use this ${KEY}`)
+  await later()
+  await elsewhere(service.drafts()[0]!.id, 'Changed on my phone')
+  await later()
+  expect(JSON.stringify(service.calls)).not.toContain(KEY)
+  expect(box()?.text).toBe(`Use this ${KEY}`)
+  await write('Use this instead')
+  await until(() => expect(kept().map(([text]) => text)).toContain('Use this instead'))
+  expect(JSON.stringify(service.calls)).not.toContain(KEY)
 })
 
 it('shows what was written on another device, still locked, and only where nothing is in the way', async () => {

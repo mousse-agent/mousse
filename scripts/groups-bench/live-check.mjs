@@ -434,6 +434,24 @@ try {
       await counted('The trays are here.', '2', "Jo's second message")
       await picture('12-two-unread')
     })
+    await check('after the Group server comes back, what was written meanwhile counts once, and her own adds nothing', async () => {
+      // The app stays open and loses its connection. Her second computer and Jo write as soon as the server is back,
+      // most likely before the app has caught up, so the app gets them as it catches up.
+      await server.stop()
+      await sleep(2000)
+      await server.start()
+      // Each is asked again until the server answers it, and the same message given again is the same message.
+      const away = { clientMessageId: id(), text: 'Written while the app was away.', mentions: [] }
+      await until('her second computer can write again', 30_000, async () => (await tablet.send({ ...(await tablet.place({ group: HOME })), ...away }), true))
+      await joWrites('The oven works.')
+      await arrived('The oven works.')
+      await until('the app counts what came while it was away', 60_000, async () => ((await badge()) === '3' ? true : undefined))
+      // Nothing that arrives later from the catch-up may count it again.
+      await sleep(5000)
+      const now = await badge()
+      must(now === '3', `after the reconnect the badge says "${now}", not "3"`)
+      await picture('13-after-reconnect')
+    })
   } finally {
     await tablet.stop().catch((error) => console.log('the second computer did not end:', error.message))
   }

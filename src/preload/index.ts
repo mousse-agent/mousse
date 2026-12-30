@@ -422,8 +422,11 @@ const api = {
       ipcRenderer.on('groups:forgotten', handler)
       return () => ipcRenderer.removeListener('groups:forgotten', handler)
     },
-    /** The bots this computer runs in a Group changed: read them again (`groups.responders.list`). */
-    onGroupBotsChanged: (cb: (change: { groupId: string }) => void): (() => void) => {
+    /**
+     * The bots this computer runs in Group `groupId` changed: read them again (`groups.responders.list`). With `node`,
+     * something of the Groups or their bots changed on that other computer (`groups.responders.find`).
+     */
+    onGroupBotsChanged: (cb: (change: { groupId?: string; node?: string }) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, change: Parameters<typeof cb>[0]) => cb(change)
       ipcRenderer.on('groups:bots', handler)
       return () => ipcRenderer.removeListener('groups:bots', handler)
@@ -433,6 +436,12 @@ const api = {
       const handler = (_: Electron.IpcRendererEvent, event: Parameters<typeof cb>[0]) => cb(event)
       ipcRenderer.on('groups:watch', handler)
       return () => ipcRenderer.removeListener('groups:watch', handler)
+    },
+    /** Same-account computers, cached remote bot lists, or pending remote adds changed. */
+    onGroupComputersChanged: (cb: (change: { profileId?: string }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, change: Parameters<typeof cb>[0]) => cb(change)
+      ipcRenderer.on('groups:computersChanged', handler)
+      return () => ipcRenderer.removeListener('groups:computersChanged', handler)
     }
   },
   chatReferences: {

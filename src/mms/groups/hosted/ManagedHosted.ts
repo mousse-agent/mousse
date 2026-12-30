@@ -79,6 +79,7 @@ export async function readIssuers(transport: Pick<SpacesTransport, 'post'>): Pro
 
 /** What the broker needs from the chat Group client. */
 export type ManagedChild = Pick<GroupService, 'managed' | 'listed' | 'setPassBroker' | 'setListFilter' | 'setGate' | 'retire' | 'stale' | 'relist' | 'call'> &
+  Partial<Pick<GroupService, 'setJoinedGroupLookup'>> &
   Partial<Pick<GroupService, 'mayWorkNow'>>
 
 /** One hosted creation. Only public values: the device key stays in the child. */
@@ -170,8 +171,8 @@ const PLUS_CREATE_CODES: Record<string, string> = {
 export const UNREAD_GROUP_NAME = 'Group from another device'
 /** Without a word from Plus, a Group that could not be joined is tried again when a window asks, this long after. */
 const JOIN_AGAIN_MS = 60_000
+/** Groups asked for in one page of discovery. Pages go on until Plus gives no cursor, or one it gave before. */
 const DISCOVERY_PAGE_LIMIT = 64
-const DISCOVERY_MAX_PAGES = 32
 /**
  * The fixed answers to a list that the same request gets again, of Plus (docs/spaces-api.md in mousse-plus) and of the
  * helper (`plus.spaces`, which renews a refused sign-in once by itself). Only a word from Plus, a window or another
@@ -214,6 +215,7 @@ export class ManagedHosted {
       }
     }, () => this.currentGen())
     child.setListFilter((groups) => this.offered(groups))
+    child.setJoinedGroupLookup?.((spaceId, discoveredIds) => this.joinedGroupFor(spaceId, discoveredIds))
     child.setGate(() => this.settle())
   }
 
@@ -312,6 +314,40 @@ export class ManagedHosted {
         ...(joinedId ? { joinedId } : {})
       }
     })
+  }
+
+  /** The cross-device ID of a Group of this device, from what is held in memory. None for a self-hosted Group. */
+  spaceOf(groupId: string): string | undefined {
+    return this.spaces.get(groupId)
+  }
+
+  /**
+   * Resolves a cross-device Space ID to this device's joined Group handle from state already held in memory,
+   * with no client call. When the map has not been populated yet (fresh start) or the Space is only discovered,
+   * reports `joining: true` so the asking computer shows "still joining".
+   */
+  joinedGroupFor(spaceId: string, discoveredIds?: ReadonlySet<string>): { groupId?: string; joining: boolean } {
+    let sawDiscovered = false
+    for (const [groupId, space] of this.spaces) {
+      if (space !== spaceId) continue
+      if (discoveredIds?.has(groupId)) {
+        sawDiscovered = true
+        continue
+      }
+      return { groupId, joining: false }
+    }
+    if (this.departed.has(spaceId)) return { joining: false }
+    if (sawDiscovered || this.unjoined.has(spaceId) || this.hidden.has(spaceId) || this.active.has(spaceId)) {
+      return { joining: true }
+    }
+    try {
+      if (!this.told && this.load().joined?.includes(spaceId)) return { joining: true }
+    } catch {
+      return { joining: true }
+    }
+    // Fresh start before any open/list populated the map: report still joining instead of falsely denying.
+    if (this.spaces.size === 0 && !this.told) return { joining: true }
+    return { joining: false }
   }
 
   /** Whether the client made this name up from the id of the Space. */
@@ -422,7 +458,7 @@ export class ManagedHosted {
    * A discovery ended. Its Groups are only in the client's list, so the windows read theirs again when one is new to
    * them or one is gone. Each is told once: a Group the client leaves out must not make them read again and again.
    */
-  private tell(active: string[], pruned: number, complete: boolean) {
+  private tell(active: string[], pruned: number, complete: boolean, listed = false) {
     // The first one after a start: the windows list this device's own Groups without it.
     const known = this.told ?? new Set([...this.spaces.values(), ...(this.load().joined ?? [])])
     const fresh = active.filter((space) => !known.has(space) || this.hidden.has(space))
@@ -430,7 +466,13 @@ export class ManagedHosted {
     for (const space of active) this.made.delete(space)
     for (const space of fresh) this.hidden.delete(space)
     this.active = new Set(complete ? active : [...this.active, ...active])
-    if (complete) for (const space of this.departed) if (!this.active.has(space)) this.departed.delete(space)
+    if (complete) {
+      for (const space of this.departed) if (!this.active.has(space)) this.departed.delete(space)
+      // With Group sync off Plus lists nothing, and this computer's Groups stay joined: keep their mapping then.
+      if (listed) for (const [groupId, space] of [...this.spaces]) {
+        if (!this.active.has(space) && !this.made.has(space)) this.spaces.delete(groupId)
+      }
+    }
     if (fresh.length || pruned) this.child.relist()
     this.joinAgain()
   }
@@ -816,6 +858,10 @@ export class ManagedHosted {
    * not for the other devices to look for.
    */
   left(groupId: string): void {
+    // Invalidate in-memory mapping first, even if reading the journal fails.
+    const knownSpace = this.spaces.get(groupId)
+    this.spaces.delete(groupId)
+    if (knownSpace) this.departed.add(knownSpace)
     let journal: Journal
     try {
       journal = this.load()
@@ -824,9 +870,8 @@ export class ManagedHosted {
       return
     }
     const made = Object.values(journal.creations).find((c) => c.state === 'created' && c.groupId === groupId)
-    const space = this.spaces.get(groupId) ?? (made && 'spaceId' in made ? made.spaceId : undefined)
+    const space = knownSpace ?? (made && 'spaceId' in made ? made.spaceId : undefined)
     if (!space) return
-    this.spaces.delete(groupId)
     this.departed.add(space)
     try {
       const without = (spaces?: string[]) => spaces?.filter((each) => each !== space)
@@ -839,11 +884,13 @@ export class ManagedHosted {
   }
 
   /**
-   * Another device of this Mousse ID made, joined, left or deleted a Group. Plus says so too, to each device by itself;
-   * without its stream this is the only word of it, and Plus is asked once.
+   * Another device of this Mousse ID made, joined, left or deleted a Group, or one of its Group bots changed: it does not
+   * say which. Plus says the first too, to each device by itself; without its stream this is the only word of it, and
+   * Plus is asked once. After a list that failed this ends no pause, and nothing asks after a refusal: a bot there can
+   * change again and again, and the next list has every Group anyway.
    */
   heard(): void {
-    if (this.live) return
+    if (this.live || this.retry || this.refused) return
     this.requestSync()
   }
 
@@ -1000,10 +1047,14 @@ export class ManagedHosted {
     }
     const active = new Map<string, DiscoveredSpace>()
     const seenCursors = new Set<string>()
+    /** Every Space a page named, active or not: a page that names none new is not getting anywhere. */
+    const seenSpaces = new Set<string>()
     let cursor: string | undefined
     let complete = false
+    /** Plus listed the account's Groups (key 3): only then does a complete scan say a Group is gone. */
+    let listed = false
 
-    for (let page = 0; page < DISCOVERY_MAX_PAGES; page++) {
+    for (let page = 0; ; page++) {
       const request = new Map<number, CborValue>()
       if (cursor) {
         seenCursors.add(cursor)
@@ -1028,15 +1079,21 @@ export class ManagedHosted {
           complete = true
           break
         }
+        listed = true
         try {
           if (!this.load().enrollment) this.write({ ...this.load(), enrollment: true })
         } catch {
           return failed()
         }
       }
+      let fresh = 0
       for (const entry of items) {
         if (!(entry instanceof Map)) continue
         const spaceId = hex(entry.get(1), 16)
+        if (spaceId && !seenSpaces.has(spaceId)) {
+          seenSpaces.add(spaceId)
+          fresh++
+        }
         const state = entry.get(2)
         if (!spaceId || state !== 'active') continue
         const role = entry.get(3)
@@ -1062,7 +1119,8 @@ export class ManagedHosted {
         break
       }
       const nextCursor = hex(nextRaw, 16)
-      if (!nextCursor || seenCursors.has(nextCursor)) {
+      // There is no cap on pages, so one that brought nothing new ends the scan, as a cursor seen before does.
+      if (!nextCursor || seenCursors.has(nextCursor) || !fresh) {
         complete = false
         break
       }
@@ -1076,7 +1134,7 @@ export class ManagedHosted {
         complete
       })
       const pruned = typeof result.pruned === 'number' ? result.pruned : 0
-      if (!this.disposed && this.currentGen() === gen) this.tell([...active.keys()], pruned, complete)
+      if (!this.disposed && this.currentGen() === gen) this.tell([...active.keys()], pruned, complete, listed)
       return { synced: true, active: typeof result.active === 'number' ? result.active : active.size, pruned }
     } catch (error) {
       if (this.disposed || this.currentGen() !== gen) return stale()

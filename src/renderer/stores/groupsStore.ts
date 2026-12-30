@@ -142,6 +142,7 @@ export const settled = (code?: string) =>
     'unsupported'
   ].includes(code)
 const stale = () => Object.assign(new Error(), { code: 'stale_revision' })
+export const GROUPS_BUSY = 'Groups are busy right now.'
 const PARTIAL_GROUPS = 'Some Groups could not be loaded. Try again.'
 const UNCONFIRMED = 'Could not confirm access to this Group right now.'
 const NO_ACCESS =
@@ -170,7 +171,9 @@ function channelFailure(code: string | undefined, readingDetails: boolean) {
     return { message: "This Group's server is not ready right now.", retryable: true, denied: false, malformed: false }
   if (code === 'not_plus')
     return { message: 'This Group needs a Mousse Plus plan, and its owner has none right now.', retryable: true, denied: false, malformed: false }
-  if (code === 'busy' || code === 'rate_limited')
+  // `busy` is also this computer's own Group client with too much to do; only `rate_limited` is the server's word.
+  if (code === 'busy') return { message: GROUPS_BUSY, retryable: true, denied: false, malformed: false }
+  if (code === 'rate_limited')
     return { message: 'The Group server is busy right now.', retryable: true, denied: false, malformed: false }
   if (code === 'trust_failed')
     return {
@@ -226,7 +229,9 @@ export const summaryOf = (info: GroupInfo, hosted?: true): GroupSummary => ({
   membersCanAddChannels: info.membersCanAddChannels,
   membersCanInvite: info.membersCanInvite,
   channels: info.channels,
-  ...(hosted ? { hosted } : {})
+  ...(hosted ?? info.hosted ? { hosted: true as const } : {}),
+  // The Space of a hosted Group: the same on every computer of the account, so it must survive a refresh.
+  ...(info.spaceId ? { spaceId: info.spaceId } : {})
 })
 
 /** Finds the own row of a Group that is listed as discovered: the client does that while its server refuses this device. */
@@ -301,12 +306,18 @@ function checkDetails(
     channel.botIds.some((id) => !bots.has(id))
   )
     throw new Error()
+  // `groups.info` does not carry what only the list knows: that the Group is hosted, and its Space.
+  const shown: GroupInfo = {
+    ...group,
+    ...(summary.hosted ? { hosted: true as const } : {}),
+    ...(summary.spaceId ? { spaceId: summary.spaceId } : {})
+  }
   if (channel.isGeneral) {
     if (channel.canManage || people.size !== members.size || agents.size !== bots.size)
       throw new Error()
-    return { group, channel: { ...channel, memberIds: [...members], botIds: [...bots] } }
+    return { group: shown, channel: { ...channel, memberIds: [...members], botIds: [...bots] } }
   }
-  return { group, channel }
+  return { group: shown, channel }
 }
 
 async function applyChange(
