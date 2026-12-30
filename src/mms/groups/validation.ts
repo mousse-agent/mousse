@@ -284,7 +284,8 @@ const permissionInputs: Record<GroupPermissionMethod, Rule> = {
 }
 
 const receiptLine = exact({
-  id, at: version, askerId: id, botIds: list(id),
+  // What is read back takes any number of bots: a newer writer may record more than three.
+  id, at: version, askerId: id, botIds: list(id, undefined, ANY),
   ability: v => ['answer', 'free_busy', 'calendar_details', 'create_event', 'files', 'project_status', 'deploy', 'private_answers'].includes(v as string),
   result: v => ['read', 'done', 'refused', 'unknown', 'sent_with_ok'].includes(v as string)
 })

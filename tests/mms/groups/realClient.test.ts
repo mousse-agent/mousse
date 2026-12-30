@@ -78,8 +78,10 @@ describe.skipIf(!installed)('the staged mousse-spaces-client', () => {
   const withFiles = '50f9cd00d6f5f1ae3dc94ed7841d0254a066e0eca0723e0f896302ea39f65e22'
   // `groups.bots.asks` too (#237): a bot can ask another one.
   const withAsks = '9fff7fde96b38ef9e90f966c0cead5686fcfd7e1f831a226c31e6b554f33d79a'
+  // Adds `groups.features { accountDevices: true }` (#261); same 129 ops.
+  const withAccountDevicesFeatures = '2036607df721101a3472a652d2f1f8c46e78cb351c321ec885abdb798000946d'
   const countOf = (commit: string) =>
-    commit === withAsks ? 129 : commit === withFiles ? 128 : commit === beforeDrafts ? 117 : commit === filesAndReactions ? 125 : commit === offersLimits ? 121 : commit === limitsOptIn ? 124 : 120
+    commit === withAsks || commit === withAccountDevicesFeatures ? 129 : commit === withFiles ? 128 : commit === beforeDrafts ? 117 : commit === filesAndReactions ? 125 : commit === offersLimits ? 121 : commit === limitsOptIn ? 124 : 120
   const workers = (commit: string) => [
     ...(commit === beforeDrafts ? [] : ['groups.approvals.draft.context', 'groups.approvals.draft.supply', 'groups.approvals.draft.fail']),
     'groups.owner.publication.lookup', 'groups.owner.publication.commit',
@@ -140,7 +142,7 @@ describe.skipIf(!installed)('the staged mousse-spaces-client', () => {
           ...GROUP_SERVER_METHODS,
           ...(current ? GROUP_TRUST_METHODS : []),
           ...GROUP_TRANSFER_METHODS,
-          ...([filesAndReactions, limitsOptIn, withFiles, withAsks].includes(commit) ? GROUP_REACTION_METHODS : []),
+          ...([filesAndReactions, limitsOptIn, withFiles, withAsks, withAccountDevicesFeatures].includes(commit) ? GROUP_REACTION_METHODS : []),
           'groups.watch',
           'groups.messages.meta',
           'groups.messages.sent',
@@ -177,12 +179,12 @@ describe.skipIf(!installed)('the staged mousse-spaces-client', () => {
           ...privateOps,
           ...ownerOps,
           ...internal,
-          ...([filesAndReactions, withFiles, withAsks].includes(commit) ? GROUP_FILE_OPS : []),
+          ...([filesAndReactions, withFiles, withAsks, withAccountDevicesFeatures].includes(commit) ? GROUP_FILE_OPS : []),
           // What a Group's server takes (`limits` on a watch that asks), and the account op, inert: MMS forwards neither.
-          ...([offersLimits, limitsOptIn, withFiles, withAsks].includes(commit) ? ['groups.limits'] : []),
-          ...([limitsOptIn, withFiles, withAsks].includes(commit) ? ['groups.account'] : []),
-          ...([withFiles, withAsks].includes(commit) ? ['groups.names'] : []),
-          ...(commit === withAsks ? ['groups.bots.asks'] : []),
+          ...([offersLimits, limitsOptIn, withFiles, withAsks, withAccountDevicesFeatures].includes(commit) ? ['groups.limits'] : []),
+          ...([limitsOptIn, withFiles, withAsks, withAccountDevicesFeatures].includes(commit) ? ['groups.account'] : []),
+          ...([withFiles, withAsks, withAccountDevicesFeatures].includes(commit) ? ['groups.names'] : []),
+          ...([withAsks, withAccountDevicesFeatures].includes(commit) ? ['groups.bots.asks'] : []),
           'groups.roles',
           'groups.roles.list',
           'groups.roles.save',

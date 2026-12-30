@@ -2,7 +2,9 @@ import { EventEmitter } from 'node:events'
 import { PassThrough, Writable } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { GroupService } from '../../../src/mms/groups/GroupService'
+import { mapServerAccountDeviceError } from '../../../src/mms/groups/accountDevices'
 import { command } from '../../../src/mms/groups/pipe'
+import { DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
 import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
 import { GROUP_REACTION_METHODS, type GroupSend } from '../../../src/shared/groups'
 import spaces from '../../fixtures/groups/spacesOperations.json'
@@ -475,6 +477,58 @@ describe('profile child transport', () => {
     expect(retryReq.op).toBe('groups.list')
     child.receive(frame({ re: retryReq.id, result: page }))
     await expect(Promise.all(calls)).resolves.toHaveLength(8)
+    await groups.close()
+  })
+
+  it('forwards allowlisted account-devices error codes without killing the client, rejects unlisted codes, and matches accountDevices mapping', async () => {
+    const allowed = [
+      'issuer_suspended',
+      'ticket_unknown',
+      'current_list_needed',
+      'fresh_proof_invalid',
+      'handoff_needed',
+      'access_denied',
+      'suspended',
+      'revoked'
+    ] as const
+
+    const { child, groups } = setup()
+    let nextId = 2
+    const first = groups.call('groups.list', {})
+    child.receive(hello)
+    await vi.waitFor(() => expect(child.requests).toHaveLength(2))
+    child.receive(frame({ re: nextId++, result: page }))
+    await expect(first).resolves.toEqual(page)
+
+    for (const code of allowed) {
+      const pending = groups.call('groups.list', {})
+      const expectedReqId = nextId++
+      await vi.waitFor(() => expect(child.requests.at(-1)).toMatchObject({ id: expectedReqId, op: 'groups.list' }))
+      child.receive(frame({ re: expectedReqId, error: code }))
+      const err = await pending.catch((caught: unknown) => caught)
+      expect(err, code).toBeInstanceOf(DomainRpcError)
+      expect((err as DomainRpcError).code, code).toBe(code)
+      expect(mapServerAccountDeviceError(code), code).toMatchObject({ state: code, clearOutbox: false })
+    }
+
+    // Client kept running after every allowlisted error.
+    expect(child.kill).not.toHaveBeenCalled()
+    const after = groups.call('groups.list', {})
+    const afterId = nextId++
+    await vi.waitFor(() => expect(child.requests.at(-1)).toMatchObject({ id: afterId, op: 'groups.list' }))
+    child.receive(frame({ re: afterId, result: page }))
+    await expect(after).resolves.toEqual(page)
+
+    // An unlisted error string is still treated as a protocol failure.
+    const unlisted = groups.call('groups.list', {})
+    const unlistedId = nextId++
+    await vi.waitFor(() => expect(child.requests.at(-1)).toMatchObject({ id: unlistedId, op: 'groups.list' }))
+    child.receive(frame({ re: unlistedId, error: 'not_allowlisted_error' }))
+    await expect(unlisted).rejects.toMatchObject({
+      code: 'unavailable',
+      message: 'Group request could not be completed'
+    })
+    expect(child.kill).toHaveBeenCalledOnce()
     await groups.close()
   })
 })

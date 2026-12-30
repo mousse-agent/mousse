@@ -110,13 +110,22 @@ it('never dispatches after losing the binding during the owner read or returns a
   }
 })
 
-it('accepts descending native receipt pages only, with at most three bots per path', async () => {
+it('accepts descending native receipt pages with uncapped bot chains and enforces page and shape checks', async () => {
   const { call, list } = fixture()
+  const extra = (n: number) => Array.from({ length: n }, (_, i) => (i + 100).toString(16).padStart(32, '0'))
   await expect(list({ ...target, cursor: 'invalid' })).rejects.toMatchObject({ code: 'invalid_params' })
   expect(call).not.toHaveBeenCalled()
+  const fourLine = { ...line, id: '4'.repeat(32), botIds: [botId, ...extra(3)] }
+  const manyLine = { ...line, id: '5'.repeat(32), botIds: [botId, ...extra(299)] }
+  call.mockResolvedValueOnce({ receipts: [line, fourLine, manyLine] })
+  await expect(list(target)).resolves.toEqual({ receipts: [line, fourLine, manyLine] })
+  const tooManyRows = Array.from({ length: 51 }, (_, i) => ({ ...line, id: (i + 1).toString(16).padStart(32, '0') }))
   for (const bad of [{ ...page, next: '4'.repeat(48) }, { ...page, next: '3'.repeat(16) + '1'.repeat(32) },
     { ...page, next: 'bad' }, { receipts: [line], next: '1'.repeat(48) },
-    { receipts: [{ ...line, botIds: [botId, groupId, line.id, line.askerId] }] }]) {
+    { receipts: [{ ...line, botIds: [botId, botId] }] },
+    { receipts: [{ ...line, botIds: [botId, 'bad'] }] },
+    { receipts: [{ ...line, botIds: extra(4) }] },
+    { receipts: tooManyRows }]) {
     call.mockResolvedValueOnce(bad)
     await expect(list({ ...target, cursor: page.next })).rejects.toMatchObject({ code: 'cannot_check' })
   }
