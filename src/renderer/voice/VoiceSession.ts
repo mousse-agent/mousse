@@ -256,7 +256,12 @@ export class VoiceSession {
           reduceNoise: preferences.reduceNoise,
           isolateVoice: preferences.isolateVoice,
           // The bot's voice plays while the microphone is open: echo cancellation keeps it out of the recording.
-          browserProcessing: true
+          browserProcessing: true,
+          onLost: (error) => {
+            if (this.closed) return
+            this.error = normalizeVoiceError(error).message
+            this.end()
+          }
         })
         if (this.closed) {
           device.stop()
