@@ -15,6 +15,21 @@
       "expiresAt": "2026-12-29T17:29:12.485Z"
     },
     {
+      "task": "bots-ask-one-thing",
+      "session": "pc-0db3bc-de0f1e",
+      "machine": "pc-0db3bc",
+      "branch": "bots-ask-one-thing",
+      "paths": [
+        "src/mms/bots/chat/projection.ts",
+        "src/mms/bots/store/BotStore.ts",
+        "src/mms/bots/instructions.ts",
+        "src/renderer/components/bots/BotNeedsYouSlot.tsx",
+        "src/renderer/components/bots/botChatShape.ts"
+      ],
+      "claimedAt": "2026-12-30T13:13:28.920Z",
+      "expiresAt": "2026-12-30T15:13:28.920Z"
+    },
+    {
       "task": "groups-bot-reply-asks-any",
       "session": "pc-edd4ed-cfeb39",
       "machine": "pc-edd4ed",
