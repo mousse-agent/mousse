@@ -36,7 +36,8 @@ import { filesProblem, filesWarnings, GroupMessageFiles, useComposerFiles, type 
 import { ImageGalleryProvider } from '../../chat/components/agent-elements/image-gallery'
 import { isGroupPicture, type GroupDraftFile } from '../../../shared/groupFiles'
 import type { ChipStatus } from '../../lib/attachmentPreparation'
-import type { GroupFiles } from '../../stores/groupFiles'
+import type { BoxFile, GroupFiles } from '../../stores/groupFiles'
+import { attachmentChipKey, attachmentChipRegistry, findAttachmentChips, unregisterAttachmentChips } from '../../lib/composerAttachmentChips'
 import { GroupReactionBadges, useGroupReactions, type RowReactions } from './GroupReactions'
 import { BotReactionBar } from '../bots/BotReactions'
 import { GroupQuestionCard, groupQuestionsOf, type GroupQuestions } from './GroupQuestionCard'
@@ -627,6 +628,25 @@ export function GroupChatComposer({
   }, [valid, disabled, filesHold, chat, view, draft, closed, ready, sendPrivately])
   const handleSend = useCallback(() => send(), [send])
 
+  const removeFiles = (gone: readonly BoxFile[]) => {
+    const ids = new Set(gone.map((one) => one.attached.id))
+    const keys = new Set([...ids].map(attachmentChipKey))
+    let value = composerField()?.value ?? draft
+    const spans = findAttachmentChips(value, attachmentChipRegistry())
+      .filter((span) => keys.has(span.key))
+      .sort((a, b) => b.index - a.index)
+    for (const key of keys) unregisterAttachmentChips(key)
+    for (const span of spans) {
+      let start = span.index
+      let end = span.index + span.length
+      if (value[end] === ' ' && (start === 0 || /\s/.test(value[start - 1]!))) end += 1
+      else if (start > 0 && value[start - 1] === ' ' && (end === value.length || /\s/.test(value[end]!))) start -= 1
+      value = value.slice(0, start) + value.slice(end)
+      chat.edit(view, value, { start, end })
+    }
+    files!.set((held ?? []).filter((one) => !ids.has(one.attached.id)).map((one) => one.attached))
+  }
+
   const notices = (
     <div className="group-composer-notices">
       <ComposerNoticeSlot />
@@ -641,7 +661,7 @@ export function GroupChatComposer({
         />
       )}
       {closed && !!held?.length && (
-        <ComposerNotice tone="info" title="Files can’t be sent privately yet." actions={[{ label: 'Remove files', disabled, onClick: () => files!.set([]) }]} />
+        <ComposerNotice tone="info" title="Files can’t be sent privately yet." actions={[{ label: 'Remove files', disabled, onClick: () => removeFiles(held!) }]} />
       )}
       {!closed && problem && <ComposerNotice tone="error" wrap title={problem} actions={[{ label: 'Try again', disabled, onClick: files!.retry }]} />}
       {warnings.map(({ title, about }) => (
@@ -650,7 +670,7 @@ export function GroupChatComposer({
           tone="warning"
           wrap
           title={title}
-          actions={[{ label: 'Remove', disabled, onClick: () => files!.set(held!.filter((one) => !about.includes(one)).map((one) => one.attached)) }]}
+          actions={[{ label: 'Remove', disabled, onClick: () => removeFiles(about) }]}
         />
       ))}
       {tooLong && <ComposerNotice tone="error" title="Shorten your message to send it." />}
