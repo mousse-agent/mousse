@@ -1,37 +1,52 @@
 // Live check of self-hosted account-wide Group membership (`groups.account`) against a real
-// `mousse-spaces` server and real `mousse-spaces-client` binaries, driven through desktop's
-// `GroupService`, `GroupsAccountClient`, `AccountDeviceJoinCoordinator`, and capability gate.
+// `mousse-spaces` server, real `mousse-spaces-client` binaries, and real `mousse-helper` binaries
+// (built at `native/net-helper/ENGINE_COMMIT`), driven through desktop's `GroupService`,
+// `GroupsAccountClient`, `AccountDeviceJoinCoordinator`, and capability gate.
 //
-//   node scripts/groups-bench/account-devices-check.mjs --server <mousse-spaces> --out <folder>
+//   node scripts/groups-bench/account-devices-check.mjs --server <mousse-spaces> --helper <mousse-helper> --out <folder>
 //
 // WHAT IS REAL:
 //   - mousse-spaces server (`NetVerifier` / `mousse-net-core` checks)
 //   - mousse-spaces-client binaries (owner and newcomer)
+//   - mousse-helper binaries (owner and newcomer): real `account.groups.list{fresh}` verification
+//     and real `account.groups.bind` identity-key signing
 //   - desktop `GroupService`, `GroupsAccountClient`, `AccountDeviceJoinCoordinator`, and
 //     `isAccountDevicesEnabled` / `canUseAccountDevices`
 //
-// WHAT IS A TEST DOUBLE:
-//   - Plus / Net helper account signing (`KeyLink` chain, `MemberStatement`, `DeviceList`,
-//     `GroupsDevice` bindings, and `mousse-plus-fresh-v1` proof), implemented in pure Node P-256
-//     below because the Net helper account ops are not pinned in this repo yet.
-//     Never treat this test double as the real Net helper.
+// WHAT IS STOOD IN:
+//   - Only the Plus HTTP service (`scripts/groups-bench/plus.mjs` does not serve `/v1/account/keys`,
+//     `/v1/account/member`, or `/v1/account/devices`). A local loopback TLS Plus stand-in below
+//     serves those routes using the same CBOR contract as `mousse-helper/tests/common/plus_standin.rs`,
+//     signing the account `KeyLink` chain, `DeviceList`, and `mousse-plus-fresh-v1` proof.
+//     Every `list`, `chain`, `fresh_envelope`, and `binding` sent to `mousse-spaces` comes directly
+//     from the real `mousse-helper` output (never copied directly from the stand-in).
 import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer as createHttpsServer } from 'node:https'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 import { build } from 'esbuild'
-import { signRecord } from './cbor.mjs'
-import { Failed, plainEnv } from './lib.mjs'
+import { decodeCbor, encodeCbor, signedBy, signRecord } from './cbor.mjs'
+import { Failed, plainEnv, run, until } from './lib.mjs'
 import { Server } from './server.mjs'
 
-const { values: option } = parseArgs({ options: { server: { type: 'string' }, out: { type: 'string' } } })
-if (!option.server || !option.out) throw new Error('--server and --out are needed')
+const { values: option } = parseArgs({
+  options: {
+    server: { type: 'string' },
+    helper: { type: 'string' },
+    out: { type: 'string' }
+  }
+})
+if (!option.server || !option.helper || !option.out) {
+  throw new Error('--server, --helper, and --out are needed')
+}
 
 const root = resolve(import.meta.dirname, '../..')
 const clientBinary = join(root, 'native/spaces-client/target/package/mousse-spaces-client')
+const helperBinary = resolve(option.helper)
 const out = resolve(option.out)
 mkdirSync(out, { recursive: true })
 const folder = mkdtempSync(join(tmpdir(), 'account-devices-'))
@@ -42,134 +57,415 @@ const ACCOUNT_ID = Buffer.alloc(16, 0xa1)
 const ACCOUNT_HEX = ACCOUNT_ID.toString('hex')
 const HEX_16 = /^[0-9a-f]{32}$/
 const HEX_32 = /^[0-9a-f]{64}$/
+const FRAME_JSON = 1
 
 const b64u = (bytes) => Buffer.from(bytes).toString('base64url')
 const hex = (bytes) => Buffer.from(bytes).toString('hex')
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest()
 const keyIdOf = (pub65) => sha256(pub65).subarray(0, 8)
+const nowSec = () => Math.floor(Date.now() / 1000)
 const must = (ok, why) => {
   if (!ok) throw new Failed(why)
 }
+const cborMap = (entries) => new Map(entries.filter(([, value]) => value !== undefined))
 const sec1PublicKey = (publicKey) => {
   const spki = publicKey.export({ type: 'spki', format: 'der' })
   const raw = spki.subarray(spki.length - 65)
   must(raw.length === 65 && raw[0] === 0x04, 'expected 65-byte uncompressed P-256 public key')
   return raw
 }
-const endpointOf = (index) => {
-  const id = Buffer.alloc(16, 0x10)
-  id[15] = index
-  return id
+
+class Refused extends Error {
+  constructor(status, code) {
+    super(code)
+    this.status = status
+  }
+}
+
+/** Generate a loopback TLS cert + CA so the release `mousse-helper` trusts `https://127.0.0.1`. */
+async function createLoopbackTls(dir) {
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const openssl = (...args) => run('/usr/bin/openssl', args, { cwd: dir, env: plainEnv() })
+  const ec = ['-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes']
+  writeFileSync(
+    join(dir, 'leaf.ext'),
+    'subjectAltName=IP:127.0.0.1,DNS:localhost\nbasicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n'
+  )
+  await openssl(
+    'req', '-x509', ...ec,
+    '-keyout', 'ca.key', '-out', 'ca.pem',
+    '-days', '2', '-subj', '/CN=account-devices-plus-standin',
+    '-addext', 'basicConstraints=critical,CA:TRUE',
+    '-addext', 'keyUsage=critical,keyCertSign,cRLSign'
+  )
+  await openssl('req', ...ec, '-keyout', 'leaf.key', '-out', 'leaf.csr', '-subj', '/CN=127.0.0.1')
+  await openssl(
+    'x509', '-req', '-in', 'leaf.csr',
+    '-CA', 'ca.pem', '-CAkey', 'ca.key', '-CAcreateserial',
+    '-extfile', 'leaf.ext', '-days', '2', '-out', 'leaf.pem'
+  )
+  return {
+    caPem: join(dir, 'ca.pem'),
+    key: readFileSync(join(dir, 'leaf.key')),
+    cert: readFileSync(join(dir, 'leaf.pem'))
+  }
 }
 
 /**
- * TEST DOUBLE for Plus / Net helper account signing (`mousse-net-core` `account` & `groups_device`
- * CBOR record formats). Not the real Net helper.
+ * STAND-IN for the Plus HTTP service (`mousse-helper/tests/common/plus_standin.rs` CBOR contract).
+ * Only this HTTP server is stood in; `mousse-helper` itself fetches, pins, verifies, and signs
+ * `binding` for `mousse-spaces`.
  */
-function createPlusTestDouble() {
-  const accountKey = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
-  const accountPub = sec1PublicKey(accountKey.publicKey)
-  const accountKeyId = keyIdOf(accountPub)
-  const nowSec = Math.floor(Date.now() / 1000)
+class AccountPlusStandIn {
+  constructor(tls) {
+    this.tls = tls
+    this.accountKey = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+    this.accountPub = sec1PublicKey(this.accountKey.publicKey)
+    this.accountKeyId = keyIdOf(this.accountPub)
+    const t = nowSec()
+    this.chain = [
+      signRecord(
+        cborMap([
+          [1, 'mousse-plus-account-key-v1'],
+          [2, this.accountKeyId],
+          [3, 1],
+          [4, this.accountPub],
+          [5, t - 3600],
+          [6, t - 3600]
+        ]),
+        this.accountKey.privateKey
+      )
+    ]
+    this.links = new Map()
+    this.endpoints = new Map()
+    this.tokens = new Map()
+    this.sequence = 1
+    this.listSeqIssued = 0
+    this.requests = []
+    this.trouble = null
+    this.waiters = new Set()
+  }
 
-  const chain1 = signRecord(
-    new Map([
-      [1, 'mousse-plus-account-key-v1'],
-      [2, accountKeyId],
-      [3, 1],
-      [4, accountPub],
-      [5, nowSec - 3600],
-      [6, nowSec - 3600]
-    ]),
-    accountKey.privateKey
-  )
+  async start() {
+    this.http = createHttpsServer({ key: this.tls.key, cert: this.tls.cert }, (req, res) => {
+      const chunks = []
+      req.on('data', (chunk) => chunks.push(chunk)).on('end', async () => {
+        let status = 200
+        let answer
+        try {
+          answer = await this.handle(req, Buffer.concat(chunks))
+        } catch (error) {
+          status = error instanceof Refused ? error.status : 500
+          answer = cborMap([[1, error instanceof Refused ? error.message : 'internal']])
+          if (status === 500 && !this.trouble) this.trouble = error
+        }
+        const bytes = encodeCbor(answer)
+        res.writeHead(status, {
+          'content-type': 'application/cbor',
+          'cache-control': 'no-store',
+          'content-length': bytes.length,
+          connection: 'close'
+        }).end(bytes)
+      })
+    })
+    await new Promise((done, fail) => this.http.once('error', fail).listen(0, '127.0.0.1', done))
+    this.port = this.http.address().port
+    this.url = `https://127.0.0.1:${this.port}`
+  }
 
-  const computers = [0, 1].map((index) => {
-    const identity = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
-    const identityPub = sec1PublicKey(identity.publicKey)
-    const endpoint = endpointOf(index)
-    const memberEnvelope = signRecord(
-      new Map([
-        [1, 'mousse-account-member-v1'],
-        [2, ACCOUNT_ID],
-        [3, endpoint],
-        [4, identityPub],
-        [5, identityPub],
-        [6, identityPub],
-        [7, 1], // AccountKind::Computer
-        [8, nowSec - 600]
-      ]),
-      identity.privateKey
-    )
-    return { index, endpoint, identity, identityPub, memberEnvelope }
-  })
+  async stop() {
+    for (const wake of this.waiters) wake()
+    this.waiters.clear()
+    if (!this.http) return
+    const closed = new Promise((done) => this.http.close(done))
+    this.http.closeAllConnections()
+    await closed
+    if (this.trouble) throw new Failed(`Plus stand-in broke: ${this.trouble.message}`)
+  }
 
-  const sortedMembers = [...computers]
-    .sort((a, b) => Buffer.compare(a.endpoint, b.endpoint))
-    .map((c) => new Map([[1, c.memberEnvelope], [2, 'bench']]))
+  memberCount() {
+    return [...this.endpoints.values()].filter((e) => e.linked && e.member).length
+  }
 
-  const signList = (sequence, issuedAt, notAfter) =>
-    signRecord(
-      new Map([
+  approve(code, deviceName) {
+    const clean = code.replace('-', '')
+    const matches = [...this.links.values()].filter((link) => link.code === clean && !link.endpoint)
+    must(matches.length === 1, `expected 1 pending Plus link for ${deviceName}, got ${matches.length}`)
+    const link = matches[0]
+    const endpoint = {
+      id: randomBytes(16),
+      name: deviceName,
+      key: link.key,
+      kind: link.kind,
+      platform: link.platform,
+      linked: true,
+      member: null
+    }
+    this.endpoints.set(endpoint.id.toString('hex'), endpoint)
+    link.endpoint = endpoint
+    return endpoint
+  }
+
+  proven(envelope, domain, keyOf) {
+    const recordBytes = envelope.get(1)
+    const signature = envelope.get(2)
+    const record = decodeCbor(recordBytes)
+    const key = record.get(1) === domain && keyOf(record)
+    if (!key || !signedBy(key, recordBytes, signature)) throw new Refused(401, 'unauthorized')
+    return record
+  }
+
+  signDeviceList() {
+    const t = nowSec()
+    const members = [...this.endpoints.values()]
+      .filter((e) => e.linked && e.member)
+      .sort((a, b) => Buffer.compare(a.id, b.id))
+      .map((e) => cborMap([[1, e.member], [2, e.platform]]))
+    return signRecord(
+      cborMap([
         [1, 'mousse-plus-devices-v1'],
-        [2, accountKeyId],
+        [2, this.accountKeyId],
         [3, ACCOUNT_ID],
         [4, 1], // epoch
-        [5, sequence],
-        [6, issuedAt],
-        [7, notAfter],
-        [8, sortedMembers]
+        [5, this.sequence],
+        [6, t],
+        [7, t + 20 * 3600],
+        [8, members]
       ]),
-      accountKey.privateKey
+      this.accountKey.privateKey
     )
+  }
 
-  const notAfter1 = nowSec + 20 * 3600
-  const notAfter2 = nowSec + 20 * 3600 + 60
-  const list1 = signList(1, nowSec - 60, notAfter1)
-  const list2 = signList(2, nowSec - 30, notAfter2)
+  signFreshProof(endpointId, challenge, listBytes) {
+    return signRecord(
+      cborMap([
+        [1, 'mousse-plus-fresh-v1'],
+        [2, this.accountKeyId],
+        [3, challenge],
+        [4, sha256(listBytes)],
+        [5, nowSec()],
+        [6, endpointId]
+      ]),
+      this.accountKey.privateKey
+    )
+  }
 
-  return {
-    chain: [b64u(chain1)],
-    list1,
-    list2,
-    notAfter1Ms: notAfter1 * 1000,
-    notAfter2Ms: notAfter2 * 1000,
-    binding(computerIndex, groupBytes, deviceKey65) {
-      const c = computers[computerIndex]
-      must(Boolean(c), `unknown test-double computer ${computerIndex}`)
-      must(deviceKey65.length === 65 && deviceKey65[0] === 0x04, 'deviceKey must be 65-byte SEC1 uncompressed')
-      return b64u(
-        signRecord(
-          new Map([
-            [1, 'mousse-account-groups-device-v1'],
-            [2, ACCOUNT_ID],
-            [3, c.endpoint],
-            [4, c.identityPub],
-            [5, deviceKey65],
-            [6, groupBytes]
-          ]),
-          c.identity.privateKey
-        )
-      )
-    },
-    freshProof(listBytes, challengeHex, computerIndex) {
-      const c = computers[computerIndex]
-      must(Boolean(c), `unknown test-double computer ${computerIndex}`)
-      const challenge = Buffer.from(challengeHex, 'hex')
-      must(challenge.length === 32, 'challenge must be 32 bytes')
-      return b64u(
-        signRecord(
-          new Map([
-            [1, 'mousse-plus-fresh-v1'],
-            [2, accountKeyId],
-            [3, challenge],
-            [4, sha256(listBytes)],
-            [5, nowSec],
-            [6, c.endpoint]
-          ]),
-          accountKey.privateKey
-        )
-      )
+  async handle({ method, url, headers }, body) {
+    const path = url.split('?')[0]
+    this.requests.push({ method, path })
+    if (!/^1\.\d+$/.test(headers['mousse-plus-api'] ?? '')) throw new Refused(400, 'version')
+    const read = () => {
+      try {
+        return decodeCbor(body)
+      } catch {
+        throw new Refused(400, 'invalid')
+      }
+    }
+
+    if (method === 'POST' && path === '/v1/link/start') {
+      const req = read()
+      const id = randomBytes(16)
+      const code = Array.from(randomBytes(8), (byte) => 'BCDFGHJKLMNPQRSTVWXZ'[byte % 20]).join('')
+      this.links.set(id.toString('hex'), {
+        key: req.get(1),
+        platform: req.get(2) ?? 'bench',
+        kind: req.get(3) ?? 1,
+        code,
+        endpoint: null
+      })
+      return cborMap([
+        [1, id],
+        [2, code],
+        [3, `${this.url}/link`],
+        [4, nowSec() + 600],
+        [5, 250]
+      ])
+    }
+
+    if (method === 'POST' && path === '/v1/link/poll') {
+      const env = read()
+      const link = (record) => this.links.get(record.get(2).toString('hex'))
+      const found = link(this.proven(env, 'mousse-plus-link-v1', (record) => link(record)?.key))
+      return found.endpoint
+        ? cborMap([[1, 1], [2, found.endpoint.id], [3, 'mina@example.invalid']])
+        : cborMap([[1, 0]])
+    }
+
+    if (method === 'POST' && path === '/v1/token') {
+      const env = read()
+      const epOf = (record) => this.endpoints.get(record.get(2).toString('hex'))
+      const record = this.proven(env, 'mousse-plus-token-v1', (r) => epOf(r)?.key)
+      if (record.get(3) !== this.url) throw new Refused(400, 'wrong_audience')
+      const endpoint = epOf(record)
+      if (!endpoint?.linked) throw new Refused(401, 'unlinked')
+      const token = randomBytes(32).toString('base64url')
+      this.tokens.set(token, endpoint)
+      return cborMap([[1, token], [2, nowSec() + 3600]])
+    }
+
+    const token = /^Bearer (.+)$/.exec(headers.authorization ?? '')?.[1]
+    const endpoint = token && this.tokens.get(token)
+    if (!endpoint) throw new Refused(401, 'unauthorized')
+
+    if (method === 'GET' && path === '/v1/account') {
+      return cborMap([
+        [1, 1],
+        [2, 'free'],
+        [3, nowSec() + 86_400],
+        [4, endpoint.id],
+        [5, [...this.endpoints.values()].filter((e) => e.linked).length],
+        [6, ACCOUNT_ID]
+      ])
+    }
+
+    if (method === 'GET' && path === '/v1/account/keys') {
+      return cborMap([[1, this.chain]])
+    }
+
+    if (method === 'POST' && path === '/v1/account/member') {
+      const req = read()
+      const envelopeBytes = req.get(2)
+      const env = decodeCbor(envelopeBytes)
+      const recordBytes = env.get(1)
+      const sig = env.get(2)
+      const st = decodeCbor(recordBytes)
+      if (
+        st.get(1) !== 'mousse-account-member-v1' ||
+        !st.get(2).equals(ACCOUNT_ID) ||
+        !st.get(3).equals(endpoint.id) ||
+        !st.get(4).equals(endpoint.key) ||
+        !signedBy(st.get(5), recordBytes, sig)
+      ) {
+        throw new Refused(403, 'forbidden')
+      }
+      if (!endpoint.member || !endpoint.member.equals(envelopeBytes)) {
+        endpoint.member = Buffer.from(envelopeBytes)
+        this.sequence++
+        for (const wake of this.waiters) wake()
+        this.waiters.clear()
+      }
+      return cborMap([])
+    }
+
+    if (method === 'POST' && path === '/v1/account/devices') {
+      const req = read()
+      const challenge = req.get(4)
+      if (challenge !== undefined) {
+        if (!Buffer.isBuffer(challenge) || challenge.length !== 32) throw new Refused(400, 'invalid')
+        const list = this.signDeviceList()
+        const proof = this.signFreshProof(endpoint.id, challenge, list)
+        return cborMap([[1, list], [2, proof]])
+      }
+      const knownSeq = req.get(2)
+      const waitSecs = req.get(3) ?? 0
+      if (knownSeq === this.sequence && waitSecs > 0) {
+        await new Promise((resolveWait) => {
+          const timer = setTimeout(() => {
+            this.waiters.delete(done)
+            resolveWait()
+          }, 1000)
+          const done = () => {
+            clearTimeout(timer)
+            resolveWait()
+          }
+          this.waiters.add(done)
+        })
+      }
+      return cborMap([[1, this.signDeviceList()]])
+    }
+
+    throw new Refused(404, 'not_found')
+  }
+}
+
+/** Minimal framed app-channel client for the real `mousse-helper` binary. */
+class RealHelper {
+  constructor(name, stateDir, plusUrl, caPem) {
+    this.name = name
+    this.stateDir = stateDir
+    this.plusUrl = plusUrl
+    this.caPem = caPem
+    this.next = 0
+    this.waiting = new Map()
+    this.events = []
+    this.stderr = ''
+  }
+
+  async start() {
+    mkdirSync(this.stateDir, { recursive: true, mode: 0o700 })
+    const env = { ...plainEnv(), SSL_CERT_FILE: this.caPem, MOUSSE_NET_PLUS_URL: this.plusUrl }
+    await run(helperBinary, ['--state', this.stateDir, '--insecure-file-key', 'init', '--profile', this.name, '--app'], {
+      cwd: this.stateDir,
+      env
+    })
+    this.child = spawn(
+      helperBinary,
+      ['--state', this.stateDir, '--insecure-file-key', 'serve', '--app', '--no-mdns', '--listen-ip', '127.0.0.1', '--port', '0', '--name', this.name],
+      { cwd: this.stateDir, env, stdio: ['pipe', 'pipe', 'pipe'] }
+    )
+    this.child.stderr.on('data', (chunk) => {
+      this.stderr = (this.stderr + String(chunk)).slice(-4000)
+    })
+    this.child.stdin.on('error', () => {})
+    let held = Buffer.alloc(0)
+    this.child.stdout.on('data', (data) => {
+      held = Buffer.concat([held, data])
+      while (held.length >= 4 && held.length >= 4 + held.readUInt32BE(0)) {
+        const end = 4 + held.readUInt32BE(0)
+        const kind = held[4]
+        const payload = held.subarray(5, end)
+        held = held.subarray(end)
+        if (kind !== FRAME_JSON) continue
+        const msg = JSON.parse(payload.toString('utf8'))
+        if (msg.ev) this.events.push(msg)
+        const waiter = this.waiting.get(msg.re)
+        if (waiter) {
+          this.waiting.delete(msg.re)
+          waiter(msg)
+        }
+      }
+    })
+    const hello = await this.request('hello', { proto: [1, 2], name: this.name })
+    must(
+      Array.isArray(hello.features) && hello.features.includes('groups-slots'),
+      `real helper ${this.name} hello missing groups-slots feature: ${JSON.stringify(hello.features)}`
+    )
+    return hello
+  }
+
+  request(op, fields = {}) {
+    const id = ++this.next
+    const body = Buffer.from(JSON.stringify({ id, op, ...fields }))
+    const head = Buffer.alloc(5)
+    head.writeUInt32BE(body.length + 1, 0)
+    head[4] = FRAME_JSON
+    return new Promise((resolveReq, rejectReq) => {
+      const timer = setTimeout(() => {
+        this.waiting.delete(id)
+        rejectReq(new Error(`helper ${this.name} timed out on ${op}`))
+      }, 30_000)
+      this.waiting.set(id, (msg) => {
+        clearTimeout(timer)
+        resolveReq(msg)
+      })
+      this.child.stdin.write(Buffer.concat([head, body]))
+    })
+  }
+
+  async stop() {
+    if (!this.child) return
+    if (this.child.exitCode === null && this.child.signalCode === null) {
+      this.child.stdin.end()
+      await new Promise((done) => {
+        const timer = setTimeout(() => {
+          this.child.kill('SIGKILL')
+          done()
+        }, 3000)
+        this.child.once('close', () => {
+          clearTimeout(timer)
+          done()
+        })
+      })
     }
   }
 }
@@ -254,9 +550,22 @@ const server = new Server({
   log: (text) => serverLogs.push(String(text))
 })
 
+let plus
+let ownerHelper, newcomerHelper
 let ownerService, newcomerService
 let ownerAccount, newcomerAccount
 let envName
+
+async function linkHelper(helper, deviceName) {
+  const started = await helper.request('plus.link.start')
+  const userCode = started.user_code
+  must(typeof userCode === 'string' && userCode.length > 0, `plus.link.start gave no user_code: ${JSON.stringify(started)}`)
+  plus.approve(userCode, deviceName)
+  await until(`helper ${deviceName} links to Plus`, 20_000, async () => {
+    const status = await helper.request('plus.status')
+    return status.state === 'connected' ? true : undefined
+  })
+}
 
 try {
   const desktop = await loadDesktopModules()
@@ -274,8 +583,12 @@ try {
   } = desktop
   envName = ACCOUNT_DEVICES_TEST_ENABLE_ENV
 
-  console.log('[note] REAL: mousse-spaces server (NetVerifier), mousse-spaces-client (owner & newcomer), desktop GroupService, GroupsAccountClient, AccountDeviceJoinCoordinator, capability gate')
-  console.log('[test-double] Plus/Net helper account signing (KeyLink chain, MemberStatement, DeviceList, GroupsDevice bindings, mousse-plus-fresh-v1 proof) uses a pure-Node P-256 test double (Net helper account ops are not pinned yet).')
+  console.log('[note] REAL: mousse-spaces server (NetVerifier), mousse-spaces-client (owner & newcomer), mousse-helper (owner & newcomer: real account.groups.list{fresh} & account.groups.bind), desktop GroupService, GroupsAccountClient, AccountDeviceJoinCoordinator, capability gate')
+  console.log('[stand-in] Only the Plus HTTP service is stood in over loopback TLS (GET /v1/account/keys, POST /v1/account/member, POST /v1/account/devices, link & token), matching mousse-helper/tests/common/plus_standin.rs. Every list, chain, fresh_envelope, and binding sent to mousse-spaces comes directly from the real mousse-helper.')
+
+  const plusTls = await createLoopbackTls(place('plus-tls'))
+  plus = new AccountPlusStandIn(plusTls)
+  await plus.start()
 
   await server.prepare()
   const ownerPubHex = await server.keygen('owner.key')
@@ -289,7 +602,6 @@ try {
     member: 'Sam',
     memberPublicKey: otherPubHex
   })
-  const groupBytes = Buffer.from(groupHex, 'hex')
 
   const ownerHome = place('owner-home')
   const newcomerHome = place('newcomer-home')
@@ -394,7 +706,7 @@ try {
   const ticketId = hex(Buffer.alloc(16, 0x1e))
   const secret = hex(Buffer.alloc(32, 0x1f))
 
-  await check('activation: register, refresh, issue, challenge, and redeem (with test-double Plus signer)', async () => {
+  await check('activation: real mousse-helper list/fresh/bind -> register, refresh, issue, challenge, redeem', async () => {
     process.env[ACCOUNT_DEVICES_TEST_ENABLE_ENV] = '1'
     must(isAccountDevicesEnabled() === true, 'expected test env var to enable unpackaged bench run')
     must(
@@ -402,32 +714,59 @@ try {
       'expected canUseAccountDevices() true when all three flags are enabled'
     )
 
-    const plus = createPlusTestDouble()
+    ownerHelper = new RealHelper('owner-helper', place('owner-helper-state'), plus.url, plusTls.caPem)
+    newcomerHelper = new RealHelper('newcomer-helper', place('newcomer-helper-state'), plus.url, plusTls.caPem)
+    await ownerHelper.start()
+    await newcomerHelper.start()
+
+    await linkHelper(ownerHelper, 'owner')
+    await until('owner member statement reaches Plus stand-in', 20_000, () => (plus.memberCount() >= 1 ? true : undefined))
+
+    // Real helper output for owner's register: list, chain, and identity-signed binding.
+    const ownerList1 = await ownerHelper.request('account.groups.list', { fresh: hex(randomBytes(32)) })
+    must(
+      ownerList1.state === 'ok' && ownerList1.fresh === true && Array.isArray(ownerList1.chain) && ownerList1.chain.length >= 1,
+      `owner helper account.groups.list{fresh} failed: ${JSON.stringify(ownerList1)}`
+    )
+    const ownerBind = await ownerHelper.request('account.groups.bind', {
+      group: groupHex,
+      device_key: b64u(ownerDevicePub)
+    })
+    must(typeof ownerBind.binding === 'string' && ownerBind.binding.length > 0, `owner helper bind failed: ${JSON.stringify(ownerBind)}`)
 
     const registered = await ownerAccount.register({
       groupId: ownerHandle,
       tag: tag0,
       tagKeyId,
-      binding: plus.binding(0, groupBytes, ownerDevicePub),
-      list: b64u(plus.list1),
-      chain: plus.chain
+      binding: ownerBind.binding,
+      list: ownerList1.list,
+      chain: ownerList1.chain
     })
     must(registered.group === groupHex, `register group mismatch: ${registered.group}`)
     must(registered.member === ownerId, `register member mismatch: ${registered.member}`)
     must(
-      registered.freshUntil === plus.notAfter1Ms + GRACE_MS,
-      `register freshUntil mismatch: ${registered.freshUntil} !== ${plus.notAfter1Ms + GRACE_MS}`
+      registered.freshUntil === ownerList1.not_after * 1000 + GRACE_MS,
+      `register freshUntil mismatch: ${registered.freshUntil} !== ${ownerList1.not_after * 1000 + GRACE_MS}`
     )
 
+    // Link newcomer helper so Plus emits a newer DeviceList (sequence + 1) containing both computers.
+    await linkHelper(newcomerHelper, 'newcomer')
+    await until('both member statements reach Plus stand-in', 20_000, () => (plus.memberCount() >= 2 ? true : undefined))
+
+    const ownerList2 = await ownerHelper.request('account.groups.list', { fresh: hex(randomBytes(32)) })
+    must(
+      ownerList2.state === 'ok' && ownerList2.order.sequence > ownerList1.order.sequence,
+      `owner helper list2 did not advance sequence: ${JSON.stringify(ownerList2)}`
+    )
     const refreshed = await ownerAccount.refresh({
       groupId: ownerHandle,
-      list: b64u(plus.list2),
-      chain: plus.chain
+      list: ownerList2.list,
+      chain: ownerList2.chain
     })
     must(refreshed.groupId === ownerHandle && refreshed.group === groupHex, 'refresh group mismatch')
     must(
-      refreshed.freshUntil === plus.notAfter2Ms + GRACE_MS,
-      `refresh freshUntil mismatch: ${refreshed.freshUntil} !== ${plus.notAfter2Ms + GRACE_MS}`
+      refreshed.freshUntil === ownerList2.not_after * 1000 + GRACE_MS,
+      `refresh freshUntil mismatch: ${refreshed.freshUntil} !== ${ownerList2.not_after * 1000 + GRACE_MS}`
     )
 
     const issued = await ownerAccount.issue({
@@ -447,8 +786,21 @@ try {
     })
     must(HEX_32.test(challenged.challenge), `challenge is not 32-byte lowercase hex: ${challenged.challenge}`)
     must(challenged.expires > Date.now(), `challenge already expired: ${challenged.expires}`)
-    const newcomerDeviceKey = Buffer.from(challenged.deviceKey, 'base64url')
-    must(newcomerDeviceKey.length === 65 && newcomerDeviceKey[0] === 0x04, 'newcomer deviceKey must be 65-byte SEC1')
+
+    // Real helper output for newcomer's redeem, bound to the real Spaces server challenge & deviceKey.
+    const newcomerList = await newcomerHelper.request('account.groups.list', { fresh: challenged.challenge })
+    must(
+      newcomerList.state === 'ok' && newcomerList.fresh === true && typeof newcomerList.fresh_envelope === 'string',
+      `newcomer helper account.groups.list{fresh} failed: ${JSON.stringify(newcomerList)}`
+    )
+    const newcomerBind = await newcomerHelper.request('account.groups.bind', {
+      group: groupHex,
+      device_key: challenged.deviceKey
+    })
+    must(
+      typeof newcomerBind.binding === 'string' && newcomerBind.binding.length > 0,
+      `newcomer helper account.groups.bind failed: ${JSON.stringify(newcomerBind)}`
+    )
 
     const linked = await newcomerAccount.redeem({
       operationId: 'acct-link-1',
@@ -457,18 +809,18 @@ try {
       server: serverFingerprint,
       ticketId,
       secret,
-      list: b64u(plus.list2),
-      chain: plus.chain,
-      binding: plus.binding(1, groupBytes, newcomerDeviceKey),
-      envelope: plus.freshProof(plus.list2, challenged.challenge, 1)
+      list: newcomerList.list,
+      chain: newcomerList.chain,
+      binding: newcomerBind.binding,
+      envelope: newcomerList.fresh_envelope
     })
     must(linked.state === 'active', `expected redeem state active, got ${linked.state}`)
     must(linked.member === ownerId, `redeem member mismatch: ${linked.member}`)
     must(typeof linked.groupId === 'string' && linked.groupId.length > 0, 'active redeem must return local groupId')
     must(HEX_16.test(linked.device), `redeem device is not 16-byte lowercase hex: ${linked.device}`)
     must(
-      linked.freshUntil === plus.notAfter2Ms + GRACE_MS,
-      `redeem freshUntil mismatch: ${linked.freshUntil} !== ${plus.notAfter2Ms + GRACE_MS}`
+      linked.freshUntil === newcomerList.not_after * 1000 + GRACE_MS,
+      `redeem freshUntil mismatch: ${linked.freshUntil} !== ${newcomerList.not_after * 1000 + GRACE_MS}`
     )
     newcomerGroupId = linked.groupId
     newcomerDevice = linked.device
@@ -503,17 +855,22 @@ try {
   })
 } finally {
   if (envName) delete process.env[envName]
+  await ownerHelper?.stop().catch(() => undefined)
+  await newcomerHelper?.stop().catch(() => undefined)
   await ownerService?.groups.close().catch(() => undefined)
   await newcomerService?.groups.close().catch(() => undefined)
   for (const child of children) {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
   }
   await server.stop().catch(() => undefined)
+  await plus?.stop().catch(() => undefined)
   rmSync(folder, { recursive: true, force: true })
 }
 
 const failed = results.filter((r) => !r.passed)
 if (failed.length) {
+  if (ownerHelper?.stderr) console.log('--- owner helper stderr (tail) ---\n' + ownerHelper.stderr.slice(-1500))
+  if (newcomerHelper?.stderr) console.log('--- newcomer helper stderr (tail) ---\n' + newcomerHelper.stderr.slice(-1500))
   if (serverLogs.length) console.log('--- server log (tail) ---\n' + serverLogs.join('').slice(-2000))
   process.exitCode = 1
 } else {
