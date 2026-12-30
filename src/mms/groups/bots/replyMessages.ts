@@ -8,12 +8,12 @@ export const SEVERAL_MESSAGES = `To send more than one message, put a line with 
 /** The most messages of one answer. What comes after stays in the last one, so nothing is lost without a word. */
 const MOST = 10
 
-/** One message as a Group takes it: cut at a whole character when it is too long. */
-export function fitted(message: string): string {
+/** One message as a Group takes it: cut at a whole character when it is too long. `end` always stays, after the cut. */
+export function fitted(message: string, end = ''): string {
   const text = Buffer.from(message.trim(), 'utf8').toString('utf8')
-  if (!groupMessageTooLong(text)) return text
-  const cut = new TextDecoder().decode(Buffer.from(text, 'utf8').subarray(0, 16 * 1024 - 8), { stream: true })
-  return `${cut.trimEnd()}…`
+  if (!groupMessageTooLong(text + end)) return text + end
+  const cut = new TextDecoder().decode(Buffer.from(text, 'utf8').subarray(0, 16 * 1024 - 8 - Buffer.byteLength(end)), { stream: true })
+  return `${cut.trimEnd()}…${end}`
 }
 
 /**
