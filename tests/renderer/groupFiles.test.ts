@@ -168,6 +168,28 @@ it('draws a list of thousands of files in portions, each in its place', async ()
   act(() => root.unmount())
 })
 
+it('draws no file again when more of a long list are shown, or the message is drawn again for nothing', async () => {
+  const { files } = setup()
+  let drawn = 0
+  const many = Array.from({ length: 700 }, (_, index) => {
+    const one = { ...file, index, name: `${index}.txt` } as GroupMessageFile
+    // Every row reads the type of its file while it is drawn.
+    return Object.defineProperty(one, 'type', { get: () => (drawn++, 'text/plain') })
+  })
+  const host = document.createElement('div')
+  const list = createRoot(host)
+  const show = () => list.render(createElement(GroupMessageFiles, { files: many, source: files, at: { ...place, messageId: 'm' }, onSize: () => undefined }))
+  act(show)
+  const each = drawn / 100
+  expect(each).toBeGreaterThan(0)
+  drawn = 0
+  act(show)
+  expect(drawn).toBe(0)
+  act(() => host.querySelector<HTMLElement>('.group-files > button')!.click())
+  expect(drawn).toBe(500 * each)
+  act(() => list.unmount())
+})
+
 it('sends files without words, but no reply or blank line without either', () => {
   const reply = { messageId: 'm1', sender: 'Sam', text: 'Which crane?' }
   expect([canSendText('', undefined, [1]), canSendText('', reply, [1]), canSendText('  ', undefined, []), canSendText('', reply)]).toEqual([true, true, false, false])
