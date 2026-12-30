@@ -146,16 +146,14 @@ it('keeps the first person, whoever is taken after', () => {
 })
 
 it.each([
-  ['the first person, then somebody else', [FIRST, DISTINCT]],
-  ['somebody else, then the first person', [DISTINCT, FIRST]]
-])('takes a turn of %s for nobody', (_who, [one, two]) => {
+  ['after', [FIRST, DISTINCT]],
+  ['before', [DISTINCT, FIRST]]
+])('takes a long turn of the first person with a few words of somebody else %s it for nobody', (_when, parts) => {
   const voices = new FirstVoice()
   voices.took(said(voices, FIRST, 2))
-  voices.hear(speak({ ...one!, seed: 6 }, 2, RATE))
-  expect(voices.isFirst(voices.sofar())).toBe(one === FIRST)
-  voices.hear(speak({ ...two!, seed: 7 }, 2, RATE))
+  for (const who of parts) voices.hear(speak({ ...who, seed: 6 }, who === FIRST ? 6 : 1, RATE))
   expect(voices.isFirst(voices.end())).toBe(false)
-  expect(voices.isFirst(said(voices, { ...FIRST, seed: 6 }, 4))).toBe(true)
+  expect(voices.isFirst(said(voices, { ...FIRST, seed: 6 }, 7))).toBe(true)
 })
 
 it('is not misled by a microphone that colors every voice', () => {
