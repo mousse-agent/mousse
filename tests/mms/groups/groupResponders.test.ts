@@ -2164,15 +2164,32 @@ it('asks every bot it tags, each once, where the Group takes them all', async ()
   expect(requests[0]!.settings.instructions).not.toContain('at most')
 })
 
+it('asks them all when the limits are not known as it answers, as while the connection comes back', async () => {
+  mostAsked = undefined
+  const { botId, others } = await crowd(open())
+  const answer = think
+  think = async (text, signal) => {
+    mostAsked = 32
+    return answer(text, signal)
+  }
+  group.mention(botId, ANN, 'q')
+  await settled()
+  expect(replies()).toHaveLength(1)
+  expect(replies()[0]!.mentions).toEqual(others)
+  expect(replies()[0]!.text).not.toContain('not asked')
+})
+
 it('is told how many one message can ask where that is fewer, and the message says how many were not', async () => {
+  group.takesMany = false
   const { botId, others } = await crowd(open())
   group.mention(botId, ANN, 'q')
   await settled()
   expect(requests[0]!.settings.instructions).toContain('at most 32')
-  expect(replies()).toHaveLength(1)
-  expect(replies()[0]!.mentions).toEqual(others.slice(0, 32))
-  expect(replies()[0]!.text).toContain('@Bot 39')
-  expect(replies()[0]!.text).toMatch(/\(8 of the bots named here were not asked: one message here can ask 32\.\)$/)
+  const [posted, ...more] = group.posted.values()
+  expect(more).toEqual([])
+  expect(posted!.mentions).toEqual(others.slice(0, 32))
+  expect(posted!.text).toContain('@Bot 39')
+  expect(posted!.text).toMatch(/\(8 of the bots named here were not asked: one message here can ask 32\.\)$/)
 })
 
 it('sends the same answer with the shorter list when the server turns out not to take more', async () => {

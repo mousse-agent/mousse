@@ -1302,10 +1302,11 @@ export class GroupResponders {
         if (codeOf(error) !== 'unknown_operation') throw error
       }
     }
-    // Chosen once for each message, and kept before it is sent: tried again after a lost answer, it must be the same.
+    // Kept before the message is sent: tried again after a lost answer, it must be the same. It starts with all of them, and
+    // only the server's refusal makes it fewer: what is known of its limits is missing while the connection comes back.
     const many = tagsMany(text)
     const choose = (which: Asked) => this.commit(run, { pending: { ...run.kept.pending!, asked: { ...run.kept.pending!.asked, [n]: which } } })
-    if (many && !run.kept.pending!.asked?.[n]) choose(this.deps.mostAsked && this.deps.mostAsked(groupId) === undefined ? 'all' : 'first')
+    if (many && !run.kept.pending!.asked?.[n]) choose('all')
     for (let attempt = 0; attempt < TRIES; attempt++) {
       const permit = await this.permitted(run, pending)
       if (!permit) return false
