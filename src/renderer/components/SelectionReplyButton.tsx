@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Loader2, Reply, Stop, VolumeHigh } from '../lib/icons'
 import { COMPOSER_QUOTE_EVENT, type ComposerQuoteDetail } from '../lib/composerQuotes'
+import { quoteSourceOf } from '../chat/components/agent-elements/quote-source'
 import { useReadAloudStore } from '../readAloud/readAloudStore'
 
 /** Marks a conversation whose selected text can be replied to from its composer. */
@@ -146,7 +147,8 @@ export function SelectionReplyButton() {
         // The composer went or closed since (the channel now lets only admins post): the bar shows what is left.
         const now = readSpot()
         if (now?.target !== target) return setSpot(now)
-        const detail: ComposerQuoteDetail = { target, text: spot.text }
+        const source = now.text === spot.text ? quoteSourceOf(window.getSelection()!.getRangeAt(0), spot.text) : undefined
+        const detail: ComposerQuoteDetail = { target, text: spot.text, ...(source ? { source } : {}) }
         window.dispatchEvent(new CustomEvent(COMPOSER_QUOTE_EVENT, { detail }))
         window.getSelection()?.removeAllRanges()
         setSpot(null)
