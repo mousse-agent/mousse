@@ -7,6 +7,7 @@ import { readGroupQuestion } from '../../../shared/groupQuestions'
 import { GROUP_SEND_MENTIONS, groupMentionLimit, groupMentionsFit, groupMessageTooLong, type GroupInfo, type GroupPage, type GroupSend, type GroupSummary } from '../../../shared/groups'
 import { ArrowUpRight, Lock, LockOpen } from '../../lib/icons'
 import { replyOpening, sentMessageWords } from '../../lib/composerReply'
+import { motionOff, scaleMotionMs } from '../../lib/motion'
 import { botThreadReferenceRefusal, botThreadRefusal } from '../../lib/threadReference'
 import { parseThreadLink } from '../../../shared/threadLink'
 import { CopyButton } from '../../chat/components/agent-elements/copy-button'
@@ -14,15 +15,14 @@ import { ReadAloudButton } from '../../readAloud/ReadAloudButton'
 import { groupTimeline, type Outgoing } from '../../stores/groupOutbox'
 import { pageHidden, type NotKept, type ProfileChat, type ShownHistory } from '../../stores/profileGroups'
 import { GROUPS_BUSY, useGroupsStore, type GroupView } from '../../stores/groupsStore'
-import { BubbleTime, clampBotTools, DayLine, ReplyButton, SendingIcon, useReclampOpenTools, WorkedToggle } from '../bots/BotBubbleParts'
+import { BubbleTime, DayLine, ReplyButton, SendingIcon, WorkedToggle } from '../bots/BotBubbleParts'
 import { BotComposer } from '../bots/BotComposer'
 import { BotSteps } from '../bots/BotSteps'
-import { useBubbleTime } from '../bots/bubbleTime'
 import { jumpToMessage } from '../bots/botMessageJump'
 import { replyOnDoubleClick } from '../bots/replyGesture'
 import { BotFace } from '../bots/face/BotFace'
 import { placeMessages } from '../bots/messageGroups'
-import { ChatAvatar } from '../chats/ChatsSidebar'
+import { ChatAvatar } from '../chats/ChatAvatar'
 import { ComposerNotice, ComposerNoticeSlot } from '../ComposerNotice'
 import type { ComposerKeyHint } from '../PastedKeyHint'
 import { WithSentQuotes } from '../QuotePill'
@@ -36,12 +36,14 @@ import { filesProblem, filesWarnings, GroupMessageFiles, useComposerFiles, type 
 import { ImageGalleryProvider } from '../../chat/components/agent-elements/image-gallery'
 import { isGroupPicture, type GroupDraftFile } from '../../../shared/groupFiles'
 import type { ChipStatus } from '../../lib/attachmentPreparation'
-import type { GroupFiles } from '../../stores/groupFiles'
+import type { BoxFile, GroupFiles } from '../../stores/groupFiles'
+import { attachmentChipKey, attachmentChipRegistry, findAttachmentChips, unregisterAttachmentChips } from '../../lib/composerAttachmentChips'
 import { GroupReactionBadges, useGroupReactions, type RowReactions } from './GroupReactions'
 import { BotReactionBar } from '../bots/BotReactions'
 import { GroupQuestionCard, groupQuestionsOf, type GroupQuestions } from './GroupQuestionCard'
 import '../../styles/bots.css'
 import '../../styles/botTag.css'
+import '../../styles/group-rows.css'
 
 /** Optional bot run details attached to a Group bot message when supplied. */
 export type GroupBotRunMeta = {
@@ -156,7 +158,7 @@ function MentionChips({
   )
 }
 
-/** Under a message that could not be delivered. Until then only the clock in its bubble says it is on its way. */
+/** Under a message that could not be delivered. Until then only a clock says it is on its way. */
 function NotSentLine({ maybe, tooManyFiles, tooManyMentions, onRetry, onRemove }: { maybe?: boolean; tooManyFiles?: boolean; tooManyMentions?: boolean; onRetry(): void; onRemove(): void }) {
   const label = tooManyFiles
     ? 'Not sent: too many files in one message'
@@ -183,6 +185,10 @@ function NotSentLine({ maybe, tooManyFiles, tooManyMentions, onRetry, onRemove }
   )
 }
 
+/** How a message that just came slides in. */
+const ARRIVE = [{ opacity: 0, translate: '0 8px' }, { opacity: 1, translate: '0 0' }]
+const ARRIVE_MS = 200
+
 function GroupMessageRow({
   groupId,
   channelId,
@@ -190,8 +196,6 @@ function GroupMessageRow({
   message,
   mentions,
   starts,
-  ends,
-  at,
   canReply,
   questions,
   onReply,
@@ -214,10 +218,8 @@ function GroupMessageRow({
   group: Pick<GroupInfo, 'myMemberId' | 'members' | 'bots'>
   message: GroupDisplayMessage
   mentions?: readonly string[]
+  /** The first of a run from one sender: it shows who that is. */
   starts: boolean
-  ends: boolean
-  /** The time it shows, if any: the last of a run in one minute shows it (messageGroups.ts). */
-  at?: string
   canReply: boolean
   questions: GroupQuestions
   onReply: (reply: GroupReply) => void
@@ -228,7 +230,7 @@ function GroupMessageRow({
   chat: { outbox: TranscriptOutbox }
   chatKey: string
   under?: ReactNode
-  /** The conversations that branch off here, from the bubble's own edge. */
+  /** The conversations that branch off here, right under the words. */
   branches?: ReactNode
   /** Absent where nobody can react: in a private conversation, or without a client and server that keep reactions. */
   reactions?: RowReactions
@@ -239,16 +241,11 @@ function GroupMessageRow({
   onShowQuote: (quote: string) => void
 }) {
   const [stepsOpen, setStepsOpen] = useState(false)
-  const bubble = useRef<HTMLDivElement>(null)
-  const tools = useRef<HTMLSpanElement>(null)
-  useBubbleTime(bubble, tools)
+  const content = useRef<HTMLDivElement>(null)
   const isBot = Boolean(message.botId)
   const asked = isBot ? readGroupQuestion(message.text) : undefined
   // The line that stands in for files is for an app that shows none.
   const text = message.fallback ? '' : message.text
-  const attached = files && (message.files || drafts) && (
-    <GroupMessageFiles files={message.files} drafts={drafts} source={files} at={{ groupId, channelId, messageId: message.messageId }} onSize={onSize} />
-  )
   const isOwn = !isBot && message.memberId === group.myMemberId
   const senderBot = message.botId ? group.bots.find((b) => b.botId === message.botId) : undefined
   const sender = senderName(message, group)
@@ -257,74 +254,67 @@ function GroupMessageRow({
   const runMeta = isBot ? message.botRun : undefined
   const reply = () => onReply({ messageId: message.messageId, sender, text: replyOpening(ownWords(message, drafts)) })
   const hasSteps = Boolean(runMeta && ((runMeta.chips?.length ?? 0) > 0 || (runMeta.commands?.length ?? 0) > 0))
-  const clampTools = () => {
-    if (tools.current) clampBotTools(tools.current)
-  }
-
-  const askPrivately = onAskPrivately && !outgoing && (
-    <button type="button" className="bot-reply-button" title="Ask privately" aria-label="Ask privately" onClick={() => onAskPrivately(message.messageId)}>
-      <Lock size={14} />
-    </button>
-  )
-  const bringIt = bring && !outgoing && (
-    <button type="button" className="bot-reply-button" title={bring.label} aria-label={bring.label} onClick={() => bring.ask(sender, text)}>
-      <ArrowUpRight size={14} />
-    </button>
-  )
+  const speechKey = `group:${groupId}:${channelId}:${message.messageId}`
 
   // Until this message's reactions were read it is not known whether its server keeps any.
   const reacted = outgoing ? undefined : reactions?.of(message.messageId)
   const mine = reacted?.find((r) => r.memberIds.includes(group.myMemberId))?.emoji
-  const react = (emoji: string | null) => reactions?.react(message.messageId, emoji)
-  // After a pick the bar goes, and stays gone while the pointer stays on the message; the focus goes to the bubble.
-  const [quiet, setQuiet] = useState(false)
-  const reactionBar = reacted && (
-    <BotReactionBar
-      current={mine}
-      onReact={react}
-      onPicked={() => {
-        setQuiet(true)
-        bubble.current?.focus({ preventScroll: true })
-      }}
-      onFocus={() => setQuiet(false)}
-    />
-  )
-  const badges = !!reacted?.length && (
-    <GroupReactionBadges reactions={reacted} mine={mine} nameOf={(memberId) => senderName({ memberId }, group)} onReact={react} />
-  )
-  const unquiet = quiet ? () => setQuiet(false) : undefined
+  // The one just picked here pops in; those that were there do not.
+  const [picked, setPicked] = useState<string | null>(null)
+  const react = (emoji: string | null) => {
+    setPicked(emoji)
+    reactions?.react(message.messageId, emoji)
+  }
 
-  if (isOwn) {
-    const sending = outgoing?.state === 'queued'
-    return (
-      <article
-        className={`chat-participant-message from-person bot-you${starts ? ' is-group-start' : ''}${quiet ? ' is-react-quiet' : ''}`}
-        data-message-id={message.messageId}
-        data-row={rowKey}
-        onMouseLeave={unquiet}
-      >
-        <div className="bot-you-line">
-          <span className="bot-you-actions">
-            {reactionBar}
-            {text && <CopyButton text={text} />}
-            {/* It has no ID to reply to before the server has it. The button keeps its room, so nothing moves then. */}
-            {canReply && <ReplyButton onReply={reply} disabled={!!outgoing} />}
-            {askPrivately}
-            {bringIt}
-          </span>
-          <div className="bot-you-content">
-            <div ref={bubble} tabIndex={reactionBar ? -1 : undefined} data-mousse="user-message" className="bot-you-bubble">
-              {attached}
-              <div className="group-message-text" dir="auto">
-                <WithSentQuotes text={text} render={withThreadChips} onShowQuote={onShowQuote} />
-              </div>
-              {!!mentions?.length && <MentionChips mentions={mentions} group={group} />}
-              {at ? <BubbleTime at={at} pending={sending} /> : sending && <SendingIcon />}
-            </div>
-            {badges}
-            {branches && <div className="group-branches-off">{branches}</div>}
+  const at = sentAt(message)
+  const sending = isOwn && outgoing?.state === 'queued'
+  // Beside the name, or in the margin where there is none.
+  const time = at ? <BubbleTime at={at} pending={sending} /> : sending && <SendingIcon />
+
+  return (
+    <article
+      className={`chat-participant-message group-row${starts ? ' is-group-start' : ''}${isOwn ? ' is-own' : ''}`}
+      data-message-id={message.messageId}
+      data-row={rowKey}
+    >
+      <div className="group-row-side">
+        {!starts ? time : senderLook ? <BotFace look={senderLook} state="idle" size={32} view="head" still /> : <ChatAvatar name={sender} />}
+      </div>
+      <div className="group-row-body">
+        {starts && (
+          <div className="group-row-by">
+            <strong>{isOwn ? 'You' : sender}</strong>
+            {isBot && <span className="group-row-bot">Bot</span>}
+            {time}
           </div>
+        )}
+        <div ref={content} tabIndex={-1} data-mousse={isOwn ? 'user-message' : 'assistant-message'} className="group-row-content">
+          {files && (message.files || drafts) && (
+            <GroupMessageFiles files={message.files} drafts={drafts} source={files} at={{ groupId, channelId, messageId: message.messageId }} onSize={onSize} />
+          )}
+          {message.mark?.earlierTo && <p className="group-mark">Earlier today, to “{message.mark.earlierTo}”</p>}
+          <div className="group-message-text" dir="auto" data-read-aloud-key={isOwn ? undefined : speechKey}>
+            {asked ? asked.lead : isBot ? text : <WithSentQuotes text={text} render={isOwn ? withThreadChips : plainWords} onShowQuote={onShowQuote} />}
+          </div>
+          {asked && (
+            <GroupQuestionCard
+              question={asked.question}
+              botName={sender}
+              settlement={questions.settled.get(message.messageId)}
+            />
+          )}
+          {!!mentions?.length && <MentionChips mentions={mentions} group={group} />}
+          {stepsOpen && hasSteps && (
+            <BotSteps botId={message.botId!} chips={runMeta?.chips ?? []} commands={runMeta?.commands} />
+          )}
+          {hasSteps && (
+            <WorkedToggle ms={runMeta?.workedMs} open={stepsOpen} onToggle={() => setStepsOpen((open) => !open)} />
+          )}
         </div>
+        {!!reacted?.length && (
+          <GroupReactionBadges reactions={reacted} mine={mine} picked={picked} nameOf={(memberId) => senderName({ memberId }, group)} onReact={react} />
+        )}
+        {branches && <div className="group-branches-off">{branches}</div>}
         {outgoing?.state === 'failed' && (
           <NotSentLine
             maybe={outgoing.maybe}
@@ -335,88 +325,24 @@ function GroupMessageRow({
           />
         )}
         {under}
-      </article>
-    )
-  }
-
-  const fromStyle = senderLook
-    ? ({ '--from-colour': BOT_COLOUR_HEX[normalizeBotLook(senderLook).colour] } as CSSProperties)
-    : undefined
-
-  return (
-    <article
-      className={`chat-participant-message from-agent bot-message${senderLook ? ' is-from-bot' : ''}${starts ? ' is-group-start' : ''}${quiet ? ' is-react-quiet' : ''}`}
-      data-message-id={message.messageId}
-      data-row={rowKey}
-      style={fromStyle}
-      onMouseEnter={clampTools}
-      onFocus={clampTools}
-      onMouseLeave={unquiet}
-    >
-      <div className="bot-from-row">
-        {ends ? (
-          senderLook ? (
-            <BotFace look={senderLook} state="idle" size={28} view="head" still className="bot-from-face" />
-          ) : (
-            <span className="bot-from-face" aria-hidden="true">
-              <ChatAvatar name={sender} />
-            </span>
-          )
-        ) : (
-          <span className="group-avatar-spacer" aria-hidden="true" />
-        )}
-        <div className="bot-message-line">
-          <div ref={bubble} tabIndex={-1} data-mousse="assistant-message" className="bot-bubble">
-            {starts && (
-              <span className={`bot-from-name${senderLook ? '' : ' group-person-name'}`}>
-                <strong>{sender}</strong>
-              </span>
-            )}
-            {attached}
-            {message.mark?.earlierTo && <p className="group-mark">Earlier today, to “{message.mark.earlierTo}”</p>}
-            <div className="group-message-text" dir="auto" data-read-aloud-key={`group:${groupId}:${channelId}:${message.messageId}`}>
-              {asked ? asked.lead : isBot ? text : <WithSentQuotes text={text} render={plainWords} onShowQuote={onShowQuote} />}
-            </div>
-            {asked && (
-              <GroupQuestionCard
-                question={asked.question}
-                botName={sender}
-                settlement={questions.settled.get(message.messageId)}
-              />
-            )}
-            {!!mentions?.length && <MentionChips mentions={mentions} group={group} />}
-            {stepsOpen && hasSteps && (
-              <BotSteps botId={message.botId!} chips={runMeta?.chips ?? []} commands={runMeta?.commands} />
-            )}
-            {(hasSteps || at) && (
-              <div className="bot-bubble-foot">
-                {hasSteps && (
-                  <WorkedToggle ms={runMeta?.workedMs} open={stepsOpen} onToggle={() => setStepsOpen((open) => !open)} />
-                )}
-                {at && <BubbleTime at={at} />}
-              </div>
-            )}
-          </div>
-          <span ref={tools} className="bot-message-tools">
-            {reactionBar}
-            <span className="bot-message-actions">
-              {text && (
-                <ReadAloudButton
-                  speechKey={`group:${groupId}:${channelId}:${message.messageId}`}
-                  markdown={text}
-                />
-              )}
-              {text && <CopyButton text={text} />}
-              {canReply && <ReplyButton onReply={reply} />}
-              {askPrivately}
-              {bringIt}
-            </span>
-          </span>
-        </div>
       </div>
-      {badges}
-      {branches && <div className="group-branches-off">{branches}</div>}
-      {under}
+      <div className="group-row-tools">
+        {reacted && <BotReactionBar current={mine} onReact={react} onPicked={() => content.current?.focus({ preventScroll: true })} />}
+        {text && !isOwn && <ReadAloudButton speechKey={speechKey} markdown={text} />}
+        {text && <CopyButton text={text} />}
+        {/* It has no ID to reply to before the server has it. The button keeps its room, so nothing moves then. */}
+        {canReply && <ReplyButton onReply={reply} disabled={!!outgoing} />}
+        {onAskPrivately && !outgoing && (
+          <button type="button" className="bot-reply-button" title="Ask privately" aria-label="Ask privately" onClick={() => onAskPrivately(message.messageId)}>
+            <Lock size={14} />
+          </button>
+        )}
+        {bring && !outgoing && (
+          <button type="button" className="bot-reply-button" title={bring.label} aria-label={bring.label} onClick={() => bring.ask(sender, text)}>
+            <ArrowUpRight size={14} />
+          </button>
+        )}
+      </div>
     </article>
   )
 }
@@ -627,6 +553,25 @@ export function GroupChatComposer({
   }, [valid, disabled, filesHold, chat, view, draft, closed, ready, sendPrivately])
   const handleSend = useCallback(() => send(), [send])
 
+  const removeFiles = (gone: readonly BoxFile[]) => {
+    const ids = new Set(gone.map((one) => one.attached.id))
+    const keys = new Set([...ids].map(attachmentChipKey))
+    let value = composerField()?.value ?? draft
+    const spans = findAttachmentChips(value, attachmentChipRegistry())
+      .filter((span) => keys.has(span.key))
+      .sort((a, b) => b.index - a.index)
+    for (const key of keys) unregisterAttachmentChips(key)
+    for (const span of spans) {
+      let start = span.index
+      let end = span.index + span.length
+      if (value[end] === ' ' && (start === 0 || /\s/.test(value[start - 1]!))) end += 1
+      else if (start > 0 && value[start - 1] === ' ' && (end === value.length || /\s/.test(value[end]!))) start -= 1
+      value = value.slice(0, start) + value.slice(end)
+      chat.edit(view, value, { start, end })
+    }
+    files!.set((held ?? []).filter((one) => !ids.has(one.attached.id)).map((one) => one.attached))
+  }
+
   const notices = (
     <div className="group-composer-notices">
       <ComposerNoticeSlot />
@@ -641,7 +586,7 @@ export function GroupChatComposer({
         />
       )}
       {closed && !!held?.length && (
-        <ComposerNotice tone="info" title="Files can’t be sent privately yet." actions={[{ label: 'Remove files', disabled, onClick: () => files!.set([]) }]} />
+        <ComposerNotice tone="info" title="Files can’t be sent privately yet." actions={[{ label: 'Remove files', disabled, onClick: () => removeFiles(held!) }]} />
       )}
       {!closed && problem && <ComposerNotice tone="error" wrap title={problem} actions={[{ label: 'Try again', disabled, onClick: files!.retry }]} />}
       {warnings.map(({ title, about }) => (
@@ -650,7 +595,7 @@ export function GroupChatComposer({
           tone="warning"
           wrap
           title={title}
-          actions={[{ label: 'Remove', disabled, onClick: () => files!.set(held!.filter((one) => !about.includes(one)).map((one) => one.attached)) }]}
+          actions={[{ label: 'Remove', disabled, onClick: () => removeFiles(about) }]}
         />
       ))}
       {tooLong && <ComposerNotice tone="error" title="Shorten your message to send it." />}
@@ -840,7 +785,6 @@ export function GroupTranscript({
 }) {
   const log = useRef<HTMLDivElement>(null)
   const place = useRef(chat.place())
-  useReclampOpenTools(log)
   const messages = history?.messages
   const outgoing = useStore(chat.outbox.store, (s) => s.channels.get(chatKey) ?? NONE)
   const written = useStore(chat.outbox.store, (s) => s.written)
@@ -867,6 +811,7 @@ export function GroupTranscript({
   const newest = visible.at(-1)
   const sending = newest?.outgoing?.state === 'queued' ? newest.key : undefined
   const followed = useRef(sending)
+  const latest = useRef<string>(undefined)
   const lastTop = useRef(0)
   const head = history?.head
   // Once the server's copies are on screen the ones written here are done.
@@ -890,6 +835,12 @@ export function GroupTranscript({
     if (sending && sending !== followed.current) chat.keepPlace((place.current = undefined))
     followed.current = sending
     settle(view)
+    // What comes in while this is open slides in. What it opened with is simply there.
+    const since = visible.findIndex((row) => row.key === latest.current)
+    latest.current = visible.at(-1)?.key
+    if (since < 0 || motionOff()) return
+    for (const { key } of visible.slice(since + 1))
+      view.querySelector(`[data-row="${CSS.escape(key)}"]`)?.animate?.(ARRIVE, { duration: scaleMotionMs(ARRIVE_MS), easing: 'ease-out' })
   }, [visible, sending, chat, earlier?.state])
   const onScroll = () => {
     const view = log.current!
@@ -913,6 +864,8 @@ export function GroupTranscript({
   const onSize = () => {
     if (log.current && !jumping.has(log.current)) settle(log.current)
   }
+  // So do reactions, and what goes under a message: at the end they would be out of sight.
+  useLayoutEffect(onSize, [reactions, replies, under])
   /** The pictures here that are read, for stepping through them. */
   const pictures = () =>
     visible.flatMap(({ message }) =>
@@ -958,8 +911,6 @@ export function GroupTranscript({
                 message={message}
                 mentions={carried ?? mentionsOf?.(message)}
                 starts={place.starts}
-                ends={place.ends}
-                at={place.time ? sentAt(message) : undefined}
                 canReply={!!onReply}
                 questions={questions}
                 onReply={onReply ?? ignoreReply}

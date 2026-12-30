@@ -124,7 +124,6 @@ html:not(.platform-darwin) .app {
 /* Agent chat lists share the same density without changing the transcript. */
 .app .chats-sidebar-content { padding: 0 4px 8px; }
 .app .chat-section-heading { margin: 8px 6px 6px; }
-.app .chats-sidebar-content .chat-avatar { width: 28px; height: 28px; border-radius: 7px; font-size: 12px; }
 .app .chat-empty-hint { margin: 0 6px 8px; }
 .app .chat-conversation-header { gap: 8px; padding: 10px 14px; }
 .app .chat-conversation-header h1 { font-size: 14px; margin-bottom: 2px; }

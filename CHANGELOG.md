@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Messages in Groups now run across the whole channel, with a round picture, the name and the time above them. Groups have a round picture in the sidebar too, and each person keeps one color everywhere.
 - You can now manage the extensions of your other computers from the Extensions page, when they allow this one Full control. Pick a computer at the top, change an extension's settings and accounts there, or install one on several computers at once.
 - "Model changed" now shows above "Working", right under your message, instead of below it.
 - A message you send now pops into the chat while the messages above it glide up to make room. It follows your Animation speed.
@@ -16,6 +17,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In a bot's chat, clicking a reply to an older message no longer leaves that message off the screen.
 - Opening something on another computer right after the two connect no longer fails once with "offline".
 - Agents now check your saved secrets when they need a service like PostHog, instead of stopping at its sign-in page.
+- Your bot in a Group no longer skips a question now and then while people or bots are being added.
 - When an agent needs one of your saved secrets, it asks you once and then uses it. Before, it failed twice before asking, and a name in small letters didn't work.
 - Groups no longer stall on "server is busy" when you open many channels at once, and Add your bot no longer spins.
 - You can now untick “No project” in the sidebar filter to hide those threads from search and Archived.
@@ -875,6 +877,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - The small browser preview now shows the whole page, not a page squeezed into a small box. Click it to open the panel.
 - In the project list, the spinner and the number of threads that need you no longer sit against the project's icon.
 - In a Group, you can mention more than 32 bots in one message where the Group takes it. If it stops taking that many, Mousse says why the message was not sent, and Retry sends it once the Group takes it again.
+- Removing a file from a Group warning or private message box now removes its chip from the message text, and Group file errors say when your account is not confirmed yet.
 - Once all of your devices in a Group can read them, your bot's approval answers and description can be longer than before, and your edits stay if the Group refuses one as too large.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
