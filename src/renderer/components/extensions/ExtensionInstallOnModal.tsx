@@ -1,4 +1,4 @@
-import { useEffect, useReducer, useState } from 'react'
+import { useEffect, useReducer, useRef, useState } from 'react'
 import type { EffectiveAuthority, ExtensionTrustTier } from '../../../shared/extensions/types'
 import { AlertTriangle, Laptop, Loader2, Monitor } from '../../lib/icons'
 import { extensionErrorText, extensionsOf } from '../../stores/extensionsStore'
@@ -54,6 +54,9 @@ function linesOf(picked: ReadonlyArray<{ computer: ExtensionComputer; authority:
   return [...found].map(([key, { line, on }]) => ({ ...line, key, text: on.length === picked.length ? line.text : `${line.text} (only on ${on.join(', ')})` }))
 }
 
+/** What is approved: a release and what it may do. */
+const releaseOf = ({ version, authority }: { version: string; authority: EffectiveAuthority }): string => JSON.stringify([version, authority])
+
 const keyOf = ({ node }: ExtensionComputer): string => node ?? ''
 
 /**
@@ -73,6 +76,8 @@ export function ExtensionInstallOnModal({ offer, preset, onClose, onInstalled, o
   const [picks, setPicks] = useState<ReadonlySet<string>>(() => new Set(preset && 'authority' in fitOf(offer, shown) ? [keyOf(shown)] : []))
   /** How it went on each computer it was asked for, once Install was pressed. */
   const [results, setResults] = useState<ReadonlyMap<string, 'running' | 'done' | { failure: string }> | null>(null)
+  /** What the person approved for each computer. */
+  const approved = useRef(new Map<string, string>())
   const [, drawAgain] = useReducer((count: number) => count + 1, 0)
   const reachable = computers.filter(({ away }) => !away).map(keyOf).join(' ')
   useEffect(() => {
@@ -95,6 +100,7 @@ export function ExtensionInstallOnModal({ offer, preset, onClose, onInstalled, o
   const installOn = async (computer: ExtensionComputer, fit: { version: string; authority: EffectiveAuthority }): Promise<boolean> => {
     const say = (result: 'running' | 'done' | { failure: string }) => setResults((was) => new Map(was).set(keyOf(computer), result))
     say('running')
+    approved.current.set(keyOf(computer), releaseOf(fit))
     try {
       await extensionsOf(computer.node).getState().install({ source: 'registry', registryId: offer.registryId, extensionId: offer.extensionId, version: fit.version, approvedAuthority: fit.authority })
       say('done')
@@ -108,6 +114,13 @@ export function ExtensionInstallOnModal({ offer, preset, onClose, onInstalled, o
     const [only, ...more] = picked
     const done = await Promise.all(picked.map((each) => installOn(each.computer, each)))
     if (only && more.length === 0 && done[0]) onInstalled(only.computer)
+  }
+
+  /** Asks again when what it would install or allow there is no longer what was approved. */
+  const retry = (computer: ExtensionComputer, fit: { version: string; authority: EffectiveAuthority }) => {
+    if (approved.current.get(keyOf(computer)) === releaseOf(fit)) return void installOn(computer, fit)
+    setPicks(new Set([keyOf(computer)]))
+    setResults(null)
   }
 
   const row = (computer: ExtensionComputer, note: string, control: React.ReactNode, tone = '') => <>
@@ -137,7 +150,7 @@ export function ExtensionInstallOnModal({ offer, preset, onClose, onInstalled, o
         const installed = installedOn(computer, offer.extensionId)
         const [note, control] = result === 'running' ? ['Installing', <Loader2 key="i" size={14} className="icon-spin" aria-hidden="true" />]
           : result === 'done' ? ['Installed', installed && missingSettingsOf(installed).length > 0 && <button key="s" type="button" className="settings-btn" data-action="set-up" onClick={() => onSetUp(computer)}>Set up</button>]
-            : [result.failure, 'authority' in fit && <button key="r" type="button" className="settings-btn" data-action="retry" onClick={() => void installOn(computer, fit)}>Retry</button>]
+            : [result.failure, 'authority' in fit && <button key="r" type="button" className="settings-btn" data-action="retry" onClick={() => retry(computer, fit)}>Retry</button>]
         return [<li key={key} data-computer={key || 'this'}>{row(computer, note, control, typeof result === 'object' ? ' settings-status-bad' : '')}</li>]
       })}
     </ul> : <>

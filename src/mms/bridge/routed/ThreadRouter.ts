@@ -325,7 +325,8 @@ export class ThreadRouter implements ThreadRouterPort {
     // A secret card is answered by a person at a window, as on the computer that runs the thread; never the command line.
     if (SECRET_CARD_ANSWERS.has(method) && !fromWindow) throw new DomainRpcError('forbidden', 'Answer it in a Mousse window.')
     // Extensions are installed and configured by a person at a window, on whichever computer.
-    if (method.startsWith('extensions.') && row.capability === 'write' && !fromWindow)
+    // Syncing the catalogs may turn off what they withdraw, so it is a person's too.
+    if (method.startsWith('extensions.') && (row.capability === 'write' || method === 'extensions.syncCatalog') && !fromWindow)
       throw new DomainRpcError('forbidden', 'Extensions are installed and configured from a Mousse window.')
     // An extension there signs in to Google in the browser here (`remoteGoogleSignIns.ts`).
     if (method === SIGN_IN_STARTS || method === SIGN_IN_FINISHES) {

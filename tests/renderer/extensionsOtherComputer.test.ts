@@ -18,7 +18,7 @@ const { extensionComputers } = await import('../../src/renderer/components/exten
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useBotsStore } = await import('../../src/renderer/stores/botsStore')
 const { NO_COMPUTERS, useComputersStore } = await import('../../src/renderer/lib/computers')
-const { connectExtensionsStore } = await import('../../src/renderer/stores/extensionsStore')
+const { connectExtensionsStore, extensionsOf } = await import('../../src/renderer/stores/extensionsStore')
 type Device = Parameters<typeof extensionComputers>[0][number]
 
 const MAC = 'nod_mac000000000000000000000000'
@@ -65,7 +65,11 @@ class Computer {
     switch (method) {
       case 'changes': return { revision: `r${this.revision}`, catalog: 'c' }
       case 'list': return { extensions: this.installed, registries: this.registries }
-      case 'catalog': return { listings: this.listings, staleRegistryIds: [] }
+      // One listing to a page.
+      case 'catalog': {
+        const at = Number(params?.cursor ?? 0)
+        return { listings: this.listings.slice(at, at + 1), staleRegistryIds: [], ...(at + 1 < this.listings.length ? { nextCursor: String(at + 1) } : {}) }
+      }
       case 'syncCatalog': return { synced: [], failed: [] }
       case 'media': return { screenshots: [] }
       case 'install': this.installed = [...this.installed, mail({ record: { ...mail().record, extensionId: params.extensionId, manifest: { ...mail().record.manifest, id: params.extensionId, name: 'Notes' } } })]; return { generation: 1 }
@@ -327,6 +331,24 @@ describe('installing on several computers', () => {
     // Another computer is told a listing, never where a package is.
     expect(mac.calls[0]![1]).not.toHaveProperty('source')
     expect(laptop.calls).toEqual([])
+  })
+
+  it('Retry asks again when what it would do there has changed', async () => {
+    await mount(device(MAC))
+    await openNotes()
+    await click(row(MAC).querySelector('input'))
+    mac.refuse = 'The download stopped.'
+    await click(button('Install on 2 computers'))
+    mac.refuse = undefined
+    const more = authority({ permissions: ['mcp:local-process', 'workspace:write'] })
+    mac.listings = [listing('acme.notes', 'Notes', more)]
+    await act(async () => extensionsOf(MAC).getState().loadCatalog())
+    await settle()
+    await click(row(MAC).querySelector('[data-action="retry"]'))
+    expect(mac.calls).toEqual([])
+    expect(document.querySelector('[role="dialog"]')!.textContent).toContain('Changes files in your projects')
+    await click(document.querySelector('[data-action="confirm-install"]'))
+    expect(mac.calls.map(([method, params]) => [method, params.approvedAuthority])).toEqual([['install', more]])
   })
 
   it('offers an installed one for the others, and says why one can’t take it', async () => {

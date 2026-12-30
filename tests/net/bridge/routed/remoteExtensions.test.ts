@@ -164,6 +164,8 @@ describe('the Extensions page of another computer', () => {
       }
     }
     await expect(call('setEnabled', { extensionId: EXT, expectedGeneration: before.generation, enabled: false }, t.connection('cli-1', 'cli'))).rejects.toMatchObject({ code: 'forbidden' })
+    // A fresh catalog may turn off what it withdraws.
+    await expect(call('syncCatalog', {}, t.connection('cli-1', 'cli'))).rejects.toMatchObject({ code: 'forbidden' })
     expect(ownRecord()).toEqual(before)
   }, 60_000)
 })
@@ -224,6 +226,9 @@ describe('an account of an extension on another computer', () => {
     const { authUrl } = await call('accounts.startGoogleSignIn', { extensionId: EXT, key: 'accounts', attemptId, ...KEY }, { ...t.connection('window-2'), lifetime: gone.signal })
     gone.abort()
     await vi.waitFor(() => expect(running()).toBe(0))
+    // A window that closed before the sign-in got going leaves nothing listening either.
+    await expect(call('accounts.startGoogleSignIn', { extensionId: EXT, key: 'accounts', attemptId, ...KEY }, { ...t.connection('window-2'), lifetime: gone.signal })).rejects.toMatchObject({ code: 'cancelled' })
+    expect(running()).toBe(0)
     await expect(browserReturns(authUrl, { code: 'late' })).rejects.toThrow()
     expect(asked).toEqual([])
   }, 60_000)

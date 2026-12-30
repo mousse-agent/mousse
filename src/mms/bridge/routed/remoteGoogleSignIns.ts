@@ -47,12 +47,14 @@ export class RemoteGoogleSignIns {
       controller.abort(reason)
       void call(SIGN_IN_CANCELS, { extensionId, attemptId }).catch(() => undefined)
     }
+    const onGone = (): void => stop(CANCELLED())
+    lifetime?.addEventListener('abort', onGone, { once: true })
+    attempt.close = () => lifetime?.removeEventListener('abort', onGone)
     try {
+      if (lifetime?.aborted) throw CANCELLED()
       const state = randomBytes(32).toString('base64url')
       const listener = await listenForGoogle(state, signal)
       const timer = setTimeout(() => stop(new ExtensionAccountError('timed_out', NO_ANSWER_MESSAGE)), this.timeoutMs)
-      const onGone = (): void => stop(CANCELLED())
-      lifetime?.addEventListener('abort', onGone, { once: true })
       attempt.code = listener.code
       attempt.close = () => {
         clearTimeout(timer)

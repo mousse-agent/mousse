@@ -4,6 +4,7 @@ import type {
   ExtensionAccountsView,
   ExtensionAppPasswordRequest,
   ExtensionCatalogListing,
+  ExtensionCatalogListResponse,
   ExtensionConnectionsView,
   ExtensionGoogleSignInStartRequest,
   ExtensionInstallRequest,
@@ -315,9 +316,14 @@ function manage(api: () => ManagementApi) {
         const seq = ++catalogSeq
         set({ catalogLoading: true })
         try {
-          const result = await api().catalog(query ? { query } : undefined)
-          if (seq !== catalogSeq) return
-          set({ catalogListings: result.listings, staleRegistryIds: result.staleRegistryIds, catalogLoading: false, catalogLoaded: true, catalogError: null })
+          const listings: ExtensionCatalogListing[] = []
+          let page: ExtensionCatalogListResponse | undefined
+          do {
+            page = await api().catalog({ ...(query ? { query } : {}), ...(page?.nextCursor ? { cursor: page.nextCursor } : {}) })
+            if (seq !== catalogSeq) return
+            listings.push(...page.listings)
+          } while (page.nextCursor)
+          set({ catalogListings: listings, staleRegistryIds: page.staleRegistryIds, catalogLoading: false, catalogLoaded: true, catalogError: null })
         } catch (error) {
           if (seq !== catalogSeq) return
           set({ catalogLoading: false, catalogError: extensionErrorText(error) })
