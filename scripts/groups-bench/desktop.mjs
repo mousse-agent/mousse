@@ -18,8 +18,7 @@ const TRANSCRIPT = `(() => {
   const box = log.getBoundingClientRect()
   let sender
   return [...log.querySelectorAll('article[data-message-id]')].map((row) => {
-    const own = row.classList.contains('from-person')
-    sender = own ? 'You' : (row.querySelector('.bot-from-name strong')?.textContent ?? (sender === 'You' ? undefined : sender))
+    sender = row.querySelector('.group-row-by strong')?.textContent ?? sender
     const words = row.querySelector('.group-message-text')
     const at = words.getBoundingClientRect()
     return { id: row.dataset.messageId, row: row.dataset.row, says: row.querySelector('[role="alert"]')?.innerText.split(' ·')[0], sender: sender ?? 'nobody named', text: words.innerText, waiting: !!row.querySelector('[aria-label="Sending"], [role="alert"]'),

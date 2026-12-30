@@ -8,6 +8,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - Bots now ask you one simple thing at a time. What they need from you waits above the message box with a button to answer, instead of filling the chat with reports.
 - A bot's own updates in its chat are now one quiet line each. Click a line to read the rest.
+- Messages in Groups now run across the whole channel, with a round picture, the name and the time above them. Groups have a round picture in the sidebar too, and each person keeps one color everywhere.
 - You can now manage the extensions of your other computers from the Extensions page, when they allow this one Full control. Pick a computer at the top, change an extension's settings and accounts there, or install one on several computers at once.
 - "Model changed" now shows above "Working", right under your message, instead of below it.
 - A message you send now pops into the chat while the messages above it glide up to make room. It follows your Animation speed.
@@ -18,6 +19,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In a bot's chat, clicking a reply to an older message no longer leaves that message off the screen.
 - Opening something on another computer right after the two connect no longer fails once with "offline".
 - Agents now check your saved secrets when they need a service like PostHog, instead of stopping at its sign-in page.
+- Your bot in a Group no longer skips a question now and then while people or bots are being added.
 - When an agent needs one of your saved secrets, it asks you once and then uses it. Before, it failed twice before asking, and a name in small letters didn't work.
 - Groups no longer stall on "server is busy" when you open many channels at once, and Add your bot no longer spins.
 - You can now untick “No project” in the sidebar filter to hide those threads from search and Archived.

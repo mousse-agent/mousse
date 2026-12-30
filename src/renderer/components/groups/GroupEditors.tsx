@@ -4,6 +4,7 @@ import { Search, X } from '../../lib/icons'
 import { useGroupsStore, validName, type GroupView } from '../../stores/groupsStore'
 import { useGroupRead, useOffered } from '../../stores/groupPermissions'
 import { BotFace } from '../bots/face/BotFace'
+import { ChatAvatar } from '../chats/ChatAvatar'
 import { SettingsRow, Switch } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
 import { readerWords } from './readerWords'
@@ -13,17 +14,7 @@ export function RosterAvatar({ name, bot = false, look }: { name: string; bot?: 
   if (bot && look) {
     return <BotFace look={look} state="idle" size={28} view="head" still />
   }
-  const hue = [...name].reduce((value, letter) => (value * 31 + letter.codePointAt(0)!) % 360, 0)
-  return (
-    <span
-      className="group-initial"
-      style={{
-        backgroundColor: 'color-mix(in srgb, hsl(' + hue + ' 72% 60%) 35%, var(--surface-base))'
-      }}
-    >
-      {[...name][0]}
-    </span>
-  )
+  return <ChatAvatar name={name} />
 }
 
 export function SearchField({

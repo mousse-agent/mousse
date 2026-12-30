@@ -138,7 +138,7 @@ it('sends the whole of a selected part, also when the first send fails, and show
   sample.sending = 'ok'
   await act(async () => [...host.querySelectorAll<HTMLElement>('.bot-not-sent button')].find((b) => b.textContent === 'Retry')!.click())
   await act(() => vi.waitFor(() => expect(sample.messages('atlas', 'design').at(-1)!.text).toBe(`> ${PART}\n\nOn it`)))
-  expect(host.querySelector('.bot-you .sent-quote-text')?.textContent).toBe(PART)
+  expect(host.querySelector('.is-own .sent-quote-text')?.textContent).toBe(PART)
 })
 
 /** A private conversation beside its channel, each with its box. */
@@ -187,7 +187,7 @@ it.each<[string, () => Element, Parameters<typeof doubleClick>[1], boolean]>([
   ['on its words', words, {}, true],
   ['on the empty space at the side of the transcript', transcript, {}, true],
   ['on the empty space of no message', transcript, { clientY: 300, from: [20, 300] }, false],
-  ['on one of its buttons', () => row().querySelector('.bot-message-actions button')!, {}, false],
+  ['on one of its buttons', () => row().querySelector('.group-row-tools button')!, {}, false],
   ['that ends a drag over words', words, { clientX: 90 }, false],
   ['with Shift, which extends the selection', words, { shiftKey: true }, false]
 ])('a double-click %s', async (_, target, init, replies) => {
