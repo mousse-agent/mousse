@@ -660,18 +660,14 @@ function conversation(
         return false
       }
       const known = !unsure && owner === now
-      // Keep drafts written before the first known account in this session; always clear on a switch from another account.
-      const first = owner === undefined
       if (owner !== now) {
         forgetAccount()
-        if (!first) {
-          this.forgetDrafts()
-          tried.clear()
-          store.setState({ notKept: new Map() })
-        }
+        this.forgetDrafts()
+        tried.clear()
+        store.setState({ notKept: new Map() })
         // That was the choice of the person before.
         unprotected = false
-        switched = !first
+        switched = owner !== undefined
       }
       // The last list was read as another account: nothing goes out by it.
       const other = owner !== undefined && owner !== now
