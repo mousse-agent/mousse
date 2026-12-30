@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto'
 import type { Responder, ResponderCalls, ResponderChange, ResponderComputerCalls, ResponderModel, ResponderPlace, ResponderSettings } from '../../../shared/groupResponders'
-import { isGroupMessageText, type ChannelInfo, type GroupInfo, type GroupWatchEvent } from '../../../shared/groups'
+import { GROUP_SEND_MENTIONS, isGroupMessageText, type ChannelInfo, type GroupInfo, type GroupWatchEvent } from '../../../shared/groups'
 import { createSecretCodec, type SecretCodec } from '../../providers/secretCodec'
 import type { GroupQuestion } from '../../bots/activation/BotEngine'
 import type { GroupSendGuard, GroupService } from '../GroupService'
 import { filesDigest, questionWithFiles } from '../files/questionFiles'
 import type { GroupRights } from '../permissions/rights'
-import { askable, askNote, written } from './botAsks'
+import { askable, askNote, notAsked, tagsMany, written, type Asked } from './botAsks'
 import { fitted, messagesOf } from './replyMessages'
 import { validFileBytes } from '../validation'
 import type { ResponderModels } from './responderModel'
@@ -42,6 +42,8 @@ export interface GroupRespondersDeps {
   codec?: () => SecretCodec
   /** Whether the client passes on what one bot asks another. Throws while that can't be told. */
   asks?: () => Promise<boolean>
+  /** As many bots as one message can ask in that Group now. Undefined: any number. */
+  mostAsked?: (groupId: string) => number | undefined
   /** The bots this computer runs in that Group are not as they were: a window that shows them reads them again. */
   changed?: (groupId: string) => void
   /** A missing proof holds work. Runner preferences never establish authority. */
@@ -1081,13 +1083,14 @@ export class GroupResponders {
         const { personal } = run.kept
         const asks = await this.asks()
         if (!still()) continue
-        const publish = (opId: string, reply: string, current: () => boolean) => {
-          const { text, mentions } = written(reply, access, botId, asks)
+        const publish = (opId: string, reply: string, current: () => boolean, asked?: Asked) => {
+          const { text, mentions, left } = written(reply, access, botId, asks, asked)
+          if (left) console.warn('[groups] a bot answer names more bots than it can ask', { left })
           return this.deps.groups.managed('groups.bots.reply', {
-            groupId, botId, opId, channelId, text: fitted(text), replyTo: messageId, ...(mentions.length ? { mentions } : {})
+            groupId, botId, opId, channelId, text: fitted(text, notAsked(left)), replyTo: messageId, ...(mentions.length ? { mentions } : {})
           }, { still: current })
         }
-        const note = asks ? askNote(access, botId, from) : ''
+        const note = asks ? askNote(access, botId, from, this.deps.mostAsked ? this.deps.mostAsked(groupId) : GROUP_SEND_MENTIONS) : ''
         if (personal) {
           const selected = this.deps.route?.(personal.mousseBotId)
           if (!selected || !this.offered(selected)) throw new NoModel()
@@ -1141,7 +1144,7 @@ export class GroupResponders {
       this.mustLive(run)
       if (!still()) continue
       if (!permit || (old && old.proof?.grant !== permit.grant)) return this.passed('no permit')
-      return { still, proof: proofOf(permit.grant), note: '', publish: permit.publish }
+      return { still, proof: proofOf(permit.grant), note: '', publish: (opId: string, text: string, current: () => boolean, _asked?: Asked) => permit.publish(opId, text, current) }
     }
     throw refusal('unavailable')
   }
@@ -1293,7 +1296,8 @@ export class GroupResponders {
       this.commit(run, { cursor, pending: undefined })
       return true
     }
-    this.commit(run, { pending: { ...current, reply } })
+    // `asked` tells it from an answer that an earlier version kept.
+    this.commit(run, { pending: { ...current, reply, ...(messagesOf(reply).some(tagsMany) ? { asked: {} } : {}) } })
     await this.post(run)
     return true
   }
@@ -1325,36 +1329,59 @@ export class GroupResponders {
     for (const [n, text] of messagesOf(reply!).entries()) {
       // The first keeps the operation of an answer that was one message, also of an earlier version.
       const opId = n ? operation(botId, messageId, String(n)) : operation(botId, messageId)
-      if (!(await this.postMessage(run, pending!, opId, text, recovering))) break
+      if (!(await this.postMessage(run, pending!, opId, text, recovering, n))) break
     }
     this.commit(run, { cursor, pending: undefined })
   }
 
   /** Whether the message is there now. False when it may not be: nothing after it is posted either. */
-  private async postMessage(run: Run, pending: Pending, opId: string, text: string, recovering: boolean): Promise<boolean> {
+  private async postMessage(run: Run, pending: Pending, opId: string, text: string, recovering: boolean, n: number): Promise<boolean> {
     const { groupId, botId } = run.kept
     const { authority } = run
-    if (recovering && checked(authority) && pending.proof) {
+    /** What the client has of this message: it was posted, it may be on its way, or nothing. */
+    const held = async (live: { still(): boolean }): Promise<'posted' | 'kept' | 'nothing'> => {
       try {
-        const status = await this.deps.groups.managed('groups.bots.reply.status', { groupId, botId, opId }, { still: () => this.alive(run) && authority.still() })
-        if (!authority.still()) throw refusal('cannot_check')
-        if (settledReply(status)) return true
+        const status = await this.deps.groups.managed('groups.bots.reply.status', { groupId, botId, opId }, { still: () => this.alive(run) && live.still() })
+        if (!live.still()) throw refusal('cannot_check')
+        return settledReply(status) ? 'posted' : 'kept'
       } catch (error) {
         if (codeOf(error) !== 'unknown_operation') throw error
+        return 'nothing'
       }
     }
+    if (recovering && checked(authority) && pending.proof && (await held(authority)) === 'posted') return true
+    // Kept before the message is sent: tried again after a lost answer, it must be the same. It starts with all of them, and
+    // only the server's refusal makes it fewer: what is known of its limits is missing while the connection comes back.
+    const choose = (which: Asked) => this.commit(run, { pending: { ...run.kept.pending!, asked: { ...run.kept.pending!.asked, [n]: which } } })
+    const { asked } = run.kept.pending!
+    if (tagsMany(text) && !asked?.[n]) choose(!asked ? 'old' : (await this.asks()) ? 'all' : 'none')
     for (let attempt = 0; attempt < TRIES; attempt++) {
       const permit = await this.permitted(run, pending)
       if (!permit) return false
       try {
         if (!permit.still()) continue
-        posted(await permit.publish(opId, text, permit.still))
+        posted(await permit.publish(opId, text, permit.still, run.kept.pending!.asked?.[n]))
         run.failed = false
         this.tell()
         return true
       } catch (error) {
         const code = codeOf(error)
         if ((code === 'withdrawn' || code === 'stale_revision') && this.alive(run)) continue
+        // The server takes the shorter list only. The same operation can go with that, but only while nothing is kept of
+        // this one: the same refusal can come before the client looks at what it keeps of an earlier try.
+        if (code === 'update_required' && run.kept.pending!.asked?.[n] === 'all' && checked(authority)) {
+          const now = await held(authority)
+          if (now === 'posted') return true
+          if (now === 'kept') throw refusal('unavailable')
+          choose('first')
+          continue
+        }
+        // An earlier version did not keep whether its client passed on what one bot asks another. It keeps this answer in
+        // another form, so nothing of this one went out: it asked nobody.
+        if (code === 'id_conflict' && run.kept.pending!.asked?.[n] === 'old') {
+          choose('none')
+          continue
+        }
         if (!REFUSED.has(code)) throw error
         run.failed = true
         this.tell()

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GroupResponders, type GroupRespondersDeps } from '../../../src/mms/groups/bots/GroupResponders'
+import { ResponderStore } from '../../../src/mms/groups/bots/responderStore'
 import type { GroupQuestion } from '../../../src/mms/bots/activation/BotEngine'
 import { GroupRights, type VerifiedRightsLog } from '../../../src/mms/groups/permissions/rights'
 import { DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
@@ -60,7 +61,11 @@ class FakeGroup {
   asks = false
   asksKnown = true
   started = new Set<string>()
-  posted = new Map<string, { channelId: string; text: string }>()
+  posted = new Map<string, { channelId: string; text: string; mentions?: string[] }>()
+  /** Replies the client keeps, as it can't tell whether they were posted. The same operation with anything else is refused. */
+  kept = new Map<string, { text: string; mentions?: string[] }>()
+  /** Whether the server takes more than 32 mentions in one message. */
+  takesMany = true
   asked: { op: string; input: Record<string, unknown> }[] = []
   windows = new Map<string, (event: GroupWatchEvent) => void>()
   /** Runs before an operation is written, and after it was done: a throw there loses the answer. */
@@ -172,15 +177,17 @@ class FakeGroup {
         return { offset: input.offset, size: String(bytes.length), sha256: row.files![input.index]!.sha256, data: data.toString('base64'), more: at + data.length < bytes.length }
       }
       case 'groups.bots.reply.status':
+        if (!this.posted.has(input.opId) && this.kept.has(input.opId)) return { state: 'not_committed', messageId: hex(9000) }
         if (!this.posted.has(input.opId)) throw no('unknown_operation')
         return { state: 'committed', messageId: hex(9000), sequence: '1' }
       case 'groups.bots.reply': {
         if (!this.rightsSet || !this.feed.some(row => this.permits(row.memberId) &&
           row.botId === input.botId && row.channelId === input.channelId && row.messageId === input.replyTo)) throw no('access_denied')
-        const before = this.posted.get(input.opId)
-        if (before && before.text !== input.text) throw no('id_conflict')
+        const before = this.posted.get(input.opId) ?? this.kept.get(input.opId)
+        if (before && (before.text !== input.text || JSON.stringify(before.mentions) !== JSON.stringify(input.mentions))) throw no('id_conflict')
+        if (!before && !this.takesMany && input.mentions?.length > 32) throw no('update_required')
         if (!before && this.help.adminsOnly) throw no('access_denied')
-        this.posted.set(input.opId, { channelId: input.channelId, text: input.text })
+        this.posted.set(input.opId, { channelId: input.channelId, text: input.text, mentions: input.mentions })
         if (!before) this.pass(input)
         return { messageId: hex(9000), sequence: '1' }
       }
@@ -226,6 +233,7 @@ let vault: ReturnType<typeof osVault>
 let requests: { settings: ResponderSettings; text: string; signal: AbortSignal; images?: readonly ChatImageAttachment[] }[]
 let think: (text: string, signal: AbortSignal) => Promise<string>
 let turn: GroupRespondersDeps['turn']
+let mostAsked: number | undefined
 let offers: { instanceId: string; model: string; label: string }[]
 let running: GroupResponders[]
 
@@ -252,7 +260,8 @@ const open = (rights: GroupRespondersDeps['rights'] | null = checked, personal?:
     asks: async () => {
       if (!group.asksKnown) throw no('unavailable')
       return group.asks
-    }
+    },
+    mostAsked: () => mostAsked
   })
   running.push(responders)
   responders.start()
@@ -281,6 +290,7 @@ beforeEach(() => {
   think = async (text) => `answer to ${text}`
   offers = [{ instanceId: 'claude', model: 'small', label: 'Small' }]
   turn = undefined
+  mostAsked = 32
   running = []
   vi.spyOn(console, 'warn').mockImplementation(() => undefined)
 })
@@ -466,7 +476,7 @@ it('answers in general without touching its roster', async () => {
   const { botId } = await responders.save(change({ channelId: GENERAL }))
   group.mention(botId, ANN, 'hi', GENERAL)
   await settled()
-  expect(group.texts()).toEqual(['answer to hi'])
+  expect([...group.posted.values()]).toEqual([{ channelId: GENERAL, text: 'answer to hi', mentions: undefined }])
   expect(group.count('groups.channels.update')).toBe(0)
 })
 
@@ -2294,6 +2304,190 @@ it('drops an answer to another bot when the person it began with loses the yes b
   group.mention(b, ME, 'q', HELP, { from: a, askerId: ANN })
   await settled()
   expect(requests).toHaveLength(1)
+  expect(group.texts()).toEqual([])
+})
+
+/** Alpha, which runs here, among 40 bots that others run. Its answer tags them all, the first one twice. */
+const crowd = async (responders: GroupResponders) => {
+  group.asks = true
+  const { botId } = await responders.save(change({ opId: 'Alpha', name: 'Alpha' }))
+  const others = Array.from({ length: 40 }, (_, i) => hex(5000 + i))
+  for (const [i, id] of others.entries()) group.bots.set(id, `Bot ${i}`)
+  group.help.botIds.push(...others)
+  group.changed()
+  await settled()
+  think = async () => `All of you: ${[...others, others[0]].map((id) => `<@${id}>`).join(' ')}`
+  return { botId, others }
+}
+
+it('asks every bot it tags, each once, where the Group takes them all', async () => {
+  mostAsked = undefined
+  const { botId, others } = await crowd(open())
+  group.mention(botId, ANN, 'q')
+  await settled()
+  expect(replies()).toHaveLength(1)
+  expect(replies()[0]!.mentions).toEqual(others)
+  expect(replies()[0]!.text).not.toContain('not asked')
+  expect(requests[0]!.settings.instructions).not.toContain('at most')
+})
+
+it('asks them all when the limits are not known as it answers, as while the connection comes back', async () => {
+  mostAsked = undefined
+  const { botId, others } = await crowd(open())
+  const answer = think
+  think = async (text, signal) => {
+    mostAsked = 32
+    return answer(text, signal)
+  }
+  group.mention(botId, ANN, 'q')
+  await settled()
+  expect(replies()).toHaveLength(1)
+  expect(replies()[0]!.mentions).toEqual(others)
+  expect(replies()[0]!.text).not.toContain('not asked')
+})
+
+it('is told how many one message can ask where that is fewer, and the message says how many were not', async () => {
+  group.takesMany = false
+  const { botId, others } = await crowd(open())
+  group.mention(botId, ANN, 'q')
+  await settled()
+  expect(requests[0]!.settings.instructions).toContain('at most 32')
+  const [posted, ...more] = group.posted.values()
+  expect(more).toEqual([])
+  expect(posted!.mentions).toEqual(others.slice(0, 32))
+  expect(posted!.text).toContain('@Bot 39')
+  expect(posted!.text).toMatch(/\(8 of the bots named here were not asked: one message here can ask 32\.\)$/)
+})
+
+it('sends the same answer with the shorter list when the server turns out not to take more', async () => {
+  mostAsked = undefined
+  group.takesMany = false
+  const { botId, others } = await crowd(open())
+  group.mention(botId, ANN, 'q')
+  await settled()
+  expect(replies().map(({ opId, mentions }) => [opId, mentions.length])).toEqual([[replies()[0]!.opId, 40], [replies()[0]!.opId, 32]])
+  expect(requests).toHaveLength(1)
+  expect(group.texts()).toHaveLength(1)
+  expect(group.texts()[0]).toContain('8 of the bots named here were not asked')
+  expect(replies()[1]!.mentions).toEqual(others.slice(0, 32))
+})
+
+it.each([
+  ['the whole list, though the Group takes fewer by now', true, 40],
+  ['the shorter list, though the Group seems to take more', false, 32]
+])('tries again after a lost answer with %s, and posts once', async (_, takesMany, sent) => {
+  mostAsked = undefined
+  group.takesMany = takesMany
+  const responders = open()
+  const { botId, others } = await crowd(responders)
+  let lose = true
+  // The server has the message, and nobody hears so.
+  group.after = (op) => {
+    if (op === 'groups.bots.reply' && lose) throw no('unavailable')
+  }
+  // Nor can it be asked whether it has.
+  group.before = (op) => {
+    if (op === 'groups.bots.reply.status') throw no('unknown_operation')
+  }
+  group.mention(botId, ANN, 'q')
+  await settled()
+  expect(group.texts()).toHaveLength(1)
+  lose = false
+  if (takesMany) mostAsked = 32
+  responders.stop()
+  open()
+  await settled()
+  const words = `All of you: ${[...others.keys(), 0].map((i) => `@Bot ${i}`).join(' ')}`
+  const more = takesMany ? '' : '\n\n(8 of the bots named here were not asked: one message here can ask 32.)'
+  expect([...group.posted.values()]).toEqual([{ channelId: expect.any(String), text: words + more, mentions: others.slice(0, sent) }])
+  expect(replies().at(-1)).toMatchObject({ text: words + more, mentions: others.slice(0, sent) })
+  expect(new Set(replies().map(({ opId }) => opId)).size).toBe(1)
+  expect(requests).toHaveLength(1)
+})
+
+describe('an answer to many bots that was kept is sent again just as it was', () => {
+  const WORDS = `All of you: ${[...Array(40).keys(), 0].map((i) => `@Bot ${i}`).join(' ')}`
+  let others: string[]
+  let botId: string
+  /** The first try did not get through, and Mousse stopped. */
+  const cutOff = async (first?: () => void) => {
+    const responders = open()
+    ;({ botId, others } = await crowd(responders))
+    first?.()
+    group.before = (op) => {
+      if (op === 'groups.bots.reply') throw no('unavailable')
+    }
+    group.mention(botId, ANN, 'q')
+    await settled()
+    expect(group.texts()).toEqual([])
+    responders.stop()
+  }
+  const store = () => new ResponderStore(root, 'p1', () => vault)
+  const pending = () => store().load('acc1').find((one) => one.botId === botId)!
+  const opIdOf = (messageId: string) => createHash('sha256').update(JSON.stringify([botId, messageId])).digest('hex')
+
+  it.each([['asked the first 32 and said nothing of the others', true, true], ['could ask no bot at all', false, true], ['asked the first 32, though the client passes no question on now', true, false]])('by an earlier version, which %s', async (_, asked32, now) => {
+    await cutOff()
+    const { pending: was, ...rest } = pending()
+    const old = { ...was! }
+    delete old.asked
+    store().save({ ...rest, pending: old })
+    const opId = opIdOf(old.messageId)
+    const mentions = asked32 ? others.slice(0, 32) : undefined
+    group.kept.set(opId, { text: WORDS, ...(mentions ? { mentions } : {}) })
+    group.before = () => undefined
+    group.asks = now
+    open()
+    await settled()
+    expect([...group.posted]).toEqual([[opId, { channelId: HELP, text: WORDS, mentions }]])
+  })
+
+  it.each([['passed no such question on then, and does now', false], ['passes no such question on any more', true]])('when the Groups client %s', async (_, then) => {
+    await cutOff(() => { group.asks = then })
+    const opId = opIdOf(pending().pending!.messageId)
+    group.kept.set(opId, { text: WORDS, ...(then ? { mentions: others } : {}) })
+    group.before = () => undefined
+    group.asks = !then
+    open()
+    await settled()
+    expect([...group.posted]).toEqual([[opId, { channelId: HELP, text: WORDS, mentions: then ? others : undefined }]])
+  })
+
+  it('when the server seems to be an older one for a moment', async () => {
+    await cutOff()
+    const opId = opIdOf(pending().pending!.messageId)
+    group.kept.set(opId, { text: WORDS, mentions: others })
+    let older = true
+    group.before = (op) => {
+      if (op === 'groups.bots.reply' && older) throw no('update_required')
+    }
+    const responders = open()
+    await settled()
+    expect(group.texts()).toEqual([])
+    older = false
+    responders.wake()
+    await settled()
+    expect([...group.posted]).toEqual([[opId, { channelId: HELP, text: WORDS, mentions: others }]])
+    expect(requests).toHaveLength(1)
+  })
+})
+
+it('posts nothing when the person who asked lost the yes before the shorter list goes', async () => {
+  mostAsked = undefined
+  group.takesMany = false
+  const { botId } = await crowd(open())
+  // Refused for its length just before; the permission is read again before the second try.
+  let refusedOnce = false
+  group.before = (op) => {
+    if (op !== 'groups.bots.reply' || refusedOnce) return
+    refusedOnce = true
+    group.granted.delete(ANN)
+    throw no('update_required')
+  }
+  group.mention(botId, ANN, 'q')
+  await settled()
+  expect(refusedOnce).toBe(true)
+  expect(replies()).toEqual([])
   expect(group.texts()).toEqual([])
 })
 
