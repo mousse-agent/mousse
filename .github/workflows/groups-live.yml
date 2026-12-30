@@ -283,7 +283,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.account_devices
     name: Account devices off, activation and removal
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -299,28 +299,27 @@ jobs:
         run: |
           [[ "$SPACES" =~ ^[0-9a-f]{64}$ ]] || { echo '::error::spaces must be a full commit ID'; exit 1; }
           echo "$SPACES" > native/spaces-client/SPACES_COMMIT
-      - name: Install dependencies, and meanwhile build the Groups client and server of the same commit
+      - name: Install dependencies, and meanwhile build the Groups client, server, and Net helper
         id: build
         env:
           CARGO_INCREMENTAL: '0'
-          CARGO_PROFILE_RELEASE_LTO: 'off'
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
-          CARGO_TARGET_DIR: ${{ runner.temp }}/spaces-target
         run: |
           npm ci > "$RUNNER_TEMP/npm-ci.log" 2>&1 & deps=$!
-          node scripts/build-spaces-client.mjs --require
-          cd native/spaces-client/source/mousse-spaces
-          cargo build --release --locked --target x86_64-unknown-linux-gnu -p mousse-spaces
-          sha256sum "$CARGO_TARGET_DIR"/x86_64-unknown-linux-gnu/release/{mousse-spaces,mousse-spaces-client}
+          CARGO_PROFILE_RELEASE_LTO=off CARGO_TARGET_DIR="$RUNNER_TEMP/spaces-target" node scripts/build-spaces-client.mjs --require
+          (cd native/spaces-client/source/mousse-spaces && CARGO_PROFILE_RELEASE_LTO=off CARGO_TARGET_DIR="$RUNNER_TEMP/spaces-target" cargo build --release --locked --target x86_64-unknown-linux-gnu -p mousse-spaces)
+          CARGO_PROFILE_RELEASE_LTO=thin CARGO_TARGET_DIR="$RUNNER_TEMP/net-target" node scripts/build-net-helper.mjs --require
+          sha256sum "$RUNNER_TEMP/spaces-target"/x86_64-unknown-linux-gnu/release/{mousse-spaces,mousse-spaces-client} native/net-helper/target/package/mousse-helper
           wait "$deps" || { cat "$RUNNER_TEMP/npm-ci.log"; echo '::error::npm ci failed'; exit 1; }
       - name: Run account-devices live check
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
-          echo "desktop $GITHUB_SHA, mousse-spaces $(cat native/spaces-client/target/package/SPACES_COMMIT)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "desktop $GITHUB_SHA, mousse-spaces $(cat native/spaces-client/target/package/SPACES_COMMIT), mousse-net $(cat native/net-helper/ENGINE_COMMIT)" | tee -a "$GITHUB_STEP_SUMMARY"
           server="$RUNNER_TEMP/spaces-target/x86_64-unknown-linux-gnu/release/mousse-spaces"
+          helper="$PWD/native/net-helper/target/package/mousse-helper"
           mkdir -p "$RUNNER_TEMP/groups-account-devices"
           set -o pipefail
-          timeout --kill-after=30s 10m node scripts/groups-bench/account-devices-check.mjs --server "$server" --out "$RUNNER_TEMP/groups-account-devices" 2>&1 |
+          timeout --kill-after=30s 10m node scripts/groups-bench/account-devices-check.mjs --server "$server" --helper "$helper" --out "$RUNNER_TEMP/groups-account-devices" 2>&1 |
             sed -u "s/^/[account-devices] /" | tee "$RUNNER_TEMP/groups-account-devices/account-devices.txt"
       - name: Say what held
         if: always()
