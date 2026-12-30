@@ -7,9 +7,10 @@
  */
 
 import { packagedBuild } from '../../netEngine/limits'
+import type { EngineFeature } from '../../../shared/netEngine/local'
 
 export const ACCOUNT_DEVICES_CAPABILITY = 'account-devices' as const
-export const GROUPS_SLOTS_HELPER_FEATURE = 'groups-slots' as const
+export const GROUPS_SLOTS_HELPER_FEATURE = 'groups-slots' as const satisfies EngineFeature
 export const ACCOUNT_DEVICES_TEST_ENABLE_ENV = 'MOUSSE_TEST_ENABLE_ACCOUNT_DEVICES' as const
 
 /**
@@ -29,7 +30,8 @@ export function isAccountDevicesEnabled(options?: {
 
 export function canUseAccountDevices(
   serverFeatures: readonly string[],
-  helperFeatures: readonly string[],
+  /** Pass `HelperConnection.features()` (filtered through `ENGINE_FEATURES`), never raw hello JSON. */
+  helperFeatures: readonly EngineFeature[],
   desktopEnabled: boolean = isAccountDevicesEnabled()
 ): boolean {
   return (
