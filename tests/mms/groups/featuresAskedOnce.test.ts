@@ -28,12 +28,15 @@ class Client extends EventEmitter {
   asked = () => this.sent.filter(({ op }) => op === 'groups.features').map(({ input }) => input.groupId)
 }
 
+const reads = ['groups.bots.list', 'groups.bots.mentions'] as const
+const changes = ['groups.rights.save', 'groups.hosted.sync', 'groups.personal.add', 'groups.personal.status'] as const
+
 /** The client is busy with another request, so what is asked now waits. */
 async function busy() {
   const client = new Client()
   const groups = new GroupService('p', 'home', vi.fn(), () => client)
   const ready = groups.capabilities()
-  await client.reply({ result: { version: 2, capabilities: [...GROUP_CHAT_METHODS, 'groups.features'] } })
+  await client.reply({ result: { version: 2, capabilities: [...GROUP_CHAT_METHODS, 'groups.features', ...reads, ...changes] } })
   await ready
   const before = groups.managed('groups.features', { groupId: other })
   await flush()
@@ -66,6 +69,53 @@ it('is asked again by who asks once the client has it: that answer may be older 
   await client.reply(offer('after'))
   expect(await first).toMatchObject({ methods: ['before'] })
   expect(await second).toMatchObject({ methods: ['after'] })
+})
+
+it.each(changes)('is asked again after a change that waits in between: %s', async (change) => {
+  const { client, groups, before, ask } = await busy()
+  const first = ask()
+  const between = groups.managed(change, { groupId })
+  const after = ask()
+  await client.reply({ result: { groupId: other, methods: [] } })
+  await before
+  await client.reply(offer('before'))
+  await client.reply({ result: {} })
+  await between
+  await client.reply(offer('after'))
+  expect(client.sent.slice(2).map(({ op }) => op)).toEqual(['groups.features', change, 'groups.features'])
+  expect(await first).toMatchObject({ methods: ['before'] })
+  expect(await after).toMatchObject({ methods: ['after'] })
+})
+
+it('is asked once with only reads in between', async () => {
+  const { client, groups, before, ask } = await busy()
+  const first = ask()
+  const between = reads.map((op) => groups.managed(op, { groupId }))
+  const after = ask()
+  await client.reply({ result: { groupId: other, methods: [] } })
+  await before
+  await client.reply(offer('one'))
+  expect(await Promise.all([first, after])).toEqual([offer('one').result, offer('one').result])
+  for (const _ of reads) await client.reply({ result: {} })
+  await Promise.all(between)
+  expect(client.asked()).toEqual([other, groupId])
+})
+
+it('leaves the pass that a hosted Group needs to who asked first', async () => {
+  const { client, groups, before, ask } = await busy()
+  const broker = vi.fn(async () => undefined)
+  groups.setPassBroker(broker)
+  const first = ask()
+  const second = ask()
+  await client.reply({ result: { groupId: other, methods: [] } })
+  await before
+  await flush()
+  client.stdout.emit('data', Buffer.from(jsonFrame({ ev: 'pass.needed', purpose: 'open', groupId, spaceId: 'd'.repeat(32) })))
+  await client.reply({ error: 'pass_required' })
+  await client.reply(offer('one'))
+  await client.reply(offer('one'))
+  expect(await Promise.all([first, second])).toEqual([offer('one').result, offer('one').result])
+  expect(broker).toHaveBeenCalledTimes(1)
 })
 
 it('shares nothing between Groups', async () => {
