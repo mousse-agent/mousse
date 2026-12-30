@@ -6,10 +6,13 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- With the info card closed, rest the pointer at the right edge of the window to see it.
+- A new thread now keeps the info card closed when it was closed in the thread you came from.
 - In a bot's chat, clicking text you quoted in your message now takes you to those exact words and blinks them, even when the same words appear many times.
 - When you quote the same words from two places, your agent or bot now knows which place each quote came from. The quotes look the same as before.
 - In a bot's chat, clicking a reply to an older message no longer leaves that message off the screen.
 - Groups no longer stall on "server is busy" when you open many channels at once, and Add your bot no longer spins.
+- You can now untick “No project” in the sidebar filter to hide those threads from search and Archived.
 - When you are alone in a Group, your bot can use tools that ask first. You approve each one in your own chat with the bot, and the result stays there.
 - When a pairing code is wrong, Mousse now always says so and lets you type it again. Before, it could miss that and wait until the link expired.
 - Your own bot can use tools again when you ask it in a Group, and any bot there can answer in several messages. Other people never get your bot's tools.
@@ -20,6 +23,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A Read-only device keeps the projects you ticked when you change it to Full or Off and back, in Settings, Devices. Before, it went back to all projects.
 - "Interrupted" and "Stopped" now show on the answer that was cut off, with the time it really worked.
 - A thread's earlier answers stay in view when a finished task wakes it. Replies with pictures never fold away.
+- A workflow's agent now asks before it changes files or runs commands when the thread is set to Ask before changes. Before, it did not ask.
+- You can now answer a workflow that waits for you from the command line too, with `/approve`, `/deny` or `mousse-cli approvals`.
 - The Pull request tab is now called GitHub. It lists your project's pull requests, with the ones that wait on you first, and its issues. You can search or paste a link, and each one you open gets its own tab.
 - You can now comment, reply, react and send a review from Mousse, and change labels, reviewers, assignees, the title and the description of a pull request or issue.
 - The GitHub tab now shows every changed file and commit. Press the button beside a line to comment on it, and mark files as viewed.

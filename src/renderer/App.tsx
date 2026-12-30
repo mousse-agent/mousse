@@ -16,7 +16,7 @@ import { ThreadsSidebar } from './components/ThreadsSidebar'
 import { SlidingThreadsPane } from './components/SlidingThreadsPane'
 import { NavigationRail } from './components/NavigationRail'
 import { connectExtensionsStore } from './stores/extensionsStore'
-import { useThreadsPeek } from './hooks/useThreadsPeek'
+import { useHoverPeek } from './hooks/useHoverPeek'
 import { ThreadSideCard } from './components/sideCard/ThreadSideCard'
 import { QuickActionEditorHost } from './components/QuickActionEditor'
 import { WorkspaceLoading } from './components/WorkspaceLoading'
@@ -246,7 +246,7 @@ export default function App() {
     }).catch(() => retryBootstrap())
   }, [retryBootstrap])
   // A rail page that replaces the workspace hides the sidebar, so the peek stands down for it.
-  const threadsPeek = useThreadsPeek(!threadsSidebarOpen && !railPageOpen)
+  const threadsPeek = useHoverPeek(!threadsSidebarOpen && !railPageOpen)
   const resizeRef = useRef<{
     kind: 'main' | 'threads' | null
     pointerId: number | null
@@ -724,7 +724,7 @@ export default function App() {
 
         {/* The closed sidebar peeks from its edge strip at once, or after a short rest anywhere on the rail. */}
         <NavigationRail key={`${profileId}:${bootstrapAttempt}`}
-          onMouseEnter={threadsPeek.enterRail} onMouseLeave={threadsPeek.leaveRail} onPointerDown={threadsPeek.cancelIntent} />
+          onMouseEnter={threadsPeek.rest} onMouseLeave={threadsPeek.scheduleClose} onPointerDown={threadsPeek.cancelIntent} />
 
         {profileReady && (automationsMounted
           ? <Suspense fallback={<div className="automations-page" hidden={!automationsOpen} />}><AutomationsPage /></Suspense>

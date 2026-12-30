@@ -50,7 +50,7 @@ describe('the Threads tab\'s projects', () => {
 describe('which threads the projects keep', () => {
   const base: ThreadFilter = { query: '', show: 'mine', projectIds: null, botIds: [], computerIds: [], archived: false, hidden: false }
   // p1b is a checkout grouped under p1.
-  const context = { groupOf: (id: string) => (id === 'p1b' ? 'p1' : id), projectName: () => undefined, botName: () => undefined }
+  const context = { groupOf: (id: string | undefined) => (id === 'p1b' ? 'p1' : id ?? ':other'), projectName: () => undefined, botName: () => undefined }
   const thread = (id: string, projectId?: string) => ({ id, name: id, createdAt: '', updatedAt: '', order: 0, projectId }) as Thread
   const threads = [thread('in-p1', 'p1'), thread('in-p1b', 'p1b'), thread('in-p2', 'p2'), thread('loose')]
   const kept = (projectIds: readonly string[] | null) =>
@@ -59,6 +59,7 @@ describe('which threads the projects keep', () => {
   it.each([
     { projectIds: null, kept: ['in-p1', 'in-p1b', 'in-p2', 'loose'], narrows: false },
     { projectIds: [], kept: [], narrows: true },
+    { projectIds: [':other'], kept: ['loose'], narrows: true },
     { projectIds: ['p1'], kept: ['in-p1', 'in-p1b'], narrows: true },
     { projectIds: ['p1', 'p2'], kept: ['in-p1', 'in-p1b', 'in-p2'], narrows: true }
   ])('$projectIds keeps $kept', ({ projectIds, kept: expected, narrows }) => {
