@@ -6911,19 +6911,29 @@ it.each(['its Group is gone', 'its Group goes while this window lists it', 'its 
 
 it('sends nothing by itself that was written while no account was ever known, once its window is back in the profile', async () => {
   const mms = keeper()
-  const { state, send } = design({ keeper: mms, hosted: () => ({ ...hostedBy(() => 'mina')(), groupsOwner: null }) })
+  let owner: string | null = null
+  const { state, send, relist } = design({ keeper: mms, hosted: () => ({ ...hostedBy(() => 'mina')(), groupsOwner: owner }) })
   await openDesign()
   await settle()
   state.way = 'request'
   await composeMessage('Whose')
-  await click('Send anyway')
-  expect(said()).toEqual(['Whose: on its way'])
+  expect([box(), said(), losing(), !!find('Send anyway')]).toEqual(['Whose', [], false, false])
+  expect(host.querySelector('.composer-notice')!.textContent).toContain('can’t save this message right now')
+  // Retrying while the owner is still unknown keeps it unsent and unsaved.
+  await click('Try again')
+  await settle()
+  expect([box(), said(), losing(), mms.calls]).toEqual(['Whose', [], false, []])
   send.mockClear()
   state.way = 'good'
   await restart()
-  expect([said(), send.mock.calls]).toEqual([['Whose: not sent'], []])
-  await click('Retry')
+  expect([said(), send.mock.calls]).toEqual([[], []])
+  owner = 'mina'
+  await act(async () => relist())
   await settle()
+  expect([said(), send.mock.calls]).toEqual([[], []])
+  await composeMessage('Whose')
+  await settle()
+  expect(mms.calls.includes('save')).toBe(true)
   expect(said()).toEqual(['Whose: sent'])
 })
 
