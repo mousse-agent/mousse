@@ -6,7 +6,7 @@
 //
 // With --split-reply: runs the reusable owner streaming + local MCP tool + [NEXT MESSAGE] split-reply scenario ONLY
 // when this checkout has src/mms/groups/bots/replyMessages.ts. Otherwise logs a skip and exits 0.
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -74,7 +74,10 @@ const SEND_TRIGGER = 'BENCH_SEND'
 const SENT_NOTE = 'Rolls are ready at nine.'
 const WAITS = 'It waits for you in our own chat.'
 const OVENS = 'Oven three is free on Monday.'
+/** One pixel, a whole PNG. */
+const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
 const TWO_MESSAGES = 'BENCH_TWO_MESSAGES'
+const ASK_TRIGGER = 'BENCH_ASK_BOT'
 const model = new ModelStandin(option['split-reply'] ? {
   toolName: 'bench_note',
   toolArgs: { note: 'solo-group-note' },
@@ -83,10 +86,21 @@ const model = new ModelStandin(option['split-reply'] ? {
   more: [{ toolName: 'bench_send', toolArgs: { note: SENT_NOTE }, toolTrigger: SEND_TRIGGER, engineReply: WAITS }],
   oneShotReply: (text) => `Bench reply: ${text.replace(/\s+/g, ' ').trim().slice(0, 80)}`
 } : {
-  oneShotReply: (text) => text.includes(TWO_MESSAGES) ? 'First half.\n[NEXT MESSAGE]\nSecond half.' : `Bench reply: ${text.replace(/\s+/g, ' ').trim().slice(0, 80)}`
+  // The first bot asks the second by its tag. The second, asked with those words, tags the first one back.
+  oneShotReply: (text) => text.includes(ASK_TRIGGER) ? `Over to <@${asking.other}>` : text.includes('Over to @') ? `Back to <@${botId}>`
+    : text.includes(TWO_MESSAGES) ? 'First half.\n[NEXT MESSAGE]\nSecond half.' : `Bench reply: ${text.replace(/\s+/g, ' ').trim().slice(0, 80)}`
 })
 
 let desktop, groupId, botId, botChannel
+/** Whether the Groups client the app ships can carry files. If it can, a step that finds none has failed. */
+let clientFiles
+/** The same for bots that ask each other. `other`: the bot that is asked. */
+const asking = { offered: false, other: '' }
+const reads = async (device) => {
+  const { capabilities } = await device.ready
+  clientFiles = capabilities.includes('groups.files.begin')
+  asking.offered = capabilities.includes('groups.bots.asks')
+}
 // Only with `includeMeta` does the client say which messages a bot wrote.
 const botSaid = async () => (await desktop.request('groups.open', { groupId, channelId: botChannel, includeMeta: true })).messages.filter((m) => m.botId === botId).map((m) => m.text)
 const picture = (name) => desktop?.picture(join(out, name + '.png'))
@@ -126,6 +140,12 @@ async function as(groupName, who, act) {
     await device.request('groups.watch', { groupId: group.groupId, channelIds: group.channels.map((c) => c.channelId), resume: true })
     return await act({
       group,
+      /** Puts files with a message of this device: each `[name, type, bytes]`, whole. */
+      upload: (channelId, files) => Promise.all(files.map(async ([name, type, bytes]) => {
+        let { uploadId, offset } = await device.request('groups.files.begin', { groupId: group.groupId, channelId, name, type, size: String(bytes.length), sha256: createHash('sha256').update(bytes).digest('hex') })
+        while (Number(offset) < bytes.length) ({ offset } = await device.request('groups.files.part', { uploadId, offset, data: bytes.subarray(Number(offset), Number(offset) + 131072).toString('base64') }))
+        return uploadId
+      })),
       channel: (name) => group.channels.find((c) => c.name === name)?.channelId,
       ask: (op, input = {}) => device.request(op, { groupId: group.groupId, ...input })
     })
@@ -140,7 +160,7 @@ async function as(groupName, who, act) {
  */
 function offerModel() {
   writeFileSync(join(desktop.data, 'pi-catalog-cache.json'), JSON.stringify({ version: 1, piVersion: '9.9.9', checkedAt: Date.now(), providers: { moonshotai: [{
-    id: model.model, name: 'Bench model', api: 'openai-completions', provider: 'moonshotai', baseUrl: model.url + '/v1', reasoning: false, input: ['text'],
+    id: model.model, name: 'Bench model', api: 'openai-completions', provider: 'moonshotai', baseUrl: model.url + '/v1', reasoning: false, input: ['text', 'image'],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 32_000, maxTokens: 1024
   }] } }))
 }
@@ -155,6 +175,23 @@ async function connectModel() {
     return chosen ? { instanceId, model: chosen.id } : undefined
   })
   return choices
+}
+
+/** Adds the person's bot of that name to the open channel through the app's sheet, for everyone to ask. Gives its ID there. */
+async function addForEveryone(name) {
+  if (!(await desktop.has('Add a bot'))) await desktop.click('Channel info')
+  await desktop.click('Add a bot')
+  await desktop.click('Add my bot')
+  await desktop.click('Your bot')
+  await press('option', name)
+  await until('its choices are there', 20_000, async () => /Answer questions/.test(await dialog()) || undefined)
+  await desktop.js(`document.querySelector('[role=radiogroup][aria-label="Answer questions"]').scrollIntoView({ block: 'center' })`)
+  await press('radio', 'Everyone', '[role=radiogroup][aria-label="Answer questions"]')
+  const outcome = await confirmed(`Add ${name}`)
+  if (outcome !== 'closed') await desktop.click('Close')
+  const added = (await desktop.request('groups.info', { groupId })).bots.filter((b) => b.name === name)
+  must(added.length === 1, `expected 1 ${name}, saw ${added.length}`)
+  return added[0].botId
 }
 
 function sealedCount(groupsFolder) {
@@ -175,7 +212,7 @@ async function runDefaultScenario() {
   const SAM_Q = 'Sam is not allowed to ask.'
   const JO_Q_DOWN = 'Question while keyring is unavailable.'
   const JO_Q_BACK = 'Second allowed question after recovery.'
-  let minaGroups, designId
+  let minaGroups, designId, pick
 
   await check('start server, keyring, loopback model and Group', async () => {
     await model.start()
@@ -193,6 +230,7 @@ async function runDefaultScenario() {
     await server.start()
     const mina = new NativeDevice({ binary: client, folder: minaGroups })
     try {
+      await reads(mina)
       const info = await mina.group(GROUP)
       groupId = info.groupId
       const { members } = await mina.request('groups.info', { groupId })
@@ -210,7 +248,7 @@ async function runDefaultScenario() {
   }, { stops: true })
 
   await check('add personal bot through the real sheet and confirm keyring-backed responder start', async () => {
-    const pick = await connectModel()
+    pick = await connectModel()
     await desktop.request('bots.create', {
       look: { colour: 'teal', accessory: 'glasses' },
       name: BOT,
@@ -299,7 +337,16 @@ async function runDefaultScenario() {
     return seen
   })
 
-  const botReplies = () => as(GROUP, 'jo', async ({ ask }) => (await ask('groups.open', { channelId: designId, includeMeta: true })).messages.filter((m) => m.botId === botId).length)
+  // Of the whole channel: a page has only the newest messages, so a new reply can push an old one out and leave the count as it was.
+  const botReplies = () => as(GROUP, 'jo', async ({ ask }) => {
+    let { messages } = await ask('groups.open', { channelId: designId, includeMeta: true })
+    const all = [...messages]
+    while (messages.length && messages[0].sequence !== '1') {
+      ;({ messages } = await ask('groups.history', { channelId: designId, before: messages[0].sequence, includeMeta: true }))
+      all.push(...messages)
+    }
+    return all.filter((m) => m.botId === botId).length
+  })
   let beforeDown = 0
 
   // The provider's key is sealed by the keyring, so Mousse does not start without one rather than run with half its settings.
@@ -360,6 +407,80 @@ async function runDefaultScenario() {
     must(changed, seen)
     return seen
   })
+
+  const OTHER = 'Oven helper'
+  if (!asking.offered) console.log('skipped  a bot that asks another: the Groups client passes no such question on yet')
+  else await check('a bot asks another by its tag: each answers once, and it ends when it comes back', async () => {
+    await desktop.request('bots.create', { look: { colour: 'teal', accessory: 'glasses' }, name: OTHER, description: 'Knows the ovens.', clientRequestId: id(), slots: { talk: pick } })
+    await desktop.openChannel(GROUP, 'design')
+    asking.other = await addForEveryone(OTHER)
+    await sleep(1500)
+    const messages = () => as(GROUP, 'jo', async ({ ask }) => (await ask('groups.open', { channelId: designId, includeMeta: true })).messages)
+    const last = (await messages()).at(-1).sequence
+    const since = async () => (await messages()).filter((m) => BigInt(m.sequence) > BigInt(last) && m.botId).map((m) => [m.botId === botId ? BOT : OTHER, m.text])
+    model.resetStats()
+    await as(GROUP, 'jo', ({ ask }) => ask('groups.send', { channelId: designId, clientMessageId: id(), text: `@${BOT} ${ASK_TRIGGER}`, mentions: [botId] }))
+    await until('both bots answer', 60_000, async () => (await since()).length >= 2 || undefined)
+    await sleep(8000)
+    const said = JSON.stringify(await since())
+    must(said === JSON.stringify([[BOT, `Over to @${OTHER}`], [OTHER, `Back to @${BOT}`]]), `the bots said ${said}`)
+    must(model.stats.total === 2, `the models were asked ${model.stats.total} times`)
+    // A name alone, also one after an @, asks nobody.
+    await as(GROUP, 'jo', ({ ask }) => ask('groups.send', { channelId: designId, clientMessageId: id(), text: `@${OTHER} is only named here`, mentions: [] }))
+    await sleep(5000)
+    must((await since()).length === 2 && model.stats.total === 2, 'a name alone started a bot')
+    await picture('bot-asks-bot')
+  })
+
+  if (!clientFiles) return console.log('skipped  files that people send with a question: the Groups client carries none yet')
+  const FILES = [['oven.png', 'image/png', PIXEL], ['ovens.txt', 'text/plain', Buffer.from(OVENS)]]
+  const asksWithFiles = (who, words) => as(GROUP, who, async ({ ask, upload }) => ask('groups.send', {
+    channelId: designId, clientMessageId: id(), text: `@${BOT} ${words}`, mentions: [botId], files: await upload(designId, FILES)
+  }))
+
+  await check('the picture and the text file of a member who may ask reach the model, the picture byte for byte', async () => {
+    const before = await botReplies()
+    model.resetStats()
+    await asksWithFiles('jo', 'What is on these?')
+    await until('the bot replies to Jo', 45_000, async () => (await botReplies()) > before || undefined)
+    const { text, pictures } = model.last
+    must(model.stats.total === 1 && model.stats.engine === 0, `expected one question without tools, saw ${JSON.stringify(model.stats)}`)
+    must(text.includes('What is on these?') && text.includes(OVENS), `the model got the words ${JSON.stringify(text)}`)
+    must(pictures.length === 1 && pictures[0] === 'image/png ' + PIXEL.toString('base64'), `the model got the pictures ${JSON.stringify(pictures)}`)
+    return `${pictures.length} picture of ${PIXEL.length} bytes and the text file`
+  })
+
+  await check('the same files of a member who may not ask reach no model', async () => {
+    const before = await botReplies()
+    model.resetStats()
+    await asksWithFiles('sam', 'What is on these?')
+    await sleep(8000)
+    must(!model.stats.total, `Sam's files made ${model.stats.total} model request(s)`)
+    must((await botReplies()) === before, 'the bot replied to Sam')
+  })
+
+  // Last, as the bot has no channel after it. The files are read by then: to take the bot out in the middle of a read,
+  // the owner's own connection would have to wait and pass the change on at once (tests/mms/groups/groupResponders.test.ts).
+  await check('a bot taken out of the channel while its model answers a question with files posts nothing', async () => {
+    const words = 'Tell me about both.'
+    const before = await botReplies()
+    model.resetStats()
+    const held = model.holdAnswersTo(words)
+    await asksWithFiles('jo', words)
+    await until('the model has the question', 45_000, () => held.waiting.length || undefined)
+    must(model.last.text.includes(OVENS) && model.last.pictures.length === 1, 'the held question has not both files')
+    const { revision, members } = await desktop.request('groups.info', { groupId })
+    await desktop.request('groups.channels.update', { groupId, channelId: designId, opId: id(), expectedRevision: revision, name: 'design', memberIds: members.map((m) => m.memberId), botIds: [] })
+    const stopped = await until('the bot stops asking', 15_000, () => held.ended || undefined).then(() => true, () => false)
+    model.letGo()
+    await sleep(8000)
+    const { botIds } = await desktop.request('groups.channels.info', { groupId, channelId: designId })
+    must(!botIds.length, 'the bot is still in the channel')
+    must((await botReplies()) === before, 'the answer was posted')
+    must(stopped, 'nothing was posted, but the bot went on waiting for its model')
+    must(model.stats.total === 1, `the model was asked ${model.stats.total} times`)
+    await picture('files-bot-taken-out')
+  })
 }
 
 async function runSplitReplyScenario() {
@@ -382,6 +503,7 @@ async function runSplitReplyScenario() {
     await server.start()
     const mina = new NativeDevice({ binary: client, folder: minaGroups })
     try {
+      await reads(mina)
       const info = await mina.group(GROUP)
       groupId = info.groupId
       generalId = info.channels.find((c) => c.name === 'general').channelId
@@ -429,26 +551,14 @@ async function runSplitReplyScenario() {
     })
     priorPrivateSeq = (beforePrivate.messages ?? []).reduce((max, m) => Math.max(max, m.seq ?? 0), 0)
 
-    await desktop.click('Channel info')
-    await desktop.click('Add a bot')
-    await desktop.click('Add my bot')
-    await desktop.click('Your bot')
-    await press('option', BOT)
-    await until('its choices are there', 20_000, async () => /Answer questions/.test(await dialog()) || undefined)
-    await desktop.js(`document.querySelector('[role=radiogroup][aria-label="Answer questions"]').scrollIntoView({ block: 'center' })`)
-    await press('radio', 'Everyone', '[role=radiogroup][aria-label="Answer questions"]')
-    const outcome = await confirmed(`Add ${BOT}`)
-    if (outcome !== 'closed') await desktop.click('Close')
-    const info = await desktop.request('groups.info', { groupId })
-    const added = info.bots.filter((b) => b.name === BOT)
-    must(added.length === 1, `expected 1 ${BOT}, saw ${added.length}`)
-    botId = added[0].botId
+    botId = await addForEveryone(BOT)
     await sleep(1500)
     assertKeyringAccepted()
 
     const asked = `please save a note and reply ${SPLIT_TRIGGER}`
-    // The bundled Groups client may not carry files yet. The rest is checked all the same, and the line says which it was.
-    const { offered: files } = await desktop.request('groups.files.offered', { groupId })
+    // Without a Groups client that carries files the rest is checked all the same, and the line says which it was.
+    const files = clientFiles
+    await until(`the app says ${files ? 'that files can' : "that no file can"} be sent`, 15_000, async () => (await desktop.request('groups.files.offered', { groupId })).offered === files || undefined)
     if (files) {
       writeFileSync(place('ovens.txt'), OVENS)
       const { result } = await until('files can be attached', 20_000, async () => {

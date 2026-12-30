@@ -573,7 +573,7 @@ export function ComposerQuestionModal({ pending, onSubmit, onDismiss, onOpenTab,
           role="tabpanel"
           aria-label={total > 1 ? `Question ${clampedStep + 1} of ${total}` : undefined}
         >
-          <p className={`composer-question-prompt${pending.approval ? ' composer-question-prompt--approval' : ''}`}>{active.prompt}</p>
+          <p className={`composer-question-prompt${grantsAccess(pending) ? ' composer-question-prompt--approval' : ''}`}>{active.prompt}</p>
           {pending.wait === false && !tab && !flow && <p className="composer-question-reason">{KEEPS_WORKING_NOTE}</p>}
           {pending.approval && approvalNotes(pending.approval).map((note) => (
             <p key={note} className="composer-question-reason">{note}</p>

@@ -106,8 +106,9 @@ function card(value: unknown): ApprovalCard {
     typeof c.digest === 'string' && /^[a-f0-9]{64}$/.test(c.digest) && count(c.expires) && c.expires > 0 &&
     typeof c.canToday === 'boolean' && (!c.canToday || c.state === 'open'))
   approvalAudience(c)
+  // What is read back is taken at any size: a newer writer may send more than this one does (`prepareAnswer`, `revise` and `validation.ts` keep their limits).
   list(c.files)
-  requireValid(c.files.length <= 10 && visibleAnswer(c.text) && [...c.text].length <= 4000)
+  requireValid(visibleAnswer(c.text))
   for (const f of c.files) file(f)
   if (c.nothing !== undefined) {
     requireValid(['nothing', 'rejected'].includes(c.state) && ['not_found', 'failed', 'too_long', 'others_source'].includes(c.nothing) &&

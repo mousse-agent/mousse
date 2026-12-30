@@ -25,7 +25,7 @@
   animation: threads-sidebar-slide-in var(--ui-dur-slow) ease-out;
 }
 
-/* Hover-to-reveal when the left sidebar is closed. No equivalent for the right side. */
+/* Hover-to-reveal when the left sidebar is closed. The right edge shows the info card (useSideCardPeek). */
 .app-content {
   position: relative;
 }

@@ -660,6 +660,57 @@ const qa = {
     render()
     await frames(3)
   },
+  /**
+   * Sends a message at the end of a thread whose reply is running (`steer`) or finished, and reads every painted frame
+   * after it. Two frames in, its saved copy takes its place under another id, as in the app.
+   */
+  async sendRun(steer: boolean) {
+    await qa.mount(12)
+    if (steer) {
+      streaming = true
+      messages = [...messages, user(500), assistant('a-500', [text(prose(3, 200))])]
+      render()
+    }
+    await new Promise((done) => setTimeout(done, 400))
+    const edge = container().getBoundingClientRect().top
+    const topOf = (el: Element | null | undefined) => (el ? el.getBoundingClientRect().top - edge : null)
+    const above = Array.from(container().querySelectorAll('p')).at(-1)!
+    const read = (id: string) => {
+      const style = getComputedStyle(container().querySelector(`[data-prompt-id="${id}"] .chat-user-bubble`)!.parentElement!)
+      return { above: topOf(above)!, live: topOf(container().querySelector('[data-turn-live]')), gap: endGap(), opacity: Number(style.opacity), scale: style.scale }
+    }
+    const before = { above: topOf(above)!, live: topOf(container().querySelector('[data-turn-live]')) }
+    const sent = (id: string) => ({ ...user(501), id, ...(steer ? { metadata: { steered: true } } : {}) }) as UIMessage
+    const thread = messages
+    let id = 'optimistic:sent'
+    messages = [...thread, sent(id)]
+    render()
+    const samples: ReturnType<typeof read>[] = []
+    for (let index = 0; index < 40; index += 1) {
+      await frame()
+      // After this frame's layout and the follower's landing.
+      await new Promise<void>((done) => {
+        const channel = new MessageChannel()
+        channel.port1.onmessage = () => done()
+        channel.port2.postMessage(0)
+      })
+      samples.push(read(id))
+      if (steer && index === 1) {
+        id = 'saved'
+        messages = [...thread, sent(id)]
+        render()
+      }
+    }
+    return { before, samples, left: container().querySelectorAll('[style*="translate"]').length }
+  },
+  /** Opens a thread whose newest message is still on its way: how many animations that plays on it. */
+  async openWithSending(): Promise<number> {
+    messages = [...messages, { ...user(502), id: 'optimistic:earlier' } as UIMessage]
+    epoch += 1
+    render()
+    await frame()
+    return container().querySelector('[data-prompt-id="optimistic:earlier"] .chat-user-bubble')!.parentElement!.getAnimations().length
+  },
   unmount: () => root.unmount(),
 }
 
