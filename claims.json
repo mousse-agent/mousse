@@ -82,18 +82,6 @@
       "expiresAt": "2026-12-30T10:17:52.171Z"
     },
     {
-      "task": "mousse/edge-hover-reveal-info-sidecard-in-threads",
-      "session": "pc-0db3bc-92bb1f",
-      "machine": "pc-0db3bc",
-      "branch": "mousse/edge-hover-reveal-info-sidecard-in-threads",
-      "paths": [
-        "src/renderer/components/sideCard",
-        "src/renderer/stores/threadPanels.ts"
-      ],
-      "claimedAt": "2026-12-30T07:06:25.812Z",
-      "expiresAt": "2026-12-30T09:06:25.812Z"
-    },
-    {
       "task": "quote-sources-for-agents",
       "session": "pc-0db3bc-50d2ef",
       "machine": "pc-0db3bc",
