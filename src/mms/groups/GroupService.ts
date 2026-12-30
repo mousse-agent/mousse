@@ -403,16 +403,15 @@ class Session {
   }
 
   /**
-   * `groups.features`, which many parts of the app ask at once when a Group changes. Who asks while the same question still
-   * waits its turn gets that answer: it is asked only after that, so it is as new as one of its own. Not when any other
-   * operation waits in between, as even some reads change what the answer is. A question already with the client is never
-   * shared. An answer that is an error or came with a pass is only for who asked.
+   * `groups.features`, which many parts of the app ask at once when a Group changes. Who asks while the very same question
+   * waits last in the queue gets that answer: it is asked only after that and with nothing in between, so it is what one of
+   * its own would say. Even a read in between could change it. A question already with the client is never shared. An answer
+   * that is an error or came with a pass is only for who asked.
    */
   private async offer<T>(input: unknown, valid: (value: unknown) => value is T, hold?: Pending['hold'], signal?: AbortSignal): Promise<{ result: T; events: PassNeeded[] }> {
     const key = JSON.stringify(input)
     const first = this.offers.get(key)
-    const at = first && first.pending.written === undefined ? this.queue.indexOf(first.pending) : -1
-    if (first && at >= 0 && this.queue.slice(at).every(({ op }) => op === 'groups.features')) {
+    if (first && first.pending.written === undefined && this.queue.at(-1) === first.pending) {
       const reply = await new Promise<{ result: unknown; events: PassNeeded[] } | undefined>((resolve) => {
         const over = () => resolve(undefined)
         signal?.addEventListener('abort', over, { once: true })

@@ -87,6 +87,19 @@ it.each(others)('is asked again after another operation that waits in between: %
   expect(await after).toMatchObject({ methods: ['after'] })
 })
 
+it('is asked again after a question of the same kind with other words in between', async () => {
+  const { client, groups, before, ask } = await busy()
+  const first = ask()
+  const between = groups.managed('groups.features', { groupId, accountDevices: true })
+  const after = ask()
+  await client.reply({ result: { groupId: other, methods: [] } })
+  await before
+  await client.reply(offer('before'))
+  await client.reply(offer('between'))
+  await client.reply(offer('after'))
+  expect((await Promise.all([first, between, after])).map(({ methods }) => methods)).toEqual([['before'], ['between'], ['after']])
+})
+
 it('leaves the pass that a hosted Group needs to who asked first', async () => {
   const { client, groups, before, ask } = await busy()
   const broker = vi.fn(async () => undefined)
