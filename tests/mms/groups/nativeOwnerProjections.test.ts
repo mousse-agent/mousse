@@ -69,6 +69,22 @@ it('accepts only the replacement card and exact selected readers on revision', a
   await expect(revise(edit)).rejects.toMatchObject({ code: 'cannot_check' })
 })
 
+it('preserves limit refusal on revise and allows text over 4,000 characters only while uncapped is true', async () => {
+  const longText = 'x'.repeat(4001)
+  const longEdit = { approvalId, digest, opId: 'edit-long', text: longText }
+  let allow = true
+  let calls = 0
+  const handlers = approvalHandlers(session(async () => {
+    calls++
+    throw new DomainRpcError('limit', 'too large')
+  }), () => allow)
+  await expect(handlers['groups.approvals.revise']!(longEdit)).rejects.toMatchObject({ code: 'limit' })
+  expect(calls).toBe(1)
+  allow = false
+  await expect(handlers['groups.approvals.revise']!(longEdit)).rejects.toMatchObject({ code: 'cannot_check' })
+  expect(calls).toBe(1)
+})
+
 it.each(['unconfirmed', 'missing asker', 'wrong bot', 'expired', 'raw record', 'partial Today'])(
   'withholds the entire profile list for a card with %s', async defect => {
     const bad = card()

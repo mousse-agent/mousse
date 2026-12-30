@@ -110,6 +110,15 @@ export function isReadGroupMessageText(value: unknown): value is string {
  * counts); `longBody`: messages over 16K.
  */
 export type GroupLimits = { unbounded: boolean; longBody: boolean }
+/**
+ * Owner device abilities desktop's readers accept past the old caps (mousse-spaces#243, #259). Sorted to match the client's reply.
+ */
+export const GROUP_DEVICE_ABILITIES = ['approvals-uncapped', 'bot-text-uncapped', 'receipts-uncapped'] as const
+export type GroupDeviceAbility = typeof GROUP_DEVICE_ABILITIES[number]
+/**
+ * Whether every enrolled device of this owner announced it reads approval cards or personal-bot text past the old caps.
+ */
+export type GroupUncapped = { approvals: boolean; botText: boolean }
 /** Mentions one message may hold where its Group does not take more (`GroupLimits.unbounded`). */
 export const GROUP_SEND_MENTIONS = 32
 /**
@@ -462,6 +471,8 @@ export type GroupWatchReply = Group & {
    * limits hold.
    */
   limits?: GroupLimits
+  /** Whether every enrolled device of this owner reads approval cards or personal-bot text past the old caps on this watch. */
+  uncapped?: GroupUncapped
   /** Absent when every channel asked for is covered. */
   notLive?: GroupNotLive
   channels: { channelId: string; head: string; maxRead?: string }[]
@@ -479,6 +490,8 @@ export type GroupWatchEvent =
   | (Group & { reason: 'coverage'; channelIds: string[]; notLive?: GroupNotLive })
   // mousse-spaces#152 (docs/groups-wire-caps.md): what this Group's server takes past the old limits changed. Absent: the old limits.
   | (Group & { reason: 'limits'; limits?: GroupLimits })
+  // Owner device abilities changed on this Group's live watch. Absent: the old caps hold.
+  | (Group & { reason: 'uncapped'; uncapped?: GroupUncapped })
   // The watch stopped (`access_denied` after a removal, `unavailable` when the client or its connection went away).
   | (Group & { reason: 'ended'; error: string })
   // Who can read or ask, or a request, changed for this person: what to read again.

@@ -397,4 +397,22 @@ describe('what is read back, at any size', () => {
     const watch = { groupId, channels: channelIds.map((channelId) => ({ channelId, head: '1' })) }
     expect(validWatchAck({ groupId, channelIds }, watch)).toBe(true)
   })
+
+  it('lifts about and revise text caps only when the matching uncapped flag is true', () => {
+    const baseRights = {
+      groupId, botId: botA, expectedVersion: 1, rolesVersion: 1, opId: 'save-1', skills: [],
+      abilities: [{ abilityId: 'answer', version: 1, to: [{ kind: 'everyone' as const }] }]
+    }
+    const longAbout = 'a'.repeat(2001)
+    expect(validPermissionInput('groups.rights.save', { ...baseRights, about: longAbout })).toBe(false)
+    expect(validPermissionInput('groups.rights.save', { ...baseRights, about: longAbout }, { botText: false })).toBe(false)
+    expect(validPermissionInput('groups.rights.save', { ...baseRights, about: longAbout }, { botText: true })).toBe(true)
+    expect(validPermissionInput('groups.rights.save', { ...baseRights, about: longAbout + '\u0000' }, { botText: true })).toBe(false)
+
+    const baseRevise = { approvalId: 'ap-1', opId: 'rev-1', digest: 'a'.repeat(64) }
+    const longText = 'x'.repeat(4001)
+    expect(validPermissionInput('groups.approvals.revise', { ...baseRevise, text: longText })).toBe(false)
+    expect(validPermissionInput('groups.approvals.revise', { ...baseRevise, text: longText }, { approvals: false })).toBe(false)
+    expect(validPermissionInput('groups.approvals.revise', { ...baseRevise, text: longText }, { approvals: true })).toBe(true)
+  })
 })

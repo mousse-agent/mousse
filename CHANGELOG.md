@@ -881,6 +881,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In the project list, the spinner and the number of threads that need you no longer sit against the project's icon.
 - In a Group, you can mention more than 32 bots in one message where the Group takes it. If it stops taking that many, Mousse says why the message was not sent, and Retry sends it once the Group takes it again.
 - Removing a file from a Group warning or private message box now removes its chip from the message text, and Group file errors say when your account is not confirmed yet.
+- Once all of your devices in a Group can read them, your bot's approval answers and description can be longer than before, and your edits stay if the Group refuses one as too large.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 
