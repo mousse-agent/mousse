@@ -15,19 +15,6 @@
       "expiresAt": "2026-12-29T17:29:12.485Z"
     },
     {
-      "task": "group-bot-elsewhere-events",
-      "session": "pc-edd4ed-d4b382",
-      "machine": "pc-edd4ed",
-      "branch": "group-bot-elsewhere-events",
-      "paths": [
-        "src/mms/groups/groupsMark.ts",
-        "src/renderer/components/groups/useBotElsewhere.ts",
-        "src/mms/MmsProfileServices.ts"
-      ],
-      "claimedAt": "2026-12-29T23:24:44.469Z",
-      "expiresAt": "2026-12-30T01:24:44.469Z"
-    },
-    {
       "task": "groups-bot-to-bot-mentions",
       "session": "pc-edd4ed-0e5329",
       "machine": "pc-edd4ed",
