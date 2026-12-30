@@ -205,7 +205,17 @@ export type BotRightsChange = Group & {
   privateAnswers?: RightHolder[]
 }
 /** One of this person's own bots, and whether it can join. */
-export type JoinableBot = { mousseBotId: string; name: string; /** As in `groups.info`. */ look?: string; about: string; joined: boolean }
+export type JoinableBot = {
+  mousseBotId: string
+  name: string
+  /** As in `groups.info`. */
+  look?: string
+  about: string
+  joined: boolean
+  /** Present only when this bot's current model cannot answer in Groups (advisory; excluded from the consent snapshot). */
+  answers?: false
+  answersReason?: 'local_only' | 'unavailable'
+}
 /**
  * What became of adding one of this person's own bots from their phone (docs/plans/groups-phone-admission.md). `refused`:
  * nothing was added and nothing will be, which is kept for good. `unknown`: that can't be said now.
@@ -330,7 +340,7 @@ export type GroupPermissionCalls = GroupDraftCalls & {
   'groups.rights.save': [BotRightsChange & Change, BotRights]
   'groups.rights.agree': [Group & Change & { botId: string; agreementId: string; yes: boolean }, BotRights]
 
-  'groups.personal.list': [Group, { snapshotId: string; rolesVersion: number; bots: JoinableBot[]; template: Omit<BotRights, 'botId' | 'version'> }]
+  'groups.personal.list': [Group, { snapshotId: string; rolesVersion: number; bots: JoinableBot[]; /** Their bots here that live on another of their computers. */ joinedElsewhere?: string[]; template: Omit<BotRights, 'botId' | 'version'> }]
   'groups.tools.list': [Group, { providers: GroupCalendarProvider[] }]
   'groups.tools.signIn': [Group & { toolId: string; attemptId: string }, GroupCalendarProvider]
   'groups.tools.cancel': [Group & { attemptId: string }, Record<string, never>]

@@ -5,6 +5,7 @@ import type { ResponderCalls, ResponderModel } from '../../../shared/groupRespon
 import { DEFAULT_BOT_LOOK, wireBotLook, type KnownBotLook } from '../../../shared/bots/personal/look'
 import type { LlmProviderOption } from '../../../shared/settings'
 import { BookOpen, Palette, Pause, Play, Settings, ShieldCheck, Trash2 } from '../../lib/icons'
+import { useBotsStore } from '../../stores/botsStore'
 import { useGroupPermissions, useGroupRead, useOffered } from '../../stores/groupPermissions'
 import { offers, removableBots, useGroupsStore, type GroupView } from '../../stores/groupsStore'
 import { AboutPage, NavRow } from '../bots/AgentSettingsParts'
@@ -15,12 +16,13 @@ import { BotLookPicker } from '../bots/face/BotLookPicker'
 import { PanelTabStrip } from '../PanelTabStrip'
 import { Modal } from '../ui/Modal'
 import { GroupBotAccess, openBotSheet, useBotSheet, type BotPage } from './GroupBotSheet'
+import { useBotElsewhere } from './useBotElsewhere'
 import { RIGHTS_STATUS, STATES } from './GroupResponders'
 import { RemoveFromGroup } from './GroupSettings'
 import { parseWireBotLook } from './groupBotLooks'
 import { onPanelEscape, usePanelFocus } from './groupPanel'
 import { useBotSettings } from './useBotSettings'
-import { INSTRUCTIONS_MAX, useGroupResponders } from './useGroupResponders'
+import { INSTRUCTIONS_MAX, useGroupResponders, type GroupResponders } from './useGroupResponders'
 import '../../styles/group-agent.css'
 
 type GroupBot = GroupInfo['bots'][number]
@@ -55,11 +57,28 @@ function AccessRow({ groupId, botId, onOpen }: { groupId: string; botId: string;
   return <NavRow icon={ShieldCheck} hue={3} title="Can use" page="use" summary={useAccessSummary(groupId, botId, true).text} onOpen={onOpen} />
 }
 
-/** Why a bot of this person has nothing to set here. */
-function SetElsewhere({ groupId, botId, offered }: { groupId: string; botId: string; offered: boolean }) {
+/** Why a bot of this person has nothing to set here, now or at all. */
+function SetElsewhere({ groupId, botId, offered, elsewhere }: {
+  groupId: string
+  botId: string
+  offered: boolean
+  elsewhere: ReturnType<typeof useBotElsewhere>
+}) {
+  const { personal } = useAccessSummary(groupId, botId, offered)
+  const { looking, failed, unchecked, reload } = elsewhere
+  if (!personal && looking) return <p className="group-agent-note" role="status">Looking for the computer that runs it…</p>
+  if (!personal && (failed || unchecked.length))
+    return (
+      <div className="group-agent-notice" role="alert">
+        <p>Can’t find the computer that runs it now. {unchecked.map((c) => c.unavailable).join(' ')}</p>
+        <button type="button" className="settings-btn" onClick={() => void reload()}>
+          Try again
+        </button>
+      </div>
+    )
   return (
     <p className="group-agent-note">
-      {useAccessSummary(groupId, botId, offered).personal
+      {personal
         ? 'This is your own bot. Its model, instructions and memory are in its own Agent settings.'
         : 'Its model and instructions can be changed in its channel, on the computer that runs it.'}
     </p>
@@ -106,17 +125,22 @@ function LookDialog({ look: from, saveLabel, locked, onSave, onClose }: {
 
 /**
  * Agent settings of one bot in a Group, beside the messages, made of the personal bots' own parts. Its model, instructions
- * and look are there only for its owner, on the computer that runs it; who can use it, for whoever the Group lets change
- * that. Nothing of a personal bot is read or shown here: that one has its own Agent settings.
+ * and look are there only for its owner, also from another of their computers; who can use it, for whoever the Group lets
+ * change that. Nothing of a personal bot is read or shown here: that one has its own Agent settings.
  */
 function AgentSettings({ view, bot, page }: { view: GroupView; bot: GroupBot; page?: BotPage }) {
   const { group, channel } = view
   const { groupId, myMemberId } = group
   const state = useGroupsStore()
-  const responders = useGroupResponders(view)
-  const { listed } = responders
+  const local = useGroupResponders(view)
   const own = bot.ownerMemberId === myMemberId
-  const mine = own ? listed?.bots.find((one) => one.botId === bot.botId) : undefined
+  const here = own ? local.listed?.bots.find((one) => one.botId === bot.botId) : undefined
+  const elsewhere = useBotElsewhere(view, bot.botId, own && !!local.listed && !here, local)
+  /** Of the computer that runs it: nothing of this one's models stands in for it. */
+  const responders: GroupResponders = elsewhere.remote ?? local
+  const { listed } = responders
+  const mine = here ?? elsewhere.remote?.listed.bots[0]
+  const others = useBotsStore((s) => s.remoteComputers.length > 0)
   const settings = useBotSettings(mine, responders)
   const { shown, locked, save } = settings
   const access = useOffered(groupId)('groups.rights.read')
@@ -204,8 +228,8 @@ function AgentSettings({ view, bot, page }: { view: GroupView; bot: GroupBot; pa
                 className="settings-icon-btn"
                 title={paused ? 'Resume' : 'Pause'}
                 aria-label={paused ? 'Resume' : 'Pause'}
-                // Pausing is on this computer alone, so it works offline, and stops a change on its way too.
-                disabled={!!responders.busy || (paused && locked)}
+                // Pausing is on the computer that runs it alone, so here it works offline, and stops a change on its way too.
+                disabled={!!responders.busy || !!mine.computer?.offline || (paused && locked)}
                 onClick={() => {
                   setPicked(undefined)
                   void (paused ? responders.resume(settings.latest ?? mine) : responders.pause(mine))
@@ -247,6 +271,7 @@ function AgentSettings({ view, bot, page }: { view: GroupView; bot: GroupBot; pa
             <div className="bot-about-models">
               <BotModelRows
                 quiet
+                {...(shown.computer ? { offeredBy: shown.computer.id } : {})}
                 name={bot.name}
                 rows={TALK_ROW}
                 providers={providersOf(listed)}
@@ -261,13 +286,13 @@ function AgentSettings({ view, bot, page }: { view: GroupView; bot: GroupBot; pa
                 }}
               />
             </div>
-            {shown.computer && (
+            {(shown.computer || others) && (
               <div className="bot-about-line">
                 <span>Computer</span>
-                <span className="group-agent-value">{shown.computer.name}{shown.computer.offline ? ' · offline' : ''}</span>
+                <span className="group-agent-value">{shown.computer?.name ?? 'This computer'}{shown.computer?.offline ? ' · offline' : ''}</span>
               </div>
             )}
-            {!listed.models.length && <p className="group-agent-note">None of the models on this computer can answer in a Group.</p>}
+            {!listed.models.length && <p className="group-agent-note">None of the models on {shown.computer?.name ?? 'this computer'} can answer in a Group.</p>}
             {draft && (
               <div className="group-agent-notice">
                 <p>Saving turns {bot.name} on again.</p>
@@ -281,7 +306,7 @@ function AgentSettings({ view, bot, page }: { view: GroupView; bot: GroupBot; pa
             )}
           </section>
         )}
-        {listed && own && !mine && <SetElsewhere groupId={groupId} botId={bot.botId} offered={access} />}
+        {listed && own && !mine && <SetElsewhere groupId={groupId} botId={bot.botId} offered={access} elsewhere={elsewhere} />}
         <nav className="bot-about-group bot-about-nav" aria-label={`${bot.name}'s settings`}>
           {shown && <NavRow icon={BookOpen} hue={5} title="Instructions" page="prompt" summary={shown.instructions ? undefined : 'None'} onOpen={() => go('prompt')} />}
           {access && <AccessRow groupId={groupId} botId={bot.botId} onOpen={() => go('use')} />}

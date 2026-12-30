@@ -226,7 +226,9 @@ export const summaryOf = (info: GroupInfo, hosted?: true): GroupSummary => ({
   membersCanAddChannels: info.membersCanAddChannels,
   membersCanInvite: info.membersCanInvite,
   channels: info.channels,
-  ...(hosted ? { hosted } : {})
+  ...(hosted ?? info.hosted ? { hosted: true as const } : {}),
+  // The Space of a hosted Group: the same on every computer of the account, so it must survive a refresh.
+  ...(info.spaceId ? { spaceId: info.spaceId } : {})
 })
 
 /** Finds the own row of a Group that is listed as discovered: the client does that while its server refuses this device. */
@@ -301,12 +303,18 @@ function checkDetails(
     channel.botIds.some((id) => !bots.has(id))
   )
     throw new Error()
+  // `groups.info` does not carry what only the list knows: that the Group is hosted, and its Space.
+  const shown: GroupInfo = {
+    ...group,
+    ...(summary.hosted ? { hosted: true as const } : {}),
+    ...(summary.spaceId ? { spaceId: summary.spaceId } : {})
+  }
   if (channel.isGeneral) {
     if (channel.canManage || people.size !== members.size || agents.size !== bots.size)
       throw new Error()
-    return { group, channel: { ...channel, memberIds: [...members], botIds: [...bots] } }
+    return { group: shown, channel: { ...channel, memberIds: [...members], botIds: [...bots] } }
   }
-  return { group, channel }
+  return { group: shown, channel }
 }
 
 async function applyChange(

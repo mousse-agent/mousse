@@ -6,7 +6,7 @@ import type { GroupResponders } from './useGroupResponders'
 export type BotChange = Partial<Pick<ResponderSettings, 'instanceId' | 'model' | 'instructions' | 'look'>>
 
 /**
- * One change at a time to a bot this computer runs, sent with all else as it is. What was asked for shows at once, and
+ * One change at a time to a bot of this person, sent to the computer that runs it with all else as it is. What was asked for shows at once, and
  * gives way to what the service says. A save whose answer never came is finished first, exactly as it was sent: until then
  * nothing else can be changed.
  */
@@ -49,7 +49,7 @@ export function useBotSettings(bot: Responder | undefined, responders: GroupResp
     latest: bot && { ...bot, ...newer },
     saving: !!sending,
     unconfirmed: waiting && !sending ? problem || 'Can’t confirm yet. Try again to finish.' : undefined,
-    locked: !bot || !responders.online || !!responders.busy || !!sending || !!waiting,
+    locked: !bot || !!bot.computer?.offline || !responders.online || !!responders.busy || !!sending || !!waiting,
     save
   }
 }

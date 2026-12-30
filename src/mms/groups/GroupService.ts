@@ -14,8 +14,9 @@ import {
   type GroupWatchReply
 } from '../../shared/groups'
 import { DomainRpcError } from '../protocol/domainRegistry'
-import { validPermissionInput, validPhoneProposal } from './validation'
-import { admissionOps, livePersonal, phoneOps, type PersonalOp, type PersonalProfile, type PhonePeer } from './runtime/livePersonal'
+import { validComputerProposal, validPermissionInput, validPhoneProposal } from './validation'
+import { admissionOps, livePersonal, phoneOps, type ComputerPeer, type PersonalOp, type PersonalProfile, type PhonePeer } from './runtime/livePersonal'
+import type { ComputerFlight } from './runtime/computerPersonal'
 import { draftOps, nativeDraft, type DraftOp } from './runtime/nativeDraft'
 import { createRoleHandlers } from './runtime/roles'
 import type { GroupAudience, GroupPermissionCalls, GroupPermissionEvent } from '../../shared/groupPermissions'
@@ -683,6 +684,7 @@ export class GroupService {
   private personalProfile?: PersonalProfile
   private readonly calendarLogins = new WeakMap<CalendarSettingsScope, string>()
   private readonly trackedPhones = new WeakMap<AbortSignal, Set<string>>()
+  private readonly computerAdds = new Map<string, ComputerFlight>()
 
   setPersonalProfile(profile: PersonalProfile) {
     if (this.personalProfile !== profile) this.stopDrafts()
@@ -721,6 +723,46 @@ export class GroupService {
     const list = roles['groups.roles.list']
     if (!list) throw failure('not_available')
     return owner.phone(this.phoneReviews, peer, method, input, () => list({ groupId }, reader.lifetime))
+  }
+
+  async computerAvailable() {
+    if (!this.personalProfile || this.disposed) return false
+    const caps = await this.listed()
+    return privateCapabilities(caps) && [...admissionOps, ...phoneOps,
+      'groups.rights.read', 'groups.rights.save'].every(key => caps.includes(key))
+  }
+
+  async computerRequest(method: string, raw: unknown, peer: ComputerPeer) {
+    if (!validComputerProposal(method, raw) || peer.agent !== false ||
+        peer.caller.starter !== peer.caller.node || peer.lifetime.aborted || !peer.evidence()) throw failure('not_available')
+    const input = structuredClone(raw) as { spaceId: string }
+    const { spaceId } = input
+    // Resolve the cross-device spaceId from state B already holds — never call groups.list, open, join, or enroll.
+    const resolved = this.joinedGroupLookup?.(spaceId, this.discoveredIds) ?? { joining: false }
+    if (peer.lifetime.aborted || !peer.evidence()) throw failure('not_available')
+    if (resolved.joining) {
+      throw new DomainRpcError('not_in_group', 'This computer is still joining this Group.', { joining: true })
+    }
+    const groupId = resolved.groupId
+    if (!groupId || this.discoveredIds.has(groupId)) throw failure('not_in_group')
+    let session
+    try {
+      session = await this.permissionSession(groupId, peer.lifetime)
+    } catch (error) {
+      if (peer.lifetime.aborted || !peer.evidence()) throw failure('not_available')
+      const code = (error as { code?: string } | null)?.code
+      if (code === 'access_denied' || code === 'not_found' || code === 'forbidden') throw failure('not_in_group')
+      throw error
+    }
+    if (peer.lifetime.aborted || !peer.evidence()) throw failure('not_available')
+    if (!session?.still() || !session.rights) throw failure('not_in_group')
+    const reader = await this.privateSession(groupId, peer.lifetime)
+    if (peer.lifetime.aborted || !peer.evidence()) throw failure('not_available')
+    if (!reader || reader.lifetime.aborted) throw failure('not_in_group')
+    const owner = await this.liveOwner(groupId, session, reader.lifetime)
+    if (peer.lifetime.aborted || !peer.evidence()) throw failure('not_available')
+    if (!owner) throw failure('not_in_group')
+    return owner.computer(peer, spaceId, method, input, this.computerAdds)
   }
 
   async liveOwner(groupId: string, session: {
@@ -836,6 +878,18 @@ export class GroupService {
   /** Which Groups of a list page this service answers with. */
   setListFilter(filter: (groups: GroupSummary[]) => GroupSummary[]) {
     this.listFilter = filter
+  }
+
+  private joinedGroupLookup?: (spaceId: string, discoveredIds: ReadonlySet<string>) => { groupId?: string; joining: boolean }
+  /** Read-only reverse lookup from cross-device Space ID to this device's joined Group handle (no client call). */
+  setJoinedGroupLookup(lookup: (spaceId: string, discoveredIds: ReadonlySet<string>) => { groupId?: string; joining: boolean }) {
+    this.joinedGroupLookup = lookup
+  }
+
+  /** This device's own Group for a Space, never one it only heard of. No client call, and nothing is joined. */
+  joinedHere(spaceId: string): { groupId?: string; joining: boolean } {
+    const found = this.joinedGroupLookup?.(spaceId, this.discoveredIds) ?? { joining: false }
+    return found.groupId && this.discoveredIds.has(found.groupId) ? { joining: found.joining } : found
   }
 
   private gate?: () => Promise<void> | undefined
@@ -2432,6 +2486,7 @@ export class GroupService {
     this.disposed = true
     this.stopDrafts()
     this.phoneReviews.clear()
+    this.computerAdds.clear()
     this.delegationWakes.invalidate()
     this.readers.clear()
     clearTimeout(this.reviving)

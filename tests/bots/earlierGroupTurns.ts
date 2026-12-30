@@ -5,7 +5,6 @@
  */
 import { vi } from 'vitest'
 import { newActivationId } from '../../src/mms/bots/activation/BotEngine'
-import type { ThreadDataStore } from '../../src/mms/data/ThreadDataStore'
 import { flush, type BotFixture } from './botFixture'
 
 /** What the engine no longer does for a Group's turn, by the private parts it did it with. */
@@ -13,7 +12,7 @@ interface Engine {
   groupTurnHeld(row: unknown): boolean
   noticesLike(row: { idempotencyKey: string }): Array<{ idempotencyKey: string }>
   ensureNotices(botId: string, name: string, home: string): string
-  ensureBotThread(key: string, name: string): { id: string }
+  ensureBotThread(key: string, name: string, projectId?: string, ownership?: object): { id: string }
   putThread(row: object): void
   deliverBotMessageInTx(from: string, to: string, sender: object, message: string, activationId: string, messageId: string, starter: null, elsewhere: object): { code: string } | undefined
   startQueuedChat(botId: string, activationId: string): Promise<void>
@@ -24,8 +23,8 @@ export const GROUP = 'a'.repeat(32)
 export const PERSON = 'e'.repeat(32)
 export const mentionId = (n: string) => `${'b'.repeat(32)}-${n.repeat(32)}`
 
-/** The person's mention of `bot` with `message`, taken and started as far as the bot is free. Returns its turn's id. `threads`: the profile's own, where the bot's Groups thread kept no words. */
-export async function earlierMention(f: Pick<BotFixture, 'bots' | 'store'> & { threads?: ThreadDataStore }, bot: string, message: string, messageId: string): Promise<string> {
+/** The person's mention of `bot` with `message`, taken and started as far as the bot is free. Returns its turn's id. */
+export async function earlierMention(f: Pick<BotFixture, 'bots' | 'store'>, bot: string, message: string, messageId: string): Promise<string> {
   const engine = f.bots as unknown as Engine
   if (!vi.isMockFunction(engine.groupTurnHeld)) {
     const like = engine.noticesLike.bind(engine)
@@ -35,8 +34,7 @@ export async function earlierMention(f: Pick<BotFixture, 'bots' | 'store'> & { t
     vi.spyOn(engine, 'ensureNotices').mockImplementation((botId, name, home) => {
       const row = f.store.laneActivations(botId, 'chat', ['running']).find((each) => f.store.dispatch(each.id, 1) === undefined && ofGroup(each))
       if (!row) return notices(botId, name, home)
-      const [key, title] = [`bot:${botId}:groups`, `${name}: Groups`]
-      const thread = f.threads?.ensureExecutionThread(key, title, undefined, { parentTaskId: home }, { botOwned: true, unwritten: true }) ?? engine.ensureBotThread(key, title)
+      const thread = engine.ensureBotThread(`bot:${botId}:groups`, `${name}: Groups`, undefined, { parentTaskId: home, unwritten: true })
       engine.putThread({ threadId: thread.id, botId, role: 'groups', key: 'groups' })
       return thread.id
     })

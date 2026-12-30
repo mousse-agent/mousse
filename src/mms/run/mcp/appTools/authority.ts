@@ -198,6 +198,8 @@ export function listsTool(tool: MousseTool, listing: ToolListing): boolean {
   // subagent holds only what a thread's subagent may use (`compileBotThread`), and a consult none of them.
   const botHeldTool = listing.botRole !== undefined && isBotTurnHeldTool(tool.name)
   if (botHeldTool && (listing.botRole === 'context' || !listing.botTurnTools?.has(tool.name))) return false
+  // Nobody in a chat Group can give a bot more, so its turn there is not shown what it lacks.
+  if (listing.botHeldOnly && !listing.botTurnTools?.has(tool.name)) return false
   // A bot's thread lists only what a bot can hold: the model is never shown delegation, queues or tools it can't use.
   if (listing.botRole && !botMayBeOffered(tool.name)) return false
   // A catalogue turn on Codex or Pi (docs/plans/bot-context.md §15) lists the core set only: the rest is looked up with
