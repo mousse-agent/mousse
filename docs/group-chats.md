@@ -231,7 +231,10 @@ that tag in its answer asks that bot (`botAsks.ts`); people see `@` and the name
 bot gets only that answer, and answers only if both the person whose message began it and the owner of the bot that
 asks may ask it, checked again before it posts. The Group's server starts each bot at most once for one person's
 message, so bots can pass a question on (A to B to C) but never in a circle. This needs a Groups client that offers
-`groups.bots.asks` and a server that has it too; without them a bot's mention asks nobody, as before.
+`groups.bots.asks` and a server that has it too; without them a bot's mention asks nobody, as before. One message can
+ask any number of bots where the Group takes that, and 32 elsewhere. The bot is told so beforehand, and a message that
+tags more ends with how many were not asked. Which list went is kept with the answer, so a retry never sends another one;
+only a refusal that says the server kept nothing (`update_required`) has the same message go again with the first 32.
 
 The desktop checks access before asking the model and before posting. A bot needs secure storage on its
 computer. The OS vault protects its settings and any reply waiting to be posted in `groups/responders`.
