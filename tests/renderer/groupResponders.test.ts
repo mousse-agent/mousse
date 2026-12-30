@@ -34,6 +34,7 @@ vi.mock('../../src/renderer/components/settings/SettingsModelPicker', async () =
 const { GroupWorkspace } = await import('../../src/renderer/components/groups/GroupWorkspace')
 const { openBotSheet } = await import('../../src/renderer/components/groups/GroupBotSheet')
 const { useGroupsStore } = await import('../../src/renderer/stores/groupsStore')
+const { useBotsStore } = await import('../../src/renderer/stores/botsStore')
 const { linkPermissions } = await import('../../src/renderer/stores/groupPermissions')
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -140,6 +141,7 @@ afterEach(() => {
     openBotSheet(undefined)
     root.unmount()
   })
+  useBotsStore.setState({ remoteComputers: [] })
   linkPermissions(undefined)
   host.remove()
   useGroupsStore.getState().activate(null)
@@ -641,19 +643,27 @@ it('leaves a bot paused that was paused on its own computer meanwhile, and then 
 })
 
 it('keeps a bot in sight and locked while its computer is offline, and shows nothing of it once access ended', async () => {
+  // As Mousse tells it: only computers with Full are listed, so one that takes it away leaves the list. The Group stays as it is.
+  const tell = async (...remoteComputers: { node: string; name: string; offline?: true }[]) => {
+    await act(async () => useBotsStore.setState({ remoteComputers }))
+    await settle()
+  }
   onStudio()
+  await tell({ node: 'studio', name: 'Studio' })
   await openNotes()
+  const { revision } = api.group
   service.state.computers = [{ node: 'studio', name: 'Studio', offline: true, unavailable: 'Studio is offline.' }]
-  await changed()
+  await tell({ node: 'studio', name: 'Studio', offline: true })
   expect([talk().value, talk().disabled, find('Pause')!.disabled]).toEqual(['pi/small', true, true])
   expect(agent()!.textContent).toContain('offline')
   service.state.computers = [{ node: 'studio', name: 'Studio', unavailable: 'Needs Full on Studio.' }]
-  await changed()
+  await tell()
   expect(agent()!.querySelector('select')).toBeNull()
   expect(agent()!.textContent).toContain('Needs Full on Studio.')
   service.state.computers = [{ node: 'studio', name: 'Studio' }]
-  await click('Try again')
+  await tell({ node: 'studio', name: 'Studio' })
   expect([talk().value, talk().disabled]).toEqual(['pi/small', false])
+  expect(api.group.revision).toBe(revision)
 })
 
 describe('a bot of another computer whose settings stay open', () => {
@@ -933,4 +943,27 @@ it('shows Set up for a bot not set up on this computer and saves with its existi
   })
   expect(api.group.bots.filter((b) => b.name === 'Notes')).toHaveLength(1)
   expect(info()).not.toContain('Not set up on this computer')
+})
+
+it('shows a rollup only in the channel it was asked for, also when it arrives late', async () => {
+  let answer!: (made: { text: string; through: string; messages: number }) => void
+  const asked: string[] = []
+  service.state.rollup = (input) => {
+    asked.push(input.channelId)
+    return new Promise((resolve) => (answer = resolve))
+  }
+  const made = { text: 'Design ships on Friday', through: '3', messages: 3 }
+  await open('design')
+  await pick('GPT mini', 'Rollup model')
+  await click('Summarize')
+  await act(async () => useGroupsStore.getState().open('atlas', 'general', 'channel'))
+  await settle()
+  await act(async () => answer(made))
+  await settle()
+  expect(info()).not.toContain(made.text)
+  await click('Summarize')
+  await act(async () => answer({ ...made, text: 'General is quiet' }))
+  await settle()
+  expect(info()).toContain('General is quiet')
+  expect(asked).toEqual(['design', 'general'])
 })

@@ -28,6 +28,27 @@
   flex-direction: column;
   gap: 8px;
 }
+/* What this person has a bot asked at set times (GroupSchedules.tsx). */
+.group-schedule-title {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.group-schedule-problem {
+  display: block;
+}
+.group-schedule-when {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  align-items: start;
+}
+/* As high as the choice beside it. */
+.group-dialog .group-schedule-when input {
+  height: 28px;
+  padding-block: 0;
+}
 .group-responder .ui-select {
   width: 100%;
 }
@@ -53,6 +74,38 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* A channel's rollup: the model and the button on one line, the summary under them. */
+.group-rollup-ask {
+  display: flex;
+  gap: 8px;
+  padding-block: 8px;
+}
+.group-rollup-ask .ui-select {
+  flex: 1;
+  min-width: 0;
+}
+.group-rollup p {
+  margin: 0;
+  padding-bottom: 8px;
+  font-size: 12.5px;
+}
+.group-rollup-text {
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.group-rollup-result footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-block: 4px 8px;
+  color: var(--text-secondary);
+  font-size: 12.5px;
 }
 /* New group bot (bots.css, New bot): what to know, under what is written. */
 .group-bot-facts {

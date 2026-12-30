@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { computeNextRun, nextOccurrenceAfter, occurrencesSince } from '../src/mms/scheduled/computeNextRun'
+import { computeNextRun, latestDue, nextOccurrenceAfter, occurrencesSince } from '../src/mms/scheduled/computeNextRun'
 
 const originalZone = process.env.TZ
 afterEach(() => {
@@ -91,5 +91,36 @@ describe.each(midnightFolds)('a repeated hour at the date boundary in $zone', (r
     ]) {
       expect(computeNextRun({ kind: 'cron', expr: expr! }, from), `${expr} from ${from}`).toBe(new Date(next!).toISOString())
     }
+  })
+})
+
+describe('a cron schedule with a time zone of its own', () => {
+  // The computer's own clock must not matter, so it is one that shares no hour with the zones below.
+  const next = (expr: string, timeZone: string, from: string) => {
+    process.env.TZ = 'Pacific/Auckland'
+    return computeNextRun({ kind: 'cron', expr, timeZone }, null, new Date(from))
+  }
+
+  it.each([
+    ['the same day', '0 9 * * *', 'Asia/Kolkata', '2026-06-01T03:00:00Z', '2026-06-01T03:30:00.000Z'],
+    ['the next day once it has passed', '0 9 * * *', 'Asia/Kolkata', '2026-06-01T03:30:00Z', '2026-06-02T03:30:00.000Z'],
+    ['the weekday there, not the one in UTC', '0 8 * * 1', 'Asia/Tokyo', '2026-06-06T12:00:00Z', '2026-06-07T23:00:00.000Z'],
+    ['past a time the clock skips', '30 2 * * *', 'America/New_York', '2026-03-08T05:30:00Z', '2026-03-09T06:30:00.000Z'],
+    ['the first of a time shown twice', '30 1 * * *', 'America/New_York', '2026-11-01T04:30:00Z', '2026-11-01T05:30:00.000Z'],
+    ['once only on that day', '30 1 * * *', 'America/New_York', '2026-11-01T05:30:00Z', '2026-11-02T06:30:00.000Z'],
+    ['the same clock time after the clocks change', '0 9 * * *', 'Europe/Berlin', '2026-03-28T09:00:00Z', '2026-03-29T07:00:00.000Z']
+  ])('runs %s', (_, expr, zone, from, expected) => {
+    expect(next(expr, zone, from)).toBe(expected)
+  })
+
+  it('never runs in a zone this computer does not know', () => {
+    expect(next('0 9 * * *', 'Nowhere/Land', '2026-06-01T03:00:00Z')).toBeNull()
+  })
+
+  it.each([
+    ['a little late', '2026-06-03T10:00:00Z', '2026-06-03T09:00:00.000Z', false],
+    ['exactly half way to the next', '2026-06-03T21:00:00Z', '2026-06-03T09:00:00.000Z', true]
+  ])('keeps only the newest of the missed ones, %s', (_, now, at, expired) => {
+    expect(latestDue({ kind: 'cron', expr: '0 9 * * *', timeZone: 'UTC' }, '2026-06-01T09:00:00.000Z', new Date(now))).toEqual({ at, expired })
   })
 })

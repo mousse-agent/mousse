@@ -1,5 +1,8 @@
 import type { ComputerResponderMethod } from '../../shared/bridge/computerGroups'
 import type { ResponderCalls, ResponderComputerCalls } from '../../shared/groupResponders'
+import type { RollupCalls, RollupRequest } from '../../shared/groupRollups'
+import type { ChannelScheduleCalls } from '../../shared/groupSchedules'
+import { isTimeZone } from '../scheduled/computeNextRun'
 import type { GroupAudience, GroupPermissionCalls, GroupPermissionMethod } from '../../shared/groupPermissions'
 import { validDraftInput } from './private/drafts'
 import { GROUP_FILE_CHUNK, isGroupFileName, isGroupFileSize, isGroupFileType, type GroupFileCalls, type GroupFileMethod } from '../../shared/groupFiles'
@@ -930,6 +933,8 @@ const node: Rule = (v) => typeof v === 'string' && v.length > 0 && v.length <= 1
 type ResponderInputs = Omit<ResponderCalls, 'groups.responders.save' | 'groups.responders.pause'> & ResponderComputerCalls
 const account: Rule = (v) => v === 'local' || id(v)
 const modelPart: Rule = (v) => typeof v === 'string' && v.length > 0 && v.length <= 512 && !/[\p{Cc}\p{Cs}]/u.test(v)
+const rollupRequest = exact({ ...responderPlace, account, instanceId: modelPart, model: modelPart })
+export const validRollupRequest = (value: unknown): value is RollupRequest => rollupRequest(value)
 const responderInputs = {
   'groups.responders.list': exact(responderPlace),
   'groups.responders.computers': exact(responderPlace),
@@ -973,3 +978,31 @@ export function validResponderInput<M extends keyof ResponderInputs>(
   const { allowed, everyone, memberId, botId, followUp } = value as ResponderCalls['groups.responders.save'][0]
   return Array.from(allowed).every(id) && allowed.includes(memberId) && (!everyone || allowed.length === 1) && (!followUp || followUp !== botId)
 }
+
+const scheduleId: Rule = (v) => typeof v === 'string' && /^channel-[a-f0-9]{32}$/.test(v)
+const scheduleTime = exact({
+  days: (v) => list((day) => Number.isInteger(day) && (day as number) >= 0 && (day as number) <= 6, undefined, 7)(v) &&
+    (v as number[]).length > 0 && (v as number[]).every((day, i, all) => !i || day > all[i - 1]),
+  time: (v) => typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v),
+  timeZone: isTimeZone
+})
+const scheduleInputs = {
+  'groups.schedules.list': exact(responderPlace),
+  'groups.schedules.save': exact(
+    { ...responderPlace, account, opId: id, botId: id, text, when: scheduleTime },
+    { change: exact({ id: scheduleId, revision: id }) }
+  ),
+  'groups.schedules.pause': exact({ ...responderPlace, account, id: scheduleId, paused: flag }),
+  'groups.schedules.remove': exact({ ...responderPlace, account, id: scheduleId })
+} satisfies Record<keyof ChannelScheduleCalls, Rule>
+const rollupScheduleInputs = {
+  'groups.rollups.schedules': exact(responderPlace),
+  'groups.rollups.schedule': exact(
+    { ...responderPlace, account, opId: id, instanceId: modelPart, model: modelPart, when: scheduleTime },
+    { change: exact({ id: scheduleId, revision: id }) }
+  )
+} satisfies Record<Exclude<keyof RollupCalls, 'groups.rollups.create'>, Rule>
+export const validRollupScheduleInput = <M extends keyof typeof rollupScheduleInputs>(method: M, value: unknown): value is RollupCalls[M][0] =>
+  rollupScheduleInputs[method](value)
+export const validScheduleInput = <M extends keyof ChannelScheduleCalls>(method: M, value: unknown): value is ChannelScheduleCalls[M][0] =>
+  scheduleInputs[method](value)
