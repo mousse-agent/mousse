@@ -803,7 +803,8 @@ export class BotTransferService {
           cards,
           tell: typeof row.tell === 'string' ? (row.tell as 'now' | 'soon' | 'later') : null,
           tellAt: typeof row.tell_at === 'string' ? row.tell_at : null,
-          toldAt: typeof row.told_at === 'string' ? row.told_at : null
+          toldAt: typeof row.told_at === 'string' ? row.told_at : null,
+          waiting: row.waiting === 1
         }
       })
 
@@ -1435,8 +1436,8 @@ export class BotTransferService {
           // Mark already-pending notifications as told on import so historical messages never trigger a banner flood.
           const toldAt = row.toldAt ?? (row.tell ? row.tellAt ?? row.at : null)
           store.run(
-            `INSERT INTO bot_messages(id, bot_id, at, author, kind, text, chips_json, ask_id, error_json, activation_id, attachments_json, client_request_id, reply_to, owner_reaction, owner_reaction_at, question_id, cards_json, tell, tell_at, told_at)
-             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO bot_messages(id, bot_id, at, author, kind, text, chips_json, ask_id, error_json, activation_id, attachments_json, client_request_id, reply_to, owner_reaction, owner_reaction_at, question_id, cards_json, tell, tell_at, told_at, waiting)
+             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             row.id,
             botId,
             row.at,
@@ -1456,7 +1457,8 @@ export class BotTransferService {
             cards ? JSON.stringify(cards) : null,
             row.tell,
             row.tellAt,
-            toldAt
+            toldAt,
+            row.waiting ? 1 : 0
           )
           const inserted = store.get('SELECT last_insert_rowid() AS seq')
           const newSeq = Number(inserted?.seq ?? 0)

@@ -410,12 +410,12 @@ export class BotChatService {
   /**
    * Whether a question the bot's chat waits on still holds what was said to it: it is open and the owner has written
    * nothing past it since it was shown, or its answer has a turn that has not started, which the words follow. A thread's
-   * question it showed, and one its work asked, hold nothing.
+   * question it showed, one its work asked, and one it asked of its own accord hold nothing.
    */
   private spokenHeldBack(botId: string): boolean {
     const past = this.store.ownerWrotePastSeq(botId)
     // A chat Group's question is asked there, not on this chat's screen.
-    return this.store.openChatQuestions(botId).some((question) => !question.spec.relay && !isGroupTurnKey(this.store.activation(question.activationId)?.idempotencyKey ?? '')
+    return this.store.openChatQuestions(botId).some((question) => !question.spec.relay && !this.engine.chat.ownAccord(question.activationId) && !isGroupTurnKey(this.store.activation(question.activationId)?.idempotencyKey ?? '')
       && (this.store.message(question.messageId!)?.seq ?? 0) > past) ||
       this.store.laneActivations(botId, 'chat', ['queued']).some((row) => row.idempotencyKey.startsWith('answer:') || row.idempotencyKey.startsWith('question:'))
   }
@@ -1705,6 +1705,12 @@ export class BotChatService {
   typing(botId: string): Record<string, never> {
     this.engine.ownerTyping(botId)
     return {}
+  }
+
+  /** `bots.chat.bringUp`: something that waits comes into the chat (`BotEngine.bringUp`). */
+  bringUp(botId: string, messageId?: string): { message?: BotChatMessage } {
+    const row = this.engine.bringUp(botId, messageId)
+    return row ? { message: this.engine.chat.toMessage(row) } : {}
   }
 
   /** `bots.chat.heard`: what the owner did not hear of the bot's replies in voice chat; it is told with its next turn. */
