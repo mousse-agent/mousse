@@ -6,7 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- On Linux screens not at 100% scale, agents now see the whole page in the side panel's browser, open lists included, and their clicks land where they aim. Before, clicks and typing could miss.
+- In a bot's chat, clicking text you quoted in your message now takes you to those exact words and blinks them, even when the same words appear many times.
+- In a bot's chat, clicking a reply to an older message no longer leaves that message off the screen.
 - Groups no longer stall on "server is busy" when you open many channels at once, and Add your bot no longer spins.
 - When you are alone in a Group, your bot can use tools that ask first. You approve each one in your own chat with the bot, and the result stays there.
 - When a pairing code is wrong, Mousse now always says so and lets you type it again. Before, it could miss that and wait until the link expired.
@@ -14,6 +15,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Bots in a Group can now ask each other for help by mentioning one another. A bot answers only if you may ask it yourself.
 - In a Group you just made, you can add your bots right away. Before, Add bot could stay missing until you opened the Group again.
 - When a computer doesn't let your phone in over the relay, the phone now says so instead of Offline.
+- On Linux screens not at 100% scale, agents now see the whole page in the side panel's browser, open lists included, and their clicks land where they aim. Before, clicks and typing could miss.
 - "Worked for" in a thread on your phone now leaves out the time it waited for you.
 - A Read-only device keeps the projects you ticked when you change it to Full or Off and back, in Settings, Devices. Before, it went back to all projects.
 - "Interrupted" and "Stopped" now show on the answer that was cut off, with the time it really worked.

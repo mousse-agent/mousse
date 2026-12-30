@@ -195,7 +195,7 @@ const WORD_STEPS: ReadonlyArray<{ at: number; name: string }> = [
 let lit: { element: HTMLElement | null; timers: number[] } | null = null;
 
 /** Puts out the message or the words lit. */
-function putOut(): void {
+export function putOutQuoted(): void {
   if (!lit) return;
   for (const timer of lit.timers) window.clearTimeout(timer);
   lit.element?.classList.remove(QUOTE_SHOWN_CLASS);
@@ -219,7 +219,7 @@ function paintWords(ranges: readonly Range[], name: string): void {
  * restarts it; showing another puts out the one before.
  */
 export function showQuoted(element: HTMLElement, ranges: readonly Range[] = []): void {
-  putOut();
+  putOutQuoted();
   const duration = motionOff() ? SHOWN_STILL_MS : scaleMotionMs(SHOWN_MS);
   if (ranges.length && highlightsSupported()) {
     paintWords(ranges, QUOTE_HIGHLIGHT_NAME);
@@ -232,11 +232,11 @@ export function showQuoted(element: HTMLElement, ranges: readonly Range[] = []):
             if (!motionOff()) paintWords(ranges, name);
           }, Math.round(duration * at)),
         );
-    lit = { element: null, timers: [...steps, window.setTimeout(putOut, duration)] };
+    lit = { element: null, timers: [...steps, window.setTimeout(putOutQuoted, duration)] };
     return;
   }
   // Restarts the animation when the same message is shown twice in a row.
   void element.offsetWidth;
   element.classList.add(QUOTE_SHOWN_CLASS);
-  lit = { element, timers: [window.setTimeout(putOut, duration)] };
+  lit = { element, timers: [window.setTimeout(putOutQuoted, duration)] };
 }

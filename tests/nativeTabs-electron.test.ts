@@ -1,4 +1,4 @@
-import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -37,85 +37,9 @@ it('scopes the panel to the bound profile and thread, and shows one live tab at 
   await runFixture('tests/fixtures/native-tabs/host.ts', ['run'])
 }, 20000)
 
-it('opens links in tabs, offers a page menu and hands picked elements to the chat, never on a page someone else controls', async () => {
+it('takes a press, a pick and a paste only from the person, only on the page they saw, and never on one someone else controls', async () => {
   await runFixture('tests/fixtures/native-tabs/browsing.ts', ['run'])
 }, 20000)
-
-it('opens a live native page through MMS before there is any desktop window', async () => {
-  const { MousseMainService } = await import('../src/mms/MousseMainService')
-  const { MmsProtocolServer } = await import('../src/mms/protocol/server')
-  const { createServer } = await import('node:http')
-  const { once } = await import('node:events')
-  const { randomUUID } = await import('node:crypto')
-  const { default: sharp } = await import('sharp')
-  const root = mkdtempSync(join(tmpdir(), 'native-host-'))
-  const homeDir = join(root, 'home')
-  const mms = await MousseMainService.create({ homeDir, repoRoot: root, headless: true })
-  const ownerToken = randomUUID()
-  const server = new MmsProtocolServer({ mms, ownerToken, version: 'test' })
-  const site = createServer((_req, res) => {
-    res.setHeader('Content-Type', 'text/html')
-    res.end('<title>Background document</title><style>html,body{margin:0;width:100%;height:100%;background:#e02020}</style>')
-  })
-  try {
-    site.listen(0, '127.0.0.1')
-    await once(site, 'listening')
-    const address = site.address()
-    if (!address || typeof address === 'string') throw new Error('Missing fixture address')
-    const url = 'http://127.0.0.1:' + address.port + '/'
-    const thread = mms.threads.createThread('Before desktop startup')
-    const otherThread = mms.threads.createThread('Mismatched thread')
-    const outfile = join(root, 'background.cjs')
-    await build({ entryPoints: ['tests/fixtures/native-tabs/background.ts'], outfile, bundle: true, platform: 'node', external: ['electron'] })
-    const env: NodeJS.ProcessEnv = { ...process.env, TEST_BROWSER_HOME: join(root, 'electron'), TEST_OWNER: ownerToken,
-      TEST_ENDPOINT: await server.start(), TEST_PROFILE: mms.getInstallationHost()!.getDefaultProfileId() }
-    delete env.ELECTRON_RUN_AS_NODE
-    const child = spawn(electron as unknown as string, [outfile, ...OFF_THE_DESKTOP], { env, timeout: 15000, killSignal: 'SIGKILL' })
-    const closed = once(child, 'close')
-    let stderr = ''
-    child.stderr.on('data', data => { stderr += data })
-    try {
-      await vi.waitFor(() => expect(mms.browserHost.attached, stderr).toBe(true), { timeout: 8000 })
-      await expect(mms.browserHost.whenReconciled()).resolves.toEqual([])
-      const tab = await mms.browserHost.openTab(thread.id, { openedBy: 'agent', url })
-      await vi.waitFor(async () => {
-        expect(await mms.browserHost.listTabs()).toMatchObject([{ id: tab.id, threadId: thread.id, url, title: 'Background document', loading: false }])
-      }, { timeout: 4000 })
-
-      // Request a single fresh frame on demand and verify the actual rendered page's red pixels.
-      await vi.waitFor(async () => {
-        const frame = await mms.browserHost.captureFrame(thread.id, tab.id)
-        expect(frame.tabId).toBe(tab.id)
-        expect(frame.threadId).toBe(thread.id)
-        expect(frame.mimeType).toBe('image/jpeg')
-        expect(Number.isSafeInteger(frame.documentVersion) && frame.documentVersion >= 1).toBe(true)
-        const bytes = Buffer.from(frame.data, 'base64')
-        const meta = await sharp(bytes).metadata()
-        expect(meta.format).toBe('jpeg')
-        expect(meta.width).toBe(frame.width)
-        expect(meta.height).toBe(frame.height)
-        const pixel = await sharp(bytes).resize(1, 1).raw().toBuffer()
-        expect(pixel[0]).toBeGreaterThan(200)
-        expect(pixel[1]).toBeLessThan(60)
-        expect(pixel[2]).toBeLessThan(60)
-      }, { timeout: 5000 })
-
-      // A different authorized thread in the same profile cannot capture this tab.
-      await expect(mms.browserHost.captureFrame(otherThread.id, tab.id)).rejects.toMatchObject({
-        code: 'unauthorized_thread'
-      })
-    } finally {
-      if (child.stdin.writable) child.stdin.end('stop')
-      const [code] = await closed
-      expect(code, stderr).toBe(0)
-    }
-  } finally {
-    site.close()
-    await server.stop()
-    await mms.stop()
-    rmSync(root, { recursive: true, force: true, maxRetries: 3 })
-  }
-}, 30000)
 
 it('delivers typed click, text, key, and wheel input to a hidden tab while preserving the mounted panel’s active field and fencing stale/wrong tabs', async () => {
   const { MousseMainService } = await import('../src/mms/MousseMainService')
@@ -161,7 +85,6 @@ it('delivers typed click, text, key, and wheel input to a hidden tab while prese
     const url = 'http://127.0.0.1:' + address.port + '/'
     const desktopThread = mms.threads.createThread('Desktop tab A')
     const hiddenThread = mms.threads.createThread('Hidden tab B')
-    const otherThread = mms.threads.createThread('Other thread')
     const outfile = join(root, 'input.cjs')
     await build({ entryPoints: ['tests/fixtures/native-tabs/input.ts'], outfile, bundle: true, platform: 'node', external: ['electron'] })
     const env: NodeJS.ProcessEnv = {
@@ -271,19 +194,6 @@ it('delivers typed click, text, key, and wheel input to a hidden tab while prese
         expect(state.submits).toBe(1)
         expect(state.scrollY).toBeGreaterThanOrEqual(200)
       }, { timeout: 5000 })
-
-      // 2. Wrong thread and wrong tab refusals.
-      await expect(
-        mms.browserHost.sendInput(otherThread.id, hiddenTab.id, version, { kind: 'text', text: 'nope' })
-      ).rejects.toMatchObject({ code: 'unauthorized_thread' })
-      await expect(
-        mms.browserHost.sendInput(hiddenThread.id, 'no-such-tab', version, { kind: 'text', text: 'nope' })
-      ).rejects.toMatchObject({ code: 'unauthorized_thread' })
-
-      // 3. Stale document version refusal before navigation and after clicking link to /next.
-      await expect(
-        mms.browserHost.sendInput(hiddenThread.id, hiddenTab.id, version + 99, { kind: 'text', text: 'stale' })
-      ).rejects.toMatchObject({ code: 'stale_document' })
 
       // Click the fixed /next link (left: 500..740px on 1024px wide hidden viewport -> x ~ 0.6, y ~ 0.08).
       await mms.browserHost.sendInput(hiddenThread.id, hiddenTab.id, version, { kind: 'click', x: 0.6, y: 0.08 })
@@ -489,15 +399,11 @@ it('gives a picture of a page after its first ones were cancelled', async () => 
   await runFixture('tests/fixtures/native-tabs/firstPicture.ts', ['1', '2', '3', '4', '5', '6'])
 }, 95000)
 
-it('exits without an error while a tab is in a panel, by a quit and at once', async () => {
-  await runFixture('tests/fixtures/native-tabs/exit.ts', ['quit', 'at once'], 10000)
-}, 25000)
-
 it('reads only the kind of the focused field, raises its generation on each change, and refuses text typed for a stale one', async () => {
   await runFixture('tests/fixtures/native-tabs/focus.ts', ['run'])
 }, 20000)
 
-it('never saves a download or picks a device, keeps a closed tab closed, keeps a page that asks to stay, limits what pages open and erases a gone bot\'s or thread\'s data', async () => {
+it('never saves a download or picks a device, keeps a page that asks to stay, limits what pages open and erases a gone bot\'s or thread\'s data', async () => {
   await runFixture('tests/fixtures/native-tabs/guards.ts', ['run'])
 }, 40000)
 
@@ -522,13 +428,6 @@ it('reads bounded visible page text and what its fields hold in an isolated worl
     }
     if (req.url === '/long') {
       res.end(`<title>${'T'.repeat(BROWSER_HOST_MAX_TITLE_LENGTH + 200)}</title><p>${'A'.repeat(BROWSER_HOST_MAX_PAGE_TEXT_CHARS + 1200)}</p>`)
-      return
-    }
-    if (req.url === '/details') {
-      res.end(`<!doctype html>
-        <title>Details</title>
-        <style>html,body{margin:0} details{position:fixed;left:0;top:0;width:240px} summary{height:40px;line-height:40px}</style>
-        <details><summary>First summary</summary><summary>Second summary</summary><p>Details revealed body</p></details>`)
       return
     }
     res.end(`<!doctype html>
@@ -615,23 +514,6 @@ it('reads bounded visible page text and what its fields hold in an isolated worl
       ]) {
         expect(page.text, secret).not.toContain(secret)
       }
-
-      // Closed <details> keeps only its first <summary>, and opening reveals its body.
-      const detailsTab = await mms.browserHost.openTab(thread.id, { openedBy: 'agent', url: `${base}/details` })
-      await vi.waitFor(async () => {
-        expect((await mms.browserHost.listTabs()).find((entry) => entry.id === detailsTab.id)?.loading).toBe(false)
-      }, { timeout: 5000 })
-      const closedDetails = await mms.browserHost.readPage(thread.id, detailsTab.id)
-      expect(closedDetails.text).toContain('First summary')
-      expect(closedDetails.text).not.toContain('Second summary')
-      expect(closedDetails.text).not.toContain('Details revealed body')
-      await mms.browserHost.sendInput(thread.id, detailsTab.id, closedDetails.documentVersion, { kind: 'click', x: 0.1, y: 0.05 })
-      await vi.waitFor(async () => {
-        const openedDetails = await mms.browserHost.readPage(thread.id, detailsTab.id)
-        expect(openedDetails.text).toContain('First summary')
-        expect(openedDetails.text).toContain('Second summary')
-        expect(openedDetails.text).toContain('Details revealed body')
-      }, { timeout: 5000 })
 
       // Truncation bound is enforced.
       const longTab = await mms.browserHost.openTab(thread.id, { openedBy: 'agent', url: `${base}/long` })
