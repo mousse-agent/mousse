@@ -83,11 +83,12 @@ describe('Groups v1 validation', () => {
     expect(validInput('groups.send', send)).toBe(true)
     const bots = Array.from({ length: 32 }, (_, n) => n.toString(16).padStart(32, '0'))
     expect(validInput('groups.send', { ...send, mentions: bots })).toBe(true)
+    // How many a Group takes is checked as it is sent (`groupMentionsFit`), not by the shape of the call.
+    expect(validInput('groups.send', { ...send, mentions: [...bots, botA] })).toBe(true)
     for (const patch of [
       { mentions: undefined },
       { mentions: ['@Helper'] },
       { mentions: [botA, botA] },
-      { mentions: [...bots, botA] },
       { mentions: new Array(1) },
       { mentions: Object.defineProperty([], 0, { enumerable: true, get: () => botA }) },
       { mentions: Object.assign([botA], { extra: true }) },
