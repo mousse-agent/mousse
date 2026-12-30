@@ -147,7 +147,8 @@ it('keeps the first person, whoever is taken after', () => {
 
 it.each([
   ['after', [FIRST, DISTINCT]],
-  ['before', [DISTINCT, FIRST]]
+  ['before', [DISTINCT, FIRST]],
+  ['in the middle of', [FIRST, DISTINCT, FIRST]]
 ])('takes a long turn of the first person with a few words of somebody else %s it for nobody', (_when, parts) => {
   const voices = new FirstVoice()
   voices.took(said(voices, FIRST, 2))

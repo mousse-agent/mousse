@@ -36,10 +36,10 @@ const AXES: ReadonlyArray<{ weights: readonly number[]; people: number; turns: n
   { weights: [-0.282, 0.081, -0.145, 0.52, -0.0477, -0.329, -0.117, 0.377, 0.463, -0.547, -0.0195, -0.0631, 0.0216], people: 0.407, turns: 0.553, frames: 26.8 },
   { weights: [-0.0704, -0.00777, -0.667, -0.162, 0.324, 0.154, -0.26, -0.0262, 0.124, 0.258, 0.271, -0.188, -0.0205], people: 0.251, turns: 0.237, frames: 45.8 }
 ]
-/** A turn further than this from the first voice is somebody else's. Chosen so that the first person is heard in 97 turns of 100. */
-const TURN_LIMIT = 15.4
+/** A turn further apart (`apart`) than this from the first voice is somebody else's. Both limits are chosen so that the first person is heard in 95 turns of 100. */
+const TURN_LIMIT = -1
 /** Two people within one turn: no stretch of it (0.6 s of voice, looked at every 0.2 s) may be further than this. */
-const STRETCH_LIMIT = 23.9
+const STRETCH_LIMIT = 8
 const STRETCH_FRAMES = 35
 const STRETCH_HOP = 11
 
@@ -63,14 +63,14 @@ function averageOf(frames: Frame[]): Average {
 }
 
 /**
- * How much more likely two averages are of two people than of one (natural logarithm, up to a constant). Only the difference
+ * How much more likely two averages are of two people than of one (natural logarithm). Only the difference
  * between them counts: what a microphone does to every voice cancels out.
  */
 function apart(a: Average, b: Average): number {
   return AXES.reduce((sum, { people, turns, frames }, axis) => {
     const one = 2 * turns + frames * (1 / a.frames + 1 / b.frames)
     const two = one + 2 * people
-    return sum + ((a.at[axis]! - b.at[axis]!) ** 2 * (1 / one - 1 / two) - Math.log(one / two)) / 2
+    return sum + ((a.at[axis]! - b.at[axis]!) ** 2 * (1 / one - 1 / two) + Math.log(one / two)) / 2
   }, 0)
 }
 
