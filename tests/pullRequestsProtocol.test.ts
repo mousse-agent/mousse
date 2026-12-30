@@ -330,17 +330,17 @@ describe('pull request methods through the daemon protocol', () => {
       vi.spyOn(codeHost, 'getPullRequestDetailByIdentity').mockResolvedValue(detailOf({}))
       vi.spyOn(codeHost, 'ranForCommit').mockResolvedValue(true)
       const page = { threadId: thread.id, ...where(target.number, target.nameWithOwner), host: target.host }
-      const asks = [
+      // Looked at once all have answered: a refusal nothing waits for yet fails the whole run as an unhandled error.
+      const answers = await Promise.allSettled([
         client.request('pullRequests.change', { threadId: thread.id, ...target, change }),
         client.request('pullRequests.choices', { ...page, what: 'labels' }),
         client.request('pullRequests.checkLog', { ...page, job: '42' }),
         client.request('pullRequests.files', page),
         client.request('pullRequests.file', { ...page, headSha, file: 'a.ts' }),
         client.request('pullRequests.commits', page)
-      ]
-      for (const ask of asks) {
-        if (may) await expect(ask).resolves.toBeTruthy()
-        else await expect(ask).rejects.toMatchObject({ code: 'pull_request_not_linked' })
+      ])
+      for (const answer of answers) {
+        expect(answer).toMatchObject(may ? { status: 'fulfilled', value: expect.anything() } : { status: 'rejected', reason: { code: 'pull_request_not_linked' } })
       }
       for (const spy of [read, log, ...files]) expect(spy).toHaveBeenCalledTimes(may ? 1 : 0)
       expect(written.mock.calls).toEqual(may
