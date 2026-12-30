@@ -13,7 +13,10 @@ const NBSP = '\u00a0'
 /** An em space: the blank slot, one character wide, where the pill's reply icon is drawn. */
 const ICON_SLOT = '\u2003'
 const PREVIEW_CHARS = 32
+/** Zero-width: tells apart the tokens of the same words selected in two places, which look the same. */
+const SAME_WORDS_MARK = '\u2060'
 const STORAGE_KEY = 'mousse.composerQuotes'
+const SENT_STORAGE_KEY = 'mousse.sentQuoteSources'
 const MAX_KEPT = 200
 
 /** The opening mark and the icon slot that start every token: where the pill's icon goes. */
@@ -21,6 +24,17 @@ export const QUOTE_TAG_LENGTH = OPEN.length + ICON_SLOT.length
 
 /** Token → quoted words. Kept across thread switches and restarts, as drafts are. */
 export type QuoteRegistry = Map<string, string>
+
+/**
+ * Where a quote's words were selected: the message, which of its text parts (a bot's message has one), and the words'
+ * UTF-16 range in that part's text as the page shows it (`quote-source.ts`).
+ */
+export interface QuoteSource {
+  messageId: string
+  part: number
+  start: number
+  end: number
+}
 
 export interface QuoteTokenSpan {
   index: number
@@ -35,13 +49,18 @@ function previewOf(text: string): string {
   return short.replace(/ /g, NBSP)
 }
 
-/** The token for `text`: the same words give the same token; other words with the same opening get a number. */
-export function quoteTokenFor(text: string, registry: QuoteRegistry): string {
+/**
+ * The token for `text`: the same words give the same token; other words with the same opening get a number. A token that
+ * is `elsewhere` holds the same words selected in another place: these get a token of their own, which looks the same.
+ */
+export function quoteTokenFor(text: string, registry: QuoteRegistry, elsewhere: (token: string) => boolean = () => false): string {
   const preview = previewOf(text)
-  for (let n = 1; ; n += 1) {
-    const token = `${OPEN}${ICON_SLOT}${NBSP}“${preview}”${n > 1 ? `${NBSP}${n}` : ''}${CLOSE}`
+  for (let n = 1, copy = 0; ; ) {
+    const token = `${OPEN}${ICON_SLOT}${NBSP}“${preview}”${n > 1 ? `${NBSP}${n}` : ''}${SAME_WORDS_MARK.repeat(copy)}${CLOSE}`
     const held = registry.get(token)
-    if (held === undefined || held === text) return token
+    if (held === undefined || (held === text && !elsewhere(token))) return token
+    if (held === text) copy += 1
+    else n += 1
   }
 }
 
@@ -126,8 +145,18 @@ export function deleteQuoteTokenAt(
 }
 
 let shared: QuoteRegistry | null = null
+/** Where the words of a token were selected, when that is known; kept and dropped with its words. */
+const tokenSources = new Map<string, QuoteSource>()
 /** Tokens whose words are never written to disk (`registerQuote`). */
 const unkept = new Set<string>()
+
+function isSource(value: unknown): value is QuoteSource {
+  const source = value as Partial<QuoteSource> | null | undefined
+  return typeof source?.messageId === 'string' && [source.part, source.start, source.end].every((at) => Number.isInteger(at))
+}
+
+const sameSource = (a: QuoteSource | undefined, b: QuoteSource | undefined) =>
+  a?.messageId === b?.messageId && a?.part === b?.part && a?.start === b?.start && a?.end === b?.end
 
 /** The app's one registry, read from local storage on first use. */
 export function quoteRegistry(): QuoteRegistry {
@@ -136,7 +165,11 @@ export function quoteRegistry(): QuoteRegistry {
   try {
     const saved = JSON.parse(globalThis.localStorage?.getItem(STORAGE_KEY) ?? '[]') as unknown
     if (Array.isArray(saved)) {
-      for (const entry of saved) if (Array.isArray(entry) && typeof entry[0] === 'string' && typeof entry[1] === 'string') shared.set(entry[0], entry[1])
+      for (const entry of saved) {
+        if (!Array.isArray(entry) || typeof entry[0] !== 'string' || typeof entry[1] !== 'string') continue
+        shared.set(entry[0], entry[1])
+        if (isSource(entry[2])) tokenSources.set(entry[0], entry[2])
+      }
     }
   } catch {
     // A broken saved list starts empty: pills in old drafts then read as their plain text.
@@ -145,12 +178,14 @@ export function quoteRegistry(): QuoteRegistry {
 }
 
 /**
- * Registers `text` and returns its token. The newest quotes are kept; the oldest go past the limit. `memoryOnly`: the
- * words stay out of local storage, as a Group's messages are never on disk unencrypted. Its drafts end with the window too.
+ * Registers `text`, selected at `source` when that is known, and returns its token. The newest quotes are kept; the
+ * oldest go past the limit. `memoryOnly`: the words stay out of local storage, as a Group's messages are never on disk
+ * unencrypted. Its drafts end with the window too.
  */
-export function registerQuote(text: string, memoryOnly = false): string {
+export function registerQuote(text: string, memoryOnly = false, source?: QuoteSource): string {
   const registry = quoteRegistry()
-  const token = quoteTokenFor(text, registry)
+  const token = quoteTokenFor(text, registry, (held) => !sameSource(tokenSources.get(held), source))
+  if (source) tokenSources.set(token, source)
   if (!memoryOnly) unkept.delete(token)
   else if (!registry.has(token)) unkept.add(token)
   registry.delete(token)
@@ -158,10 +193,11 @@ export function registerQuote(text: string, memoryOnly = false): string {
   while (registry.size > MAX_KEPT) {
     const oldest = registry.keys().next().value as string
     registry.delete(oldest)
+    tokenSources.delete(oldest)
     unkept.delete(oldest)
   }
   try {
-    globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify([...registry].filter(([held]) => !unkept.has(held))))
+    globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify([...registry].filter(([held]) => !unkept.has(held)).map(([held, words]) => [held, words, tokenSources.get(held)])))
   } catch {
     // Storage full or unavailable: the quote still works until the app closes.
   }
@@ -207,10 +243,62 @@ export function expandComposerQuotes(input: string): string {
   return expandQuoteTokens(input, quoteRegistry())
 }
 
+/** Where each quote of a message sent from here came from, by the message's request id, in the order it shows them. */
+let sentSources: Map<string, Array<QuoteSource | null>> | null = null
+
+function sentQuoteSources(): Map<string, Array<QuoteSource | null>> {
+  if (sentSources) return sentSources
+  sentSources = new Map()
+  try {
+    const saved = JSON.parse(globalThis.localStorage?.getItem(SENT_STORAGE_KEY) ?? '[]') as unknown
+    if (Array.isArray(saved)) {
+      for (const entry of saved) {
+        if (Array.isArray(entry) && typeof entry[0] === 'string' && Array.isArray(entry[1])) sentSources.set(entry[0], entry[1].map((source) => (isSource(source) ? source : null)))
+      }
+    }
+  } catch {
+    // A broken saved list starts empty: those quotes are found by their words.
+  }
+  return sentSources
+}
+
+/**
+ * Keeps where the quotes of `sent` (the draft `input` as its message `requestId` goes) were selected. A quote whose
+ * words the message quotes more often than the draft had pills for them (typed by hand as well) keeps none.
+ */
+export function rememberSentQuotes(requestId: string, input: string, sent: string): void {
+  const spans = findQuoteTokens(input, quoteRegistry())
+  if (!spans.length) return
+  const words = (text: string) => text.replace(/\s+/g, ' ').trim()
+  const quotes = splitSentQuotes(sent).flatMap((segment) => (segment.kind === 'quote' ? [words(segment.text)] : []))
+  const sources = quotes.map((quote, index) => {
+    const pills = spans.filter((span) => words(span.text) === quote)
+    if (pills.length !== quotes.filter((other) => other === quote).length) return null
+    return tokenSources.get(pills[quotes.slice(0, index).filter((other) => other === quote).length]!.token) ?? null
+  })
+  if (!sources.some(Boolean)) return
+  const kept = sentQuoteSources()
+  kept.delete(requestId)
+  kept.set(requestId, sources)
+  while (kept.size > MAX_KEPT) kept.delete(kept.keys().next().value as string)
+  try {
+    globalThis.localStorage?.setItem(SENT_STORAGE_KEY, JSON.stringify([...kept]))
+  } catch {
+    // Storage full or unavailable: the places still hold until the app closes.
+  }
+}
+
+/** Where the quote at `index` of the message sent as `requestId` was selected, when it was sent from here. */
+export function sentQuoteSource(requestId: string, index: number): QuoteSource | undefined {
+  return sentQuoteSources().get(requestId)?.[index] ?? undefined
+}
+
 /** Asks the composer of the conversation `source` is in to take a quote. */
 export const COMPOSER_QUOTE_EVENT = 'mousse:composer-quote'
 
 export interface ComposerQuoteDetail {
   target: HTMLTextAreaElement
   text: string
+  /** Where the words were selected, when they are a message's. */
+  source?: QuoteSource
 }
