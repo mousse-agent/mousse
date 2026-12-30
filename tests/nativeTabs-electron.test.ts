@@ -25,7 +25,7 @@ async function runFixture(entry: string, phases: string[], timeout = 15000): Pro
   }
 }
 
-it('keeps live tabs independent across remote input, panel reload, PiP and close', async () => {
+it('keeps live tabs independent across remote input, panel reload, another window and close', async () => {
   await runFixture('tests/fixtures/native-tabs/main.ts', ['open', 'restart'])
 }, 35000)
 
@@ -440,10 +440,10 @@ it.skipIf(!desktopInput)('blocks the desktop page while the agent or another dev
       await agent.observe(caller, undefined, { mayAct: true, signal })
       await agent.act(caller, undefined, { kind: 'click', x: 10, y: 10 }, signal)
       await vi.waitFor(async () => expect((await desk('view', at)).title).toBe('clicks:3'), { timeout: 3000 })
-      // Moved into picture-in-picture, the page keeps its shield there.
-      const pip = { x: 100, y: 420, width: 320, height: 160 }
-      await desk('place', { threadId: thread.id, kind: 'pip', tabId: tab.id, bounds: pip })
-      expect(await desk('view', at)).toMatchObject({ locked: true, shieldOnTop: true, shieldBounds: pip })
+      // Where the panel moves the page, its shield goes too.
+      const moved = { x: 100, y: 420, width: 320, height: 160 }
+      await desk('place', { threadId: thread.id, bounds: moved })
+      expect(await desk('view', at)).toMatchObject({ locked: true, shieldOnTop: true, shieldBounds: moved })
       await desk('place', { threadId: thread.id })
       expect(await desk('view', at)).toMatchObject({ locked: true, shieldOnTop: true, shieldBounds: { x: 0, y: 0, width: 600, height: 400 } })
 
