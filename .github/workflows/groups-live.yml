@@ -137,7 +137,7 @@ jobs:
           cd native/spaces-client/source/mousse-spaces
           client=$(git rev-parse HEAD)
           test "$client" = "$(cat ../../../../native/spaces-client/SPACES_COMMIT)"
-          git fetch --quiet origin "$SERVER_SPACES"
+          git fetch --quiet https://github.com/mousse-agent/mousse-spaces.git "$SERVER_SPACES"
           git checkout --quiet --detach "$SERVER_SPACES"
           test "$(git rev-parse HEAD)" = "$SERVER_SPACES"
           grep -q dc7b0ee5076c1ff6cf005f1d1706a75e6bae400d README.md
@@ -254,7 +254,7 @@ jobs:
           cd native/spaces-client/source/mousse-spaces
           client=$(git rev-parse HEAD)
           test "$client" = "$(cat ../../../../native/spaces-client/SPACES_COMMIT)"
-          git fetch --quiet origin "$SERVER_SPACES"
+          git fetch --quiet https://github.com/mousse-agent/mousse-spaces.git "$SERVER_SPACES"
           git checkout --quiet --detach "$SERVER_SPACES"
           test "$(git rev-parse HEAD)" = "$SERVER_SPACES"
           grep -q dc7b0ee5076c1ff6cf005f1d1706a75e6bae400d README.md
