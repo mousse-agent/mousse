@@ -15,6 +15,20 @@
       "expiresAt": "2026-12-29T17:29:12.485Z"
     },
     {
+      "task": "first-voice-only",
+      "session": "pc-edd4ed-b10fcc",
+      "machine": "pc-edd4ed",
+      "branch": "first-voice-only",
+      "paths": [
+        "src/renderer/speech/primarySpeaker.ts",
+        "src/renderer/speech/firstVoice.ts",
+        "src/renderer/voice/voiceInput.ts",
+        "src/renderer/voice/VoiceSession.ts"
+      ],
+      "claimedAt": "2026-12-30T16:53:56.254Z",
+      "expiresAt": "2026-12-30T18:53:56.254Z"
+    },
+    {
       "task": "groups-bot-reply-asks-any",
       "session": "pc-edd4ed-cfeb39",
       "machine": "pc-edd4ed",
