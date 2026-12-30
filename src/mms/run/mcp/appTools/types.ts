@@ -272,6 +272,8 @@ export interface ToolListing {
    * so a bot is shown what it can call in that turn; with no turn running, none.
    */
   botTurnTools?: ReadonlySet<string>
+  /** Only `botTurnTools` are listed (`BotAuthority.heldOnly`). */
+  botHeldOnly?: true
   /**
    * A bot thread's turn reaches its tool catalogue so (`BotAuthority.catalogue`): `use_tool` lists the core set only
    * (docs/plans/bot-context.md §15). Absent or `search`: every tool it may be offered, as before.
