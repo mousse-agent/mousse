@@ -749,6 +749,19 @@ describe('what is said over a reply', () => {
       expect(session.snapshot.state).toBe('thinking')
     })
 
+    it.each(['Okay.', 'Stop.'])('"%s" said over the reply is still no message, though the reply plays on under it', async (words) => {
+      const session = await start()
+      chat.setStatus({ awaiting: true })
+      await playing()
+      mocks.transcribeLocalSamples.mockResolvedValue(words)
+      await sounds(3)
+      frames(25, 0)
+      await turned()
+      expect(sentWords()).toEqual([])
+      expect(abortAudio).toHaveBeenCalledTimes(words === 'Stop.' ? 1 : 0)
+      expect(session.snapshot.state).toBe(words === 'Stop.' ? 'listening' : 'speaking')
+    })
+
     it('a reply that ends under it leaves voice chat listening', async () => {
       const session = await start()
       mocks.transcribeLocalSamples.mockResolvedValue('')

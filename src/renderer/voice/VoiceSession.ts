@@ -761,7 +761,7 @@ export class VoiceSession {
     // An "okay" answers a question asked aloud, unless a reply plays or is still to come.
     // Nor does a sound that Mute or End cut off before it was known to be speech.
     const { state, waiting, card, undecided } = this.turn
-    const answers = (state === 'hearing' && !waiting && !card && !undecided) || (state === 'listening' && how !== 'cut')
+    const answers = (state === 'hearing' && !waiting && !card && !undecided && !this.audible) || (state === 'listening' && how !== 'cut')
     const overReply = this.overReply || this.turn.held
     this.overReply = false
     this.turn.apply({ type: 'pause', id })

@@ -177,6 +177,8 @@ export async function startLiveTranscription(
   const report = (turn: Turn): void => {
     const settled = joinTranscriptParts([...turn.parts, turn.heard.slice(0, turn.agreed)])
     const text = joinTranscriptParts([...turn.parts, turn.heard])
+    // What a failed piece held is not known: that is not the same as no words.
+    if (!text && turn.missing.length) return
     onWords?.(text ? { settled, open: text.slice(settled.length) } : null, turn === current)
   }
 
