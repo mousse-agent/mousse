@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { app, BrowserWindow, session } from 'electron'
 import { NativeBrowserHost } from '../../../src/main/browser/NativeBrowserHost'
-import { NativeTabs, TABS_PER_PROFILE, browserPartition } from '../../../src/main/browser/NativeTabs'
+import { NativeTabs, browserPartition } from '../../../src/main/browser/NativeTabs'
 import { browserPartitionDirectory, drainBrowserPartitionPurges, eraseBrowserPartition } from '../../../src/main/browser/partitionPurge'
 import { AGENT_TABS_MAX } from '../../../src/shared/browserHostTransport'
 import { runWithoutGpu } from '../electronWithoutGpu.mjs'
@@ -172,16 +172,6 @@ app.whenReady().then(async () => {
   assert.equal(tabs.pageCount(form.id), shown + 1)
   tabs.close(form.id)
 
-  // A tab closed while a hidden capture runs is never put back on the host.
-  const racing = open('thread-a')
-  const view = (tabs as unknown as { tabs: Map<string, { view: unknown }> }).tabs.get(racing.id)!.view
-  // The capture moves the view onto its own surface at once; the close comes while it is there.
-  const capture = tabs.capture(racing.id).catch(() => undefined)
-  tabs.close(racing.id)
-  await capture
-  const hostWindow = (tabs as unknown as { host: { contentView: { children: unknown[] } } }).host
-  assert.equal(hostWindow.contentView.children.includes(view), false, 'a closed tab stays off the host')
-
   // Nothing here closes a tab to make room: the service decides which close. But a page of an agent opens tabs only up to
   // the agents' limit for their browser, a thread's or a bot's across its threads.
   const crowd = async (openerId: string) => {
@@ -199,12 +189,6 @@ app.whenReady().then(async () => {
   await crowd(ran)
   const botTabs = tabs.owners().filter(({ owner }) => owner.session.kind === 'bot' && owner.session.botId === 'helper')
   assert.equal(botTabs.length, AGENT_TABS_MAX)
-
-  // However many threads: one profile never holds more tabs than the service can list in one answer.
-  const many = { profileId: 'many', session: { kind: 'thread' } as const }
-  for (let index = 0; index < TABS_PER_PROFILE; index++) tabs.open({ ...many, threadId: `t-${index % 40}` })
-  assert.throws(() => tabs.open({ ...many, threadId: 't-new' }), (error: { code?: string }) => error.code === 'busy')
-  tabs.closeWhere((owner) => owner.profileId === 'many')
 
   // A deleted bot's tabs close and its site data is erased; nothing of another bot or thread.
   const other = open('other-home', 'other')

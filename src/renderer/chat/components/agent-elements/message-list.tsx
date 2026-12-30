@@ -104,6 +104,7 @@ import {
   showsMore,
   turnAnswer,
   type AssistantToolItem,
+  isModelSwitch,
   turnFoldParts,
   turnSections,
   noticeRuns,
@@ -1214,6 +1215,12 @@ function steerGroupRow(members: UIMessage[]): UIMessage {
   return row;
 }
 
+/** A model switch that sits just ahead of its own prompt: saved threads can hold one stamped a moment too early. */
+function isSwitchOf(message: UIMessage, prompt: UIMessage | undefined): boolean {
+  if (prompt?.role !== "user" || isSteeredMessage(prompt) || isResultNotice(prompt) || !isModelSwitch(message)) return false;
+  return messageTurnId(message) !== undefined && messageTurnId(message) === messageTurnId(prompt);
+}
+
 export function groupMessagesIntoTurns(messages: UIMessage[]): Turn[] {
   const turns: Turn[] = [];
   let current: Turn | null = null;
@@ -1231,7 +1238,7 @@ export function groupMessagesIntoTurns(messages: UIMessage[]): Turn[] {
   // turn it falls inside.
   const endMarkers: Array<{ marker: UIMessage; end: TurnEnd; inside: Turn | null }> = [];
 
-  for (const msg of messages) {
+  for (const [index, msg] of messages.entries()) {
     if (msg.role === "user" && current && isSteeredMessage(msg) && !isResultNotice(msg)) {
       if (steered.length && !isHeldSteer(steered[steered.length - 1]!) && isHeldSteer(msg)) flushSteered();
       steered.push(msg);
@@ -1254,8 +1261,10 @@ export function groupMessagesIntoTurns(messages: UIMessage[]): Turn[] {
         continue;
       }
       if (current) turns.push(current);
-      current = { userMsg: msg, assistantMsgs: [] };
+      const before = messages[index - 1];
+      current = { userMsg: msg, assistantMsgs: before && isSwitchOf(before, msg) ? [before] : [] };
     } else if (msg.role === "assistant") {
+      if (isSwitchOf(msg, messages[index + 1])) continue;
       if (!current) current = { assistantMsgs: [] };
       current.assistantMsgs.push(msg);
     }
@@ -3565,6 +3574,13 @@ const TurnRow = memo(function TurnRow({
           // the same elements in the same places, so when the first output arrives the live row stays the same
           // element and only rows above it are added.
           const liveBeforeOutput = isLastTurn && (showAwaitingReply || showPlanning);
+          // What the turn runs on comes before its work: above the Working line from the start, not a row under it.
+          const modelSwitch = turn.assistantMsgs.find(isModelSwitch);
+          const switchMarker = modelSwitch && (
+            <div className="turn-model-switch">
+              <ContextHandoffMarker handoff={(modelSwitch.metadata as { contextHandoff: HandoffMarker }).contextHandoff} text="" />
+            </div>
+          );
           // Steer bubbles belong to the reply even before the model writes anything.
           const replyMessages = isLastTurn && showPlanning
             ? turn.assistantMsgs.filter(readSteerGroup)
@@ -3573,6 +3589,7 @@ const TurnRow = memo(function TurnRow({
             if (!liveBeforeOutput) return null;
             return (
               <div className="group/assistant-turn">
+                {switchMarker}
                 <TurnWorkStatus
                   active
                   startedAt={liveStartedAt ?? sentAt}
@@ -3826,6 +3843,7 @@ const TurnRow = memo(function TurnRow({
             }
             if (segment.kind === "message") {
               const msg = answerMsgs[segment.msgIndex]!;
+              if (msg.id === modelSwitch?.id) return { fold, node: null };
               const steeredGroup = readSteerGroup(msg);
               if (steeredGroup) {
                 return {
@@ -4135,6 +4153,7 @@ const TurnRow = memo(function TurnRow({
 
           return (
             <div className="group/assistant-turn">
+              {switchMarker}
               <TurnWorkStatus
                 active={isTurnStreaming}
                 startedAt={isTurnStreaming ? liveStart : null}
