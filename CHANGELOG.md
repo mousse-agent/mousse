@@ -877,6 +877,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In a Group you can now tag a thread with #, press Up to bring back your last message, click a quote to see where it came from, and reply in private conversations.
 - In a Group you can add pictures and files with paste, drop or the attach button, see pictures in the chat and download the rest. Your Group's server needs an update first.
 - Voice chat keeps hearing you when your microphone drops out and comes back. If it stays away, voice chat ends and says why. Before, it went on listening to nothing.
+- In voice chat with headphones, your bot's first reply is easier to interrupt once it has been talking for about two seconds. Before, it often missed what you said over it.
 - In a Group you can react to a message with an emoji, as in bot chats. Your Group's server needs an update first.
 - A Group now warns you when your message looks like it holds a key, and can take it out for you.
 - Replying in a Group now shows the message you reply to above the text box, and quotes show as neat pills once sent.
