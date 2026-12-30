@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- "Model changed" now shows above "Working", right under your message, instead of below it.
 - A message you send now pops into the chat while the messages above it glide up to make room. It follows your Animation speed.
 - A message sent into a running reply lands in its place at once, instead of flickering and jumping.
 - With the info card closed, rest the pointer at the right edge of the window to see it.

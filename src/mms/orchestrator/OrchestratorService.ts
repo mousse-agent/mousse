@@ -16598,6 +16598,8 @@ export class OrchestratorService extends EventEmitter {
         ? { mode: normalizeChatMode(mode) }
         : {}),
     }
+    // The switch marker was made a moment before its message: by its own time a reader would sort it into the turn before.
+    if (ranOn?.marker) ranOn.marker.timestamp = addedMessage.timestamp
     // Queue provenance and the durable run link must become visible together.
     const workflowMessage: ChatMessage | undefined = workflowRun ? {
       id: uuidv4(), role: 'assistant', timestamp: new Date().toISOString(), workflowRun,
