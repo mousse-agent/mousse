@@ -3,8 +3,10 @@ import { PassThrough, Writable } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
 import { GroupService } from '../../../../src/mms/groups/GroupService'
 import {
+  GROUPS_FEATURES_ACCOUNT_DEVICES_OPT_IN,
   GroupsAccountClient,
-  createGroupsAccountClientPort
+  createGroupsAccountClientPort,
+  readGroupAccountDevicesFeatures
 } from '../../../../src/mms/groups/accountDevices'
 import { jsonFrame } from '../../../../src/mms/netEngine/helper/appChannel'
 import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
@@ -370,5 +372,62 @@ describe('GroupsAccountClient over GroupService groups.account', () => {
     await older.replyNext('groups.list', { error: 'access_denied' })
     await expect(denied).rejects.toMatchObject({ code: 'access_denied' })
     await older.groups.close()
+  })
+})
+
+describe('readGroupAccountDevicesFeatures (mousse-spaces#261 opt-in)', () => {
+  it('keeps the opt-in off by default and sends no field to older clients while accepting old replies', async () => {
+    expect(GROUPS_FEATURES_ACCOUNT_DEVICES_OPT_IN).toBe(false)
+    const { groups, handshake, replyNext } = startService(['groups.list', 'groups.features'])
+    await handshake()
+
+    const call = readGroupAccountDevicesFeatures(groups, HANDLE)
+    const sent = await replyNext('groups.features', {
+      result: { methods: ['groups.roles.list'], ownerTools: false, private: false }
+    })
+    expect(sent.input).toEqual({ groupId: HANDLE })
+    expect(Object.hasOwn(sent.input, 'accountDevices')).toBe(false)
+    expect(await call).toEqual([])
+
+    const badMethods = readGroupAccountDevicesFeatures(groups, HANDLE)
+    await replyNext('groups.features', { result: { methods: 'nope' } })
+    await expect(badMethods).rejects.toMatchObject({ code: 'unavailable' })
+
+    await groups.close()
+  })
+
+  it('sends accountDevices: true when opted in and follows the strict boolean reply', async () => {
+    const { groups, handshake, replyNext } = startService(['groups.list', 'groups.features'])
+    await handshake()
+
+    // true -> server echoed account-devices
+    const yesCall = readGroupAccountDevicesFeatures(groups, HANDLE, true)
+    const yesSent = await replyNext('groups.features', {
+      result: { methods: ['groups.roles.list'], ownerTools: false, private: false, accountDevices: true }
+    })
+    expect(yesSent.input).toEqual({ groupId: HANDLE, accountDevices: true })
+    expect(await yesCall).toEqual(['account-devices'])
+
+    // false (including hosted Group) -> gate off
+    const hostedCall = readGroupAccountDevicesFeatures(groups, HANDLE, true)
+    await replyNext('groups.features', {
+      result: { methods: ['groups.roles.list'], ownerTools: false, private: true, accountDevices: false }
+    })
+    expect(await hostedCall).toEqual([])
+
+    // Missing or non-boolean -> fail closed (gate off)
+    for (const bad of [
+      { methods: ['groups.roles.list'], ownerTools: false, private: false },
+      { methods: ['groups.roles.list'], ownerTools: false, private: false, accountDevices: 'true' },
+      { methods: ['groups.roles.list'], ownerTools: false, private: false, accountDevices: 1 },
+      { methods: ['groups.roles.list'], ownerTools: false, private: false, accountDevices: null },
+      { methods: ['groups.roles.list'], ownerTools: false, private: false, accountDevices: {} }
+    ]) {
+      const failClosed = readGroupAccountDevicesFeatures(groups, HANDLE, true)
+      await replyNext('groups.features', { result: bad })
+      expect(await failClosed, JSON.stringify(bad)).toEqual([])
+    }
+
+    await groups.close()
   })
 })
