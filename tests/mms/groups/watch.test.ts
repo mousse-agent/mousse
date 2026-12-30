@@ -1608,6 +1608,27 @@ describe('40-mention sends with extra mentions enabled', () => {
     return reply
   }
 
+  // mousse-spaces 9fff7fde can say `longBody: true`: it alone lets nothing past the old limits, and a message of only files
+  // still goes whatever its Group says.
+  it.each([
+    ['takes long messages only', { limits: { unbounded: false, longBody: true } }],
+    ['takes both', { limits: { unbounded: true, longBody: true } }],
+    ['says nothing', {}]
+  ])('when the Group %s, sends no text over 16K, more than 32 mentions only where it takes them, and a message of only files', async (name, ack) => {
+    const { child, groups } = await started(offers, true)
+    await watchedWith(child, groups, groupId, ack)
+    await refused(groups, sendForty(groupId, { text: 'x'.repeat(20_000), mentions: [] }))
+    if (name !== 'takes both') await refused(groups, sendForty(groupId))
+    expect(sends(child)).toHaveLength(0)
+    // As MMS sends a kept message: its files are upload IDs (`GroupSendRequest`).
+    const filesOnly = { ...sendForty(groupId, { text: '', mentions: [] }), files: ['a'.repeat(32)] }
+    void groups.call('groups.send', filesOnly as never).catch(() => undefined)
+    await tick()
+    expect(sends(child)).toHaveLength(1)
+    expect(sends(child)[0]!.input).toMatchObject({ text: '', mentions: [], files: ['a'.repeat(32)] })
+    await groups.close()
+  })
+
   it('writes all 40 mentions once in order without duplicates, and reads all 40 back over live and history', async () => {
     const { child, groups } = await started(offers, true)
     const events: GroupWatchEvent[] = []
