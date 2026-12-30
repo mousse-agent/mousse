@@ -284,6 +284,11 @@ type Pending = {
   hold?: () => DomainRpcError | undefined
 }
 
+type Reply<T> = { result: T; events: PassNeeded[] }
+/** Who asked `groups.features`. Resolved with nothing, it asks again for itself. */
+type Asker = { valid: (value: unknown) => boolean; hold?: Pending['hold']; resolve: (reply: Reply<unknown> | undefined) => void; reject: (error: DomainRpcError) => void }
+type Offer = { pending?: Pending; askers: Asker[] }
+
 // All request IDs and callbacks belong to one process, including its handshake.
 class Session {
   private readonly replies = new Replies()
@@ -291,7 +296,7 @@ class Session {
   // Only the first queued call can have a live deadline and receive a reply.
   private readonly queue: Pending[] = []
   /** The `groups.features` asked last, by its input (`offer`). */
-  private readonly offers = new Map<string, { pending: Pending; holds: Pending['hold'][]; answer: Promise<{ result: unknown; events: PassNeeded[] }> }>()
+  private readonly offers = new Map<string, Offer>()
   private timer?: NodeJS.Timeout
   private next = 1
   private readonly ready: Promise<{ result: { capabilities: GroupCapability[] } }>
@@ -397,7 +402,7 @@ class Session {
     const hold = guard || beforeWrite
       ? () => (guard ? withdrawn(guard) : undefined) ?? beforeWrite?.()
       : undefined
-    const reply = await (method === 'groups.features' ? this.offer(sent, valid, hold, signal) : this.exchange(method, sent, valid, hold, signal))
+    const reply = await (method === 'groups.features' && !signal ? this.offer(sent, valid, hold) : this.exchange(method, sent, valid, hold, signal))
     if (this.stopped) throw failure()
     return reply
   }
@@ -405,47 +410,56 @@ class Session {
   /**
    * `groups.features`, which many parts of the app ask at once when a Group changes. Who asks while the very same question
    * waits last in the queue gets that answer: it is asked only after that and with nothing in between, so it is what one of
-   * its own would say. Even a read in between could change it. A question already with the client is never shared. It keeps
-   * its place as long as one of them still wants it. An answer that is an error or came with a pass is only for the first.
+   * its own would say. Even a read in between could change it. A question already with the client is never shared.
+   *
+   * Each guard is asked right before the question is written. Who may not have it any more leaves then, for good, and it is
+   * not written when nobody is left. The first of the others has the reply as if it had asked alone, with an error or a pass
+   * in it. In that case the rest ask for themselves.
    */
-  private async offer<T>(input: unknown, valid: (value: unknown) => value is T, hold?: Pending['hold'], signal?: AbortSignal): Promise<{ result: T; events: PassNeeded[] }> {
+  private async offer<T>(input: unknown, valid: (value: unknown) => value is T, hold?: Pending['hold']): Promise<Reply<T>> {
     const key = JSON.stringify(input)
-    const first = this.offers.get(key)
-    if (first && first.pending.written === undefined && this.queue.at(-1) === first.pending) {
-      first.holds.push(hold)
-      const reply = await new Promise<{ result: unknown; events: PassNeeded[] } | undefined>((resolve) => {
-        const over = () => resolve(undefined)
-        signal?.addEventListener('abort', over, { once: true })
-        void first.answer.then(resolve, over).finally(() => signal?.removeEventListener('abort', over))
+    const reply = await new Promise<Reply<unknown> | undefined>((resolve, reject) => {
+      const asker: Asker = { valid, hold, resolve, reject }
+      const waiting = this.offers.get(key)
+      if (waiting?.pending && waiting.pending.written === undefined && this.queue.at(-1) === waiting.pending) return void waiting.askers.push(asker)
+      const offer: Offer = { askers: [asker] }
+      const over = () => {
+        if (this.offers.get(key) === offer) this.offers.delete(key)
+      }
+      this.offers.set(key, offer)
+      offer.pending = this.enqueue('groups.features', input, {
+        hold: () => {
+          let refused: DomainRpcError | undefined
+          offer.askers = offer.askers.filter((one) => {
+            const held = one.hold?.()
+            if (held) one.reject((refused = held))
+            return !held
+          })
+          return offer.askers.length ? undefined : refused
+        },
+        accept: (value, events) => {
+          const [first, ...rest] = offer.askers
+          if (!first?.valid(value)) throw failure()
+          over()
+          first.resolve({ result: value, events })
+          for (const one of rest) {
+            const held = one.hold?.()
+            if (held) one.reject(held)
+            else one.resolve(events.length ? undefined : { result: structuredClone(value), events: [] })
+          }
+        },
+        reject: (error) => {
+          over()
+          const [first, ...rest] = offer.askers
+          first?.reject(error)
+          for (const one of rest) {
+            if (this.stopped) one.reject(error)
+            else one.resolve(undefined)
+          }
+        }
       })
-      if (this.stopped || signal?.aborted) throw failure()
-      const held = hold?.()
-      if (held) throw held
-      if (!reply || reply.events.length) return this.offer(input, valid, hold, signal)
-      const result = structuredClone(reply.result)
-      if (!valid(result)) throw failure()
-      return { result, events: [] }
-    }
-    const mine: { pending?: Pending } = {}
-    const holds = [hold]
-    // Asked right before it is written. Who may not have it any more leaves then, and it goes on for the others.
-    let leave: (error: DomainRpcError) => void
-    const left = new Promise<never>((_, reject) => (leave = reject))
-    const wanted = () => {
-      const [own, ...others] = holds.map((held) => held?.())
-      if (own) leave(own)
-      return own && others.every(Boolean) ? own : undefined
-    }
-    const answer = this.exchange('groups.features', input, valid, wanted, signal, (pending) => { mine.pending = pending })
-    // Refused at once: nothing waits.
-    if (!mine.pending) return Promise.race([answer, left])
-    const entry = { pending: mine.pending, holds, answer }
-    this.offers.set(key, entry)
-    try {
-      return await Promise.race([answer, left])
-    } finally {
-      if (this.offers.get(key) === entry) this.offers.delete(key)
-    }
+    })
+    return (reply ?? (await this.offer(input, valid, hold))) as Reply<T>
   }
 
   /** What a Group's server takes, as far as this client offers to write it too. Neither: the old limits. */
@@ -541,8 +555,7 @@ class Session {
     input: unknown,
     valid: (value: unknown) => value is T,
     hold?: Pending['hold'],
-    signal?: AbortSignal,
-    waits?: (pending: Pending) => void
+    signal?: AbortSignal
   ): Promise<{ result: T; events: PassNeeded[] }> {
     return new Promise((resolve, reject) => {
       if (signal?.aborted) return reject(failure())
@@ -562,10 +575,7 @@ class Session {
         hold: () => (signal?.aborted ? failure() : hold?.())
       })
       // Refused at once (too large, or the client stopped): nothing is left to take back.
-      if (pending && this.queue.includes(pending)) {
-        signal?.addEventListener('abort', abort, { once: true })
-        waits?.(pending)
-      }
+      if (pending && this.queue.includes(pending)) signal?.addEventListener('abort', abort, { once: true })
     })
   }
 

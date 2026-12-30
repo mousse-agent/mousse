@@ -189,6 +189,45 @@ it('is not asked at all when nobody may have it any more', async () => {
   expect(client.asked()).toEqual([other])
 })
 
+it.each([['an error', 'access_denied'], ['a pass', 'pass_required']])('leaves %s to the first one who may still ask', async (_, code) => {
+  const { client, groups, before, ask } = await busy()
+  const broker = vi.fn(async () => undefined)
+  groups.setPassBroker(broker)
+  let allowed = true
+  const gone = ask(() => allowed)
+  void gone.catch(() => undefined)
+  const next = ask()
+  void next.catch(() => undefined)
+  allowed = false
+  await client.reply({ result: { groupId: other, methods: [] } })
+  await before
+  await expect(gone).rejects.toMatchObject({ code: 'withdrawn' })
+  if (code === 'pass_required')
+    client.stdout.emit('data', Buffer.from(jsonFrame({ ev: 'pass.needed', purpose: 'open', groupId, spaceId: 'd'.repeat(32) })))
+  await client.reply({ error: code })
+  if (code === 'pass_required') {
+    await client.reply(offer('one'))
+    expect(await next).toMatchObject({ methods: ['one'] })
+  } else await expect(next).rejects.toMatchObject({ code })
+  // It asked nothing twice but for its pass.
+  expect(broker).toHaveBeenCalledTimes(code === 'pass_required' ? 1 : 0)
+  expect(client.asked()).toEqual([other, groupId, ...(code === 'pass_required' ? [groupId] : [])])
+})
+
+it('lets nobody back in who might not have it when it was asked', async () => {
+  const { client, before, ask } = await busy()
+  let allowed = false
+  const first = ask()
+  const second = ask(() => allowed)
+  void second.catch(() => undefined)
+  await client.reply({ result: { groupId: other, methods: [] } })
+  await before
+  allowed = true
+  await client.reply(offer('one'))
+  expect(await first).toMatchObject({ methods: ['one'] })
+  await expect(second).rejects.toMatchObject({ code: 'withdrawn' })
+})
+
 it('ends for all of them when the client stops', async () => {
   const { client, before, ask } = await busy()
   const all = [before, ask(), ask()].map((one) => one.then(() => 'answered', (error: { code?: string }) => error.code))
