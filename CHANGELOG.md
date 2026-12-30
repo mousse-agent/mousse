@@ -7,6 +7,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Groups no longer stall on "server is busy" when you open many channels at once, and Add your bot no longer spins.
+- Your own bot can use tools again when you ask it in a Group, and any bot there can answer in several messages. Other people never get your bot's tools.
+- Bots in a Group can now ask each other for help by mentioning one another. A bot answers only if you may ask it yourself.
 - In a Group you just made, you can add your bots right away. Before, Add bot could stay missing until you opened the Group again.
 - When a computer doesn't let your phone in over the relay, the phone now says so instead of Offline.
 - "Worked for" in a thread on your phone now leaves out the time it waited for you.
@@ -26,6 +28,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - GitHub issue links now open in Mousse, like pull requests. Hold Ctrl or Cmd to open one in your browser.
 - New local dictation model: TinyASR for English, Spanish, Italian and Portuguese, a 34 MB download with punctuation.
 - On your phone, pictures in a bot's chat keep their shape when you open the chat again. Before, they could turn into boxes of one size with grey bars.
+- In a Group's Channel info, Rollup now summarizes the channel's recent messages for you. Only you see it, or have it posted in the channel at set times. Private conversations are never part of it.
+- In a Group's Channel info, Schedules now lets you have your bot asked in that channel at set times. It posts as you, and pauses if you or the bot lose access.
 - In a Group's Channel info, a plus beside Bots now opens a short menu: Create group bot or Add my bot.
 - Your own messages in a Group channel no longer count as unread for you.
 - The thread you used last now has a faint shade in the thread list, so you can find it again.
@@ -45,8 +49,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Sending a message in a bot chat no longer flickers its bubble width or splits the typing dots into two bubbles.
 
 - Saving who can use a Group bot now closes right away and finishes in the background. Before, it could keep saying the Group just changed after an earlier save.
-- Creating a Group bot now works like creating your own: pick how it looks, then what it does. It opens right away, and everyone in the Group sees its look.
-- A Group bot now has its own Agent settings beside the chat, like your own bots: its model, instructions, look and who can use it.
+- Creating a Group bot now works like creating your own: pick how it looks, then what it does. It opens right away, and everyone in the Group sees its look. It can also run on another of your computers that gives this one Full access.
+- A Group bot now has its own Agent settings beside the chat, like your own bots: its model, instructions, look and who can use it. This also works for one that runs on another of your computers.
 - Choosing who can use a bot in a Group no longer says "Not saved yet" when it was saved.
 - Group bots whose setup is missing on this computer now show "Not set up on this computer" with a Set up button in Bots.
 - Group bots now need a yes before they answer anyone, also those you already have. The Group owner or an admin opens Group settings, then Bots, and chooses who can use "Answer questions".

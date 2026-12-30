@@ -1,7 +1,7 @@
 import { ACCESS_VERSION } from '../../../shared/access'
 import { NetError, newId, type NodeId, type RpcId } from '../../../shared/net'
 import { busyError } from '../../../shared/net/busy'
-import { COMPUTER_GROUP_METHODS, type ComputerGroupMethod } from '../../../shared/bridge/computerGroups'
+import { COMPUTER_GROUP_CHANGES, COMPUTER_GROUP_METHODS, COMPUTER_RESPONDER_METHODS, type ComputerGroupMethod, type ComputerResponderMethod } from '../../../shared/bridge/computerGroups'
 import {
   ROUTED_AGENT_KEY,
   ROUTED_RUN_WAIT_DEADLINE_MS,
@@ -391,17 +391,17 @@ export class RoutedClient {
   }
 
   /**
-   * Calls one of the two same-account computer Group methods (`COMPUTER_GROUP_METHODS`) without going through
+   * Calls a same-account computer Group method (`COMPUTER_GROUP_METHODS`, `COMPUTER_RESPONDER_METHODS`) without going through
    * `ROUTED_METHODS` or the 30s reconnect loop: the asking-side store owns durable retry with the exact same `opId`.
    * Returns the raw `RoutedReply` envelope so callers handle `not_in_group` / `not_available` directly.
    */
   async callComputerGroup(
     node: NodeId,
-    method: ComputerGroupMethod,
+    method: ComputerGroupMethod | ComputerResponderMethod,
     params: Record<string, unknown>,
     options: { deadlineMs?: number; signal?: AbortSignal } = {}
   ): Promise<RoutedReply> {
-    if (!COMPUTER_GROUP_METHODS.includes(method))
+    if (!([...COMPUTER_GROUP_METHODS, ...COMPUTER_RESPONDER_METHODS] as string[]).includes(method))
       throw new DomainRpcError('not_available_remotely', `${method} is not available from another computer.`)
     const computer = this.deps.computer(node)
     const status = this.deps.status?.(node)
@@ -420,10 +420,20 @@ export class RoutedClient {
       ...(options.signal ? [options.signal] : []),
       AbortSignal.timeout(deadlineMs)
     ])
-    const versions = await this.guard(node, session, computer, () => this.infoWithSignal(node, session, asked))
-    if ((versions?.routed?.[method] ?? 0) < 1)
+    const offers = async () =>
+      ((await this.guard(node, session, computer, () => this.infoWithSignal(node, session, asked)))?.routed?.[method] ?? 0) >= 1
+    const setsBot = COMPUTER_GROUP_CHANGES.has(method) && (COMPUTER_RESPONDER_METHODS as readonly string[]).includes(method)
+    // Before a change it is asked anew: a refusal of one that was sent leaves open whether it was done.
+    if (setsBot) this.infoCache.delete(session)
+    let offered = await offers()
+    if (!offered && !setsBot) {
+      // What it offers is read once for each connection, but these come with access given there meanwhile. Asked once more.
+      this.infoCache.delete(session)
+      offered = await offers()
+    }
+    if (!offered)
       return { ok: false, error: { code: 'not_available', message: 'This request is unavailable.' } }
-    const adds = method === 'groups.computer.personal.add'
+    const adds = COMPUTER_GROUP_CHANGES.has(method)
     try {
       const reply = await session.rpc(routedNetMethod(method), params, {
         id: newId('rpc'),
@@ -440,6 +450,8 @@ export class RoutedClient {
       if (isUnresponsive(error)) throw adds ? mayHaveHappened(computer, method) : stoppedAnswering(computer)
       if (isLinkLoss(error) || session.state() !== 'open')
         throw adds ? mayHaveHappened(computer, method) : this.away(node, computer)
+      // Access that ends while a bot is set up there replaces the answer with a refusal: it may be done all the same.
+      if (setsBot) throw mayHaveHappened(computer, method)
       throw translateNetError(error, computer, method) ?? error
     }
   }

@@ -82,13 +82,20 @@ export type Kept = Omit<ResponderChange, 'botId' | 'look'> & {
   /** The last mention that is done with. Missing: mentions up to now are not answered (`prime`). */
   cursor?: string
   /** The mention being answered. */
-  pending?: { cursor: string; messageId: string; memberId: string; asks: number; proof?: { grant: string; textDigest: string; filesDigest?: string }; reply?: string }
+  pending?: { cursor: string; messageId: string; memberId: string; botId?: string; askerId?: string; asks: number; proof?: { grant: string; textDigest: string; filesDigest?: string }; reply?: string }
+}
+/** The bot that asked and the person it asked for: both, or neither for a person's own mention. */
+const chain = (value: unknown) => {
+  const { botId, askerId } = value as Pick<Mention, 'botId' | 'askerId'>
+  return (botId === undefined) === (askerId === undefined)
 }
 const pending: Rule = (v) =>
   shape(v, { cursor: count, messageId: id, memberId: id, asks: (n) => Number.isSafeInteger(n) }, {
+    botId: id,
+    askerId: id,
     reply: (r) => typeof r === 'string',
     proof: (p) => shape(p, { grant: (g) => typeof g === 'string' && !!g, textDigest: (d) => typeof d === 'string' && /^[0-9a-f]{64}$/.test(d) }, { filesDigest: (d) => typeof d === 'string' && /^[0-9a-f]{64}$/.test(d) })
-  })
+  }) && chain(v)
 export const validKept = (value: unknown): value is Kept =>
   shape(
     value,
@@ -119,15 +126,20 @@ export function runHere(value: unknown, groupId: string): string[] {
   return given.bots.map((bot) => bot.botId)
 }
 
-export type Mention = { cursor: string; channelId: string; messageId: string; memberId: string; sequence: string; text: string; truncated?: true; allowed?: boolean; files?: GroupMessageFile[]; fallback?: true }
+/**
+ * A message that names the bot. One written by another bot also has `botId`, that bot, and `askerId`, the person whose
+ * message began it all. `memberId` is then the owner of the bot that wrote it, who asked nothing.
+ */
+export type Mention = { botId?: string; askerId?: string; cursor: string; channelId: string; messageId: string; memberId: string; sequence: string; text: string; truncated?: true; allowed?: boolean; files?: GroupMessageFile[]; fallback?: true }
 export type Mentions = { head: string; mentions: Mention[] }
 
-/** A page of the bot's mentions: its own, and each after the one before it. */
-export function mentionsPage(value: unknown, groupId: string, botId: string, after?: string): Mentions {
+/** A page of the bot's mentions: its own, and each after the one before it. Other bots' only when they were asked for. */
+export function mentionsPage(value: unknown, groupId: string, botId: string, after?: string, bots = false): Mentions {
   let last = after === undefined ? undefined : BigInt(after)
   const mention: Rule = (v) => {
     const fields = { cursor: count, channelId: id, messageId: id, memberId: id, sequence: count, text: (t: unknown) => typeof t === 'string' }
-    if (!shape(v, fields, { truncated: (t) => t === true, allowed: (a) => typeof a === 'boolean', files: validMessageFiles, fallback: (f) => f === true })) return false
+    const other: Fields = bots ? { botId: (b) => id(b) && b !== botId, askerId: id } : {}
+    if (!shape(v, fields, { truncated: (t) => t === true, allowed: (a) => typeof a === 'boolean', files: validMessageFiles, fallback: (f) => f === true, ...other }) || !chain(v)) return false
     const cursor = BigInt((v as Mention).cursor)
     const later = last === undefined || cursor > last
     last = cursor

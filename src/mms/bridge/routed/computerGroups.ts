@@ -1,4 +1,4 @@
-import { COMPUTER_GROUP_METHODS, COMPUTER_GROUP_VERSIONS, type ComputerGroupMethod } from '../../../shared/bridge/computerGroups'
+import { COMPUTER_GROUP_CHANGES, COMPUTER_GROUP_METHODS, COMPUTER_GROUP_VERSIONS, COMPUTER_RESPONDER_METHODS, COMPUTER_RESPONDER_VERSIONS, type ComputerGroupMethod, type ComputerResponderMethod } from '../../../shared/bridge/computerGroups'
 import { routedNetMethod, type RoutedReply } from '../../../shared/bridge/routed'
 import { NetError, type NodeCapability, type NodeId } from '../../../shared/net'
 import type { AccessGate } from '../../access/AccessGate'
@@ -33,6 +33,12 @@ export interface ComputerGroupService {
   computerRequest(method: string, raw: unknown, peer: ComputerGroupPeer): Promise<unknown>
 }
 
+/** Sets up Group bots that this computer runs. Without it nothing of that is offered. */
+export interface ComputerResponderService {
+  available(): boolean
+  request(method: ComputerResponderMethod, raw: unknown, peer: ComputerGroupPeer): Promise<unknown>
+}
+
 type Codes = { code: string; message: string }
 const UNAVAILABLE: Codes = { code: 'not_available', message: 'This request is unavailable.' }
 /** What the asking computer is told of a refusal. Every other one says only that it is not available. */
@@ -44,11 +50,27 @@ const TOLD: Readonly<Record<string, string>> = {
   stale_revision: 'The Group changed. Choose again.',
   not_in_group: 'This computer is not in this Group yet.'
 }
+/** What it is told besides of a bot that was not made or changed. */
+const TOLD_OF_BOT: Readonly<Record<string, string>> = {
+  access_denied: 'You can’t have a bot in this channel.',
+  not_found: 'This computer doesn’t run that bot.',
+  name_unavailable: 'Choose another name.',
+  unsupported: 'That model can’t answer in a Group now.',
+  unprotected: 'That computer has no secure storage.',
+  storage_unavailable: 'Secure storage on that computer can’t be used now.'
+}
+const UNCERTAIN: Codes = { code: 'outcome_uncertain', message: 'It may have happened. Try the same request again.' }
+type Method = ComputerGroupMethod | ComputerResponderMethod
+const SETS_UP: ReadonlySet<Method> = new Set(COMPUTER_RESPONDER_METHODS)
+const isSetup = (method: Method): method is ComputerResponderMethod => SETS_UP.has(method)
+/** It makes or changes a bot here. */
+const setsBot = (method: Method) => isSetup(method) && COMPUTER_GROUP_CHANGES.has(method)
 const same = (a: ComputerGroupEvidence, b: ComputerGroupEvidence | undefined) =>
   !!b && a.device === b.device && a.pairing === b.pairing && a.computer === b.computer
 
 export interface ComputerGroupRoutesOptions {
   groups(): Partial<ComputerGroupService> | undefined
+  responders?(): ComputerResponderService | undefined
   rpc: Pick<RpcDispatcher, 'register'>
   access: Pick<AccessGate, 'of' | 'held'>
   devices: Pick<SqliteDeviceAccess, 'has' | 'onChange'>
@@ -74,14 +96,17 @@ export class ComputerGroupRoutes {
   }
 
   register(): void {
-    for (const method of COMPUTER_GROUP_METHODS) this.options.rpc.register(this.methodFor(method))
+    for (const method of [...COMPUTER_GROUP_METHODS, ...COMPUTER_RESPONDER_METHODS]) this.options.rpc.register(this.methodFor(method))
   }
 
-  /** What `net.info` offers this caller besides the ordinary rows: both methods at version 1, or nothing. */
+  /** What `net.info` offers this caller besides the ordinary rows: each set of methods at version 1, or not at all. */
   async versions(caller: RpcContext['caller']): Promise<Readonly<Record<string, number>>> {
     const before = this.evidence(caller)
-    if (!before || !(await this.offered())) return {}
-    return same(before, this.evidence(caller)) ? COMPUTER_GROUP_VERSIONS : {}
+    if (!before) return {}
+    const offered = await this.offered()
+    if (!same(before, this.evidence(caller))) return {}
+    const setup = this.full(caller) && this.options.responders?.()?.available() === true
+    return { ...(offered ? COMPUTER_GROUP_VERSIONS : {}), ...(setup ? COMPUTER_RESPONDER_VERSIONS : {}) }
   }
 
   /** Ends what every computer asked for here: the profile closes, or networking goes off. */
@@ -102,6 +127,14 @@ export class ComputerGroupRoutes {
   private evidence({ node, startedFrom }: RpcContext['caller']): ComputerGroupEvidence | undefined {
     if (this.closed || startedFrom?.length || this.options.access.held(node)) return undefined
     return this.binding(node)
+  }
+
+  private full({ node }: RpcContext['caller']): boolean {
+    try {
+      return this.options.access.of({ node }).level === 'full'
+    } catch {
+      return false
+    }
   }
 
   private binding(node: NodeId): ComputerGroupEvidence | undefined {
@@ -136,8 +169,8 @@ export class ComputerGroupRoutes {
     return controller.signal
   }
 
-  private methodFor(method: ComputerGroupMethod): RpcMethod {
-    const adds = method === 'groups.computer.personal.add'
+  private methodFor(method: Method): RpcMethod {
+    const adds = COMPUTER_GROUP_CHANGES.has(method)
     return {
       method: routedNetMethod(method),
       capability: (adds ? 'write' : 'read') as NodeCapability,
@@ -154,14 +187,19 @@ export class ComputerGroupRoutes {
     }
   }
 
-  private async run(method: ComputerGroupMethod, params: unknown, context: RpcContext): Promise<RoutedReply> {
+  private async run(method: Method, params: unknown, context: RpcContext): Promise<RoutedReply> {
     const { caller } = context
     const { node, user } = caller
-    const before = this.evidence(caller)
+    // A bot set up here runs on this computer's models, so that also ends with Full.
+    const evidence = () => (isSetup(method) && !this.full(caller) ? undefined : this.evidence(caller))
+    const offered = async () => (isSetup(method) ? this.options.responders?.()?.available() === true : this.offered())
+    const before = evidence()
+    let begun = false
     try {
-      if (!before || context.signal.aborted || !(await this.offered()) || !same(before, this.evidence(caller))) throw refused(UNAVAILABLE)
+      if (!before || context.signal.aborted || !(await offered()) || !same(before, evidence())) throw refused(UNAVAILABLE)
       const lifetime = this.lifetime(node, before)
-      const result = await this.options.groups()!.computerRequest!(method, params, {
+      begun = true
+      const peer: ComputerGroupPeer = {
         // By itself: no other device, and no agent, had a part in this call (`evidence`).
         caller: { node, user, starter: node, fullControl: this.options.access.of({ node }).level === 'full' },
         agent: false,
@@ -169,23 +207,32 @@ export class ComputerGroupRoutes {
         lifetime,
         // Of this pairing and account grant only. What was asked for in it is never carried over to another.
         evidence: () => {
-          const now = lifetime.aborted ? undefined : this.evidence(caller)
+          const now = lifetime.aborted ? undefined : evidence()
           return same(before, now) ? now : undefined
         },
         isBotPrivate: (botId) => {
-          if (lifetime.aborted || !same(before, this.evidence(caller))) return true
+          if (lifetime.aborted || !same(before, evidence())) return true
           try {
             return this.options.isBotPrivate(botId) !== false
           } catch {
             return true
           }
         }
-      })
+      }
+      const result = isSetup(method)
+        ? await this.options.responders!()!.request(method, params, peer)
+        : await this.options.groups()!.computerRequest!(method, params, peer)
       // An answer that comes after the access ended is not theirs any more.
-      if (lifetime.aborted || !same(before, this.evidence(caller))) throw refused(UNAVAILABLE)
+      if (lifetime.aborted || !same(before, evidence())) throw refused(setsBot(method) ? UNCERTAIN : UNAVAILABLE)
       return { ok: true, result: mmsJson(result) }
     } catch (error) {
-      const code = error instanceof DomainRpcError && same(before ?? NOBODY, this.evidence(caller)) ? error.code : ''
+      const standing = same(before ?? NOBODY, evidence())
+      const code = error instanceof DomainRpcError && standing ? error.code : ''
+      if (setsBot(method) && begun && code !== 'not_available') {
+        const told = Object.hasOwn(TOLD_OF_BOT, code) ? TOLD_OF_BOT[code]! : code !== 'earlier_access' && Object.hasOwn(TOLD, code) ? TOLD[code]! : undefined
+        // It may be done all the same. Said as such, also when the access ended meanwhile: it tells nothing else.
+        if (code !== 'not_in_group') return { ok: false, error: told ? { code, message: told } : UNCERTAIN }
+      }
       const allowed = code !== 'earlier_access' || method === 'groups.computer.personal.add'
       const joining =
         code === 'not_in_group' &&

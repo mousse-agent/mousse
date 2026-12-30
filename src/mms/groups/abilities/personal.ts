@@ -19,7 +19,15 @@ export type PersonalCatalogue = {
   groupOwner: string // stay
   members: readonly Member[]
   roles: readonly { id: string; joins: readonly RoleMembership[] }[]
-  bots: readonly { mousseBotId: string; name: string; look?: string; joined: boolean }[]
+  bots: readonly {
+    mousseBotId: string
+    name: string
+    look?: string
+    joined: boolean
+    /** Advisory only; never part of `admissionSnapshot`. */
+    answers?: false
+    answersReason?: 'local_only' | 'unavailable'
+  }[]
   /** The owner's bots in this Group that this profile doesn't hold: they live on another of the owner's computers. */
   joinedElsewhere?: readonly string[]
   skills: readonly { id: string; name: string; text: string; version?: string }[]
@@ -59,16 +67,23 @@ export interface PersonalOwnerStream {
     build: (snapshot: OwnerCatalogue) => PersonalAdmission): Promise<Add[1]>
 }
 
+export type BotAnswersLookup = (mousseBotId: string) => { answers: false; answersReason: 'local_only' | 'unavailable' } | undefined
+
 /** Read only names and public looks from this profile. Repeat the projection inside the owner's commit,
  * so deleting the bot after opening the sheet also removes it from admission. */
 export function personalBotStore(chat: { list(): { bots: Pick<BotSummary, 'id' | 'name' | 'look'>[] } },
-  stream: PersonalOwnerStream): PersonalBotStore {
+  stream: PersonalOwnerStream,
+  botAnswers?: BotAnswersLookup): PersonalBotStore {
   function catalogue(group: string, { joined, ...snapshot }: OwnerCatalogue): PersonalCatalogue {
     if (!snapshot.current || snapshot.groupId !== group)
       throw new DomainRpcError('cannot_check', 'Cannot check the readers.')
-    const bots = chat.list().bots.map(({ id, name, look }) => ({
-      mousseBotId: id, name, look: wireBotLook(normalizeBotLook(look)), joined: joined.includes(id)
-    }))
+    const bots = chat.list().bots.map(({ id, name, look }) => {
+      const warning = botAnswers?.(id)
+      return {
+        mousseBotId: id, name, look: wireBotLook(normalizeBotLook(look)), joined: joined.includes(id),
+        ...(warning ? warning : {})
+      }
+    })
     const here = new Set(bots.map(b => b.mousseBotId))
     return { ...snapshot, bots, joinedElsewhere: joined.filter(id => !here.has(id)) }
   }
@@ -154,15 +169,18 @@ export class GroupPersonalBots {
     const snapshot = await this.store.list(groupId)
     // Desktop only: a phone's list (`choices` alone) never learns of the bots of other computers.
     const elsewhere = snapshot.joinedElsewhere
-    return { ...GroupPersonalBots.choices(snapshot, groupId), ...(elsewhere?.length ? { joinedElsewhere: [...elsewhere] } : {}) }
+    return { ...GroupPersonalBots.choices(snapshot, groupId, { includeAnswers: true }), ...(elsewhere?.length ? { joinedElsewhere: [...elsewhere] } : {}) }
   }
 
-  static choices(snapshot: PersonalCatalogue, groupId: string): List[1] {
+  static choices(snapshot: PersonalCatalogue, groupId: string, options?: { includeAnswers?: boolean }): List[1] {
     const abilities = catalogue(snapshot, groupId)
     return {
       snapshotId: admissionSnapshot(snapshot), rolesVersion: snapshot.rolesVersion,
-      bots: snapshot.bots.map(({ mousseBotId, name, look, joined }) => ({
-        mousseBotId, name, joined, about: '', ...(look ? { look } : {})
+      bots: snapshot.bots.map(({ mousseBotId, name, look, joined, answers, answersReason }) => ({
+        mousseBotId, name, joined, about: '', ...(look ? { look } : {}),
+        ...(options?.includeAnswers && answers === false
+          ? { answers: false as const, ...(answersReason ? { answersReason } : {}) }
+          : {})
       })),
       template: {
         groupId, personal: true, about: '', abilities, canEdit: true, agreements: [],

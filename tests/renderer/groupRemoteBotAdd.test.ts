@@ -358,3 +358,92 @@ it('on unknown, Try again resends the exact same saved request once', async () =
   expect(calls).toHaveLength(2)
   expect(calls[1]).toEqual(calls[0])
 })
+
+it('warns before Add when a local bot runs a local-only model, and Add still works', async () => {
+  const api = atlas()
+  const service = permissions(api, 'sam')
+  const added: unknown[] = []
+  const request = async (method: string, input: unknown) => {
+    const result = await service.request(method as never, input as never)
+    if (method === 'groups.personal.list') {
+      const list = result as { bots: Array<{ mousseBotId: string; answers?: false; answersReason?: 'local_only' | 'unavailable' }> }
+      return {
+        ...list,
+        bots: list.bots.map((b) =>
+          b.mousseBotId === 'own' ? { ...b, answers: false as const, answersReason: 'local_only' as const } : b
+        )
+      }
+    }
+    if (method === 'groups.personal.add') added.push(input)
+    return result
+  }
+  useBotsStore.setState({ bots: [] })
+  await act(async () => {
+    const id = 'local-warning-' + ++profile
+    useGroupsStore.getState().activate(id)
+    await useGroupsStore.getState().connect(id, api)
+    await useGroupsStore.getState().open('atlas', 'general')
+  })
+  await until(() => expect(useGroupsStore.getState().view).toBeTruthy())
+  const view = useGroupsStore.getState().view!
+  await act(async () => {
+    linkPermissions(request as never, service.offered)
+    linkGroupComputerBots(async (method) => {
+      if (method === 'groups.computers.list') return { account: ACCOUNT, computers: [] } as never
+      if (method === 'groups.computers.pending.list') return { account: ACCOUNT, pending: [] } as never
+      throw new Error(method)
+    })
+    openBotSheet({ groupId: 'atlas', add: true })
+    root.render(createElement(GroupBotSheet, { view }))
+  })
+
+  await until(() => expect(document.body.querySelector('[aria-label="Your bot"]')).toBeTruthy())
+  await act(async () => document.body.querySelector<HTMLElement>('[aria-label="Your bot"]')!.click())
+  const option = [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].find((el) => el.textContent?.includes('Travel planner'))
+  expect(option).toBeTruthy()
+  expect(option!.getAttribute('aria-disabled')).not.toBe('true')
+  await act(async () => option!.click())
+  await until(() =>
+    expect(dialog()?.textContent).toContain(
+      'Travel planner can’t answer in Groups: its model runs only on this computer. Pick a cloud model for it in its settings to have it answer here.'
+    )
+  )
+  await press('Add Travel planner')
+  await until(() => expect(dialog()).toBeNull())
+  expect(added).toHaveLength(1)
+})
+
+it('warns before Add when a remote bot runs a local-only model, naming that computer, and Add still works', async () => {
+  const calls: Array<GroupComputerCalls['groups.computers.bots.add'][0]['request']> = []
+  await openAddSheet((service) => async (method, params) => {
+    if (method === 'groups.computers.list') return { account: ACCOUNT, computers: [{ node: NODE_B, name: 'AGIbook', offline: false }] } as never
+    if (method === 'groups.computers.pending.list') return { account: ACCOUNT, pending: [] } as never
+    if (method === 'groups.computers.bots.list') {
+      const list = okList(NODE_B, 'AGIbook', service.roles.version)
+      return {
+        ...list,
+        bots: list.bots!.map((b) => ({ ...b, answers: false as const, answersReason: 'local_only' as const }))
+      } as never
+    }
+    if (method === 'groups.computers.bots.add') {
+      const req = (params as { request: GroupComputerCalls['groups.computers.bots.add'][0]['request'] }).request
+      calls.push(req)
+      return { state: 'added', botId: 'f'.repeat(32), opId: req.opId, node: NODE_B, computer: 'AGIbook' } as never
+    }
+    throw new Error(method)
+  })
+
+  await until(() => expect(document.body.querySelector('[aria-label="Your bot"]')).toBeTruthy())
+  await act(async () => document.body.querySelector<HTMLElement>('[aria-label="Your bot"]')!.click())
+  const pip = () => [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].find((el) => el.textContent?.includes('Pip'))
+  await until(() => expect(pip()?.getAttribute('aria-disabled')).not.toBe('true'))
+  await act(async () => pip()!.click())
+  await until(() =>
+    expect(dialog()?.textContent).toContain(
+      'Pip can’t answer in Groups: its model runs only on AGIbook. Pick a cloud model for it in its settings to have it answer here.'
+    )
+  )
+  await press('Add Pip')
+  await until(() => expect(dialog()).toBeNull())
+  expect(calls).toHaveLength(1)
+})
