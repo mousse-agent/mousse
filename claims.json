@@ -55,22 +55,6 @@
       "expiresAt": "2026-12-29T20:25:32.833Z"
     },
     {
-      "task": "groups-rows-look",
-      "session": "pc-0db3bc-f05d3f",
-      "machine": "pc-0db3bc",
-      "branch": "groups-rows-look",
-      "paths": [
-        "src/renderer/components/groups/GroupConversation.tsx",
-        "src/renderer/components/groups/GroupsTree.tsx",
-        "src/renderer/components/groups/GroupEditors.tsx",
-        "src/renderer/components/groups/GroupReactions.tsx",
-        "src/renderer/styles/groups.css",
-        "src/renderer/styles/group-permissions.css"
-      ],
-      "claimedAt": "2026-12-30T10:37:42.935Z",
-      "expiresAt": "2026-12-30T14:15:21.404Z"
-    },
-    {
       "task": "last-thread-mark",
       "session": "pc-0db3bc-69ef01",
       "machine": "pc-0db3bc",
