@@ -31,6 +31,15 @@ it('accepts the sealed answer alongside private and scoped choices, without gran
     grants: [{ ...grants[2], off: ['9'.repeat(64)] }] } })).toBe(false)
 })
 
+it('accepts runner names past the old 64-scalar cap and still refuses malformed names', () => {
+  for (const name of ['a'.repeat(65), '😀'.repeat(65)]) {
+    expect(validRunner({ ...runner, admission: { ...runner.admission, name } })).toBe(true)
+  }
+  for (const name of [' '.repeat(65), 'a'.repeat(65) + '\n', 'a'.repeat(65) + '\u0000', 'a'.repeat(65) + '\ud800']) {
+    expect(validRunner({ ...runner, admission: { ...runner.admission, name } })).toBe(false)
+  }
+})
+
 it.each([
   ['profile', { ...runner, profile: {} }],
   ['invalid channel', { ...runner, channelId: 'elsewhere' }],

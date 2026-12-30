@@ -41,7 +41,13 @@ type PrependRun = {
   samples: { top: number | null; scrollTop: number }[]
   windowed: boolean
 }
+type SendRun = {
+  before: { above: number; live: number | null }
+  samples: { above: number; live: number | null; gap: number; opacity: number; scale: string }[]
+  left: number
+}
 type Evidence = {
+  sent: { still: SendRun; steer: SendRun; prompt: SendRun; opened: number }
   small: Mounted; large: Mounted; opened: Opened; positions: Position[]
   hold: { text: string; row: number; top: number }
   held: { start: number; scrollTop: number; afterAbove: number; afterSameRow: number; afterBelow: number; belowScrollTopDelta: number }
@@ -114,6 +120,32 @@ it('mounts only the turns near the viewport of a long thread and holds the readi
     expect(result.narrowed, `after ${result.narrowed.steps} steps up`).toMatchObject({ alive: true, errors: [] })
     expect(result.rendererErrors).toEqual([])
     expect(result.pageErrors).toEqual([])
+
+    // A sent message: the chat above it starts where it was, glides up without going back, and ends at the end. The
+    // message fades and grows in once, also when its saved copy takes its place on the way.
+    for (const [name, run] of [['steer', result.sent.steer], ['prompt', result.sent.prompt]] as const) {
+      const label = `${name}: ${JSON.stringify(run)}`
+      const [first] = run.samples
+      const end = run.samples.at(-1)!
+      expect(within(first!.above, run.before.above), label).toBe(true)
+      expect(first!.opacity, label).toBeLessThan(0.3)
+      expect(run.before.above - end.above, label).toBeGreaterThan(30)
+      expect(end, label).toMatchObject({ opacity: 1, scale: 'none' })
+      expect(end.gap, label).toBeLessThanOrEqual(1)
+      for (const [index, sample] of run.samples.entries()) {
+        if (index === 0) continue
+        expect(sample.above, label).toBeLessThanOrEqual(run.samples[index - 1]!.above + 1)
+        expect(sample.opacity, label).toBeGreaterThanOrEqual(run.samples[index - 1]!.opacity)
+      }
+      expect(run.left, label).toBe(0)
+    }
+    // The live line under a steer stays where it is.
+    expect(result.sent.steer.before.live).not.toBeNull()
+    for (const sample of result.sent.steer.samples) expect(within(sample.live, result.sent.steer.before.live!), JSON.stringify(result.sent.steer)).toBe(true)
+    // With reduced motion it is there at once.
+    for (const sample of result.sent.still.samples) expect(sample, JSON.stringify(sample)).toMatchObject({ gap: 0, opacity: 1, scale: 'none' })
+    // Opening a thread plays nothing.
+    expect(result.sent.opened).toBe(0)
 
     // A thread of 2,000+ messages mounts a handful of rows like one of 200, never more than 60, the first and last among them,
     // so the DOM (and with it the mount work) is bounded whatever the thread length.
