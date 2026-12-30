@@ -68,14 +68,16 @@ describe.skipIf(!installed)('the staged mousse-spaces-client', () => {
   const rolesOnly = '19eab8b332b115c8a59b0f87399c49644e29b43ecf4a7be3c394675e87f3fc9b'
   const localOnly = '4eeefc63b4be9b4b0a221bf229c575149687c7e18eda29d62f90978eff766783'
   const beforeDrafts = '8c65b19c73de713b6e7163f4175d1894c3ae39beaf4ab0e2646e183534fb0d68'
-  // Files and reactions together, on a branch for checks only until they are approved.
+  // Files and reactions together, on a branch for checks only.
   const filesAndReactions = '7879a2a184e34626954342e4d9c680bbe9a03fa6eec96581d8e575644205939b'
   // The first client that offers `groups.limits` (mousse-spaces #188).
   const offersLimits = '66a5e7d9829631fec760fdeb8e622677b5d3cc5485a38e0ba2a62f6bc9762430'
   // `limits` only for a watch that asks (#206), reactions (#179), and `groups.account` (#200, inert).
   const limitsOptIn = 'aec06360bc29568cbfafa5e96ab5efa7b4b59047dcc969a002bd6167c9ea8d06'
+  // Files too (#211), and `groups.names`, which nothing here asks for yet.
+  const withFiles = '50f9cd00d6f5f1ae3dc94ed7841d0254a066e0eca0723e0f896302ea39f65e22'
   const countOf = (commit: string) =>
-    commit === beforeDrafts ? 117 : commit === filesAndReactions ? 125 : commit === offersLimits ? 121 : commit === limitsOptIn ? 124 : 120
+    commit === withFiles ? 128 : commit === beforeDrafts ? 117 : commit === filesAndReactions ? 125 : commit === offersLimits ? 121 : commit === limitsOptIn ? 124 : 120
   const workers = (commit: string) => [
     ...(commit === beforeDrafts ? [] : ['groups.approvals.draft.context', 'groups.approvals.draft.supply', 'groups.approvals.draft.fail']),
     'groups.owner.publication.lookup', 'groups.owner.publication.commit',
@@ -136,7 +138,7 @@ describe.skipIf(!installed)('the staged mousse-spaces-client', () => {
           ...GROUP_SERVER_METHODS,
           ...(current ? GROUP_TRUST_METHODS : []),
           ...GROUP_TRANSFER_METHODS,
-          ...(commit === filesAndReactions || commit === limitsOptIn ? GROUP_REACTION_METHODS : []),
+          ...([filesAndReactions, limitsOptIn, withFiles].includes(commit) ? GROUP_REACTION_METHODS : []),
           'groups.watch',
           'groups.messages.meta',
           'groups.messages.sent',
@@ -173,10 +175,11 @@ describe.skipIf(!installed)('the staged mousse-spaces-client', () => {
           ...privateOps,
           ...ownerOps,
           ...internal,
-          ...(commit === filesAndReactions ? GROUP_FILE_OPS : []),
+          ...([filesAndReactions, withFiles].includes(commit) ? GROUP_FILE_OPS : []),
           // What a Group's server takes (`limits` on a watch that asks), and the account op, inert: MMS forwards neither.
-          ...(commit === offersLimits || commit === limitsOptIn ? ['groups.limits'] : []),
-          ...(commit === limitsOptIn ? ['groups.account'] : []),
+          ...([offersLimits, limitsOptIn, withFiles].includes(commit) ? ['groups.limits'] : []),
+          ...([limitsOptIn, withFiles].includes(commit) ? ['groups.account'] : []),
+          ...(commit === withFiles ? ['groups.names'] : []),
           'groups.roles',
           'groups.roles.list',
           'groups.roles.save',

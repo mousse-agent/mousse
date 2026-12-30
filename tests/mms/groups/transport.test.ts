@@ -198,7 +198,7 @@ describe('profile child transport', () => {
     await Promise.resolve()
     child.receive(frame({ re: 2, result: page }))
     await expect(listed).resolves.toEqual(page)
-    expect(spaces.operations).toHaveLength(125)
+    expect(spaces.operations).toHaveLength(128)
     expect(await groups.listed()).toEqual(spaces.operations)
     expect(await groups.capabilities()).toEqual(expect.arrayContaining([...GROUP_REACTION_METHODS]))
     await groups.close()
