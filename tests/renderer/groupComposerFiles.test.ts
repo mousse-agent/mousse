@@ -83,9 +83,11 @@ afterEach(() => {
 function setup() {
   const fail = new Map<string, string>()
   const gone: string[] = []
+  const hold: { method?: string; release?: () => void } = {}
   const sent: Array<{ text: string; mentions: string[]; fileIds: string[] }> = []
   let next = 0
   const files = createGroupFiles((async (method: string, input: { fileId?: string }) => {
+    if (hold.method === method) await new Promise<void>((resolve) => (hold.release = resolve))
     const code = fail.get(method)
     fail.delete(method)
     if (code) throw coded(code)
@@ -153,6 +155,7 @@ function setup() {
     chat,
     fail,
     gone,
+    hold,
     sent,
     setClosed: (nextClosed: boolean) => act(() => controls.setClosed(nextClosed)),
     async mount() {
@@ -194,6 +197,87 @@ async function paste(files: File[]) {
     input().dispatchEvent(event)
   })
 }
+
+async function drop(target: Element, files: File[]) {
+  const event = new Event('drop', { bubbles: true, cancelable: true })
+  Object.defineProperty(event, 'dataTransfer', {
+    value: {
+      files,
+      types: ['Files'],
+      getData: () => ''
+    }
+  })
+  await act(async () => {
+    target.dispatchEvent(event)
+  })
+}
+
+const composer = () => host.querySelector<HTMLElement>('.composer')!
+
+it('attaches a dropped file without text, holds Send while adding, and sends once ready', async () => {
+  const s = setup()
+  await s.mount()
+  s.hold.method = 'groups.files.write'
+  await drop(composer(), [new File(['hello'], 'notes.txt', { type: 'text/plain' })])
+  await until(() => expect(s.hold.release).toBeDefined())
+  expect(s.files.list(BOX)[0]?.state).toBe('adding')
+  expect(button('Send message')!.disabled).toBe(true)
+  await act(async () => button('Send message')!.click())
+  expect(s.sent).toEqual([])
+  s.hold.method = undefined
+  await act(async () => s.hold.release!())
+  await until(() => expect(s.files.ready(BOX)).toHaveLength(1))
+  expect(button('Send message')!.disabled).toBe(false)
+  await act(async () => button('Send message')!.click())
+  expect(s.sent).toEqual([{ text: '', mentions: [], fileIds: ['f1'] }])
+})
+
+it('inserts inline chips for pasted and dropped files in text, and removes one through its chip', async () => {
+  const s = setup()
+  await s.mount()
+  await type('Read')
+  await paste([new File(['first'], 'a.txt', { type: 'text/plain' })])
+  input().setSelectionRange(input().value.length, input().value.length)
+  await drop(input(), [new File(['second'], 'b.txt', { type: 'text/plain' })])
+  await until(() => expect(s.files.ready(BOX)).toHaveLength(2))
+  expect(sentText(draftText(currentDraft(s.store)))).toBe('Read a.txt b.txt')
+  await act(async () => button('Remove a.txt')!.click())
+  expect(s.gone).toEqual(['f1'])
+  expect(sentText(draftText(currentDraft(s.store)))).toBe('Read b.txt')
+  await act(async () => button('Send message')!.click())
+  expect(s.sent).toEqual([{ text: 'Read b.txt', mentions: [], fileIds: ['f2'] }])
+})
+
+it('keeps other attached files and chips intact when Remove removes a warned file', async () => {
+  const s = setup()
+  await s.mount()
+  await type('Compare')
+  await paste([new File(['x'], 'beach.heic'), new File(['ok'], 'notes.txt', { type: 'text/plain' })])
+  await until(() => expect(s.files.ready(BOX)).toHaveLength(2))
+  await act(async () => button('Remove')!.click())
+  expect(s.files.ready(BOX)).toMatchObject([{ name: 'notes.txt', fileId: 'f2' }])
+  expect(s.gone).toEqual(['f1'])
+  expect(sentText(draftText(currentDraft(s.store)))).toBe('Compare notes.txt')
+})
+
+it('blocks Send when staging fails and recovers when Try again succeeds', async () => {
+  const s = setup()
+  await s.mount()
+  s.fail.set('groups.files.write', 'storage_unavailable')
+  await drop(composer(), [new File(['report'], 'report.txt', { type: 'text/plain' })])
+  await until(() => expect(s.files.list(BOX)[0]?.state).toBe('failed'))
+  expect(s.gone).toEqual(['f1'])
+  expect(host.querySelector('.composer-notice[data-tone="error"]')?.textContent).toContain(
+    'There was no room on this computer for report.txt.'
+  )
+  expect(button('Send message')!.disabled).toBe(true)
+  await act(async () => button('Try again')!.click())
+  await until(() => expect(s.files.ready(BOX)).toMatchObject([{ fileId: 'f2' }]))
+  expect(host.querySelector('.composer-notice[data-tone="error"]')).toBeNull()
+  expect(button('Send message')!.disabled).toBe(false)
+  await act(async () => button('Send message')!.click())
+  expect(s.sent).toEqual([{ text: '', mentions: [], fileIds: ['f2'] }])
+})
 
 it('removes the inline chip and keeps mention offsets when Remove removes a warned file', async () => {
   const s = setup()
