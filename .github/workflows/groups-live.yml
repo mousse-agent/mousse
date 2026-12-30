@@ -56,6 +56,10 @@ on:
 permissions:
   contents: read
 
+# Throwaway branch only (i503): the Groups client stays at the pinned commit, the server is built from this one.
+env:
+  SERVER_SPACES: 0cd84e3b4ac540acae03102974b30187f65525b9a76094b2f730c7fd4e6b2c94
+
 concurrency:
   group: groups-live-${{ github.ref }}
   cancel-in-progress: true
@@ -131,7 +135,15 @@ jobs:
           (npm ci && npm run build) > "$RUNNER_TEMP/app-build.log" 2>&1 & app=$!
           node scripts/build-spaces-client.mjs --require
           cd native/spaces-client/source/mousse-spaces
+          client=$(git rev-parse HEAD)
+          test "$client" = "$(cat ../../../../native/spaces-client/SPACES_COMMIT)"
+          git fetch --quiet origin "$SERVER_SPACES"
+          git checkout --quiet --detach "$SERVER_SPACES"
+          test "$(git rev-parse HEAD)" = "$SERVER_SPACES"
+          grep -q dc7b0ee5076c1ff6cf005f1d1706a75e6bae400d README.md
           cargo build --release --locked --target x86_64-unknown-linux-gnu -p mousse-spaces
+          git checkout --quiet --detach "$client"
+          echo "Groups client $client (staged), server $SERVER_SPACES" | tee -a "$GITHUB_STEP_SUMMARY"
           sha256sum "$CARGO_TARGET_DIR"/x86_64-unknown-linux-gnu/release/{mousse-spaces,mousse-spaces-client}
           wait "$app" || { cat "$RUNNER_TEMP/app-build.log"; echo '::error::the app was not built'; exit 1; }
       - name: Check the staged Groups client v2 contract
@@ -199,7 +211,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
   bot-startup:
-    if: github.event_name == 'workflow_dispatch' && inputs.bot_startup
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.bot_startup)
     name: Personal bot startup, reply and recovery
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -240,7 +252,15 @@ jobs:
           (npm ci && npm run build) > "$RUNNER_TEMP/app-build.log" 2>&1 & app=$!
           node scripts/build-spaces-client.mjs --require
           cd native/spaces-client/source/mousse-spaces
+          client=$(git rev-parse HEAD)
+          test "$client" = "$(cat ../../../../native/spaces-client/SPACES_COMMIT)"
+          git fetch --quiet origin "$SERVER_SPACES"
+          git checkout --quiet --detach "$SERVER_SPACES"
+          test "$(git rev-parse HEAD)" = "$SERVER_SPACES"
+          grep -q dc7b0ee5076c1ff6cf005f1d1706a75e6bae400d README.md
           cargo build --release --locked --target x86_64-unknown-linux-gnu -p mousse-spaces
+          git checkout --quiet --detach "$client"
+          echo "Groups client $client (staged), server $SERVER_SPACES" | tee -a "$GITHUB_STEP_SUMMARY"
           sha256sum "$CARGO_TARGET_DIR"/x86_64-unknown-linux-gnu/release/{mousse-spaces,mousse-spaces-client}
           wait "$app" || { cat "$RUNNER_TEMP/app-build.log"; echo '::error::the app was not built'; exit 1; }
       - name: Install what the app needs
