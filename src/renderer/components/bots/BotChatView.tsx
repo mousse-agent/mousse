@@ -84,7 +84,7 @@ import { NeedsYouStore, plainAnswerOf, settledQuestionLine } from './needsYouSlo
 import { botGroupTime, placeMessages } from './messageGroups'
 import { carriedTaggable, tagDeliveryMark } from './botChatShape'
 import type { BotTagDelivery } from '../../../shared/bots/personal/botOutbox'
-import { awayGroup, awayLine, botDoingLine, botExchanges, chatRows, moreText, savedMemory, stepText, threadSenderOf, watcherInSteps, withNotes, type BotAwaySpan, type BotChatRow, type BotExchange, type OwnerMarks } from './botChatShape'
+import { botDoingLine, botExchanges, chatRows, moreText, nextAloud, quietLine, savedMemory, stepText, threadSenderOf, watcherInSteps, withNotes, type AskedAloud, type BotChatRow, type BotExchange, type OwnerMarks } from './botChatShape'
 import { summaryPresence, type BotPresenceLead } from '../../../shared/bots/personal/presence'
 import { BOT_CHAT_WINDOW_STEP, rowIndex, rowKey, windowStart } from './botChatWindow'
 import { jumpToMessage } from './botMessageJump'
@@ -522,7 +522,7 @@ function DeliveryMark({ delivery }: { delivery: BotTagDelivery }) {
 
 /** A bot message uses only the bot's id, name and look, so a change of its state does not render it again. */
 const sameBotMessage = (a: BotMessageProps, b: BotMessageProps) => a.message === b.message && a.asked === b.asked && a.onAction === b.onAction &&
-  a.quote === b.quote && a.starts === b.starts && a.time === b.time && a.onReply === b.onReply && a.onApplet === b.onApplet && a.settled === b.settled && a.onRetry === b.onRetry &&
+  a.quote === b.quote && a.quiet === b.quiet && a.starts === b.starts && a.time === b.time && a.onReply === b.onReply && a.onApplet === b.onApplet && a.settled === b.settled && a.onRetry === b.onRetry &&
   a.bot.id === b.bot.id && a.bot.name === b.bot.name && a.live === b.live && a.follow === b.follow &&
   a.expanded === b.expanded && a.onToggleExpand === b.onToggleExpand &&
   (a.hiddenWatchers === b.hiddenWatchers || !a.message.cards?.some((card) => watcherInSteps(card, a.hiddenWatchers) !== watcherInSteps(card, b.hiddenWatchers))) &&
@@ -530,13 +530,13 @@ const sameBotMessage = (a: BotMessageProps, b: BotMessageProps) => a.message ===
 
 /**
  * `quote`: show the message this one answers (it is not the one right above). `starts`: the first of its group, with the group's space
- * above it. `time`: shows its time (the last of a run in one minute does). `asked`: the message it answers, when loaded. `onApplet`: opens one of its applets beside
+ * above it. `quiet`: the chat's quiet line (`quietLine`), its words with no bubble. `time`: shows its time (the last of a run in one minute does). `asked`: the message it answers, when loaded. `onApplet`: opens one of its applets beside
  * the chat. `live`: the chat's turn, not posted yet: its typing dots, then its reply as it is written (`BotTurnBody`); its
  * message, once posted, is drawn in this same bubble (`useReplyKeys`, `useWorkBubble`). `inPlace`: it takes the place
  * of the live bubble before it, at its full height from the start. `follow`: keeps the chat's end
  * in view as the bubble grows, given the bubble's message so a tall one stops at its start.
  */
-interface BotMessageProps { bot: BotSummary; message: BotChatMessage; onAction(action: NonNullable<BotError['action']>): void; settled?: boolean; quote: boolean; starts: boolean; time: boolean; onReply(message: BotChatMessage, questionId?: string): void; asked?: BotChatMessage; hiddenWatchers?: ReadonlySet<string>; onApplet(applet: BotOpenApplet): void; live?: BotLive; inPlace?: boolean; follow?: (article: HTMLElement | null) => void; onRetry?: () => void; expanded?: boolean; onToggleExpand?(id: string, expanded: boolean): void }
+interface BotMessageProps { bot: BotSummary; message: BotChatMessage; onAction(action: NonNullable<BotError['action']>): void; settled?: boolean; quote: boolean; quiet?: boolean; starts: boolean; time: boolean; onReply(message: BotChatMessage, questionId?: string): void; asked?: BotChatMessage; hiddenWatchers?: ReadonlySet<string>; onApplet(applet: BotOpenApplet): void; live?: BotLive; inPlace?: boolean; follow?: (article: HTMLElement | null) => void; onRetry?: () => void; expanded?: boolean; onToggleExpand?(id: string, expanded: boolean): void }
 
 /** Who wrote a message, for its groups: the owner, the bot, or another of the owner's bots that sent it a message. */
 function senderOf(message: BotChatMessage): string {
@@ -590,7 +590,7 @@ function ownWords(row: BotChatMessage, answering: boolean): BotChatMessage {
  * the owner's bots sent it reads as in a group chat: that bot's face beside the bubble, its name on top, its colour.
  */
 const BotMessage = memo(
-function BotMessage({ bot, message: row, onAction, settled, quote, starts, time, onReply, asked, hiddenWatchers, onApplet, live, inPlace = false, follow, onRetry, expanded, onToggleExpand }: BotMessageProps) {
+function BotMessage({ bot, message: row, onAction, settled, quote, quiet, starts, time, onReply, asked, hiddenWatchers, onApplet, live, inPlace = false, follow, onRetry, expanded, onToggleExpand }: BotMessageProps) {
   const store = useBotsStore.getState
   // A bubble that was the chat's live turn eases to each new size: a line that wraps, then its posted message's foot.
   const wasLive = useRef(false)
@@ -721,7 +721,7 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
       </span>
     </span>}
   </div>
-  return <article ref={article} className={`chat-participant-message from-agent bot-message${from ? ' is-from-bot' : ''}${starts ? ' is-group-start' : ''}${reacted ? ' is-react-quiet' : ''}${message.reaction ? ' has-reaction' : ''}${menuOpen ? ' is-menu-open' : ''}${live ? ' bot-turn' : wasLive.current ? ' was-live' : ''}`} {...(live ? {} : { 'data-message-id': message.id, 'data-turn-key': message.id })}
+  return <article ref={article} className={`chat-participant-message from-agent bot-message${from ? ' is-from-bot' : ''}${quiet ? ' is-quiet' : ''}${starts ? ' is-group-start' : ''}${reacted ? ' is-react-quiet' : ''}${message.reaction ? ' has-reaction' : ''}${menuOpen ? ' is-menu-open' : ''}${live ? ' bot-turn' : wasLive.current ? ' was-live' : ''}`} {...(live ? {} : { 'data-message-id': message.id, 'data-turn-key': message.id })}
     style={from ? { '--from-colour': BOT_COLOUR_HEX[normalizeBotLook(sender?.look).colour] } as CSSProperties : undefined}
     onMouseEnter={clampTools} onFocus={clampTools} onMouseLeave={reacted ? () => setReacted(false) : undefined}>
     {/* As in a group chat: the sender's face at the foot of its bubble. */}
@@ -789,11 +789,11 @@ function BotExchangeLine({ exchange, open, onToggle, chatBot, remote }: { exchan
   </p>
 }
 
-/** One update in "While you were away" (`awayGroup`): its opening line, which opens its message under it and folds it again. */
-function BotAwayItem({ message, open, onToggle }: { message: BotChatMessage; open: boolean; onToggle(id: string): void }) {
-  return <p className="bot-away-item">
-    <button type="button" aria-expanded={open} onClick={() => onToggle(message.id)}>
-      <span>{awayLine(message)}</span>
+/** The opening line of a message the chat shows as a quiet line (`quietLine`): it opens the message under it and folds it again. */
+function BotQuietLine({ id, line, open, onToggle }: { id: string; line: string; open: boolean; onToggle(id: string): void }) {
+  return <p className="bot-quiet-line">
+    <button type="button" aria-expanded={open} onClick={() => onToggle(id)}>
+      <span>{line}</span>
       <ChevronRight size={12} className="bot-exchange-chevron" aria-hidden />
     </button>
   </p>
@@ -1499,19 +1499,9 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   const turn = chatLead?.activationId
   const status = useBotsStore((s) => (turn ? s.statuses[turn] : undefined))
   const lastSeq = messages.at(-1)?.seq
-  // What came while the owner was away (`awayGroup`): the bot's messages still unread when they came back to this chat
-  // (it opened, or the window came back into view), noted just before they are marked read, and kept while it shows.
-  const [awayAt, setAwayAt] = useState<{ botId: string; span: BotAwaySpan } | undefined>(undefined)
-  const awaySpan = awayAt?.botId === bot.id ? awayAt.span : undefined
-  const unreadRef = useRef(bot.unread)
-  unreadRef.current = bot.unread
-  const messagesRef = useRef(messages)
-  messagesRef.current = messages
-  const cameBack = useCallback(() => {
-    const count = unreadRef.current
-    const unread = count >= 2 ? messagesRef.current.filter((message) => message.author === 'bot').slice(-count) : []
-    if (unread.length >= 2) setAwayAt({ botId: bot.id, span: { from: unread[0]!.seq, to: unread.at(-1)!.seq } })
-  }, [bot.id])
+  const waiting = chat?.open ?? EMPTY
+  // The newest thing in sight: the chat's last message, or one that only the list above the message box has.
+  const newestSeq = lastSeq === undefined && !waiting.length ? undefined : Math.max(lastSeq ?? 0, ...waiting.map((message) => message.seq))
   // The bot whose chat shows now, for an older page that arrives after the view moved to another.
   const botIdRef = useRef(bot.id)
   botIdRef.current = bot.id
@@ -1535,21 +1525,18 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     }
     return ids
   }, [bot.watchers, messages])
-  const { rows, marks, awayRun } = useMemo(() => {
+  const { rows, marks } = useMemo(() => {
     const shaped = chatRows(resumeOn ? messages.filter((message) => message.id !== resumeOn) : messages, bot.name, (message) => (message.ask ? askAnswerLine(message.ask, message.kind === 'notice') : undefined), hiddenWatchers)
     const lines = cuts.length ? [...notes, ...cuts.map((cut) => ({ id: cut.id, at: cut.at, text: cut.text, cut: true as const }))].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)) : notes
-    const grouped = awayGroup(withNotes(shaped.rows, lines), awaySpan)
-    return { rows: grouped.rows, marks: shaped.marks, awayRun: grouped.group }
-  }, [messages, resumeOn, bot.name, notes, cuts, hiddenWatchers, awaySpan])
-  // The updates of "While you were away" opened to their message, by message id.
-  const [openAway, setOpenAway] = useState<ReadonlySet<string>>(() => new Set())
-  const toggleAway = useCallback((id: string) => setOpenAway((open) => {
+    return { rows: withNotes(shaped.rows, lines), marks: shaped.marks }
+  }, [messages, resumeOn, bot.name, notes, cuts, hiddenWatchers])
+  // The quiet lines opened to their message, by message id.
+  const [openQuiet, setOpenQuiet] = useState<ReadonlySet<string>>(() => new Set())
+  const toggleQuiet = useCallback((id: string) => setOpenQuiet((open) => {
     const next = new Set(open)
     if (!next.delete(id)) next.add(id)
     return next
   }), [])
-  const awayRunRef = useRef(awayRun)
-  awayRunRef.current = awayRun
   // A bot of another computer sends no change events here: its chips are read again when a chip's line arrives (shared
   // from another window or device) and when its computer is back.
   const shareLines = useMemo(() => rows.map((row) => (row.kind === 'system' ? row.secretShare : undefined)).filter(Boolean).join(' '), [rows])
@@ -1559,7 +1546,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   }, [remote, unreachable, shareLines, refreshShares])
   // The sent rows and the messages on their way, in one run of groups (a quiet line ends a group), with the day lines.
   const shown = useMemo<BotChatRow[]>(() => (pending.length ? [...rows, ...pending.map((message) => ({ kind: 'message' as const, message }))] : rows), [rows, pending])
-  const places = useMemo(() => placeMessages(shown.map((row) => (row.kind === 'message' ? { author: senderOf(row.message), at: row.message.at } : { author: row.cut ? 'bot' : 'system', at: row.at }))), [shown])
+  const places = useMemo(() => placeMessages(shown.map((row) => (row.kind === 'message' ? { author: quietLine(row) ? 'quiet' : senderOf(row.message), at: row.message.at } : { author: row.cut ? 'bot' : 'system', at: row.at }))), [shown])
   // Only the newest rows are drawn (botChatWindow.ts). `from`: the first row drawn while the reader is away from the
   // end; without it, the newest rows. A page asked for at the window's top shows once it arrived (`OLDEST`).
   const [from, setFrom] = useState<string | undefined>(undefined)
@@ -1606,8 +1593,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
       if (index >= 0 && index < startOf(rows, fromRef.current)) setFrom(rowKey(rows[index]!))
       const folded = exchangeAtRef.current.get(index)
       if (folded) setOpenExchanges((open) => (open.has(folded.id) ? open : new Set(open).add(folded.id)))
-      const group = awayRunRef.current
-      if (group && index >= group.start && index < group.end) setOpenAway((open) => (open.has(id) ? open : new Set(open).add(id)))
+      if (rows[index] && quietLine(rows[index]!)?.line) setOpenQuiet((open) => (open.has(id) ? open : new Set(open).add(id)))
     })
     return () => {
       revealers.delete(bot.id)
@@ -1687,16 +1673,16 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     void window.mousse.app.setViewedBot?.(bot.id)?.catch(() => undefined)
     return () => { void window.mousse.app.setViewedBot?.(null)?.catch(() => undefined) }
   }, [bot.id])
-  // The chat opened here, or the owner came back to the window: what they had not read is what came while they were
-  // away, grouped (`cameBack`) before it is marked read. Nothing is read before the chat's first page is.
+  // The chat opened here, or the owner came back to the window: the bot may bring up one thing it kept for them
+  // (`bringUp`). Nothing is read before the chat's first page is.
   const openedFor = useRef<string | undefined>(undefined)
   const loaded = Boolean(chat?.loaded)
   useEffect(() => {
     if (!loaded) return
     const readVisible = (back: boolean): void => {
-      if (lastSeq === undefined || document.visibilityState !== 'visible' || !document.hasFocus()) return
-      if (back) cameBack()
+      if (newestSeq === undefined || document.visibilityState !== 'visible' || !document.hasFocus()) return
       store().markRead(bot.id)
+      if (back) void store().bringUp(bot.id)
     }
     const opened = openedFor.current !== bot.id
     openedFor.current = bot.id
@@ -1709,7 +1695,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
       document.removeEventListener('visibilitychange', back)
     }
     // A computer back from offline is told what was read while it was away.
-  }, [bot.id, lastSeq, store, unreachable, loaded, cameBack])
+  }, [bot.id, newestSeq, store, unreachable, loaded])
 
   // Every scroll of the transcript goes through one controller (useBotTranscriptScroll.ts): it follows the end, or
   // holds the row the reader is looking at through every change above or below it. A message the owner sends from
@@ -1736,7 +1722,20 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   // carries what typed words answer (kept the same object while its message is, so the slot is not told again on every
   // draw).
   const needsYou = useMemo(() => new NeedsYouStore(), [bot.id])
-  const waiting = chat?.open ?? EMPTY
+  // One that came up from the list is what the slot shows.
+  const listed = useRef<{ bot: string; ids: ReadonlySet<string> }>({ bot: bot.id, ids: new Set() })
+  useLayoutEffect(() => {
+    const before = listed.current.bot === bot.id ? listed.current.ids : new Set<string>()
+    const up = waiting.find((message) => !message.waiting && before.has(message.id))
+    if (up) needsYou.markShown(`question:${up.id}`)
+    listed.current = { bot: bot.id, ids: new Set(waiting.filter((message) => message.waiting).map((message) => message.id)) }
+  }, [bot.id, waiting, needsYou])
+  // Shows a message that waits on the owner: one only the list has comes into the chat first.
+  const showWaiting = useCallback((message: BotChatMessage) => {
+    void (message.waiting ? store().bringUp(bot.id, message.id) : Promise.resolve()).then(() => {
+      if (store().chats[bot.id]?.messages.some((other) => other.id === message.id) || !message.waiting) void showMessage(bot.id, message.id)
+    })
+  }, [bot.id, store])
   const card = useMemo(() => chatCard(waiting, messages), [waiting, messages])
   const plainAnswers = useMemo(() => new Map(waiting.flatMap((message) => { const answer = plainAnswerOf(message); return answer ? [[message.id, answer] as const] : [] })), [waiting])
   // Retry sits on the newest failed chat turn only, while nothing the owner wrote came after it.
@@ -1936,6 +1935,17 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     target: async () => (await import('../../voice/botVoiceTarget')).createBotVoiceTarget(bot.id)
   }), [bot.id, store])
   const [voiceState, setVoiceState] = useState<VoiceSessionState | null>(null)
+  // What it asks of its own accord as they talk is said, as anything else it says.
+  const talking = voiceState !== null && voiceState !== 'ended'
+  const askedAloud = useRef<AskedAloud | undefined>(undefined)
+  useEffect(() => {
+    if (!talking) { askedAloud.current = undefined; return }
+    askedAloud.current ??= { before: new Set(waiting.map((message) => message.id)) }
+    const next = nextAloud(askedAloud.current, waiting)
+    if (!next) return
+    askedAloud.current.said = next
+    void store().bringUp(bot.id, next)
+  }, [talking, waiting, bot.id, store])
   const faceState: BotFaceState = voiceFaceState(voiceState) ?? botFaceState(bot, happy)
 
   // Where each video, sound and PDF first shows among the loaded messages: a later message showing it again links there.
@@ -2014,16 +2024,11 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
             ? <Fragment>{day}<BotExchangeLine exchange={exchange} open={exchangeOpen} onToggle={toggleExchange} chatBot={bot.id} remote={remote} /></Fragment>
             : day
           if (exchange && !exchangeOpen) return lead && <Fragment key={key}>{lead}{null}</Fragment>
-          // An update in "While you were away": its line (under the view's own line, on its first row drawn), and its
-          // message only while it is open.
-          const inAway = Boolean(awayRun && index >= awayRun.start && index < awayRun.end)
-          const awayOpen = inAway && openAway.has(message.id)
-          const heading = <Fragment>
-            {lead}
-            {inAway && (index === awayRun!.start || index === start) && <p className="bot-system-line bot-away-line"><span>While you were away</span></p>}
-            {inAway && <BotAwayItem message={message} open={awayOpen} onToggle={toggleAway} />}
-          </Fragment>
-          if (inAway && !awayOpen) return <Fragment key={key}>{heading}{null}</Fragment>
+          // What the bot said of its own accord is one quiet line; one that says more opens its message under it.
+          const quiet = quietLine(row)
+          const quietOpen = openQuiet.has(message.id)
+          const heading = quiet?.line ? <Fragment>{lead}<BotQuietLine id={message.id} line={quiet.line} open={quietOpen} onToggle={toggleQuiet} /></Fragment> : lead
+          if (quiet?.line && !quietOpen) return <Fragment key={key}>{heading}{null}</Fragment>
           // The owner's first message under the bot's words starts a group, and the message before them keeps its time;
           // both stay so when the words go, or the chat would move once more.
           if (index === wordsAt || index === wordsAt - 1) apart.current.set(sentKey(row), index === wordsAt)
@@ -2038,7 +2043,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
             {heading}
             {message.author === 'owner'
               ? <OwnerMessage botId={bot.id} message={message} pending={sending} unsent={sending && unsent[message.id] === true} onRetrySend={retrySend} botName={bot.name} quote={quote} asked={message.replyTo ? byId.get(message.replyTo.id) : undefined} starts={starts} time={time} waits={!sending && waitsForCard(message, card)} marks={(marks ?? NO_MARKS).get(message.id)} delivery={deliveries.get(message.id)} onReply={sending || unreachable ? undefined : reply} expanded={isExpanded(message)} onToggleExpand={setMessageExpanded} />
-              : <BotMessage bot={bot} message={message} onAction={act} settled={message.error?.action?.kind === 'resume' && message.id !== resumeOn} quote={quote} starts={starts} time={time} onReply={reply} onApplet={openApplet}
+              : <BotMessage bot={bot} message={message} onAction={act} settled={message.error?.action?.kind === 'resume' && message.id !== resumeOn} quote={quote} quiet={quiet !== undefined && !quiet.line} starts={starts} time={time} onReply={reply} onApplet={openApplet}
                 asked={message.replyTo ? byId.get(message.replyTo.id) : undefined} hiddenWatchers={hiddenWatchers} onRetry={message.id === retryOn ? retry : undefined} expanded={isExpanded(message)} onToggleExpand={setMessageExpanded} {...(replyKeys.keys.has(message.id) || work.keys.has(message.id) ? { follow: followEnd } : {})} />}
           </Fragment>
         // The chat turn's bubble, then the work's: a quick chat reply posts in its place above work that still goes on.
@@ -2079,14 +2084,14 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
         {!unreachable && <>
           {waiting.map((message) => <Fragment key={message.id}>
             <NeedsYouQuestions bot={bot} message={message} {...(plainAnswers.get(message.id) ? { answer: plainAnswers.get(message.id)! } : {})}
-              onShow={() => void showMessage(bot.id, message.id)} onOther={(questionId) => reply(message, questionId)} />
-            <NeedsYouAsk bot={bot} message={message} onShow={() => void showMessage(bot.id, message.id)} />
-            <NeedsYouAction bot={bot} message={message} onShow={() => void showMessage(bot.id, message.id)} />
-            <NeedsYouBrowser bot={bot} message={message} onShow={() => void showMessage(bot.id, message.id)} />
+              onShow={() => showWaiting(message)} onOther={(questionId) => reply(message, questionId)} />
+            <NeedsYouAsk bot={bot} message={message} onShow={() => showWaiting(message)} />
+            <NeedsYouAction bot={bot} message={message} onShow={() => showWaiting(message)} />
+            <NeedsYouBrowser bot={bot} message={message} onShow={() => showWaiting(message)} />
           </Fragment>)}
           {!!bot.threads?.length && <BotThreadApprovals key={bot.id} botId={bot.id} threads={bot.threads} />}
           <BotSecretRequests homeThreadId={bot.homeThreadId} botName={bot.name} {...(remote ? { elsewhere: { botId: bot.id, ...(bot.lives ? { computer: bot.lives.name } : {}) } } : {})} />
-          {!remote && <ComputerUseSetupCard threadId={bot.homeThreadId} wrap={(card) => <NeedsYouItem itemKey="computer-use">{card}</NeedsYouItem>} />}
+          {!remote && <ComputerUseSetupCard threadId={bot.homeThreadId} wrap={(card) => <NeedsYouItem itemKey="computer-use" line="Computer use to set up">{card}</NeedsYouItem>} />}
           {/* Answered here for a bot on another computer too: that computer takes it as this person's (#2045). */}
           <BotChainHoldNotice botId={bot.id} botName={bot.name} hold={bot.chainHold} />
           <BotNeedsYouSlot />

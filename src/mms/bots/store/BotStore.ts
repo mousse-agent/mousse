@@ -622,6 +622,16 @@ ALTER TABLE bot_reminders DROP COLUMN device_json;
 ALTER TABLE bot_owner_asks DROP COLUMN permission_limit;
 ALTER TABLE bot_owner_ask_launches DROP COLUMN device_json;
 `
+  },
+  {
+    // What the bot asks of its own accord waits on the list above the message box instead of posting
+    // (docs/plans/bot-asks-one-thing.md). 1: not brought up in the chat yet. It hides the message only while a question
+    // on it is open (`SHOWN_MESSAGE`), so nothing has to clear it when the question closes some other way.
+    version: 32,
+    sql: `
+ALTER TABLE bot_messages ADD COLUMN waiting INTEGER NOT NULL DEFAULT 0 CHECK(waiting IN (0, 1));
+CREATE INDEX bot_messages_waiting ON bot_messages(bot_id, seq) WHERE waiting = 1;
+`
   }
 ]
 
@@ -797,6 +807,8 @@ export interface BotMessageRow {
   toldAt?: string | null
   /** Held while the owner types (v26): not in the chat yet; how it is told once it posts, `quiet` for not at all. */
   held?: 'now' | 'soon' | 'later' | 'quiet'
+  /** Not brought up in the chat yet (v32): while a question on it is open, only the list above the message box has it. */
+  waiting?: true
   /** It was said in voice chat (v30). Dictated text never carries it. */
   spoken?: true
   /** How long the bot worked for it (`WORKED_MS`). Only on a row `message` or `messages` read; absent when unknown. */
@@ -963,6 +975,7 @@ function messageOf(row: Row): BotMessageRow {
     tellAt: str(row.tell_at),
     toldAt: str(row.told_at),
     ...(str(row.held) ? { held: row.held as NonNullable<BotMessageRow['held']> } : {}),
+    ...(row.waiting === 1 ? { waiting: true as const } : {}),
     ...(str(row.owner_reaction) && str(row.owner_reaction_at) ? { ownerReaction: { emoji: row.owner_reaction as string, at: row.owner_reaction_at as string } } : {}),
     ...(str(row.question_id) ? { questionId: row.question_id as string } : {}),
     ...(cardsOf(row.cards_json) ? { cards: cardsOf(row.cards_json)! } : {}),
@@ -1358,13 +1371,17 @@ const isApart = (value: object): boolean => (value as { wordsApart?: unknown }).
 export const NOT_OF_GROUP = String.raw`id NOT LIKE 'bm\_botmsg\_group-%' ESCAPE '\'
   AND NOT EXISTS (SELECT 1 FROM bot_activations mention WHERE mention.id = bot_messages.activation_id AND mention.idempotency_key LIKE 'botmsg:group-%')`
 
+/** The chat rows only the list above the message box has: not brought up yet (`waiting`), with a question still open. */
+const LISTED_MESSAGE = `(waiting = 1 AND EXISTS (SELECT 1 FROM bot_questions asked WHERE asked.message_id = bot_messages.id AND asked.status = 'open'))`
+
 /**
  * The chat rows the owner sees: every one but an event's line (`outOfSightRow`): a thread's message to the bot, kept
  * for its guard, and the lines older versions posted for a wake-up or a thread's notice. Those events are the bot's to
  * act on, not the owner's to read; only what the bot says shows. A message held while the owner types (`held`) shows
- * once it posts. What a chat Group's turn was asked and said stays in that Group (`NOT_OF_GROUP`).
+ * once it posts. What a chat Group's turn was asked and said stays in that Group (`NOT_OF_GROUP`). One that asks
+ * something of the bot's own accord is on the list above the message box until it is brought up (`LISTED_MESSAGE`).
  */
-const SHOWN_MESSAGE = String.raw`NOT (kind = 'notice' AND id LIKE 'bm\_wake\_%' ESCAPE '\') AND held IS NULL AND ${NOT_OF_GROUP}`
+const SHOWN_MESSAGE = String.raw`NOT (kind = 'notice' AND id LIKE 'bm\_wake\_%' ESCAPE '\') AND held IS NULL AND NOT ${LISTED_MESSAGE} AND ${NOT_OF_GROUP}`
 
 /** Whether a chat row is one the owner never sees (`SHOWN_MESSAGE`): a notice whose id starts `bm_wake_`. */
 export function outOfSightRow(kind: string, id: string): boolean {
@@ -3260,7 +3277,17 @@ export class BotStore {
     return rows.map((row) => this.messageOf(row)).reverse()
   }
 
-  /** All owner-visible messages of `botId`, oldest first. */
+  /** The messages of `botId` only its list has (`LISTED_MESSAGE`), oldest first. */
+  listedMessages(botId: string): BotMessageRow[] {
+    return this.all(`SELECT * FROM bot_messages INDEXED BY bot_messages_waiting WHERE bot_id = ? AND ${LISTED_MESSAGE} ORDER BY seq`, botId).map((row) => this.messageOf(row))
+  }
+
+  /** Message `id` of the bot's chat, when its owner sees it there (`SHOWN_MESSAGE`). */
+  shownMessage(botId: string, id: string): BotMessageRow | undefined {
+    const row = this.get(`SELECT * FROM bot_messages WHERE id = ? AND bot_id = ? AND ${SHOWN_MESSAGE}`, id, botId)
+    return row && this.messageOf(row)
+  }
+
   /** The messages held while the owner types (`held`), of one bot or of every bot, oldest first. */
   heldMessages(botId?: string): BotMessageRow[] {
     return (botId === undefined
@@ -3275,14 +3302,29 @@ export class BotStore {
    * from before a clear never covers a row that comes after it.
    */
   postHeldMessage(id: string, at: string): void {
-    const seq = Number(this.get(`SELECT MAX(COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'bot_messages'), 0),
-      COALESCE((SELECT MAX(seq) FROM bot_messages), 0)) + 1 AS seq`)!.seq)
-    if (!this.run(`UPDATE bot_messages SET seq = ?, at = ?,
+    this.atEnd((seq) => this.run(`UPDATE bot_messages SET seq = ?, at = ?,
       tell = CASE held WHEN 'quiet' THEN NULL ELSE held END, tell_at = CASE held WHEN 'quiet' THEN NULL ELSE ? END, held = NULL
-      WHERE id = ? AND held IS NOT NULL`, seq, at, at, id)) return
-    this.run("UPDATE sqlite_sequence SET seq = ? WHERE name = 'bot_messages' AND seq < ?", seq, seq)
+      WHERE id = ? AND held IS NOT NULL`, seq, at, at, id))
   }
 
+  /**
+   * A waiting message comes into the chat (`BotChatProjection.bringUp`): it moves to its end, as the bot says it now. Its
+   * owner is there, so nothing more is told of it. False when it was not waiting.
+   */
+  bringUpMessage(id: string, at: string): boolean {
+    return this.atEnd((seq) => this.run('UPDATE bot_messages SET seq = ?, at = ?, waiting = 0, tell = NULL, tell_at = NULL WHERE id = ? AND waiting = 1', seq, at, id))
+  }
+
+  /** Runs `move` with the next `seq`, which counts as handed out once a row took it. */
+  private atEnd(move: (seq: number) => number): boolean {
+    const seq = Number(this.get(`SELECT MAX(COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'bot_messages'), 0),
+      COALESCE((SELECT MAX(seq) FROM bot_messages), 0)) + 1 AS seq`)!.seq)
+    if (!move(seq)) return false
+    this.run("UPDATE sqlite_sequence SET seq = ? WHERE name = 'bot_messages' AND seq < ?", seq, seq)
+    return true
+  }
+
+  /** All owner-visible messages of `botId`, oldest first. */
   allShownMessages(botId: string): BotMessageRow[] {
     return this.all(`SELECT * FROM bot_messages WHERE bot_id = ? AND ${SHOWN_MESSAGE} ORDER BY seq ASC`, botId).map((row) => this.messageOf(row))
   }
@@ -3347,9 +3389,9 @@ export class BotStore {
     return row ? this.messageOf(row) : undefined
   }
 
-  /** The bot's messages after the owner's read marker. */
+  /** The bot's messages after the owner's read marker, with those only its list has (`LISTED_MESSAGE`). */
   unread(botId: string, readSeq: number): number {
-    return Number(this.get(`SELECT COUNT(*) AS n FROM bot_messages WHERE bot_id = ? AND author = 'bot' AND seq > ? AND ${SHOWN_MESSAGE}`, botId, readSeq)?.n ?? 0)
+    return Number(this.get(`SELECT COUNT(*) AS n FROM bot_messages WHERE bot_id = ? AND author = 'bot' AND seq > ? AND (${SHOWN_MESSAGE} OR (${LISTED_MESSAGE} AND held IS NULL))`, botId, readSeq)?.n ?? 0)
   }
 
   /** The 30-day purge: every row of a bot's asks, activations (with their dispatches, counts and spend), grants and context generations. */
