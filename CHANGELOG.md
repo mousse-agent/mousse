@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- When your speakers drop out while a reply is read aloud, it now goes on where it stopped once they are back. Before, the reply stayed silent and never ended.
 - Messages in Groups now run across the whole channel, with a round picture, the name and the time above them. Groups have a round picture in the sidebar too, and each person keeps one color everywhere.
 - You can now manage the extensions of your other computers from the Extensions page, when they allow this one Full control. Pick a computer at the top, change an extension's settings and accounts there, or install one on several computers at once.
 - "Model changed" now shows above "Working", right under your message, instead of below it.
