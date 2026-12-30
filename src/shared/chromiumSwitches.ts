@@ -58,8 +58,9 @@ export function addFieldTrial(commandLine: SwitchCommandLine, trial: string, gro
 /**
  * The echo canceller's faster way to see that there is no echo, as with headphones (WebRTC `modules/audio_processing/aec3/
  * transparent_mode.cc`; off by default in Chromium 152). Until it sees that, it takes the person's voice for the echo of the
- * reply. By default that lasts for about the first reply of a voice chat: it cut most of the first 0.6 s of what the person
- * said over it, so that it was heard late or not at all. Over loudspeakers it cancels as before.
+ * reply. By default that lasts for about the first reply of a voice chat: what the person said over it was cut so much that
+ * it was heard late or not at all. With this trial it sees it once the reply has played for about 1.6 s; what is said over
+ * an earlier part is still cut. Over loudspeakers it cancels as before.
  * An unknown name is ignored: should WebRTC drop it, the first reply is as hard to interrupt as it was.
  */
 export const HEADPHONES_SEEN_SOONER_TRIAL = 'WebRTC-Aec3TransparentModeHmm'
