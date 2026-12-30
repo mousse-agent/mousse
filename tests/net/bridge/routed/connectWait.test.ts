@@ -191,3 +191,159 @@ describe('a call on its way to a pairing that is gone', () => {
     })
   })
 })
+
+/** What this computer asks the other one first, over connections of which each may go before it answers. */
+function replaced(goes: readonly (boolean | 'refuses')[], after: ComputerStatusKind = 'online', pairingEnded = false) {
+  const asked: string[] = []
+  const sessions = goes.map((gone, n) => {
+    let state = 'open'
+    return {
+      state: () => state,
+      rpc: async (method: string) => {
+        asked.push(`${n}:${method}`)
+        if (method !== 'net.info') return { ok: true, result: { pullRequests: [] } }
+        if (!gone) return { routed: versions }
+        if (gone === 'refuses') throw new NetError('rate_limited')
+        state = 'closed'
+        current++
+        if (after !== 'online') kind = after
+        throw new NetError('peer_offline')
+      }
+    }
+  })
+  let current = 0
+  let waits = 0
+  let kind: ComputerStatusKind = 'online'
+  const routed = new RoutedClient({
+    session: () => sessions[Math.min(current, sessions.length - 1)] as never,
+    status: () => statusOf(kind),
+    changed: () => {
+      waits++
+      return new Promise<void>(() => {})
+    },
+    ...(pairingEnded ? { gone: () => 'ended' as const } : {}),
+    computer: () => ({ node, name: 'ANIMATRIX' }),
+    signal: new AbortController().signal
+  })
+  return { asked, waits: () => waits, call: (signal?: AbortSignal) => routed.call(node, 'pullRequests.list', { projectId: 'p1' }, signal ? { signal } : {}) }
+}
+
+describe('a connection that is replaced before anything of the call was sent', () => {
+  it('goes on over the one that stays, and sends the call once', async () => {
+    const c = replaced([true, false])
+    await expect(c.call()).resolves.toMatchObject({ pullRequests: [] })
+    expect(c.asked.map((one) => one.split(':')[0])).toEqual(['0', '1', '1'])
+    expect(c.asked.filter((one) => !one.endsWith('net.info'))).toHaveLength(1)
+  })
+
+  it('is offline when the computer is really away, and sends nothing', async () => {
+    const c = replaced([true, false], 'offline')
+    expect(await failure(c.call())).toMatchObject({ code: 'computer_offline' })
+    expect(c.asked).toEqual(['0:net.info'])
+  })
+
+  it('says what the connection that stays answered, not that the computer is offline', async () => {
+    expect(await failure(replaced([true, 'refuses']).call())).toMatchObject({ code: 'rate_limited' })
+  })
+
+  it('says that the pairing ended when that is why, and does not ask again', async () => {
+    const c = replaced([true, false], 'online', true)
+    expect(await failure(c.call())).toMatchObject({ code: 'computer_offline', message: expect.stringContaining('The pairing with ANIMATRIX ended') })
+    expect(c.asked).toEqual(['0:net.info'])
+  })
+
+  it('sends nothing once the caller gave up while the computers connect again', async () => {
+    const c = replaced([true, false], 'connecting')
+    const gaveUp = new AbortController()
+    const call = failure(c.call(gaveUp.signal))
+    await vi.waitFor(() => expect(c.waits()).toBe(1))
+    gaveUp.abort()
+    expect(await call).toMatchObject({ code: 'cancelled' })
+    expect(c.asked).toEqual(['0:net.info'])
+  })
+
+  it('ends at once when the caller gives up during the second question, and sends nothing when its answer comes late', async () => {
+    const asked: string[] = []
+    let answer = (_info: object) => {}
+    const late = new Promise<object>((resolve) => { answer = resolve })
+    let lookups = 0
+    let first = 'open'
+    const lost = {
+      state: () => first,
+      rpc: async (method: string) => {
+        asked.push(`lost:${method}`)
+        first = 'closed'
+        throw new NetError('peer_offline')
+      }
+    }
+    const kept = {
+      state: () => 'open',
+      rpc: (method: string) => {
+        asked.push(`kept:${method}`)
+        return method === 'net.info' ? late : Promise.resolve({ ok: true, result: { pullRequests: [] } })
+      }
+    }
+    const routed = new RoutedClient({
+      session: () => (++lookups === 1 ? lost : kept) as never,
+      // Once the call has the connection that stays, any other look for one would wait here for good.
+      status: () => statusOf(lookups < 2 ? 'online' : 'connecting'),
+      changed: () => new Promise<void>(() => {}),
+      delay: () => new Promise<void>(() => {}),
+      computer: () => ({ node, name: 'ANIMATRIX' }),
+      signal: new AbortController().signal
+    })
+    const gaveUp = new AbortController()
+    let ended: DomainRpcError | undefined
+    const call = failure(routed.call(node, 'pullRequests.list', { projectId: 'p1' }, { signal: gaveUp.signal })).then((error) => { ended = error })
+    await vi.waitFor(() => expect(asked).toEqual(['lost:net.info', 'kept:net.info']))
+    expect(lookups).toBe(2)
+    gaveUp.abort()
+    // The question still has no answer.
+    await vi.waitFor(() => expect(ended).toMatchObject({ code: 'cancelled' }))
+    answer({ routed: versions })
+    await call
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(asked).toEqual(['lost:net.info', 'kept:net.info'])
+    expect(kept.state()).toBe('open')
+  })
+
+  it('lets one of two callers that wait for the same answer give up, and the other goes on over the same connection', async () => {
+    const asked: string[] = []
+    let answer = (_info: object) => {}
+    const late = new Promise<object>((resolve) => { answer = resolve })
+    const session = {
+      state: () => 'open',
+      rpc: (method: string) => {
+        asked.push(method)
+        return method === 'net.info' ? late : Promise.resolve({ ok: true, result: { pullRequests: [] } })
+      }
+    }
+    const routed = new RoutedClient({
+      session: () => session as never,
+      status: () => statusOf('online'),
+      changed: () => new Promise<void>(() => {}),
+      computer: () => ({ node, name: 'ANIMATRIX' }),
+      signal: new AbortController().signal
+    })
+    const gaveUp = new AbortController()
+    let ended: DomainRpcError | undefined
+    const first = failure(routed.call(node, 'pullRequests.list', { projectId: 'p1' }, { signal: gaveUp.signal })).then((error) => { ended = error })
+    const second = routed.call(node, 'pullRequests.list', { projectId: 'p2' }, { signal: new AbortController().signal })
+    await vi.waitFor(() => expect(asked).toEqual(['net.info']))
+    gaveUp.abort()
+    await vi.waitFor(() => expect(ended).toMatchObject({ code: 'cancelled' }))
+    // One question for both, still waiting for its answer.
+    expect(asked).toEqual(['net.info'])
+    answer({ routed: versions })
+    await expect(second).resolves.toMatchObject({ pullRequests: [] })
+    await first
+    expect(asked.filter((method) => method === 'net.info')).toHaveLength(1)
+    expect(asked).toHaveLength(2)
+  })
+
+  it('tries once only', async () => {
+    const c = replaced([true, true, false])
+    expect(await failure(c.call())).toMatchObject({ code: 'computer_offline' })
+    expect(c.asked).toEqual(['0:net.info', '1:net.info'])
+  })
+})

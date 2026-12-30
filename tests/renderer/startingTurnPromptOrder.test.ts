@@ -61,6 +61,31 @@ describe('a queued message whose turn is starting', () => {
   })
 })
 
+describe('a model change', () => {
+  const prompt = { ...text('u2', 'user', 'Second'), turnId: 'run-2' } as UIMessage
+  const change = { ...text('m2', 'assistant', 'Alpha → Beta'), turnId: 'run-2', metadata: { contextHandoff: { from: { provider: 'local', model: 'alpha' }, to: { provider: 'local', model: 'beta' } } } } as UIMessage
+  const reply = { ...text('a2', 'assistant', 'Reviewed.'), turnId: 'run-2' } as UIMessage
+  const steer = { ...text('u3', 'user', 'Also this'), turnId: 'run-2', metadata: { steered: true } } as UIMessage
+  /** Top to bottom: the prompts, the change and the work lines. */
+  const shown = (messages: UIMessage[], status: 'ready' | 'streaming'): string[] => {
+    act(() => root.render(createElement(MessageList, { messages, status })))
+    const marks = [...host.querySelectorAll<HTMLElement>('[data-prompt-id], .turn-model-switch, .turn-work')]
+    return marks.map((node) => node.dataset.promptId ?? (node.matches('.turn-work') ? 'work' : 'change'))
+  }
+  const before = [text('u1', 'user', 'First'), text('a1', 'assistant', 'Done.')]
+
+  it('shows under its prompt and above the work line, also when it was saved a moment before the prompt', () => {
+    for (const messages of [[...before, prompt, change], [...before, change, prompt]])
+      expect(shown(messages, 'streaming').slice(-3)).toEqual(['u2', 'change', 'work'])
+    for (const messages of [[...before, prompt, change, reply], [...before, change, prompt, reply]])
+      expect(shown(messages, 'ready').filter((mark) => mark !== 'work')).toEqual(['u1', 'u2', 'change'])
+  })
+
+  it('stays when a message was steered in right after it', () => {
+    expect(shown([...before, prompt, change, steer, reply], 'ready').filter((mark) => mark === 'change')).toHaveLength(1)
+  })
+})
+
 describe('a running turn whose prompt is on an earlier page', () => {
   it('shows its rows as the running turn, never as a finished one with an empty Working row under it', () => {
     const run = { runId: 'run-2', startedAt: '2026-12-17T09:00:00.000Z' }

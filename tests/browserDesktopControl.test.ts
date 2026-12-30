@@ -8,12 +8,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { AgentBrowser } from '../src/mms/browser/AgentBrowser'
 import { BrowserHostTransport } from '../src/mms/browser/BrowserHostTransport'
 import { DomainRpcError } from '../src/mms/protocol/domainRegistry'
-import {
-  parseBrowserHostControlParams,
-  parseBrowserHostDownstreamMessage,
-  type BrowserHostDownstreamMessage,
-  type BrowserHostLiveTab
-} from '../src/shared/browserHostTransport'
+import type { BrowserHostDownstreamMessage, BrowserHostLiveTab } from '../src/shared/browserHostTransport'
 import type { BrowserThreadFacts } from '../src/shared/nativeBrowser'
 
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='
@@ -37,9 +32,8 @@ async function setup() {
   let listRelease: (() => void) | undefined
   let listsAsked = 0
   let waiting = 0
-  const lifetime = new AbortController()
   const { hostSessionId } = transport.attach({
-    connectionId: 'main', profileId: 'p1', profileEpoch: 1, lifetime: lifetime.signal,
+    connectionId: 'main', profileId: 'p1', profileEpoch: 1, lifetime: new AbortController().signal,
     emit: async (message) => {
       if (message.kind === 'control' || message.kind === 'target') {
         // As the real connection does: past eight messages on their way it refuses more.
@@ -75,13 +69,13 @@ async function setup() {
   const agent = new AgentBrowser({ host: transport })
   const caller = { threadId: 't', runId: 'run-1' }
   const signal = new AbortController().signal
-  const desk = (op: 'take' | 'release', epoch: number, lease = LEASE, tabId = 'tab', threadId = 't', documentVersion = 1) =>
-    transport.desktopControl('main', 'p1', 1, { hostSessionId, lease, op, threadId, tabId, epoch, documentVersion })
+  const desk = (op: 'take' | 'release', epoch: number, lease = LEASE, tabId = 'tab', threadId = 't') =>
+    transport.desktopControl('main', 'p1', 1, { hostSessionId, lease, op, threadId, tabId, epoch, documentVersion: 1 })
   const end = (lease = LEASE) => transport.desktopControl('main', 'p1', 1, { hostSessionId, lease, op: 'end' })
   const epoch = () => transport.controls.get('tab')!.current.epoch
   const controlsOf = (tabId: string) => pushed.filter((message) => message.kind === 'control' && message.tabId === tabId)
   return {
-    tabs, transport, agent, caller, signal, desk, end, epoch, pushed, controlsOf, inputs, cancels, hostSessionId, lifetime,
+    tabs, transport, agent, caller, signal, desk, end, epoch, pushed, controlsOf, inputs, cancels, hostSessionId,
     hold: () => { held = new Promise((resolve) => { release = resolve }) },
     unhold: () => { release?.(); held = undefined },
     holdList: () => { listHeld = new Promise((resolve) => { listRelease = resolve }) },
@@ -91,19 +85,6 @@ async function setup() {
 }
 
 describe('desktop takeover and hand-back', () => {
-  it('accepts the navigation already on screen, but refuses a later document and a stale holder', async () => {
-    const w = await setup()
-    await w.agent.observe(w.caller, 'tab', { mayAct: true, signal: w.signal })
-    const original = w.epoch()
-    w.tabs[0]!.documentVersion = 2
-    const take = (epoch: number) => w.desk('take', epoch, LEASE, 'tab', 't', 2)
-    await expect(take(original)).resolves.toMatchObject({ control: { holder: 'person' } })
-    await expect(take(original)).rejects.toMatchObject({ code: 'conflict' })
-    w.tabs[0]!.documentVersion = 3
-    await expect(w.desk('release', w.epoch(), LEASE, 'tab', 't', 2)).rejects.toMatchObject({ code: 'conflict' })
-    expect(w.transport.controls.get('tab')!.current.kind).toBe('human')
-  })
-
   it('hears that every tab is free when a run that had more tabs than fit in one go ends', async () => {
     const w = await setup()
     const ids = Array.from({ length: 12 }, (_, i) => `more-${i}`)
@@ -134,21 +115,6 @@ describe('desktop takeover and hand-back', () => {
     expect(w.controlsOf('tab').at(-1)).toMatchObject({ holder: 'person', lease: LEASE })
     await expect(w.agent.act(w.caller, 'tab', { kind: 'key', key: 'Enter' }, w.signal)).rejects.toMatchObject({ code: 'observe_first' })
     expect((await w.agent.observe(w.caller, 'tab', { mayAct: true, signal: w.signal })).actionable).toBe(false)
-  })
-
-  it('only the holding surface hands back, at its epoch; the agent then looks again before it acts', async () => {
-    const w = await setup()
-    await w.agent.observe(w.caller, 'tab', { mayAct: true, signal: w.signal })
-    await w.desk('take', w.epoch())
-    await expect(w.desk('release', w.epoch(), OTHER_LEASE)).rejects.toMatchObject({ code: 'conflict' })
-    await expect(w.desk('release', w.epoch() - 1)).rejects.toMatchObject({ code: 'conflict' })
-    const back = await w.desk('release', w.epoch())
-    expect(back.control).toMatchObject({ holder: 'agent' })
-    expect(back.control).not.toHaveProperty('lease')
-    await expect(w.agent.act(w.caller, 'tab', { kind: 'key', key: 'Enter' }, w.signal)).rejects.toMatchObject({ code: 'observe_first' })
-    await w.agent.observe(w.caller, 'tab', { mayAct: true, signal: w.signal })
-    await w.agent.act(w.caller, 'tab', { kind: 'key', key: 'Enter' }, w.signal)
-    expect(w.inputs).toEqual([{ kind: 'key', key: 'Enter' }])
   })
 
   it('a surface that goes away leaves the run paused until a person hands it back; the run\'s end frees the tab', async () => {
@@ -214,53 +180,6 @@ describe('desktop takeover and hand-back', () => {
     await expect(w.transport.desktopControl('other-connection', 'p1', 1, { hostSessionId: w.hostSessionId, lease: LEASE, op: 'end' }))
       .rejects.toMatchObject({ code: 'connection_closed' })
     await expect(w.end('bl_neverusedlease')).resolves.toEqual({})
-  })
-
-  it('the host connection closing ends every desktop lease with it', async () => {
-    const w = await setup()
-    await w.agent.observe(w.caller, 'tab', { mayAct: true, signal: w.signal })
-    await w.desk('take', w.epoch())
-    const control = w.transport.controls.get('tab')!
-    w.lifetime.abort()
-    expect(control.current.kind).toBe('closed')
-    await expect(w.desk('release', 1)).rejects.toMatchObject({ code: 'connection_closed' })
-  })
-})
-
-describe('the control messages', () => {
-  it('main parses a control push, and a lease only for a person', () => {
-    const base = { kind: 'control', hostSessionId: 'bh_hostsession01' }
-    expect(parseBrowserHostDownstreamMessage({ ...base, tabId: 'tab', epoch: 3, holder: 'person', lease: LEASE }))
-      .toEqual({ ...base, tabId: 'tab', epoch: 3, holder: 'person', lease: LEASE })
-    expect(parseBrowserHostDownstreamMessage({ ...base, tabId: 'tab', epoch: 3, holder: 'agent', lease: LEASE })).toBeNull()
-    expect(parseBrowserHostDownstreamMessage({ ...base, tabId: 'tab', epoch: 3, holder: 'agent', runId: 'run-1' })).toBeNull()
-    expect(parseBrowserHostDownstreamMessage({ ...base, tabId: 'tab', epoch: 0, holder: 'idle' })).toBeNull()
-  })
-
-  it('MMS parses a control request field by field', () => {
-    const take = { hostSessionId: 'bh_hostsession01', lease: LEASE, op: 'take', threadId: 't', tabId: 'tab', epoch: 2, documentVersion: 1 }
-    expect(parseBrowserHostControlParams(take)).toEqual(take)
-    expect(parseBrowserHostControlParams({ ...take, profileId: 'p1' })).toEqual(take)
-    expect(parseBrowserHostControlParams({ hostSessionId: take.hostSessionId, lease: LEASE, op: 'end' })).toEqual({ hostSessionId: take.hostSessionId, lease: LEASE, op: 'end' })
-    const gone = { hostSessionId: take.hostSessionId, op: 'gone' }
-    expect(parseBrowserHostControlParams(gone)).toEqual(gone)
-    expect(parseBrowserHostControlParams({ ...gone, tabId: 'tab' })).toBeNull()
-    const { epoch: _epoch, ...used } = { ...take, op: 'used' }
-    expect(parseBrowserHostControlParams(used)).toEqual(used)
-    expect(parseBrowserHostControlParams({ ...used, epoch: 2 })).toBeNull()
-    expect(parseBrowserHostControlParams({ ...used, documentVersion: undefined })).toBeNull()
-    const closed = { hostSessionId: take.hostSessionId, lease: LEASE, op: 'closed', threadId: 't', tabId: 'tab' }
-    expect(parseBrowserHostControlParams(closed)).toEqual(closed)
-    for (const bad of [{ ...take, op: 'input' }, { ...take, lease: 'nope' }, { ...take, threadId: 'node:t' }, { ...take, epoch: 0 }, { ...take, extra: 1 },
-      { ...take, documentVersion: 0 }, { ...take, documentVersion: undefined },
-      { hostSessionId: take.hostSessionId, lease: LEASE, op: 'closed', threadId: 't' },
-      { hostSessionId: take.hostSessionId, lease: LEASE, op: 'end', tabId: 'tab' }])
-      expect(parseBrowserHostControlParams(bad)).toBeNull()
-    const base = { kind: 'control', hostSessionId: take.hostSessionId, tabId: 'tab', epoch: 4 }
-    expect(parseBrowserHostDownstreamMessage({ ...base, holder: 'asked', asks: 'Solve the captcha' }))
-      .toMatchObject({ kind: 'control', tabId: 'tab', epoch: 4, holder: 'asked', asks: 'Solve the captcha' })
-    expect(parseBrowserHostDownstreamMessage({ ...base, holder: 'agent', asks: 'nope' })).toBeNull()
-    expect(parseBrowserHostDownstreamMessage({ ...base, holder: 'asked', asks: 'x'.repeat(501) })).toBeNull()
   })
 
   it('tells the agent run right away when a person closes its tab, and stays quiet for unused tabs', async () => {

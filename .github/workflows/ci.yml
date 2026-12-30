@@ -170,6 +170,7 @@ jobs:
           tests/netEngine/linkEnds.test.ts
           tests/netEngine/linkTries.test.ts
           tests/netEngine/startOverRoutes.test.ts
+          tests/net/bridge/routed/connectWait.test.ts
 
   # PRs are gated on the relevant tests run locally (docs/team-workflow.md,
   # "Testing scope"). This job runs the full suite on a hosted runner, started by hand

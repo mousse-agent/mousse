@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import type { ExtensionPreviewScreenshot } from '../../../shared/extensions/types'
 import { ImageLightbox } from '../../chat/components/agent-elements/image-lightbox'
-import { extensionMediaKey, useExtensionsStore } from '../../stores/extensionsStore'
+import { extensionMediaKey } from '../../stores/extensionsStore'
+import { useComputerExtensions } from './extensionComputers'
 
 const MAX_ROW_THUMBS = 3
 
@@ -18,8 +19,8 @@ interface ScreenshotsProps {
  * they load; the ones shown stay while a newer catalog's are read.
  */
 function useScreenshots({ extensionId, registryId, expectedCount }: ScreenshotsProps): ExtensionPreviewScreenshot[] | null {
-  const media = useExtensionsStore((s) => s.media[extensionMediaKey(extensionId, registryId)])
-  const loadMedia = useExtensionsStore((s) => s.loadMedia)
+  const media = useComputerExtensions((s) => s.media[extensionMediaKey(extensionId, registryId)])
+  const loadMedia = useComputerExtensions((s) => s.loadMedia)
   const [shown, setShown] = useState<ExtensionPreviewScreenshot[] | null>(media?.screenshots ?? null)
   useEffect(() => {
     if (expectedCount === 0) return
