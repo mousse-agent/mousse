@@ -51,20 +51,6 @@
       ],
       "claimedAt": "2026-12-29T13:06:28.307Z",
       "expiresAt": "2026-12-29T15:06:28.307Z"
-    },
-    {
-      "task": "mousse/device-scoped-extensions-management-view",
-      "session": "pc-0db3bc-24872d",
-      "machine": "pc-0db3bc",
-      "branch": "mousse/device-scoped-extensions-management-view",
-      "paths": [
-        "src/mms/extensions",
-        "src/renderer/components/extensions",
-        "src/renderer/stores/extensionsStore.ts",
-        "src/shared/bridge/routed.ts"
-      ],
-      "claimedAt": "2026-12-30T08:17:52.171Z",
-      "expiresAt": "2026-12-30T10:18:57.958Z"
     }
   ]
 }
