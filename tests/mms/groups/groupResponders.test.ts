@@ -777,8 +777,9 @@ describe('a question of a personal bot for which it can not be told now whether 
       const proof = { pin: `v${version}`, version, instructions: 'Public' }
       await proving()
       return proof
-    }, async () => binding())
+    }, async () => (account === 'acc1' ? binding() : undefined))
     await responders.admitted(binding())
+    await settled()
   })
   /** Somebody else signs in, and then the owner again: a new login. */
   const signsInAgain = async () => {
