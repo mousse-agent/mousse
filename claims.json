@@ -39,20 +39,6 @@
       ],
       "claimedAt": "2026-12-29T13:06:28.307Z",
       "expiresAt": "2026-12-29T15:06:28.307Z"
-    },
-    {
-      "task": "saved-agent-asks-a-person",
-      "session": "pc-0db3bc-0f53b5",
-      "machine": "pc-0db3bc",
-      "branch": "saved-agent-asks-a-person",
-      "paths": [
-        "src/mms/orchestrator/UserQuestionService.ts",
-        "src/mms/automations/scheduledAgent.ts",
-        "src/mms/platform/MmsWorkflowAgents.ts",
-        "src/mms/platform/MmsAgentExecutionService.ts"
-      ],
-      "claimedAt": "2026-12-29T21:45:02.833Z",
-      "expiresAt": "2026-12-29T23:45:02.833Z"
     }
   ]
 }
