@@ -43,3 +43,23 @@ export const KEEP_GPU_PROGRAMS_FEATURE = 'ANGLEPerContextBlobCache'
  * `tests/nativeTabs-electron.test.ts` fails.
  */
 export const STALE_PAGE_SCALE_FEATURE = 'NativeViewHostManagesLayers'
+
+/**
+ * Sets a WebRTC field trial (`force-fieldtrials`, `Name/Group/Name/Group/`), keeping the ones already there. A trial named
+ * on the command line stays as it is: Chromium does not start with one trial in two groups. Call before `app` is ready.
+ */
+export function addFieldTrial(commandLine: SwitchCommandLine, trial: string, group: string): void {
+  const parts = commandLine.getSwitchValue('force-fieldtrials').split('/').filter(Boolean)
+  // A name that starts with * is a trial that is active from the start.
+  if (parts.some((part, index) => index % 2 === 0 && part.replace(/^\*/, '') === trial)) return
+  commandLine.appendSwitch('force-fieldtrials', `${[...parts, trial, group].join('/')}/`)
+}
+
+/**
+ * The echo canceller's faster way to see that there is no echo, as with headphones (WebRTC `modules/audio_processing/aec3/
+ * transparent_mode.cc`; off by default in Chromium 152). Until it sees that, it takes the person's voice for the echo of the
+ * reply. By default that lasts for about the first reply of a voice chat: it cut most of the first 0.6 s of what the person
+ * said over it, so that it was heard late or not at all. Over loudspeakers it cancels as before.
+ * An unknown name is ignored: should WebRTC drop it, the first reply is as hard to interrupt as it was.
+ */
+export const HEADPHONES_SEEN_SOONER_TRIAL = 'WebRTC-Aec3TransparentModeHmm'
