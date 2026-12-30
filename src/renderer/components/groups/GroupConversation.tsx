@@ -426,6 +426,8 @@ const NOT_KEPT: Record<NotKept, { title: string; tooltip?: string }> = {
   },
   unsaved: { title: 'The message could not be saved on this computer. Sent now, it is lost if Mousse closes too soon.' },
   full: { title: 'Too many messages are waiting to be sent. Remove some, then send this one.' },
+  invalid: { title: 'This message can’t be saved on this computer. Change it and try again.' },
+  unavailable: { title: 'Mousse can’t save this message right now. Try again in a moment.' },
   later: { title: 'Mousse can’t send this just now. Try again in a moment.' }
 }
 
@@ -576,7 +578,7 @@ export function GroupChatComposer({
     <div className="group-composer-notices">
       <ComposerNoticeSlot />
       {privacy?.notices}
-      {selected.size > 0 && (!closed || tooMany) && (
+      {selected.size > 0 && (
         <ComposerNotice
           tone={tooMany ? 'error' : 'info'}
           title={tooMany ? `Mention up to ${mentionLimit ?? GROUP_SEND_MENTIONS} bots (${selected.size} picked).` : 'Mentioning ' + bots
@@ -607,7 +609,9 @@ export function GroupChatComposer({
           actions={
             notKept === 'unprotected' || notKept === 'unsaved'
               ? held?.length ? [{ label: 'Try again', primary: true, disabled, onClick: () => send() }] : [{ label: 'Send anyway', primary: true, disabled, onClick: () => send(true) }]
-              : []
+              : notKept === 'unavailable'
+                ? [{ label: 'Try again', disabled, onClick: () => send() }]
+                : []
           }
         />
       )}

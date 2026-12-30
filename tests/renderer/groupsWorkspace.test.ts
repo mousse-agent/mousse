@@ -6409,10 +6409,30 @@ const box = () => host.querySelector('textarea')!.value
 const losing = () => useGroupsStore.getState().chat!.losing()
 const hostedBy = (account: () => string) => (): HostedGroupsState => ({ available: true, linked: true, groupsOwner: account(), recoveryScope: account(), displayName: account() })
 
-it.each([['cannot tell', null], ['does not say', undefined]])('can still send while MMS %s whose Groups these are, once the person knows it is not kept', async (_, unknown) => {
+it('refuses to skip saving while MMS cannot tell whose Groups these are, and saves once it can', async () => {
   const mms = keeper()
-  let owner: string | null | undefined = unknown
-  const { state, relist } = design({ keeper: mms, hosted: () => ({ ...hostedBy(() => 'mina')(), groupsOwner: owner }) })
+  let owner: string | null = null
+  const { relist } = design({ keeper: mms, hosted: () => ({ ...hostedBy(() => 'mina')(), groupsOwner: owner }) })
+  await openDesign()
+  await settle()
+  await composeMessage('Hello')
+  expect([box(), said(), losing(), !!find('Send anyway')]).toEqual(['Hello', [], false, false])
+  expect(host.querySelector('.composer-notice')!.textContent).toContain('can’t save this message right now')
+  // Even a direct bypass call must not send while the owner is unknown.
+  await act(async () => useGroupsStore.getState().chat!.send(useGroupsStore.getState().view!, 'Hello', true))
+  expect([box(), said(), losing(), mms.calls]).toEqual(['Hello', [], false, []])
+  owner = 'mina'
+  await act(async () => relist())
+  await settle()
+  await composeMessage('Again')
+  await settle()
+  expect(mms.calls.includes('save')).toBe(true)
+  expect(said()).toEqual(['Again: sent'])
+})
+
+it('can still send on an older service that does not report whose Groups these are, once the person knows it is not kept', async () => {
+  const mms = keeper()
+  const { state, relist } = design({ keeper: mms, hosted: () => ({ ...hostedBy(() => 'mina')(), groupsOwner: undefined }) })
   await openDesign()
   await settle()
   await composeMessage('Hello')
@@ -6423,15 +6443,12 @@ it.each([['cannot tell', null], ['does not say', undefined]])('can still send wh
   state.way = 'good'
   await vi.waitFor(() => expect(said()).toEqual(['Hello: sent']), { timeout: 5000 })
   expect(mms.calls).toEqual([])
-  owner = 'mina'
   await act(async () => relist())
   await settle()
   await composeMessage('Again')
   await settle()
-  // One that could not tell is asked again, and the message is kept then. One that says nothing is an older service.
-  const asked = unknown === null
-  expect([!!find('Send anyway'), mms.calls.includes('save')]).toEqual([!asked, asked])
-  if (!asked) await click('Send anyway')
+  expect([!!find('Send anyway'), mms.calls.includes('save')]).toEqual([true, false])
+  await click('Send anyway')
   await settle()
   expect(said()).toEqual(['Hello: sent', 'Again: sent'])
 })
@@ -6894,20 +6911,164 @@ it.each(['its Group is gone', 'its Group goes while this window lists it', 'its 
 
 it('sends nothing by itself that was written while no account was ever known, once its window is back in the profile', async () => {
   const mms = keeper()
-  const { state, send } = design({ keeper: mms, hosted: () => ({ ...hostedBy(() => 'mina')(), groupsOwner: null }) })
+  let owner: string | null = null
+  const { state, send, relist } = design({ keeper: mms, hosted: () => ({ ...hostedBy(() => 'mina')(), groupsOwner: owner }) })
   await openDesign()
   await settle()
   state.way = 'request'
   await composeMessage('Whose')
-  await click('Send anyway')
-  expect(said()).toEqual(['Whose: on its way'])
+  expect([box(), said(), losing(), !!find('Send anyway')]).toEqual(['Whose', [], false, false])
+  expect(host.querySelector('.composer-notice')!.textContent).toContain('can’t save this message right now')
+  // Retrying while the owner is still unknown keeps it unsent and unsaved.
+  await click('Try again')
+  await settle()
+  expect([box(), said(), losing(), mms.calls]).toEqual(['Whose', [], false, []])
   send.mockClear()
   state.way = 'good'
   await restart()
-  expect([said(), send.mock.calls]).toEqual([['Whose: not sent'], []])
-  await click('Retry')
+  expect([said(), send.mock.calls]).toEqual([[], []])
+  owner = 'mina'
+  await act(async () => relist())
   await settle()
+  expect([said(), send.mock.calls]).toEqual([[], []])
+  await composeMessage('Whose')
+  await settle()
+  expect(mms.calls.includes('save')).toBe(true)
   expect(said()).toEqual(['Whose: sent'])
+})
+
+it('gives a draft, its mentions and its notice to nobody when the first account becomes known', async () => {
+  const mms = keeper()
+  let owner: string | null = null
+  const { send, relist } = design({ keeper: mms, hosted: () => ({ ...hostedBy(() => 'mina')(), groupsOwner: owner }) })
+  await openDesign()
+  await settle()
+  await act(async () => useGroupsStore.getState().chat!.edit(useGroupsStore.getState().view!, '@Notes hello', { start: 0, end: 6, botId: 'notes' }))
+  await composerKey('Enter')
+  expect([box(), said(), losing(), !!find('Send anyway')]).toEqual(['@Notes hello', [], false, false])
+  expect(host.querySelector('.group-composer-notices')!.textContent).toContain('Mentioning @Notes')
+  expect(host.querySelector('.group-composer-notices')!.textContent).toContain('can’t save this message right now')
+  expect(find('Try again')).toBeDefined()
+  expect([mms.saves, send.mock.calls]).toEqual([[], []])
+  // Even a direct bypass call while unknown never saves or sends.
+  await act(async () => useGroupsStore.getState().chat!.send(useGroupsStore.getState().view!, '@Notes hello', true))
+  expect([mms.saves, send.mock.calls]).toEqual([[], []])
+  owner = 'mina'
+  await act(async () => relist())
+  await settle()
+  const { store } = useGroupsStore.getState().chat!
+  expect([box(), said(), losing(), store.getState().drafts.size, store.getState().notKept.size]).toEqual(['', [], false, 0, 0])
+  expect(onScreen()).not.toContain('@Notes hello')
+  expect(onScreen()).not.toContain('Mentioning @Notes')
+  expect(host.querySelector('.composer-notice')).toBeNull()
+  expect([mms.saves, send.mock.calls]).toEqual([[], []])
+})
+
+it('keeps an unavailable draft and its notice when the same verified account returns, and retries once with the same ID', async () => {
+  let account: string | null = 'mina'
+  const mms = keeper(() => account ?? 'unknown')
+  const { send, accountChanged, relist } = design({ keeper: mms, hosted: () => ({ ...hostedBy(() => account ?? 'mina')(), groupsOwner: account }) })
+  await openDesign()
+  await settle()
+  mms.state.refuse = 'unavailable'
+  await act(async () => useGroupsStore.getState().chat!.edit(useGroupsStore.getState().view!, '@Notes hello', { start: 0, end: 6, botId: 'notes' }))
+  await composerKey('Enter')
+  expect([box(), said(), losing(), !!find('Send anyway')]).toEqual(['@Notes hello', [], false, false])
+  expect(host.querySelector('.group-composer-notices')!.textContent).toContain('Mentioning @Notes')
+  expect(host.querySelector('.group-composer-notices')!.textContent).toContain('can’t save this message right now')
+  expect(find('Try again')).toBeDefined()
+  expect(mms.saves).toHaveLength(1)
+  const firstId = mms.saves[0]!.clientMessageId
+  expect(send.mock.calls).toEqual([])
+  account = null
+  await accountChanged()
+  await relist()
+  await settle()
+  expect(onScreen()).not.toContain('@Notes hello')
+  expect(host.querySelector('.composer-notice')).toBeNull()
+  mms.state.refuse = undefined
+  account = 'mina'
+  await accountChanged()
+  await relist()
+  await settle()
+  expect([box(), said(), losing()]).toEqual(['@Notes hello', [], false])
+  expect(host.querySelector('.group-composer-notices')!.textContent).toContain('Mentioning @Notes')
+  expect(host.querySelector('.group-composer-notices')!.textContent).toContain('can’t save this message right now')
+  expect(find('Try again')).toBeDefined()
+  expect(mms.saves).toHaveLength(1)
+  expect(send.mock.calls).toEqual([])
+  await click('Try again')
+  await settle()
+  expect(mms.saves).toHaveLength(2)
+  expect(mms.saves[1]!.clientMessageId).toBe(firstId)
+  expect(mms.saves[1]!.mentions).toEqual(['notes'])
+  expect(send.mock.calls).toHaveLength(1)
+  expect(send.mock.calls[0]![0].clientMessageId).toBe(firstId)
+  expect(send.mock.calls[0]![0].mentions).toEqual(['notes'])
+  expect(said()).toEqual(['@Notes hello: sent'])
+})
+
+it.each(['directly', 'through unknown'])('shows and sends nothing from an unavailable draft when another account replaces it %s', async (how) => {
+  let account: string | null = 'mina'
+  const mms = keeper(() => account ?? 'unknown')
+  const { send, accountChanged, relist } = design({ keeper: mms, hosted: () => ({ ...hostedBy(() => account ?? 'mina')(), groupsOwner: account }) })
+  await openDesign()
+  await settle()
+  mms.state.refuse = 'unavailable'
+  await composeMessage('For Mina')
+  expect(find('Try again')).toBeDefined()
+  if (how === 'through unknown') {
+    account = null
+    await accountChanged()
+    await relist()
+    await settle()
+  }
+  send.mockClear()
+  mms.state.refuse = undefined
+  account = 'kim'
+  await accountChanged()
+  await relist()
+  await settle()
+  expect([box(), said(), send.mock.calls, document.body.textContent!.includes('For Mina')]).toEqual(['', [], [], false])
+  expect(host.querySelector('.composer-notice')).toBeNull()
+})
+
+it('drops an in-flight Try again save when another account replaces the first one', async () => {
+  let account = 'mina'
+  const mms = keeper(() => account)
+  const save = held<void>()
+  const { send, accountChanged, relist } = design({ keeper: mms, hosted: hostedBy(() => account) })
+  await openDesign()
+  await settle()
+  mms.state.refuse = 'unavailable'
+  await composeMessage('For Mina')
+  expect(find('Try again')).toBeDefined()
+  mms.state.refuse = undefined
+  const originalAnswer = mms.answer
+  mms.answer = async (method, input, sendMessage) => {
+    if (method === 'groups.unsent.save') {
+      mms.calls.push('save')
+      await save.promise
+      mms.answer = originalAnswer
+      return { order: 1 }
+    }
+    return originalAnswer(method, input, sendMessage)
+  }
+  const savesBefore = mms.calls.filter((c) => c === 'save').length
+  await click('Try again')
+  expect(mms.calls.filter((c) => c === 'save')).toHaveLength(savesBefore + 1)
+  send.mockClear()
+  account = 'kim'
+  await accountChanged()
+  await relist()
+  await settle()
+  await save.release()
+  await settle()
+  expect([box(), said(), send.mock.calls, document.body.textContent!.includes('For Mina')]).toEqual(['', [], [], false])
+  expect(host.querySelector('.composer-notice')).toBeNull()
+  await composeMessage('From Kim')
+  await settle()
+  expect(said()).toEqual(['From Kim: sent'])
 })
 
 it.each(['its save', 'the list of what waits'])('sends nothing to a Group that the newest list lacks while %s is on its way, and goes on once it is back', async (what) => {
@@ -7074,7 +7235,13 @@ it.each([['unprotected', false], ['storage_unavailable', true]])('leaves a messa
   expect(mms.entries.size).toBe(0)
 })
 
-it.each([['limit', 'Too many messages'], ['stale_revision', 'can’t send this just now']])('keeps the box as it is when MMS answers a save with %s', async (code, says) => {
+it.each([
+  ['limit', 'Too many messages'],
+  ['stale_revision', 'can’t send this just now'],
+  ['invalid_params', 'can’t be saved on this computer'],
+  ['invalid_request', 'can’t be saved on this computer'],
+  ['id_conflict', 'can’t be saved on this computer']
+])('keeps the box as it is when MMS answers a save with %s', async (code, says) => {
   const mms = keeper()
   const { all } = design({ keeper: mms, hosted: hostedBy(() => 'mina') })
   await openDesign()
@@ -7084,11 +7251,50 @@ it.each([['limit', 'Too many messages'], ['stale_revision', 'can’t send this j
   expect(box()).toBe('Later')
   expect(host.querySelector('.composer-notice')!.textContent).toContain(says)
   expect(find('Send anyway')).toBeUndefined()
+  expect(find('Try again')).toBeUndefined()
   mms.state.refuse = undefined
   await composeMessage('Later')
   await settle()
   expect([box(), said()]).toEqual(['', ['Later: sent']])
   expect(all).toHaveLength(4)
+})
+
+it('does not offer Send anyway or bypass saving when MMS answers a save with unavailable, and retries cleanly', async () => {
+  const mms = keeper()
+  const { all } = design({ keeper: mms, hosted: hostedBy(() => 'mina') })
+  await openDesign()
+  await settle()
+  mms.state.refuse = 'unavailable'
+  await composeMessage('Wait')
+  expect([box(), said(), losing()]).toEqual(['Wait', [], false])
+  expect(host.querySelector('.composer-notice')!.textContent).toContain('can’t save this message right now')
+  expect(find('Send anyway')).toBeUndefined()
+  // Even a direct bypass call must not skip saving after an unavailable refusal.
+  await act(async () => useGroupsStore.getState().chat!.send(useGroupsStore.getState().view!, 'Wait', true))
+  expect([box(), said(), losing()]).toEqual(['Wait', [], false])
+  mms.state.refuse = undefined
+  await click('Try again')
+  await settle()
+  expect([box(), said()]).toEqual(['', ['Wait: sent']])
+  expect(all).toHaveLength(4)
+})
+
+it('refuses a stale Send anyway bypass once the owner becomes unknown after a storage failure', async () => {
+  const mms = keeper()
+  const { all } = design({ keeper: mms, hosted: hostedBy(() => 'mina') })
+  await openDesign()
+  await settle()
+  mms.state.refuse = 'storage_unavailable'
+  await composeMessage('Stale')
+  expect(find('Send anyway')).toBeDefined()
+  mms.state.refuse = undefined
+  await act(async () => {
+    const chat = useGroupsStore.getState().chat!
+    chat.identify(null)
+    await chat.send(useGroupsStore.getState().view!, 'Stale', true)
+  })
+  expect([said(), losing()]).toEqual([[], false])
+  expect(all).toHaveLength(3)
 })
 
 it('takes a message out of the box that was kept although the answer to its save was lost', async () => {
