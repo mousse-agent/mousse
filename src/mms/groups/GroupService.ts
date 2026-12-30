@@ -1,9 +1,11 @@
 import {
+  GROUP_DEVICE_ABILITIES,
   GROUP_SEND_PASSING,
   GROUP_WATCH,
   type GroupCachedInput,
   type GroupCachedReply,
   type GroupCalls,
+  type GroupDeviceAbility,
   type GroupSummary,
   type GroupCapability,
   type GroupMethod,
@@ -30,7 +32,7 @@ import { revisionFromValue } from '../integrations/revision'
 import { personalMethods, type PersonalManagementPort } from './runtime/personalManagement'
 import { PhoneReviews } from './runtime/phoneReviews'
 import { PrivateSessions, approvalOps, privateCapabilities, publicationCapabilities, requestOps, verifiedPrivateOffer, type Dispatch, type PrivateOp, type PublicationOp } from './runtime/session'
-import { command, groupClientInstalled, groupServerLocalOnly, groupProfileProvisioned, provisionEmptyProfile, Replies, spawnGroupClient, type GroupChild } from './pipe'
+import { command, groupClientInstalled, groupClientSupportsUncapped, groupServerLocalOnly, groupProfileProvisioned, provisionEmptyProfile, Replies, spawnGroupClient, type GroupChild } from './pipe'
 import type { GroupMessageCache } from './messageCache'
 import type { UnsentMessages } from './unsentMessages'
 import type { StagedFiles } from './files/stagedFiles'
@@ -240,11 +242,14 @@ const REQUEST_PARTS = 'groups.request.parts'
 const calendarOperations = ['groups.wake.verified', 'groups.wake.open', 'groups.owner.receipts.record'] as const
 type CalendarOperation = typeof calendarOperations[number]
 
-function hello(value: unknown): value is { version: typeof PIPE_VERSION; capabilities: GroupCapability[] } {
+function hello(
+  value: unknown,
+  declared: boolean
+): value is { version: typeof PIPE_VERSION; capabilities: GroupCapability[]; abilities?: GroupDeviceAbility[] } {
   if (
     !value ||
     typeof value !== 'object' ||
-    Object.keys(value).length !== 2 ||
+    Object.keys(value).length !== (declared ? 3 : 2) ||
     !('version' in value) ||
     value.version !== PIPE_VERSION ||
     !('capabilities' in value)
@@ -252,11 +257,19 @@ function hello(value: unknown): value is { version: typeof PIPE_VERSION; capabil
     return false
   const caps = value.capabilities
   // Keep unknown operation names in the child's list. Windows get only the operations they can use.
-  return (
+  const capsOk =
     Array.isArray(caps) &&
     // Any number of them: a client that offers more is not refused for it. The pipe's frame and its parts bound the reply.
     new Set(caps).size === caps.length &&
     caps.every((cap) => typeof cap === 'string' && cap.length <= 64 && /^groups(?:\.[a-z][a-z0-9_]*)+$/u.test(cap))
+  if (!capsOk) return false
+  if (!declared) return true
+  if (!('abilities' in value) || !Array.isArray(value.abilities)) return false
+  const known = new Set<string>(GROUP_DEVICE_ABILITIES)
+  const abilities = value.abilities
+  return (
+    abilities.every((a): a is GroupDeviceAbility => typeof a === 'string' && known.has(a)) &&
+    abilities.every((a, i) => i === 0 || abilities[i - 1]! < a)
   )
 }
 
@@ -297,6 +310,8 @@ class Session {
   offersInvites = false
   /** mousse-spaces#152 (docs/groups-wire-caps.md): the client writes past the old limits where a Group's server takes it. */
   offersLimits = false
+  /** Confirmed owner device abilities this client will announce in each Group. */
+  declaredAbilities: ReadonlySet<GroupDeviceAbility> = new Set()
   private inParts = false
   private asksInParts = false
   private finish!: () => void
@@ -314,7 +329,8 @@ class Session {
       linkGeneration(): number
       passNeeded(event: PassNeeded): void
       stopped(): void
-    }
+    },
+    private readonly offersUncapped = false
   ) {
     child.on('error', this.stop)
     child.stdin.on('error', this.stop)
@@ -335,12 +351,16 @@ class Session {
       this.finish()
       released()
     })
-    this.ready = this.exchange('hello', { version: PIPE_VERSION }, (value): value is { capabilities: GroupCapability[] } => {
-      if (!hello(value)) return false
+    const helloInput = this.offersUncapped
+      ? { version: PIPE_VERSION, abilities: [...GROUP_DEVICE_ABILITIES] }
+      : { version: PIPE_VERSION }
+    this.ready = this.exchange('hello', helloInput, (value): value is { capabilities: GroupCapability[] } => {
+      if (!hello(value, this.offersUncapped)) return false
       this.offersInvites = value.capabilities.includes('groups.invite')
       this.offersLimits = (value.capabilities as string[]).includes(LIMITS)
       this.inParts = (value.capabilities as string[]).includes(REPLY_PARTS)
       this.asksInParts = (value.capabilities as string[]).includes(REQUEST_PARTS)
+      this.declaredAbilities = new Set(value.abilities ?? [])
       return true
     })
   }
@@ -941,7 +961,8 @@ export class GroupService {
     private readonly start: (home: string) => GroupChild | undefined = spawnGroupClient,
     private readonly installed: () => boolean = groupClientInstalled,
     private readonly provisioned: (home: string) => boolean = groupProfileProvisioned,
-    private readonly extraMentions: boolean = SEND_EXTRA_MENTIONS
+    private readonly extraMentions: boolean = SEND_EXTRA_MENTIONS,
+    private readonly supportsUncapped: boolean = start === spawnGroupClient ? groupClientSupportsUncapped() : false
   ) {
     this.delegationWakes = new DelegationWakes(profileId)
   }
@@ -1062,7 +1083,8 @@ export class GroupService {
           linkGeneration: () => this.linkGeneration?.() ?? 0,
           passNeeded: (event) => this.handlePassNeeded(session, event),
           stopped: () => this.ended(session)
-        }
+        },
+        this.supportsUncapped
       )
       this.session = session
     }

@@ -110,6 +110,15 @@ export function isReadGroupMessageText(value: unknown): value is string {
  * counts); `longBody`: messages over 16K.
  */
 export type GroupLimits = { unbounded: boolean; longBody: boolean }
+/**
+ * Owner device abilities desktop's readers accept past the old caps (mousse-spaces#243, #259). Sorted to match the client's reply.
+ */
+export const GROUP_DEVICE_ABILITIES = ['approvals-uncapped', 'bot-text-uncapped', 'receipts-uncapped'] as const
+export type GroupDeviceAbility = typeof GROUP_DEVICE_ABILITIES[number]
+/**
+ * Whether every enrolled device of this owner announced it reads approval cards or personal-bot text past the old caps.
+ */
+export type GroupUncapped = { approvals: boolean; botText: boolean }
 /** Mentions one message may hold where its Group does not take more (`GroupLimits.unbounded`). */
 export const GROUP_SEND_MENTIONS = 32
 /**
