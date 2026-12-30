@@ -89,11 +89,19 @@ export const pageHidden = () => typeof document !== 'undefined' && document.visi
 
 /**
  * Why a message is still in its box: it could not be kept until it is sent. `unprotected`: this computer has no vault to
- * encrypt it with. `unsaved`: it could not be written. `full`: too many wait. `later`: Mousse can't take it just now.
+ * encrypt it with. `unsaved`: it could not be written. `full`: too many wait. `invalid`: MMS rejected the request itself.
+ * `unavailable`: MMS could not confirm the account or accept saves just now. `later`: Mousse can't take it just now.
  */
-export type NotKept = 'unprotected' | 'unsaved' | 'full' | 'later'
-// `unavailable`: MMS can't tell whose Groups these are, so for whom to keep it.
-const NOT_KEPT: Record<string, NotKept> = { unprotected: 'unprotected', storage_unavailable: 'unsaved', unavailable: 'unsaved', limit: 'full' }
+export type NotKept = 'unprotected' | 'unsaved' | 'full' | 'invalid' | 'unavailable' | 'later'
+const NOT_KEPT: Record<string, NotKept> = {
+  unprotected: 'unprotected',
+  storage_unavailable: 'unsaved',
+  unavailable: 'unavailable',
+  limit: 'full',
+  invalid_params: 'invalid',
+  invalid_request: 'invalid',
+  id_conflict: 'invalid'
+}
 
 function conversation(
   call: <M extends GroupMethod | keyof GroupUnsentCalls | keyof GroupFileCalls | typeof GROUP_CACHED>(method: M, input: Calls[M][0]) => Promise<Calls[M][1]>,
@@ -848,13 +856,18 @@ function conversation(
         outbox.add(id, input, written)
       }
       if (input.createdAt === undefined) return here()
-      if (anyway && !input.files) {
-        unprotected ||= store.getState().notKept.get(id) === 'unprotected'
-        return here()
+      if (anyway && !input.files && whose !== undefined) {
+        const last = store.getState().notKept.get(id)
+        if (last === 'unprotected' || last === 'unsaved') {
+          unprotected ||= last === 'unprotected'
+          return here()
+        }
       }
       saving.add(id)
       try {
-        if (!whose) throw Object.assign(new Error(), { code: online() ? 'unavailable' : 'offline' })
+        // An unknown owner never skips saving. Only an older service that never reports owners (`''`) falls back to `unsaved`.
+        if (whose === undefined) throw Object.assign(new Error(), { code: online() ? 'unavailable' : 'offline' })
+        if (whose === '') throw Object.assign(new Error(), { code: online() ? 'storage_unavailable' : 'offline' })
         const after = outbox.head(id)
         const { order } = await call('groups.unsent.save', {
           input: input as KeptGroupSend,
