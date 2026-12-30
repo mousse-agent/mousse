@@ -4,7 +4,7 @@ import type { BotWatcherCard } from '../../../shared/bots/personal/cards'
 import type { BotChip } from '../../../shared/bots/personal/chat'
 import { BOT_COLOUR_HEX, normalizeBotLook } from '../../../shared/bots/personal/look'
 import { readGroupQuestion } from '../../../shared/groupQuestions'
-import { groupMentionsFit, groupMessageTooLong, type GroupInfo, type GroupPage, type GroupSend, type GroupSummary } from '../../../shared/groups'
+import { GROUP_SEND_MENTIONS, groupMentionsFit, groupMessageTooLong, type GroupInfo, type GroupPage, type GroupSend, type GroupSummary } from '../../../shared/groups'
 import { ArrowUpRight, Lock, LockOpen } from '../../lib/icons'
 import { replyOpening, sentMessageWords } from '../../lib/composerReply'
 import { botThreadReferenceRefusal, botThreadRefusal } from '../../lib/threadReference'
@@ -28,7 +28,7 @@ import type { ComposerKeyHint } from '../PastedKeyHint'
 import { WithSentQuotes } from '../QuotePill'
 import { ThreadChip } from '../ThreadChip'
 import { showToast } from '../ui/Toast'
-import { canSendText, draftMentions, draftReply, draftText, MAX_MENTIONS, mentionChoices, selectedIds, sentText, type GroupEdit, type GroupReply } from './groupMentions'
+import { canSendText, draftMentions, draftReply, draftText, mentionChoices, selectedIds, sentText, type GroupEdit, type GroupReply } from './groupMentions'
 import { parseWireBotLook } from './groupBotLooks'
 import { removeUnsent } from './UnsentGroupMessages'
 import { useAskPrivately, useKeptDrafts, useNewPrivate, useUnderMessages } from './PrivateConversations'
@@ -625,7 +625,7 @@ export function GroupChatComposer({
       {selected.size > 0 && (!closed || tooMany) && (
         <ComposerNotice
           tone={tooMany ? 'error' : 'info'}
-          title={tooMany ? `Mention up to ${MAX_MENTIONS} bots.` : 'Mentioning ' + bots
+          title={tooMany ? `Mention up to ${GROUP_SEND_MENTIONS} bots.` : 'Mentioning ' + bots
             .filter((bot) => selected.has(bot.id))
             .map((bot) => bot.description ? `@${bot.name} (${bot.description})` : `@${bot.name}`).join(', ')}
           actions={[{ label: 'Keep as text', disabled, onClick: () => chat.edit(view, draft, { start: 0, end: draft.length }) }]}

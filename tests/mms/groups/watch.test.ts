@@ -1507,12 +1507,20 @@ describe('messages past the old limits, only past those the client and the Group
     }
   })
 
-  it('tells the window what its Group takes, and sends no more than 32 mentions until that stage ships', async () => {
+  it('tells the window what its Group takes, and sends past 32 mentions only when the stage is on', async () => {
+    const { child: offChild, groups: off } = await started(offers, false)
+    expect(await watchedWith(offChild, off, groupId, both)).toMatchObject(both)
+    await refused(off, sendTo(groupId))
+    await refused(off, sendTo(groupId, { text: 'Hi', mentions: many }))
+    void off.call('groups.send', sendTo(groupId, { text: 'Hi', mentions: many.slice(0, 32) })).catch(() => undefined)
+    await tick()
+    expect(written(offChild)).toBe(1)
+    await off.close()
+
     const { child, groups } = await started(offers)
     expect(await watchedWith(child, groups, groupId, both)).toMatchObject(both)
     await refused(groups, sendTo(groupId))
-    await refused(groups, sendTo(groupId, { text: 'Hi', mentions: many }))
-    void groups.call('groups.send', sendTo(groupId, { text: 'Hi', mentions: many.slice(0, 32) })).catch(() => undefined)
+    void groups.call('groups.send', sendTo(groupId, { text: 'Hi', mentions: many })).catch(() => undefined)
     await tick()
     expect(written(child)).toBe(1)
     await groups.close()
