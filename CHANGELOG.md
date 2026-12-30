@@ -874,6 +874,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Select part of a message in a Group to have it read aloud or to reply to just that part, as in bot chats.
 - In a Group you can now tag a thread with #, press Up to bring back your last message, click a quote to see where it came from, and reply in private conversations.
 - In a Group you can add pictures and files with paste, drop or the attach button, see pictures in the chat and download the rest. Your Group's server needs an update first.
+- Voice chat keeps hearing you when your microphone drops out and comes back. If it stays away, voice chat ends and says why. Before, it went on listening to nothing.
 - In a Group you can react to a message with an emoji, as in bot chats. Your Group's server needs an update first.
 - A Group now warns you when your message looks like it holds a key, and can take it out for you.
 - Replying in a Group now shows the message you reply to above the text box, and quotes show as neat pills once sent.
@@ -883,6 +884,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In the project list, the spinner and the number of threads that need you no longer sit against the project's icon.
 - In a Group, you can mention more than 32 bots in one message where the Group takes it. If it stops taking that many, Mousse says why the message was not sent, and Retry sends it once the Group takes it again.
 - Removing a file from a Group warning or private message box now removes its chip from the message text, and Group file errors say when your account is not confirmed yet.
+- Once all of your devices in a Group can read them, your bot's approval answers and description can be longer than before, and your edits stay if the Group refuses one as too large.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

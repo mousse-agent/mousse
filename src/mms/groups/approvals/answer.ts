@@ -47,8 +47,8 @@ async function prepareFile({ name, bytes }: DraftFile): Promise<File> {
   return { name, base64: Buffer.from(bytes).toString('base64'), photo: false }
 }
 
-export async function prepareAnswer(text: string, files: DraftFile[]): Promise<Answer> {
-  if (files.length > 10 || [...text].length > 4000) return emptyAnswer('too_long')
+export async function prepareAnswer(text: string, files: DraftFile[], uncapped = false): Promise<Answer> {
+  if (!uncapped && (files.length > 10 || [...text].length > 4000)) return emptyAnswer('too_long')
   if (!visibleAnswer(text) || (!text.trim() && !files.length)) return emptyAnswer('failed')
   const answer: Answer = { text, files: [] }
   try {

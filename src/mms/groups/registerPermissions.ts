@@ -154,7 +154,12 @@ export function registerPermissions(
       method, scope: 'profile', capability: CHAT_CAPABILITY, requiredCapabilities: [CHAT_CAPABILITY],
       refs: refs[method],
       validate(params) {
-        if (!validPermissionInput(method, params) ||
+        // Lift the text caps during static validation only for the three gated writers; handle() checks the live watch flag.
+        const shapeUncapped =
+          method === 'groups.approvals.revise' ? { approvals: true }
+            : method === 'groups.rights.save' || method === 'groups.personal.add' ? { botText: true }
+              : undefined
+        if (!validPermissionInput(method, params, shapeUncapped) ||
             (method === 'groups.audience' && 'conversationId' in params && !source?.methods.includes('groups.audience')))
           throw new DomainRpcError('invalid_params', 'Invalid Group request')
         return structuredClone(params)
@@ -180,6 +185,13 @@ export function registerPermissions(
           return large.answer(c, result)
         }
         const groupId = 'groupId' in params ? params.groupId : undefined
+        if (method === 'groups.rights.save' || method === 'groups.personal.add') {
+          if (!groupId || !validPermissionInput(method, params, groups.uncappedFor(groupId)))
+            throw new DomainRpcError('invalid_params', 'Invalid Group request')
+        } else if (method === 'groups.approvals.revise') {
+          if (!validPermissionInput(method, params, { approvals: groups.anyApprovalsUncapped() }))
+            throw new DomainRpcError('invalid_params', 'Invalid Group request')
+        }
         const available = await availableMethods(source, profile, c.lifetime)
         check()
         const handlers = source && (available.length || method === 'groups.features') ? await source.resolve(profile, groupId, c.lifetime) : {}

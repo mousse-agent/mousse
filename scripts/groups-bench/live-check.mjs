@@ -7,7 +7,7 @@
 // The app starts the Groups client of its own checkout (scripts/build-spaces-client.mjs). Linux, no display and nobody at
 // the computer: the system's confirmation is SIMULATED (consent.mjs). All people and words are made up.
 import { randomBytes } from 'node:crypto'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
@@ -165,6 +165,26 @@ try {
     await until('the messages are there', 20_000, async () => (await desktop.transcript())?.some((m) => m.text.includes('Sam next week')) || undefined)
     await picture('1-open')
   }, { stops: true })
+
+  await check('the app declared owner device abilities to the Groups client', async () => {
+    const stampPath = join(root, 'native/spaces-client/target/package/SPACES_COMMIT')
+    let stamp
+    try {
+      stamp = readFileSync(stampPath, 'utf8').trim()
+    } catch (error) {
+      throw new Failed(`could not read ${stampPath}: ${error.message}`)
+    }
+    const pipeSource = readFileSync(join(root, 'src/mms/groups/pipe.ts'), 'utf8')
+    const block = /UNCAPPED_COMMITS[^=]*=\s*new Set\(\[([\s\S]*?)\]\)/.exec(pipeSource)
+    must(block, 'could not find UNCAPPED_COMMITS in src/mms/groups/pipe.ts')
+    const uncappedCommits = new Set([...block[1].matchAll(/'([0-9a-f]{64})'/g)].map((m) => m[1]))
+    if (!uncappedCommits.has(stamp)) return `skipped (stamp ${stamp.slice(0, 8)} is not in UNCAPPED_COMMITS)`
+    must(
+      /\[app\].*\[groups\] abilities declared/.test(said),
+      `app log lacks "[groups] abilities declared" for staged SPACES_COMMIT ${stamp}`
+    )
+    return 'declared'
+  })
 
   await check('a bot that nobody was given says Nobody, and a member is told nothing', async () => {
     await desktop.click('Channel info')

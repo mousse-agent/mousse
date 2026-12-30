@@ -29,6 +29,10 @@ describe('private draft bytes', () => {
     for (const files of [Array(11).fill(file), [{ ...file, name: 'a\u202eb' }], [{ ...file, name: 'bad.jpg' }]]) {
       expect(await prepareAnswer('safe', files)).toMatchObject({ nothing: expect.any(String), text: '', files: [] })
     }
+    const uncapped = await prepareAnswer('x'.repeat(4001), Array(11).fill(file), true)
+    expect(uncapped.nothing).toBeUndefined()
+    expect(uncapped.files).toHaveLength(11)
+    expect(await prepareAnswer('a\u202eb', [], true)).toMatchObject({ nothing: expect.any(String), text: '', files: [] })
   })
 })
 
@@ -200,6 +204,19 @@ it('accepts Once after only a departure and binds a revision to a fresh card', a
   context.audience.version++
   await service.decide({ approvalId: revised.approvalId, digest: revised.digest, opId: 'tap2', decision: 'once' })
   expect([...sent.values()][0].text).toBe('short')
+})
+
+it('revises approval text past 4,000 characters only while uncapped is true', async () => {
+  const { service, ports, open } = setup()
+  let allow = true
+  ports.uncapped = () => allow
+  const tap = await open()
+  const longText = 'x'.repeat(4001)
+  const revised = await service.revise({ ...tap, opId: 'edit-long', text: longText })
+  expect(revised.text).toBe(longText)
+  allow = false
+  await expect(service.revise({ approvalId: revised.approvalId, digest: revised.digest, opId: 'edit-downgraded', text: longText }))
+    .rejects.toMatchObject({ code: 'approval_void' })
 })
 
 it('binds a narrower card to the selected people and their original membership stays', async () => {
