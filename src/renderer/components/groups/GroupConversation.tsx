@@ -846,10 +846,9 @@ export function GroupTranscript({
   const places = useMemo(
     () =>
       placeMessages(
-        visible.map(({ message, outgoing: unconfirmed }) => ({
+        visible.map(({ message }) => ({
           author: groupSenderKey(message),
-          at: sentAt(message),
-          sending: !!unconfirmed
+          at: sentAt(message)
         }))
       ),
     [visible]

@@ -306,7 +306,10 @@ describe('the transcript', () => {
   })
 
   it('a message on its way joins its group, and shows its time with a small clock beside it, never "Sending…"', async () => {
-    fake.chats.inbox = [message(1, { id: 'o1', author: 'owner', at: new Date().toISOString(), text: 'First' })]
+    // Both within one minute, or each would keep its time.
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-11-12T10:00:10.000Z') })
+    onTestFinished(() => { vi.useRealTimers() })
+    fake.chats.inbox = [message(1, { id: 'o1', author: 'owner', at: '2026-11-12T10:00:00.000Z', text: 'First' })]
     await open()
     vi.mocked(fake.client.send).mockImplementationOnce(() => new Promise(() => {}))
     await type(box(), 'Second')
@@ -318,8 +321,8 @@ describe('the transcript', () => {
     expect(time.querySelector('[aria-label="Sending"]')).not.toBeNull()
     expect(transcript().textContent).not.toContain('Sending')
     expect(sending.querySelector('.bot-not-sent')).toBeNull()
-    // The message above has no other time to lean on until this one is sent: it keeps its own.
-    expect(transcript().querySelector('[data-message-id="o1"] time.bot-bubble-time')).not.toBeNull()
+    // The message above gives up its time now, not once this one is sent: that would move the chat a second time.
+    expect(transcript().querySelector('[data-message-id="o1"] time.bot-bubble-time')).toBeNull()
   })
 
   it('says which messages wait for the owner’s answer, until the card is gone', async () => {

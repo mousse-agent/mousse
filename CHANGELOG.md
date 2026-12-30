@@ -38,6 +38,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - You can now pick which of your devices see each bot, in Settings, Devices or in the bot's settings. The device needs Full access first.
 - Changing what a device may do in Settings, Devices now takes effect as you pick it, with an Undo. It asks first only when that would stop running work.
 - A bot's settings have a new, simpler look: everything on one short list, each opening its own page.
+- Bot chats now move smoothly. Before, the chat jumped up and down when you sent a message or the bot answered.
+- What your bot says before it starts on something now stays in the chat. Before, its next words replaced it while you read.
 
 - An automation now keeps one thread for all its runs, so each run knows the ones before. Pick "A new thread each run" in its details if you want the old way.
 - You can ask for an automation in the chat you are in, or in a fork of it.

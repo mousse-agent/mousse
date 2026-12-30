@@ -1307,11 +1307,11 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
    * The promises of the bot's replies not read yet (`trackReplyPromises`). What a turn handed to a thread (its jobs' titles
    * and requests) or to its own work names the promises its reply makes about that work.
    */
-  const readPromises = (botId: string, activationId?: string): void => {
+  const readPromises = (botId: string, activationId?: string, said?: string): void => {
     try {
       let jobs: BotJob[] | undefined
       const namedBy = (turn: string) => (jobs ??= options.jobs?.(botId, HANDOFF_JOBS) ?? []).filter((job) => job.activationId === turn).flatMap((job) => [job.title, job.request]).concat(options.workGiven?.(botId, turn) ?? [])
-      trackReplyPromises(store, botId, { ...(activationId ? { activationId } : {}), isIntroduction: options.isIntroduction, namedBy })
+      trackReplyPromises(store, botId, { ...(activationId ? { activationId } : {}), ...(said ? { said } : {}), isIntroduction: options.isIntroduction, namedBy })
     } catch (error) {
       // A missed read is caught up on by the next one: the list shows, and the chat goes on.
       console.warn('a bot reply could not be read for promises', { botId, error: error instanceof Error ? error.message : String(error) })
@@ -1344,7 +1344,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     }, compact === true, work)),
     runPreamble: async (input) => guarded(() => frozen(input.botId, input.activationId, () => ({ text: runPack(input) }), input.compact === true)),
     runPackNow: (input) => guarded(() => runPack(input)),
-    afterReply: (e) => readPromises(e.botId, e.activationId),
+    afterReply: (e) => readPromises(e.botId, e.activationId, e.said),
     afterDispatch: async (e) => {
       await options.journal.syncThread({ botId: e.botId, threadId: e.threadId, lane: e.lane, activationId: e.activationId })
       guarded(() => {

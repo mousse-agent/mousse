@@ -1,6 +1,7 @@
 /**
- * A bot's reply or run report is the turn's final message only. The model's notes between tool calls ("Bash ate the $
- * signs; using a heredoc.") stay in the bot's thread and never reach its owner's chat. The turn runs through the real
+ * What a bot's turn hands over at its end is its final message only. The model's notes between tool calls ("Bash ate the $
+ * signs; using a heredoc.") are not part of it: work's never reach its owner's chat, a chat turn's are posted as each call
+ * begins (`BotEngine.stepStarted`). The turn runs through the real
  * orchestrator on Claude Code; the runtime's events are hand-authored (they prove Mousse's side only), shaped like the
  * Claude driver's: text, a tool call, more text, and the turn's whole text as its result.
  */
@@ -144,15 +145,6 @@ it('work cut because it ran out of room hands back the reply it was writing, not
 it('a chat turn that writes nothing after its last call hands over what it wrote before it', async () => {
   const { settled, ids } = await botTurn(async (input) => notesThenCalls(input), { lane: 'chat' })
   expect(settled).toMatchObject({ text: NOTE, messageId: ids[1] })
-}, 60_000)
-
-it('a turn hands over the reply before its final one, so a silent end can keep it', async () => {
-  const { settled, ids } = await botTurn(async (input) => {
-    const whole = `${notesThenCalls(input)}\n\n[SILENT]`
-    input.onText(whole)
-    return whole
-  }, { lane: 'chat' })
-  expect(settled).toEqual({ text: '[SILENT]', messageId: ids[2], earlier: { text: NOTE, messageId: ids[1] } })
 }, 60_000)
 
 /** The owner's message reaching the turn as the bot's steer, read as Claude reads it: before its answer streams. */

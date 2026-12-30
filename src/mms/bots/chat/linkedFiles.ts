@@ -1,6 +1,7 @@
 import { lstatSync, realpathSync } from 'node:fs'
 import { basename, dirname, isAbsolute, relative, resolve } from 'node:path'
 import type { BotWaitingFile } from '../../../shared/bots/personal/authority'
+import { withFileLinks } from '../../../shared/bots/personal/fileLinks'
 import { localFilePath } from '../../../shared/replyImages'
 import { withFileId } from './toolImages'
 
@@ -10,32 +11,21 @@ import { withFileId } from './toolImages'
  * call of its own on any provider. A link to anywhere else, one in code and a picture (`![…](…)`) stay as written.
  */
 
-const CODE = /(`{3,}|~{3,})[\s\S]*?(?:\1|$)|`[^`\n]*`/g
-/** A Markdown link's words and target; bots write a name with spaces plainly, so the target may hold them. */
-const LINK = /(?<!!)\[([^\]\n]+)\]\(\s*(?:<([^>\n]+)>|((?:[^()\n]|\([^()\n]*\))+?))\s*\)/g
-const SCHEME = /^(?![a-z]:[\\/])[a-z][a-z0-9+.-]*:/i
-
 export function linkedFiles(text: string, filesFolder: string, room: number): { text: string; files: BotWaitingFile[] } {
   if (!text.includes('](')) return { text, files: [] }
   let folder: string
   try { folder = realpathSync.native(filesFolder) } catch { return { text, files: [] } }
   const files = new Map<string, BotWaitingFile>()
-  const link = (whole: string, words: string, bracketed?: string, bare?: string): string => {
-    const path = placeOf((bracketed ?? bare ?? '').trim(), filesFolder, folder)
+  const shown = withFileLinks(text, (whole, words, target) => {
+    const path = placeOf(target, filesFolder, folder)
     if (!path) return whole
     if (!files.has(path)) {
       if (files.size >= room) return whole
       files.set(path, withFileId({ name: basename(path), path }))
     }
     return words
-  }
-  let at = 0
-  let out = ''
-  for (const code of text.matchAll(CODE)) {
-    out += text.slice(at, code.index).replace(LINK, link) + code[0]
-    at = code.index + code[0].length
-  }
-  return { text: out + text.slice(at).replace(LINK, link), files: [...files.values()] }
+  })
+  return { text: shown, files: [...files.values()] }
 }
 
 /**
@@ -44,7 +34,6 @@ export function linkedFiles(text: string, filesFolder: string, room: number): { 
  * folder's file and a relative path of some other place, such as code a thread's report links.
  */
 function placeOf(target: string, named: string, folder: string): string | undefined {
-  if (!target || target.startsWith('#') || (SCHEME.test(target) && !/^file:/i.test(target))) return undefined
   let path = target
   const whole = /^file:/i.test(target) || isAbsolute(target)
   if (whole) {
