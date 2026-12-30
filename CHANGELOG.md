@@ -14,6 +14,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A new thread now keeps the info card closed when it was closed in the thread you came from.
 - In a bot's chat, clicking text you quoted in your message now takes you to those exact words and blinks them, even when the same words appear many times.
 - In a bot's chat, clicking a reply to an older message no longer leaves that message off the screen.
+- Opening something on another computer right after the two connect no longer fails once with "offline".
 - Agents now check your saved secrets when they need a service like PostHog, instead of stopping at its sign-in page.
 - When an agent needs one of your saved secrets, it asks you once and then uses it. Before, it failed twice before asking, and a name in small letters didn't work.
 - Groups no longer stall on "server is busy" when you open many channels at once, and Add your bot no longer spins.
@@ -873,6 +874,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When a saved agent asks before it runs something, only you can allow it now. Before, another agent could.
 - The small browser preview now shows the whole page, not a page squeezed into a small box. Click it to open the panel.
 - In the project list, the spinner and the number of threads that need you no longer sit against the project's icon.
+- In a Group, you can mention more than 32 bots in one message where the Group takes it. If it stops taking that many, Mousse says why the message was not sent, and Retry sends it once the Group takes it again.
 - Removing a file from a Group warning or private message box now removes its chip from the message text, and Group file errors say when your account is not confirmed yet.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)

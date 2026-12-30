@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useStore } from 'zustand'
 import { attachmentFileName } from '../../../shared/bots/personal/attachments'
 import { isGroupPicture, type GroupDraftFile, type GroupFileInfo, type GroupMessageFile } from '../../../shared/groupFiles'
@@ -89,27 +89,58 @@ export function GroupMessageFiles({ files, drafts, source, at, onSize }: {
   /** A picture takes its room only once it is drawn. */
   onSize(): void
 }) {
-  const shown: Shown[] = files
-    ? files.map((file) => ({ info: file, of: { ...at, file }, preview: drafts?.[file.index] && source.preview(drafts[file.index]!.fileId) }))
-    : (drafts ?? []).map((file) => ({ info: file, preview: source.preview(file.fileId) }))
   const [most, setMost] = useState(AT_FIRST)
-  if (!shown.length) return null
-  const left = shown.length - most
+  const latest = useRef(onSize)
+  latest.current = onSize
+  const grown = useCallback(() => latest.current(), [])
+  const count = (files ?? drafts ?? []).length
+  if (!count) return null
+  const left = count - most
+  const starts = [0]
+  for (let from = AT_FIRST; from < Math.min(count, most); from += AND_THEN) starts.push(from)
   return (
     <div className="group-files">
-      {shown.slice(0, most).map((one, index) =>
-        isGroupPicture(one.info) && (one.of || one.preview)
-          ? <Picture key={index} {...one} source={source} onSize={onSize} />
-          : <FileRow key={index} {...one} source={source} />
-      )}
-      {left > 0 && (
-        <button type="button" className="settings-btn" onClick={() => setMost(most + AND_THEN)}>
-          {left > AND_THEN ? `Show ${AND_THEN} more of ${left.toLocaleString('en-US')}` : `Show ${left} more`}
+      {/* The browser styles every file again when something is put in after them, or taken away there. So new files come last
+          in a box of their own, and the button is hidden once it has nothing more to show, never taken out. */}
+      <div className="group-files-portion">
+        {starts.map((from) => (
+          <Portion key={from} files={files} drafts={drafts} source={source} {...at} from={from} to={from ? from + AND_THEN : AT_FIRST} onSize={grown} />
+        ))}
+      </div>
+      {count > AT_FIRST && (
+        <button type="button" className="settings-btn" style={left > 0 ? undefined : { display: 'none' }} onClick={() => setMost(most + AND_THEN)}>
+          {left > AND_THEN ? `Show ${AND_THEN} more of ${left.toLocaleString('en-US')}` : left > 0 && `Show ${left} more`}
         </button>
       )}
     </div>
   )
 }
+
+/** Some of the files, one after the other. It is drawn again only when they changed, and not for the ones after it. */
+const Portion = memo(function Portion({ files, drafts, source, groupId, channelId, messageId, from, to, onSize }: {
+  files?: readonly GroupMessageFile[]
+  drafts?: readonly GroupDraftFile[]
+  source: GroupFiles
+  groupId: string
+  channelId: string
+  messageId: string
+  from: number
+  to: number
+  onSize(): void
+}) {
+  const shown: Shown[] = files
+    ? files.slice(from, to).map((file) => ({ info: file, of: { groupId, channelId, messageId, file }, preview: drafts?.[file.index] && source.preview(drafts[file.index]!.fileId) }))
+    : (drafts ?? []).slice(from, to).map((file) => ({ info: file, preview: source.preview(file.fileId) }))
+  return (
+    <div className="group-files-portion">
+      {shown.map((one, index) =>
+        isGroupPicture(one.info) && (one.of || one.preview)
+          ? <Picture key={index} {...one} source={source} onSize={onSize} />
+          : <FileRow key={index} {...one} source={source} />
+      )}
+    </div>
+  )
+})
 
 function Picture({ info, of, preview, source, onSize }: Shown & { source: GroupFiles; onSize(): void }) {
   const frame = useRef<HTMLDivElement>(null)
