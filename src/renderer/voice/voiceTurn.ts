@@ -5,7 +5,7 @@
 export type VoiceTurnState =
   /** Nothing said, nothing awaited. */
   | 'listening'
-  /** The person speaks. */
+  /** The person speaks, or something sounds like it: a reply plays on under it once no words are heard in it. */
   | 'hearing'
   /** A reply is paused: the person made a sound over it, and its words are not decided yet. */
   | 'held'
@@ -24,6 +24,12 @@ export type VoiceTurnEvent =
   | { type: 'hear' }
   /** The sound was no speech after all. */
   | { type: 'unhear' }
+  /** Speech to text heard the sound so far, and no words in it: the reply it paused plays on, while it is still listened to. */
+  | { type: 'no-words' }
+  /** There are words in it after all. */
+  | { type: 'some-words' }
+  /** Speech to text takes too long to say what was heard: the reply it paused plays on until it does. */
+  | { type: 'late' }
   /** The pause that ends what was said. */
   | { type: 'pause'; id: string }
   /** It held no words, or only an "okay": what it paused carries on. */
@@ -56,7 +62,10 @@ export const VOICE_TURN_TABLE: Record<VoiceTurnState, Partial<Record<VoiceTurnEv
     'card-open': ['needs-you']
   },
   hearing: {
-    unhear: ['listening', 'waiting', 'needs-you', 'deciding', 'sending'],
+    unhear: ['listening', 'waiting', 'needs-you', 'deciding', 'sending', 'speaking'],
+    'some-words': ['held'],
+    // The reply played to its end under a sound without words.
+    quiet: ['hearing'],
     pause: ['deciding', 'sending'],
     sound: ['held'],
     // Something said just before is decided, saved or refused while the person speaks on.
@@ -72,6 +81,8 @@ export const VOICE_TURN_TABLE: Record<VoiceTurnState, Partial<Record<VoiceTurnEv
   },
   held: {
     hear: ['held'],
+    'no-words': ['hearing'],
+    late: ['deciding'],
     unhear: ['speaking', 'needs-you', 'held'],
     pause: ['held'],
     sound: ['held'],
@@ -83,10 +94,12 @@ export const VOICE_TURN_TABLE: Record<VoiceTurnState, Partial<Record<VoiceTurnEv
     'card-closed': ['held']
   },
   deciding: {
-    hear: ['hearing'],
-    pause: ['deciding'],
+    // `held`: over a reply that plays on, under a sound without words or while speech to text is late.
+    hear: ['hearing', 'held'],
+    pause: ['deciding', 'held'],
     sound: ['held'],
-    nothing: ['listening', 'waiting', 'needs-you', 'deciding'],
+    quiet: ['deciding'],
+    nothing: ['listening', 'waiting', 'needs-you', 'deciding', 'speaking'],
     words: ['sending'],
     stop: ['listening', 'needs-you', 'deciding'],
     'card-open': ['deciding'],
@@ -171,8 +184,15 @@ export function voiceTurnChange(facts: VoiceTurnFacts, event: VoiceTurnEvent): V
       return facts.hearing ? null : { ...facts, hearing: true, held: facts.playing }
     case 'unhear':
       return facts.hearing ? settled({ ...facts, hearing: false }) : null
+    case 'no-words':
+      return facts.hearing && facts.held && !facts.utterances.size ? { ...facts, held: false } : null
+    case 'late':
+      return facts.held && !facts.hearing ? { ...facts, held: false } : null
+    case 'some-words':
+      return facts.hearing && facts.playing && !facts.held ? { ...facts, held: true } : null
     case 'pause':
-      return facts.utterances.has(event.id) ? null : { ...facts, hearing: false, held: facts.playing, utterances: new Map(facts.utterances).set(event.id, 'deciding') }
+      // A reply that plays on under a sound without words is not paused for its end.
+      return facts.utterances.has(event.id) ? null : { ...facts, hearing: false, held: facts.hearing ? facts.held : facts.playing, utterances: new Map(facts.utterances).set(event.id, 'deciding') }
     case 'nothing':
       return facts.utterances.get(event.id) === 'deciding' ? settled({ ...facts, utterances: without(event.id) }) : null
     case 'words':
