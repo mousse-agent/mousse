@@ -206,6 +206,18 @@ const opens = (channel, messageId) => desktop.js(`new Promise((done, fail) => {
   look()
 })`)
 const shownFiles = (messageId) => desktop.js(`document.querySelectorAll('article[data-message-id="${messageId}"] .group-file').length`)
+/** The app draws a long list in portions. This presses its button until every file shows, and says how often. */
+async function showAll(messageId) {
+  const button = `document.querySelector('article[data-message-id="${messageId}"] .group-files > button.settings-btn')`
+  let presses = 0
+  for (let shown = await shownFiles(messageId); await desktop.js(`!!${button}`); presses++) {
+    await desktop.js(`${button}.click()`)
+    shown = await until('more files show', 10_000, async () => ((now) => (now > shown ? now : undefined))(await shownFiles(messageId)))
+  }
+  return presses
+}
+/** The app says that it has no connection: while it shows the channel, or because it could not read it again. */
+const cutOff = async () => (await desktop.reconnecting()) || desktop.js(`[...document.querySelectorAll('.group-history-actions [role="alert"]')].some((x) => x.checkVisibility() && x.textContent.startsWith('Could not reach'))`)
 
 /** What the app would have saved from now on: its name, size and hash. The app itself goes on as always. */
 const catchSaves = () => desktop.js(`void (() => {
@@ -295,7 +307,7 @@ try {
     await check(`a message of ${MOST} files shows, and the app answers within a second while it does`, async () => {
       const worst = await slowest(async () => {
         ;({ messageId: big } = await say(mina, 'scans', 'All the scans of this year', { files: list(MOST) }))
-        await until('the app shows every file', 60_000, async () => (await shownFiles(big)) === MOST || undefined)
+        await until('the app shows the message', 60_000, async () => (await shownFiles(big)) || undefined)
         await sleep(500)
       })
       await picture('files-1-large-list')
@@ -305,6 +317,12 @@ try {
       const again = await slowest(async () => (back = await opens('scans', big)))
       note(`from there a small channel opened in ${leaves} ms, and the long list again in ${back} ms, with ${again} ms as the longest answer`)
       must(worst < PROMPT_MS, `the app took ${worst} ms to answer while the list came`)
+      const first = await shownFiles(big)
+      let presses
+      const whole = await slowest(async () => (presses = await showAll(big)))
+      note(`${first} files show at first, and all ${await shownFiles(big)} after ${presses} presses, with ${whole} ms as the longest answer`)
+      must((await shownFiles(big)) === MOST, `${await shownFiles(big)} files show, not ${MOST}`)
+      must(whole < PROMPT_MS, `the app took ${whole} ms to answer while it showed the whole list`)
       must(leaves < PROMPT_MS, `a small channel took ${leaves} ms to open from the long list`)
       must(again < PROMPT_MS, `the app took ${again} ms to answer while the long list opened again`)
     })
@@ -343,7 +361,7 @@ try {
       must(Math.abs(now2.top - held.top) <= 1, `the message being read moved from ${held.top} to ${now2.top}`)
       note(`the list took ${Math.round(now2.scrolled - held.scrolled)} pixels above, the message being read moved by ${(now2.top - held.top).toFixed(1)}, and the longest answer took ${worst} ms`)
       same((await readBack(before[0])).ids, [...before, big, ...after])
-      must((await shownFiles(big)) === MOST, `${await shownFiles(big)} files show, not ${MOST}`)
+      must((await shownFiles(big)) > 0, 'the long list shows no file')
       must(worst < PROMPT_MS, `the app took ${worst} ms to answer while the long list arrived`)
     })
 
@@ -360,7 +378,7 @@ try {
       way.leave()
       const sent = parts().length, last = parts().at(-1).offset, from = way.files.length
       must(sent < LARGE / CHUNK - 10, `${sent} of ${LARGE / CHUNK} pieces were sent before the cut, so it was not in the middle`)
-      await until('the app says that it is not connected', 30_000, async () => (await desktop.reconnecting()) || undefined)
+      await until('the app says that it is not connected', 30_000, async () => (await cutOff()) || undefined)
       must((await own(PLAN))?.waiting, 'the message does not wait')
       must(!(await withText(PLAN)).length, 'the message is there without its file')
       await picture('files-2-waiting')
@@ -401,7 +419,7 @@ try {
       must((await withText(text)).length === 1, 'the server did not take the message, so no answer to it was lost')
       must((await own(text))?.waiting, 'the app takes the message for sent, though no answer came')
       // Long enough for a try that can not get through.
-      await until('the app says that it is not connected', 30_000, async () => (await desktop.reconnecting()) || undefined)
+      await until('the app says that it is not connected', 30_000, async () => (await cutOff()) || undefined)
       way.reach()
       await arrives(text)
       await sleep(1500)
@@ -428,7 +446,7 @@ try {
       await until('the app says that the download failed', 60_000, async () => (await desktop.js(`document.querySelector('${inside} .group-file [role="alert"]')?.innerText ?? ''`)).startsWith('Couldn’t download it') || undefined)
       must(!(await saves()).length, 'the app saved a file of ' + (await saves())[0]?.size + ' bytes')
       way.reach()
-      await until('the app is connected again', 60_000, async () => !(await desktop.reconnecting()) || undefined)
+      await until('the app is connected again', 60_000, async () => !(await cutOff()) || undefined)
       await desktop.click('Download oven.bin', 20_000, inside)
       const save = await until('the file is saved', 60_000, async () => (await saves()).find((one) => one.sha256))
       must((await saves()).length === 1 && save.name === 'oven.bin' && save.size === LARGE && save.sha256 === sha256(oven), 'the app saved ' + JSON.stringify(await saves()))
@@ -447,7 +465,7 @@ try {
       await attach('safe.txt', Buffer.from('Left, right, left.\n'))
       // Its upload is asked for and not answered, so it can not have been sent when the connection goes.
       const from = way.files.length
-      way.hold()
+      way.hold({ files: true })
       await desktop.write('orders', text)
       await passes('the upload is asked for', () => way.files.length > from)
       way.leave()
