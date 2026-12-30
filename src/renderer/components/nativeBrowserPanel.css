@@ -156,7 +156,7 @@
   opacity: 0.5;
 }
 
-/* Floating picture-in-picture shell when the panel is collapsed. Main mounts the same native view over its viewport. */
+/* The small preview of the browser while the panel is collapsed: pictures of the page, never the page itself. */
 .native-browser-pip {
   position: fixed;
   top: calc(var(--theme-titlebar-height, var(--titlebar-height)) + 12px);
@@ -165,7 +165,7 @@
   display: flex;
   flex-direction: column;
   width: min(320px, calc(100vw - 32px));
-  height: min(232px, calc(100vh - var(--theme-titlebar-height, var(--titlebar-height)) - 28px));
+  max-height: calc(100vh - var(--theme-titlebar-height, var(--titlebar-height)) - 28px);
   overflow: hidden;
   border-radius: var(--ui-card-radius);
   background: var(--ui-raised);
@@ -229,9 +229,23 @@
   background-image: var(--ui-focus-layer);
 }
 
-.native-browser-pip-viewport {
-  flex: 1;
+/* The shape of a page nobody shows (1024 x 768); a page of another shape, held by a phone, is shown whole inside it. */
+.native-browser-pip-page {
+  display: block;
+  flex: 0 1 auto;
   min-height: 0;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.native-browser-pip-page img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
 }
 
 /* Who controls the tab, as one icon toggle: the holder's icon, filled with the accent while this window holds it. */

@@ -4,6 +4,9 @@ import { SECFORM_COMMAND } from '../../shared/secform'
 import type { ComponentProps, CSSProperties, ReactNode } from 'react'
 import { File as FileIcon, IconPhoto, MessageSquare, Mic, RefreshCw, Reply, X } from '../lib/icons'
 import { ComposerReplyBar, type ComposerReplyBarProps } from './ComposerReplyBar'
+import { ComposerLinkPreview } from './LinkPreview'
+import { useLinkPreview, useSettledLink } from '../lib/linkPreviews'
+import { previewLinkIn, withoutLinkPreviews } from '../../shared/linkPreview'
 import { ComposerAskHint, ComposerReviewBar } from './ComposerReviewBar'
 import { ReviewAccountRowContent, ReviewModelRowContent, reviewMenuRows, reviewRowPick, reviewRowPickable, reviewModelDetail, type ReviewMenuRow } from './ReviewModelMenu'
 import { COMPOSER_REVIEW_EVENT, REVIEW_COMPOSER_ATTRIBUTE, findModelMentionAtCaret, parseAskDraft, targetPick, type ComposerReviewDetail, type ComposerReviewTarget } from '../lib/composerReview'
@@ -88,7 +91,8 @@ import {
   quoteRegistry,
   quoteTokenAround,
   registerQuote,
-  type ComposerQuoteDetail
+  type ComposerQuoteDetail,
+  type QuoteSource
 } from '../lib/composerQuotes'
 import {
   chipThreadLinks,
@@ -408,6 +412,8 @@ export interface ChatComposerProps {
    * Escape in the box cancels it.
    */
   reply?: ComposerReplyBarProps
+  /** Shows a preview of a video, reel or post linked in the draft, which the sent message shows too. Absent in a private thread. */
+  linkPreviews?: boolean
   /** Changes each time Reply is pressed on a message: the text box takes focus then. */
   replyFocusKey?: number
   /**
@@ -516,6 +522,7 @@ export function ChatComposer({
   isTextValid,
   onSend,
   onSendNewestNow,
+  linkPreviews = false,
   sendLabel,
   onStop,
   lastPrompt,
@@ -1835,8 +1842,16 @@ export function ChatComposer({
     applySkill(skill.id, slash.range)
   }
 
+  // The preview the sent message will show; × sends the message without one (`withoutLinkPreviews`).
+  const draftLink = useMemo(() => (linkPreviews ? previewLinkIn(input) : null), [linkPreviews, input])
+  const [dismissedLink, setDismissedLink] = useState<string>()
+  const shownLink = useSettledLink(draftLink && draftLink.address !== dismissedLink ? draftLink : null)
+  const linkPreview = useLinkPreview(shownLink)
+
   const submit = (options?: { steer?: boolean }) => {
     if (!canSend) return
+    if (draftLink && draftLink.address === dismissedLink) onInputChange(withoutLinkPreviews(input))
+    setDismissedLink(undefined)
     // With a review target the message starts that review, never a turn (or a steer) of the thread.
     if (review?.target) {
       recalledRef.current = null
@@ -1866,12 +1881,12 @@ export function ChatComposer({
   }, [])
 
   // Reply on text selected in the conversation: its pill goes in at the caret (or over the selected text).
-  const quoteRef = useRef<(text: string) => void>(() => undefined)
-  quoteRef.current = (text: string) => {
+  const quoteRef = useRef<(text: string, source?: QuoteSource) => void>(() => undefined)
+  quoteRef.current = (text, source) => {
     const node = composerInputRef.current
     if (!node || disabled) return
     const current = node.value
-    commitEdit(insertQuoteToken(current, node.selectionStart ?? current.length, node.selectionEnd ?? current.length, registerQuote(text, quotesInMemory)))
+    commitEdit(insertQuoteToken(current, node.selectionStart ?? current.length, node.selectionEnd ?? current.length, registerQuote(text, quotesInMemory, source)))
   }
   // Review with… on text selected in the conversation: the model and account it picked, and the text as the excerpt.
   const reviewRef = useRef(review)
@@ -1947,7 +1962,7 @@ export function ChatComposer({
   useEffect(() => {
     const onQuote = (event: Event) => {
       const detail = (event as CustomEvent<ComposerQuoteDetail>).detail
-      if (detail?.target === composerInputRef.current) quoteRef.current(detail.text)
+      if (detail?.target === composerInputRef.current) quoteRef.current(detail.text, detail.source)
     }
     window.addEventListener(COMPOSER_QUOTE_EVENT, onQuote)
     return () => window.removeEventListener(COMPOSER_QUOTE_EVENT, onQuote)
@@ -2488,6 +2503,10 @@ export function ChatComposer({
             ))}
           </div>
         </div>
+      )}
+
+      {shownLink && linkPreview && (
+        <ComposerLinkPreview link={shownLink} preview={linkPreview} onDismiss={() => { setDismissedLink(shownLink.address); composerInputRef.current?.focus() }} />
       )}
 
       <div className="composer-input-wrap">

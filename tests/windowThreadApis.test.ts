@@ -108,6 +108,7 @@ const WINDOW_LOCAL: Readonly<Record<string, string>> = {
   'nativeBrowser.control': 'Only a tab in this window can be taken over here.',
   'nativeBrowser.pick': 'Picks an element of a page in this window.',
   'nativeBrowser.place': 'Mounts a local view in this window.',
+  'nativeBrowser.preview': 'Pictures a tab in this Electron process.',
   'fileDrag.start': 'Drags a file of this computer out of the window.',
   'fileDrag.startComposerFile': 'Drags a file of this computer, attached in the composer, out of the window.',
   'pill.openThread': 'The pill asks the main window to show the thread; that window then reads it.',

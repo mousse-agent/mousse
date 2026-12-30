@@ -144,6 +144,14 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     sources: ['src/renderer/index.html']
   },
   {
+    label: 'Link previews (YouTube, Instagram, Facebook)',
+    kind: 'contacted',
+    hosts: ['www.youtube.com', 'i.ytimg.com', 'www.instagram.com', 'www.facebook.com', 'fb.watch'],
+    when: 'When a message you write or sent, in a bot\'s chat or a thread that is not private, has a link to a video, reel or post on one of these sites: once for each link, by the computer you use, or the one your phone is connected to. A preview it has not shown for 90 days is read again.',
+    sends: 'a request for that public post, by an address made of its own id, and for its picture from the site\'s picture servers (ytimg.com, cdninstagram.com, fbcdn.net): no sign-in, no cookies, and nothing else of the message.',
+    sources: ['src/shared/linkPreview.ts', 'src/mms/linkPreviews/readLinkPreview.ts']
+  },
+  {
     label: 'Images in pull requests (GitHub)',
     kind: 'contacted',
     hosts: ['camo.githubusercontent.com', 'private-user-images.githubusercontent.com'],

@@ -34,6 +34,8 @@ import { BotSettingsLine } from './BotSettingsLine'
 import { BotSteps } from './BotSteps'
 import { BotFilesProvider, BotMarkdown, BotPathChip, OwnerMarkdown, chatBotId, chatThreadId, fileActions, useChatBotId } from './BotFiles'
 import { BotMessageFold } from './BotMessageFold'
+import { useLinkCard } from '../LinkPreview'
+import { copiedLinkText } from '../../../shared/linkPreview'
 import { BotAppletPane, BotMessageApplets, type BotOpenApplet } from './BotApplets'
 import { shownApplets } from '../../../shared/bots/personal/remoteApplets'
 import { BotPictureActions, BotReplyMedia } from './BotReplyMedia'
@@ -92,13 +94,18 @@ import { slotModels, submitBotChat } from './runBotCommand'
 import { parseBotCommand } from './botCommands'
 import type { BotLocalNote } from '../../stores/botsStore'
 import { WithSentQuotes } from '../QuotePill'
+import { BOT_TAG } from '../../../shared/botLink'
+import { sentQuoteSource, type QuoteSource } from '../../lib/composerQuotes'
+import { findQuotedMessage, quoteRanges, quoteSpan, showQuoted, type QuotedMessage } from '../../chat/components/agent-elements/quote-jump'
+import { quoteSourceRange } from '../../chat/components/agent-elements/quote-source'
+import { openAround } from '../../chat/components/agent-elements/find/reveal'
 import { replyOnDoubleClick } from './replyGesture'
 import { ImageGalleryProvider } from '../../chat/components/agent-elements/image-gallery'
 import type { LightboxImage } from '../../chat/components/agent-elements/image-lightbox'
 import { BotImageFiles, botFileImageUrl, botWebPictureId, useFailedFileImages } from './BotImages'
 import { botChatImages } from './imageSources'
 import type { RevealNavigation } from '../../chat/components/agent-elements/find/reveal'
-import { useBotChatFind } from './useBotChatFind'
+import { botQuoteTurns, useBotChatFind } from './useBotChatFind'
 import { type Spring, stepSpring } from './spring'
 import { LANDING_MARGIN, botTranscriptScroll, botTranscriptScrollOf, useBotTranscriptScroll } from './useBotTranscriptScroll'
 import { liveFileLinks } from '../../../shared/bots/personal/fileLinks'
@@ -245,15 +252,16 @@ export function botMessageScroller(botId: string): (id: string, landing: Landing
   }
 }
 
+const sayGone = () => { showToast({ key: 'bot-message-gone', message: 'That message is no longer available.' }) }
+
 /**
  * Draws a message for a landing of its own (`beginBotNavigation`, which stops any other in the chat) and returns its
  * row and transcript; undefined when it is not shown. Only a message the whole chat was read without says it is gone.
  */
-async function landOn(botId: string, id: string): Promise<{ element: HTMLElement; lane: HTMLElement; landing: Landing } | undefined> {
-  const landing = beginBotNavigation(botId)
+async function landOn(botId: string, id: string, landing: Landing = beginBotNavigation(botId)): Promise<{ element: HTMLElement; lane: HTMLElement; landing: Landing } | undefined> {
   const drawn = await drawMessage(botId, id, landing)
   if (!landing.isCurrent()) return undefined
-  if (drawn.status === 'gone') showToast({ key: 'bot-message-gone', message: 'That message is no longer available.' })
+  if (drawn.status === 'gone') sayGone()
   const lane = drawn.status === 'shown' ? drawn.element.closest<HTMLElement>('.chat-transcript') : null
   return drawn.status === 'shown' && lane ? { element: drawn.element, lane, landing } : undefined
 }
@@ -268,6 +276,66 @@ async function showMessage(botId: string, id: string): Promise<void> {
   try {
     const landed = await landOn(botId, id)
     if (landed) await jumpToMessage(landed.lane, landed.element, landed.landing.isCurrent)
+  } finally {
+    held?.end()
+  }
+}
+
+/** A quote of selected words in a message of the owner's: the words, the message, and where they were selected when known. */
+interface SelectedQuote { text: string; before: string; source?: QuoteSource }
+
+/**
+ * The message a quote's words came from, found by them as in a thread (`findQuotedMessage`): nearest before the message
+ * that quotes them, reading older pages until one has them. `gone` when the whole chat was read without them.
+ */
+async function findQuote(botId: string, quote: SelectedQuote, landing: Landing): Promise<QuotedMessage | 'gone' | undefined> {
+  const chat = () => useBotsStore.getState().chats[botId]
+  let partial: QuotedMessage | undefined
+  for (let searched = Infinity; ;) {
+    const held = chat()?.messages ?? EMPTY
+    const found = findQuotedMessage(botQuoteTurns(held.filter((message) => message.seq < searched)), quote)
+    if (found && !found.partial) return found
+    partial ??= found ?? undefined
+    searched = held[0]?.seq ?? searched
+    const outcome = await useBotsStore.getState().loadOlder(botId)
+    if (!landing.isCurrent()) return undefined
+    if (outcome !== 'loaded') return partial ?? (outcome === 'exhausted' ? 'gone' : undefined)
+  }
+}
+
+/**
+ * Takes the reader to the words a quote of selected text was made of, as a thread's quote does: scrolled to, a fold
+ * around them opened, and those words blink; a quote of a whole message, or words no longer found in it, lights the
+ * message (`showMessage`).
+ */
+async function showQuote(botId: string, quote: SelectedQuote): Promise<void> {
+  const held = botTranscriptScrollOf(botId)?.beginLanding()
+  try {
+    const landing = beginBotNavigation(botId)
+    const { source } = quote
+    // A bot named in the quote is sent as its tag, and shows as its name where the words were selected.
+    const text = quote.text.replace(BOT_TAG, '@$1')
+    const found = source ? { messageId: source.messageId, whole: false } : await findQuote(botId, { ...quote, text }, landing)
+    if (!found) return
+    if (found === 'gone') return sayGone()
+    const landed = await landOn(botId, found.messageId, landing)
+    if (!landed) return
+    const { element, lane } = landed
+    const ranges = () => {
+      if (found.whole) return []
+      if (!source) return quoteRanges(element, found.messageId, text)
+      const range = quoteSourceRange(element, source, text)
+      return range ? [range] : []
+    }
+    // A long message drawn just now folds in this frame, and opens in the next.
+    await nextFrame()
+    if (!landing.isCurrent()) return
+    const words = quoteSpan(ranges())
+    if (!words) return await jumpToMessage(lane, element, landing.isCurrent)
+    openAround(words, lane)
+    await nextFrame()
+    if (!landing.isCurrent()) return
+    await jumpToMessage(lane, element, landing.isCurrent, { span: () => quoteSpan(ranges()), light: () => showQuoted(element, ranges()) })
   } finally {
     held?.end()
   }
@@ -411,21 +479,25 @@ const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, unsen
   // Its time on its last line where that line has room, as in a bot's bubble (bubbleTime.ts).
   const bubble = useRef<HTMLDivElement>(null)
   useBubbleTime(bubble)
+  const { card, words } = useLinkCard(message.text)
+  // A message on its way has its request id in its id.
+  const request = message.clientRequestId ?? message.id.replace(/^pending:/, '')
   return <article className={`chat-participant-message from-person bot-you${starts ? ' is-group-start' : ''}${quoted ? ' is-quoted' : ''}${pending ? ' is-pending' : ''}`} data-message-id={message.id} data-turn-key={message.id}>
     {quoted && <BotReplyQuote botId={botId} quote={message.replyTo!} botName={botName} source={asked} />}
     <div className="bot-you-line">
       {!pending && onReply && <span className="bot-you-actions">
-        {message.text && <CopyButton text={message.text} />}
+        {message.text && <CopyButton text={copiedLinkText(message.text)} />}
         <ReplyButton onReply={() => onReply(message)} />
       </span>}
       {/* As in a messaging app: the pictures first, the words under them, then any other files. */}
       <div className="bot-you-content">
         {!!message.attachments?.length && <BotImageFiles files={message.attachments} pictures={message.pictures} />}
         {message.text && <div ref={bubble} data-mousse="user-message" className="bot-you-bubble">
-          <BotMessageFold id={message.id} measureKey={message.text} expanded={expanded} onToggle={onToggleExpand}
+          {card}
+          <BotMessageFold id={message.id} measureKey={words} expanded={expanded} onToggle={onToggleExpand}
             foot={(time || pending) ? <BubbleTime at={message.action?.askedAt ?? message.at} label={message.action?.status === 'open' ? 'Asked · ' : undefined} pending={pending && !unsent} /> : undefined}>
             <div className="bot-find-text" data-find-text data-message-id={message.id} data-part-index="0">
-              <WithSentQuotes text={message.text} render={(part) => <OwnerMarkdown text={part} files={message.attachments ?? NO_OWNER_FILES} className="bot-markdown" />} />
+              {words && <WithSentQuotes text={words} onShowQuote={(text, index) => void showQuote(botId, { text, before: message.id, source: sentQuoteSource(request, index) })} render={(part) => <OwnerMarkdown text={part} files={message.attachments ?? NO_OWNER_FILES} className="bot-markdown" />} />}
             </div>
           </BotMessageFold>
           {marks?.reaction && <span className="bot-reaction" role="img" aria-label={`${botName} reacted ${marks.reaction}`} title={`${botName} reacted`}>{marks.reaction}</span>}
@@ -1343,6 +1415,7 @@ function BotChatComposer({ bot, canSetup, working, files, references, mentionBot
         onAttachedFilesChange={(next) => store().setAttachments(bot.id, next)}
         mentionBots={mentionBots}
         chipTypedBots
+        linkPreviews
         commandSuggestions={commandSuggestions}
         // A bot of another computer takes words, files and the `/` commands (run there): no dropped references (a
         // dropped thread goes in as its link instead), and a pasted key is offered to keep in its computer's secret
@@ -1644,7 +1717,18 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   // latest says New message.
   const newest = messages.at(-1)
   const scroll = useBotTranscriptScroll(transcript, { botId: bot.id, lastSeq, newestReply: newest?.author === 'bot' ? newest.id : undefined, sent: pending.length })
-  const { away, unseen, toEnd } = scroll
+  const { away, unseen, landing, toEnd } = scroll
+  // At the top of the rows drawn: the next loaded rows above join them, else the next page is asked for, and joins
+  // them once it arrived (the controller keeps the reader's row where it is as they are drawn above it).
+  const drawAbove = useCallback(() => {
+    if (!transcript.current || transcript.current.scrollTop >= 60) return
+    const rows = shownRef.current
+    const first = startOf(rows, fromRef.current)
+    if (first > 0) setFrom(rowKey(rows[Math.max(0, first - BOT_CHAT_WINDOW_STEP)]!))
+    else if (store().chats[bot.id]?.hasMore) void store().loadOlder(bot.id).then((outcome) => { if (outcome === 'loaded' && botIdRef.current === bot.id) setFrom(OLDEST) })
+  }, [bot.id, store])
+  // Once a landing is over: it may have stopped at the top of the rows drawn.
+  useEffect(() => (landing ? drawAbove : undefined), [landing, drawAbove])
   // A pinned line hides while its full message is on screen, so it never shows twice.
   const pinned = useMemo(() => pinnedOf(messages, bot), [messages, bot])
   // The needs-you slot of this chat, and every bot message with something in it, however old (`BotChatCache.open`, not
@@ -1891,23 +1975,14 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
       </header>
       {find.barProps && <div className="bot-find-anchor"><FindInThreadBar {...find.barProps} /></div>}
       <div className="bot-transcript-area">
-      <div data-mousse="transcript" className="chat-transcript" data-applet-scroller data-quote-source data-speech-bot={bot.id} {...replyOnDoubleClick} ref={transcript} role="log" aria-label={`${bot.name} messages`} onScroll={(event) => {
-        const element = event.currentTarget
+      <div data-mousse="transcript" className="chat-transcript" data-applet-scroller data-quote-source data-speech-bot={bot.id} {...replyOnDoubleClick} ref={transcript} role="log" aria-label={`${bot.name} messages`} onScroll={() => {
         const { following, down } = scroll.onScroll()
         measure()
         // Back at the end, only the newest rows are drawn again; away from it, the rows drawn hold still. A scroll up
         // that starts at the end (to a quote or a find match above) keeps the rows it is heading for.
         if (following && down) setFrom(undefined)
         else if (from === undefined && firstShown !== undefined) setFrom(firstShown)
-        // At the top of the rows drawn: the next loaded rows above join them, else the next page is asked for, and
-        // joins them once it arrived (the controller keeps the reader's row where it is as they are drawn above it).
-        if (element.scrollTop < 60) {
-          if (start > 0) setFrom(rowKey(shown[Math.max(0, start - BOT_CHAT_WINDOW_STEP)]!))
-          else if (chat?.hasMore) {
-            const asked = bot.id
-            void store().loadOlder(asked).then((outcome) => { if (outcome === 'loaded' && botIdRef.current === asked) setFrom(OLDEST) })
-          }
-        }
+        if (!landing) drawAbove()
       }}>
         {!chat && load === 'loading' && <div className="bot-load-state" role="status"><Loader2 size={14} className="chat-spin" aria-hidden />Loading messages…</div>}
         {!chat && load === 'failed' && <div className="bot-load-state is-failed" role="status">
