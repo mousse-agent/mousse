@@ -16,6 +16,7 @@ import { parseArgs } from 'node:util'
 import { Desktop } from './desktop.mjs'
 import { NativeDevice } from './device.mjs'
 import { Failed, sleep, until } from './lib.mjs'
+import { same, reading } from './reading.mjs'
 import { readChannels } from './record.mjs'
 import { Relay } from './relay.mjs'
 import { Server } from './server.mjs'
@@ -60,57 +61,7 @@ const way = new Relay({ device: 'app', server })
 const desktop = new Desktop({ home: place('jo'), log: log('app') })
 let mina, sam
 const picture = (name) => desktop.picture(join(out, name + '.png'))
-
-/** What the open channel shows: its messages in order, how far it is scrolled, and what it says above the first one. */
-const look = () => desktop.js(`(() => {
-  const log = document.querySelector('[role="log"].group-transcript')
-  if (!log || log.getAttribute('aria-busy') === 'true') return null
-  const line = log.querySelector('.group-earlier')
-  return { ids: [...log.querySelectorAll('article[data-message-id]')].map((row) => row.dataset.messageId), top: log.scrollTop,
-    line: line?.innerText.trim() ?? '', failed: !!line?.querySelector('[role="alert"]'), removed: log.innerText.includes('Older messages were removed.') }
-})()`)
-/** Waits for the channel to look so, and gives how it looks then. */
-const looks = (what, ms, so, every = 50) => until(what, ms, async () => {
-  const now = await look()
-  return now && so(now) ? now : undefined
-}, every)
-/** Turns the wheel over the messages, as a person does. Up is less than zero. */
-async function wheel(deltaY) {
-  const { x, y } = await desktop.js(`(() => { const r = document.querySelector('.group-transcript').getBoundingClientRect(); if (!r.width) throw new Error('no messages to scroll'); return { x: r.x + r.width / 2, y: r.y + r.height / 2 } })()`)
-  await desktop.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: 0, deltaY })
-}
-/** Scrolls to the top once, and waits for the page that this asks for. */
-async function pageBack(before) {
-  await wheel(-before.top - 400)
-  const now = await looks(`an older page comes before the ${before.ids.length} messages`, 20_000, (now) => now.failed || now.ids[0] !== before.ids[0])
-  must(!now.failed, 'an older page could not be loaded: ' + now.line)
-  return now
-}
-/** Scrolls up for as long as the app offers older messages, to the one that is the first. */
-async function readBack(first) {
-  let now = await looks('older messages are offered', 20_000, ({ ids, line }) => ids[0] === first || !!line)
-  while (now.ids[0] !== first) {
-    // Between two pages the line can be gone for a moment, while the Group is read again.
-    now = await looks('older messages are offered', 20_000, ({ ids, line }) => ids[0] === first || !!line)
-    if (now.ids[0] !== first) now = await pageBack(now)
-  }
-  return looks('nothing older is offered at the first message', 5000, ({ line }) => !line)
-}
-/** The app shows exactly these messages: none missing, none twice, none in another place. */
-function same(shown, wanted) {
-  const at = wanted.findIndex((message, i) => shown[i] !== message)
-  must(at < 0, `message ${at + 1} of ${wanted.length} is ${shown[at] ? 'another one' : 'missing'}, of ${shown.length} shown`)
-  must(shown.length === wanted.length, `${shown.length} messages show, not ${wanted.length}`)
-}
-/** Two looks at the scrolling a moment apart are the same: it came to rest. */
-async function rest() {
-  let before
-  return looks('the scrolling comes to rest', 5000, (now) => {
-    const still = before === now.top
-    before = now.top
-    return still
-  }, 120)
-}
+const { look, looks, wheel, pageBack, readBack, rest, at } = reading(desktop)
 
 const WORDS = ['loaves are in the oven.', 'rolls are ready to go out.', 'boxes went to the school.', 'cakes are cooling on the rack.', 'sacks of flour came in.']
 /** Everything written in #orders, in the server's order, whoever's answer came first. */
@@ -214,12 +165,6 @@ try {
     // Until there is enough above to scroll away from the first message.
     for (let pages = 0; pages < 2; pages++) now = await pageBack(now)
     await rest()
-    /** Where the first message that is whole on screen sits, or the one asked for. */
-    const at = (message) => desktop.js(`(() => {
-      const log = document.querySelector('.group-transcript'), box = log.getBoundingClientRect()
-      const row = [...log.querySelectorAll('article[data-message-id]')].find((row) => ${message ? `row.dataset.messageId === ${JSON.stringify(message)}` : `row.querySelector('.group-message-text').getBoundingClientRect().top >= box.top`})
-      return { id: row.dataset.messageId, top: row.querySelector('.group-message-text').getBoundingClientRect().top - box.top, scrolled: log.scrollTop }
-    })()`)
     way.hold()
     let before
     try {

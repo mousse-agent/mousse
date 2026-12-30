@@ -1,8 +1,7 @@
 # Files in Groups: what is missing and the proposed contract
 
-**Status: the desktop side is built and offered nowhere yet.** It follows the wire contract of mousse-spaces #166
-(`docs/groups-files-reactions.md`), which waits for the owner's approval, and is offered in a Group only once that
-Group's client and server both announce it. It details package 12 of [Groups where teams work](groups-where-teams-work.md).
+**Status: built.** It follows the wire contract of mousse-spaces #166 (`docs/groups-files-reactions.md`). The bundled
+client has files since mousse-spaces #211, and they are offered in a Group once its server announces them too. It details package 12 of [Groups where teams work](groups-where-teams-work.md).
 The gap described below is as of mousse `9337398db0`.
 
 ## The problem
