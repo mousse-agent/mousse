@@ -391,16 +391,46 @@ class RealHelper {
     this.stderr = ''
   }
 
+  async init(env) {
+    // `init --app` exits with status 3 ("the app is gone") if stdin closes early, so unlike `lib.mjs`'s
+    // `run()` (which ends stdin immediately), keep stdin open until `init` exits (matching process.ts).
+    await new Promise((resolveInit, rejectInit) => {
+      const child = spawn(
+        helperBinary,
+        ['--insecure-file-key', '--state', this.stateDir, 'init', '--app', '--profile', this.name],
+        { cwd: this.stateDir, env, stdio: ['pipe', 'pipe', 'pipe'] }
+      )
+      let out = ''
+      let err = ''
+      child.stdout.on('data', (chunk) => {
+        out = (out + String(chunk)).slice(-2000)
+      })
+      child.stderr.on('data', (chunk) => {
+        err = (err + String(chunk)).slice(-2000)
+      })
+      const timer = setTimeout(() => {
+        child.kill('SIGKILL')
+        rejectInit(new Error(`helper ${this.name} init timed out`))
+      }, 60_000)
+      child.once('error', (error) => {
+        clearTimeout(timer)
+        rejectInit(error)
+      })
+      child.once('close', (code, signal) => {
+        clearTimeout(timer)
+        if (code === 0) resolveInit()
+        else rejectInit(new Error(`mousse-helper init failed (${signal ?? code}): ${(err || out).trim()}`))
+      })
+    })
+  }
+
   async start() {
     mkdirSync(this.stateDir, { recursive: true, mode: 0o700 })
     const env = { ...plainEnv(), SSL_CERT_FILE: this.caPem, MOUSSE_NET_PLUS_URL: this.plusUrl }
-    await run(helperBinary, ['--state', this.stateDir, '--insecure-file-key', 'init', '--profile', this.name, '--app'], {
-      cwd: this.stateDir,
-      env
-    })
+    await this.init(env)
     this.child = spawn(
       helperBinary,
-      ['--state', this.stateDir, '--insecure-file-key', 'serve', '--app', '--no-mdns', '--listen-ip', '127.0.0.1', '--port', '0', '--name', this.name],
+      ['--insecure-file-key', '--state', this.stateDir, 'serve', '--app', '--no-mdns', '--listen-ip', '127.0.0.1', '--port', '0', '--name', this.name],
       { cwd: this.stateDir, env, stdio: ['pipe', 'pipe', 'pipe'] }
     )
     this.child.stderr.on('data', (chunk) => {
@@ -425,7 +455,7 @@ class RealHelper {
         }
       }
     })
-    const hello = await this.request('hello', { proto: [1, 2], name: this.name })
+    const hello = await this.request('hello', { proto: [1, 2], features: ['grant-roles'], name: this.name })
     must(
       Array.isArray(hello.features) && hello.features.includes('groups-slots'),
       `real helper ${this.name} hello missing groups-slots feature: ${JSON.stringify(hello.features)}`
