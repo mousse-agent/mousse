@@ -1431,6 +1431,8 @@ export class GroupService {
     const { event: pushed, watchId } = parsed
     const watch = this.watches.get(pushed.groupId)
     if (!watch || watch.session !== session) return true
+    // Taken, and not acted on yet: until desktop sends past the old limits, what a Group takes changes nothing here.
+    if (pushed.reason === 'capabilities') return true
     // The replaced watch ended, as asked, or by itself just before: the one that follows it says how the Group stands.
     if (pushed.reason === 'ended' && watch.replacing && watchId === watch.replacing.watchId) return true
     // Messages expired unread: the window reads the channel, which says so.

@@ -173,7 +173,7 @@ jobs:
           failed=0
           check live || failed=1
           wait "$trust" || failed=1
-          # Scrolling back, beside reactions and files. The latter says so and passes where the Groups client has none yet.
+          # Scrolling back, beside replies, reactions and files. Of the last two it checks what the Groups client offers.
           check history & history=$!
           check content || failed=1
           wait "$history" || failed=1

@@ -1394,3 +1394,85 @@ describe('a request that failed', () => {
   })
 })
 
+
+// mousse-spaces#152: a client that offers `groups.limits` says on each watch, and when it changes, what the Group's
+// server takes. Desktop takes exactly that shape, and nothing else is let through for it.
+describe('what a Group server takes, as the client reports it', () => {
+  const offers = [...pinned, 'groups.limits']
+  async function watchWith(child: Child, groups: GroupService, ack: object) {
+    const events: GroupWatchEvent[] = []
+    const reply = groups.watch({ groupId, channelIds: [channelId] }, 'w1', (e) => events.push(e)).then(
+      (r) => r,
+      (e: { code?: string }) => e.code
+    )
+    await tick()
+    child.receive({ re: child.requests.at(-1)!.id, result: { groupId, channels: [{ channelId, head: '4' }], ...ack } })
+    return { reply: await reply, events }
+  }
+
+  it.each([
+    ['both taken', { limits: { unbounded: true, longBody: true } }],
+    ['neither taken', { limits: { unbounded: false, longBody: false } }],
+    ['nothing said, as an older client', {}]
+  ])('takes a watch reply with %s, and the client goes on', async (_name, ack) => {
+    const { child, groups } = await started(offers)
+    const { reply } = await watchWith(child, groups, ack)
+    expect(reply).toMatchObject({ groupId, channels: [{ channelId, head: '4' }] })
+    expect(child.kill).not.toHaveBeenCalled()
+    await groups.close()
+  })
+
+  it.each([
+    ['a word that is not a flag', { limits: { unbounded: 'yes', longBody: false } }],
+    ['a flag missing', { limits: { unbounded: true } }],
+    ['a flag it does not know', { limits: { unbounded: true, longBody: true, files: true } }],
+    ['no object', { limits: true }]
+  ])('refuses a watch reply whose limits have %s, as any malformed reply', async (_name, ack) => {
+    const { child, groups } = await started(offers)
+    const { reply } = await watchWith(child, groups, ack)
+    expect(reply).toBe('unavailable')
+    expect(child.kill).toHaveBeenCalled()
+    await groups.close()
+  })
+
+  it('takes the word that what the server takes changed, tells no window, and refuses it malformed', async () => {
+    const { child, groups } = await started(offers)
+    const { events } = await watchWith(child, groups, { limits: { unbounded: false, longBody: false } })
+    child.receive({ ev: 'groups.changed', groupId, reason: 'capabilities', limits: { unbounded: true, longBody: false } })
+    child.receive({ ev: 'groups.changed', groupId, channelId, reason: 'message', head: '5' })
+    expect(events).toEqual([{ groupId, channelId, reason: 'message', head: '5' }])
+    expect(child.kill).not.toHaveBeenCalled()
+    child.receive({ ev: 'groups.changed', groupId, reason: 'capabilities', limits: { unbounded: true } })
+    expect(child.kill).toHaveBeenCalled()
+    await groups.close()
+  })
+
+  it('works on with a client that offers it no longer after it starts again', async () => {
+    let caps = offers
+    const children: Child[] = []
+    const groups = new GroupService('p', 'home', vi.fn(), () => {
+      const child = new Child()
+      children.push(child)
+      return child
+    })
+    const hello = async () => {
+      await tick()
+      children.at(-1)!.receive({ re: 1, result: { version: 2, capabilities: caps } })
+      await tick()
+    }
+    const first = groups.capabilities()
+    await hello()
+    await first
+    expect((await watchWith(children[0], groups, { limits: { unbounded: true, longBody: true } })).reply).toMatchObject({ groupId })
+    children[0].emit('close')
+    await tick()
+    caps = pinned
+    const second = groups.capabilities()
+    await hello()
+    await second
+    expect(children).toHaveLength(2)
+    expect((await watchWith(children[1], groups, {})).reply).toMatchObject({ groupId })
+    expect(children[1].kill).not.toHaveBeenCalled()
+    await groups.close()
+  })
+})

@@ -28,7 +28,8 @@ const place = (name) => join(folder, name)
 const id = () => randomBytes(16).toString('hex')
 let said = ''
 const log = (who) => (text) => (said += String(text).replace(/^(?=.)/gm, `[${who}] `))
-const NEEDED = ['groups.reactions', 'groups.react', 'groups.files.begin', 'groups.files.part', 'groups.files.read']
+const REACTIONS = ['groups.reactions', 'groups.react']
+const FILES = ['groups.files.begin', 'groups.files.part', 'groups.files.read']
 const GROUP = 'Harbour Bakery'
 
 /** A poster in two colours, so that it can be told in a picture of the app. */
@@ -108,17 +109,21 @@ try {
   const { groupId } = await mina.group(GROUP)
   const ask = (op, input = {}) => mina.request(op, { groupId, ...input })
   const { methods } = await ask('groups.features')
-  const lacking = NEEDED.filter((op) => !methods.includes(op))
-  if (lacking.length) {
-    console.log(`skipped: this Groups client and server do not offer ${lacking.join(', ')}`)
-    results.length = 0
-  } else {
+  // Each comes with its own version of the Groups client and the server. What they do not offer has to stay out of sight.
+  const offers = (what, ops) => {
+    const lacking = ops.filter((op) => !methods.includes(op))
+    if (lacking.length) console.log(`skipped: the steps with ${what}, as this Groups client and server do not offer ${lacking.join(', ')}`)
+    return !lacking.length
+  }
+  const reacts = offers('reactions', REACTIONS)
+  const files = offers('files', FILES)
+  {
     const info = await ask('groups.info')
     const member = (name) => info.members.find((m) => m.name === name).memberId
     const [MINA, JO] = [member('Mina'), member('Jo')]
     await ask('groups.channels.create', { opId: id(), expectedRevision: info.revision, name: 'design', memberIds: [MINA, JO], botIds: [] })
     const channelId = (await mina.group(GROUP)).channels.find((c) => c.name === 'design').channelId
-    await ask('groups.watch', { channelIds: [channelId], resume: true, reactions: true })
+    await ask('groups.watch', { channelIds: [channelId], resume: true, ...(reacts ? { reactions: true } : {}) })
     const say = (text, more = {}) => ask('groups.send', { channelId, clientMessageId: id(), text, mentions: [], ...more })
     const { messageId: question } = await say('Which poster do you like? The blue one is easier to read from the street.')
     const reactionsOf = async (messageId) => (await ask('groups.reactions', { channelId, messageIds: [messageId] })).messages[0].reactions
@@ -141,7 +146,7 @@ try {
       await desktop.js(`void (window.sameWindow = true)`)
     }, { stops: true })
 
-    await check('Mina reacts, changes it and takes it back, and Jo sees each without a reload', async () => {
+    if (reacts) await check('Mina reacts, changes it and takes it back, and Jo sees each without a reload', async () => {
       await react('👍')
       await shows(question, ['👍 1'])
       await picture('content-1-existing-reaction')
@@ -152,7 +157,7 @@ try {
       must(await desktop.js('window.sameWindow === true'), 'the window was loaded again')
     })
 
-    await check('Jo reacts from the picker, changes it and takes it back, and Mina is told of each', async () => {
+    if (reacts) await check('Jo reacts from the picker, changes it and takes it back, and Mina is told of each', async () => {
       const pick = async (name) => {
         await mouse('mouseMoved', await spotOf(row(question) + ' .bot-bubble'))
         await desktop.click('Add reaction', 10_000, row(question))
@@ -166,7 +171,7 @@ try {
       await shows(question, [])
     })
 
-    await check('reactions are there again when the app is opened anew', async () => {
+    if (reacts) await check('reactions are there again when the app is opened anew', async () => {
       await react('👍')
       await shows(question, ['👍 1'])
       await minaSees([{ emoji: '👍', memberIds: [MINA, JO] }], () => desktop.click('👍 1', 10_000, row(question)))
@@ -180,6 +185,14 @@ try {
       await picture('content-3-both-reacted')
     })
 
+    if (!reacts || !files) await check('what is not offered is not shown', async () => {
+      await mouse('mouseMoved', await spotOf(row(question) + ' .bot-bubble'))
+      await until('the message can be replied to', 5000, async () => (await desktop.js(`!!document.querySelector('${row(question)} [data-reply-action]')`)) || undefined)
+      must(reacts || !(await desktop.js(`!!document.querySelector('${row(question)} [aria-label="Add reaction"]')`)), 'a reaction is offered')
+      must(files || !(await desktop.js(`!!document.querySelector('.group-input-area input[type=file]')`)), 'files can be attached')
+      await picture('content-0-not-offered')
+    })
+
     const image = poster()
     /** Uploads through the client's own operations, a piece at a time, as an app does. */
     async function upload(bytes, name, type) {
@@ -188,18 +201,18 @@ try {
       return uploadId
     }
     let shared
-    await check('a picture and a file from Mina show in the app', async () => {
+    if (files) await check('a picture and a file from Mina show in the app', async () => {
       ;({ messageId: shared } = await say('Here is the blue one, and the prices.', { files: [await upload(image, 'poster.png', 'image/png'), await upload(Buffer.from('Bread 3.20\nRolls 0.60\n'), 'prices.txt', 'text/plain')] }))
       await until('the picture is drawn', 25_000, async () => (await desktop.js(`(document.querySelector('${row(shared)} .group-picture img')?.naturalWidth ?? 0) === 320`)) || undefined)
       must(await desktop.js(`!!document.querySelector('${row(shared)} [aria-label="Download prices.txt"]')`), 'the file can not be downloaded')
       await picture('content-4-files')
     })
-    await check('a message of files alone hides the line that stands in for them', async () => {
+    if (files) await check('a message of files alone hides the line that stands in for them', async () => {
       const { messageId } = await say('', { files: [await upload(image, 'again.png', 'image/png')] })
       await until('the picture is drawn', 25_000, async () => (await desktop.js(`(document.querySelector('${row(messageId)} .group-picture img')?.naturalWidth ?? 0) > 0`)) || undefined)
       must(!(await desktop.js(`document.querySelector('${row(messageId)}').innerText.includes('Update Mousse')`)), 'the line shows')
     })
-    await check('Jo attaches a file in the app, and Mina reads the same bytes', async () => {
+    if (files) await check('Jo attaches a file in the app, and Mina reads the same bytes', async () => {
       must(!noKeyring, 'the run has no keyring, without which the app takes no file: ' + noKeyring)
       const bytes = Buffer.concat([poster(200, 120), randomBytes(300_000)])
       writeFileSync(place('oven.bin'), bytes)
@@ -295,22 +308,28 @@ try {
       await desktop.openChannel(GROUP, 'design')
     })
 
-    await check('who is not in the channel reads neither its reactions nor its files', async () => {
+    /** What the channel holds, asked for by somebody who may not have it: every one of these is refused. */
+    const closed = async (who, asked) => {
+      const got = await Promise.all([
+        asked('groups.open', {}),
+        ...(reacts ? [asked('groups.reactions', { messageIds: [question] })] : []),
+        ...(files ? [asked('groups.files.read', { messageId: shared, index: 0, offset: '0' })] : [])
+      ])
+      must(got.every((code) => code === 'access_denied'), `${who} gets ${got.join(', ')}`)
+    }
+    await check('who is not in the channel reads nothing of it', async () => {
       const { groupId } = await sam.group(GROUP)
-      const reactions = await refusal(sam.request('groups.reactions', { groupId, channelId, messageIds: [question] }))
-      const file = await refusal(sam.request('groups.files.read', { groupId, channelId, messageId: shared, index: 0, offset: '0' }))
-      must(reactions === 'access_denied' && file === 'access_denied', `Sam gets ${reactions} and ${file}`)
+      await closed('Sam', (op, input) => refusal(sam.request(op, { groupId, channelId, ...input })))
     })
-    await check('once Jo is taken out, the app shows and gets nothing of the channel, and Jo is in no reaction', async () => {
+    await check('once Jo is taken out, the app shows and gets nothing of the channel', async () => {
       const own = (await desktop.request('groups.list', {})).groups.find((g) => g.name === GROUP)
       const { revision } = await ask('groups.info')
       await ask('groups.channels.update', { opId: id(), expectedRevision: revision, channelId, name: 'design', memberIds: [MINA], botIds: [] })
       await until('the messages, reactions and pictures leave the window', 30_000, async () => (await desktop.js(`!document.body.innerText.includes('Which poster') && !document.querySelector('.group-reaction, .group-picture')`)) || undefined)
       await picture('content-11-access-lost')
       const asked = (method, input) => desktop.js(`window.mousse.platformRequest.request(${JSON.stringify(method)}, ${JSON.stringify({ groupId: own.groupId, channelId, ...input })}).then(() => 'answered', (error) => error.code)`)
-      const reactions = await asked('groups.reactions', { messageIds: [question] })
-      const file = await asked('groups.files.read', { messageId: shared, index: 0, offset: '0' })
-      must(reactions === 'access_denied' && file === 'access_denied', `Jo gets ${reactions} and ${file}`)
+      await closed('Jo', asked)
+      if (!reacts) return
       const left = JSON.stringify(await reactionsOf(question))
       must(left === JSON.stringify([{ emoji: '👍', memberIds: [MINA] }]), 'Mina reads ' + left)
       await react('🎉')
