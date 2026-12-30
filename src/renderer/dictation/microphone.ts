@@ -17,6 +17,12 @@ export interface Microphone {
   drain: () => Promise<void>
   /** Mutes or unmutes the device itself, so processing that learns from what it hears hears nothing while muted. */
   setEnabled: (enabled: boolean) => void
+  /**
+   * Takes whoever speaks next as the voice to keep, in place of the one learned so far, until the microphone closes.
+   * Resolves once they have stopped talking: true when their voice was learned, false when `signal` gave up first, and
+   * then the voice from before stays. Absent when no voice is told from another.
+   */
+  learnVoice?: (signal: AbortSignal) => Promise<boolean>
   stop: () => void
 }
 
@@ -179,6 +185,7 @@ export async function openMicrophone({ reduceNoise, isolateVoice = false, browse
         if (denoise) await delay(RNNOISE_DRAIN_MS)
         await gate?.drain()
       },
+      ...(gate ? { learnVoice: gate.learnVoice } : {}),
       setEnabled: (enabled) => {
         enableTracks(input, enabled)
         enableTracks(output.stream, enabled)
@@ -222,6 +229,7 @@ interface PrimarySpeakerStage {
   node: AudioWorkletNode
   /** Resolves once the gate has let out everything it held when asked (it answers on the audio clock). */
   drain: () => Promise<void>
+  learnVoice: (signal: AbortSignal) => Promise<boolean>
   close: () => void
 }
 
@@ -236,9 +244,11 @@ async function startPrimarySpeakerGate(context: AudioContext): Promise<PrimarySp
       channelCountMode: 'explicit'
     })
     const drains: Array<() => void> = []
+    let sampled: ((learned: boolean) => void) | undefined
     let closed = false
-    node.port.onmessage = (event: MessageEvent<{ type?: string }>) => {
+    node.port.onmessage = (event: MessageEvent<{ type?: string; learned?: boolean }>) => {
       if (event.data?.type === 'drained') drains.splice(0).forEach((done) => done())
+      else if (event.data?.type === 'sampled') sampled?.(event.data.learned === true)
       else if (event.data?.type === 'enrolled') console.info('[speech] Locked on to the primary speaker; other voices are turned down.')
     }
     return {
@@ -255,8 +265,22 @@ async function startPrimarySpeakerGate(context: AudioContext): Promise<PrimarySp
               drains.push(done)
               node.port.postMessage('drain')
             }),
+      learnVoice: (signal) =>
+        closed || signal.aborted
+          ? Promise.resolve(false)
+          : new Promise<boolean>((resolve) => {
+              const forget = (): void => node.port.postMessage('forget')
+              sampled = (learned) => {
+                sampled = undefined
+                signal.removeEventListener('abort', forget)
+                resolve(learned)
+              }
+              signal.addEventListener('abort', forget, { once: true })
+              node.port.postMessage('learn')
+            }),
       close: () => {
         closed = true
+        sampled?.(false)
         node.disconnect()
         node.port.onmessage = null
         drains.splice(0).forEach((done) => done())

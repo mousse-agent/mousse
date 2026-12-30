@@ -395,7 +395,8 @@ const quantile = (values: number[], q: number): number => {
 /**
  * Passes the primary speaker's voice and turns other voices down, sample by sample at the microphone's rate. The
  * output is the input delayed by `GATE_DELAY_SECONDS`, with each stretch of another person's speech at
- * `OTHER_VOICE_GAIN`. One gate serves one stream for its whole life: its first speaker stays the primary one.
+ * `OTHER_VOICE_GAIN`. A gate's first speaker stays its primary one; another one is chosen by putting a new gate in its
+ * place (`primarySpeakerWorklet.ts`).
  */
 export class PrimarySpeakerGate {
   private readonly analyzer = new FrameAnalyzer()
@@ -443,6 +444,7 @@ export class PrimarySpeakerGate {
   private cuePoints = 0
   private readonly scratch = new Float64Array(WINDOW_VOICED_HOPS)
   private otherVoiceHops = 0
+  private hopsSinceSpeech = 0
 
   constructor(sampleRate: number) {
     if (!Number.isFinite(sampleRate) || sampleRate < 8_000) throw new RangeError(`Unsupported sample rate: ${sampleRate}`)
@@ -454,6 +456,11 @@ export class PrimarySpeakerGate {
 
   get status(): PrimarySpeakerStatus {
     return { enrolled: this.profile !== null && !this.profile.provisional, otherVoiceHops: this.otherVoiceHops }
+  }
+
+  /** How long nobody has spoken, whoever it was. */
+  get quietSeconds(): number {
+    return (this.hopsSinceSpeech * HOP) / ANALYSIS_RATE
   }
 
   /** How many samples the output runs behind the input. */
@@ -525,6 +532,7 @@ export class PrimarySpeakerGate {
     const { energyDb, voiced } = features
     const speech = this.floorReady && energyDb > this.floorDb + SPEECH_ABOVE_FLOOR_DB && energyDb > SPEECH_MIN_DB
     this.trackFloor(energyDb)
+    this.hopsSinceSpeech = speech ? 0 : this.hopsSinceSpeech + 1
 
     if (!speech) {
       if (this.segmentActive && ++this.quietHops >= SEGMENT_GAP_HOPS) {
