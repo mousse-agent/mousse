@@ -27,11 +27,12 @@ export function turnTakesSteer(state: Pick<TurnState, 'phase' | 'turnId'> | unde
 
 /**
  * A queued message the transcript shows in the live reply before the turn reads it: a steer the turn has not read yet
- * (`waiting`), one the agent has and has not answered yet (`taken`: it is in its place, and what the agent does now comes
+ * (`waiting`), one it holds back for a stated reason (`held`: `TurnState.steerWait` names it), one the agent has and has not answered yet (`taken`: it is in its place, and what the agent does now comes
  * after it), or a message whose delivery is uncertain (`uncertain`). Its id is the queued message's, which is also the
  * id of the row the service writes once the turn reads it, so the row replaces it in place.
  */
-export type QueuedSteerRow = ChatMessage & { steerState: 'waiting' | 'taken' | 'uncertain' }
+export type SteerRowState = 'waiting' | 'held' | 'taken' | 'uncertain'
+export type QueuedSteerRow = ChatMessage & { steerState: SteerRowState }
 
 /** Whether a transcript row is a queued message shown before the turn read it (`withPendingSteers`). */
 export function steerStateOf(message: ChatMessage): QueuedSteerRow['steerState'] | undefined {
@@ -41,10 +42,10 @@ export function steerStateOf(message: ChatMessage): QueuedSteerRow['steerState']
 /**
  * The transcript with the live turn's waiting steers, and the messages whose delivery is uncertain, at the tail of the
  * reply, as the steered messages they are. One whose own row (the same id) is in the transcript already is not shown
- * twice. Those the agent has (`taken`, their ids) come before those that wait. Steers still on their way from this window come after them all (`splitSending`). The same array when nothing
+ * twice. Those the agent has (`taken`, their ids) come before those that wait; `held` are the ids the turn says why it holds. Steers still on their way from this window come after them all (`splitSending`). The same array when nothing
  * changes.
  */
-export function withPendingSteers(messages: ChatMessage[], steers: readonly QueuedMessage[], uncertain: readonly QueuedMessage[] = [], taken: readonly string[] = []): ChatMessage[] {
+export function withPendingSteers(messages: ChatMessage[], steers: readonly QueuedMessage[], uncertain: readonly QueuedMessage[] = [], taken: readonly string[] = [], held: readonly string[] = []): ChatMessage[] {
   const { settled, sending } = splitSending(messages)
   const inOrder = (): ChatMessage[] => (sending.length && messages[settled.length] !== sending[0] ? [...settled, ...sending] : messages)
   if (steers.length === 0 && uncertain.length === 0) return inOrder()
@@ -52,7 +53,7 @@ export function withPendingSteers(messages: ChatMessage[], steers: readonly Queu
   const has = (item: QueuedMessage): boolean => taken.includes(item.id)
   const pending = [
     ...steers.filter(has).map((item) => ({ item, kind: 'taken' as const })),
-    ...steers.filter((item) => !has(item)).map((item) => ({ item, kind: 'waiting' as const })),
+    ...steers.filter((item) => !has(item)).map((item) => ({ item, kind: held.includes(item.id) ? 'held' as const : 'waiting' as const })),
     ...uncertain.map((item) => ({ item, kind: 'uncertain' as const }))
   ].filter(({ item }) => !shown.has(item.id) && (item.content.trim() || item.images?.length))
   if (pending.length === 0) return inOrder()

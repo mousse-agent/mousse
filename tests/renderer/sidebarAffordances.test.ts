@@ -284,11 +284,13 @@ describe('the filter\'s projects', () => {
     click(menuCheckbox('All projects')!)
     expect(listed()).toEqual(['one', 'two', 'loose'])
     expect(chips()).toEqual([])
-    // Unticking one keeps the other project; threads in no project are left out while some projects are chosen.
+    // Each group stays until explicitly unticked.
     click(menuCheckbox('Notes')!)
+    expect(listed()).toEqual(['one', 'loose'])
+    click(menuCheckbox('No project')!)
     expect(listed()).toEqual(['one'])
     expect(chips()).toEqual(['Mousse'])
-    // Ticking it again is all projects once more, so the loose thread is back and nothing narrows.
+    click(menuCheckbox('No project')!)
     click(menuCheckbox('Notes')!)
     expect(listed()).toEqual(['one', 'two', 'loose'])
     expect(chips()).toEqual([])
@@ -367,19 +369,38 @@ describe('the filter\'s projects', () => {
     expect([...document.querySelectorAll('.thread-filter-suggestion-kind')].map((kind) => kind.textContent)).toContain('Project:')
   })
 
-  it('in the Projects tab offers "All projects" above its ticks, and none with no project', () => {
+  it('hides No project from search and Archived, including threads whose project was removed', () => {
+    show([
+      ...threads,
+      thread('old', 'Loose archived', { projectId: undefined, archivedAt: at }),
+      thread('removed', 'Loose removed', { projectId: 'gone', archivedAt: at }),
+      thread('named', 'Loose notes', { projectId: 'p2', archivedAt: at })
+    ], { projects })
+    type('Loose')
+    const toggle = host.querySelector('.threads-sidebar-section-archived .threads-sidebar-heading-toggle')!
+    if (toggle.getAttribute('aria-expanded') !== 'true') click(toggle)
+    const matches = () => ['loose', 'old', 'removed', 'named'].filter((id) => row(id))
+    expect(matches()).toEqual(['loose', 'old', 'removed', 'named'])
+    openMenu()
+    click(menuCheckbox('No project')!)
+    expect(matches()).toEqual(['named'])
+    click(menuCheckbox('No project')!)
+    expect(matches()).toEqual(['loose', 'old', 'removed', 'named'])
+  })
+
+  it('in the Projects tab offers "All projects" including No project', () => {
     show(threads, { projects })
     openMenu()
     expect(menuCheckbox('All projects')!.getAttribute('aria-checked')).toBe('true')
     click(menuCheckbox('All projects')!)
-    expect(useThreadFilterStore.getState().hiddenProjects).toEqual(['p1', 'p2'])
+    expect(host.querySelector('[data-project-id]')).toBeNull()
     expect(menuCheckbox('All projects')!.getAttribute('aria-checked')).toBe('false')
     click(menuCheckbox('All projects')!)
     expect(useThreadFilterStore.getState().hiddenProjects).toEqual([])
     click(byLabel('Filter threads')!)
     show([thread('loose', 'Loose', { projectId: undefined })], { projects: [] })
     openMenu()
-    expect(menuCheckbox('All projects')).toBeUndefined()
+    expect(menuCheckbox('No project')!.getAttribute('aria-checked')).toBe('true')
   })
 
   it('ticks no Show while a bot is chosen, and the saved Show again once the bot is cleared', () => {

@@ -1,4 +1,5 @@
 import type { Starter } from '../access'
+import type { PermissionMode } from '../permissionMode'
 import type {
   AgentApprovalPolicy,
   AgentBrowserMode,
@@ -111,6 +112,8 @@ export interface AgentRuntimePolicy {
   workspace: AgentRuntimeWorkspacePolicy
   script: AgentRuntimeScriptPolicy
   approval: AgentRuntimeApprovalPolicy
+  /** The mode the host holds the run to (`AgentRuntimeHostBindings.permissionMode`). */
+  permissionMode?: PermissionMode
   memoryScope: AgentMemoryScope
   includeCurrentThread: boolean
   includeProjectInstructions: boolean
@@ -137,7 +140,10 @@ export interface AgentRuntimeToolApprovalRequest {
   classification: AgentRuntimeToolClassification
   arguments: Record<string, unknown>
   argumentDigest: string
+  /** The folder a file or shell call runs in, then each file it names, as resolved. */
   workspacePaths: string[]
+  /** A connected tool by the names its server gives, which `toolName` only spells safely. */
+  mcpTool?: { serverName: string; toolName: string }
 }
 
 export interface AgentRuntimeToolApprovalDecision {
@@ -162,6 +168,11 @@ export interface AgentRuntimeHostBindings {
    * Revalidated after the await, immediately before side effects.
    */
   approveToolRequest?: AgentRuntimeToolApprovalCallback
+  /**
+   * The permission mode the run is held to: a call that mode asks about waits for `approveToolRequest`, whatever the
+   * definition's own approval settings allow (a workflow's step, held to its run's mode). Absent: those settings decide.
+   */
+  permissionMode?: PermissionMode
   /**
    * A person watches this run and can answer its questions where they are asked (Try Run in the
    * editor). Absent: the run is unattended (`AgentRuntimePolicy.unattended`),

@@ -25,7 +25,7 @@
   animation: threads-sidebar-slide-in var(--ui-dur-slow) ease-out;
 }
 
-/* Hover-to-reveal when the left sidebar is closed. No equivalent for the right side. */
+/* Hover-to-reveal when the left sidebar is closed. The right edge shows the info card (useSideCardPeek). */
 .app-content {
   position: relative;
 }
@@ -320,7 +320,7 @@
 .threads-sidebar-project-chevron {
   position: absolute;
   top: 50%;
-  left: -6px;
+  left: -8px;
   color: var(--text-secondary);
   opacity: 0;
   pointer-events: none;
@@ -737,23 +737,23 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   color: var(--text-secondary);
 }
 
-/* A closed project row's state, the worst of its threads above finished, in the chevron's slot (centred where the
-   chevron sits): a spinner, how many need the person, or a pause mark. The chevron takes the slot back whenever it
-   shows. */
+/* A closed project row's state, the worst of its threads above finished, in the chevron's slot: a spinner, how many
+   need the person, or a pause mark. Its right edge stays 4px from the project's icon however wide the count is; the
+   sidebar clips past its left edge. The chevron takes the slot back whenever it shows. */
 .threads-sidebar-project-mark {
   position: absolute;
   top: 50%;
-  left: 0;
+  right: calc(100% + 4px - var(--ui-row-x));
   display: inline-flex;
   align-items: center;
   justify-content: center;
   min-width: 12px;
-  font-size: 11.5px;
+  font-size: 10px;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
   line-height: 1;
   pointer-events: none;
-  transform: translate(-50%, -50%);
+  transform: translateY(-50%);
 }
 
 .threads-sidebar-project-row:hover .threads-sidebar-project-mark,

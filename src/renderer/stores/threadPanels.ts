@@ -1,7 +1,9 @@
 import type { StateCreator, StoreMutatorIdentifier } from 'zustand'
-import type { MainView } from '../../shared/types'
+import type { MainView, Thread } from '../../shared/types'
 import type { ViewedPullRequest } from '../../shared/pullRequests'
 import type { OpenPullRequest } from '../lib/openPullRequests'
+import type { NewChat } from '../lib/newChats'
+import { isNewEmptyThread } from '../lib/newThread'
 
 /** The side panel as one thread left it. Older workspaces saved only `open` and `view`. */
 export interface SavedThreadPanel {
@@ -18,6 +20,9 @@ export interface SavedThreadPanel {
 
 export interface ThreadPanelFields {
   activeThreadId: string | null
+  threads: Thread[]
+  newChats: Record<string, NewChat>
+  composerDrafts: Record<string, string>
   profileReady: boolean
   workspaceReady: boolean
   mainAreaOpen: boolean
@@ -45,8 +50,20 @@ export function hasThreadPanel(state: Pick<ThreadPanelFields, 'mainAreaOpen' | '
 }
 
 /**
+ * Whether the update opens a new thread: the blank composer, a chat this update starts, or an empty thread with no
+ * unsent text (one with text is a draft of its own, with its own panel).
+ */
+function opensNewThread<T extends ThreadPanelFields>(before: T, patch: Partial<T>, entering: string | null): boolean {
+  if (entering === null) return true
+  if (patch.newChats?.[entering] && !before.newChats[entering]) return true
+  const thread = (patch.threads ?? before.threads).find((entry) => entry.id === entering)
+  return isNewEmptyThread(entering, thread, 0) && !before.composerDrafts[entering]?.trim()
+}
+
+/**
  * Completes an update that switches threads: the thread being left keeps its panel as it was, and the thread
  * being opened gets back the panel it had. A thread never opened before and the blank composer start with the panel closed.
+ * A new thread keeps the info card as it is in the thread it is opened from.
  * Fields the update sets itself (opening a thread straight into a panel tab) win over
  * the saved ones, and an update that brings a different `panelByThread` (a saved workspace restored) is left alone.
  */
@@ -82,6 +99,7 @@ export function withThreadPanel<T extends ThreadPanelFields>(before: T, patch: P
   const spread = patch.panelByThread === before.panelByThread
   const own = (key: 'mainAreaOpen' | 'mainAreaWidth' | 'mainView' | 'openedSurfaceKinds' | 'viewedPullRequest' | 'openPullRequests' | 'sideCardOn') =>
     patch[key] !== undefined && (!spread || patch[key] !== before[key])
+  const sideCardOn = opensNewThread(before, patch, entering) ? before.sideCardOn : saved?.sideCardOn !== false
   return {
     ...patch,
     ...(panelByThread !== before.panelByThread ? { panelByThread } : {}),
@@ -91,7 +109,7 @@ export function withThreadPanel<T extends ThreadPanelFields>(before: T, patch: P
     ...(!own('openedSurfaceKinds') ? { openedSurfaceKinds } : {}),
     ...(!own('viewedPullRequest') ? { viewedPullRequest: saved?.viewedPullRequest ?? null } : {}),
     ...(!own('openPullRequests') ? { openPullRequests: saved?.openPullRequests ?? [] } : {}),
-    ...(!own('sideCardOn') ? { sideCardOn: typeof saved?.sideCardOn === 'boolean' ? saved.sideCardOn : true } : {})
+    ...(!own('sideCardOn') ? { sideCardOn } : {})
   }
 }
 

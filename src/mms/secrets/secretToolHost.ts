@@ -28,6 +28,7 @@ export function createSecretToolHost(input: { vault: SecretVault; requests: Secr
       ...(entry.expiresAt ? { expiresAt: entry.expiresAt } : {}),
       ...(entry.binding ? { boundTo: entry.binding.host || 'a service' } : {})
     })),
+    saved: (name) => vault.isSaved(name),
     reveal: (name, threadId) => vault.reveal(name, threadId),
     share: (name, threadId) => {
       if (vault.bindingFor(name)) throw new Error(`No saved secret is named ${name}.`)

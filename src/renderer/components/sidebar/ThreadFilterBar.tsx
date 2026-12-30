@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import type { Project } from '../../../shared/types'
 import type { BotLook } from '../../../shared/bots/personal/look'
-import { Archive, ArrowLeftRight, Bot, Check, ChevronRight, EyeOff, Folder, Laptop, Server, X } from '../../lib/icons'
+import { Archive, ArrowLeftRight, Bot, Check, ChevronRight, EyeOff, Folder, Laptop, Layers, Server, X } from '../../lib/icons'
 import { FloatingPortal, useFloatingPosition } from '../../lib/floatingLayer'
 import { focusInitialMenuItem, menuItems, nextMenuIndex, useMenuKeyboard } from '../../hooks/useMenuKeyboard'
 import { filterSuggestions, keepPickedIds, orderOptions, pickProjects, SHOW_LABELS, type FilterOption, type FilterSuggestion, type ThreadShow } from '../../lib/threadFilter'
@@ -12,7 +12,8 @@ import { BotFace } from '../bots/face/BotFace'
 import '../../styles/thread-filter.css'
 
 export interface ProjectOption extends FilterOption {
-  project: Project
+  /** Absent for the No project group. */
+  project?: Project
   /** The project's hue (`projectHueColor`), for its folder when it has no icon of its own. */
   color?: string
 }
@@ -38,7 +39,9 @@ export function FilterLines({ size = 16 }: { size?: number }) {
 export function ProjectMark({ option, size = 14 }: { option: ProjectOption; size?: number }) {
   return (
     <span className="thread-filter-mark" style={option.color ? { color: option.color } : undefined}>
-      <ProjectIcon project={option.project} size={size} fallback={<Folder size={size} strokeWidth={1.8} aria-hidden="true" />} />
+      {option.project
+        ? <ProjectIcon project={option.project} size={size} fallback={<Folder size={size} strokeWidth={1.8} aria-hidden="true" />} />
+        : <Layers size={size} strokeWidth={1.8} aria-hidden="true" />}
     </span>
   )
 }
