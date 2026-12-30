@@ -776,6 +776,76 @@ describe('what is said over a reply', () => {
     })
   })
 
+  describe('speech to text that gives no answer for a long time', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+      mocks.selection = { source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'Whisper' }
+      mocks.transcribeWithProvider.mockRejectedValue({ details: { status: 429 } })
+    })
+    afterEach(() => { vi.useRealTimers() })
+
+    /** Something said over a reply, and the service refusing it as one request too many. */
+    const refused = async () => {
+      const session = await start()
+      await playing()
+      // Its last sentence plays for the whole test.
+      finishAudio.mockImplementation(() => {})
+      frames(12, 0.9)
+      frames(25, 0)
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(session.snapshot.state).toBe('thinking')
+      expect(pauseAudio.mock.calls).toEqual([[true]])
+      await vi.advanceTimersByTimeAsync(6_000)
+      return session
+    }
+
+    it.each([
+      ['words stop it after all, and are sent once', 'Can you check tomorrow', 1],
+      ['no words leave it playing', '', 0]
+    ])('does not keep the reply silent meanwhile; once it answers, %s', async (_what, words, sent) => {
+      const session = await refused()
+      expect(session.snapshot.state).toBe('speaking')
+      expect(pauseAudio.mock.calls).toEqual([[true], [false]])
+      expect(abortAudio).not.toHaveBeenCalled()
+      mocks.transcribeWithProvider.mockResolvedValue(words)
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(sentWords()).toEqual(sent ? [words] : [])
+      expect(abortAudio).toHaveBeenCalledTimes(sent)
+      expect(pauseAudio.mock.calls).toEqual([[true], [false]])
+    })
+
+    it.each([
+      ['before the ten seconds are over', 6_000],
+      ['after them', 11_000]
+    ])('does not hold a reply for good whose first sound comes %s', async (_when, wait) => {
+      const session = await start()
+      chat.setStatus({ awaiting: true })
+      chat.reply('Here is the answer, and it goes on for a while.')
+      finishAudio.mockImplementation(() => {})
+      frames(12, 0.9)
+      frames(25, 0)
+      await vi.advanceTimersByTimeAsync(wait)
+      audio.onPlaying?.()
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(session.snapshot.state).toBe('speaking')
+      expect(pauseAudio.mock.lastCall).toEqual([false])
+    })
+
+    it('keeps it paused while the person speaks again', async () => {
+      const session = await start()
+      await playing()
+      // Its last sentence plays for the whole test.
+      finishAudio.mockImplementation(() => {})
+      frames(12, 0.9)
+      frames(25, 0)
+      await vi.advanceTimersByTimeAsync(5_000)
+      frames(12, 0.9)
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(session.snapshot.state).toBe('hearing')
+      expect(pauseAudio.mock.calls).toEqual([[true]])
+    })
+  })
+
   it('a bare "stop" silences the rest of the reply and sends nothing, while the turn goes on; said with nothing to hear it is a message', async () => {
     const session = await start()
     chat.setStatus({ awaiting: true })
