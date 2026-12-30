@@ -159,6 +159,12 @@ const AUTOMATION_INBOX: Phrase = phrase('Resolved or tuned an automation’s run
 const PROVIDER: Phrase = phrase('Changed a provider', 'changed a provider', 'changed providers {n} times')
 const PROVIDER_KEY: Phrase = phrase("Saved a provider's key", "saved a provider's key", 'saved provider keys {n} times')
 const PROVIDER_SIGN_IN: Phrase = phrase('Signed a provider in or out', 'signed a provider in or out', 'signed providers in or out {n} times')
+const EXTENSION_INSTALL: Phrase = phrase('Installed an extension', 'installed an extension', 'installed {n} extensions')
+const EXTENSION_UNINSTALL: Phrase = phrase('Uninstalled an extension', 'uninstalled an extension', 'uninstalled {n} extensions')
+const EXTENSION: Phrase = phrase('Changed an extension', 'changed an extension', 'changed extensions {n} times')
+const EXTENSION_KEY: Phrase = phrase("Saved an extension's key", "saved an extension's key", 'saved extension keys {n} times')
+const EXTENSION_ACCOUNT: Phrase = phrase('Connected an account to an extension', 'connected an account to an extension', 'connected {n} accounts to extensions')
+const EXTENSION_SOURCE: Phrase = phrase('Changed where extensions come from', 'changed where extensions come from', 'changed where extensions come from {n} times')
 // Settings → Devices of this computer, changed from another computer with Full here.
 const DEVICE_ACCESS: Phrase = phrase('Changed what a device may do here', 'changed what a device may do here', 'changed what devices may do here {n} times')
 const DEVICE_WAY: Phrase = phrase('Changed how a device connects', 'changed how a device connects', 'changed how devices connect {n} times')
@@ -340,6 +346,22 @@ const PHRASES: Record<string, Phrase> = {
   'providers.instances.signIn': PROVIDER_SIGN_IN,
   'providers.instances.respondSignIn': PROVIDER_SIGN_IN,
   'providers.instances.signOut': PROVIDER_SIGN_IN,
+  'extensions.install': EXTENSION_INSTALL,
+  'extensions.uninstall': EXTENSION_UNINSTALL,
+  'extensions.update': EXTENSION,
+  'extensions.setEnabled': EXTENSION,
+  'extensions.rollback': EXTENSION,
+  'extensions.setConnection': EXTENSION,
+  'extensions.updateSettings': EXTENSION,
+  'extensions.deleteSecret': EXTENSION,
+  'extensions.accounts.setDefault': EXTENSION,
+  'extensions.accounts.remove': EXTENSION,
+  'extensions.accounts.cancelConnect': EXTENSION,
+  'extensions.setSecret': EXTENSION_KEY,
+  'extensions.accounts.answerGoogleSignIn': EXTENSION_ACCOUNT,
+  'extensions.accounts.connectAppPassword': EXTENSION_ACCOUNT,
+  'extensions.addRegistry': EXTENSION_SOURCE,
+  'extensions.removeRegistry': EXTENSION_SOURCE,
   'deviceAccess.set': DEVICE_ACCESS,
   'deviceAccess.setBots': DEVICE_ACCESS,
   'deviceAccess.setBot': DEVICE_ACCESS,

@@ -1,7 +1,8 @@
 /**
  * `extensions.*` daemon methods (design §6): marketplace, installed extensions, registries, connections and settings.
- * Reads answer any client of the profile; every change comes only from a Mousse window on this computer, since it
- * installs or configures code that runs here. Bot connections live in `BotManifest.extensions` (`BotStore`), never here:
+ * Reads answer any client of the profile. Every change comes from a person, since it installs or configures code that runs
+ * here: at a Mousse window on this computer, or at one of another of their computers that has Full control of this one
+ * (the routed rows). Bot connections live in `BotManifest.extensions` (`BotStore`), never here:
  * `extensions.setConnection` with `kind: 'bot'` hands them to `setBotConnection`. The accounts each bot, and threads,
  * may use (`kind: 'accounts'`) are the extension's own state (`ExtensionStateStore.readAccess`).
  */
@@ -22,7 +23,7 @@ import type {
 } from '../../shared/extensions/types'
 import { DomainRpcError, domainObject, type DomainHandlerRegistry } from '../protocol/domainRegistry'
 import type { HandlerContext } from '../protocol/handlers'
-import { ExtensionAccountError, type ExtensionAccounts } from './extensionAccounts'
+import { ExtensionAccountError, type ExtensionAccounts, type GoogleSignInCallback } from './extensionAccounts'
 import { ExtensionCatalogError, readPackageImageDataUrl, type ExtensionCatalogService } from './ExtensionCatalogService'
 import { ExtensionInstallError, type ExtensionInstallerService } from './ExtensionInstallerService'
 import { ExtensionSecretError, type ExtensionSecrets } from './extensionSecrets'
@@ -30,6 +31,7 @@ import { allowedAccounts, ExtensionStoreError, withAccountChoice, type Extension
 import { ExtensionTrustError, OFFICIAL_REGISTRY_ID } from './trust'
 import { isBotId } from '../../shared/bots/personal/remoteFiles'
 import { KEYS, type MethodRefs } from '../../shared/bridge/refDeclarations'
+import { ROUTED_METHODS } from '../../shared/bridge/routed'
 
 export const EXTENSIONS_CAPABILITY = 'extensions.v1'
 
@@ -39,6 +41,8 @@ export interface ExtensionDomainServices {
   catalog: ExtensionCatalogService
   installer: ExtensionInstallerService
   secrets: ExtensionSecrets
+  /** Another value after every `extensions.changed`, and after the daemon started again. */
+  revision(): string
   /** `accounts` settings: Sign in with Google, app passwords, the default account. */
   accounts?: ExtensionAccounts
   /** Refreshes integrations for these extensions and emits `extensions.changed`. */
@@ -58,7 +62,8 @@ const MAX_TEXT = 4096
 const MAX_SECRET = 64 * 1024
 
 function fromWindow(context: HandlerContext): void {
-  if (context.connection?.clientType !== 'gui') {
+  const connection = context.connection
+  if (connection?.clientType !== 'gui' && !(connection?.clientType === 'bridge' && connection.bridgeCaller?.fullControl)) {
     throw new DomainRpcError('forbidden', 'Extensions are installed and configured from a Mousse window on this computer.')
   }
 }
@@ -148,6 +153,15 @@ function settingKey(value: unknown): string {
   const key = text(value, 'key', { max: 64 })!
   if (!EXTENSION_SETTING_KEY_PATTERN.test(key)) throw new DomainRpcError('invalid_params', 'key is not a setting key')
   return key
+}
+
+/** Where another computer listens for its browser: a port of its own loopback, and the state it waits for. */
+function signInCallback(value: unknown): GoogleSignInCallback {
+  const p = domainObject(value, ['port', 'state'])
+  if (typeof p.port !== 'number' || !Number.isInteger(p.port) || p.port < 1 || p.port > 65_535) throw new DomainRpcError('invalid_params', 'callback.port must be a port')
+  const state = text(p.state, 'callback.state', { max: 128 })!
+  if (!/^[A-Za-z0-9_-]{43,}$/.test(state)) throw new DomainRpcError('invalid_params', 'callback.state is not a sign-in state')
+  return { port: p.port, state }
 }
 
 function accountsOf(services: ExtensionDomainServices): ExtensionAccounts {
@@ -291,16 +305,6 @@ async function mediaView(services: ExtensionDomainServices, extensionId: string,
   return { ...(iconDataUrl ? { iconDataUrl } : {}), screenshots }
 }
 
-/** Extensions, with the bots each is connected to (`connectedBotIds`). */
-const LIST_REFS: MethodRefs = { keys: 'routed', result: { bots: ['extensions[].connectedBotIds[]'] } }
-/** One extension's connections: the projects it is turned on or off in, the threads it is muted in, the bots it serves. */
-const CONNECTIONS_REFS: MethodRefs = {
-  keys: 'routed',
-  result: { threads: ['mutedThreadIds[]'], projects: ['projectOverrides[].projectId'], bots: ['bots[].botId'] }
-}
-/** A change of one connection (a project, a thread or a bot), answered with all of them. */
-const SET_CONNECTION_REFS: MethodRefs = { ...CONNECTIONS_REFS, params: { threads: ['threadId'], projects: ['projectId'], bots: ['botId'] } }
-
 /** One `extensions.*` method as `registerExtensionMethods` registers it: its references are declared, as every domain method's. */
 export type ExtensionMethodHandler<P> = { method: string; refs: MethodRefs; write?: boolean; validate: (params: unknown) => P; handle: (services: ExtensionDomainServices, params: P, context: HandlerContext) => Promise<unknown> }
 
@@ -332,13 +336,19 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
 
   register({
     method: 'extensions.list',
-    refs: LIST_REFS,
+    refs: ROUTED_METHODS['extensions.list'].refs,
     validate: (params) => domainObject(params ?? {}, ['profileId']),
     handle: (services) => listView(services)
   })
   register({
+    method: 'extensions.changes',
+    refs: ROUTED_METHODS['extensions.changes'].refs,
+    validate: (params) => domainObject(params ?? {}, ['profileId']),
+    handle: async (services) => ({ revision: services.revision() })
+  })
+  register({
     method: 'extensions.catalog',
-    refs: KEYS,
+    refs: ROUTED_METHODS['extensions.catalog'].refs,
     validate: (params) => {
       const p = domainObject(params ?? {}, ['profileId', 'registryId', 'query', 'cursor'])
       return { registryId: text(p.registryId, 'registryId', { optional: true }), query: text(p.query, 'query', { optional: true, max: 200 }), cursor: text(p.cursor, 'cursor', { optional: true, max: 64 }) }
@@ -347,7 +357,7 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.media',
-    refs: KEYS,
+    refs: ROUTED_METHODS['extensions.media'].refs,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'extensionId', 'registryId'])
       return { extensionId: extensionId(p.extensionId), registryId: text(p.registryId, 'registryId', { optional: true }) }
@@ -356,7 +366,7 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.syncCatalog',
-    refs: KEYS,
+    refs: ROUTED_METHODS['extensions.syncCatalog'].refs,
     write: true,
     // `due`: the page opened, nobody pressed anything (`syncDue`).
     validate: (params) => {
@@ -381,11 +391,12 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.install',
-    refs: KEYS,
+    refs: ROUTED_METHODS['extensions.install'].refs,
     write: true,
     validate: (params): ExtensionInstallRequest => {
       const p = domainObject(params, ['profileId', 'source', 'registryId', 'extensionId', 'version', 'approvedAuthority', 'path', 'expectedSha256', 'developerOverride'])
-      if (p.source === 'registry') {
+      // Another computer names a listing and no source (`ROUTED_FORBIDDEN_KEYS`): it can install nothing else here.
+      if (p.source === 'registry' || p.source === undefined) {
         if (p.path !== undefined || p.developerOverride !== undefined || p.expectedSha256 !== undefined) throw new DomainRpcError('invalid_params', 'A registry install takes no path')
         return { source: 'registry', registryId: text(p.registryId, 'registryId')!, extensionId: extensionId(p.extensionId), version: text(p.version, 'version', { optional: true, max: 128 }), approvedAuthority: authority(p.approvedAuthority) }
       }
@@ -401,7 +412,7 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.update',
-    refs: KEYS,
+    refs: ROUTED_METHODS['extensions.update'].refs,
     write: true,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'extensionId', 'expectedGeneration', 'approvedAuthority', 'expectedSha256'])
@@ -413,7 +424,7 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.setEnabled',
-    refs: KEYS,
+    refs: ROUTED_METHODS['extensions.setEnabled'].refs,
     write: true,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'extensionId', 'expectedGeneration', 'enabled'])
@@ -423,7 +434,7 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.rollback',
-    refs: KEYS,
+    refs: ROUTED_METHODS['extensions.rollback'].refs,
     write: true,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'extensionId', 'expectedGeneration'])
@@ -433,7 +444,7 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.uninstall',
-    refs: KEYS,
+    refs: ROUTED_METHODS['extensions.uninstall'].refs,
     write: true,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'extensionId', 'expectedGeneration', 'removeData'])
@@ -443,7 +454,7 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.addRegistry',
-    refs: KEYS,
+    refs: ROUTED_METHODS['extensions.addRegistry'].refs,
     write: true,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'name', 'catalogUrl', 'signatureUrl', 'publicKeys'])
@@ -467,7 +478,7 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.removeRegistry',
-    refs: KEYS,
+    refs: ROUTED_METHODS['extensions.removeRegistry'].refs,
     write: true,
     validate: (params) => ({ registryId: text(domainObject(params, ['profileId', 'registryId']).registryId, 'registryId')! }),
     handle: async (services, params) => {
@@ -478,13 +489,13 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.connections',
-    refs: CONNECTIONS_REFS,
+    refs: ROUTED_METHODS['extensions.connections'].refs,
     validate: (params) => ({ extensionId: extensionId(domainObject(params, ['profileId', 'extensionId']).extensionId) }),
     handle: (services, params) => connectionsView(services, requireRecord(services, params.extensionId))
   })
   register({
     method: 'extensions.setConnection',
-    refs: SET_CONNECTION_REFS,
+    refs: ROUTED_METHODS['extensions.setConnection'].refs,
     write: true,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'extensionId', 'kind', 'threadPolicy', 'projectId', 'enabled', 'threadId', 'muted', 'botId', 'connected', 'accounts'])
@@ -560,13 +571,13 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.settings',
-    refs: KEYS,
+    refs: ROUTED_METHODS['extensions.settings'].refs,
     validate: (params) => ({ extensionId: extensionId(domainObject(params, ['profileId', 'extensionId']).extensionId) }),
     handle: (services, params) => settingsView(services, requireRecord(services, params.extensionId))
   })
   register({
     method: 'extensions.updateSettings',
-    refs: KEYS,
+    refs: ROUTED_METHODS['extensions.updateSettings'].refs,
     write: true,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'extensionId', 'values'])
@@ -590,7 +601,7 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.setSecret',
-    refs: KEYS,
+    refs: ROUTED_METHODS['extensions.setSecret'].refs,
     write: true,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'extensionId', 'slot', 'value'])
@@ -607,7 +618,7 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.deleteSecret',
-    refs: KEYS,
+    refs: ROUTED_METHODS['extensions.deleteSecret'].refs,
     write: true,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'extensionId', 'slot'])
@@ -629,22 +640,22 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   }
   register({
     method: 'extensions.accounts.list',
-    refs: 'none',
+    refs: ROUTED_METHODS['extensions.accounts.list'].refs,
     validate: (params) => accountTarget(params),
     handle: async (services, params) => accountsOf(services).view(requireRecord(services, params.extensionId), params.key)
   })
   register({
     method: 'extensions.accounts.checkStatus',
-    refs: 'none',
+    refs: ROUTED_METHODS['extensions.accounts.checkStatus'].refs,
     validate: (params) => accountTarget(params),
     handle: (services, params) => accountsOf(services).checkStatus(requireRecord(services, params.extensionId), params.key)
   })
   register({
     method: 'extensions.accounts.startGoogleSignIn',
-    refs: 'none',
+    refs: ROUTED_METHODS['extensions.accounts.startGoogleSignIn'].refs,
     write: true,
     validate: (params) => {
-      const { p, extensionId: id, key } = accountTarget(params, ['attemptId', 'keyJson', 'clientId', 'clientSecret', 'email'])
+      const { p, extensionId: id, key } = accountTarget(params, ['attemptId', 'keyJson', 'clientId', 'clientSecret', 'email', 'callback'])
       return {
         extensionId: id,
         key,
@@ -652,10 +663,30 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
         keyJson: text(p.keyJson, 'keyJson', { optional: true, max: 16 * 1024 }),
         clientId: text(p.clientId, 'clientId', { optional: true, max: 512 }),
         clientSecret: text(p.clientSecret, 'clientSecret', { optional: true, max: 512 }),
-        email: text(p.email, 'email', { optional: true, max: 320 })
+        email: text(p.email, 'email', { optional: true, max: 320 }),
+        callback: p.callback === undefined ? undefined : signInCallback(p.callback)
       }
     },
-    handle: (services, params) => accountsOf(services).startGoogleSignIn(params)
+    // The browser is on the computer whose window asks: one of another computer listens there and says where.
+    handle: async (services, { callback, ...request }, context) => {
+      if ((callback !== undefined) !== (context.connection?.clientType === 'bridge')) throw new DomainRpcError('invalid_params', 'callback names the listener of another computer, and only of one')
+      return accountsOf(services).startGoogleSignIn(request, callback)
+    }
+  })
+  register({
+    method: 'extensions.accounts.answerGoogleSignIn',
+    refs: ROUTED_METHODS['extensions.accounts.answerGoogleSignIn'].refs,
+    write: true,
+    validate: (params) => {
+      const { p, extensionId: id, key } = accountTarget(params, ['attemptId', 'code'])
+      return { extensionId: id, key, attemptId: text(p.attemptId, 'attemptId', { max: 64 })!, code: text(p.code, 'code')! }
+    },
+    handle: async (services, params) => {
+      const accounts = accountsOf(services)
+      accounts.answerGoogleSignIn(params.extensionId, params.attemptId, params.code)
+      const { email } = await accounts.finishGoogleSignIn(params.extensionId, params.attemptId)
+      return { email, view: accounts.view(requireRecord(services, params.extensionId), params.key) }
+    }
   })
   register({
     method: 'extensions.accounts.finishGoogleSignIn',
@@ -672,7 +703,7 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.accounts.cancelConnect',
-    refs: 'none',
+    refs: ROUTED_METHODS['extensions.accounts.cancelConnect'].refs,
     write: true,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'extensionId', 'attemptId'])
@@ -682,7 +713,7 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.accounts.connectAppPassword',
-    refs: 'none',
+    refs: ROUTED_METHODS['extensions.accounts.connectAppPassword'].refs,
     write: true,
     validate: (params) => {
       const { p, extensionId: id, key } = accountTarget(params, ['attemptId', 'email', 'appPassword'])
@@ -692,7 +723,7 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.accounts.setDefault',
-    refs: 'none',
+    refs: ROUTED_METHODS['extensions.accounts.setDefault'].refs,
     write: true,
     validate: (params) => {
       const { p, extensionId: id, key } = accountTarget(params, ['email'])
@@ -702,7 +733,7 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.accounts.remove',
-    refs: 'none',
+    refs: ROUTED_METHODS['extensions.accounts.remove'].refs,
     write: true,
     validate: (params) => {
       const { p, extensionId: id, key } = accountTarget(params, ['email'])

@@ -49,6 +49,7 @@ import { RoutedClient, type RoutedClientDeps } from './RoutedClient'
 import { AttachedThreads, type AttachedThreadsOptions } from './attachedThreads'
 import { AttachedTerminals } from './attachedTerminals'
 import { RemoteBrowsers } from './remoteBrowsers'
+import { RemoteGoogleSignIns, SIGN_IN_ANSWERS, SIGN_IN_CANCELS, SIGN_IN_FINISHES, SIGN_IN_STARTS } from './remoteGoogleSignIns'
 import type { RemoteBotBrowserControl, RemoteBotBrowserControlAction, RemoteBotBrowserViewResult } from '../../../shared/bots/personal/remoteBrowser'
 import type { PeerDirectory } from '../peers'
 
@@ -197,6 +198,7 @@ export class ThreadRouter implements ThreadRouterPort {
   private readonly offStatus?: () => void
   private readonly offFull?: () => void
   private readonly browsers?: RemoteBrowsers
+  private readonly signIns = new RemoteGoogleSignIns()
   /** Window bindings whose end is already watched. */
   private readonly watched = new WeakSet<AbortSignal>()
 
@@ -280,7 +282,8 @@ export class ThreadRouter implements ThreadRouterPort {
     // A CLI that names a qualified id is still refused below; a window's drag is the handler's to place.
     if ((method === 'threads.reorder' || method === 'projects.reorder') && ctx.connection?.clientType === 'gui')
       return undefined
-    const row = ROUTED_METHODS[method]
+    // The wait for the browser is this computer's; what it brings goes on as the answer.
+    const row = ROUTED_METHODS[method === SIGN_IN_FINISHES ? SIGN_IN_ANSWERS : method]
     const split = unqualifyRoutedParams(params)
     const target = this.targetNode(row, params)
     // An automation of another computer is named `<node>:<jobId>`, like its threads; a plain id is one of this computer's.
@@ -321,6 +324,20 @@ export class ThreadRouter implements ThreadRouterPort {
       owner[ROUTED_SEND_WINDOW_KEY] = ctx.connection.capabilities.has(FIRST_SEND_BINDING_CAPABILITY) ? 'binds' : 'older'
     // A secret card is answered by a person at a window, as on the computer that runs the thread; never the command line.
     if (SECRET_CARD_ANSWERS.has(method) && !fromWindow) throw new DomainRpcError('forbidden', 'Answer it in a Mousse window.')
+    // Extensions are installed and configured by a person at a window, on whichever computer.
+    if (method.startsWith('extensions.') && row.capability === 'write' && !fromWindow)
+      throw new DomainRpcError('forbidden', 'Extensions are installed and configured from a Mousse window.')
+    // An extension there signs in to Google in the browser here (`remoteGoogleSignIns.ts`).
+    if (method === SIGN_IN_STARTS || method === SIGN_IN_FINISHES) {
+      if (owner.callback !== undefined || owner.code !== undefined) throw new DomainRpcError('invalid_params', 'The browser’s answer is this computer’s to bring.')
+      const call = (called: string, calledWith: Record<string, unknown>, signal?: AbortSignal) => this.client.call(node, called, calledWith, signal ? { signal } : {})
+      return {
+        result: await (method === SIGN_IN_STARTS
+          ? this.signIns.start(node, owner, call, ctx.connection?.lifetime)
+          : this.signIns.finish(node, owner, call))
+      }
+    }
+    if (method === SIGN_IN_CANCELS) this.signIns.cancel(node, owner)
     // A held chain's answer is a person's at a window only: the owner takes a routed one only with this mark.
     if (method === 'threads.chainHold' && fromWindow) owner[ROUTED_SEND_WINDOW_KEY] = 'person'
 
@@ -638,6 +655,7 @@ export class ThreadRouter implements ThreadRouterPort {
 
   close(): void {
     this.browsers?.close()
+    this.signIns.dispose()
     this.offClosed?.()
     this.offStatus?.()
     this.offFull?.()
