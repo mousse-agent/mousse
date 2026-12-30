@@ -136,6 +136,38 @@ async function confirmed(button) {
   })
 }
 
+/** Another member whose client tells when the server has a bot. Without one only the window is timed. */
+let witness
+/**
+ * `confirmed` for "Add <name>", which also says when the server had the bot and when the window closed. The limit is that
+ * of `confirmed`: past it the step fails all the same, and the 30 s after it only tell where the time went.
+ */
+async function timedAdd(name) {
+  const start = Date.now()
+  const at = {}
+  let over = false
+  const looking = witness && as(witness.group, witness.who, async ({ ask }) => {
+    while (!over && at.server === undefined) {
+      if ((await ask('groups.info')).bots.some((b) => b.name === name)) at.server = Date.now() - start
+      else await sleep(500)
+    }
+  }).catch((error) => console.log('        the other member could not look: ' + error.message))
+  try {
+    const outcome = await confirmed(`Add ${name}`)
+    at.window = Date.now() - start
+    return outcome
+  } catch (error) {
+    await until('the window closes late', 30_000, async () => (await dialog()) === '' || undefined).then(() => { at.window = Date.now() - start }, () => undefined)
+    throw error
+  } finally {
+    if (witness && at.server === undefined) await until('the server has it', 5000, () => at.server).catch(() => undefined)
+    over = true
+    await looking
+    const when = (ms) => (ms === undefined ? 'not within ' + (Date.now() - start) + ' ms' : `after ${ms} ms`)
+    console.log(`        adding ${name}: ${witness ? 'on the server ' + when(at.server) + ', ' : ''}closed in the window ${when(at.window)}`)
+  }
+}
+
 async function as(groupName, who, act) {
   const device = new NativeDevice({ binary: client, folder: place(who) })
   try {
@@ -190,7 +222,7 @@ async function addForEveryone(name) {
   await until('its choices are there', 20_000, async () => /Answer questions/.test(await dialog()) || undefined)
   await desktop.js(`document.querySelector('[role=radiogroup][aria-label="Answer questions"]').scrollIntoView({ block: 'center' })`)
   await press('radio', 'Everyone', '[role=radiogroup][aria-label="Answer questions"]')
-  const outcome = await confirmed(`Add ${name}`)
+  const outcome = await timedAdd(name)
   if (outcome !== 'closed') await desktop.click('Close')
   const added = (await desktop.request('groups.info', { groupId })).bots.filter((b) => b.name === name)
   must(added.length === 1, `expected 1 ${name}, saw ${added.length}`)
@@ -240,6 +272,7 @@ async function runDefaultScenario() {
       const member = (name) => members.find((m) => m.name === name).memberId
       ;({ channelId: designId } = await mina.request('groups.channels.create', { groupId, opId: id(), expectedRevision: info.revision, name: 'design', memberIds: [member('Mina'), member('Jo'), member('Sam')], botIds: [] }))
       botChannel = designId
+      witness = { group: GROUP, who: 'jo' }
     } finally {
       await mina.stop()
     }
@@ -271,7 +304,7 @@ async function runDefaultScenario() {
     await desktop.click('Add a role or a person: Answer questions')
     await press('checkbox', 'Jo')
     await desktop.click('Add a role or a person: Answer questions')
-    const outcome = await confirmed(`Add ${BOT}`)
+    const outcome = await timedAdd(BOT)
     if (outcome !== 'closed') await desktop.click('Close')
     const info = await desktop.request('groups.info', { groupId })
     const added = info.bots.filter((b) => b.name === BOT)
