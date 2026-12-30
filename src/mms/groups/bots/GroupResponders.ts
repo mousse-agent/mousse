@@ -1208,8 +1208,14 @@ export class GroupResponders {
     const { cursor, messageId, memberId, botId, askerId, text, files } = mention
     const { pending, channelId } = run.kept
     const asks = pending?.messageId === messageId ? pending.asks : 0
-    if (run.kept.personal && mention.allowed !== true) return false
-    if (mention.channelId !== channelId || mention.allowed === false || mention.truncated || !isGroupMessageText(text) || asks >= ASKS) return false
+    // Of another channel: that is no question for it.
+    if (mention.channelId !== channelId) return false
+    const why = mention.allowed === false ? 'not allowed' : run.kept.personal && mention.allowed !== true ? 'allowed is not known'
+      : mention.truncated || !isGroupMessageText(text) ? 'not read whole' : asks >= ASKS ? 'asked too often' : undefined
+    if (why) {
+      this.passed(why)
+      return false
+    }
     const permit = await this.permitted(run, mention, createHash('sha256').update(text).digest('hex'))
     if (!permit) return false
     if (!permit.still()) throw refusal('withdrawn')
