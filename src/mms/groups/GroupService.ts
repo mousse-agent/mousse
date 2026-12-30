@@ -15,6 +15,7 @@ import {
   type GroupWatchInput,
   type GroupWatchReply,
   type GroupLimits,
+  type GroupUncapped,
   groupMentionsFit,
   SEND_EXTRA_MENTIONS
 } from '../../shared/groups'
@@ -427,6 +428,13 @@ class Session {
     return unbounded || longBody ? { unbounded, longBody } : undefined
   }
 
+  /** Whether every enrolled device of this owner reads past old caps, as far as this client declared and supports it. */
+  heardUncapped(uncapped?: GroupUncapped): GroupUncapped | undefined {
+    const approvals = this.offersUncapped && this.declaredAbilities.has('approvals-uncapped') && !!uncapped?.approvals
+    const botText = this.offersUncapped && this.declaredAbilities.has('bot-text-uncapped') && !!uncapped?.botText
+    return approvals || botText ? { approvals, botText } : undefined
+  }
+
   async watch(
     { shown: _shown, ...all }: GroupWatchInput,
     install: (ack: WatchAck) => void,
@@ -457,6 +465,8 @@ class Session {
       ...(reactions ? { reactions: true } : {}),
       // mousse-spaces#206: what the Group's server takes is said only to a watch that asks for it.
       ...(this.offersLimits ? { limits: true } : {}),
+      // mousse-spaces#251: owner-device uncapped gates are said only to a watch that asks for them.
+      ...(this.offersUncapped ? { uncapped: true } : {}),
       ...(resumes
         ? {
             resume: true,
@@ -468,6 +478,7 @@ class Session {
     }
     // `accept` below is a method of its own object: what this client takes is read from the session itself.
     const heard = (limits?: GroupLimits) => this.heard(limits)
+    const heardUncapped = (uncapped?: GroupUncapped) => this.heardUncapped(uncapped)
     return new Promise((resolve, reject) => {
       this.enqueue(GROUP_WATCH, request, {
         hold: () => (signal.aborted ? failure() : undefined),
@@ -476,12 +487,14 @@ class Session {
           if (!validWatchAck(input, ack)) throw failure()
           // The next frame in this pipe read can already be a change or a revocation for this watch.
           // Install the reply while parsing it, before the caller's promise can resume.
+          const uncapped = heardUncapped(ack.uncapped)
           install({
             channels: ack.channels.map(({ floor: _floor, ...channel }) => channel),
             revision: ack.revision,
             notLive: ack.notLive,
             // Only from a client that offers it: what this Group's server takes, as heard on this very watch.
             ...(heard(ack.limits) ? { limits: heard(ack.limits) } : {}),
+            ...(uncapped ? { uncapped } : {}),
             watchId: ack.watchId,
             resumes,
             mentions,
@@ -738,6 +751,8 @@ type Watch = {
   reactions?: boolean
   // What its server takes past the old limits, on this watch, from a client that offers it (`groupMentionsFit`).
   limits?: GroupLimits
+  // Whether every enrolled device of this owner reads past old caps, on this watch.
+  uncapped?: GroupUncapped
   // Set while renewing a watch that ended with a pass error, and bounded to avoid retry loops.
   renewing?: boolean
   passRenewals?: number
@@ -1179,6 +1194,18 @@ export class GroupService {
     return watch?.limits && watch.session === this.session && !watch.session.over && !watch.renewing ? watch.limits : undefined
   }
 
+  /** Whether every enrolled device of this owner reads approval cards or personal-bot text past the old caps. Unknown while renewing or after restart. */
+  uncappedFor(groupId: string): GroupUncapped | undefined {
+    const watch = this.watches.get(groupId)
+    return watch?.uncapped && watch.session === this.session && !watch.session.over && !watch.renewing ? watch.uncapped : undefined
+  }
+
+  /** Whether any live watch on the current client reports `uncapped.approvals: true` (for requests carrying only `approvalId`). */
+  anyApprovalsUncapped(): boolean {
+    for (const groupId of this.watches.keys()) if (this.uncappedFor(groupId)?.approvals) return true
+    return false
+  }
+
   /**
    * Watch one Group for a local window (`connection`). One client watch serves every window on that Group; it ends
    * only when the client ends it or stops, so a window that leaves is just dropped from it.
@@ -1271,7 +1298,8 @@ export class GroupService {
       channels: structuredClone(watch.channels),
       ...(watch.revision ? { revision: watch.revision } : {}),
       ...(watch.notLive ? { notLive: structuredClone(watch.notLive) } : {}),
-      ...(watch.limits ? { limits: { ...watch.limits } } : {})
+      ...(watch.limits ? { limits: { ...watch.limits } } : {}),
+      ...(watch.uncapped ? { uncapped: { ...watch.uncapped } } : {})
     }
   }
 
@@ -1519,6 +1547,15 @@ export class GroupService {
       this.deliver(watch, { groupId: pushed.groupId, reason: 'limits', ...(limits ? { limits } : {}) })
       return true
     }
+    // mousse-spaces#251: owner-device uncapped gates changed on this Group's watch.
+    if (pushed.reason === 'uncapped') {
+      if (watchId && watch.watchId && watchId !== watch.watchId) return true
+      const uncapped = session.heardUncapped(pushed.uncapped)
+      if (JSON.stringify(watch.uncapped ?? null) === JSON.stringify(uncapped ?? null)) return true
+      watch.uncapped = uncapped
+      this.deliver(watch, { groupId: pushed.groupId, reason: 'uncapped', ...(uncapped ? { uncapped } : {}) })
+      return true
+    }
     // The replaced watch ended, as asked, or by itself just before: the one that follows it says how the Group stands.
     if (pushed.reason === 'ended' && watch.replacing && watchId === watch.replacing.watchId) return true
     // Messages expired unread: the window reads the channel, which says so.
@@ -1589,6 +1626,7 @@ export class GroupService {
     watch.revision = ack.revision
     watch.notLive = ack.notLive
     watch.limits = ack.limits
+    watch.uncapped = ack.uncapped
     watch.resumes = ack.resumes
     watch.watchId = ack.watchId
     watch.mentions = ack.mentions
@@ -1713,6 +1751,7 @@ export class GroupService {
         const was = { channels: watch.channels, revision: watch.revision }
         const wasNotLive = watch.notLive
         const wasLimits = JSON.stringify(watch.limits ?? null)
+        const wasUncapped = JSON.stringify(watch.uncapped ?? null)
         await this.startWatch(session, watch.input, watch.cancel.signal, (ack) => {
           if (this.disposed || this.session !== session || this.watches.get(groupId) !== watch) return
           this.acked(watch, ack)
@@ -1728,6 +1767,8 @@ export class GroupService {
             })
           if (wasLimits !== JSON.stringify(ack.limits ?? null))
             this.deliver(watch, { groupId, reason: 'limits', ...(ack.limits ? { limits: ack.limits } : {}) })
+          if (wasUncapped !== JSON.stringify(ack.uncapped ?? null))
+            this.deliver(watch, { groupId, reason: 'uncapped', ...(ack.uncapped ? { uncapped: ack.uncapped } : {}) })
           for (const { channelId, head, maxRead } of ack.channels) {
             const prev = was.channels.find((c) => c.channelId === channelId)
             if (!prev) this.deliver(watch, { groupId, channelId, reason: 'message', head, begins: true })
