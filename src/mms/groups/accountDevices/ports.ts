@@ -6,15 +6,25 @@
  * Net helper ops remain unbuilt; final shapes will follow Spaces' client PR and Net PRs #232/#233.
  */
 
+import { packagedBuild } from '../../netEngine/limits'
+
 export const ACCOUNT_DEVICES_CAPABILITY = 'account-devices' as const
 export const GROUPS_SLOTS_HELPER_FEATURE = 'groups-slots' as const
+export const ACCOUNT_DEVICES_TEST_ENABLE_ENV = 'MOUSSE_TEST_ENABLE_ACCOUNT_DEVICES' as const
 
 /**
  * Desktop capability check for self-hosted account-wide Group membership.
- * Always returns `false` until the bundled Spaces client PR and Net helper PRs #232/#233 land.
+ * Always `false` in production defaults and in packaged builds (`app.asar`). Only an explicit
+ * `MOUSSE_TEST_ENABLE_ACCOUNT_DEVICES=1` in an unpackaged build (bench or tests) enables it.
  */
-export function isAccountDevicesEnabled(): boolean {
-  return false
+export function isAccountDevicesEnabled(options?: {
+  readonly env?: NodeJS.ProcessEnv
+  readonly packaged?: boolean
+}): boolean {
+  const packaged = options?.packaged ?? packagedBuild()
+  if (packaged) return false
+  const env = options?.env ?? process.env
+  return env[ACCOUNT_DEVICES_TEST_ENABLE_ENV] === '1'
 }
 
 export function canUseAccountDevices(

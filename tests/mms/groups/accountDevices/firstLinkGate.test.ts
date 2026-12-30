@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  ACCOUNT_DEVICES_TEST_ENABLE_ENV,
   F3_GRACE_MS,
   TicketChallengeStore,
   canUseAccountDevices,
@@ -37,6 +38,15 @@ describe('account-devices capability check', () => {
     expect(canUseAccountDevices(['account-devices'], [], true)).toBe(false)
     expect(canUseAccountDevices([], ['groups-slots'], true)).toBe(false)
     expect(canUseAccountDevices(['account-devices'], ['groups-slots'], true)).toBe(true)
+  })
+
+  it('allows only an explicit test env var in unpackaged builds and never in packaged builds', () => {
+    expect(isAccountDevicesEnabled({ env: {}, packaged: false })).toBe(false)
+    expect(isAccountDevicesEnabled({ env: { [ACCOUNT_DEVICES_TEST_ENABLE_ENV]: '0' }, packaged: false })).toBe(false)
+    expect(isAccountDevicesEnabled({ env: { [ACCOUNT_DEVICES_TEST_ENABLE_ENV]: 'true' }, packaged: false })).toBe(false)
+    expect(isAccountDevicesEnabled({ env: { [ACCOUNT_DEVICES_TEST_ENABLE_ENV]: '1' }, packaged: false })).toBe(true)
+    expect(isAccountDevicesEnabled({ env: { [ACCOUNT_DEVICES_TEST_ENABLE_ENV]: '1' }, packaged: true })).toBe(false)
+    expect(canUseAccountDevices(['account-devices'], ['groups-slots'], isAccountDevicesEnabled({ env: { [ACCOUNT_DEVICES_TEST_ENABLE_ENV]: '1' }, packaged: true }))).toBe(false)
   })
 })
 
