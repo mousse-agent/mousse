@@ -654,6 +654,51 @@ describe('what is said over a reply', () => {
     expect(session!.snapshot.state).toBe('speaking')
   })
 
+  it('noise that stops it again and again, also before its first sound, never costs it or the rest that is still being written', async () => {
+    const session = await start()
+    chat.setStatus({ awaiting: true })
+    chat.reply('Here is the answer,')
+    const voice = { abort: abortAudio, append: appendAudio, pause: pauseAudio }
+    const heard = Promise.withResolvers<string>()
+    mocks.transcribeLocalSamples.mockReturnValueOnce(heard.promise)
+    // A creak: too short to be shown as speech, but it may be a word.
+    frames(3, 0.6)
+    frames(25, 0)
+    audio.onPlaying?.()
+    await turned()
+    expect(voice.pause.mock.calls).toEqual([[true]])
+    chat.reply('Here is the answer, and it goes on for a while.')
+    heard.resolve('')
+    await vi.waitFor(() => expect(session.snapshot.state).toBe('speaking'))
+    for (let stop = 0; stop < 2; stop++) {
+      say('')
+      expect(session.snapshot.state).toBe('thinking')
+      await vi.waitFor(() => expect(session.snapshot.state).toBe('speaking'))
+    }
+    expect(voice.pause.mock.calls.flat()).toEqual([true, false, true, false, true, false])
+    expect(voice.append.mock.calls.flat()).toEqual(['Here is the answer,', ' and it goes on for a while.'])
+    expect(voice.abort).not.toHaveBeenCalled()
+    expect(mocks.startStreamingSpeaker).toHaveBeenCalledOnce()
+    expect(sentWords()).toEqual([])
+  })
+
+  it.each([
+    ['by a tap', (session: VoiceSession) => session.interrupt()],
+    ['by End', (session: VoiceSession) => session.end()]
+  ])('noise decided after the reply was stopped (%s) does not bring it back', async (_what, stop) => {
+    const session = await start()
+    await playing()
+    const heard = Promise.withResolvers<string>()
+    say(heard.promise)
+    stop(session)
+    pauseAudio.mockClear()
+    heard.resolve('')
+    await turned()
+    expect(abortAudio).toHaveBeenCalled()
+    expect(pauseAudio).not.toHaveBeenCalledWith(false)
+    expect(session.snapshot.state).not.toBe('speaking')
+  })
+
   it('a bare "stop" silences the rest of the reply and sends nothing, while the turn goes on; said with nothing to hear it is a message', async () => {
     const session = await start()
     chat.setStatus({ awaiting: true })
