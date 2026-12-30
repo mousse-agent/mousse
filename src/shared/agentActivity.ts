@@ -222,6 +222,15 @@ export function stripControlSequences(text: string): string {
   return text.replace(ANSI_PATTERN, '').split('\0').join('')
 }
 
+/**
+ * Text a person decides by, with the characters that would hide or reorder part of it, or steer a terminal, spelled out
+ * (`\u001b`). Line breaks and tabs stay.
+ */
+export function spellHiddenCharacters(text: string): string {
+  return text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b\u200e\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g,
+    (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`)
+}
+
 export interface CappedText {
   text: string
   truncated: boolean

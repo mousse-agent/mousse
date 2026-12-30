@@ -4,6 +4,7 @@
  * speaks the protocol (`orchestrator.pendingQuestions`, `orchestrator.answerQuestions`).
  */
 
+import { spellHiddenCharacters } from '../../shared/agentActivity'
 import { ALWAYS_OPTION_NOTE } from '../../shared/permissionKeys'
 import { shortThreadId } from '../../shared/threadSelection'
 import type { ApprovalRuleInfo, PendingApprovalInfo, UserQuestion, UserQuestionOption } from '../../shared/types'
@@ -64,7 +65,7 @@ export function rejectOption(question: UserQuestion): UserQuestionOption | undef
 export function describeApproval(entry: PendingApproval): string[] {
   const lines = [`Approval ${entry.requestId} (thread ${shortThreadId(entry.threadId)})`]
   for (const question of entry.questions) {
-    lines.push(...question.prompt.split('\n').map((line) => `  ${line}`))
+    lines.push(...spellHiddenCharacters(question.prompt).split('\n').map((line) => `  ${line}`))
     lines.push(`  Options: ${question.options.map((option) => `${option.id} (${option.label})`).join(', ')}`)
   }
   const info = entry.approval
@@ -156,7 +157,7 @@ export async function handleApprovalCommand(text: string, client: ApprovalClient
   } else if (pending.length === 1) {
     latest = pending[0]!
   } else {
-    return [`${pending.length} approvals are waiting; name the one you mean with /${verb} <id>:`, ...pending.map((entry) => `  ${entry.requestId}  ${(entry.questions[0]?.prompt ?? '').split('\n')[0]}`)].join('\n')
+    return [`${pending.length} approvals are waiting; name the one you mean with /${verb} <id>:`, ...pending.map((entry) => `  ${entry.requestId}  ${spellHiddenCharacters(entry.questions[0]?.prompt ?? '').split('\n')[0]}`)].join('\n')
   }
   const question = latest.questions[0]
   if (!question) return 'The waiting approval has no options to answer.'

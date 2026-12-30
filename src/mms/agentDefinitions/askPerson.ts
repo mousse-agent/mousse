@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { relative } from 'node:path'
 import type { AgentRuntimeToolApprovalRequest } from '../../shared/agents/execution'
+import { spellHiddenCharacters } from '../../shared/agentActivity'
 import { canonicalJson } from '../../shared/agents/hashes'
 import type { UserQuestion } from '../../shared/types'
 import type { UserQuestionService } from '../orchestrator/UserQuestionService'
 import { DomainRpcError } from '../protocol/domainRegistry'
-import { insideFolder, shownPath } from '../run/mcp/appTools/appearance'
+import { insideFolder } from '../run/mcp/appTools/appearance'
 
 const toolQuestion = (prompt: string): UserQuestion => ({
   id: 'approval',
@@ -30,7 +31,7 @@ export async function askPersonForTool(
 /** The files a call writes or edits, relative to the folder it runs in when they are inside it; none for any other call. */
 export function changedFiles({ classification, workspacePaths: [folder, ...files] }: Pick<AgentRuntimeToolApprovalRequest, 'classification' | 'workspacePaths'>): string[] {
   if (classification !== 'write') return []
-  return [...new Set(files)].map((file) => shownPath(insideFolder(folder, file) ? relative(folder!, file) : file))
+  return [...new Set(files)].map((file) => (insideFolder(folder, file) ? relative(folder!, file) : file).replaceAll('\n', '\\n').replaceAll('\t', '\\t'))
 }
 
 /**
@@ -38,6 +39,10 @@ export function changedFiles({ classification, workspacePaths: [folder, ...files
  * runs; of any other tool, its name and its arguments, one on each line.
  */
 export function stepToolPrompt(request: AgentRuntimeToolApprovalRequest): string {
+  return spellHiddenCharacters(toolPrompt(request))
+}
+
+function toolPrompt(request: AgentRuntimeToolApprovalRequest): string {
   const files = changedFiles(request)
   if (files.length) return [`Allow the agent to ${request.canonicalToolName} this file?`, ...files].join('\n')
   const { arguments: args, mcpTool } = request

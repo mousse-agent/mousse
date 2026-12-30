@@ -153,12 +153,12 @@ export function extractToolPathArguments(args: Record<string, unknown>): string[
   const paths: string[] = []
   for (const key of PATH_ARG_KEYS) {
     const value = args[key]
-    if (typeof value === 'string' && value.trim()) paths.push(value.trim())
+    if (typeof value === 'string' && value.trim()) paths.push(value)
   }
   const listed = args.paths
   if (Array.isArray(listed)) {
     for (const entry of listed) {
-      if (typeof entry === 'string' && entry.trim()) paths.push(entry.trim())
+      if (typeof entry === 'string' && entry.trim()) paths.push(entry)
     }
   }
   return paths
@@ -485,6 +485,8 @@ export function prepareTrustedToolDispatch(input: {
     if (!cwdCheck.ok) return deny(cwdCheck.reason)
     workspacePaths.push(cwdCheck.canonical)
     for (const rawPath of rawPaths) {
+      // The check below drops them and the tool does not, so it would open another file than the one checked and asked about.
+      if (rawPath !== rawPath.trim()) return deny(`A path can't start or end with a space: ${JSON.stringify(rawPath)}`)
       const absolute = isAbsolute(normalizeOsPath(rawPath))
         ? resolve(normalizeOsPath(rawPath))
         : resolve(normalizeOsPath(cwd), normalizeOsPath(rawPath))

@@ -238,17 +238,22 @@ describe('runtime policy helpers', () => {
   it('a workflow step asks in plain words: the file, the whole command, or the tool with every argument', async () => {
     const { stepToolPrompt } = await import('../src/mms/agentDefinitions/askPerson')
     const { authorizeDefinitionCall } = await import('../src/mms/agentDefinitions/definitionGate')
-    const { compileRuntimePolicy } = await import('../src/mms/agentDefinitions/runtimePolicy')
+    const { compileRuntimePolicy, prepareTrustedToolDispatch } = await import('../src/mms/agentDefinitions/runtimePolicy')
     const asked = (request: object) => stepToolPrompt({ classification: 'other', workspacePaths: [], arguments: {}, ...request } as never)
     const edit = { classification: 'write', canonicalToolName: 'edit', arguments: { path: 'x', edits: ['LONG'] } }
     const inside = resolve('/work/shop'), outside = resolve('/other/plan.md')
     expect(asked({ ...edit, workspacePaths: [inside, join(inside, 'docs', 'plan.md')] })).toBe(`Allow the agent to edit this file?\n${join('docs', 'plan.md')}`)
     expect(asked({ ...edit, workspacePaths: [inside, outside] })).toBe(`Allow the agent to edit this file?\n${outside}`)
+    // What a person could not see is spelled out, here and for a terminal that would obey it.
+    expect(asked({ ...edit, workspacePaths: [inside, join(inside, 'a\n\u202eb.md')] })).toBe('Allow the agent to edit this file?\na\\n\\u202eb.md')
+    expect(asked({ classification: 'script', arguments: { command: 'rm -r x\u001b[2K\recho ok' } })).toBe('Allow the agent to run this command?\nrm -r x\\u001b[2K\\u000decho ok')
     const command = `npm test\n${'echo more\n'.repeat(500)}echo end`
     expect(asked({ classification: 'script', canonicalToolName: 'bash', arguments: { command } })).toBe(`Allow the agent to run this command?\n${command}`)
     // A connected tool goes by the names its server gives.
     const snapshot = resolvedDefinition(), root = createPolicyTempRoot()
     const policy = compileRuntimePolicy({ resolved: snapshot, runId: 'run', threadId: 't', source: 'gui', host: { workspaceRoots: [root], permissionMode: 'ask' } })
+    // The file asked about is the one the tool opens: `report.md ` is another file than `report.md`.
+    expect(prepareTrustedToolDispatch({ policy, grants: snapshot.grants, toolName: 'write', args: { path: join(root, 'report.md ') }, isMcp: false, projectPath: root })).toMatchObject({ allowed: false, message: expect.stringContaining('end with a space') })
     const tool = { serverId: 's', serverName: 'GitHub', toolName: 'create_issue', providerName: 'mcp__GitHub__create_issue__1a2b3c4d' }
     let prompt: string | undefined
     await authorizeDefinitionCall({ policy, grants: { ...snapshot.grants, mcpTools: [{ serverId: 's', toolName: 'create_issue' }] } as never, mcpTools: [tool as never], approve: async (request) => { prompt = stepToolPrompt(request); return { status: 'denied' } } },
