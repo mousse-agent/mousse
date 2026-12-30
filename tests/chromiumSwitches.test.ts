@@ -6,7 +6,7 @@ const commandLine = (value = '') => {
   return { getSwitchValue: (name: string) => values.get(name) ?? '', appendSwitch: (name: string, next = '') => { values.set(name, next) } }
 }
 
-// Chromium refuses a malformed list, or one trial in two groups, and then no trial in it counts.
+// Chromium refuses a malformed list, or one trial in two groups.
 it.each([
   ['none', '', 'Echo/Enabled/'],
   ['another one', 'Other/Group/', 'Other/Group/Echo/Enabled/'],
