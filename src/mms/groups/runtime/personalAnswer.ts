@@ -83,8 +83,8 @@ export async function personalAnswer(binding: PersonalBinding, asker: string,
   live: Awaited<ReturnType<typeof livePersonal>>, signal: AbortSignal) {
   const proof = await permitted(binding, asker, live, signal, 'answer')
   if (!proof || signal.aborted || live.port.lifetime.aborted) return
-  const { pin, admission } = proof
-  return { pin, instructions: [admission.about, ...admission.skills.filter(enabled).map(s => s.text)].join('\n') }
+  const { pin, version, admission } = proof
+  return { pin, version, instructions: [admission.about, ...admission.skills.filter(enabled).map(s => s.text)].join('\n') }
 }
 
 /** Private notes need their own explicit holder, even for the bot owner.
@@ -151,5 +151,5 @@ async function permitted(binding: PersonalBinding, asker: string,
   // signed version and exact sealed choices once more before returning text.
   const latest = await live.runner(botId, signal)
   if (!currentOwner() || !latest || digest(latest) !== pin) return
-  return { pin, admission }
+  return { pin, version: record.version, admission }
 }

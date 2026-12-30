@@ -33,7 +33,7 @@ export interface GroupRespondersDeps {
   suggested?: () => Promise<ResponderModel | undefined>
   route?: (id: string) => Pick<ResponderSettings, 'instanceId' | 'model'> | undefined
   personal?: (binding: NonNullable<Kept['personal']>, asker: string, signal: AbortSignal) =>
-    Promise<{ pin: string; instructions: string } | undefined>
+    Promise<{ pin: string; instructions: string; version?: number } | undefined>
   /** A turn of the personal bot with its tools (`BotEngine.answerInGroup`). Only for what its owner asked. */
   turn?: (question: GroupQuestion, signal: AbortSignal) => Promise<string>
   /** Whether the model of such a turn takes these pictures with the question. */
@@ -79,6 +79,13 @@ type Run = {
   /** The last answer could not be made or was refused. */
   failed: boolean
   trouble?: 'connecting' | 'unavailable'
+  /**
+   * The version of a personal bot's permissions that an answer rested on, and the newest question of anyone when it held.
+   * Each edit makes a new version, so a later question was asked under this one if it is still the version now.
+   */
+  since?: { version: number; head?: string }
+  /** The question for which it can't be told now whether it is allowed, and until when that is asked again. */
+  doubt?: { messageId: string; until: number }
   /** What the last permission rested on (`changedSince`). */
   facts?: Record<string, string>
   /** The last trouble that was logged. */
@@ -103,6 +110,8 @@ class NoModel extends Error {}
 
 const RETRY_MS = 3_000
 const LONGEST_RETRY_MS = 5 * 60_000
+/** As long as it is asked again whether a question is allowed, when that can't be told. */
+const DOUBT_MS = 30_000
 const ANSWER_MS = 5 * 60_000
 /** One that may use tools takes longer. */
 const TURN_MS = 10 * 60_000
@@ -864,7 +873,7 @@ export class GroupResponders {
     run.why = why
     run.trouble = error instanceof Lost || error instanceof NoModel || UNREADABLE.has(codeOf(error)) ? 'unavailable' : 'connecting'
     // Nothing tells when a lost place is given back.
-    this.later(run, error instanceof Lost ? LONGEST_RETRY_MS : run.wait)
+    this.later(run, error instanceof Lost ? LONGEST_RETRY_MS : run.doubt && Date.now() < run.doubt.until ? Math.min(run.wait, RETRY_MS) : run.wait)
   }
 
   private async authority(run: Run) {
@@ -898,6 +907,7 @@ export class GroupResponders {
       run.begin()
       this.tell()
       if (BigInt(page.head) < BigInt(run.kept.cursor!)) throw refusal('cannot_check')
+      if (run.since) run.since.head ??= page.head
       if (!page.mentions.length) return
       let passed = false
       for (const mention of page.mentions) {
@@ -926,6 +936,7 @@ export class GroupResponders {
       // Re-prime from the live head even if the earlier watch stayed online.
       delete next.pending
       delete next.cursor
+      run.since = run.doubt = undefined
     }
     this.keep(next)
     run.kept = next
@@ -1065,7 +1076,8 @@ export class GroupResponders {
         if (!row || row.channelId !== channelId || row.messageId !== messageId || row.memberId !== memberId ||
             row.botId !== from || row.askerId !== question.askerId ||
             row.truncated || createHash('sha256').update(row.text).digest('hex') !== hash || filesDigest(row.files) !== attached) return this.passed(row ? 'the question changed' : 'the question is not listed')
-        if (row.allowed !== true) return this.passed(row.allowed === false ? 'not allowed' : 'allowed is not known')
+        if (row.allowed === undefined) return this.unsure(run, question, !!old)
+        if (row.allowed !== true) return this.passed('not allowed')
         const { personal } = run.kept
         const asks = await this.asks()
         if (!still()) continue
@@ -1095,6 +1107,13 @@ export class GroupResponders {
           const facts = { revision: access.info.revision, proof: proof.pin, model: instanceId + ' ' + model, caller: caller?.pin ?? '' }
           const grant = operation('personal', groupId, channelId, botId, messageId, memberId, access.info.revision, proof.pin, instanceId, model, ...(from ? [from, askerId, caller!.pin] : []))
           if (old && old.proof?.grant !== grant) return this.passed(this.changedSince(run, facts))
+          if (run.doubt?.messageId === messageId) {
+            // A yes that came with an edit made after the question is none for it.
+            const same = old || (proof.version !== undefined && proof.version === run.since?.version)
+            run.doubt = undefined
+            if (!same) return this.passed('allowed is not known for when it was asked')
+          }
+          if (proof.version !== undefined && proof.version !== run.since?.version) run.since = { version: proof.version }
           run.facts = facts
           run.kept = { ...run.kept, instanceId, model }
           return {
@@ -1151,6 +1170,21 @@ export class GroupResponders {
       if (error instanceof Lost || error instanceof Gone) return undefined
       throw error
     }
+  }
+
+  /**
+   * Whether a question of a personal bot is allowed can't be told now, as while the Group changes. Rejects, so it is asked
+   * again soon, for a short time and only when the answer can count for the moment it was asked: `asked` before with a yes,
+   * or asked under a version that is known. Passed over otherwise. Nothing reaches the model or the Group meanwhile.
+   */
+  private unsure(run: Run, { messageId, cursor }: Pick<Mention, 'messageId' | 'cursor'>, asked: boolean): undefined {
+    // The model is at work: what it says is checked again before it is posted.
+    if (run.asking) throw refusal('cannot_check')
+    if (run.doubt?.messageId !== messageId) run.doubt = { messageId, until: Date.now() + DOUBT_MS }
+    const known = asked || (run.since?.head !== undefined && BigInt(cursor) > BigInt(run.since.head))
+    if (known && Date.now() < run.doubt.until) throw refusal('cannot_check')
+    run.doubt = undefined
+    return this.passed('allowed is not known')
   }
 
   /** A question or an answer is passed over: why goes to the log, never a word of the Group or who it is about. */
@@ -1210,12 +1244,16 @@ export class GroupResponders {
     const asks = pending?.messageId === messageId ? pending.asks : 0
     // Of another channel: that is no question for it.
     if (mention.channelId !== channelId) return false
-    const why = mention.allowed === false ? 'not allowed' : run.kept.personal && mention.allowed !== true ? 'allowed is not known'
-      : mention.truncated || !isGroupMessageText(text) ? 'not read whole' : asks >= ASKS ? 'asked too often' : undefined
+    const unknown = !!run.kept.personal && mention.allowed === undefined
+    const doubt = run.doubt?.messageId === messageId ? run.doubt : undefined
+    const why = mention.allowed === false ? 'not allowed' : mention.truncated || !isGroupMessageText(text) ? 'not read whole'
+      : asks >= ASKS ? 'asked too often' : doubt && Date.now() >= doubt.until ? 'allowed is not known' : undefined
     if (why) {
+      if (doubt) run.doubt = undefined
       this.passed(why)
       return false
     }
+    if (unknown) return !!this.unsure(run, mention, false)
     const permit = await this.permitted(run, mention, createHash('sha256').update(text).digest('hex'))
     if (!permit) return false
     if (!permit.still()) throw refusal('withdrawn')

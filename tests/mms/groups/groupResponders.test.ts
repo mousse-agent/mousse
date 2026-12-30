@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GroupResponders, type GroupRespondersDeps } from '../../../src/mms/groups/bots/GroupResponders'
 import type { GroupQuestion } from '../../../src/mms/bots/activation/BotEngine'
 import { GroupRights, type VerifiedRightsLog } from '../../../src/mms/groups/permissions/rights'
@@ -751,6 +751,103 @@ it('answers personal mentions only under both proofs and rechecks a sealed reply
   expect(group.texts()).toEqual(['answer to fresh'])
   expect(group.count('groups.rights.read')).toBe(0)
   expect(requests.map(r => r.text)).toEqual(['prior', 'fresh'])
+})
+
+describe('a question of a personal bot for which it can not be told now whether it is allowed', () => {
+  let version: number
+  let botId: string
+  let responders: GroupResponders
+  /** The bot answered one question, so the version of its permissions is known. */
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    version = 1
+    botId = hex(404)
+    group.bots.set(botId, 'Helper')
+    group.help.botIds.push(botId)
+    responders = open(checked, async () => ({ pin: `v${version}`, version, instructions: 'Public' }))
+    await responders.admitted({
+      ...place, botId, mousseBotId: 'local', opId: 'add', owner: 'owner', epoch: 'device',
+      admission: { owner: ME, name: 'Helper', about: 'Public', skills: [], grants: [] }
+    })
+  })
+  afterEach(() => void vi.useRealTimers())
+  const ask = async (text: string) => {
+    group.mention(botId, ANN, text)
+    await settled()
+  }
+  const passes = async (ms: number) => {
+    for (let left = ms; left > 0; left -= 1000) {
+      await vi.advanceTimersByTimeAsync(1000)
+      await settled()
+    }
+  }
+  const asked = () => requests.map(({ text }) => text)
+
+  it('is answered once when that can be told again', async () => {
+    await ask('first')
+    group.allowed = undefined
+    await ask('q')
+    await passes(5000)
+    expect(asked()).toEqual(['first'])
+    group.allowed = true
+    await passes(60_000)
+    expect(asked()).toEqual(['first', 'q'])
+    expect(group.texts()).toEqual(['answer to first', 'answer to q'])
+  })
+
+  it.each<[string, () => unknown]>([
+    ['the answer is no', () => { group.allowed = false }],
+    ['the yes came with an edit made after it was asked', () => { version = 2; group.allowed = true }],
+    ['the bot is taken out of the channel', () => { group.help.botIds = []; group.allowed = true; group.changed() }],
+    ['Mousse stops', () => { group.allowed = true; responders.stop() }]
+  ])('is not answered, also later, when %s', async (_, happens) => {
+    await ask('first')
+    group.allowed = undefined
+    await ask('q')
+    await happens()
+    await passes(10_000)
+    group.allowed = true
+    await passes(60_000)
+    expect(asked()).toEqual(['first'])
+    expect(group.texts()).toEqual(['answer to first'])
+  })
+
+  it('is given up after a short time, and the next one is answered', async () => {
+    await ask('first')
+    group.allowed = undefined
+    await ask('q')
+    const before = group.count('groups.bots.mentions')
+    await passes(40_000)
+    expect(group.count('groups.bots.mentions') - before).toBeLessThan(20)
+    group.allowed = true
+    await ask('next')
+    await passes(60_000)
+    expect(asked()).toEqual(['first', 'next'])
+  })
+
+  it('is passed over at once when no version is known that it was asked under', async () => {
+    group.allowed = undefined
+    await ask('q')
+    group.allowed = true
+    await passes(60_000)
+    expect(asked()).toEqual([])
+    await ask('next')
+    expect(asked()).toEqual(['next'])
+  })
+
+  it('keeps an answer that is written until it can be told, and posts it once', async () => {
+    think = async (text) => {
+      group.allowed = undefined
+      return `answer to ${text}`
+    }
+    await ask('q')
+    await passes(5000)
+    expect(group.texts()).toEqual([])
+    group.allowed = true
+    await passes(60_000)
+    expect(asked()).toEqual(['q'])
+    expect(group.texts()).toEqual(['answer to q'])
+  })
 })
 
 /** A personal bot of mine that everyone may ask, with its tools. */
