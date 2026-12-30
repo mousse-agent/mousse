@@ -220,6 +220,7 @@ it('reports of work the owner asked for, now or by a reminder they set, are neve
   await finish(f, weather.payload, 'completed', { text: 'Weather: dry and sunny tomorrow.' })
   await finish(f, trains.work.payload, 'completed', { text: 'Trains: the 08:12 gets you there.' })
   const messages = chatOf(f, botId)
+  for (const report of ['Prices:', 'Trains:', 'Weather:']) expect(messages.some((message) => message.text.startsWith(report)), report).toBe(true)
   // They asked for all three, so each is an answer to them: none is a quiet line.
   expect(messages.filter((message) => quietLine({ kind: 'message', message }))).toEqual([])
   expect(messages.find((message) => message.text.startsWith('Weather:'))?.scheduled).toBe(true)

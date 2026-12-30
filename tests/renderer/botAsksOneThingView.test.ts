@@ -12,7 +12,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeBots, installPreload, message, summary, type FakeBots } from './fakeBotsClient'
-import { quietLine } from '../../src/renderer/components/bots/botChatShape'
+import { nextAloud, quietLine } from '../../src/renderer/components/bots/botChatShape'
 import type { BotChatMessage } from '../../src/shared/bots/personal/chat'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -44,6 +44,16 @@ describe('what the chat shows as one quiet line', () => {
   ])('%s', (_name, one, shown) => {
     expect(quietLine({ kind: 'message', message: one })).toEqual(shown)
   })
+})
+
+it('a voice chat says what is asked during it one at a time, the next once the last is answered', () => {
+  const [old, first, second] = [waits(1, 'Old?', 'Yes'), waits(2, 'First?', 'Yes'), waits(3, 'Second?', 'Yes')]
+  const before = new Set([old!.id])
+  expect(nextAloud({ before }, [old!])).toBeUndefined()
+  expect(nextAloud({ before }, [old!, first!, second!])).toBe('m2')
+  const { waiting: _waiting, ...said } = first!
+  expect(nextAloud({ before, said: 'm2' }, [old!, second!, { ...said, seq: 9 }])).toBeUndefined()
+  expect(nextAloud({ before, said: 'm2' }, [old!, second!])).toBe('m3')
 })
 
 const { ChatWorkspace } = await import('../../src/renderer/components/chats/ChatWorkspace')
@@ -125,6 +135,30 @@ it('a picked row closes the list, comes into the chat and is what the slot shows
   expect(more()?.getAttribute('aria-expanded')).toBe('false')
   expect(transcript().textContent).toContain('Is the tile right?')
   expect(slot().querySelector('.bot-needs-you-words')?.textContent).toBe('Is the tile right?')
+})
+
+it('a picked row that could not come says so, and trying again clears that', async () => {
+  await openChat([owner(1), waits(3, 'Is the tile right?', 'Looks good'), waits(4, 'Keep the old name?', 'Keep it')])
+  vi.mocked(fake.client.bringUp).mockRejectedValueOnce(new Error('No answer'))
+  await act(async () => { await useBotsStore.getState().bringUp('pip', 'm3') })
+  expect(useBotsStore.getState().error).toBe('No answer')
+  await act(async () => { await useBotsStore.getState().bringUp('pip', 'm3') })
+  expect(useBotsStore.getState().error).toBeNull()
+})
+
+it('answers picked for a card and not sent yet are there again after another thing was looked at', async () => {
+  const card = aside(4, { aside: undefined, question: { questionId: 'q_card', choices: [], other: false, status: 'open', thread: { threadId: 't1', title: 'Pictures', card: [{ choices: ['Initials', 'Shapes'] }, { choices: ['Yes', 'No'] }] } } })
+  await openChat([owner(1), waits(3, 'Is the tile right?', 'Looks good'), card])
+  const pick = (label: string) => [...slot().querySelectorAll<HTMLButtonElement>('.bot-card-replies button')].find((one) => one.textContent === label)
+  if (!pick('Shapes')) { await act(async () => more()!.click()); await act(async () => rows()[0]!.querySelector<HTMLButtonElement>('.bot-needs-you-row')!.click()) }
+  await act(async () => pick('Shapes')!.click())
+  for (let turn = 0; turn < 2; turn++) {
+    await act(async () => more()!.click())
+    await act(async () => rows()[0]!.querySelector<HTMLButtonElement>('.bot-needs-you-row')!.click())
+    await settle()
+    if (!turn) expect(pick('Shapes')).toBeUndefined()
+  }
+  expect(pick('Shapes')!.getAttribute('aria-pressed')).toBe('true')
 })
 
 it('a row\'s own button answers it from the list, which stays open for the next', async () => {

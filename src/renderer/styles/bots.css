@@ -1342,8 +1342,9 @@ html[data-theme='blacksphere-plus'] .bot-menu button:is(:hover, :focus-visible) 
 .bot-needs-you-more { align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px 3px 14px; border-radius: 7px; font-size: var(--bot-meta); line-height: 18px; color: var(--text-secondary); }
 .bot-needs-you-more:hover, .bot-needs-you-more[aria-expanded="true"] { color: var(--text-primary); }
 .bot-needs-you-more[aria-expanded="true"] > .bot-exchange-chevron { transform: rotate(90deg); }
-/* The others: a row each, its words (which bring it on screen) and its likeliest answer. */
-.bot-needs-you-list { display: flex; flex-direction: column; margin: 0; padding: 4px; max-height: min(40vh, 280px); overflow-y: auto; list-style: none; border-radius: var(--ui-card-radius); background: var(--ui-raised); box-shadow: var(--ui-dialog-edge); }
+/* The others: a row each, its words (which bring it on screen) and its likeliest answer. The keyboard goes through them
+   as they show (`order`). */
+.bot-needs-you-list { display: flex; flex-direction: column; reading-flow: flex-visual; margin: 0; padding: 4px; max-height: min(40vh, 280px); overflow-y: auto; list-style: none; border-radius: var(--ui-card-radius); background: var(--ui-raised); box-shadow: var(--ui-dialog-edge); }
 .bot-needs-you-list > li { display: flex; align-items: center; gap: 6px; padding-right: 4px; border-radius: 8px; }
 .bot-needs-you-list > li:hover { background: var(--ui-hover); }
 .bot-needs-you-row { flex: 1; min-width: 0; padding: 7px 10px; border-radius: 8px; font-size: 13px; line-height: 19px; text-align: left; overflow-wrap: anywhere; color: var(--text-primary); }

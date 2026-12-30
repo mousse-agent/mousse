@@ -475,3 +475,14 @@ export function carriedTaggable(bots: readonly BotSummary[], botId: string, node
     }))
 }
 
+/** One voice chat's questions of the bot's own accord: those that waited `before` it, and the last one `said` in it. */
+export interface AskedAloud { before: ReadonlySet<string>; said?: string }
+
+/**
+ * Which of the messages that wait on the owner a voice chat says next: nobody reads a list while they talk. One at a
+ * time, the next once the last one said is answered; what waited before the voice chat stays on the list.
+ */
+export function nextAloud({ before, said }: AskedAloud, open: readonly BotChatMessage[]): string | undefined {
+  if (open.some((message) => message.id === said)) return undefined
+  return open.find((message) => message.waiting && !before.has(message.id))?.id
+}

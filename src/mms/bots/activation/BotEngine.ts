@@ -14945,8 +14945,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const busy = messageId === undefined && (this.typing.holds(botId) || this.store.laneActivations(botId, 'chat', ['queued', 'running']).some(ownerChatTurn))
     const id = messageId ?? (busy ? undefined : this.chat.nextToBringUp(botId))
     if (id) this.chat.bringUp(botId, id)
-    const row = id ? this.store.message(id) : undefined
-    return row?.botId === botId ? row : undefined
+    return id ? this.store.shownMessage(botId, id) : undefined
   }
 
   /** `bots.chat.heard`: its chat's agent, on its home thread, is told what the owner did not hear of its replies. */

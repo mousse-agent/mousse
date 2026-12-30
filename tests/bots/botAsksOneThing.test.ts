@@ -159,6 +159,9 @@ it('a picked row comes up even mid-conversation, once', async () => {
   await comes(id)
   expect(texts().slice(-2)).toEqual(['Two calls.', 'The Limits tile is ready.\n\nIs the new tile right?'])
   expect(list()).toEqual(['I renamed the page.\n\nKeep the old name?'])
+  // A message the chat never shows is not handed out by its id.
+  f.bots.chat.post({ id: 'bm_wake_1', botId, author: 'bot', kind: 'notice', text: 'Private words' })
+  expect(JSON.stringify(await domains.dispatch(context, 'bots.chat.bringUp', { botId, messageId: 'bm_wake_1' }))).not.toContain('Private words')
 })
 
 it.each([

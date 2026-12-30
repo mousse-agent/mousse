@@ -3282,6 +3282,12 @@ export class BotStore {
     return this.all(`SELECT * FROM bot_messages INDEXED BY bot_messages_waiting WHERE bot_id = ? AND ${LISTED_MESSAGE} ORDER BY seq`, botId).map((row) => this.messageOf(row))
   }
 
+  /** Message `id` of the bot's chat, when its owner sees it there (`SHOWN_MESSAGE`). */
+  shownMessage(botId: string, id: string): BotMessageRow | undefined {
+    const row = this.get(`SELECT * FROM bot_messages WHERE id = ? AND bot_id = ? AND ${SHOWN_MESSAGE}`, id, botId)
+    return row && this.messageOf(row)
+  }
+
   /** The messages held while the owner types (`held`), of one bot or of every bot, oldest first. */
   heldMessages(botId?: string): BotMessageRow[] {
     return (botId === undefined

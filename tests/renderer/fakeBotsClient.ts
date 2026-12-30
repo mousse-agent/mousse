@@ -262,7 +262,8 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       // A card's answers sent together are the owner's message listing them, not a tap.
       const card = Array.isArray(choice) ? choice : undefined
       const text = card ? card.map((entry, index) => `${index + 1}. ${'choice' in entry ? entry.choice : entry.text.trim()}`).join('\n') : choice as string
-      const next = { ...bubble, question: { ...bubble.question, status: 'answered' as const, ...(card ? {} : { answer: text, answeredWith: 'choice' as const }) } }
+      const { waiting: _waiting, ...rest } = bubble
+      const next = { ...rest, question: { ...bubble.question, status: 'answered' as const, ...(card ? {} : { answer: text, answeredWith: 'choice' as const }) } }
       const reply = message(++seq, { id: `sent:${clientRequestId}`, author: 'owner', text, clientRequestId, replyTo: { id: bubble.id, author: 'bot', text: bubble.text.slice(0, bubble.plainFrom).trim() }, answers: { questionId, tapped: !card }, ...(bubble.activationId ? { activationId: bubble.activationId } : {}) })
       fake.chats[botId] = [...rows.map((entry) => (entry.id === bubble.id ? next : entry)), reply]
       return { message: reply, question: next }
@@ -273,7 +274,8 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       const bubble = rows.find((entry) => entry.question?.questionId === questionId)
       if (!bubble?.question) throw Object.assign(new Error('This bot has no such question.'), { code: 'question_not_found' })
       if (bubble.question.status !== 'open') throw Object.assign(new Error('This was already answered.'), { code: 'question_answered' })
-      const next = { ...bubble, question: { ...bubble.question, status: 'answered' as const, skipped: true as const } }
+      const { waiting: _waiting, ...rest } = bubble
+      const next = { ...rest, question: { ...bubble.question, status: 'answered' as const, skipped: true as const } }
       fake.chats[botId] = rows.map((entry) => (entry.id === bubble.id ? next : entry))
       return { question: next }
     })),

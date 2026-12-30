@@ -84,7 +84,7 @@ import { NeedsYouStore, plainAnswerOf, settledQuestionLine } from './needsYouSlo
 import { botGroupTime, placeMessages } from './messageGroups'
 import { carriedTaggable, tagDeliveryMark } from './botChatShape'
 import type { BotTagDelivery } from '../../../shared/bots/personal/botOutbox'
-import { botDoingLine, botExchanges, chatRows, moreText, quietLine, savedMemory, stepText, threadSenderOf, watcherInSteps, withNotes, type BotChatRow, type BotExchange, type OwnerMarks } from './botChatShape'
+import { botDoingLine, botExchanges, chatRows, moreText, nextAloud, quietLine, savedMemory, stepText, threadSenderOf, watcherInSteps, withNotes, type AskedAloud, type BotChatRow, type BotExchange, type OwnerMarks } from './botChatShape'
 import { summaryPresence, type BotPresenceLead } from '../../../shared/bots/personal/presence'
 import { BOT_CHAT_WINDOW_STEP, rowIndex, rowKey, windowStart } from './botChatWindow'
 import { jumpToMessage } from './botMessageJump'
@@ -1935,15 +1935,16 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     target: async () => (await import('../../voice/botVoiceTarget')).createBotVoiceTarget(bot.id)
   }), [bot.id, store])
   const [voiceState, setVoiceState] = useState<VoiceSessionState | null>(null)
-  // What it asks of its own accord as they talk is said, as anything else it says: nobody reads a list in a voice chat.
-  // What waited before the voice chat started stays on the list.
+  // What it asks of its own accord as they talk is said, as anything else it says.
   const talking = voiceState !== null && voiceState !== 'ended'
-  const waitedBefore = useRef<ReadonlySet<string> | undefined>(undefined)
+  const askedAloud = useRef<AskedAloud | undefined>(undefined)
   useEffect(() => {
-    const before = waitedBefore.current
-    waitedBefore.current = talking ? new Set(waiting.map((message) => message.id)) : undefined
-    const asked = talking && before ? waiting.find((message) => message.waiting && !before.has(message.id)) : undefined
-    if (asked) void store().bringUp(bot.id, asked.id)
+    if (!talking) { askedAloud.current = undefined; return }
+    askedAloud.current ??= { before: new Set(waiting.map((message) => message.id)) }
+    const next = nextAloud(askedAloud.current, waiting)
+    if (!next) return
+    askedAloud.current.said = next
+    void store().bringUp(bot.id, next)
   }, [talking, waiting, bot.id, store])
   const faceState: BotFaceState = voiceFaceState(voiceState) ?? botFaceState(bot, happy)
 

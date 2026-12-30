@@ -1298,6 +1298,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       if (!cacheOf(botId).open.some((message) => message.waiting && (messageId === undefined || message.id === messageId))) return
       if (get().bots.find((bot) => bot.id === botId)?.lives?.offline) return
       const owner = epoch
+      if (messageId !== undefined) set({ error: null })
       try {
         const message = await bots().bringUp(botId, messageId)
         // One no longer waiting here was brought up, and maybe answered, before this answer came: that is newer.
