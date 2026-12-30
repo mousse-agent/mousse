@@ -147,6 +147,7 @@ import {
 } from "./virtual/turn-window";
 import { useTurnWindow } from "./virtual/use-turn-window";
 import { createEndFollower, type EndFollower } from "./virtual/end-follower";
+import { useSentPop } from "./virtual/use-sent-pop";
 import { captureFoldHold, runFoldHold, type FoldHold } from "./virtual/fold-hold";
 import { TurnIdContext } from "./turn-context";
 import { countRender } from "./render-counts";
@@ -2407,6 +2408,7 @@ export const MessageList = memo(function MessageList({
     }
   }, [liveClockId, startingStartedAt, normalizedMessages, turns, openMemory]);
 
+  useSentPop({ rowsRef, afterTurnsRef, messages: normalizedMessages, follower });
   const lastUserMessageIdRef = useRef(lastUserMessageId);
   // The last turn ended with messages still queued: the next prompt to arrive is the queue's next turn.
   const queuedTurnNextRef = useRef(false);
@@ -2427,7 +2429,8 @@ export const MessageList = memo(function MessageList({
         dispatchFollow({ type: "new-turn" });
         // The prompt shows at the end and the reply grows from there, the view on the end.
         followerRef.current?.turnStarted();
-        void virtualizationRef.current?.settleToEnd();
+        // Gliding there already: a landing would cut it short.
+        if (!followerRef.current?.gliding()) void virtualizationRef.current?.settleToEnd();
       }
       lastUserMessageIdRef.current = lastUserMessageId;
     }

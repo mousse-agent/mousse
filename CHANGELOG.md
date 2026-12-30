@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A message you send now pops into the chat while the messages above it glide up to make room. It follows your Animation speed.
 - A message sent into a running reply lands in its place at once, instead of flickering and jumping.
 - Groups no longer stall on "server is busy" when you open many channels at once, and Add your bot no longer spins.
 - When you are alone in a Group, your bot can use tools that ask first. You approve each one in your own chat with the bot, and the result stays there.

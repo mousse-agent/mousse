@@ -157,7 +157,7 @@
    read within moments. */
 .steer-group-item[data-steer-pending] > :first-child,
 .agent-message-item[data-steer-pending] > :first-child {
-  animation: steer-pending 160ms ease-out 1s both;
+  animation: steer-pending 160ms ease-out 1s forwards;
 }
 
 @keyframes steer-pending {
