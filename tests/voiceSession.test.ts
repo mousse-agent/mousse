@@ -50,10 +50,9 @@ vi.mock('../src/renderer/speech/firstVoice', () => ({
   FirstVoice: class {
     known: string | null = null
     hear() {}
-    sofar() { return mocks.speaker }
     end() { return mocks.speaker }
     isFirst(who: string | null) { return !this.known || who === this.known }
-    isOther(who: string | null) { return Boolean(this.known && who && who !== this.known) }
+    othersTalk() { return Boolean(this.known && mocks.speaker && mocks.speaker !== this.known) }
     took(who: string | null) { this.known ??= who }
   }
 }))

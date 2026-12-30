@@ -45,6 +45,8 @@ const STRETCH_HOP = 11
 /** While a turn is still being said: this much of it (in voiced frames), this far from the first voice, is somebody else for sure. */
 const OTHER_FRAMES = 25
 const OTHER_LIMIT = 8
+/** With this much voice (2 s), one that is still not the first person's is somebody else's: no doubt holds up a reply for longer. */
+const UNSURE_FRAMES = 125
 
 interface Frame {
   energyDb: number
@@ -83,6 +85,7 @@ export class FirstVoice {
   private filled = 0
   private turn: Frame[] = []
   private known: Average | null = null
+  private others = false
 
   /** 16 kHz sound of the turn being said. */
   hear(samples: Float32Array): void {
@@ -104,6 +107,7 @@ export class FirstVoice {
     const sound = this.sofar()
     this.turn = []
     this.filled = 0
+    this.others = false
     return sound
   }
 
@@ -128,10 +132,18 @@ export class FirstVoice {
     return apart(known, sound) <= TURN_LIMIT && sound.stretches.every((stretch) => apart(known, stretch) <= STRETCH_LIMIT)
   }
 
-  /** Whether what was heard so far is clearly not the first person. Not sure is no. */
-  isOther(sound: VoiceTurnSound): boolean {
+  /**
+   * Whether somebody else is saying the turn being said, asked again and again meanwhile. Not sure yet is no, for the first
+   * seconds. Once yes, it stays yes until the voice is known for the first person's, so that a doubtful one does not go
+   * back and forth.
+   */
+  othersTalk(): boolean {
     const { known } = this
-    return Boolean(known && sound && sound.frames >= OTHER_FRAMES && apart(known, sound) > OTHER_LIMIT)
+    const sound = this.sofar()
+    if (!known || !sound) return false
+    if (this.isFirst(sound)) this.others = false
+    else if (sound.frames >= UNSURE_FRAMES || (sound.frames >= OTHER_FRAMES && apart(known, sound) > OTHER_LIMIT)) this.others = true
+    return this.others
   }
 
   /** The words of a turn were taken. The first one says whose voice it is, until voice chat ends. */

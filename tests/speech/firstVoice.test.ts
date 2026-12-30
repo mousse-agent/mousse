@@ -178,7 +178,7 @@ it('says while they talk that it is somebody else only when that is clear, and n
     let other = false
     for (let at = 0; at < sound.length; at += RATE / 10) {
       voices.hear(sound.subarray(at, at + RATE / 10))
-      other ||= voices.isOther(voices.sofar())
+      other ||= voices.othersTalk()
     }
     voices.end()
     return other
@@ -188,4 +188,30 @@ it('says while they talk that it is somebody else only when that is clear, and n
   for (const seed of [2, 3, 4, 5, 6, 7]) expect(everOther({ ...FIRST, seed }, 2), `first, sentence ${seed}`).toBe(false)
   expect(everOther(DISTINCT, 2)).toBe(true)
   expect(everOther(DISTINCT, 0.2)).toBe(false)
+})
+
+it('makes up its mind about a doubtful voice once, within seconds, and not again', () => {
+  // Between the first person's voice and somebody else's in every small step: some are close to each limit.
+  for (let f0 = 122; f0 <= 200; f0 += 3) {
+    const voices = new FirstVoice()
+    voices.took(said(voices, FIRST, 2))
+    const sound = speak({ ...OTHER, f0 }, 6, RATE)
+    const asked: boolean[] = []
+    for (let at = 0; at < sound.length; at += RATE / 5) {
+      voices.hear(sound.subarray(at, at + RATE / 5))
+      asked.push(voices.othersTalk())
+    }
+    expect(asked.filter((others, at) => others !== (asked[at - 1] ?? false)).length, `changes at ${f0} Hz`).toBeLessThanOrEqual(1)
+    expect(asked.at(-1), `at ${f0} Hz`).toBe(!voices.isFirst(voices.end()))
+  }
+})
+
+it('starts every turn without a judgement', () => {
+  const voices = new FirstVoice()
+  voices.took(said(voices, FIRST, 2))
+  voices.hear(speak(DISTINCT, 2, RATE))
+  expect(voices.othersTalk()).toBe(true)
+  voices.end()
+  voices.hear(speak({ ...DISTINCT, seed: 4 }, 0.2, RATE))
+  expect(voices.othersTalk()).toBe(false)
 })
