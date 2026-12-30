@@ -232,7 +232,7 @@ function Talking({ settings, onUpdate }: SpeechSettingsProps) {
       <SettingsAdvanced>
         <SettingsGroup>
           <SettingsRow
-            title={<span title="In voice chat: short spoken updates such as “Let me check that” while a reply takes a while to start. They are not added to the chat">Say when a reply is slow</span>}
+            title={<span title="In voice chat: a quiet sound from when you stop talking until the reply starts">Play a sound while you wait</span>}
             anchor="speech-slow-reply"
             htmlFor={slowId}
             control={<Switch id={slowId} checked={voice.processingCues} onChange={(processingCues) => save({ processingCues })} />}

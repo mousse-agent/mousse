@@ -21,6 +21,13 @@ function textOf(content) {
   return content.map((part) => (typeof part === 'string' ? part : typeof part?.text === 'string' ? part.text : '')).join('\n')
 }
 
+/** The pictures of the last user message, as the bytes in base64 that came. */
+function picturesOf(messages) {
+  const content = messages.findLast((message) => message?.role === 'user')?.content
+  if (!Array.isArray(content)) return []
+  return content.flatMap((part) => /^data:(image\/[a-z+.-]+);base64,(.*)$/s.exec(part?.image_url?.url ?? '')?.slice(1).join(' ') ?? [])
+}
+
 function replyWithText(res, model, text, stream) {
   const usage = { prompt_tokens: 12, completion_tokens: 6, total_tokens: 18 }
   if (!stream) {
@@ -115,6 +122,17 @@ export class ModelStandin {
     this.failStatus = status
   }
 
+  /** From now on a question with these words waits for its answer, until `letGo`. */
+  holdAnswersTo(words) {
+    this.holding = { words, waiting: [], ended: 0 }
+    return this.holding
+  }
+  letGo() {
+    const { waiting } = this.holding
+    this.holding = undefined
+    for (const answer of waiting) answer()
+  }
+
   async start() {
     this.server = createServer((req, res) => {
       const chunks = []
@@ -160,6 +178,7 @@ export class ModelStandin {
     const { text, hasToolResult } = lastUserTurn(messages)
     const tools = Array.isArray(body.tools) ? body.tools : []
     const isEngine = tools.length > 0
+    this.last = { text, pictures: picturesOf(messages) }
     if (isEngine) this.offered = tools.map((tool) => tool?.function?.name ?? tool?.name)
     // What the last turn with tools was asked, files included.
     if (isEngine) this.asked = text
@@ -178,6 +197,11 @@ export class ModelStandin {
       return replyWithText(res, this.model, answer, stream)
     }
     const answer = typeof this.oneShotReply === 'function' ? this.oneShotReply(text, messages) : this.oneShotReply
+    const { holding } = this
+    if (holding && text.includes(holding.words)) {
+      res.on('close', () => holding.ended++)
+      return void holding.waiting.push(() => { if (!res.destroyed) replyWithText(res, this.model, answer, stream) })
+    }
     return replyWithText(res, this.model, answer, stream)
   }
 

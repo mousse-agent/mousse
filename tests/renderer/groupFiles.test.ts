@@ -150,6 +150,24 @@ it.each([
   act(() => root.unmount())
 })
 
+it('draws a list of thousands of files in portions, each in its place', async () => {
+  const { files } = setup()
+  const many = Array.from({ length: 1300 }, (_, index) => ({ ...file, index, name: `${index}.txt`, type: 'text/plain' }))
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  act(() => root.render(createElement(GroupMessageFiles, { files: many, source: files, at: { ...place, messageId: 'm' }, onSize: () => undefined })))
+  const names = () => [...host.querySelectorAll('.group-file-name')].map((one) => one.textContent)
+  const more = () => [...host.querySelectorAll('button')].find((one) => one.textContent!.startsWith('Show'))
+  const seen: [number, string | undefined][] = [[names().length, more()?.textContent ?? undefined]]
+  while (more()) {
+    act(() => more()!.click())
+    seen.push([names().length, more()?.textContent ?? undefined])
+  }
+  expect(seen).toEqual([[100, 'Show 500 more of 1,200'], [600, 'Show 500 more of 700'], [1100, 'Show 200 more'], [1300, undefined]])
+  expect(names()).toEqual(many.map((one) => one.name))
+  act(() => root.unmount())
+})
+
 it('sends files without words, but no reply or blank line without either', () => {
   const reply = { messageId: 'm1', sender: 'Sam', text: 'Which crane?' }
   expect([canSendText('', undefined, [1]), canSendText('', reply, [1]), canSendText('  ', undefined, []), canSendText('', reply)]).toEqual([true, true, false, false])

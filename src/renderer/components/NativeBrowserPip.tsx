@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import { nativeTabLabel } from '../../shared/nativeBrowser'
+import { useEffect, useState } from 'react'
+import { nativeTabLabel, type NativeBrowserTab } from '../../shared/nativeBrowser'
 import { Globe, PanelRightOpen, X } from '../lib/icons'
 import { useAppStore } from '../stores/appStore'
 import {
@@ -13,13 +13,54 @@ import {
   useNativeBrowserTabs
 } from '../stores/nativeBrowserStore'
 import { previewKey, usePanelTargetStore, type BotPanelBinding } from '../stores/panelTargetStore'
-import { NativeTabAskBar, NativeTabControlButton, useCovered } from './NativeBrowserPanel'
+import { NativeTabAskBar, NativeTabControlButton } from './NativeBrowserPanel'
 import './nativeBrowserPanel.css'
 
+/** The preview's width (`.native-browser-pip`), in the window's CSS pixels. */
+const WIDTH = 320
+/** From one picture to the next while the page changes. It doubles while the page stands still, up to the limits below. */
+const GAP_MS = 300
+const STILL_MS = 1000
+/** With no agent at work in the tab. Main counts a tab as previewed for longer than this (`PREVIEWED_MS`). */
+const IDLE_MS = 3000
+
+/** Pictures of `tab` as it changes, one at a time, while the window is seen. Undefined until its first one. */
+function usePictures(threadId: string | null, tab: NativeBrowserTab | null, worked: boolean): string | undefined {
+  const [picture, setPicture] = useState<{ tabId: string; src: string }>()
+  const tabId = tab?.id
+  useEffect(() => {
+    const browser = window.mousse?.nativeBrowser
+    if (!browser || !threadId || !tabId) return
+    let over = false
+    let timer: ReturnType<typeof setTimeout>
+    let gap = GAP_MS
+    let last: string | undefined
+    const next = async () => {
+      if (document.visibilityState !== 'hidden') {
+        const src = await browser.preview(threadId, tabId, Math.ceil(WIDTH * window.devicePixelRatio)).catch(() => null)
+        if (over) return
+        if (src && src === last) gap = Math.min(gap * 2, worked ? STILL_MS : IDLE_MS)
+        else gap = GAP_MS
+        if (src) {
+          last = src
+          setPicture((shown) => (shown?.tabId === tabId && shown.src === src ? shown : { tabId, src }))
+        }
+      }
+      timer = setTimeout(() => void next(), gap)
+    }
+    void next()
+    return () => {
+      over = true
+      clearTimeout(timer)
+    }
+    // Another page, or one that finished loading, is shown at once.
+  }, [threadId, tabId, worked, tab?.url, tab?.title, tab?.loading])
+  return picture?.tabId === tabId ? picture?.src : undefined
+}
+
 /**
- * Floating native browser preview when the right panel is collapsed.
- * Reuses the same `WebContentsView` via mount `'pip'` — zero capture or streaming.
- * Follows the active agent target when set, else the selected tab.
+ * Floating preview of the browser while the side panel is collapsed: the whole page, small. It only shows pictures, so the
+ * page itself keeps its size and place, whoever works in it. Follows the active agent target when set, else the selected tab.
  */
 export function NativeBrowserPip({
   panelOpen,
@@ -62,67 +103,15 @@ export function NativeBrowserPip({
 
   const resolved = threadId ? resolveNativePipTab(state, target?.tabId) : null
   const tab = resolved?.tab ?? null
-  const tabId = tab?.id
   const isAgentTarget = resolved?.isAgentTarget ?? false
 
   const eligible = Boolean(profileId && threadId && !panelOpen && !panelClosing && !blocked && !dismissed && tab)
-  const [viewport, setViewport] = useState<HTMLDivElement | null>(null)
-  const covered = useCovered(viewport, eligible)
-  const placed = eligible && !covered && Boolean(tabId)
-
-  const didPlace = useRef(false)
-  useEffect(() => {
-    const browser = window.mousse?.nativeBrowser
-    if (!browser) return
-    if (!placed || !viewport || !threadId) {
-      if (didPlace.current) {
-        didPlace.current = false
-        void browser.place({ clear: 'pip' }).catch(() => {})
-      }
-      return
-    }
-    const send = () => {
-      const { x, y, width, height } = viewport.getBoundingClientRect()
-      if (width < 1 || height < 1) {
-        if (didPlace.current) {
-          didPlace.current = false
-          void browser.place({ clear: 'pip' }).catch(() => {})
-        }
-        return
-      }
-      didPlace.current = true
-      void browser.place({
-        threadId,
-        kind: 'pip',
-        ...(isAgentTarget && tabId ? { tabId } : {}),
-        bounds: { x: Math.max(0, x), y: Math.max(0, y), width, height }
-      }).catch(() => {})
-    }
-    send()
-    const observer = new ResizeObserver(send)
-    observer.observe(viewport)
-    observer.observe(document.documentElement)
-    window.addEventListener('resize', send)
-    document.addEventListener('transitionend', send, true)
-    document.addEventListener('animationend', send, true)
-    return () => {
-      observer.disconnect()
-      window.removeEventListener('resize', send)
-      document.removeEventListener('transitionend', send, true)
-      document.removeEventListener('animationend', send, true)
-    }
-  }, [placed, viewport, threadId, tabId, isAgentTarget])
-
-  useEffect(() => () => {
-    if (!didPlace.current) return
-    didPlace.current = false
-    void window.mousse?.nativeBrowser?.place({ clear: 'pip' }).catch(() => {})
-  }, [])
+  const control = tab ? state?.controls?.[tab.id] : undefined
+  const picture = usePictures(eligible ? threadId : null, tab, control?.holder === 'agent')
 
   if (!eligible || !tab || !threadId || !profileId) return null
 
   const label = nativeTabLabel(tab)
-  const control = state?.controls?.[tab.id]
   const reopen = () => {
     if (isAgentTarget) void selectNativeTab(threadId, tab.id).catch(() => {})
     if (botTarget) {
@@ -168,7 +157,10 @@ export function NativeBrowserPip({
         </div>
       </div>
       {control && <NativeTabAskBar threadId={threadId} tabId={tab.id} control={control} compact />}
-      <div ref={setViewport} className="native-browser-pip-viewport" />
+      {/* The button above does the same, by name and from the keyboard. */}
+      <button type="button" className="native-browser-pip-page" title="Open in panel" tabIndex={-1} aria-hidden="true" onClick={reopen}>
+        {picture && <img src={picture} alt="" draggable={false} />}
+      </button>
     </aside>
   )
 }

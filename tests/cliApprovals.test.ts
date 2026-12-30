@@ -62,6 +62,12 @@ describe('describing approval requests', () => {
     expect(lines).toContain('1 of 3 answered')
     expect(lines).toContain('A message you send waits until these are answered.')
   })
+
+  it('shows what would steer the terminal instead of sending it there', () => {
+    const [first] = request('req-3').questions
+    const lines = describeApproval(request('req-3', { questions: [{ ...first!, prompt: 'Run this?\nrm -r x\u001b[2K\recho ok' }] }))
+    expect(lines[2]).toBe('  rm -r x\\u001b[2K\\u000decho ok')
+  })
 })
 
 describe('interactive /approve and /deny', () => {

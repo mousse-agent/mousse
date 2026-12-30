@@ -1,0 +1,41 @@
+/* The preview of a video, reel or post linked in a message (components/LinkPreview.tsx). */
+.link-preview {
+  display: block;
+  width: 280px;
+  max-width: 100%;
+  overflow: hidden;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  color: inherit;
+  text-align: left;
+  text-decoration: none;
+}
+.link-preview[data-tall] { width: 220px; }
+.link-preview:hover { background: color-mix(in srgb, var(--text-primary) 9%, transparent); text-decoration: none; }
+.link-preview:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.link-preview-picture { position: relative; display: block; overflow: hidden; background: color-mix(in srgb, var(--text-primary) 8%, transparent); }
+.link-preview-picture > img { display: block; width: 100%; height: 100%; object-fit: cover; }
+/* On a picture of any colour: light on a dark scrim, in every theme. */
+.link-preview-play { position: absolute; inset: 0; display: grid; place-items: center; color: #fff; }
+.link-preview-play > svg { box-sizing: border-box; width: 42px; height: 42px; padding: 10px; border-radius: 50%; background: rgb(0 0 0 / .56); }
+.link-preview-length { position: absolute; right: 6px; bottom: 6px; padding: 1px 5px; border-radius: 5px; background: rgb(0 0 0 / .68); color: #fff; font-size: 11px; line-height: 16px; font-variant-numeric: tabular-nums; }
+
+.link-preview-words { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 8px 10px; font-size: 12px; line-height: 16px; }
+.link-preview-title { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: 13px; font-weight: 600; line-height: 18px; overflow-wrap: anywhere; }
+.link-preview-author { overflow: hidden; color: var(--text-secondary); text-overflow: ellipsis; white-space: nowrap; }
+.link-preview-site { display: flex; align-items: center; gap: 5px; color: var(--text-secondary); }
+.link-preview-site > img, .link-preview-site-mark { flex: none; width: 14px; height: 14px; border-radius: 3px; }
+
+/* In a bubble the preview sits close to its edge, as a picture does. */
+.bot-you-bubble > .link-preview { margin: 0 -8px 4px; max-width: calc(100% + 16px); }
+.bot-you-bubble:has(> .link-preview) { padding-top: 5px; }
+
+.composer-link-preview { display: flex; align-items: center; gap: 10px; margin: 8px 8px 0; padding: 5px 6px 5px 5px; border-radius: 10px; background: color-mix(in srgb, var(--text-primary) 5%, transparent); }
+.composer-link-preview > .link-preview-picture { flex: none; width: 44px; height: 44px; border-radius: 7px; }
+.composer-link-preview .link-preview-play > svg { width: 22px; height: 22px; padding: 5px; }
+.composer-link-preview > .link-preview-words { flex: 1; padding: 0; }
+.composer-link-preview .link-preview-title { display: block; text-overflow: ellipsis; white-space: nowrap; }
+.link-preview-dismiss { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 7px; color: var(--text-secondary); }
+.link-preview-dismiss:hover { background: color-mix(in srgb, var(--text-primary) 8%, transparent); color: var(--text-primary); }
+.link-preview-dismiss:focus-visible { outline: none; background-image: var(--ui-focus-layer); }

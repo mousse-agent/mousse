@@ -11,7 +11,9 @@ import {
   type GroupReceipt,
   type GroupNotLive, type GroupWatchEvent,
   type GroupWatchInput,
-  type GroupWatchReply
+  type GroupWatchReply,
+  type GroupLimits,
+  groupMentionsFit
 } from '../../shared/groups'
 import { DomainRpcError } from '../protocol/domainRegistry'
 import { validComputerProposal, validPermissionInput, validPhoneProposal } from './validation'
@@ -292,6 +294,8 @@ class Session {
   private readonly ready: Promise<{ result: { capabilities: GroupCapability[] } }>
   private stopped = false
   offersInvites = false
+  /** mousse-spaces#152 (docs/groups-wire-caps.md): the client writes past the old limits where a Group's server takes it. */
+  offersLimits = false
   private inParts = false
   private asksInParts = false
   private finish!: () => void
@@ -333,6 +337,7 @@ class Session {
     this.ready = this.exchange('hello', { version: PIPE_VERSION }, (value): value is { capabilities: GroupCapability[] } => {
       if (!hello(value)) return false
       this.offersInvites = value.capabilities.includes('groups.invite')
+      this.offersLimits = (value.capabilities as string[]).includes(LIMITS)
       this.inParts = (value.capabilities as string[]).includes(REPLY_PARTS)
       this.asksInParts = (value.capabilities as string[]).includes(REQUEST_PARTS)
       return true
@@ -390,6 +395,13 @@ class Session {
     return reply
   }
 
+  /** What a Group's server takes, as far as this client offers to write it too. Neither: the old limits. */
+  heard(limits?: GroupLimits): GroupLimits | undefined {
+    const unbounded = this.offersLimits && !!limits?.unbounded
+    const longBody = this.offersLimits && !!limits?.longBody
+    return unbounded || longBody ? { unbounded, longBody } : undefined
+  }
+
   async watch(
     { shown: _shown, ...all }: GroupWatchInput,
     install: (ack: WatchAck) => void,
@@ -418,6 +430,8 @@ class Session {
       ...(mentions ? { mentions: true } : {}),
       ...(readSync ? { readSync: true } : {}),
       ...(reactions ? { reactions: true } : {}),
+      // mousse-spaces#206: what the Group's server takes is said only to a watch that asks for it.
+      ...(this.offersLimits ? { limits: true } : {}),
       ...(resumes
         ? {
             resume: true,
@@ -427,6 +441,8 @@ class Session {
           }
         : {})
     }
+    // `accept` below is a method of its own object: what this client takes is read from the session itself.
+    const heard = (limits?: GroupLimits) => this.heard(limits)
     return new Promise((resolve, reject) => {
       this.enqueue(GROUP_WATCH, request, {
         hold: () => (signal.aborted ? failure() : undefined),
@@ -439,6 +455,8 @@ class Session {
             channels: ack.channels.map(({ floor: _floor, ...channel }) => channel),
             revision: ack.revision,
             notLive: ack.notLive,
+            // Only from a client that offers it: what this Group's server takes, as heard on this very watch.
+            ...(heard(ack.limits) ? { limits: heard(ack.limits) } : {}),
             watchId: ack.watchId,
             resumes,
             mentions,
@@ -693,6 +711,8 @@ type Watch = {
   readSync?: boolean
   // Set once the watch opted into `reactions: true`; those events on any other watch are dropped.
   reactions?: boolean
+  // What its server takes past the old limits, on this watch, from a client that offers it (`groupMentionsFit`).
+  limits?: GroupLimits
   // Set while renewing a watch that ended with a pass error, and bounded to avoid retry loops.
   renewing?: boolean
   passRenewals?: number
@@ -720,6 +740,8 @@ const TERMINAL_DENIAL_CODES = new Set([
   'not_linked',
   'not_plus'
 ])
+/** mousse-spaces#152 (docs/groups-wire-caps.md): the client writes past the old limits where a Group's server takes it. */
+const LIMITS = 'groups.limits'
 /** Not advertised to windows: MMS ends a client watch nobody shows any more, when the client offers this. */
 const GROUP_UNWATCH = 'groups.unwatch'
 /** A client with this reads bots' looks in `groups.info`, and sets one for the bot's owner. */
@@ -1057,6 +1079,10 @@ export class GroupService {
     const input = structuredClone(params)
     for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait, signal)
     if (method === 'groups.send' && this.era && (!signal || this.listedIn.get(signal) !== this.era)) throw failure()
+    if (method === 'groups.send') {
+      const { groupId, mentions } = input as GroupCalls['groups.send'][0]
+      if (!groupMentionsFit(mentions.length, this.limitsFor(groupId))) throw failure('invalid_params')
+    }
     let session: Session
     try {
       session = this.connect()
@@ -1110,6 +1136,12 @@ export class GroupService {
     } finally {
       inFlight.active--
     }
+  }
+
+  /** What a message to this Group may go past now: what its live watch, on this client, says. The client checks again. Also read by bot replies (`botAsks`). */
+  limitsFor(groupId: string): GroupLimits | undefined {
+    const watch = this.watches.get(groupId)
+    return watch?.limits && watch.session === this.session && !watch.session.over ? watch.limits : undefined
   }
 
   /**
@@ -1203,7 +1235,8 @@ export class GroupService {
       groupId: input.groupId,
       channels: structuredClone(watch.channels),
       ...(watch.revision ? { revision: watch.revision } : {}),
-      ...(watch.notLive ? { notLive: structuredClone(watch.notLive) } : {})
+      ...(watch.notLive ? { notLive: structuredClone(watch.notLive) } : {}),
+      ...(watch.limits ? { limits: { ...watch.limits } } : {})
     }
   }
 
@@ -1442,8 +1475,15 @@ export class GroupService {
     const { event: pushed, watchId } = parsed
     const watch = this.watches.get(pushed.groupId)
     if (!watch || watch.session !== session) return true
-    // Taken, and not acted on yet: until desktop sends past the old limits, what a Group takes changes nothing here.
-    if (pushed.reason === 'capabilities') return true
+    // mousse-spaces#152 (docs/groups-wire-caps.md): its server takes more, or less, from now on. The windows show it; sends check it.
+    if (pushed.reason === 'capabilities') {
+      if (watchId && watch.watchId && watchId !== watch.watchId) return true
+      const limits = session.heard(pushed.limits)
+      if (JSON.stringify(watch.limits ?? null) === JSON.stringify(limits ?? null)) return true
+      watch.limits = limits
+      this.deliver(watch, { groupId: pushed.groupId, reason: 'limits', ...(limits ? { limits } : {}) })
+      return true
+    }
     // The replaced watch ended, as asked, or by itself just before: the one that follows it says how the Group stands.
     if (pushed.reason === 'ended' && watch.replacing && watchId === watch.replacing.watchId) return true
     // Messages expired unread: the window reads the channel, which says so.
@@ -1513,6 +1553,7 @@ export class GroupService {
     watch.channels = ack.channels
     watch.revision = ack.revision
     watch.notLive = ack.notLive
+    watch.limits = ack.limits
     watch.resumes = ack.resumes
     watch.watchId = ack.watchId
     watch.mentions = ack.mentions
@@ -1636,11 +1677,13 @@ export class GroupService {
           return
         const was = { channels: watch.channels, revision: watch.revision }
         const wasNotLive = watch.notLive
+        const wasLimits = JSON.stringify(watch.limits ?? null)
         await this.startWatch(session, watch.input, watch.cancel.signal, (ack) => {
           if (this.disposed || this.session !== session || this.watches.get(groupId) !== watch) return
           this.acked(watch, ack)
           watch.passRenewals = 0
           // Every window of the Group hears which channels are covered now, also after the server was updated.
+          // So does what it takes: a server moved back to an older version takes only the old limits again.
           if (wasNotLive || ack.notLive)
             this.deliver(watch, {
               groupId,
@@ -1648,6 +1691,8 @@ export class GroupService {
               channelIds: ack.channels.map((c) => c.channelId),
               ...(ack.notLive ? { notLive: ack.notLive } : {})
             })
+          if (wasLimits !== JSON.stringify(ack.limits ?? null))
+            this.deliver(watch, { groupId, reason: 'limits', ...(ack.limits ? { limits: ack.limits } : {}) })
           for (const { channelId, head, maxRead } of ack.channels) {
             const prev = was.channels.find((c) => c.channelId === channelId)
             if (!prev) this.deliver(watch, { groupId, channelId, reason: 'message', head, begins: true })

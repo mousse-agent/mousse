@@ -149,7 +149,7 @@ export const THREAD_CATALOGUE: readonly CatalogueGroup[] = [
   },
   {
     id: 'voice',
-    line: 'voice chat settings (speaking speed, filler cues) and ending voice chat, only in voice chat and when the person asks',
+    line: 'voice chat settings (speaking speed, waiting sound) and ending voice chat, only in voice chat and when the person asks',
     tools: ['voice_settings_read', 'voice_settings_set', 'voice_chat_end'],
     guidance: bullet(VOICE_SETTINGS_BULLET)
   },
@@ -290,7 +290,7 @@ export function threadCatalogueInstructions(options?: { subagent?: boolean }): s
     IMAGES_BULLET,
     PULL_REQUEST_LINKS_BULLET,
     TURN_USE_BULLET,
-    `- ${SECRETS_SENTENCES.never}`,
+    `- ${SECRETS_SENTENCES.never} ${SECRETS_SENTENCES.check}`,
     '',
     threadCatalogueIndex(options)
   ].join('\n')

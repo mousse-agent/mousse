@@ -641,9 +641,9 @@ export interface UserQuestion {
    */
   browser?: { tabId: string }
   /**
-   * A step of a workflow waits for the person: `allow` for a step that may not run yet (its two options are Allow and
-   * Refuse), `ask` for a step that asks. The run keeps the request; only a person answers it, and dismissing it refuses
-   * the step or stops the run.
+   * A step of a workflow waits for the person: `allow` for a step, or a tool call of its agent, that may not run yet (its
+   * two options allow and refuse, in that order), `ask` for a step that asks. The run keeps the request; only a person
+   * answers it, and dismissing it refuses the step or the call, or stops the run.
    */
   workflow?: 'allow' | 'ask'
 }
@@ -1230,8 +1230,6 @@ export interface OrchestratorResponse {
   steerUnanswered?: boolean
   /** On a bot's turn that ended well: the id of the thread's message holding `message`, its final row. */
   messageId?: string
-  /** On a bot's turn that ended well: the reply row before its final one (what it wrote before its last steps). */
-  earlier?: { text: string; messageId: string }
   actions: OrchestratorAction[]
   /**
    * When true, the send was accepted onto the thread queue instead of starting a turn.

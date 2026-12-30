@@ -1,5 +1,5 @@
 {
-  "commit": "7879a2a184e34626954342e4d9c680bbe9a03fa6eec96581d8e575644205939b",
+  "commit": "9fff7fde96b38ef9e90f966c0cead5686fcfd7e1f831a226c31e6b554f33d79a",
   "operations": [
     "groups.list",
     "groups.info",
@@ -84,6 +84,7 @@
     "groups.watch.resume",
     "groups.unwatch",
     "groups.devices",
+    "groups.account",
     "groups.servers.list",
     "groups.servers.remove",
     "groups.server.review",
@@ -104,6 +105,7 @@
     "groups.bots.mentions",
     "groups.bots.reply",
     "groups.bots.reply.status",
+    "groups.bots.asks",
     "groups.retention",
     "groups.channels.posting",
     "groups.channels.mute",
@@ -116,6 +118,8 @@
     "groups.hosted.sync",
     "groups.hosted.clear",
     "groups.reply.parts",
+    "groups.limits",
+    "groups.names",
     "groups.request.parts",
     "groups.owner.publication.lookup",
     "groups.owner.publication.commit",

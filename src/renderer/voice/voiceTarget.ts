@@ -1,7 +1,6 @@
 import type { HeardPart } from '../../shared/heardReply'
 import type { VoiceConversation } from '../../shared/microphone'
 import type { SpeechAttachments } from '../readAloud/speechText'
-import type { ToolCueCategory } from './processingCues'
 
 export interface VoiceSendOptions {
   spoken?: true
@@ -35,8 +34,6 @@ export interface VoiceReply {
   /** The message is written to its end: its words do not change any more (an applet may still be added). Never of a cut reply, or of a bot's draft. */
   final?: true
   kind?: 'text' | 'tool'
-  /** For a tool row: what kind of tool, so a wait cue can say what it is doing. */
-  toolCategory?: ToolCueCategory
   threadId?: string
   botId?: string
 }

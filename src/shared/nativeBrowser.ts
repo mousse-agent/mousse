@@ -66,18 +66,11 @@ export type BrowserSession = { kind: 'thread' } | { kind: 'bot'; botId: string }
 
 export type NativeBrowserHistoryAction = 'back' | 'forward' | 'reload'
 
-export type NativeBrowserMountKind = 'panel' | 'pip'
-
+/** Where the thread's selected tab is shown. */
 export interface NativeBrowserPlacement {
   threadId: string
   bounds: NativeBrowserBounds
-  /** 'panel' by default; 'pip' mounts the floating preview without changing panel selection. */
-  kind?: NativeBrowserMountKind
-  /** Specific live tab to mount for PiP (e.g. the agent target); omitted uses the panel's selected tab. */
-  tabId?: string
 }
-
-export type NativeBrowserPlaceRequest = NativeBrowserPlacement | { clear: NativeBrowserMountKind } | null
 
 /** A live tab an agent is currently driving for a profile's thread. */
 export interface NativeBrowserAgentTarget {
@@ -101,8 +94,13 @@ export interface NativeBrowserApi {
   control(threadId: string, tabId: string, op: NativeTabControlOp, epoch: number): Promise<NativeBrowserState>
   /** Lets the person pick an element of the page for the chat (`true`), or ends that (`false`). Settles when it is over. */
   pick(threadId: string, tabId: string, on: boolean): Promise<void>
-  /** Shows a live tab over `bounds`; null hides any mount, `{ clear }` hides only that mount kind. */
-  place(placement: NativeBrowserPlaceRequest): Promise<void>
+  /**
+   * A picture of a tab that is not in the panel, at most `width` pixels wide, as an image `data:` address. The page keeps
+   * its own size. Null while there is none to take: the tab is in the panel, or an agent is at work in it just now.
+   */
+  preview(threadId: string, tabId: string, width: number): Promise<string | null>
+  /** Shows the thread's selected tab over `bounds` of the window; null shows none. */
+  place(placement: NativeBrowserPlacement | null): Promise<void>
   onState(listener: (state: NativeBrowserState) => void): () => void
   onEvent(listener: (event: NativeBrowserEvent) => void): () => void
 }

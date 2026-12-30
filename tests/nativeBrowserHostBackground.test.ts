@@ -56,6 +56,7 @@ function setup(answer: BrowserThreadFacts | null | 'deleting') {
     dispose: () => undefined,
     setLocked: () => undefined,
     isLocked: () => false,
+    onScreen: (id: string) => onScreen.has(id),
     mountOf: (id: string) => ({ kind: onScreen.has(id) ? 'panel' : 'hidden' }),
     letGo: async (id: string) => { letGo.push(id) },
     navigate: async (id: string, url: string) => went.push(`${id} ${url}`) > 0,

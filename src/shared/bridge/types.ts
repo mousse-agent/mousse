@@ -172,6 +172,7 @@ export interface BridgeRemoteParams {
   'storage.usage': Record<string, never>
   'usage.history': { range: UsageHistoryRange; timeZone?: string; agent?: UsageAgentId }
   'usage.limits': Record<string, never>
+  'links.preview': { url: string }
   'bridge.artifacts.open': {
     forRpcId: RpcId
     forMethod: 'bridge.dispatch'

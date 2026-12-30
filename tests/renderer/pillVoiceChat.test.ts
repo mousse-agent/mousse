@@ -48,6 +48,7 @@ vi.mock('../../src/renderer/dictation/localEngine', async (importOriginal) => ({
   warmLocalEngine() {}
 }))
 vi.mock('../../src/renderer/voice/streamingSpeaker', () => ({ startStreamingSpeaker: mocks.startStreamingSpeaker }))
+vi.mock('../../src/renderer/voice/waitingSound', () => ({ playWaitingSound: () => () => {} }))
 vi.mock('../../src/renderer/pill/pillVoiceRuntime', async (importOriginal) => {
   mocks.runtimeLoaded()
   return importOriginal()
@@ -220,6 +221,7 @@ beforeEach(() => {
   resetQuickChat()
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
   vi.stubGlobal('Worker', VadWorker)
+  vi.stubGlobal('AudioContext', class { close = async () => {} })
   choose(STT, TTS)
   const track = { enabled: true }
   mic = {

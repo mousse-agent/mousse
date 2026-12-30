@@ -3,7 +3,7 @@ name: Groups live check
 # The built desktop app, the pinned Groups client and the server of the same mousse-spaces commit, used together: what
 # people do with permissions (scripts/groups-bench/live-check.mjs), a private server that freshly installed apps don't
 # know (trust-check.mjs), reactions and files (content-check.mjs), and scrolling back in a long channel
-# (history-check.mjs). Everything runs on the runner itself with made-up people. It needs no secret, publishes nothing
+# (history-check.mjs), and what can go wrong with files (files-check.mjs). Everything runs on the runner itself with made-up people. It needs no secret, publishes nothing
 # and reaches no Mousse service.
 on:
   pull_request:
@@ -181,11 +181,16 @@ jobs:
           check history & history=$!
           check content || failed=1
           wait "$history" || failed=1
+          # What can go wrong with files. Alone, as it measures how fast the app answers.
+          check files || failed=1
+          if grep -q SKIPPED "$RUNNER_TEMP/groups-live/files.txt"; then
+            echo '::warning title=Files were not checked::This Groups client and server offer no files, so files-check.mjs checked nothing.'
+          fi
           exit "$failed"
       - name: Say what held
         if: always()
         run: |
-          { echo '```'; cat "$RUNNER_TEMP/groups-live/contract.txt" "$RUNNER_TEMP/groups-live/live.txt" "$RUNNER_TEMP/groups-live/trust.txt" "$RUNNER_TEMP/groups-live/content.txt" "$RUNNER_TEMP/groups-live/history.txt" 2>/dev/null || echo 'It did not get to the check.'; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo '```'; cat "$RUNNER_TEMP/groups-live/contract.txt" "$RUNNER_TEMP/groups-live/live.txt" "$RUNNER_TEMP/groups-live/trust.txt" "$RUNNER_TEMP/groups-live/content.txt" "$RUNNER_TEMP/groups-live/history.txt" "$RUNNER_TEMP/groups-live/files.txt" 2>/dev/null || echo 'It did not get to the check.'; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

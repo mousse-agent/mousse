@@ -96,14 +96,14 @@ export interface Thumbnail {
  * original), as WebP; undefined when Sharp is missing or can't read it. The first frame of a moving picture would lose
  * its motion: the caller keeps those as they are.
  */
-export async function thumbnail(from: string | Buffer, width: number): Promise<Thumbnail | undefined> {
+export async function thumbnail(from: string | Buffer, width: number, quality = THUMBNAIL_QUALITY): Promise<Thumbnail | undefined> {
   const sharp = sharpModule()
   if (!sharp) return undefined
   try {
     const { data, info } = await sharp(from, { ...input, animated: false })
       .rotate()
       .resize({ width, withoutEnlargement: true })
-      .webp({ quality: THUMBNAIL_QUALITY, effort: 3 })
+      .webp({ quality, effort: 3 })
       .toBuffer({ resolveWithObject: true })
     return { data, width: info.width, height: info.height }
   } catch {

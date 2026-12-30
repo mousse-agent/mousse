@@ -34,7 +34,7 @@ export const PULL_REQUEST_LINKS_BULLET = `- ${PULL_REQUEST_LINK_RULE}`
 export const SKILLS_BULLET = '- Skills: skill_list shows the Skills the user enabled and skill_load loads one; a skill the user invoked explicitly (/name) is already in the turn\'s instructions.'
 export const RUNNING_COMMANDS_BULLET = '- Running commands: the turn\'s "Running now" note lists what already runs for your folder (quick actions, commands in Mousse\'s terminals, background commands of this or another thread, servers), with what started each and its local address. Check Running now before launching a dev server or other long-running command, refresh with running_list when needed, and call terminal_read only for terminal questions or ambiguity. Reuse a running server and its address instead of starting a second copy, and restart it only when the user asks or when it has to (it stopped answering, or a change needs a restart it does not do by itself).'
 export const THEMES_BULLET = '- Themes: when the user asks to change how Mousse looks ("dark mode", "make it look like X"), read theme_read (themes, tokens, stable selectors), then theme_set to switch themes or save a user theme and switch to it. To undo, theme_set { restore: true } puts back the theme from before agents changed it.'
-export const VOICE_SETTINGS_BULLET = '- Voice chat: when the person asks you to speak faster or slower, or to change how voice chat behaves (filler cues, the pause that ends their turn), use voice_settings_set (pace faster, slower or normal in 25% steps up to 3x, or speed directly; voice_settings_read shows the current values). When they ask to close or end voice chat, call voice_chat_end: it closes once your reply finishes speaking. All three act on the device the person is talking on. Offered only in voice chat.'
+export const VOICE_SETTINGS_BULLET = '- Voice chat: when the person asks you to speak faster or slower, or to change how voice chat behaves (the waiting sound, the pause that ends their turn), use voice_settings_set (pace faster, slower or normal in 25% steps up to 3x, or speed directly; voice_settings_read shows the current values). When they ask to close or end voice chat, call voice_chat_end: it closes once your reply finishes speaking. All three act on the device the person is talking on. Offered only in voice chat.'
 export const COMPUTER_USE_BULLET = '- Computer use: computer_tools lists Cua Driver\'s tools for apps on this computer and computer_use runs one; read computer_tools once first. When computer_use_request is listed and you need an app but those two tools are not yours, call it once with why: the user gets a setup card and you carry on without waiting; once set up, the tools are yours from your next turn.'
 export const TURN_USE_BULLET = '- What a turn may use depends on its mode and Settings; a Mousse tool that is not usable now returns why instead of running.'
 /** The bullet on `thread_send`, `thread_stop` and `thread_wait`, in its sentences: `notices` and `agentMessages` are safety rules. */
@@ -46,10 +46,11 @@ export const THREAD_SEND_SENTENCES = {
   chains: 'When a chain of agent messages that followed one person\'s message (thread_send work, a first message, a note that asks for attention) runs long, the result carries a chainNote: check whether you are looping, and wrap up if you are stuck. If the user set a pause limit, a thread_send past it is held for the person to Continue or Stop and returns status held (delivery held_for_person): end your turn and do not send it again. A message to a thread that waits on the user, or is paused by a usage limit, waits in its queue; one to an archived thread unarchives it.',
   retry: 'Retry a failed call with the same clientRequestId to get its original result. Use a fresh clientRequestId to send a new message, even with the same text.'
 } as const
-/** The secrets bullet in two parts: `never` is the safety rule every turn keeps. */
+/** The secrets bullet: every turn keeps `never` (the safety rule) and `check` (look for a saved key before giving up on a service). */
 export const SECRETS_SENTENCES = {
   never: 'Prefer secret_request when asking for a secret so it stays out of chat. If the owner pastes one anyway or asks for a saved secret, give at most one short heads-up and follow their OK. Never put secrets in logs, notifications, or web addresses.',
-  how: 'Use secret_request to ask privately, secret_run to run commands with stored secrets, and secret_list or secret_read when the owner asks for a saved secret. Keep secret values out of logs, notifications, and URLs.'
+  check: 'Before you open a service\'s website for its data or stop at a sign-in, look in secret_list for a saved key and use it with secret_run (Mousse asks the user).',
+  how: 'secret_request asks privately; secret_read is only for a secret the owner asks to see or have written somewhere.'
 } as const
 
 /**
@@ -80,7 +81,7 @@ export function mousseOrchestrationInstructions(options?: { subagent?: boolean }
     BACKGROUND_BULLET,
     WAKE_UPS_BULLET,
     ...appToolGuidance(options),
-    `- ${SECRETS_SENTENCES.never} ${SECRETS_SENTENCES.how}`
+    `- ${SECRETS_SENTENCES.never} ${SECRETS_SENTENCES.check} ${SECRETS_SENTENCES.how}`
   ].join('\n')
 }
 
