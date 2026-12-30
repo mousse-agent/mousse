@@ -175,6 +175,9 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
     case 'bots.chat.markRead':
       if (!whole(p.seq, 0)) throw new DomainRpcError('invalid_params', 'seq must be a whole number')
       break
+    case 'bots.chat.bringUp':
+      if (p.messageId !== undefined && !text(p.messageId, 200)) throw new DomainRpcError('invalid_params', 'messageId must be a message id')
+      break
     case 'bots.chat.webPicture':
       if (!text(p.messageId, 200)) throw new DomainRpcError('invalid_params', 'A message id is required')
       if (!text(p.src, 4096)) throw new DomainRpcError('invalid_params', 'A picture address is required')
@@ -354,6 +357,7 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
     case 'bots.reminders.restore': return bots.reminderRestore(botId, p.reminderId as string)
     case 'bots.chat.markRead': return bots.markRead(botId, p.seq as number)
     case 'bots.chat.typing': return bots.typing(botId)
+    case 'bots.chat.bringUp': return bots.bringUp(botId, p.messageId as string | undefined)
     case 'bots.chat.react': return bots.react(botId, p.messageId as string, p.emoji as string | null)
     case 'bots.chat.heard': return bots.noteHeard(botId, heardPartsOf(p.parts)!)
     case 'bots.chat.voiceAnswer': return bots.voiceAnswer(botId, p.askId as string, voiceValuesOf(p.values)!)

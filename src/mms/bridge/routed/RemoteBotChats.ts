@@ -150,7 +150,8 @@ export class RemoteBotChats {
     if (type === 'bots.message') {
       const { message } = data as unknown as BotStreamEvents['bots.message']
       if (!isMessage(message)) return
-      this.options.safely('copy a bot chat message', () => this.options.store.putMessage(chat.node, chat.botId, message, this.kept()))
+      // One that is not in the chat yet (`waiting`) is its bot's list's: a copy of the chat has none.
+      if (!message.waiting) this.options.safely('copy a bot chat message', () => this.options.store.putMessage(chat.node, chat.botId, message, this.kept()))
       if (message.author === 'bot') chat.writing.clear()
       this.each(chat, (listener) => listener.message?.(message))
       this.observed(chat, [message])

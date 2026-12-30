@@ -96,6 +96,8 @@ export interface PersonalBotsClient {
   markRead(botId: string, seq: number): Promise<void>
   /** The owner is typing to the bot: its messages wait until theirs lands, or a few seconds after they stop. */
   typing(botId: string): Promise<void>
+  /** Something the bot kept for its owner comes into the chat: the one picked, or, without it, at most one as they come to the chat. */
+  bringUp(botId: string, messageId?: string): Promise<BotChatMessage | undefined>
   /** What was not heard of the bot's replies in voice chat, for its next turn. An older service lacks it and rejects. */
   noteHeard(botId: string, parts: HeardPart[]): Promise<void>
   /** Answers what the bot's voice tools asked the voice chat here (`voice.ask`). */
@@ -256,6 +258,7 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     resumeBrowserAsk: async (botId, workId, askId) => { await call('bots.browser.resumeAsk', { botId, workId, askId }) },
     markRead: async (botId, seq) => { await call('bots.chat.markRead', { botId, seq }) },
     typing: async (botId) => { await call('bots.chat.typing', { botId }) },
+    bringUp: async (botId, messageId) => (await call('bots.chat.bringUp', { botId, ...(messageId ? { messageId } : {}) })).message,
     noteHeard: async (botId, parts) => { await call('bots.chat.heard', { botId, parts }) },
     voiceAnswer: async (botId, askId, values) => { await call('bots.chat.voiceAnswer', { botId, askId, values }) },
     react: async (botId, messageId, emoji) => (await call('bots.chat.react', { botId, messageId, emoji })).message,
