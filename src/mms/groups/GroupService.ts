@@ -298,12 +298,19 @@ type Pending = {
   hold?: () => DomainRpcError | undefined
 }
 
+type Reply<T> = { result: T; events: PassNeeded[] }
+/** Who asked `groups.features`. */
+type Asker = { valid: (value: unknown) => boolean; hold?: Pending['hold']; resolve: (reply: Reply<unknown>) => void; reject: (error: DomainRpcError) => void }
+type Offer = { pending?: Pending; askers: Asker[] }
+
 // All request IDs and callbacks belong to one process, including its handshake.
 class Session {
   private readonly replies = new Replies()
   // Every call waits here in order, however many there are; none is refused for their number.
   // Only the first queued call can have a live deadline and receive a reply.
   private readonly queue: Pending[] = []
+  /** The `groups.features` asked last, by its input (`offer`). */
+  private readonly offers = new Map<string, Offer>()
   private timer?: NodeJS.Timeout
   private next = 1
   private readonly ready: Promise<{ result: { capabilities: GroupCapability[] } }>
@@ -418,9 +425,67 @@ class Session {
     const hold = guard || beforeWrite
       ? () => (guard ? withdrawn(guard) : undefined) ?? beforeWrite?.()
       : undefined
-    const reply = await this.exchange(method, sent, valid, hold, signal)
+    const reply = await (method === 'groups.features' && !signal ? this.offer(sent, valid, hold) : this.exchange(method, sent, valid, hold, signal))
     if (this.stopped) throw failure()
     return reply
+  }
+
+  /**
+   * `groups.features`, which many parts of the app ask at once when a Group changes. Who asks while the very same question
+   * waits last in the queue gets that answer: it is asked only after that and with nothing in between, so it is what one of
+   * its own would say. Even a read in between could change it. A question already with the client is never shared.
+   *
+   * Each guard is asked right before the question is written. Who may not have it any more leaves then, for good, and it is
+   * not written when nobody is left. The first of the others has the reply as if it had asked alone, with an error or a pass
+   * in it. In that case the rest are next with a question of their own, before all that was asked later.
+   */
+  private offer<T>(input: unknown, valid: (value: unknown) => value is T, hold?: Pending['hold']): Promise<Reply<T>> {
+    const key = JSON.stringify(input)
+    return new Promise((resolve, reject) => {
+      const asker: Asker = { valid, hold, resolve: resolve as Asker['resolve'], reject }
+      const waiting = this.offers.get(key)
+      if (waiting?.pending && waiting.pending.written === undefined && this.queue.at(-1) === waiting.pending) waiting.askers.push(asker)
+      else this.askOffer(key, input, [asker])
+    })
+  }
+
+  /** `next`: right after what the client has now, not last. */
+  private askOffer(key: string, input: unknown, askers: Asker[], next = false) {
+    const offer: Offer = { askers }
+    const over = () => {
+      if (this.offers.get(key) === offer) this.offers.delete(key)
+    }
+    if (!next) this.offers.set(key, offer)
+    offer.pending = this.enqueue('groups.features', input, {
+      hold: () => {
+        let refused: DomainRpcError | undefined
+        offer.askers = offer.askers.filter((one) => {
+          const held = one.hold?.()
+          if (held) one.reject((refused = held))
+          return !held
+        })
+        return offer.askers.length ? undefined : refused
+      },
+      accept: (value, events) => {
+        const [first, ...rest] = offer.askers
+        if (!first?.valid(value)) throw failure()
+        over()
+        first.resolve({ result: value, events })
+        if (events.length) return void (rest.length && this.askOffer(key, input, rest, true))
+        for (const one of rest) {
+          const held = one.hold?.()
+          if (held) one.reject(held)
+          else one.resolve({ result: structuredClone(value), events: [] })
+        }
+      },
+      reject: (error) => {
+        over()
+        const [first, ...rest] = offer.askers
+        first?.reject(error)
+        if (this.stopped) for (const one of rest) one.reject(error)
+        else if (rest.length) this.askOffer(key, input, rest, true)
+      }
+    }, next)
   }
 
   /** What a Group's server takes, as far as this client offers to write it too. Neither: the old limits. */
@@ -565,7 +630,8 @@ class Session {
     this.dispatch()
   }
 
-  private enqueue(op: string, input: unknown, settle: Pick<Pending, 'accept' | 'reject' | 'hold'>): Pending | undefined {
+  /** `next`: right after the request the client has now, before all others that wait. */
+  private enqueue(op: string, input: unknown, settle: Pick<Pending, 'accept' | 'reject' | 'hold'>, next = false): Pending | undefined {
     if (this.stopped || this.next > 0xffffffff) {
       this.stop()
       settle.reject(failure())
@@ -573,7 +639,7 @@ class Session {
     }
     const id = this.next++
     const pending: Pending = { id, op, queued: Date.now(), events: [], frame: () => command(id, op, input, { replyParts: this.inParts, requestParts: this.asksInParts }), ...settle }
-    this.queue.push(pending)
+    this.queue.splice(next ? (this.timer ? 1 : 0) : this.queue.length, 0, pending)
     this.dispatch()
     return pending
   }
