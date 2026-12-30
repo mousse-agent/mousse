@@ -307,6 +307,40 @@ describe('a connection that is replaced before anything of the call was sent', (
     expect(kept.state()).toBe('open')
   })
 
+  it('lets one of two callers that wait for the same answer give up, and the other goes on over the same connection', async () => {
+    const asked: string[] = []
+    let answer = (_info: object) => {}
+    const late = new Promise<object>((resolve) => { answer = resolve })
+    const session = {
+      state: () => 'open',
+      rpc: (method: string) => {
+        asked.push(method)
+        return method === 'net.info' ? late : Promise.resolve({ ok: true, result: { pullRequests: [] } })
+      }
+    }
+    const routed = new RoutedClient({
+      session: () => session as never,
+      status: () => statusOf('online'),
+      changed: () => new Promise<void>(() => {}),
+      computer: () => ({ node, name: 'ANIMATRIX' }),
+      signal: new AbortController().signal
+    })
+    const gaveUp = new AbortController()
+    let ended: DomainRpcError | undefined
+    const first = failure(routed.call(node, 'pullRequests.list', { projectId: 'p1' }, { signal: gaveUp.signal })).then((error) => { ended = error })
+    const second = routed.call(node, 'pullRequests.list', { projectId: 'p2' }, { signal: new AbortController().signal })
+    await vi.waitFor(() => expect(asked).toEqual(['net.info']))
+    gaveUp.abort()
+    await vi.waitFor(() => expect(ended).toMatchObject({ code: 'cancelled' }))
+    // One question for both, still waiting for its answer.
+    expect(asked).toEqual(['net.info'])
+    answer({ routed: versions })
+    await expect(second).resolves.toMatchObject({ pullRequests: [] })
+    await first
+    expect(asked.filter((method) => method === 'net.info')).toHaveLength(1)
+    expect(asked).toHaveLength(2)
+  })
+
   it('tries once only', async () => {
     const c = replaced([true, true, false])
     expect(await failure(c.call())).toMatchObject({ code: 'computer_offline' })
