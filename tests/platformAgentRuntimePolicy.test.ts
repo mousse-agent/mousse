@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Context } from '@earendil-works/pi-ai'
 import { AgentExecutionService } from '../src/mms/agentDefinitions/AgentExecutionService'
+import type { PermissionMode } from '../src/shared/permissionMode'
 import {
   createOutsideSecretLayout,
   createPolicyTempRoot,
@@ -206,5 +207,58 @@ describe('runtime policy helpers', () => {
         expect(free, `${policy}, ${unattendedBehavior}`).toEqual(policy === 'always' ? [] : ['read'])
       }
     }
+  })
+
+  it('asks as the permission mode its host holds the run to does, and a schedule still runs only reads', async () => {
+    const { prepareTrustedToolDispatch, compileRuntimePolicy } = await import('../src/mms/agentDefinitions/runtimePolicy')
+    const root = createPolicyTempRoot()
+    const calls: Array<[string, Record<string, unknown>, boolean]> = [
+      ['read', { path: 'a.txt' }, false], ['question_ask', {}, false], ['task_create', {}, false],
+      ['write', { path: 'a.txt', content: 'x' }, false], ['edit', { path: 'a.txt' }, false], ['theme_set', { theme: 'dark' }, false],
+      ['theme_set', { userTheme: { wallpaper: { path: '/a.png' } } }, false], ['bash', { command: 'ls' }, false], ['mcp__s__t', {}, true]
+    ]
+    const EDITS = ['write', 'edit', 'theme_set'], OUTSIDE = ['theme_set', 'bash', 'mcp__s__t']
+    const rows: Array<[PermissionMode | undefined, string[]]> = [
+      ['ask', [...EDITS, ...OUTSIDE]], ['accept_edits', OUTSIDE], ['auto', OUTSIDE], ['full', []],
+      // No mode: the definition's own approval settings decide (Try Run).
+      [undefined, []]
+    ]
+    const outcome = (permissionMode: PermissionMode | undefined, source: 'gui' | 'schedule') => {
+      const snapshot = resolvedDefinition()
+      snapshot.settings.approval = { askUser: true, policy: 'inherit', unattendedBehavior: 'skip' }
+      const policy = compileRuntimePolicy({ resolved: snapshot, runId: 'run', threadId: 't', source, host: { workspaceRoots: [root], ...(permissionMode ? { permissionMode } : {}) } })
+      const prepared = calls.map(([toolName, args, isMcp]) => ({ toolName, ...prepareTrustedToolDispatch({ policy, grants: snapshot.grants, toolName, args, isMcp, projectPath: root }) }))
+      const named = (list: typeof prepared) => list.map(({ toolName }) => toolName)
+      return { refused: named(prepared.filter((call) => !call.allowed)), asked: named(prepared.filter((call) => call.allowed && call.needsApproval)) }
+    }
+    for (const [permissionMode, asked] of rows) expect(outcome(permissionMode, 'gui'), `${permissionMode}`).toEqual({ refused: [], asked })
+    expect(outcome('full', 'schedule')).toEqual({ refused: ['task_create', ...EDITS, ...OUTSIDE], asked: [] })
+  })
+
+  it('a workflow step asks in plain words: the file, the whole command, or the tool with every argument', async () => {
+    const { stepToolPrompt } = await import('../src/mms/agentDefinitions/askPerson')
+    const { authorizeDefinitionCall } = await import('../src/mms/agentDefinitions/definitionGate')
+    const { compileRuntimePolicy, prepareTrustedToolDispatch } = await import('../src/mms/agentDefinitions/runtimePolicy')
+    const asked = (request: object) => stepToolPrompt({ classification: 'other', workspacePaths: [], arguments: {}, ...request } as never)
+    const edit = { classification: 'write', canonicalToolName: 'edit', arguments: { path: 'x', edits: ['LONG'] } }
+    const inside = resolve('/work/shop'), outside = resolve('/other/plan.md')
+    expect(asked({ ...edit, workspacePaths: [inside, join(inside, 'docs', 'plan.md')] })).toBe(`Allow the agent to edit this file?\n${join('docs', 'plan.md')}`)
+    expect(asked({ ...edit, workspacePaths: [inside, outside] })).toBe(`Allow the agent to edit this file?\n${outside}`)
+    // What a person could not see is spelled out, here and for a terminal that would obey it.
+    expect(asked({ ...edit, workspacePaths: [inside, join(inside, 'a\n\u202eb.md')] })).toBe('Allow the agent to edit this file?\na\\n\\u202eb.md')
+    expect(asked({ classification: 'script', arguments: { command: 'rm -r x\u001b[2K\recho ok' } })).toBe('Allow the agent to run this command?\nrm -r x\\u001b[2K\\u000decho ok')
+    const command = `npm test\n${'echo more\n'.repeat(500)}echo end`
+    expect(asked({ classification: 'script', canonicalToolName: 'bash', arguments: { command } })).toBe(`Allow the agent to run this command?\n${command}`)
+    // A connected tool goes by the names its server gives.
+    const snapshot = resolvedDefinition(), root = createPolicyTempRoot()
+    const policy = compileRuntimePolicy({ resolved: snapshot, runId: 'run', threadId: 't', source: 'gui', host: { workspaceRoots: [root], permissionMode: 'ask' } })
+    // The file asked about is the one the tool opens: `report.md ` is another file than `report.md`.
+    expect(prepareTrustedToolDispatch({ policy, grants: snapshot.grants, toolName: 'write', args: { path: join(root, 'report.md ') }, isMcp: false, projectPath: root })).toMatchObject({ allowed: false, message: expect.stringContaining('end with a space') })
+    const tool = { serverId: 's', serverName: 'GitHub', toolName: 'create_issue', providerName: 'mcp__GitHub__create_issue__1a2b3c4d' }
+    let prompt: string | undefined
+    await authorizeDefinitionCall({ policy, grants: { ...snapshot.grants, mcpTools: [{ serverId: 's', toolName: 'create_issue' }] } as never, mcpTools: [tool as never], approve: async (request) => { prompt = stepToolPrompt(request); return { status: 'denied' } } },
+      { toolName: tool.providerName, args: { title: 'Fix it', body: 'One\nrepo: other', labels: ['bug'] } })
+    expect(prompt).toBe('Allow the agent to use GitHub / create_issue?\ntitle: Fix it\nbody: One\n    repo: other\nlabels: ["bug"]')
+    expect(asked({ canonicalToolName: 'theme_set', arguments: { theme: 'dark' } })).toBe('Allow the agent to use the theme set tool?\ntheme: dark')
   })
 })
