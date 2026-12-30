@@ -869,9 +869,10 @@ export class EngineHelper {
   request(
     op: string,
     fields: Record<string, unknown> = {},
-    deadlineMs?: number
+    deadlineMs?: number,
+    onReply?: (reply: Record<string, unknown>) => void
   ): Promise<Record<string, unknown>> {
-    return this.channel.request(op, fields, deadlineMs)
+    return this.channel.request(op, fields, deadlineMs, onReply)
   }
 
   /** The helper's events (`approval`, `enrolled`, `join.progress` and the rest). */

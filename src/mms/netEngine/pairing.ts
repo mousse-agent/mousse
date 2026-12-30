@@ -1587,25 +1587,22 @@ export class EnginePairing {
 
   /** The code the owner typed for a Send link join (`join.code`); a malformed one is no attempt. */
   async submitCode(invitation: string, code: string): Promise<void> {
-    const running = this.linkJoins.get(invitation)
-    const before = running && { needsCode: running.needsCode, wrong: running.wrong }
-    // Before the request: "that code was wrong" can come in the same read as the reply, and is handled before this goes on.
-    if (running) Object.assign(running, { needsCode: false, wrong: false })
     try {
-      await this.helper().request('join.code', { invitation, code })
-    } catch (error) {
-      // Not taken: the boxes stay as they were, unless the helper asked again meanwhile.
-      if (running && !running.needsCode) {
-        Object.assign(running, before)
+      // As the reply is read: "that code was wrong" can come right behind it, and is handled before an await goes on.
+      await this.helper().request('join.code', { invitation, code }, undefined, () => {
+        const running = this.linkJoins.get(invitation)
+        if (!running) return
+        running.needsCode = false
+        running.wrong = false
         this.port.changed()
-      }
+      })
+    } catch (error) {
       if (helperCode(error) === 'bad_code')
         throw new NetError('bad_request', 'Type the six digits.', {
           details: { reason: 'bad_code' }
         })
       throw error
     }
-    if (running) this.port.changed()
   }
 
   /** The link's ending left nothing to pair: a row it made goes; a row there before keeps all but the link. */
