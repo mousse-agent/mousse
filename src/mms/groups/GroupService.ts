@@ -291,7 +291,7 @@ class Session {
   // Only the first queued call can have a live deadline and receive a reply.
   private readonly queue: Pending[] = []
   /** The `groups.features` asked last, by its input (`offer`). */
-  private readonly offers = new Map<string, { pending: Pending; answer: Promise<{ result: unknown; events: PassNeeded[] }> }>()
+  private readonly offers = new Map<string, { pending: Pending; holds: Pending['hold'][]; answer: Promise<{ result: unknown; events: PassNeeded[] }> }>()
   private timer?: NodeJS.Timeout
   private next = 1
   private readonly ready: Promise<{ result: { capabilities: GroupCapability[] } }>
@@ -405,13 +405,14 @@ class Session {
   /**
    * `groups.features`, which many parts of the app ask at once when a Group changes. Who asks while the very same question
    * waits last in the queue gets that answer: it is asked only after that and with nothing in between, so it is what one of
-   * its own would say. Even a read in between could change it. A question already with the client is never shared. An answer
-   * that is an error or came with a pass is only for who asked.
+   * its own would say. Even a read in between could change it. A question already with the client is never shared. It keeps
+   * its place as long as one of them still wants it. An answer that is an error or came with a pass is only for the first.
    */
   private async offer<T>(input: unknown, valid: (value: unknown) => value is T, hold?: Pending['hold'], signal?: AbortSignal): Promise<{ result: T; events: PassNeeded[] }> {
     const key = JSON.stringify(input)
     const first = this.offers.get(key)
     if (first && first.pending.written === undefined && this.queue.at(-1) === first.pending) {
+      first.holds.push(hold)
       const reply = await new Promise<{ result: unknown; events: PassNeeded[] } | undefined>((resolve) => {
         const over = () => resolve(undefined)
         signal?.addEventListener('abort', over, { once: true })
@@ -426,13 +427,22 @@ class Session {
       return { result, events: [] }
     }
     const mine: { pending?: Pending } = {}
-    const answer = this.exchange('groups.features', input, valid, hold, signal, (pending) => { mine.pending = pending })
+    const holds = [hold]
+    // Asked right before it is written. Who may not have it any more leaves then, and it goes on for the others.
+    let leave: (error: DomainRpcError) => void
+    const left = new Promise<never>((_, reject) => (leave = reject))
+    const wanted = () => {
+      const [own, ...others] = holds.map((held) => held?.())
+      if (own) leave(own)
+      return own && others.every(Boolean) ? own : undefined
+    }
+    const answer = this.exchange('groups.features', input, valid, wanted, signal, (pending) => { mine.pending = pending })
     // Refused at once: nothing waits.
-    if (!mine.pending) return answer
-    const entry = { pending: mine.pending, answer }
+    if (!mine.pending) return Promise.race([answer, left])
+    const entry = { pending: mine.pending, holds, answer }
     this.offers.set(key, entry)
     try {
-      return await answer
+      return await Promise.race([answer, left])
     } finally {
       if (this.offers.get(key) === entry) this.offers.delete(key)
     }

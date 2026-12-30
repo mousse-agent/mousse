@@ -160,6 +160,35 @@ it.each(['taken back before it is asked', 'refused'])('asks for itself when the 
   expect(await second).toMatchObject({ methods: ['own'] })
 })
 
+it('keeps its place for the others when the first one is taken back', async () => {
+  const { client, groups, before, ask } = await busy()
+  let allowed = true
+  const first = ask(() => allowed)
+  void first.catch(() => undefined)
+  const second = ask()
+  const later = groups.managed('groups.rights.save', { groupId })
+  allowed = false
+  await client.reply({ result: { groupId: other, methods: [] } })
+  await before
+  await expect(first).rejects.toMatchObject({ code: 'withdrawn' })
+  await client.reply(offer('one'))
+  expect(await second).toMatchObject({ methods: ['one'] })
+  await client.reply({ result: {} })
+  await later
+  expect(client.sent.slice(2).map(({ op }) => op)).toEqual(['groups.features', 'groups.rights.save'])
+})
+
+it('is not asked at all when nobody may have it any more', async () => {
+  const { client, before, ask } = await busy()
+  let allowed = true
+  const all = [ask(() => allowed), ask(() => allowed)].map((one) => one.then(() => 'answered', (error: { code?: string }) => error.code))
+  allowed = false
+  await client.reply({ result: { groupId: other, methods: [] } })
+  await before
+  expect(await Promise.all(all)).toEqual(['withdrawn', 'withdrawn'])
+  expect(client.asked()).toEqual([other])
+})
+
 it('ends for all of them when the client stops', async () => {
   const { client, before, ask } = await busy()
   const all = [before, ask(), ask()].map((one) => one.then(() => 'answered', (error: { code?: string }) => error.code))
