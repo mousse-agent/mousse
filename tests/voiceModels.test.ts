@@ -600,6 +600,92 @@ describe('a choice saved earlier', () => {
 
 describe('speech-only connections', () => {
   // Hand-authored responses for the REST formats. No provider account or network is used.
+  it('ignores a late list from a replaced ElevenLabs account', async () => {
+    const providerId = 'speech-elevenlabs'
+    let finish!: (answer: Response) => void
+    const old = new Promise<Response>((resolve) => { finish = resolve })
+    let started!: () => void
+    const pending = new Promise<void>((resolve) => { started = resolve })
+    const read = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      if (new Headers(init?.headers).get('xi-api-key') === 'first-key') {
+        started()
+        return old
+      }
+      return Response.json({ voices: [{ voice_id: 'new', name: 'New account' }] })
+    })
+    onTestFinished(() => read.mockRestore())
+    await service.setSpeechKey(providerId, 'first-key')
+    const reading = service.refreshVoices()
+    await pending
+    await service.setSpeechKey(providerId, 'second-key', true)
+    await service.refreshVoices()
+    finish(Response.json({ voices: [{ voice_id: 'old', name: 'Old account' }] }))
+    await reading
+    expect(service.voiceModels([]).find((entry) => entry.can.speak)?.can.speak?.voices).toEqual([{ id: 'new', label: 'New account' }])
+  })
+
+  it('lists account voices across pages and keeps the chosen clone when the next key cannot list voices', async () => {
+    const providerId = 'speech-elevenlabs'
+    const modelId = 'eleven_multilingual_v2'
+    const clone = 'clone_123'
+    const read = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      if (new Headers(init?.headers).get('xi-api-key') !== 'fixture-key') return new Response(null, { status: 403 })
+      if (init?.redirect !== 'manual' || !String(url).startsWith('https://api.elevenlabs.io/v2/voices?')) return new Response(null, { status: 400 })
+      return Response.json(new URL(String(url)).searchParams.get('next_page_token') === 'a+b'
+        ? { voices: [{ voice_id: clone, name: 'My voice', category: 'cloned', private: 'hidden' }, { voice_id: '../bad', name: 'Bad' }] }
+        : { voices: [{ voice_id: 'one', name: 'First' }], has_more: true, next_page_token: 'a+b' })
+    })
+    onTestFinished(() => read.mockRestore())
+    await service.setSpeechKey(providerId, 'fixture-key')
+    await service.refreshVoices()
+    const models = service.voiceModels([]).filter((entry) => entry.can.speak)
+    expect(models.map((entry) => entry.modelId)).toEqual(expect.arrayContaining([modelId, 'eleven_v3', 'eleven_v4_turbo']))
+    for (const model of models) {
+      expect(model.can.speak!.voices).toContainEqual({ id: clone, label: 'My voice' })
+    }
+    expect(JSON.stringify(models)).not.toMatch(/fixture-key|hidden|bad/)
+    await service.setSpeechKey(providerId, 'restricted', true)
+    await service.refreshVoices()
+    const fallback = service.voiceModels([]).find((entry) => entry.modelId === modelId)!
+    expect(fallback.can.speak!.voices.map((v) => v.label)).toEqual(['George', 'Bella'])
+    tellVoiceAbility(providerId, modelId, fallback.can)
+    const voice = voiceFor(parseSpeechPreferences({ voices: { [`provider:${providerId}:${modelId}`]: clone } }), { source: 'provider', providerId, modelId, label: 'Eleven' })
+    const paths: string[] = []
+    const play: typeof fetch = async (input) => {
+      paths.push(new URL(String(input)).pathname)
+      return new Response('mock', { headers: { 'content-type': 'audio/mpeg' } })
+    }
+    await service.synthesizeSpeech({ providerId, modelId, voice, text: 'Preview' }, play)
+    await expect(service.synthesizeSpeech({ providerId, modelId, voice: '../bad', text: 'Preview' }, play)).rejects.toThrow()
+    expect(paths).toEqual([`/v1/text-to-speech/${clone}`])
+  })
+
+  it.each([
+    { account: ['clone', 'JBFqnCBsd6RMkjVDRZzb'], picked: undefined, spoken: 'JBFqnCBsd6RMkjVDRZzb', what: 'keeps George while no voice is picked, wherever the account lists him' },
+    { account: ['clone', 'JBFqnCBsd6RMkjVDRZzb'], picked: 'clone', spoken: 'clone', what: 'speaks with the picked voice' },
+    { account: ['clone', 'other'], picked: undefined, spoken: 'clone', what: 'takes the first voice of an account without George' }
+  ])('$what, once the ElevenLabs list is in', async ({ account, picked, spoken }) => {
+    const providerId = 'speech-elevenlabs'
+    const modelId = 'eleven_multilingual_v2'
+    const read = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ voices: account.map((id) => ({ voice_id: id, name: id })) }))
+    onTestFinished(() => read.mockRestore())
+    const paths: string[] = []
+    const play: typeof fetch = async (input) => {
+      paths.push(new URL(String(input)).pathname)
+      return new Response('mock', { headers: { 'content-type': 'audio/mpeg' } })
+    }
+    await service.setSpeechKey(providerId, 'fixture-key')
+    await service.refreshVoices()
+    const { can } = service.voiceModels([]).find((entry) => entry.modelId === modelId)!
+    expect(can.speak!.voices.map(({ id }) => id)).toEqual(account)
+    tellVoiceAbility(providerId, modelId, can)
+    const voice = voiceFor(parseSpeechPreferences({ voices: picked ? { [`provider:${providerId}:${modelId}`]: picked } : {} }), { source: 'provider', providerId, modelId, label: 'Eleven' })
+    // What the window asks for, and what the service takes by itself when a request names no voice.
+    await service.synthesizeSpeech({ providerId, modelId, voice, text: 'Hello' }, play)
+    if (!picked) await service.synthesizeSpeech({ providerId, modelId, text: 'Hello' }, play)
+    expect(new Set(paths)).toEqual(new Set([`/v1/text-to-speech/${spoken}`]))
+  })
+
   it.each([
     ['cartesia', 'api.cartesia.ai', '/stt', '/tts/bytes'],
     ['deepgram', 'api.deepgram.com', '/v1/listen', '/v1/speak'],
@@ -615,7 +701,7 @@ describe('speech-only connections', () => {
     ['xai', 'api.grok.com', '/v1/stt', '/v1/tts']
   ] as const)('sends only the selected audio or text to %s, with its own credentials', async (id, host, listen, speak) => {
     const providerId = `speech-${id}`
-    if (id === 'openrouter') vi.spyOn(service, 'refreshVoices').mockResolvedValue()
+    if (id === 'openrouter' || id === 'elevenlabs') vi.spyOn(service, 'refreshVoices').mockResolvedValue()
     await service.setSpeechKey(providerId, 'fixture')
     const models = service.voiceModels([])
     const input = models.find((model) => model.can.listen)

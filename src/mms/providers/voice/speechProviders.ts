@@ -1,5 +1,5 @@
 import { SPEECH_PROVIDERS, type SpeechProviderId } from '../../../shared/speechProviders'
-import { LISTENS, onlineVoiceAbility, speaks, type VoiceAbility } from '../../../shared/voiceModels'
+import { isElevenVoiceId, LISTENS, onlineVoiceAbility, speaks, type VoiceAbility } from '../../../shared/voiceModels'
 import { openAiVoicePlug, post, recordingName } from './openAiVoicePlug'
 import type { OpenRouterVoices } from './openRouterVoices'
 import { transcribeSoniox } from './soniox'
@@ -35,6 +35,7 @@ const services: Record<SpeechProviderId, SpeechService> = {
       listen('scribe_v2', 'Scribe v2'),
       speak('eleven_multilingual_v2', 'Multilingual v2', elevenVoices),
       speak('eleven_flash_v2_5', 'Flash v2.5', elevenVoices),
+      speak('eleven_v3', 'Eleven v3', elevenVoices),
       speak('eleven_v4_turbo', 'v4 Turbo', elevenVoices)
     ]
   },
@@ -118,8 +119,16 @@ function vercelHeaders(kind: 'speech' | 'transcription', model: string): Record<
 
 const json = { 'Content-Type': 'application/json' }
 
-export function speechPlug(id: SpeechProviderId, router: OpenRouterVoices): VoicePlug {
-  const { models } = services[id]
+/** The account's voices. The default stays the one spoken before the list came, as long as the account has it. */
+function withAccountVoices({ speak: before }: VoiceAbility, account: VoiceAbility): VoiceAbility {
+  const kept = account.speak?.voices.find(({ id }) => id === before?.defaultVoice)
+  return account.speak && kept ? { ...account, speak: { ...account.speak, defaultVoice: kept.id } } : account
+}
+
+export function speechPlug(id: SpeechProviderId, router: OpenRouterVoices, account?: VoiceAbility): VoicePlug {
+  const models = services[id].models.map((model) =>
+    id === 'speech-elevenlabs' && account && model.can.speak ? { ...model, can: withAccountVoices(model.can, account) } : model
+  )
   const live = id === 'speech-openrouter' ? router.models() : []
   const listed = [...live, ...models.filter(({ can }) => !live.some((row) => can.listen ? row.can.listen : row.can.speak))]
   const abilities = new Map(listed.map((model) => [model.id, model.can]))
@@ -163,6 +172,7 @@ export function speechPlug(id: SpeechProviderId, router: OpenRouterVoices): Voic
       let response: Response
       switch (id) {
         case 'speech-elevenlabs':
+          if (!isElevenVoiceId(voice)) throw new Error('Choose a valid ElevenLabs voice ID.')
           response = await send(`/text-to-speech/${voice}`, { model_id: modelId, text })
           break
         case 'speech-vercel':
