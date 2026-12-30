@@ -55,8 +55,8 @@ export function nativeRecords(groupId: string, session: Pick<RoleRuntime, 'metho
     check(page.cursor === undefined || cursor.test(page.cursor), 'invalid_params')
     return run('groups.receipts.list', caller, async signal => {
       const reply = await session.call('groups.receipts.list', page, signal)
+      // What is read back takes any number of bots: a newer writer may record more than three.
       check(validReceiptPage(page, reply))
-      check(reply.receipts.every(line => line.botIds.length <= 3))
       if (reply.next !== undefined) {
         check(reply.receipts.length === 50 && cursor.test(reply.next) &&
           (!page.cursor || reply.next.slice(0, 16) < page.cursor.slice(0, 16)))
