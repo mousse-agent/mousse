@@ -78,6 +78,9 @@ const OVENS = 'Oven three is free on Monday.'
 const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
 const TWO_MESSAGES = 'BENCH_TWO_MESSAGES'
 const ASK_TRIGGER = 'BENCH_ASK_BOT'
+const CROWD_TRIGGER = 'BENCH_ASK_CROWD'
+/** Jo's bots, which nothing runs: more than one message could ask at first (32). */
+const crowd = []
 const model = new ModelStandin(option['split-reply'] ? {
   toolName: 'bench_note',
   toolArgs: { note: 'solo-group-note' },
@@ -87,7 +90,7 @@ const model = new ModelStandin(option['split-reply'] ? {
   oneShotReply: (text) => `Bench reply: ${text.replace(/\s+/g, ' ').trim().slice(0, 80)}`
 } : {
   // The first bot asks the second by its tag. The second, asked with those words, tags the first one back.
-  oneShotReply: (text) => text.includes(ASK_TRIGGER) ? `Over to <@${asking.other}>` : text.includes('Over to @') ? `Back to <@${botId}>`
+  oneShotReply: (text) => text.includes(CROWD_TRIGGER) ? `All of you: ${crowd.map((one) => `<@${one}>`).join(' ')}` : text.includes(ASK_TRIGGER) ? `Over to <@${asking.other}>` : text.includes('Over to @') ? `Back to <@${botId}>`
     : text.includes(TWO_MESSAGES) ? 'First half.\n[NEXT MESSAGE]\nSecond half.' : `Bench reply: ${text.replace(/\s+/g, ' ').trim().slice(0, 80)}`
 })
 
@@ -430,6 +433,42 @@ async function runDefaultScenario() {
     await sleep(5000)
     must((await since()).length === 2 && model.stats.total === 2, 'a name alone started a bot')
     await picture('bot-asks-bot')
+  })
+
+  if (!asking.offered) console.log('skipped  a bot that asks 40 others: the Groups client passes no such question on yet')
+  else await check('an answer that asks 40 bots is posted once, whole, after the server was away, and a plain one asks nobody', async () => {
+    const names = Array.from({ length: 40 }, (_, i) => `Crowd ${i}`)
+    await as(GROUP, 'jo', async ({ ask }) => {
+      for (const name of names) crowd.push((await ask('groups.bots.register', { opId: id(), expectedRevision: (await ask('groups.info')).revision, name })).botId)
+    })
+    const { revision, members } = await desktop.request('groups.info', { groupId })
+    const { botIds } = await desktop.request('groups.channels.info', { groupId, channelId: designId })
+    await desktop.request('groups.channels.update', { groupId, channelId: designId, opId: id(), expectedRevision: revision, name: 'design', memberIds: members.map((m) => m.memberId), botIds: [...botIds, ...crowd] })
+    const page = () => as(GROUP, 'jo', async ({ ask }) => (await ask('groups.open', { channelId: designId, includeMeta: true })).messages)
+    const last = (await page()).at(-1).sequence
+    const answers = (messages) => messages.filter((m) => BigInt(m.sequence) > BigInt(last) && m.botId).map((m) => [m.botId, m.text, [...(m.mentions ?? [])].sort()])
+    const expected = [[botId, 'First half.', []], [botId, 'Second half.', []], [botId, `All of you: ${names.map((name) => '@' + name).join(' ')}`, [...crowd].sort()]]
+    const same = (found, wanted, where) => must(JSON.stringify(found) === JSON.stringify(wanted), `${where} has ${JSON.stringify(found.map(([, text, asked]) => ({ text, asked: asked.length })))}`)
+
+    await as(GROUP, 'jo', ({ ask }) => ask('groups.send', { channelId: designId, clientMessageId: id(), text: `@${BOT} ${TWO_MESSAGES}`, mentions: [botId] }))
+    await until('the plain answer', 45_000, async () => answers(await page()).length >= 2 || undefined)
+    same(answers(await page()), expected.slice(0, 2), 'the channel')
+
+    // The server goes while the model answers, so the answer meets a closed door and is sent when it is back.
+    model.resetStats()
+    const held = model.holdAnswersTo(CROWD_TRIGGER)
+    await as(GROUP, 'jo', ({ ask }) => ask('groups.send', { channelId: designId, clientMessageId: id(), text: `@${BOT} ${CROWD_TRIGGER}`, mentions: [botId] }))
+    await until('the model has the question', 45_000, () => held.waiting.length || undefined)
+    await server.stop()
+    model.letGo()
+    await sleep(5000)
+    await server.start()
+    await until('the answer to 40 bots', 90_000, async () => answers(await page()).length >= 3 || undefined)
+    await sleep(8000)
+    same(answers(await page()), expected, 'the channel for Jo')
+    same(answers((await desktop.request('groups.open', { groupId, channelId: designId, includeMeta: true })).messages), expected, "the owner's app")
+    await picture('bot-asks-40')
+    return `the model was asked ${model.stats.total} time(s)`
   })
 
   if (!clientFiles) return console.log('skipped  files that people send with a question: the Groups client carries none yet')
