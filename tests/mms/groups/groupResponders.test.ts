@@ -778,7 +778,7 @@ it('gives a personal bot its tools only when its owner asks, and posts each of i
   await settled()
   expect(asked).toEqual([{
     botId: 'local', groupId: GROUP, groupBotId: botId, memberId: ME, messageId: hex(1002), text: 'mine',
-    name: 'Helper', instructions: 'Public', alone: false
+    name: 'Helper', instructions: 'Public', alone: false, place: '#help'
   }])
   expect(requests).toHaveLength(1)
   expect(group.texts()).toEqual(['answer to from Ann', 'looked up mine', 'done'])
@@ -814,6 +814,35 @@ it('says that the owner reads alone only while nobody else is in the Group, and 
   await settled()
   expect(stopped?.aborted).toBe(true)
   expect(group.texts()).toEqual([])
+})
+
+it('says that its owner still reads alone only while that and their right to ask hold', async () => {
+  group.members = new Map([[ME, 'Me']])
+  group.help.memberIds = [ME]
+  const { botId, responders } = await withTools(async () => 'waits for you')
+  group.mention(botId, ME, 'q')
+  await settled()
+  const asked = { groupId: GROUP, groupBotId: botId, memberId: ME }
+  const held = await responders.stillAlone(asked)
+  expect(held?.still()).toBe(true)
+  expect(await responders.stillAlone({ ...asked, memberId: ANN })).toBeUndefined()
+  expect(await responders.stillAlone({ ...asked, groupBotId: hex(405) })).toBeUndefined()
+  group.members.set(ANN, 'Ann')
+  group.changed()
+  // Told before anything is read again.
+  expect(held?.still()).toBe(false)
+  await settled()
+  expect(await responders.stillAlone(asked)).toBeUndefined()
+  group.members.delete(ANN)
+  group.changed()
+  await settled()
+  expect((await responders.stillAlone(asked))?.still()).toBe(true)
+  group.help.botIds = group.help.botIds.filter((id) => id !== botId)
+  group.changed()
+  await settled()
+  expect(await responders.stillAlone(asked).catch(() => undefined)).toBeUndefined()
+  responders.stop()
+  await expect(responders.stillAlone(asked)).rejects.toMatchObject({ code: 'unavailable' })
 })
 
 it('does not repeat what tools did when Mousse stopped during an answer', async () => {
