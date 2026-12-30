@@ -210,6 +210,8 @@ const shownFiles = (messageId) => desktop.js(`document.querySelectorAll('article
 async function showAll(messageId) {
   const button = `document.querySelector('article[data-message-id="${messageId}"] .group-files > button.settings-btn')`
   let presses = 0
+  // The channel can be drawn once more right after it opened.
+  await until('files show', 10_000, async () => (await shownFiles(messageId)) || undefined)
   for (let shown = await shownFiles(messageId); await desktop.js(`!!${button}`); presses++) {
     await desktop.js(`${button}.click()`)
     shown = await until('more files show', 10_000, async () => ((now) => (now > shown ? now : undefined))(await shownFiles(messageId)))
@@ -317,7 +319,7 @@ try {
       const again = await slowest(async () => (back = await opens('scans', big)))
       note(`from there a small channel opened in ${leaves} ms, and the long list again in ${back} ms, with ${again} ms as the longest answer`)
       must(worst < PROMPT_MS, `the app took ${worst} ms to answer while the list came`)
-      const first = await shownFiles(big)
+      const first = await until('files show', 10_000, async () => (await shownFiles(big)) || undefined)
       let presses
       const whole = await slowest(async () => (presses = await showAll(big)))
       note(`${first} files show at first, and all ${await shownFiles(big)} after ${presses} presses, with ${whole} ms as the longest answer`)
