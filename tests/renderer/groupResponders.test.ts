@@ -810,3 +810,26 @@ it('shows Set up for a bot not set up on this computer and saves with its existi
   expect(api.group.bots.filter((b) => b.name === 'Notes')).toHaveLength(1)
   expect(info()).not.toContain('Not set up on this computer')
 })
+
+it('shows a rollup only in the channel it was asked for, also when it arrives late', async () => {
+  let answer!: (made: { text: string; through: string; messages: number }) => void
+  const asked: string[] = []
+  service.state.rollup = (input) => {
+    asked.push(input.channelId)
+    return new Promise((resolve) => (answer = resolve))
+  }
+  const made = { text: 'Design ships on Friday', through: '3', messages: 3 }
+  await open('design')
+  await pick('GPT mini', 'Rollup model')
+  await click('Summarize')
+  await act(async () => useGroupsStore.getState().open('atlas', 'general', 'channel'))
+  await settle()
+  await act(async () => answer(made))
+  await settle()
+  expect(info()).not.toContain(made.text)
+  await click('Summarize')
+  await act(async () => answer({ ...made, text: 'General is quiet' }))
+  await settle()
+  expect(info()).toContain('General is quiet')
+  expect(asked).toEqual(['design', 'general'])
+})

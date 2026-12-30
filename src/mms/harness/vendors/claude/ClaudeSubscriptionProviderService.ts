@@ -288,6 +288,8 @@ export type ClaudeSubscriptionChatInput = {
   cwd: string
   model: string
   prompt: string
+  /** A bot's turn Claude Code saves no session of, and none is resumed for (`TurnInput.unwritten`). */
+  unwritten?: true
   /** Prefixed to the prompt: the turn's skills, mode, applet catalogue and usable Mousse tools. */
   turnPreamble?: string
   /** Immutable head entry ID before this turn (`latestModelHeadEntryId`), or `null`. */
@@ -3890,7 +3892,8 @@ export class ClaudeSubscriptionProviderService {
       }
     }
     // A native session belongs to one instance; another instance starts fresh.
-    let stored = this.sessions.get(input.threadId)
+    // A turn nothing is kept of goes on with nothing either.
+    let stored = input.unwritten ? undefined : this.sessions.get(input.threadId)
     if (stored?.fork && (input.historyHandedOver || input.handoffUnplanned || locked)) {
       // The prompt carries the parent's history, or whether turns ran elsewhere since the branch was made
       // is unknown: the branch is not resumed beside it.
@@ -3952,6 +3955,7 @@ export class ClaudeSubscriptionProviderService {
       [...turnsBefore(sessionId), promptId ? { prompt: promptId } : {}].slice(-KEPT_TURNS)
     /** Saves `sessionId`, which this turn runs in, as the thread's session; `holds`: it holds this turn (`SessionHead.midTurn`). */
     const saveSession = (sessionId: string, holds: boolean, turns?: SessionTurn[]): void => {
+      if (input.unwritten) return
       if (holds) this.ranHere.add(input.threadId)
       const current = this.sessions.get(input.threadId)
       // A fork's branch Claude Code made is the thread's session now, whatever became of the turn.
@@ -4334,7 +4338,9 @@ export class ClaudeSubscriptionProviderService {
         readOnlyChild,
         botWarm ? claudeBotLaunchKey(botWarm, claudeBotOptions(lockedTurn!, { env, mousseTools: Boolean(input.mcp) }), flags) : null,
         signIn.identity ?? null,
-        credentialKey ?? null
+        credentialKey ?? null,
+        // A process whose turns are not saved never takes one that is, nor the other way round.
+        input.unwritten ?? false
       ]
       const reusable = input.continuation || fresh ? undefined : this.reusableLive(input.threadId, hard, resume, headNow)
       if (!resume && !branch && !reusable && candidate) {
@@ -4492,11 +4498,14 @@ export class ClaudeSubscriptionProviderService {
         for (const name of CLAUDE_BOT_REMOVED_OPTIONS) delete options[name]
         // The same thread's own session resumes; nothing else is carried over.
         Object.assign(options, continued())
+        if (input.unwritten) options.persistSession = false
         return options
       }
       // A batch offered before the live run exists would have nowhere to go, so a turn takes queued messages only once
       // its message is pushed.
       const startSteering = (): void => {
+        // Without a saved session there is nothing to start over from for a message taken in on the way: it waits for the end.
+        if (input.unwritten) return
         unregister ??= input.delivery?.register({ offer })
         if (holdTimer) return
         holdTimer = setInterval(() => {
@@ -4875,6 +4884,7 @@ export class ClaudeSubscriptionProviderService {
       assertSignIn()
       const sessionId = frames.sessionId
       if (!success || !sessionId) throw new Error('Claude Code ended before completing the turn')
+      if (input.unwritten) return frames.text
       saveSession(sessionId, true, withTurn(sessionId))
       if (live && liveRun) this.liveCommits.set(input.threadId, { live, run: liveRun })
       input.onSession?.({ sessionId, ...(promptId ? { promptId } : {}) })
@@ -4957,7 +4967,7 @@ export class ClaudeSubscriptionProviderService {
         // that session, and the next turn resumes it. One that failed otherwise is not resumed from there.
         const stopped = !success && sessionId !== undefined && (input.signal?.aborted === true || usageLimited)
         const savedSessionId = (modelBegan || stopped ? sessionId : undefined) ?? metrics.snapshot()?.sessionId
-        if (savedSessionId && this.configured()) {
+        if (savedSessionId && !input.unwritten && this.configured()) {
           // The prompt of a turn that did not finish but reached the session is a turn of it: a later cut
           // leaves it out with the turns after it. A finished turn saved its own above.
           const reached = promptId !== undefined && (stopped || (liveRun !== undefined && liveRun.ids.size > 0))

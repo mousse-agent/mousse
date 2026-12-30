@@ -13,6 +13,8 @@ import { ChannelEditor, RosterAvatar } from './GroupEditors'
 import { GroupInvitationDialog } from './GroupInvitationDialog'
 import { ChannelErrorBar, GroupChannelPreview, GroupConversation, type UnderMessage } from './GroupConversation'
 import { GroupBots, useBotSetup } from './GroupResponders'
+import { GroupRollup } from './GroupRollup'
+import { GroupSchedules } from './GroupSchedules'
 import { GroupSettings, GroupSwitch } from './GroupSettings'
 import { PrivatePanel } from './PrivateConversations'
 import { useGroupSection } from './groupSection'
@@ -81,8 +83,10 @@ function InfoPanel({ view }: { view: GroupView }) {
           disabled={disabled || group.role === 'member'}
         />
       </SettingsGroup>
+      <GroupRollup view={view} listed={setup.responders.listed} />
       {/* Before the people, who can be many: whether a bot just added is ready shows without scrolling. */}
       <GroupBots view={view} bots={bots} whole={false} responders={setup.responders} onEdit={setup.edit} titleAction={setup.menu} />
+      <GroupSchedules view={view} />
       {audience ? (
         <SettingsGroup title={'Who can read · ' + audience.readers.length}>
           {audience.readers.map((reader) => {

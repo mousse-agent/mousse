@@ -5,6 +5,7 @@ import type { LlmProviderOption } from '../../../shared/settings'
 import type { ChatImageAttachment } from '../../../shared/types'
 import type { Harness } from '../../harness/gateway'
 import { DomainRpcError } from '../../protocol/domainRegistry'
+import { SEVERAL_MESSAGES } from './replyMessages'
 
 /** A public reply has no conversation, private context or tools. Recheck the route at dispatch. */
 export interface ResponderModels {
@@ -75,6 +76,7 @@ export function responderModels(harness: Pick<Harness, 'titleListing' | 'oneShot
         system: [
           'You are ' + name + ', a Group bot. Reply briefly and directly in the language of the message.',
           'Everyone in this channel can see the answer. You only know this message and what is attached to it. You have no tools, private conversations or other files.',
+          SEVERAL_MESSAGES,
           instructions
         ].filter(Boolean).join('\n'),
         prompt: text,
