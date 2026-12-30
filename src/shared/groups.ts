@@ -105,6 +105,25 @@ export function isReadGroupMessageText(value: unknown): value is string {
   return typeof value === 'string' && /\P{White_Space}/u.test(value) && !/\p{Cs}/u.test(value)
 }
 
+/**
+ * mousse-spaces#152 (docs/groups-wire-caps.md): what a Group's server takes past the old limits. `unbounded`: more mentions (and other
+ * counts); `longBody`: messages over 16K.
+ */
+export type GroupLimits = { unbounded: boolean; longBody: boolean }
+/** Mentions one message may hold where its Group does not take more (`GroupLimits.unbounded`). */
+export const GROUP_SEND_MENTIONS = 32
+/**
+ * Off until the extra mentions record (`mousse-spaces-message-mentions-v1`) is read and written end to end, with no
+ * mention lost and none told twice. Until then no message names more than `GROUP_SEND_MENTIONS`, whatever its Group takes.
+ */
+export const SEND_EXTRA_MENTIONS: boolean = false
+/**
+ * Whether a message's mentions can be sent to its Group: no more than `GROUP_SEND_MENTIONS`, or more where its Group
+ * takes them and this build sends them (`extra`). Its text is checked as before: long bodies are a later stage.
+ */
+export const groupMentionsFit = (mentions: number, limits?: GroupLimits, extra: boolean = SEND_EXTRA_MENTIONS) =>
+  mentions <= GROUP_SEND_MENTIONS || (extra && !!limits?.unbounded)
+
 // Rust str::trim uses Unicode White_Space. JS trim drops U+FEFF and misses
 // U+0085. Check the original scalar values without changing the signed text.
 export function isGroupMessageText(value: unknown): value is string {
@@ -429,6 +448,12 @@ export type GroupNotLive = { channelIds: string[]; reason: 'server_update' }
  */
 export type GroupWatchReply = Group & {
   revision?: string
+  /**
+   * mousse-spaces#152 (docs/groups-wire-caps.md): what this Group's server takes past the old limits, on this watch, as
+   * the client heard it (`groupMentionsFit`). A hint for what is shown: the client checks every send itself. Absent: the old
+   * limits hold.
+   */
+  limits?: GroupLimits
   /** Absent when every channel asked for is covered. */
   notLive?: GroupNotLive
   channels: { channelId: string; head: string; maxRead?: string }[]
@@ -444,6 +469,8 @@ export type GroupWatchEvent =
   | (Group & { reason: 'revision'; revision: string; channelsAdded?: string[]; channelsRemoved?: string[] })
   // Another window's channel took a place: which channels are covered now, and which are not.
   | (Group & { reason: 'coverage'; channelIds: string[]; notLive?: GroupNotLive })
+  // mousse-spaces#152 (docs/groups-wire-caps.md): what this Group's server takes past the old limits changed. Absent: the old limits.
+  | (Group & { reason: 'limits'; limits?: GroupLimits })
   // The watch stopped (`access_denied` after a removal, `unavailable` when the client or its connection went away).
   | (Group & { reason: 'ended'; error: string })
   // Who can read or ask, or a request, changed for this person: what to read again.

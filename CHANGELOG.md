@@ -28,6 +28,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - You can now have an agent write a guide to a pull request: the files in steps, in the order that is easiest to read.
 - The bell on a pull request now watches it for you. It can tell you about changes or wake the agent.
 - Descriptions and comments now look as they do on GitHub, with larger text, videos, pictures and diagrams, and comments load by themselves.
+- YouTube, Instagram and Facebook links you send now show a preview. Press × above the text box to send only the link.
 - A suggested change on your thread's own pull request can now be applied to the thread's folder.
 - GitHub issue links now open in Mousse, like pull requests. Hold Ctrl or Cmd to open one in your browser.
 - New local dictation model: TinyASR for English, Spanish, Italian and Portuguese, a 34 MB download with punctuation.
@@ -858,6 +859,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Replying in a Group now shows the message you reply to above the text box, and quotes show as neat pills once sent.
 - Scroll up in a Group channel to read all its older messages. Before, only the newest 240 could show.
 - When a saved agent asks before it runs something, only you can allow it now. Before, another agent could.
+- The small browser preview now shows the whole page, not a page squeezed into a small box. Click it to open the panel.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

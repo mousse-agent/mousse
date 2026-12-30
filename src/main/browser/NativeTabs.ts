@@ -39,7 +39,7 @@ export type TabScope = Pick<BrowserOwner, 'profileId' | 'threadId'>
 
 export type TabMount =
   | { kind: 'hidden' }
-  | { kind: 'panel' | 'pip'; window: BrowserWindow; bounds: Rectangle }
+  | { kind: 'panel'; window: BrowserWindow; bounds: Rectangle }
 
 type Tab = {
   view: WebContentsView
@@ -73,6 +73,8 @@ type Tab = {
   resized?: boolean
   /** A picture of the page was taken, so it has drawn at least once. */
   drawn?: boolean
+  /** Set while the small preview shows the tab (`preview`): runs out once no picture was asked for a while. */
+  previewed?: ReturnType<typeof setTimeout>
   readyForEmulation: boolean
   /** Requested http(s) URL while a main-frame navigation is pending. */
   pendingUrl?: string
@@ -285,6 +287,8 @@ const pageTextScript = (maxChars: number, signInSite: boolean): string => `(() =
  * process (its main thread was busy) lands in that time.
  */
 const SIGN_IN_SETTLE_MS = 300
+/** How long a tab counts as previewed after a picture for its preview: longer than the longest gap between two. */
+const PREVIEWED_MS = 6000
 /** How long a hidden tab waits for its page to draw a wheel's scroll. */
 const WHEEL_SETTLE_MS = 1500
 /** Resolves once the page drew two more frames. */
@@ -586,8 +590,8 @@ function copyOwner(owner: BrowserOwner): BrowserOwner {
 export class NativeTabs {
   private readonly tabs = new Map<string, Tab>()
   private readonly host = new BaseWindow({ show: false, width: 1024, height: 768, useContentSize: true })
-  /** Pictures being taken. A `cancelled` one lets go of its tab a moment later (`done`). */
-  private readonly captures = new Map<Tab, { stop: AbortController; cancelled: boolean; done: Promise<void> }>()
+  /** Pictures being taken. A `cancelled` one lets go of its tab a moment later (`done`); one for the `preview` gives way. */
+  private readonly captures = new Map<Tab, { stop: AbortController; cancelled: boolean; done: Promise<void>; preview: boolean }>()
   private readonly inputs = new Map<Tab, AbortController>()
   private readonly hiddenSurfaces = new Set<Tab>()
   private readonly surfaces = new WeakSet<BrowserWindow>()
@@ -846,6 +850,7 @@ export class NativeTabs {
     const siblings = [...this.tabs].filter(([, other]) => inScope(other.owner, tab.owner)).map(([other]) => other)
     const at = siblings.indexOf(id)
     this.tabs.delete(id)
+    clearTimeout(tab.previewed)
     // A closed page leaves no dead view on the panel it was shown in.
     const parent = tab.mount.kind === 'hidden' ? this.host : tab.mount.window
     if (!parent.isDestroyed()) parent.contentView.removeChildView(tab.view)
@@ -1187,7 +1192,13 @@ export class NativeTabs {
     return owner && copyOwner(owner)
   }
 
-  /** Current mount state of a live tab ('hidden', 'panel', or 'pip'). */
+  /** Whether a person has the tab before them: in the panel, or in the small preview of it. */
+  onScreen(id: string): boolean {
+    const tab = this.tabs.get(id)
+    return tab !== undefined && (tab.mount.kind !== 'hidden' || tab.previewed !== undefined)
+  }
+
+  /** Current mount state of a live tab. */
   mountOf(id: string): TabMount | undefined {
     const mount = this.tabs.get(id)?.mount
     return mount ? (mount.kind === 'hidden' ? { kind: 'hidden' } : { kind: mount.kind, window: mount.window, bounds: { ...mount.bounds } }) : undefined
@@ -1438,11 +1449,37 @@ export class NativeTabs {
     if (!tab.view.webContents.isDestroyed() && tab.view.webContents.isFocused()) next.view.webContents.focus()
   }
 
-  async capture(id: string, caller?: AbortSignal): Promise<NativeImage> {
+  /**
+   * A picture of a tab that is not in the panel, for the small preview of it. The page keeps its own size, and is held
+   * awake until the pictures end: at each one it would otherwise be told that it shows and hides again, and some pages
+   * load anew then. Undefined while the tab is in the panel, or whenever anything else needs it.
+   */
+  async preview(id: string): Promise<NativeImage | undefined> {
+    const tab = this.tab(id)
+    if (tab.mount.kind !== 'hidden') return undefined
+    const page = tab.view.webContents
+    if (tab.previewed) clearTimeout(tab.previewed)
+    else page.setBackgroundThrottling(false)
+    tab.previewed = setTimeout(() => {
+      tab.previewed = undefined
+      if (!this.captures.has(tab) && !this.hiddenSurfaces.has(tab) && !page.isDestroyed()) page.setBackgroundThrottling(true)
+    }, PREVIEWED_MS)
+    if (this.inputs.has(tab) || this.captures.has(tab)) return undefined
+    return this.capture(id, undefined, true).catch(() => undefined)
+  }
+
+  /** Ends a preview's picture of `tab`: what an agent or a person does comes first. Settles once a cancelled one let go. */
+  private givenUp(tab: Tab): Promise<void> | undefined {
+    const last = this.captures.get(tab)
+    if (last?.preview) last.stop.abort()
+    return last?.cancelled ? last.done : undefined
+  }
+
+  async capture(id: string, caller?: AbortSignal, preview = false): Promise<NativeImage> {
     caller?.throwIfAborted()
-    const last = this.captures.get(this.tab(id))
-    if (last?.cancelled) {
-      await last.done
+    const last = this.givenUp(this.tab(id))
+    if (last) {
+      await last
       caller?.throwIfAborted()
     }
     const tab = this.tab(id)
@@ -1451,7 +1488,7 @@ export class NativeTabs {
     }
     let finish = (): void => undefined
     const done = new Promise<void>((resolve) => { finish = resolve })
-    const capture = { stop: new AbortController(), cancelled: false, done }
+    const capture = { stop: new AbortController(), cancelled: false, done, preview }
     this.captures.set(tab, capture)
     const signal = caller ? AbortSignal.any([caller, capture.stop.signal]) : capture.stop.signal
     signal.addEventListener('abort', () => { capture.cancelled = true }, { once: true })
@@ -1624,9 +1661,9 @@ export class NativeTabs {
         await dispatch()
         return tab.documentVersion
       }
-      const last = this.captures.get(tab)
-      if (last?.cancelled) {
-        await last.done
+      const last = this.givenUp(tab)
+      if (last) {
+        await last
         assertFresh()
       }
       if (this.captures.has(tab) || this.hiddenSurfaces.has(tab)) {
@@ -1659,7 +1696,7 @@ export class NativeTabs {
       } finally {
         clearTimeout(wakeTimeout)
         this.hiddenSurfaces.delete(tab)
-        if (!page.isDestroyed()) page.setBackgroundThrottling(true)
+        if (!page.isDestroyed()) page.setBackgroundThrottling(!tab.previewed)
         if (!surface.isDestroyed()) {
           // A tab closed meanwhile stays gone: only one still listed goes back on the host.
           if (!this.host.isDestroyed() && surface.contentView.children.includes(tab.view) && !page.isDestroyed() && this.tabs.get(id) === tab) {
@@ -1730,7 +1767,8 @@ export class NativeTabs {
       // Also when it was cancelled: a page moved away before it has drawn for the first time may never draw again.
       if (surface && !tab.drawn) await Promise.race([picture?.catch(() => undefined), delay(500)])
       over.abort()
-      if (surface && !page.isDestroyed()) page.setBackgroundThrottling(true)
+      // Also after a picture in the panel: a preview may have run out meanwhile.
+      if (!page.isDestroyed()) page.setBackgroundThrottling(!tab.previewed)
       page.off('destroyed', onDestroyed)
       page.off('did-start-navigation', navigating)
       if (surface && !surface.isDestroyed()) {

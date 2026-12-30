@@ -15,8 +15,8 @@ const TOAST_ROOM = 64
 const SETTLE_MS = 100
 /** What has controls a toast must not cover: every message box, the Changes tab's footer, and the bar of a review. */
 const AVOID = '.chat-input-area, .changes-footer, .pr-dock, .pr-review-bar'
-/** Where a web page lies on the window, in the browser panel or the floating browser. The page is drawn over everything of ours. */
-const PAGES = '.native-browser-viewport, .native-browser-pip'
+/** Where a web page lies on the window, in the browser panel. The page is drawn over everything of ours. */
+const PAGES = '.native-browser-viewport'
 
 export interface ToastPlacement {
   /** At the window's corner (or a page's), or raised above something there. */
