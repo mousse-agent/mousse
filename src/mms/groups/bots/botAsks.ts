@@ -10,10 +10,12 @@ type Place = { info: Pick<GroupInfo, 'bots'>; channel: Pick<ChannelInfo, 'isGene
 const TOKEN = /<@([a-f0-9]{32})>/g
 
 /**
- * Which of the bots a message tags it asks: all of them, or the first `GROUP_SEND_MENTIONS`, as an older server takes.
- * Kept with a message that tags more, as the Group refuses the same message with another list.
+ * Which of the bots a message tags it asks: all of them, the first `GROUP_SEND_MENTIONS` (as an older server takes) or none
+ * (as the Groups client passed no such question on). `old`: the first ones, without a word about the others, as an earlier
+ * version of Mousse sent it. Kept with a message that tags more, as the Group refuses the same message with another list.
  */
-export type Asked = 'all' | 'first'
+export const ASKED = ['all', 'first', 'none', 'old'] as const
+export type Asked = (typeof ASKED)[number]
 /** Whether it makes a difference to the message. */
 export const tagsMany = (reply: string) => new Set([...reply.matchAll(TOKEN)].map((tag) => tag[1])).size > GROUP_SEND_MENTIONS
 
@@ -43,15 +45,17 @@ export function askNote(place: Place, botId: string, from?: string, most?: numbe
 }
 
 /** The answer as people read it, the bots it asks, and how many it tags and can't ask, which the message then says. */
-export function written(reply: string, place: Place, botId: string, asks: boolean, asked: Asked = 'first'): { text: string; mentions: string[]; left: number } {
+export function written(reply: string, place: Place, botId: string, asks: boolean, asked?: Asked): { text: string; mentions: string[]; left: number } {
   const others = new Set(askable(place, botId).map((bot) => bot.botId))
   const tagged = new Set<string>()
+  // Once chosen it stays, whatever the client passes on by now.
+  const passesOn = asked === 'all' || asked === 'first' || (asked !== 'none' && asks)
   const text = reply.replace(TOKEN, (_, id: string) => {
-    if (asks && others.has(id)) tagged.add(id)
+    if (passesOn && others.has(id)) tagged.add(id)
     return `@${place.info.bots.find((bot) => bot.botId === id)?.name ?? 'bot'}`
   })
   const mentions = [...tagged].slice(0, asked === 'all' ? undefined : GROUP_SEND_MENTIONS)
-  return { text, mentions, left: tagged.size - mentions.length }
+  return { text, mentions, left: asked === 'old' ? 0 : tagged.size - mentions.length }
 }
 
 /** Said under a message that tags more bots than it could ask, to everyone who reads it. */

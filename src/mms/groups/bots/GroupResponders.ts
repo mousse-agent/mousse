@@ -1296,7 +1296,8 @@ export class GroupResponders {
       this.commit(run, { cursor, pending: undefined })
       return true
     }
-    this.commit(run, { pending: { ...current, reply } })
+    // `asked` tells it from an answer that an earlier version kept.
+    this.commit(run, { pending: { ...current, reply, ...(messagesOf(reply).some(tagsMany) ? { asked: {} } : {}) } })
     await this.post(run)
     return true
   }
@@ -1337,20 +1338,23 @@ export class GroupResponders {
   private async postMessage(run: Run, pending: Pending, opId: string, text: string, recovering: boolean, n: number): Promise<boolean> {
     const { groupId, botId } = run.kept
     const { authority } = run
-    if (recovering && checked(authority) && pending.proof) {
+    /** What the client has of this message: it was posted, it may be on its way, or nothing. */
+    const held = async (live: { still(): boolean }): Promise<'posted' | 'kept' | 'nothing'> => {
       try {
-        const status = await this.deps.groups.managed('groups.bots.reply.status', { groupId, botId, opId }, { still: () => this.alive(run) && authority.still() })
-        if (!authority.still()) throw refusal('cannot_check')
-        if (settledReply(status)) return true
+        const status = await this.deps.groups.managed('groups.bots.reply.status', { groupId, botId, opId }, { still: () => this.alive(run) && live.still() })
+        if (!live.still()) throw refusal('cannot_check')
+        return settledReply(status) ? 'posted' : 'kept'
       } catch (error) {
         if (codeOf(error) !== 'unknown_operation') throw error
+        return 'nothing'
       }
     }
+    if (recovering && checked(authority) && pending.proof && (await held(authority)) === 'posted') return true
     // Kept before the message is sent: tried again after a lost answer, it must be the same. It starts with all of them, and
     // only the server's refusal makes it fewer: what is known of its limits is missing while the connection comes back.
-    const many = tagsMany(text)
     const choose = (which: Asked) => this.commit(run, { pending: { ...run.kept.pending!, asked: { ...run.kept.pending!.asked, [n]: which } } })
-    if (many && !run.kept.pending!.asked?.[n]) choose('all')
+    const { asked } = run.kept.pending!
+    if (tagsMany(text) && !asked?.[n]) choose(!asked ? 'old' : (await this.asks()) ? 'all' : 'none')
     for (let attempt = 0; attempt < TRIES; attempt++) {
       const permit = await this.permitted(run, pending)
       if (!permit) return false
@@ -1363,8 +1367,12 @@ export class GroupResponders {
       } catch (error) {
         const code = codeOf(error)
         if ((code === 'withdrawn' || code === 'stale_revision') && this.alive(run)) continue
-        // The server takes the shorter list only. It kept nothing of this one, so the same operation can go with that.
-        if (code === 'update_required' && run.kept.pending!.asked?.[n] === 'all') {
+        // The server takes the shorter list only. The same operation can go with that, but only while nothing is kept of
+        // this one: the same refusal can come before the client looks at what it keeps of an earlier try.
+        if (code === 'update_required' && run.kept.pending!.asked?.[n] === 'all' && checked(authority)) {
+          const now = await held(authority)
+          if (now === 'posted') return true
+          if (now === 'kept') throw refusal('unavailable')
           choose('first')
           continue
         }

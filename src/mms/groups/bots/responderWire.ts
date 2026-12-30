@@ -2,7 +2,7 @@ import type { GroupMessageFile } from '../../../shared/groupFiles'
 import type { ResponderChange, ResponderPlace } from '../../../shared/groupResponders'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import { validMessageFiles } from '../validation'
-import type { Asked } from './botAsks'
+import { ASKED, type Asked } from './botAsks'
 
 /** What the responder asks of the Groups client with a bot's key, and takes back. Any other shape is refused. */
 
@@ -97,7 +97,7 @@ const pending: Rule = (v) =>
     botId: id,
     askerId: id,
     reply: (r) => typeof r === 'string',
-    asked: (a) => !!a && typeof a === 'object' && !Array.isArray(a) && Object.entries(a).every(([n, which]) => /^[0-9]$/.test(n) && (which === 'all' || which === 'first')),
+    asked: (a) => !!a && typeof a === 'object' && !Array.isArray(a) && Object.entries(a).every(([n, which]) => /^[0-9]$/.test(n) && ASKED.some((one) => one === which)),
     proof: (p) => shape(p, { grant: (g) => typeof g === 'string' && !!g, textDigest: (d) => typeof d === 'string' && /^[0-9a-f]{64}$/.test(d) }, { filesDigest: (d) => typeof d === 'string' && /^[0-9a-f]{64}$/.test(d) })
   }) && chain(v)
 export const validKept = (value: unknown): value is Kept =>
