@@ -143,8 +143,16 @@ export async function livePersonal(live: Live, profile: PersonalProfile) {
     check(allowed())
     // A save can invalidate its own epoch. Only its version goes to the
     // confirmation reader, which must establish the original identity again.
-    try { return await live.send(op, input, signal, allowed) } finally {
-      if (op !== 'groups.rights.save' || current()) await verify(signal)
+    // A `withdrawn` refusal on add proves the frame was never written; keep it
+    // instead of masking it with a post-call identity check on the dead session.
+    let notSent = false
+    try {
+      return await live.send(op, input, signal, allowed)
+    } catch (error) {
+      notSent = op === 'groups.personal.add' && error instanceof DomainRpcError && error.code === 'withdrawn'
+      throw error
+    } finally {
+      if (!notSent && (op !== 'groups.rights.save' || current())) await verify(signal)
     }
   }
   async function startResponder(binding: PersonalBinding, signal: AbortSignal) {
