@@ -200,6 +200,7 @@ import { ComputerPersonalClient, filePendingComputerAddStore } from './groups/co
 import { HostedGroups } from './groups/hosted/HostedGroups'
 import { engineSpacesTransport } from './groups/hosted/engineTransport'
 import { ManagedHosted, readIssuers } from './groups/hosted/ManagedHosted'
+import { AccountDevicesService, createFileOutboxStorage, isValidAccountPrefix } from './groups/accountDevices'
 import { fileBridgeStore, forgetSavedReplies } from './groups/bots/savedReplies'
 import { isGroupTurnKey } from '../shared/bots/personal/botMessages'
 import { GroupNotes } from './bots/memory/GroupNotes'
@@ -493,6 +494,8 @@ export class MmsProfileServices {
   private readonly groupBotReplies: ReturnType<typeof fileBridgeStore>
   /** Groups this profile created on Mousse Plus (issue #3287). */
   readonly hostedGroups: HostedGroups
+  /** Self-hosted account-devices join coordinator (stays inert while disabled). */
+  readonly accountDevices: AccountDevicesService
   private managedHosted?: ManagedHosted
   /** What the other devices of this Mousse ID hear when this computer's Groups change. */
   readonly groupsMark = new GroupsMark(
@@ -2025,6 +2028,7 @@ export class MmsProfileServices {
         this.groupResponders.wake()
         this.scheduled.channels.ready()
       }
+      this.accountDevices?.handleGroupChanged(reason)
       this.events.emit({
         channel: 'protocol:event',
         data: { type: 'ui.notify', data: { kind: 'groups.changed', reason, profileId: this.profileId } }
@@ -2103,6 +2107,39 @@ export class MmsProfileServices {
       () => readIssuers(spacesTransport),
       () => this.groupsMark.moved()
     )
+    const accountDevicesScope = () => {
+      if (!spacesTransport.linked()) return undefined
+      const account = spacesTransport.account()
+      if (!isValidAccountPrefix(account)) return undefined
+      return { account, link: this.netEngine.plus.generation() }
+    }
+    this.accountDevices = new AccountDevicesService({
+      profileId: this.profileId,
+      net: {
+        helperFeatures: () => this.netEngine.helperFeatures(),
+        currentScope: accountDevicesScope,
+        onHelperStateChange: (listener) => this.netEngine.onHelperStateChange(listener),
+        onHelperEvent: (listener) => this.netEngine.onHelperEvent(listener),
+        request: (op, fields) => this.netEngine.helperRequest(op, fields)
+      },
+      groups: {
+        managed: (op, input, guard) => this.groups.managed(op, input, guard),
+        groupFeatures: async (groupId) => {
+          const reply = await this.groups.managed('groups.features', { groupId })
+          return Array.isArray(reply.methods)
+            ? reply.methods.filter((item): item is string => typeof item === 'string')
+            : []
+        }
+      },
+      storage: createFileOutboxStorage(join(this.homeDir, 'groups', 'account-devices-outbox.json')),
+      getCodec: createSecretCodec
+    })
+    this.platform.onDispose(
+      this.netEngine.plus.onLinkChange(() => {
+        this.accountDevices.onAccountChange(accountDevicesScope(), 'account_switch')
+      })
+    )
+    this.platform.onDispose(() => this.accountDevices.dispose())
     const managedHosted = this.managedHosted
     const rollupModels = responderModels(harness)
     const groupsOwnerNow = () => {
@@ -4258,6 +4295,7 @@ export class MmsProfileServices {
     this.requests.assertAccepting()
     this.started = true
     this.groupResponders.start()
+    this.accountDevices.start()
     this.scheduled.channels.ready()
     // Threads that expired, also while the daemon was not running, are deleted once the start's own request
     // ended (a delete waits for the profile to be idle). Until then no turn starts in them: the orchestrator refuses.

@@ -190,6 +190,11 @@ export class PendingTicketOutbox {
     return this.lastClearedReason
   }
 
+  /** Invalidates replies for any in-flight attempt without clearing persisted pending tickets (e.g. capability change). */
+  invalidateInFlight(): void {
+    this.epoch++
+  }
+
   /**
    * True only when `replyScope` matches the active account and link AND `replyEpoch` has not been
    * invalidated by a clear or scope change.
