@@ -38,20 +38,6 @@
       ],
       "claimedAt": "2026-12-29T18:25:32.833Z",
       "expiresAt": "2026-12-29T20:25:32.833Z"
-    },
-    {
-      "task": "silent-spoken-replies",
-      "session": "pc-edd4ed-43098e",
-      "machine": "pc-edd4ed",
-      "branch": "silent-spoken-replies",
-      "paths": [
-        "src/renderer/readAloud/playback.ts",
-        "src/renderer/readAloud/localEngine.ts",
-        "src/renderer/readAloud/providerEngine.ts",
-        "src/renderer/voice/VoiceSession.ts"
-      ],
-      "claimedAt": "2026-12-30T14:53:37.906Z",
-      "expiresAt": "2026-12-30T17:10:18.639Z"
     }
   ]
 }
