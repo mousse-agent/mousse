@@ -1,3 +1,5 @@
+import { unqualifyId } from '../../threadRef'
+
 /** The links in a bot's words that name a file, which hand it to the owner (`linkedFiles`, src/mms/bots/chat). */
 
 const CODE = /(`{3,}|~{3,})[\s\S]*?(?:\1|$)|`[^`\n]*`/g
@@ -23,9 +25,13 @@ export function withFileLinks(text: string, link: (whole: string, words: string,
 
 /**
  * A reply of bot `botId` as it is written: a link to a file in its files folder is its words, as in the message it becomes,
- * which carries the file under them.
+ * which carries the file under them. Only the computer that posts it can look the path up, so one that ends in no file name
+ * is taken for a folder, whose link stays.
  */
 export function liveFileLinks(text: string, botId: string): string {
-  return withFileLinks(text, (whole, words, target) =>
-    !/^(?:file:|[\\/~]|[a-z]:[\\/])/i.test(target) || target.replace(/\\/g, '/').includes(`/bots/files/${botId}/`) ? words : whole)
+  const folder = `/bots/files/${unqualifyId(botId)}/`
+  return withFileLinks(text, (whole, words, target) => {
+    const full = /^(?:file:|[\\/~]|[a-z]:[\\/])/i.test(target)
+    return (full ? target.replace(/\\/g, '/').includes(folder) : /^(?!\.\.[\\/]).*\.[^.\\/]+$/.test(target)) ? words : whole
+  })
 }

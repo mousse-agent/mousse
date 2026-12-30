@@ -230,6 +230,7 @@ describe('a wake-up with nothing to say', () => {
     ['the owner', '[SILENT]', ['On it, comparing the fares.']],
     ['the owner', 'Started. It takes an hour.', ['On it, comparing the fares.', 'Started. It takes an hour.']],
     ['the owner', 'On it, comparing the fares now.', ['On it, comparing the fares.']],
+    ['the owner', 'On it, comparing the fares tomorrow instead.', ['On it, comparing the fares.', 'On it, comparing the fares tomorrow instead.']],
     ['a wake-up', '[SILENT]', []]
   ] as const)('a turn of %s that said a line, started work and ended with %j posts %j', async (who, text, posted) => {
     const turn = who === 'the owner' ? await chat('Compare the fares', 'm4') : await wakeUp().then(async ({ row }) => ({ activation: row, ...(await start(f, row.id)) }))
@@ -242,5 +243,7 @@ describe('a wake-up with nothing to say', () => {
     expect(rows.map((message) => message.text)).toEqual(posted)
     // Its steps are on its last word, and only that is told outside the chat.
     if (rows.length) expect(rows.map((message) => [message.chips.length > 0, Boolean(f.store.message(message.id)!.tell)])).toEqual(rows.map((_, index) => index === rows.length - 1 ? [true, true] : [false, false]))
+    await f.restart()
+    expect(postedBy(turn.activation.id)).toEqual(rows)
   })
 })
