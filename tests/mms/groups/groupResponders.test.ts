@@ -756,20 +756,40 @@ it('answers personal mentions only under both proofs and rechecks a sealed reply
 describe('a question of a personal bot for which it can not be told now whether it is allowed', () => {
   let version: number
   let botId: string
+  let epoch: string
   let responders: GroupResponders
+  /** Runs before the proof of the bot's permissions is given. */
+  let proving: () => unknown
   /** The bot answered one question, so the version of its permissions is known. */
   beforeEach(async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     version = 1
+    epoch = 'login 1'
+    proving = () => undefined
     botId = hex(404)
     group.bots.set(botId, 'Helper')
     group.help.botIds.push(botId)
-    responders = open(checked, async () => ({ pin: `v${version}`, version, instructions: 'Public' }))
-    await responders.admitted({
-      ...place, botId, mousseBotId: 'local', opId: 'add', owner: 'owner', epoch: 'device',
+    const binding = () => ({
+      ...place, botId, mousseBotId: 'local', opId: 'add', owner: 'owner', epoch,
       admission: { owner: ME, name: 'Helper', about: 'Public', skills: [], grants: [] }
     })
+    responders = open(checked, async () => {
+      const proof = { pin: `v${version}`, version, instructions: 'Public' }
+      await proving()
+      return proof
+    }, async () => binding())
+    await responders.admitted(binding())
   })
+  /** Somebody else signs in, and then the owner again: a new login. */
+  const signsInAgain = async () => {
+    account = 'acc2'
+    responders.wake()
+    await settled()
+    account = 'acc1'
+    epoch = 'login 2'
+    responders.wake()
+    await settled()
+  }
   afterEach(() => void vi.useRealTimers())
   const ask = async (text: string) => {
     group.mention(botId, ANN, text)
@@ -807,6 +827,51 @@ describe('a question of a personal bot for which it can not be told now whether 
     await happens()
     await passes(10_000)
     group.allowed = true
+    await passes(60_000)
+    expect(asked()).toEqual(['first'])
+    expect(group.texts()).toEqual(['answer to first'])
+  })
+
+  it('does not cross a new login: it is not answered, and one asked after that is', async () => {
+    await ask('first')
+    group.allowed = undefined
+    await ask('q')
+    await signsInAgain()
+    group.allowed = true
+    await passes(60_000)
+    expect(asked()).toEqual(['first'])
+    await ask('next')
+    expect(asked()).toEqual(['first', 'next'])
+    expect(group.texts()).toEqual(['answer to first', 'answer to next'])
+  })
+
+  it('does not cross a new login with an answer that waits to be posted', async () => {
+    think = async (text) => {
+      group.allowed = undefined
+      return `answer to ${text}`
+    }
+    await ask('q')
+    await signsInAgain()
+    group.allowed = true
+    await passes(60_000)
+    expect(asked()).toEqual(['q'])
+    expect(group.texts()).toEqual([])
+  })
+
+  it.each(['the question read again', 'the proof of its permissions'])('takes no yes that comes after a new login: %s', async (late) => {
+    await ask('first')
+    group.allowed = undefined
+    await ask('q')
+    let release!: () => void
+    const held = new Promise<void>((resolve) => { release = resolve })
+    let waits = 0
+    if (late === 'the question read again') group.after = (op) => (op === 'groups.bots.mentions' && !waits ? (waits++, held) : undefined)
+    else proving = () => (waits ? undefined : (waits++, held))
+    group.allowed = true
+    await passes(4000)
+    expect(waits).toBe(1)
+    await signsInAgain()
+    release()
     await passes(60_000)
     expect(asked()).toEqual(['first'])
     expect(group.texts()).toEqual(['answer to first'])
