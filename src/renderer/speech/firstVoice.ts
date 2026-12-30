@@ -15,32 +15,70 @@ const CEPSTRA = 12
 const QUIET_BELOW_DB = 25
 /** Fewer voiced frames than this (0.13 s) say nothing about who spoke. */
 const MIN_FRAMES = 8
-/** How far one person's average strays from one sentence to another, for each cepstrum: measured on synthetic voices through the browser's noise suppression. */
-const SPREAD = [1.1, 0.843, 0.546, 0.593, 0.53, 0.478, 0.383, 0.298, 0.226, 0.278, 0.217, 0.205]
-/** Pitch differs by this many semitones within one person's speech; each one more counts `PITCH_WEIGHT` (squared). */
-const PITCH_ALLOWANCE = 2
-const PITCH_WEIGHT = 0.5
 /**
- * How far a turn may be from the first voice: less the more voiced frames there are of it and of the first voice. Chosen so
- * that the first person is taken for somebody else in about one turn of twenty.
+ * What tells voices apart, measured on 24 synthetic ones through the browser's noise suppression, in quiet, next to a fan and
+ * in an echoing room. A voice is its average cepstra and its median pitch in semitones. Along each axis, which do not depend on
+ * each other: how much people differ from one another, how much one person differs between turns and rooms, and how much more
+ * they do in a turn of a single voiced frame (all as variances).
  */
-const LIMIT = 0.3
-const LIMIT_PER_FRAME = 289
-const LIMIT_PER_KNOWN_FRAME = 80
-/** However little was heard, a voice further away than this is another one. */
-const LIMIT_MAX = 2.5
+const AXES: ReadonlyArray<{ weights: readonly number[]; people: number; turns: number; frames: number }> = [
+  { weights: [-0.0475, 0.0379, 0.232, -0.0976, 0.239, 0.113, 0.617, 0.765, 0.399, 0.258, 0.266, 0.956, 0.908], people: 17.3, turns: 0.221, frames: 46.8 },
+  { weights: [0.282, 0.54, 0.253, 0.377, 0.809, 1.38, 1.61, 1.33, -0.0116, 0.0035, 0.195, -0.42, 0.00445], people: 7.4, turns: 0.563, frames: 26.2 },
+  { weights: [-0.285, -0.465, 0.67, 0.0478, 0.385, 1.07, -0.984, 0.222, 0.662, 0.926, 0.75, -0.299, 0.0792], people: 4.93, turns: 0.607, frames: 23.6 },
+  { weights: [0.0199, 0.39, 0.00598, 0.201, 0.773, -0.925, -0.244, 0.15, 0.283, 2.7, 0.209, -0.106, -0.082], people: 4.12, turns: 0.371, frames: 37.7 },
+  { weights: [0.077, -0.434, -0.126, 0.836, 0.496, 0.424, 0.262, -1.79, 0.429, 0.827, 0.496, -0.322, 0.223], people: 3.12, turns: 0.148, frames: 51.1 },
+  { weights: [0.168, 0.027, -0.185, 0.476, -0.0333, 0.393, -0.062, -0.235, 0.0982, -0.711, -1.51, 2.67, -0.145], people: 2.43, turns: 0.284, frames: 42.9 },
+  { weights: [0.365, 0.338, -0.12, 0.561, -0.295, 0.0824, -0.58, 0.32, 0.562, 0.881, -1.15, -1.23, 0.146], people: 1.71, turns: 0.398, frames: 36.1 },
+  { weights: [0.255, 0.356, 0.453, 0.252, 0.845, -0.0107, -1.02, -0.624, -0.766, -1.05, 0.855, 0.328, 0.0502], people: 1.5, turns: 0.347, frames: 39.2 },
+  { weights: [0.205, 0.0883, -0.202, 0.181, -0.731, 0.0117, 0.0451, 0.13, -0.0873, 0.645, 2.58, 1.15, 0.0988], people: 1.05, turns: 0.581, frames: 25.1 },
+  { weights: [-0.0301, -0.58, -0.478, 0.479, 0.255, 0.0776, 0.339, 0.303, -1.85, 0.33, -0.254, 0.0277, 0.0396], people: 0.856, turns: 0.242, frames: 45.5 },
+  { weights: [0.256, -0.542, -0.13, 0.336, 0.264, -0.342, -0.276, 0.778, 1.53, -0.00153, 0.584, -0.145, 0.00143], people: 0.839, turns: 0.434, frames: 34.0 },
+  { weights: [-0.282, 0.081, -0.145, 0.52, -0.0477, -0.329, -0.117, 0.377, 0.463, -0.547, -0.0195, -0.0631, 0.0216], people: 0.407, turns: 0.553, frames: 26.8 },
+  { weights: [-0.0704, -0.00777, -0.667, -0.162, 0.324, 0.154, -0.26, -0.0262, 0.124, 0.258, 0.271, -0.188, -0.0205], people: 0.251, turns: 0.237, frames: 45.8 }
+]
+/** A turn further than this from the first voice is somebody else's. Chosen so that the first person is heard in 97 turns of 100. */
+const TURN_LIMIT = 15.4
+/** Two people within one turn: no stretch of it (0.6 s of voice, looked at every 0.2 s) may be further than this. */
+const STRETCH_LIMIT = 23.9
+const STRETCH_FRAMES = 35
+const STRETCH_HOP = 11
 
+interface Frame {
+  energyDb: number
+  semitones: number
+  mfcc: Float64Array
+}
+
+/** A voice: where its average is along each of `AXES`. */
 interface Average {
   frames: number
-  mean: Float64Array
-  semitones: number
+  at: number[]
+}
+
+function averageOf(frames: Frame[]): Average {
+  const voice = new Array<number>(CEPSTRA + 1).fill(0)
+  for (const { mfcc } of frames) for (let k = 0; k < CEPSTRA; k++) voice[k]! += mfcc[k]! / frames.length
+  voice[CEPSTRA] = frames.map(({ semitones }) => semitones).sort((a, b) => a - b)[frames.length >> 1]!
+  return { frames: frames.length, at: AXES.map(({ weights }) => weights.reduce((sum, weight, k) => sum + weight * voice[k]!, 0)) }
+}
+
+/**
+ * How much more likely two averages are of two people than of one (natural logarithm, up to a constant). Only the difference
+ * between them counts: what a microphone does to every voice cancels out.
+ */
+function apart(a: Average, b: Average): number {
+  return AXES.reduce((sum, { people, turns, frames }, axis) => {
+    const one = 2 * turns + frames * (1 / a.frames + 1 / b.frames)
+    const two = one + 2 * people
+    return sum + ((a.at[axis]! - b.at[axis]!) ** 2 * (1 / one - 1 / two) - Math.log(one / two)) / 2
+  }, 0)
 }
 
 export class FirstVoice {
   private readonly analyzer = new FrameAnalyzer()
   private readonly frame = new Float32Array(FRAME)
   private filled = 0
-  private turn: Array<{ energyDb: number; semitones: number; mfcc: Float64Array }> = []
+  private turn: Frame[] = []
   private known: Average | null = null
 
   /** 16 kHz sound of the turn being said. */
@@ -71,35 +109,27 @@ export class FirstVoice {
     const loudest = this.turn.reduce((most, { energyDb }) => Math.max(most, energyDb), -Infinity)
     const voice = this.turn.filter(({ energyDb }) => energyDb > loudest - QUIET_BELOW_DB)
     if (!voice.length) return null
-    const mean = new Float64Array(CEPSTRA)
-    for (const { mfcc } of voice) for (let k = 0; k < CEPSTRA; k++) mean[k]! += mfcc[k]! / voice.length
-    const pitches = voice.map(({ semitones }) => semitones).sort((a, b) => a - b)
-    return { frames: voice.length, mean, semitones: pitches[pitches.length >> 1]! }
+    const stretches: Average[] = []
+    for (let from = 0; from + STRETCH_FRAMES <= voice.length; from += STRETCH_HOP) stretches.push(averageOf(voice.slice(from, from + STRETCH_FRAMES)))
+    return { ...averageOf(voice), stretches }
   }
 
   /**
    * Whether the first person said it. Until somebody is known everyone is, also with too little voice to know them by (a
-   * whisper); after that, a turn that is not clearly theirs is not.
+   * whisper); after that, a turn that is not clearly theirs is not, nor one that somebody else said a part of.
    */
   isFirst(sound: VoiceTurnSound): boolean {
-    return !this.known || this.distance(sound) <= 1
+    const { known } = this
+    if (!known) return true
+    if (!sound || sound.frames < MIN_FRAMES) return false
+    return apart(known, sound) <= TURN_LIMIT && sound.stretches.every((stretch) => apart(known, stretch) <= STRETCH_LIMIT)
   }
 
   /** The words of a turn were taken. The first one says whose voice it is, until voice chat ends. */
   took(sound: VoiceTurnSound): void {
     if (sound && sound.frames >= MIN_FRAMES) this.known ??= sound
   }
-
-  /** How far a turn is from the known voice; 1 is as far as it may be. */
-  private distance(sound: VoiceTurnSound): number {
-    if (!this.known || !sound || sound.frames < MIN_FRAMES) return Infinity
-    let squares = 0
-    for (let k = 0; k < CEPSTRA; k++) squares += ((sound.mean[k]! - this.known.mean[k]!) / SPREAD[k]!) ** 2
-    const pitch = Math.max(0, Math.abs(sound.semitones - this.known.semitones) - PITCH_ALLOWANCE)
-    const limit = Math.min(LIMIT_MAX ** 2, LIMIT + LIMIT_PER_FRAME / sound.frames + LIMIT_PER_KNOWN_FRAME / this.known.frames)
-    return Math.sqrt((squares / CEPSTRA + PITCH_WEIGHT * pitch ** 2) / limit)
-  }
 }
 
-/** What a turn sounded like; null when nothing in it was voiced. */
-export type VoiceTurnSound = Average | null
+/** What a turn sounded like, as a whole and in each stretch of it; null when nothing in it was voiced. */
+export type VoiceTurnSound = (Average & { stretches: Average[] }) | null

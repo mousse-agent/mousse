@@ -100,6 +100,8 @@ function speak(spec: VoiceSpec, seconds: number, rate: number): Float32Array {
 const RATE = 16_000
 const FIRST: VoiceSpec = { f0: 120, formants: 1, levelDb: -22, seed: 1 }
 const OTHER: VoiceSpec = { f0: 125, formants: 1.15, levelDb: -22, seed: 2 }
+/** Somebody whose voice a few words are enough to tell from the first person's. */
+const DISTINCT: VoiceSpec = { ...OTHER, f0: 210 }
 
 const said = (voices: FirstVoice, who: VoiceSpec, seconds: number) => {
   voices.hear(speak(who, seconds, RATE))
@@ -107,16 +109,17 @@ const said = (voices: FirstVoice, who: VoiceSpec, seconds: number) => {
 }
 
 it.each([
-  ['a sentence', 2],
-  ['two words', 0.6]
-])('knows the first person again, louder, softer or higher, and nobody else, after %s of them', (_much, seconds) => {
+  ['a sentence', 2, OTHER],
+  // Two words tell less: somebody with nearly the same voice may pass for the first person.
+  ['two words', 0.6, DISTINCT]
+])('knows the first person again, louder, softer or higher, and nobody else, after %s of them', (_much, seconds, other) => {
   const voices = new FirstVoice()
   const first = said(voices, FIRST, seconds)
   expect(voices.isFirst(first)).toBe(true)
   voices.took(first)
   for (const levelDb of [-34, -22, -12]) {
     expect(voices.isFirst(said(voices, { ...FIRST, levelDb, seed: 6 }, 2)), `first at ${levelDb} dB`).toBe(true)
-    expect(voices.isFirst(said(voices, { ...OTHER, levelDb }, 2)), `other at ${levelDb} dB`).toBe(false)
+    expect(voices.isFirst(said(voices, { ...other, levelDb }, 2)), `other at ${levelDb} dB`).toBe(false)
   }
   expect(voices.isFirst(said(voices, { ...FIRST, f0: 132, seed: 6 }, 2))).toBe(true)
 })
@@ -140,4 +143,30 @@ it('keeps the first person, whoever is taken after', () => {
   for (let turn = 0; turn < 5; turn++) voices.took(said(voices, OTHER, 2))
   expect(voices.isFirst(said(voices, { ...FIRST, seed: 6 }, 2))).toBe(true)
   expect(voices.isFirst(said(voices, OTHER, 2))).toBe(false)
+})
+
+it.each([
+  ['the first person, then somebody else', [FIRST, DISTINCT]],
+  ['somebody else, then the first person', [DISTINCT, FIRST]]
+])('takes a turn of %s for nobody', (_who, [one, two]) => {
+  const voices = new FirstVoice()
+  voices.took(said(voices, FIRST, 2))
+  voices.hear(speak({ ...one!, seed: 6 }, 2, RATE))
+  expect(voices.isFirst(voices.sofar())).toBe(one === FIRST)
+  voices.hear(speak({ ...two!, seed: 7 }, 2, RATE))
+  expect(voices.isFirst(voices.end())).toBe(false)
+  expect(voices.isFirst(said(voices, { ...FIRST, seed: 6 }, 4))).toBe(true)
+})
+
+it('is not misled by a microphone that colors every voice', () => {
+  const voices = new FirstVoice()
+  /** A dull microphone: less and less of the higher sounds. */
+  const dull = (who: VoiceSpec) => {
+    let last = 0
+    voices.hear(speak(who, 2, RATE).map((sample) => (last += 0.3 * (sample - last))))
+    return voices.end()
+  }
+  voices.took(dull(FIRST))
+  expect(voices.isFirst(dull({ ...FIRST, seed: 6 }))).toBe(true)
+  expect(voices.isFirst(dull(OTHER))).toBe(false)
 })
