@@ -243,6 +243,10 @@ login of its owner, so it goes on from the latest message and drops an answer th
 from the latest message and skips older unanswered mentions. If a pause cannot be saved, retry it before
 quitting or the bot may run again at startup.
 
+While a Group changes, it can be impossible to tell for a moment whether somebody may ask a personal bot. Such a question
+is asked about again for up to 30 seconds. It is answered only with a clear yes now, and only when the bot's permissions are
+still the version that an earlier answer rested on, so an edit made after the question never lets it in. A no ends it at once.
+
 ### Tools of a personal bot
 
 When the owner of a personal bot asks it in a channel, the bot answers with a turn of its own runtime
