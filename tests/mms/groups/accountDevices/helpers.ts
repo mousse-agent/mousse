@@ -116,7 +116,7 @@ export function freshOkFor(challengeHex: string, overrides: Partial<HelperFreshL
     state: 'ok',
     fresh: true,
     list: REAL_LIST_B64URL,
-    chain: '',
+    chain: [],
     not_after: NOW + 60_000,
     order: { epoch: 1, sequence: 1 },
     list_issued_at: NOW - 1000,
@@ -137,7 +137,7 @@ export function refreshOk(overrides: Partial<HelperRefreshListOk> = {}): HelperR
   return {
     state: 'ok',
     list: REAL_LIST_B64URL,
-    chain: '',
+    chain: [],
     not_after: NOW + 60_000,
     order: { epoch: 1, sequence: 1 },
     list_issued_at: NOW - 1000,

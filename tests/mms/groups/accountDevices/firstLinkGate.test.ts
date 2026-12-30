@@ -168,7 +168,7 @@ describe('real mousse-plus-fresh-v1 fixture from Net spec/vectors/groups.json', 
     state: 'ok',
     fresh: true,
     list: listB64Url,
-    chain: '',
+    chain: [],
     not_after: listNotAfterMs,
     order: { epoch: 1, sequence: 7 },
     list_issued_at: issuedAtMs,
@@ -284,12 +284,23 @@ describe('real mousse-plus-fresh-v1 fixture from Net spec/vectors/groups.json', 
       desktopEnabled: true
     })).toMatchObject({ allowed: false, state: 'plus_unreachable', requestNewChallengeOnNextTrigger: true })
 
-    // Padded base64url rejected.
+    // Padded base64url rejected (both envelope and chain links).
     expect(evaluateFirstLinkGate({
       memberId: MEMBER,
       ticketId: TICKET,
       requestedChallenge: plusFresh.challenge,
       helperReply: fixtureReply({ fresh_envelope: `${envelopeB64Url}=` }),
+      currentScope: fixtureScope,
+      challenges: openChallenges(),
+      now: issuedAtMs,
+      desktopEnabled: true
+    })).toMatchObject({ allowed: false, state: 'fresh_proof_invalid', reason: 'invalid_base64url' })
+
+    expect(evaluateFirstLinkGate({
+      memberId: MEMBER,
+      ticketId: TICKET,
+      requestedChallenge: plusFresh.challenge,
+      helperReply: fixtureReply({ chain: ['AQID='] }),
       currentScope: fixtureScope,
       challenges: openChallenges(),
       now: issuedAtMs,
